@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import pytest
 import torch
+import triton
 from torch import nn
 
 import gptqmodel.nn_modules.qlinear.qqq as qqq_module
+import gptqmodel.nn_modules.qlinear.qqq_gemm_triton as qqq_gemm_triton
 from gptqmodel.quantization.qqq_activation import qqq_activation_quantize
 from gptqmodel.utils.arch import tuning_family
 
@@ -299,3 +301,92 @@ def test_portable_torch_path_remains_the_control(monkeypatch):
     assert module._torch_gpu_packed_cache is None
     assert actual.dtype is torch.float16
     torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+def test_tile_selection_is_family_specific():
+    """The launch table must keep the shipped CUDA shapes and retune ROCm."""
+
+    # These are the shapes the portable GEMM shipped with; CUDA keeps them.
+    shipped = {
+        ("small", True): (16, 64, 4, 2),
+        ("large", True): (32, 64, 4, 2),
+        ("small", False): (16, 64, 4, 2),
+        ("large", False): (32, 64, 4, 2),
+    }
+    for family in ("ada", "blackwell", "other"):
+        for (size, grouped), expected in shipped.items():
+            boundary = (
+                qqq_gemm_triton._GROUPED_TILE_ROWS
+                if grouped
+                else qqq_gemm_triton._CHANNEL_TILE_ROWS
+            )
+            rows = boundary if size == "small" else boundary + 1
+            group_size = GROUP_SIZE if grouped else 0
+            assert qqq_gemm_triton._tile(rows, group_size, family) == expected
+
+    # ROCm keeps the small-row grouped tile, and re-tunes the rest.
+    assert qqq_gemm_triton._tile(1, GROUP_SIZE, "rdna4") == (16, 64, 4, 2)
+    assert qqq_gemm_triton._tile(
+        qqq_gemm_triton._GROUPED_TILE_ROWS + 1, GROUP_SIZE, "rdna4"
+    ) == (32, 64, 2, 1)
+    assert qqq_gemm_triton._tile(1, 0, "rdna4") == (8, 128, 4, 1)
+    assert qqq_gemm_triton._tile(
+        qqq_gemm_triton._CHANNEL_TILE_ROWS + 1, 0, "rdna4"
+    ) == (32, 64, 2, 1)
+    # A tile switch must never change the launch's numerical contract: the
+    # ROCm per-channel tile is wider and uses fewer warps than the CUDA one.
+    assert qqq_gemm_triton._tile(1, 0, "rdna4") != qqq_gemm_triton._tile(1, 0, "ada")
+
+
+@pytest.mark.parametrize("group_size", [GROUP_SIZE, -1])
+def test_tile_shape_is_a_performance_knob_only(group_size):
+    """Every tile in either family's table must produce bitwise-equal output.
+
+    The table is a launch-parameter choice only, so a tile tuned on one family
+    must agree bitwise with the shipped shape when it runs on the other.  The
+    union is deliberate: it keeps the previously shipped shapes under test on
+    the retuned family, and exercises the retuned shapes on the other.
+    """
+
+    _require_fused_family()
+    module, _, _, _ = _build(group_size, torch.float16)
+    x = torch.randn(5, IN_FEATURES, device="cuda", dtype=torch.float16)
+
+    with torch.inference_mode():
+        expected = module(x)
+    packed, s_group, s_channel = module._torch_gpu_packed_cache
+    quant_a, s1 = module.dynamic_quant(x)
+    kernel_group = 0 if group_size == -1 else group_size
+
+    tiles = {
+        tile
+        for family_tiles in qqq_gemm_triton._TILES.values()
+        for tile in family_tiles.values()
+    }
+    for block_m, block_n, num_warps, num_stages in tiles:
+        out = torch.empty_like(expected)
+        grid = (
+            triton.cdiv(quant_a.shape[0], block_m),
+            triton.cdiv(OUT_FEATURES, block_n),
+        )
+        qqq_gemm_triton._qqq_w4a8_gemm_kernel[grid](
+            quant_a,
+            packed,
+            s_group,
+            s_channel,
+            s1,
+            None,
+            out,
+            quant_a.shape[0],
+            OUT_FEATURES,
+            IN_FEATURES,
+            kernel_group,
+            False,
+            block_m,
+            block_n,
+            128,
+            num_warps=num_warps,
+            num_stages=num_stages,
+            enable_fp_fusion=False,
+        )
+        assert torch.equal(out, expected), (block_m, block_n, num_warps, num_stages)

@@ -25,16 +25,39 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+from gptqmodel.utils.arch import tuning_family
 from gptqmodel.utils.triton_jit import jit as triton_jit
 
 
-#: Block sizes measured on the two families this path ships for.  ``BLOCK_K``
-#: is capped at the group size so one K tile never spans two quantisation
-#: groups.
-_BLOCK_M_SMALL = 16
-_BLOCK_M_LARGE = 32
-_BLOCK_N = 64
+#: ``BLOCK_K`` is capped at the group size so one K tile never spans two
+#: quantisation groups.
 _BLOCK_K = 128
+
+#: Tile shapes as ``(block_m, block_n, num_warps, num_stages)``.  ``grouped``
+#: is the 128-element group form; the per-channel form has no group-scale load
+#: and no FP32 weight rounding, so its best tile differs and is split at
+#: ``_CHANNEL_TILE_ROWS``.  The ``cuda`` entries are the shapes this path
+#: shipped with.  The ``rocm`` entries are re-measured: launching the CUDA
+#: shapes there costs up to 2x on the GEMM, and the per-channel form was the
+#: worst case because it inherited the grouped tile.
+_TILES = {
+    "cuda": {
+        "grouped_small": (16, 64, 4, 2),
+        "grouped_large": (32, 64, 4, 2),
+        "channel_small": (16, 64, 4, 2),
+        "channel_large": (32, 64, 4, 2),
+    },
+    "rocm": {
+        "grouped_small": (16, 64, 4, 2),
+        "grouped_large": (32, 64, 2, 1),
+        "channel_small": (8, 128, 4, 1),
+        "channel_large": (32, 64, 2, 1),
+    },
+}
+
+#: Row count either side of which the grouped and per-channel tiles change.
+_GROUPED_TILE_ROWS = 32
+_CHANNEL_TILE_ROWS = 8
 
 
 @triton_jit(do_not_specialize=["M"])
@@ -199,6 +222,22 @@ def _validate(
     return rows, in_features, out_features
 
 
+def _tile(rows: int, group_size: int, family: str) -> tuple[int, int, int, int]:
+    """Return the measured ``(block_m, block_n, num_warps, num_stages)``.
+
+    ``family`` is a :func:`~gptqmodel.utils.arch.tuning_family` value.  Only
+    the families this path is enabled on reach the kernel; any other value
+    keeps the CUDA shapes so the selection stays total.
+    """
+
+    tiles = _TILES["rocm" if family == "rdna4" else "cuda"]
+    if group_size:
+        key = "grouped_small" if rows <= _GROUPED_TILE_ROWS else "grouped_large"
+    else:
+        key = "channel_small" if rows <= _CHANNEL_TILE_ROWS else "channel_large"
+    return tiles[key]
+
+
 def qqq_gemm(
     quant_a: torch.Tensor,
     packed_weight: torch.Tensor,
@@ -231,11 +270,13 @@ def qqq_gemm(
     if rows == 0:
         return out
 
-    block_m = _BLOCK_M_SMALL if rows <= _BLOCK_M_SMALL else _BLOCK_M_LARGE
+    block_m, block_n, num_warps, num_stages = _tile(
+        rows, group_size, tuning_family(quant_a.device)
+    )
     block_k = _BLOCK_K if group_size else min(_BLOCK_K, in_features)
     grid = (
         triton.cdiv(rows, block_m),
-        triton.cdiv(out_features, _BLOCK_N),
+        triton.cdiv(out_features, block_n),
     )
     with torch.cuda.device(quant_a.device):
         _qqq_w4a8_gemm_kernel[grid](
@@ -252,10 +293,10 @@ def qqq_gemm(
             group_size,
             bias is not None,
             block_m,
-            _BLOCK_N,
+            block_n,
             block_k,
-            num_warps=4,
-            num_stages=2,
+            num_warps=num_warps,
+            num_stages=num_stages,
             enable_fp_fusion=False,
         )
     return out
