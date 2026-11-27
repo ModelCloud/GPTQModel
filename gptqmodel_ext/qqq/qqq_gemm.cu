@@ -25,6 +25,7 @@
 #include <torch/extension.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <cuda.h>
+#include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <iostream>
@@ -138,6 +139,14 @@ inline __device__ half2 float2_to_half2(float2 f) {
   asm volatile("cvt.rn.f16.f32 %0, %1;\n" : "=h"(h1) : "f"(f.y));
   asm volatile("mov.b32 %0, {%1, %2};\n" : "=r"(res) : "h"(h0), "h"(h1));
   return reinterpret_cast<half2&>(res);
+}
+
+// Pack two fp32 values into one bf16x2 register with a single round-to-nearest
+// conversion per lane. BF16 shares FP32's exponent range, so no finite FP32
+// accumulator narrows to inf (unlike the fp16 epilogue).
+inline __device__ uint32_t float2_to_bf16x2(float2 f) {
+  __nv_bfloat162 packed = __floats2bfloat162_rn(f.x, f.y);
+  return *reinterpret_cast<uint32_t*>(&packed);
 }
 
 inline __device__ float int32_to_float(int h) {
@@ -267,7 +276,7 @@ __global__ void Marlin(
   const int4* __restrict__ A, // int8 input matrix of shape mxk 
   const int4* __restrict__ B, // 4bit quantized weight matrix of shape kxn 
         int4* __restrict__ C, // int32 global_reduce buffer of shape (max_par*16*4)xn , as int8 tensor core's output is int32 dtype
-        int4* __restrict__ D, // fp16 output buffer of shape mxn
+        int4* __restrict__ D, // fp16 or bf16 output buffer of shape mxn
   const float* __restrict__ s1, // fp32 activation per-token quantization scales of shape mx1
   const int4* __restrict__ s2, // fp32 weight per-channel quantization scales of shape 1xn 
   const int4* __restrict__ s3, // fp16 weight per-group quantization scales of shape (k/groupsize)xn, when group_blocks=-1, it should be nullptr
@@ -275,7 +284,8 @@ __global__ void Marlin(
   int  prob_n, // output dimension n
   int  prob_k, // reduction dimension k
   int* locks, // extra global storage for barrier synchronization 
-  const float* __restrict__ bias // optional fp32 per-column bias of shape 1xn, added to the fp32 accumulator
+  const float* __restrict__ bias, // optional fp32 per-column bias of shape 1xn, added to the fp32 accumulator
+  bool out_bf16 // write bf16 output pairs instead of fp16; the bytes are the same width
 ) {
   // Each threadblock processes one "stripe" of the B matrix with (roughly) the same size, which might involve multiple 
   // column "slices" (of width 16 * `thread_n_blocks`). Stripes are defined as shown in the 3x3 matrix 5 SM example: 
@@ -737,6 +747,8 @@ __global__ void Marlin(
       deq_res.y = int32_to_float(c1) * w_s[1] * a_s;
       if (with_bias) {
         ((float2*) sh)[idx] = deq_res;
+      } else if (out_bf16) {
+        ((uint32_t*) sh)[idx] = float2_to_bf16x2(deq_res);
       } else {
         ((half2*) sh)[idx] = float2_to_half2(deq_res);
       }
@@ -775,7 +787,11 @@ __global__ void Marlin(
             float2 pair;
             pair.x = reordered[2 * v] + bias[d_bias_col + 2 * v];
             pair.y = reordered[2 * v + 1] + bias[d_bias_col + 2 * v + 1];
-            reinterpret_cast<half2*>(&out)[v] = float2_to_half2(pair);
+            if (out_bf16) {
+              reinterpret_cast<uint32_t*>(&out)[v] = float2_to_bf16x2(pair);
+            } else {
+              reinterpret_cast<half2*>(&out)[v] = float2_to_half2(pair);
+            }
           }
           D[d_gl_wr] = out;
         } else {
@@ -991,7 +1007,7 @@ thread_config_t determine_thread_config(int prob_m, int prob_n, int prob_k) {
            STAGES, GROUP_BLOCKS>                                                   \
         <<<blocks, NUM_THREADS, max_shared_mem, stream>>>(                         \
             A_ptr, B_ptr, C_ptr, D_ptr, s1_ptr, s2_ptr, s3_ptr,                    \
-            prob_m, prob_n, prob_k, locks, bias_ptr);                              \
+            prob_m, prob_n, prob_k, locks, bias_ptr, out_bf16);                    \
   }
 
 #define CALL_IF(N_BLOCKS, K_BLOCKS, NUM_THREADS)    \
@@ -1018,6 +1034,7 @@ int qqq_cuda(
   const void* s2,
   const void* s3,
   const void* bias, // optional fp32 per-column bias, nullptr when absent
+  bool out_bf16, // write bf16 output instead of fp16
   int prob_m,
   int prob_n,
   int prob_k,
@@ -1134,8 +1151,9 @@ void qqq_gemm(
     AT_ERROR("A dtype must be int8, but got ", A.scalar_type(), ".");
   if (!A.is_contiguous())
     AT_ERROR("A must be contiguous; pack the quantized activation before the GEMM.");
-  if (D.scalar_type() != torch::kFloat16)
-    AT_ERROR("D dtype must be float16, but got ", D.scalar_type(), ".");
+  const auto d_dtype = D.scalar_type();
+  if (d_dtype != torch::kFloat16 && d_dtype != torch::kBFloat16)
+    AT_ERROR("D dtype must be float16 or bfloat16, but got ", d_dtype, ".");
   if (!D.is_contiguous())
     AT_ERROR("D must be contiguous.");
   int prob_m = A.size(0);
@@ -1181,6 +1199,7 @@ void qqq_gemm(
     s2.data_ptr(),
     s3.data_ptr(),
     bias_ptr,
+    d_dtype == torch::kBFloat16,
     prob_m, prob_n, prob_k,
     workspace.data_ptr(),
     groupsize,

@@ -3,7 +3,8 @@
 QQQ has two inference kernels:
 
 - `QQQLinear` — the Marlin-derived W4A8 CUDA kernel, declared
-  `SUPPORTS_DTYPES = [torch.float16]`.
+  `SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]`: the INT32 reduction and
+  FP32 scales feed an FP16 or a BF16 output epilogue.
 - `QQQTorchLinear` — the portable Torch kernel, declared
   `SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]` and available on CPU,
   CUDA, ROCm, XPU, NPU and MPS.
@@ -25,6 +26,12 @@ The fix makes both paths read the same `SUPPORTS_DTYPES` declaration through
 `BaseQuantLinear.supports_dtype`, and `QQQProcessor.submodule_finalize` passes
 the packed module's dtype into the selector. This is issue #4074 item 2.
 
+That BF16 error is now historical. The native kernel writes BF16 as well as
+FP16, so on CUDA both 16-bit activation dtypes select `QQQLinear` whenever the
+JIT extension is available. FP32 has no native output epilogue: AUTO keeps
+`QQQTorchLinear` for it, and an explicit `BACKEND.QQQ` request is rejected
+before the launch.
+
 ## Selection flow
 
 ```mermaid
@@ -38,8 +45,8 @@ flowchart TD
     C -- "no" --> D{"qcfg.device is<br/>cpu or npu?"}
     D -- "yes" --> T
     D -- "no" --> E{"QQQLinear.supports_dtype(dtype)?"}
-    E -- "yes" --> N["QQQLinear<br/>BACKEND.QQQ"]
-    E -- "no" --> F{"explicit BACKEND.QQQ?"}
+    E -- "FP16 or BF16" --> N["QQQLinear<br/>BACKEND.QQQ"]
+    E -- "other dtype" --> F{"explicit BACKEND.QQQ?"}
     F -- "yes" --> F1["raise NotImplementedError<br/>use BACKEND.QQQ_TORCH"]
     F -- "no (AUTO)" --> T
     style C2 fill:#f8d7da,stroke:#b02a37,stroke-width:2px
@@ -63,16 +70,45 @@ def supports_dtype(cls, dtype):
 | --- | --- | --- |
 | In-memory CUDA kernel | always `QQQLinear`, `gptqmodel/looper/qqq_processor.py:85-108` | dtype-aware via `QQQLinear.supports_dtype`, `gptqmodel/looper/qqq_processor.py:85-124` |
 | dtype contract | duplicated literal `[torch.float16]` knowledge | shared `BaseQuantLinear.supports_dtype`, `gptqmodel/nn_modules/qlinear/__init__.py` |
-| Explicit `BACKEND.QQQ` + BF16 | built `QQQLinear`, failed in the first forward | `NotImplementedError` naming `BACKEND.QQQ_TORCH` |
+| Explicit `BACKEND.QQQ` + FP32 | built `QQQLinear`, failed in the first forward | `NotImplementedError` naming `BACKEND.QQQ_TORCH` |
+| Native output dtypes | FP16 only | FP16 and BF16 epilogues; the INT32 reduction and FP32 scales are shared |
 | Reload path | `dtype=self.model.dtype` into `select_quant_linear` | unchanged |
 
 ## Validation
 
 `tests/test_qqq_bf16_in_memory.py` builds a tiny BF16 Llama, quantizes with
-`QQQConfig(offload_to_disk=False)` on CUDA, asserts that no FP16-only
-`QQQLinear` exists, runs an in-memory forward, then saves, reloads, and runs
-the reloaded forward. `tests/test_qqq_config.py` pins the selector directly for
-FP16, BF16 and an explicit `BACKEND.QQQ` request.
+`QQQConfig(offload_to_disk=False)` on CUDA, asserts that the selected kernel
+supports BF16 (the native kernel when the JIT extension is available, the
+portable kernel otherwise), runs an in-memory forward, then saves, reloads, and
+runs the reloaded forward. `tests/test_qqq_config.py` pins the selector directly
+for FP16, BF16, FP32 and an explicit `BACKEND.QQQ` request.
+
+## Native BF16 epilogue
+
+`qqq_gemm.cu` accumulates the INT8 x INT4 product in INT32 and applies the
+FP32 activation scale, the FP16 group scale and the FP32 channel scale before
+the output cast. The only dtype-specific step is the final conversion of the
+reordered accumulator:
+
+| Step | FP16 output | BF16 output |
+| --- | --- | --- |
+| Pair conversion | `cvt.rn.f16.f32` twice, packed into `half2` | one `cvt.rn.bf16x2.f32` |
+| Biased path | bias added in FP32, then one `float2_to_half2` | bias added in FP32, then one `float2_to_bf16x2` |
+| Shared-memory reorder | 16-bit pairs (FP32 staging when biased) | same bytes; only the final conversion changes |
+| Output dtype | activation dtype | activation dtype |
+
+The kernel takes one runtime `out_bf16` flag instead of a second template
+instantiation, so the FP16 conversion itself is unchanged and the JIT compile
+time does not double. `QQQLinear.forward` allocates `D` with
+`A.dtype`, so the module obeys the forward-dtype contract: one input dtype per
+module and output dtype equal to input dtype.
+
+`tests/kernels/test_qqq_native_bf16.py` drives the real native forward against
+the portable kernel for grouped and per-channel scales, decode and prefill row
+counts, bias and no-bias, and column-strided activations. It also pins the wide
+bias epilogue with a pre-bias sum above the FP16 range, the FP32 rejection, and
+the INT32 packed weight storage.
+
 ## Rehoming packed modules
 
 After quantization, `rehome_quantized_kernel()` can reinterpret a packed

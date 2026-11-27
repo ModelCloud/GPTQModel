@@ -37,9 +37,10 @@ def test_qqq_default_damp_percent_matches_gptq():
 def test_qqq_processor_kernel_selection_follows_supports_dtypes(monkeypatch):
     """Issue #4074 item 2: the in-memory kernel must match the model dtype.
 
-    ``QQQLinear`` declares FP16 only and the reload path rejects it for BF16.
-    The quantization path must use the same ``SUPPORTS_DTYPES`` rule instead of
-    always picking the CUDA kernel.
+    ``QQQLinear`` declares the 16-bit activation dtypes its epilogue can write
+    (FP16 and BF16); the portable kernel remains the fallback for other dtypes.
+    The quantization path must use the same ``SUPPORTS_DTYPES`` rule as the
+    reload path instead of always picking the CUDA kernel.
     """
     from gptqmodel.looper import qqq_processor
     from gptqmodel.utils.backend import BACKEND
@@ -50,19 +51,23 @@ def test_qqq_processor_kernel_selection_follows_supports_dtypes(monkeypatch):
     processor.requested_backend = BACKEND.AUTO
 
     assert processor._quant_linear_kernel(dtype=torch.bfloat16) == (
-        QQQTorchLinear,
-        BACKEND.QQQ_TORCH,
+        QQQLinear,
+        BACKEND.QQQ,
     )
     assert processor._quant_linear_kernel(dtype=torch.float16) == (
         QQQLinear,
         BACKEND.QQQ,
+    )
+    assert processor._quant_linear_kernel(dtype=torch.float32) == (
+        QQQTorchLinear,
+        BACKEND.QQQ_TORCH,
     )
 
     # An explicit native-kernel request for a dtype it cannot run is an
     # actionable error, not a late NotImplementedError in the first forward.
     processor.requested_backend = BACKEND.QQQ
     with pytest.raises(NotImplementedError, match="QQQ_TORCH"):
-        processor._quant_linear_kernel(dtype=torch.bfloat16)
+        processor._quant_linear_kernel(dtype=torch.float32)
 
 
 def test_qqq_config_serializes_vllm_weight_bits_alias():

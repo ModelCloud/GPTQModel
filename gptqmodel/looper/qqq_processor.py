@@ -79,10 +79,10 @@ class QQQProcessor(SharedInputCaptureProcessor):
     def _quant_linear_kernel(self, dtype: Optional[torch.dtype] = None):
         """Select the in-memory QQQ kernel for ``dtype`` activations.
 
-        ``QQQLinear`` is an FP16-only kernel; the reload path already rejects
-        it for a BF16 model through ``SUPPORTS_DTYPES``. The in-memory module
-        must follow the same declaration or ``quantize()`` leaves a model whose
-        first forward raises ``NotImplementedError``.
+        ``QQQLinear`` serves FP16 and BF16 activations; the reload path checks
+        the same ``SUPPORTS_DTYPES`` declaration. The in-memory module must
+        follow it or ``quantize()`` leaves a model whose first forward raises
+        ``NotImplementedError``.
         """
         requested_backend = getattr(self, "requested_backend", BACKEND.AUTO)
         if requested_backend == BACKEND.QQQ_TORCH or sys.platform == "darwin":
@@ -110,7 +110,7 @@ class QQQProcessor(SharedInputCaptureProcessor):
                 raise NotImplementedError(
                     f"QQQ (BACKEND.QQQ) only supports `{QQQLinear.SUPPORTS_DTYPES}` "
                     f"activations; the model dtype is `{dtype}`. Use "
-                    "BACKEND.QQQ_TORCH, which AUTO selects for non-FP16 models."
+                    "BACKEND.QQQ_TORCH, which AUTO selects for other dtypes."
                 )
             return QQQTorchLinear, BACKEND.QQQ_TORCH
         return QQQLinear, BACKEND.QQQ

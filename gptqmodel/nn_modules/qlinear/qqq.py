@@ -188,7 +188,7 @@ def mul(
     @A: `torch.int8` input matrix of shape `(m, k)` in standard row-major layout
     @B: `torch.int32` weight matrix of original shape `(k, n)` in the specified format; see `Layer.pack()`
     @C: `torch.int32` reduce buffer of shape `(max_par * 64, n)` in standard row-major layout
-    @D: `torch.float16` out matrix of shape `(m, n)` in standard row-major layout
+    @D: `torch.float16` or `torch.bfloat16` out matrix of shape `(m, n)` in standard row-major layout
     @s1: `torch.float32` activation per-token quantization scales of shape `(m, 1)`
     @s2: `torch.float32` weight per-channel quantization scales of shape `(1, n)`
     @s3: `torch.float16` weight per-group quantization scales of shape `(m / groupsize, n)`, it should be empty when group_size != -1
@@ -242,10 +242,10 @@ class QQQLinear(GroupedQuantLinear):
     SUPPORTS_PACK_DTYPES = [torch.int32]
     SUPPORTS_ADAPTERS = [Lora]
 
-    # The native Marlin-derived W4A8 kernel is FP16-only. BF16 checkpoints use
-    # the portable ``QQQTorchLinear`` (BACKEND.QQQ_TORCH), which computes in
-    # FP32 and is what AUTO selects for BF16.
-    SUPPORTS_DTYPES = [torch.float16]
+    # The native Marlin-derived W4A8 kernel computes in INT32 and writes the
+    # activation dtype: it has FP16 and BF16 output epilogues. FP32 activations
+    # are not supported.
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     #: Whether the native Marlin kernel's device restrictions apply: SM80 or
     #: newer on NVIDIA, and no ROCm. The portable FP32 kernel clears this.
@@ -494,11 +494,11 @@ class QQQLinear(GroupedQuantLinear):
         """Pack a fake-quantized linear layer into the Marlin representation."""
         if self.group_size != self.in_features:
             assert s_extra is not None, "s_extra is needed"
-        if linear.weight.dtype != torch.float16:
+        if linear.weight.dtype not in (torch.float16, torch.bfloat16):
             log.warn.once(
-                f"""The dtype of weights is {linear.weight.dtype}, while our w4a8 GEMM's output is torch.float16.
-                If you can ensure your GEMM results don't overflow torch.float16, it will still function correctly.
-                Otherwise, it will yield incorrect results."""
+                f"""The dtype of weights is {linear.weight.dtype}, while the QQQ W4A8 GEMM
+                supports torch.float16 and torch.bfloat16 weights. Convert the checkpoint
+                to one of those dtypes before packing."""
             )
 
         raw_scales = scales.t()
@@ -753,12 +753,13 @@ class QQQLinear(GroupedQuantLinear):
             return self.empty_linear_output(A)
 
         A_dtype = A.dtype
-        # qqq is float16 kernel only. Do not narrow BF16/FP32 here: an
-        # activation above 65504 would become inf before dynamic_quant.
-        if A_dtype != torch.float16:
+        # The kernel writes the activation dtype, so it only has 16-bit output
+        # epilogues. Do not narrow FP32 here: that would change the activation's
+        # range before dynamic_quant.
+        if A_dtype not in (torch.float16, torch.bfloat16):
             raise NotImplementedError(
-                f"{type(self).__name__} is an FP16 kernel; use BACKEND.QQQ_TORCH "
-                f"for {A_dtype} activations."
+                f"{type(self).__name__} supports FP16 and BF16 activations; "
+                f"got {A_dtype}."
             )
 
         out_shape = A.shape[:-1] + (self.out_features,)

@@ -49,8 +49,8 @@ flowchart TD
 ### After #5102
 
 Both portable kernels now declare `SUPPORTS_COMPILE = True`, so the default
-policy keeps transformers' auto-compile for them. The FP16-only `QQQLinear`
-CUDA kernel (`qqq.py:189`) and the fused `VPTQCudaLinear`
+policy keeps transformers' auto-compile for them. The non-compilable
+`QQQLinear` CUDA kernel (`qqq.py:189`) and the fused `VPTQCudaLinear`
 (`vptq_cuda.py:30`) keep the opt-out, and `VPTQCudaLinear` re-declares
 `SUPPORTS_COMPILE = False` because it inherits from `VPTQLinear`.
 
@@ -127,7 +127,7 @@ ended up trace-clean and forced eager at the same time (#4984).
 | `AwqTorchLinear` | `True` | trace-clean since #4737's decode-range guard returns before `tensor_cache_key()` under `is_compiling()`. Static-cache decode 0.174 s -> 0.047 s (1 graph, 0 breaks) on the tiny Llama here; 1.36 s -> 0.76 s on Llama-1B/4090 (#4669). Its subclass `ParoLinear` re-declares `False` because its rotation/GEMM path branches on host row counts |
 | `BitsAndBytesLinear` | `True` | the accelerator path is straight-line: 1 graph, 0 breaks, and a compiled static-cache decode is 2.2-3.5x faster than eager on 4090/5090/R9700. Reproduced here on sm_80 (Qwen2.5-0.5B BnB NF4, 4 prompts x 48 tokens): 1.78 s eager, 1.80 s on the old default path, 0.37 s on the default path after the opt-in (5.5x). AUTO selects this kernel for every BitsAndBytes checkpoint on CUDA, so the opt-out cost 2.2-3.5x by default (#4984) |
 | `MacaqLinear` | `True` | `MACAQ_TORCH` traces to 1 graph with 0 breaks and the compiled decode is 9x faster than its eager torch path (6.67 s -> 0.73 s, #4984). The eager forward still cannot be captured (a host->device table copy), which is why `SUPPORTS_GRAPH_CAPTURE` stays `False`: the policy question is about dynamo, not capture |
-| `QQQTorchLinear` | `True` | the portable torch forward traces to 1 graph with 0 breaks; static-cache decode 2.08 s -> 0.48 s (4.3x) on Qwen2.5-0.5B QQQ bf16, RTX 4090 (sm_89), torch 2.15.0+cu132, 4 prompts x 32 greedy tokens (#5102). The 172-graph reason it used to carry described the FP16-only `QQQLinear` CUDA kernel, not this one |
+| `QQQTorchLinear` | `True` | the portable torch forward traces to 1 graph with 0 breaks; static-cache decode 2.08 s -> 0.48 s (4.3x) on Qwen2.5-0.5B QQQ bf16, RTX 4090 (sm_89), torch 2.15.0+cu132, 4 prompts x 32 greedy tokens (#5102). The 172-graph reason it used to carry described the native `QQQLinear` CUDA kernel, not this one |
 | `VPTQLinear` | `True` | the portable torch forward adds 1 model graph with 0 breaks (the layer-local `dequantize` compile exists on both paths); static-cache decode 0.70 s -> 0.14 s (5.1x) on Qwen2.5-0.5B VPTQ fp16, RTX 4090, 4 prompts x 32 greedy tokens (#5102). AUTO selects it on ROCm |
 | `MarlinLinear`, `MarlinAwqLinear`, ExLlamaV2, `TorchLinear`, `TritonV2Linear`, `QQQLinear`, EXL3, `ParoLinear` | `False` | custom op without a fake impl, or host-side `data_ptr()`/`id()`/`._version` guards in `forward` |
 | `VPTQCudaLinear` | `False` | inherits from `VPTQLinear`, so it re-declares the opt-out rather than inheriting it: its static-cache decode recompiles the lazy op loader (23 graphs, 33 breaks) and is 0.60 s -> 1.69 s (1.7x slower) on the RTX 4090 above (#5102) |

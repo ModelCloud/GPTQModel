@@ -3,12 +3,12 @@
 
 """QQQ on a BF16 model must build a kernel that can run the model dtype.
 
-Issue #4074 item 2: on CUDA, ``QQQProcessor._quant_linear_kernel`` always chose
-the FP16-only ``QQQLinear`` whatever the model dtype. Since #4001 that kernel's
-``forward`` raises for non-FP16 activations, so ``quantize()`` with
-``offload_to_disk=False`` produced an in-memory model whose first forward
-failed. The reload path already selected ``QQQTorchLinear`` through
-``SUPPORTS_DTYPES``; this test pins that both paths agree.
+Issue #4074 item 2 pinned the in-memory selector to the same ``SUPPORTS_DTYPES``
+declaration the reload path uses. The native kernel now writes BF16 as well as
+FP16, so a reloaded BF16 checkpoint on CUDA selects ``QQQLinear`` when the JIT
+extension is available. The in-memory model keeps the portable kernel because
+its finished layers still sit on CPU and ``rehome_quantized_kernel`` switches
+them for that device. This test pins both outcomes and the forward.
 """
 
 import pytest
@@ -71,13 +71,29 @@ def _calibration():
 
 def _kernels(model):
     modules = [module for _, module in model.named_modules()]
-    fp16_only = [
+    native = [
         module
         for module in modules
         if isinstance(module, QQQLinear) and not isinstance(module, QQQTorchLinear)
     ]
-    torch_kernels = [module for module in modules if isinstance(module, QQQTorchLinear)]
-    return fp16_only, torch_kernels
+    portable = [module for module in modules if isinstance(module, QQQTorchLinear)]
+    return native, portable
+
+
+def _assert_kernel_runs_dtype(model, dtype):
+    native, portable = _kernels(model)
+    assert native or portable, "QQQ must have packed at least one linear"
+    for module in native + portable:
+        assert dtype in type(module).SUPPORTS_DTYPES
+
+
+def _assert_reload_uses_the_runtime_kernel(model):
+    native, portable = _kernels(model)
+    if QQQLinear.validate_once()[0]:
+        assert native, "BF16 QQQ must use the native CUDA kernel when it is available"
+        assert portable == []
+    else:
+        assert portable, "without the native runtime BF16 must use BACKEND.QQQ_TORCH"
 
 
 def _assert_forward(model, input_ids):
@@ -86,7 +102,7 @@ def _assert_forward(model, input_ids):
     assert torch.isfinite(out.logits).all()
 
 
-def test_qqq_bf16_in_memory_model_uses_the_torch_kernel(tmp_path):
+def test_qqq_bf16_in_memory_model_uses_a_kernel_that_runs_the_model_dtype(tmp_path):
     if not torch.cuda.is_available():
         pytest.skip("CUDA is required: CPU and NPU already select QQQTorchLinear")
 
@@ -103,9 +119,9 @@ def test_qqq_bf16_in_memory_model_uses_the_torch_kernel(tmp_path):
     )
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1))
 
-    fp16_only, torch_kernels = _kernels(model.model)
-    assert fp16_only == [], "BF16 QQQ must not build the FP16-only kernel"
-    assert torch_kernels, "QQQ must have packed at least one linear"
+    # The finished layers still sit on CPU, so the rehome step keeps the
+    # portable kernel; it must still be a kernel that declares BF16.
+    _assert_kernel_runs_dtype(model.model, torch.bfloat16)
 
     # The quantization flow leaves non-quantized modules on CPU; place the
     # in-memory model on the execution device before running it.
@@ -119,7 +135,5 @@ def test_qqq_bf16_in_memory_model_uses_the_torch_kernel(tmp_path):
     torch.cuda.empty_cache()
 
     reloaded = GPTQModel.load(str(save_dir), device="cuda:0", dtype=torch.bfloat16)
-    fp16_only, torch_kernels = _kernels(reloaded.model)
-    assert fp16_only == [], "the reload path must keep the portable QQQ kernel"
-    assert torch_kernels
+    _assert_reload_uses_the_runtime_kernel(reloaded.model)
     _assert_forward(reloaded, input_ids)
