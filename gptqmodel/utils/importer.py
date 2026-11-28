@@ -1341,6 +1341,8 @@ def hf_select_quant_linear(
         pack: Optional[bool] = True,
         device_map: Optional[Union[str, dict]] = None,
         backend: Optional[Union[str, BACKEND]] = None,
+        in_features: Optional[int] = None,
+        out_features: Optional[int] = None,
 ) -> Type[BaseQuantLinear]:
     # convert hf string backend to backend.enum
     backend = normalize_backend(backend, quant_method=METHOD.GPTQ)
@@ -1365,6 +1367,8 @@ def hf_select_quant_linear(
         pack_dtype=torch.int32,
         adapter=None,
         cpu_offload=auto_cpu_offload(backend, device_map),
+        in_features=in_features,
+        out_features=out_features,
     )
 
 # public/stable api exposed to transformer/optimum
@@ -1381,6 +1385,8 @@ def hf_select_quant_linear_v2(
         pack: Optional[bool] = True,
         device_map: Optional[Union[str, dict]] = None,
         backend: Optional[Union[str, BACKEND]] = None,
+        in_features: Optional[int] = None,
+        out_features: Optional[int] = None,
 ) -> Type[BaseQuantLinear]:
     # convert hf string backend to backend.enum
     backend = normalize_backend(backend, quant_method=quant_method)
@@ -1447,6 +1453,8 @@ def hf_select_quant_linear_v2(
         dtype=normalized_dtype,
         adapter=None,
         cpu_offload=auto_cpu_offload(backend, device_map),
+        in_features=in_features,
+        out_features=out_features,
     )
 
 
@@ -1536,6 +1544,8 @@ def select_quant_linear(
         adapter: Optional[Adapter] = None,
         is_sharded: bool = False,
         cpu_offload: bool = False,
+        in_features: Optional[int] = None,
+        out_features: Optional[int] = None,
 ) -> Union[Type[BaseQuantLinear], List[Type[BaseQuantLinear]]]:
     if isinstance(format, str):
         format = FORMAT(format.lower())
@@ -1699,6 +1709,8 @@ def select_quant_linear(
                         dynamic=None,
                         trainable=trainable,
                         adapter=adapter,
+                        in_features=in_features,
+                        out_features=out_features,
                     )
                     if validated:
                         break
@@ -1713,6 +1725,8 @@ def select_quant_linear(
                     dynamic=dynamic,
                     trainable=trainable,
                     adapter=adapter,
+                    in_features=in_features,
+                    out_features=out_features,
                 )
             if not validated:
                 last_err = contract_err
@@ -1776,6 +1790,8 @@ def select_quant_linear(
                     dynamic=dynamic,
                     trainable=trainable,
                     adapter=adapter,
+                    in_features=in_features,
+                    out_features=out_features,
                 )
                 if portable_ok:
                     log.info(
@@ -1827,6 +1843,8 @@ def select_quant_linear(
         dynamic=gate_dynamic,
         trainable=trainable,
         adapter=adapter,
+        in_features=in_features,
+        out_features=out_features,
     )
 
     log.info(f"{'Packing ' if pack else ''}Kernel: selected: `{qlinear.__name__}`")
