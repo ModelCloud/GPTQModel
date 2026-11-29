@@ -408,7 +408,11 @@ always-run registry contract covers every registered alias and method case.
 norm into a single scaling group. The merged group divides that norm once and
 multiplies every quantized consumer (all routed experts plus `shared_experts`,
 or both parallel branches) and every declared `_scale_consumers` entry (router,
-`shared_expert_gate`, `g_proj`, `output_gate`) by the same scale. The merged
+`shared_expert_gate`, `g_proj`, `output_gate`) by the same scale. An expert
+family the tree keeps dense under the `:moe` root (GLM-5.3's
+`shared_experts: ("gate_proj:!", "up_proj:!", "down_proj:!")`) still reads the
+MoE input, so its declared non-quantized gate/up leaves are scale consumers of
+that group too. The merged
 group re-inspects a common parent when every consumer shares one, so the scale
 search still scores the combined block. If the retained inspection boundary
 cannot cover the complete group, the search-safety checks above reject it.
@@ -524,6 +528,7 @@ flowchart TD
 | `Cohere2-MoE` shared experts | undeclared, unscaled (0.01) | declared and merged into the routed group |
 | `olmoe` `q_norm`/`k_norm` | full-width norms picked as `prev_op` (0.29) | group index `0` keeps them inside the q/k/v block |
 | `laguna` `g_proj` | omitted consumer (0.006) | declared `:!` sibling; collected as a scale consumer |
+| `glm5_next` dense `shared_experts` | `:!` gate/up read the folded MoE input uncompensated (0.023) | non-quantized gate/up leaves under the `:moe` root are scale consumers |
 
 ## Remote-code family trees
 

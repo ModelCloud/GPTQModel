@@ -7784,6 +7784,13 @@ class BaseQModel(nn.Module):
             non-quantized run. A router is always a direct child of the MoE block
             with a 2-D ``weight`` of the block-input width; taking it from the
             module hierarchy keeps the rule structural instead of name-based.
+
+            Every expert family under the root reads that input through its
+            gate/up projections. A family kept dense (GLM-5.3's
+            ``shared_experts`` declared ``gate_proj:!``/``up_proj:!``) is not a
+            fold target, so its declared non-quantized gate/up leaves are
+            consumers too; without them the folded norm scale changes the
+            dense branch's output.
             """
 
             moe_root = _block_moe_root(block)
@@ -7792,11 +7799,27 @@ class BaseQModel(nn.Module):
             root_module, _ = get_module_by_name_prefix(module, moe_root)
             if root_module is None:
                 return []
+            readers = [
+                (f"{moe_root}.{child_name}", child)
+                for child_name, child in root_module.named_children()
+            ]
+            no_scale_consumers = set(self.get_awq_no_scale_consumer_modules())
+            for child_name, child in root_module.named_modules():
+                child_path = f"{moe_root}.{child_name}"
+                spec = plan.find(child_path) if child_name else None
+                if (
+                    spec is not None
+                    and not spec.quantize
+                    and {"gate", "up"} & set(spec.roles)
+                    and child_path not in no_scale_consumers
+                ):
+                    readers.append((child_path, child))
             consumers = []
-            for child_name, child in root_module.named_children():
+            for child_path, child in readers:
                 if any(child is excluded_module for excluded_module in excluded):
                     continue
-                child_path = f"{moe_root}.{child_name}"
+                if child_path in consumers:
+                    continue
                 spec = plan.find(child_path)
                 if spec is not None and spec.quantize:
                     continue
