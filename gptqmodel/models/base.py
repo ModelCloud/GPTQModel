@@ -208,6 +208,18 @@ if TYPE_CHECKING:
     from ..looper.named_module import NamedModule
 
 
+# Files a checkpoint uses to declare a processor. A checkpoint written before
+# #6236 (or a text-only fine-tune that ships only tokenizer files) has none of
+# them, so `require_load_processor` must not turn a missing processor into a
+# hard load failure for those directories (#6295).
+PROCESSOR_METADATA_FILES = (
+    "processor_config.json",
+    "preprocessor_config.json",
+    "video_preprocessor_config.json",
+    "audio_preprocessor_config.json",
+)
+
+
 # Processor steps whose quantization GEMMs must run on rocBLAS to be
 # reproducible across processes (issues #4075, #4092, #4123, #4460).
 #
@@ -1862,20 +1874,7 @@ class BaseQModel(nn.Module):
         self.quant_log = []
 
         self._processor_load_kwargs = get_config_selection_kwargs(processor_load_kwargs or {})
-        if self.require_load_processor:
-            loader = type(self).loader
-            if isinstance(loader, LocalModelLoader) and loader.processor_class is not None:
-                self.processor = loader.load_processor(
-                    model_local_path,
-                    config=self.model.config,
-                    tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
-                    **self._processor_load_kwargs,
-                )
-            else:
-                self.processor = AutoProcessor.from_pretrained(
-                    model_local_path, trust_remote_code=self.trust_remote_code,
-                    **self._processor_load_kwargs,
-                )
+        self.processor = self._resolve_processor(model_local_path)
 
         # apply patching of broken trust_remote_code models here
         if self.require_monkeypatch:
@@ -5391,6 +5390,70 @@ class BaseQModel(nn.Module):
 
     def before_model_load(self, model_local_path: str, load_quantized_model: bool):
         pass
+
+    def _resolve_processor(self, model_local_path: str):
+        """Load the declared processor, degrading only when none is declared.
+
+        A checkpoint written before #6236, or a text-only fine-tune that ships
+        only tokenizer files, has no processor metadata. Loading such a
+        directory must not fail the whole model: text generation does not need
+        a processor. A directory that *does* declare a processor keeps failing
+        loudly, because there the error is a real defect or a version
+        mismatch.
+        """
+
+        if not self.require_load_processor:
+            return None
+        try:
+            return self._load_required_processor(model_local_path)
+        except (OSError, ValueError) as exc:
+            if self._checkpoint_declares_processor(model_local_path):
+                raise
+            log.warn(
+                f"Model: `{model_local_path}` ships no processor metadata "
+                f"({', '.join(PROCESSOR_METADATA_FILES)}); loading it without a processor. "
+                f"Multimodal image/audio input is unavailable for this checkpoint. ({exc})"
+            )
+            return None
+
+    def _load_required_processor(self, model_local_path: str):
+        """Load the processor this definition declares as required."""
+
+        loader = type(self).loader
+        if isinstance(loader, LocalModelLoader) and loader.processor_class is not None:
+            return loader.load_processor(
+                model_local_path,
+                config=self.model.config,
+                tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
+                **self._processor_load_kwargs,
+            )
+        return AutoProcessor.from_pretrained(
+            model_local_path, trust_remote_code=self.trust_remote_code,
+            **self._processor_load_kwargs,
+        )
+
+    def _checkpoint_declares_processor(self, model_local_path: str) -> bool:
+        """Whether the checkpoint ships any processor metadata file.
+
+        The processor is loaded from the checkpoint root plus the caller's
+        ``subfolder``, so the same directory has to be inspected here; a
+        subfolder checkpoint keeps its metadata one level down.
+
+        Unknown locations answer ``True`` so the caller keeps the failure
+        visible: only a local directory that provably has no processor
+        metadata may degrade to a processor-free load.
+        """
+
+        if not isinstance(model_local_path, str):
+            return True
+        subfolder = (self._processor_load_kwargs or {}).get("subfolder")
+        directory = resolve_checkpoint_subfolder(model_local_path, subfolder) if subfolder else model_local_path
+        if not os.path.isdir(directory):
+            return True
+        return any(
+            os.path.isfile(os.path.join(directory, name))
+            for name in PROCESSOR_METADATA_FILES
+        )
 
     def after_model_load(self, model, load_quantized_model):
         return model
