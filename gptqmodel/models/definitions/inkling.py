@@ -82,7 +82,6 @@ class InklingMMQModel(BaseQModel):
         core_model = self.model.model
         language_model = core_model.language_model
         self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.embed_norm, self.quantize_config.device)
         self.shell_module_materialize(core_model.vision_tower, self.quantize_config.device)
         self.shell_module_materialize(core_model.audio_tower, self.quantize_config.device)
 
@@ -93,11 +92,6 @@ class InklingMMQModel(BaseQModel):
             offload_to_disk(
                 model=language_model,
                 module=language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.embed_norm,
                 disk_path=self.quantize_config.offload_to_disk_path,
             )
             offload_to_disk(
@@ -113,7 +107,6 @@ class InklingMMQModel(BaseQModel):
             return
 
         language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.embed_norm = move_to(language_model.embed_norm, device=CPU)
         core_model.vision_tower = move_to(core_model.vision_tower, device=CPU)
         core_model.audio_tower = move_to(core_model.audio_tower, device=CPU)
 
