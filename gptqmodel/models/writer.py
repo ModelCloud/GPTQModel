@@ -69,6 +69,7 @@ from ..utils.hf import (
 )
 from ..utils.logger import setup_logger
 from ..utils.model import (
+    MODALITY,
     OffloadTensorRef,
     TensorSource,
     _atomic_shard_path,
@@ -472,6 +473,61 @@ def _gptq_block_name_to_quantize(
     return candidates[0] if len(candidates) == 1 else None
 
 
+def _definition_remote_code_export(
+        payload: Optional[Dict[str, Any]],
+) -> tuple[bool, bool]:
+    """Return whether a package definition owns ``payload`` and keeps remote metadata.
+
+    ``local_model_loader_for_config`` is the loader's own definition-selection
+    predicate: when it returns a loader, checkpoint ``auto_map`` and checkpoint
+    Python cannot replace the package implementation. A text definition's
+    export therefore carries no checkpoint Python. Multimodal/processor-bearing
+    ports keep the released metadata so their config and processor stay
+    self-describing outside GPT-QModel (issue #6134).
+    """
+
+    if not isinstance(payload, dict):
+        return False, False
+
+    from .auto import MODEL_MAP_CASEFOLD
+    from .local import local_model_loader_for_config
+
+    if local_model_loader_for_config(payload) is None:
+        return False, False
+
+    definition = MODEL_MAP_CASEFOLD.get(str(payload.get("model_type") or "").lower())
+    if definition is None:
+        return True, False
+
+    modalities = tuple(getattr(definition, "modality", None) or ())
+    self_describing = bool(getattr(definition, "require_load_processor", False)) or any(
+        modality != MODALITY.TEXT for modality in modalities
+    )
+    return True, self_describing
+
+
+def _remote_code_export_preserved(
+        model_type: Optional[str],
+        payload: Optional[Dict[str, Any]],
+        *,
+        trust_remote_code: bool,
+) -> bool:
+    """Whether a saved checkpoint must carry its source ``auto_map`` and `.py` files.
+
+    Installed Transformers keeps the historical trust-controlled behavior. For
+    any other type, a definition-owned config is native to GPT-QModel, so
+    checkpoint Python is never needed; only a multimodal/processor-bearing port
+    keeps its released metadata. A type with no package definition still needs
+    checkpoint Python under explicit trust.
+    """
+
+    if is_transformers_native_config_type(model_type):
+        return bool(trust_remote_code)
+
+    definition_owned, self_describing = _definition_remote_code_export(payload)
+    return self_describing or (not definition_owned and bool(trust_remote_code))
+
+
 def _preserve_remote_code_config(
         saved_config: Dict[str, Any],
         source_config: Optional[Dict[str, Any]],
@@ -483,9 +539,11 @@ def _preserve_remote_code_config(
 
     A natively registered model type loads from installed Transformers, so an
     inherited ``auto_map`` would point at checkpoint Python that the writer does
-    not copy. A package-owned port may serve a type Transformers does not
-    register; its export must keep the released ``auto_map`` and architecture
-    name (the runtime class can be an internal subclass such as MiniCPMO26).
+    not copy. A definition-owned text type is native to GPT-QModel for the same
+    reason. A package-owned multimodal/processor-bearing port may serve a type
+    Transformers does not register; its export must keep the released
+    ``auto_map`` and architecture name (the runtime class can be an internal
+    subclass such as MiniCPMO26).
 
     Returns whether checkpoint Python must be copied for this export.
     """
@@ -494,7 +552,11 @@ def _preserve_remote_code_config(
     if saved_model_type is None and source_config is not None:
         saved_model_type = source_config.get("model_type")
     native_config_type = is_transformers_native_config_type(saved_model_type)
-    preserve_remote_code = bool(trust_remote_code) or not native_config_type
+    preserve_remote_code = _remote_code_export_preserved(
+        saved_model_type,
+        source_config if source_config is not None else saved_config,
+        trust_remote_code=trust_remote_code,
+    )
 
     if preserve_remote_code:
         if source_config is not None:
@@ -521,7 +583,7 @@ def _save_model_configs_without_weights(
         save_dir: str,
         source_model_dir: Optional[str] = None,
         trust_remote_code: bool = False,
-) -> None:
+) -> bool:
     """Serialize HF model metadata without invoking weight-file cleanup.
 
     ``PreTrainedModel.save_pretrained(state_dict={})`` is not a config-only
@@ -600,6 +662,8 @@ def _save_model_configs_without_weights(
     generation_config = getattr(model, "generation_config", None)
     if callable(can_generate) and can_generate() and generation_config is not None:
         _save_generation_config(generation_config, save_dir)
+
+    return preserve_remote_code
 
 
 def _save_generation_config(generation_config, save_dir: str) -> None:
@@ -1006,7 +1070,12 @@ def _save_module_replacement_safetensors(
     return rewritten_files, tensor_to_filename, total_size_bytes, removed_tensor_names
 
 
-def _copy_missing_checkpoint_files(source_dir: str, save_dir: str) -> List[str]:
+def _copy_missing_checkpoint_files(
+        source_dir: str,
+        save_dir: str,
+        *,
+        include_python: bool = True,
+) -> List[str]:
     source_root = os.path.realpath(source_dir)
     save_root = os.path.realpath(save_dir)
     if source_root == save_root:
@@ -1019,6 +1088,8 @@ def _copy_missing_checkpoint_files(source_dir: str, save_dir: str) -> List[str]:
         relative_root = os.path.relpath(root, source_root)
         target_root = save_root if relative_root == "." else os.path.join(save_root, relative_root)
         for filename in sorted(filenames):
+            if not include_python and filename.endswith(".py"):
+                continue
             target_path = os.path.join(target_root, filename)
             if os.path.exists(target_path):
                 continue
@@ -2293,8 +2364,27 @@ def ModelWriter(cls):
         if checkpoint_source is None or not hasattr(checkpoint_source, "_weight_map") or not hasattr(checkpoint_source, "model_local_path"):
             raise ValueError("Module replacement save requires a LazyTurtle checkpoint source.")
 
+        source_model_dir = getattr(checkpoint_source, "model_local_path", None)
+        source_config = None
+        if source_model_dir is not None:
+            source_config_path = os.path.join(source_model_dir, "config.json")
+            if os.path.isfile(source_config_path):
+                with open(source_config_path, "r", encoding="utf-8") as handle:
+                    source_config = json.load(handle)
+                if not isinstance(source_config, dict):
+                    raise ValueError("Model config.json must contain a JSON object.")
+        preserve_remote_code = _remote_code_export_preserved(
+            getattr(getattr(self.model, "config", None), "model_type", None),
+            source_config,
+            trust_remote_code=bool(getattr(self, "trust_remote_code", False)),
+        )
+
         os.makedirs(save_dir, exist_ok=True)
-        _copy_missing_checkpoint_files(checkpoint_source.model_local_path, save_dir)
+        _copy_missing_checkpoint_files(
+            checkpoint_source.model_local_path,
+            save_dir,
+            include_python=preserve_remote_code,
+        )
 
         quantizers = [f"{META_QUANTIZER_GPTQMODEL}:{__version__}"]
         if meta_quantizer:
@@ -2345,17 +2435,8 @@ def ModelWriter(cls):
         runtime_config = getattr(self.model, "config", None)
         if runtime_config is not None and hasattr(runtime_config, "tie_word_embeddings"):
             model_config["tie_word_embeddings"] = bool(runtime_config.tie_word_embeddings)
-        source_model_dir = getattr(checkpoint_source, "model_local_path", None)
-        source_config = None
-        if source_model_dir is not None:
-            source_config_path = os.path.join(source_model_dir, "config.json")
-            if os.path.isfile(source_config_path):
-                with open(source_config_path, "r", encoding="utf-8") as handle:
-                    source_config = json.load(handle)
-                if not isinstance(source_config, dict):
-                    raise ValueError("Model config.json must contain a JSON object.")
-        # `_copy_missing_checkpoint_files` already copied the source checkpoint
-        # `.py` files as data, so a ported type can keep its `auto_map`.
+        # `_copy_missing_checkpoint_files` copied the source checkpoint `.py`
+        # files only when the export keeps remote-code metadata.
         _preserve_remote_code_config(
             model_config,
             source_config,
@@ -2365,7 +2446,7 @@ def ModelWriter(cls):
         with open(config_path, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(model_config, indent=2) + "\n")
 
-        if self.trust_remote_code:
+        if preserve_remote_code:
             copy_py_files(save_dir, model_id_or_path=self.model_local_path)
         if self.tokenizer:
             self.tokenizer.save_pretrained(save_dir)
@@ -2689,6 +2770,7 @@ def ModelWriter(cls):
         generation_config = getattr(model_for_save, "generation_config", None)
         removed_config_attention_attrs: Dict[str, Any] = {}
         removed_generation_attention_attrs: Dict[str, Any] = {}
+        preserve_remote_code = False
 
         try:
             removed_config_attention_attrs = strip_attention_impl_fields(model_for_save.config)
@@ -2699,7 +2781,7 @@ def ModelWriter(cls):
             # an empty state_dict deletes resumable shards in recent
             # Transformers releases because they are absent from the supplied
             # (empty) checkpoint.
-            _save_model_configs_without_weights(
+            preserve_remote_code = _save_model_configs_without_weights(
                 model_for_save,
                 save_dir,
                 self.model_local_path,
@@ -2934,8 +3016,10 @@ def ModelWriter(cls):
             log.info(f"Quantized model size: {total_size_mb:.2f}MB, {total_size_gb:.2f}GB")
             log.info(f"Size difference: {size_diff_mb:.2f}MB, {size_diff_gb:.2f}GB - {percent_diff:.2f}%")
 
-        # need to copy .py files for model/tokenizers not yet merged to HF transformers
-        if self.trust_remote_code:
+        # Copy .py files only when the export actually keeps remote-code
+        # metadata: a definition-owned config loads from package code, and its
+        # source `auto_map` was dropped above.
+        if preserve_remote_code:
             copy_py_files(save_dir, model_id_or_path=self.model_local_path)
 
         if self.tokenizer:
