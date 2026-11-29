@@ -2808,6 +2808,8 @@ def ModelLoader(cls):
             runtime: Optional[RuntimeConfig] = None,
             **model_init_kwargs,
     ):
+        if hasattr(quantize_config, "solver"):
+            raise ValueError("Pass solver/format configuration to model.quantize(config=...), not from_pretrained()")
         checkpoint_selection = model_init_kwargs.pop(
             INTERNAL_CHECKPOINT_SELECTION_KWARG, None
         )
@@ -3502,7 +3504,15 @@ def ModelLoader(cls):
         # guards above still apply -- this path builds the model through
         # transformers like any other, so the same version and
         # trust_remote_code rules hold.
+        from .solver_format_checkpoint import load_checkpoint, read_manifest
         from .tt_blockfloat_loader import is_tt_blockfloat_checkpoint
+
+        if read_manifest(checkpoint_dir).get("quant_method") == "solver_format":
+            if (requested_device_map is not None
+                    or (requested_device is not None and str(requested_device) != "cpu")
+                    or backend != BACKEND.AUTO or fuse or adapter is not None or max_memory is not None):
+                raise ValueError("Solver/format checkpoints currently require CPU, AUTO backend, and no fusion/adapter")
+            return load_checkpoint(cls, checkpoint_dir, dtype=dtype)
 
         if is_tt_blockfloat_checkpoint(checkpoint_dir):
             if requested_device_map is not None or (

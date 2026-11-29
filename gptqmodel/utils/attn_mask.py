@@ -167,6 +167,16 @@ def calibration_row_keep(input_ids, attention_mask=None) -> tuple[torch.Tensor, 
     return ids, keep
 
 
+def tokenizer_bos_token_id(tokenizer) -> int | None:
+    """Return the tokenizer's BOS id, or ``None`` when it defines none."""
+
+    for candidate in (tokenizer, getattr(tokenizer, "tokenizer", None)):
+        bos = getattr(candidate, "bos_token_id", None)
+        if isinstance(bos, int) and not isinstance(bos, bool):
+            return bos
+    return None
+
+
 def bos_token_positions(
     input_ids,
     attention_mask=None,
