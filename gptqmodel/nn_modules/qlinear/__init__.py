@@ -1074,40 +1074,31 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
                              dtype=dtype, dynamic=dynamic, device=device, trainable=trainable, adapter=adapter)
 
     @classmethod
-    # internal method and should not be overriden
+    @lru_cache(maxsize=None)
     def verify_supports_params(cls):
+        """Raise unless ``cls`` declares every ``SUPPORTS_*`` a template base leaves ``None``.
+
+        The templates are ``BaseQuantLinear`` and, for grouped kernels,
+        ``GroupedQuantLinear``; ``None`` there means "every concrete kernel
+        must declare this in its own class body". Declarations are class
+        constants, so a class that passes is verified once.
         """
-        Validate that SUPPORTS parameters are not None or empty lists, raising an exception if the validation fails.
-        """
-        base_supports_variables = [
-            (name, value) for name, value in BaseQuantLinear.__dict__.items()
-            if name.startswith("SUPPORTS") and not callable(value) and value is None
-        ]
-        child_supports_variables = [
-            (name, value) for name, value in cls.__dict__.items()
+        declared = {
+            name: value for name, value in vars(cls).items()
             if name.startswith("SUPPORTS") and not callable(value)
-        ]
-
-        base_supports_variables.sort(key=lambda x: x[0])
-        child_supports_variables.sort(key=lambda x: x[0])
-
-        base_variable_names = {name for name, value in base_supports_variables}
-        child_variable_names = {name for name, value in child_supports_variables}
-
-        missing_variables = base_variable_names - child_variable_names
-
-        if missing_variables:
-            raise ValueError(
-                f"{cls.__name__} these SUPPORTS variables are not overridden: {', '.join(sorted(missing_variables))}")
-
-        for name, value in child_supports_variables:
-            if not name.startswith("SUPPORTS") or callable(value):
+        }
+        for template, label in ((BaseQuantLinear, "SUPPORTS"), (GroupedQuantLinear, "grouped SUPPORTS")):
+            if not issubclass(cls, template):
                 continue
-            if value is None:
-                raise ValueError(f"{cls.__name__}.{name} cannot be None.")
-
-            # if isinstance(value, list) and not value:
-            #     raise ValueError(f"{cls.__name__}.{name} cannot be an empty list.")
+            missing = sorted(
+                name for name, value in vars(template).items()
+                if name.startswith("SUPPORTS") and value is None and name not in declared
+            )
+            if missing:
+                raise ValueError(f"{cls.__name__} these {label} variables are not overridden: {', '.join(missing)}")
+            none_declared = sorted(name for name, value in declared.items() if value is None)
+            if none_declared:
+                raise ValueError(f"{cls.__name__}.{none_declared[0]} cannot be None.")
 
     @classmethod
     def supports_dtype(cls, dtype: Optional[t.dtype]) -> bool:
@@ -1399,33 +1390,6 @@ class GroupedQuantLinear(BaseQuantLinear):
     SUPPORTS_DESC_ACT: List[bool] = None
     SUPPORTS_SYM: List[bool] = None
 
-    @classmethod
-    def verify_supports_params(cls):
-        super().verify_supports_params()
-
-        grouped_supports_variables = [
-            (name, value) for name, value in GroupedQuantLinear.__dict__.items()
-            if name.startswith("SUPPORTS") and not callable(value) and value is None
-        ]
-        child_supports_variables = [
-            (name, value) for name, value in cls.__dict__.items()
-            if name.startswith("SUPPORTS") and not callable(value)
-        ]
-
-        grouped_variable_names = {name for name, _ in grouped_supports_variables}
-        child_variable_names = {name for name, _ in child_supports_variables}
-        missing_variables = grouped_variable_names - child_variable_names
-
-        if missing_variables:
-            raise ValueError(
-                f"{cls.__name__} these grouped SUPPORTS variables are not overridden: "
-                f"{', '.join(sorted(missing_variables))}"
-            )
-
-        for name, value in child_supports_variables:
-            if name in grouped_variable_names and value is None:
-                raise ValueError(f"{cls.__name__}.{name} cannot be None.")
-
     def __init__(self,
                  bits: int,
                  group_size: int,
@@ -1507,29 +1471,17 @@ class GroupedQuantLinear(BaseQuantLinear):
             return False, NotImplementedError(err)
 
         if dynamic is not None:
-            dynamic_group_size = {}
-            for pattern, pattern_dict in dynamic.items():
-                dynamic_group_size[pattern] = pattern_dict.get("group_size", group_size)
-            for layer, layer_group_size in dynamic_group_size.items():
-                if layer_group_size not in cls.SUPPORTS_GROUP_SIZE:
-                    err = f"{cls} only supports `{cls.SUPPORTS_GROUP_SIZE}` group_size: actual group_size = `{layer_group_size}` for layer `{layer}`"
-                    return False, NotImplementedError(err)
-
-            dynamic_sym = {}
-            for pattern, pattern_dict in dynamic.items():
-                dynamic_sym[pattern] = pattern_dict.get("sym", sym)
-            for layer, layer_sym in dynamic_sym.items():
-                if layer_sym not in cls.SUPPORTS_SYM:
-                    err = f"{cls} only supports sym `{cls.SUPPORTS_SYM}`: actual sym = `{layer_sym}` for layer `{layer}`"
-                    return False, NotImplementedError(err)
-
-            dynamic_desc_act = {}
-            for pattern, pattern_dict in dynamic.items():
-                dynamic_desc_act[pattern] = pattern_dict.get("desc_act", desc_act)
-            for layer, layer_desc_act in dynamic_desc_act.items():
-                if layer_desc_act not in cls.SUPPORTS_DESC_ACT:
-                    err = f"{cls} only supports desc_act `{cls.SUPPORTS_DESC_ACT}`: actual desc_act = `{layer_desc_act}` for layer `{layer}`"
-                    return False, NotImplementedError(err)
+            for field, supported, default in (
+                    ("group_size", cls.SUPPORTS_GROUP_SIZE, group_size),
+                    ("sym", cls.SUPPORTS_SYM, sym),
+                    ("desc_act", cls.SUPPORTS_DESC_ACT, desc_act),
+            ):
+                for layer, rule in dynamic.items():
+                    value = rule.get(field, default)
+                    if value not in supported:
+                        what = f"`{supported}` {field}" if field == "group_size" else f"{field} `{supported}`"
+                        err = f"{cls} only supports {what}: actual {field} = `{value}` for layer `{layer}`"
+                        return False, NotImplementedError(err)
 
         if in_features is not None:
             validate = in_features % group_size == 0 or cls.SUPPORTS_AUTO_PADDING

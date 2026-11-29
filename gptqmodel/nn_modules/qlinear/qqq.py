@@ -421,6 +421,7 @@ class QQQLinear(GroupedQuantLinear):
 
     @classmethod
     def validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
+        # The shape gate raises, and runs before the runtime probe.
         in_features = args.get("in_features")
         out_features = args.get("out_features")
         if in_features and out_features and not any(
@@ -429,18 +430,7 @@ class QQQLinear(GroupedQuantLinear):
         ):
             raise ValueError(f"{cls} not supported `infeatures`: {in_features} and `outfeatures`: {out_features}.")
 
-        # ``_validate`` alone never consults ``validate_once``, so without this
-        # check AUTO selected QQQLinear on any host even when the Marlin-derived
-        # JIT extension could not be built.  On ROCm that is the steady state:
-        # ``qqq_gemm.cu`` relies on CUDA-only inline PTX, which hipify cannot
-        # translate, so the extension fails to build for gfx1201 and the first
-        # forward raises instead of the selector picking ``QQQTorchLinear``.
-        # Check the runtime here so the portable kernel is chosen up front.
-        ok_once, error_once = cls.cached_validate_once()
-        if not ok_once:
-            return False, error_once
-
-        return cls._validate(**args)
+        return super().validate(**args)
 
     @classmethod
     def validate_device(cls, device: DEVICE | torch.device):

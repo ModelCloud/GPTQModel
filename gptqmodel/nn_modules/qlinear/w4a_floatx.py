@@ -135,6 +135,9 @@ class W4AFP8Linear(PackableQuantLinear):
 
     @classmethod
     def validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
+        # Unlike BaseQuantLinear.validate, the Triton probe in
+        # cached_validate_once() runs last, and only once a CUDA device passed
+        # the checks below. Kept as-is; changing it is a selection change.
         ok, err = cls._validate(**args)
         if not ok:
             return ok, err

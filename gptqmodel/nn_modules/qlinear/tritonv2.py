@@ -126,6 +126,9 @@ class TritonV2Linear(TorchLinear):
 
     @classmethod
     def validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
+        # Unlike BaseQuantLinear.validate, this never consults
+        # cached_validate_once(), so the Triton probe above does not gate
+        # selection. Kept as-is; changing it is a selection change.
         device = args.get('device')
 
         # xpu requires extra runtime checks to see if triton actually works

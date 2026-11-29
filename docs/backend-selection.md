@@ -260,6 +260,47 @@ AUTO but remains reachable through `get_kernel_for_backend()` and, when the
 class declares `PORTABLE_FALLBACK` (or `PORTABLE_CPU_FALLBACK`), through the
 portable fallback for a supported device family.
 
+## Kernel validation
+
+Selection, construction and fusion all ask a kernel class `cls.validate(...)`
+whether it serves a layer contract. `BaseQuantLinear.validate` is the one
+orchestrator: it runs the cached runtime probe (`cached_validate_once()`), then
+`cls._validate(**contract)`. A kernel adds its own checks in a `_validate`
+override that calls `super()._validate(**kwargs)` first, so the shared checks
+always run before the kernel-specific ones.
+
+```mermaid
+flowchart TD
+    A["select_quant_linear / constructor / fusion"] --> B["BaseQuantLinear.validate"]
+    B --> C["cached_validate_once()<br/>runtime probe, cached per class"]
+    C -- "probe fails" --> X["False, probe error"]
+    C -- "ok" --> D["BaseQuantLinear._validate<br/>verify_supports_params once per class,<br/>adapter, pack_dtype, dtype, platform,<br/>device, training, bits, dynamic bits, shape"]
+    D --> E["GroupedQuantLinear._validate<br/>group_size, sym, desc_act,<br/>one loop over dynamic rules"]
+    E --> F["kernel _validate override<br/>Machete, Swordfish, AwqGEMVTriton, ..."]
+    D -- "unsupported" --> Y["False, NotImplementedError"]
+    E -- "unsupported" --> Y
+    F -- "unsupported" --> Y
+    F -- "ok" --> Z["True, None"]
+    classDef failure fill:#ffe0e0,stroke:#b00,color:#600
+    class X,Y failure
+```
+
+`verify_supports_params` raises `ValueError` when a class does not declare a
+`SUPPORTS_*` value that its template leaves `None` (`BaseQuantLinear`, plus
+`GroupedQuantLinear` for grouped kernels). A failing class is checked again on
+every call.
+
+A few kernels keep a `validate` override because a check must run before the
+probe or the probe runs differently:
+
+| Kernel | Before `BaseQuantLinear.validate` |
+| --- | --- |
+| `QQQLinear` (and subclasses) | raises `ValueError` for an unsupported in/out shape |
+| `AwqGEMVLinear`, `AwqGEMVTritonLinear`, `AwqGEMVTorchLinear` | resolves `group_size=-1` to `in_features` and rejects non-native groups |
+| `AwqGemvMlxQuantLinear` | calls `BaseQuantLinear.validate` directly, skipping the GEMV gate |
+| `TritonV2Linear` | XPU check, then `_validate`; the Triton probe is not consulted |
+| `W4AFP8Linear`, `W4ANVFP4Linear` | `_validate`, ROCm/CUDA/capability checks, then the probe last |
+
 ## Failure and compatibility contract
 
 ```mermaid
