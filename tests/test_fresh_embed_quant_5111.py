@@ -11,16 +11,23 @@ unusable model. Both paths are now refused before calibration; requantize on a
 loaded quantized checkpoint (including a tied one) keeps working (#3050/#5124).
 """
 
+import json
+
+import pcre
 import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from torch import nn
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import GPTQModel, QuantizeEmbed
+from gptqmodel import BACKEND, GPTQModel, QuantizeEmbed
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
-from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
+from gptqmodel.quantization.config import (
+    CalibrationConfig,
+    GPTQConfig,
+    QuantizeEmbedConfig,
+)
 from gptqmodel.utils.tied_weights import lm_head_quantization_is_tied
 
 
@@ -165,6 +172,85 @@ def test_fresh_output_on_untied_model_still_quantizes_and_forwards(tiny_untied_d
 
     with torch.inference_mode():
         out = model.model(input_ids=torch.tensor([[4, 5, 6, 7]]))
+    assert out.logits.shape == (1, 4, 128)
+    assert torch.isfinite(out.logits).all()
+
+
+@pytest.mark.parametrize(
+    "embed_only",
+    [True, False],
+    ids=["head_only", "decoder_and_head"],
+)
+def test_fresh_output_save_reloads_with_matching_metadata(
+    tiny_untied_dir, tmp_path, embed_only
+):
+    """The saved config must describe the tensors the fresh OUTPUT run packed.
+
+    #6219: `embed_only=True` left the decoder dense but kept the global
+    4-bit config with no exclusions, so `GPTQModel.load` demanded qweights the
+    checkpoint never wrote. With `embed_only=False` the head was packed but
+    the config still said `lm_head: false`, which makes vLLM build a dense
+    head for the packed tensors.
+    """
+
+    model = _load(tiny_untied_dir)
+    model.quantize(
+        CalibrationConfig(dataset=_texts(), batch_size=2),
+        embed_quant_config=QuantizeEmbedConfig(
+            embed_quant_mode=QuantizeEmbed.OUTPUT,
+            embed_only=embed_only,
+        ),
+    )
+    checkpoint = tmp_path / ("head_only" if embed_only else "decoder_and_head")
+    model.save(str(checkpoint))
+
+    # The round trip is the user-visible contract; run it before asserting the
+    # metadata so the head-only case reports the missing qweights it used to.
+    reloaded = GPTQModel.load(
+        str(checkpoint),
+        device="cpu",
+        dtype=torch.float16,
+        backend=BACKEND.TORCH,
+    )
+
+    saved_config = json.loads((checkpoint / "quantize_config.json").read_text())
+    embedded_config = json.loads(
+        (checkpoint / "config.json").read_text()
+    )["quantization_config"]
+    for saved in (saved_config, embedded_config):
+        assert saved["lm_head"] is True
+        assert saved["dynamic"]["lm_head"]["bits"] == 8
+        exclusions = [
+            pattern
+            for pattern in saved["dynamic"]
+            if pattern.startswith("-:")
+        ]
+        if embed_only:
+            assert exclusions
+            assert any(
+                pcre.compile(pattern[2:]).match(
+                    "model.layers.0.self_attn.q_proj"
+                )
+                for pattern in exclusions
+            )
+            # The exclusion must not swallow the packed head.
+            assert not any(
+                pcre.compile(pattern[2:]).match("lm_head")
+                for pattern in exclusions
+            )
+        else:
+            assert exclusions == []
+
+    assert isinstance(reloaded.get_output_embeddings(), BaseQuantLinear)
+    q_proj = reloaded.model.model.layers[0].self_attn.q_proj
+    if embed_only:
+        assert isinstance(q_proj, nn.Linear)
+        assert not isinstance(q_proj, BaseQuantLinear)
+    else:
+        assert isinstance(q_proj, BaseQuantLinear)
+
+    with torch.inference_mode():
+        out = reloaded.model(input_ids=torch.tensor([[4, 5, 6, 7]]))
     assert out.logits.shape == (1, 4, 128)
     assert torch.isfinite(out.logits).all()
 
