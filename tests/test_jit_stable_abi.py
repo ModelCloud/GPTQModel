@@ -347,13 +347,15 @@ def test_stable_abi_sources_avoid_unstable_tensor_methods():
         "at::native::": re.compile(r"\bat::native::"),
         ".options()": re.compile(r"\.options\(\)"),
         ".nbytes()": re.compile(r"\.nbytes\(\)"),
-        # No lookbehind here: the stable ``Tensor`` exposes
-        # ``mutable_data_ptr<T>()`` / ``const_data_ptr<T>()`` but not the
-        # templated ``data_ptr<T>()``, and the call always follows an
-        # identifier (``tensor.data_ptr<float>()``). An earlier
-        # ``(?<![A-Za-z0-9_])`` guard made the pattern unmatchable.
+        # No lookbehind on either typed accessor: the stable ``Tensor``
+        # exposes ``mutable_data_ptr<T>()`` / ``const_data_ptr<T>()`` and
+        # ``at::item`` but not the templated ``data_ptr<T>()`` /
+        # ``item<T>()``, and a call always follows an identifier
+        # (``tensor.data_ptr<float>()``, ``tensor.item<int64_t>()``). A
+        # ``(?<![A-Za-z0-9_])`` guard made both patterns unmatchable, so a
+        # real ``data_ptr<double>()`` in ``exl3_gemm.cu`` slipped through.
         ".data_ptr<T>()": re.compile(r"\.data_ptr<"),
-        ".item<T>()": re.compile(r"(?<![A-Za-z0-9_])\.item<"),
+        ".item<T>()": re.compile(r"\.item<"),
         ".cumsum(": re.compile(r"\.cumsum\("),
         ".contiguous()": re.compile(r"\.contiguous\(\)"),
         ".zero_()": re.compile(r"\.zero_\(\)"),
