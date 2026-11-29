@@ -814,12 +814,21 @@ def _sample_ebss_sequences(
                                 )
                             candidates = next_candidates
                             batched_cache = child_cache
-                            reorder_api = _cache_reorder_api(child_cache)
-                            if reorder_api is None:
-                                # The next step must fall back to the
-                                # per-candidate path rather than calling an API
-                                # this cache does not implement.
-                                batched_cache = None
+                            if _cache_reorder_api(child_cache) != reorder_api:
+                                # The batched path stores ``cache=None`` on every
+                                # candidate, so it cannot hand over to the
+                                # per-candidate path: that path would deepcopy
+                                # ``parent.cache`` and forward with
+                                # ``past_key_values=None``, silently dropping
+                                # the prompt. A cache that changes reorder
+                                # capability mid-generation is a model bug we
+                                # must surface, not paper over.
+                                raise ValueError(
+                                    "EBSS batched beam step cannot continue: the model's "
+                                    f"cache changed reorder support mid-generation "
+                                    f"({reorder_api!r} -> {_cache_reorder_api(child_cache)!r}) "
+                                    f"for {type(child_cache).__name__}."
+                                )
                             continue
 
                         next_candidates: List[_Candidate] = []

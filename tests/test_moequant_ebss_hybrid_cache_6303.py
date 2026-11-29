@@ -18,6 +18,7 @@ duplicates rows with the same `index_select(0, idx)`.
 
 from __future__ import annotations
 
+import pytest
 import torch
 from transformers import PretrainedConfig
 from transformers.cache_utils import DynamicCache
@@ -180,3 +181,43 @@ def test_batched_step_is_actually_used(monkeypatch):
     )
 
     assert "reorder" in calls
+
+
+class _DegradingCache:
+    """A cache that loses reorder support on the first batched step."""
+
+    def __init__(self, batch_size: int):
+        self.batch_size = batch_size
+        self.layers = [object()]
+
+    def reorder_cache(self, indices):
+        return None
+
+
+def _make_degrading_model():
+    class _Model(_HybridMoE):
+        def forward(self, input_ids, use_cache=False, past_key_values=None):
+            rows, length = input_ids.shape
+            hidden = self.embed(input_ids)
+            self.router(hidden.reshape(rows * length, HIDDEN))
+            if past_key_values is None:
+                cache = _hybrid_cache(rows)
+            else:
+                # Support is gone, so the next beam step must not silently
+                # continue with a context-free forward.
+                cache = _DegradingCache(rows)
+            return type("Output", (), {"logits": self.head(hidden), "past_key_values": cache})()
+
+    return _Model()
+
+
+def test_cache_that_loses_reorder_support_raises_instead_of_dropping_context():
+    """The batched path cannot fall back: its candidates store `cache=None`."""
+
+    model = _make_degrading_model()
+
+    with pytest.raises(ValueError, match="changed reorder support mid-generation"):
+        generate_ebss_calibration(
+            model,
+            EBSSConfig(num_sentences=1, seq_len=4, width=3, temperature=1.0, seed=0),
+        )
