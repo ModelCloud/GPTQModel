@@ -8057,6 +8057,24 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             normalized[PACK_DTYPE_FIELD] = torch.int16
             log.info("Detected llm-awq quantization format; FORMAT automatically set to FORMAT.LLM_AWQ.")
 
+        # AutoAWQ's GEMV_FAST layout is always int16-packed and every
+        # GEMV_FAST kernel declares that width. The HF bridge defaults it the
+        # same way; without this the checkpoint fails kernel selection before
+        # any weight is read (#6181).
+        if (
+            normalized.get(PACK_DTYPE_FIELD) is None
+            and normalized.get(METHOD_FIELD_CODE) == METHOD.AWQ
+            and resolve_quant_format(
+                normalized.get(FORMAT_FIELD_CODE),
+                normalized.get(METHOD_FIELD_CODE),
+            ) == FORMAT.GEMV_FAST
+        ):
+            normalized[PACK_DTYPE_FIELD] = torch.int16
+            log.info(
+                "Detected AutoAWQ GEMV_FAST quantization format; "
+                "PACK_DTYPE automatically set to torch.int16."
+            )
+
         meta_payload = normalized.get(META_FIELD)
         normalized = _lift_serialized_meta_fields(normalized)
 
