@@ -93,15 +93,16 @@ def test_producer_capture_covers_boundaries_without_nvfp4_quantizers():
             handle.remove()
 
 
-def test_bound_replay_forward_drops_cache_kwargs_before_checkpointing():
-    """A bound replay forward must keep Transformers' cache-clearing contract.
+def test_bound_replay_forward_preserves_checkpointing_contract():
+    """A bound replay forward must keep Transformers' checkpointing contract.
 
     ``GradientCheckpointingLayer`` drops ``use_cache``/``past_key_values``
     before calling the checkpoint function: otherwise the backward replay
     appends to the KV cache the forward pass already mutated, and
     ``torch.utils.checkpoint`` rejects the differently shaped saved tensors.
     ``_bind_forward`` replaces the instance forward, so it has to reproduce
-    that clearing without touching the caller's cache.
+    that clearing without touching the caller's cache, and must still call the
+    checkpoint function (silently running uncheckpointed is the regression).
     """
     from transformers import LlamaConfig, LlamaForCausalLM
     from transformers.cache_utils import DynamicCache
@@ -127,6 +128,17 @@ def test_bound_replay_forward_drops_cache_kwargs_before_checkpointing():
     position_ids = torch.arange(ids.shape[1])[None]
     position_embeddings = model.model.rotary_emb(hidden_states, position_ids=position_ids)
     past_key_values = DynamicCache(config=config)
+
+    checkpoint_calls = []
+    for layer in model.model.layers:
+        checkpointing_func = layer._gradient_checkpointing_func
+
+        def _spy(checkpointed, *args, _checkpointing_func=checkpointing_func, **kwargs):
+            checkpoint_calls.append(checkpointed.keywords)
+            return _checkpointing_func(checkpointed, *args, **kwargs)
+
+        layer._gradient_checkpointing_func = _spy
+
     for layer in model.model.layers:
         hidden_states = layer(
             hidden_states, position_ids=position_ids, past_key_values=past_key_values,
@@ -136,8 +148,23 @@ def test_bound_replay_forward_drops_cache_kwargs_before_checkpointing():
 
     assert all(parameter.grad is not None for parameter in model.model.layers.parameters())
     assert model.model.embed_tokens.weight.grad is not None
+    # A forward that only cleared the cache kwargs without checkpointing would
+    # still produce these grads; the spy fails it.
+    assert checkpoint_calls, "_gradient_checkpointing_func was never invoked"
+    # The checkpointed call itself must not carry the caller's cache.
+    assert all(not call.get("use_cache") for call in checkpoint_calls)
+    assert all(call.get("past_key_values") is None for call in checkpoint_calls)
     # The checkpointed forward must not have written the caller's cache.
     assert past_key_values.get_seq_length() == 0
+
+    # Transformers raises when checkpointing is enabled without a checkpoint
+    # function; the bound forward must not silently run uncheckpointed.
+    model.model.layers[0]._gradient_checkpointing_func = None
+    with pytest.raises(TypeError):
+        model.model.layers[0](
+            hidden_states, position_ids=position_ids, past_key_values=past_key_values,
+            use_cache=True, position_embeddings=position_embeddings,
+        )
 
 
 def _pair(dtype, parameterization="physical_weight", *, attention_mode=None, mlp_fp8_layers=None):
