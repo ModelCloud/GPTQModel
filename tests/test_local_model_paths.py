@@ -4,8 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from huggingface_hub import snapshot_download
+from huggingface_hub.errors import IncompleteSnapshotError
 from safetensors.torch import save_file
-from transformers import GenerationConfig
+from transformers import AutoModelForCausalLM, GenerationConfig, LlamaConfig, LlamaForCausalLM
 
 from gptqmodel.models import GPTQModel, auto, loader
 from gptqmodel.quantization import AutoModuleDecoderConfig, EXL3Config, QuantizeConfig
@@ -56,6 +58,99 @@ def test_get_model_local_path_skips_snapshot_download_for_absolute_path(monkeypa
     )
 
     assert loader.get_model_local_path(model_path) == model_path
+
+
+def _partial_offline_hub_cache(tmp_path, monkeypatch, *, with_config=True):
+    """A filtered pre-download: full tree listing, only load inputs on disk.
+
+    ``hf download --include/--exclude`` leaves READMEs, git metadata and the
+    duplicate ``original/*`` weights out while the repo tree listing records
+    them. The Hub cache layout is the one ``snapshot_download`` reads.
+    """
+
+    import huggingface_hub.constants as hf_constants
+
+    monkeypatch.setattr(hf_constants, "HF_HUB_OFFLINE", True)
+
+    repo_id = "acme/offline-partial"
+    revision = "0123456789abcdef0123456789abcdef01234567"
+    cache_dir = tmp_path / "hub"
+    storage = cache_dir / f"models--{repo_id.replace('/', '--')}"
+    snapshot = storage / "snapshots" / revision
+    snapshot.mkdir(parents=True)
+    (storage / "refs").mkdir()
+    (storage / "refs" / "main").write_text(revision, encoding="utf-8")
+
+    config = LlamaConfig(
+        vocab_size=128,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        max_position_embeddings=64,
+    )
+    LlamaForCausalLM(config).save_pretrained(snapshot)
+
+    files = {
+        path.relative_to(snapshot).as_posix(): {
+            "size": path.stat().st_size,
+            "blob_id": f"{index:040x}",
+        }
+        for index, path in enumerate(sorted(p for p in snapshot.rglob("*") if p.is_file()))
+    }
+    files["README.md"] = {"size": 1, "blob_id": "f" * 40}
+    files[".gitattributes"] = {"size": 1, "blob_id": "e" * 40}
+    files["original/consolidated.00.pth"] = {"size": 1, "blob_id": "d" * 40}
+    (storage / "trees").mkdir()
+    (storage / "trees" / f"{revision}.json").write_text(
+        json.dumps({"format_version": 1, "files": files}), encoding="utf-8"
+    )
+
+    if not with_config:
+        (snapshot / "config.json").unlink()
+    return repo_id, cache_dir, snapshot
+
+
+def test_get_model_local_path_accepts_filtered_offline_snapshot(tmp_path, monkeypatch):
+    """A partial cache transformers can load must also resolve here (#6172)."""
+
+    repo_id, cache_dir, snapshot = _partial_offline_hub_cache(tmp_path, monkeypatch)
+
+    # Transformers resolves the same filtered cache without the missing files.
+    loaded = AutoModelForCausalLM.from_pretrained(
+        repo_id,
+        cache_dir=str(cache_dir),
+        local_files_only=True,
+    )
+    assert loaded.config.model_type == "llama"
+
+    # The Hub's own snapshot check rejects the cache; that is the old failure.
+    with pytest.raises(IncompleteSnapshotError):
+        snapshot_download(repo_id, cache_dir=str(cache_dir), local_files_only=True)
+
+    assert loader.get_model_local_path(
+        repo_id,
+        cache_dir=str(cache_dir),
+        local_files_only=True,
+    ) == str(snapshot)
+
+
+def test_get_model_local_path_rejects_offline_snapshot_without_config(tmp_path, monkeypatch):
+    """A partial cache without the load entry point must still fail closed."""
+
+    repo_id, cache_dir, snapshot = _partial_offline_hub_cache(
+        tmp_path, monkeypatch, with_config=False
+    )
+
+    with pytest.raises(IncompleteSnapshotError):
+        loader.get_model_local_path(
+            repo_id,
+            cache_dir=str(cache_dir),
+            local_files_only=True,
+        )
+
+    assert not (snapshot / "config.json").exists()
 
 
 def test_copy_py_files_uses_remote_metadata_downloads(monkeypatch, tmp_path):
