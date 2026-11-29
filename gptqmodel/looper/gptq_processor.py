@@ -14,8 +14,6 @@ import torch
 from torch.nn import Module
 
 from ..looper.loop_processor import (
-    DTYPE_SIZE_COLUMN,
-    MODULE_FEATURE_COLUMN,
     CalibrationTypes,
     CheckpointSupport,
     ForwardConfig,
@@ -23,7 +21,6 @@ from ..looper.loop_processor import (
     ProcessorLifecycleConfig,
     active_padding_mask,
     bind_resolved_module_config,
-    get_resolved_module_config,
     install_moe_padding_zero_hook,
     snapshot_eora_reconstructed_weight,
 )
@@ -32,17 +29,7 @@ from ..models import BaseQModel
 from ..models._const import CPU
 from ..models.module_plan import _model_module_plan
 from ..models.shared_input import SharedInputPlan
-from ..models.writer import (
-    PROCESS_LOG_FWD_TIME,
-    PROCESS_LOG_LAYER,
-    PROCESS_LOG_MODULE,
-    PROCESS_LOG_NAME,
-    PROCESS_LOG_TIME,
-    PROCESS_USED_MEMORY,
-    QUANT_LOG_DAMP,
-    QUANT_LOG_LOSS,
-    QUANT_LOG_NSAMPLES,
-)
+from ..models.writer import PROCESS_USED_MEMORY
 from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
 from ..nn_modules.qlinear.w4a_boundary import layer_mlp_policy
 from ..quantization import ADMMQ, FOEM, G2PTQ, GPTAQ, GPTQ, JointQ
@@ -70,14 +57,13 @@ from ..quantization.config import (
     _normalize_jointq,
     apply_scalar_module_overrides,
     normalize_gsq_config,
-    resolve_quant_format,
 )
 from ..quantization.gptq import SharedHessianFactorCache
 from ..utils.attn_mask import align_single_head_capture
 from ..utils.device import get_device
 from ..utils.fallback import normalize_fallback
 from ..utils.logger import log_time_block, setup_logger
-from ..utils.model import create_quant_module, install_quant_module, pack_module
+from ..utils.model import pack_module
 from ..utils.module_locks import parent_module_lock
 from ..utils.torch import HAS_NPU
 
@@ -1086,11 +1072,6 @@ class GPTQProcessor(LoopProcessor):
             module.stream_state_payload_to_cpu({"pack_wq": handoff.pack_source})
         del handoff
 
-        with self.lock:
-            self.durations.append(duration)
-            if isinstance(avg_loss, (int, float)):
-                self.avg_losses.append(avg_loss)
-            self.module_names.append(f"layer-{module.layer_index}-{module.name}")
         ## Assign the quantized weight to the weight
         #gptq[name].layer.weight.data = q_full_weight.to(device=gptq[name].device)
 
@@ -1114,52 +1095,29 @@ class GPTQProcessor(LoopProcessor):
 
 
 
-        if isinstance(avg_loss, str):
-            loss_display = avg_loss
-        else:
-            loss_display = f"{avg_loss:.10f}" if isinstance(avg_loss, (int, float)) else "unknown"
-
-        stat = {
-            PROCESS_LOG_NAME:  self.name(),
-            PROCESS_LOG_LAYER: module.layer_index,
-            PROCESS_LOG_MODULE: module.name,
-            MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
-            DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
-            QUANT_LOG_LOSS: loss_display,
-            QUANT_LOG_NSAMPLES: f"{nsamples}",
-            QUANT_LOG_DAMP: f"{damp_percent:.5f}",
-            PROCESS_LOG_TIME: f"{duration:.3f}",
-            PROCESS_LOG_FWD_TIME: self.formatted_fwd_time(),
-            PROCESS_USED_MEMORY: self.device_memory_report(),
-        }
-
+        extra = {PROCESS_USED_MEMORY: self.device_memory_report()}
         if workspace_summary:
             requests = int(workspace_summary.get("requests", 0) or 0)
             if requests:
                 hit_rate = float(workspace_summary.get("hit_rate", 0.0) or 0.0)
                 chunk_rows = workspace_summary.get("chunk_rows")
-                stat["workspace_cache_requests"] = str(requests)
-                stat["workspace_cache_hit_rate"] = f"{hit_rate:.1%}"
-                stat["workspace_stage_dtype"] = workspace_summary.get("staging_dtype", "")
+                extra["workspace_cache_requests"] = str(requests)
+                extra["workspace_cache_hit_rate"] = f"{hit_rate:.1%}"
+                extra["workspace_stage_dtype"] = workspace_summary.get("staging_dtype", "")
                 if chunk_rows is not None:
-                    stat["workspace_chunk_rows"] = str(chunk_rows)
+                    extra["workspace_chunk_rows"] = str(chunk_rows)
         if workspace_totals:
             total_requests = int(workspace_totals.get("requests", 0) or 0)
             if total_requests:
                 cumulative_hit_rate = (
                     float(workspace_totals.get("materialized_hits", 0) or 0.0) / total_requests
                 )
-                stat["workspace_total_requests"] = str(total_requests)
-                stat["workspace_total_hit_rate"] = f"{cumulative_hit_rate:.1%}"
+                extra["workspace_total_requests"] = str(total_requests)
+                extra["workspace_total_hit_rate"] = f"{cumulative_hit_rate:.1%}"
 
-        if self.qcfg.dynamic is not None:
-            stat["dynamic"] = self.qcfg.dynamic_get(layer_name=module.full_name)
-
-        with self.lock:
-            self.log.append(stat)
-
-        # Log the new row
-        self.log_new_row(stat)
+        self.record_stat_row(
+            module, loss=avg_loss, nsamples=nsamples, damp=f"{damp_percent:.5f}", duration=duration, extra=extra
+        )
 
         g.log_workspace_stats(context="gptq_process")
 
@@ -1263,7 +1221,6 @@ class GPTQProcessor(LoopProcessor):
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
         parent_key = getattr(module, "full_name", getattr(module, "name", None))
 
-        # replace module with quantized module
         timer = getattr(model, "quant_region_timer", None)
 
         # Build and pack the kernel off-model and publish it only once packing
@@ -1272,30 +1229,8 @@ class GPTQProcessor(LoopProcessor):
         # exception landed in `pack_module`, and every later forward then
         # raised `AttributeError` (issue #5089).
         create_start = time.perf_counter() if timer is not None else None
-        with log_time_block(
-            "create_quant_module",
-            logger=log,
-            module_name=module_label,
-        ):
-            with parent_module_lock(parent_key):
-                qmodule = create_quant_module(
-                    name=module.full_name,
-                    linear_cls=model.qlinear_kernel,
-                    bits=self.qcfg.runtime_bits,
-                    desc_act=self.qcfg.desc_act,
-                    dynamic=self.qcfg.dynamic,
-                    group_size=self.qcfg.group_size,
-                    module=model.model,
-                    submodule=module,
-                    sym=self.qcfg.sym,
-                    device=self.qcfg.device,
-                    lm_head_name=model.lm_head,
-                    pack_dtype=self.qcfg.pack_dtype,
-                    format=resolve_quant_format(self.qcfg.format, self.qcfg.method),
-                    register_buffers=False,
-                    resolved_module_config=get_resolved_module_config(module),
-                    install=False,
-                )
+        with parent_module_lock(parent_key):
+            qmodule = self.build_quant_module(module, model, model.qlinear_kernel)
         if timer is not None and create_start is not None:
             timer.record(
                 "submodule_finalize_create",
@@ -1354,17 +1289,8 @@ class GPTQProcessor(LoopProcessor):
                 source=f"{module_label} [{packer_label or 'module.pack_original'}]",
             )
 
-        # The kernel is complete; publish it with one assignment under the same
-        # parent lock the creation and packing used.
-        if qmodule is not None:
-            with parent_module_lock(parent_key):
-                install_quant_module(model.model, module.full_name, qmodule)
-
-        # TODO: store module quant results in module, not global processor result
-        self.result_pop(module.full_name)
-
         del q_scales, q_zeros, q_g_idx
-        module.unregister_parameter("weight")
+        self.publish_quant_module(module, model, qmodule)
 
     def finalize(self, model: BaseQModel, **kwargs):
         """Marks the model as GPTQ-quantized and runs shared finalization logic."""

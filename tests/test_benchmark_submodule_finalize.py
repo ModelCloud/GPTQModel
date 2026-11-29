@@ -13,6 +13,7 @@ import pytest
 import torch
 
 from gptqmodel.looper import gptq_processor as gptq_processor_module
+from gptqmodel.looper import loop_processor as loop_processor_module
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.loop_processor import ForwardConfig
 from gptqmodel.looper.named_module import NamedModule
@@ -187,9 +188,8 @@ def test_submodule_finalize_timing():
             events.append((label, gap))
         last_checkpoint = t_now
 
-    original_create = gptq_processor_module.create_quant_module
+    original_create = loop_processor_module.create_quant_module
     original_pack = gptq_processor_module.pack_module
-    original_result_pop = GPTQProcessor.result_pop
     original_unregister = NamedModule.unregister_parameter
 
     def wrapped_create_quant_module(*args, **kwargs):
@@ -217,21 +217,10 @@ def test_submodule_finalize_timing():
             events.append((f"pack_module[{label}]", end - start))
             last_checkpoint = end
 
-    def wrapped_result_pop(self, *args, **kwargs):
-        nonlocal last_checkpoint
-        start = time.perf_counter()
-        record_gap("between_pack_and_result_pop", start)
-        try:
-            return original_result_pop(self, *args, **kwargs)
-        finally:
-            end = time.perf_counter()
-            events.append(("result_pop", end - start))
-            last_checkpoint = end
-
     def wrapped_unregister_parameter(self, *args, **kwargs):
         nonlocal last_checkpoint
         start = time.perf_counter()
-        record_gap("between_result_pop_and_unregister", start)
+        record_gap("between_pack_and_unregister", start)
         try:
             return original_unregister(self, *args, **kwargs)
         finally:
@@ -243,9 +232,8 @@ def test_submodule_finalize_timing():
     last_checkpoint = start_time
 
     with (
-        mock.patch("gptqmodel.looper.gptq_processor.create_quant_module", new=wrapped_create_quant_module),
+        mock.patch("gptqmodel.looper.loop_processor.create_quant_module", new=wrapped_create_quant_module),
         mock.patch("gptqmodel.looper.gptq_processor.pack_module", new=wrapped_pack_module),
-        mock.patch.object(GPTQProcessor, "result_pop", new=wrapped_result_pop),
         mock.patch.object(NamedModule, "unregister_parameter", new=wrapped_unregister_parameter),
     ):
         processor.submodule_finalize(named_module, quant_model)
@@ -266,8 +254,7 @@ def test_submodule_finalize_timing():
     cleanup_labels = {
         "state_cleanup",
         "between_create_and_pack",
-        "between_pack_and_result_pop",
-        "between_result_pop_and_unregister",
+        "between_pack_and_unregister",
         "post_unregister_tail",
     }
     cleanup_time = sum(duration for label, duration in events if label in cleanup_labels)

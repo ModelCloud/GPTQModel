@@ -31,7 +31,7 @@ from ..models.writer import (
     QUANT_LOG_LOSS,
     QUANT_LOG_NSAMPLES,
 )
-from ..quantization.config import CalibrationConfig, QuantizeConfig
+from ..quantization.config import CalibrationConfig, QuantizeConfig, resolve_quant_format
 from ..utils.attn_mask import (
     align_single_head_capture,
     bos_token_positions,
@@ -39,7 +39,9 @@ from ..utils.attn_mask import (
 )
 from ..utils.calibration import calibration_input_row_count
 from ..utils.colors import ANSIColor, color_text
-from ..utils.logger import setup_logger
+from ..utils.logger import log_time_block, setup_logger
+from ..utils.model import create_quant_module, install_quant_module
+from ..utils.module_locks import parent_module_lock
 from ..utils.random_str import get_random_string
 from ..utils.torch import CPU, DEVICE_0, DEVICE_1, HAS_NPU, memory_stats_for_device
 
@@ -1050,6 +1052,83 @@ class LoopProcessor:
                 )
 
         self.log_save_async(stat)
+
+    def record_stat_row(self, module, *, loss, nsamples, damp: str, duration: float, extra=None, dynamic: bool = True):
+        """Append, track and print one per-module quantization row.
+
+        Key order is the column order of the console table and ``quant_log.csv``:
+        identity, loss, samples, damp, time, forward time, then ``extra`` and
+        ``dynamic``. A string ``loss`` is shown verbatim; a numeric one is also
+        tracked in ``avg_losses``.
+        """
+
+        numeric_loss = isinstance(loss, (int, float))
+        stat = {
+            PROCESS_LOG_NAME: self.name(),
+            PROCESS_LOG_LAYER: module.layer_index,
+            PROCESS_LOG_MODULE: module.name,
+            MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
+            DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
+            QUANT_LOG_LOSS: f"{loss:.10f}" if numeric_loss else loss if isinstance(loss, str) else "unknown",
+            QUANT_LOG_NSAMPLES: f"{nsamples}",
+            QUANT_LOG_DAMP: damp,
+            PROCESS_LOG_TIME: f"{duration:.3f}",
+            PROCESS_LOG_FWD_TIME: self.formatted_fwd_time(),
+            **(extra or {}),
+        }
+        if dynamic and self.qcfg.dynamic is not None:
+            stat["dynamic"] = self.qcfg.dynamic_get(layer_name=module.full_name)
+
+        with self.lock:
+            self.durations.append(duration)
+            if numeric_loss:
+                self.avg_losses.append(loss)
+            self.module_names.append(f"layer-{module.layer_index}-{module.name}")
+            self.log.append(stat)
+        self.log_new_row(stat)
+
+    def build_quant_module(self, module, model, linear_cls, *, qcfg=None, **overrides):
+        """Create ``module``'s quant kernel off-model, or ``None`` when its resolved config excludes it.
+
+        ``qcfg`` defaults to ``self.qcfg``; ``overrides`` replace or add ``create_quant_module`` keywords.
+        """
+
+        qcfg = self.qcfg if qcfg is None else qcfg
+        kwargs = {
+            "format": resolve_quant_format(qcfg.format, qcfg.method),
+            "resolved_module_config": get_resolved_module_config(module),
+            **overrides,
+        }
+        with log_time_block("create_quant_module", logger=log, module_name=module.full_name):
+            return create_quant_module(
+                name=module.full_name,
+                linear_cls=linear_cls,
+                bits=qcfg.runtime_bits,
+                desc_act=qcfg.desc_act,
+                dynamic=qcfg.dynamic,
+                group_size=qcfg.group_size,
+                module=model.model,
+                submodule=module,
+                sym=qcfg.sym,
+                device=qcfg.device,
+                lm_head_name=model.lm_head,
+                pack_dtype=qcfg.pack_dtype,
+                register_buffers=False,
+                install=False,
+                **kwargs,
+            )
+
+    @staticmethod
+    def publish_quant_module(module, model, qmodule) -> None:
+        """Install a fully packed kernel with one assignment, then drop the float weight.
+
+        Installing the kernel before packing left an unusable projection in the tree when
+        packing was interrupted (issue #5089).
+        """
+
+        with parent_module_lock(module.full_name):
+            install_quant_module(model.model, module.full_name, qmodule)
+        module.unregister_parameter("weight")
 
     def loss_color(self, loss_value: float) -> ANSIColor:
         """Maps a quantization loss value to a terminal highlight color."""
