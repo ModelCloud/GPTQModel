@@ -568,6 +568,15 @@ class LoopProcessor:
     # neither duplicate nor replace the primary quantizer's rows.
     owns_quant_log: bool = True
 
+    # Capabilities the shared looper stages read (getattr, default False) instead
+    # of isinstance checks, so duck-typed processors keep the old default.
+    native_capture: bool = False  # forward-only capture of unquantized weights
+    reuses_native_capture: bool = False  # may replay a prior native capture (GPTAQ/FOEM)
+    heavy_finalize: bool = False  # layer boundary drains finalize and empties cache
+    offloads_finalized_modules: bool = False  # finalized modules go to offload_to_disk
+    uses_awq_layer_modules: bool = False  # selects the AWQ module-tree variant
+    preprocess_receives_loop_fallback: bool = False  # preprocess(fallback=, region_timer=)
+
     @property
     def forward(self) -> ForwardConfig:
         """Return the forward policy from the mutable lifecycle, never a stale copy."""
@@ -1509,6 +1518,15 @@ class LoopProcessor:
         """Override point for processors that need to replace calibration data."""
 
         pass
+
+    def adopt_previous_calibration(self, previous: "LoopProcessor") -> None:
+        """Override point for a processor that verified no calibration dataset."""
+
+    def on_named_module_created(self, named_module: NamedModule) -> None:
+        """Override point for state a processor attaches to a new NamedModule."""
+
+    def prewarm_runtime(self) -> None:
+        """Override point for one-time runtime builds before the first layer."""
 
     def set_fwd_time(self, fwd_time: float):
         """Stores the latest forward-pass duration for logging."""

@@ -57,6 +57,8 @@ log = setup_logger()
 class QQQProcessor(SharedInputCaptureProcessor):
     """Captures activations and quantizes modules with the QQQ workflow."""
 
+    offloads_finalized_modules = True
+
     lifecycle = ProcessorLifecycleConfig(
         calibration=CalibrationTypes.EACH_MODULE_NEEDS_INPUT,
         checkpointing=CheckpointSupport.PRIMARY,

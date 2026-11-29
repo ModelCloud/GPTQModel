@@ -30,6 +30,8 @@ NATIVE_INPUTS_STATE_KEY = "native_inp"
 class NativeProcessor(LoopProcessor):
     """Caches raw module inputs for later native or GPTAQ-style processing."""
 
+    native_capture = True
+
     lifecycle = ProcessorLifecycleConfig(
         forward=ForwardConfig(
             required=True,

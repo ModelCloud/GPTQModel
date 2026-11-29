@@ -1107,6 +1107,9 @@ def _resolve_module_sym(qcfg, module_name: Optional[str], resolved_cfg=None) -> 
 class AWQProcessor(LoopProcessor):
     """Captures activations and quantizes layers with the AWQ scaling workflow."""
 
+    offloads_finalized_modules = True
+    uses_awq_layer_modules = True
+
     lifecycle = ProcessorLifecycleConfig(
         forward=ForwardConfig(
             required=True,

@@ -196,6 +196,9 @@ def test_phi3_defused_mlp_modules_match_strict_subset_builder():
         def preprocess(self, named_module):
             return None
 
+        def on_named_module_created(self, named_module):
+            return None
+
         def is_skipped(self, named_module):
             return False
 

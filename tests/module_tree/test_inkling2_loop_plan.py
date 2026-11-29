@@ -506,7 +506,11 @@ def test_inkling2_loop_looper_and_moe_hooks_use_the_plan(inkling2_case):
             0,
             inkling2_case.layer_names[0],
             block,
-            processor=SimpleNamespace(preprocess=lambda *a, **k: None, is_skipped=lambda *a, **k: False),
+            processor=SimpleNamespace(
+                preprocess=lambda *a, **k: None,
+                on_named_module_created=lambda *a: None,
+                is_skipped=lambda *a, **k: False,
+            ),
             fallback=None,
         )
         selected.update(subset)

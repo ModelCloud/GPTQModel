@@ -1316,6 +1316,9 @@ def test_quantization_pipeline_installs_nf12_modules_for_every_eligible_kind(mon
         def is_skipped(self, _named_module: NamedModule) -> bool:
             return False
 
+        def on_named_module_created(self, _named_module: NamedModule) -> None:
+            return None
+
     model = PipelineModel()
     ids = torch.tensor([0, 1, 15])
     x = torch.randn(2, 64, dtype=torch.bfloat16)
@@ -1428,6 +1431,9 @@ def test_forward_only_processor_keeps_dense_modules_in_the_tree(monkeypatch):
 
         def is_skipped(self, _named_module: NamedModule) -> bool:
             return False
+
+        def on_named_module_created(self, _named_module: NamedModule) -> None:
+            return None
 
     model = CaptureModel()
     full = {"proj": model.proj}

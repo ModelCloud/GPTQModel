@@ -48,6 +48,9 @@ class EoraProcessor(LoopProcessor):
     owns_quant_log = False
 
     lifecycle = ProcessorLifecycleConfig(
+        # EoRA runs after quantization: its forward consumes the quantized module
+        # in the model tree, not a freshly packed copy of the dense source.
+        forward=ForwardConfig(allow_auto_dtype_cast=False),
         checkpointing=CheckpointSupport.SECONDARY,
     )
 
@@ -111,6 +114,16 @@ class EoraProcessor(LoopProcessor):
 
         self.calibration_dataset = calibration_dataset
         self.num_batches = len(calibration_dataset)
+
+    def adopt_previous_calibration(self, previous: LoopProcessor) -> None:
+        """Reuses the previous processor's dataset and input cache."""
+
+        self.set_calibration_dataset(previous.calibration_dataset)
+        # If calibration_dataset is None or Empty, the input_cache of the previous processor is used.
+        self.receive_input_cache(previous.inputs_cache)
+
+    def on_named_module_created(self, named_module: NamedModule) -> None:
+        named_module.state["wq"] = self.quantized_weights[named_module.full_name]
 
     def preprocess(self, module: NamedModule, **kwargs):
         """Clones adapter config, applies rank overrides, and initializes accumulators."""

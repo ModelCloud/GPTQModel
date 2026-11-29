@@ -208,6 +208,10 @@ def _capture_payload(value: Any) -> Any:
 class GPTQProcessor(LoopProcessor):
     """Captures activations and quantizes modules with GPTQ, GPTAQ, FOEM or ADMM-Q."""
 
+    reuses_native_capture = True
+    offloads_finalized_modules = True
+    preprocess_receives_loop_fallback = True
+
     lifecycle = ProcessorLifecycleConfig(
         forward=ForwardConfig(
             required=True,

@@ -238,6 +238,10 @@ class _LayerShardLoader:
 class ParoProcessor(LoopProcessor):
     """Standalone Paro lifecycle: capture, optimize, export, then pack."""
 
+    heavy_finalize = True
+    offloads_finalized_modules = True
+    uses_awq_layer_modules = True
+
     lifecycle = ProcessorLifecycleConfig(
         forward=ForwardConfig(
             required=True,
