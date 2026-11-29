@@ -391,7 +391,16 @@ class ArchSpec:
             "use_sliding_window", "sliding_window", "max_window_layers", "layer_types",
             "rope_theta", "partial_rotary_factor",
         )
-        defaults = {key: getattr(config_class, key, None) for key in fields}
+        # Only inject attributes the family config class actually declares.
+        # A missing class attribute means "no class-level default" (for
+        # example transformers 5 moved `rope_theta` into `rope_parameters`),
+        # and injecting `None` would shadow the documented fallback.
+        defaults = {key: getattr(config_class, key) for key in fields if hasattr(config_class, key)}
+        # `rope_theta` is the one field whose documented default is not a
+        # class attribute: transformers resolves it from `default_theta`
+        # (10000.0 for qwen2/qwen3/llama) when `rope_parameters` omits it.
+        if defaults.get("rope_theta") is None:
+            defaults["rope_theta"] = getattr(config_class, "default_theta", 10000.0)
         return {**defaults, **config}
 
     def target_graph(self, config: Mapping[str, Any], n_blocks: int) -> TargetGraph:

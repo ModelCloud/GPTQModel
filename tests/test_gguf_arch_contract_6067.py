@@ -390,6 +390,47 @@ def test_defaulted_metadata_matches_independent_family_values(tmp_path, model_ty
 
 
 @pytest.mark.parametrize("model_type", ["qwen2", "qwen3", "llama"])
+def test_omitted_rope_theta_uses_the_family_default(tmp_path, model_type):
+    """A minimal config without `rope_theta` exports at the documented 10000.0 (#6267)."""
+
+    root = tmp_path / "ckpt"
+    root.mkdir()
+    _build_checkpoint(root, model_type=model_type, omit_config_keys=("rope_theta",))
+
+    out = _run_package(root, tmp_path)
+    reader = NativeGGUFReader(out)
+    assert float(reader.get_field(f"{model_type}.rope.freq_base").contents()) == 10000.0
+
+
+@pytest.mark.parametrize("model_type", ["qwen2", "qwen3", "llama"])
+def test_explicit_rope_theta_is_honoured_verbatim(tmp_path, model_type):
+    root = tmp_path / "ckpt"
+    root.mkdir()
+    _build_checkpoint(root, model_type=model_type, config_overrides={"rope_theta": 500000.0})
+
+    out = _run_package(root, tmp_path)
+    reader = NativeGGUFReader(out)
+    assert float(reader.get_field(f"{model_type}.rope.freq_base").contents()) == 500000.0
+
+
+@pytest.mark.parametrize("model_type", ["qwen2", "qwen3", "llama"])
+@pytest.mark.parametrize("value", ["not-a-number", -1.0, 0.0])
+def test_invalid_rope_theta_still_raises(tmp_path, model_type, value):
+    """A present-but-invalid `rope_theta` must not fall back to the default."""
+
+    root = tmp_path / "ckpt"
+    root.mkdir()
+    _build_checkpoint(root, model_type=model_type, config_overrides={"rope_theta": value})
+
+    out = tmp_path / "model.gguf"
+    existing = b"pre-existing destination"
+    out.write_bytes(existing)
+    with pytest.raises(CheckpointFormatError, match="rope_theta"):
+        _run_package(root, tmp_path, overwrite=True)
+    assert out.read_bytes() == existing
+
+
+@pytest.mark.parametrize("model_type", ["qwen2", "qwen3", "llama"])
 def test_defaulted_metadata_loads_in_llama_cpp(tmp_path, model_type):
     llama_cpp = pytest.importorskip("llama_cpp")
 
