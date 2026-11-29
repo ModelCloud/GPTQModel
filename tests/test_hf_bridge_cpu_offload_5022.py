@@ -654,6 +654,57 @@ def test_hf_reselect_keeps_writable_cpu_offload_snapshot(monkeypatch):
     assert type(layer).__name__ == "MarlinLinear"
 
 
+def test_hf_reselect_preserves_legacy_qzeros_markers(monkeypatch):
+    """#6178's deferred-qzeros marker describes the checkpoint, not the kernel.
+
+    ``_hf_legacy_qzeros_quant_linear`` puts the compatibility markers on the
+    generated subclass, so a ``__class__`` swap drops them. They must survive
+    on the instance: the post-load bridge keys the deferred symmetric
+    ``qzeros`` materialization off ``_HF_DEFER_SYM_QZEROS``, and a reselected
+    layer without it would silently keep an unmaterialized buffer.
+    """
+
+    from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
+    from gptqmodel.utils import model as model_utils
+
+    # The same shape as the generated #6178 compatibility subclass: every
+    # ``SUPPORTS`` declaration is copied into its own namespace.
+    namespace = {
+        name: getattr(MarlinLinear, name)
+        for name in dir(MarlinLinear)
+        if name.startswith("SUPPORTS") and not callable(getattr(MarlinLinear, name))
+    }
+    namespace.update(
+        {
+            "_HF_LEGACY_QZEROS": True,
+            "_HF_CHECKPOINT_SYM": True,
+            "_HF_DEFER_SYM_QZEROS": True,
+        }
+    )
+    legacy_cls = type("MarlinLinear", (MarlinLinear,), namespace)
+
+    _stub_marlin_import(monkeypatch)
+    layer = legacy_cls(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        in_features=256,
+        out_features=128,
+        bias=False,
+        register_buffers=True,
+    )
+    # This node is about dispatch, not torch.compile.
+    layer._compile_enabled = False
+    model = nn.Sequential(layer)
+
+    assert model_utils._reselect_offloaded_marlin_kernels(model) == 1
+    assert type(layer).__name__ == "TorchLinear"
+    assert getattr(layer, "_HF_DEFER_SYM_QZEROS", False) is True
+    assert getattr(layer, "_HF_LEGACY_QZEROS", False) is True
+    assert getattr(layer, "_HF_CHECKPOINT_SYM", False) is True
+
+
 def test_hf_post_init_disk_offload_converts_v1_qzeros(monkeypatch, tmp_path):
     """The v1->v2 conversion must reach the offloaded copy, not just meta.
 

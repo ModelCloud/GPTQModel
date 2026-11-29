@@ -1287,7 +1287,21 @@ def _switch_quant_linear_class(module: BaseQuantLinear, target_cls, *, post_init
     normal post-init loop can materialize and initialize it exactly once.
     """
 
+    # The HF bridge's #6178 compatibility wrapper keeps checkpoint-format
+    # markers on the generated subclass, not on the instance. They describe the
+    # checkpoint (a deferred symmetric ``qzeros`` buffer), not the compute
+    # kernel, so a class swap must carry them over: the post-load bridge keys
+    # its deferred-buffer materialization off ``_HF_DEFER_SYM_QZEROS`` and
+    # would silently skip a reselected layer after ``__class__`` drops it.
+    checkpoint_markers = tuple(
+        name
+        for name in ("_HF_LEGACY_QZEROS", "_HF_CHECKPOINT_SYM", "_HF_DEFER_SYM_QZEROS")
+        if getattr(module, name, False)
+    )
+
     module.__class__ = target_cls
+    for name in checkpoint_markers:
+        setattr(module, name, True)
     # An accelerate offload hook captures the previous class's bound ``forward``
     # in ``_old_forward`` and calls it from its wrapper, so a class swap alone
     # would keep executing the accelerator-only kernel (#4947). Rebind the
