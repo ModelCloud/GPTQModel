@@ -3,6 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+import inspect
+
+import torch
+
 from ..base import BaseQModel, generate_node_for_awq_scaling
 from ..local import LocalModelLoader
 
@@ -36,6 +40,71 @@ class QwenQModel(BaseQModel):
             node["_input_feature_name"] = "mlp.c_proj"
             nodes.append(node)
         return nodes
+
+    def awq_module_replay_inputs(self, module, x, module_kwargs):
+        """Rebuild Qwen-1's positional scaffolding for the packed replay rows.
+
+        ``QWenAttention.forward`` takes ``positions`` (one absolute index per
+        token) and ``ntk_alpha`` (one dynamic-NTK scale per batch). Both are
+        computed by ``QWenModel.forward`` for the calibration batch and passed
+        down as keyword arguments, so the first-layer capture stores the last
+        batch's values. AWQ packs rows from several documents into one
+        ``[1, tokens, hidden]`` replay tensor; replaying the captured
+        ``positions`` against those rows either broadcasts the wrong rotary
+        offsets (when the lengths happen to match) or raises in
+        ``apply_rotary_pos_emb``. Recompute both from the replayed rows.
+        """
+
+        x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
+        try:
+            parameters = inspect.signature(module.forward).parameters
+        except (TypeError, ValueError):
+            return x, module_kwargs
+        if "positions" not in parameters or "ntk_alpha" not in parameters:
+            return x, module_kwargs
+
+        if x.dim() >= 3:
+            batch, seq_len = int(x.shape[0]), int(x.shape[1])
+        elif x.dim() == 2:
+            batch, seq_len = 1, int(x.shape[0])
+        else:
+            return x, module_kwargs
+
+        position_ids = module_kwargs.get("position_ids")
+        if (
+            torch.is_tensor(position_ids)
+            and position_ids.ndim in (1, 2)
+            and int(position_ids.shape[-1]) == seq_len
+        ):
+            # `QWenModel.forward` passes one physical index per token; every
+            # batch row shares the same `positions` vector.
+            positions = position_ids if position_ids.ndim == 1 else position_ids[0]
+        else:
+            # The packed rows always carry real positions through
+            # `position_ids`; arange is the correct dense-calibration fallback.
+            positions = torch.arange(seq_len, device=x.device, dtype=torch.long)
+
+        config = getattr(module, "config", None)
+        alpha = torch.ones(batch, device=x.device, dtype=torch.float32)
+        seq_length = getattr(config, "seq_length", None)
+        if (
+            getattr(config, "use_dynamic_ntk", False)
+            and isinstance(seq_length, int)
+            and seq_length > 0
+            and seq_len > seq_length
+        ):
+            # `QWenModel.forward` scales the rotary base from the number of
+            # real tokens in the batch. The replay is one synthetic batch, so
+            # its size is the packed row count.
+            sizes = torch.full((batch,), float(seq_len), device=x.device)
+            alpha = (
+                2 ** torch.ceil(torch.log2(sizes / float(seq_length)) + 1) - 1
+            ).clamp_min(1)
+
+        module_kwargs = dict(module_kwargs)
+        module_kwargs["positions"] = positions.to(device=x.device, dtype=torch.long)
+        module_kwargs["ntk_alpha"] = alpha
+        return x, module_kwargs
 
     pre_lm_head_norm_module = "transformer.ln_f"
 
