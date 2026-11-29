@@ -13,6 +13,10 @@ from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from . import LlamaQModel
+from ._kv_shared_replay import (
+    rebuild_kv_shared_replay_states,
+    retarget_kv_shared_attention_groups,
+)
 
 
 _GEMMA3N_ALL_PER_LAYER_INPUTS = "__gptqmodel_gemma3n_all_per_layer_inputs"
@@ -192,6 +196,23 @@ def _resolve_gemma3n_language_model(model_def):
     return _resolve_gemma3n_language_model_from_model(model_def.model)
 
 
+def _gemma3n_awq_replay_inputs(model_def, module, x, module_kwargs):
+    """Supply the producer's K/V when AWQ replays a KV-shared consumer attention."""
+
+    shared_kv_states = rebuild_kv_shared_replay_states(
+        model_def,
+        module,
+        x,
+        module_kwargs,
+        resolve_language_model=_resolve_gemma3n_language_model,
+    )
+    if shared_kv_states is None:
+        return x, module_kwargs
+    module_kwargs = dict(module_kwargs)
+    module_kwargs["shared_kv_states"] = shared_kv_states
+    return x, module_kwargs
+
+
 def _patch_gemma3n_per_layer_input_capture(model_def):
     """Capture projected Gemma 3n per-layer inputs during calibration replay staging."""
 
@@ -248,6 +269,18 @@ class Gemma3nTextQModel(LlamaQModel):
         model = super().after_model_load(model, load_quantized_model=load_quantized_model)
         _restore_gemma3n_root_scale_buffers(model)
         return model
+
+    def awq_module_replay_inputs(self, module, x, module_kwargs):
+        """Supply the producer's K/V when AWQ replays a KV-shared consumer attention."""
+
+        x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
+        return _gemma3n_awq_replay_inputs(self, module, x, module_kwargs)
+
+    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
+        """Keep a KV-shared consumer's fold on the projection that reads the norm."""
+
+        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
+        return retarget_kv_shared_attention_groups(nodes)
 
     def capture_first_layer_positional_inputs(self, args, kwargs, batch_device):
         """Keep Gemma 3n decoder positional inputs available for first-layer replay."""
@@ -307,6 +340,18 @@ class Gemma3nForConditionalGenerationGPTQ(BaseQModel):
         model = super().after_model_load(model, load_quantized_model=load_quantized_model)
         _restore_gemma3n_root_scale_buffers(model)
         return model
+
+    def awq_module_replay_inputs(self, module, x, module_kwargs):
+        """Supply the producer's K/V when AWQ replays a KV-shared consumer attention."""
+
+        x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
+        return _gemma3n_awq_replay_inputs(self, module, x, module_kwargs)
+
+    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
+        """Keep a KV-shared consumer's fold on the projection that reads the norm."""
+
+        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
+        return retarget_kv_shared_attention_groups(nodes)
 
     def capture_first_layer_positional_inputs(self, args, kwargs, batch_device):
         """Keep Gemma 3n decoder positional inputs available for first-layer replay."""
