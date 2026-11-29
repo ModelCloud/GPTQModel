@@ -1,3 +1,4 @@
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -231,3 +232,164 @@ def test_gemma4_kv_shared_variants_store_producer_kv():
 
     assert _store_flags(model) == [True, True, False, False]
     assert [layer.self_attn.is_kv_shared_layer for layer in model.model.layers] == [False, False, True, True]
+
+
+def _write_tiny_gemma4_multimodal_checkpoint(root, *, unified):
+    """Write a tiny Gemma 4 composite with the source processor configuration."""
+
+    import json
+
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import PreTrainedTokenizerFast
+
+    root = str(root)
+    os.makedirs(root, exist_ok=True)
+    vocab = {"[PAD]": 0, "[UNK]": 1, "[EOS]": 2, "[BOS]": 3}
+    vocab.update({f"w{index}": index for index in range(4, 64)})
+    backend = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
+    backend.pre_tokenizer = Whitespace()
+    PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        pad_token="[PAD]",
+        unk_token="[UNK]",
+        eos_token="[EOS]",
+        bos_token="[BOS]",
+    ).save_pretrained(root)
+
+    if unified:
+        from gptqmodel.models.ports.native.gemma4_unified.configuration_gemma4_unified import (
+            Gemma4UnifiedAudioConfig,
+            Gemma4UnifiedConfig,
+            Gemma4UnifiedTextConfig,
+            Gemma4UnifiedVisionConfig,
+        )
+        from gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified import (
+            Gemma4UnifiedForConditionalGeneration,
+        )
+
+        text_config = Gemma4UnifiedTextConfig(
+            vocab_size=64,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            num_key_value_heads=1,
+            head_dim=16,
+            layer_types=["full_attention"],
+            sliding_window=8,
+            max_position_embeddings=64,
+        )
+        config = Gemma4UnifiedConfig(
+            text_config=text_config,
+            vision_config=Gemma4UnifiedVisionConfig(
+                patch_size=2,
+                pooling_kernel_size=1,
+                mm_embed_dim=8,
+                mm_posemb_size=8,
+                output_proj_dims=8,
+            ),
+            audio_config=Gemma4UnifiedAudioConfig(audio_embed_dim=8),
+        )
+        model_class = Gemma4UnifiedForConditionalGeneration
+        processor_class = "Gemma4UnifiedProcessor"
+    else:
+        from gptqmodel.models.ports.native.gemma4.configuration_gemma4 import (
+            Gemma4AudioConfig,
+            Gemma4Config,
+            Gemma4TextConfig,
+            Gemma4VisionConfig,
+        )
+        from gptqmodel.models.ports.native.gemma4.modeling_gemma4 import (
+            Gemma4ForConditionalGeneration,
+        )
+
+        text_config = Gemma4TextConfig(
+            vocab_size=64,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            num_key_value_heads=1,
+            num_global_key_value_heads=1,
+            head_dim=16,
+            global_head_dim=16,
+            layer_types=["full_attention"],
+            sliding_window=8,
+            hidden_size_per_layer_input=0,
+            max_position_embeddings=64,
+        )
+        config = Gemma4Config(
+            text_config=text_config,
+            vision_config=Gemma4VisionConfig(
+                hidden_size=16,
+                intermediate_size=32,
+                num_hidden_layers=1,
+                num_attention_heads=2,
+                num_key_value_heads=2,
+                head_dim=8,
+                patch_size=16,
+                pooling_kernel_size=3,
+                position_embedding_size=64,
+                max_position_embeddings=64,
+            ),
+            audio_config=Gemma4AudioConfig(
+                hidden_size=16,
+                num_hidden_layers=1,
+                num_attention_heads=2,
+                output_proj_dims=16,
+                subsampling_conv_channels=[8, 8],
+            ),
+        )
+        model_class = Gemma4ForConditionalGeneration
+        processor_class = "Gemma4Processor"
+
+    torch.manual_seed(0)
+    model_class(config).save_pretrained(root, safe_serialization=True)
+    with open(os.path.join(root, "processor_config.json"), "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "processor_class": processor_class,
+                "image_processor": {
+                    "image_processor_type": f"{processor_class.removesuffix('Processor')}ImageProcessor",
+                    "patch_size": 2,
+                    "pooling_kernel_size": 1,
+                },
+                "feature_extractor": {
+                    "feature_extractor_type": f"{processor_class.removesuffix('Processor')}AudioFeatureExtractor",
+                },
+            },
+            handle,
+            indent=2,
+        )
+    return root
+
+
+@pytest.mark.parametrize("unified", [False, True], ids=["gemma4", "gemma4_unified"])
+def test_gemma4_quantized_save_keeps_processor_config(tmp_path, unified):
+    """Issue #6185: a quantized Gemma 4 checkpoint keeps the source processor configuration."""
+
+    from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
+
+    source = _write_tiny_gemma4_multimodal_checkpoint(tmp_path / "source", unified=unified)
+    source_processor_config = os.path.join(source, "processor_config.json")
+    assert os.path.isfile(source_processor_config)
+
+    model = GPTQModel.load(
+        source,
+        QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        device="cpu",
+        dtype=torch.float32,
+    )
+    texts = [" ".join(f"w{index}" for index in range(4, 16))] * 4
+    model.quantize(CalibrationConfig(dataset=texts, batch_size=1))
+
+    saved = tmp_path / "saved"
+    model.save(str(saved))
+
+    saved_processor_config = saved / "processor_config.json"
+    assert saved_processor_config.is_file()
+    assert saved_processor_config.read_text(encoding="utf-8") == (
+        tmp_path / "source" / "processor_config.json"
+    ).read_text(encoding="utf-8")
