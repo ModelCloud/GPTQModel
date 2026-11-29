@@ -10612,6 +10612,19 @@ class EXL3Config(PreProcessorConfig):
         metadata={"help": "Positive regex allowlist of module names eligible for EXL3 quantization."},
     )
 
+    # EXL3 has no per-group size, activation reordering, symmetric toggle or
+    # MSE search. The implicit `lm_head` rule injected by ModuleLooper carries
+    # the GPTQ defaults; keep only the EXL3 bits/head_bits semantics and drop
+    # the rest before validation and serialization (#6216).
+    _UNUSED_DYNAMIC_KEYS: ClassVar[Tuple[str, ...]] = ("group_size", "sym", "desc_act", "mse")
+
+    @classmethod
+    def _drop_unused_dynamic_keys(cls, layer_dict: Any) -> None:
+        if not isinstance(layer_dict, Mapping):
+            return
+        for key in cls._UNUSED_DYNAMIC_KEYS:
+            layer_dict.pop(key, None)
+
     @property
     def runtime_bits(self) -> int | float:
         return self.bits
@@ -10642,6 +10655,7 @@ class EXL3Config(PreProcessorConfig):
         valid_bit_widths: List[int],
         checkpoint_format: FORMAT,
     ) -> None:
+        self._drop_unused_dynamic_keys(layer_dict)
         _validate_dynamic_numeric_overrides(self, layer_name, layer_dict)
         del valid_bit_widths, checkpoint_format
         codebook = str(layer_dict.get("codebook") or self.codebook).strip().lower()
@@ -10658,8 +10672,6 @@ class EXL3Config(PreProcessorConfig):
                     if value is None
                     else _normalize_exl3_bits(value, codebook=codebook, field=f"dynamic['{layer_name}'].head_bits")
                 )
-            elif key == "group_size" and value not in (-1, None):
-                raise ValueError("EXL3Config: `group_size` is not used; keep it at `-1`.")
 
     def __post_init__(self):
         self._normalize_preprocessor_state()
@@ -10701,6 +10713,7 @@ class EXL3Config(PreProcessorConfig):
                 **{k: v for k, v in self.dynamic.items() if not k.startswith('-')},
             }
             for layer, layer_dict in self.dynamic.items():
+                self._drop_unused_dynamic_keys(layer_dict)
                 _validate_dynamic_layer_keys(self, layer, layer_dict)
                 _validate_dynamic_smoothers(self, layer, layer_dict)
                 _validate_dynamic_applied_options(self, layer, layer_dict)
@@ -10827,6 +10840,13 @@ class EXL3Config(PreProcessorConfig):
         elsewhere.  Keep method and calibration provenance in ``meta`` while
         removing those execution-only values from the saved artifact.
         """
+
+        # ModuleLooper injects the GPTQ-style implicit `lm_head` rule after
+        # construction. Strip the EXL3-unused keys here as well so the saved
+        # config can be loaded and re-saved (#6216).
+        if self.dynamic is not None:
+            for rule in self.dynamic.values():
+                self._drop_unused_dynamic_keys(rule)
 
         out = super().to_dict()
         meta_payload = out.get(META_FIELD)

@@ -1,5 +1,6 @@
 """Native mul1 half-bit rates and integer EXL3 checkpoint compatibility."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -171,6 +172,95 @@ def test_head_bits_absent_does_not_enable_lm_head_quantization():
     payload = cfg.to_dict()
     assert payload["lm_head"] is False
     assert payload.get("head_bits") is None
+
+
+def test_injected_gptq_lm_head_dynamic_rule_loads_for_exl3():
+    payload = {
+        "bits": 4,
+        "head_bits": 6,
+        "lm_head": True,
+        "method": "exl3",
+        "format": "exl3",
+        "dynamic": {
+            "lm_head": {
+                "bits": 8,
+                "group_size": 32,
+                "sym": True,
+                "desc_act": False,
+                "mse": 2.4,
+            }
+        },
+    }
+
+    cfg = QuantizeConfig.from_quant_config(payload)
+
+    assert isinstance(cfg, EXL3Config)
+    assert cfg.lm_head is True
+    assert cfg.head_bits == 6
+    assert cfg.dynamic == {"lm_head": {"bits": 8}}
+
+
+def test_exl3_save_load_save_drops_injected_lm_head_group_size(tmp_path):
+    cfg = EXL3Config(
+        bits=4,
+        head_bits=6,
+        offload_to_disk=False,
+    )
+    # ModuleLooper._loop_impl injects this GPTQ-style rule after construction
+    # when lm_head is enabled, so it bypasses __post_init__ normalization.
+    cfg.dynamic = {
+        "lm_head": {
+            "bits": 8,
+            "group_size": 32,
+            "sym": True,
+            "desc_act": False,
+            "mse": 2.4,
+        }
+    }
+    first_save = cfg.to_dict()
+    assert first_save["dynamic"] == {"lm_head": {"bits": 8}}
+
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    (checkpoint / "config.json").write_text(
+        json.dumps({"quantization_config": first_save}),
+        encoding="utf-8",
+    )
+    restored = QuantizeConfig.from_pretrained(str(checkpoint))
+    second_save = restored.to_dict()
+
+    assert second_save["dynamic"] == {"lm_head": {"bits": 8}}
+    assert second_save["lm_head"] is True
+    assert second_save["head_bits"] == 6
+    assert "group_size" not in second_save["dynamic"]["lm_head"]
+    assert "sym" not in second_save["dynamic"]["lm_head"]
+    assert "desc_act" not in second_save["dynamic"]["lm_head"]
+    assert "mse" not in second_save["dynamic"]["lm_head"]
+
+    second_dir = tmp_path / "second"
+    second_dir.mkdir()
+    restored.save_pretrained(str(second_dir))
+    saved_payload = json.loads(
+        (second_dir / "quantize_config.json").read_text(encoding="utf-8")
+    )
+    assert saved_payload["dynamic"] == {"lm_head": {"bits": 8}}
+    assert "group_size" not in saved_payload["dynamic"]["lm_head"]
+
+
+def test_exl3_dynamic_unknown_option_still_raises_after_sanitizing():
+    with pytest.raises(TypeError, match=r"unknown `dynamic\['lm_head'\]` key"):
+        EXL3Config(
+            bits=4,
+            dynamic={"lm_head": {"bits": 8, "not_an_exl3_option": 1}},
+        )
+
+
+def test_exl3_dynamic_invalid_bits_still_raises_after_sanitizing():
+    with pytest.raises(ValueError, match="not an integer trellis width"):
+        EXL3Config(
+            bits=4,
+            dynamic={"lm_head": {"bits": 4.5, "group_size": 32}},
+        )
 
 
 @pytest.mark.parametrize("bits", [1.5, 2, 4, 7])
