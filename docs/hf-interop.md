@@ -232,6 +232,41 @@ flowchart TD
 GPT-QModel no longer hooks the Transformers load after dispatch, so a
 *resolved* mixed-capability `hf_device_map` is not refused on that path.
 
+## 7. Per-layer shape and kernel validation
+
+`hf_select_quant_linear{,_v2}` return one kernel class for every replaced
+layer, so a kernel whose constructor rejects some widths can only be chosen
+safely when the caller passes the width it is about to build. The bridge
+accepts `in_features` (and `out_features`) and forwards them to
+`BaseQuantLinear.validate`, which is the same check `GPTQModel.load` applies per
+module.
+
+Upstream quantizers already know the shape at replacement time: Optimum's
+`_replace_by_quant_layers` reads `layer.in_features` to build the layer, then
+constructs the class it selected earlier. Without `in_features`, selection is
+shape-blind: `MarlinLinear` has the highest AUTO rank and its constructor rejects
+any `in_features` that is not a multiple of `group_size`, so a model such as
+SmolLM2 (hidden 576, `group_size=128`) fails during layer replacement (#6149).
+Passing `in_features` makes AUTO skip Marlin for those layers and keep it for
+the divisible ones.
+
+```mermaid
+flowchart TD
+    A["caller knows layer.in_features"] --> B{"in_features passed to hf_select_quant_linear*?"}
+    B -->|"no"| C["shape-blind: highest AUTO rank wins (MarlinLinear)"]
+    C --> D["MarlinLinear.__init__ rejects a partial group"]
+    B -->|"yes"| E["validate_quant_linear(in_features=...)"]
+    E --> F{"in_features % group_size == 0?"}
+    F -->|"yes"| G["MarlinLinear eligible"]
+    F -->|"no"| H["skip Marlin; TritonV2Linear / TorchLinear"]
+```
+
+| Situation | Behaviour |
+| --- | --- |
+| Bridge called without `in_features` | Shape-blind selection; Marlin may be returned for a partial-group width and its constructor raises |
+| Bridge called with a divisible `in_features` | Marlin (or the highest-ranked eligible kernel) is returned |
+| Bridge called with a partial-group `in_features` | Marlin is skipped; a kernel that accepts the width is returned |
+
 ## Failure contract
 
 | Condition | Behaviour |
@@ -242,6 +277,7 @@ GPT-QModel no longer hooks the Transformers load after dispatch, so a
 | AWQ `qzeros` or `scales` shape differs from the built module | `GPTQModel.load` rejects the mismatch for grouped and per-channel checkpoints |
 | Native save of a source with `auto_map` | `auto_map` removed; config loads natively |
 | Keyword `max_memory` budget on a mixed-capability host | Kernel selection is not refused before the budget applies |
+| Partial-group width (`in_features % group_size != 0`) and the bridge called without `in_features` | Shape-blind selection may return `MarlinLinear`; its constructor raises during layer replacement |
 
 ## Tests
 
@@ -256,3 +292,4 @@ GPT-QModel no longer hooks the Transformers load after dispatch, so a
 | `tests/test_awq_dynamic_group_size.py::test_awq_retunes_group_size_before_calibration_for_non_divisible_in_features` | 448-wide AWQ module retunes to 64 before the weight-mean step |
 | `tests/test_awq_native_shape_guard_5345.py` | Valid grouped and per-channel buffers load, and a shape mismatch in either buffer raises |
 | `tests/test_hf_bridge_mixed_capability_5084.py` | A keyword map is not validated before `max_memory`; an explicit mixed map is |
+| `tests/test_hf_packing_api.py::test_hf_bridge_forwards_in_features_to_kernel_validation` | `in_features` reaches kernel validation; Marlin is skipped for a partial group and kept for a divisible width |
