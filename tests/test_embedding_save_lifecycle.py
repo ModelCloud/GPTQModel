@@ -222,7 +222,6 @@ def test_model_save_routes_embedding_only_lifecycle_with_metadata(tmp_path):
     nn.Module.__init__(model)
     model.quantized = True
     model._model_free_weight_only_replacements_only = True
-    model.quant_override_files = {}
     model.quant_region_timer = None
     model.quantize_config = SimpleNamespace(dynamic=None)
     captured = {}

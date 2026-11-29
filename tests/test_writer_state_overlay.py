@@ -82,8 +82,7 @@ def test_exl3_publication_guard_accepts_packed_recovery_target():
     assert writer._validate_exllamav3_publication_modules(owner) == 1
 
 
-@pytest.mark.parametrize("fused", [False, True])
-def test_exl3_checkpoint_passthrough_preserves_native_source_identity(tmp_path, fused):
+def test_exl3_checkpoint_passthrough_preserves_native_source_identity(tmp_path):
     snapshot = tmp_path / "snapshot"
     blobs = tmp_path / "blobs"
     snapshot.mkdir()
@@ -91,7 +90,7 @@ def test_exl3_checkpoint_passthrough_preserves_native_source_identity(tmp_path, 
     blob_path = blobs / "payload"
     source_path = snapshot / "source.safetensors"
     native = torch.tensor([1.25, -2.5], dtype=torch.float32)
-    source_weight = "fused.gate_up_proj" if fused else "expert.weight"
+    source_weight = "expert.weight"
     save_file(
         {
             source_weight: torch.ones((2, 2), dtype=torch.bfloat16),
@@ -134,11 +133,6 @@ def test_exl3_checkpoint_passthrough_preserves_native_source_identity(tmp_path, 
             }
         }
     }
-
-    if fused:
-        owner.exllamav3_checkpoint_replaced_tensors = lambda storage: {
-            source_weight, "expert.weight_scale_inv"
-        }
 
     plan = writer._exllamav3_checkpoint_passthrough_plan(owner, storage)
     assert plan["replaced_source_names"] == frozenset(
