@@ -229,7 +229,10 @@ def get_tokenizer_config(model_id_or_path, **kwargs):
 
 
 def _checkpoint_model_type(model_id_or_path, **kwargs):
-    selection = {key: kwargs[key] for key in ("revision", "subfolder", "token", "cache_dir", "local_files_only") if key in kwargs}
+    # A GGUF checkpoint carries its config in its metadata, not config.json.
+    # Forward the selector so the model_type is read from the same file the
+    # loader will read.
+    selection = {key: kwargs[key] for key in ("revision", "subfolder", "token", "cache_dir", "local_files_only", "gguf_file") if key in kwargs}
     payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **selection)
     model_type = payload.get("model_type")
     if not model_type:
