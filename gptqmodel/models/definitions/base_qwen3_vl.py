@@ -374,6 +374,32 @@ class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
     def preprocess_dataset(self, sample: Dict) -> Dict:
         return sample
 
+    @staticmethod
+    def _processor_image_patch_size(processor: ProcessorMixin) -> Optional[int]:
+        """Return the patch size qwen-vl-utils must use for this processor.
+
+        qwen-vl-utils resizes images and videos to multiples of
+        ``image_patch_size * merge_size`` before the processor sees them. Its
+        default is Qwen2.5-VL's 14, while Qwen3-VL uses 16; a mismatch resizes
+        every frame twice to different grids.
+        """
+        for attribute in ("image_processor", "video_processor"):
+            patch_size = getattr(getattr(processor, attribute, None), "patch_size", None)
+            if isinstance(patch_size, int) and patch_size > 0:
+                return patch_size
+        return None
+
+    @staticmethod
+    def _processor_wants_video_metadata(processor: ProcessorMixin) -> bool:
+        """Whether the processor builds video tokens from frame metadata.
+
+        Qwen3-VL's processor declares ``videos_kwargs = {"return_metadata": True}``
+        and raises without it. Other processors sharing this base (notably
+        Mage-VL) consume raw frame tensors and keep the legacy call contract.
+        """
+        videos_kwargs = getattr(processor, "videos_kwargs", None) or {}
+        return bool(videos_kwargs.get("return_metadata", False))
+
     def load_processor(self) -> ProcessorMixin:
         processor = self.__dict__.get("processor")
         if processor is not None:
@@ -621,17 +647,50 @@ class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
                     text = processor.apply_chat_template(
                         batch, tokenize=False, add_generation_prompt=True
                     )
-                    vision_inputs = self.process_vision_info(batch)
-                    if isinstance(vision_inputs, tuple):
-                        image_inputs, video_inputs = vision_inputs
+                    vision_kwargs = {}
+                    image_patch_size = self._processor_image_patch_size(processor)
+                    if image_patch_size is not None:
+                        vision_kwargs["image_patch_size"] = image_patch_size
+                    processor_kwargs = {}
+                    if self._processor_wants_video_metadata(processor):
+                        # qwen-vl-utils already sampled the clip and built the
+                        # processor kwargs for it. Ask for both so the
+                        # processor does not sample the frames a second time
+                        # without metadata.
+                        (
+                            image_inputs,
+                            video_inputs,
+                            video_kwargs,
+                        ) = self.process_vision_info(
+                            batch,
+                            return_video_kwargs=True,
+                            return_video_metadata=True,
+                            **vision_kwargs,
+                        )
+                        if video_inputs is not None:
+                            # With return_video_metadata=True each entry is a
+                            # (video, metadata) pair, as in the Qwen3-VL
+                            # reference pipeline. Keep the metadata so
+                            # timestamps are real.
+                            video_inputs, video_metadata = zip(*video_inputs)
+                            video_inputs = list(video_inputs)
+                            processor_kwargs["video_metadata"] = list(video_metadata)
+                            processor_kwargs.update(video_kwargs)
                     else:
-                        image_inputs, video_inputs = vision_inputs, None
+                        vision_inputs = self.process_vision_info(
+                            batch, **vision_kwargs
+                        )
+                        if isinstance(vision_inputs, tuple):
+                            image_inputs, video_inputs = vision_inputs
+                        else:
+                            image_inputs, video_inputs = vision_inputs, None
                     inputs = processor(
                         text=text,
                         images=image_inputs,
                         videos=video_inputs,
                         padding=True,
                         return_tensors="pt",
+                        **processor_kwargs,
                     )
                     self._validate_processor_output(inputs, batch, batch_index)
                     calib_data.append(inputs)
