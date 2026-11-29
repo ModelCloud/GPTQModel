@@ -23,10 +23,7 @@ import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from test_awq_scaling_groups import _BASE_CONFIG, _features, _field_names, _tiny_model
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from tokenizers.pre_tokenizers import Whitespace
-from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedTokenizerFast
+from transformers import AutoConfig, AutoModelForCausalLM
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.looper.awq_processor import AWQProcessor
@@ -34,6 +31,7 @@ from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.quantization.awq.utils.module import get_op_name
 from gptqmodel.quantization.config import AWQConfig
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 def _falcon_h1_groups(layer, qmodel, tree):
@@ -78,19 +76,12 @@ def _tiny_falcon_h1_checkpoint(directory):
     base = AutoConfig.for_model("falcon_h1")
     fields = _field_names(base)
     kwargs = {key: value for key, value in _BASE_CONFIG.items() if key in fields}
+    config = AutoConfig.for_model("falcon_h1", **kwargs)
     torch.manual_seed(0)
-    AutoModelForCausalLM.from_config(
-        AutoConfig.for_model("falcon_h1", **kwargs)
-    ).eval().save_pretrained(directory)
-    tokenizer = Tokenizer(WordLevel(unk_token="[UNK]"))
-    tokenizer.pre_tokenizer = Whitespace()
-    PreTrainedTokenizerFast(
-        tokenizer_object=tokenizer,
-        bos_token="[BOS]",
-        eos_token="[EOS]",
-        unk_token="[UNK]",
-        pad_token="[PAD]",
-    ).save_pretrained(directory)
+    AutoModelForCausalLM.from_config(config).eval().save_pretrained(directory)
+    # #6386 rejects a tokenizer that cannot encode ordinary text; an untrained
+    # `WordLevel` vocabulary is empty and therefore unusable.
+    write_tiny_tokenizer(directory, vocab_size=config.vocab_size)
     assert MODEL_MAP["falcon_h1"] is not None
 
 

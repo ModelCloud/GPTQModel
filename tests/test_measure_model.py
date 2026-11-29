@@ -14,10 +14,7 @@ import math
 
 import pytest
 import torch
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from tokenizers.pre_tokenizers import Whitespace
-from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel import GPTQModel
 from gptqmodel.measure import (
@@ -33,6 +30,7 @@ from gptqmodel.measure import (
 )
 from gptqmodel.measure.runner import measure_models
 from gptqmodel.models.base import BaseQModel
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 VOCAB = 128
@@ -51,11 +49,10 @@ def tiny_model(tmp_path_factory):
     )
     torch.manual_seed(0)
     LlamaForCausalLM(config).save_pretrained(source)
-    tokenizer = Tokenizer(WordLevel(vocab={"<pad>": 0, "<s>": 1, "eos": 2}, unk_token="<pad>"))
-    tokenizer.pre_tokenizer = Whitespace()
-    PreTrainedTokenizerFast(
-        tokenizer_object=tokenizer, pad_token="<pad>", bos_token="<s>", eos_token="eos",
-    ).save_pretrained(source)
+    # #6386 rejects a tokenizer that cannot encode ordinary text; a three-token
+    # all-special `WordLevel` vocabulary is both unusable and too small for a
+    # `vocab_size=128` model.
+    write_tiny_tokenizer(source, vocab_size=config.vocab_size)
     return GPTQModel.load(str(source), device="cpu"), source
 
 
