@@ -16,6 +16,7 @@ from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from . import AWQuantLinear
 from ._awq_decode import AwqDecodeRangeMixin
+from ._checkpoint_layout import awq_gemm_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import autocast_active, linear_wide_bias, matmul_fp32_reduce
 from ._runtime_cache import tensor_cache_key
@@ -69,6 +70,10 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
     # The bias is added after a wide reduction (`matmul_fp32_reduce`), so it
     # keeps its checkpoint dtype like the scales.
     MODEL_DTYPE_BUFFERS = ()
+
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        return awq_gemm_tensor_rules(module_config)
 
     def __init__(
         self,

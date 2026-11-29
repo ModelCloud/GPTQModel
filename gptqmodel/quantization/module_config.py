@@ -326,6 +326,7 @@ def module_constructor_config(
                 "activation_precision",
                 "pre_mode",
                 "pre_alpha",
+                "rotation",
             )
         }
 
