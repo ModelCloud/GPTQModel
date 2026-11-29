@@ -433,6 +433,45 @@ def _gptq_explicit_quantized_modules(
     return [sorted(find_modules(model, layers=[BaseQuantLinear]))]
 
 
+def _gptq_block_name_to_quantize(
+    owner: Any,
+    model: torch.nn.Module,
+    quantize_config: Any,
+) -> Optional[str]:
+    """Return the decoder-block path Optimum should quantize for this model.
+
+    Optimum guesses the block container from a short hard-coded list when the
+    checkpoint does not declare ``block_name_to_quantize``. GPT-QModel already
+    knows the exact path from the definition's ``module_tree``; a plain HF
+    load needs it for architectures outside that list, such as SmolVLM2's
+    ``model.text_model.layers``.
+
+    A definition may declare more than one layout variant. The HF field holds
+    one path, so only a candidate that exists in the materialized model is
+    returned, and only when exactly one does.
+    """
+
+    if getattr(quantize_config, "method", None) not in (METHOD.GPTQ, METHOD.ADMMQ):
+        return None
+    extract = getattr(owner, "extract_layers_node", None)
+    if not callable(extract):
+        return None
+    paths = extract()
+    if isinstance(paths, str):
+        paths = [paths]
+
+    candidates: List[str] = []
+    for path in paths or []:
+        if not isinstance(path, str) or not path or path in candidates:
+            continue
+        try:
+            model.get_submodule(path)
+        except AttributeError:
+            continue
+        candidates.append(path)
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def _preserve_remote_code_config(
         saved_config: Dict[str, Any],
         source_config: Optional[Dict[str, Any]],
@@ -2568,6 +2607,25 @@ def ModelWriter(cls):
             quantize_config,
             runtime_format,
         )
+        # Optimum's HF loader guesses the decoder container from a short list
+        # unless the checkpoint names it. A loaded checkpoint's explicit value
+        # wins so a re-save never rewrites it.
+        source_quantization_config = getattr(
+            getattr(self.model, "config", None), "quantization_config", None
+        )
+        if isinstance(source_quantization_config, dict):
+            existing_block_name = source_quantization_config.get("block_name_to_quantize")
+        else:
+            existing_block_name = getattr(
+                source_quantization_config, "block_name_to_quantize", None
+            )
+        block_name = (
+            existing_block_name
+            if isinstance(existing_block_name, str) and existing_block_name
+            else _gptq_block_name_to_quantize(self, model_for_save, quantize_config)
+        )
+        if block_name:
+            config.quantization_config["block_name_to_quantize"] = block_name
         explicit_quantized_modules = _gptq_explicit_quantized_modules(
             quantize_config, model_for_save
         )

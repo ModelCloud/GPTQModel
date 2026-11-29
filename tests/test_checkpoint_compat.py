@@ -10,7 +10,9 @@ exclusions were absent from `modules_to_not_convert`, and the HF/vLLM
 loadability gaps were silent.
 """
 
+import json
 import os
+import shutil
 
 import pytest
 import torch
@@ -82,10 +84,64 @@ def _build_tiny_qwen2(target_dir: str, *, tied: bool, store_lm_head: bool = Fals
     return target_dir
 
 
+def _build_tiny_mpt(target_dir: str) -> str:
+    """Write a one-layer MPT whose decoder lives at `transformer.blocks`."""
+
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import MptConfig, MptForCausalLM, PreTrainedTokenizerFast
+
+    os.makedirs(target_dir, exist_ok=True)
+    vocab = {
+        "[PAD]": 0,
+        "[UNK]": 1,
+        "[EOS]": 2,
+        **{f"w{i}": i + 3 for i in range(64)},
+    }
+    backend = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
+    backend.pre_tokenizer = Whitespace()
+    PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        pad_token="[PAD]",
+        unk_token="[UNK]",
+        eos_token="[EOS]",
+    ).save_pretrained(target_dir)
+
+    config = MptConfig(
+        vocab_size=len(vocab),
+        d_model=32,
+        n_heads=2,
+        n_layers=1,
+        max_seq_len=128,
+        expansion_ratio=2,
+    )
+    torch.manual_seed(31)
+    MptForCausalLM(config).eval().save_pretrained(target_dir)
+    return target_dir
+
+
 CALIBRATION_TEXT = [
     "the quick brown fox jumps over the lazy dog and then keeps running "
     "through the field while the others watch"
 ] * 8
+MPT_CALIBRATION_TEXT = " ".join(f"w{i}" for i in range(3, 40))
+
+
+@pytest.fixture(scope="module")
+def tiny_mpt_gptq_checkpoint(tmp_path_factory):
+    root = tmp_path_factory.mktemp("mpt_gptq")
+    model_dir = _build_tiny_mpt(str(root / "source"))
+    model = GPTQModel.load(
+        model_dir,
+        device="cpu",
+        dtype=torch.float32,
+        quantize_config=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+    )
+    model.quantize(CalibrationConfig(dataset=[MPT_CALIBRATION_TEXT] * 4, batch_size=1))
+    saved = root / "saved"
+    model.save(str(saved))
+    return saved
 
 
 def _legacy_54x_payload(**meta) -> dict:
@@ -465,3 +521,47 @@ def test_saved_config_drops_auto_map_when_remote_code_is_not_copied(tmp_path):
     )
     saved = json.loads((remote_out / "config.json").read_text(encoding="utf-8"))
     assert saved["auto_map"] == config.auto_map
+
+
+def test_gptq_save_records_definition_block_name(tiny_mpt_gptq_checkpoint):
+    """#6182: Optimum cannot guess MPT's `transformer.blocks` container."""
+
+    saved = json.loads(
+        (tiny_mpt_gptq_checkpoint / "config.json").read_text(encoding="utf-8")
+    )
+
+    assert saved["quantization_config"]["block_name_to_quantize"] == "transformer.blocks"
+
+
+def test_gptq_block_name_loads_through_plain_hf(tiny_mpt_gptq_checkpoint):
+    """The recorded path is the one Optimum's `from_pretrained` path consumes."""
+
+    pytest.importorskip("optimum")
+    from transformers import AutoModelForCausalLM
+
+    model = AutoModelForCausalLM.from_pretrained(str(tiny_mpt_gptq_checkpoint))
+
+    # Loading must have replaced the decoder linears, not left dense weights.
+    assert hasattr(model.transformer.blocks[0].attn.Wqkv, "qweight")
+
+
+def test_gptq_resave_preserves_existing_block_name(
+    tmp_path, tiny_mpt_gptq_checkpoint
+):
+    """A checkpoint that already carries the field keeps that exact value."""
+
+    source = tmp_path / "source"
+    shutil.copytree(tiny_mpt_gptq_checkpoint, source)
+    config_path = source / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["quantization_config"]["block_name_to_quantize"] = "transformer.custom_blocks"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    model = GPTQModel.load(str(source), device="cpu")
+    resaved = tmp_path / "resaved"
+    model.save(str(resaved))
+
+    payload = json.loads(
+        (resaved / "config.json").read_text(encoding="utf-8")
+    )["quantization_config"]
+    assert payload["block_name_to_quantize"] == "transformer.custom_blocks"
