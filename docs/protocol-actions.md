@@ -168,6 +168,11 @@ the 10% dense leak that bf16 accepts; a 5% dense leak (1.3% RMS on 1.5B) is
 the residual risk for both dtypes. fp32 folds are exact (4e-6 of
 `max|logits|`) and stay on the strict bound.
 
+The window is calibrated on wikitext-2. A highly repetitive calibration text
+can round differently: a repeated sentence on Llama-3.1-8B measured 21.6% max /
+3.6% RMS at agreement 1.000 and still rolls back. That drift is larger than the
+10% leak, so accepting it would also accept the leak.
+
 ## Failure contract
 
 | Situation | Result |
