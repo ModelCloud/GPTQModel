@@ -10758,6 +10758,21 @@ class EXL3Config(PreProcessorConfig):
         for key in cls._UNUSED_DYNAMIC_KEYS:
             layer_dict.pop(key, None)
 
+    def _validate_unused_dynamic_keys(self, layer_name: str, layer_dict: Any) -> None:
+        """Validate the numeric EXL3-unused keys before they are dropped (#6362).
+
+        #6216 drops `group_size`/`sym`/`desc_act`/`mse` so the implicit GPTQ
+        `lm_head` rule still loads, but dropping a value must not turn a
+        non-finite one into a silent accept: `NaN`/`inf` is a caller error
+        exactly like it is for `bits`/`head_bits` (#5437).
+        """
+
+        if not isinstance(layer_dict, Mapping):
+            return
+        pending = {key: layer_dict[key] for key in self._UNUSED_DYNAMIC_KEYS if key in layer_dict}
+        if pending:
+            _validate_dynamic_numeric_overrides(self, layer_name, pending)
+
     @property
     def runtime_bits(self) -> int | float:
         return self.bits
@@ -10788,6 +10803,7 @@ class EXL3Config(PreProcessorConfig):
         valid_bit_widths: List[int],
         checkpoint_format: FORMAT,
     ) -> None:
+        self._validate_unused_dynamic_keys(layer_name, layer_dict)
         self._drop_unused_dynamic_keys(layer_dict)
         _validate_dynamic_numeric_overrides(self, layer_name, layer_dict)
         del valid_bit_widths, checkpoint_format
@@ -10852,6 +10868,7 @@ class EXL3Config(PreProcessorConfig):
                 **{k: v for k, v in self.dynamic.items() if not k.startswith('-')},
             }
             for layer, layer_dict in self.dynamic.items():
+                self._validate_unused_dynamic_keys(layer, layer_dict)
                 self._drop_unused_dynamic_keys(layer_dict)
                 _validate_dynamic_layer_keys(self, layer, layer_dict)
                 _validate_dynamic_smoothers(self, layer, layer_dict)
