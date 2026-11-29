@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import torch
 
@@ -34,6 +34,26 @@ if TYPE_CHECKING:  # pragma: no cover - imports for typing only
 
     from .loop_processor import LoopProcessor
     from .module_looper import ModuleLooper
+
+
+def position_ids_for_batch(
+    position_ids: Optional[Sequence[Optional[torch.Tensor]]],
+    batch_index: int,
+) -> Optional[torch.Tensor]:
+    """Return one calibration batch's captured ``position_ids``, or ``None``.
+
+    Capture keeps ``position_ids`` parallel to ``layer_inputs``: a batch whose
+    first decoder layer received no explicit ids stores ``None`` in its slot
+    (for example a Qwen3-VL row whose mRoPE ids live in the rotary
+    embeddings). Replay then omits the kwarg instead of inventing zeros, so
+    the layer takes the same default path it took during capture. Continuation
+    checkpoints written before the parallel invariant may end early; a missing
+    trailing slot means the same thing as a captured ``None``.
+    """
+
+    if not position_ids or batch_index >= len(position_ids):
+        return None
+    return position_ids[batch_index]
 
 
 class ForwardExecutor:
@@ -247,7 +267,7 @@ class ForwardExecutor:
         ordered_module_names: Optional[List[str]] = None,
         layer_inputs: List[List[torch.Tensor]],
         layer_input_kwargs: List[Dict[str, torch.Tensor]],
-        position_ids: List[torch.Tensor],
+        position_ids: List[Optional[torch.Tensor]],
         attention_masks: List[torch.Tensor],
         cur_layer_device: torch.device,
         is_lm_head_module: bool,
@@ -371,7 +391,7 @@ class ForwardExecutor:
         ordered_module_names: Optional[List[str]] = None,
         layer_inputs: List[List[torch.Tensor]],
         layer_input_kwargs: List[Dict[str, torch.Tensor]],
-        position_ids: List[torch.Tensor],
+        position_ids: List[Optional[torch.Tensor]],
         attention_masks: List[torch.Tensor],
         cur_layer_device: torch.device,
         is_lm_head_module: bool,
@@ -478,10 +498,9 @@ class ForwardExecutor:
                 else:
                     additional_inputs["attention_mask"] = None
 
-                if position_ids:
-                    pos = position_ids[batch_idx]
-                    if pos is not None:
-                        additional_inputs["position_ids"] = move_nested_to_device(pos, device=exec_device)
+                pos = position_ids_for_batch(position_ids, batch_idx)
+                if pos is not None:
+                    additional_inputs["position_ids"] = move_nested_to_device(pos, device=exec_device)
 
                 for key, value in cached_layer_kwargs.items():
                     if key in ["past_key_values", "past_key_value"]:
@@ -632,7 +651,7 @@ class ForwardExecutor:
         ordered_module_names: Optional[List[str]] = None,
         layer_inputs: List[List[torch.Tensor]],
         layer_input_kwargs: List[Dict[str, torch.Tensor]],
-        position_ids: List[torch.Tensor],
+        position_ids: List[Optional[torch.Tensor]],
         attention_masks: List[torch.Tensor],
         cur_layer_device: torch.device,
         is_lm_head_module: bool,
@@ -835,8 +854,8 @@ class ForwardExecutor:
                     cached_layer_inputs = layer_inputs[batch_idx]
                     cached_layer_kwargs = layer_input_kwargs[batch_idx]
                     cached_attention_mask = attention_masks[batch_idx]
-                    cached_position_ids = (
-                        position_ids[batch_idx] if position_ids else None
+                    cached_position_ids = position_ids_for_batch(
+                        position_ids, batch_idx
                     )
                     input_devices[batch_idx] = (
                         cached_layer_inputs[0].device
