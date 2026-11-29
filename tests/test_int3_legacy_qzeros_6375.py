@@ -69,7 +69,29 @@ def _tiny_llama(seed=0):
 def _save_tokenizer(directory):
     PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(
-            WordLevel({"[UNK]": 0, "[BOS]": 1, "[EOS]": 2}, unk_token="[UNK]")
+            WordLevel(
+                {
+                    "[UNK]": 0,
+                    "[BOS]": 1,
+                    "[EOS]": 2,
+                    # Ordinary words keep the tokenizer "usable" for the
+                    # tokenizer-less-checkpoint guard (#6361): a vocabulary of
+                    # special tokens only is rejected before loading.
+                    "the": 3,
+                    "capital": 4,
+                    "of": 5,
+                    "France": 6,
+                    "is": 7,
+                    "Paris": 8,
+                    "and": 9,
+                    "a": 10,
+                    "in": 11,
+                    "to": 12,
+                    "model": 13,
+                    "text": 14,
+                },
+                unk_token="[UNK]",
+            )
         ),
         unk_token="[UNK]",
         bos_token="[BOS]",
