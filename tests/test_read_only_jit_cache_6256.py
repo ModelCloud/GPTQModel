@@ -159,6 +159,7 @@ def test_read_only_marlin_generation_cache_reports_the_path_and_remedy(monkeypat
     with pytest.raises(RuntimeError) as excinfo:
         marlin_module._ensure_generated_marlin_kernels()
 
+    assert isinstance(excinfo.value, cpp_module.JitCacheWriteError)
     message = str(excinfo.value)
     assert str(cache_root) in message
     assert str(lock_path) in message
