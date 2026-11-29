@@ -102,6 +102,7 @@ class CheckpointStore:
         self._identity = None
         self._cursor = -1
         self._verified_continuations = {}
+        self._verified_objects = {}
 
     def __enter__(self):
         if self._lease is not None:
@@ -125,6 +126,7 @@ class CheckpointStore:
         self._identity = None
         self._cursor = -1
         self._verified_continuations = {}
+        self._verified_objects = {}
         try:
             (self.root / "objects").mkdir(exist_ok=True)
             _sync_directory(self.root)
@@ -144,6 +146,19 @@ class CheckpointStore:
             raise CheckpointError(
                 "checkpoint operations require the lease-owning thread"
             )
+
+    @staticmethod
+    def _signature(stat):
+        return (
+            stat.st_dev,
+            stat.st_ino,
+            stat.st_size,
+            stat.st_mtime_ns,
+            stat.st_ctime_ns,
+        )
+
+    def _remember_object(self, digest, path):
+        self._verified_objects[digest] = self._signature(path.stat())
 
     def _atomic_write(self, destination, data):
         temporary = destination.with_name(f".{destination.name}.{uuid4().hex}.tmp")
@@ -179,8 +194,10 @@ class CheckpointStore:
                 # Recomputed content may repair a damaged object, but can never
                 # change the bytes promised by this content-addressed name.
                 self._atomic_write(path, data)
+                self._remember_object(digest, path)
         else:
             self._atomic_write(path, data)
+            self._remember_object(digest, path)
         return digest
 
     def get(self, digest: str) -> bytes:
@@ -202,12 +219,25 @@ class CheckpointStore:
             raise CheckpointCorrupt("invalid object reference")
         path = self.root / "objects" / digest
         try:
+            signature = self._signature(path.stat())
+        except FileNotFoundError as exc:
+            raise CheckpointCorrupt(f"missing checkpoint object {digest}") from exc
+        if self._verified_objects.get(digest) == signature:
+            return path
+        try:
             with path.open("rb") as stream:
+                before = self._signature(os.fstat(stream.fileno()))
                 actual = hashlib.file_digest(stream, "sha256").hexdigest()
+                after = self._signature(os.fstat(stream.fileno()))
         except FileNotFoundError as exc:
             raise CheckpointCorrupt(f"missing checkpoint object {digest}") from exc
         if actual != digest:
             raise CheckpointCorrupt(f"checksum mismatch for checkpoint object {digest}")
+        # Cache the signature of the inode that was actually hashed, and only
+        # when it did not change during the read. A replacement at the path
+        # yields a different stat next time, so the object is hashed again.
+        if before == after:
+            self._verified_objects[digest] = after
         return path
 
     def continuation_path(self, digest: str) -> Path:
@@ -246,9 +276,11 @@ class CheckpointStore:
                 except CheckpointCorrupt:
                     os.replace(temporary, destination)
                     _sync_directory(destination.parent)
+                    self._remember_object(ref, destination)
             else:
                 os.replace(temporary, destination)
                 _sync_directory(destination.parent)
+                self._remember_object(ref, destination)
             return ref
         finally:
             temporary.unlink(missing_ok=True)
