@@ -705,6 +705,73 @@ def test_hf_reselect_preserves_legacy_qzeros_markers(monkeypatch):
     assert getattr(layer, "_HF_CHECKPOINT_SYM", False) is True
 
 
+def test_hf_post_init_all_cpu_materializes_deferred_qzeros(monkeypatch):
+    """A deferred ``qzeros`` must not hide the resident-CPU reselect (#6152).
+
+    ``_HF_DEFER_SYM_QZEROS`` hides the checkpoint ``qzeros`` from the loader,
+    so an all-CPU Marlin layer can have a meta ``qzeros`` while its packed
+    weight is resident. ``checkpoint_payload_is_meta()`` is then true without
+    an offload map; the bridge must still take the resident-CPU reselect path
+    and rebuild the deferred buffer for the portable kernel.
+    """
+
+    from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
+    from gptqmodel.utils.model import hf_gptqmodel_post_init
+
+    namespace = {
+        name: getattr(MarlinLinear, name)
+        for name in dir(MarlinLinear)
+        if name.startswith("SUPPORTS") and not callable(getattr(MarlinLinear, name))
+    }
+    namespace.update(
+        {
+            "_HF_LEGACY_QZEROS": True,
+            "_HF_CHECKPOINT_SYM": True,
+            "_HF_DEFER_SYM_QZEROS": True,
+        }
+    )
+    legacy_cls = type("MarlinLinear", (MarlinLinear,), namespace)
+
+    _stub_marlin_import(monkeypatch)
+    layer = legacy_cls(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        in_features=256,
+        out_features=128,
+        bias=False,
+        register_buffers=True,
+    )
+    layer._compile_enabled = False
+    # Deterministic packed payload (the constructor leaves Marlin's buffers
+    # uninitialized, which is irrelevant for this dispatch test but not for
+    # the forward check below).
+    source = _gptq_marlin_layer()
+    layer.qweight.copy_(source.qweight)
+    layer.scales.copy_(source.scales)
+    layer.g_idx.copy_(source.g_idx)
+    # The loader hides a deferred checkpoint qzeros, so the constructor's meta
+    # placeholder is what the bridge observes on a resident all-CPU layer.
+    layer.qzeros = torch.nn.Parameter(
+        torch.empty_like(layer.qzeros, device="meta"), requires_grad=False
+    )
+    model = nn.Sequential(layer)
+    model.hf_device_map = {"0": "cpu"}
+
+    hf_gptqmodel_post_init(model, use_act_order=False)
+
+    assert type(layer).__name__ == "TorchLinear"
+    assert getattr(layer, "_HF_DEFER_SYM_QZEROS", False) is False
+    assert not layer.qzeros.is_meta
+    # v2 logical zero point for 4-bit: 0x88888888, signed int32.
+    assert torch.unique(layer.qzeros).tolist() == [-0x77777778]
+    with torch.inference_mode():
+        output = layer(torch.randn(2, 256, dtype=torch.float16))
+    assert output.shape == (2, 128)
+    assert torch.isfinite(output).all()
+
+
 def test_hf_post_init_disk_offload_converts_v1_qzeros(monkeypatch, tmp_path):
     """The v1->v2 conversion must reach the offloaded copy, not just meta.
 

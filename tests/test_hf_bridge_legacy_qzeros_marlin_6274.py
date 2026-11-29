@@ -22,9 +22,7 @@ import os
 import pytest
 import torch
 from safetensors.torch import load_file, save_file
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from transformers import AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+from transformers import AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear import GPTQQuantLinear
@@ -40,14 +38,11 @@ VOCAB = 32
 
 
 def _save_tokenizer(directory):
-    PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(
-            WordLevel({"[UNK]": 0, "[BOS]": 1, "[EOS]": 2}, unk_token="[UNK]")
-        ),
-        unk_token="[UNK]",
-        bos_token="[BOS]",
-        eos_token="[EOS]",
-    ).save_pretrained(directory)
+    # A word-level vocabulary trained on ordinary text: the HF bridge rejects
+    # a tokenizer that cannot encode text (#6386).
+    from tests.tiny_remote_models import build_wordlevel_tokenizer
+
+    build_wordlevel_tokenizer(vocab_size=VOCAB).save_pretrained(directory)
 
 
 def _tiny_llama():
@@ -223,3 +218,46 @@ def test_legacy_symmetric_checkpoint_loads_on_the_auto_marlin_kernel(tmp_path):
         getattr(m, "_HF_DEFER_SYM_QZEROS", False) for m in model.modules()
     )
     _forward(model, "cuda")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="AUTO selects Marlin only on CUDA")
+def test_legacy_symmetric_checkpoint_loads_when_auto_resolves_to_cpu(tmp_path):
+    """A deferred qzeros must not hide the all-CPU reselect (#6152).
+
+    ``device_map="auto"`` selects Marlin before ``max_memory`` resolves the
+    map. When it resolves to CPU, the bridge must still reinterpret the layer
+    with the portable kernel and rebuild the deferred zero point; a meta
+    ``qzeros`` placeholder is not an offload map.
+    """
+
+    from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+
+    legacy_dir = _build_legacy_checkpoint(tmp_path)
+    model = AutoModelForCausalLM.from_pretrained(
+        str(legacy_dir),
+        attn_implementation="eager",
+        device_map="auto",
+        max_memory={0: "1KiB", "cpu": "4GiB"},
+    ).eval()
+
+    _forward(model, "cpu")
+    quantized = [module for module in model.modules() if hasattr(module, "qweight")]
+    assert quantized
+    assert all(isinstance(module, TorchLinear) for module in quantized)
+    assert not any(
+        getattr(module, "_HF_DEFER_SYM_QZEROS", False) for module in model.modules()
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="AUTO selects Marlin only on CUDA")
+def test_legacy_deferred_qzeros_on_cpu_offload_still_raises(tmp_path):
+    """The offloaded-layer refusal is unchanged: no writable map, no rebuild."""
+
+    legacy_dir = _build_legacy_checkpoint(tmp_path)
+    with pytest.raises(RuntimeError, match="offload_state_dict=False"):
+        AutoModelForCausalLM.from_pretrained(
+            str(legacy_dir),
+            attn_implementation="eager",
+            device_map="auto",
+            max_memory={0: "32KiB", "cpu": "4GiB"},
+        )

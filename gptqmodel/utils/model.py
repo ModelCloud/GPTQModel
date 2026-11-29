@@ -2535,6 +2535,42 @@ def _materialize_hf_sym_qzeros(model) -> None:
         # deferral only hides the legacy width from the core loader, so a kernel
         # that does not own the buffer has nothing left to repair.
         if "qzeros" not in getattr(module, "_buffers", {}):
+            # A class swap leaves the source kernel's ``qzeros`` parameter on
+            # the replacement, which *does* read the words. Rebuild that
+            # placeholder instead of discarding it, or the portable kernel
+            # decodes an empty/undefined zero point.
+            from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
+
+            if not isinstance(module, (MarlinLinear, AwqMarlinLinear)):
+                if qweight.device.type == "meta":
+                    raise RuntimeError(
+                        f"{type(module).__name__}: a legacy floor-width symmetric GPTQ "
+                        "checkpoint cannot be materialized on a CPU/disk-offloaded layer. "
+                        "Load it with `offload_state_dict=False` and a resident device map."
+                    )
+                runtime_format = module._load_target_qzeros_format()
+                word = qzeros_symmetric_word(
+                    module.bits,
+                    module.pack_dtype_bits,
+                    stored=runtime_format == 1,
+                )
+                signed_word = qzeros_word_for_dtype(word, qweight.dtype)
+                rebuilt = torch.full(
+                    tuple(qzeros.shape),
+                    signed_word,
+                    dtype=qweight.dtype,
+                    device=qweight.device,
+                )
+                if isinstance(qzeros, torch.nn.Parameter):
+                    module.register_parameter(
+                        "qzeros",
+                        torch.nn.Parameter(rebuilt, requires_grad=False),
+                    )
+                else:
+                    module.register_buffer("qzeros", rebuilt)
+                module.qzero_format(format=runtime_format)
+                module._HF_DEFER_SYM_QZEROS = False
+                continue
             # A symmetric Marlin layer never reads the words, but the deferral
             # still left the constructor's meta placeholder behind. A meta
             # payload makes the post-init pass treat a resident layer as
@@ -2935,10 +2971,15 @@ def _marlin_needs_offload_kernel(model, name: str, module) -> bool:
         if placement is not None and not is_offload_placement(placement):
             return False
     if module.checkpoint_payload_is_meta():
-        return _marlin_offload_needs_reselection(module)
-    # A resident CPU Marlin layer is the all-CPU `device_map="auto"` result:
-    # Transformers skips `dispatch_model` for a single-device map, so there is
-    # no hook and `post_init` reaches Marlin's CUDA-tensor check.
+        if _marlin_offload_needs_reselection(module):
+            return True
+    # A deferred symmetric `qzeros` placeholder is meta on an otherwise
+    # resident layer, so `checkpoint_payload_is_meta()` alone does not mean the
+    # payload lives in an offload map. `runtime_device()` follows the primary
+    # packed weight: meta for an offloaded layer, CPU for the all-CPU
+    # `device_map="auto"` result. Transformers skips `dispatch_model` for a
+    # single-device map, so the latter has no hook and `post_init` would reach
+    # Marlin's CUDA-tensor check.
     device = module.runtime_device()
     return device is not None and device.type == "cpu"
 
