@@ -153,6 +153,21 @@ processor = ExampleProcessor(
 
 `subset_early_stop` is a per-forward control, not a per-subset-stage one. The pending-member set and the `forward_hook_last` flag describe one calibration batch: the stage refills the set and clears the flag on every batch, because routing and module call order change from batch to batch. A flag left over from the previous batch stops the next forward at the first member that fires, so only one module of the subset captures that batch ([#4738](https://github.com/ModelCloud/GPTQModel/issues/4738)). The state also belongs to one forward replica: `ForwardExecutor.run_parallel` forwards a deep copy of the layer per device on separate worker threads, so the pending set is thread-local, and the completing member sets the flag on the module that actually ran and on no other replica ([#4904](https://github.com/ModelCloud/GPTQModel/issues/4904)).
 
+A processor that cannot run without calibration data sets the class attribute `calibration_dataset_owner`. `ModuleLooper` calls `LoopProcessor.verify_calibration_dataset(p_index)` once per processor before the loop starts:
+
+```mermaid
+flowchart TD
+    A["verify_calibration_dataset(p_index)"] --> B{"calibration_dataset_owner<br/>is None?"}
+    B -->|yes| N["return None<br/>dataset not read"]
+    B -->|no| C{"calibration_dataset<br/>is None?"}
+    C -->|no| T["return True"]
+    C -->|yes| E["raise ValueError<br/>owner's calibration_dataset must be provided."]
+    classDef fail fill:#fdd,stroke:#c00
+    class E fail
+```
+
+EoRA (index-dependent reuse of the previous processor's cache), `DequantizeProcessor` and `ModulePreProcessor` (return `False`) keep their own overrides.
+
 The checkpoint adapter accepts `(PRIMARY,)` and `(PRIMARY, SECONDARY)`. Other chains raise `NotImplementedError` before the quantization loop starts.
 
 ### Processor capabilities
@@ -290,6 +305,7 @@ run_layer_stage(..., plan=plan, cursor=cursor)
 | --- | --- | --- |
 | Processor selection | `_quantize_with_calibration` branched over methods and imported processors inline (`base.py:2161-2260` in the parent revision). | `QuantizationRunPlan.build` returns an ordered `ProcessorStep` tuple; `processor_class` loads only the selected processor. |
 | Calibration input requirement | `stage_subset.py:233-235` matched a hard-coded processor class tuple. | `stage_subset.py:271` reads `ProcessorLifecycleConfig.calibration`. |
+| Missing calibration dataset | Eight processors each copied a `verify_calibration_dataset` body (`gptq_processor.py:1416`, `native_processor.py:308`, `qqq_processor.py:462`, `exllamav3_processor.py:3239`, `macaq_processor.py:386`, `awq_processor.py:7591`, `vptq_processor.py:324`, `paro_processor.py:3112` in the parent revision). | `LoopProcessor.verify_calibration_dataset` reads the declared `calibration_dataset_owner`. |
 | Checkpoint admission | `gptq_checkpoint.py:249-265` matched a hard-coded processor-type set. | `gptq_checkpoint.py:244` validates declared `checkpointing` values. |
 | Shared-stage processor branches | 12 `isinstance` checks over six processor classes in `module_looper.py` and `stage_layer.py`. | [Processor capabilities](#processor-capabilities) declared on `LoopProcessor`. |
 | Per-module settings | GPTQ repeated `dynamic_get` for each field (`gptq_processor.py:129-164` in the parent revision). | `resolve_module_config` caches the first ordered match and returns one immutable snapshot (`config.py:3238`). |
@@ -302,6 +318,7 @@ run_layer_stage(..., plan=plan, cursor=cursor)
 | Calibrated method has no processor mapping | `QuantizationRunPlan.build` raises `ValueError` before the looper starts. |
 | Weight-only config requests EoRA or native capture | `QuantizationRunPlan.build` raises `NotImplementedError`. |
 | Checkpoint processor chain is unsupported | `quantize()` raises `NotImplementedError` before processor construction. |
+| Processor declares `calibration_dataset_owner` but has no calibration dataset | `verify_calibration_dataset` raises `ValueError("<owner>'s calibration_dataset must be provided.")` before the loop starts. |
 | Supplied `forward` conflicts with `lifecycle.forward` | `LoopProcessor.__init__` raises `ValueError`. |
 | Negative dynamic rule wins | The module is skipped and the exclusion is recorded by the existing calibration policy. |
 | Snapshot name differs from the packed module name | `create_quant_module` raises `ValueError`; a snapshot cannot leak across modules. |

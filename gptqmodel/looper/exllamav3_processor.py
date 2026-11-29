@@ -3236,13 +3236,7 @@ class EXL3Processor(SharedInputCaptureProcessor):
             self._deferred_runtime_registry().clear()
         clear_tile_workspace()
 
-    def verify_calibration_dataset(self, processor_index: int) -> bool:
-        """Ensures EXL3 received calibration data before the quantization loop starts."""
-
-        del processor_index
-        if self.calibration_dataset is None:
-            raise ValueError("EXL3Processor's calibration_dataset must be provided.")
-        return True
+    calibration_dataset_owner = "EXL3Processor"
 
     def name(self) -> str:
         """Returns the processor label used in logs and lifecycle reporting."""

@@ -26,7 +26,6 @@ from defuser.modeling.replace_modules import materialize_model
 
 from .. import DEBUG_ON, DEVICE_THREAD_POOL
 from ..looper.named_module import NamedModule
-from ..nn_modules.converter import MODULE_CONVERTER_MAP
 from ..nn_modules.hooked_linear import replace_module_with_hooked_legacy
 from ..quantization.config import GcMode, QuantizeEmbed
 from ..utils.device import get_device, get_device_new
@@ -811,12 +810,6 @@ def run_layer_stage(
         elif is_lm_head_module:
             layer_descriptor = looper.gptq_model.lm_head
         else:
-            model_type = looper.gptq_model.model.config.model_type
-            if model_type in MODULE_CONVERTER_MAP:
-                converter = MODULE_CONVERTER_MAP[model_type]
-                module = converter(module, looper.gptq_model.model.config)
-                looper._track_inflight_layer(module, inflight_home)
-
             needs_group_pristine = any(
                 callable(getattr(processor, "uses_grouped_optimization", None)) and processor.uses_grouped_optimization()
                 for processor in looper.processors

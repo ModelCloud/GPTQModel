@@ -1413,13 +1413,7 @@ class GPTQProcessor(LoopProcessor):
                 alert,
             )
 
-    def verify_calibration_dataset(self, processor_index: int) -> bool:
-        """Ensures GPTQ received calibration data before the quantization loop starts."""
-
-        if self.calibration_dataset is None:
-            raise ValueError("GPTQProcessor's calibration_dataset must be provided.")
-        else:
-            return True
+    calibration_dataset_owner = "GPTQProcessor"
 
     def name(self) -> str:
         """Returns `gptaq` when GPTAQ overrides are active, otherwise `gptq`."""

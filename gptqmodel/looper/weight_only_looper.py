@@ -38,7 +38,6 @@ from ..looper.weight_only_processor import WeightOnlyProcessor, WeightOnlyProces
 from ..models import BaseQModel
 from ..models._const import CPU, SUPPORTS_MODULE_TYPES
 from ..models.module_plan import _model_module_plan
-from ..nn_modules.converter import MODULE_CONVERTER_MAP
 from ..quantization.config import (
     BitsAndBytesConfig,
     CalibrationConfig,
@@ -1310,13 +1309,6 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                 # actually staged as well as the pre-call one.
                 self._track_inflight_layer(module, inflight_home)
                 if not is_lm_head_module:
-                    # Preserve existing module conversion behavior so the new
-                    # lifecycle stays compatible with model-specific wrappers.
-                    model_type = self.gptq_model.model.config.model_type
-                    if model_type in MODULE_CONVERTER_MAP:
-                        converter = MODULE_CONVERTER_MAP[model_type]
-                        module = converter(module, self.gptq_model.model.config)
-                        self._track_inflight_layer(module, inflight_home)
                     layers[layer_index] = module
 
                 # Resolve concrete submodules after any pre-quantization
