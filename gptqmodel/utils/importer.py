@@ -42,6 +42,7 @@ from functools import lru_cache
 from typing import Dict, List, Optional, Sequence, Tuple, Type, Union
 
 import torch
+from packaging.version import InvalidVersion, Version
 
 from gptqmodel.adapter.adapter import Adapter
 
@@ -77,6 +78,15 @@ ACCELERATE_OFFLOAD_TARGETS = {"disk", "meta"}
 
 message_logged = False
 log = setup_logger()
+
+
+# PR #2983 changed the GPTQ ``qzeros`` width from ``out_features // 32 * bits``
+# (floor) to ``ceil(out_features * bits / 32)``. v7.3.4 is the first release
+# that contains it, so an older ``meta.quantizer`` marker identifies a
+# checkpoint whose symmetric ``qzeros`` tail may be missing.
+FIRST_VERSION_WITH_CEIL_QZEROS = "7.3.4"
+_HF_LEGACY_QZEROS_CLASSES: Dict[tuple, Type[BaseQuantLinear]] = {}
+_HF_LEGACY_QZEROS_CLASSES_LOCK = threading.RLock()
 
 
 # A selector device is deliberately kept separate from ``DEVICE``.  DEVICE is
@@ -1667,6 +1677,136 @@ def _needs_shape_safe_gptq_kernel(
     return getattr(kernel_cls, "SUPPORTS_AUTO_PADDING", False) is not True
 
 
+def _hf_legacy_qzeros_layout(meta) -> bool:
+    """Whether a HF checkpoint predates the ceil-sized GPTQ ``qzeros`` layout.
+
+    Saved checkpoints carry ``meta.quantizer``. GPT-QModel 5.x also kept the
+    legacy ``v2``/``v2_alpha`` switches there. Only a positive legacy marker
+    selects the compatibility path: a current checkpoint without producer
+    metadata keeps its exact ``qzeros`` load and shape validation.
+    """
+
+    if not isinstance(meta, dict):
+        return False
+    if "v2" in meta or "v2_alpha" in meta:
+        return True
+    quantizers = meta.get("quantizer")
+    if isinstance(quantizers, str):
+        quantizers = [quantizers]
+    if not quantizers:
+        return False
+    for entry in quantizers:
+        if not isinstance(entry, str):
+            continue
+        producer, separator, version_text = entry.partition(":")
+        if not separator or producer.strip().lower() != "gptqmodel":
+            continue
+        try:
+            return Version(version_text.strip()) < Version(
+                FIRST_VERSION_WITH_CEIL_QZEROS
+            )
+        except InvalidVersion:
+            return True
+    return False
+
+
+def _hf_legacy_qzeros_quant_linear(
+        cls: Type[BaseQuantLinear],
+        *,
+        sym: bool,
+) -> Type[BaseQuantLinear]:
+    """Return a package-owned subclass that defers symmetric ``qzeros``.
+
+    Transformers' core loader compares the model buffer shape with the
+    checkpoint tensor before any module hook runs, so a legacy floor-width
+    ``qzeros`` cannot be padded there. A symmetric GPTQ zero point is a
+    constant, so the bridge omits ``qzeros`` from the expected state dict
+    during loading and regenerates it in ``hf_gptqmodel_post_init``. This
+    accepts both the legacy and current widths without changing validation for
+    asymmetric checkpoints.
+    """
+
+    key = (cls, bool(sym))
+    with _HF_LEGACY_QZEROS_CLASSES_LOCK:
+        cached = _HF_LEGACY_QZEROS_CLASSES.get(key)
+        if cached is not None:
+            return cached
+        # ``verify_supports_params`` inspects ``cls.__dict__``; copy the
+        # declared capability set so the generated subclass passes the same
+        # kernel contract as its parent.
+        namespace = {
+            name: getattr(cls, name)
+            for name in dir(cls)
+            if name.startswith("SUPPORTS") and not callable(getattr(cls, name))
+        }
+        namespace.update(
+            {
+                "__module__": cls.__module__,
+                # Keep the parent's name: callers and tests identify kernels by
+                # ``type(module).__name__``, and this is a construction-time
+                # compatibility wrapper, not a new kernel.
+                "__qualname__": cls.__qualname__,
+                "_HF_LEGACY_QZEROS": True,
+                "_HF_CHECKPOINT_SYM": bool(sym),
+                "_HF_DEFER_SYM_QZEROS": bool(sym),
+                # Never advertise the generated subclass as a second kernel for
+                # the same backend/format; it is only a construction-time
+                # wrapper around the selected parent class.
+                "SUPPORTS_BACKEND_SELECTION": False,
+            }
+        )
+        legacy_cls = type(cls.__name__, (cls,), namespace)
+        _HF_LEGACY_QZEROS_CLASSES[key] = legacy_cls
+        return legacy_cls
+
+
+def _hf_pack_backend(
+        backend: Optional[BACKEND],
+        *,
+        quant_method: METHOD,
+        format: FORMAT,
+        pack: Optional[bool],
+        select_kwargs: Dict[str, any],
+) -> Optional[BACKEND]:
+    """Resolve the HF bridge's single ``backend`` for a packing call.
+
+    Transformers and Optimum expose one ``backend`` field for both the packing
+    call and the saved ``quantization_config``. Marlin and ExLlamaV2 are
+    inference-only kernels: they consume already-packed tensors and have no
+    pack API, so forwarding the request to ``pack=True`` failed only after the
+    whole calibration had run (#6191). Pack with the method default instead,
+    exactly as an explicit AUTO request does; the saved config keeps the
+    requested backend, so a reload selects it for inference.
+
+    The requested kernel is validated first without the pack gate. A contract
+    the backend genuinely cannot serve (bits, group size, device, ...) still
+    raises its clear error before calibration instead of packing a checkpoint
+    that the saved backend cannot reload.
+    """
+
+    if not pack or backend in (None, BACKEND.AUTO, BACKEND.AUTO_TRAINABLE):
+        return backend
+    try:
+        kernel = get_kernel_for_backend(backend, quant_method, format)
+    except ValueError:
+        # Unknown or ambiguous backend: let the packing selection report it.
+        return backend
+    if _supports_pack_api(kernel):
+        return backend
+    # Skip the pack gate so the explicit request's real contract mismatch is
+    # reported rather than a generic "cannot pack" after calibration.
+    select_quant_linear(backend=backend, pack=False, **select_kwargs)
+    log.warning(
+        "HF bridge: backend `%s` (`%s`) cannot pack quantized weights; "
+        "packing with the method default backend instead. The saved "
+        "quantization config keeps `%s` for inference.",
+        backend,
+        kernel.__name__,
+        backend,
+    )
+    return BACKEND.AUTO
+
+
 # public/stable api exposed to transformer/optimum
 def hf_select_quant_linear(
         bits: int,
@@ -1708,12 +1848,10 @@ def hf_select_quant_linear(
         "group_size": group_size,
         "desc_act": desc_act,
         "sym": sym,
-        "backend": backend,
         "device": device,
         "format": FORMAT(checkpoint_format.lower()),
         "quant_method": METHOD.GPTQ,
-        "pack": pack,
-        "allow_marlin": True, # TODO: remove this after marlin padding is fixed
+        "allow_marlin": True,  # TODO: remove this after marlin padding is fixed
         "dynamic": None,
         "pack_dtype": torch.int32,
         "dtype": dtype,
@@ -1722,7 +1860,15 @@ def hf_select_quant_linear(
         "in_features": in_features,
         "out_features": out_features,
     }
-    kernel_cls = select_quant_linear(**select_kwargs)
+    backend = _hf_pack_backend(
+        backend,
+        quant_method=METHOD.GPTQ,
+        format=select_kwargs["format"],
+        pack=pack,
+        select_kwargs=select_kwargs,
+    )
+    select_kwargs["cpu_offload"] = auto_cpu_offload(backend, device_map)
+    kernel_cls = select_quant_linear(backend=backend, pack=pack, **select_kwargs)
     if _needs_shape_safe_gptq_kernel(
         kernel_cls=kernel_cls,
         group_size=group_size,
@@ -1732,9 +1878,16 @@ def hf_select_quant_linear(
     ):
         # The caller cannot supply a width. Prefer the portable auto-padding
         # kernel over refusing a checkpoint whose widths may all be aligned.
-        select_kwargs["backend"] = BACKEND.GPTQ_TORCH
+        backend = BACKEND.GPTQ_TORCH
         select_kwargs["cpu_offload"] = auto_cpu_offload(BACKEND.GPTQ_TORCH, device_map)
-        kernel_cls = select_quant_linear(**select_kwargs)
+        kernel_cls = select_quant_linear(backend=backend, pack=pack, **select_kwargs)
+    if not pack and _hf_legacy_qzeros_layout(meta):
+        # Symmetric checkpoints defer the redundant constant qzeros. An
+        # asymmetric checkpoint needs the real tensor, so only mark it when a
+        # producer marker identifies it as a saved checkpoint; the constructor
+        # then rejects a legacy width it cannot recover.
+        if sym or (isinstance(meta, dict) and meta.get("quantizer")):
+            kernel_cls = _hf_legacy_qzeros_quant_linear(kernel_cls, sym=sym)
     return kernel_cls
 
 # public/stable api exposed to transformer/optimum
@@ -1823,11 +1976,9 @@ def hf_select_quant_linear_v2(
         "group_size": group_size,
         "desc_act": desc_act,
         "sym": effective_sym,
-        "backend": backend,
         "device": device,
         "format": fmt,
         "quant_method": method,
-        "pack": pack,
         "allow_marlin": True,  # TODO: remove this after marlin padding is fixed
         "dynamic": None,
         "pack_dtype": pack_dtype,
@@ -1837,7 +1988,15 @@ def hf_select_quant_linear_v2(
         "in_features": in_features,
         "out_features": out_features,
     }
-    kernel_cls = select_quant_linear(**select_kwargs)
+    backend = _hf_pack_backend(
+        backend,
+        quant_method=method,
+        format=fmt,
+        pack=pack,
+        select_kwargs=select_kwargs,
+    )
+    select_kwargs["cpu_offload"] = auto_cpu_offload(backend, device_map)
+    kernel_cls = select_quant_linear(backend=backend, pack=pack, **select_kwargs)
     if _needs_shape_safe_gptq_kernel(
         kernel_cls=kernel_cls,
         group_size=group_size,
@@ -1847,9 +2006,18 @@ def hf_select_quant_linear_v2(
     ):
         # The caller cannot supply a width. Prefer the portable auto-padding
         # kernel over refusing a checkpoint whose widths may all be aligned.
-        select_kwargs["backend"] = BACKEND.GPTQ_TORCH
+        backend = BACKEND.GPTQ_TORCH
         select_kwargs["cpu_offload"] = auto_cpu_offload(BACKEND.GPTQ_TORCH, device_map)
-        kernel_cls = select_quant_linear(**select_kwargs)
+        kernel_cls = select_quant_linear(backend=backend, pack=pack, **select_kwargs)
+    if (
+        method == METHOD.GPTQ
+        and not pack
+        and _hf_legacy_qzeros_layout(meta)
+    ):
+        if effective_sym or (isinstance(meta, dict) and meta.get("quantizer")):
+            kernel_cls = _hf_legacy_qzeros_quant_linear(
+                kernel_cls, sym=effective_sym,
+            )
     return kernel_cls
 
 

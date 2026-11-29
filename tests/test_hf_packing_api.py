@@ -314,6 +314,132 @@ def test_hf_bridge_forwards_in_features_to_kernel_validation(monkeypatch, bridge
     assert (TorchLinear, 576, 576) in validated
 
 
+@pytest.mark.parametrize("bridge", ["v1", "v2"])
+@pytest.mark.parametrize(
+    ("backend", "kernel_name"),
+    [("marlin", "MarlinLinear"), ("exllama_v2", "ExllamaV2Linear")],
+)
+def test_hf_bridge_packs_with_a_packable_kernel_for_an_inference_backend_6191(
+    monkeypatch, bridge, backend, kernel_name
+):
+    """#6191: the HF bridge must not pack with an inference-only kernel.
+
+    Transformers/Optimum expose one ``backend`` field for both the packing
+    call and the saved ``quantization_config``. Marlin and ExLlamaV2 consume
+    already-packed tensors and have no pack API, so forwarding the request to
+    ``pack=True`` raised only after the whole calibration had finished. The
+    bridge must pack with a kernel that can pack, while ``pack=False`` still
+    selects the requested kernel for inference.
+    """
+
+    from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
+    from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
+    from gptqmodel.utils import importer
+    from gptqmodel.utils.importer import _supports_pack_api
+
+    kernels = {"MarlinLinear": MarlinLinear, "ExllamaV2Linear": ExllamaV2Linear}
+    inference_kernel = kernels[kernel_name]
+
+    # These kernels are CUDA-only; make them selectable on this CPU test host.
+    for kernel_cls in kernels.values():
+        monkeypatch.setattr(kernel_cls, "SUPPORTS_DEVICES", [DEVICE.ALL], raising=False)
+        monkeypatch.setattr(
+            kernel_cls, "cached_validate_once", classmethod(lambda cls: (True, None))
+        )
+        monkeypatch.setattr(
+            kernel_cls, "validate_device", classmethod(lambda cls, _device: None)
+        )
+    importer.clear_validation_cache()
+
+    warnings = []
+    monkeypatch.setattr(
+        importer.log,
+        "warning",
+        lambda message, *args, **kwargs: warnings.append(
+            message % args if args else message
+        ),
+    )
+
+    def select(pack):
+        # #6149: a shape-blind call refuses a grouped inference kernel, so
+        # supply a width that satisfies ``in_features % group_size == 0``.
+        # The #6191 contract under test is the pack-vs-inference backend split.
+        if bridge == "v1":
+            return importer.hf_select_quant_linear(
+                bits=4,
+                group_size=128,
+                desc_act=False,
+                sym=True,
+                checkpoint_format="gptq_v2",
+                device_map={"": "cpu"},
+                backend=backend,
+                in_features=128,
+                out_features=128,
+                pack=pack,
+            )
+        return importer.hf_select_quant_linear_v2(
+            bits=4,
+            group_size=128,
+            desc_act=False,
+            sym=True,
+            format=FORMAT.GPTQ_V2,
+            quant_method=METHOD.GPTQ,
+            device_map={"": "cpu"},
+            backend=backend,
+            in_features=128,
+            out_features=128,
+            pack=pack,
+        )
+
+    # The requested backend still wins for inference/loading.
+    assert select(pack=False) is inference_kernel
+
+    # Packing uses a kernel with a pack API instead of raising after calibration.
+    packing_kernel = select(pack=True)
+
+    assert packing_kernel is not inference_kernel
+    assert _supports_pack_api(packing_kernel)
+    assert len(warnings) == 1
+    assert "cannot pack" in warnings[0]
+
+
+def test_hf_bridge_rejects_an_inference_backend_that_cannot_serve_the_contract_6191(
+    monkeypatch,
+):
+    """An unsatisfiable explicit backend still fails clearly, not silently.
+
+    Falling back to the method default for packing is only safe when the
+    requested backend can actually serve the contract on reload. Marlin has no
+    3-bit kernel, so ``backend="marlin"`` must raise before calibration instead
+    of packing a checkpoint the saved config cannot load.
+    """
+
+    from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
+    from gptqmodel.utils import importer
+
+    monkeypatch.setattr(MarlinLinear, "SUPPORTS_DEVICES", [DEVICE.ALL], raising=False)
+    monkeypatch.setattr(
+        MarlinLinear, "cached_validate_once", classmethod(lambda cls: (True, None))
+    )
+    monkeypatch.setattr(
+        MarlinLinear, "validate_device", classmethod(lambda cls, _device: None)
+    )
+    importer.clear_validation_cache()
+
+    with pytest.raises(ValueError, match="only supports"):
+        importer.hf_select_quant_linear_v2(
+            bits=3,
+            group_size=128,
+            desc_act=False,
+            sym=True,
+            format=FORMAT.GPTQ_V2,
+            quant_method=METHOD.GPTQ,
+            device_map={"": "cpu"},
+            backend="marlin",
+            pack=True,
+        )
+
+
 @pytest.mark.parametrize("format_value", ["llm-awq", "LLM-AWQ", "Llm-AwQ", FORMAT.LLM_AWQ])
 def test_hf_select_quant_linear_v2_llm_awq_format_is_case_insensitive(format_value):
     """The normalized ``format`` must also drive the LLM_AWQ int16 pack override.
