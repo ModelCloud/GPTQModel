@@ -26,6 +26,7 @@ yaml = pytest.importorskip("yaml")
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github/workflows/unit_tests.yml"
+REUSABLE = REPO_ROOT / ".github/workflows/unit_tests_reusable.yml"
 RUNNER_OUTPUTS = REPO_ROOT / ".github/scripts/ci_write_runner_outputs.sh"
 
 
@@ -72,6 +73,10 @@ def test_a_scheduled_run_cannot_require_a_dispatch_input():
     `check-vm` forwards `github.event.inputs['max-parallel']` straight into
     `ci_write_runner_outputs.sh`. If that script ever required the argument, a
     scheduled run would fail before any test executed.
+
+    This only covers the *producer*: an optional argument means the script
+    writes no `max-parallel` output, which the consumer must tolerate too — see
+    ``test_the_reusable_matrix_tolerates_an_absent_max_parallel``.
     """
 
     script = RUNNER_OUTPUTS.read_text(encoding="utf-8")
@@ -82,4 +87,37 @@ def test_a_scheduled_run_cannot_require_a_dispatch_input():
     )
     assert 'if [[ -n "$max_parallel" ]]' in script, (
         "the script must only emit `max-parallel` when a value was supplied"
+    )
+
+
+def test_the_reusable_matrix_tolerates_an_absent_max_parallel():
+    """An unattended run writes no `max-parallel`, so the consumer must default it.
+
+    A `schedule` event (and `repository_dispatch`) supplies no inputs, so
+    ``ci_write_runner_outputs.sh`` writes no ``max-parallel`` output and
+    ``check-vm.outputs['max-parallel']`` is the empty string. The reusable
+    workflow then receives ``check_vm_max_parallel: ''``.
+
+    Every other possibly-empty input in these workflows supplies its default
+    *inside* the ``fromJSON`` call — ``github.event.inputs.pr_number || '0'``,
+    ``inputs.matrix_json || '[]'``, ``needs.list-test-files.outputs.cpu-shard-indexes
+    || '[0]'``. ``check_vm_max_parallel`` must do the same: an empty string is not
+    valid JSON, so a bare ``fromJson(inputs.check_vm_max_parallel)`` would fail at
+    matrix evaluation and no test would run.
+    """
+
+    with REUSABLE.open(encoding="utf-8") as fh:
+        document = yaml.safe_load(fh)
+
+    expression = document["jobs"]["test"]["strategy"]["max-parallel"]
+
+    assert "check_vm_max_parallel" in expression, (
+        "the reusable workflow should still size the matrix from the allocator "
+        "payload"
+    )
+    assert re.search(r"fromJson\(\s*inputs\.check_vm_max_parallel\s*\|\|", expression), (
+        "`fromJson(inputs.check_vm_max_parallel)` must supply a default inside "
+        "the call (e.g. `|| '{}'`); a scheduled run passes an empty string, "
+        "which is not valid JSON, and the matrix would fail to evaluate before "
+        "any test ran"
     )
