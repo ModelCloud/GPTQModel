@@ -68,6 +68,20 @@ only each expert's `up_proj -> down_proj`. Their previous
 filter logic as a comparison oracle plus the negative controls that apply the
 excluded attention folds and measure output drift.
 
+### Role-derived default folds (not consumed yet)
+
+`gptqmodel.models.awq_folds.canonical_awq_folds(plan, layer, blocks)` derives a
+layer's default folds from module-plan roles and the declared blocks, with no
+"previous module" fallback: a declared norm feeds the next block's projections
+(no present quantized block in between; a MoE gate/up block reads the norm
+before its root, and `:in=<tag>` siblings share one norm), `v -> o` and
+`up -> down` join siblings of one parent, and one source has one group.
+Production still uses the generic planner. `tests/module_tree/test_awq_fold_inventory.py`
+pins every `MODEL_MAP` type's current effective plan in
+`tests/module_tree/fixtures/awq_fold_plans.json` (regenerate with
+`python -P tests/module_tree/awq_fold_inventory.py --write`) and compares the
+derivation with it; `AWQ_FOLD_DIFFERENCES` lists every reviewed exception.
+
 ## Flow
 
 ```mermaid

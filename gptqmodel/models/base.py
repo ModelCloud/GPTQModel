@@ -18,7 +18,6 @@ import weakref
 from collections import defaultdict
 from collections.abc import Mapping
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
 from itertools import count
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
 
@@ -185,6 +184,7 @@ from ._const import (
     META,
     normalize_device,
 )
+from .awq_folds import AWQFoldDeclaration, _awq_common_parent
 from .fusable import FusableConfig, require_fusable_config
 from .loader import ModelLoader, _setup_rotation_online_had, model_load_lock
 from .local import LocalModelLoader, local_model_loader_for_config
@@ -1094,62 +1094,6 @@ CAPTURE_ONLY_FLAG = ":?"
 # second consumer between the leaf and the quantized block (see
 # docs/awq-scaling-groups.md).
 AWQ_NO_SCALE_SOURCE_FLAG = "nosrc"
-# A definition may declare the qualified AWQ folds of a concrete layer variant
-# instead of letting the generic planner select them from tree order. The
-# declaration is resolved against the constructed layer before scale search or
-# any weight mutation; a malformed path is rejected with the layer and path.
-# ``None`` keeps the generic planner in charge and ``[]`` declares that no fold
-# is qualified, so the layer is explicitly quantized plainly.
-@dataclass(frozen=True)
-class AWQFoldDeclaration:
-    """One qualified AWQ fold for a concrete layer variant.
-
-    Paths are relative to the decoder layer. ``source`` is divided by the
-    searched channel scale, ``targets`` are the quantized projections that read
-    that output and receive the scale, and ``consumers`` are additional
-    non-quantized modules that read the same output and must be compensated.
-    """
-
-    source: str
-    targets: Tuple[str, ...]
-    consumers: Tuple[str, ...] = ()
-
-    def __post_init__(self):
-        object.__setattr__(self, "targets", _awq_fold_paths(self.targets))
-        object.__setattr__(self, "consumers", _awq_fold_paths(self.consumers))
-
-
-def _awq_fold_paths(value) -> Tuple[str, ...]:
-    """Normalize one declared path or a sequence of paths to a tuple.
-
-    A declaration accepts either spelling, so the length is intentionally
-    caller-defined: ``"a.b"`` and ``["a.b"]`` both mean one path.
-    """
-
-    if isinstance(value, str):
-        return (value,)
-    if value is None:
-        return ()
-    try:
-        return tuple(value)
-    except TypeError:
-        return (value,)
-
-
-def _awq_common_parent(paths: Sequence[str]) -> str:
-    """Deepest module path that contains every declared target path."""
-
-    if not paths:
-        return ""
-    split = [path.split(".") for path in paths]
-    common = []
-    for parts in zip(*split):
-        if len(set(parts)) != 1:
-            break
-        common.append(parts[0])
-    return ".".join(common)
-
-
 class AWQFoldDeclarationError(ValueError):
     """A definition's declared AWQ fold does not resolve against the layer."""
 
