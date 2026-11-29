@@ -136,7 +136,6 @@ def oracle(model, ids, mask=None, positions=None):
 def test_definition_owns_loader_without_remote_hooks():
     assert not OuroQModel.require_trust_remote_code
     assert isinstance(OuroQModel.loader, LocalModelLoader)
-    assert not getattr(OuroQModel, "before_model_load_requires_remote_code", False)
     assert "before_model_load" not in OuroQModel.__dict__
 
 

@@ -150,9 +150,7 @@ flowchart TD
     style I fill:#ffcdd2,stroke:#b71c1c
 ```
 
-Other processor loads use the resolved model trust. Definition pre-load hooks that
-import checkpoint modules declare `before_model_load_requires_remote_code` and
-run only when remote trust has been resolved and the bypass is enabled.
+Other processor loads use the resolved model trust.
 
 ## Local model ports
 
