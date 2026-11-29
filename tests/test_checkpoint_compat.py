@@ -24,6 +24,7 @@ from gptqmodel.quantization.config import (
     FORMAT,
     GGUF_EXPORT_QUANT_METHOD,
     METHOD,
+    AWQConfig,
     FOEMConfig,
     GGUFConfig,
     GPTAQConfig,
@@ -405,20 +406,95 @@ def test_untied_lm_head_quantizes_and_reloads(tmp_path):
     model.quantize(CalibrationConfig(dataset=CALIBRATION_TEXT, batch_size=2))
 
     assert isinstance(model.model.lm_head, BaseQuantLinear)
+    assert model.model.lm_head.bits == 8
 
     saved_dir = tmp_path / "saved"
     model.tokenizer.save_pretrained(saved_dir)
     model.save(str(saved_dir))
+    quantization_config = json.loads((saved_dir / "config.json").read_text())["quantization_config"]
+    assert quantization_config["dynamic"]["lm_head"]["bits"] == 8
     del model
 
     reloaded = GPTQModel.load(str(saved_dir), device_map="auto")
     assert isinstance(reloaded.model.lm_head, BaseQuantLinear)
+    assert reloaded.model.lm_head.bits == 8
     input_ids = reloaded.tokenizer("the quick brown fox", return_tensors="pt").input_ids.to(
         reloaded.model.device
     )
     with torch.inference_mode():
         logits = reloaded.model(input_ids=input_ids).logits
     assert torch.isfinite(logits).all()
+
+
+def _quantize_tiny_awq_lm_head(tmp_path, *, dynamic):
+    model_dir = _build_tiny_qwen2(str(tmp_path / "source"), tied=False)
+    model = GPTQModel.load(
+        model_dir,
+        quantize_config=AWQConfig(
+            bits=4,
+            group_size=32,
+            lm_head=True,
+            dynamic=dynamic,
+            device="cpu",
+            offload_to_disk=False,
+        ),
+    )
+    model.quantize(CalibrationConfig(dataset=CALIBRATION_TEXT, batch_size=2))
+
+    saved_dir = tmp_path / "saved"
+    model.tokenizer.save_pretrained(saved_dir)
+    model.save(str(saved_dir))
+    return model, saved_dir
+
+
+def _saved_quantization_config(saved_dir):
+    config = json.loads((saved_dir / "config.json").read_text())
+    return config.get("quantization_config", config)
+
+
+def test_awq_implicit_lm_head_uses_the_global_contract(tmp_path):
+    """AWQ loaders ignore `dynamic`, so the implicit head must stay global (#6195).
+
+    vLLM/AutoAWQ build every AWQ layer from the checkpoint-wide `bits` and
+    `group_size`. The previous implicit 8-bit/g32 `lm_head` override made the
+    saved head unloadable there even though save() recommended vLLM.
+    """
+
+    model, saved_dir = _quantize_tiny_awq_lm_head(tmp_path, dynamic=None)
+
+    quantization_config = _saved_quantization_config(saved_dir)
+    dynamic = quantization_config.get("dynamic") or {}
+    assert "lm_head" not in dynamic
+    assert quantization_config["bits"] == 4
+    assert quantization_config["group_size"] == 32
+
+    assert isinstance(model.model.lm_head, BaseQuantLinear)
+    assert model.model.lm_head.bits == 4
+    assert model.model.lm_head.group_size == 32
+    del model
+
+    reloaded = GPTQModel.load(str(saved_dir), device="cpu")
+    assert isinstance(reloaded.model.lm_head, BaseQuantLinear)
+    assert reloaded.model.lm_head.bits == 4
+    assert reloaded.model.lm_head.group_size == 32
+
+
+def test_awq_explicit_lm_head_override_is_preserved(tmp_path):
+    """An explicit 8-bit AWQ head remains supported; only the implicit rule changes."""
+
+    dynamic = {"lm_head": {"bits": 8, "group_size": 32}}
+    model, saved_dir = _quantize_tiny_awq_lm_head(tmp_path, dynamic=dynamic)
+
+    assert isinstance(model.model.lm_head, BaseQuantLinear)
+    assert model.model.lm_head.bits == 8
+    del model
+
+    quantization_config = _saved_quantization_config(saved_dir)
+    assert quantization_config["dynamic"]["lm_head"]["bits"] == 8
+
+    reloaded = GPTQModel.load(str(saved_dir), device="cpu")
+    assert isinstance(reloaded.model.lm_head, BaseQuantLinear)
+    assert reloaded.model.lm_head.bits == 8
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="lm_head quantization needs an accelerator")

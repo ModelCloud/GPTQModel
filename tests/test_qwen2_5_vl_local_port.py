@@ -337,6 +337,86 @@ def test_native_composite_media_forward_and_generation_unchanged(beams):
         torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 
+def test_composite_lm_head_dynamic_rule_matches_vllm_prefix(tmp_path, monkeypatch):
+    """The implicit head rule must select vLLM's nested Qwen2.5-VL head (#6194).
+
+    The Transformers runtime keeps the composite head at the root (`lm_head`),
+    while vLLM maps the checkpoint's `lm_head.` tensors to
+    `language_model.lm_head.`. A bare `dynamic` key only matches the former,
+    so vLLM builds a 4-bit head and rejects the 8-bit g32 tensors.
+    """
+
+    import re
+
+    from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+    from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+
+    # Pretokenized CPU calibration: this regression is about the saved
+    # `dynamic` key, not the multimodal processor.
+    monkeypatch.setattr(Qwen2_5_VLQModel, "require_load_processor", False)
+    monkeypatch.setattr(
+        Qwen2_5_VLQModel,
+        "prepare_dataset",
+        lambda self, calibration_dataset, **kwargs: calibration_dataset,
+    )
+
+    config = composite_config()
+    config.text_config.tie_word_embeddings = False
+    source = tmp_path / "source"
+    Qwen2_5_VLQModel.loader.from_config(config, attn_implementation="eager").save_pretrained(source)
+    save_tokenizer(source)
+
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, lm_head=True, device="cpu")
+    wrapped = GPTQModel.load(
+        str(source),
+        quantize_config=qcfg,
+        backend=BACKEND.TORCH,
+        dtype=torch.float32,
+        attn_implementation="eager",
+    )
+    inputs = {
+        "input_ids": torch.tensor([[1, 4, 7, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]]),
+        "attention_mask": torch.ones(1, 16, dtype=torch.long),
+    }
+    wrapped.quantize(CalibrationConfig(dataset=[inputs]), backend=BACKEND.TORCH)
+
+    head = wrapped.model.lm_head
+    assert isinstance(head, BaseQuantLinear)
+    assert (head.bits, head.group_size) == (8, 32)
+
+    output = tmp_path / "quantized"
+    wrapped.save(str(output))
+    for filename in ("config.json", "quantize_config.json"):
+        payload = json.loads((output / filename).read_text())
+        quantize_config = payload["quantization_config"] if filename == "config.json" else payload
+        dynamic = quantize_config.get("dynamic") or {}
+        head_rules = [
+            pattern
+            for pattern, override in dynamic.items()
+            if override.get("bits") == 8 and override.get("group_size") == 32
+        ]
+        assert head_rules, f"{filename}: missing implicit 8-bit g32 head rule: {dynamic}"
+        for pattern in head_rules:
+            raw = pattern[2:] if pattern.startswith(("+:", "-:")) else pattern
+            assert re.match(raw, "lm_head"), pattern
+            assert re.match(raw, "language_model.lm_head"), (
+                f"{filename}: dynamic head rule {pattern!r} does not match vLLM's "
+                f"Qwen2.5-VL prefix `language_model.lm_head`; vLLM builds a 4-bit "
+                f"head and fails to load the 8-bit g32 tensors"
+            )
+
+    # GPT-QModel's own matcher must also resolve the rewritten key on reload.
+    reloaded = GPTQModel.load(
+        str(output),
+        backend=BACKEND.TORCH,
+        device="cpu",
+        dtype=torch.float16,
+        attn_implementation="eager",
+    )
+    assert isinstance(reloaded.model.lm_head, BaseQuantLinear)
+    assert (reloaded.model.lm_head.bits, reloaded.model.lm_head.group_size) == (8, 32)
+
+
 def test_public_headless_dense_two_save_cycles_and_generation_rejection(tmp_path):
     from gptqmodel import BACKEND, GPTQModel
 

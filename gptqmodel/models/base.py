@@ -20,6 +20,7 @@ from contextlib import contextmanager, nullcontext
 from itertools import count
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
 
+import pcre
 import torch
 import torch.nn as nn
 from tokenicer import Tokenicer
@@ -8673,6 +8674,40 @@ class BaseQModel(nn.Module):
     def get_output_embeddings_name(self) -> Optional[str]:
         module = self.get_output_embeddings()
         return get_module_name(self.model, module) if module is not None else None
+
+    def dynamic_module_pattern(self, module_name: str) -> str:
+        """Return the `dynamic` key that selects ``module_name`` in this model.
+
+        A plain text model keeps the definition-owned module name; that is the
+        prefix vLLM and SGLang match. A composite wrapper keeps the text tower
+        at a nested runtime path while the engines re-home it under
+        ``language_model`` (vLLM maps ``lm_head.`` to ``language_model.lm_head.``),
+        so a root-level head has a different prefix there. A prefix-agnostic,
+        end-anchored regex built from the definition-owned name matches both
+        the runtime module and the engine prefix (#6194). A head the definition
+        already qualifies (``language_model.lm_head``, ``thinker.lm_head``)
+        keeps that exact name.
+        """
+
+        # A head that the definition already qualifies (for example
+        # `language_model.lm_head` or `thinker.lm_head`) is the engine prefix
+        # too; only a root-level head needs the prefix-agnostic spelling.
+        if "." in module_name or not self._engine_nests_text_model():
+            return module_name
+        return f"+:(?:.*\\.)?{pcre.escape(module_name)}$"
+
+    def _engine_nests_text_model(self) -> bool:
+        """Whether inference engines address the text tower as ``language_model``."""
+
+        config = getattr(self.model, "config", None)
+        if config is None:
+            return False
+        if getattr(config, "text_config", None) is not None:
+            return True
+        return any(
+            item != MODALITY.TEXT
+            for item in (getattr(self, "modality", None) or ())
+        )
 
     def __getattr__(self, item):
         try:
