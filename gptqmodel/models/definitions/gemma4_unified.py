@@ -10,7 +10,8 @@ from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
-from .gemma4 import _copy_gemma4_processor_auxiliary_files
+from ._kv_shared_replay import retarget_kv_shared_attention_groups
+from .gemma4 import _copy_gemma4_processor_auxiliary_files, _gemma4_awq_replay_inputs
 
 
 def _prepare_gemma4_unified_replay_kwargs(model_def, layer, layer_input, additional_inputs, target_device):
@@ -118,6 +119,18 @@ class Gemma4UnifiedForConditionalGenerationGPTQ(BaseQModel):
 
         _copy_gemma4_processor_auxiliary_files(self, save_dir)
 
+    def awq_module_replay_inputs(self, module, x, module_kwargs):
+        """Supply the producer's K/V when AWQ replays a KV-shared consumer attention."""
+
+        x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
+        return _gemma4_awq_replay_inputs(self, module, x, module_kwargs)
+
+    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
+        """Keep a KV-shared consumer's fold on the projection that reads the norm."""
+
+        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
+        return retarget_kv_shared_attention_groups(nodes)
+
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         """Refresh Gemma 4 unified rope kwargs during cached layer replay."""
 
@@ -154,6 +167,18 @@ class Gemma4UnifiedTextQModel(BaseQModel):
         "#",
         _GEMMA4_UNIFIED_DECODER,
     ]
+
+    def awq_module_replay_inputs(self, module, x, module_kwargs):
+        """Supply the producer's K/V when AWQ replays a KV-shared consumer attention."""
+
+        x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
+        return _gemma4_awq_replay_inputs(self, module, x, module_kwargs)
+
+    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
+        """Keep a KV-shared consumer's fold on the projection that reads the norm."""
+
+        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
+        return retarget_kv_shared_attention_groups(nodes)
 
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         """Refresh Gemma 4 unified rope kwargs during cached layer replay."""
