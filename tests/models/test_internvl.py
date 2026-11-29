@@ -63,8 +63,8 @@ def test_internvl_model_type_selects_definition(monkeypatch):
         lambda path, trust_remote_code=False: trust_remote_code,
     )
     monkeypatch.setattr(
-        auto.AutoConfig,
-        "from_pretrained",
+        auto,
+        "load_model_config",
         lambda *args, **kwargs: type("Config", (), {"model_type": "internvl"})(),
     )
 

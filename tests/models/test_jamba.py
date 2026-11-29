@@ -3,7 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+import pytest
 from model_test import ModelTest
+
+
+# JambaQModel declares mamba-ssm as a required package.
+pytest.importorskip("mamba_ssm", reason="Jamba requires mamba-ssm")
 
 
 class TestJamba(ModelTest):
