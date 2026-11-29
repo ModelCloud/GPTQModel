@@ -25,6 +25,7 @@ per model with the fix to apply at the source.
 import json
 import os
 
+import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
@@ -46,7 +47,7 @@ V1_WORD = qzeros_symmetric_word(BITS, 32, stored=True) & 0xFFFFFFFF
 V2_WORD = qzeros_symmetric_word(BITS, 32, stored=False) & 0xFFFFFFFF
 
 
-def _build(*, sym=True, bits=BITS, fmt=FORMAT.GPTQ):
+def _build(*, sym=True, bits=BITS, fmt=FORMAT.GPTQ, pack_dtype=torch.int32):
     return TorchLinear(
         bits=bits,
         group_size=GROUP,
@@ -54,7 +55,7 @@ def _build(*, sym=True, bits=BITS, fmt=FORMAT.GPTQ):
         desc_act=False,
         in_features=IN_FEATURES,
         out_features=OUT_FEATURES,
-        pack_dtype=torch.int32,
+        pack_dtype=pack_dtype,
         backend=BACKEND.GPTQ_TORCH,
         bias=False,
         register_buffers=True,
@@ -104,6 +105,46 @@ def test_a_v2_word_under_a_v1_label_is_detected():
     module = _with_word(_build(), V2_WORD)
 
     assert qzeros_bytes_already_v2_under_a_v1_label(module) == V2_WORD
+
+
+# ``TorchLinear`` is the portable kernel that accepts a narrow pack dtype, so
+# the predicate has to work for every width it supports. A narrower buffer
+# holds the packed word *sign-extended* (``0x8888`` is stored as ``-30584``),
+# so a comparison that widens to int64 and masks to 32 bits sees ``0xFFFF8888``
+# and never matches -- which silently disabled the check for int8/int16.
+@pytest.mark.parametrize("pack_dtype", [torch.int32, torch.int16, torch.int8])
+def test_a_v2_word_is_detected_in_every_pack_dtype(pack_dtype):
+    module = _build(pack_dtype=pack_dtype)
+    pack_bits = 8 * module.qzeros.element_size()
+    logical = qzeros_symmetric_word(BITS, pack_bits, stored=False)
+    stored = qzeros_symmetric_word(BITS, pack_bits, stored=True)
+
+    _with_word(module, logical)
+    assert qzeros_bytes_already_v2_under_a_v1_label(module) == logical & 0xFFFFFFFF
+
+    # The correct v1 word for the same width must still be silent.
+    _with_word(module, stored)
+    assert qzeros_bytes_already_v2_under_a_v1_label(module) is None
+
+
+@pytest.mark.parametrize("pack_dtype", [torch.int32, torch.int16, torch.int8])
+def test_a_narrow_pack_dtype_keeps_its_words_when_mislabelled(pack_dtype):
+    """The end-to-end consequence: no silent +1 shift for int8/int16 either."""
+
+    from gptqmodel.utils.model import convert_gptq_v1_to_v2_format_module
+
+    module = _build(pack_dtype=pack_dtype)
+    pack_bits = 8 * module.qzeros.element_size()
+    logical = qzeros_symmetric_word(BITS, pack_bits, stored=False)
+    _with_word(module, logical)
+
+    convert_gptq_v1_to_v2_format_module(module, bits=BITS, pack_dtype=pack_dtype)
+
+    # Compare at the buffer's own width: a narrow dtype stores the word
+    # sign-extended, so a 32-bit mask would see ``0xFFFF8888``.
+    width_mask = (1 << pack_bits) - 1
+    assert int(module.qzeros.reshape(-1)[0].item()) & width_mask == logical & width_mask
+    assert getattr(module, "_qzeros_v2_word_under_v1_label", None) == logical & 0xFFFFFFFF
 
 
 def test_a_correct_v1_word_is_not_flagged():

@@ -584,16 +584,24 @@ def qzeros_bytes_already_v2_under_a_v1_label(module) -> Optional[int]:
     if not isinstance(pack_dtype_bits, int) or pack_dtype_bits <= 0:
         return None
     try:
-        expected = qzeros_symmetric_word(bits, pack_dtype_bits, stored=False) & 0xFFFFFFFF
+        logical = qzeros_symmetric_word(bits, pack_dtype_bits, stored=False)
     except ValueError:
         return None
-    masked = qzeros.detach().reshape(-1).to(t.int64) & 0xFFFFFFFF
+    flat = qzeros.detach().reshape(-1)
     # A data-dependent table has more than one distinct word, so only a
     # uniform tensor carries a verdict about the *label*.
-    if int(masked.min()) != int(masked.max()):
+    if int(flat.min()) != int(flat.max()):
         return None
-    observed = int(masked[0])
-    return observed if observed == expected else None
+    # Compare the *stored* signed value. An int8/int16 buffer holds the packed
+    # word sign-extended (``0x8888`` is stored as ``-30584``), so widening a
+    # copy to int64 and masking it to 32 bits yields ``0xFFFF8888`` and can
+    # never equal the expected ``0x8888``. Casting the expected word to the
+    # buffer's dtype makes the comparison width-correct for every pack dtype
+    # the portable kernels accept (int8/int16/int32, plus uint8).
+    observed = int(flat[0].item())
+    if observed != qzeros_word_for_dtype(logical, qzeros.dtype):
+        return None
+    return logical & 0xFFFFFFFF
 
 
 class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
