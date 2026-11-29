@@ -4,15 +4,22 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 from __future__ import annotations
 
+import hashlib
+import importlib.metadata
+import json
 import math
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from shutil import which
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 import torch
+from filelock import FileLock
 
 from ..utils.logger import setup_logger
 from .cpp import (
@@ -43,6 +50,8 @@ _MARLIN_REQUIRED_CUDA_HEADERS = (
     "cublasLt.h",
     "cusolverDn.h",
 )
+_MARLIN_GENERATED_CACHE_VERSION = 1
+_MARLIN_GENERATED_CACHE_LOCK_TIMEOUT_SECONDS = 600
 
 
 def _marlin_capability_supported(major: int, minor: int) -> bool:
@@ -118,6 +127,68 @@ def _marlin_root() -> Path:
     return Path(__file__).resolve().parents[2] / "gptqmodel_ext" / "marlin"
 
 
+def _marlin_cache_dir() -> Path:
+    """Return the per-user cache root, following the repo's XDG convention."""
+
+    configured = os.getenv("GPTQMODEL_CACHE_DIR")
+    if configured:
+        return Path(configured).expanduser()
+    xdg_cache_home = os.getenv("XDG_CACHE_HOME")
+    if xdg_cache_home:
+        return Path(xdg_cache_home).expanduser() / "gptqmodel"
+    return Path.home() / ".cache" / "gptqmodel"
+
+
+def _marlin_generated_dir(fingerprint: str | None = None) -> Path:
+    root = _marlin_cache_dir() / "marlin" / "generated"
+    return root if fingerprint is None else root / fingerprint
+
+
+def _marlin_generation_fingerprint(generator: Path) -> str:
+    """Fingerprint the inputs that determine the generated kernel sources."""
+
+    try:
+        jinja2_version = importlib.metadata.version("jinja2")
+    except importlib.metadata.PackageNotFoundError:  # pragma: no cover - generation itself requires jinja2
+        jinja2_version = "missing"
+    payload = {
+        "cache_version": _MARLIN_GENERATED_CACHE_VERSION,
+        "generator_sha256": hashlib.sha256(generator.read_bytes()).hexdigest(),
+        "jinja2_version": jinja2_version,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _marlin_generation_lock() -> FileLock:
+    lock_path = _marlin_cache_dir() / "locks" / "marlin-generated.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    return FileLock(
+        str(lock_path),
+        timeout=_MARLIN_GENERATED_CACHE_LOCK_TIMEOUT_SECONDS,
+    )
+
+
+def _run_marlin_generator(
+    generator: Path,
+    source_root: Path,
+    output_dir: Path | None = None,
+    *,
+    check: bool = False,
+) -> subprocess.CompletedProcess:
+    args = [sys.executable, str(generator)]
+    if output_dir is not None:
+        args.extend(["--output-dir", str(output_dir)])
+    if check:
+        args.append("--check")
+    return subprocess.run(
+        args,
+        cwd=str(source_root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 def _marlin_cuda_extra_name() -> str | None:
     raw = getattr(torch.version, "cuda", None)
     if not raw:
@@ -172,45 +243,79 @@ def _marlin_header_install_hint(error_text: str) -> str:
 
 
 def _ensure_generated_marlin_kernels() -> Path:
-    root = _marlin_root()
-    generator = root / "generate_kernels.py"
-    check_result = subprocess.run(
-        [sys.executable, str(generator), "--check"],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if check_result.returncode == 0:
-        return root
+    source_root = _marlin_root()
+    generator = source_root / "generate_kernels.py"
+    fingerprint = _marlin_generation_fingerprint(generator)
+    generated_dir = _marlin_generated_dir(fingerprint)
 
-    result = subprocess.run(
-        [sys.executable, str(generator)],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        details = (result.stderr or result.stdout or check_result.stderr or check_result.stdout or "").strip()
-        raise RuntimeError(
-            "Marlin kernel generation failed"
-            + (f": {details}" if details else ".")
+    # The installed package tree may be read-only (system/shared venv, Docker
+    # image). Generated instantiations belong in the per-user cache, next to
+    # the other JIT sources, and a cross-process lock keeps first use safe.
+    with _marlin_generation_lock():
+        check_result = _run_marlin_generator(
+            generator,
+            source_root,
+            generated_dir,
+            check=True,
         )
-    return root
+        if check_result.returncode == 0:
+            return generated_dir
+
+        generated_root = generated_dir.parent
+        generated_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            dir=generated_root,
+            prefix=f".{fingerprint}.tmp-",
+        ) as temp_dir:
+            result = _run_marlin_generator(generator, source_root, Path(temp_dir))
+            if result.returncode != 0:
+                details = (
+                    result.stderr
+                    or result.stdout
+                    or check_result.stderr
+                    or check_result.stdout
+                    or ""
+                ).strip()
+                raise RuntimeError(
+                    "Marlin kernel generation failed"
+                    + (f": {details}" if details else ".")
+                )
+            if not list(Path(temp_dir).glob("kernel_*.cu")):
+                raise RuntimeError(
+                    "Marlin kernel generation produced no CUDA sources."
+                )
+
+            stale = generated_dir.with_name(f".{generated_dir.name}.stale-{os.getpid()}")
+            if stale.exists():
+                shutil.rmtree(stale, ignore_errors=True)
+            if generated_dir.exists():
+                os.replace(generated_dir, stale)
+            try:
+                os.replace(temp_dir, generated_dir)
+            except Exception:
+                if stale.exists() and not generated_dir.exists():
+                    os.replace(stale, generated_dir)
+                raise
+            if stale.exists():
+                shutil.rmtree(stale, ignore_errors=True)
+    return generated_dir
 
 
 def _marlin_sources(dtype_tag: str) -> list[str]:
-    root = _ensure_generated_marlin_kernels()
+    root = _marlin_root()
+    generated_root = _ensure_generated_marlin_kernels()
     sources = [
         str(root / f"marlin_torch_{dtype_tag}.cpp"),
         str(root / f"gptq_marlin_{dtype_tag}.cu"),
         str(root / "gptq_marlin_repack.cu"),
         str(root / "awq_marlin_repack.cu"),
     ]
-    sources.extend(str(path) for path in sorted(root.glob(f"kernel_{dtype_tag}_*.cu")))
-    if len(sources) <= 4:
-        raise RuntimeError(f"Marlin {dtype_tag} sources are incomplete under `{root}`.")
+    generated_sources = sorted(generated_root.glob(f"kernel_{dtype_tag}_*.cu"))
+    if not generated_sources:
+        raise RuntimeError(
+            f"Marlin {dtype_tag} generated sources are incomplete under `{generated_root}`."
+        )
+    sources.extend(str(path) for path in generated_sources)
     return sources
 
 
