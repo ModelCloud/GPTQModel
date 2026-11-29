@@ -188,7 +188,7 @@ from ._const import (
 from .fusable import FusableConfig, require_fusable_config
 from .loader import ModelLoader, _setup_rotation_online_had, model_load_lock
 from .local import LocalModelLoader, local_model_loader_for_config
-from .module_plan import ModulePlan
+from .module_plan import ModulePlan, iter_variants, split_spec
 from .quantization_run_plan import ProcessorStep, QuantizationRunPlan, processor_class
 from .shared_input import SharedInputPlan, build_shared_input_plan
 from .writer import ModelWriter
@@ -1652,8 +1652,6 @@ class BaseQModel(nn.Module):
         "extract_layers_node",
         "_iter_module_tree_variants",
         "_expand_module_tree_prefixes",
-        "_collect_moe_modules_from_tree",
-        "get_moe_modules",
         "is_moe_module",
         "get_moe_module_name",
         "get_norm_modules",
@@ -2180,14 +2178,7 @@ class BaseQModel(nn.Module):
     def _iter_module_tree_variants(cls, module_tree=None) -> List[List[Any]]:
         """Normalize module_tree into one or more complete tree variants."""
 
-        tree = _module_tree_for_class(cls) if module_tree is None else module_tree
-        if not isinstance(tree, (list, tuple)):
-            return []
-
-        if tree and all(isinstance(item, (list, tuple)) for item in tree):
-            return [list(item) for item in tree]
-
-        return [list(tree)]
+        return iter_variants(_module_tree_for_class(cls) if module_tree is None else module_tree)
 
     @classmethod
     def _expand_module_tree_prefixes(cls, tree=None) -> List[str]:
@@ -2209,41 +2200,13 @@ class BaseQModel(nn.Module):
         return [".".join(path)] if path else []
 
     @classmethod
-    def _parse_module_aliases(cls, module_spec: str) -> List[str]:
-        """
-        Parse a module specification into its ordered runtime/checkpoint aliases.
-
-        The first alias is the runtime shell name. Any later aliases are
-        alternate checkpoint names declared directly in the model definition.
-        """
-        parts = module_spec.split(":") if isinstance(module_spec, str) else []
-        name = parts[0] if parts else module_spec
-        if not isinstance(name, str):
-            return [name]
-        aliases = [alias for alias in name.split("|") if alias]
-        return aliases or [name]
-
-    @classmethod
-    def _parse_module_flags(cls, module_spec: str) -> tuple[str, List[str]]:
-        """
-        Parse a module specification into module name and flags.
-        Example: "gate:moe:!" -> ("gate", ["moe", "!"])
-        """
-        parts = module_spec.split(":") if isinstance(module_spec, str) else []
-        aliases = cls._parse_module_aliases(module_spec) if isinstance(module_spec, str) else [module_spec]
-        name = aliases[0] if aliases else module_spec
-        flags = [p for p in parts[1:] if p]
-        return name, flags
-
-    @classmethod
     def has_moe_flag(cls, module_spec: str) -> bool:
         """
         Check if a module specification has the :moe flag.
         """
         if not isinstance(module_spec, str):
             return False
-        _, flags = cls._parse_module_flags(module_spec)
-        return MOE_FLAG.lstrip(":") in flags
+        return MOE_FLAG.lstrip(":") in split_spec(module_spec)[1]
 
     @classmethod
     def resolve_hf_conversion_map_reversed(cls, target_model: Optional[nn.Module] = None) -> Optional[Any]:
@@ -2262,69 +2225,6 @@ class BaseQModel(nn.Module):
 
         inferred_map = LazyTurtle.infer_hf_conversion_map_reversed(target_model=target_model)
         return copy.deepcopy(inferred_map) if inferred_map is not None else None
-
-    @classmethod
-    def _collect_moe_modules_from_tree(cls, tree_node, parent_path="", parent_is_moe=False) -> Set[str]:
-        """
-        Recursively collect all module paths that have the :moe flag.
-        Returns a set of full module paths (e.g., "mlp", "mlp.experts", "mlp.shared_experts").
-        """
-        moe_modules = set()
-
-        if isinstance(tree_node, dict):
-            for key, value in tree_node.items():
-                # Skip the layer index placeholder
-                if key == "#":
-                    # Recursively process the value if it's a dict
-                    if isinstance(value, dict):
-                        moe_modules.update(cls._collect_moe_modules_from_tree(value, parent_path, parent_is_moe))
-                    continue
-
-                # Build full path
-                module_name, _ = cls._parse_module_flags(key) if isinstance(key, str) else (key, [])
-                if parent_path:
-                    full_path = f"{parent_path}.{module_name}"
-                else:
-                    full_path = module_name
-
-                # Check if this key has :moe flag
-                is_moe = cls.has_moe_flag(key) if isinstance(key, str) else False
-                if is_moe or parent_is_moe:
-                    moe_modules.add(full_path)
-
-                # Recursively process nested structures
-                if isinstance(value, (dict, tuple, list)):
-                    moe_modules.update(
-                        cls._collect_moe_modules_from_tree(value, full_path, parent_is_moe or is_moe)
-                    )
-
-        elif isinstance(tree_node, (tuple, list)):
-            for item in tree_node:
-                if isinstance(item, str) and cls.has_moe_flag(item):
-                    module_name, _ = cls._parse_module_flags(item)
-                    if parent_path:
-                        moe_modules.add(f"{parent_path}.{module_name}")
-                    else:
-                        moe_modules.add(module_name)
-                elif isinstance(item, dict):
-                    moe_modules.update(cls._collect_moe_modules_from_tree(item, parent_path, parent_is_moe))
-
-        return moe_modules
-
-    @classmethod
-    def get_moe_modules(cls) -> Set[str]:
-        """
-        Get all MoE module paths from the model's module_tree.
-        Returns a set of module paths that have the :moe flag.
-
-        Example: {"mlp", "mlp.experts", "mlp.shared_experts", "mlp.gate"}
-        """
-        if _module_tree_for_class(cls) is None:
-            return set()
-        moe_modules = set()
-        for tree in cls._iter_module_tree_variants():
-            moe_modules.update(cls._collect_moe_modules_from_tree(tree))
-        return moe_modules
 
     @classmethod
     def is_moe_module(cls, module_path: str) -> bool:
@@ -2376,83 +2276,10 @@ class BaseQModel(nn.Module):
             The names of MoE modules (without flags), or ``None`` when no
             module tree is available.
         """
-        if _module_tree_for_class(cls) is None:
+        tree = _module_tree_for_class(cls)
+        if tree is None:
             return None
-
-        found_names = []
-        for tree in cls._iter_module_tree_variants():
-            layer_structure = None
-            found_hash = False
-            for item in tree:
-                if item == "#":
-                    found_hash = True
-                    continue
-                if found_hash and isinstance(item, dict):
-                    layer_structure = item
-                    break
-
-            if layer_structure is None:
-                continue
-
-            for key in layer_structure.keys():
-                if cls.has_moe_flag(key):
-                    module_name, _ = cls._parse_module_flags(key)
-                    if module_name not in found_names:
-                        found_names.append(module_name)
-
-        return found_names
-
-    @classmethod
-    def _collect_norm_modules_from_tree(
-        cls,
-        tree_node,
-        parent_path: str = "",
-        flag: str = NORM_FLAG,
-    ) -> List[str]:
-        """Collect layer-relative paths of modules tagged with ``flag``."""
-        flag_name = flag.lstrip(":")
-        found = []
-        if isinstance(tree_node, dict):
-            for key, value in tree_node.items():
-                if key == "#":
-                    continue
-                module_name, flags = cls._parse_module_flags(key)
-                path = f"{parent_path}.{module_name}" if parent_path else module_name
-                if flag_name in flags:
-                    found.append(path)
-                found.extend(cls._collect_norm_modules_from_tree(value, path, flag))
-        elif isinstance(tree_node, (tuple, list)):
-            for item in tree_node:
-                if isinstance(item, dict):
-                    found.extend(cls._collect_norm_modules_from_tree(item, parent_path, flag))
-                    continue
-                if not isinstance(item, str):
-                    continue
-                module_name, flags = cls._parse_module_flags(item)
-                if flag_name not in flags:
-                    continue
-                # Same leaf rule as the layer walker: a child named like its parent is the parent.
-                if parent_path == module_name or parent_path.endswith(f".{module_name}"):
-                    found.append(parent_path)
-                else:
-                    found.append(f"{parent_path}.{module_name}" if parent_path else module_name)
-        return found
-
-    @classmethod
-    def _collect_flagged_layer_modules(cls, flag: str) -> List[str]:
-        """Collect the deduplicated layer-relative paths tagged with ``flag``."""
-        names = []
-        for tree in cls._iter_module_tree_variants():
-            found_hash = False
-            for item in tree:
-                if item == "#":
-                    found_hash = True
-                elif found_hash and isinstance(item, dict):
-                    for name in cls._collect_norm_modules_from_tree(item, flag=flag):
-                        if name not in names:
-                            names.append(name)
-                    break
-        return names
+        return [spec.template for spec in ModulePlan.from_tree(tree).moe_roots()]
 
     @classmethod
     def get_norm_modules(cls) -> List[str]:
@@ -2463,7 +2290,7 @@ class BaseQModel(nn.Module):
 
         Example (Qwen3): ["input_layernorm", "self_attn.q_norm", "self_attn.k_norm", "post_attention_layernorm"]
         """
-        return cls._collect_flagged_layer_modules(NORM_FLAG)
+        return list(ModulePlan.from_tree(_module_tree_for_class(cls)).flagged(NORM_FLAG))
 
     @classmethod
     def get_post_norm_modules(cls) -> List[str]:
@@ -2473,7 +2300,7 @@ class BaseQModel(nn.Module):
         output never feeds the next quantized projection. AWQ must not fold a
         consumer's input scale into them.
         """
-        return cls._collect_flagged_layer_modules(POST_NORM_FLAG)
+        return list(ModulePlan.from_tree(_module_tree_for_class(cls)).flagged(POST_NORM_FLAG))
 
     def awq_post_norm_modules(self, layer: nn.Module) -> Set[str]:
         """Layer-relative post-norms for ``layer``.
@@ -2499,20 +2326,7 @@ class BaseQModel(nn.Module):
         input columns by the source's scale.
         """
 
-        return cls._collect_flagged_layer_modules(AWQ_NO_SCALE_CONSUMER_FLAG)
-
-    def awq_no_scale_consumer_modules(self, layer: nn.Module) -> Set[str]:
-        """Layer-relative non-consumers for ``layer``."""
-
-        return set(self.get_awq_no_scale_consumer_modules())
-
-    @classmethod
-    def has_norm_flag(cls, module_spec: str) -> bool:
-        """Check if a module specification has the `:norm` flag."""
-        if not isinstance(module_spec, str):
-            return False
-        _, flags = cls._parse_module_flags(module_spec)
-        return NORM_FLAG.lstrip(":") in flags
+        return list(ModulePlan.from_tree(_module_tree_for_class(cls)).flagged(AWQ_NO_SCALE_CONSUMER_FLAG))
 
     def _pre_lm_head_norm_candidates(self) -> List[str]:
         """Return the declared pre-lm-head norm paths as a flat candidate list.
@@ -7989,7 +7803,7 @@ class BaseQModel(nn.Module):
             if width is None or input_width is None or width != input_width:
                 return []
             consumers = []
-            no_scale_consumers = set(self.awq_no_scale_consumer_modules(module))
+            no_scale_consumers = set(self.get_awq_no_scale_consumer_modules())
             for candidate_name, candidate_module in pending_nonquant:
                 if (
                     candidate_module is prev_op_module
@@ -8156,7 +7970,7 @@ class BaseQModel(nn.Module):
             block_parents = set()
             for name in block:
                 if all(flag not in name for flag in NON_QUANTIZE_FLAGS):
-                    spec = plan.find(self._parse_module_flags(name)[0])
+                    spec = plan.find(split_spec(name)[0])
                     if spec is not None:
                         block_input_tags.update(flag[3:] for flag in spec.flags if flag.startswith("in="))
                         block_parents.add(spec.parent)
@@ -8851,9 +8665,6 @@ class BaseQModel(nn.Module):
         alias_seq = count()
         group_seq = count()
 
-        def _parse_token(token: str) -> tuple[str, List[str]]:
-            return cls._parse_module_flags(token)
-
         def _group_from_flags(flags: List[str]) -> int:
             for flag in flags:
                 if flag.isdigit():
@@ -8872,7 +8683,7 @@ class BaseQModel(nn.Module):
             """Process entries recursively to handle nested dict structures for MoE"""
             groups: defaultdict[int, List[tuple]] = defaultdict(list)
 
-            parent_name, parent_flags = _parse_token(parent_token)
+            parent_name, parent_flags = split_spec(parent_token)
             parent_rel_group = _group_from_flags(parent_flags)
             parent_group = parent_group_offset + parent_rel_group
             parent_has_bang = "!" in parent_flags
@@ -8905,7 +8716,7 @@ class BaseQModel(nn.Module):
             # Handle tuple/list of strings (traditional format)
             if isinstance(entries, (tuple, list)):
                 for ent in entries:
-                    child_name, child_flags = _parse_token(ent)
+                    child_name, child_flags = split_spec(ent)
 
                     has_bang = "!" in child_flags
                     capture_only = "?" in child_flags
@@ -8943,7 +8754,7 @@ class BaseQModel(nn.Module):
                 for sub_parent, sub_entries in entries.items():
                     if isinstance(sub_entries, (tuple, list)):
                         for ent in sub_entries:
-                            _, ent_flags = _parse_token(ent)
+                            _, ent_flags = split_spec(ent)
                             max_current_group = max(max_current_group, _group_from_flags(ent_flags))
 
                 # Process nested entries with appropriate group offset

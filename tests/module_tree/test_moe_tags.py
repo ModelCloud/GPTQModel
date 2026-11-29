@@ -11,6 +11,7 @@ from gptqmodel.models._const import EXPERT_INDEX_PLACEHOLDER
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.gpt_oss import GPTOSSGPTQ
 from gptqmodel.models.definitions.granitemoehybrid import GraniteMoeHybridQModel
+from gptqmodel.models.module_plan import split_aliases, split_spec
 
 
 def _layer_mapping(tree):
@@ -28,7 +29,7 @@ def _contains_expert_collection(model_cls, node) -> bool:
     if isinstance(node, dict):
         for key, value in node.items():
             if isinstance(key, str):
-                aliases = model_cls._parse_module_aliases(key)
+                aliases = split_aliases(key)[0]
                 if any("expert" in alias for alias in aliases):
                     return True
             if _contains_expert_collection(model_cls, value):
@@ -128,7 +129,7 @@ def _assert_moe_root_contract(model_cls, model_types, tree):
     assert mapping is not None, f"{model_types}: missing layer mapping"
 
     marked_roots = [
-        model_cls._parse_module_flags(key)[0]
+        split_spec(key)[0]
         for key in mapping
         if model_cls.has_moe_flag(key)
     ]
@@ -141,7 +142,7 @@ def _assert_moe_root_contract(model_cls, model_types, tree):
     with model_cls._module_tree_context(tree):
         blocks = model_cls._build_layer_modules_for_tree(tree, include_capture_only=True)
         declared_modules = [
-            model_cls._parse_module_flags(name)[0]
+            split_spec(name)[0]
             for block in blocks
             for name in block
         ]
@@ -240,10 +241,10 @@ def test_corrected_expert_roots_expand_runtime_pointwise_paths(model_cls, root, 
         include_capture_only=True,
     )
     declared_modules = {
-        model_cls._parse_module_flags(name)[0]
+        split_spec(name)[0]
         for block in blocks
         for name in block
-        if model_cls._parse_module_flags(name)[0].startswith(f"{root}.")
+        if split_spec(name)[0].startswith(f"{root}.")
     }
 
     assert declared_modules == expected_modules
