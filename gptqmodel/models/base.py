@@ -1780,8 +1780,11 @@ class BaseQModel(nn.Module):
     # directory) that the model needs next to its weights. The writer copies
     # each declared file when saving a quantized checkpoint; a definition
     # declares only the files its own runtime consumes, for example a speaker
-    # dictionary that `generate()` reads at load time.
+    # dictionary that `generate()` reads at load time. A declared file the
+    # source does not ship is skipped, with a warning unless
+    # `warn_missing_checkpoint_auxiliary_files` is False (optional assets).
     checkpoint_auxiliary_files: Tuple[str, ...] = ()
+    warn_missing_checkpoint_auxiliary_files: bool = True
 
     # Module paths that own meta params/buffers directly, not under child modules.
     modules_with_direct_meta_tensors: List[str] = []
