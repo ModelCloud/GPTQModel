@@ -223,6 +223,68 @@ def test_last_layer_replay_rebuilds_missing_position_ids():
     assert additional_inputs["custom_query"].dtype == model.transformer.wqe.weight.dtype
 
 
+@pytest.mark.parametrize("captured", ["stale", "missing"], ids=["stale", "missing"])
+def test_awq_top_query_replay_rebuilds_packed_custom_query(captured):
+    """AWQ packs rows from several documents; the top-query must follow them.
+
+    The AWQ capture records only layer 0's kwargs, so the top-query block sees
+    a one-document ``custom_query`` (or ``None`` for a multi-layer model) while
+    the replay tensor packs 15 rows from two documents. Replaying the
+    mismatched query raised ``RuntimeError: shape '[1, 15, 4, 8]' is invalid
+    for input of size 288``.
+    """
+
+    from gptqmodel.models.ports.pangu_alpha import GPTPanguForCausalLM
+    from tests.test_pangu_alpha_local_port import tiny_config
+
+    torch.manual_seed(0)
+    model = GPTPanguForCausalLM(tiny_config()).eval()
+    definition = PanguAlphaQModel.__new__(PanguAlphaQModel)
+    nn.Module.__init__(definition)
+    definition.model = model
+
+    hidden = model.config.hidden_size
+    packed_rows = 15
+    x = torch.zeros(1, packed_rows, hidden)
+    position_ids = torch.tensor([[0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 2, 3, 4, 5]])
+    module_kwargs = {"position_ids": position_ids}
+    if captured == "stale":
+        module_kwargs["custom_query"] = torch.zeros(1, 9, hidden)
+
+    out_x, out_kwargs = definition.awq_module_replay_inputs(
+        model.transformer.h[-1].attn, x, module_kwargs
+    )
+
+    assert out_x is x
+    assert "custom_query" in out_kwargs, "top-query AWQ replay did not rebuild custom_query"
+    query = out_kwargs["custom_query"]
+    assert query.shape == (1, packed_rows, hidden)
+    torch.testing.assert_close(query, model.transformer.wqe(position_ids), rtol=0.0, atol=0.0)
+
+
+def test_awq_ordinary_block_replay_leaves_custom_query_alone():
+    from gptqmodel.models.ports.pangu_alpha import GPTPanguForCausalLM
+    from tests.test_pangu_alpha_local_port import tiny_config
+
+    torch.manual_seed(0)
+    model = GPTPanguForCausalLM(tiny_config()).eval()
+    definition = PanguAlphaQModel.__new__(PanguAlphaQModel)
+    nn.Module.__init__(definition)
+    definition.model = model
+
+    x = torch.zeros(1, 5, model.config.hidden_size)
+    module_kwargs = {
+        "position_ids": torch.arange(5).unsqueeze(0),
+        "custom_query": None,
+    }
+    out_x, out_kwargs = definition.awq_module_replay_inputs(
+        model.transformer.h[0].attn, x, module_kwargs
+    )
+
+    assert out_x is x
+    assert out_kwargs["custom_query"] is None
+
+
 def test_pangu_last_layer_gptq_beats_rtn(tmp_path):
     """Acceptance criterion: GPTQ must be closer than RTN on the top-query layer."""
 
