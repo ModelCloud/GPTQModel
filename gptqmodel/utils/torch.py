@@ -6,6 +6,7 @@
 import contextlib
 import functools
 import importlib
+import inspect
 import os
 import sys
 import threading
@@ -554,6 +555,14 @@ class _ModelGlobalStateLock:
     load. The lock is re-entrant on both sides for the owning thread: a load
     may execute compiled code while it owns the writer, and a compiled call may
     nest into another compiled call.
+
+    A compiled call is not always read-only. Inductor traces lazily, on the
+    first call for a shape, and AOTAutograd's ``make_fx`` patches
+    ``torch.nn.Module.__call__``/``__getattr__`` process-wide for the duration
+    of the trace. Such a call mutates process-global torch state, so it takes
+    :meth:`exclusive` instead: the writer excludes every eager forward, whose
+    model entry points hold :meth:`reader`. A call served from dynamo's cache
+    stays on the shared side and keeps running concurrently.
     """
 
     def __init__(self):
@@ -562,6 +571,10 @@ class _ModelGlobalStateLock:
         self._writer = None
         self._writer_depth = 0
         self._waiting_writers = 0
+        # Serializes reader-to-writer upgrades. Only the thread that owns it
+        # waits for the writer; every other upgrader has already dropped its
+        # readers before queueing here, so no two upgraders wait on each other.
+        self._upgrade_lock = threading.Lock()
         self._local = threading.local()
 
     def __enter__(self):
@@ -576,6 +589,17 @@ class _ModelGlobalStateLock:
         """Return a context manager holding shared access for one compiled call."""
 
         return _ModelGlobalStateReader(self)
+
+    def exclusive(self):
+        """Return a context manager holding the writer for one possible trace.
+
+        The caller may already hold the shared side, as a compiled call nested
+        in a model forward does. The upgrade drops that hold first and restores
+        it on exit, so the trace excludes every eager forward and the rest of
+        the call stays concurrent.
+        """
+
+        return _ModelGlobalStateExclusive(self)
 
     def holds_reader(self) -> bool:
         """Whether the calling thread currently holds the shared side."""
@@ -613,6 +637,71 @@ class _ModelGlobalStateLock:
             self._readers -= 1
             if self._readers == 0:
                 self._condition.notify_all()
+
+    def _acquire_writer_for_compile(self) -> int:
+        """Take the writer for a call that may trace; return the readers dropped.
+
+        A non-zero return value means the calling thread held that many shared
+        holds. They are released before waiting: an upgrader that kept its
+        reader while waiting for the writer would deadlock against another
+        upgrader doing the same. They are restored when the writer is released.
+        """
+
+        ident = threading.get_ident()
+        if self._writer == ident:
+            self._writer_depth += 1
+            return 0
+
+        depth = getattr(self._local, "read_depth", 0)
+        if depth == 0:
+            self.acquire_write()
+            return 0
+
+        with self._condition:
+            self._readers -= depth
+            self._local.read_depth = 0
+            if self._readers == 0:
+                self._condition.notify_all()
+
+        try:
+            self._upgrade_lock.acquire()
+            try:
+                self.acquire_write()
+            except BaseException:
+                self._upgrade_lock.release()
+                raise
+        except BaseException:
+            self._reacquire_readers(depth)
+            raise
+        return depth
+
+    def _release_writer_for_compile(self, depth: int) -> None:
+        """Release the compile writer and restore the readers it displaced."""
+
+        if depth == 0:
+            self.release_write()
+            return
+
+        # Drop the writer and re-add the readers in one critical section. A
+        # separate release/re-acquire pair would let a load's dtype window slip
+        # between them, and the restored reader would then run inside it.
+        with self._condition:
+            self._writer_depth -= 1
+            if self._writer_depth == 0:
+                self._writer = None
+            self._readers += depth
+            self._local.read_depth = depth
+            self._condition.notify_all()
+        self._upgrade_lock.release()
+
+    def _reacquire_readers(self, depth: int) -> None:
+        """Restore ``depth`` shared holds after a failed upgrade."""
+
+        with self._condition:
+            while self._writer is not None or self._waiting_writers:
+                self._condition.wait()
+            self._readers += depth
+        self._local.read_depth = depth
 
     def acquire_write(self):
         ident = threading.get_ident()
@@ -665,6 +754,28 @@ class _ModelGlobalStateReader:
         if self._held:
             self._held = False
             self._lock._release_reader()
+        return False
+
+
+class _ModelGlobalStateExclusive:
+    """One possible trace's exclusive hold on :class:`_ModelGlobalStateLock`.
+
+    ``__enter__`` upgrades a reader hold (or takes the writer when the caller
+    has none) and ``__exit__`` puts the reader hold back.
+    """
+
+    __slots__ = ("_lock", "_read_depth")
+
+    def __init__(self, lock: _ModelGlobalStateLock):
+        self._lock = lock
+        self._read_depth = 0
+
+    def __enter__(self):
+        self._read_depth = self._lock._acquire_writer_for_compile()
+        return self
+
+    def __exit__(self, *_exc):
+        self._lock._release_writer_for_compile(self._read_depth)
         return False
 
 
@@ -927,7 +1038,213 @@ def _install_class_wide_patch_guards() -> None:
         setattr(module, name, wrapper)
 
 
-def _install_callable_compile_fallback(original: Callable, compiled: Callable, fullgraph: bool) -> Callable:
+_NO_BOUND_SELF = object()
+
+
+def _dynamo_cache_entries(code):
+    """Return dynamo's frame-cache entries for ``code``, or ``None``.
+
+    The entries are what dynamo itself consults before tracing a frame. Reading
+    them (and their guard managers) lets a compiled proxy tell a cache hit --
+    which only reads process state -- from a call that may start a trace.
+    ``None`` means this torch build does not expose the private query.
+    """
+
+    module = sys.modules.get("torch._dynamo.eval_frame")
+    if module is None:
+        return None
+    getter = getattr(module, "_debug_get_cache_entry_list", None)
+    if getter is None:
+        return None
+    try:
+        return getter(code)
+    except Exception:
+        return None
+
+
+class _CompileTraceGate:
+    """Decide whether one compiled call may start a dynamo trace.
+
+    ``torch.compile`` is lazy. Inductor's AOTAutograd stage traces the frame
+    with ``make_fx``, and ``torch.fx.Tracer.trace()`` patches
+    ``torch.nn.Module.__call__``/``__getattr__`` on the class itself for the
+    duration of the trace. The patch is process-global, so an eager forward on
+    another thread that runs inside that window raises ``NameError: module is
+    not installed as a submodule`` (#6331). A call that dynamo serves from its
+    frame cache runs the cached graph and never installs the patch.
+
+    The gate asks dynamo's own guard managers whether any cached entry matches
+    this call. A matching entry means the call is warm and may share the
+    reader side; otherwise the call may trace and must own the writer. When the
+    cache cannot be inspected (an opaque stand-in, an older torch), only the
+    first call is treated as a possible trace.
+
+    Dynamo's cache is per code object and is shared by every ``torch.compile``
+    wrapper for that function. Entries compiled by another backend or mode are
+    not reusable by this wrapper (dynamo would trace again), so they are
+    filtered out before a call is treated as warm.
+    """
+
+    __slots__ = (
+        "_code",
+        "_positional",
+        "_defaults",
+        "_closure_names",
+        "_closure_cells",
+        "_bound_self",
+        "_backend",
+        "_mode",
+        "_opaque_warm",
+    )
+
+    def __init__(self, original, backend=None, mode=None):
+        func = getattr(original, "__func__", original)
+        self._code = getattr(func, "__code__", None)
+        self._positional = None
+        self._defaults = None
+        self._closure_names = ()
+        self._closure_cells = ()
+        self._bound_self = getattr(original, "__self__", _NO_BOUND_SELF)
+        self._backend = backend
+        self._mode = mode
+        self._opaque_warm = False
+        if self._code is None:
+            return
+        try:
+            parameters = tuple(inspect.signature(func).parameters.values())
+        except (TypeError, ValueError):
+            return
+        positional = []
+        defaults = {}
+        for parameter in parameters:
+            if parameter.kind in (
+                inspect.Parameter.VAR_POSITIONAL,
+                inspect.Parameter.VAR_KEYWORD,
+            ):
+                return
+            if parameter.kind in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            ):
+                positional.append(parameter.name)
+            if parameter.default is not inspect.Parameter.empty:
+                defaults[parameter.name] = parameter.default
+        self._positional = tuple(positional)
+        self._defaults = defaults
+        self._closure_names = tuple(self._code.co_freevars)
+        self._closure_cells = tuple(getattr(func, "__closure__", None) or ())
+
+    def may_trace(self, args, kwargs) -> bool:
+        """Whether this call can install a trace (and therefore needs the writer)."""
+
+        if self._code is None or self._positional is None:
+            return self._opaque_may_trace()
+
+        entries = _dynamo_cache_entries(self._code)
+        if entries is None:
+            return self._opaque_may_trace()
+        if not entries:
+            return True
+
+        frame_locals = self._frame_locals(args, kwargs)
+        if frame_locals is None:
+            return True
+        for entry in entries:
+            if not self._entry_matches(entry):
+                continue
+            check = getattr(getattr(entry, "guard_manager", None), "check", None)
+            if check is None:
+                return True
+            try:
+                if check(frame_locals):
+                    return False
+            except Exception:
+                # A guard this dict cannot satisfy may still be a cache hit
+                # under dynamo; take the exclusive side instead of guessing.
+                return True
+        return True
+
+    def _entry_matches(self, entry) -> bool:
+        """Whether a cache entry was compiled by this wrapper's backend/mode."""
+
+        wrapper = getattr(entry, "backend", None)
+        if wrapper is None:
+            return True
+        if self._backend is not None:
+            compiler_name = getattr(wrapper, "compiler_name", None)
+            compiler_fn = getattr(wrapper, "compiler_fn", None)
+            if isinstance(self._backend, str):
+                if compiler_name != self._backend:
+                    return False
+            elif compiler_fn is not self._backend:
+                # Dynamo compares the innermost backend by identity, so a
+                # different callable is a different compile even when both
+                # functions happen to share a name.
+                return False
+        kwargs = getattr(wrapper, "kwargs", None) or {}
+        return kwargs.get("mode") == self._mode
+
+    def _opaque_may_trace(self) -> bool:
+        first = not self._opaque_warm
+        self._opaque_warm = True
+        return first
+
+    def _frame_locals(self, args, kwargs):
+        """Rebuild the traced frame's locals for dynamo's guard check."""
+
+        positional = self._positional
+        if self._bound_self is not _NO_BOUND_SELF:
+            args = (self._bound_self, *args)
+        if len(args) > len(positional):
+            return None
+        try:
+            frame_locals = dict(zip(positional, args))
+            frame_locals.update(kwargs)
+        except (TypeError, ValueError):
+            return None
+        for name, default in self._defaults.items():
+            frame_locals.setdefault(name, default)
+        for name, cell in zip(self._closure_names, self._closure_cells):
+            try:
+                frame_locals.setdefault(name, cell.cell_contents)
+            except ValueError:
+                return None
+        return frame_locals
+
+
+def _compile_exclusive(lock):
+    """Return the writer-side scope for a compiled call that may trace."""
+
+    exclusive = getattr(lock, "exclusive", None)
+    if exclusive is not None:
+        return exclusive()
+    # Test stand-ins (for example ``_SignallingLock``) expose only the writer
+    # entry; they are re-entrant, so taking it while holding their reader works.
+    return lock
+
+
+def _run_compiled_with_global_state(gate, lock, args, kwargs, run):
+    """Run one compiled call on the lock side dynamo will use.
+
+    The reader is taken first so the gate's guard check cannot race a load's
+    dtype window, and a call that may trace upgrades to the writer. Warm calls
+    stay on the shared side and remain concurrent.
+    """
+
+    with lock.reader():
+        if not gate.may_trace(args, kwargs):
+            return run()
+        with _compile_exclusive(lock):
+            return run()
+
+
+def _install_callable_compile_fallback(
+    original: Callable,
+    compiled: Callable,
+    fullgraph: bool,
+    backend=None,
+    mode=None,
+) -> Callable:
     """Return a callable that degrades to eager after a compile failure.
 
     The failure is never retried by re-running ``original`` from the start. With
@@ -946,15 +1263,19 @@ def _install_callable_compile_fallback(original: Callable, compiled: Callable, f
     """
     label = _compile_label(original)
     state = {"fallback": False}
+    gate = _CompileTraceGate(original, backend=backend, mode=mode)
 
     def call(*args, **kwargs):
-        if state["fallback"]:
-            return original(*args, **kwargs)
         if dynamo_is_compiling():
             # An outer torch.compile is already tracing this frame. Its trace
             # owns error handling; mutate no dynamo config and inline the eager
             # body instead of opening a redundant nested compile (#5224).
             return original(*args, **kwargs)
+        if state["fallback"]:
+            # The compile already failed; the eager body cannot trace, so it
+            # only needs the shared side.
+            with model_global_state_lock().reader():
+                return original(*args, **kwargs)
 
         def run_compiled():
             try:
@@ -968,19 +1289,24 @@ def _install_callable_compile_fallback(original: Callable, compiled: Callable, f
                 _warn_compile_fallback(label, exc)
                 return original(*args, **kwargs)
 
+        def locked_call():
+            if state["fallback"]:
+                return original(*args, **kwargs)
+            return run_compiled()
+
         # Dynamo saves/restores the process-global default dtype around every
         # trace and its GLOBAL_STATE guard re-reads it on every call. Any call
         # can re-trace when a guard changes -- not just the first -- so a call
         # may not overlap a load's dtype window; otherwise the window is
         # captured by a re-trace and restored after the load restored fp32
-        # (#5127, #5209). The reader side is shared: compiled calls run
-        # concurrently with each other and with the rest of a load, and only
-        # wait while construction owns the writer. Nested calls from this
-        # thread are re-entrant.
-        with model_global_state_lock().reader():
-            if state["fallback"]:
-                return original(*args, **kwargs)
-            return run_compiled()
+        # (#5127, #5209). A call that dynamo will trace also installs make_fx's
+        # process-global ``nn.Module.__call__`` patch, so it takes the writer
+        # and excludes eager forwards; a cache hit keeps the shared reader and
+        # stays concurrent (#6331). Nested calls from this thread are
+        # re-entrant.
+        return _run_compiled_with_global_state(
+            gate, model_global_state_lock(), args, kwargs, locked_call
+        )
 
     functools.update_wrapper(call, original)
     # Keep the dynamo wrapper chain truthful: this proxy really does forward to
@@ -995,7 +1321,13 @@ def _install_callable_compile_fallback(original: Callable, compiled: Callable, f
     return call
 
 
-def _install_module_compile_fallback(module: torch.nn.Module, compiled, fullgraph: bool):
+def _install_module_compile_fallback(
+    module: torch.nn.Module,
+    compiled,
+    fullgraph: bool,
+    backend=None,
+    mode=None,
+):
     """Install the same fallback on a compiled module's ``forward``.
 
     ``torch.compile(nn.Module)`` returns an ``OptimizedModule`` that callers keep
@@ -1016,14 +1348,16 @@ def _install_module_compile_fallback(module: torch.nn.Module, compiled, fullgrap
     label = _compile_label(module)
     compiled_forward = compiled.forward
     state = {"fallback": False}
+    gate = _CompileTraceGate(module.forward, backend=backend, mode=mode)
 
     def forward(*args, **kwargs):
-        if state["fallback"]:
-            return module(*args, **kwargs)
         if dynamo_is_compiling():
             # See `_install_callable_compile_fallback.call`: a nested module
             # forward is inlined into the outer graph without a config write.
             return module(*args, **kwargs)
+        if state["fallback"]:
+            with model_global_state_lock().reader():
+                return module(*args, **kwargs)
 
         def run_compiled():
             try:
@@ -1037,14 +1371,20 @@ def _install_module_compile_fallback(module: torch.nn.Module, compiled, fullgrap
                 _warn_compile_fallback(label, exc)
                 return module(*args, **kwargs)
 
-        # Every forward can re-trace and mutate the process-global default
-        # dtype (see the callable proxy above), so it may not overlap a load's
-        # dtype window. The reader side is shared, so forwards from different
-        # threads run concurrently and only wait for construction.
-        with model_global_state_lock().reader():
+        def locked_call():
             if state["fallback"]:
                 return module(*args, **kwargs)
             return run_compiled()
+
+        # Every forward can re-trace and mutate the process-global default
+        # dtype (see the callable proxy above), so it may not overlap a load's
+        # dtype window. A forward that dynamo will trace also installs
+        # make_fx's process-global ``nn.Module.__call__`` patch, so it takes
+        # the writer; a cache hit stays on the shared reader and forwards from
+        # different threads keep running concurrently (#6331).
+        return _run_compiled_with_global_state(
+            gate, model_global_state_lock(), args, kwargs, locked_call
+        )
 
     compiled.forward = forward
     return compiled
@@ -1122,8 +1462,12 @@ def torch_compile(module: Union[torch.nn.Module, Callable], backend:str ="induct
     # Inductor compiles on the first call, not here. Keep the eager path
     # reachable so a compile-worker failure degrades instead of aborting.
     if isinstance(module, torch.nn.Module):
-        return _install_module_compile_fallback(module, compiled, fullgraph)
-    return _install_callable_compile_fallback(module, compiled, fullgraph)
+        return _install_module_compile_fallback(
+            module, compiled, fullgraph, backend=backend, mode=mode
+        )
+    return _install_callable_compile_fallback(
+        module, compiled, fullgraph, backend=backend, mode=mode
+    )
 
 
 def torch_new_stream():

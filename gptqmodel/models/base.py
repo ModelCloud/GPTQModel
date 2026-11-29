@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextvars
 import copy
 import difflib
+import functools
 import inspect
 import json
 import os
@@ -173,6 +174,7 @@ from ..utils.torch import (
     dynamo_is_compiling,
     dynamo_traced_frames,
     model_execution_device_scope,
+    model_global_state_lock,
     release_compile_trace_garbage,
     release_pinned_host_cache,
     torch_compile,
@@ -1596,6 +1598,25 @@ def _already_prepared_calibration_dataset(calibration_dataset, **_kwargs):
     """
 
     return calibration_dataset
+
+
+def _global_state_reader(method):
+    """Run a model entry point on the shared global-state side.
+
+    A lazy inductor compile owns the writer while it traces, and AOTAutograd's
+    ``make_fx`` patches ``torch.nn.Module.__call__`` process-wide for the
+    duration. Every module call inside this forward must therefore hold the
+    reader, or another thread's trace sees it as an uninstalled submodule and
+    raises ``NameError`` (#6331). Readers are shared, so concurrent forwards
+    still overlap; only a trace (and a load's dtype window) excludes them.
+    """
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with model_global_state_lock().reader():
+            return method(self, *args, **kwargs)
+
+    return wrapper
 
 
 class BaseQModel(nn.Module):
@@ -4704,8 +4725,22 @@ class BaseQModel(nn.Module):
                 f"{self.model.__class__.__name__} does not support the to() method"
             )
 
+    @_global_state_reader
     def forward(self, *args, **kwargs):
         return self.model(*args, **kwargs)
+
+    def __call__(self, *args, **kwargs):
+        # ``model(...)`` enters through ``nn.Module.__call__``, which is exactly
+        # what make_fx's tracer patches process-wide. Take the reader before
+        # that dispatch and call the original implementation directly so a
+        # concurrent trace cannot see this model as an uninstalled submodule
+        # (#6331). ``_wrapped_call_impl`` is the function behind
+        # ``nn.Module.__call__``; it still runs hooks and ``forward``.
+        with model_global_state_lock().reader():
+            wrapped = getattr(torch.nn.Module, "_wrapped_call_impl", None)
+            if wrapped is None:  # pragma: no cover - torch < 2.0
+                return super().__call__(*args, **kwargs)
+            return wrapped(self, *args, **kwargs)
 
     def move_input_capture_example(
         self,
@@ -4937,6 +4972,7 @@ class BaseQModel(nn.Module):
             merged["disable_compile"] = True
         return merged
 
+    @_global_state_reader
     def generate(self, inputs=None, **kwargs):
         # Torch/XLA represents a slice as an in-place view update during graph
         # construction. Inference tensors cannot receive a version counter, so

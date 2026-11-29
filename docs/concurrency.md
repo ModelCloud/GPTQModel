@@ -276,8 +276,8 @@ flowchart TD
     I --> D
 ```
 
-Compiled calls do **not** take `_MODEL_LOAD_LOCK`. They take the shared reader
-side of a separate process-global reader/writer lock
+Warm compiled calls do **not** take `_MODEL_LOAD_LOCK`. They take the shared
+reader side of a separate process-global reader/writer lock
 (`_MODEL_GLOBAL_STATE_LOCK`, `gptqmodel/models/loader.py`). The exclusive
 writer side belongs to transformers' `local_torch_dtype` window itself
 (`model_global_state_lock()`): package import calls
@@ -321,6 +321,30 @@ measurement is 21 ms of writer hold and the load body overlaps the decode loop;
 the remaining spikes (106-190 ms) are the load's own host work on a
 free-threaded interpreter, not the writer (the dtype window excludes them for
 its 21 ms only).
+
+### A lazy compile is a writer (#6331)
+
+`torch.compile` is lazy: inductor traces a frame on its first call for a shape.
+The AOTAutograd stage traces with `make_fx`, whose `torch.fx.Tracer` patches
+`torch.nn.Module.__call__` and `__getattr__` on the class itself for the
+duration. The patch is process-global, so an eager forward on another thread
+inside that window raises `NameError: module is not installed as a submodule`
+even though it touches none of the traced tensors.
+
+The compiled proxy therefore asks dynamo whether a call will use a cached frame
+(`torch._dynamo.eval_frame._debug_get_cache_entry_list` plus the entry's guard
+manager, filtered to the same backend and mode). A cache hit keeps the shared
+reader and stays concurrent. A call that may trace upgrades to the writer
+through `model_global_state_lock().exclusive()`: it drops the calling thread's
+readers first (two upgraders that kept them would wait on each other), waits
+for every other reader, and restores them on exit. `BaseQModel.forward`,
+`BaseQModel.generate` and `BaseQModel.__call__` hold the reader, so no eager
+module call in this model runs inside the trace. Warm forwards still overlap.
+
+The upgrade is bounded to one compile. A compile that has to wait for an
+in-flight `generate()` waits until that reader releases, and no longer. A model
+that never calls `optimize()` still installs `TorchLinear`'s decode compile in
+`post_init`, so the writer path is the default on CPU `BACKEND.GPTQ_TORCH`.
 
 ### Construction is exclusive for every class-wide patch (#5421)
 
