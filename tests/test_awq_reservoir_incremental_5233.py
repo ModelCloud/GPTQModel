@@ -591,7 +591,7 @@ def test_finalization_waits_for_a_booked_capture_before_publishing_replay():
                 module_name,
                 torch.tensor([[[100.0, 100.0], [101.0, 101.0], [102.0, 102.0], [103.0, 103.0]]]),
             )
-        except BaseException as exc:
+        except Exception as exc:
             errors.append(exc)
 
     capture_thread = threading.Thread(target=capture, daemon=True)
