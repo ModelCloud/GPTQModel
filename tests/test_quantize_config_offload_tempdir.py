@@ -68,8 +68,6 @@ def test_exl3_projection_capture_does_not_allocate_an_offload_tempdir(
     processor.qcfg = qcfg
     processor.tasks = {}
     processor.total_calibration_tokens = 8
-    processor._remote_client_initialized = True
-    processor._remote_client = None
 
     module = NamedModule(
         torch.nn.Linear(128, 16, bias=False),
@@ -102,8 +100,6 @@ def test_exl3_gate_up_preprocess_shares_one_owned_hessian(tmp_path):
     processor.qcfg = qcfg
     processor.tasks = {}
     processor.total_calibration_tokens = 8
-    processor._remote_client_initialized = True
-    processor._remote_client = None
 
     for projection in ("gate_proj", "up_proj"):
         processor.preprocess(

@@ -12,7 +12,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
-from transformers import PreTrainedTokenizerFast
+from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
 from gptqmodel import GPTQModel
 from gptqmodel.models.definitions.deepseek_v41_flash import DeepSeekV41FlashQModel
@@ -187,6 +187,29 @@ def test_v41_public_load_uses_package_classes(v41_checkpoint, monkeypatch):
     assert isinstance(model, DeepSeekV41FlashQModel)
     assert type(model.model) is DeepSeekV41FlashForCausalLM
     assert type(model.model.config) is DeepSeekV41FlashForCausalLM.config_class
+
+
+def test_v41_load_accepts_an_explicit_tokenizer(v41_checkpoint):
+    """#6403: the strict load-argument check must consume ``tokenizer=``.
+
+    ``DeepSeekV41FlashQModel.from_quantized`` rejects every kwarg it does not
+    read, so the ``tokenizer=`` override added by #6361 has to be popped before
+    that check. A supplied tokenizer replaces the checkpoint's own.
+    """
+    checkpoint_tokenizer = AutoTokenizer.from_pretrained(v41_checkpoint)
+    assert checkpoint_tokenizer.pad_token_id == 2
+
+    explicit = AutoTokenizer.from_pretrained(v41_checkpoint)
+    explicit.pad_token = "t20"
+    assert explicit.pad_token_id == 20
+
+    model = GPTQModel.load(v41_checkpoint, device="cpu", tokenizer=explicit)
+
+    assert isinstance(model, DeepSeekV41FlashQModel)
+    # The checkpoint tokenizer pads with id 2; only the supplied tokenizer
+    # pads with 20, so this proves the override was honoured, not ignored.
+    assert model.model.tokenizer.pad_token_id == 20
+    assert model.model.tokenizer.pad_token == "t20"
 
 
 def test_v41_load_reuses_the_public_checkpoint_selection(v41_checkpoint, tmp_path_factory):

@@ -1285,22 +1285,6 @@ def run_layer_stage(
                             looper.gptq_model.quantize_config.device
                         ) or CPU
 
-            # A processor may need one layer-wide decision after all individual
-            # modules have finished but before the only authoritative replay.
-            # Inline EXL3 mixed-bitrate selection uses this boundary to replace
-            # its highest-risk base-tier projections with the adjacent higher
-            # tier before activations propagate into the next decoder layer.
-            prepare_layer_replay = getattr(processor, "prepare_layer_replay", None)
-            if callable(prepare_layer_replay):
-                prepare_layer_replay(
-                    model=looper.gptq_model,
-                    layer_module=module,
-                    layer_index=layer_index,
-                    layer_count=layer_count,
-                    processed_modules=processed_subset,
-                    is_lm_head_module=is_lm_head_module,
-                )
-
             # When dynamic exclusions remove every tracked module from a layer,
             # no subset stage runs, so nothing materializes that layer's
             # outputs. Processors that enable post-process forward replay
