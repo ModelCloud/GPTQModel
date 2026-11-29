@@ -2574,6 +2574,20 @@ def _layer_offload_hook(module):
     return offload_hooks[0]
 
 
+def _has_layer_offload_hook(module) -> bool:
+    """Whether a layer-level Accelerate offload hook already owns `module`.
+
+    At kernel-selection time the hook may not exist yet: ``device_map="auto"``
+    resolves ``max_memory`` and dispatches after the kernel was chosen (#6383).
+    """
+
+    try:
+        _layer_offload_hook(module)
+    except RuntimeError:
+        return False
+    return True
+
+
 def _post_init_offloaded(module) -> None:
     """Run `post_init` for a CPU- or disk-offloaded layer.
 
@@ -2828,7 +2842,16 @@ def _marlin_needs_offload_kernel(model, name: str, module) -> bool:
         if placement is not None and not is_offload_placement(placement):
             return False
     if module.checkpoint_payload_is_meta():
-        return _marlin_offload_needs_reselection(module)
+        if _marlin_offload_needs_reselection(module):
+            return True
+        # A meta placeholder with no layer-level hook means Accelerate has not
+        # dispatched this layer yet: `device_map="auto"` resolves `max_memory`
+        # only after the kernel was selected. The payload is materialized on the
+        # execution device, so a CPU placement cannot initialize Marlin (#6383).
+        # A layer that does have a hook keeps the writable-snapshot path (#5022).
+        if _has_layer_offload_hook(module):
+            return False
+        return _is_cpu_execution_device(_offload_execution_device(module, device_map))
     # A resident CPU Marlin layer is the all-CPU `device_map="auto"` result:
     # Transformers skips `dispatch_model` for a single-device map, so there is
     # no hook and `post_init` reaches Marlin's CUDA-tensor check.
