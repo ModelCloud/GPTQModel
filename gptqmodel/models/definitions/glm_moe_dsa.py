@@ -15,9 +15,10 @@ from ...utils.model import move_to
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
+from .glm_shared_indexer import GlmSharedIndexerAwqReplayMixin
 
 
-class GlmMoeDsaQModel(BaseQModel):
+class GlmMoeDsaQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
