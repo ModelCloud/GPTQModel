@@ -93,6 +93,53 @@ def test_producer_capture_covers_boundaries_without_nvfp4_quantizers():
             handle.remove()
 
 
+def test_bound_replay_forward_drops_cache_kwargs_before_checkpointing():
+    """A bound replay forward must keep Transformers' cache-clearing contract.
+
+    ``GradientCheckpointingLayer`` drops ``use_cache``/``past_key_values``
+    before calling the checkpoint function: otherwise the backward replay
+    appends to the KV cache the forward pass already mutated, and
+    ``torch.utils.checkpoint`` rejects the differently shaped saved tensors.
+    ``_bind_forward`` replaces the instance forward, so it has to reproduce
+    that clearing without touching the caller's cache.
+    """
+    from transformers import LlamaConfig, LlamaForCausalLM
+    from transformers.cache_utils import DynamicCache
+
+    from gptqmodel.nn_modules.qlinear.w4a_llama_replay import install_w4a_llama_replay
+
+    torch.manual_seed(6290)
+    config = LlamaConfig(
+        vocab_size=32, hidden_size=128, intermediate_size=256, num_hidden_layers=2,
+        num_attention_heads=4, num_key_value_heads=4, max_position_embeddings=64,
+        attn_implementation="eager",
+    )
+    model = LlamaForCausalLM(config).train()
+    install_w4a_llama_replay(model, SimpleNamespace(
+        activation_mode="w4afp8", activation_recipe=None,
+        activation_global_scales=None, rotation=None,
+        dynamic_get=lambda **_kwargs: None,
+    ))
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+
+    ids = torch.randint(0, config.vocab_size, (2, 4))
+    hidden_states = model.model.embed_tokens(ids)
+    position_ids = torch.arange(ids.shape[1])[None]
+    position_embeddings = model.model.rotary_emb(hidden_states, position_ids=position_ids)
+    past_key_values = DynamicCache(config=config)
+    for layer in model.model.layers:
+        hidden_states = layer(
+            hidden_states, position_ids=position_ids, past_key_values=past_key_values,
+            use_cache=True, position_embeddings=position_embeddings,
+        )
+    hidden_states.float().square().mean().backward()
+
+    assert all(parameter.grad is not None for parameter in model.model.layers.parameters())
+    assert model.model.embed_tokens.weight.grad is not None
+    # The checkpointed forward must not have written the caller's cache.
+    assert past_key_values.get_seq_length() == 0
+
+
 def _pair(dtype, parameterization="physical_weight", *, attention_mode=None, mlp_fp8_layers=None):
     from transformers import LlamaForCausalLM
 
