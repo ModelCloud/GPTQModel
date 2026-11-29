@@ -463,7 +463,6 @@ def test_composite_lm_head_dynamic_rule_matches_vllm_prefix(tmp_path, monkeypatc
     so vLLM builds a 4-bit head and rejects the 8-bit g32 tensors.
     """
 
-    import json
     import re
 
     from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
