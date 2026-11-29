@@ -63,6 +63,8 @@ from ..quantization import FORMAT, QuantizeConfig
 from ..quantization.config import (
     FORMAT_FIELD_CHECKPOINT,
     FORMAT_FIELD_CODE,
+    META_FIELD_QUANTIZER,
+    META_QUANTIZER_GPTQMODEL,
     METHOD,
     ResolvedModuleConfig,
     _normalize_quant_bits,
@@ -83,7 +85,11 @@ from .hub import hf_hub_download, model_info
 from .importer import select_quant_linear, validate_quant_linear
 from .kernel import resolve_kernel_config, snapshot_kernel_config
 from .logger import log_time_block, setup_logger
-from .model_dequant import _correct_gptq_v1_qzeros, _revert_gptq_v1_qzeros_correction
+from .model_dequant import (
+    _correct_gptq_v1_qzeros,
+    _correct_legacy_int3_qzeros,
+    _revert_gptq_v1_qzeros_correction,
+)
 from .p2p import safe_module_to, safe_move_to
 from .packing import (
     _auto_pack_impl,
@@ -1109,6 +1115,44 @@ def create_quant_layer(
     }
     return max(non_embedding_counts or selected_counts, key=(non_embedding_counts or selected_counts).get)
 
+
+def _retag_converted_legacy_int3_checkpoint(model: nn.Module) -> None:
+    """Replace a pre-7.0 producer tag after canonicalizing INT3 qzeros.
+
+    The HF bridge corrects the loaded words in memory, but Transformers
+    serializes ``model.config.quantization_config`` unchanged. Leaving the
+    ``gptqmodel:< 7.0`` tag in place would make the next load apply the
+    legacy correction to already-canonical words (#6375).
+    """
+
+    from ..version import __version__
+
+    quantization_config = getattr(getattr(model, "config", None), "quantization_config", None)
+    if isinstance(quantization_config, dict):
+        meta = quantization_config.get("meta")
+    else:
+        meta = getattr(quantization_config, "meta", None)
+    if not isinstance(meta, dict):
+        return
+
+    values = meta.get(META_FIELD_QUANTIZER)
+    if values is None:
+        values = []
+    elif not isinstance(values, list):
+        values = [values]
+    # Drop every gptqmodel tag: the in-memory words are now canonical, so the
+    # version that wrote them is this one.
+    kept = []
+    for value in values:
+        if isinstance(value, str):
+            producer, separator, _ = value.partition(":")
+            if separator and producer.strip().lower() == META_QUANTIZER_GPTQMODEL:
+                continue
+        kept.append(value)
+    kept.append(f"{META_QUANTIZER_GPTQMODEL}:{__version__}")
+    meta[META_FIELD_QUANTIZER] = kept
+
+
 # public/stable api exposed to transformer/optimum
 def hf_convert_gptq_v1_to_v2_format(
     model: nn.Module,
@@ -1148,9 +1192,20 @@ def hf_convert_gptq_v1_to_v2_format(
                 isinstance(m, BaseQuantLinear) and getattr(m, "REQUIRES_FORMAT_V2", False)
                 for m in model.modules()
             ):
-                cfg = QuantizeConfig(bits=bits)
+                # Carry the checkpoint producer so a pre-7.0 GPT-QModel INT3
+                # checkpoint gets the same legacy qzero correction as the
+                # native loader (#6375). Optimum passes the checkpoint's
+                # `meta`; third-party checkpoints leave `quantizer` unset.
+                cfg = QuantizeConfig(bits=bits, meta=dict(meta) if isinstance(meta, dict) else None)
                 model = convert_gptq_v1_to_v2_format(model, cfg, qlinear_kernel)
                 converted = True
+                if getattr(cfg, "_legacy_int3_qzero_producer", None) is not None and any(
+                    isinstance(module, GPTQQuantLinear)
+                    and getattr(module, "bits", None) == 3
+                    and getattr(module, "pack_dtype", None) == torch.int32
+                    for module in model.modules()
+                ):
+                    _retag_converted_legacy_int3_checkpoint(model)
             # A v1 checkpoint that no kernel converted still holds v1 words.
             # Initialize its marker too; a converted module was marked by the
             # conversion itself.
@@ -1161,10 +1216,29 @@ def hf_convert_gptq_v1_to_v2_format(
                     module.qzero_format(format=module._runtime_qzeros_format())
     return model, converted
 
-def convert_gptq_v1_to_v2_format_module(module: BaseQuantLinear, bits: int, pack_dtype: torch.dtype) -> nn.Module:
+def convert_gptq_v1_to_v2_format_module(
+    module: BaseQuantLinear,
+    bits: int,
+    pack_dtype: torch.dtype,
+    *,
+    legacy_int3_producer: Optional[str] = None,
+) -> nn.Module:
     assert isinstance(module, BaseQuantLinear)
 
     log.info.once("Format: Converting GPTQ v1 to v2")
+
+    # GPT-QModel < 7.0 wrote INT3 v1 qzeros with swapped per-word constants
+    # (#2763 fixed the writer in 7.0.0). Restore the canonical v1 words first
+    # so the normal field-wise v1->v2 correction below produces the same zero
+    # points as the checkpoint's writer intended. Third-party and 7.0+
+    # checkpoints leave `legacy_int3_producer` unset and take the canonical
+    # path unchanged.
+    if bits == 3 and pack_dtype == torch.int32 and legacy_int3_producer is not None:
+        log.warn.once(
+            f"Format: GPT-QModel {legacy_int3_producer} wrote non-canonical INT3 v1 qzeros; "
+            "applying the pre-7.0 word-offset correction on load (#6375)."
+        )
+        module.qzeros.data.copy_(_correct_legacy_int3_qzeros(module.qzeros.data))
 
     # v1 stores a per-field (zero_point - 1): a packed-word `+= 1` carries
     # across fields when a stored value is maxed (zp=0 -> stored maxq), so the
@@ -1247,6 +1321,13 @@ def convert_gptq_v1_to_v2_format(
     log.info(
         f"Format: Converting `{FORMAT_FIELD_CODE}` from `{FORMAT.GPTQ}` to internal `{FORMAT.GPTQ_V2}`.")
 
+    producer_lookup = getattr(cfg, "legacy_int3_qzeros_producer", None)
+    legacy_int3_producer = producer_lookup() if callable(producer_lookup) else None
+    # Remember the source producer for a later re-save: the writer rebuilds its
+    # export shell from the raw checkpoint words, which still need the legacy
+    # correction (#6375).
+    cfg._legacy_int3_qzero_producer = legacy_int3_producer
+
     for _, submodule in model.named_modules():
         # v1 checkpoint format used to do `qzeros = qzeros -= 1` before serialization, thus the
         # additions here do not overflow.
@@ -1257,6 +1338,7 @@ def convert_gptq_v1_to_v2_format(
                 module=submodule,
                 bits=getattr(submodule, "bits", cfg.bits),
                 pack_dtype=getattr(submodule, "pack_dtype", cfg.pack_dtype),
+                legacy_int3_producer=legacy_int3_producer,
             )
 
         #log.info(f"Format: Conversion complete: {time.time() - t}s")

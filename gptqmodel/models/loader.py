@@ -3599,6 +3599,14 @@ def ModelLoader(cls):
         # after mutating `quantize_config.format` must convert qzeros instead
         # of copying the old words under a new label.
         qcfg._checkpoint_format_on_disk = format_code
+        # Pre-7.0 GPT-QModel wrote INT3 v1 qzeros with swapped per-word
+        # constants. Record the producer so a re-save can correct the raw
+        # checkpoint words before publishing them under the current version
+        # (#6375).
+        producer_lookup = getattr(qcfg, "legacy_int3_qzeros_producer", None)
+        qcfg._legacy_int3_qzero_producer = (
+            producer_lookup() if callable(producer_lookup) else None
+        )
         qcfg._checkpoint_layout_snapshot = {
             "format": format_code,
             "bits": qcfg.bits,
