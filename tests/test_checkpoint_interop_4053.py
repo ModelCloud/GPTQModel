@@ -30,10 +30,12 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
+from gptqmodel.nn_modules.qlinear.gemv_fast_awq import pack_intweight
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.quantization.awq.utils.packing_utils import pack_awq
+from gptqmodel.utils.gemv import calculate_zeros_width
 from gptqmodel.utils.model import convert_gptq_v2_to_v1_format
 
 
@@ -42,6 +44,8 @@ INTERMEDIATE = 64
 VOCAB = 32
 GROUP = 32
 BITS = 4
+# GEMV_FAST only supports the 128-wide group layout.
+GEMV_FAST_GROUP = 128
 
 
 def _save_tokenizer(directory):
@@ -60,6 +64,25 @@ def _tiny_llama(seed=0):
         vocab_size=VOCAB,
         hidden_size=HIDDEN,
         intermediate_size=INTERMEDIATE,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        max_position_embeddings=32,
+        tie_word_embeddings=False,
+        bos_token_id=1,
+        eos_token_id=2,
+    )
+    torch.manual_seed(seed)
+    return config, LlamaForCausalLM(config).half()
+
+
+def _tiny_llama_gemv_fast(seed=0):
+    """A tiny Llama whose linear shapes satisfy the GEMV_FAST 64/128 alignment."""
+
+    config = LlamaConfig(
+        vocab_size=VOCAB,
+        hidden_size=128,
+        intermediate_size=256,
         num_hidden_layers=1,
         num_attention_heads=4,
         num_key_value_heads=4,
@@ -150,6 +173,60 @@ def _build_awq_checkpoint(path):
     return oracle
 
 
+def _build_awq_gemv_fast_checkpoint(path):
+    """Write an AutoAWQ ``version: gemv_fast`` checkpoint with no ``pack_dtype``."""
+
+    os.makedirs(path, exist_ok=True)
+    config, dense = _tiny_llama_gemv_fast()
+    state = {name: value.clone() for name, value in dense.state_dict().items()}
+    oracle = LlamaForCausalLM(config).half()
+    oracle.load_state_dict(dense.state_dict())
+
+    for name, linear in list(dense.named_modules()):
+        if not isinstance(linear, torch.nn.Linear) or name == "lm_head":
+            continue
+        out_features, in_features = linear.out_features, linear.in_features
+        groups = in_features // GEMV_FAST_GROUP
+        codes = torch.randint(0, 1 << BITS, (out_features, in_features), dtype=torch.int32)
+        zeros = torch.randint(0, 1 << BITS, (groups, out_features), dtype=torch.int32)
+        # Powers of two are exact in FP16, so the stored scale never rounds the
+        # independent dense oracle.
+        scales = torch.full((groups, out_features), 2.0**-9, dtype=torch.float16)
+        padded_groups = calculate_zeros_width(in_features, GEMV_FAST_GROUP) * (32 // BITS)
+        scales_buf = torch.zeros((padded_groups, out_features), dtype=torch.float16)
+        offsets_buf = torch.zeros_like(scales_buf)
+        scales_buf[:groups] = scales
+        offsets_buf[:groups] = (-scales.float() * zeros.float()).to(torch.float16)
+
+        state[f"{name}.qweight"] = pack_intweight(codes, interleave=4, kstride=64)
+        state[f"{name}.scales"] = scales_buf
+        state[f"{name}.qzeros"] = offsets_buf
+        state.pop(f"{name}.weight", None)
+
+        group_index = torch.arange(in_features) // GEMV_FAST_GROUP
+        weight = (
+            codes.float() - zeros.float().index_select(0, group_index).t()
+        ) * scales.float().index_select(0, group_index).t()
+        oracle.get_submodule(name).weight.data.copy_(weight.to(torch.float16))
+
+    save_file(
+        {name: value.contiguous() for name, value in state.items()},
+        os.path.join(path, "model.safetensors"),
+        metadata={"format": "pt"},
+    )
+    config.architectures = ["LlamaForCausalLM"]
+    config.quantization_config = {
+        "quant_method": "awq",
+        "bits": BITS,
+        "group_size": GEMV_FAST_GROUP,
+        "zero_point": True,
+        "version": "gemv_fast",
+    }
+    config.save_pretrained(path)
+    _save_tokenizer(path)
+    return oracle
+
+
 def _build_gptq_v1_checkpoint(path):
     """Write a v1 GPTQ checkpoint and return its qzeros for byte assertions."""
 
@@ -207,6 +284,25 @@ def test_awq_modules_to_not_convert_keeps_dense_module(tmp_path):
     down_proj = model.model.model.layers[0].mlp.down_proj
 
     assert type(down_proj) is torch.nn.Linear
+    logits = _logits(model.model)
+    assert torch.isfinite(logits).all()
+    assert _relative_error(_logits(oracle), logits) < 2e-3
+
+
+def test_autoawq_gemv_fast_version_loads_without_pack_dtype(tmp_path):
+    """#6181: AutoAWQ ``version: gemv_fast`` must default to int16-packed words."""
+
+    source = tmp_path / "awq_gemv_fast"
+    oracle = _build_awq_gemv_fast_checkpoint(str(source))
+
+    model = _load(str(source), backend=BACKEND.AUTO)
+
+    assert model.quantize_config.format == FORMAT.GEMV_FAST
+    assert model.quantize_config.pack_dtype == torch.int16
+    q_proj = model.model.model.layers[0].self_attn.q_proj
+    assert type(q_proj).__name__ == "AwqGEMVFastTorchLinear"
+    assert q_proj.qweight.dtype == torch.int16
+
     logits = _logits(model.model)
     assert torch.isfinite(logits).all()
     assert _relative_error(_logits(oracle), logits) < 2e-3

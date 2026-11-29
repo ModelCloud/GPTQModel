@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
+import torch
 
 from gptqmodel.quantization import config as config_module
 from gptqmodel.quantization.config import (
@@ -341,3 +342,46 @@ def test_from_quant_config_dispatches_awq_and_loads_zero_point():
 
     assert isinstance(cfg, AWQConfig)
     assert cfg.sym is False
+
+
+@pytest.mark.parametrize(
+    ("version", "expected_format", "expected_pack_dtype"),
+    [
+        ("gemm", FORMAT.GEMM, torch.int32),
+        ("gemv", FORMAT.GEMV, torch.int32),
+        ("gemv_fast", FORMAT.GEMV_FAST, torch.int16),
+    ],
+)
+def test_autoawq_version_defaults_the_layout_pack_dtype(
+    version, expected_format, expected_pack_dtype
+):
+    """#6181: the AutoAWQ ``version`` path must default GEMV_FAST to int16."""
+
+    cfg = QuantizeConfig.from_quant_config(
+        {
+            "bits": 4,
+            "group_size": 128,
+            "quant_method": "awq",
+            "version": version,
+            "zero_point": True,
+        }
+    )
+
+    assert isinstance(cfg, AWQConfig)
+    assert cfg.format == expected_format
+    assert cfg.pack_dtype == expected_pack_dtype
+
+
+def test_autoawq_gemv_fast_keeps_an_explicit_pack_dtype():
+    cfg = QuantizeConfig.from_quant_config(
+        {
+            "bits": 4,
+            "group_size": 128,
+            "quant_method": "awq",
+            "version": "gemv_fast",
+            "zero_point": True,
+            "pack_dtype": "int32",
+        }
+    )
+
+    assert cfg.pack_dtype == torch.int32
