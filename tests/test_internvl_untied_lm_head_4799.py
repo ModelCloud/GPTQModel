@@ -37,6 +37,7 @@ from gptqmodel.utils.tied_weights import (
     resolve_tied_weights_keys,
     word_embeddings_tied,
 )
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 _VOCAB = 128
@@ -90,6 +91,7 @@ def _save_internvl(root, *, text_tied: bool, top_tied: bool) -> torch.Tensor:
         head = model.lm_head.weight.detach().clone() + 0.01
         model.lm_head.weight = torch.nn.Parameter(head)
     model.save_pretrained(root)
+    write_tiny_tokenizer(root, vocab_size=_VOCAB)
     return head
 
 
@@ -113,6 +115,7 @@ def _save_qwen(root, *, tied: bool) -> torch.Tensor:
         head = model.lm_head.weight.detach().clone() + 0.01
         model.lm_head.weight = torch.nn.Parameter(head)
     model.save_pretrained(root)
+    write_tiny_tokenizer(root, vocab_size=_VOCAB)
     return head
 
 
