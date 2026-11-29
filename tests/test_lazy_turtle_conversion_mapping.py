@@ -1024,6 +1024,101 @@ def test_lazy_turtle_uses_transformers_checkpoint_conversion_mapping_for_qwen2_a
     _assert_qwen2_audio_alias_resolution(turtle)
 
 
+def test_lfm3_vl_sub_config_model_type_renames_resolve_checkpoint_tensors(tmp_path):
+    """Renames registered under a nested sub-config ``model_type`` reach LazyTurtle.
+
+    Transformers registers the LFM3-VL checkpoint conversions under the text and
+    vision sub-configs (``lfm3`` and ``lfm3_vl_vision``), not under the root
+    ``lfm3_vl`` model type. LazyTurtle must scope those maps to the owning
+    submodule; otherwise ``g_proj``/``patch_embed``/``q_norm`` stay on meta.
+    """
+
+    from gptqmodel.models.ports.lfm3_vl.native import Lfm3VlConfig, Lfm3VlForConditionalGeneration
+    from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
+    from gptqmodel.models.ports.native.lfm3_vl.configuration_lfm3_vl import Lfm3VlVisionConfig
+
+    text_config = Lfm3Config(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=8,
+        layer_types=["conv", "full_attention"],
+        sliding_window=4,
+        conv_L_cache=3,
+        use_attention_gate=True,
+        use_sandwich_norm=True,
+        bos_token_id=1,
+        eos_token_id=2,
+        pad_token_id=0,
+    )
+    vision_config = Lfm3VlVisionConfig(
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        layer_types=["full_attention"],
+        patch_size=2,
+        temporal_patch_size=2,
+        spatial_merge_size=2,
+    )
+    config = Lfm3VlConfig(
+        text_config=text_config,
+        vision_config=vision_config,
+        image_token_id=60,
+        video_token_id=61,
+        vision_start_token_id=62,
+        vision_end_token_id=63,
+        projector_hidden_size=64,
+        bos_token_id=1,
+        eos_token_id=2,
+        pad_token_id=0,
+    )
+    with torch.device("meta"):
+        model = Lfm3VlForConditionalGeneration._from_config(config, attn_implementation="eager")
+
+    # The maps are keyed by the nested config types, not by the root type.
+    assert model.config.model_type == "lfm3_vl"
+    assert model.model.language_model.config.model_type == "lfm3"
+    assert model.model.vision_tower.config.model_type == "lfm3_vl_vision"
+
+    checkpoint_tensors = {
+        # Released LFM3-VL checkpoints keep these pre-conversion spellings.
+        "model.language_model.layers.1.self_attn.gate_proj.weight": torch.zeros(16, 32),
+        "model.vision_tower.patchifier.weight": torch.zeros(32, 24),
+        "model.vision_tower.layers.0.self_attn.q_layernorm.weight": torch.zeros(8),
+        "model.vision_tower.layers.0.self_attn.k_layernorm.weight": torch.zeros(8),
+        # The text decoder keeps its real q_norm; the vision map must not leak.
+        "model.language_model.layers.1.self_attn.q_norm.weight": torch.zeros(8),
+    }
+    turtle = _build_lazy_turtle(
+        tmp_path,
+        checkpoint_tensors,
+        config=config,
+        target_model=model,
+    )
+
+    def resolve(module_path: str, rel_name: str) -> str:
+        return turtle._resolve_checkpoint_tensor_source(module_path, rel_name)[0]
+
+    assert resolve("model.language_model.layers.1.self_attn", "g_proj.weight") == (
+        "model.language_model.layers.1.self_attn.gate_proj.weight"
+    )
+    assert resolve("model.vision_tower", "patch_embed.weight") == "model.vision_tower.patchifier.weight"
+    assert resolve("model.vision_tower.layers.0.self_attn", "q_norm.weight") == (
+        "model.vision_tower.layers.0.self_attn.q_layernorm.weight"
+    )
+    assert resolve("model.vision_tower.layers.0.self_attn", "k_norm.weight") == (
+        "model.vision_tower.layers.0.self_attn.k_layernorm.weight"
+    )
+    assert resolve("model.language_model.layers.1.self_attn", "q_norm.weight") == (
+        "model.language_model.layers.1.self_attn.q_norm.weight"
+    )
+
+
 def test_lazy_turtle_matches_bare_deepseek_v4_rules_with_model_prefix_shell_paths(tmp_path):
     reversed_map = LazyTurtle.reverse_hf_conversion_map(
         [
