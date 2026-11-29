@@ -697,7 +697,6 @@ def test_model_loader_requires_lazy_turtle_for_offload_to_disk(monkeypatch):
     @loader.ModelLoader
     class DummyQModel:
         loader = FakeInnerLoader
-        require_dtype = None
         loader_requires_dtype = False
         require_fast_init = False
         require_trust_remote_code = False
@@ -705,7 +704,6 @@ def test_model_loader_requires_lazy_turtle_for_offload_to_disk(monkeypatch):
         # BaseQModel's default; the double must not lose the text path.
         require_load_tokenizer = True
         supports_desc_act = [True, False]
-        support_offload_to_disk = True
         config_class = None
 
         @staticmethod
@@ -797,7 +795,6 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
     @loader.ModelLoader
     class DummyQModel:
         loader = FakeInnerLoader
-        require_dtype = None
         loader_requires_dtype = False
         require_fast_init = False
         require_trust_remote_code = False
@@ -805,7 +802,6 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
         # BaseQModel's default; the double must not lose the text path.
         require_load_tokenizer = True
         supports_desc_act = [True, False]
-        support_offload_to_disk = True
         HF_CONVERSION_MAP_REVERSED = (
             SimpleNamespace(source_patterns=["shell_model"], target_patterns=["model"]),
         )
@@ -880,7 +876,6 @@ def test_model_loader_from_pretrained_forwards_dtype_kwarg(monkeypatch):
     @loader.ModelLoader
     class DummyQModel:
         loader = FakeInnerLoader
-        require_dtype = None
         loader_requires_dtype = False
         require_fast_init = False
         require_trust_remote_code = False
@@ -888,7 +883,6 @@ def test_model_loader_from_pretrained_forwards_dtype_kwarg(monkeypatch):
         # BaseQModel's default; the double must not lose the text path.
         require_load_tokenizer = True
         supports_desc_act = [True, False]
-        support_offload_to_disk = False
         config_class = None
 
         @staticmethod
@@ -952,7 +946,6 @@ def test_model_loader_from_pretrained_normalizes_direct_gguf_path(monkeypatch):
     @loader.ModelLoader
     class DummyQModel:
         loader = FakeInnerLoader
-        require_dtype = None
         loader_requires_dtype = False
         require_fast_init = False
         require_trust_remote_code = False
@@ -960,7 +953,6 @@ def test_model_loader_from_pretrained_normalizes_direct_gguf_path(monkeypatch):
         # BaseQModel's default; the double must not lose the text path.
         require_load_tokenizer = True
         supports_desc_act = [True, False]
-        support_offload_to_disk = False
         config_class = None
 
         @staticmethod
@@ -1039,7 +1031,6 @@ def test_model_loader_from_pretrained_native_bonsai_fast_profiles_use_dense_path
     @loader.ModelLoader
     class DummyQModel:
         loader = None
-        require_dtype = None
         loader_requires_dtype = False
         require_fast_init = False
         require_trust_remote_code = False
@@ -1047,7 +1038,6 @@ def test_model_loader_from_pretrained_native_bonsai_fast_profiles_use_dense_path
         # BaseQModel's default; the double must not lose the text path.
         require_load_tokenizer = True
         supports_desc_act = [True, False]
-        support_offload_to_disk = False
         config_class = None
 
         @staticmethod
@@ -1151,7 +1141,6 @@ def test_model_loader_from_pretrained_native_bonsai_fast_auto_enables_fa2_on_cud
     @loader.ModelLoader
     class DummyQModel:
         loader = None
-        require_dtype = None
         loader_requires_dtype = False
         require_fast_init = False
         require_trust_remote_code = False
@@ -1159,7 +1148,6 @@ def test_model_loader_from_pretrained_native_bonsai_fast_auto_enables_fa2_on_cud
         # BaseQModel's default; the double must not lose the text path.
         require_load_tokenizer = True
         supports_desc_act = [True, False]
-        support_offload_to_disk = False
         config_class = None
 
         @staticmethod
@@ -1254,7 +1242,6 @@ def test_model_loader_from_pretrained_native_bonsai_fast_keeps_explicit_attn_imp
     @loader.ModelLoader
     class DummyQModel:
         loader = None
-        require_dtype = None
         loader_requires_dtype = False
         require_fast_init = False
         require_trust_remote_code = False
@@ -1262,7 +1249,6 @@ def test_model_loader_from_pretrained_native_bonsai_fast_keeps_explicit_attn_imp
         # BaseQModel's default; the double must not lose the text path.
         require_load_tokenizer = True
         supports_desc_act = [True, False]
-        support_offload_to_disk = False
         config_class = None
 
         @staticmethod
@@ -1358,7 +1344,6 @@ def test_model_loader_from_pretrained_native_bonsai_low_memory_redirects_with_ba
     @loader.ModelLoader
     class DummyQModel:
         loader = object()
-        require_dtype = None
         loader_requires_dtype = False
         require_fast_init = False
         require_trust_remote_code = False
@@ -1366,7 +1351,6 @@ def test_model_loader_from_pretrained_native_bonsai_low_memory_redirects_with_ba
         # BaseQModel's default; the double must not lose the text path.
         require_load_tokenizer = True
         supports_desc_act = [True, False]
-        support_offload_to_disk = False
         config_class = None
 
         @staticmethod
@@ -1455,7 +1439,6 @@ def test_model_loader_falls_back_when_meta_shell_build_hits_meta_tensor_item(mon
     @loader.ModelLoader
     class DummyQModel:
         loader = FakeInnerLoader
-        require_dtype = None
         loader_requires_dtype = False
         require_fast_init = False
         require_trust_remote_code = False
@@ -1463,7 +1446,6 @@ def test_model_loader_falls_back_when_meta_shell_build_hits_meta_tensor_item(mon
         # BaseQModel's default; the double must not lose the text path.
         require_load_tokenizer = True
         supports_desc_act = [True, False]
-        support_offload_to_disk = True
         config_class = None
 
         @staticmethod

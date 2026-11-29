@@ -1,6 +1,6 @@
 # Integrate resumable distributed and mixed-tier execution
 
-Wire the preceding stores and policies into EXL3Processor: natural-route capture, batch/frontier restore, deterministic recovery, projection checkpoint hits, remote slots, inline tier upgrades, bounded runtime replay, and completed checkpoint-tree publication. This is the larger integration layer; the preceding feature APIs remain individually reviewable.
+Wire the preceding stores and policies into EXL3Processor: natural-route capture, batch/frontier restore, deterministic recovery, projection checkpoint hits, remote slots, inline tier upgrades, and bounded runtime replay. This is the larger integration layer; the preceding feature APIs remain individually reviewable.
 
 This page describes the shipped API and conditional calls carried from the working fork. It is a structural call map, with no invented execution ordering between public entry points. Solid edges name calls present in the source; dashed edges expose class entry points. Rejected states and propagated failures are marked separately.
 

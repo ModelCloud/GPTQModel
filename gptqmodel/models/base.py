@@ -1703,8 +1703,6 @@ class BaseQModel(nn.Module):
     # some models require extra python packages and/or specific version of pkgs such as transformer version(internalm require '<=4.42.2')
     require_pkgs: Optional[List[str]] = None
 
-    # some models require a specific dtype, such as float16
-    require_dtype: Optional[str|torch.dtype] = None
     require_fast_init: bool = True
 
     # some models require Processor? For example, Qwen2VLImageProcessor.
@@ -1790,7 +1788,6 @@ class BaseQModel(nn.Module):
 
     server = None
 
-    support_offload_to_disk = True
     # Optional runtime->checkpoint overrides for LazyTurtle. Prefer reversed
     # `WeightRenaming` entries; legacy runtime->checkpoint dicts are still accepted.
     HF_CONVERSION_MAP_REVERSED: Optional[Any] = None

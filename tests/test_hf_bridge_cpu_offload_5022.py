@@ -41,14 +41,15 @@ def checkpoints(tmp_path_factory):
     """Quantize a tiny base model to each packed format exercised by the loader."""
     _require_cuda()
 
+    from transformers import AutoTokenizer, Qwen2Config, Qwen2ForCausalLM
+
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.quantization import FORMAT, AWQConfig, GPTQConfig, RTNConfig
     from gptqmodel.quantization.config import CalibrationConfig
-    from tests.tiny_remote_models import build_wordlevel_tokenizer
+    from tests.tiny_tokenizer import write_tiny_tokenizer
 
     root = tmp_path_factory.mktemp("cpu-offload-5022")
     base = root / "base"
-    from transformers import Qwen2Config, Qwen2ForCausalLM
 
     config = Qwen2Config(
         vocab_size=1024,
@@ -65,8 +66,10 @@ def checkpoints(tmp_path_factory):
     )
     torch.manual_seed(0)
     Qwen2ForCausalLM(config).save_pretrained(base)
-    tokenizer = build_wordlevel_tokenizer(vocab_size=1024)
-    tokenizer.save_pretrained(base)
+    # #6386 rejects a checkpoint whose tokenizer cannot encode text, and the
+    # package Qwen2 tokenizer drops the `WordLevel` unknown-token mapping.
+    write_tiny_tokenizer(base, vocab_size=1024)
+    tokenizer = AutoTokenizer.from_pretrained(base)
 
     texts = [
         "the quick brown fox jumps over the lazy dog and keeps running through the field",
@@ -690,7 +693,9 @@ def test_hf_reselect_preserves_legacy_qzeros_markers(monkeypatch):
         desc_act=False,
         sym=True,
         in_features=256,
-        out_features=128,
+        # A floor-width projection (112 % 32 != 0) is the only case that still
+        # defers ``qzeros`` after #6394; a 32-aligned layer loads its buffer.
+        out_features=112,
         bias=False,
         register_buffers=True,
     )
@@ -744,6 +749,11 @@ def test_hf_post_init_all_cpu_materializes_deferred_qzeros(monkeypatch):
         register_buffers=True,
     )
     layer._compile_enabled = False
+    # #6396: the bridge now defers only a genuine floor-width projection, so a
+    # 32-aligned layer loads its checkpoint buffer. This node pins the all-CPU
+    # reselect + rebuild path, so re-apply the marker the loader still sets for
+    # a floor-width checkpoint.
+    layer._HF_DEFER_SYM_QZEROS = True
     # Deterministic packed payload (the constructor leaves Marlin's buffers
     # uninitialized, which is irrelevant for this dispatch test but not for
     # the forward check below).
@@ -994,12 +1004,11 @@ def _build_v1_offload_checkpoint(root):
     import os
     import shutil
 
-    from tokenizers import Tokenizer
-    from tokenizers.models import WordLevel
-    from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+    from transformers import LlamaConfig, LlamaForCausalLM
 
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
     from gptqmodel.quantization import QuantizeConfig
+    from tests.tiny_tokenizer import write_tiny_tokenizer
 
     bits, group, hidden, intermediate, vocab = 4, 32, 64, 128, 32
     base = root / "base"
@@ -1017,14 +1026,9 @@ def _build_v1_offload_checkpoint(root):
     )
     torch.manual_seed(0)
     LlamaForCausalLM(config).save_pretrained(base)
-    PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(
-            WordLevel({"[UNK]": 0, "[BOS]": 1, "[EOS]": 2}, unk_token="[UNK]")
-        ),
-        unk_token="[UNK]",
-        bos_token="[BOS]",
-        eos_token="[EOS]",
-    ).save_pretrained(base)
+    # #6386 rejects a tokenizer that cannot encode text; a three-token
+    # `WordLevel` vocabulary is all-special and therefore unusable.
+    write_tiny_tokenizer(base, vocab_size=vocab)
 
     model = GPTQModel.load(
         str(base),
