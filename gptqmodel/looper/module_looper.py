@@ -1437,6 +1437,33 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
 
         return lm_head_quantization_is_tied(self.gptq_model)
 
+    def _resolve_lm_head_quantization(self) -> bool:
+        """Resolve whether this run quantizes the output head.
+
+        `EXL3Config.head_bits` implies `lm_head=True`, but a tied head cannot
+        be packed separately. The config resolves that implication against the
+        loaded model's real tying: an implied request warns and is withdrawn,
+        while an explicit `lm_head=True` keeps the hard error (#6347).
+        """
+
+        quantize_config = self.gptq_model.quantize_config
+        if not quantize_config.lm_head:
+            return False
+
+        tied = self._lm_head_is_tied()
+        resolve_tied_lm_head = getattr(quantize_config, "resolve_tied_lm_head", None)
+        if callable(resolve_tied_lm_head):
+            resolve_tied_lm_head(tied=tied)
+            if not quantize_config.lm_head:
+                return False
+
+        if tied:
+            raise NotImplementedError(
+                "quantization of `lm_head` layer with tied weights is not supported. "
+                "Untie the model weights before quantization."
+            )
+        return True
+
     def _implicit_lm_head_dynamic(self) -> Optional[Dict[str, Any]]:
         """Return the implicit `lm_head` override, or `None` for the base contract.
 
@@ -2189,15 +2216,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             if missing_defaults:
                 self.gptq_model.quantize_config.dynamic = {**missing_defaults, **dynamic}
 
-        if self.gptq_model.quantize_config.lm_head:
-            # Composite models can keep both the head and tying configuration
-            # below the root. Check actual sharing by the fully qualified name.
-            if self._lm_head_is_tied():
-                raise NotImplementedError(
-                    "quantization of `lm_head` layer with tied weights is not supported. "
-                    "Untie the model weights before quantization."
-                )
-
+        if self._resolve_lm_head_quantization():
             lm_head_module = get_module(self.gptq_model.model, key=self.gptq_model.lm_head)
             if get_module(self.gptq_model.model, key=self.gptq_model.lm_head) is None:
                 raise ValueError(f"could not find layer {self.gptq_model.lm_head} in the model, exit...")

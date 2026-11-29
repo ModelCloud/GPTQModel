@@ -10723,6 +10723,12 @@ class EXL3Config(PreProcessorConfig):
     desc_act: Optional[bool] = field(default=False)
     sym: bool = field(default=True)
     head_bits: Optional[int | float] = field(default=None)
+    # `None` means "not requested". `head_bits` then implies head
+    # quantization for an untied head (#6224), while a tied head warns and
+    # keeps the embedding (#6347). An explicit `False` opts out and must
+    # survive a save/load round-trip of a tied-head run; an explicit `True`
+    # keeps the hard tied-head error.
+    lm_head: Optional[bool] = field(default=None)
     out_scales: Optional[str] = field(default="auto")
     codebook: str = field(default="mcg")
     tensor_storage: Optional[Dict[str, Any]] = field(default=None)
@@ -10730,6 +10736,13 @@ class EXL3Config(PreProcessorConfig):
     module_include: Optional[List[str]] = field(
         default=None,
         metadata={"help": "Positive regex allowlist of module names eligible for EXL3 quantization."},
+    )
+
+    # Whether `head_bits` implied `lm_head=True` (rather than the caller
+    # asking for the head). `None` until `__post_init__` first resolves it so
+    # a deepcopy/re-init keeps the original decision (#6347).
+    _head_bits_implied_lm_head: Optional[bool] = field(
+        default=None, init=False, repr=False, compare=False
     )
 
     # EXL3 has no per-group size, activation reordering, symmetric toggle or
@@ -10794,6 +10807,12 @@ class EXL3Config(PreProcessorConfig):
                 )
 
     def __post_init__(self):
+        if self._head_bits_implied_lm_head is None:
+            self._head_bits_implied_lm_head = (
+                self.lm_head is None and self.head_bits is not None
+            )
+        if self.lm_head is None:
+            self.lm_head = False
         self._normalize_preprocessor_state()
         # EXL3 does not delegate to BaseQuantizeConfig.__post_init__, so it
         # must run the serialization normalisation explicitly. Without it
@@ -10859,7 +10878,19 @@ class EXL3Config(PreProcessorConfig):
             # (matching exllamav3). The looper visits the head only when
             # `lm_head` is true, so leaving the default False would log and
             # persist a head rate that never changed a weight (#6224).
-            self.lm_head = True
+            # The request is only implied: a tied head cannot honor it, and
+            # `ModuleLooper`/`BaseQModel.quantize` resolves the implication
+            # against the loaded model before any calibration work (#6347).
+            if self._head_bits_implied_lm_head:
+                self.lm_head = True
+            elif not self.lm_head:
+                # An explicit `lm_head=False` wins over `head_bits`, but the
+                # recorded rate must not look like it was applied (#6347).
+                log.info(
+                    "EXL3: `head_bits=%s` is recorded but not applied because "
+                    "`lm_head=False`.",
+                    self.head_bits,
+                )
 
         if self.out_scales is not None:
             normalized_out_scales = str(self.out_scales).strip().lower()
@@ -11013,6 +11044,43 @@ class EXL3Config(PreProcessorConfig):
             self.bits,
             self.bits,
             self.head_bits,
+        )
+
+    def resolve_tied_lm_head(self, tied: bool) -> bool:
+        """Resolve the head request against the model's real weight tying.
+
+        ``head_bits`` implies ``lm_head=True``, but a tied output head shares
+        its storage with the input embedding and cannot be packed separately.
+        When only ``head_bits`` asked for the head, warn with the reason and
+        the opt-in, then withdraw the implied request so the run keeps the
+        tied head and the saved config records ``lm_head=False``. An explicit
+        ``lm_head=True`` remains a hard error (#6347).
+
+        Returns the effective ``lm_head`` value.
+        """
+
+        if not self.lm_head or not tied:
+            return self.lm_head
+        if self.head_bits is not None and self._head_bits_implied_lm_head:
+            log.warn(
+                "EXL3: `head_bits=%s` cannot be applied because `lm_head` is tied to "
+                "the input embeddings (`lm_head.weight` shares its weight with "
+                "`embed_tokens.weight`). The tied head will stay with the embedding "
+                "and is not quantized. To quantize the head at `head_bits`, untie the "
+                "model before `quantize()` (`model.config.tie_word_embeddings = False` "
+                "and replace `lm_head.weight` with a copy of the embedding), or load a "
+                "checkpoint whose head is untied. Set `head_bits=None` to disable this "
+                "warning.",
+                self.head_bits,
+            )
+            self.lm_head = False
+            # The implied request is resolved; a later re-init must not turn it
+            # back on (for example after the looper has already warned).
+            self._head_bits_implied_lm_head = False
+            return False
+        raise NotImplementedError(
+            "quantization of `lm_head` layer with tied weights is not supported. "
+            "Untie the model weights before quantization."
         )
 
 @dataclass
