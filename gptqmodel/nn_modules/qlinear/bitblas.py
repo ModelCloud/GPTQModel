@@ -259,24 +259,24 @@ _BITBLAS_TARGET_SM_RE = pcre.compile(r"sm_(\d+)")
 # builds ship: 0.1.0.post1 bundles a TVM that links `libnvrtc.so.12`, so
 # `import bitblas` fails on a CUDA 13-only host. The `bitblas` extra is
 # therefore withdrawn (issue #6380); the kernel code stays so a future CUDA 13
-# release can enable it again.
-BITBLAS_UNAVAILABLE_HINT = (
+# release can enable it again. The name is kept as ``BITBLAS_INSTALL_HINT``
+# because that is the symbol downstream code (and our kernel tests) imports;
+# the text is no longer an install instruction.
+BITBLAS_INSTALL_HINT = (
     "BitBLAS is unavailable: no BitBLAS release supports the CUDA 13 runtime "
     "that Torch >= 2.15 CUDA builds ship (the newest release, "
     f"{MINIMUM_BITBLAS_VERSION}, links `libnvrtc.so.12`), so the "
     "`gptqmodel[bitblas]` extra is withdrawn. Use BACKEND.GPTQ_TORCH or "
     "BACKEND.MARLIN instead."
 )
-# Backwards-compatible name; the message is no longer an install instruction.
-BITBLAS_INSTALL_HINT = BITBLAS_UNAVAILABLE_HINT
 
 
 def bitblas_unavailable_reason() -> str:
     """Return why BitBLAS is unusable, including the probe's import failure."""
 
     if _BITBLAS_PROBE_REASON:
-        return f"{BITBLAS_UNAVAILABLE_HINT} Probe detail: {_BITBLAS_PROBE_REASON}"
-    return BITBLAS_UNAVAILABLE_HINT
+        return f"{BITBLAS_INSTALL_HINT} Probe detail: {_BITBLAS_PROBE_REASON}"
+    return BITBLAS_INSTALL_HINT
 
 
 BITBLAS_ROCM_UNSUPPORTED = (
