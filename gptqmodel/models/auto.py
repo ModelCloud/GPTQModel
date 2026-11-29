@@ -725,7 +725,7 @@ def select_model_definition(model_type: str, config) -> type:
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
 
     # `kimi_linear` covers two incompatible layouts: the legacy AttnRes/K3
-    # checkpoint that needs the bounded K3 runner, and native Transformers
+    # checkpoint, which the ordinary looper cannot quantize, and native Transformers
     # `KimiLinearForCausalLM` (no AttnRes), which quantizes with the ordinary
     # looper. Dispatch on config fields rather than on the registry key.
     if model_type == "kimi_linear" and not is_kimi_k3_config(config):
