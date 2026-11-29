@@ -21,6 +21,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple
 
+import pcre
 import torch
 import torch.nn as nn
 
@@ -261,6 +262,10 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         self.processors = processors
         self.extensions = LoopExtensions(extensions)
         self.gptq_model = model
+        # `quantized` is already true when `requantize()` drives this looper on
+        # a loaded checkpoint. Only a fresh run needs its save metadata
+        # reconciled with the endpoints it actually packed (#6219).
+        self._fresh_quantize = not getattr(model, "quantized", False)
         # Base modules offloaded at the start of the run are restored when the
         # loop exits so the model stays usable in-session.
         self._offloaded_base_modules: List[Tuple[str, nn.Module, torch.device]] = []
@@ -2478,7 +2483,53 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         # changed mid-run.
         record_quant_log(self.gptq_model, self.processors)
 
+        self._finalize_fresh_embed_output_metadata()
+
         return total_log
+
+    def _finalize_fresh_embed_output_metadata(self) -> None:
+        """Describe the output endpoint a fresh ``embed_quant_config`` run packed.
+
+        The fresh OUTPUT flow packs the head through a ``dynamic`` override but
+        used to leave ``quantize_config.lm_head`` false. The saved checkpoint
+        therefore disagreed with its own tensors: vLLM built a dense head for
+        the packed ``lm_head.qweight``, and the save-time HF warning keyed on
+        ``lm_head`` never fired (#6219).
+
+        With ``embed_only=True`` only that endpoint is packed and every decoder
+        linear stays dense. The global ``bits``/``group_size`` then describe
+        modules the checkpoint never wrote, so ``GPTQModel.load`` demanded
+        qweights that do not exist. Record the untouched decoder as an explicit
+        ``-:`` exclusion, leaving ``lm_head`` covered by its positive rule.
+        """
+
+        if not self._fresh_quantize or self.embed_quant_mode not in (
+            QuantizeEmbed.OUTPUT,
+            QuantizeEmbed.BOTH,
+        ):
+            return
+
+        quantize_config = self.gptq_model.quantize_config
+        # Mirror the equivalent `lm_head=True` run so every consumer of the
+        # saved config agrees that the output head is packed.
+        quantize_config.lm_head = True
+        if not self.embed_only:
+            return
+
+        layer_paths = self.gptq_model.extract_layers_node()
+        if isinstance(layer_paths, str):
+            layer_paths = [layer_paths]
+        layer_prefixes = [prefix for prefix in (layer_paths or ()) if prefix]
+        if not layer_prefixes:
+            return
+        decoder_pattern = "|".join(
+            rf"{pcre.escape(prefix)}\..*" for prefix in layer_prefixes
+        )
+        exclusion = f"-:^(?:{decoder_pattern})$"
+        if quantize_config.dynamic is None:
+            quantize_config.dynamic = {}
+        if exclusion not in quantize_config.dynamic:
+            quantize_config.dynamic[exclusion] = {}
 
     def layer_modules_for_prefix(self, prefix: Optional[str], *, planning: bool = False):
         """Return the leaf blocks declared by the tree branch that owns ``prefix``.
