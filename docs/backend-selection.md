@@ -234,8 +234,30 @@ available as `gptqmodel.utils.importer.get_kernel_inventory()`. Importing an
 out-of-package subclass therefore cannot displace an existing owner or make an
 explicit lookup raise "Multiple kernels matched".
 
-A downstream kernel that previously relied on implicit discovery must opt in.
-Registration is decorator-friendly and returns the class:
+```mermaid
+flowchart LR
+    subgraph before["Before: every imported subclass was a candidate"]
+        B1["import MyLinear"] --> B2["iter_quant_linear_kernels()"]
+        B2 --> B3["get_kernel_for_backend()<br/>AUTO maps<br/>portable fallback"]
+        B3 --> B4["shipped owner + MyLinear<br/>collide -> ValueError<br/>Multiple kernels matched"]
+    end
+    subgraph after["After: one inventory, explicit opt-in"]
+        A1["import MyLinear"] --> A2["BaseQuantLinear.__subclasses__()"]
+        A2 --> A3["iter_quant_linear_kernels()<br/>(introspection only)"]
+        A2 -- "shipped package?" --> A4["inventory"]
+        A2 -- "register_kernel(MyLinear)" --> A4
+        A4 --> A5["get_kernel_for_backend()<br/>AUTO maps<br/>portable fallback"]
+        A5 --> A6["shipped owner wins;<br/>unregistered subclass is never a candidate"]
+    end
+```
+
+**Migration.** The rule only affects a downstream subclass that declares its own
+`SUPPORTS_FORMATS` in its class body. Discovery has always required the
+attribute in the subclass `__dict__`, so a bare subclass that merely inherits
+`SUPPORTS_FORMATS` from its base was never selected and needs no change. For a
+subclass that does declare its own formats, implicit discovery is gone: call
+`register_kernel()` to opt in. Registration is decorator-friendly and returns
+the class:
 
 ```python
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -260,6 +282,22 @@ half-applied registration. A `SUPPORTS_FORMATS` priority of `0` stays out of
 AUTO but remains reachable through `get_kernel_for_backend()` and, when the
 class declares `PORTABLE_FALLBACK` (or `PORTABLE_CPU_FALLBACK`), through the
 portable fallback for a supported device family.
+
+The declaration is validated *before* the registry is touched, so a malformed
+class raises at the call site instead of poisoning every later lookup. The
+checks mirror the map builder: `SUPPORTS_FORMATS` must be a non-empty
+`FORMAT -> int` dict, `SUPPORTS_BACKENDS` and `SUPPORTS_METHODS` must be
+non-empty, and each backend/method value must be a known enum member. A
+rejected class leaves the inventory exactly as it was.
+
+`SUPPORTS_BACKEND_SELECTION = False` is a hard exclusion, not a default that
+registration may override: such a class is rejected by `register_kernel()`,
+because the flag marks something the selector must never pick (a
+quantized-embeddings module, a compile-only probe).
+
+An explicit registration is a user declaration rather than a cache entry, so it
+survives `build_kernel_support_maps.cache_clear()`; only the derived maps and
+the kernel-import snapshot are dropped.
 
 ## Failure and compatibility contract
 

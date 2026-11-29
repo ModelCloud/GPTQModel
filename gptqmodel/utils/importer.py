@@ -1104,13 +1104,32 @@ def _kernel_declaration_triples(
     if not getattr(cls, "SUPPORTS_METHODS", None):
         raise ValueError(f"{cls.__name__}.SUPPORTS_METHODS must declare at least one method.")
 
+    # Normalize and validate every format/priority pair before returning a
+    # triple, using the same rules the map builder applies. Registration must
+    # be at least as strict as the builder: a class whose priority is not an
+    # int used to register successfully and then make *every* later lookup
+    # raise, leaving the process unable to select any kernel.
+    normalized_formats = {}
+    for fmt, priority in formats.items():
+        if not isinstance(fmt, FORMAT):
+            try:
+                fmt = FORMAT(str(fmt).lower())
+            except ValueError as exc:
+                raise ValueError(
+                    f"{cls.__name__}.SUPPORTS_FORMATS key `{fmt!r}` is not a FORMAT: {exc}"
+                ) from exc
+        if not isinstance(priority, int):
+            raise ValueError(
+                f"{cls.__name__}.SUPPORTS_FORMATS[{fmt}] priority must be an int, "
+                f"got `{priority!r}`."
+            )
+        normalized_formats[fmt] = priority
+
     triples = []
     seen = set()
     for backend in get_kernel_backends(cls):
         for method in infer_quant_methods(cls):
-            for fmt in formats:
-                if not isinstance(fmt, FORMAT):
-                    fmt = FORMAT(str(fmt).lower())
+            for fmt in normalized_formats:
                 triple = (backend, method, fmt)
                 if triple in seen:
                     continue
@@ -1141,6 +1160,12 @@ def register_kernel(cls: Type[BaseQuantLinear]) -> Type[BaseQuantLinear]:
     explicit-only reader that is skipped by AUTO but remains reachable through
     ``get_kernel_for_backend()`` and, when it declares ``PORTABLE_FALLBACK``,
     through the portable fallback.
+
+    ``SUPPORTS_BACKEND_SELECTION = False`` is a hard opt-out, not a default:
+    registration rejects such a class instead of overriding it. That flag marks
+    a class the selector must never pick (a quantized-embeddings module, a
+    compile-only probe), so letting an explicit registration inject it would
+    defeat the reason it exists.
     """
 
     global _REGISTRY_BUILD_OWNER
@@ -1148,6 +1173,18 @@ def register_kernel(cls: Type[BaseQuantLinear]) -> Type[BaseQuantLinear]:
     if not isinstance(cls, type) or not issubclass(cls, BaseQuantLinear):
         raise TypeError(
             f"register_kernel() expects a BaseQuantLinear subclass, got `{cls!r}`."
+        )
+
+    # ``SUPPORTS_BACKEND_SELECTION = False`` is a hard exclusion the discovery
+    # walk honours, so registration must not be able to undo it: a class the
+    # selector is forbidden to pick would otherwise re-enter the inventory
+    # through ``_REGISTERED_KERNELS``.
+    if not getattr(cls, "SUPPORTS_BACKEND_SELECTION", True):
+        raise ValueError(
+            f"Cannot register kernel `{cls.__name__}`: it declares "
+            "`SUPPORTS_BACKEND_SELECTION = False`, which removes it from backend "
+            "selection. Clear that flag (and check the class really is a "
+            "selectable linear kernel) before registering it."
         )
 
     # Validate the declarations before taking any lock so a malformed class
