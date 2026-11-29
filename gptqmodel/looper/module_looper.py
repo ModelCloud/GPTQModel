@@ -19,6 +19,7 @@ import copy
 import os
 import threading
 import time
+import traceback
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple
 
 import pcre
@@ -1741,10 +1742,18 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             )
             if lazy_cache is not None:
                 # A looped/recurrent decoder captures several invocations per
-                # calibration sample. The replay stage bounds itself by
-                # `processor.num_batches` (normally the calibration batch
-                # count), which would truncate the capture back to loop 0.
-                captured_batches = getattr(lazy_cache, "captured_batch_count", None)
+                # calibration sample, so the replay stage must bound itself by
+                # the per-layer invocation count, not the calibration batch
+                # count (which would truncate the capture back to loop 0).
+                captured_batches = getattr(
+                    lazy_cache, "captured_replay_count", None
+                )
+                if captured_batches is None:
+                    # Backward-compatible fallback for captures that predate the
+                    # separated batch/invocation counters.
+                    captured_batches = getattr(
+                        lazy_cache, "captured_batch_count", None
+                    )
                 if captured_batches:
                     for processor in getattr(self, "processors", ()) or ():
                         processor.num_batches = int(captured_batches)
@@ -1780,6 +1789,23 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
 
     def _run_processors(self):
         return getattr(self, "processors", ()) or ()
+
+    def _release_failed_run_processors(self) -> None:
+        super()._release_failed_run_processors()
+        # A failed or cancelled run never reaches `after_quantize`, which is the
+        # normal owner of looped-capture records. Release them here so the next
+        # attempt cannot select this run's activations.
+        release_capture = getattr(
+            getattr(self, "gptq_model", None), "release_looped_capture", None
+        )
+        if callable(release_capture):
+            try:
+                release_capture()
+            except Exception:
+                log.warn(
+                    "release_looped_capture() failed during failed-run cleanup:\n"
+                    + traceback.format_exc()
+                )
 
     def _make_run_exit_recovery(self) -> RunExitRecovery:
         """Build the run's exit owner; only this looper has watchers and deferred weights."""

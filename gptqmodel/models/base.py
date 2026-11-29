@@ -6213,9 +6213,20 @@ class BaseQModel(nn.Module):
         layer_input: List[torch.Tensor],
         additional_inputs: Dict[str, Any],
         target_device: torch.device,
+        *,
+        record: Optional[Any] = None,
     ) -> Dict[str, Any]:
-        """Allow model definitions to refresh layer-specific kwargs before cached layer replay."""
+        """Allow model definitions to refresh layer-specific kwargs before cached layer replay.
 
+        ``record`` is the identified replay record that owns this invocation
+        (see :mod:`gptqmodel.looper.replay_records`). Looped captures pass it so
+        a definition can attach architecture-owned positional state and final
+        head state to exactly this batch/layer/visit instead of reconstructing
+        the association from private kwargs. Definitions that do not consume
+        records ignore it.
+        """
+
+        del record
         layer_type_kwargs = additional_inputs.pop(_LAYER_TYPE_REPLAY_KWARGS_KEY, None)
         if layer_type_kwargs:
             self._apply_layer_type_replay_kwargs(

@@ -832,7 +832,8 @@ def test_inkling2_loop_replay_serves_every_loop_invocation():
     )
     per_layer = wrapper._looped_per_layer
     assert [len(per_layer[id(layer)]["layer_inputs"]) for layer in layers] == expected_invocations
-    assert cache.captured_batch_count == 3
+    assert cache.captured_batch_count == 1
+    assert cache.captured_replay_count == 3
 
     # The first post-loop layer consumes the pass-3 output of layer 11, not the
     # pass-1 output the old single-chain replay fed it.
@@ -843,7 +844,14 @@ def test_inkling2_loop_replay_serves_every_loop_invocation():
     relative = (final_input - pass1_output).norm() / pass1_output.norm()
     assert relative > 1e-3, "the post-loop input must differ from the pass-1 chain"
 
-    for layer in layers:
+    owner = cache.replay_owner
+    first_record = per_layer[id(layers[0])]["records"][0]
+    assert owner.run == first_record.identity.run
+    assert owner.final_layer_index == len(layers) - 1
+    assert len(owner) == sum(
+        len(bucket["records"]) for bucket in per_layer.values()
+    )
+    for layer_index, layer in enumerate(layers):
         bucket = per_layer[id(layer)]
         for invocation, (layer_input, replay_kwargs, attention_mask, position_ids) in enumerate(
             zip(
@@ -853,7 +861,21 @@ def test_inkling2_loop_replay_serves_every_loop_invocation():
                 bucket["position_ids"],
             )
         ):
+            identified = bucket["records"][invocation]
+            assert identified.identity.run == owner.run
+            assert identified.identity.calibration_batch == 0
+            assert identified.identity.physical_layer == layer_index
+            assert identified.identity.visit == invocation
             record = records[id(layer)][invocation]
+            torch.testing.assert_close(
+                identified.positional_state["block_states"], record["bank"]
+            )
+            if record["messages"] is None:
+                assert "messages" not in identified.positional_state
+            else:
+                torch.testing.assert_close(
+                    identified.positional_state["messages"], record["messages"]
+                )
             additional_inputs = dict(replay_kwargs)
             additional_inputs["attention_mask"] = attention_mask
             additional_inputs["position_ids"] = position_ids
@@ -863,6 +885,7 @@ def test_inkling2_loop_replay_serves_every_loop_invocation():
                 layer_input=list(layer_input),
                 additional_inputs=additional_inputs,
                 target_device=torch.device("cpu"),
+                record=identified,
             )
             torch.testing.assert_close(additional_inputs["block_states"], record["bank"])
             if record["messages"] is None:
@@ -968,6 +991,7 @@ def test_inkling2_loop_looped_capture_populates_lm_head_banks():
     bucket = wrapper._looped_per_layer[id(final_layer)]
     assert len(bucket["layer_inputs"]) == len(examples)
     for batch_index in range(len(examples)):
+        identified = bucket["records"][batch_index]
         additional_inputs = dict(bucket["layer_input_kwargs"][batch_index])
         additional_inputs["attention_mask"] = bucket["attention_masks"][batch_index]
         additional_inputs["position_ids"] = bucket["position_ids"][batch_index]
@@ -977,12 +1001,19 @@ def test_inkling2_loop_looped_capture_populates_lm_head_banks():
             layer_input=list(bucket["layer_inputs"][batch_index]),
             additional_inputs=additional_inputs,
             target_device=torch.device("cpu"),
+            record=identified,
         )
 
-    banks = wrapper._inkling2_loop_final_block_banks
-    assert sorted(banks) == list(range(len(examples)))
+    # The final bank belongs to the record of the invocation that produced it.
+    owner = wrapper._looped_replay_owner
+    final_records = owner.final_layer_records()
+    assert len(final_records) == len(examples)
+    assert len({record.identity.calibration_batch for record in final_records}) == len(
+        examples
+    )
     for batch_index, batch_final in enumerate(final_args):
-        torch.testing.assert_close(banks[batch_index], batch_final["bank"])
+        bank = final_records[batch_index].require_head_state("final_block_bank")
+        torch.testing.assert_close(bank, batch_final["bank"])
 
     replayed = wrapper.lm_head_pre_quantize_generate_hook(
         [
@@ -997,6 +1028,11 @@ def test_inkling2_loop_looped_capture_populates_lm_head_banks():
         torch.testing.assert_close(
             replayed[batch_index][0], expected, atol=1e-6, rtol=0
         )
+
+    # The head hook consumes the same record identity the producer wrote.
+    for record, element in zip(final_records, replayed):
+        assert record.identity.calibration_batch in range(len(examples))
+        assert torch.is_tensor(element[0])
 
 
 def test_inkling2_loop_looped_lm_head_banks_use_batch_identity():
@@ -1092,6 +1128,8 @@ def test_inkling2_loop_looped_lm_head_banks_use_batch_identity():
     assert replay_order != sorted(replay_order)
     for _ in range(2):
         for batch_index in replay_order:
+            identified = bucket["records"][batch_index]
+            assert identified.identity.calibration_batch == batch_index
             additional_inputs = dict(bucket["layer_input_kwargs"][batch_index])
             additional_inputs["attention_mask"] = bucket["attention_masks"][batch_index]
             additional_inputs["position_ids"] = bucket["position_ids"][batch_index]
@@ -1101,6 +1139,7 @@ def test_inkling2_loop_looped_lm_head_banks_use_batch_identity():
                 layer_input=list(bucket["layer_inputs"][batch_index]),
                 additional_inputs=additional_inputs,
                 target_device=torch.device("cpu"),
+                record=identified,
             )
 
     replayed = wrapper.lm_head_pre_quantize_generate_hook(
@@ -1118,11 +1157,14 @@ def test_inkling2_loop_looped_lm_head_banks_use_batch_identity():
             msg=f"lm_head calibration batch {batch_index}",
         )
 
-    banks = wrapper._inkling2_loop_final_block_banks
-    assert sorted(banks) == list(range(len(examples)))
-    assert len(banks) == len(examples), "one final bank per calibration batch"
+    final_records = wrapper._looped_replay_owner.final_layer_records()
+    assert [record.identity.calibration_batch for record in final_records] == list(
+        range(len(examples))
+    )
+    assert len(final_records) == len(examples), "one record per calibration batch"
     for batch_index, batch_final in enumerate(final_args):
-        torch.testing.assert_close(banks[batch_index], batch_final["bank"])
+        bank = final_records[batch_index].require_head_state("final_block_bank")
+        torch.testing.assert_close(bank, batch_final["bank"])
 
 
 @pytest.fixture(scope="module")
@@ -1358,51 +1400,6 @@ def test_inkling2_loop_awq_declaration_matches_filter_oracle(
         assert node["_input_feature_name"] == original["_input_feature_name"]
         assert node["inp"] is original["inp"]
 
-
-def _capture_inkling2_forward(model, layers, input_ids):
-    """Capture one calibration batch's layer inputs and the real lm_head input."""
-
-    records = {}
-    head_input = {}
-
-    def capture(module, args, kwargs):
-        records.setdefault(
-            module,
-            {
-                "args": [arg.detach().clone() for arg in args if torch.is_tensor(arg)],
-                "kwargs": {
-                    key: value.detach().clone() if torch.is_tensor(value) else value
-                    for key, value in kwargs.items()
-                },
-            },
-        )
-
-    def capture_output(module, args, kwargs, output):
-        # Looped layers run more than once. Keep the first pass, which is the
-        # pass the quantizer replays, instead of overwriting it.
-        records[module].setdefault("output", output.detach().clone())
-
-    def capture_head(module, args):
-        head_input["input"] = args[0].detach().clone()
-
-    handles = [layer.register_forward_pre_hook(capture, with_kwargs=True) for layer in layers]
-    handles += [layer.register_forward_hook(capture_output, with_kwargs=True) for layer in layers]
-    handles.append(model.lm_head.register_forward_pre_hook(capture_head))
-    try:
-        with torch.no_grad():
-            model(
-                input_ids=input_ids,
-                attention_mask=torch.ones_like(input_ids),
-                use_cache=False,
-            )
-    finally:
-        for handle in handles:
-            handle.remove()
-
-    assert set(records) == set(layers)
-    return records, head_input["input"]
-
-
 @pytest.fixture(scope="module")
 def inkling2_lm_head_case():
     configuration, modeling = _inkling2_modules()
@@ -1437,98 +1434,107 @@ def test_inkling2_loop_lm_head_replay_uses_final_input_and_per_batch_bank(
 
     The generic hook applies only ``norm`` to the last decoder output. Inkling 2
     first retrieves the final hidden state from the attention-residual bank, so
-    the buggy path feeds the head a different tensor (measured cosine ~0.44 on
-    this fixture). Two batches with different sequence lengths also prove the
-    bank is selected per batch rather than shared.
+    the buggy path feeds the head a different tensor. The looped capture's
+    record owns that bank, and the head consumer reads the same identity, so
+    the calibrated head input must match the native forward exactly. Two
+    batches with different sequence lengths also prove the bank is selected per
+    batch rather than shared.
     """
 
-    model = inkling2_lm_head_case.model
-    wrapper = inkling2_lm_head_case.wrapper
-    layers = inkling2_lm_head_case.layers
-    wrapper.pre_quantize_generate_hook_start()
+    configuration, modeling = _inkling2_modules()
+    definition = MODEL_MAP["inkling2_loop"]
+    config = _tiny_config(
+        configuration,
+        num_hidden_layers=15,
+        loop_config={"core_start": 6, "core_end": 12, "num_passes": 3, "gate_rank": 4},
+    )
+    torch.manual_seed(0)
+    model = modeling.Inkling2LoopForConditionalGeneration(config).float().eval()
+    assert _convert_model_with_defuser(definition, model, cleanup_original=False)
+    layers, layer_names = get_layers_with_prefixes(model, definition.extract_layers_node())
 
-    batches = []
-    for input_ids in (
-        torch.tensor([[7, 11, 13, 17, 19, 23, 29, 31]]),
-        torch.tensor([[2, 3, 5, 37, 41]]),
-    ):
-        records, head_input = _capture_inkling2_forward(model, layers, input_ids)
-        first = records[layers[0]]
-        replay_kwargs = {
-            key: value.detach().clone() if torch.is_tensor(value) else value
-            for key, value in first["kwargs"].items()
-            if key not in ("hidden_states", "attention_mask", "position_ids")
-        }
-        replay_kwargs = wrapper.capture_first_layer_input_kwargs(
-            args=tuple(first["args"]),
-            kwargs=first["kwargs"],
-            batch_device=torch.device("cpu"),
-            layer_input_kwargs=replay_kwargs,
-        )
-        batches.append(
-            {
-                "records": records,
-                "head_input": head_input,
-                "replay_kwargs": replay_kwargs,
-            }
-        )
-
-    # The layer stage replays every layer for every batch before advancing, so
-    # build the banks layer-major and batch-minor.
-    for layer in layers:
-        for batch in batches:
-            records = batch["records"]
-            first = records[layers[0]]
-            additional_inputs = dict(batch["replay_kwargs"])
-            additional_inputs["attention_mask"] = first["kwargs"]["attention_mask"]
-            additional_inputs["position_ids"] = first["kwargs"]["position_ids"]
-            additional_inputs["use_cache"] = False
-            wrapper.prepare_layer_replay_kwargs(
-                layer=layer,
-                layer_input=[records[layer]["args"][0]],
-                additional_inputs=additional_inputs,
-                target_device=torch.device("cpu"),
-            )
-
-    language_model = model.model.language_model
-    head_inputs = []
-    expected = []
-    for batch in batches:
-        h_last = batch["records"][layers[-1]]["output"]
-        bank = batch["replay_kwargs"]["_inkling2_loop_block_states_carry"].states
-        expected.append(
-            language_model.norm(language_model.final_input(bank, h_last)[0]).to(
-                h_last.dtype
-            )
-        )
-        head_inputs.append(h_last.clone())
-
-    replayed = wrapper.lm_head_pre_quantize_generate_hook(
-        [[value] for value in head_inputs]
+    previous = definition.require_load_processor
+    definition.require_load_processor = False
+    try:
+        wrapper = definition(model=model, quantized=False, quantize_config=None)
+    finally:
+        definition.require_load_processor = previous
+    wrapper.quantize_config = SimpleNamespace(
+        device=torch.device("cpu"),
+        activation_mode=None,
+        activation_recipe=None,
+        offload_to_disk=False,
+        compute_device_filter=None,
     )
 
-    assert len(replayed) == len(expected)
-    for batch_index, (output, want) in enumerate(zip(replayed, expected)):
+    examples = [
+        {
+            "input_ids": torch.tensor([[7, 11, 13, 17, 19, 23, 29, 31]]),
+            "attention_mask": torch.ones(1, 8, dtype=torch.long),
+        },
+        {
+            "input_ids": torch.tensor([[2, 3, 5, 37, 41]]),
+            "attention_mask": torch.ones(1, 5, dtype=torch.long),
+        },
+    ]
+    native_head_inputs = []
+
+    def capture_head(_module, args):
+        native_head_inputs.append(args[0].detach().clone())
+
+    handle = model.lm_head.register_forward_pre_hook(capture_head)
+    try:
+        with torch.no_grad():
+            for example in examples:
+                model(**example, use_cache=False)
+    finally:
+        handle.remove()
+    assert len(native_head_inputs) == len(examples)
+
+    wrapper.build_quantization_input_cache(
+        layers=layers,
+        calibration_data=examples,
+        use_cache=False,
+        layer_names=layer_names,
+    )
+    final_layer = layers[-1]
+    bucket = wrapper._looped_per_layer[id(final_layer)]
+    assert len(bucket["records"]) == len(examples)
+
+    replayed_outputs = []
+    for batch_index in range(len(examples)):
+        identified = bucket["records"][batch_index]
+        additional_inputs = dict(bucket["layer_input_kwargs"][batch_index])
+        additional_inputs["attention_mask"] = bucket["attention_masks"][batch_index]
+        additional_inputs["position_ids"] = bucket["position_ids"][batch_index]
+        additional_inputs["use_cache"] = False
+        prepared = wrapper.prepare_layer_replay_kwargs(
+            layer=final_layer,
+            layer_input=list(bucket["layer_inputs"][batch_index]),
+            additional_inputs=additional_inputs,
+            target_device=torch.device("cpu"),
+            record=identified,
+        )
+        with torch.no_grad():
+            output = final_layer(bucket["layer_inputs"][batch_index][0], **prepared)
+        replayed_outputs.append([output[0] if isinstance(output, tuple) else output])
+
+    replayed = wrapper.lm_head_pre_quantize_generate_hook(replayed_outputs)
+    for batch_index, (output, native) in enumerate(zip(replayed, native_head_inputs)):
         torch.testing.assert_close(
             output[0],
-            want,
+            native,
             atol=1e-6,
             rtol=0,
             msg=f"lm_head calibration batch {batch_index}",
         )
-
-    # The regression is the missing ``final_input`` hop, not the exact values.
-    for batch, output in zip(batches, replayed):
-        norm_only = language_model.norm(batch["records"][layers[-1]]["output"])
+        # The regression is the missing ``final_input`` hop, not the exact values.
+        norm_only = model.model.language_model.norm(
+            replayed_outputs[batch_index][0]
+        )
         assert not torch.allclose(output[0], norm_only, atol=1e-5), (
             "lm_head calibration input skipped final_input"
         )
-        # The replay bank is the first loop pass, while a real forward's head
-        # input comes from the last pass. The head path must still match.
-        cosine = F.cosine_similarity(
-            output[0].flatten(), batch["head_input"].flatten(), dim=0
-        )
-        assert cosine > 0.999, cosine
 
 
 def test_inkling2_loop_lm_head_objective_falls_back_to_block_mse(

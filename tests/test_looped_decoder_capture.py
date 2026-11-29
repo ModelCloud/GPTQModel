@@ -122,10 +122,12 @@ def test_looped_capture_records_every_loop():
 
     per_layer = instance._looped_per_layer
     assert [len(per_layer[id(layer)]["layer_inputs"]) for layer in layers] == [8, 8]
-    assert cache.captured_batch_count == 8
+    # Batch count and per-layer invocation count are separate quantities.
+    assert cache.captured_batch_count == len(examples)
+    assert cache.captured_replay_count == 8
     # The replay stage bounds itself by this count, otherwise it truncates to
     # loop 0 (2 calibration batches instead of 2 * 4 invocations).
-    assert cache.captured_batch_count == len(examples) * 4
+    assert cache.captured_replay_count == len(examples) * 4
 
     first = per_layer[id(layers[0])]["layer_inputs"]
     inputs = [batch[0] for batch in first[:4]]
@@ -187,7 +189,8 @@ def _real_capture(qmodel_cls, source: Path, tmp_path: Path, overrides, loops):
     per_layer = instance._looped_per_layer
     counts = [len(per_layer[id(layer)]["layer_inputs"]) for layer in layers]
     assert counts == [loops] * len(layers)
-    assert cache.captured_batch_count == loops
+    assert cache.captured_batch_count == 1
+    assert cache.captured_replay_count == loops
 
     inputs = [batch[0] for batch in per_layer[id(layers[0])]["layer_inputs"]]
     cosines = [
@@ -427,7 +430,8 @@ def test_sensenova_loop_capture_reproduces_the_execution_plan():
 
     captured = [len(instance._looped_per_layer[id(layer)]["layer_inputs"]) for layer in layers]
     assert captured == [expected[index] for index in range(len(layers))]
-    assert cache.captured_batch_count == max(captured)
+    assert cache.captured_batch_count == len(examples)
+    assert cache.captured_replay_count == max(captured)
 
     # The layer's own replay feed must be the true post-loop distribution, not
     # the one-loop chain the default capture would have produced.

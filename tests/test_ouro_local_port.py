@@ -452,15 +452,25 @@ def test_awq_folds_preserve_recurrent_output_across_all_loops(kv_heads):
 
 
 def test_loop_capture_all_depths():
+    from gptqmodel.looper.replay_records import ReplayRecordOwner
+
     model = tiny_model()
     wrapper = OuroQModel.__new__(OuroQModel)
     nn.Module.__init__(wrapper)
     wrapper.model = model
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7]])}]
-    bucket = wrapper._capture_looped_layer_invocations(model.model.layers, [], calibration, torch.device("cpu"))
+    wrapper._looped_replay_owner = ReplayRecordOwner(
+        final_layer_index=len(model.model.layers) - 1
+    )
+    bucket, batch_count = wrapper._capture_looped_layer_invocations(
+        model.model.layers, [], calibration, torch.device("cpu")
+    )
+    assert batch_count == len(calibration)
     for layer in model.model.layers:
         captures = bucket[id(layer)]
         assert len(captures["layer_inputs"]) == 4
+        assert len(captures["records"]) == 4
+        assert [record.identity.visit for record in captures["records"]] == [0, 1, 2, 3]
         assert not torch.equal(captures["layer_inputs"][0][0], captures["layer_inputs"][1][0])
         assert not layer._forward_pre_hooks
         with torch.inference_mode():

@@ -62,6 +62,18 @@ class InputCache:
         part-way through the blocks even though each block in isolation fits.
         """
 
+        # Identified looped-capture fields are record-backed sequences; drop
+        # their activation payloads before the plain-list reset below would
+        # only detach the view and leave the records resident.
+        for field in (
+            self.layer_inputs,
+            self.layer_input_kwargs,
+            self.position_ids,
+            self.attention_masks,
+        ):
+            release = getattr(field, "release", None)
+            if callable(release):
+                release()
         self.layer_inputs = []
         self.layer_input_kwargs = []
         self.position_ids = []

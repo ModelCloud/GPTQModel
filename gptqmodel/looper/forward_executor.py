@@ -26,6 +26,10 @@ from ..utils.looper_helpers import (
 )
 from ..utils.model import move_to, nested_move_to
 from ..utils.torch import torch_sync
+from .replay_records import (
+    prepare_layer_replay_kwargs_with_record,
+    replay_record_at,
+)
 
 
 if TYPE_CHECKING:  # pragma: no cover - imports for typing only
@@ -127,6 +131,13 @@ class ForwardExecutor:
 
         if isinstance(layer_inputs, list):
             layer_inputs[batch_idx] = []
+            return
+        # Identified looped captures release the record payload, keeping the
+        # identity available for any later consumer (for example the head
+        # bank) without retaining the activation tensors.
+        release_batch = getattr(layer_inputs, "release_batch", None)
+        if callable(release_batch):
+            release_batch(batch_idx)
 
     @staticmethod
     def _store_missing_output(collection, index: int) -> None:
@@ -503,11 +514,14 @@ class ForwardExecutor:
                     additional_inputs["kv_last_layer"] = move_nested_to_device(prev_kv, device=exec_device)
 
                 additional_inputs["use_cache"] = False
-                additional_inputs = self.looper.gptq_model.prepare_layer_replay_kwargs(
+                record = replay_record_at(layer_inputs, batch_idx)
+                additional_inputs = prepare_layer_replay_kwargs_with_record(
+                    self.looper.gptq_model,
                     layer=module,
                     layer_input=layer_input,
                     additional_inputs=additional_inputs,
                     target_device=exec_device,
+                    record=record,
                 )
                 keep_mask = self.looper.gptq_model.prepare_layer_replay_keep_mask(
                     layer=module,
@@ -856,6 +870,7 @@ class ForwardExecutor:
                         if reuse_kv
                         else None
                     )
+                    record = replay_record_at(layer_inputs, batch_idx)
 
                     futures.append(
                         submitter(
@@ -875,6 +890,7 @@ class ForwardExecutor:
                             reuse_kv=reuse_kv,
                             prev_kv=prev_kv,
                             write_shared_kv_cache=write_shared_kv_cache,
+                            record=record,
                         )
                     )
 
