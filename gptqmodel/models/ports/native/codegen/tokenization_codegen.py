@@ -104,6 +104,9 @@ class CodeGenTokenizer(TokenizersBackend):
         return_token_type_ids: bool = False,
         **kwargs,
     ):
+        # ``model_input_names`` is a class-level list; copy it so one instance
+        # cannot leak ``token_type_ids`` (or duplicates) into every other one.
+        self.model_input_names = list(self.model_input_names)
         self.return_token_type_ids = return_token_type_ids
         if self.return_token_type_ids:
             self.model_input_names.append("token_type_ids")

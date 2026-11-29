@@ -949,7 +949,7 @@ class MiniCPMO26(MiniCPMO):
             elif isinstance(c, str):
                 cur_msgs.append(c)
             else:
-                logger.error("Invalid content type:", c)
+                logger.error("Invalid content type: %s", c)
 
         cur_contents = "".join(cur_msgs) if omni_input else "\n".join(cur_msgs)
         if not self.is_first and self.new_user_msg and msg["role"] == "user":  # new user add im_start
