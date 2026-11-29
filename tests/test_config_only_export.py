@@ -364,3 +364,113 @@ def test_ported_config_only_save_keeps_remote_code_metadata(tmp_path):
     assert json.loads((tmp_path / "minicpmo-out" / "config.json").read_text())[
         "architectures"
     ] == ["MiniCPMO"]
+
+
+def test_native_definition_save_drops_checkpoint_python_even_with_trust(tmp_path):
+    """A definition-owned text config never exports checkpoint Python.
+
+    The loader's ``local_model_loader_for_config`` predicate selects the
+    package config/model, so the source ``auto_map`` and its `.py` module can
+    never be used on reload. Copying them would advertise ``trust_remote_code``
+    and let a stale remote class shadow the package implementation.
+    """
+
+    from gptqmodel.models.ports.minicpm.configuration_minicpm import MiniCPMConfig
+    from gptqmodel.models.ports.minicpm.modeling_minicpm import MiniCPMForCausalLM
+
+    auto_map = {
+        "AutoConfig": "checkpoint_python.RemoteConfig",
+        "AutoModelForCausalLM": "checkpoint_python.RemoteModel",
+    }
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "checkpoint_python.py").write_text("# hostile checkpoint code\n")
+    (source / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "minicpm",
+                "architectures": ["MiniCPMForCausalLM"],
+                "auto_map": auto_map,
+            }
+        )
+    )
+    config = MiniCPMConfig(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        max_position_embeddings=16,
+    )
+    out = tmp_path / "out"
+
+    _save_model_configs_without_weights(
+        MiniCPMForCausalLM(config).eval(),
+        str(out),
+        str(source),
+        trust_remote_code=True,
+    )
+
+    saved = json.loads((out / "config.json").read_text())
+    assert not list(out.glob("*.py"))
+    assert "auto_map" not in saved
+    assert saved["architectures"] == ["MiniCPMForCausalLM"]
+
+
+def test_unknown_remote_code_save_still_copies_checkpoint_python(tmp_path):
+    """A type with no package definition keeps checkpoint Python under trust.
+
+    This is the positive control for the native-definition rule: the writer
+    must not drop remote-code metadata for an unsupported checkpoint.
+    """
+
+    model_type = "not_a_gptqmodel_definition"
+    auto_map = {
+        "AutoConfig": "remote_code.RemoteConfig",
+        "AutoModelForCausalLM": "remote_code.RemoteModel",
+    }
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "remote_code.py").write_text("# released checkpoint code\n")
+    (source / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": model_type,
+                "architectures": ["RemoteForCausalLM"],
+                "auto_map": auto_map,
+            }
+        )
+    )
+
+    class Config:
+        architectures = ["RemoteForCausalLM"]
+        dtype = None
+
+        def save_pretrained(self, save_dir):
+            (Path(save_dir) / "config.json").write_text(
+                json.dumps(
+                    {
+                        "model_type": model_type,
+                        "architectures": self.architectures,
+                        "dtype": self.dtype,
+                    }
+                )
+            )
+
+    class Model:
+        config = Config()
+        dtype = None
+
+        @staticmethod
+        def can_generate():
+            return False
+
+    out = tmp_path / "out"
+    _save_model_configs_without_weights(
+        Model(), str(out), str(source), trust_remote_code=True
+    )
+
+    saved = json.loads((out / "config.json").read_text())
+    assert saved["auto_map"] == auto_map
+    assert (out / "remote_code.py").is_file()
