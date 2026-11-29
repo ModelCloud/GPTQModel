@@ -20,10 +20,7 @@
  * limitations under the License.
  */
 
-#include <optional>
-
-#include <torch/extension.h>
-#include <ATen/cuda/CUDAContext.h>
+#include "../torch_stable_compat.h"
 #include <cuda.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -1152,12 +1149,12 @@ void qqq_gemm(
   int workspace_required = ceildiv(prob_n, min_thread_n) * max_par;
   if (workspace.numel() < workspace_required)
     AT_ERROR("workspace must be of size at least ", workspace_required, ".");
-  if (s1.dtype() != torch::kFloat32)
-     AT_ERROR("s1 dtype must be float32, but got ", s1.dtype(), ".");
-  if (s2.dtype() != torch::kFloat32)
-     AT_ERROR("s2 dtype must be float32, but got ", s2.dtype(), ".");
-  if (s3.dtype() != torch::kFloat16)
-     AT_ERROR("s3 dtype must be float16, but got ", s3.dtype(), ".");
+  if (s1.scalar_type() != torch::kFloat32)
+     AT_ERROR("s1 dtype must be float32, but got ", s1.scalar_type(), ".");
+  if (s2.scalar_type() != torch::kFloat32)
+     AT_ERROR("s2 dtype must be float32, but got ", s2.scalar_type(), ".");
+  if (s3.scalar_type() != torch::kFloat16)
+     AT_ERROR("s3 dtype must be float16, but got ", s3.scalar_type(), ".");
   // The bias is added to the fp32 accumulator before the single output cast,
   // so it is staged in fp32 and in output-column order (#5725).
   const void* bias_ptr = nullptr;
