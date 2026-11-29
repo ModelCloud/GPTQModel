@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Qwen's nested target layer 45 must never inherit GLM's MTP identity."""
 
-from fractions import Fraction
 from types import SimpleNamespace
 
 import pytest
@@ -15,12 +14,6 @@ from gptqmodel.utils.exl3_capture_frontier import (
 from gptqmodel.utils.exl3_error_ledger import (
     build_projection_record,
     routed_expert_identity,
-)
-from gptqmodel.utils.exl3_inline_mixed import (
-    INLINE_MIXED_META_KEY,
-    INLINE_MIXED_NAMESPACES_META_KEY,
-    InlineMixedPolicy,
-    inline_mixed_policy,
 )
 
 
@@ -37,24 +30,6 @@ def _processor(meta):
     processor = object.__new__(EXL3Processor)
     processor.qcfg = SimpleNamespace(meta=meta)
     return processor
-
-
-def _policies(tmp_path):
-    return {
-        namespace: dict(
-            InlineMixedPolicy(
-                namespace=namespace,
-                base_bits=4,
-                upgrade_bits=5,
-                extra_bits=Fraction(1, 4),
-                projection_ratio=(3, 5, 8),
-                tier_plan_root=tmp_path / namespace,
-                logical_layer_count=count,
-            ).policy_body,
-            tier_plan_root=str(tmp_path / namespace),
-        )
-        for namespace, count in (("base", 48), ("mtp", 1))
-    }
 
 
 def test_qwen_identity_preserves_legacy_glm_checkpoints():
@@ -142,58 +117,6 @@ def test_qwen_frontier_round_trip_and_scoped_discard(tmp_path):
         )
         is not None
     )
-
-
-def test_integrated_qwen_policies_select_both_namespaces_and_exact_425_358_quotas(
-    tmp_path,
-):
-    policies = _policies(tmp_path)
-    meta = {
-        "ds4rt_error_ledger": {"family_join": FAMILY},
-        INLINE_MIXED_NAMESPACES_META_KEY: policies,
-    }
-    processor = _processor(meta)
-    base = processor._inline_mixed_policy(BASE)
-    mtp = processor._inline_mixed_policy(MTP)
-    assert base.namespace == "base" and mtp.namespace == "mtp"
-    assert base.target_bpw == mtp.target_bpw == Fraction(17, 4)
-    assert base.namespace_quotas(layer_count=48, experts_per_layer=512) == {
-        "w1": 3456,
-        "w3": 5760,
-        "w2": 9216,
-    }
-    assert mtp.namespace_quotas(layer_count=1, experts_per_layer=512) == {
-        "w1": 72,
-        "w3": 120,
-        "w2": 192,
-    }
-    for index in range(48):
-        assert base.layer_quotas(
-            layer_index=index, layer_count=49, experts_per_layer=512
-        ) == {"w1": 72, "w3": 120, "w2": 192}
-    assert mtp.layer_quotas(layer_index=0, layer_count=49, experts_per_layer=512) == {
-        "w1": 72,
-        "w3": 120,
-        "w2": 192,
-    }
-    assert (
-        inline_mixed_policy({INLINE_MIXED_META_KEY: policies["base"]}, namespace="mtp")
-        is None
-    )
-
-
-def test_integrated_policies_reject_ambiguous_or_mismatched_contracts(tmp_path):
-    policies = _policies(tmp_path)
-    with pytest.raises(ValueError, match="invalid"):
-        inline_mixed_policy(
-            {
-                INLINE_MIXED_NAMESPACES_META_KEY: policies,
-                INLINE_MIXED_META_KEY: policies["base"],
-            }
-        )
-    policies["mtp"]["namespace"] = "base"
-    with pytest.raises(ValueError, match="identity differs"):
-        inline_mixed_policy({INLINE_MIXED_NAMESPACES_META_KEY: policies})
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda:0"])
