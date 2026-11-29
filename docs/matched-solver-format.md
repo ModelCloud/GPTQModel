@@ -16,6 +16,10 @@ import torch
 from gptqmodel import CalibrationConfig, GPTQModel, MatchedQuantizeConfig, Matcher, QuantizeConfig
 from gptqmodel import formats, solvers
 
+text = ("The capital of France is Paris. Science and mathematics explain the "
+        "natural world. Good software tests verify every important result. ")
+calibration = [text * 12 for _ in range(16)]
+
 model = GPTQModel.load(
     "Qwen/Qwen2.5-0.5B-Instruct",
     device="cpu", dtype=torch.float32, attn_implementation="eager",
