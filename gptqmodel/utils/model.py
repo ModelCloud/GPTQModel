@@ -2430,6 +2430,8 @@ def _materialize_hf_sym_qzeros(model) -> None:
     ``gptqmodel_post_init`` reads it.
     """
 
+    from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
+
     for module in model.modules():
         if not getattr(module, "_HF_DEFER_SYM_QZEROS", False):
             continue
@@ -2443,6 +2445,7 @@ def _materialize_hf_sym_qzeros(model) -> None:
                 f"{type(module).__name__}: cannot materialize deferred symmetric GPTQ "
                 "qzeros without qweight/qzeros buffers."
             )
+        qzeros_shape = tuple(qzeros.shape)
         # Some kernels keep their own zero-point representation instead of a
         # GPTQ ``qzeros`` buffer: Marlin carries a symmetric checkpoint's zero
         # point in the scalar type and stores an empty placeholder parameter,
@@ -2451,7 +2454,9 @@ def _materialize_hf_sym_qzeros(model) -> None:
         # raises because the name is already owned by the parameter. The
         # deferral only hides the legacy width from the core loader, so a kernel
         # that does not own the buffer has nothing left to repair.
-        if "qzeros" not in getattr(module, "_buffers", {}):
+        if "qzeros" not in getattr(module, "_buffers", {}) and isinstance(
+            module, (MarlinLinear, AwqMarlinLinear)
+        ):
             # A symmetric Marlin layer never reads the words, but the deferral
             # still left the constructor's meta placeholder behind. A meta
             # payload makes the post-init pass treat a resident layer as
@@ -2479,6 +2484,22 @@ def _materialize_hf_sym_qzeros(model) -> None:
                 )
             module._HF_DEFER_SYM_QZEROS = False
             continue
+        if "qzeros" not in getattr(module, "_buffers", {}):
+            # `_reselect_offloaded_marlin_kernels` swaps a Marlin layer to a
+            # portable kernel by assigning ``__class__``, so the replacement
+            # inherits Marlin's zero-point ``Parameter`` even though it decodes
+            # a real packed buffer. Drop the parameter and rebuild the words in
+            # the shape this kernel reads instead of leaving a tile-layout
+            # placeholder the decode cannot use.
+            module._parameters.pop("qzeros", None)
+            group_size = getattr(module, "group_size", -1)
+            qzeros_shape = qzeros_standard_shape(
+                module.in_features,
+                module.out_features,
+                group_size if isinstance(group_size, int) and group_size > 0 else module.in_features,
+                module.bits,
+                module.pack_dtype_bits,
+            )
         if qweight.device.type == "meta":
             raise RuntimeError(
                 f"{type(module).__name__}: cannot materialize deferred symmetric GPTQ "
@@ -2499,7 +2520,7 @@ def _materialize_hf_sym_qzeros(model) -> None:
         module.register_buffer(
             "qzeros",
             torch.full(
-                tuple(qzeros.shape),
+                qzeros_shape,
                 signed_word,
                 dtype=qweight.dtype,
                 device=qweight.device,
