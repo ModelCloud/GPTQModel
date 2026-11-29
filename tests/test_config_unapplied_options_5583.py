@@ -286,6 +286,68 @@ def test_pre_fix_checkpoint_keeps_the_options_gptq_applies():
     assert restored_qqq.mse.norm == pytest.approx(2.0)
 
 
+# --- #6171: the factory must reject fresh input, the load path prunes only
+# the component the quantizer never reads --------------------------------
+
+
+def test_factory_rejects_the_unapplied_option_like_the_concrete_class():
+    """`QuantizeConfig(...)` used to take the lenient checkpoint-load path."""
+
+    mse = MSEConfig(norm=2.4, grid_budget="512M", clip_grid_budget="512M")
+    with pytest.raises(ValueError) as excinfo:
+        QuantizeConfig(bits=4, group_size=128, mse=mse)
+    assert "`mse.clip_grid_budget`" in str(excinfo.value)
+
+    with pytest.raises(ValueError) as excinfo:
+        QuantizeConfig(quant_method="awq", desc_act=True)
+    assert "`desc_act`" in str(excinfo.value)
+
+    with pytest.raises(ValueError) as excinfo:
+        QuantizeConfig(quant_method="awq", mse=2.0)
+    assert "`mse.norm`" in str(excinfo.value)
+
+
+def test_factory_keeps_the_mse_components_gptq_applies():
+    """The rejection must not take the applied `norm`/`grid_budget` with it."""
+
+    config = QuantizeConfig(
+        bits=4,
+        group_size=128,
+        mse=MSEConfig(norm=2.4, grid_budget="512M"),
+    )
+    assert isinstance(config, GPTQConfig)
+    assert config.mse.norm == pytest.approx(2.4)
+    assert config.mse.grid_budget == 512 << 20
+    assert config.mse.clip_grid_budget is None
+
+
+def test_load_path_prunes_only_the_unapplied_mse_component():
+    """A pre-fix GPTQ checkpoint keeps the shrink grid it really applied."""
+
+    payload = _legacy_payload(
+        GPTQConfig(bits=4, group_size=128),
+        mse={"norm": 2.4, "grid_budget": "512M", "clip_grid_budget": "512M"},
+    )
+    payload["dynamic"] = {
+        ".*k_proj": {
+            "mse": {"norm": 1.5, "grid_budget": "256M", "clip_grid_budget": "1G"}
+        }
+    }
+
+    for restored in (
+        QuantizeConfig.from_quant_config(payload),
+        QuantizeConfig(**payload),
+    ):
+        assert isinstance(restored, GPTQConfig)
+        assert restored.mse.norm == pytest.approx(2.4)
+        assert restored.mse.grid_budget == 512 << 20
+        assert restored.mse.clip_grid_budget is None
+        assert restored.dynamic[".*k_proj"]["mse"] == {
+            "norm": 1.5,
+            "grid_budget": "256M",
+        }
+
+
 def test_mse_is_a_real_weight_transform_where_it_is_accepted():
     """Control for the end-to-end claim: the option bites on RTN's CPU path."""
 

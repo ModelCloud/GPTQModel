@@ -294,12 +294,12 @@ def test_admmq_applies_one_damp_pass_and_rejects_the_recovery_grid():
         assert "`damp_auto_increment`" in message, message
         assert "is not applied by the ADMMQ quantizer" in message, message
 
-    # The factory accepts checkpoint-shaped payloads, so it drops the stale
-    # claim (with a warning) like the other pre-fix options; the concrete
-    # class above is the construction-time rejection.
-    factory = QuantizeConfig(method="admmq", bits=4, group_size=128, damp_auto_increment=0.01)
-    assert isinstance(factory, ADMMQConfig)
-    assert factory.damp_auto_increment == 0.0
+    # A fresh factory call is construction too, so it must refuse the option
+    # like the concrete class instead of silently dropping it (#6171). Only a
+    # serialized checkpoint payload takes the lenient load path.
+    with pytest.raises(ValueError) as excinfo:
+        QuantizeConfig(method="admmq", bits=4, group_size=128, damp_auto_increment=0.01)
+    assert "`damp_auto_increment`" in str(excinfo.value)
 
 
 def test_admmq_rejects_dynamic_damp_auto_increment():
