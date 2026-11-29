@@ -2523,10 +2523,15 @@ def _materialize_hf_sym_qzeros(model) -> None:
 
             if not isinstance(module, (MarlinLinear, AwqMarlinLinear)):
                 if qweight.device.type == "meta":
+                    # Do not recommend ``offload_state_dict=False`` here: it
+                    # only controls whether the state dict is staged to disk
+                    # during the load, never where a layer is placed. Placement
+                    # comes from the resolved device map, so the only remedy is
+                    # a resident map.
                     raise RuntimeError(
                         f"{type(module).__name__}: a legacy floor-width symmetric GPTQ "
                         "checkpoint cannot be materialized on a CPU/disk-offloaded layer. "
-                        "Load it with `offload_state_dict=False` and a resident device map."
+                        "Load it on a resident device map: this layer must not be offloaded."
                     )
                 runtime_format = module._load_target_qzeros_format()
                 word = qzeros_symmetric_word(
@@ -2574,7 +2579,7 @@ def _materialize_hf_sym_qzeros(model) -> None:
                 raise RuntimeError(
                     f"{type(module).__name__}: a legacy floor-width symmetric GPTQ "
                     "checkpoint cannot be materialized on a CPU/disk-offloaded layer. "
-                    "Load it with `offload_state_dict=False` and a resident device map."
+                    "Load it on a resident device map: this layer must not be offloaded."
                 )
             if (
                 isinstance(qzeros, torch.Tensor)
@@ -2590,8 +2595,8 @@ def _materialize_hf_sym_qzeros(model) -> None:
         if qweight.device.type == "meta":
             raise RuntimeError(
                 f"{type(module).__name__}: cannot materialize deferred symmetric GPTQ "
-                "qzeros on a meta/offloaded layer. Load with `offload_state_dict=False` "
-                "and a resident device map."
+                "qzeros on a meta/offloaded layer. Load it on a resident device map: "
+                "this layer must not be offloaded."
             )
         # A ``REQUIRES_FORMAT_V2`` kernel decodes logical zero points even
         # while its constructor placeholder still says v1, and the planar
@@ -2728,7 +2733,7 @@ def _post_init_offloaded(module) -> None:
         raise RuntimeError(
             f"`{type(module).__name__}` was dispatched to a disk-offloaded layer, "
             "but its `post_init` needs resident tensors and it does not declare "
-            "`SUPPORTS_CPU_OFFLOAD`. Load with `offload_state_dict=False`, or "
+            "`SUPPORTS_CPU_OFFLOAD`. Load it on a resident device map, or "
             "select a backend whose kernel declares `SUPPORTS_CPU_OFFLOAD`."
         )
     hook = _layer_offload_hook(module)
@@ -2796,7 +2801,7 @@ def _post_init_cpu_offloaded_marlin(module) -> None:
         raise RuntimeError(
             "CPU-offloaded Marlin requires a writable in-memory weights map: "
             f"{disk_backed} are disk-backed entries that `post_init` cannot "
-            "rewrite. Load with `offload_state_dict=False`, or select a "
+            "rewrite. Load it on a resident device map, or select a "
             "backend whose kernel declares `SUPPORTS_CPU_OFFLOAD`."
         )
     if missing:
@@ -5064,8 +5069,8 @@ def _finalize_legacy_qzeros(model) -> None:
         if qzeros.device.type == "meta":
             raise RuntimeError(
                 f"{type(module).__name__}: legacy GPTQ qzeros cannot be padded on a "
-                "meta/offloaded layer. Load with `offload_state_dict=False` and a "
-                "resident device map."
+                "meta/offloaded layer. Load it on a resident device map: this layer "
+                "must not be offloaded."
             )
         legacy_cols = legacy_qzeros_columns(module.out_features, module.bits)
         if tuple(qzeros.shape) != (expected_shape[0], legacy_cols):
