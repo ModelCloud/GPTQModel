@@ -28,7 +28,7 @@ def test_deepseek_vl_model_type_selects_definition(monkeypatch):
     fake_config = SimpleNamespace(model_type="deepseek_vl")
 
     monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
+    monkeypatch.setattr(auto, "load_model_config", lambda *args, **kwargs: fake_config)
 
     assert auto.check_and_get_model_definition("/tmp/deepseek-vl") is DeepSeekVLQModel
 
@@ -40,7 +40,9 @@ def test_deepseek_vl_module_tree_covers_llama_decoder_paths():
     )
     flat_modules = {name for block in layer_modules for name in block}
 
-    assert DeepSeekVLQModel.layer_modules_strict is False
+    # Vision/aligner modules live outside the decoder layers, so the decoder
+    # tree is exhaustive and keeps the strict base-class default.
+    assert DeepSeekVLQModel.layer_modules_strict is True
     assert DeepSeekVLQModel.require_load_processor is True
     assert DeepSeekVLQModel.support_batch_quantize is False
     assert DeepSeekVLQModel.pre_lm_head_norm_module == "model.language_model.norm"
@@ -154,7 +156,10 @@ def test_prepare_deepseek_vl_dataset_reuses_shared_dataset(monkeypatch):
     ]
 
 
+@pytest.mark.skipif(not MODEL_PATH.exists(), reason="DeepSeek-VL model not found")
 def test_deepseek_vl_lazy_turtle_resolves_siglip_vision_model_prefix(tmp_path):
+    from accelerate import init_empty_weights
+
     checkpoint_tensors = {
         "model.vision_model.vision_model.embeddings.patch_embedding.weight": torch.zeros(2, 2),
     }
@@ -193,12 +198,23 @@ def test_deepseek_vl_lazy_turtle_resolves_siglip_vision_model_prefix(tmp_path):
             self.model = _CoreModel()
 
     shell = _Wrapper()
+
+    # The nested `vision_model.vision_model` rename is a scoped Transformers
+    # conversion rule: it is carried by the SigLIP submodule's config, which a
+    # plain `nn.Module` shell cannot express. Derive the map from the real
+    # native shell so the test mirrors the production load path.
+    config = AutoConfig.from_pretrained(MODEL_PATH, trust_remote_code=False)
+    with init_empty_weights(include_buffers=True):
+        reference_shell = AutoModelForImageTextToText.from_config(config, trust_remote_code=False)
+    conversion_map = DeepSeekVLQModel.resolve_hf_conversion_map_reversed(target_model=reference_shell)
+    assert conversion_map is not None
+
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
         model_init_kwargs={"device_map": {"": "cpu"}},
         module_tree=DeepSeekVLQModel.module_tree,
-        hf_conversion_map_reversed=DeepSeekVLQModel.resolve_hf_conversion_map_reversed(),
+        hf_conversion_map_reversed=conversion_map,
         target_model=shell,
     )
 
