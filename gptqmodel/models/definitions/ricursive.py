@@ -1,10 +1,93 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import inspect
+from collections.abc import Mapping
 from copy import deepcopy
 
+import torch
+
+from ...utils.device import get_device
+from ...utils.model import move_to
 from ..base import BaseQModel
 from ..local import LocalModelLoader
+
+
+def _uses_value_residual(model_def, module) -> bool:
+    """Whether ``module`` is a Ricursive block that consumes the value residual."""
+
+    config = getattr(getattr(model_def, "model", None), "config", None)
+    if not getattr(config, "use_valres", False):
+        return False
+    try:
+        return "value_residual" in inspect.signature(module.forward).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _reconstruct_value_residual(model_def, input_ids, target_device):
+    """Rebuild the layer-0 embedding residual for ``input_ids``.
+
+    ``RicursiveModel.forward`` seeds ``value_residual`` from the scaled input
+    embeddings and passes it to every layer, so the same embedding lookup gives
+    the exact tensor the original forward used for these token rows.
+    """
+
+    embedding = model_def.get_input_embeddings()
+    if embedding is None:
+        raise NotImplementedError(
+            "Ricursive replay cannot rebuild `value_residual`: the input embedding is unavailable."
+        )
+    weight = getattr(embedding, "weight", None)
+    if not isinstance(weight, torch.Tensor):
+        raise NotImplementedError(
+            "Ricursive replay cannot rebuild `value_residual`: the input embedding has no weight."
+        )
+    if weight.device.type == "meta":
+        # Disk-offloaded embeddings keep meta placeholders until materialized.
+        embedding = model_def.shell_module_materialize(
+            target_submodule=embedding,
+            device=target_device,
+            module_path=model_def.get_input_embeddings_name(),
+        )
+        weight = getattr(embedding, "weight", None)
+        if not isinstance(weight, torch.Tensor):
+            raise NotImplementedError(
+                "Ricursive replay cannot rebuild `value_residual`: the input embedding stayed meta."
+            )
+
+    ids = move_to(input_ids, device=get_device(embedding))
+    if ids.dim() == 1:
+        ids = ids.unsqueeze(0)
+    if ids.dtype != torch.long:
+        ids = ids.long()
+    with torch.no_grad():
+        residual = embedding(ids)
+
+    config = getattr(getattr(model_def, "model", None), "config", None)
+    embed_scale = getattr(config, "embed_scale", None)
+    if embed_scale is not None:
+        residual = residual * embed_scale
+    return move_to(residual, device=target_device)
+
+
+def _align_replay_residual(residual, like):
+    """Reshape the reconstructed residual onto the replayed activation layout."""
+
+    if not torch.is_tensor(like):
+        return residual
+    target = tuple(like.shape)
+    if len(target) == 2 and residual.dim() == 3 and residual.shape[0] == 1:
+        # AWQ promotes a 2-D capture to `[1, tokens, hidden]` after the hook.
+        target = (1, *target)
+    if tuple(residual.shape) == target:
+        return residual
+    if residual.numel() == like.numel() and residual.shape[-1] == target[-1]:
+        return residual.reshape(target)
+    raise NotImplementedError(
+        "Ricursive replay cannot align the value residual "
+        f"{tuple(residual.shape)} with the replayed activation {tuple(like.shape)}."
+    )
 
 
 class RicursiveQModel(BaseQModel):
@@ -81,6 +164,86 @@ class RicursiveQModel(BaseQModel):
     # the "previous op" of the next stage (e.g. `k_proj -> v_proj` when g_proj
     # is absent), which is not a data-flow edge.
     _AWQ_NON_PRODUCERS = frozenset({"self_attn.q_proj", "self_attn.k_proj", "self_attn.g_proj"})
+
+    def capture_first_layer_input_kwargs(self, args, kwargs, batch_device, layer_input_kwargs):
+        """Persist the token rows that seed Ricursive's value residual.
+
+        ``RicursiveModel.forward`` seeds ``value_residual`` from the input
+        embeddings and passes it to each decoder layer positionally. The cached
+        layer replay keeps only positional ``hidden_states``, so the residual
+        would be lost and attention would read the current hidden state for
+        ``v_proj``. The residual is exactly the (scaled) embedding of these
+        token ids, so keep the small ids instead of a second hidden-state-sized
+        tensor per calibration batch.
+        """
+
+        layer_input_kwargs = super().capture_first_layer_input_kwargs(
+            args, kwargs, batch_device, layer_input_kwargs
+        )
+        if not getattr(getattr(self.model, "config", None), "use_valres", False):
+            return layer_input_kwargs
+
+        source = getattr(self, "_layer_type_replay_source", None)
+        input_ids = source.get("input_ids") if isinstance(source, Mapping) else None
+        # `inputs_embeds` overrides the token lookup in the native forward, so
+        # only rebuild from ids when the model actually embedded those tokens.
+        uses_inputs_embeds = (
+            isinstance(source, Mapping) and source.get("inputs_embeds") is not None
+        )
+        if torch.is_tensor(input_ids) and not uses_inputs_embeds:
+            layer_input_kwargs["input_ids"] = move_to(input_ids, device=batch_device)
+            return layer_input_kwargs
+
+        # Calibration supplied `inputs_embeds`: keep the already-computed
+        # residual rather than silently replaying without it.
+        residual = args[1] if len(args) > 1 else kwargs.get("value_residual")
+        if torch.is_tensor(residual):
+            layer_input_kwargs["value_residual"] = move_to(residual, device=batch_device)
+        return layer_input_kwargs
+
+    def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
+        """Restore the value residual for the cached decoder-layer replay."""
+
+        additional_inputs = super().prepare_layer_replay_kwargs(
+            layer, layer_input, additional_inputs, target_device
+        )
+        if not _uses_value_residual(self, layer):
+            return additional_inputs
+
+        captured = additional_inputs.get("value_residual")
+        if torch.is_tensor(captured):
+            additional_inputs["value_residual"] = move_to(captured, device=target_device)
+            return additional_inputs
+
+        input_ids = additional_inputs.pop("input_ids", None)
+        if not torch.is_tensor(input_ids):
+            raise NotImplementedError(
+                "Ricursive calibration replay captured neither `input_ids` nor `value_residual`; "
+                "replaying without it would feed `v_proj` the wrong hidden state."
+            )
+        residual = _reconstruct_value_residual(self, input_ids, target_device)
+        hidden = layer_input[0] if layer_input else None
+        additional_inputs["value_residual"] = _align_replay_residual(residual, hidden)
+        return additional_inputs
+
+    def awq_module_replay_inputs(self, module, x, module_kwargs):
+        """Rebuild the value residual for an AWQ attention-block replay."""
+
+        x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
+        if not _uses_value_residual(self, module):
+            return x, module_kwargs
+        if torch.is_tensor(module_kwargs.get("value_residual")):
+            return x, module_kwargs
+
+        input_ids = module_kwargs.pop("input_ids", None)
+        if not torch.is_tensor(input_ids):
+            raise NotImplementedError(
+                "Ricursive AWQ replay captured neither `input_ids` nor `value_residual` for "
+                f"`{type(module).__name__}`; the scale search cannot read the wrong v_proj input."
+            )
+        residual = _reconstruct_value_residual(self, input_ids, x.device)
+        module_kwargs["value_residual"] = _align_replay_residual(residual, x)
+        return x, module_kwargs
 
     @classmethod
     def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
