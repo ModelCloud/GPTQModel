@@ -1278,7 +1278,7 @@ def _should_print_module_tree() -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on", "y", "t"}
 
 
-def _call_before_model_load(cls, *, model_local_path: str, load_quantized_model: bool, trust_remote_code: bool = False) -> None:
+def _call_before_model_load(cls, *, model_local_path: str, load_quantized_model: bool) -> None:
     """Run a definition's pre-load hook for every load path.
 
     `before_model_load` is a plain method on the definition class, not an
@@ -1290,12 +1290,6 @@ def _call_before_model_load(cls, *, model_local_path: str, load_quantized_model:
     `generate()`/`forward()` on an unquantized model.
     """
 
-    if getattr(cls, "before_model_load_requires_remote_code", False):
-        if not trust_remote_code:
-            return
-        from ..utils.security import require_remote_code_permission
-
-        require_remote_code_permission(trust_remote_code)
     cls.before_model_load(
         cls,
         model_local_path=model_local_path,
@@ -2451,11 +2445,6 @@ def check_versions(model_class, requirements: List[str]):
             raise ValueError(f"{model_class} requires version {req}, but {pkg} not installed.")
 
 
-def set_dtype_compat(model_init_kwargs: dict, torch_dtype):
-    """Set the Transformers 5.23 ``dtype`` model-init argument."""
-    model_init_kwargs["dtype"] = torch_dtype
-
-
 def _partial_snapshot_has_load_inputs(
     snapshot_path: str,
     *,
@@ -2882,9 +2871,7 @@ def ModelLoader(cls):
         )
         resolved_device = auto_select_device(resolved_device, backend)
 
-        if cls.require_dtype:
-            dtype = cls.require_dtype
-        elif dtype is None or dtype == "auto" or not isinstance(dtype, torch.dtype):
+        if dtype is None or dtype == "auto" or not isinstance(dtype, torch.dtype):
             dtype_device = selector_device_family(resolved_device)
             if isinstance(quantize_config, BaseQuantizeConfig) and quantize_config.device is not None:
                 # The dense source is materialized on CPU and each layer is
@@ -3016,7 +3003,7 @@ def ModelLoader(cls):
             hf_model_init_kwargs["device_map"] = _dense_placement_device_map(
                 device, device_map, resolved_device
             )
-            set_dtype_compat(hf_model_init_kwargs, dtype)
+            hf_model_init_kwargs["dtype"] = dtype
             hf_model_init_kwargs.update(hf_gguf_load_kwargs)
             if (
                 native_gguf_qspec is not None
@@ -3031,7 +3018,6 @@ def ModelLoader(cls):
             # Load a non-quantized model, but do not perform quantization. For example, for evaluation.
             _call_before_model_load(
                 cls,
-                trust_remote_code=trust_remote_code,
                 model_local_path=checkpoint_dir,
                 load_quantized_model=False,
             )
@@ -3128,20 +3114,15 @@ def ModelLoader(cls):
             else:
                 quantize_config.device = normalize_device(quantize_config.device)
 
-            if dtype is None or dtype == "auto" or not isinstance(dtype, torch.dtype):
-                # TODO FIX ME for `dynamic`, non-quantized modules should be in native type
-                dtype = auto_dtype(config=config, device=quantize_config.device, quant_inference=False)
-
             # enforce some values despite user specified
             # non-quantized models are always loaded into cpu
             model_init_kwargs_without_internal["device_map"] = cpu_device_map
-            set_dtype_compat(model_init_kwargs_without_internal, dtype)
+            model_init_kwargs_without_internal["dtype"] = dtype
             model_init_kwargs_without_internal["_fast_init"] = cls.require_fast_init
             #model_init_kwargs["low_cpu_mem_usage"] = True
 
             _call_before_model_load(
                 cls,
-                trust_remote_code=trust_remote_code,
                 model_local_path=checkpoint_dir,
                 load_quantized_model=False,
             )
@@ -3150,12 +3131,6 @@ def ModelLoader(cls):
             # XIELUActivation will use some weights when activation init, so can't use init_empty_weights
             if hasattr(config, "hidden_act") and config.hidden_act == "xielu":
                 quantize_config.offload_to_disk = False
-
-            # some models need convert moe-experts after model loaded, like GPTOSS and Llama4
-            # so offload_to_disk is not supported for them.
-            if not cls.support_offload_to_disk:
-                quantize_config.offload_to_disk = False
-                log.warn(f"{cls} doesn't support offload_to_disk, set quantize_config.offload_to_disk to False.")
 
             if quantize_config.offload_to_disk:
                 shell_config = copy.deepcopy(config)
@@ -3412,8 +3387,6 @@ def ModelLoader(cls):
         ):
             cpu_offload = True
 
-        # Keep string inputs compatible while allowing canonical method-prefixed names.
-        backend = normalize_backend(backend)
         if requested_device_map is None:
             # Preserve explicit sequences; normalization reduces a singleton
             # sequence to a scalar, which would broaden the layer-wise map.
@@ -3558,9 +3531,6 @@ def ModelLoader(cls):
             **cached_file_kwargs,
             **hf_gguf_load_kwargs,
         )
-
-        if cls.require_dtype:
-            dtype = cls.require_dtype
 
         if backend == BACKEND.SGLANG:
             # SGLang accepts string dtype names, but the generic loader's
@@ -3807,15 +3777,6 @@ def ModelLoader(cls):
             else:
                 backend = BACKEND.MARLIN
 
-        # marlin_compatible = False if backend == BACKEND.IPEX else _validate_marlin_device_support()
-        # check for marlin compat for cuda device only
-        # if backend != BACKEND.MARLIN and device == DEVICE.CUDA:
-        #     unsupported = _validate_marlin_compatibility(qcfg)
-        #     if unsupported is None and marlin_compatible:
-        #         logger.info(
-        #             "Hint: Model is compatible with the Marlin kernel. Use the canonical Marlin BACKEND enum."
-        #         )
-
         if format_code == FORMAT.BITBLAS:
             # CUDA requires BitBLAS; MLX transcodes the portable AWQ/GPTQ
             # checkpoint tensors without importing the CUDA runtime.
@@ -3871,7 +3832,6 @@ def ModelLoader(cls):
         with suspend_hf_weight_init():
             _call_before_model_load(
                 cls,
-                trust_remote_code=trust_remote_code,
                 model_local_path=checkpoint_dir,
                 load_quantized_model=True,
             )
@@ -3885,7 +3845,7 @@ def ModelLoader(cls):
                 elif is_flash_attn_2_available():
                     args = {ATTN_IMPLEMENTATION: "flash_attention_2"}
                     log.info("Loader: Auto enabling flash attention2")
-            set_dtype_compat(args, dtype)
+            args["dtype"] = dtype
 
             try:
                 # ``from_config`` opens transformers' ``local_torch_dtype``
@@ -4112,9 +4072,7 @@ def ModelLoader(cls):
         # inside `load_checkpoint_in_model_then_tie_weights` would otherwise
         # reject the sibling branch before `after_model_load` can fix it
         # (#5514).
-        after_make_quant = getattr(cls, "after_make_quant", None)
-        if callable(after_make_quant):
-            model = after_make_quant(model)
+        model = cls.after_make_quant(model)
 
         validate_checkpoint_qweights(
             model,

@@ -24,9 +24,7 @@ import types
 import pytest
 import torch
 from safetensors.torch import load_file, save_file
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
@@ -37,6 +35,7 @@ from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.quantization.awq.utils.packing_utils import pack_awq
 from gptqmodel.utils.gemv import calculate_zeros_width
 from gptqmodel.utils.model import convert_gptq_v2_to_v1_format
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 HIDDEN = 32
@@ -49,14 +48,9 @@ GEMV_FAST_GROUP = 128
 
 
 def _save_tokenizer(directory):
-    PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(
-            WordLevel({"[UNK]": 0, "[BOS]": 1, "[EOS]": 2}, unk_token="[UNK]")
-        ),
-        unk_token="[UNK]",
-        bos_token="[BOS]",
-        eos_token="[EOS]",
-    ).save_pretrained(directory)
+    # #6386 rejects a tokenizer that cannot encode text; a three-token
+    # `WordLevel` vocabulary is all-special and therefore unusable.
+    write_tiny_tokenizer(directory, vocab_size=VOCAB)
 
 
 def _tiny_llama(seed=0):

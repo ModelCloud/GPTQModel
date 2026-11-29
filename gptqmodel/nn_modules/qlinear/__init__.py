@@ -2020,18 +2020,26 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
                         f"planar {self.bits}-bit requires `{dim_name}` divisible by 32, got {dim_name}={dim}."
                     )
 
-        if (
-            getattr(self, "_HF_LEGACY_QZEROS", False)
-            and not bool(getattr(self, "_HF_CHECKPOINT_SYM", True))
-            and self.out_features % 32 != 0
-        ):
-            raise ValueError(
-                f"{self.__class__.__name__}: the checkpoint uses the legacy pre-#2983 GPTQ "
-                f"qzeros layout (out_features={self.out_features} is not 32-aligned). "
-                "Asymmetric (sym=False) checkpoints never stored the truncated tail zero "
-                "points, so they cannot be recovered. Re-quantize with a current GPT-QModel "
-                "release, or load a sym=True checkpoint."
-            )
+        if getattr(self, "_HF_LEGACY_QZEROS", False):
+            if self.out_features % 32 == 0:
+                # The pre-#2983 writer only dropped the partial 32-wide tail,
+                # so a 32-aligned projection's ``qzeros`` has exactly the
+                # current width. Deferring it hides the buffer from the core
+                # loader and leaves it on the meta device until
+                # ``hf_gptqmodel_post_init``, which Optimum runs *after*
+                # ``accelerate.dispatch_model``: a mixed GPU/CPU map then
+                # raises "qzeros is on the meta device" (#6396). Keep the
+                # checkpoint tensor instead; only a real floor-width mismatch
+                # needs the deferral.
+                self._HF_DEFER_SYM_QZEROS = False
+            elif not bool(getattr(self, "_HF_CHECKPOINT_SYM", True)):
+                raise ValueError(
+                    f"{self.__class__.__name__}: the checkpoint uses the legacy pre-#2983 GPTQ "
+                    f"qzeros layout (out_features={self.out_features} is not 32-aligned). "
+                    "Asymmetric (sym=False) checkpoints never stored the truncated tail zero "
+                    "points, so they cannot be recovered. Re-quantize with a current GPT-QModel "
+                    "release, or load a sym=True checkpoint."
+                )
 
         # GPTQ v1/v2 conversions only apply to GPTQ-style qzero storage.
         self._qzeros_format = 1

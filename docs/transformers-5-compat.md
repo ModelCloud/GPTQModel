@@ -635,7 +635,7 @@ flowchart LR
 ## Native Kimi-Linear dispatch
 
 `MODEL_MAP["kimi_linear"]` still names `KimiLinearQModel`, which describes the
-AttnRes/K3 `block_sparse_moe` checkpoint and requires the bounded K3 runner.
+AttnRes/K3 `block_sparse_moe` checkpoint, which the ordinary looper rejects.
 Native Transformers 5.22 `KimiLinearForCausalLM` has no AttnRes state and uses
 `self_attn` plus `mlp.experts`/`mlp.shared_experts`. `check_and_get_model_definition`
 now dispatches on config fields.
@@ -644,7 +644,7 @@ now dispatches on config fields.
 flowchart TD
     A["config.model_type == kimi_linear"] --> B{"use_attn_residuals or attn_res_block_size"}
     B -->|"yes"| C["KimiLinearQModel"]
-    C --> D["bounded KimiK3Source runner"]
+    C --> D["quantize() fails closed"]
     B -->|"no"| E["KimiLinearNativeQModel"]
     E --> F["generic Defuser experts pass"]
     F --> G["ordinary GPTQ looper"]
