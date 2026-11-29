@@ -189,6 +189,8 @@ def test_hf_public_apis_accept_legacy_method_qualified_backend_strings(monkeypat
             quant_method=METHOD.GPTQ,
             backend=gptq_legacy,
             pack=False,
+            in_features=128,
+            out_features=128,
         )
         awq_cls = hf_select_quant_linear_v2(
             bits=4,
@@ -199,6 +201,8 @@ def test_hf_public_apis_accept_legacy_method_qualified_backend_strings(monkeypat
             quant_method=METHOD.AWQ,
             backend=awq_legacy,
             pack=False,
+            in_features=128,
+            out_features=128,
         )
 
         assert gptq_cls is gptq_kernel
@@ -222,10 +226,10 @@ def test_hf_bridge_forwards_in_features_to_kernel_validation(monkeypatch, bridge
 
     Transformers/Optimum select one kernel class before they build any layer, so
     the caller has to pass the width it is about to construct. Without it,
-    selection is shape-blind: Marlin has the highest AUTO rank and its
-    constructor rejects a width that is not a multiple of ``group_size``
-    (SmolLM2 hidden 576 with ``group_size=128``). With it, Marlin is skipped for
-    the partial-group layers and kept for the divisible ones.
+    the bridge cannot prove Marlin's ``in_features % group_size == 0`` contract
+    (SmolLM2 hidden 576 with ``group_size=128``) and refuses the selection
+    instead of returning a class whose constructor will raise. With it, Marlin
+    is skipped for the partial-group layers and kept for the divisible ones.
     """
 
     from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
@@ -283,9 +287,10 @@ def test_hf_bridge_forwards_in_features_to_kernel_validation(monkeypatch, bridge
             **extra,
         )
 
-    # Shape-blind selection keeps the old answer, and that answer cannot build
-    # a partial group.
-    assert select() is MarlinLinear
+    # Shape-blind selection is refused: the bridge cannot validate Marlin's
+    # partial-group contract without the width, and its constructor would raise.
+    with pytest.raises(ValueError, match="in_features"):
+        select()
     assert select(in_features=896) is MarlinLinear
     assert select(in_features=576) is not MarlinLinear
     assert 896 in validated_widths
@@ -315,6 +320,8 @@ def test_hf_select_quant_linear_v2_llm_awq_format_is_case_insensitive(format_val
         pack=False,
         device_map={"": "cpu"},
         backend="awq_torch",
+        in_features=128,
+        out_features=128,
     )
 
     assert kernel is LLMAwqTorchLinear

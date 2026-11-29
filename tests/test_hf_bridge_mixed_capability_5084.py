@@ -141,5 +141,6 @@ def test_keyword_map_without_a_visible_accelerator_selects_a_cpu_kernel(monkeypa
         sym=True,
         checkpoint_format="gptq",
         device_map="auto",
+        in_features=128,
     )
     assert DEVICE.CPU in kernel.SUPPORTS_DEVICES

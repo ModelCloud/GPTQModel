@@ -77,6 +77,10 @@ kernel_cls = hf_select_quant_linear_v2(
     quant_method="gptq",
     backend="auto",
     device_map="cpu",
+    # The bridge refuses a grouped kernel whose partial-group contract cannot
+    # be checked without the layer shape; pass the layer being packed.
+    in_features=linear.in_features,
+    out_features=linear.out_features,
 )
 module = kernel_cls(
     bits=4,

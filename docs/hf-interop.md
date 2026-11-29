@@ -241,31 +241,58 @@ accepts `in_features` (and `out_features`) and forwards them to
 `BaseQuantLinear.validate`, which is the same check `GPTQModel.load` applies per
 module.
 
+`PackedGroupedQuantLinear.validate` checks `in_features % group_size == 0`
+unless the kernel pads a partial group, but it can only run that check when a
+width is supplied. A shape-blind bridge call therefore cannot prove that the
+class it returns can build every layer it replaces. `MarlinLinear` has the
+highest AUTO rank, so the old path returned it even for SmolLM2 (hidden 576,
+`group_size=128`), and its constructor raised during layer replacement
+(#6149). The bridge now refuses that selection instead of guessing.
+
 Upstream quantizers already know the shape at replacement time: Optimum's
 `_replace_by_quant_layers` reads `layer.in_features` to build the layer, then
-constructs the class it selected earlier. Without `in_features`, selection is
-shape-blind: `MarlinLinear` has the highest AUTO rank and its constructor rejects
-any `in_features` that is not a multiple of `group_size`, so a model such as
-SmolLM2 (hidden 576, `group_size=128`) fails during layer replacement (#6149).
-Passing `in_features` makes AUTO skip Marlin for those layers and keep it for
-the divisible ones.
+constructs the class it selected earlier. They do not pass it yet, so that
+remains an upstream gap; `GPTQModel.load` is unaffected because it validates
+each module shape directly.
+
+Before (#6149):
 
 ```mermaid
 flowchart TD
-    A["caller knows layer.in_features"] --> B{"in_features passed to hf_select_quant_linear*?"}
-    B -->|"no"| C["shape-blind: highest AUTO rank wins (MarlinLinear)"]
-    C --> D["MarlinLinear.__init__ rejects a partial group"]
-    B -->|"yes"| E["validate_quant_linear(in_features=...)"]
-    E --> F{"in_features % group_size == 0?"}
-    F -->|"yes"| G["MarlinLinear eligible"]
-    F -->|"no"| H["skip Marlin; TritonV2Linear / TorchLinear"]
+    A["hf_select_quant_linear* without in_features"] --> B["shape-blind AUTO rank"]
+    B --> C["MarlinLinear returned"]
+    C --> D["MarlinLinear.__init__ rejects in_features=576, group_size=128"]
+    style D fill:#f8d7da,stroke:#b02a37
 ```
 
-| Situation | Behaviour |
-| --- | --- |
-| Bridge called without `in_features` | Shape-blind selection; Marlin may be returned for a partial-group width and its constructor raises |
-| Bridge called with a divisible `in_features` | Marlin (or the highest-ranked eligible kernel) is returned |
-| Bridge called with a partial-group `in_features` | Marlin is skipped; a kernel that accepts the width is returned |
+After:
+
+```mermaid
+flowchart TD
+    A["hf_select_quant_linear*"] --> B{"in_features supplied?"}
+    B -->|"yes"| C["validate_quant_linear(in_features=...)"]
+    C --> D{"in_features % group_size == 0?"}
+    D -->|"yes"| E["MarlinLinear eligible"]
+    D -->|"no"| F["skip Marlin; TritonV2Linear / TorchLinear"]
+    B -->|"no"| G{"selected kernel is grouped, non-auto-padding, group_size != -1?"}
+    G -->|"yes"| H["ValueError naming in_features / out_features and the upstream caller"]
+    G -->|"no"| I["return the shape-safe kernel (auto-padding, or group_size=-1)"]
+    style H fill:#f8d7da,stroke:#b02a37
+    style I fill:#d9f2d9,stroke:#2e7d32
+```
+
+| Situation | Before | After |
+| --- | --- | --- |
+| No `in_features`, AUTO selects `MarlinLinear` (`group_size != -1`) | Marlin returned; constructor raises for a partial group | `ValueError` names the missing `in_features`/`out_features`, `MarlinLinear`, the group size and the upstream caller |
+| No `in_features`, AUTO selects an auto-padding kernel (e.g. `TritonV2Linear`) | Kernel returned | Unchanged; the kernel pads a partial group |
+| No `in_features`, `group_size=-1` | Marlin returned | Unchanged; per-channel encoding has no partial-group contract |
+| Divisible `in_features` | Marlin (or the highest-ranked eligible kernel) | Unchanged |
+| Partial-group `in_features` | Marlin skipped; `TritonV2Linear` / `TorchLinear` returned | Unchanged |
+
+The refusal is scoped to the bridge: internal `select_quant_linear` callers
+that pass per-module shapes (the `GPTQModel.load` path) keep their existing
+validation. `hf_check_packing_feasibility` remains a non-raising probe and
+keeps its shape-blind `bool(candidates)` contract when no width is supplied.
 
 ## Failure contract
 
@@ -277,7 +304,7 @@ flowchart TD
 | AWQ `qzeros` or `scales` shape differs from the built module | `GPTQModel.load` rejects the mismatch for grouped and per-channel checkpoints |
 | Native save of a source with `auto_map` | `auto_map` removed; config loads natively |
 | Keyword `max_memory` budget on a mixed-capability host | Kernel selection is not refused before the budget applies |
-| Partial-group width (`in_features % group_size != 0`) and the bridge called without `in_features` | Shape-blind selection may return `MarlinLinear`; its constructor raises during layer replacement |
+| Bridge called without `in_features` and the selected kernel needs a width to prove `in_features % group_size == 0` | `ValueError` naming `in_features`/`out_features`; the caller must pass the layer shape or use `GPTQModel.load` |
 
 ## Tests
 
@@ -293,3 +320,4 @@ flowchart TD
 | `tests/test_awq_native_shape_guard_5345.py` | Valid grouped and per-channel buffers load, and a shape mismatch in either buffer raises |
 | `tests/test_hf_bridge_mixed_capability_5084.py` | A keyword map is not validated before `max_memory`; an explicit mixed map is |
 | `tests/test_hf_packing_api.py::test_hf_bridge_forwards_in_features_to_kernel_validation` | `in_features` reaches kernel validation; Marlin is skipped for a partial group and kept for a divisible width |
+| `tests/test_hf_bridge_missing_shape_6149.py` | Without `in_features`, an unvalidatable Marlin selection raises an actionable `ValueError`; a supplied width and `group_size=-1` keep their previous selection |
