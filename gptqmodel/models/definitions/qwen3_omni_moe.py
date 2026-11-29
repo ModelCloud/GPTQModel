@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-import os
 from typing import Dict, Optional
 
 import torch
@@ -160,10 +159,8 @@ class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, T
         )
 
     def pre_quantize_generate_hook_start(self):
-        spk_path = os.path.join(self.model_local_path, "spk_dict.pt")
-        if os.path.isfile(spk_path):
-            self.model.load_speakers(spk_path)
-
+        # Qwen3-Omni has no speaker table; ``load_speakers`` only exists on the
+        # Qwen2.5-Omni shell, so a checkpoint-local ``spk_dict.pt`` is ignored.
         text_model = thinker_text_model(self.model)
         mm_model = thinker_multimodal_model(self.model)
         self.shell_module_materialize(text_model.embed_tokens, self.quantize_config.device)
