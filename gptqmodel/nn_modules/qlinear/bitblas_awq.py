@@ -46,6 +46,7 @@ class AWQBitBlasKernel(BitblasBaseQuantLinear):
     SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
 
     QUANT_TYPE = "awq_bitblas"
+    PACK_ARGS = ("scales", "zeros", "g_idx")
 
     # bitblas is not installed here. The inherited BitBLAS forward reads
     # `data_ptr()` on the host (so no CUDA-graph capture) and dispatches a

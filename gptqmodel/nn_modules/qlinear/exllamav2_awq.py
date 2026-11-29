@@ -64,6 +64,7 @@ class AwqExllamaV2Linear(AWQuantLinear):
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "awq_exllamav2"
+    POST_INIT_SCRATCH_SPACE = True
 
     @classmethod
     def auto_select_priority(cls, fmt, dtype=None):

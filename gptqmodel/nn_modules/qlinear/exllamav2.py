@@ -164,6 +164,7 @@ class ExllamaV2Linear(GPTQQuantLinear):
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "exllamav2"
+    POST_INIT_SCRATCH_SPACE = True
 
     """Linear layer implementation with per-group 4-bit quantization of the weights"""
 
