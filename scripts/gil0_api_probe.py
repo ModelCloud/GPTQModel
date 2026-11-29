@@ -644,7 +644,10 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                     * scales.index_select(0, selected))
 
         if not hasattr(embedding_row_thread, "device"):
-            embedding_row_thread.device = embedding_row_next_device[0] % 2
+            # Clamp to the GPUs that exist. A host with one GPU used to be
+            # handed `cuda:1` on the second probe, which reported
+            # "invalid device ordinal" as an ERROR even though the API is fine.
+            embedding_row_thread.device = embedding_row_next_device[0] % max(1, _gpu_count())
             embedding_row_next_device[0] += 1
         device = embedding_row_thread.device
         torch.cuda.set_device(device)
@@ -1249,6 +1252,15 @@ def _no_grad_result(torch: Any, context: Callable[[], Any]) -> bool:
     return not out.requires_grad
 
 
+# Probes that touch CUDA unconditionally, whatever their arguments. On a
+# CPU-only host they must SKIP: the ledger records thread-safety of an API, not
+# whether the machine has a GPU, and an ERROR row there reads as a real
+# regression (#6319).
+_REQUIRES_GPU_PROBES = frozenset({
+    "Tensor.index_select row gather",
+})
+
+
 def _requires_two_gpus(name: str) -> bool:
     return (".comm." in name or "cuda:0 -> cuda:1" in name
             or name.endswith("can_device_access_peer") or name.startswith("gptqmodel_nf12.")
@@ -1274,6 +1286,9 @@ def run_child(name: str) -> int:
     fn = probes[name]
     if _requires_two_gpus(name) and _gpu_count() < 2:
         print(json.dumps({"status": "SKIP", "detail": "needs >= 2 GPUs"}))
+        return 0
+    if name in _REQUIRES_GPU_PROBES and _gpu_count() < 1:
+        print(json.dumps({"status": "SKIP", "detail": "needs >= 1 GPU"}))
         return 0
     if name.startswith("gptqmodel_nf12.") and torch.version.hip is not None:
         print(json.dumps({"status": "SKIP", "detail": "native NF12 operator is NVIDIA-only"}))
