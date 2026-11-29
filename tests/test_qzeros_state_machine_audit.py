@@ -104,6 +104,11 @@ def _legacy_module_or_skip(cls, *, bits, sym, out_features):
         return _legacy_module(cls, bits=bits, sym=sym, out_features=out_features)
     except NotImplementedError as exc:
         pytest.skip(f"{cls.__name__} does not support out_features={out_features}: {exc}")
+    # ``pytest.skip`` raises, so this is unreachable. It is spelled out because
+    # a bare call at the end of the function reads as an implicit ``return
+    # None`` to static analysis, which then flags the function as mixing
+    # explicit and implicit returns.
+    return None
 
 
 def _shrink_to_floor_width(module):
