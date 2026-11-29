@@ -214,15 +214,35 @@ def _store_flags(model):
     return [layer.self_attn.store_full_length_kv for layer in model.model.layers]
 
 
+def _text_model_def(model):
+    model_def = object.__new__(Gemma4TextQModel)
+    nn.Module.__init__(model_def)
+    model_def.model = model
+    return model_def
+
+
 def test_gemma4_without_kv_shared_tail_never_stores_full_length_kv():
     # Cached replay keeps one captured shared_kv_states dict per calibration
     # batch; a stored full-length K/V there OOMed gemma-4-31B-it calibration.
-    # Transformers 5.23 only stores K/V when a KV-shared tail exists.
+    # The flag is derived from `kv_sharing_modes`: Transformers 5.23 returns all
+    # None without a shared tail, while 5.22 still flags the last layer of each
+    # attention type. Assert the product behaviour for both shapes instead of
+    # pinning the installed Transformers version.
     model = _tiny_gemma4_causal_lm(num_kv_shared_layers=0)
     input_ids = torch.randint(0, model.config.vocab_size, (1, 6))
 
-    assert _store_flags(model) == [False, False, False, False]
+    assert model.config.kv_sharing_modes == [None, None, None, None]
     assert not any(layer.self_attn.is_kv_shared_layer for layer in model.model.layers)
+
+    # Explicitly construct the Transformers 5.22 precondition: without a
+    # KV-shared tail it still stores on the last sliding and full layer.
+    model.model.layers[2].self_attn.store_full_length_kv = True
+    model.model.layers[3].self_attn.store_full_length_kv = True
+    assert _store_flags(model) == [False, False, True, True]
+
+    _text_model_def(model).pre_quantize_generate_hook_start()
+
+    assert _store_flags(model) == [False, False, False, False]
 
     captured = {}
     with torch.no_grad():
@@ -236,8 +256,13 @@ def test_gemma4_kv_shared_variants_store_producer_kv():
     # Layers 2-3 read the K/V stored by layers 0-1, so the store must stay enabled.
     model = _tiny_gemma4_causal_lm(num_kv_shared_layers=2)
 
+    assert model.config.kv_sharing_modes == ["store", "store", "reuse", "reuse"]
     assert _store_flags(model) == [True, True, False, False]
     assert [layer.self_attn.is_kv_shared_layer for layer in model.model.layers] == [False, False, True, True]
+
+    _text_model_def(model).pre_quantize_generate_hook_start()
+
+    assert _store_flags(model) == [True, True, False, False]
 
 
 def _tiny_gemma4_conditional_generation():

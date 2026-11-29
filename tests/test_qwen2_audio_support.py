@@ -30,6 +30,9 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions import qwen2_audio as qwen2_audio_definition
 from gptqmodel.models.definitions.qwen2_audio import Qwen2AudioGPTQ
+from gptqmodel.models.ports.native.qwen2_audio.modeling_qwen2_audio import (
+    Qwen2AudioForConditionalGeneration as NativeQwen2AudioForConditionalGeneration,
+)
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 
 
@@ -357,6 +360,11 @@ def test_tiny_qwen2_audio_gptq_quantization_smoke(tmp_path):
 
     quantized = GPTQModel.load(str(quantized_dir), backend=BACKEND.TORCH, device="cpu")
     modules = dict(quantized.model.named_modules())
+
+    # The definition loads the vendored 5.23 port. Transformers' own class goes
+    # through `masking_utils._ignore_bidirectional_mask_sdpa`, whose `.all()`
+    # calls `.item()` on the meta tensor the loader constructs the model on.
+    assert isinstance(quantized.model, NativeQwen2AudioForConditionalGeneration)
 
     # `tokenizer.save_pretrained` must not clobber the processor-level chat template.
     saved_template = (quantized_dir / "chat_template.jinja").read_text(encoding="utf-8")
