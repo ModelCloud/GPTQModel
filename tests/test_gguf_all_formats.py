@@ -1670,21 +1670,21 @@ def test_gguf_kernel_independent_packed_oracle(alias, dtype, path, monkeypatch):
         # The K-quant dequantizers keep one 2-8 byte `uint8` shift table per
         # distinct shift tuple and device, allocated once per module lifetime
         # so a CUDA-graph capture never rebuilds a pageable H2D copy (#5014).
-        # Those constants are not the weight, so they are checked separately
-        # instead of being allowed through the storage assertion below.
-        shift_tables = [
-            table
-            for tables in module._u8_shift_tables.values()
+        # Those constants are derived from the packed codes, not checkpoint
+        # tensors: they must stay out of the module's persistent state, and
+        # the walk below skips them by identity so every other tensor is still
+        # required to be the packed `qweight`.
+        shift_tables = {
+            id(table): table
+            for tables in getattr(module, "_u8_shift_tables", {}).values()
             for table in tables.values()
-        ]
-        for table in shift_tables:
+        }
+        for table in shift_tables.values():
             assert table.dtype == torch.uint8
             assert table.numel() <= 8
-        pending = [
-            value
-            for name, value in vars(module).items()
-            if name != "_u8_shift_tables"
-        ]
+            assert all(table is not buffer for buffer in module._buffers.values())
+        assert all("_u8_shift_tables" not in key for key in module.state_dict())
+        pending = list(vars(module).values())
         while pending:
             item = pending.pop()
             if isinstance(item, dict):
@@ -1692,7 +1692,7 @@ def test_gguf_kernel_independent_packed_oracle(alias, dtype, path, monkeypatch):
             elif isinstance(item, (tuple, list)):
                 pending.extend(item)
             elif isinstance(item, (torch.Tensor, np.ndarray)):
-                assert item is module.qweight
+                assert item is module.qweight or id(item) in shift_tables
 
 
 def test_native_bridge_initialized_once_across_threads(monkeypatch):

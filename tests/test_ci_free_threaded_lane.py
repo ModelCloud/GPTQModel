@@ -114,6 +114,35 @@ def _free_threaded_build() -> bool:
     return sysconfig.get_config_var("Py_GIL_DISABLED") == 1
 
 
+def _pinned_ci_torch_build() -> bool:
+    """True only for the exact CUDA 13.2 torch build the gate asserts.
+
+    ``ci_assert_free_threaded.py`` pins the wheel in
+    ``.github/ci/torch-cu132.txt``, but this file also runs in a free-threaded
+    ROCm (or newer CUDA) environment where that pin does not describe the
+    installed build. The gate test must skip there instead of failing on a
+    version check that only belongs to the CUDA lane (#5113 item 10).
+
+    ``torch`` is imported lazily because this module is also collected by the
+    ``contracts`` job, which installs only ``pytest``/``pyyaml``; a top-level
+    import would turn that collection into a ``ModuleNotFoundError``. Without
+    torch the pinned build cannot be present, so the answer is ``False``.
+    """
+
+    try:
+        import torch
+    except ImportError:
+        return False
+
+    constraint = REPO_ROOT / ".github/ci/torch-cu132.txt"
+    expected = next(
+        line.removeprefix("torch==")
+        for line in constraint.read_text(encoding="utf-8").splitlines()
+        if line.startswith("torch==")
+    )
+    return torch.__version__ == expected and torch.version.cuda == "13.2"
+
+
 def _run_gate(gil, *args):
     env = dict(os.environ)
     env["PYTHON_GIL"] = gil
@@ -152,8 +181,12 @@ def test_gate_verifies_gil0_without_importing_the_model_stack():
 
 
 @pytest.mark.skipif(
-    not (_free_threaded_build() and sys.version_info[:3] == (3, 14, 10)),
-    reason="requires the pinned free-threaded CI interpreter",
+    not (
+        _free_threaded_build()
+        and sys.version_info[:3] == (3, 14, 10)
+        and _pinned_ci_torch_build()
+    ),
+    reason="requires the pinned free-threaded CI interpreter and CUDA 13.2 torch build",
 )
 def test_gate_passes_with_gil0():
     result = _run_gate("0")

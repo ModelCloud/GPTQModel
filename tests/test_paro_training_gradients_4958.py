@@ -32,6 +32,7 @@ from gptqmodel.utils.paro import (
     apply_paro_rotation_reference,
     build_identity_rotation_buffers,
 )
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 BITS = 4
@@ -309,8 +310,11 @@ def test_autograd_rotation_forward_is_bitwise_identical_to_the_fused_kernel():
 
 def test_cuda_awq_gemm_is_reserved_for_inference():
     """The native AWQ GEMM has no autograd; inference must keep it."""
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA is required for the native AWQ GEMM")
+    # The native AWQ GEMM is an NVIDIA CUDA kernel; HIP reports
+    # `cuda.is_available()` but `_forward_cuda_awq_kernel` returns None there
+    # (#5113 item 17).
+    if not requires_nvidia_cuda():
+        pytest.skip("the native AWQ GEMM requires an NVIDIA CUDA build")
 
     module = _make_paro_module(ParoLinear, "cuda", torch.float16)
     x_flat = torch.randn(ROWS * SEQ, IN_FEATURES, device="cuda", dtype=torch.float16)
