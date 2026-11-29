@@ -24,13 +24,20 @@ import tempfile
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 import torch
 
 from ..utils.logger import setup_logger
-from .arch import ArchSpec, head_dim, resolve_spec
+from .arch import (
+    DERIVED_BUFFER_SUFFIXES,
+    ArchSpec,
+    TargetGraph,
+    dense_decoder_shape,
+    head_dim,
+    resolve_spec,
+)
 from .config import GGUFPackageConfig, PackageConfig
 from .errors import (
     CheckpointFormatError,
@@ -57,26 +64,6 @@ MODEL_TYPE_TO_ARCH = {
     "qwen3": "qwen3",
     "llama": "llama",
 }
-
-#: Tensors llama.cpp may emit that carry no weights a GGUF file can store.
-_SKIPPED_TENSOR_SUFFIXES = (
-    ".rotary_emb.inv_freq",
-    ".attention.masked_bias",
-    ".attention.bias",
-)
-
-#: Leaves every dense-decoder block must provide.
-_REQUIRED_BLOCK_LEAVES = (
-    "attn_norm.weight",
-    "attn_q.weight",
-    "attn_k.weight",
-    "attn_v.weight",
-    "attn_output.weight",
-    "ffn_norm.weight",
-    "ffn_gate.weight",
-    "ffn_up.weight",
-    "ffn_down.weight",
-)
 
 _MOE_CONFIG_KEYS = (
     "num_experts",
@@ -144,6 +131,15 @@ class _PlannedTensor:
     storage_shape: Tuple[int, ...] = ()
     permutation: Optional[np.ndarray] = None
     generated: Optional[np.ndarray] = None
+
+
+@dataclass(frozen=True)
+class _Plan:
+    """The validated target-graph plan the writer executes."""
+
+    tensors: Tuple[_PlannedTensor, ...]
+    skipped: Tuple[str, ...]
+    graph: Optional[TargetGraph]
 
 
 class _ShardReader:
@@ -224,18 +220,19 @@ def _package_gguf(config: GGUFPackageConfig) -> Path:
     with _ShardReader.open(model_dir) as reader:
         _refuse_moe(model_config, reader.weight_map, arch)
         n_blocks = _require_int(model_config, "num_hidden_layers")
-        spec.validate_layout(model_config, n_blocks)
+        graph = spec.target_graph(model_config, n_blocks) if spec.verified else None
         tensor_map = gguf.get_tensor_name_map(_arch_enum(gguf, arch), n_blocks)
         tokenizer = _load_tokenizer(config, model_dir)
-        tokenizer_meta = _build_tokenizer_metadata(config, tokenizer, model_config, spec)
+        vocab_size = graph.dims.vocab_size if graph is not None else _require_int(model_config, "vocab_size")
+        tokenizer_meta = _build_tokenizer_metadata(config, tokenizer, vocab_size, spec)
         plan = _plan_tensors(
             reader=reader,
             tensor_map=tensor_map,
             quantize_config=quantize_config,
             spec=spec,
+            graph=graph,
             model_config=model_config,
             config=config,
-            n_blocks=n_blocks,
         )
         out = _resolve_output(config)
         _write_gguf(
@@ -253,7 +250,12 @@ def _package_gguf(config: GGUFPackageConfig) -> Path:
             file_type=_file_type(gguf, quantize_config, config.file_type),
             generation_config=_load_generation_config(model_dir, model_config),
         )
-    log.info("package: wrote %s (%d tensors)", out, len(plan))
+    log.info(
+        "package: wrote %s (%d tensors, %d derived buffers skipped)",
+        out,
+        len(plan.tensors),
+        len(plan.skipped),
+    )
     return Path(out)
 
 
@@ -448,7 +450,7 @@ def _load_tokenizer(config: GGUFPackageConfig, model_dir: str) -> Any:
 def _build_tokenizer_metadata(
     config: GGUFPackageConfig,
     tokenizer: Any,
-    model_config: Mapping[str, Any],
+    vocab_size: int,
     spec: ArchSpec,
 ) -> TokenizerMetadata:
     kind = tokenizer_kind(tokenizer)
@@ -463,14 +465,10 @@ def _build_tokenizer_metadata(
         )
     return build_tokenizer_metadata(
         tokenizer,
-        vocab_size=_require_int(model_config, "vocab_size"),
+        vocab_size=vocab_size,
         tokenizer_pre=pre,
         chat_template=config.chat_template or None,
     )
-
-
-def _is_skipped_tensor(name: str) -> bool:
-    return ("." + name).endswith(_SKIPPED_TENSOR_SUFFIXES)
 
 
 def _map_name(tensor_map: Any, hf_name: str) -> Optional[str]:
@@ -483,8 +481,17 @@ def _module_alias(quantize_config: Any, module: str) -> str:
     return clone_weight_only_config_for_module(quantize_config, module).runtime_bits.to_string()
 
 
-def _check_shape(gguf_name: str, shape: Tuple[int, ...], spec: ArchSpec, model_config: Mapping[str, Any]) -> None:
-    expected = spec.expected_shape(gguf_name, model_config)
+def _check_shape(
+    gguf_name: str,
+    shape: Tuple[int, ...],
+    graph: Optional[TargetGraph],
+    spec: ArchSpec,
+    model_config: Mapping[str, Any],
+) -> None:
+    if graph is not None:
+        graph.check(gguf_name, shape)
+        return
+    expected = dense_decoder_shape(gguf_name, model_config)
     if expected is None:
         return
     if tuple(int(value) for value in expected) == tuple(int(value) for value in shape):
@@ -511,17 +518,19 @@ def _plan_tensors(
     tensor_map: Any,
     quantize_config: Any,
     spec: ArchSpec,
+    graph: Optional[TargetGraph],
     model_config: Mapping[str, Any],
     config: GGUFPackageConfig,
-    n_blocks: int,
-) -> List[_PlannedTensor]:
+) -> _Plan:
     from ..nn_modules.qlinear.gguf import _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE, _GGUF_TYPE_INFO
 
     source_names = list(reader.weight_map)
     quantized_modules = {name[: -len(".qweight")] for name in source_names if name.endswith(".qweight")}
+    derived_buffers = graph.derived_buffers if graph is not None else DERIVED_BUFFER_SUFFIXES
 
     planned: List[_PlannedTensor] = []
     unmapped: List[str] = []
+    skipped: List[str] = []
     seen: Dict[str, str] = {}
 
     def record(tensor: _PlannedTensor, source: str) -> None:
@@ -532,7 +541,8 @@ def _plan_tensors(
         planned.append(tensor)
 
     for name in source_names:
-        if _is_skipped_tensor(name):
+        if ("." + name).endswith(derived_buffers):
+            skipped.append(name)
             continue
 
         if name.endswith(".qweight"):
@@ -569,7 +579,7 @@ def _plan_tensors(
                     f"{qtype} block size {info['type_size']}."
                 )
             logical = (storage_shape[0], storage_shape[1] // info["type_size"] * info["block_size"])
-            _check_shape(gguf_name, logical, spec, model_config)
+            _check_shape(gguf_name, logical, graph, spec, model_config)
             record(
                 _PlannedTensor(
                     name=gguf_name,
@@ -598,7 +608,7 @@ def _plan_tensors(
             continue
         slice_ = reader.slice(name)
         shape = tuple(int(value) for value in slice_.get_shape())
-        _check_shape(gguf_name, shape, spec, model_config)
+        _check_shape(gguf_name, shape, graph, spec, model_config)
         record(
             _PlannedTensor(
                 name=gguf_name,
@@ -612,12 +622,15 @@ def _plan_tensors(
         )
 
     for gguf_name, array in spec.extra_tensors(model_config).items():
+        shape = tuple(int(value) for value in array.shape)
+        if graph is not None:
+            graph.check(gguf_name, shape)
         record(
             _PlannedTensor(
                 name=gguf_name,
                 source=None,
                 kind="generated",
-                shape=tuple(int(value) for value in array.shape),
+                shape=shape,
                 generated=array,
             ),
             "<generated>",
@@ -629,35 +642,38 @@ def _plan_tensors(
             f"`{spec.arch}`: {sorted(unmapped)}. Refusing to drop weights silently."
         )
 
-    missing = _missing_required(planned, n_blocks, spec, model_config)
+    present = {tensor.name for tensor in planned}
+    if graph is not None:
+        if graph.requires_output_projection and "output.weight" not in present:
+            raise CheckpointFormatError(
+                "package(): `tie_word_embeddings` is false but the checkpoint has no `lm_head`; llama.cpp "
+                "would tie the output projection to the embedding and change the model."
+            )
+        missing = graph.missing(present)
+    else:
+        # The explicitly unverified path has no block contract; it still cannot
+        # drop the embeddings or the final norm.
+        if model_config.get("tie_word_embeddings", True) is False and "output.weight" not in present:
+            raise CheckpointFormatError(
+                "package(): `tie_word_embeddings` is false but the checkpoint has no `lm_head`; llama.cpp "
+                "would tie the output projection to the embedding and change the model."
+            )
+        missing = sorted({"token_embd.weight", "output_norm.weight"} - present)
     if missing:
         raise CheckpointFormatError(
             f"package(): the checkpoint is missing tensors a `{spec.arch}` GGUF file needs: {missing}."
         )
 
-    # The verified model configs default to untied embeddings.
-    if model_config.get("tie_word_embeddings", not spec.verified) is False and "output.weight" not in seen:
-        raise CheckpointFormatError(
-            "package(): `tie_word_embeddings` is false but the checkpoint has no `lm_head`; llama.cpp would "
-            "tie the output projection to the embedding and change the model."
+    # Every source tensor is emitted, transformed, generated, or an explicitly
+    # declared derived buffer. Anything else would have raised above.
+    accounted = {tensor.source for tensor in planned if tensor.source is not None} | set(skipped)
+    unaccounted = sorted(set(source_names) - accounted)
+    if unaccounted:
+        raise UnsupportedTensorError(
+            f"package(): the plan does not account for these checkpoint tensors: {unaccounted}."
         )
 
-    return sorted(planned, key=_plan_sort_key)
-
-
-def _missing_required(
-    planned: Sequence[_PlannedTensor],
-    n_blocks: int,
-    spec: ArchSpec,
-    model_config: Mapping[str, Any],
-) -> List[str]:
-    present = {tensor.name for tensor in planned}
-    required = {"token_embd.weight", "output_norm.weight"}
-    if spec.verified:
-        leaves = _REQUIRED_BLOCK_LEAVES + spec.required_leaves(model_config)
-        for block in range(n_blocks):
-            required.update(f"blk.{block}.{leaf}" for leaf in leaves)
-    return sorted(required - present)
+    return _Plan(tuple(sorted(planned, key=_plan_sort_key)), tuple(sorted(skipped)), graph)
 
 
 def _plan_sort_key(tensor: _PlannedTensor) -> Tuple[int, int, int, str]:
@@ -703,7 +719,7 @@ def _write_gguf(
     gguf: Any,
     reader: _ShardReader,
     out: str,
-    plan: Sequence[_PlannedTensor],
+    plan: _Plan,
     arch: str,
     model_config: Mapping[str, Any],
     spec: ArchSpec,
@@ -723,6 +739,7 @@ def _write_gguf(
         try:
             _add_metadata(
                 writer=writer,
+                graph=plan.graph,
                 model_config=model_config,
                 spec=spec,
                 tokenizer_meta=tokenizer_meta,
@@ -732,12 +749,12 @@ def _write_gguf(
                 file_type=file_type,
                 generation_config=generation_config,
             )
-            for tensor in plan:
+            for tensor in plan.tensors:
                 _add_tensor_info(writer, gguf, tensor)
             writer.write_header_to_file(path=temp_path)
             writer.write_kv_data_to_file()
             writer.write_ti_data_to_file()
-            for tensor in plan:
+            for tensor in plan.tensors:
                 writer.write_tensor_data(_materialize(reader, tensor))
             writer.close()
         except BaseException:
@@ -765,6 +782,7 @@ def _write_gguf(
 def _add_metadata(
     *,
     writer: Any,
+    graph: Optional[TargetGraph],
     model_config: Mapping[str, Any],
     spec: ArchSpec,
     tokenizer_meta: TokenizerMetadata,
@@ -781,22 +799,29 @@ def _add_metadata(
     writer.add_custom_alignment(config.alignment)
 
     writer.add_block_count(n_blocks)
-    _maybe_uint32(writer, "add_context_length", model_config.get("max_position_embeddings"))
-    writer.add_embedding_length(_require_int(model_config, "hidden_size"))
-    _maybe_uint32(writer, "add_feed_forward_length", model_config.get("intermediate_size"))
-    writer.add_head_count(_require_int(model_config, "num_attention_heads"))
-    _maybe_uint32(writer, "add_head_count_kv", model_config.get("num_key_value_heads"))
+    if graph is not None:
+        # The verified path writes the metadata resolved by the same target
+        # graph that declared every tensor shape.
+        for key, value in graph.metadata.items():
+            _add_scalar(writer, key, value)
+    else:
+        # The explicitly unverified path keeps the generic, config-only metadata.
+        _maybe_uint32(writer, "add_context_length", model_config.get("max_position_embeddings"))
+        writer.add_embedding_length(_require_int(model_config, "hidden_size"))
+        _maybe_uint32(writer, "add_feed_forward_length", model_config.get("intermediate_size"))
+        writer.add_head_count(_require_int(model_config, "num_attention_heads"))
+        _maybe_uint32(writer, "add_head_count_kv", model_config.get("num_key_value_heads"))
 
-    dim = head_dim(model_config)
-    writer.add_rope_dimension_count(dim)
-    writer.add_key_length(dim)
-    writer.add_value_length(dim)
-    _maybe_float32(writer, "add_layer_norm_rms_eps", model_config.get("rms_norm_eps"))
-    _maybe_float32(writer, "add_layer_norm_eps", model_config.get("layer_norm_eps"))
-    writer.add_vocab_size(_require_int(model_config, "vocab_size"))
+        dim = head_dim(model_config)
+        writer.add_rope_dimension_count(dim)
+        writer.add_key_length(dim)
+        writer.add_value_length(dim)
+        _maybe_float32(writer, "add_layer_norm_rms_eps", model_config.get("rms_norm_eps"))
+        _maybe_float32(writer, "add_layer_norm_eps", model_config.get("layer_norm_eps"))
+        writer.add_vocab_size(_require_int(model_config, "vocab_size"))
 
-    for key, value in spec.extra_metadata(model_config).items():
-        _add_scalar(writer, key, value)
+        for key, value in spec.extra_metadata(model_config).items():
+            _add_scalar(writer, key, value)
 
     writer.add_tokenizer_model(tokenizer_meta.model_kind)
     writer.add_tokenizer_pre(tokenizer_meta.pre)
@@ -969,7 +994,7 @@ def _materialize(reader: _ShardReader, tensor: _PlannedTensor) -> np.ndarray:
     return np.ascontiguousarray(payload.to(torch.float32).numpy())
 
 
-def _verify_written(path: Path, plan: Sequence[_PlannedTensor]) -> None:
+def _verify_written(path: Path, plan: _Plan) -> None:
     from ..utils.internal_gguf import GGUFReader
 
     reader = GGUFReader(path)
@@ -978,7 +1003,7 @@ def _verify_written(path: Path, plan: Sequence[_PlannedTensor]) -> None:
         logical = tuple(int(value) for value in reversed(tensor.shape.tolist()))
         written[tensor.name] = (tensor.tensor_type.name, logical)
 
-    expected = {tensor.name: (_ggml_type_name(tensor), tensor.shape) for tensor in plan}
+    expected = {tensor.name: (_ggml_type_name(tensor), tensor.shape) for tensor in plan.tensors}
     if written != expected:
         missing = sorted(set(expected) - set(written))
         extra = sorted(set(written) - set(expected))
@@ -987,6 +1012,10 @@ def _verify_written(path: Path, plan: Sequence[_PlannedTensor]) -> None:
             "package(): the written file failed its own read-back check "
             f"(missing={missing[:5]}, extra={extra[:5]}, mismatched={mismatched[:5]})."
         )
+    if plan.graph is not None:
+        # The plan was validated before writing; re-check the bytes on disk
+        # against the target graph so the read-back is not only self-consistent.
+        plan.graph.verify_file({name: logical for name, (_, logical) in written.items()})
 
 
 def _ggml_type_name(tensor: _PlannedTensor) -> str:
