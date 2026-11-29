@@ -8,6 +8,7 @@ inference forward methods for fully selected decoder layers are replaced.
 
 from __future__ import annotations
 
+from functools import partial
 from types import MethodType
 
 import torch
@@ -286,6 +287,34 @@ def _track_bound_forward(module, attr: str) -> None:
 
 def _bind_forward(module, function) -> None:
     bound = MethodType(function, module)
+    # `transformers.modeling_layers.GradientCheckpointingLayer` wraps the
+    # class-level `forward` at class-creation time. An instance-level
+    # `forward` shadows that wrapper, so binding a decoder layer here would
+    # silently disable activation checkpointing. Keep the same contract on
+    # the replacement forward so a later `gradient_checkpointing_enable()`
+    # still recomputes the layer during backward. The checkpoint function is
+    # resolved per call because it is installed after this binding.
+    if hasattr(module, "gradient_checkpointing"):
+        def forward_with_checkpointing(self, *args, **kwargs):
+            checkpointing_func = getattr(self, "_gradient_checkpointing_func", None)
+            if checkpointing_func is not None and self.gradient_checkpointing and self.training:
+                # `GradientCheckpointingLayer` drops the cache kwargs before
+                # checkpointing: the backward replay would otherwise append to
+                # the cache the forward pass already mutated, and
+                # `torch.utils.checkpoint` rejects the differently shaped
+                # saved tensors. Shadowing the class forward bypasses that
+                # clearing, so reproduce it on a copy. The caller's dict (and
+                # the cache object it references) must stay untouched. Only
+                # read-only layers that opt in keep the cache itself.
+                checkpoint_kwargs = dict(kwargs)
+                checkpoint_kwargs.pop("use_cache", None)
+                if not getattr(self, "_can_checkpoint_with_cache", False):
+                    checkpoint_kwargs.pop("past_key_values", None)
+                    checkpoint_kwargs.pop("layer_past", None)
+                return checkpointing_func(partial(function, self, **checkpoint_kwargs), *args)
+            return function(self, *args, **kwargs)
+
+        bound = MethodType(forward_with_checkpointing, module)
     # Accelerate's placement hook wraps `forward` and invokes `_old_forward`.
     # Replacing only `forward` would be bypassed by that wrapper.
     if hasattr(module, "_hf_hook") and hasattr(module, "_old_forward"):

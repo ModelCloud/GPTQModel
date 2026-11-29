@@ -10,6 +10,7 @@ import pytest
 pytest.importorskip("torchvision")
 import torch
 from awq_neutrality import _wrapper, assert_awq_folds_neutral
+from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
 
 from gptqmodel.models.definitions.nemotron_h import NEMOTRON_H_LAYER_MODULES, NemotronHQModel
@@ -116,11 +117,6 @@ def test_ssm_parameters_stay_in_the_in_proj_stage():
 @pytest.mark.parametrize("kv", [2, 4])
 @pytest.mark.parametrize("latent", [None, 16, 32])
 def test_awq_folds_are_neutral_on_every_mixer(kv, latent):
-    from test_awq_scaling_groups import _mamba_ssm_cpu_unavailable_reason
-
-    reason = _mamba_ssm_cpu_unavailable_reason()
-    if reason is not None:
-        pytest.skip(reason)
     config = tiny_config(kv=kv)
     config.text_config.moe_latent_size = latent
     with torch.random.fork_rng(devices=[]):
@@ -131,7 +127,11 @@ def test_awq_folds_are_neutral_on_every_mixer(kv, latent):
     ids = torch.tensor([[1, 4, 7, 9, 3, 5, 6, 8]])
 
     def forward():
-        return model(input_ids=ids, use_cache=False).logits
+        # The installed mamba_ssm/causal_conv1d kernels are CUDA-only; pin the
+        # Torch SSM reference for this CPU forward (same convention as the
+        # other Nemotron/Mamba module-tree tests).
+        with eager_torch_ssm_kernels():
+            return model(input_ids=ids, use_cache=False).logits
 
     layers = model.language_model.model.layers
     # tiny_config layer order: mamba, attention, dense MLP, MoE.

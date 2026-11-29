@@ -8,8 +8,10 @@ import unittest
 import torch
 
 from gptqmodel import BACKEND, GPTQModel
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
+@unittest.skipUnless(requires_nvidia_cuda(), "NVIDIA CUDA required for the Marlin backend")
 class TestQwen2Moe(unittest.TestCase):
     def test_inference(self):
         model = GPTQModel.load("Qwen/Qwen1.5-MoE-A2.7B-Chat-GPTQ-Int4",

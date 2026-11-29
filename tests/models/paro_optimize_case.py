@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+import unittest
 
 import torch
 from model_test import (
@@ -103,6 +104,14 @@ class BaseLlama3_2ParoOptimizeTest(ModelTest):
     """Shared accuracy-oriented Paro optimize test configuration."""
 
     __test__ = False
+
+    @classmethod
+    def setUpClass(cls):
+        # The fast evalution task pins `device: cuda:0`; without CUDA the
+        # 1B quantization work only ends in an evalution device error.
+        if not torch.cuda.is_available():
+            raise unittest.SkipTest("CUDA required for Paro optimize integration")
+        super().setUpClass()
 
     DELETE_QUANTIZED_MODEL = False
     NATIVE_MODEL_ID = "/monster/data/model/Llama-3.2-1B-Instruct"
