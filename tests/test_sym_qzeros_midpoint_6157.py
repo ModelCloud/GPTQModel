@@ -1,0 +1,492 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""A symmetric checkpoint's zero points must decode the same on every kernel.
+
+``sym=True`` fixes the GPTQ zero point at ``2 ** (bits - 1)`` for every group,
+so a symmetric checkpoint's packed ``qzeros`` are redundant. Marlin's symmetric
+scalar types ignore them and apply that implicit midpoint; the portable kernels
+(``TorchLinear``, ``TritonV2Linear``, the CPU AVX512 kernels, ...) decode them.
+When the stored words hold some other constant the two families disagree and
+the portable kernels shift every weight by ``(midpoint - stored) * scale`` --
+silently, because the word is still a well-formed packed integer (#6157).
+
+The published trigger was a v2->v1 re-serialization that subtracted the 4-bit
+``0x11111111`` constant from 8-bit words, turning ``0x80808080`` into
+``0x6F6F6F6F``. The affected layers then produced ``"fade fade fade ..."`` on
+CPU/TORCH/TRITON while CUDA ``AUTO`` (Marlin) stayed correct.
+
+``gptqmodel_post_init`` now normalizes a *single uniform* non-midpoint word back
+to the midpoint, so every kernel decodes the same weights. A data-dependent
+table (a real per-group zero point) and an asymmetric module are left alone.
+"""
+
+import json
+import os
+
+import pytest
+import torch
+from safetensors.torch import save_file
+from transformers import AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM
+
+from gptqmodel.nn_modules.qlinear import (
+    GPTQQuantLinear,
+    qzeros_symmetric_word,
+    qzeros_word_for_dtype,
+)
+from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+from gptqmodel.utils import model as model_utils
+
+
+GROUP = 32
+HIDDEN = 64
+INTERMEDIATE = 128
+VOCAB = 32
+PROJECTIONS = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
+
+# The exact #6157 word: the v1 8-bit midpoint ``0x7F7F7F7F`` with the 4-bit
+# constant subtracted twice, i.e. what a 1.5.x writer stored for an 8-bit
+# ``dynamic`` override. The 4-bit entry is an arbitrary wrong constant.
+CORRUPT_WORDS = {4: 0x66666666, 8: 0x6F6F6F6F}
+
+
+def _tiny_llama():
+    config = LlamaConfig(
+        vocab_size=VOCAB,
+        hidden_size=HIDDEN,
+        intermediate_size=INTERMEDIATE,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        max_position_embeddings=32,
+        tie_word_embeddings=False,
+        bos_token_id=1,
+        eos_token_id=2,
+    )
+    torch.manual_seed(0)
+    return LlamaForCausalLM(config).half()
+
+
+def _quantize_config(bits):
+    """A ``quantize_config.json`` the bridge accepts, pinned to ``TorchLinear``.
+
+    ``gptq_torch`` keeps the CPU test on a checkpoint-layout ``qzeros`` buffer;
+    the AUTO CPU kernel may rebind ``qzeros`` to a private int4pack layout.
+    """
+
+    return {
+        "bits": bits,
+        "group_size": GROUP,
+        "desc_act": False,
+        "sym": True,
+        "quant_method": "gptq",
+        "checkpoint_format": "gptq",
+        "backend": "gptq_torch",
+        "meta": {
+            "quantizer": ["gptqmodel:1.5.1-dev"],
+            "uri": "https://github.com/modelcloud/gptqmodel",
+            "damp_percent": 0.05,
+            "damp_auto_increment": 0.01,
+            "static_groups": False,
+            "true_sequential": True,
+            "mse": 0.0,
+            "v2": False,
+            "v2_alpha": 0.25,
+            "act_group_aware": True,
+            "pack_impl": "cpu",
+        },
+    }
+
+
+def _build_checkpoint(directory, *, bits, wrong_word=None):
+    """Write a tiny symmetric GPTQ checkpoint, optionally with corrupt words."""
+
+    model = _tiny_llama()
+    state = model.state_dict()
+
+    for name, module in list(model.named_modules()):
+        if not isinstance(module, torch.nn.Linear):
+            continue
+        if name.rsplit(".", 1)[-1] not in PROJECTIONS:
+            continue
+        layer = TorchLinear(
+            bits=bits,
+            group_size=GROUP,
+            desc_act=False,
+            sym=True,
+            in_features=module.in_features,
+            out_features=module.out_features,
+            bias=False,
+            register_buffers=True,
+        )
+        prefix = name + "."
+        state[prefix + "qweight"] = layer.qweight.clone()
+        state[prefix + "scales"] = layer.scales.clone()
+        state[prefix + "g_idx"] = layer.g_idx.clone()
+        qzeros = layer.qzeros.clone()
+        # A freshly built kernel holds a placeholder word, not the zero point it
+        # would decode. Write the v1 checkpoint convention the config declares
+        # (``checkpoint_format: gptq``) so the clean fixture is a *valid*
+        # symmetric checkpoint and only the corrupt one differs.
+        qzeros.fill_(qzeros_symmetric_word(bits, layer.pack_dtype_bits, stored=True))
+        if wrong_word is not None:
+            qzeros.fill_(wrong_word)
+        state[prefix + "qzeros"] = qzeros
+        state.pop(name + ".weight")
+
+    os.makedirs(directory, exist_ok=True)
+    save_file(state, os.path.join(directory, "model.safetensors"), metadata={"format": "pt"})
+    payload = _quantize_config(bits)
+    config = model.config.to_dict()
+    config["quantization_config"] = payload
+    with open(os.path.join(directory, "config.json"), "w", encoding="utf-8") as handle:
+        json.dump(config, handle, indent=2)
+    with open(os.path.join(directory, "quantize_config.json"), "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2)
+    return directory
+
+
+def _load(directory):
+    return AutoModelForCausalLM.from_pretrained(str(directory), device_map="cpu")
+
+
+def _logits(model):
+    ids = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]], dtype=torch.long)
+    with torch.no_grad():
+        out = model(input_ids=ids).logits
+    assert torch.isfinite(out.float()).all()
+    return out.float()
+
+
+def _qzeros_words(model):
+    """The raw packed words each loaded module decodes, keyed by module name."""
+
+    return {
+        name: module.qzeros.detach().reshape(-1).to(torch.int64).tolist()
+        for name, module in model.named_modules()
+        if isinstance(module, GPTQQuantLinear)
+        and isinstance(getattr(module, "qzeros", None), torch.Tensor)
+        and "qzeros" in getattr(module, "_buffers", {})
+    }
+
+
+class _WarnRecorder:
+    def __init__(self):
+        self.messages = []
+
+    def __call__(self, message, *args, **kwargs):
+        self.messages.append(str(message))
+
+    def __getattr__(self, name):
+        # ``log.warn.once(...)`` and ``log.warn(...)`` both record.
+        return self.__call__
+
+
+class _Noop:
+    def __call__(self, *args, **kwargs):
+        return None
+
+    def __getattr__(self, name):
+        return self
+
+
+class _LogRecorder:
+    def __init__(self):
+        self.warn = _WarnRecorder()
+
+    def __getattr__(self, name):
+        return _Noop()
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_corrupt_sym_checkpoint_loads_like_the_clean_one(tmp_path, bits):
+    """#6157: a uniform non-midpoint ``qzeros`` must not change the weights."""
+
+    clean = _load(_build_checkpoint(tmp_path / "clean", bits=bits))
+    corrupt = _load(
+        _build_checkpoint(tmp_path / "corrupt", bits=bits, wrong_word=CORRUPT_WORDS[bits])
+    )
+
+    clean_words = _qzeros_words(clean)
+    corrupt_words = _qzeros_words(corrupt)
+    assert corrupt_words, "fixture must quantize at least one projection"
+    assert corrupt_words == clean_words, (
+        "a symmetric checkpoint's corrupt qzeros must be normalized to the same "
+        "words a clean checkpoint holds"
+    )
+
+    torch.testing.assert_close(_logits(corrupt), _logits(clean), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_corrupt_sym_qzeros_is_reported_once(tmp_path, monkeypatch, bits):
+    """The repair must name what it changed instead of silently rewriting."""
+
+    recorder = _LogRecorder()
+    monkeypatch.setattr(model_utils, "log", recorder)
+
+    _load(_build_checkpoint(tmp_path / "corrupt", bits=bits, wrong_word=CORRUPT_WORDS[bits]))
+
+    assert recorder.warn.messages, "a normalized symmetric checkpoint must be logged"
+    message = recorder.warn.messages[0]
+    assert "#6157" in message
+    assert f"{bits}-bit" in message
+    assert "q_proj" in message
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_clean_sym_checkpoint_is_not_rewritten_or_logged(tmp_path, monkeypatch, bits):
+    """A midpoint checkpoint must not even reach the repair branch."""
+
+    recorder = _LogRecorder()
+    monkeypatch.setattr(model_utils, "log", recorder)
+
+    _load(_build_checkpoint(tmp_path / "clean", bits=bits))
+
+    assert not [m for m in recorder.warn.messages if "#6157" in m]
+
+
+def _single_layer(bits, sym):
+    layer = TorchLinear(
+        bits=bits,
+        group_size=GROUP,
+        desc_act=False,
+        sym=sym,
+        in_features=HIDDEN,
+        out_features=INTERMEDIATE,
+        bias=False,
+        register_buffers=True,
+    )
+    # A freshly built kernel still holds the constructor placeholder (v1) and
+    # ``TorchLinear`` decodes v2, so record the layout a real load resolves
+    # before the words are compared. Normalizing an unresolved layout would
+    # rewrite a correct v2 word to the v1 word.
+    layer.qzero_format(format=2)
+    return layer
+
+
+class _Holder(torch.nn.Module):
+    def __init__(self, layer):
+        super().__init__()
+        self.proj = layer
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_data_dependent_sym_qzeros_is_left_alone(bits):
+    """A real per-group table is not a mis-converted constant; do not rewrite it."""
+
+    layer = _single_layer(bits, sym=True)
+    table = torch.arange(
+        layer.qzeros.numel(), dtype=layer.qzeros.dtype, device=layer.qzeros.device
+    ).reshape(layer.qzeros.shape)
+    layer.qzeros.data.copy_(table)
+    before = layer.qzeros.clone()
+
+    model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
+
+    assert torch.equal(layer.qzeros, before), (
+        "a data-dependent symmetric qzeros table must not be normalized"
+    )
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_asymmetric_qzeros_is_left_alone(bits):
+    """``sym=False`` stores a real per-group zero point, so it is never rewritten."""
+
+    layer = _single_layer(bits, sym=False)
+    layer.qzeros.data.fill_(CORRUPT_WORDS[bits])
+    before = layer.qzeros.clone()
+
+    model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
+
+    assert torch.equal(layer.qzeros, before)
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_uniform_non_midpoint_word_is_normalized_in_place(bits):
+    """The unit-level contract the load path relies on."""
+
+    layer = _single_layer(bits, sym=True)
+    layer.qzeros.data.fill_(CORRUPT_WORDS[bits])
+
+    model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
+
+    words = set(layer.qzeros.reshape(-1).tolist())
+    assert len(words) == 1
+    word = words.pop() & 0xFFFFFFFF
+    assert word == qzeros_symmetric_word(
+        bits, layer.pack_dtype_bits, stored=False
+    ), f"expected the v2 midpoint word, got {word:#010x}"
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_a_clean_v2_checkpoint_word_is_not_rewritten(bits):
+    """A correct v2 word must survive; only a *wrong* constant is repaired.
+
+    ``_qzeros_format`` starts as the constructor placeholder (v1) and a
+    ``REQUIRES_FORMAT_V2`` kernel decodes v2 while that placeholder is still
+    set (#4377). Reading the placeholder here turned a correct
+    ``0x88888888`` into the v1 ``0x77777777``, which then decoded every weight
+    one step off -- the opposite of this repair.
+    """
+
+    layer = _single_layer(bits, sym=True)
+    # A kernel that has not resolved its layout yet: ``REQUIRES_FORMAT_V2``
+    # still decodes v2 while the marker holds the constructor placeholder.
+    layer._qzeros_format = 1
+    layer._qzeros_format_established = False
+    clean = qzeros_symmetric_word(bits, layer.pack_dtype_bits, stored=False)
+    layer.qzeros.data.fill_(qzeros_word_for_dtype(clean, layer.qzeros.dtype))
+    before = layer.qzeros.clone()
+
+    model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
+
+    assert torch.equal(layer.qzeros, before), (
+        f"a clean v2 checkpoint word {clean:#010x} was rewritten to "
+        f"{int(layer.qzeros.reshape(-1)[0]) & 0xFFFFFFFF:#010x}"
+    )
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_an_unresolved_qzeros_layout_is_not_guessed(bits):
+    """A module whose layout is still the constructor placeholder is skipped."""
+
+    layer = _single_layer(bits, sym=True)
+    # Rewind to the state a kernel has before packing/loading resolves it.
+    layer._qzeros_format = 1
+    layer._qzeros_format_established = False
+    layer.qzeros.data.fill_(CORRUPT_WORDS[bits])
+    before = layer.qzeros.clone()
+
+    model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
+
+    assert torch.equal(layer.qzeros, before)
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_a_float_affine_offset_buffer_is_left_alone(bits):
+    """``TorchAtenLinear``/``TorchFusedLinear`` keep int4pack affine offsets.
+
+    For a symmetric checkpoint those offsets are exactly ``0``, so the
+    uniform-word test matches. Filling a float buffer with a packed word
+    stores ~2e9 in every offset and destroys the layer.
+    """
+
+    layer = _single_layer(bits, sym=True)
+    layer.qzeros = torch.zeros_like(layer.qzeros, dtype=torch.float32)
+    before = layer.qzeros.clone()
+
+    model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
+
+    assert torch.equal(layer.qzeros, before)
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_an_offloaded_symmetric_checkpoint_is_repaired_like_a_resident_one(tmp_path, bits):
+    """A disk-offloaded layer must decode the same words as a resident one.
+
+    The repair skips a ``meta`` buffer, so it can only cover an offloaded layer
+    if accelerate has already materialized that layer when post-init runs. Pin
+    the checkpoint to a budget far below its footprint and check the outcome is
+    identical to the resident load -- offload must not change the weights
+    (#6157).
+    """
+
+    clean = _load(_build_checkpoint(tmp_path / "clean", bits=bits))
+    checkpoint = _build_checkpoint(
+        tmp_path / "corrupt", bits=bits, wrong_word=CORRUPT_WORDS[bits]
+    )
+    resident = _load(checkpoint)
+
+    offload_folder = tmp_path / "offload"
+    offload_folder.mkdir()
+    offloaded = AutoModelForCausalLM.from_pretrained(
+        str(checkpoint),
+        device_map="auto",
+        max_memory={"cpu": "1KiB"},
+        offload_folder=str(offload_folder),
+    )
+    assert "disk" in {str(place) for place in offloaded.hf_device_map.values()}, (
+        "the fixture must actually be offloaded, or this test proves nothing"
+    )
+
+    # Compare against the *clean* words, not only against the resident load: a
+    # build that repairs neither placement would still satisfy
+    # ``offloaded == resident`` while decoding both with the wrong zero point.
+    clean_words = _qzeros_words(clean)
+    resident_words = _qzeros_words(resident)
+    offloaded_words = _qzeros_words(offloaded)
+    assert clean_words, "fixture must quantize at least one projection"
+    assert resident_words == clean_words
+    assert offloaded_words == clean_words
+    torch.testing.assert_close(_logits(offloaded), _logits(clean), rtol=0, atol=0)
+
+
+def _kernel_zero_point_table(layer):
+    """The state ``TorchCpuAvx512Linear`` holds after its first forward.
+
+    The kernel replaces the packed checkpoint words with a per-field zero-point
+    byte table: ``uint8``, one entry per ``(group, output)`` pair, every value
+    the symmetric midpoint ``8``. It is correct kernel state, and its values are
+    uniform, so a midpoint heuristic that only looks at values mistakes it for a
+    corrupt packed word.
+    """
+
+    groups = -(-layer.in_features // layer.group_size)
+    return torch.full(
+        (groups, layer.out_features),
+        1 << (layer.bits - 1),
+        dtype=torch.uint8,
+    )
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_a_kernel_runtime_zero_point_table_is_not_rewritten(bits):
+    """A rebound kernel layout must be left alone instead of crashing the fill.
+
+    ``TorchCpuAvx512Linear`` rebinds ``qzeros`` to a ``uint8`` byte table after
+    the first forward. The normalizer used to see a uniform integer buffer,
+    treat it as a corrupt packed word, and ``fill_`` it with the packed word --
+    raising ``value cannot be converted to type uint8_t without overflow`` on a
+    second ``gptqmodel_post_init``.
+    """
+
+    layer = _single_layer(bits, sym=True)
+    table = _kernel_zero_point_table(layer)
+    layer.qzeros = table
+    before = layer.qzeros.clone()
+
+    model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
+
+    assert torch.equal(layer.qzeros, before), (
+        "a kernel-private zero-point table must not be rewritten as a packed word"
+    )
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_a_packed_shape_buffer_is_still_repaired(bits):
+    """The runtime-layout guard must not disable the #6157 repair itself."""
+
+    layer = _single_layer(bits, sym=True)
+    layer.qzeros.data.fill_(CORRUPT_WORDS[bits])
+
+    model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
+
+    expected = qzeros_symmetric_word(bits, 32, stored=False) & 0xFFFFFFFF
+    assert int(layer.qzeros.reshape(-1)[0].item()) & 0xFFFFFFFF == expected, (
+        "a corrupt packed-shape buffer must still be normalized to the midpoint"
+    )
+
+
+def test_the_kernel_table_shape_is_not_the_packed_shape():
+    """The guard's premise: the rebound table cannot be mistaken for packed words."""
+
+    from gptqmodel.nn_modules.qlinear import qzeros_standard_shape
+
+    layer = _single_layer(4, sym=True)
+    packed = qzeros_standard_shape(
+        layer.in_features, layer.out_features, layer.group_size, layer.bits, layer.pack_dtype_bits
+    )
+    table = tuple(_kernel_zero_point_table(layer).shape)
+    assert table != packed, (
+        "the AVX512 zero-point table must be distinguishable from the packed qzeros shape"
+    )
