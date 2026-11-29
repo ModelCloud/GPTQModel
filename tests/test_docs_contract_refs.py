@@ -263,6 +263,9 @@ NOT_EXECUTED_BLOCKS = {
           "b6a5cce91c44", "downloads `meta-llama/Llama-3.2-1B-Instruct` and needs CUDA"),
     ("docs/marlin_scratch.md", 0): (
           "baa187c82d60", "requires a CUDA device; `model` and `inputs` are defined in the prose"),
+    ("docs/matched-solver-format.md", 0): (
+          "59cd40fd207a",
+          "full end-to-end CPU quantize/save/reload of `Qwen/Qwen2.5-0.5B-Instruct`; exceeds the per-block timeout and writes a checkpoint"),
     ("docs/measurement.md", 0): (
            "9c1a875cef6e", "downloads two Hub models and needs CUDA; `texts` comes from the prose"),
     ("docs/measurement.md", 2): (
