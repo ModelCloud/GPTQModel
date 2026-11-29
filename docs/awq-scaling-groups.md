@@ -35,6 +35,39 @@ This page documents the contracts consumed by
 Introduced by the fixes for issues #4005, #4017, #4039, #4093 (items 1-6) and
 #4121 (items 6-10). Rule 6 was added for #4651.
 
+## Declared folds per layer variant
+
+A definition whose layer variants do not follow one data flow can declare the
+qualified folds instead of post-filtering the generic plan. Override
+`BaseQModel.awq_fold_declarations(layer)` and return one
+`AWQFoldDeclaration(source, targets, consumers=())` per fold, or `[]` when the
+variant is explicitly quantized plainly. `None` (the default) keeps the generic
+planner in charge.
+
+Paths are relative to the decoder layer. The declaration is resolved against
+the constructed layer before scale search or weight mutation:
+
+- the source must exist, be declared by the module tree, and be foldable;
+- every target must be an `nn.Linear` the module tree already quantizes, and
+  its input width must match the source's output width;
+- additional consumers must have a 2-D weight of that width and must not be
+  quantized targets;
+- a target or consumer claimed by two sources, an unresolved path, or a
+  duplicate source raises `AWQFoldDeclarationError` naming the layer and the
+  offending path.
+
+The module tree still owns quantization order and coverage. Resolved paths are
+translated into the existing scaling nodes; when the same source has a generic
+node, its captured feature tensor, per-feature kwargs and replay module are
+retained so the search/replay interface does not change.
+
+PanGu and Inkling are the pilot migrations. PanGu declares `ln_1 -> q/k/v` on
+an ordinary block and `ln_1 -> k/v` on the top-query block; Inkling declares
+only each expert's `up_proj -> down_proj`. Their previous
+`awq_get_modules_for_scaling` filters are removed, and the AWQ tests keep the
+filter logic as a comparison oracle plus the negative controls that apply the
+excluded attention folds and measure output drift.
+
 ## Flow
 
 ```mermaid
