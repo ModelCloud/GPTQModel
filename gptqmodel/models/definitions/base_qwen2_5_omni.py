@@ -55,6 +55,12 @@ class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, ThinkerEmbeddingsMi
 
     require_pkgs = ["audioread>=3.1.0", "librosa>=0.11.0", "av>=16.0.1"]
 
+    # `Qwen2_5OmniForConditionalGeneration.generate()` reads the speaker map
+    # before it looks at `generation_mode`, so a checkpoint without the
+    # dictionary fails every generate() call, including text-only generation.
+    # The writer copies it from the source checkpoint (#6173).
+    checkpoint_auxiliary_files = ("spk_dict.pt",)
+
     # transformers >= 5.22 nests the thinker decoder under `language_model`.
     module_tree = [
         ["thinker", "model", "layers", "#", _THINKER_LAYER_MODULES],
@@ -71,6 +77,14 @@ class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, ThinkerEmbeddingsMi
         text_prefix = thinker_text_prefix(model)
         if text_prefix:
             self.pre_lm_head_norm_module = f"{text_prefix}.norm"
+        # Quantized loads build the model with `from_config`, which bypasses the
+        # port's `from_pretrained` speaker hook. Restore the speaker map from
+        # the checkpoint the writer now keeps beside the weights (#6173).
+        model_local_path = getattr(self, "model_local_path", None)
+        if load_quantized_model and model_local_path:
+            spk_path = os.path.join(model_local_path, "spk_dict.pt")
+            if os.path.isfile(spk_path):
+                model.load_speakers(spk_path)
         return model
 
     def run_input_capture(self, example, use_cache, data_device):

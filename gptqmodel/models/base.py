@@ -1629,6 +1629,13 @@ class BaseQModel(nn.Module):
 
     quant_override_files: Dict[str, Union[str | Dict[str, Any]]] = {}
 
+    # Non-weight checkpoint files (paths relative to the selected checkpoint
+    # directory) that the model needs next to its weights. The writer copies
+    # each declared file when saving a quantized checkpoint; a definition
+    # declares only the files its own runtime consumes, for example a speaker
+    # dictionary that `generate()` reads at load time.
+    checkpoint_auxiliary_files: Tuple[str, ...] = ()
+
     # Module paths that own meta params/buffers directly, not under child modules.
     modules_with_direct_meta_tensors: List[str] = []
     direct_meta_modules: List[str] = []  # Backward-compatible alias.

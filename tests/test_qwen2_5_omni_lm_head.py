@@ -277,6 +277,45 @@ def test_omni_saved_checkpoint_uses_source_hf_layout(tiny_omni_checkpoint, tmp_p
         torch.testing.assert_close(tensor, saved[name], rtol=0, atol=0, msg=lambda msg, name=name: f"{name}: {msg}")
 
 
+@pytest.mark.parametrize("method", ["gptq", "rtn"])
+def test_omni_save_copies_speaker_dictionary(tiny_omni_checkpoint, tmp_path, method):
+    """A saved checkpoint must carry `spk_dict.pt` and restore its speaker map.
+
+    Quantized loads build the model with `from_config`, which bypasses the
+    port's `from_pretrained` speaker hook. Without the copied dictionary the
+    reloaded `speaker_map` is empty and `generate()` raises before it reads
+    `generation_mode`, so text-only generation fails too (issue #6173).
+    """
+
+    config_cls = QuantizeConfig if method == "gptq" else RTNConfig
+    qcfg = config_cls(
+        bits=4, group_size=32, desc_act=False, lm_head=False, device="cpu", format=FORMAT.GPTQ,
+    )
+    model = GPTQModel.load(
+        str(tiny_omni_checkpoint), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
+    )
+    inputs = {"input_ids": torch.arange(4, 36).unsqueeze(0), "attention_mask": torch.ones(1, 32, dtype=torch.long)}
+    model.quantize(CalibrationConfig(dataset=[inputs]), backend=BACKEND.TORCH)
+    output = tmp_path / "quantized"
+    model.save(str(output))
+
+    source_dict = tiny_omni_checkpoint / "spk_dict.pt"
+    saved_dict = output / "spk_dict.pt"
+    assert saved_dict.read_bytes() == source_dict.read_bytes()
+
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    assert set(reloaded.model.speaker_map) == {"Chelsie"}
+    # The tiny fixture disables audio output; `generate()` still reads one
+    # talker attribute while building the audio kwargs it will not use for a
+    # text-only request. Supply that attribute so the call reaches the thinker
+    # and proves the speaker gate now passes.
+    reloaded.model.talker = SimpleNamespace(codec_pad_token=0)
+    reloaded.model.has_talker = False
+    with torch.inference_mode():
+        generated = reloaded.generate(**inputs, max_new_tokens=1, generation_mode="text")
+    assert generated.shape[0] == 1
+
+
 def test_omni_load_fails_loudly_on_unmapped_checkpoint_keys(tiny_omni_checkpoint, tmp_path):
     """A checkpoint written in the runtime layout must not load silently.
 
