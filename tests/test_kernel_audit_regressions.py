@@ -204,7 +204,9 @@ def test_device_move_restores_checkpoint_layout(module_name, class_name, require
     The CPU int4pack packing is not the XPU packing, so the runtime layout is
     only valid for the device that produced it. ``meta`` is used as the move
     target because the CPU backends have no second real device; the decision
-    under test is the device change, not the destination kernel.
+    under test is the device change, not the destination kernel. A meta tensor
+    carries no values, so the checkpoint layout has to come from the snapshot
+    descriptor instead of a rebuild that reads the runtime words (#5533).
     """
 
     from tests.module_tree.test_fusion_kernel_backends import _projection
@@ -220,6 +222,10 @@ def test_device_move_restores_checkpoint_layout(module_name, class_name, require
     layer, _weight, _bias, _checkpoint = _projection(cls, linear, torch.bfloat16, "cpu")
     checkpoint_shape = tuple(layer.qweight.shape)
     checkpoint_dtype = layer.qweight.dtype
+    checkpoint_layout = {
+        name: (tuple(tensor.shape), tensor.dtype)
+        for name, tensor in layer.state_dict().items()
+    }
 
     layer.eval()
     with torch.no_grad():
@@ -229,6 +235,13 @@ def test_device_move_restores_checkpoint_layout(module_name, class_name, require
 
     layer._apply(lambda tensor: tensor.to("meta") if isinstance(tensor, torch.Tensor) else tensor)
 
+    # The transform rewrites ``qzeros`` for every CPU int4pack kernel and
+    # ``scales`` for the AVX512 AWQ pair, so the move must restore every
+    # checkpoint operand, not just the packed ``qweight``.
+    assert {
+        name: (tuple(tensor.shape), tensor.dtype)
+        for name, tensor in layer.state_dict().items()
+    } == checkpoint_layout
     assert tuple(layer.qweight.shape) == checkpoint_shape
     assert layer.qweight.dtype == checkpoint_dtype
     assert getattr(layer, "linear_mode", None) is None
