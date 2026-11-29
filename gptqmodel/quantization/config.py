@@ -6069,23 +6069,21 @@ def _serialize_export_quant_method(
     return method.value if isinstance(method, METHOD) else str(method)
 
 
-def _factory_attr(target_cls, name: str):
-    # Exact-class lookup, as the former `target_cls is X` chain did: a subclass
-    # that does not redeclare a `_FACTORY_*` attribute gets the base default.
-    return vars(target_cls).get(name, getattr(BaseQuantizeConfig, name))
-
-
 def _normalize_quantize_config_payload_for_target_cls(target_cls, payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Coerce a factory payload to `target_cls`'s declared `_FACTORY_*` method, formats and kwargs."""
+    """Coerce a factory payload to `target_cls`'s declared `_FACTORY_*` method, formats and kwargs.
+
+    Class checks here are inherited (attribute lookup, `issubclass`) so a
+    third-party subclass of a concrete config loads like its parent.
+    """
 
     normalized = dict(payload)
 
     # MACaQ checkpoints store their per-layer transform under
     # `macaq_rotation`; the shared `rotation` key is model-wide (#4225).
-    if target_cls is MacaqConfig and MACAQ_ROTATION_FIELD in normalized:
+    if issubclass(target_cls, MacaqConfig) and MACAQ_ROTATION_FIELD in normalized:
         normalized["rotation"] = normalized.pop(MACAQ_ROTATION_FIELD)
 
-    accepted_formats = _factory_attr(target_cls, "_FACTORY_FORMATS")
+    accepted_formats = target_cls._FACTORY_FORMATS
     format_value = normalized.get(FORMAT_FIELD_CODE)
     if accepted_formats and format_value is not None:
         try:
@@ -6096,7 +6094,7 @@ def _normalize_quantize_config_payload_for_target_cls(target_cls, payload: Dict[
             log.info(f"QuantizeConfig: Auto fix `format` to `{accepted_formats[0]}`")
             normalized[FORMAT_FIELD_CODE] = accepted_formats[0]
 
-    expected_method = _factory_attr(target_cls, "_FACTORY_METHOD")
+    expected_method = target_cls._FACTORY_METHOD
     method = normalized.get(METHOD_FIELD_CODE)
     normalized_method = None
     if method is not None:
@@ -6107,7 +6105,7 @@ def _normalize_quantize_config_payload_for_target_cls(target_cls, payload: Dict[
             normalized_method = None
 
     if normalized_method is not None and normalized_method != expected_method:
-        if target_cls is GGUFConfig and normalized_method == METHOD.GPTQ:
+        if issubclass(target_cls, GGUFConfig) and normalized_method == METHOD.GPTQ:
             pass
         else:
             log.warn(
@@ -6116,7 +6114,7 @@ def _normalize_quantize_config_payload_for_target_cls(target_cls, payload: Dict[
             )
         normalized[METHOD_FIELD_CODE] = expected_method
 
-    kwargs_normalizer = _factory_attr(target_cls, "_FACTORY_KWARGS_NORMALIZER")
+    kwargs_normalizer = target_cls._FACTORY_KWARGS_NORMALIZER
     return kwargs_normalizer(normalized) if kwargs_normalizer is not None else normalized
 
 
@@ -8281,7 +8279,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         if resolved_format_family in {FORMAT.BITBLAS, FORMAT.BITSANDBYTES}:
             normalized["desc_act"] = False
 
-        if "sym" not in normalized and target_cls not in {GGUFConfig, FP8Config, BitsAndBytesConfig, EXL3Config}:
+        if "sym" not in normalized and not issubclass(target_cls, (GGUFConfig, FP8Config, BitsAndBytesConfig, EXL3Config)):
             log.warn(
                 "QuantizeConfig: config does not contain `sym` (symmetric quantization). This may result in silent errors. Defaulting to `sym=True`."
             )
