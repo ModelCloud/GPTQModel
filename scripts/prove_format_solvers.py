@@ -97,10 +97,14 @@ def markdown(report):
             values.append(f"{sum(scores) / len(scores):.6g}")
         lines.append(f"| {spec.name} | " + " | ".join(values) + " |")
     rco = report["rco"]
+    # Each note below is one markdown paragraph wrapped over two source lines.
+    # Join them with ``+`` rather than relying on implicit concatenation: the
+    # adjacent literals are a deliberate single paragraph, not two list items,
+    # and an explicit operator keeps that unambiguous for readers and linters.
     lines.extend(["", f"RCO uses {rco['used_bits']} of {rco['budget_bits']} bits including format scales; "
-                  f"selected formats: {', '.join(rco['formats'])}. Its additive reconstruction objective matches exhaustive enumeration.",
+                  + f"selected formats: {', '.join(rco['formats'])}. Its additive reconstruction objective matches exhaustive enumeration.",
                   "", "AWQ includes explicit FP32 input scaling; its storage overhead is recorded in JSON. "
-                  "No NVFP8 encoding is assumed. This reference does not qualify native kernels or model graphs.",
+                  + "No NVFP8 encoding is assumed. This reference does not qualify native kernels or model graphs.",
                   "", "## Run configuration", "", "```json", json.dumps({k: v for k, v in report.items() if k != "measurements"}, indent=2), "```", ""])
     return "\n".join(lines)
 
