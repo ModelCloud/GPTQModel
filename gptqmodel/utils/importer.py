@@ -26,7 +26,15 @@ from ..utils.logger import setup_logger
 from . import BACKEND
 from .backend import NATIVE_TTNN_BACKENDS, normalize_backend
 from .rocm import IS_ROCM
-from .torch import HAS_CUDA, HAS_MPS, HAS_NPU, HAS_XPU, is_xla_available, xla_device_count
+from .torch import (
+    HAS_CUDA,
+    HAS_MPS,
+    HAS_NPU,
+    HAS_XPU,
+    is_xla_available,
+    model_global_state_lock,
+    xla_device_count,
+)
 
 
 ACCELERATE_DEVICE_MAP_KEYWORDS = {"auto", "balanced", "sequential"}
@@ -1330,6 +1338,47 @@ def auto_cpu_offload(backend, device_map) -> bool:
     return device_map_offloads_layers(device_map)
 
 
+def _hf_default_activation_dtype(
+        device: Optional[SelectorDevices],
+        *,
+        backend: Optional[BACKEND],
+        pack: Optional[bool],
+) -> Optional[torch.dtype]:
+    """Resolve the model dtype that transformers/optimum do not pass.
+
+    Both callers select one kernel class before any layer exists and omit
+    ``dtype``. They call the bridge inside transformers' ``local_torch_dtype``
+    window, which sets the process default dtype to the model dtype. Only CPU
+    AUTO inference consumes it: an explicit backend is the caller's choice,
+    and a packing call can run outside that window, where the settled default
+    dtype is not the model dtype. Other devices keep their previous selection
+    (#6169).
+
+    Only the two half dtypes are forwarded. They are the ones whose CPU AUTO
+    choice differs between the AVX512-BF16 kernel and the ATen int4pack kernel,
+    and every CPU AUTO candidate set has a kernel for each. FP32 keeps its
+    previous dtype-free ranking: ``TorchFusedLinear`` is the only CPU kernel
+    that declares FP32, its availability is narrower than the half kernels',
+    and on AVX512-BF16 hosts its FP32 path measured slower than the current
+    fallback (#6169). A caller that changed the process default dtype for its
+    own reasons (``float64``) also keeps the previous selection instead of
+    failing every candidate's ``SUPPORTS_DTYPES`` check.
+    """
+
+    if pack or backend not in (None, BACKEND.AUTO, BACKEND.AUTO_TRAINABLE):
+        return None
+    targets = _selector_devices(device) if device is not None else None
+    if not targets or any(_device_family(target) != DEVICE.CPU for target in targets):
+        return None
+    # Read under the global-state writer: a concurrent construction window
+    # temporarily sets this process-wide value (#5421).
+    with model_global_state_lock():
+        default_dtype = torch.get_default_dtype()
+    if default_dtype not in (torch.float16, torch.bfloat16):
+        return None
+    return default_dtype
+
+
 # public/stable api exposed to transformer/optimum
 def hf_select_quant_linear(
         bits: int,
@@ -1352,6 +1401,8 @@ def hf_select_quant_linear(
     else:
         device = DEVICE.CPU
 
+    dtype = _hf_default_activation_dtype(device, backend=backend, pack=pack)
+
     return select_quant_linear(
         bits=bits,
         group_size=group_size,
@@ -1365,6 +1416,7 @@ def hf_select_quant_linear(
         allow_marlin=True, # TODO: remove this after marlin padding is fixed
         dynamic=None,
         pack_dtype=torch.int32,
+        dtype=dtype,
         adapter=None,
         cpu_offload=auto_cpu_offload(backend, device_map),
         in_features=in_features,
@@ -1428,6 +1480,9 @@ def hf_select_quant_linear_v2(
         device = hf_normalize_device_device_map(None, device_map)
     else:
         device = DEVICE.CPU
+
+    if normalized_dtype is None:
+        normalized_dtype = _hf_default_activation_dtype(device, backend=backend, pack=pack)
 
     if fmt == FORMAT.LLM_AWQ:
         # llm-awq uses torch.int16 to pack qweight
