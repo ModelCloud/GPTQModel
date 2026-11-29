@@ -98,6 +98,10 @@ class DeepSeekV41FlashQModel(BaseQModel):
         kwargs.pop("code_revision", None)
         normalize_torch_dtype_kwarg(kwargs, api_name="DeepSeekV41FlashQModel.from_quantized")
         dtype = kwargs.pop("dtype", "auto")
+        # A caller-supplied tokenizer replaces the checkpoint's own (#6361).
+        # It must be popped before the strict-argument check below, which
+        # rejects every load kwarg this definition does not consume.
+        explicit_tokenizer = kwargs.pop("tokenizer", None)
         selection = get_config_selection_kwargs(kwargs)
         unsupported = set(kwargs) - selection.keys()
         if unsupported:
@@ -112,9 +116,15 @@ class DeepSeekV41FlashQModel(BaseQModel):
             model_id_or_path, selection=selection, dtype=dtype, device=device, device_map=device_map, max_memory=max_memory,
             backend=backend, loader=cls.loader, kernel=kernel,
         )
-        tokenizer = load_hf_tokenizer(
-            model_id_or_path, model_config=model.config, trust_remote_code=tokenizer_trust, **selection,
-        )
+        if explicit_tokenizer is not None:
+            # Same validation and pad-token repair as a checkpoint tokenizer.
+            tokenizer = load_hf_tokenizer(
+                explicit_tokenizer, model_config=model.config, trust_remote_code=tokenizer_trust,
+            )
+        else:
+            tokenizer = load_hf_tokenizer(
+                model_id_or_path, model_config=model.config, trust_remote_code=tokenizer_trust, **selection,
+            )
         model.initialize_engram(tokenizer)
         quantized = bool(model.config.gptqmodel_v41_projections)
         quantize_config = QuantizeConfig.from_quant_config(model.config.quantization_config) if quantized else None

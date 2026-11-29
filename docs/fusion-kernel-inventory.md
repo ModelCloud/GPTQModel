@@ -79,7 +79,7 @@ GQA QKV is explicitly rejected; its gate/up and MHA QKV are tested.
 
 ## Explicit exclusions
 
-- BitBLAS GPTQ/AWQ: the installed 0.1.0.post1 wheel needs CUDA 12 libraries in this CUDA 13.2 environment. An isolated CUDA 12.9 runtime/NVRTC probe imports it but construction fails with “could not build a runnable matmul” for FP16 INT4, group 128, FP32 accumulation. Neither adapter is qualified.
+- BitBLAS GPTQ/AWQ: no release supports the CUDA 13 runtime that Torch `>=2.15.0` ships. The newest release (0.1.0.post1) bundles a TVM that links `libnvrtc.so.12`, so `import bitblas` fails with `OSError: libnvrtc.so.12` in this CUDA 13.2 environment; the `bitblas` extra is withdrawn (issue #6380) and neither adapter is qualified. An isolated CUDA 12.9 runtime/NVRTC probe imports it but construction fails with “could not build a runnable matmul” for FP16 INT4, group 128, FP32 accumulation. The kernel code remains for a future CUDA 13 release.
 - Machete: requires SM90+; Swordfish: Blackwell; W4ANVFP4: SM121+. None is an RTX 4090 path.
 - Metal classes require Apple hardware. Retired AWQ INT8 expands lower-bit storage and remains unavailable.
 - Bitsandbytes, GGUF, FP8, Paro, QQQ and VPTQ registry kernels have no projection-fusion adapter. Their standalone inference support does not imply fusion eligibility.

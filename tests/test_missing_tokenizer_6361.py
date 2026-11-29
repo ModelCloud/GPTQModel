@@ -209,6 +209,45 @@ def test_valid_tokenizer_still_loads_unchanged(checkpoints):
     assert config.pad_token_id == checkpoints.expected_pad_id
 
 
+def test_load_does_not_forward_an_absent_tokenizer(checkpoints, monkeypatch):
+    """#6403: ``tokenizer=None`` must not become a definition load kwarg.
+
+    ``GPTQModel.load()`` forwards its keyword arguments to the resolved model
+    definition. Sending the default ``tokenizer=None`` tripped every definition
+    that validates its load arguments: ``deepseek_v41_flash`` rejected the whole
+    V4.1 load path with ``Unsupported ... load arguments: tokenizer`` before the
+    checkpoint was read.
+    """
+
+    _require_real_tokenizer(checkpoints)
+    captured = {}
+
+    class _Stop(Exception):
+        pass
+
+    def _capture(*args, **kwargs):
+        captured.update(kwargs)
+        raise _Stop
+
+    # Both funnels forward the caller's options to the definition; intercept
+    # whichever one this checkpoint resolves to.
+    monkeypatch.setattr(GPTQModel, "from_quantized", _capture)
+    monkeypatch.setattr(GPTQModel, "from_pretrained", _capture)
+
+    with pytest.raises(_Stop):
+        GPTQModel.load(str(checkpoints.reference), backend=BACKEND.TORCH)
+    assert "tokenizer" not in captured
+
+    captured.clear()
+    with pytest.raises(_Stop):
+        GPTQModel.load(
+            str(checkpoints.reference),
+            backend=BACKEND.TORCH,
+            tokenizer=checkpoints.tokenizer,
+        )
+    assert captured["tokenizer"] is checkpoints.tokenizer
+
+
 def test_quantize_explicit_tokenizer_repairs_pad_token(checkpoints, tmp_path):
     _require_real_tokenizer(checkpoints)
 

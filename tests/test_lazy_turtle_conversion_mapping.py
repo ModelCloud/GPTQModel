@@ -1604,6 +1604,131 @@ def test_lazy_turtle_sync_all_meta_materializes_fused_dense_mlp_from_split_gate_
     assert torch.equal(weight, torch.cat([gate, up], dim=0))
 
 
+class _SplitShardGateUpShell(nn.Module):
+    """Fused gate/up param and buffer plus one direct param, all on meta in bf16."""
+
+    def __init__(self, gate_up_rows: int = 6, down_rows: int = 4):
+        super().__init__()
+        self.model = nn.Module()
+        layer = nn.Module()
+        layer.mlp = nn.Module()
+        layer.mlp.gate_up_proj = nn.Linear(4, gate_up_rows, bias=False, device="meta", dtype=torch.bfloat16)
+        layer.mlp.down_proj = nn.Linear(3, down_rows, bias=False, device="meta", dtype=torch.bfloat16)
+        layer.mlp.register_buffer("gate_up_scale", torch.empty(6, device="meta", dtype=torch.bfloat16))
+        self.model.layers = nn.ModuleList([layer])
+
+
+def _split_shard_gate_up_turtle(tmp_path, shell):
+    """Write gate and up halves to different shard files so one target reads two shards."""
+
+    generator = torch.Generator().manual_seed(7)
+    prefix = "model.layers.0.mlp."
+    shards = {
+        "model-00001-of-00002.safetensors": {
+            f"{prefix}gate_proj.weight": torch.randn(3, 4, generator=generator),
+            f"{prefix}gate_scale": torch.randn(3, generator=generator),
+            f"{prefix}down_proj.weight": torch.randn(4, 3, generator=generator),
+        },
+        "model-00002-of-00002.safetensors": {
+            f"{prefix}up_proj.weight": torch.randn(3, 4, generator=generator),
+            f"{prefix}up_scale": torch.randn(3, generator=generator),
+        },
+    }
+    model_dir = tmp_path / "source_model"
+    model_dir.mkdir()
+    weight_map = {}
+    for shard_name, tensors in shards.items():
+        save_file(tensors, str(model_dir / shard_name))
+        weight_map.update(dict.fromkeys(tensors, shard_name))
+    (model_dir / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}), encoding="utf-8")
+    reversed_map = LazyTurtle.reverse_hf_conversion_map(
+        [
+            _WeightConverterStub(["mlp.gate_proj.weight", "mlp.up_proj.weight"], "mlp.gate_up_proj.weight",
+                                 [Concatenate(dim=0)]),
+            _WeightConverterStub(["mlp.gate_scale", "mlp.up_scale"], "mlp.gate_up_scale", [Concatenate(dim=0)]),
+        ]
+    )
+    turtle = LazyTurtle.maybe_create(
+        model_local_path=str(model_dir),
+        config=SimpleNamespace(_experts_implementation=None),
+        model_init_kwargs={"device_map": {"": "cpu"}},
+        hf_conversion_map_reversed=reversed_map,
+        target_model=shell,
+    )
+    assert turtle is not None
+    first, second = shards.values()
+    expected = {
+        "model.layers.0.mlp.gate_up_proj.weight": torch.cat(
+            [first[f"{prefix}gate_proj.weight"], second[f"{prefix}up_proj.weight"]]),
+        "model.layers.0.mlp.gate_up_scale": torch.cat([first[f"{prefix}gate_scale"], second[f"{prefix}up_scale"]]),
+        "model.layers.0.mlp.down_proj.weight": first[f"{prefix}down_proj.weight"],
+    }
+    return turtle, {name: value.to(torch.bfloat16) for name, value in expected.items()}
+
+
+def _materialize_split_shard_shell(turtle, shell, path):
+    layer = shell.model.layers[0]
+    if path == "submodule":
+        turtle.materialize_submodule(target_model=shell, target_submodule=layer, module_path="model.layers.0",
+                                     device=torch.device("cpu"), show_progress=False)
+    elif path == "leaves":
+        for name, module in layer.named_modules():
+            turtle.materialize_submodule(target_model=shell, target_submodule=module,
+                                         module_path="model.layers.0" + (f".{name}" if name else ""),
+                                         device=torch.device("cpu"), recurse=False, show_progress=False)
+    elif path == "direct":
+        for name, module in layer.named_modules():
+            turtle.materialize_direct_meta_tensors(target_model=shell, target_submodule=module,
+                                                   module_path="model.layers.0" + (f".{name}" if name else ""),
+                                                   device=torch.device("cpu"))
+    else:
+        turtle.sync_all_meta(shell_model=shell, tie_after=False)
+
+
+@pytest.mark.parametrize("path", ["submodule", "leaves", "direct", "sync_all_meta"])
+def test_lazy_turtle_every_path_reads_concat_and_direct_sources_across_shards_identically(tmp_path, path):
+    # The fused param and buffer each read their halves from two shard files and
+    # the direct param from one; every materialization path must produce the
+    # same bf16 values, in the shell dtype, with buffer persistence unchanged.
+    shell = _SplitShardGateUpShell()
+    turtle, expected = _split_shard_gate_up_turtle(tmp_path, shell)
+
+    _materialize_split_shard_shell(turtle, shell, path)
+
+    state = shell.state_dict()
+    for name, value in expected.items():
+        assert state[name].dtype == torch.bfloat16, name
+        assert state[name].device.type == "cpu", name
+        assert torch.equal(state[name], value), name
+    assert "gate_up_scale" not in shell.model.layers[0].mlp._non_persistent_buffers_set
+
+
+@pytest.mark.parametrize("path", ["submodule", "direct"])
+@pytest.mark.parametrize("broken", ["concat", "direct"])
+def test_lazy_turtle_source_shape_errors_name_the_phase_and_checkpoint(tmp_path, path, broken):
+    shell = _SplitShardGateUpShell(gate_up_rows=7 if broken == "concat" else 6,
+                                   down_rows=5 if broken == "direct" else 4)
+    turtle, _ = _split_shard_gate_up_turtle(tmp_path, shell)
+    prefix = "model.layers.0.mlp"
+    if path == "submodule":
+        where = f"submodule materialization param `mlp.{'gate_up_proj' if broken == 'concat' else 'down_proj'}.weight` " \
+                "under `model.layers.0`"
+    else:
+        where = f"direct-meta sync param `weight` under `{prefix}.{'gate_up_proj' if broken == 'concat' else 'down_proj'}`"
+    if broken == "concat":
+        detail = ("concatenated checkpoint tensor shape does not match target tensor "
+                  f"(checkpoint={prefix}.gate_proj.weight, {prefix}.up_proj.weight, "
+                  "source_shape=(6, 4), target_shape=(7, 4))")
+    else:
+        detail = ("checkpoint tensor could not be reshaped into the target layout "
+                  f"(checkpoint={prefix}.down_proj.weight, source_shape=(4, 3), target_shape=(5, 3))")
+
+    with pytest.raises(RuntimeError) as excinfo:
+        _materialize_split_shard_shell(turtle, shell, path)
+
+    assert str(excinfo.value) == f"LazyTurtle: {where}: {detail}"
+
+
 def test_lazy_turtle_direct_meta_sync_materializes_minimax_m3_shared_expert_gate_up(tmp_path):
     reversed_map = LazyTurtle.reverse_hf_conversion_map(
         [

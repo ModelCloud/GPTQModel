@@ -167,6 +167,82 @@ def test_exllamav3_config_serialization_omits_machine_local_execution_state():
     }.intersection(payload["meta"])
 
 
+@pytest.mark.parametrize(
+    "make_config",
+    [
+        lambda meta: EXL3Config(bits=3.0, meta=meta),
+        lambda meta: QuantizeConfig(bits=4, group_size=128, meta=meta),
+    ],
+    ids=["exl3", "gptq"],
+)
+def test_retired_ds4rt_meta_keys_warn_once_and_are_not_saved(monkeypatch, make_config):
+    import gptqmodel.quantization.config as config_module
+
+    class _RecordingLog:
+        def __init__(self, inner):
+            self.inner = inner
+            self.warnings = []
+
+        def warn(self, message, *args, **kwargs):
+            self.warnings.append(message)
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    recorder = _RecordingLog(config_module.log)
+    monkeypatch.setattr(config_module, "log", recorder)
+    monkeypatch.setattr(config_module, "_WARNED_RETIRED_META_KEYS", set(), raising=False)
+
+    def retired_meta():
+        return {
+            "ds4rt_error_ledger": {
+                "family_join": {"source_revision": "test"},
+                "run": {
+                    "projection_checkpoint": {"root": "/tmp/projections"},
+                    "remote_workers": {"token_env": "UNUSED"},
+                },
+            },
+            "ds4rt_inline_mixed": {"namespace": "base"},
+            "ds4rt_inline_mixed_by_namespace": {"base": {}},
+            "quantizer": "gptqmodel-pinned",
+        }
+
+    meta = retired_meta()
+    cfg = make_config(meta)
+    make_config(retired_meta())
+
+    retired = {
+        "meta.ds4rt_error_ledger.run.remote_workers",
+        "meta.ds4rt_inline_mixed",
+        "meta.ds4rt_inline_mixed_by_namespace",
+    }
+    warned = [
+        name
+        for message in recorder.warnings
+        for name in retired
+        if f"`{name}` is retired and has no effect" in message
+    ]
+    # Two configs carrying the same switches warn once per switch.
+    assert sorted(warned) == sorted(retired)
+
+    saved = cfg.to_dict()["meta"]
+    assert "ds4rt_inline_mixed" not in saved
+    assert "ds4rt_inline_mixed_by_namespace" not in saved
+    # Only the retired nested switch leaves the provenance; its siblings stay.
+    assert saved["ds4rt_error_ledger"] == {
+        "family_join": {"source_revision": "test"},
+        "run": {"projection_checkpoint": {"root": "/tmp/projections"}},
+    }
+    assert saved["quantizer"] == "gptqmodel-pinned"
+    # The live config keeps what the caller passed.
+    assert cfg.meta == retired_meta()
+    assert meta == retired_meta()
+
+    recorder.warnings.clear()
+    make_config({"ds4rt_error_ledger": {"run": {}}, "quantizer": "x"})
+    assert not [message for message in recorder.warnings if "is retired" in message]
+
+
 def test_exllamav3_config_accepts_and_round_trips_auto_module_decoder():
     cfg = EXL3Config(
         bits=2.0,
