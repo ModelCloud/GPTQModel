@@ -25,7 +25,7 @@ import pytest
 import torch
 
 from gptqmodel.models._const import DEVICE
-from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
+from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear, marlin_import_exception
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils import importer
@@ -165,8 +165,21 @@ def test_dispatcher_respects_out_features_divisibility(monkeypatch, marlin_auto,
 
     assert selected.kernel_for_width(128, 896) is MarlinLinear
     assert selected.kernel_for_width(128, 1744) is TorchLinear
-    # Optimum constructs the class with every argument positional; the
-    # dispatcher must read ``out_features`` from that call as well.
+
+
+@pytest.mark.parametrize("bridge", ["v1", "v2"])
+@pytest.mark.skipif(
+    marlin_import_exception is not None,
+    reason="constructing the AUTO kernel needs the Marlin CUDA extension",
+)
+def test_dispatcher_reads_out_features_positionally(marlin_auto, monkeypatch, bridge):
+    """Optimum constructs the class with every argument positional."""
+
+    monkeypatch.setattr(
+        MarlinLinear, "SUPPORTS_OUT_FEATURES_DIVISIBLE_BY", [32], raising=False
+    )
+    selected = _select(bridge)
+
     assert type(selected(4, 128, False, True, 128, 896, False)) is MarlinLinear
     assert type(selected(4, 128, False, True, 128, 1744, False)) is TorchLinear
 
@@ -218,6 +231,12 @@ def test_plain_hf_load_keeps_the_auto_kernel_for_aligned_layers(
         )
     except Exception as exc:  # pragma: no cover - host without a CPU GPTQ kernel
         pytest.skip(f"no AUTO GPTQ kernel on this host: {exc}")
+
+    # ``marlin_auto`` patches the process-wide AUTO map; ``build_kernel_support_maps``
+    # caches it, so a later test in the same session can still see Marlin as the
+    # AUTO kernel on a host that cannot construct it.
+    if auto_kernel is MarlinLinear and marlin_import_exception is not None:
+        pytest.skip("the AUTO kernel for this host needs the Marlin CUDA extension")
     if auto_kernel is TorchLinear:
         pytest.skip("this host's AUTO GPTQ kernel is already the portable Torch kernel")
 

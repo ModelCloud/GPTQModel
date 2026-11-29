@@ -2336,6 +2336,42 @@ def _materialize_hf_sym_qzeros(model) -> None:
                 f"{type(module).__name__}: cannot materialize deferred symmetric GPTQ "
                 "qzeros without qweight/qzeros buffers."
             )
+        # Some kernels keep their own zero-point representation instead of a
+        # GPTQ ``qzeros`` buffer: Marlin carries a symmetric checkpoint's zero
+        # point in the scalar type and stores an empty placeholder parameter,
+        # so it never reads the words. Rebuilding the buffer there would replace
+        # kernel state with a layout it does not use, and ``register_buffer``
+        # raises because the name is already owned by the parameter. The
+        # deferral only hides the legacy width from the core loader, so a kernel
+        # that does not own the buffer has nothing left to repair.
+        if "qzeros" not in getattr(module, "_buffers", {}):
+            # A symmetric Marlin layer never reads the words, but the deferral
+            # still left the constructor's meta placeholder behind. A meta
+            # payload makes the post-init pass treat a resident layer as
+            # offloaded, so replace it with the empty parameter the kernel's
+            # own runtime state would install.
+            if qweight.device.type == "meta":
+                # The legacy width is only repairable while the layer is
+                # resident: an offloaded layer's buffers live in Accelerate's
+                # map, and this kernel owns its zero point in a parameter that
+                # is never rewritten. Say so instead of letting the kernel fail
+                # later with a device error.
+                raise RuntimeError(
+                    f"{type(module).__name__}: a legacy floor-width symmetric GPTQ "
+                    "checkpoint cannot be materialized on a CPU/disk-offloaded layer. "
+                    "Load it with `offload_state_dict=False` and a resident device map."
+                )
+            if (
+                isinstance(qzeros, torch.Tensor)
+                and qzeros.device.type == "meta"
+                and qweight.device.type != "meta"
+            ):
+                module.qzeros = torch.nn.Parameter(
+                    torch.empty(0, dtype=torch.int32, device=qweight.device),
+                    requires_grad=False,
+                )
+            module._HF_DEFER_SYM_QZEROS = False
+            continue
         if qweight.device.type == "meta":
             raise RuntimeError(
                 f"{type(module).__name__}: cannot materialize deferred symmetric GPTQ "
