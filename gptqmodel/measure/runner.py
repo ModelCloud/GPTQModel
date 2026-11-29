@@ -382,10 +382,14 @@ def _plan(config: MeasureConfig) -> tuple:
 
     fuse(config.metrics)
     needs = frozenset().union(*[member.capture_needs for member in config.metrics])
-    # An explicit KLDConfig.positions wins; the default only applies when no
-    # metric asked for a width (TOP_K and RMSE read the same sample).
-    asked = [member.positions for member in config.metrics if isinstance(member, KLDConfig)]
-    positions_wanted = max(asked) if asked else _DEFAULT_POSITIONS
+    # ``MeasureConfig.positions`` is the sample budget for every logits metric;
+    # otherwise an explicit KLDConfig.positions wins, and the default applies
+    # when no metric asked for a width (TOP_K and RMSE read the same sample).
+    if config.positions is not None:
+        positions_wanted = config.positions
+    else:
+        asked = [member.positions for member in config.metrics if isinstance(member, KLDConfig)]
+        positions_wanted = max(asked) if asked else _DEFAULT_POSITIONS
     if CAPTURE_SAMPLED_LOGITS not in needs:
         positions_wanted = 0
     return needs, positions_wanted
@@ -434,7 +438,7 @@ def measure_against(
 ) -> MeasurementReport:
     """Measure ``candidate`` against artifacts captured earlier."""
 
-    needs, _positions_wanted = _plan(config)
+    needs, positions_wanted = _plan(config)
     missing = []
     if CAPTURE_NLL in needs and CAPTURE_NLL not in capture.needs:
         missing.append("PPL (the reference capture has no NLL totals)")
@@ -445,6 +449,16 @@ def measure_against(
             "reference capture does not cover the requested metric(s): "
             + "; ".join(missing)
             + ". Capture the reference again with those metrics enabled."
+        )
+    if (
+        CAPTURE_SAMPLED_LOGITS in needs
+        and positions_wanted != capture.positions_wanted
+    ):
+        raise ValueError(
+            f"requested {positions_wanted} sampled positions but the reference capture "
+            f"has {capture.positions_wanted}; positions are sampled per row, so a capture "
+            "can only serve the width it was built with. Capture the reference again "
+            "with this width, or measure with the captured width."
         )
     candidate_captures = _capture(
         candidate,

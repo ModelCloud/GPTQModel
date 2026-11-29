@@ -155,8 +155,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--json",
         action="store_true",
-        help="print the JSON report instead of a table (library logs may precede it; "
-        "use --json-out for a clean file)",
+        help="emit the JSON report on stdout instead of the table (library logs may "
+        "precede it; use --json-out for a clean file)",
     )
     parser.add_argument(
         "--json-out",
@@ -216,15 +216,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     try:
-        from transformers import AutoModelForCausalLM
-
         from .. import GPTQModel
 
         candidate = GPTQModel.load(args.model, device=args.device)
-        reference = AutoModelForCausalLM.from_pretrained(args.reference, torch_dtype="bfloat16")
-        reference_device = args.reference_device or args.device
-        if reference_device:
-            reference = reference.to(reference_device)
+        # The reference goes through the definition-owned loader: a port-backed
+        # model type (TeleChat2, ...) is not in Transformers' AutoModel map, and
+        # `--reference-device` still decides where it lives.
+        reference_device = args.reference_device or args.device or "cpu"
+        reference = GPTQModel.load(args.reference, device=reference_device).model
+        reference = reference.eval()
         report = candidate.measure(
             MeasureConfig(
                 metrics=_metrics(args),
@@ -232,6 +232,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 reference=reference,
                 batch=args.batch,
                 max_batches=args.max_batches,
+                # The sample budget covers RMSE and TOP_K too, not only KLD.
+                positions=args.positions,
                 # No device override: the runner reads each model's own device,
                 # which is what lets the reference stay on the CPU.
             )
@@ -243,8 +245,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         if args.json_out:
             Path(args.json_out).write_text(json.dumps(report.to_json(), indent=2) + "\n")
-        # `render()` is the LogBar column printer, so values line up in a terminal.
-        print(report.render())
+        if args.json:
+            print(json.dumps(report.to_json(), indent=2))
+        else:
+            # `render()` is the LogBar column printer, so values line up in a terminal.
+            print(report.render())
     except OSError as exc:
         print(f"cannot write the report: {exc}", file=sys.stderr)
         return 2

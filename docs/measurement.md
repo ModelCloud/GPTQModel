@@ -213,6 +213,11 @@ logs share stdout) and exits `0` when nothing failed, `1` when a grade failed,
 `2` when the measurement itself could not run. `--fail-on warn` also fails on
 WARN.
 
+`--positions` is the sample budget for every logits metric - KLD, TOP_K and
+RMSE - and does not depend on whether KLD was selected. A reference capture
+fixes that width: `measure_against()` refuses a capture built for a different
+width rather than grading a threshold on the wrong sample.
+
 Arguments are validated before any model is loaded: numeric bounds and top-k
 widths in argparse, grade expressions through `GradedThresholdConfig`, and
 device indices against this machine's GPU count. The device check reads the

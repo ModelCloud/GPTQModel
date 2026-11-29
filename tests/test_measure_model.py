@@ -31,7 +31,7 @@ from gptqmodel.measure import (
     RMSEConfig,
     TOPKConfig,
 )
-from gptqmodel.measure.runner import capture_reference, measure_against, measure_models
+from gptqmodel.measure.runner import _plan, capture_reference, measure_against, measure_models
 from gptqmodel.models.base import BaseQModel
 
 
@@ -442,4 +442,49 @@ def test_measure_against_rejects_a_capture_missing_the_requested_metric(tiny_mod
                 dataset=ROWS, reference=reference, batch=2, max_batches=2,
             ),
         )
+
+def test_measure_against_rejects_a_width_mismatch(tiny_model):
+    """The capture's sampling width is fixed; a different request cannot reuse it."""
+
+    model, _source = tiny_model
+    reference = _perturbed(model.model)
+    rows = [torch.tensor(row).unsqueeze(0) for row in ROWS]
+
+    def config(positions):
+        return MeasureConfig(
+            metrics=(KLDConfig(positions=positions),),
+            dataset=ROWS, reference=reference, batch=2, max_batches=2,
+        )
+
+    narrow = capture_reference(reference, rows, config(1))
+    with pytest.raises(ValueError, match="requested 4 sampled positions.*has 1"):
+        measure_against(model.model, narrow, config(4))
+
+    wide = capture_reference(reference, rows, config(8))
+    with pytest.raises(ValueError, match="requested 1 sampled positions.*has 8"):
+        measure_against(model.model, wide, config(1))
+
+
+def test_positions_budget_is_independent_of_kld(tiny_model):
+    model, _source = tiny_model
+    reference = _perturbed(model.model)
+    rows = [torch.tensor(row).unsqueeze(0) for row in ROWS]
+
+    for metrics in ((RMSEConfig(),), (TOPKConfig(k=(1,)),)):
+        config = MeasureConfig(
+            metrics=metrics, dataset=ROWS, reference=reference,
+            batch=2, max_batches=2, positions=1,
+        )
+        capture = capture_reference(reference, rows, config)
+        report = measure_against(model.model, capture, config)
+
+        assert _plan(config)[1] == 1
+        assert capture.positions_wanted == 1
+        # One sampled position per row: the per-row width is 1, not the total.
+        assert report.positions == len(ROWS)
+
+
+def test_positions_must_be_positive():
+    with pytest.raises(ValueError, match="MeasureConfig.positions"):
+        MeasureConfig(metrics=(RMSEConfig(),), positions=0)
 

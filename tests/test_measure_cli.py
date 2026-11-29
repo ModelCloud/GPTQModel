@@ -217,3 +217,69 @@ def test_the_table_is_rendered_through_logbar(checkpoint, capsys):
     # LogBar's simple table has a header and a rule line; the verdict follows.
     assert "metric" in table and "value" in table
     assert "result:" in table
+
+def test_the_reference_goes_through_the_definition_owned_loader(checkpoint, monkeypatch, capsys):
+    """A port-backed reference model type is not in Transformers' AutoModel map."""
+
+    import transformers
+
+    import gptqmodel
+
+    root, text_file = checkpoint
+    real_load = gptqmodel.GPTQModel.load
+    calls = []
+
+    def load(cls, model_id, **kwargs):
+        calls.append((str(model_id), kwargs.get("device")))
+        return real_load(model_id, **kwargs)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("the reference must not use AutoModelForCausalLM")
+
+    monkeypatch.setattr(gptqmodel.GPTQModel, "load", classmethod(load))
+    monkeypatch.setattr(transformers.AutoModelForCausalLM, "from_pretrained", forbidden)
+
+    code = main([
+        "--model", str(root), "--reference", str(root), "--text", str(text_file),
+        "--kld", "--device", "cpu", "--reference-device", "cpu",
+    ])
+
+    assert code in (0, 1)
+    assert (str(root), "cpu") in calls
+    assert len(calls) >= 2
+
+
+def test_json_prints_a_parseable_report(checkpoint, capsys):
+    root, text_file = checkpoint
+
+    code = main([
+        "--model", str(root), "--reference", str(root), "--text", str(text_file),
+        "--kld", "--json",
+    ])
+
+    payload = _json_report(capsys)
+    assert "values" in payload
+    assert "KLD" in payload["values"]
+    assert code in (0, 1)
+
+def _json_report(capsys):
+    out = capsys.readouterr().out.strip()
+    start = 0 if out.startswith("{") else out.rfind("\n{") + 1
+    return json.loads(out[start:])
+
+
+@pytest.mark.parametrize("metric_args", [("--rmse",), ("--topk", "1")])
+def test_cli_positions_apply_without_kld(checkpoint, capsys, metric_args):
+    """The sampling budget is not a KLD-only argument."""
+
+    root, text_file = checkpoint
+
+    code = main([
+        "--model", str(root), "--reference", str(root), "--text", str(text_file),
+        *metric_args, "--positions", "1", "--json",
+    ])
+
+    payload = _json_report(capsys)
+    assert payload["positions"] == 1
+    assert code in (0, 1)
+
