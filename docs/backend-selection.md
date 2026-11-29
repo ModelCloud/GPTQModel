@@ -229,7 +229,8 @@ default. `gptqmodel.utils.importer.iter_quant_linear_kernels()` remains the
 live `BaseQuantLinear.__subclasses__()` view for introspection, so a test
 helper or downstream class is still visible there. It is not selectable:
 `get_kernel_for_backend()`, the AUTO maps and the portable fallback all read
-one inventory of shipped kernels plus explicit registrations. Importing an
+one inventory of shipped kernels plus explicit registrations; that inventory is
+available as `gptqmodel.utils.importer.get_kernel_inventory()`. Importing an
 out-of-package subclass therefore cannot displace an existing owner or make an
 explicit lookup raise "Multiple kernels matched".
 
