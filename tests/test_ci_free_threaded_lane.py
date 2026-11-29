@@ -16,7 +16,6 @@ import sysconfig
 from pathlib import Path
 
 import pytest
-import torch
 
 
 yaml = pytest.importorskip("yaml")
@@ -123,7 +122,17 @@ def _pinned_ci_torch_build() -> bool:
     ROCm (or newer CUDA) environment where that pin does not describe the
     installed build. The gate test must skip there instead of failing on a
     version check that only belongs to the CUDA lane (#5113 item 10).
+
+    ``torch`` is imported lazily because this module is also collected by the
+    ``contracts`` job, which installs only ``pytest``/``pyyaml``; a top-level
+    import would turn that collection into a ``ModuleNotFoundError``. Without
+    torch the pinned build cannot be present, so the answer is ``False``.
     """
+
+    try:
+        import torch
+    except ImportError:
+        return False
 
     constraint = REPO_ROOT / ".github/ci/torch-cu132.txt"
     expected = next(
