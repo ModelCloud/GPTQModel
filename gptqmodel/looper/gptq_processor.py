@@ -17,7 +17,6 @@ from ..looper.loop_processor import (
     CalibrationTypes,
     CheckpointSupport,
     ForwardConfig,
-    LoopProcessor,
     ProcessorLifecycleConfig,
     active_padding_mask,
     bind_resolved_module_config,
@@ -25,10 +24,10 @@ from ..looper.loop_processor import (
     snapshot_eora_reconstructed_weight,
 )
 from ..looper.named_module import NamedModule
+from ..looper.shared_input import SharedInputCaptureProcessor
 from ..models import BaseQModel
 from ..models._const import CPU
 from ..models.module_plan import _model_module_plan
-from ..models.shared_input import SharedInputPlan
 from ..models.writer import PROCESS_USED_MEMORY
 from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
 from ..nn_modules.qlinear.w4a_boundary import layer_mlp_policy
@@ -191,7 +190,7 @@ def _capture_payload(value: Any) -> Any:
     return value.data if torch.is_tensor(value) else value
 
 
-class GPTQProcessor(LoopProcessor):
+class GPTQProcessor(SharedInputCaptureProcessor):
     """Captures activations and quantizes modules with GPTQ, GPTAQ, FOEM or ADMM-Q."""
 
     reuses_native_capture = True
@@ -233,16 +232,7 @@ class GPTQProcessor(LoopProcessor):
         # activations and applies the current batch mask itself.
         self.preserve_batch_keep_mask = True
 
-        # Shared-input Hessian dedup state. The plan is derived once per
-        # effective model tree; `_shared_input_leaders` is `{follower: leader}` for the subset
-        # pass currently being captured and is cleared once followers adopt.
-        self._shared_input_plan: Optional[SharedInputPlan] = None
-        self._shared_input_plan_owner: Optional[Any] = None
-        self._shared_input_plan_lock = threading.Lock()
-        self._shared_input_leaders: Dict[str, str] = {}
-        self._shared_input_capture_generation = 0
-        self.shared_input_dedup_count = 0
-        self.shared_input_dedup_telemetry: Dict[str, Any] = {}
+        self._init_shared_input_capture()
         self._activation_amax: Dict[str, torch.Tensor] = {}
         self._activation_headroom: Dict[str, NVFP4ActivationHeadroom] = {}
         self._activation_global_scales: Dict[str, float] = {}
@@ -494,31 +484,6 @@ class GPTQProcessor(LoopProcessor):
         else:
             return False
 
-    def _resolve_shared_input_plan(self, model) -> Optional[SharedInputPlan]:
-        """Derive the explicit `:in=<tag>` plan once per model instance."""
-
-        # The effective module tree is instance-specific (method overrides and
-        # auto-detection must not share a plan solely by model class).  Keep a
-        # strong reference and compare by identity; using ``id`` alone would
-        # permit false hits after object collection and id reuse.
-        owner = model
-        with self._shared_input_plan_lock:
-            if self._shared_input_plan_owner is owner:
-                return self._shared_input_plan
-
-            plan: Optional[SharedInputPlan] = None
-            shared_input_plan = getattr(model, "shared_input_plan", None)
-            if callable(shared_input_plan):
-                inner = getattr(model, "model", None)
-                plan = shared_input_plan(
-                    model_config=getattr(inner, "config", None),
-                    quantize_config=getattr(model, "quantize_config", None),
-                )
-
-            self._shared_input_plan = plan
-            self._shared_input_plan_owner = owner
-            return plan
-
     @staticmethod
     def _hessian_accumulation_settings(task: GPTQ) -> Tuple[Any, ...]:
         """Settings that alter the numerical result of Hessian accumulation; members must match to share `H`."""
@@ -535,7 +500,7 @@ class GPTQProcessor(LoopProcessor):
             task.sink_row_cap_median_multiple(),
         )
 
-    def _hessian_capture_signature(self, task: Any) -> Optional[Tuple[Any, ...]]:
+    def _shared_input_task_signature(self, task: Any) -> Optional[Tuple[Any, ...]]:
         """Numerical capture contract; ``None`` excludes the task from sharing.
 
         GPTQ and ADMM-Q accumulate the same Hessian. GPTAQ and FOEM each
@@ -560,128 +525,32 @@ class GPTQProcessor(LoopProcessor):
             return ("jointq", task.columns, *self._hessian_accumulation_settings(task))
         return None
 
-    def begin_shared_input_capture(
-        self,
-        model,
-        subset_names: List[str],
-        is_lm_head_module: bool = False,
-    ) -> Dict[str, str]:
-        """Elects one Hessian capture leader per explicit shared-input group present in this subset.
+    def _shared_input_task_enabled(self, task: Any) -> bool:
+        return bool(task.qcfg.hessian.dedup_shared_inputs)
 
-        GPTQ, ADMM-Q, GPTAQ, FOEM and JointQ tasks share when their capture
-        signatures match. GPTAQ and FOEM also adopt ``dXXT``; JointQ adopts
-        ``H`` only and never joins a plain GPTQ cohort. Groups that are split
-        across subsets dedup only among the members captured in this pass.
-        """
-
-        with self.lock:
-            self._shared_input_leaders = {}
-            tasks = dict(self.tasks)
-        # A cache belongs to one capture cohort.  Never let a later layer or
-        # subset accidentally reuse artifacts from a prior cohort.
+    def _shared_input_begin_cohort(self, tasks: Dict[str, Any], subset_names: List[str]) -> None:
+        # A factor cache belongs to one capture cohort.  Never let a later
+        # layer or subset reuse artifacts from a prior cohort.
         for name in subset_names:
             task = tasks.get(name)
             if type(task) is GPTQ:
                 task.clear_shared_hessian_cache()
 
-        if is_lm_head_module or not self.qcfg.hessian.dedup_shared_inputs:
-            return {}
-
-        plan = self._resolve_shared_input_plan(model)
-        if plan is None or not plan.shared_groups:
-            return {}
-
-        leaders: Dict[str, str] = {}
-        with self.lock:
-            self._shared_input_capture_generation += 1
-        for group in plan.shared_groups:
-            if not group.explicit:
-                continue
-            members: List[Tuple[str, Tuple[Any, ...]]] = []
-            for name in subset_names:
-                if name not in group.modules:
-                    continue
-                task = tasks.get(name)
-                if task is None or not task.qcfg.hessian.dedup_shared_inputs:
-                    continue
-                signature = self._hessian_capture_signature(task)
-                if signature is None:
-                    continue
-                members.append((name, signature))
-            if len(members) < 2:
-                continue
-            leader, leader_signature = members[0]
-            for follower, follower_signature in members[1:]:
-                if follower_signature != leader_signature:
-                    log.warn(
-                        f"Quantization: shared-input group `{group.key}` mixes Hessian capture "
-                        f"settings ({leader}={leader_signature}, {follower}={follower_signature}); "
-                        "not sharing Hessian."
-                    )
-                    continue
-                leaders[follower] = leader
-
-        with self.lock:
-            self._shared_input_leaders = leaders
-        return dict(leaders)
-
-    def end_shared_input_capture(self, subset_names: List[str]) -> Dict[str, Any]:
-        """Copies finalized Hessians and returns lifecycle telemetry for this capture pass."""
-
-        with self.lock:
-            leaders = self._shared_input_leaders
-            self._shared_input_leaders = {}
-            tasks = dict(self.tasks)
-
-        adopted = 0
-        caches: Dict[str, SharedHessianFactorCache] = {}
-        for follower, leader in leaders.items():
-            follower_task = tasks.get(follower)
-            leader_task = tasks.get(leader)
-            if follower_task is None or leader_task is None:
-                continue
-            follower_task.adopt_hessian_from(leader_task)
-            if type(leader_task) is GPTQ and type(follower_task) is GPTQ:
-                # Publish the factor cache only after the follower owns its Hessian copy.
-                cache = caches.get(leader)
-                if cache is None:
-                    cache = SharedHessianFactorCache(
-                        self._shared_input_capture_generation,
-                        leader,
-                        leader=leader,
-                    )
-                    caches[leader] = cache
-                    leader_task.attach_shared_hessian_cache(cache)
-                follower_task.attach_shared_hessian_cache(cache)
-            adopted += 1
-
-        with self.lock:
-            self.shared_input_dedup_count += adopted
-            telemetry = {
-                "enabled": bool(self.qcfg.hessian.dedup_shared_inputs),
-                "expected_followers": len(leaders),
-                "adopted_followers": adopted,
-                "cumulative_adopted_followers": self.shared_input_dedup_count,
-                "leader_count": len(set(leaders.values())),
-                "follower_to_leader": dict(leaders),
-                "subset_module_count": len(subset_names),
-                "status": "verified" if adopted == len(leaders) else "mismatch",
-            }
-            self.shared_input_dedup_telemetry = telemetry
-        return dict(telemetry)
-
-    def shared_input_leader(self, name: str) -> Optional[str]:
-        """Returns the module whose Hessian `name` will adopt in the current pass, if any."""
-
-        leaders = getattr(self, "_shared_input_leaders", None)
-        if not leaders:
-            return None
-
-        lock = getattr(self, "lock", None)
-        if lock is None:
-            return leaders.get(name)
-        with lock:
-            return leaders.get(name)
+    def _shared_input_task_adopt(self, follower: Any, leader: Any) -> None:
+        follower.adopt_hessian_from(leader)
+        if type(leader) is GPTQ and type(follower) is GPTQ:
+            # Publish the factor cache only after the follower owns its Hessian
+            # copy. The leader's cache was cleared when this cohort began, so
+            # its first follower creates the cache and the rest join it.
+            cache = leader._shared_hessian_cache
+            if cache is None:
+                cache = SharedHessianFactorCache(
+                    self._shared_input_capture_generation,
+                    leader.name,
+                    leader=leader.name,
+                )
+                leader.attach_shared_hessian_cache(cache)
+            follower.attach_shared_hessian_cache(cache)
 
     def pre_process_fwd_hook(self, name: str) -> Callable[[Module, Tuple[torch.Tensor, ...], torch.Tensor], None]:
         """Returns the forward hook that feeds captured batches into the GPTQ task."""

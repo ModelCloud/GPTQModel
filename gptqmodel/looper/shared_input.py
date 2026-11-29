@@ -4,10 +4,10 @@
 """Generic shared-input Hessian capture dedup for quantizer processors.
 
 ``gptqmodel.models.shared_input`` already groups sibling projections that
-consume the same activation (``:in=<tag>``).  ``GPTQProcessor`` turns that plan
-into a per-subset leader/follower election.  This module provides the same
-election for the other calibrated quantizers (QQQ, VPTQ, MACaQ, EXL3) so they
-do not accumulate an identical ``H = X^T X`` once per sibling.
+consume the same activation (``:in=<tag>``).  This module turns that plan into
+a per-subset leader/follower election for every calibrated quantizer (GPTQ and
+its GPTAQ/FOEM/ADMM-Q/JointQ tasks, QQQ, VPTQ, MACaQ, EXL3) so they do not
+accumulate an identical ``H = X^T X`` once per sibling.
 
 The processor only decides *who* captures.  Each quantizer owns
 ``adopt_hessian_from`` because the shape of its statistics differs (QQQ keeps a
@@ -18,7 +18,7 @@ GPTAQ/FOEM also carry ``dXXT``).
 from __future__ import annotations
 
 import threading
-from typing import Any, Callable, Dict, Iterable, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from ..models.shared_input import SharedInputPlan
 from ..utils.logger import setup_logger
@@ -128,7 +128,7 @@ class SharedInputCaptureMixin:
     def _shared_input_task_adopt(self, follower: Any, leader: Any) -> None:
         follower.adopt_hessian_from(leader)
 
-    def _shared_input_begin_cohort(self, tasks: Dict[str, Any]) -> None:
+    def _shared_input_begin_cohort(self, tasks: Dict[str, Any], subset_names: List[str]) -> None:
         """Hook for processors that cache per-cohort Hessian artifacts."""
 
     # -- lifecycle ----------------------------------------------------------
@@ -159,11 +159,12 @@ class SharedInputCaptureMixin:
     ) -> Dict[str, str]:
         """Elect one Hessian capture leader per explicit shared-input group."""
 
+        subset_names = list(subset_names)
         with self.lock:
             self._shared_input_leaders = {}
             tasks = dict(self.tasks)
 
-        self._shared_input_begin_cohort(tasks)
+        self._shared_input_begin_cohort(tasks, subset_names)
 
         if is_lm_head_module or not dedup_shared_inputs_enabled(self.qcfg):
             return {}

@@ -646,6 +646,7 @@ def test_gptaq_foem_gate_up_group_dedups(kind: str):
 
 
 _PROCESSOR_CONFIGS = [
+    (GPTQProcessor, GPTQConfig(bits=4, group_size=8, desc_act=False)),
     (QQQProcessor, QQQConfig(bits=4, group_size=8, desc_act=False)),
     (VPTQProcessor, _vptq_config()),
     (MacaqProcessor, _macaq_config()),
@@ -655,7 +656,7 @@ _PROCESSOR_CONFIGS = [
 
 @pytest.mark.parametrize(("processor_cls", "qcfg"), _PROCESSOR_CONFIGS)
 def test_shared_input_capture_methods_resolve_to_single_shared_base(processor_cls, qcfg):
-    # The four calibrated processors inherit one intermediate base, so the
+    # The calibrated processors inherit one intermediate base, so the
     # mixin/loop-processor conflict is resolved in exactly one place.
     assert issubclass(processor_cls, SharedInputCaptureProcessor)
     assert processor_cls.begin_shared_input_capture is SharedInputCaptureProcessor.begin_shared_input_capture
