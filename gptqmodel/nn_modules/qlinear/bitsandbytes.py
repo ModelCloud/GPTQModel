@@ -1067,6 +1067,7 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
             _weight_to_matrix(linear).to(device="cpu").clone(),
             smooth=smooth,
             group_size=self.smooth_block_size(),
+            maxq=2 ** int(self.bits) - 1,
         ).contiguous()
 
         if self.is_4bit:

@@ -30,6 +30,13 @@ from .quantizer import _finite_code_bounds
 # aggressively than intended.
 MAD_TO_STD_SCALE = 1.4826
 
+# A clipping smoother may only move a weight inside the grid's own rounding
+# error: half of one quantization step. A larger move replaces a salient
+# weight instead of smoothing the grid, which collapsed LLM quality (#6174).
+SMOOTH_MAD_STEP_FRACTION = 0.5
+# 4-bit affine grid width, used only when a direct caller cannot name its grid.
+SMOOTH_MAD_DEFAULT_MAXQ = 15
+
 
 def affine_range_with_zero(
     lo: torch.Tensor, hi: torch.Tensor
@@ -166,7 +173,17 @@ def smooth_block(
     *,
     eps: float = 1e-8,
     group_size: Optional[int] = None,
+    maxq: Optional[int] = None,
 ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
+    """Apply ``fallback.smooth`` to one weight block.
+
+    ``maxq`` is the code width of the grid the caller will fit. ``SmoothMAD``
+    uses it to bound how far it may move a weight: a clip larger than half of
+    one step (``row_range / maxq``) is not a grid adjustment, so the original
+    weight is kept. The other smoothers do not read it. Direct callers that
+    cannot name their grid keep the 4-bit default.
+    """
+
     method = getattr(fallback, "smooth", None)
     if not smooth_applies(method, group_size, width=block.shape[1]):
         return block, None
@@ -208,7 +225,19 @@ def smooth_block(
         k = float(method.k)
         lo = median - k * mad
         hi = median + k * mad
-        return _clamp_block(block_f, lo, hi).to(block.dtype), None
+        clamped = _clamp_block(block_f, lo, hi)
+        # LLM rows are heavy tailed: a few "super weights" dominate the row's
+        # dot product, and a sigma window replaces exactly those with the
+        # window edge. That is a weight replacement, not smoothing, and it
+        # collapsed RTN PPL (#6174). Keep the original weight wherever the
+        # clamp would move it by more than the grid's own rounding error.
+        grid_width = SMOOTH_MAD_DEFAULT_MAXQ if maxq is None else int(maxq)
+        if grid_width < 1:
+            raise ValueError(f"smooth_block: `maxq` must be >= 1, got {maxq!r}.")
+        span = block_f.amax(dim=1, keepdim=True) - block_f.amin(dim=1, keepdim=True)
+        max_move = (SMOOTH_MAD_STEP_FRACTION * span) / grid_width
+        keep = (block_f - clamped).abs() > max_move
+        return torch.where(keep, block_f, clamped).to(block.dtype), None
 
     if isinstance(method, SmoothOutlier):
         pct = float(method.pct)
