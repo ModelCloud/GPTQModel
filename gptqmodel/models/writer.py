@@ -2683,6 +2683,12 @@ def ModelWriter(cls):
         prepare_quantize_config_for_save = getattr(self, "prepare_quantize_config_for_save", None)
         if callable(prepare_quantize_config_for_save):
             prepare_quantize_config_for_save(quantize_config)
+        # `-:` exclusions may be regexes. vLLM/SGLang consume
+        # `modules_to_not_convert` as plain substrings, so resolve them to the
+        # modules this checkpoint actually left dense (#6190).
+        resolve_excluded_modules = getattr(quantize_config, "resolve_excluded_modules", None)
+        if callable(resolve_excluded_modules):
+            resolve_excluded_modules(model_for_save)
         quantize_config.save_pretrained(save_dir)
 
         if quantize_config.dynamic:
@@ -2696,6 +2702,11 @@ def ModelWriter(cls):
             saved_config["quantization_config"]["dynamic"] = (
                 saved_quant_config["dynamic"]
             )
+            excluded = saved_quant_config.get("modules_to_not_convert")
+            if excluded:
+                saved_config["quantization_config"]["modules_to_not_convert"] = excluded
+            else:
+                saved_config["quantization_config"].pop("modules_to_not_convert", None)
             with open(config_path, "w", encoding="utf-8") as handle:
                 handle.write(json.dumps(saved_config, indent=2) + "\n")
 

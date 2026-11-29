@@ -57,9 +57,12 @@ flowchart TD
 Plain names become a module-boundary regex that also covers children because
 `dynamic` matching is start-anchored while the producer keys name modules
 (substrings / prefixes). llm-compressor's `re:` prefix is stripped and the
-regex kept verbatim. On export, `-:` exclusions are written to
-`modules_to_not_convert` as plain module names (not `pcre.escape`d regexes) so
-substring-matching consumers such as vLLM can skip them.
+regex kept verbatim. On export, `-:` exclusions are resolved against the saved
+model and written to `modules_to_not_convert` as the concrete dense module
+names, never as regexes, so substring-matching consumers such as vLLM and
+SGLang can skip them. If no model is available to resolve a regex rule, the key
+is omitted instead of publishing an unmatched pattern; vLLM then autodetects
+the dense layers from the safetensors dtypes.
 
 `validate_checkpoint_qweights` now covers the AWQ formats (and shared
 Marlin/BitBLAS formats) as well as GPTQ. A module the loader decided to quantize

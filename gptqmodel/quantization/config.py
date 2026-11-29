@@ -4414,12 +4414,15 @@ def _unescape_module_pattern(pattern: str) -> Optional[str]:
 
 
 def _dynamic_exclusion_patterns(dynamic, extra=()) -> List[str]:
-    """Return the patterns of every `-:` dynamic rule, in declaration order.
+    """Return the plain module names of every literal `-:` dynamic rule.
 
     The `-:` prefix is GPT-QModel's own exclusion marker; HF Transformers and
     vLLM read a plain pattern list from `modules_to_not_convert`.  Runtime-pruned
     modules are recorded as `pcre.escape(name)`; vLLM compares these entries as
     substrings, so pure-literal regexes are unescaped back to module names.
+    Rules that still contain regex syntax cannot be consumed by those loaders;
+    they are omitted here and resolved against the saved model by
+    `AWQConfig.resolve_excluded_modules`.
     """
 
     patterns: List[str] = []
@@ -4430,9 +4433,10 @@ def _dynamic_exclusion_patterns(dynamic, extra=()) -> List[str]:
         if not raw:
             continue
         literal = _unescape_module_pattern(raw)
-        exported = raw if literal is None else literal
-        if exported not in patterns:
-            patterns.append(exported)
+        if literal is None:
+            continue
+        if literal not in patterns:
+            patterns.append(literal)
     return patterns
 
 
@@ -9077,6 +9081,10 @@ class AWQConfig(PreProcessorConfig):
         checkpoints produced by other tools, so it is preserved as well.
         """
 
+        resolved = getattr(self, "_awq_resolved_exclusions", None)
+        if resolved is not None:
+            return list(resolved)
+
         # Producer-declared exclusions are mirrored into `dynamic` as regex
         # rules for the loader.  Emit the original spelling, not the derived
         # regex, so a round-trip does not rewrite `down_proj` into a pattern.
@@ -9097,11 +9105,30 @@ class AWQConfig(PreProcessorConfig):
             dynamic_pattern = _external_exclusion_dynamic_pattern(pattern)
             if dynamic_pattern is not None:
                 derived.setdefault(dynamic_pattern, pattern)
+        runtime = tuple(sorted(getattr(self, "_runtime_dynamic_exclusions", ()) or ()))
+        unresolved = [
+            pattern
+            for pattern in negative
+            if pattern not in derived and _unescape_module_pattern(pattern) is None
+        ]
+        unresolved.extend(
+            pattern[2:]
+            for pattern in runtime
+            if pattern.startswith("-:")
+            and pattern[2:] not in negative
+            and _unescape_module_pattern(pattern[2:]) is None
+        )
+        if unresolved:
+            # A regex is not a substring, so vLLM/SGLang would never skip the
+            # module and the presence of the key disables vLLM's dense-layer
+            # autodetection. Without the saved model to translate it, omit the
+            # whole mirror and leave `dynamic` authoritative for GPT-QModel.
+            return []
         patterns = [
             pattern
             for pattern in _dynamic_exclusion_patterns(
                 dynamic,
-                sorted(getattr(self, "_runtime_dynamic_exclusions", ()) or ()),
+                runtime,
             )
             if pattern not in derived
         ]
@@ -9109,6 +9136,29 @@ class AWQConfig(PreProcessorConfig):
             if pattern in negative and original not in patterns:
                 patterns.append(original)
         return patterns
+
+    def resolve_excluded_modules(self, model: torch.nn.Module) -> List[str]:
+        """Resolve `-:` exclusions to the concrete modules that stayed dense.
+
+        vLLM and SGLang compare `modules_to_not_convert` entries as plain
+        substrings, so regex rules must be translated before a checkpoint is
+        published. The saved model is the authority: every quantizable module
+        whose `dynamic` rule resolves to an exclusion stayed dense and belongs
+        in the mirror. The result is cached for the following `to_dict()` calls.
+        """
+
+        # Imported lazily: `models._const` imports the utils package, which must
+        # not be pulled in while `quantization.config` is initializing.
+        from ..models._const import SUPPORTS_MODULE_TYPES
+
+        resolved: List[str] = []
+        for name, module in model.named_modules():
+            if not name or not isinstance(module, tuple(SUPPORTS_MODULE_TYPES)):
+                continue
+            if self.resolve_module_config(name).excluded:
+                resolved.append(name)
+        self._awq_resolved_exclusions = tuple(resolved)
+        return resolved
 
     def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
         super()._update_meta_payload(meta_payload)

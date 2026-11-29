@@ -236,7 +236,7 @@ flowchart TD
 | `tests/test_checkpoint_compat.py::test_legacy_boolean_gptaq_false_disables_gptaq` | 5.4.x `false` maps to no GPTAQ |
 | `tests/test_checkpoint_compat.py::test_legacy_boolean_gptaq_true_keeps_alpha_and_device` | `true` keeps the recorded coefficient and device |
 | `tests/test_checkpoint_compat.py::test_legacy_boolean_foem_meta` | the sibling normalizer follows the same contract |
-| `tests/test_checkpoint_compat.py::test_awq_dynamic_exclusions_are_written_to_modules_to_not_convert` | `-:` rules reach the HF/vLLM key and survive reload |
+| `tests/test_checkpoint_compat.py::test_awq_dynamic_exclusions_are_written_to_modules_to_not_convert` | literal `-:` rules reach the HF/vLLM key; unresolved regexes omit the key |
 | `tests/test_checkpoint_compat.py::test_hf_compat_warning_for_quantized_lm_head` | the head caveat is reported |
 | `tests/test_checkpoint_compat.py::test_hf_compat_warning_for_8bit_awq` | the 8-bit AWQ caveat is reported |
 | `tests/test_checkpoint_compat.py::test_awq_8bit_lane_order_is_natural` | the 8-bit packer matches an independent lane-order reference |
