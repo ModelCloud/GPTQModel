@@ -54,20 +54,37 @@ PROJECTION_ROLE_NAMES = {
 }
 
 
-def _split_spec(token: str) -> Tuple[str, List[str]]:
+# The ``module_tree`` token grammar. Every tree consumer parses through these
+# helpers so the definition DSL has exactly one reading.
+def split_aliases(token: str) -> Tuple[List[str], List[str]]:
+    """``"gate_proj|w1:0:in=x"`` -> ``(["gate_proj", "w1"], ["0", "in=x"])``.
+
+    The first alias is the runtime module name; later aliases are alternate
+    checkpoint names. Empty flags are dropped.
+    """
     parts = token.split(":")
     aliases = [alias for alias in parts[0].split("|") if alias]
-    name = aliases[0] if aliases else parts[0]
-    return name, [part for part in parts[1:] if part]
+    return aliases or [parts[0]], [part for part in parts[1:] if part]
 
 
-def _join(parent: str, child: str) -> str:
+def split_spec(token: str) -> Tuple[str, List[str]]:
+    """``"gate_proj|w1:0:in=x"`` -> ``("gate_proj", ["0", "in=x"])``."""
+    aliases, flags = split_aliases(token)
+    return aliases[0], flags
+
+
+def join_path(parent: str, child: str) -> str:
     if not child:
         return parent
     return f"{parent}.{child}" if parent else child
 
 
-def _iter_variants(module_tree: Any) -> List[List[Any]]:
+def iter_variants(module_tree: Any) -> List[List[Any]]:
+    """Normalize a single tree or a list of layout variants into variant lists.
+
+    Accepts the class-level list declaration and the deeply frozen tuple an
+    instance stores as its effective tree.
+    """
     if not isinstance(module_tree, (list, tuple)):
         return []
     if module_tree and all(isinstance(item, (list, tuple)) for item in module_tree):
@@ -149,8 +166,8 @@ def collect_module_specs(module_tree: Any) -> Dict[str, ModuleSpec]:
             for key, value in node.items():
                 if not isinstance(key, str):
                     continue
-                name, flags = _split_spec(key)
-                child = _join(parent, _EXPERT_PLACEHOLDER if name == "#" else name)
+                name, flags = split_spec(key)
+                child = join_path(parent, _EXPERT_PLACEHOLDER if name == "#" else name)
                 record(child, flags)
                 walk(value, child)
             return
@@ -161,11 +178,11 @@ def collect_module_specs(module_tree: Any) -> Dict[str, ModuleSpec]:
                     continue
                 if not isinstance(item, str):
                     continue
-                name, flags = _split_spec(item)
-                child = parent if name == "#" or parent == name or parent.endswith(f".{name}") else _join(parent, name)
+                name, flags = split_spec(item)
+                child = parent if name == "#" or parent == name or parent.endswith(f".{name}") else join_path(parent, name)
                 record(child, flags)
 
-    for variant in _iter_variants(module_tree):
+    for variant in iter_variants(module_tree):
         try:
             boundary = variant.index("#")
         except ValueError:
@@ -456,6 +473,15 @@ class ModulePlan:
     def moe_roots(self) -> Tuple[ModuleSpec, ...]:
         return tuple(spec for spec in self._specs.values() if spec.is_moe)
 
+    def flagged(self, flag: str) -> Tuple[str, ...]:
+        """Layer-relative templates tagged ``:<flag>``, in declaration order, excluding expert placeholders."""
+        name = flag.lstrip(":")
+        return tuple(
+            spec.template
+            for spec in self._specs.values()
+            if name in spec.flags and not spec.is_expert_placeholder
+        )
+
     def expert_containers(self) -> Tuple[str, ...]:
         containers = {
             spec.template.rsplit(f".{_EXPERT_PLACEHOLDER}", 1)[0]
@@ -521,7 +547,7 @@ class ModulePlan:
         paths = []
         for spec in self._by_parent.get(template_parent, ()):
             leaf = spec.template.rsplit(".", 1)[-1] if "." in spec.template else spec.template
-            paths.append(_join(concrete_parent, leaf))
+            paths.append(join_path(concrete_parent, leaf))
         return tuple(paths)
 
     def shared_container_leaf(self, moe_root: str) -> Optional[str]:

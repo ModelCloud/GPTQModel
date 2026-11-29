@@ -48,6 +48,7 @@ import torch
 from safetensors import safe_open
 from torch import nn
 
+from ..models.module_plan import iter_variants, split_aliases
 from ..utils.logger import setup_logger
 from .checkpoint_paths import validate_relative_checkpoint_path
 from .p2p import safe_move_to
@@ -2622,17 +2623,6 @@ class LazyTurtle:
         return renamings
 
     @staticmethod
-    def _parse_module_spec(module_spec: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """Split one module-tree token into ordered aliases and `:flag` suffixes."""
-
-        parts = module_spec.split(":") if isinstance(module_spec, str) else [str(module_spec)]
-        aliases = tuple(alias for alias in parts[0].split("|") if alias) if parts else (str(module_spec),)
-        if not aliases:
-            aliases = (str(module_spec),)
-        flags = tuple(part for part in parts[1:] if part)
-        return aliases, flags
-
-    @staticmethod
     def _expand_path_aliases(path_aliases: tuple[tuple[str, ...], ...]) -> tuple[tuple[str, ...], ...]:
         """Expand a sequence of aliased path segments into every concrete path variant."""
 
@@ -2646,14 +2636,6 @@ class LazyTurtle:
                         next_paths.append(candidate)
             paths = next_paths
         return tuple(paths)
-
-    @classmethod
-    def _iter_module_tree_variants(cls, module_tree: Optional[Any]) -> tuple[list[Any], ...]:
-        if not isinstance(module_tree, list):
-            return ()
-        if module_tree and all(isinstance(item, (list, tuple)) for item in module_tree):
-            return tuple(list(item) for item in module_tree)
-        return (list(module_tree),)
 
     @classmethod
     def _build_moe_alias_specs(cls, module_tree: Optional[Any]) -> tuple[tuple[tuple[str, ...], ...], tuple[_MoEAliasSpec, ...]]:
@@ -2682,8 +2664,8 @@ class LazyTurtle:
                         continue
                     if not isinstance(raw_key, str):
                         continue
-                    aliases, flags = cls._parse_module_spec(raw_key)
-                    next_path = path + (aliases,)
+                    aliases, flags = split_aliases(raw_key)
+                    next_path = path + (tuple(aliases),)
                     next_moe_root = next_path if "moe" in flags and moe_root is None else moe_root
                     walk(value, next_path, next_moe_root)
                 return
@@ -2696,7 +2678,8 @@ class LazyTurtle:
                 experts_path_aliases = tuple(path[:placeholder_index])
                 grouped: Dict[int, list[tuple[str, ...]]] = {}
                 for raw_leaf in node:
-                    leaf_aliases, flags = cls._parse_module_spec(raw_leaf)
+                    leaf_aliases, flags = split_aliases(raw_leaf)
+                    leaf_aliases = tuple(leaf_aliases)
                     group_index = 0
                     for flag in flags:
                         if flag.isdigit():
@@ -2742,7 +2725,8 @@ class LazyTurtle:
                 for item in node:
                     walk(item, path, moe_root)
 
-        for tree_variant in cls._iter_module_tree_variants(module_tree):
+        # The list guard above keeps frozen (tuple) trees out of this walker.
+        for tree_variant in iter_variants(module_tree):
             layer_prefix: list[str] = []
             for item in tree_variant:
                 if item == "#":

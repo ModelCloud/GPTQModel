@@ -107,6 +107,7 @@ flowchart LR
     Q --> Q4["shared_expert_containers"]
     Q --> Q5["expert_root / same_moe_family"]
     Q --> Q6["is_expert / concrete_paths"]
+    Q --> Q7["flagged(':norm') etc."]
     style S fill:#d9f7be,stroke:#237804
 ```
 
@@ -202,6 +203,33 @@ flowchart TD
     FIND -->|"undeclared"| REJECT["False / None"]
     style REJECT fill:#ffa39e,stroke:#a8071a
 ```
+
+### One token grammar
+
+`module_plan.py` owns the token grammar: `split_aliases()` (`name|alias:flag:...`),
+`split_spec()` (first alias plus flags), `join_path()` and `iter_variants()`.
+`ModulePlan`, `shared_input.collect_leaf_specs()`, `BaseQModel` and
+`LazyTurtle._build_moe_alias_specs()` all import it, so a token has one reading.
+`BaseQModel`'s flag and MoE-root queries are answered from the compiled plan
+instead of separate tree walkers:
+
+```mermaid
+flowchart LR
+    T["_module_tree_for_class(cls)<br/>class or instance-bound tree"] --> P["ModulePlan.from_tree()"]
+    P --> F["plan.flagged(flag)<br/>declaration order<br/>no '#' expert paths"]
+    P --> R["plan.moe_roots()"]
+    F --> N["get_norm_modules()<br/>:norm"]
+    F --> PN["get_post_norm_modules()<br/>:postnorm"]
+    F --> NC["get_awq_no_scale_consumer_modules()<br/>noconsumer"]
+    R --> MN["get_moe_module_name()<br/>incl. dotted keys such as mixer.experts"]
+    style P fill:#d9f7be,stroke:#237804,stroke-width:2px
+```
+
+| Query | Before | Now |
+| --- | --- | --- |
+| token parse | four copies: `module_plan`, `shared_input`, `BaseQModel._parse_module_flags`/`_parse_module_aliases`, `LazyTurtle._parse_module_spec` | `split_spec()` / `split_aliases()` |
+| `:norm` / `:postnorm` / `noconsumer` | `_collect_flagged_layer_modules()` tree walk | `ModulePlan.flagged()` |
+| MoE roots | first-layer-dict key scan in `get_moe_module_name()` | `ModulePlan.moe_roots()` |
 
 ## What each subsystem asks
 

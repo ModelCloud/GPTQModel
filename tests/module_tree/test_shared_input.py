@@ -20,6 +20,7 @@ from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.definitions.qwen3_5_moe import Qwen3_5_MoeQModel
 from gptqmodel.models.definitions.qwen3_5_moe_text import Qwen3_5_MoeTextQModel
 from gptqmodel.models.definitions.qwen3_moe import Qwen3MoeQModel
+from gptqmodel.models.module_plan import split_aliases, split_spec
 from gptqmodel.models.shared_input import (
     SharedInputGroup,
     SharedInputPlan,
@@ -29,7 +30,6 @@ from gptqmodel.models.shared_input import (
     probe_shared_inputs,
     resolve_leaf_spec,
 )
-from gptqmodel.utils.structure import LazyTurtle
 
 
 QC = SimpleNamespace(dynamic=None)
@@ -74,14 +74,10 @@ class TestFlagParsing:
         assert parse_shared_input_tag(["1", "q"]) is None
         assert parse_shared_input_tag(["0", "k", "v"]) is None
 
-    def test_existing_flag_parser_keeps_in_tag_as_plain_flag(self):
-        aliases, flags = LazyTurtle._parse_module_spec("q_b_proj:1:q:in=q_a")
-        assert aliases == ("q_b_proj",)
-        assert flags == ("1", "q", "in=q_a")
-
-    def test_base_qmodel_flag_parser_keeps_in_tag(self):
-        _, flags = BaseQModel._parse_module_flags("q_b_proj:1:q:in=q_a")
-        assert "in=q_a" in flags
+    def test_module_tree_grammar_keeps_in_tag_as_plain_flag(self):
+        # One grammar serves ModulePlan, shared_input, BaseQModel and LazyTurtle.
+        assert split_aliases("q_b_proj:1:q:in=q_a") == (["q_b_proj"], ["1", "q", "in=q_a"])
+        assert split_spec("q_b_proj|q_b:1:q:in=q_a") == ("q_b_proj", ["1", "q", "in=q_a"])
 
 
 # --------------------------------------------------------------------------- #
