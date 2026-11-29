@@ -3706,12 +3706,6 @@ class BaseQModel(nn.Module):
                 "requantize(calibration=...) must be a CalibrationConfig, got "
                 f"{type(calibration).__name__}; pass `CalibrationConfig(dataset=...)`."
             )
-        moequant = getattr(self.quantize_config, "moequant", None)
-        if moequant is not None and moequant.ebss is not None:
-            raise ValueError(
-                "MoEQuant EBSS generates calibration data during quantize(); "
-                "requantize() cannot rerun the self-sampling search."
-            )
         calibration = _materialized_calibration_config(calibration)
         if not self.quantized:
             raise EnvironmentError("requantize() must be called on a model that has already been quantized.")
@@ -3721,13 +3715,26 @@ class BaseQModel(nn.Module):
         if embed_quant_config is None and norm is None:
             raise ValueError("`requantize()` requires `embed_quant_config`, `embed_quant_mode` or `norm`.")
 
+        # Reject the request before reading model state. Lightweight model
+        # shells (loader validation and the requantize API tests) are built
+        # without ``__init__`` and have no quantize config, so read it
+        # defensively, as the embedding path below already does.
+        quantize_config = getattr(self, "quantize_config", None)
+        moequant = getattr(quantize_config, "moequant", None)
+        if moequant is not None and moequant.ebss is not None:
+            raise ValueError(
+                "MoEQuant EBSS generates calibration data during quantize(); "
+                "requantize() cannot rerun the self-sampling search."
+            )
+
         # Fail before embedding packing, dataset preparation or teacher loading.
         # Loaded GPTQ-v1 checkpoints are fine: their runtime zeros are already v2.
         if (
             norm is not None
             and embed_quant_config is not None
+            and quantize_config is not None
             and resolve_quant_format(
-                self.quantize_config.format, self.quantize_config.method
+                quantize_config.format, quantize_config.method
             ) == FORMAT.GPTQ
         ):
             raise ValueError(
