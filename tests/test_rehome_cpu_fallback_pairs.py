@@ -21,7 +21,6 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel.models._const import DEVICE
 from gptqmodel.models.base import rehome_quantized_kernel, select_in_session_quant_linear
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
@@ -56,6 +55,18 @@ _EXPECTED_TARGETS = {
     "gguf_q4_k_m": GGUFTorchLinear,
 }
 
+# Every CUDA packing kernel each format can expose. ``_registry_kernel_classes``
+# is a live view of the imported modules, so an unrelated test that imported a
+# new accelerator module used to add an expected rehome source and make this
+# guard depend on test order (#5325). Pin the set: the calibration kernel plus
+# the other CUDA kernels that share the format but reject this layout (AllSpark
+# is 8-bit only, BitBLAS needs its optional package).
+_CUDA_SOURCE_ALLOWLIST = {
+    "awq_gemm": ("AwqGEMMLinear", "AllSparkAwqLinear", "AWQBitBlasKernel"),
+    "qqq": ("QQQLinear",),
+    "gguf_q4_k_m": ("GGUFTritonKernel",),
+}
+
 
 def _constructor_kwargs(qcfg, *, bias: bool) -> dict:
     method = qcfg.export_quant_method()
@@ -73,27 +84,26 @@ def _constructor_kwargs(qcfg, *, bias: bool) -> dict:
     }
 
 
-def _cpu_fallback_sources(qcfg) -> list[type[BaseQuantLinear]]:
+def _cpu_fallback_sources(config_name: str, qcfg) -> list[type[BaseQuantLinear]]:
     """Packing kernels for ``qcfg`` that cannot run on CPU.
 
-    Restricted to CUDA sources: ``rehome_quantized_kernel`` moves the kernel a
-    CUDA calibration run selected. Enumerating the live registry without that
-    filter also picked up other accelerators (``QQQMlxQuantLinear`` on MPS) once
-    an unrelated test had imported their module, which made the assertion
-    depend on test order (#5325).
+    Pinned to the CUDA kernels a calibration run can select for this format:
+    enumerating the live registry without the allow-list also picked up other
+    accelerators (``QQQMlxQuantLinear`` on MPS) once an unrelated test had
+    imported their module, which made the assertion depend on test order
+    (#5325).
     """
 
+    allowed = _CUDA_SOURCE_ALLOWLIST[config_name]
     method = qcfg.export_quant_method()
     fmt = resolve_quant_format(qcfg.format, method)
     return [
         cls
         for cls in _registry_kernel_classes()
-        if method in (cls.SUPPORTS_METHODS or ())
+        if cls.__name__ in allowed
+        and method in (cls.SUPPORTS_METHODS or ())
         and fmt in (cls.SUPPORTS_FORMATS or {})
         and _supports_pack_api(cls)
-        and DEVICE.CUDA in (cls.SUPPORTS_DEVICES or ())
-        and DEVICE.CPU not in (cls.SUPPORTS_DEVICES or ())
-        and DEVICE.ALL not in (cls.SUPPORTS_DEVICES or ())
     ]
 
 
@@ -135,7 +145,7 @@ def test_rehome_switches_every_cpu_fallback_pair_with_complete_state(monkeypatch
     target = select_in_session_quant_linear(qcfg, torch.device("cpu"))
     assert target is _EXPECTED_TARGETS[config_name]
 
-    sources = _cpu_fallback_sources(qcfg)
+    sources = _cpu_fallback_sources(config_name, qcfg)
     assert _CUDA_SOURCES[config_name] in sources
 
     kwargs = _constructor_kwargs(qcfg, bias=bias)

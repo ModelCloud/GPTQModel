@@ -29,13 +29,15 @@ from gptqmodel.nn_modules.qlinear.paro_triton import ParoTritonLinear
 from gptqmodel.utils.paro import build_identity_rotation_buffers
 
 
-pytestmark = [
-    pytest.mark.gpu,
-    pytest.mark.skipif(
-        not torch.cuda.is_available(),
-        reason="Paro Triton requires a CUDA or ROCm GPU",
-    ),
-]
+# Paro Triton needs a real CUDA/ROCm device before any probe: the nodes below
+# build the layer with ``.cuda()``, so a CPU-only host must skip instead of
+# failing with ``RuntimeError: Paro Triton requires a CUDA or ROCm GPU`` (#5325).
+requires_gpu = pytest.mark.skipif(
+    not torch.cuda.is_available(),
+    reason="Paro Triton requires a CUDA or ROCm GPU",
+)
+
+pytestmark = [pytest.mark.gpu, requires_gpu]
 
 
 def _pack_awq_tensor(unpacked: torch.Tensor, bits: int) -> torch.Tensor:
