@@ -512,6 +512,10 @@ def _cross_process_build_lock(
             f"`python -c \"from gptqmodel import extension; extension.load('all')\"`), "
             f"point `{_TORCH_OPS_BUILD_ROOT_ENV}` at a writable directory, or make the cache writable."
         ) from exc
+    # The descriptor's ownership transfers to `_flock_build_lock`, whose
+    # `finally` closes it on every path (acquired, timed out, or raised).
+    # Opening eagerly here is what turns an unwritable cache into the
+    # actionable `JitCacheWriteError` above instead of a later bare `OSError`.
     return _flock_build_lock(lock_fd, timeout_seconds)
 
 
