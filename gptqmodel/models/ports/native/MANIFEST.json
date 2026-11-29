@@ -1800,8 +1800,8 @@
   "status": "verbatim"
  },
  "qwen2_5_omni/modeling_qwen2_5_omni.py": {
-  "sha256": "77df534e9d1a30fdfb35078a87a8826d74ce691025b0051d10c67dbc1642be11",
-  "status": "verbatim"
+  "sha256": "a3b5dd2035d947e46325718f8a04dcfd24643819d98580a6b5e50f2c70719d87",
+  "status": "patched"
  },
  "qwen2_5_omni/processing_qwen2_5_omni.py": {
   "sha256": "c8d589b49415c41f97db7284b6158e02f5354e804dfaace9d65f045aa65e6e8f",
