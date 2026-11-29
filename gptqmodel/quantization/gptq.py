@@ -970,6 +970,23 @@ def recover_damped_hessian_factor(
     return None, 1.0
 
 
+@dataclass(frozen=True)
+class ReplayPackHandoff:
+    """The two block-pass outputs the processor must keep distinct (#5960).
+
+    ``replay`` is the source-dtype reconstruction installed as
+    ``linear.weight`` for calibration replay. ``pack_source`` is the tensor
+    the packers recover integer codes from: ``replay`` when narrowing to the
+    source dtype is lossless, otherwise the exact pre-narrowing
+    reconstruction. ``pack_source_is_replay`` records which case this is, so
+    the processor never has to infer intent from an absent optional attribute.
+    """
+
+    replay: torch.Tensor
+    pack_source: torch.Tensor
+    pack_source_is_replay: bool
+
+
 class GPTQ:
     #: Whether the capture hook must hand this task the module's forward output.
     #: GPTQ (and its GPTAQ/FOEM subclasses) accumulate only ``X^T X`` from the
@@ -1133,6 +1150,9 @@ class GPTQ:
         self._validate_act_group_aware_shape()
 
         self.module_copy = None
+        # The block pass publishes its replay/pack handoff here; the processor
+        # takes it once after the last calibration forward (#5960).
+        self._pending_replay_pack: Optional[ReplayPackHandoff] = None
 
         self.H = None
         self.nsamples = 0
@@ -1265,6 +1285,45 @@ class GPTQ:
     def create_quantizer(self, name: str) -> Quantizer:
         return Quantizer(qcfg=self.qcfg, name=name)
 
+    def prepare_block_grid(
+        self,
+        weight: torch.Tensor,
+        hessian: Optional[torch.Tensor] = None,
+        correction: Optional[torch.Tensor] = None,
+        *,
+        fit_whole_row: bool = True,
+    ) -> Optional[torch.Tensor]:
+        """Neutralize dead columns, then fit the grid the block pass reads.
+
+        This is the one owner of the preparation order for the GPTQ family. A
+        channel absent from every calibration sample has a zero Hessian
+        diagonal; its weight must be zeroed *before* the range search, or it
+        sets the per-channel scale every live column is quantized with
+        (#5611, #5714). ``correction`` is GPTAQ/FOEM's method-specific
+        ``dXXT`` matrix; it is neutralized in the same step so a correction
+        cannot reintroduce a dead column after the grid was fitted.
+
+        ``hessian=None`` is the Hessian-free path (for example the CPU retry
+        after the Hessian was already neutralized): no dead columns are
+        invented, the weight is only (re)measured. Grouped solvers pass
+        ``fit_whole_row=False`` because their block loop fits each group it
+        actually reads.
+
+        Returns the boolean dead-column mask, or ``None`` when no Hessian was
+        supplied.
+        """
+
+        dead_columns = None
+        if hessian is not None:
+            dead_columns = _neutralize_dead_columns(
+                hessian,
+                weight,
+                *(() if correction is None else (correction,)),
+            )
+        if fit_whole_row:
+            self._fit_weight_params(weight)
+        return dead_columns
+
     def _fit_weight_params(
         self,
         weight: torch.Tensor,
@@ -1365,16 +1424,15 @@ class GPTQ:
             )
         return _replace_zero_scale(scale, zero, zero_mask=zero_mask)
 
-    def _narrow_reconstruction(self, Q: torch.Tensor) -> torch.Tensor:
-        """Narrow GPTQ's FP32 reconstruction to the module dtype for replay.
+    def finalize_replay_pack(self, Q: torch.Tensor) -> ReplayPackHandoff:
+        """Return the replay tensor and the explicit packing source for one pass.
 
         The packers never see the quantizer's integer codes: they recover
         them from ``linear.weight`` with ``round(Q / scale) + zero``. That
         round trip is exact only while half an ULP of the narrowed dtype is
         narrower than half a quantization step, which BF16 fails for 8-bit
         asymmetric codes. Keep the FP32 reconstruction for packing in that
-        case and let the caller move it into ``module.state`` before the
-        replay copy replaces the parameter (#5721).
+        case; the replay parameter still receives the narrowed copy (#5721).
 
         Range is a separate constraint from code recovery. Every weight grid in
         this family is fitted through ``_fit_weight_params``, which bounds the
@@ -1383,6 +1441,10 @@ class GPTQ:
         deliberately not followed by a clamp: changing the stored value
         without changing the selected code would desynchronize replay from the
         codes the packers recover.
+
+        The returned handoff is also kept as the pass's pending result. The
+        processor must consume it with :meth:`take_replay_pack`; a missing
+        handoff is an error, never an implicit lossless replay (#5960).
         """
 
         if isinstance(self.module, transformers.Conv1D):
@@ -1391,10 +1453,51 @@ class GPTQ:
         if Q.shape != self.module.weight.shape:
             Q = Q.reshape(self.module.weight.shape)
 
+        replay = Q.to(self.module.weight.dtype)
         if narrowing_loses_codes(self.module.weight.dtype, self.qcfg.bits, self.qcfg.sym):
-            self.pack_weight = Q.detach()
+            handoff = ReplayPackHandoff(
+                replay=replay,
+                pack_source=Q.detach(),
+                pack_source_is_replay=False,
+            )
+        else:
+            handoff = ReplayPackHandoff(
+                replay=replay,
+                pack_source=replay,
+                pack_source_is_replay=True,
+            )
+        self._pending_replay_pack = handoff
+        return handoff
 
-        return Q.to(self.module.weight.dtype)
+    def take_replay_pack(self) -> ReplayPackHandoff:
+        """Consume the pass's finalization handoff exactly once.
+
+        The processor calls this after the last source forward and before it
+        writes ``linear.weight``. A missing handoff is not a lossless replay:
+        it means a solver bypassed :meth:`finalize_replay_pack`, so the exact
+        codes may already have been lost in the source-dtype cast. Refuse to
+        pack codes recovered from the replay copy in that case (#5960).
+        """
+
+        handoff = self._pending_replay_pack
+        self._pending_replay_pack = None
+        if handoff is None:
+            raise RuntimeError(
+                f"Quantization: Module `{self.name}` -> the block pass finished "
+                "without a replay/pack handoff; refusing to pack codes recovered "
+                "from the narrowed replay weight."
+            )
+        return handoff
+
+    def release_replay_pack(self) -> None:
+        """Drop an unconsumed handoff so no dense pack source survives a failure."""
+
+        self._pending_replay_pack = None
+
+    def _narrow_reconstruction(self, Q: torch.Tensor) -> torch.Tensor:
+        """Adapter: publish the finalization handoff and return the replay copy."""
+
+        return self.finalize_replay_pack(Q).replay
 
     def clone_module(self, copy=True, device: torch.device = None):
         if not device:
@@ -3137,8 +3240,13 @@ class GPTQ:
             quantized = quantized[:, :self._original_columns]
             g_idx = g_idx[:self._original_columns]
 
-        quantized = quantized.t().reshape(self.module.weight.shape).to(self.module.weight.dtype)
-        quantized = safe_move_to(quantized, self.module.weight.device)
+        # Embeddings share the block-pass finalization contract: the replay
+        # copy is narrowed, and the exact reconstruction is retained only when
+        # that cast cannot round-trip the packing codes (#5721, #5960).
+        handoff = self.finalize_replay_pack(
+            quantized.t().reshape(self.module.weight.shape)
+        )
+        quantized = safe_move_to(handoff.replay, self.module.weight.device)
 
         self.H = None
         self._device_hessian_partials.clear()
@@ -3335,19 +3443,16 @@ class GPTQ:
             else None
         )
 
-        dead_columns = None
-        if use_hessian:
-            dead_columns = _neutralize_dead_columns(self.H, W)
-
-        # Fit the whole-row grid after dead-column masking: a channel absent
-        # from every calibration sample carries no signal, so its weight must
-        # not set the per-channel scale that every live column is quantized
-        # with (#5611). Only the ungrouped solve reads this grid: static
-        # groups fit every group on a deep-copied quantizer and dynamic groups
-        # refit at each group boundary, so a grouped whole-projection range
-        # search would be discarded after its shrink search ran (#5830).
-        if self.qcfg.group_size == -1:
-            self._fit_weight_params(W)
+        # One owner neutralizes calibration-dead columns and then fits the grid
+        # this pass reads. Only the ungrouped solve reads the whole-row grid:
+        # static groups fit every group on a deep-copied quantizer and dynamic
+        # groups refit at each group boundary, so a grouped whole-projection
+        # range search would be discarded after its shrink search ran (#5830).
+        dead_columns = self.prepare_block_grid(
+            W,
+            hessian=self.H if use_hessian else None,
+            fit_whole_row=self.qcfg.group_size == -1,
+        )
 
         # g_idx = []
         scale = []
@@ -4039,6 +4144,7 @@ class GPTQ:
             self._hessian_state_released = True
 
     def free(self):
+        self.release_replay_pack()
         self.release_hessian_state()
         if hasattr(self, "_H_diag"):
             del self._H_diag

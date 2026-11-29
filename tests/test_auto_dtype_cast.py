@@ -1233,6 +1233,15 @@ def test_gptq_process_uses_the_fused_diff_with_a_bf16_reconstruction(monkeypatch
         def quantize(self):
             return wq.clone(), q_scales, q_zeros, q_g_idx, 0.1, 0.5, 0.01, 1
 
+        def take_replay_pack(self):
+            from gptqmodel.quantization.gptq import ReplayPackHandoff
+
+            return ReplayPackHandoff(
+                replay=self.module.weight,
+                pack_source=self.module.weight,
+                pack_source_is_replay=True,
+            )
+
         def free(self) -> None:
             pass
 

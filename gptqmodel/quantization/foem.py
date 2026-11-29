@@ -37,7 +37,6 @@ from .gptq import (
     _static_group_of_column,
     conv_patch_matrix,
 )
-from .quantizer import _neutralize_dead_columns
 
 
 log = setup_logger()
@@ -548,17 +547,15 @@ class FOEM(GPTQ):
 
         H = self.H
         del self.H
-        if self.gptaq:
-            _neutralize_dead_columns(H, W, self.dXXT)
-        else:
-            _neutralize_dead_columns(H, W)
-
-        # Fit the whole-row grid after dead-column masking: a channel absent
-        # from every calibration sample carries no signal, so its weight must
-        # not set the per-channel scale that every live column is quantized
-        # with. GPTQ/QQQ got this ordering in #5611; the subclasses that
-        # re-implement the block pass kept the old order (#5714).
-        self._fit_weight_params(W)
+        # One owner neutralizes the weight, the Hessian and FOEM's native
+        # correction matrix before any grid is fitted (#5766, #5960). A grouped
+        # pass fits each group it reads in the block loop below.
+        self.prepare_block_grid(
+            W,
+            hessian=H,
+            correction=self.dXXT if self.gptaq else None,
+            fit_whole_row=self.qcfg.group_size == -1,
+        )
 
         # g_idx = []
         scale = []

@@ -1049,7 +1049,20 @@ class GPTQProcessor(LoopProcessor):
                         "quantize error; the original exception is re-raised.",
                         module.full_name,
                     )
+            release_handoff = getattr(g, "release_replay_pack", None)
+            if release_handoff is not None:
+                release_handoff()
             raise
+
+        # The block pass publishes its replay tensor and the exact packing
+        # source together. Consume that handoff once, after the last
+        # calibration forward and before writing any module state: a missing
+        # handoff is not a lossless replay, it means the solver bypassed the
+        # finalization boundary (#5960), so the refusal must leave the module
+        # untouched. Only a distinct exact source is offloaded; a lossless
+        # pass packs the installed replay copy.
+        handoff = g.take_replay_pack()
+
         gsq_diagnostics = getattr(g, "gsq_diagnostics", None)
         if gsq_diagnostics is not None:
             module.state["gsq_diagnostics"] = gsq_diagnostics
@@ -1076,6 +1089,10 @@ class GPTQProcessor(LoopProcessor):
             },
         )
         del q_scales, q_zeros, q_g_idx
+
+        if not handoff.pack_source_is_replay:
+            module.stream_state_payload_to_cpu({"pack_wq": handoff.pack_source})
+        del handoff
 
         with self.lock:
             self.durations.append(duration)
@@ -1175,15 +1192,6 @@ class GPTQProcessor(LoopProcessor):
                     # storage before exposing ``wq`` through the parameter.
                     "wq": snapshot_eora_reconstructed_weight(wq),
                 })
-
-        # The packers recover integer codes from `linear.weight`. When the
-        # replay copy is too narrow to hold them (8-bit asymmetric BF16),
-        # keep the exact FP32 reconstruction for packing (#5721).
-        pack_wq = getattr(g, "pack_weight", None)
-        if pack_wq is not None:
-            del g.pack_weight
-            module.stream_state_payload_to_cpu({"pack_wq": pack_wq})
-            del pack_wq
 
         # single largest deallocation of vram happens here
         module.weight.data = wq
@@ -1322,22 +1330,31 @@ class GPTQProcessor(LoopProcessor):
             module_name=module_label,
         ):
             with parent_module_lock(parent_key):
+                packed_layer = layers[module.full_name]
+                replay_weight = packed_layer.weight.data
                 if pack_wq is not None:
                     # Pack from the exact reconstruction, not the narrowed
                     # replay copy, so the stored codes match the quantizer's.
-                    layers[module.full_name].weight.data = pack_wq
-                packer_label = pack_module(
-                    name=module.full_name,
-                    qModules=qModules,
-                    q_scales=q_scales,
-                    q_zeros=q_zeros,
-                    q_g_idx=q_g_idx,
-                    layers=layers,
-                    quant_linear_cls=model.qlinear_kernel,
-                    lock=self.lock,
-                    quantize_config=self.qcfg,
-                    device=module.state.get("quant_device"),
-                )
+                    packed_layer.weight.data = pack_wq
+                try:
+                    packer_label = pack_module(
+                        name=module.full_name,
+                        qModules=qModules,
+                        q_scales=q_scales,
+                        q_zeros=q_zeros,
+                        q_g_idx=q_g_idx,
+                        layers=layers,
+                        quant_linear_cls=model.qlinear_kernel,
+                        lock=self.lock,
+                        quantize_config=self.qcfg,
+                        device=module.state.get("quant_device"),
+                    )
+                finally:
+                    # The exact source is only a packing input. Drop it even
+                    # when packing fails so a dense FP32 buffer never survives
+                    # the handoff (#5960).
+                    if pack_wq is not None:
+                        packed_layer.weight.data = replay_weight
         if timer is not None and pack_start is not None:
             timer.record(
                 "submodule_finalize_pack",
