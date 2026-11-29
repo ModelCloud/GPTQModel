@@ -3722,6 +3722,10 @@ class Qwen2_5OmniForConditionalGeneration(Qwen2_5OmniPreTrainedModel, Generation
         "Qwen2_5OmniTalkerForConditionalGeneration",
         "Qwen2_5OmniToken2WavModel",
     ]
+    # ``enable_talker`` builds the DiT/vocoder and calls
+    # ``self.token2wav.float()`` exactly as upstream Transformers does; keep it
+    # fp32 under every half dtype (issue #6199).
+    _keep_in_fp32_modules_strict = ["token2wav"]
 
     def __init__(self, config: Qwen2_5OmniConfig):
         super().__init__(config)
