@@ -693,7 +693,9 @@ def test_hf_reselect_preserves_legacy_qzeros_markers(monkeypatch):
         desc_act=False,
         sym=True,
         in_features=256,
-        out_features=128,
+        # A floor-width projection (112 % 32 != 0) is the only case that still
+        # defers ``qzeros`` after #6394; a 32-aligned layer loads its buffer.
+        out_features=112,
         bias=False,
         register_buffers=True,
     )
@@ -747,6 +749,11 @@ def test_hf_post_init_all_cpu_materializes_deferred_qzeros(monkeypatch):
         register_buffers=True,
     )
     layer._compile_enabled = False
+    # #6396: the bridge now defers only a genuine floor-width projection, so a
+    # 32-aligned layer loads its checkpoint buffer. This node pins the all-CPU
+    # reselect + rebuild path, so re-apply the marker the loader still sets for
+    # a floor-width checkpoint.
+    layer._HF_DEFER_SYM_QZEROS = True
     # Deterministic packed payload (the constructor leaves Marlin's buffers
     # uninitialized, which is irrelevant for this dispatch test but not for
     # the forward check below).
