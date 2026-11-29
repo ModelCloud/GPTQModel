@@ -24,11 +24,6 @@ from gptqmodel.models.writer import (
     _save_model_configs_without_weights,
 )
 from gptqmodel.quantization.config import FORMAT, METHOD, EXL3Config
-from gptqmodel.utils.exl3_error_ledger import (
-    LEDGER_FILENAME,
-    LEDGER_MANIFEST_FILENAME,
-    build_projection_record,
-)
 
 
 class _DummyKernel:
@@ -204,30 +199,10 @@ def test_save_quantized_uses_live_generation_config_for_shell(tmp_path, monkeypa
     assert writer.model.generation_config is live_generation_config
 
 
-def test_save_quantized_persists_exl3_ledger_and_unambiguous_csv(tmp_path, monkeypatch):
+def test_save_quantized_writes_unambiguous_csv_and_no_exl3_ledger(tmp_path, monkeypatch):
     tracker = {}
     writer = _build_dummy_model_writer()
     writer.model = _DummyModel(tracker)
-    ledger_record = build_projection_record(
-        module_full_name="model.layers.0.mlp.experts.0.gate_proj",
-        layer_index=0,
-        bits=2,
-        codebook="mcg",
-        sample_count=1024,
-        duration_seconds=1.0,
-        encoded_bytes=128,
-        device_names=["cuda:0"],
-        quantizer_metrics={
-            "reported_metric_kind": "hessian_weighted_relative_error",
-            "reconstruction": {
-                "error_sum_sq": 1.0,
-                "reference_sum_sq": 10.0,
-                "element_count": 256,
-                "max_abs_error": 0.5,
-            },
-        },
-        provenance={"family_join": {"source_revision": "abc"}},
-    )
     writer.quant_log = [
         {
             PROCESS_LOG_LAYER: 0,
@@ -237,7 +212,7 @@ def test_save_quantized_persists_exl3_ledger_and_unambiguous_csv(tmp_path, monke
             QUANT_LOG_NSAMPLES: "1024",
             QUANT_LOG_DAMP: "0.02500",
             PROCESS_LOG_TIME: "1.000",
-            "exl3_error_ledger_record": ledger_record,
+            "exl3_module": "model.layers.0.mlp.experts.0.gate_proj",
         }
     ]
     monkeypatch.setattr("gptqmodel.models.writer.get_model_files_size", lambda _: 1)
@@ -255,10 +230,8 @@ def test_save_quantized_persists_exl3_ledger_and_unambiguous_csv(tmp_path, monke
     with pytest.raises(RuntimeError, match="stop after checks"):
         writer.save_quantized(save_dir=str(tmp_path))
 
-    manifest = json.loads((tmp_path / LEDGER_MANIFEST_FILENAME).read_text())
-    assert manifest["projection_records"] == 1
-    assert manifest["complete_family_records"] == 0
-    assert (tmp_path / LEDGER_FILENAME).is_file()
+    # The removed EXL3 error ledger and its manifest are no longer written.
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["quant_log.csv"]
     with (tmp_path / "quant_log.csv").open(newline="") as handle:
         rows = list(csv.DictReader(handle))
     assert rows == [

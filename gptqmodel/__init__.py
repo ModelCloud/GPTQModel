@@ -71,6 +71,8 @@ _RETIRED_KERNEL_ENV_VARS = {
     "GPTQMODEL_EXL3_CAPTURE_FRONTIER": "KernelConfig.exl3_capture_frontier",
     "GPTQMODEL_EXL3_CPU_BF16X3": "KernelConfig.cpu_bf16x3_matmul",
     "GPTQMODEL_EXL3_CUDA_ALLOCATION_LIMIT_BYTES": "KernelConfig.exl3_cuda_allocation_limit_bytes",
+    # Located the per-projection EXL3 error journal, which was removed.
+    "GPTQMODEL_EXL3_ERROR_JOURNAL": None,
     "GPTQMODEL_EXL3_HOST_RSS_LIMIT_BYTES": "KernelConfig.exl3_host_rss_limit_bytes",
     "GPTQMODEL_EXL3_MEMORY_TELEMETRY_INTERVAL_BATCHES": "KernelConfig.exl3_memory_telemetry_interval_batches",
     "GPTQMODEL_EXL3_TILE_BATCH": "KernelConfig.exl3_tile_batch",

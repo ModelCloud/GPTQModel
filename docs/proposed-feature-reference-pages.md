@@ -3,7 +3,6 @@
 The following reference pages document features proposed from the working fork.
 
 - [preserve Hessian conditioning and projection diagnostics](exl3-numerical-diagnostics.md)
-- [retain restart-idempotent projection and route ledgers](exl3-error-ledgers.md)
 - [checkpoint completed projections atomically](exl3-projection-checkpoints.md)
 - [persist authenticated capture frontiers](exl3-capture-frontiers.md)
 - [resume capture at calibration-batch boundaries](exl3-capture-batch-spool.md)
