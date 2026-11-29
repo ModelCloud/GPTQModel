@@ -4597,10 +4597,11 @@ def _checkpoint_dynamic_exclusions(dynamic: Any) -> "OrderedDict[str, Any]":
 def _checkpoint_declared_exclusions(payload: Any) -> "OrderedDict[str, Any]":
     """Return every exclusion a metadata payload declares, normalized.
 
-    A parsed `AWQConfig` has already folded its compatibility
-    `modules_to_not_convert` list into derived `-:` rules
+    A parsed `AWQConfig` has already folded its compatibility exclusion lists
+    (`modules_to_not_convert`, and the Optimum/llm-compressor `ignore` key —
+    see `_EXTERNAL_EXCLUSION_KEYS`) into derived `-:` rules
     (`AWQConfig.__post_init__`).  The raw `config.json` payload has not been
-    through that step, so translate its list the same way before comparing.
+    through that step, so translate those lists the same way before comparing.
     Without this every checkpoint whose two metadata files are byte-identical
     still looks drifted, because the derived rules only exist on the parsed
     side.
@@ -4609,10 +4610,11 @@ def _checkpoint_declared_exclusions(payload: Any) -> "OrderedDict[str, Any]":
     if not isinstance(payload, Mapping):
         return OrderedDict()
     exclusions = _checkpoint_dynamic_exclusions(payload.get("dynamic"))
-    for name in _external_string_list(payload.get("modules_to_not_convert")):
-        pattern = _external_exclusion_dynamic_pattern(name)
-        if pattern is not None:
-            exclusions.setdefault(f"-:{pattern}", {})
+    for key in _EXTERNAL_EXCLUSION_KEYS:
+        for name in _external_string_list(payload.get(key)):
+            pattern = _external_exclusion_dynamic_pattern(name)
+            if pattern is not None:
+                exclusions.setdefault(f"-:{pattern}", {})
     return exclusions
 
 

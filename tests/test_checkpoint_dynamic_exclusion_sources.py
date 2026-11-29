@@ -209,6 +209,56 @@ def test_awq_config_json_modules_to_not_convert_is_honored(tmp_path, capsys):
     assert "`dynamic` exclusions disagree" in capsys.readouterr().out
 
 
+def _write_ignore_metadata(checkpoint, *, config_ignore, sidecar_ignore):
+    """Optimum / llm-compressor spell the same exclusion `ignore`."""
+
+    def payload(ignore):
+        data = _quantization_payload({})
+        data["ignore"] = list(ignore)
+        return data
+
+    checkpoint.mkdir(parents=True, exist_ok=True)
+    (checkpoint / "config.json").write_text(
+        json.dumps(
+            {
+                "architectures": ["LlamaForCausalLM"],
+                "model_type": "llama",
+                "quantization_config": payload(config_ignore),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    (checkpoint / "quantize_config.json").write_text(
+        json.dumps(payload(sidecar_ignore), indent=2), encoding="utf-8"
+    )
+
+
+def test_ignore_key_is_translated_on_both_sides(tmp_path, capsys):
+    """`ignore` is an exclusion source too; it must not read as drift either."""
+
+    _write_ignore_metadata(
+        tmp_path, config_ignore=[_AWQ_MODULE], sidecar_ignore=[_AWQ_MODULE]
+    )
+
+    config = QuantizeConfig.from_pretrained(str(tmp_path))
+
+    assert config.dynamic_get(_AWQ_MODULE) is False
+    assert _AWQ_DERIVED in config.dynamic
+    assert "`dynamic` exclusions disagree" not in capsys.readouterr().out
+
+
+def test_ignore_only_in_config_json_is_honored_and_reported(tmp_path, capsys):
+    """Genuine `ignore` drift is still unioned and still warned about."""
+
+    _write_ignore_metadata(tmp_path, config_ignore=[_AWQ_MODULE], sidecar_ignore=[])
+
+    config = QuantizeConfig.from_pretrained(str(tmp_path))
+
+    assert config.dynamic_get(_AWQ_MODULE) is False
+    assert "`dynamic` exclusions disagree" in capsys.readouterr().out
+
+
 @pytest.fixture(scope="module")
 def quantized_checkpoint(tmp_path_factory):
     """Quantize one tiny 2-layer Qwen2 on CPU with layer 1 excluded."""
