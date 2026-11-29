@@ -1992,14 +1992,16 @@ class BaseQModel(nn.Module):
         # auto-fix model config erors
         if isinstance(self.model, PreTrainedModel):
             autofix_hf_model_config(self.model, path=self.model_local_path)
-        # The tokenizer owns the pad token. A stale id left in the checkpoint's
-        # generation config (token 0 is `"!"` in Qwen2.5, not a pad token) must
-        # follow the tokenizer actually loaded for this model (#6361).
-        if self.tokenizer is not None:
-            generation_config = getattr(self.model, "generation_config", None)
-            pad_token_id = getattr(self.tokenizer, "pad_token_id", None)
-            if generation_config is not None and pad_token_id is not None:
-                generation_config.pad_token_id = pad_token_id
+        # `generation_config.pad_token_id` is part of the checkpoint's own
+        # generation policy and is deliberately left alone here: an explicit id
+        # must survive the load, and `None` means "no pad token", not "inherit
+        # the tokenizer's" (#6402).
+        #
+        # The stale-id repair #6361 needed already happened before this point:
+        # `load_explicit_tokenizer` aligns `config.pad_token_id` with a
+        # caller-supplied tokenizer, and the model derives its generation
+        # config from that repaired model config. Copying the tokenizer's id
+        # over `generation_config` here would undo both.
         # Reject activation-quantized checkpoints at load time so the rest of
         # the floatx decoder stack can continue assuming dense activations.
         self._configure_modelopt_runtime()
