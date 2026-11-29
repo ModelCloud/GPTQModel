@@ -3,6 +3,34 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+"""Kernel discovery, registration and backend selection.
+
+Kernel modules under ``gptqmodel.nn_modules.qlinear`` are imported lazily. The
+classes in that package are the shipped, implicitly selectable kernels.
+``iter_quant_linear_kernels()`` remains a live view of every selectable
+``BaseQuantLinear`` subclass in the interpreter, for introspection only.
+
+Explicit backend lookup, the AUTO maps and the portable fallback share one
+inventory: the shipped package kernels plus classes passed to
+``register_kernel()``. Defining a subclass outside the package (a test double,
+a downstream plugin, a notebook experiment) therefore cannot displace a
+built-in owner merely by being imported. A downstream kernel that relied on
+implicit discovery must opt in explicitly::
+
+    from gptqmodel.utils.importer import register_kernel
+
+    @register_kernel
+    class MyLinear(SomeKernelBase):
+        SUPPORTS_BACKENDS = [...]
+        SUPPORTS_METHODS = [...]
+        SUPPORTS_FORMATS = {...}
+
+Registration rejects a backend/method/format triple already owned by a
+different kernel and leaves the prior inventory usable. Membership and the
+derived AUTO maps are published under the registry lock, so a registration is
+never observed half-applied. See ``docs/backend-selection.md``.
+"""
+
 import importlib
 import os
 import pkgutil
@@ -11,7 +39,7 @@ import threading
 import time
 from collections import OrderedDict
 from functools import lru_cache
-from typing import Dict, List, Optional, Sequence, Type, Union
+from typing import Dict, List, Optional, Sequence, Tuple, Type, Union
 
 import torch
 
@@ -505,17 +533,9 @@ def _iter_dynamic_contracts(
         yield contract
 
 
-def iter_quant_linear_kernels() -> List[Type[BaseQuantLinear]]:
-    """Return every registered kernel class, importing kernel modules on demand.
+def _iter_live_kernel_classes() -> List[Type[BaseQuantLinear]]:
+    """Walk the live subclass graph and return selectable kernel classes."""
 
-    Importing the kernel packages at ``gptqmodel`` import time would pull in
-    optional backends (bitsandbytes, BitBLAS, llama-cpp, ...) plus the modules
-    that depend on them. Discovery therefore imports them on first use only.
-    """
-
-    # This is an explicit discovery request, so retry a backing-off failure now
-    # instead of waiting for its timer.
-    _import_all_qlinear_kernels(force_retry=True)
     kernels = []
     seen = set()
 
@@ -535,6 +555,24 @@ def iter_quant_linear_kernels() -> List[Type[BaseQuantLinear]]:
     return kernels
 
 
+def iter_quant_linear_kernels() -> List[Type[BaseQuantLinear]]:
+    """Return every selectable kernel subclass in the live interpreter.
+
+    Importing the kernel packages at ``gptqmodel`` import time would pull in
+    optional backends (bitsandbytes, BitBLAS, llama-cpp, ...) plus the modules
+    that depend on them. Discovery therefore imports them on first use only.
+
+    This is the introspection view: it includes out-of-package subclasses that
+    are not part of the selectable inventory. Use ``_registry_kernel_classes()``
+    (or a backend/AUTO lookup) for the classes that can actually be selected.
+    """
+
+    # This is an explicit discovery request, so retry a backing-off failure now
+    # instead of waiting for its timer.
+    _import_all_qlinear_kernels(force_retry=True)
+    return _iter_live_kernel_classes()
+
+
 def infer_quant_methods(cls: Type[BaseQuantLinear]) -> List[METHOD]:
     return [
         METHOD(method) if isinstance(method, METHOD) else METHOD(str(method).lower())
@@ -552,21 +590,52 @@ def get_kernel_backends(cls: Type[BaseQuantLinear]) -> List[BACKEND]:
     return backends
 
 
+def _declares_format(cls: Type[BaseQuantLinear], fmt: FORMAT) -> bool:
+    """Whether ``cls`` declares support for ``fmt`` (enum or string key)."""
+
+    formats = getattr(cls, "SUPPORTS_FORMATS", None) or {}
+    if fmt in formats:
+        return True
+    wanted = fmt.value
+    return any(
+        (key.value if isinstance(key, FORMAT) else str(key).lower()) == wanted
+        for key in formats
+    )
+
+
+def _declares_method(cls: Type[BaseQuantLinear], method: METHOD) -> bool:
+    """Whether ``cls`` declares support for ``method`` (enum or string entry)."""
+
+    methods = getattr(cls, "SUPPORTS_METHODS", None) or ()
+    if method in methods:
+        return True
+    wanted = method.value
+    return any(
+        (entry.value if isinstance(entry, METHOD) else str(entry).lower()) == wanted
+        for entry in methods
+    )
+
+
 def get_kernel_for_backend(backend: BACKEND, quant_method: METHOD, fmt: FORMAT) -> Type[BaseQuantLinear]:
     """Return the kernel declared for one backend/method/format triple.
 
     A backend may own more than one sub-kernel.  For example, ``BACKEND.MARLIN``
     is declared by both the GPTQ and AWQ Marlin implementations; the
     quantization method and checkpoint format pick the concrete one.
+
+    Only the selectable inventory is consulted: shipped kernels plus explicit
+    ``register_kernel()`` entries. An out-of-package subclass that merely
+    inherits a shipped kernel's declarations stays introspectable but cannot
+    take over this lookup.
     """
     backend = normalize_backend(backend, quant_method=quant_method)
     matches = []
-    for cls in iter_quant_linear_kernels():
+    for cls in _registry_kernel_classes():
         if backend not in get_kernel_backends(cls):
             continue
-        if quant_method not in cls.SUPPORTS_METHODS:
+        if not _declares_method(cls, quant_method):
             continue
-        if fmt not in cls.SUPPORTS_FORMATS:
+        if not _declares_format(cls, fmt):
             continue
         matches.append(cls)
 
@@ -589,6 +658,12 @@ _QLINEAR_IMPORTED = set()
 # import (``importlib`` returns the partially initialized module, so the nested
 # pass terminates).
 _QLINEAR_IMPORTS_LOCK = threading.RLock()
+# Out-of-package kernels that opted into selection through ``register_kernel()``.
+# Shipped package kernels are discovered lazily from the live class graph; this
+# ordered mapping is the only implicit-discovery replacement. It is mutated
+# under ``_QLINEAR_IMPORTS_LOCK`` and published with the derived AUTO maps under
+# ``_REGISTRY_BUILD_LOCK``.
+_REGISTERED_KERNELS: "OrderedDict[Type[BaseQuantLinear], None]" = OrderedDict()
 # Kernel module name -> failure kind for modules that did not import.
 #   "optional": an optional dependency is genuinely not installed (``mlx``,
 #               ``tvm``, ...). No retry inside this process can help, so this
@@ -747,31 +822,46 @@ def _reset_kernel_module_imports() -> None:
         _QLINEAR_RETRY_ATTEMPTS.clear()
 
 
-def _registry_kernel_classes() -> List[Type[BaseQuantLinear]]:
-    """Return the kernels that belong to the shipped ``qlinear`` package.
-
-    ``iter_quant_linear_kernels()`` walks ``BaseQuantLinear.__subclasses__()``,
-    which is a live view of the interpreter's class graph.  While the auto-select
-    maps were frozen during ``import gptqmodel`` that did not matter: a subclass
-    defined later (a test helper, a downstream plugin, a notebook experiment)
-    could never reach them.  The maps are now built on first use, so the walk has
-    to be restricted to the kernels this package actually ships.  Discovery keeps
-    seeing every subclass, so ``get_kernel_for_backend()`` and
-    ``iter_quant_linear_kernels()`` behave exactly as they did before.
-    """
+def _is_shipped_kernel_class(cls: Type[BaseQuantLinear]) -> bool:
+    """Whether ``cls`` is defined by the shipped ``qlinear`` package."""
 
     from ..nn_modules import qlinear as qlinear_pkg
 
     package = qlinear_pkg.__name__
     prefix = f"{package}."
+    # A kernel may live in a submodule (``...qlinear.marlin``) or be defined
+    # directly in the package ``__init__`` (``...qlinear``).
+    module = getattr(cls, "__module__", "")
+    return module == package or module.startswith(prefix)
 
-    def _in_package(cls: Type[BaseQuantLinear]) -> bool:
-        # A kernel may live in a submodule (``...qlinear.marlin``) or be defined
-        # directly in the package ``__init__`` (``...qlinear``).
-        module = getattr(cls, "__module__", "")
-        return module == package or module.startswith(prefix)
 
-    return [cls for cls in iter_quant_linear_kernels() if _in_package(cls)]
+def _registry_kernel_classes() -> List[Type[BaseQuantLinear]]:
+    """Return the single inventory of selectable kernel implementations.
+
+    The inventory is seeded by the existing lazy package discovery: every
+    selectable class defined under ``gptqmodel.nn_modules.qlinear``. Classes
+    passed to ``register_kernel()`` are appended. Out-of-package subclasses that
+    were merely imported are *not* selectable; ``iter_quant_linear_kernels()``
+    still reports them for introspection.
+
+    This is deliberately a function, not a cached tuple: a kernel module whose
+    import failed can recover later, and its classes must then join the
+    inventory so the map wrapper notices the changed import snapshot and
+    rebuilds. Registration invalidates the derived maps under the registry
+    lock, so callers always observe one consistent membership.
+    """
+
+    with _QLINEAR_IMPORTS_LOCK:
+        # Explicit discovery request: retry a backing-off failure now.
+        _import_all_qlinear_kernels(force_retry=True)
+        classes = [
+            cls for cls in _iter_live_kernel_classes()
+            if _is_shipped_kernel_class(cls)
+        ]
+        for cls in _REGISTERED_KERNELS:
+            if cls not in classes:
+                classes.append(cls)
+        return classes
 
 
 _REGISTRY_BUILD_LOCK = threading.Lock()
@@ -902,6 +992,35 @@ def build_kernel_support_maps():
 build_kernel_support_maps.cache_info = _build_kernel_support_maps_cached.cache_info
 
 
+_MISSING = object()
+
+
+def _invalidate_kernel_support_maps_locked() -> None:
+    """Drop the derived maps. The caller must hold ``_REGISTRY_BUILD_LOCK``.
+
+    Membership changes are only useful to readers if the cached maps cannot
+    outlive them, so registration publishes both under the same lock. A real
+    module attribute that shadows the lazy accessor (``monkeypatch`` or an
+    explicit test override) is removed only when it is exactly the cached map;
+    distinct overrides are left alone, matching ``cache_clear()``.
+    """
+
+    global _BUILT_MODULES
+
+    namespace = sys.modules[__name__].__dict__
+    if _build_kernel_support_maps_cached.cache_info().currsize:
+        auto_map, supports_map = _build_kernel_support_maps_cached()
+        for name, cached in (
+            ("AUTO_BACKEND_KERNEL_MAPPING", auto_map),
+            ("BACKEND_TO_METHOD_FORMAT_MAPPING", supports_map),
+        ):
+            if namespace.get(name, _MISSING) is cached:
+                namespace.pop(name, None)
+
+    _build_kernel_support_maps_cached.cache_clear()
+    _BUILT_MODULES = None
+
+
 def _clear_kernel_registry_caches() -> None:
     """Drop the map cache, stale module attributes and kernel import state.
 
@@ -912,7 +1031,7 @@ def _clear_kernel_registry_caches() -> None:
     in place.
     """
 
-    global _BUILT_MODULES, _REGISTRY_BUILD_OWNER
+    global _REGISTRY_BUILD_OWNER
 
     # A reset must not race an in-progress build: clearing the snapshot while a
     # builder is between recording it and publishing the maps would make later
@@ -928,18 +1047,7 @@ def _clear_kernel_registry_caches() -> None:
     with _REGISTRY_BUILD_LOCK:
         _REGISTRY_BUILD_OWNER = threading.get_ident()
         try:
-            namespace = sys.modules[__name__].__dict__
-            if _build_kernel_support_maps_cached.cache_info().currsize:
-                auto_map, supports_map = _build_kernel_support_maps_cached()
-                for name, cached in (
-                    ("AUTO_BACKEND_KERNEL_MAPPING", auto_map),
-                    ("BACKEND_TO_METHOD_FORMAT_MAPPING", supports_map),
-                ):
-                    if namespace.get(name, _MISSING) is cached:
-                        namespace.pop(name, None)
-
-            _build_kernel_support_maps_cached.cache_clear()
-            _BUILT_MODULES = None
+            _invalidate_kernel_support_maps_locked()
             _reset_kernel_module_imports()
         finally:
             _REGISTRY_BUILD_OWNER = None
@@ -948,7 +1056,118 @@ def _clear_kernel_registry_caches() -> None:
 build_kernel_support_maps.cache_clear = _clear_kernel_registry_caches
 
 
-_MISSING = object()
+def _kernel_declaration_triples(
+    cls: Type[BaseQuantLinear],
+) -> List[Tuple[BACKEND, METHOD, FORMAT]]:
+    """Return the normalized ``(backend, method, format)`` triples ``cls`` claims."""
+
+    formats = getattr(cls, "SUPPORTS_FORMATS", None)
+    if not isinstance(formats, dict) or not formats:
+        raise ValueError(
+            f"{cls.__name__}.SUPPORTS_FORMATS must be a non-empty dict of FORMAT -> priority."
+        )
+    if not getattr(cls, "SUPPORTS_BACKENDS", None):
+        raise ValueError(f"{cls.__name__}.SUPPORTS_BACKENDS must declare at least one backend.")
+    if not getattr(cls, "SUPPORTS_METHODS", None):
+        raise ValueError(f"{cls.__name__}.SUPPORTS_METHODS must declare at least one method.")
+
+    triples = []
+    seen = set()
+    for backend in get_kernel_backends(cls):
+        for method in infer_quant_methods(cls):
+            for fmt in formats:
+                if not isinstance(fmt, FORMAT):
+                    fmt = FORMAT(str(fmt).lower())
+                triple = (backend, method, fmt)
+                if triple in seen:
+                    continue
+                seen.add(triple)
+                triples.append(triple)
+    return triples
+
+
+def register_kernel(cls: Type[BaseQuantLinear]) -> Type[BaseQuantLinear]:
+    """Add an out-of-package kernel to the selectable inventory.
+
+    Shipped kernels are discovered lazily from
+    ``gptqmodel.nn_modules.qlinear``. A downstream kernel (or a test double)
+    that lives elsewhere must call this function, either directly or as a
+    decorator::
+
+        @register_kernel
+        class MyLinear(BaseQuantLinear):
+            ...
+
+    Registration publishes membership and invalidates the derived AUTO maps
+    under the registry lock. The backend/method/format triples the class
+    declares must be unclaimed: a class may not replace a shipped owner (or a
+    previously registered one) by reusing its triple. A conflict raises
+    ``ValueError`` naming both owners and leaves the inventory unchanged.
+
+    ``SUPPORTS_FORMATS`` priorities keep their usual meaning: ``0`` is an
+    explicit-only reader that is skipped by AUTO but remains reachable through
+    ``get_kernel_for_backend()`` and, when it declares ``PORTABLE_FALLBACK``,
+    through the portable fallback.
+    """
+
+    global _REGISTRY_BUILD_OWNER
+
+    if not isinstance(cls, type) or not issubclass(cls, BaseQuantLinear):
+        raise TypeError(
+            f"register_kernel() expects a BaseQuantLinear subclass, got `{cls!r}`."
+        )
+
+    # Validate the declarations before taking any lock so a malformed class
+    # cannot publish a partially built inventory entry.
+    triples = _kernel_declaration_triples(cls)
+
+    # A kernel module must not mutate the registry while the map builder is
+    # importing it: the build lock is not re-entrant. Registration from a
+    # downstream module's import is fine because the builder only imports the
+    # shipped package.
+    if _REGISTRY_BUILD_OWNER == threading.get_ident():
+        raise RuntimeError(
+            "register_kernel() was re-entered while building the kernel registry. "
+            "Register a downstream kernel at its module import, not from a shipped "
+            "kernel module's import."
+        )
+
+    with _REGISTRY_BUILD_LOCK:
+        _REGISTRY_BUILD_OWNER = threading.get_ident()
+        try:
+            with _QLINEAR_IMPORTS_LOCK:
+                if cls in _REGISTERED_KERNELS:
+                    return cls
+
+                inventory = _registry_kernel_classes()
+                if cls in inventory:
+                    # A shipped kernel is already selectable; registration is a
+                    # no-op rather than a conflicting self-registration.
+                    return cls
+
+                owners = {}
+                for owner in inventory:
+                    for triple in _kernel_declaration_triples(owner):
+                        owners.setdefault(triple, []).append(owner)
+
+                for triple in triples:
+                    for owner in owners.get(triple, ()):
+                        if owner is cls:
+                            continue
+                        backend, method, fmt = triple
+                        raise ValueError(
+                            f"Cannot register kernel `{cls.__name__}`: backend "
+                            f"`{backend.value}`, method `{method.value}` with format "
+                            f"`{fmt.value}` is already owned by `{owner.__name__}`. "
+                            "Register a distinct backend/method/format triple."
+                        )
+
+                # Publish membership and invalidate derived maps together.
+                _REGISTERED_KERNELS[cls] = None
+            _invalidate_kernel_support_maps_locked()
+        finally:
+            _REGISTRY_BUILD_OWNER = None
+    return cls
 
 
 def _module_override(name: str):
@@ -1664,15 +1883,15 @@ def _portable_fallback(quant_method: METHOD, fmt: FORMAT, families):
     reader never serves a ROCm placement.
     """
 
-    for cls in iter_quant_linear_kernels():
+    for cls in _registry_kernel_classes():
         # ``PORTABLE_CPU_FALLBACK`` is the pre-#5109 spelling, kept because the
         # GEMV reader still only serves CPU targets.
         if not (getattr(cls, "PORTABLE_FALLBACK", False)
                 or getattr(cls, "PORTABLE_CPU_FALLBACK", False)):
             continue
-        if quant_method not in (cls.SUPPORTS_METHODS or ()):
+        if not _declares_method(cls, quant_method):
             continue
-        if fmt not in (cls.SUPPORTS_FORMATS or {}):
+        if not _declares_format(cls, fmt):
             continue
         devices = set(cls.SUPPORTS_DEVICES or ())
         if DEVICE.ALL not in devices and not families.issubset(devices):

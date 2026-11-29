@@ -222,6 +222,43 @@ flowchart LR
     G["Later load replaces active policy"] --> F
 ```
 
+## Kernel membership and registration
+
+Only the kernels shipped in `gptqmodel.nn_modules.qlinear` are selectable by
+default. `gptqmodel.utils.importer.iter_quant_linear_kernels()` remains the
+live `BaseQuantLinear.__subclasses__()` view for introspection, so a test
+helper or downstream class is still visible there. It is not selectable:
+`get_kernel_for_backend()`, the AUTO maps and the portable fallback all read
+one inventory of shipped kernels plus explicit registrations. Importing an
+out-of-package subclass therefore cannot displace an existing owner or make an
+explicit lookup raise "Multiple kernels matched".
+
+A downstream kernel that previously relied on implicit discovery must opt in.
+Registration is decorator-friendly and returns the class:
+
+```python
+from gptqmodel.quantization import FORMAT, METHOD
+from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.importer import register_kernel
+
+
+@register_kernel
+class MyLinear(MyKernelBase):
+    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH_ATEN]
+    SUPPORTS_METHODS = [METHOD.GPTQ]
+    SUPPORTS_FORMATS = {FORMAT.GPTQ_P: 5}  # > 0: AUTO candidate; 0: explicit only
+```
+
+Registration rejects a backend/method/format triple already owned by a
+different kernel, naming both classes and leaving the prior inventory usable.
+A class cannot replace a shipped owner by reusing its triple; give the new
+kernel a distinct triple instead. Membership and the derived AUTO maps are
+published together under the registry lock, so a reader never observes a
+half-applied registration. A `SUPPORTS_FORMATS` priority of `0` stays out of
+AUTO but remains reachable through `get_kernel_for_backend()` and, when the
+class declares `PORTABLE_FALLBACK` (or `PORTABLE_CPU_FALLBACK`), through the
+portable fallback for a supported device family.
+
 ## Failure and compatibility contract
 
 ```mermaid
