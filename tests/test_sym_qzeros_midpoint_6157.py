@@ -28,7 +28,11 @@ import torch
 from safetensors.torch import save_file
 from transformers import AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM
 
-from gptqmodel.nn_modules.qlinear import GPTQQuantLinear, qzeros_symmetric_word
+from gptqmodel.nn_modules.qlinear import (
+    GPTQQuantLinear,
+    qzeros_symmetric_word,
+    qzeros_word_for_dtype,
+)
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.utils import model as model_utils
 
@@ -242,7 +246,7 @@ def test_clean_sym_checkpoint_is_not_rewritten_or_logged(tmp_path, monkeypatch, 
 
 
 def _single_layer(bits, sym):
-    return TorchLinear(
+    layer = TorchLinear(
         bits=bits,
         group_size=GROUP,
         desc_act=False,
@@ -252,6 +256,12 @@ def _single_layer(bits, sym):
         bias=False,
         register_buffers=True,
     )
+    # A freshly built kernel still holds the constructor placeholder (v1) and
+    # ``TorchLinear`` decodes v2, so record the layout a real load resolves
+    # before the words are compared. Normalizing an unresolved layout would
+    # rewrite a correct v2 word to the v1 word.
+    layer.qzero_format(format=2)
+    return layer
 
 
 class _Holder(torch.nn.Module):
@@ -303,7 +313,68 @@ def test_uniform_non_midpoint_word_is_normalized_in_place(bits):
     words = set(layer.qzeros.reshape(-1).tolist())
     assert len(words) == 1
     word = words.pop() & 0xFFFFFFFF
-    assert word in {
-        qzeros_symmetric_word(bits, layer.pack_dtype_bits, stored=True),
-        qzeros_symmetric_word(bits, layer.pack_dtype_bits, stored=False),
-    }, f"expected a symmetric midpoint word, got {word:#010x}"
+    assert word == qzeros_symmetric_word(
+        bits, layer.pack_dtype_bits, stored=False
+    ), f"expected the v2 midpoint word, got {word:#010x}"
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_a_clean_v2_checkpoint_word_is_not_rewritten(bits):
+    """A correct v2 word must survive; only a *wrong* constant is repaired.
+
+    ``_qzeros_format`` starts as the constructor placeholder (v1) and a
+    ``REQUIRES_FORMAT_V2`` kernel decodes v2 while that placeholder is still
+    set (#4377). Reading the placeholder here turned a correct
+    ``0x88888888`` into the v1 ``0x77777777``, which then decoded every weight
+    one step off -- the opposite of this repair.
+    """
+
+    layer = _single_layer(bits, sym=True)
+    # A kernel that has not resolved its layout yet: ``REQUIRES_FORMAT_V2``
+    # still decodes v2 while the marker holds the constructor placeholder.
+    layer._qzeros_format = 1
+    layer._qzeros_format_established = False
+    clean = qzeros_symmetric_word(bits, layer.pack_dtype_bits, stored=False)
+    layer.qzeros.data.fill_(qzeros_word_for_dtype(clean, layer.qzeros.dtype))
+    before = layer.qzeros.clone()
+
+    model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
+
+    assert torch.equal(layer.qzeros, before), (
+        f"a clean v2 checkpoint word {clean:#010x} was rewritten to "
+        f"{int(layer.qzeros.reshape(-1)[0]) & 0xFFFFFFFF:#010x}"
+    )
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_an_unresolved_qzeros_layout_is_not_guessed(bits):
+    """A module whose layout is still the constructor placeholder is skipped."""
+
+    layer = _single_layer(bits, sym=True)
+    # Rewind to the state a kernel has before packing/loading resolves it.
+    layer._qzeros_format = 1
+    layer._qzeros_format_established = False
+    layer.qzeros.data.fill_(CORRUPT_WORDS[bits])
+    before = layer.qzeros.clone()
+
+    model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
+
+    assert torch.equal(layer.qzeros, before)
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_a_float_affine_offset_buffer_is_left_alone(bits):
+    """``TorchAtenLinear``/``TorchFusedLinear`` keep int4pack affine offsets.
+
+    For a symmetric checkpoint those offsets are exactly ``0``, so the
+    uniform-word test matches. Filling a float buffer with a packed word
+    stores ~2e9 in every offset and destroys the layer.
+    """
+
+    layer = _single_layer(bits, sym=True)
+    layer.qzeros = torch.zeros_like(layer.qzeros, dtype=torch.float32)
+    before = layer.qzeros.clone()
+
+    model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
+
+    assert torch.equal(layer.qzeros, before)

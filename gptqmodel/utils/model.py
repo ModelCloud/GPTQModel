@@ -3236,10 +3236,28 @@ def _normalize_sym_qzeros_to_midpoint(model) -> None:
         # nothing to normalize and no buffer to rewrite.
         if "qzeros" not in getattr(module, "_buffers", {}):
             continue
+        # Some kernels replace the packed checkpoint words with their own
+        # representation in a floating dtype: ``TorchAtenLinear`` and
+        # ``TorchFusedLinear`` rebind ``qzeros`` to the affine offsets of their
+        # int4pack layout, which are exactly ``0`` for a symmetric checkpoint.
+        # Filling such a buffer with a packed word would store ~2e9 in every
+        # offset, so only a packed integer buffer can hold checkpoint words.
+        if qzeros.dtype.is_floating_point or qzeros.dtype.is_complex or qzeros.dtype == torch.bool:
+            continue
+        # ``_qzeros_format`` starts as a constructor placeholder (v1) and only
+        # records the real layout once packing, loading or an explicit
+        # conversion resolves it. A ``REQUIRES_FORMAT_V2`` kernel decodes v2
+        # while that placeholder still says v1 (issue #4377), so guessing the
+        # layout here would rewrite a *correct* v2 word to the v1 word and
+        # corrupt a clean checkpoint. Leave an unresolved layout to the
+        # existing conversion path, exactly as ``_materialize_hf_sym_qzeros``
+        # does with ``_load_target_qzeros_format()``.
+        if not getattr(module, "_qzeros_format_established", False):
+            continue
         if qzeros.device.type == "meta":
             continue
 
-        runtime_format = module.qzero_format()
+        runtime_format = module._load_target_qzeros_format()
         expected = qzeros_symmetric_word(bits, module.pack_dtype_bits, stored=runtime_format == 1)
         expected &= 0xFFFFFFFF
         distinct = torch.unique(qzeros.detach().reshape(-1).to(torch.int64) & 0xFFFFFFFF)
