@@ -18,12 +18,17 @@ from models.model_test import ModelTest  # noqa: E402
 from transformers import AutoTokenizer  # noqa: E402
 
 from gptqmodel import BACKEND, GPTQModel  # noqa: E402
+from gptqmodel.nn_modules.qlinear import bitblas as bitblas_module  # noqa: E402
 from gptqmodel.nn_modules.qlinear.bitblas import BitBLASLinear  # noqa: E402
 
 
 pytestmark = [pytest.mark.model, pytest.mark.slow]
 
 
+@pytest.mark.skipif(
+    not bitblas_module.BITBLAS_AVAILABLE,
+    reason="BitBLAS backend is not available",
+)
 class TestQ4BitBLAS(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

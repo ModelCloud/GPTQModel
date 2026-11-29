@@ -1150,6 +1150,8 @@ def test_tt_bf8_device_weight_rebuilds_when_the_source_changes(monkeypatch):
     closed/reopened mesh; an explicit clear must still force a rebuild.
     """
 
+    pytest.importorskip("ttnn", reason="the native Tenstorrent TTNN runtime is not installed")
+
     from gptqmodel.nn_modules.qlinear import ttnn_blockfloat as bf
     from gptqmodel.utils.ttnn_runtime import TTNNMesh
 

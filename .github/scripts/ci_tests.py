@@ -9,6 +9,7 @@ import time
 import urllib.error
 from pathlib import Path
 
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
@@ -20,6 +21,7 @@ from ci_gpu import (
     normalize_base_url,
     request_json,
 )
+
 
 ERROR_PATTERN = re.compile(
     r"nvcc fatal|error:|fatal error|ModuleNotFoundError|ImportError|AssertionError|Exception|is the correct path|No such file or directory|Repo id must be in"
@@ -155,7 +157,11 @@ def run_tests(args: argparse.Namespace) -> int:
     log_file = log_dir / f"{args.test_script}.log"
     log_dir.mkdir(parents=True, exist_ok=True)
 
-    pytest_cmd = ["pytest", "--durations=0", f"tests/{args.test_script}.py"]
+    # Run pytest through this interpreter rather than a console script: the CI
+    # environment may be a uv/venv where `pytest` is only importable and not on
+    # PATH. `sys.executable -m pytest` resolves the same test runner in both
+    # cases and keeps the subprocess on the selected Python.
+    pytest_cmd = [sys.executable, "-m", "pytest", "--durations=0", f"tests/{args.test_script}.py"]
     print(f"+ {' '.join(pytest_cmd)}")
 
     proc = subprocess.Popen(
