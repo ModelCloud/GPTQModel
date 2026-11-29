@@ -2,14 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import copy
+import inspect
 import json
 import os
 
+import torch
 from safetensors import safe_open
 from torch import nn
 
 from gptqmodel.models.moe_lifecycle import GateUpDownMoELifecycleHooks
 
+from ...utils.device import get_device
 from ...utils.mimo import is_mimo_mixed_source
 from ...utils.model import nested_move_to
 from ...utils.torch import CPU
@@ -19,6 +22,14 @@ from ..local import LocalModelLoader
 
 _REPLAY_INPUTS_KEY = "_mimo_v2_replay_inputs"
 _CAPTURE_ATTENTION_MASK_ATTR = "_mimo_v2_capture_attention_mask"
+
+
+def _replay_positions_match(position_ids, seq_len: int) -> bool:
+    return (
+        torch.is_tensor(position_ids)
+        and position_ids.ndim == 2
+        and int(position_ids.shape[-1]) == seq_len
+    )
 
 
 class MimoV2QModel(BaseQModel):
@@ -34,6 +45,13 @@ class MimoV2QModel(BaseQModel):
 
     pre_lm_head_norm_module = "model.norm"
     rotary_embedding = "model.rotary_emb"
+
+    # MiMo alternates full-attention and sliding-window layers, and each kind
+    # reads a different rotary module (`rotary_emb` vs `swa_rotary_emb`, with
+    # `swa_rope_theta`/`swa_head_dim`). AWQ's generic replay rebuilds
+    # `position_embeddings` from the declared root rotary (the full-attention
+    # variant), so the definition supplies the per-layer variant itself.
+    awq_preserve_explicit_position_embeddings = True
 
     awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
 
@@ -218,3 +236,78 @@ class MimoV2QModel(BaseQModel):
             replay["position_embeddings"][attention_type], device=target_device,
         )
         return prepared
+
+    @staticmethod
+    def _replay_attention_is_swa(module):
+        """Whether a replayed module consumes the sliding-window rotary variant."""
+
+        is_swa = getattr(module, "is_swa", None)
+        if isinstance(is_swa, bool):
+            return is_swa
+        attention = getattr(module, "self_attn", None)
+        is_swa = getattr(attention, "is_swa", None)
+        if isinstance(is_swa, bool):
+            return is_swa
+        for candidate in (module, attention):
+            if candidate is None:
+                continue
+            attention_type = getattr(candidate, "attention_type", None)
+            if attention_type == "sliding_window_attention":
+                return True
+            if attention_type == "full_attention":
+                return False
+        return None
+
+    def awq_module_replay_inputs(self, module, x, module_kwargs):
+        """Rebuild the rotary variant that belongs to the replayed attention layer.
+
+        MiMo-V2's full-attention and sliding-window layers use different rotary
+        modules. The GPTQ replay path selects the variant per
+        `layer.attention_type` in `prepare_layer_replay_kwargs`; the generic AWQ
+        path instead rebuilds `position_embeddings` from the model-root rotary,
+        which is the full-attention variant. Replaying a sliding-window layer
+        with those cos/sin is silent: no shape error, just wrong activations and
+        a miscalibrated scale. Select the same per-layer variant here.
+        """
+
+        x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
+        is_swa = self._replay_attention_is_swa(module)
+        if is_swa is None:
+            return x, module_kwargs
+        try:
+            parameters = inspect.signature(module.forward).parameters
+        except (TypeError, ValueError):
+            return x, module_kwargs
+        if "position_embeddings" not in parameters:
+            return x, module_kwargs
+
+        if x.dim() >= 3:
+            seq_len = int(x.shape[-2])
+        elif x.dim() == 2:
+            seq_len = int(x.shape[0])
+        else:
+            return x, module_kwargs
+
+        core = getattr(self.model, "model", None)
+        rotary = getattr(core, "swa_rotary_emb" if is_swa else "rotary_emb", None)
+        if rotary is None:
+            return x, module_kwargs
+
+        # AWQ keeps the packed rows' real positions under a private key because
+        # attention modules that take `position_embeddings` normally do not
+        # accept `position_ids`; MiMo's does, so prefer the ordinary key first.
+        from ...looper.awq_processor import _AWQ_ROTARY_POSITION_IDS
+
+        position_ids = module_kwargs.get("position_ids")
+        if not _replay_positions_match(position_ids, seq_len):
+            position_ids = module_kwargs.get(_AWQ_ROTARY_POSITION_IDS)
+        if not _replay_positions_match(position_ids, seq_len):
+            position_ids = torch.arange(seq_len, dtype=torch.long).unsqueeze(0)
+
+        rotary_device = get_device(rotary)
+        probe = torch.empty(1, device=rotary_device, dtype=x.dtype)
+        cos, sin = rotary(probe, position_ids.to(device=rotary_device, dtype=torch.long))
+
+        module_kwargs = dict(module_kwargs)
+        module_kwargs["position_embeddings"] = (cos, sin)
+        return x, module_kwargs
