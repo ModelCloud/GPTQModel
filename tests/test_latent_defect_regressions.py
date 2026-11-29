@@ -56,6 +56,38 @@ def test_reset_classifier_map_without_attention_pool_raises():
     assert vision.attn_pool is None
 
 
+def test_reset_classifier_map_keeps_an_existing_attention_pool():
+    """`global_pool="map "` (trailing space) used to delete the pool instead."""
+    pytest.importorskip("timm", reason="DeepSeek-VL2 vision requires timm")
+    import torch.nn as nn
+
+    from gptqmodel.models.ports.deepseek_vl_v2.siglip_vit import VisionTransformer
+
+    pool = nn.Identity()
+    vision = SimpleNamespace(attn_pool=pool, embed_dim=4)
+
+    VisionTransformer.reset_classifier(vision, num_classes=0, global_pool="map")
+
+    assert vision.attn_pool is pool
+    assert vision.global_pool == "map"
+
+
+def test_reset_classifier_rejects_an_unknown_global_pool():
+    """An unknown name must raise under `python -O` too, so not via `assert`."""
+    pytest.importorskip("timm", reason="DeepSeek-VL2 vision requires timm")
+    import torch.nn as nn
+
+    from gptqmodel.models.ports.deepseek_vl_v2.siglip_vit import VisionTransformer
+
+    pool = nn.Identity()
+    vision = SimpleNamespace(attn_pool=pool, embed_dim=4)
+
+    with pytest.raises(ValueError, match="Unsupported global_pool"):
+        VisionTransformer.reset_classifier(vision, num_classes=0, global_pool="maps")
+
+    assert vision.attn_pool is pool
+
+
 @pytest.fixture(scope="module")
 def interns1_tokenizer_assets(tmp_path_factory):
     """Real byte-BPE vocab plus three SentencePiece domain models, offline."""
