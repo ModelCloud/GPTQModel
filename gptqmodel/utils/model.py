@@ -3256,6 +3256,28 @@ def _normalize_sym_qzeros_to_midpoint(model) -> None:
             continue
         if qzeros.device.type == "meta":
             continue
+        # A kernel may rebind ``qzeros`` to its own runtime layout once the
+        # first forward runs. ``TorchCpuAvx512Linear`` replaces the packed
+        # checkpoint words with a per-field zero-point byte table: ``uint8``,
+        # one entry per (group, output) pair, every value the midpoint ``8``.
+        # That is correct kernel state, but its values are uniform and it is
+        # an integer buffer, so without this guard the midpoint heuristic
+        # treats it as a corrupt packed word and ``fill_`` overflows the byte
+        # dtype ("value cannot be converted to type uint8_t without overflow").
+        # Only a buffer in the packed checkpoint shape can hold a packed word;
+        # this is the same test ``_translate_legacy_qzeros`` uses to recognise
+        # a kernel-private layout.
+        group_size = getattr(module, "group_size", -1)
+        if not isinstance(group_size, int) or group_size <= 0:
+            group_size = module.in_features
+        if tuple(qzeros.shape) != qzeros_standard_shape(
+            module.in_features,
+            module.out_features,
+            group_size,
+            module.bits,
+            module.pack_dtype_bits,
+        ):
+            continue
 
         runtime_format = module._load_target_qzeros_format()
         expected = qzeros_symmetric_word(bits, module.pack_dtype_bits, stored=runtime_format == 1)

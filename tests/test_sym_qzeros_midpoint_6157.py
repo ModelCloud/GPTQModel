@@ -419,3 +419,74 @@ def test_an_offloaded_symmetric_checkpoint_is_repaired_like_a_resident_one(tmp_p
     assert resident_words == clean_words
     assert offloaded_words == clean_words
     torch.testing.assert_close(_logits(offloaded), _logits(clean), rtol=0, atol=0)
+
+
+def _kernel_zero_point_table(layer):
+    """The state ``TorchCpuAvx512Linear`` holds after its first forward.
+
+    The kernel replaces the packed checkpoint words with a per-field zero-point
+    byte table: ``uint8``, one entry per ``(group, output)`` pair, every value
+    the symmetric midpoint ``8``. It is correct kernel state, and its values are
+    uniform, so a midpoint heuristic that only looks at values mistakes it for a
+    corrupt packed word.
+    """
+
+    groups = -(-layer.in_features // layer.group_size)
+    return torch.full(
+        (groups, layer.out_features),
+        1 << (layer.bits - 1),
+        dtype=torch.uint8,
+    )
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_a_kernel_runtime_zero_point_table_is_not_rewritten(bits):
+    """A rebound kernel layout must be left alone instead of crashing the fill.
+
+    ``TorchCpuAvx512Linear`` rebinds ``qzeros`` to a ``uint8`` byte table after
+    the first forward. The normalizer used to see a uniform integer buffer,
+    treat it as a corrupt packed word, and ``fill_`` it with the packed word --
+    raising ``value cannot be converted to type uint8_t without overflow`` on a
+    second ``gptqmodel_post_init``.
+    """
+
+    layer = _single_layer(bits, sym=True)
+    table = _kernel_zero_point_table(layer)
+    layer.qzeros = table
+    before = layer.qzeros.clone()
+
+    model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
+
+    assert torch.equal(layer.qzeros, before), (
+        "a kernel-private zero-point table must not be rewritten as a packed word"
+    )
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_a_packed_shape_buffer_is_still_repaired(bits):
+    """The runtime-layout guard must not disable the #6157 repair itself."""
+
+    layer = _single_layer(bits, sym=True)
+    layer.qzeros.data.fill_(CORRUPT_WORDS[bits])
+
+    model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
+
+    expected = qzeros_symmetric_word(bits, 32, stored=False) & 0xFFFFFFFF
+    assert int(layer.qzeros.reshape(-1)[0].item()) & 0xFFFFFFFF == expected, (
+        "a corrupt packed-shape buffer must still be normalized to the midpoint"
+    )
+
+
+def test_the_kernel_table_shape_is_not_the_packed_shape():
+    """The guard's premise: the rebound table cannot be mistaken for packed words."""
+
+    from gptqmodel.nn_modules.qlinear import qzeros_standard_shape
+
+    layer = _single_layer(4, sym=True)
+    packed = qzeros_standard_shape(
+        layer.in_features, layer.out_features, layer.group_size, layer.bits, layer.pack_dtype_bits
+    )
+    table = tuple(_kernel_zero_point_table(layer).shape)
+    assert table != packed, (
+        "the AVX512 zero-point table must be distinguishable from the packed qzeros shape"
+    )
