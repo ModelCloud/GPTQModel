@@ -5,7 +5,7 @@
 
 import pytest
 import torch
-from awq_neutrality import assert_awq_folds_neutral
+from awq_neutrality import _capture, _quantized_features, _wrapper, assert_awq_folds_neutral
 
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.raon1_mini import Raon1MiniQModel
@@ -56,8 +56,6 @@ def test_raon_awq_folds_preserve_rda_mla_dense_and_moe_output(layout, settings, 
 @pytest.mark.parametrize(
     "layer_index,target,dropped",
     [
-        # The generic planner falls back to the input norm for `o_proj`.
-        (0, "o_proj", r"input_layernorm -> \[.*'self_attn\.o_proj'\]"),
         # SiTU-GLU bounds the value branch with tanh: not positively homogeneous.
         (0, "up_proj", r"mlp\.up_proj -> \['mlp\.down_proj'\]"),
         (1, "up_proj", r"moe\.experts\.\d\.up_proj -> \['moe\.experts\.\d\.down_proj'\]"),
@@ -71,10 +69,27 @@ def test_raon_dropped_generic_folds_are_not_neutral(layer_index, target, dropped
 
     def generic(wrapper, module, input_feat, module_kwargs):
         nodes = BaseQModel.awq_get_modules_for_scaling(wrapper, module, input_feat, module_kwargs)
-        if target == "o_proj":
-            return [node for node in nodes if any(m is module.self_attn.o_proj for m in node["layers"])]
         up_projs = [m for name, m in module.named_modules() if name.endswith("up_proj")]
         return [node for node in nodes if any(node["prev_op"] is m for m in up_projs)]
 
     with pytest.raises(AssertionError, match=dropped):
         assert_awq_folds_neutral(Raon1MiniQModel, model, layer, forward, scaling_provider=generic)
+
+
+def test_raon_generic_planner_gives_o_proj_no_source():
+    """`o_proj` reads the gated o_norm (RDA) or attention context (MLA), never the input norm.
+
+    The q/k/v block ends with `dt_bias:!`, which resolves to no module, so the
+    generic planner used to keep `input_layernorm` as the previous op and
+    folded `o_proj` into it.
+    """
+
+    model, forward = _tiny("hybrid")
+    for layer in model.model.layers:
+        tree = Raon1MiniQModel.module_tree
+        _, features = _capture(layer, forward)
+        nodes = BaseQModel.awq_get_modules_for_scaling(
+            _wrapper(Raon1MiniQModel, model, tree), layer, _quantized_features(layer, features, tree), {}
+        )
+        assert nodes
+        assert not any(m is layer.self_attn.o_proj for node in nodes for m in node["layers"])

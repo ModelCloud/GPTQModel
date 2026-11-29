@@ -81,7 +81,7 @@ flowchart TD
     J --> K{"prev_op found?"}
     K -- "no" --> I
     K -- "yes" --> L["generate_node_for_awq_scaling"]
-    L --> M["update tracker to block[-1]"]
+    L --> M["update tracker to the last block entry<br/>that resolves on this layer"]
     M --> N["_merge_shared_source_nodes<br/>one group per gain norm"]
     N --> O["_filter_awq_scaling_sources"]
     O --> P{"prev_op nosrc,<br/>non-quantized Linear,<br/>or width mismatch?"}
@@ -99,6 +99,18 @@ flowchart TD
 The tracker update runs for every block, including blocks skipped because
 `prev_op is None`. That keeps the "previous linear in tree order" fallback
 available for the next block instead of leaving `last_module` unset.
+
+For a quantized block the layer owns, the tracker always names a module of that
+block or nothing; it never keeps a source from before the block. A trailing
+`:!` entry that resolves to no module is skipped: MiMo-V2 declares
+`self_attn: ("qkv_proj:0", "q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1",
+"attention_sink_bias:!")`, and `attention_sink_bias` is a parameter. A trailing
+quantized entry the layer lacks (the split `v_proj` on a fused `qkv_proj`
+layout) clears the tracker, because the producer of the next block is unknown.
+Retaining the earlier source folded `self_attn.o_proj` into `input_layernorm`
+whenever `num_attention_heads * v_head_dim == hidden_size`. A block the layer
+does not own at all still keeps the earlier tracker, so an absent sibling
+branch (`mamba` vs `self_attn`, #4759) does not take the source away.
 
 `_filter_awq_scaling_sources` therefore rejects a 2-D source that the plan
 declares `:!`/`:?`. Tree order alone cannot tell a sequential producer from a
