@@ -10,10 +10,18 @@ from model_test import ModelTest, resolve_attn_implementation
 
 from gptqmodel import BACKEND
 from gptqmodel.quantization import FORMAT, METHOD
+from tests.accelerator_gates import swordfish_skip_reason
 
 
 # E2E Swordfish (Blackwell sm100/sm110) integration test using the same
 # Llama-3.2-1B model harness as test_llama3_2.py.
+_SWORDFISH_SKIP_REASON = swordfish_skip_reason()
+
+
+@unittest.skipIf(
+    _SWORDFISH_SKIP_REASON is not None,
+    _SWORDFISH_SKIP_REASON or "",
+)
 @unittest.skipIf(
     os.environ.get("GPTQMODEL_SKIP_SWORDFISH_E2E", "0").lower() in {"1", "true", "yes"},
     "Swordfish e2e test disabled by GPTQMODEL_SKIP_SWORDFISH_E2E",
