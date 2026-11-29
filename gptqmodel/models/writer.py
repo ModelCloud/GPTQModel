@@ -91,6 +91,11 @@ from ..utils.model import (
     resolve_resave_format_conversion,
     streaming_state_dict_to_shards,
 )
+from ..utils.model_dequant import (
+    _correct_gptq_v1_qzeros,
+    _correct_legacy_int3_qzeros,
+    _revert_gptq_v1_qzeros_correction,
+)
 from ..utils.safe import safetensors_save_file as save_file
 from ..utils.structure import alias_all_from_turtle_if_meta, alias_from_turtle_for_submodule
 from ..utils.tied_weights import (
@@ -2434,6 +2439,36 @@ def _export_shell_device(qcfg) -> Optional[DEVICE]:
     return None
 
 
+def _correct_legacy_int3_shell_qzeros(model: torch.nn.Module) -> int:
+    """Rewrite a re-save shell's raw pre-7.0 INT3 v1 qzeros.
+
+    ``get_model_with_quantize`` fills the export shell from the original
+    checkpoint. For a pre-7.0 GPT-QModel INT3 checkpoint those raw words use
+    the swapped per-word constants, so serializing them under the current
+    producer tag would corrupt the next load (#6375). The shell normally keeps
+    the v1 layout; if a load path already applied the canonical v1 -> v2 shift,
+    undo it, apply the legacy correction, then restore the logical words.
+    """
+
+    corrected = 0
+    for module in model.modules():
+        if (
+            not isinstance(module, GPTQQuantLinear)
+            or getattr(module, "bits", None) != 3
+            or getattr(module, "pack_dtype", None) != torch.int32
+        ):
+            continue
+        if module.qzero_format() == 1:
+            module.qzeros.data.copy_(_correct_legacy_int3_qzeros(module.qzeros.data))
+        else:
+            raw = _revert_gptq_v1_qzeros_correction(module.qzeros.data, 3)
+            module.qzeros.data.copy_(
+                _correct_gptq_v1_qzeros(_correct_legacy_int3_qzeros(raw), 3)
+            )
+        corrected += 1
+    return corrected
+
+
 def ModelWriter(cls):
     def save_pretrained(
             self,
@@ -3514,6 +3549,16 @@ def ModelWriter(cls):
             _validate_export_shell_quantized_slots(
                 model, self.checkpoint_file_name, key_converter=shell_key_converter,
             )
+            legacy_int3_producer = getattr(qcfg, "_legacy_int3_qzero_producer", None)
+            if legacy_int3_producer is not None:
+                corrected = _correct_legacy_int3_shell_qzeros(model)
+                if corrected:
+                    log.info(
+                        "Model: rewrote pre-7.0 INT3 qzeros from GPT-QModel %s to "
+                        "the canonical v1 layout on %s modules (#6375).",
+                        legacy_int3_producer,
+                        corrected,
+                    )
             resave_conversion = resolve_resave_format_conversion(qcfg)
             if resave_conversion is not None:
                 source_format, target_format = resave_conversion
