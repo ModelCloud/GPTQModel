@@ -18,6 +18,7 @@ import torch
 from torch import nn
 
 import gptqmodel.models._const as model_const
+import gptqmodel.nn_modules.qlinear.marlin as marlin_module
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -54,6 +55,10 @@ def nvidia_selector_runtime(monkeypatch):
         "cached_validate_once",
         classmethod(lambda cls: (True, None)),
     )
+    # ``marlin_import_exception`` is frozen at import time, before the fixture
+    # can present an NVIDIA family. These tests construct the layer to exercise
+    # its contract logic, so clear that runtime gate as well.
+    monkeypatch.setattr(marlin_module, "marlin_import_exception", None)
     clear_validation_cache()
     yield
     clear_validation_cache()

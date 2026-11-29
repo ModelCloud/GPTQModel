@@ -12,6 +12,7 @@ import gptqmodel.backend as configs
 from gptqmodel import GPTQModel, MarlinConfig
 from gptqmodel.backend import BACKEND, BackendConfig, RuntimeConfig, TorchConfig
 from gptqmodel.models.base import resolve_pack_backend
+from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
 from gptqmodel.utils.backend import normalize_backend
 from gptqmodel.utils.backend_config import (
@@ -141,12 +142,22 @@ def _gptq_config():
     return QuantizeConfig(bits=4, group_size=128, device="cuda:0")
 
 
-def test_an_inherited_inference_only_backend_is_not_the_pack_backend():
+def test_an_inherited_inference_only_backend_is_not_the_pack_backend(monkeypatch):
     """A Marlin load selection cannot pack, so quantize() must not inherit it.
 
     Before #6154 the documented ``load(..., backend=MarlinConfig(...))`` +
     ``quantize()`` flow died in the pack validation, before calibration.
     """
+
+    # The assertion is about the backend-config decision (Marlin is a load
+    # target that cannot pack), not about the CUDA runtime. Let validation
+    # succeed so selection reaches the pack check on a CPU host too.
+    monkeypatch.setattr(
+        MarlinLinear, "cached_validate_once", classmethod(lambda cls: (True, None))
+    )
+    monkeypatch.setattr(
+        MarlinLinear, "validate_device", classmethod(lambda cls, _device: None)
+    )
 
     qcfg = _gptq_config()
     resolve_quantize_backend(MarlinConfig(fp32=False), qcfg)

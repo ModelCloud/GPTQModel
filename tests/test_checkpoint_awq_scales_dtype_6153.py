@@ -26,6 +26,21 @@ from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
 from gptqmodel.quantization.config import QuantizeConfig
 
 
+@pytest.fixture(autouse=True)
+def awq_storage_without_cuda_runtime(monkeypatch):
+    """Build the AWQ storage template without initialising the CUDA kernel.
+
+    These tests exercise the checkpoint capture/restore schema, which only
+    touches module storage; the native AWQ runtime probe is unrelated. The
+    probe is cached on the class, so fake it the same way the Marlin
+    construction tests do.
+    """
+
+    monkeypatch.setattr(
+        AwqGEMMLinear, "cached_validate_once", classmethod(lambda cls: (True, None))
+    )
+
+
 def _awq_module(config, *, scales_dtype):
     module = AwqGEMMLinear(
         bits=4,
