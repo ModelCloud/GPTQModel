@@ -80,7 +80,7 @@ from .ctx import ctx
 from .device import get_device
 from .hf import get_hf_config_dtype, resolve_checkpoint_subfolder
 from .hub import hf_hub_download, model_info
-from .importer import select_quant_linear, validate_quant_linear
+from .importer import is_offload_placement, select_quant_linear, validate_quant_linear
 from .kernel import resolve_kernel_config, snapshot_kernel_config
 from .logger import log_time_block, setup_logger
 from .model_dequant import _correct_gptq_v1_qzeros, _revert_gptq_v1_qzeros_correction
@@ -2311,6 +2311,13 @@ def _repair_bridge_missing_g_idx(model, use_act_order: bool) -> None:
 
 def hf_gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeConfig = None,
                         max_input_length: Optional[int] = None):
+    # Transformers resolves `device_map="auto"` from `max_memory` only after
+    # the kernel was selected from the unresolved keyword, so AUTO can still
+    # hold a Marlin layer that Accelerate then offloads. Reinterpret those
+    # layers before the shared post-init loop initializes them.
+    _reselect_offloaded_marlin_kernels(model)
+    # Rebuild the canonical `g_idx` after any class swap above, so the repair
+    # reads the `desc_act` the final module was actually built with.
     _repair_bridge_missing_g_idx(model, use_act_order)
     model = gptqmodel_post_init(model, use_act_order, quantize_config, max_input_length)
     # Transformers' quantizers call this bridge after the packed weights are
@@ -2466,6 +2473,268 @@ def _post_init_cpu_offloaded_marlin(module) -> None:
         hook.post_forward(module, None)
     # Publish the packed snapshot only after post_forward has offloaded the layer.
     storage.update(updated)
+
+
+def _resolved_device_map_placement(device_map, module_name: str):
+    """Return the placement a resolved ``hf_device_map`` gives a module.
+
+    Accelerate maps whole blocks, so a quantized projection inherits the
+    entry of its nearest named ancestor.
+    """
+
+    name = module_name
+    while True:
+        if name in device_map:
+            return device_map[name]
+        if not name:
+            return None
+        name = name.rpartition(".")[0]
+
+
+def _offloaded_module_tensor_names(module) -> List[str]:
+    """Persistent tensors an Accelerate offload map must replay for `module`."""
+
+    names = [
+        name
+        for name, tensor in module.named_parameters(recurse=False)
+        if tensor.is_meta
+    ]
+    names.extend(
+        name
+        for name, tensor in module.named_buffers(recurse=False)
+        if tensor.is_meta and name not in module._non_persistent_buffers_set
+    )
+    return names
+
+
+def _marlin_offload_needs_reselection(module) -> bool:
+    """Whether an offloaded Marlin layer cannot refresh its CPU snapshot.
+
+    ``_post_init_cpu_offloaded_marlin`` repacks a CPU-offloaded layer from the
+    writable in-memory map Accelerate attaches (#5022). A disk-backed entry
+    cannot be rewritten, and a layer without a layer-level hook cannot be
+    materialized, so those layers need an offload-safe kernel instead.
+    """
+
+    try:
+        hook = _layer_offload_hook(module)
+    except RuntimeError:
+        # Leave the existing post-init error in place for a map the bridge
+        # does not own; the kernel swap would not make it loadable.
+        return False
+    try:
+        storage, prefix, disk_index = _cpu_offload_writable_storage(hook.weights_map)
+    except RuntimeError:
+        return True
+    if disk_index is None:
+        return False
+    missing = [
+        name
+        for name in _offloaded_module_tensor_names(module)
+        if f"{prefix}{name}" not in storage
+    ]
+    return any(f"{prefix}{name}" in disk_index for name in missing)
+
+
+def _convert_offloaded_marlin_qzeros(module) -> None:
+    """Apply the v1->v2 zero-point conversion the meta no-op skipped.
+
+    Optimum calls ``hf_convert_gptq_v1_to_v2_format`` before this bridge, but
+    an offloaded Marlin layer is a meta placeholder then: the in-place
+    ``qzeros.data.copy_`` is a no-op, so its offload map still holds v1 words.
+    A replacement Triton/Torch kernel decodes v2 words, so convert the
+    materialized tensor and publish it back into the map. A disk-backed entry
+    moves into the loader's writable in-memory state; the disk file itself is
+    never rewritten.
+    """
+
+    if getattr(module, "_checkpoint_format_on_disk", None) != FORMAT.GPTQ:
+        return
+    if not module.checkpoint_payload_is_meta():
+        return
+    try:
+        hook = _layer_offload_hook(module)
+        storage, prefix, disk_index = _cpu_offload_writable_storage(hook.weights_map)
+    except RuntimeError:
+        return
+    key = f"{prefix}qzeros"
+    if key not in storage and (disk_index is None or key not in disk_index):
+        return
+
+    hook.pre_forward(module)
+    try:
+        convert_gptq_v1_to_v2_format_module(
+            module=module,
+            bits=getattr(module, "bits", 4),
+            pack_dtype=getattr(module, "pack_dtype", torch.int32),
+        )
+        converted = module.qzeros.detach().to("cpu").clone()
+    finally:
+        hook.post_forward(module, None)
+
+    storage[key] = converted
+    if disk_index is not None:
+        disk_index.pop(key, None)
+
+
+def _marlin_needs_offload_kernel(model, name: str, module) -> bool:
+    """Whether a Marlin layer's resolved placement cannot initialize it."""
+
+    device_map = getattr(model, "hf_device_map", None)
+    if isinstance(device_map, dict) and device_map:
+        placement = _resolved_device_map_placement(device_map, name)
+        if placement is not None and not is_offload_placement(placement):
+            return False
+    if module.checkpoint_payload_is_meta():
+        return _marlin_offload_needs_reselection(module)
+    # A resident CPU Marlin layer is the all-CPU `device_map="auto"` result:
+    # Transformers skips `dispatch_model` for a single-device map, so there is
+    # no hook and `post_init` reaches Marlin's CUDA-tensor check.
+    device = module.runtime_device()
+    return device is not None and device.type == "cpu"
+
+
+def _is_cpu_execution_device(device) -> bool:
+    if device == DEVICE.CPU:
+        return True
+    if isinstance(device, int):
+        return False
+    try:
+        return torch.device(device).type == "cpu"
+    except (RuntimeError, ValueError):
+        return False
+
+
+def _offload_execution_device(module, device_map):
+    """The device Accelerate will materialize `module` on for a forward."""
+
+    try:
+        hook = _layer_offload_hook(module)
+    except RuntimeError:
+        hook = None
+    if hook is not None and hook.execution_device is not None:
+        return hook.execution_device
+    if isinstance(device_map, dict):
+        for value in device_map.values():
+            if value is None:
+                continue
+            if isinstance(value, int):
+                return value
+            try:
+                device = torch.device(value)
+            except (RuntimeError, ValueError):
+                continue
+            if device.type != "cpu":
+                return device
+    return DEVICE.CPU
+
+
+def _offload_replacement_class(module, execution_device):
+    """Select a layout-compatible kernel that can initialize offloaded."""
+
+    from ..nn_modules.qlinear.gemm_awq_triton import AwqGEMMTritonLinear
+    from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
+    from ..nn_modules.qlinear.torch import TorchLinear
+    from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
+    from ..nn_modules.qlinear.tritonv2 import TritonV2Linear
+
+    module_format = getattr(module, "format", None)
+    if isinstance(module, MarlinLinear):
+        # Optimum converts a v1 checkpoint to the v2 zero-point layout before
+        # this bridge runs, so the live buffers are v2.
+        if module_format not in (None, FORMAT.GPTQ, FORMAT.GPTQ_V2):
+            return None
+        method = METHOD.GPTQ
+        format_code = FORMAT.GPTQ_V2
+        cpu_backend = BACKEND.GPTQ_TORCH
+        allowed = (TritonV2Linear, TorchLinear)
+    elif isinstance(module, AwqMarlinLinear):
+        if module_format not in (None, FORMAT.GEMM):
+            return None
+        method = METHOD.AWQ
+        format_code = FORMAT.GEMM
+        cpu_backend = BACKEND.AWQ_TORCH
+        allowed = (AwqGEMMTritonLinear, AwqTorchLinear)
+    else:
+        return None
+
+    dtype = getattr(module, "compute_dtype", None)
+    if not isinstance(dtype, torch.dtype):
+        scales = getattr(module, "scales", None)
+        dtype = scales.dtype if isinstance(scales, torch.Tensor) else None
+    backend = cpu_backend if _is_cpu_execution_device(execution_device) else BACKEND.AUTO
+    try:
+        candidates = select_quant_linear(
+            bits=module.bits,
+            group_size=getattr(module, "requested_group_size", module.group_size),
+            desc_act=module.desc_act,
+            sym=module.sym,
+            device=execution_device,
+            backend=backend,
+            format=format_code,
+            quant_method=method,
+            pack=False,
+            pack_dtype=getattr(module, "pack_dtype", torch.int32),
+            dtype=dtype,
+            multi_select=True,
+            cpu_offload=True,
+            in_features=module.in_features,
+            out_features=module.out_features,
+        )
+    except Exception as exc:
+        log.warn(
+            f"HF bridge: no offload-safe kernel for `{type(module).__name__}`: {exc}"
+        )
+        return None
+    if not isinstance(candidates, (list, tuple)):
+        candidates = [candidates]
+    for candidate in candidates:
+        if candidate in allowed:
+            return candidate
+    return None
+
+
+def _reselect_offloaded_marlin_kernels(model) -> int:
+    """Reinterpret CPU/disk-offloaded Marlin layers with offload-safe kernels.
+
+    Transformers resolves ``device_map="auto"`` from ``max_memory`` after the
+    kernel was selected from the unresolved keyword, so AUTO keeps
+    ``MarlinLinear`` / ``AwqMarlinLinear`` even when Accelerate offloads a
+    layer (#5194/#5262/#5395/#5579). Marlin needs resident CUDA tensors and a
+    writable in-memory snapshot in ``post_init``, so such a load failed again
+    once the Transformers bridge replaced the old reselection hook (#4620).
+
+    Only layers that cannot initialize are swapped: an all-GPU load and the
+    writable CPU-offload snapshot path (#5022) stay on Marlin. The class swap
+    keeps the packed checkpoint layout, metadata and Accelerate hooks; the
+    shared post-init loop initializes the replacement exactly once.
+    """
+
+    from ..models.base import _switch_quant_linear_class
+    from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
+
+    device_map = getattr(model, "hf_device_map", None)
+    replaced = 0
+    for name, module in list(model.named_modules()):
+        if not isinstance(module, (MarlinLinear, AwqMarlinLinear)):
+            continue
+        _convert_offloaded_marlin_qzeros(module)
+        if not _marlin_needs_offload_kernel(model, name, module):
+            continue
+        target = _offload_replacement_class(
+            module, _offload_execution_device(module, device_map)
+        )
+        if target is None:
+            continue
+        _switch_quant_linear_class(module, target, post_init=False)
+        replaced += 1
+    if replaced:
+        log.info(
+            "HF bridge: reselected `%s` CPU/disk-offloaded Marlin layer(s) with "
+            "an offload-safe kernel.",
+            replaced,
+        )
+    return replaced
 
 
 def _dense_adapter_forward_hook(adapter: Adapter):

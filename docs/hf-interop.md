@@ -232,6 +232,48 @@ flowchart TD
 GPT-QModel no longer hooks the Transformers load after dispatch, so a
 *resolved* mixed-capability `hf_device_map` is not refused on that path.
 
+### Post-dispatch reselection for CPU/disk offload
+
+Transformers dispatches before it calls `hf_gptqmodel_post_init`, so AUTO can
+still hold `MarlinLinear` / `AwqMarlinLinear` on layers that Accelerate then
+offloads to CPU or disk. Marlin's `post_init` needs resident CUDA tensors and
+a writable in-memory snapshot, so the bridge reinterprets only the layers that
+cannot initialize; all-GPU layers and the writable CPU snapshot path (#5022)
+stay on Marlin (#6152).
+
+```mermaid
+flowchart TD
+    A["hf_gptqmodel_post_init after dispatch"] --> B{"Marlin module?"}
+    B -->|"no"| C["shared gptqmodel_post_init"]
+    B -->|"yes"| D{"resolved placement cpu or disk?"}
+    D -->|"no"| C
+    D -->|"yes"| E{"payload is meta?"}
+    E -->|"no"| F["swap to CPU Torch kernel"]
+    E -->|"yes"| G{"writable in-memory snapshot?"}
+    G -->|"yes"| H["keep Marlin and repack snapshot"]
+    G -->|"no"| I["convert v1 qzeros and swap to Triton/Torch"]
+    F --> C
+    H --> C
+    I --> C
+    style C fill:#d9f2d9,stroke:#2e7d32
+    style H fill:#d9f2d9,stroke:#2e7d32
+    style I fill:#d9f2d9,stroke:#2e7d32
+```
+
+| Situation | Behaviour |
+| --- | --- |
+| All-GPU resolved map | Marlin kept |
+| CPU-mapped layer with a writable in-memory snapshot | Marlin kept; #5022 repacks the snapshot |
+| Disk-backed layer | v1 qzeros converted into the map; layer swapped to `TritonV2Linear` / `AwqGEMMTritonLinear` |
+| All-CPU resident map, no dispatch hook | Layer swapped to `TorchLinear` / `AwqTorchLinear` |
+| Explicit `BACKEND.MARLIN` on a GPU-resident map | Marlin kept |
+
+The v1-to-v2 zero-point conversion runs in Optimum before this bridge, but an
+offloaded layer is meta then and the in-place `qzeros` copy is a no-op. The
+bridge converts the materialized tensor and publishes it back into the offload
+map, moving a disk-backed `qzeros` entry into the loader's writable in-memory
+state. The disk file itself is never rewritten.
+
 ## 7. Per-layer shape and kernel validation
 
 `hf_select_quant_linear{,_v2}` return one kernel class for every replaced
@@ -321,3 +363,9 @@ keeps its shape-blind `bool(candidates)` contract when no width is supplied.
 | `tests/test_hf_bridge_mixed_capability_5084.py` | A keyword map is not validated before `max_memory`; an explicit mixed map is |
 | `tests/test_hf_packing_api.py::test_hf_bridge_forwards_in_features_to_kernel_validation` | `in_features` reaches kernel validation; Marlin is skipped for a partial group and kept for a divisible width |
 | `tests/test_hf_bridge_missing_shape_6149.py` | Without `in_features`, an unvalidatable Marlin selection raises an actionable `ValueError`; a supplied width and `group_size=-1` keep their previous selection |
+| `tests/test_hf_bridge_cpu_offload_5022.py::test_hf_post_init_all_cpu_reselects_marlin` | An all-CPU map swaps Marlin for the CPU Torch kernel for GPTQ and AWQ |
+| `tests/test_hf_bridge_cpu_offload_5022.py::test_hf_post_init_disk_offloaded_marlin_reselects` | A disk-backed map swaps Marlin, materializes from the real map and restores meta |
+| `tests/test_hf_bridge_cpu_offload_5022.py::test_hf_post_init_disk_offload_converts_v1_qzeros` | A v1 checkpoint's disk-backed `qzeros` reach the map as v2 words |
+| `tests/test_hf_bridge_cpu_offload_5022.py::test_hf_post_init_cpu_snapshot_converts_v1_qzeros_before_repack` | The kept-Marlin CPU snapshot is repacked from converted v2 words |
+| `tests/test_hf_bridge_cpu_offload_5022.py::test_hf_reselect_keeps_all_gpu_marlin` | An all-GPU map keeps Marlin |
+| `tests/test_hf_bridge_cpu_offload_5022.py::test_hf_reselect_keeps_writable_cpu_offload_snapshot` | The #5022 in-memory snapshot path keeps Marlin |

@@ -211,14 +211,14 @@ def test_prefixed_dataset_over_offloaded_weights_loader_is_writable():
     assert AlignDevicesHook is not None
 
 
-def _marlin_layer(desc_act=False):
+def _marlin_layer(desc_act=False, sym=True):
     from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 
     layer = MarlinLinear(
         bits=4,
         group_size=128,
         desc_act=desc_act,
-        sym=True,
+        sym=sym,
         in_features=256,
         out_features=128,
         bias=True,
@@ -501,3 +501,238 @@ def test_post_init_offloaded_keeps_the_plain_path_for_resident_layers():
     _post_init_offloaded(layer)
     assert layer.calls == 1
     assert not layer.qweight.is_meta
+
+
+def _stub_marlin_import(monkeypatch):
+    """Let a Marlin layer be constructed on a build without the kernel."""
+
+    import gptqmodel.nn_modules.qlinear.marlin as marlin_module
+    import gptqmodel.nn_modules.qlinear.marlin_awq as marlin_awq_module
+
+    monkeypatch.setattr(marlin_module, "marlin_import_exception", None)
+    monkeypatch.setattr(marlin_awq_module, "marlin_import_exception", None)
+
+
+def _gptq_marlin_layer():
+    layer = _marlin_layer()
+    # This node is about dispatch, not torch.compile.
+    layer._compile_enabled = False
+    return layer
+
+
+def _awq_marlin_layer():
+    from gptqmodel.nn_modules.qlinear.marlin_awq import AwqMarlinLinear
+
+    layer = AwqMarlinLinear(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        in_features=256,
+        out_features=128,
+        bias=False,
+        register_buffers=True,
+    )
+    generator = torch.Generator().manual_seed(6152)
+    layer.qweight.copy_(
+        torch.randint(
+            -(2**31),
+            2**31 - 1,
+            layer.qweight.shape,
+            dtype=torch.int32,
+            generator=generator,
+        )
+    )
+    layer.scales.copy_(torch.randn(layer.scales.shape, generator=generator))
+    layer.qzeros.zero_()
+    return layer
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        ("gptq", "TorchLinear"),
+        ("awq", "AwqTorchLinear"),
+    ],
+)
+def test_hf_post_init_all_cpu_reselects_marlin(monkeypatch, kind, expected):
+    """An all-CPU `device_map="auto"` must not reach Marlin's CUDA check.
+
+    Transformers skips `dispatch_model` for a single-device map, so the layer
+    stays CPU-resident with no Accelerate hook. Marlin's `post_init` then
+    raises `... requires CUDA tensors, got cpu`; the bridge must reinterpret it
+    with a CPU-capable kernel instead.
+    """
+
+    from gptqmodel.utils.model import hf_gptqmodel_post_init
+
+    _stub_marlin_import(monkeypatch)
+    layer = _gptq_marlin_layer() if kind == "gptq" else _awq_marlin_layer()
+    model = nn.Sequential(layer)
+    model.hf_device_map = {"0": "cpu"}
+
+    hf_gptqmodel_post_init(model, use_act_order=False)
+
+    assert type(layer).__name__ == expected
+    with torch.inference_mode():
+        output = layer(torch.randn(2, 256, dtype=torch.float16))
+    assert output.shape == (2, 128)
+    assert output.dtype == torch.float16
+    assert torch.isfinite(output).all()
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        ("gptq", "TorchLinear"),
+        ("awq", "AwqTorchLinear"),
+    ],
+)
+def test_hf_post_init_disk_offloaded_marlin_reselects(monkeypatch, tmp_path, kind, expected):
+    """A disk-spilled layer must not hit the Marlin snapshot refusal.
+
+    `_post_init_cpu_offloaded_marlin` can repack a writable in-memory snapshot,
+    but a disk-backed entry cannot be rewritten. The bridge must reinterpret
+    the layer with an offload-safe kernel, then the normal post-init
+    materializes it from the real disk map and returns it to meta.
+    """
+
+    import accelerate
+
+    from gptqmodel.utils.model import hf_gptqmodel_post_init
+
+    _stub_marlin_import(monkeypatch)
+    layer = _gptq_marlin_layer() if kind == "gptq" else _awq_marlin_layer()
+    model = nn.Sequential(layer)
+    accelerate.disk_offload(
+        model,
+        tmp_path / f"offload-{kind}",
+        execution_device=torch.device("cpu"),
+    )
+    assert layer.qweight.is_meta
+
+    hf_gptqmodel_post_init(model, use_act_order=False)
+
+    assert type(layer).__name__ == expected
+    # The Accelerate map stays authoritative after post-init.
+    assert layer.qweight.is_meta
+    with torch.inference_mode():
+        output = model(torch.randn(2, 256, dtype=torch.float16))
+    assert output.shape == (2, 128)
+    assert output.dtype == torch.float16
+    assert torch.isfinite(output).all()
+
+
+def test_hf_reselect_keeps_all_gpu_marlin(monkeypatch):
+    """An all-GPU map keeps Marlin: no performance regression."""
+
+    from gptqmodel.utils import model as model_utils
+
+    _stub_marlin_import(monkeypatch)
+    layer = _gptq_marlin_layer()
+    model = nn.Sequential(layer)
+    model.hf_device_map = {"0": 0}
+
+    assert model_utils._reselect_offloaded_marlin_kernels(model) == 0
+    assert type(layer).__name__ == "MarlinLinear"
+
+
+def test_hf_reselect_keeps_writable_cpu_offload_snapshot(monkeypatch):
+    """The #5022 in-memory repack path stays on Marlin."""
+
+    import accelerate
+
+    from gptqmodel.utils import model as model_utils
+
+    _stub_marlin_import(monkeypatch)
+    layer = _gptq_marlin_layer()
+    model = nn.Sequential(layer)
+    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    assert layer.qweight.is_meta
+
+    assert model_utils._reselect_offloaded_marlin_kernels(model) == 0
+    assert type(layer).__name__ == "MarlinLinear"
+
+
+def test_hf_post_init_disk_offload_converts_v1_qzeros(monkeypatch, tmp_path):
+    """The v1->v2 conversion must reach the offloaded copy, not just meta.
+
+    Optimum converts qzeros before this bridge, but an offloaded layer is meta
+    then and the in-place copy is a no-op. A replacement Triton/Torch kernel
+    decodes v2 words, so the bridge must convert the materialized tensor and
+    publish it back into the offload map. 0x77777777 is the v1 symmetric 4-bit
+    zero point (stored as 7); v2 stores 0x88888888.
+    """
+
+    import accelerate
+
+    from gptqmodel.quantization import FORMAT
+    from gptqmodel.utils.model import hf_gptqmodel_post_init
+
+    _stub_marlin_import(monkeypatch)
+    layer = _gptq_marlin_layer()
+    layer.qzeros.fill_(0x77777777)
+    # What `hf_convert_gptq_v1_to_v2_format` records on every GPTQ module
+    # before the meta no-op copy.
+    layer._checkpoint_format_on_disk = FORMAT.GPTQ
+    model = nn.Sequential(layer)
+    accelerate.disk_offload(
+        model,
+        tmp_path / "offload-v1-qzeros",
+        execution_device=torch.device("cpu"),
+    )
+
+    hf_gptqmodel_post_init(model, use_act_order=False)
+
+    assert type(layer).__name__ == "TorchLinear"
+    hook = layer._hf_hook
+    hook.pre_forward(layer)
+    try:
+        # `qzeros` is signed int32: 0x88888888 is -0x77777778.
+        expected = -0x77777778
+        assert torch.unique(layer.qzeros).tolist() == [expected]
+    finally:
+        hook.post_forward(layer, None)
+
+
+def test_hf_post_init_cpu_snapshot_converts_v1_qzeros_before_repack(monkeypatch):
+    """The kept-Marlin CPU snapshot must be repacked from v2 zero points.
+
+    A CPU-mapped layer stays on Marlin (#5022), but its in-memory snapshot is
+    still v1 after Optimum's meta no-op conversion. The bridge must convert
+    the snapshot before Marlin repacks it, or the repacked layout is wrong.
+    """
+
+    import accelerate
+
+    from gptqmodel.quantization import FORMAT
+    from gptqmodel.utils.model import (
+        convert_gptq_v1_to_v2_format_module,
+        hf_gptqmodel_post_init,
+    )
+
+    _stub_marlin_runtime(monkeypatch)
+    layer = _marlin_layer(sym=False)
+    layer.qzeros.fill_(0x77777777)
+    layer._checkpoint_format_on_disk = FORMAT.GPTQ
+
+    expected = copy.deepcopy(layer)
+    convert_gptq_v1_to_v2_format_module(expected, 4, torch.int32)
+    expected.post_init()
+    expected_tensors = {
+        name: getattr(expected, name).detach().to("cpu").clone()
+        for name in ("qweight", "scales", "qzeros", "g_idx", "bias")
+        if getattr(expected, name, None) is not None
+    }
+
+    model = nn.Sequential(layer)
+    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    assert layer.qweight.is_meta
+
+    hf_gptqmodel_post_init(model, use_act_order=False)
+
+    assert type(layer).__name__ == "MarlinLinear"
+    hook = layer._hf_hook
+    for name, want in expected_tensors.items():
+        key = f"{hook.weights_map.prefix}{name}"
+        torch.testing.assert_close(hook.weights_map.dataset[key], want, rtol=0, atol=0)

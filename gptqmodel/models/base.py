@@ -1273,13 +1273,18 @@ def resolve_pack_backend(retained_backend, backend, qcfg, format_code, quant_met
     return BACKEND.AUTO
 
 
-def _switch_quant_linear_class(module: BaseQuantLinear, target_cls) -> None:
+def _switch_quant_linear_class(module: BaseQuantLinear, target_cls, *, post_init: bool = True) -> None:
     """Reinterpret one packed module with another layout-compatible kernel.
 
     The portable Torch kernels read the same packed buffers as their
     accelerator-only counterparts (AWQ GEMM, QQQ, GGUF). Swapping the class
     keeps the packed state and hooks intact while changing only the compute
     path, which is exactly the kernel switch the in-session model needs.
+
+    ``post_init=False`` installs the target class and its runtime state but
+    leaves initialization to the caller. The HF bridge uses it for a layer
+    whose persistent tensors are still in Accelerate's offload map, so the
+    normal post-init loop can materialize and initialize it exactly once.
     """
 
     module.__class__ = target_cls
@@ -1305,12 +1310,13 @@ def _switch_quant_linear_class(module: BaseQuantLinear, target_cls) -> None:
             if isinstance(scales, torch.Tensor) and scales.dtype in (torch.float16, torch.bfloat16)
             else torch.float16
         )
-    clear = getattr(module, "clear_weight_cache", None)
-    if callable(clear):
-        clear()
-    post_init = getattr(module, "post_init", None)
-    if callable(post_init):
-        post_init()
+    if post_init:
+        clear = getattr(module, "clear_weight_cache", None)
+        if callable(clear):
+            clear()
+        initialize = getattr(module, "post_init", None)
+        if callable(initialize):
+            initialize()
 
 
 def _module_has_runtime_layout(module: BaseQuantLinear) -> bool:

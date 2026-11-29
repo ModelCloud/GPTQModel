@@ -58,6 +58,10 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
     SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [8]
 
     SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
+    # `post_init` only refreshes derived decode metadata; the persistent packed
+    # tensors stay exactly as loaded, so Accelerate may keep them in an offload
+    # map while the layer is materialized for `post_init`.
+    SUPPORTS_CPU_OFFLOAD = True
     SUPPORTS_PLATFORM = [PLATFORM.ALL]
     SUPPORTS_PACK_DTYPES = [torch.int32]
     SUPPORTS_ADAPTERS = [Lora]
@@ -109,15 +113,27 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 self.scales = self.scales.to(dtype=self.compute_dtype)
             if self.bias is not None and self.bias.dtype != self.compute_dtype:
                 self.bias = self.bias.to(dtype=self.compute_dtype)
-        self._cpu_packed_qweight = None
-        self._cpu_packed_qzeros = None
-        self._cpu_packed_scales = None
-        self._cpu_packed_bias = None
-        self._cpu_packed_key = None
-        self._cpu_packed_warning_logged = False
-        self._decode_range_key = None
-        self._decode_range_fits = True
-        self._decode_range_fits_by_dtype = {}
+        self._init_runtime_state(self)
+
+    @classmethod
+    def _init_runtime_state(cls, module) -> None:
+        """Install the per-instance state ``__init__`` normally builds.
+
+        ``_switch_quant_linear_class`` assigns ``__class__`` without running
+        ``__init__``, so a module reinterpreted from another packed layout
+        (AWQ Marlin) must install every attribute its decode path reads.
+        """
+
+        module.compute_dtype = getattr(module, "compute_dtype", None) or torch.float16
+        module._cpu_packed_qweight = None
+        module._cpu_packed_qzeros = None
+        module._cpu_packed_scales = None
+        module._cpu_packed_bias = None
+        module._cpu_packed_key = None
+        module._cpu_packed_warning_logged = False
+        module._decode_range_key = None
+        module._decode_range_fits = True
+        module._decode_range_fits_by_dtype = {}
 
     def post_init(self):
         # `scales` and `bias` keep the precision they were loaded with. The

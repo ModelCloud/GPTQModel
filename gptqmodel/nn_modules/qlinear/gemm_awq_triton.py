@@ -273,15 +273,33 @@ class AwqGEMMTritonLinear(AWQuantLinear):
             adapter=adapter,
             register_buffers=register_buffers,
             **kwargs)
-        self.fp32_accum = fp32_accum
+        self._init_runtime_state(self, fp32_accum, schedule_mode, schedule)
+
+    @classmethod
+    def _init_runtime_state(
+        cls,
+        module,
+        fp32_accum: Optional[bool] = None,
+        schedule_mode: Optional[str] = None,
+        schedule=None,
+    ) -> None:
+        """Install the per-instance state ``__init__`` normally builds.
+
+        ``_switch_quant_linear_class`` assigns ``__class__`` without running
+        ``__init__``, so an AWQ Marlin module reinterpreted as this Triton
+        kernel must install its reduction and schedule policy here.
+        """
+
+        kernel = resolve_kernel_config(module)
+        module.fp32_accum = bool(kernel.fp32_accum if fp32_accum is None else fp32_accum)
         # ``KernelConfig.awq_triton_schedule`` is a dispatch *mode* ("auto" or
         # "legacy"). Resolve it from this module's own policy snapshot so a
         # per-load ``AwqTritonConfig(schedule=...)`` is honored; only an
         # explicit ``schedule=`` plan or mapping may occupy the plan slot.
-        self.awq_triton_schedule_mode = (
-            self.kernel.awq_triton_schedule if schedule_mode is None else schedule_mode
+        module.awq_triton_schedule_mode = (
+            kernel.awq_triton_schedule if schedule_mode is None else schedule_mode
         )
-        self.awq_triton_schedule = schedule
+        module.awq_triton_schedule = schedule
 
     def post_init(self):
         if self.scales is not None:
