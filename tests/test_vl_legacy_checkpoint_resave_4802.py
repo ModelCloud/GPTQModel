@@ -29,6 +29,7 @@ from gptqmodel.models.writer import (
     _validate_export_shell_quantized_slots,
 )
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 # --------------------------------------------------------------------------- #
@@ -160,6 +161,7 @@ def _quantize_and_save(tmp_path, model_type, monkeypatch):
     quantized_dir = tmp_path / "quantized"
     model = _tiny_model(model_type)
     model.save_pretrained(dense_dir)
+    write_tiny_tokenizer(dense_dir, vocab_size=_TEXT_CONFIG["vocab_size"])
 
     quantize_config = QuantizeConfig(
         bits=4,

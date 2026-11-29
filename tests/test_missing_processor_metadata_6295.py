@@ -25,6 +25,7 @@ from gptqmodel.models.base import PROCESSOR_METADATA_FILES, BaseQModel
 from gptqmodel.models.definitions.qwen2 import Qwen2QModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.quantization.config import GPTQConfig
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 _VOCAB = 128
@@ -176,6 +177,7 @@ def quantized_checkpoint(tmp_path_factory):
             tie_word_embeddings=True,
         )
     ).to(torch.float16).save_pretrained(source)
+    write_tiny_tokenizer(source, vocab_size=_VOCAB)
 
     generator = torch.Generator().manual_seed(1)
     calibration = [

@@ -43,6 +43,7 @@ from gptqmodel.utils.tied_weights import (
     resolve_tied_weights_keys,
     word_embeddings_tied,
 )
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 _VOCAB = 128
@@ -110,6 +111,7 @@ def _rewrite_head(root, mode: str) -> None:
 def _save_internvl(root, *, text_tied: bool, top_tied: bool, head: str) -> None:
     model = _internvl(text_tied=text_tied, top_tied=top_tied).to(torch.float16)
     model.save_pretrained(root)
+    write_tiny_tokenizer(root, vocab_size=_VOCAB)
     _rewrite_head(root, head)
 
 

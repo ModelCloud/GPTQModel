@@ -1212,6 +1212,36 @@ def _revert_gptq_v1_qzeros_correction(qzeros: torch.Tensor, bits: int, *, planar
     return _shift_gptq_qzeros(qzeros, bits, delta=-1, planar=planar)
 
 
+# Pre-7.0 GPT-QModel serialized INT3 v1 qzeros by subtracting these per-word
+# constants from the logical (v2) words. Word 0 and word 2 are swapped relative
+# to the canonical 10-1-10-1-10 layout, so the on-disk words are not canonical
+# v1 and a canonical v1->v2 conversion decodes the wrong zero points (#6375).
+LEGACY_INT3_QZERO_WORD_OFFSETS = (0x24924924, 0x92492492, 0x49249249)
+
+
+def _correct_legacy_int3_qzeros(qzeros: torch.Tensor) -> torch.Tensor:
+    """Convert pre-7.0 GPT-QModel INT3 v1 ``qzeros`` to the canonical v1 layout.
+
+    The old writer subtracted :data:`LEGACY_INT3_QZERO_WORD_OFFSETS` from the
+    logical zero points before serialization. Adding them back recovers the
+    logical words; subtracting one per field then yields the canonical v1
+    encoding that :func:`_correct_gptq_v1_qzeros` expects.
+    """
+
+    _require_int32_words_for_3bit(qzeros)
+    rows, cols = qzeros.shape
+    if cols % 3 != 0:
+        raise ValueError(
+            f"3-bit GPTQ qzeros expects columns divisible by 3, got shape {tuple(qzeros.shape)}"
+        )
+    words = qzeros.to(torch.int64).reshape(rows, cols // 3, 3)
+    offsets = torch.tensor(
+        LEGACY_INT3_QZERO_WORD_OFFSETS, dtype=torch.int64, device=qzeros.device
+    )
+    logical = ((words + offsets) & 0xFFFFFFFF).reshape(rows, cols).to(qzeros.dtype)
+    return _revert_gptq_v1_qzeros_correction(logical, 3)
+
+
 def _convert_mimo_shard(
     reader,
     config: dict,

@@ -52,6 +52,15 @@ class WavTokenizerConv1d(nn.Module):
         self.causal = config.use_causal_conv
         self.pad_mode = config.pad_mode
         self.norm_type = config.norm_type
+        # The lazy loader builds this module on `meta`, and `stride`,
+        # `kernel_size` and `padding_total` are init-only buffers that no
+        # checkpoint stores. `_build_module_init_template` rebuilds them from a
+        # CPU instance of the owner class, so keep every constructor argument it
+        # needs. `scalar_<buffer name>` mirrors the buffer attribute (the
+        # template builder prefers it over the `meta` tensor).
+        self.config = config
+        self.in_channels = in_channels
+        self.out_channels = out_channels
 
         if self.norm_type not in ["weight_norm", "time_group_norm"]:
             raise ValueError(
@@ -76,15 +85,17 @@ class WavTokenizerConv1d(nn.Module):
             self.norm = nn.GroupNorm(1, out_channels)
 
         kernel_size = self.conv.kernel_size[0]
-        stride = torch.tensor(self.conv.stride[0], dtype=torch.int64)
+        stride = self.conv.stride[0]
         dilation = self.conv.dilation[0]
 
         # Effective kernel size with dilations.
-        kernel_size = torch.tensor((kernel_size - 1) * dilation + 1, dtype=torch.int64)
+        kernel_size = (kernel_size - 1) * dilation + 1
 
-        self.stride = nn.Buffer(stride, persistent=False)
-        self.kernel_size = nn.Buffer(kernel_size, persistent=False)
-        self.padding_total = nn.Buffer(kernel_size - stride, persistent=False)
+        self.scalar_kernel_size = kernel_size
+        self.scalar_stride = stride
+        self.stride = nn.Buffer(torch.tensor(stride, dtype=torch.int64), persistent=False)
+        self.kernel_size = nn.Buffer(torch.tensor(kernel_size, dtype=torch.int64), persistent=False)
+        self.padding_total = nn.Buffer(self.kernel_size - self.stride, persistent=False)
 
     def _get_extra_padding_for_conv1d(
         self,

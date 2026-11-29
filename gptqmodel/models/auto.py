@@ -982,6 +982,7 @@ class GPTQModel:
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
             state_quant: Optional["LeapQuantConfig"] = None,
+            tokenizer: Optional[PreTrainedTokenizerBase] = None,
             **kwargs,
     ):
         if type(fuse) is not bool:
@@ -1108,6 +1109,7 @@ class GPTQModel:
                 adapter_revision=adapter_revision,
                 adapter_sha256=adapter_sha256,
                 module_tree=module_tree,
+                tokenizer=tokenizer,
                 **{INTERNAL_CHECKPOINT_SELECTION_KWARG: selection},
                 **kwargs,
             )
@@ -1127,6 +1129,7 @@ class GPTQModel:
                 runtime=runtime,
                 p2p=p2p,
                 module_tree=module_tree,
+                tokenizer=tokenizer,
                 **{INTERNAL_CHECKPOINT_SELECTION_KWARG: selection},
                 **kwargs,
             )

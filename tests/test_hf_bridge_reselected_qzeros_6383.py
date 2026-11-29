@@ -57,9 +57,9 @@ def _legacy_quantize_config():
 
 
 def _build_legacy_checkpoint(tmp_path):
-    from tokenizers import Tokenizer
-    from tokenizers.models import WordLevel
-    from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    from tests.tiny_tokenizer import write_tiny_tokenizer
 
     base = tmp_path / "base"
     config = LlamaConfig(
@@ -76,14 +76,9 @@ def _build_legacy_checkpoint(tmp_path):
     )
     torch.manual_seed(0)
     LlamaForCausalLM(config).save_pretrained(base)
-    PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(
-            WordLevel({"[UNK]": 0, "[BOS]": 1, "[EOS]": 2}, unk_token="[UNK]")
-        ),
-        unk_token="[UNK]",
-        bos_token="[BOS]",
-        eos_token="[EOS]",
-    ).save_pretrained(base)
+    # #6361 rejects a tokenizer that cannot encode ordinary text, so ship the
+    # shared byte-level BPE instead of a three-token WordLevel model.
+    write_tiny_tokenizer(base, vocab_size=VOCAB)
 
     wrapped = GPTQModel.load(
         str(base),
