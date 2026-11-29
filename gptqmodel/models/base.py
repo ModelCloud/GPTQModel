@@ -3242,6 +3242,17 @@ class BaseQModel(nn.Module):
                     "checkpoint and use `requantize(embed_quant_mode=...)`."
                 )
 
+        # `EXL3Config.head_bits` implies head quantization. A tied output head
+        # cannot be packed separately, so resolve the request against the
+        # loaded model before calibration is prepared: an implied request
+        # warns and leaves the head tied, while an explicit `lm_head=True`
+        # raises here instead of after the long setup (#6347).
+        resolve_tied_lm_head = getattr(
+            self.quantize_config, "resolve_tied_lm_head", None
+        )
+        if not self.quantized and callable(resolve_tied_lm_head):
+            resolve_tied_lm_head(tied=lm_head_quantization_is_tied(self))
+
         if fuse is not None and type(fuse) is not bool:
             raise TypeError("Fusion enabled must be bool")
         fusion_requested = fuse if fuse is not None else getattr(self, "_auto_fusion", False)
