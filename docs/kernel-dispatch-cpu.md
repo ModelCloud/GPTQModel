@@ -208,11 +208,15 @@ Before #6445, `gptqmodel/utils/model.py` used `isinstance` checks against
 in `gptqmodel_post_init` and `_reselect_offloaded_marlin_kernels`. It used a
 per-class `if` chain that imported five kernels in `_offload_replacement_class`,
 and `QUANT_TYPE == "qqq"` / `startswith("awq_")` / `== "llm-awq"` in
-`pack_module`. Every concrete kernel takes the same route as before.
-`AllSparkAwqLinear`, `TorchCpuAvx512AwqLinear`, `TorchFusedAwqLinear` and
-`TorchInt8AwqLinear` reset `PACK_ARGS = ()` because their `QUANT_TYPE` never
-matched the AWQ test. `tests/test_kernel_post_init_declarations.py` pins
-every kernel class to its old route.
+`pack_module`. Every concrete kernel kept its route. The one route that was
+wrong is `AllSparkAwqLinear`'s: its `QUANT_TYPE` (`"allspark"`) never matched
+the AWQ test, so it went to `pack_original`, which it does not have, and
+`quantize(backend=BACKEND.ALLSPARK)` raised `AttributeError`. It now inherits
+the AWQ `PACK_ARGS` and packs through its own `pack()`.
+`TorchCpuAvx512AwqLinear`, `TorchFusedAwqLinear` and `TorchInt8AwqLinear`
+reset `PACK_ARGS = ()`; they have no packer and are load-only.
+`tests/test_kernel_post_init_declarations.py` pins every kernel class to its
+route and checks that each packable AWQ kernel packs through its own `pack()`.
 
 ### The post-init payload probe
 
