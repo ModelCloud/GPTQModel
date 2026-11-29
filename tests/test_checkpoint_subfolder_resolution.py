@@ -561,7 +561,13 @@ def _write_gemma3_processor(directory: Path, *, image_seq_length: int) -> None:
     processor.save_pretrained(directory)
 
 
-def _write_gemma3_checkpoint(directory: Path) -> None:
+def _write_gemma3_checkpoint(
+    directory: Path,
+    *,
+    hidden_size: int = 16,
+    image_seq_length: int = 4,
+    seed: int = 0,
+) -> None:
     """Write a tiny local Gemma3 VL checkpoint with its processor files."""
     import torch
     from transformers import Gemma3Config, Gemma3ForConditionalGeneration
@@ -569,8 +575,8 @@ def _write_gemma3_checkpoint(directory: Path) -> None:
     config = Gemma3Config(
         text_config={
             "vocab_size": 512,
-            "hidden_size": 16,
-            "intermediate_size": 32,
+            "hidden_size": hidden_size,
+            "intermediate_size": hidden_size * 2,
             "num_hidden_layers": 1,
             "num_attention_heads": 2,
             "num_key_value_heads": 1,
@@ -593,9 +599,9 @@ def _write_gemma3_checkpoint(directory: Path) -> None:
         mm_tokens_per_image=4,
     )
     directory.mkdir(parents=True, exist_ok=True)
-    torch.manual_seed(0)
+    torch.manual_seed(seed)
     Gemma3ForConditionalGeneration(config).save_pretrained(directory)
-    _write_gemma3_processor(directory, image_seq_length=4)
+    _write_gemma3_processor(directory, image_seq_length=image_seq_length)
 
 
 def _quantize_gemma3(source: Path, destination: Path) -> None:
@@ -670,3 +676,362 @@ def test_quantized_load_reads_the_processor_from_the_requested_subfolder(tmp_pat
     loaded = GPTQModel.load(str(parent), subfolder="nested", device="cpu")
 
     assert loaded.processor.image_seq_length == 4
+
+
+# --------------------------------------------------------------------------- #
+# One immutable selection: direct-child and root-plus-subfolder loads are the
+# same checkpoint for every consumer.
+# --------------------------------------------------------------------------- #
+
+
+def _write_dense_llama_checkpoint(directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "config.json").write_text(
+        json.dumps(
+            {"model_type": "llama", "architectures": ["LlamaForCausalLM"]}
+        ),
+        encoding="utf-8",
+    )
+    return directory
+
+
+@pytest.fixture
+def distinguishable_gemma3_pair(tmp_path):
+    """Valid but distinguishable checkpoints at the root and under ``nested``."""
+    root = tmp_path / "repository"
+    child = root / "nested"
+    _write_gemma3_checkpoint(root, hidden_size=16, image_seq_length=8, seed=11)
+    _write_gemma3_checkpoint(child, hidden_size=32, image_seq_length=4, seed=22)
+    return root, child
+
+
+def test_checkpoint_selection_exposes_two_views_and_redacts_credentials(tmp_path):
+    from gptqmodel.utils.hf import CheckpointSelection
+
+    child = tmp_path / "nested"
+    child.mkdir()
+    source_kwargs = {
+        "subfolder": "nested//",
+        "revision": "rev1",
+        "local_files_only": True,
+        "token": "hf_secret",
+        "proxies": {"https": "https://proxy.invalid"},
+    }
+    selection = CheckpointSelection.from_kwargs("org/repo", source_kwargs)
+
+    assert selection.subfolder == "nested"
+    assert selection.revision == "rev1"
+    assert selection.hub_kwargs == {
+        "subfolder": "nested",
+        "revision": "rev1",
+        "local_files_only": True,
+        "token": "hf_secret",
+        "proxies": {"https": "https://proxy.invalid"},
+    }
+    # Transport credentials stay in memory; a wrapper never persists them.
+    assert "token" not in selection.persisted_kwargs
+    assert "hf_secret" not in repr(selection)
+
+    local = selection.materialize(tmp_path)
+    assert local.local_path == str(child)
+    # The narrowed path view never carries the subfolder a second time.
+    assert "subfolder" not in local.local_kwargs
+    assert local.local_kwargs["revision"] == "rev1"
+
+    # The record is immutable; a consumer cannot mutate the selection in place.
+    local.hub_kwargs["subfolder"] = "changed"
+    assert selection.subfolder == "nested"
+    source_kwargs["proxies"]["https"] = "https://changed.invalid"
+    assert selection.hub_kwargs["proxies"]["https"] == "https://proxy.invalid"
+    selection.hub_kwargs["proxies"]["https"] = "https://changed.invalid"
+    assert selection.hub_kwargs["proxies"]["https"] == "https://proxy.invalid"
+
+    with pytest.raises(ValueError, match="subfolder"):
+        CheckpointSelection.from_kwargs("org/repo", {"subfolder": "../escape"})
+
+
+def test_root_only_selection_keeps_the_root_as_both_views(tmp_path):
+    from gptqmodel.utils.hf import CheckpointSelection
+
+    selection = CheckpointSelection.from_kwargs(str(tmp_path), {})
+    local = selection.materialize(tmp_path)
+
+    assert local.subfolder == ""
+    assert local.hub_kwargs == {}
+    assert local.local_kwargs == {}
+    assert local.local_path == str(tmp_path)
+
+
+def test_local_files_only_sidecar_probe_never_lists_the_repository(monkeypatch):
+    """An offline lookup policy must not turn a sidecar probe into a remote listing."""
+    from huggingface_hub import constants as hub_constants
+
+    from gptqmodel.models import auto as auto_module
+
+    seen = []
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("local_files_only probe must not list the repository")
+
+    def cached(repo_id, filename, *, subfolder, revision):
+        seen.append((repo_id, filename, subfolder, revision))
+        return filename == "quantize_config.json"
+
+    monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", False)
+    monkeypatch.setattr(auto_module, "list_repo_files", forbidden)
+    monkeypatch.setattr(auto_module, "_cached_sidecar_exists", cached)
+
+    assert (
+        auto_module._has_legacy_quant_sidecar(
+            "org/tiny",
+            {"subfolder": "gptq", "revision": "rev1", "local_files_only": True},
+            treat_as_local_path=False,
+        )
+        is True
+    )
+    assert seen == [("org/tiny", "quantize_config.json", "gptq", "rev1")]
+
+    monkeypatch.setattr(auto_module, "_cached_sidecar_exists", lambda *a, **k: False)
+    assert (
+        auto_module._has_legacy_quant_sidecar(
+            "org/tiny",
+            {"subfolder": "gptq", "revision": "rev1", "local_files_only": True},
+            treat_as_local_path=False,
+        )
+        is False
+    )
+
+
+def test_remote_sidecar_probe_lists_the_pinned_revision(monkeypatch):
+    """A Hub probe must list the requested revision and match the subfolder."""
+    from huggingface_hub import constants as hub_constants
+
+    from gptqmodel.models import auto as auto_module
+
+    seen = []
+
+    def list_repo_files(repo_id, revision=None):
+        seen.append((repo_id, revision))
+        return ["config.json", "gptq/quantize_config.json"]
+
+    monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", False)
+    monkeypatch.setattr(auto_module, "list_repo_files", list_repo_files)
+
+    assert (
+        auto_module._has_legacy_quant_sidecar(
+            "org/tiny",
+            {"subfolder": "gptq", "revision": "rev1"},
+            treat_as_local_path=False,
+        )
+        is True
+    )
+    assert seen == [("org/tiny", "rev1")]
+
+
+def test_legacy_sidecar_dispatch_follows_the_selected_checkpoint(tmp_path, monkeypatch):
+    """The root sidecar must not select a nested dense checkpoint, and vice versa."""
+    from gptqmodel import GPTQModel
+
+    root_sidecar = tmp_path / "root-sidecar"
+    _write_dense_llama_checkpoint(root_sidecar)
+    _write_dense_llama_checkpoint(root_sidecar / "dense")
+    (root_sidecar / "quantize_config.json").write_text(
+        json.dumps({"bits": 4, "group_size": 32}), encoding="utf-8"
+    )
+
+    child_sidecar = tmp_path / "child-sidecar"
+    _write_dense_llama_checkpoint(child_sidecar)
+    _write_dense_llama_checkpoint(child_sidecar / "gptq")
+    (child_sidecar / "gptq" / "quantize_config.json").write_text(
+        json.dumps({"bits": 4, "group_size": 32}), encoding="utf-8"
+    )
+
+    class _Loaded:
+        def log_budget(self):
+            return None
+
+    calls = {"quantized": [], "dense": []}
+
+    def _quantized(**kwargs):
+        calls["quantized"].append(kwargs)
+        return _Loaded()
+
+    def _dense(**kwargs):
+        calls["dense"].append(kwargs)
+        return _Loaded()
+
+    monkeypatch.setattr(GPTQModel, "from_quantized", staticmethod(_quantized))
+    monkeypatch.setattr(GPTQModel, "from_pretrained", staticmethod(_dense))
+
+    GPTQModel.load(str(root_sidecar), subfolder="dense", device="cpu")
+    assert calls["quantized"] == []
+    assert calls["dense"]
+
+    calls["quantized"].clear()
+    calls["dense"].clear()
+    GPTQModel.load(str(child_sidecar), subfolder="gptq", device="cpu")
+    assert calls["dense"] == []
+    assert calls["quantized"][0]["subfolder"] == "gptq"
+
+
+def test_quantized_weight_reader_receives_the_selected_directory(tmp_path, monkeypatch):
+    """Filesystem-only readers get the selected directory, never root + subfolder."""
+    from gptqmodel import BACKEND
+    from gptqmodel.models.base import BaseQModel
+
+    root = tmp_path / "repository"
+    root.mkdir()
+    child = _write_nested_llama_checkpoint(root)
+    seen = {}
+
+    class _Stop(Exception):
+        pass
+
+    def fake_get_checkpoints(model_id_or_path, extensions, possible_model_basenames, **kwargs):
+        seen.update(path=model_id_or_path, kwargs=kwargs)
+        raise _Stop
+
+    monkeypatch.setattr(loader_module, "get_checkpoints", fake_get_checkpoints)
+    monkeypatch.setattr(loader_module, "load_hf_tokenizer", lambda *_a, **_k: object())
+
+    with pytest.raises(_Stop):
+        BaseQModel.from_quantized(
+            str(root),
+            subfolder="nested",
+            backend=BACKEND.GPTQ_TORCH,
+            device="cpu",
+        )
+
+    assert seen["path"] == str(child)
+    assert "subfolder" not in seen["kwargs"]
+
+
+def test_native_floatx_probe_receives_the_selected_directory(tmp_path, monkeypatch):
+    """The sidecar probe must inspect the selected directory, not the parent."""
+    from gptqmodel import GPTQModel
+
+    root = tmp_path / "repository"
+    root.mkdir()
+    child = _write_dense_llama_checkpoint(root / "nested")
+    seen = {}
+
+    class _Stop(Exception):
+        pass
+
+    def fake_configure(config, quantize_config, *, device, model_local_path=None, model_dtype=None):
+        seen["path"] = model_local_path
+        raise _Stop
+
+    monkeypatch.setattr(
+        loader_module, "configure_native_floatx_source_quantization", fake_configure
+    )
+
+    with pytest.raises(_Stop):
+        GPTQModel.load(
+            str(root),
+            subfolder="nested",
+            device="cpu",
+            quantize_config=QuantizeConfig(
+                bits=4, group_size=32, device="cpu", offload_to_disk=False
+            ),
+        )
+
+    assert seen["path"] == str(child)
+
+
+@pytest.mark.cpu
+def test_direct_child_and_root_subfolder_load_the_same_dense_checkpoint(
+    distinguishable_gemma3_pair,
+):
+    import torch
+
+    from gptqmodel import GPTQModel
+
+    root, child = distinguishable_gemma3_pair
+    root_only = GPTQModel.load(str(root), device="cpu")
+    assert root_only.processor.image_seq_length == 8
+    assert root_only.model.config.text_config.hidden_size == 16
+    assert Path(root_only.model_local_path) == root
+
+    direct = GPTQModel.load(str(child), device="cpu")
+    selected = GPTQModel.load(str(root), subfolder="nested", device="cpu")
+
+    assert type(direct) is type(selected)
+    assert direct.loader is selected.loader
+    assert direct.processor.image_seq_length == 4
+    assert selected.processor.image_seq_length == 4
+    assert direct.model.config.text_config.hidden_size == 32
+    assert selected.model.config.text_config.hidden_size == 32
+    assert Path(direct.model_local_path) == child
+    assert Path(selected.model_local_path) == child
+
+    direct_state = direct.model.state_dict()
+    selected_state = selected.model.state_dict()
+    assert direct_state.keys() == selected_state.keys()
+    for name, tensor in direct_state.items():
+        assert torch.equal(tensor, selected_state[name]), name
+
+
+@pytest.mark.cpu
+def test_direct_child_and_root_subfolder_load_the_same_quantized_checkpoint(tmp_path):
+    import torch
+
+    from gptqmodel import BACKEND, GPTQModel
+
+    root = tmp_path / "repository"
+    child = root / "nested"
+    # A valid but different dense checkpoint at the root: a root fallback would
+    # change the processor marker, the text width and every tensor.
+    _write_gemma3_checkpoint(root, hidden_size=16, image_seq_length=8, seed=11)
+    source = tmp_path / "source"
+    _write_gemma3_checkpoint(source, hidden_size=32, image_seq_length=4, seed=22)
+    _quantize_gemma3(source, child)
+
+    direct = GPTQModel.load(
+        str(child), backend=BACKEND.GPTQ_TORCH, device="cpu"
+    )
+    selected = GPTQModel.load(
+        str(root),
+        subfolder="nested",
+        backend=BACKEND.GPTQ_TORCH,
+        device="cpu",
+    )
+
+    assert type(direct) is type(selected)
+    assert direct.processor.image_seq_length == 4
+    assert selected.processor.image_seq_length == 4
+    assert Path(direct.model_local_path) == child
+    assert Path(selected.model_local_path) == child
+    assert type(direct.model.model.language_model.layers[0].self_attn.q_proj) is type(
+        selected.model.model.language_model.layers[0].self_attn.q_proj
+    )
+
+    direct_state = direct.model.state_dict()
+    selected_state = selected.model.state_dict()
+    assert direct_state.keys() == selected_state.keys()
+    for name, tensor in direct_state.items():
+        assert torch.equal(tensor, selected_state[name]), name
+
+    # Re-save through the selected load, then reload both spellings of the
+    # saved checkpoint. The writer must reopen the same selection it loaded.
+    out_root = tmp_path / "resaved"
+    out = out_root / "nested"
+    _write_gemma3_checkpoint(out_root, hidden_size=16, image_seq_length=8, seed=33)
+    selected.save(str(out))
+
+    reloaded_direct = GPTQModel.load(
+        str(out), backend=BACKEND.GPTQ_TORCH, device="cpu"
+    )
+    reloaded_selected = GPTQModel.load(
+        str(out_root),
+        subfolder="nested",
+        backend=BACKEND.GPTQ_TORCH,
+        device="cpu",
+    )
+    assert reloaded_direct.processor.image_seq_length == 4
+    assert reloaded_selected.processor.image_seq_length == 4
+    reloaded_state = reloaded_direct.model.state_dict()
+    selected_reloaded_state = reloaded_selected.model.state_dict()
+    assert reloaded_state.keys() == selected_reloaded_state.keys()
+    for name, tensor in reloaded_state.items():
+        assert torch.equal(tensor, selected_reloaded_state[name]), name

@@ -117,6 +117,7 @@ from ..utils.checkpoint_paths import resolve_checkpoint_path
 from ..utils.device import get_device
 from ..utils.device_telemetry import emit_device_telemetry, with_quantization_device_telemetry
 from ..utils.hf import (
+    CheckpointSelection,
     autofix_hf_model_config,
     get_config_selection_kwargs,
     load_model_config,
@@ -1681,6 +1682,7 @@ class BaseQModel(nn.Module):
         fusion_enabled: bool = False,
         processor_load_kwargs: Optional[Dict[str, Any]] = None,
         config_load_kwargs: Optional[Dict[str, Any]] = None,
+        checkpoint_selection: Optional[CheckpointSelection] = None,
     ):
         super().__init__()
         if type(fusion_enabled) is not bool:
@@ -1723,14 +1725,31 @@ class BaseQModel(nn.Module):
         self.trust_remote_code = trust_remote_code
         # Wrapper-owned files live beside the selected weights. The save-time
         # config lookup still needs the repository root and its selection kwargs.
-        self._checkpoint_repo_path = model_local_path
-        self._config_load_kwargs = copy.deepcopy(config_load_kwargs or {})
-        subfolder = self._config_load_kwargs.get("subfolder")
-        self.model_local_path = (
-            resolve_checkpoint_subfolder(model_local_path, subfolder)
-            if model_local_path is not None and subfolder
-            else model_local_path
-        )
+        # A loader-created selection is the authoritative record; direct
+        # wrapper construction keeps the legacy two-argument form.
+        self._checkpoint_selection = checkpoint_selection
+        if checkpoint_selection is not None:
+            self._checkpoint_repo_path = checkpoint_selection.source
+            self._config_load_kwargs = copy.deepcopy(
+                checkpoint_selection.persisted_kwargs
+            )
+            if checkpoint_selection.local_path is not None:
+                self.model_local_path = checkpoint_selection.local_path
+            elif model_local_path is not None:
+                self.model_local_path = resolve_checkpoint_subfolder(
+                    model_local_path, checkpoint_selection.subfolder
+                )
+            else:
+                self.model_local_path = model_local_path
+        else:
+            self._checkpoint_repo_path = model_local_path
+            self._config_load_kwargs = copy.deepcopy(config_load_kwargs or {})
+            subfolder = self._config_load_kwargs.get("subfolder")
+            self.model_local_path = (
+                resolve_checkpoint_subfolder(model_local_path, subfolder)
+                if model_local_path is not None and subfolder
+                else model_local_path
+            )
         self.quantize_config = quantize_config
         # Runtime-only ADMM-Q telemetry published by the processor after a run;
         # it is not part of the checkpoint config and starts empty.

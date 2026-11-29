@@ -65,6 +65,8 @@ from ..utils import BACKEND, PROFILE  # noqa: E402
 from ..utils.backend import normalize_backend, normalize_profile  # noqa: E402
 from ..utils.env import env_flag  # noqa: E402
 from ..utils.hf import (  # noqa: E402
+    INTERNAL_CHECKPOINT_SELECTION_KWARG,
+    CheckpointSelection,
     get_config_selection_kwargs,
     get_hf_gguf_load_kwargs,
     load_model_config,
@@ -652,19 +654,26 @@ def _cached_sidecar_exists(
     *,
     subfolder: str,
     revision,
+    cache_dir: Optional[str] = None,
+    token: Optional[str] = None,
 ) -> bool:
     """Whether the local Hub cache holds one sidecar file for this selection."""
 
     try:
         from huggingface_hub import hf_hub_download
 
-        hf_hub_download(
-            repo_id=repo_id,
-            filename=filename,
-            subfolder=subfolder or None,
-            revision=revision,
-            local_files_only=True,
-        )
+        kwargs = {
+            "repo_id": repo_id,
+            "filename": filename,
+            "subfolder": subfolder or None,
+            "revision": revision,
+            "local_files_only": True,
+        }
+        if cache_dir is not None:
+            kwargs["cache_dir"] = cache_dir
+        if token is not None:
+            kwargs["token"] = token
+        hf_hub_download(**kwargs)
         return True
     except Exception:  # pragma: no cover - missing cache entry / offline miss
         return False
@@ -675,6 +684,7 @@ def _has_legacy_quant_sidecar(
     config_kwargs: dict,
     *,
     treat_as_local_path: bool,
+    selection: Optional[CheckpointSelection] = None,
 ) -> bool:
     """Whether the *selected* checkpoint carries a legacy quantize sidecar.
 
@@ -685,24 +695,53 @@ def _has_legacy_quant_sidecar(
     local cache.
     """
 
-    subfolder = config_kwargs.get("subfolder") or ""
-    if treat_as_local_path:
-        root = join(model_id_or_path, subfolder) if subfolder else model_id_or_path
-        return any(os.path.exists(join(root, name)) for name in _legacy_sidecar_names())
+    if selection is None:
+        selection = CheckpointSelection.from_selection_kwargs(
+            model_id_or_path, config_kwargs
+        )
+        if treat_as_local_path:
+            selection = selection.materialize(model_id_or_path)
+    elif treat_as_local_path and selection.local_path is None:
+        selection = selection.materialize(model_id_or_path)
 
-    revision = config_kwargs.get("revision")
-    from huggingface_hub import constants as hub_constants
-
-    if hub_constants.HF_HUB_OFFLINE:
+    if selection.local_path is not None:
         return any(
-            _cached_sidecar_exists(
-                model_id_or_path, name, subfolder=subfolder, revision=revision
-            )
+            os.path.exists(join(selection.local_path, name))
             for name in _legacy_sidecar_names()
         )
-    files = set(list_repo_files(repo_id=model_id_or_path, revision=revision))
+
+    from huggingface_hub import constants as hub_constants
+
+    lookup = selection.lookup_policy
+    # ``local_files_only=True`` is the caller's offline policy even when the
+    # process-wide ``HF_HUB_OFFLINE`` flag is unset. Probing a sidecar must
+    # never turn that load into a remote listing.
+    if hub_constants.HF_HUB_OFFLINE or lookup.get("local_files_only"):
+        cache_dir = lookup.get("cache_dir")
+        token = selection.hub_kwargs.get("token") or selection.hub_kwargs.get(
+            "use_auth_token"
+        )
+        cached_kwargs = {
+            "subfolder": selection.subfolder,
+            "revision": selection.revision,
+        }
+        if cache_dir is not None:
+            cached_kwargs["cache_dir"] = cache_dir
+        if token is not None:
+            cached_kwargs["token"] = token
+        return any(
+            _cached_sidecar_exists(selection.source, name, **cached_kwargs)
+            for name in _legacy_sidecar_names()
+        )
+    list_kwargs = {"repo_id": selection.source, "revision": selection.revision}
+    token = selection.hub_kwargs.get("token") or selection.hub_kwargs.get(
+        "use_auth_token"
+    )
+    if token is not None:
+        list_kwargs["token"] = token
+    files = set(list_repo_files(**list_kwargs))
     return any(
-        (f"{subfolder}/{name}" if subfolder else name) in files
+        (f"{selection.subfolder}/{name}" if selection.subfolder else name) in files
         for name in _legacy_sidecar_names()
     )
 
@@ -1004,7 +1043,23 @@ class GPTQModel:
         if isinstance(model_id_or_path, str):
             model_id_or_path = model_id_or_path.strip()
         requested_trust_remote_code = trust_remote_code
-        trust_remote_code = resolve_trust_remote_code(model_id_or_path, trust_remote_code=trust_remote_code, **_get_config_load_kwargs(kwargs))
+        treat_as_local_path = isinstance(model_id_or_path, str) and (
+            isdir(model_id_or_path) or os.path.isabs(model_id_or_path)
+        )
+        # Resolve the checkpoint selection once. Every consumer below either
+        # receives the original source plus these kwargs (Hub/Transformers) or
+        # the materialized local directory (filesystem-only), never both.
+        selection = CheckpointSelection.from_selection_kwargs(
+            model_id_or_path, _get_config_load_kwargs(kwargs)
+        )
+        if treat_as_local_path and isdir(model_id_or_path):
+            selection = selection.materialize(model_id_or_path)
+        config_load_kwargs = selection.hub_kwargs
+        trust_remote_code = resolve_trust_remote_code(
+            model_id_or_path,
+            trust_remote_code=trust_remote_code,
+            **config_load_kwargs,
+        )
 
         # normalize config to cfg instance
         if isinstance(quantize_config, Dict):
@@ -1021,20 +1076,19 @@ class GPTQModel:
         profile = normalize_profile(profile)
 
         is_gptqmodel_quantized = False
-        treat_as_local_path = isinstance(model_id_or_path, str) and (
-            isdir(model_id_or_path) or os.path.isabs(model_id_or_path)
-        )
 
         model_cfg = None
         if not (treat_as_local_path and not isdir(model_id_or_path)):
             model_cfg = load_model_config(
                 model_id_or_path,
                 trust_remote_code=trust_remote_code,
-                **_get_config_load_kwargs(kwargs),
+                **config_load_kwargs,
             )
 
         native_floatx_source = (
-            native_floatx_source_format(model_cfg, model_local_path=model_id_or_path)
+            native_floatx_source_format(
+                model_cfg, model_local_path=selection.local_path
+            )
             if model_cfg is not None
             else None
         )
@@ -1060,8 +1114,9 @@ class GPTQModel:
             # TODO FIX ME...not decoded to check if quant method is compatible or quantized by gptqmodel
             is_gptqmodel_quantized = _has_legacy_quant_sidecar(
                 model_id_or_path,
-                _get_config_load_kwargs(kwargs),
+                config_load_kwargs,
                 treat_as_local_path=treat_as_local_path,
+                selection=selection,
             )
 
         if is_gptqmodel_quantized:
@@ -1089,6 +1144,7 @@ class GPTQModel:
                 adapter_revision=adapter_revision,
                 adapter_sha256=adapter_sha256,
                 module_tree=module_tree,
+                **{INTERNAL_CHECKPOINT_SELECTION_KWARG: selection},
                 **kwargs,
             )
         else:
@@ -1107,6 +1163,7 @@ class GPTQModel:
                 runtime=runtime,
                 p2p=p2p,
                 module_tree=module_tree,
+                **{INTERNAL_CHECKPOINT_SELECTION_KWARG: selection},
                 **kwargs,
             )
 
@@ -1138,6 +1195,9 @@ class GPTQModel:
             runtime: Optional[RuntimeConfig] = None,
             **model_init_kwargs,
     ) -> BaseQModel:
+        checkpoint_selection = model_init_kwargs.pop(
+            INTERNAL_CHECKPOINT_SELECTION_KWARG, None
+        )
         if isinstance(quantize_config, dict):
             quantize_config = QuantizeConfig(**quantize_config)
         # The model definition re-resolves the caller's arguments against the
@@ -1186,15 +1246,28 @@ class GPTQModel:
             "tokenizer_trust_remote_code",
             requested_trust_remote_code,
         )
-        trust_remote_code = resolve_trust_remote_code(model_id_or_path, trust_remote_code=trust_remote_code, **_get_config_load_kwargs(model_init_kwargs))
+        if checkpoint_selection is None:
+            checkpoint_selection = CheckpointSelection.from_selection_kwargs(
+                model_id_or_path, _get_config_load_kwargs(model_init_kwargs)
+            )
+            if isinstance(model_id_or_path, str) and isdir(model_id_or_path):
+                checkpoint_selection = checkpoint_selection.materialize(
+                    model_id_or_path
+                )
+        config_load_kwargs = checkpoint_selection.hub_kwargs
+        trust_remote_code = resolve_trust_remote_code(
+            model_id_or_path,
+            trust_remote_code=trust_remote_code,
+            **config_load_kwargs,
+        )
         config = load_model_config(
             model_id_or_path,
             trust_remote_code=trust_remote_code,
-            **_get_config_load_kwargs(model_init_kwargs),
+            **config_load_kwargs,
         )
         native_floatx_source = native_floatx_source_format(
             config,
-            model_local_path=model_id_or_path,
+            model_local_path=checkpoint_selection.local_path,
         )
         if (
             quantize_config is not None
@@ -1232,6 +1305,7 @@ class GPTQModel:
                 p2p=p2p,
                 kernel=kernel,
                 module_tree=module_tree,
+                **{INTERNAL_CHECKPOINT_SELECTION_KWARG: checkpoint_selection},
                 **model_init_kwargs,
             )
 
@@ -1251,7 +1325,7 @@ class GPTQModel:
         model_definition = check_and_get_model_definition(
             model_id_or_path,
             trust_remote_code,
-            **_get_config_load_kwargs(model_init_kwargs),
+            **config_load_kwargs,
         )
 
         return model_definition.from_pretrained(
@@ -1265,6 +1339,7 @@ class GPTQModel:
             p2p=p2p,
             kernel=requested_kernel,
             runtime=runtime,
+            **{INTERNAL_CHECKPOINT_SELECTION_KWARG: checkpoint_selection},
             **model_init_kwargs,
         )
 
@@ -1286,6 +1361,7 @@ class GPTQModel:
             runtime: Optional[RuntimeConfig] = None,
             **kwargs,
     ) -> BaseQModel:
+        checkpoint_selection = kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
         backend, kernel = resolve_backend_config(backend, kernel, runtime)
         _install_kernel_policy(kernel)
         # Retune an existing singleton pool before any module is built. A
@@ -1305,14 +1381,27 @@ class GPTQModel:
         )
         requested_trust_remote_code = trust_remote_code
         tokenizer_trust_remote_code = kwargs.pop("tokenizer_trust_remote_code", requested_trust_remote_code)
-        trust_remote_code = resolve_trust_remote_code(model_id_or_path, trust_remote_code=trust_remote_code, **_get_config_load_kwargs(kwargs))
+        if checkpoint_selection is None:
+            checkpoint_selection = CheckpointSelection.from_selection_kwargs(
+                model_id_or_path, _get_config_load_kwargs(kwargs)
+            )
+            if isinstance(model_id_or_path, str) and isdir(model_id_or_path):
+                checkpoint_selection = checkpoint_selection.materialize(
+                    model_id_or_path
+                )
+        config_load_kwargs = checkpoint_selection.hub_kwargs
+        trust_remote_code = resolve_trust_remote_code(
+            model_id_or_path,
+            trust_remote_code=trust_remote_code,
+            **config_load_kwargs,
+        )
         # normalize adapter to instance
         adapter = normalize_adapter(adapter)
 
         model_definition = check_and_get_model_definition(
             model_id_or_path,
             trust_remote_code,
-            **_get_config_load_kwargs(kwargs),
+            **config_load_kwargs,
         )
 
         backend = normalize_backend(backend)
@@ -1331,6 +1420,7 @@ class GPTQModel:
             adapter_revision=adapter_revision,
             adapter_sha256=adapter_sha256,
             module_tree=module_tree,
+            **{INTERNAL_CHECKPOINT_SELECTION_KWARG: checkpoint_selection},
             **kwargs,
         )
 

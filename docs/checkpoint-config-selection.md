@@ -71,6 +71,19 @@ the root config.
 - `get_config_selection_kwargs` retains the existing subfolder, revision,
   cache, authentication, download, proxy and commit selectors. Explicit false
   and empty values keep their existing helper semantics.
+- The public load entry builds one immutable
+  `gptqmodel.utils.hf.CheckpointSelection` and hands it to the model
+  definition. It exposes exactly two views:
+  - `hub_kwargs` is the original source (Hub id or caller root) plus the
+    selection kwargs that Hub/Transformers calls expect. `subfolder` and
+    `revision` stay separate arguments there.
+  - `local_path` is the selected directory after the source is materialized.
+    Filesystem-only readers (weight discovery, quantize-config read, adapter
+    manifest, hooks, GGUF/floatx probes, save-time shell reopen) receive this
+    path without `subfolder`, so they cannot re-apply the selection or fall
+    back to the parent.
+- `token`/`use_auth_token` remain in memory for the Hub calls but are excluded
+  from the wrapper's persisted selection kwargs and from the record's repr.
 - `get_hf_gguf_load_kwargs` translates the internal normalized GGUF selector
   into the HF `gguf_file` config-read argument.
 - Runtime options such as dtype, backend and device placement are not part of

@@ -89,7 +89,9 @@ from ..utils.backend import (
 from ..utils.backend_config import Backend, RuntimeConfig, resolve_backend_config, resolve_quantize_backend
 from ..utils.exllamav3 import replace_exllamav3_placeholders
 from ..utils.hf import (
+    INTERNAL_CHECKPOINT_SELECTION_KWARG,
     INTERNAL_HF_GGUF_FILE_KWARG,
+    CheckpointSelection,
     assert_loaded_model_state,
     get_config_selection_kwargs,
     get_hf_config_dtype,
@@ -2217,7 +2219,9 @@ def _is_broken_transformers_dynamic_module_error(exc: Exception) -> bool:
     return "transformers_modules" in missing_path and missing_path.endswith(".py")
 
 
-def _hf_loader_from_pretrained_with_dynamic_module_retry(loader, model_local_path: str, **kwargs):
+def _hf_loader_from_pretrained_with_dynamic_module_retry(
+    loader, model_local_path: str, *, source_dir: Optional[str] = None, **kwargs
+):
     """Build a model through ``loader.from_pretrained``.
 
     transformers runs model construction inside ``local_torch_dtype``, a
@@ -2243,7 +2247,9 @@ def _hf_loader_from_pretrained_with_dynamic_module_retry(loader, model_local_pat
 
         missing_path = str(getattr(exc, "filename", "") or "")
         missing_name = os.path.basename(missing_path)
-        source_path = os.path.join(model_local_path, missing_name)
+        # The selected checkpoint directory owns the checkpoint's Python
+        # files. A nested load must not repair from the repository root.
+        source_path = os.path.join(source_dir or model_local_path, missing_name)
         if missing_path and os.path.isfile(source_path):
             os.makedirs(os.path.dirname(missing_path), exist_ok=True)
             shutil.copy2(source_path, missing_path)
@@ -2264,7 +2270,14 @@ def _hf_loader_from_pretrained_with_dynamic_module_retry(loader, model_local_pat
         return loader.from_pretrained(model_local_path, **retry_kwargs)
 
 
-def _load_tt_blockfloat_model(model_cls, *, model_local_path, dtype, trust_remote_code=False):
+def _load_tt_blockfloat_model(
+    model_cls,
+    *,
+    model_local_path,
+    dtype,
+    trust_remote_code=False,
+    checkpoint_selection=None,
+):
     """Build a native block-float model and wrap it as a ``BaseQModel``.
 
     The checkpoint stores decoder weights as packed mantissa codes plus one
@@ -2283,7 +2296,12 @@ def _load_tt_blockfloat_model(model_cls, *, model_local_path, dtype, trust_remot
     # provided" sentinel means "the checkpoint's declared precision", which is
     # what the GPTQ/AWQ routes get from ``from_pretrained``. Forcing float32
     # here doubled the resident model for no numerical gain.
-    model, restored, info = build_tt_blockfloat_model(model_local_path, dtype=dtype)
+    checkpoint_dir = (
+        checkpoint_selection.require_local_path()
+        if checkpoint_selection is not None
+        else model_local_path
+    )
+    model, restored, info = build_tt_blockfloat_model(checkpoint_dir, dtype=dtype)
 
     model_config = model.config.to_dict()
     seq_len = find_config_seq_len(
@@ -2292,7 +2310,7 @@ def _load_tt_blockfloat_model(model_cls, *, model_local_path, dtype, trust_remot
     )
     model.seqlen = seq_len if seq_len is not None else 4096
 
-    qcfg = quantize_config_from_checkpoint(model_local_path)
+    qcfg = quantize_config_from_checkpoint(checkpoint_dir)
     quantization_config = info.get("quantization_config") or {}
     widths = quantization_config.get("bits_per_layer")
     width_label = (
@@ -2311,7 +2329,8 @@ def _load_tt_blockfloat_model(model_cls, *, model_local_path, dtype, trust_remot
         quantize_config=qcfg,
         load_quantized_model=True,
         trust_remote_code=trust_remote_code,
-        model_local_path=model_local_path,
+        model_local_path=checkpoint_dir,
+        checkpoint_selection=checkpoint_selection,
     )
 
 
@@ -2789,6 +2808,9 @@ def ModelLoader(cls):
             runtime: Optional[RuntimeConfig] = None,
             **model_init_kwargs,
     ):
+        checkpoint_selection = model_init_kwargs.pop(
+            INTERNAL_CHECKPOINT_SELECTION_KWARG, None
+        )
         backend, kernel = resolve_quantize_backend(backend, quantize_config, kernel, runtime)
         if p2p is not None and quantize_config is not None:
             # The loopers read this field and install it before enabling peers.
@@ -2820,9 +2842,16 @@ def ModelLoader(cls):
         tokenizer_trust_remote_code = model_init_kwargs_without_internal.pop("tokenizer_trust_remote_code", trust_remote_code)
         config_load_kwargs = {**get_config_selection_kwargs(model_init_kwargs_without_internal), **hf_gguf_load_kwargs}
         model_local_path = get_model_local_path(pretrained_model_id_or_path, **model_init_kwargs_without_internal)
-        # Hooks read files directly. Config, processor and writer lookups keep
-        # the repository root and selection kwargs as separate inputs.
-        checkpoint_dir = resolve_checkpoint_subfolder(model_local_path, config_load_kwargs.get("subfolder"))
+        # One selection for this load: Hub/Transformers calls keep the original
+        # source plus selection kwargs; filesystem-only consumers receive the
+        # materialized selected directory without a second `subfolder`.
+        if checkpoint_selection is None:
+            checkpoint_selection = CheckpointSelection.from_selection_kwargs(
+                pretrained_model_id_or_path, config_load_kwargs
+            )
+        checkpoint_selection = checkpoint_selection.materialize(model_local_path)
+        config_load_kwargs = checkpoint_selection.hub_kwargs
+        checkpoint_dir = checkpoint_selection.require_local_path()
         trust_remote_code = resolve_trust_remote_code(
             model_local_path, trust_remote_code=trust_remote_code, **config_load_kwargs
         )
@@ -2896,7 +2925,7 @@ def ModelLoader(cls):
                 config,
                 quantize_config,
                 device=requested_quant_device,
-                model_local_path=model_local_path,
+                model_local_path=checkpoint_dir,
                 model_dtype=dtype,
             )
 
@@ -2916,7 +2945,7 @@ def ModelLoader(cls):
             tokenizer = None
 
         gguf_checkpoint_path, native_gguf_qspec = _resolve_native_quantized_gguf_checkpoint(
-            model_local_path,
+            checkpoint_dir,
             hf_gguf_load_kwargs,
             policy=kernel,
         )
@@ -2957,6 +2986,7 @@ def ModelLoader(cls):
                         trust_remote_code=trust_remote_code,
                         tokenizer_trust_remote_code=tokenizer_trust_remote_code,
                         module_tree=module_tree,
+                        **{INTERNAL_CHECKPOINT_SELECTION_KWARG: checkpoint_selection},
                         **redirect_kwargs,
                     )
 
@@ -2995,6 +3025,7 @@ def ModelLoader(cls):
             model = _hf_loader_from_pretrained_with_dynamic_module_retry(
                 cls.loader,
                 model_local_path,
+                source_dir=checkpoint_dir,
                 config=config,
                 **hf_model_init_kwargs,
             )
@@ -3017,6 +3048,7 @@ def ModelLoader(cls):
                 model_local_path=model_local_path,
                 processor_load_kwargs=get_config_selection_kwargs(model_init_kwargs),
                 config_load_kwargs=config_load_kwargs,
+                checkpoint_selection=checkpoint_selection,
             )
             _set_paged_attention_safe_cuda_graphs(instance.model)
 
@@ -3134,6 +3166,7 @@ def ModelLoader(cls):
                     model = _hf_loader_from_pretrained_with_dynamic_module_retry(
                         cls.loader,
                         model_local_path,
+                        source_dir=checkpoint_dir,
                         config=config,
                         **fallback_init_kwargs,
                         **hf_gguf_load_kwargs,
@@ -3184,6 +3217,7 @@ def ModelLoader(cls):
                 model = _hf_loader_from_pretrained_with_dynamic_module_retry(
                     cls.loader,
                     model_local_path,
+                    source_dir=checkpoint_dir,
                     config=config,
                     **model_init_kwargs_without_internal,
                     **hf_gguf_load_kwargs,
@@ -3225,6 +3259,7 @@ def ModelLoader(cls):
             model_local_path=model_local_path,
             processor_load_kwargs=get_config_selection_kwargs(model_init_kwargs),
             config_load_kwargs=config_load_kwargs,
+            checkpoint_selection=checkpoint_selection,
         )
         _set_paged_attention_safe_cuda_graphs(instance.model)
 
@@ -3274,6 +3309,7 @@ def ModelLoader(cls):
             **kwargs,
     ):
         kwargs = _TrackedKwargs(kwargs)
+        checkpoint_selection = kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
         backend, kernel = resolve_backend_config(backend, kernel, runtime)
         warn_unsupported_rocm()
 
@@ -3369,6 +3405,12 @@ def ModelLoader(cls):
 
         config_load_kwargs = {**get_config_selection_kwargs(kwargs_without_internal), **hf_gguf_load_kwargs}
         model_local_path = get_model_local_path(model_id_or_path, **kwargs_without_internal)
+        if checkpoint_selection is None:
+            checkpoint_selection = CheckpointSelection.from_selection_kwargs(
+                model_id_or_path, config_load_kwargs
+            )
+        checkpoint_selection = checkpoint_selection.materialize(model_local_path)
+        config_load_kwargs = checkpoint_selection.hub_kwargs
         trust_remote_code = resolve_trust_remote_code(
             model_local_path, trust_remote_code=trust_remote_code, **config_load_kwargs
         )
@@ -3396,11 +3438,10 @@ def ModelLoader(cls):
         use_auth_token = kwargs_without_internal.pop("use_auth_token", None)
         revision = kwargs_without_internal.pop("revision", None)
         subfolder = kwargs_without_internal.pop("subfolder", "")
-        # Resolve the requested repo subfolder once. The quantize config, the
-        # checkpoint shards, and a relative adapter manifest must all be read
-        # from the same directory, and that directory must stay inside the
-        # checkpoint the caller named.
-        checkpoint_dir = resolve_checkpoint_subfolder(model_local_path, subfolder)
+        # The selection was materialized once above. The quantize config, the
+        # checkpoint shards, and a relative adapter manifest all read that same
+        # directory; it must stay inside the checkpoint the caller named.
+        checkpoint_dir = checkpoint_selection.require_local_path()
         commit_hash = kwargs_without_internal.pop("_commit_hash", None)
         attn_implementation = kwargs_without_internal.pop("attn_implementation", None)
         # ``QuantizeConfig.from_pretrained`` consumes ``format`` below. Pop it
@@ -3465,6 +3506,7 @@ def ModelLoader(cls):
                 model_local_path=checkpoint_dir,
                 dtype=dtype,
                 trust_remote_code=trust_remote_code,
+                checkpoint_selection=checkpoint_selection,
             )
 
         cached_file_kwargs = {
@@ -3512,7 +3554,7 @@ def ModelLoader(cls):
             set_hf_config_dtype(config, dtype)
 
         gguf_checkpoint_path, native_gguf_qspec = _resolve_native_quantized_gguf_checkpoint(
-            model_local_path,
+            checkpoint_dir,
             hf_gguf_load_kwargs,
             policy=kernel,
         )
@@ -3524,9 +3566,8 @@ def ModelLoader(cls):
             )
         else:
             qcfg = QuantizeConfig.from_pretrained(
-                model_local_path,
+                checkpoint_dir,
                 format=format_override,
-                **cached_file_kwargs,
                 **kwargs_without_internal,
             )
 
@@ -3702,6 +3743,7 @@ def ModelLoader(cls):
                 model_local_path=model_local_path,
                 processor_load_kwargs=processor_load_kwargs,
                 config_load_kwargs=config_load_kwargs,
+                checkpoint_selection=checkpoint_selection,
             )
             instance._runtime_generate = runtime_generate
             _set_paged_attention_safe_cuda_graphs(instance.model)
@@ -3763,10 +3805,10 @@ def ModelLoader(cls):
 
             # Retrieve (and if necessary download) the quantized checkpoint(s).
             is_sharded, resolved_archive_file, true_model_basename = get_checkpoints(
-                model_id_or_path=model_local_path,
+                model_id_or_path=checkpoint_dir,
                 extensions=extensions,
                 possible_model_basenames=possible_model_basenames,
-                **cached_file_kwargs,
+                **checkpoint_selection.local_kwargs,
             )
 
             # bin files have security issues: disable loading by default
@@ -4530,7 +4572,7 @@ def ModelLoader(cls):
                 )
 
             with tempfile.TemporaryDirectory() as temp_dir:
-                mlx_weights, mlx_config = _convert_gptq_to_mlx_weights(model_local_path, model, qcfg.to_dict(), cls.lm_head)
+                mlx_weights, mlx_config = _convert_gptq_to_mlx_weights(checkpoint_dir, model, qcfg.to_dict(), cls.lm_head)
                 if (mlx_config.pop("_gptqmodel_group16_runtime", False)
                         or mlx_config.pop("_gptqmodel_custom_mlx_runtime", False)):
                     model = mlx_weights
@@ -4562,6 +4604,7 @@ def ModelLoader(cls):
             effective_module_tree=effective_module_tree,
             processor_load_kwargs=processor_load_kwargs,
             config_load_kwargs=config_load_kwargs,
+            checkpoint_selection=checkpoint_selection,
         )
         if backend == BACKEND.MLX:
             instance._runtime_generate = partial(mlx_generate, tokenizer=tokenizer)
