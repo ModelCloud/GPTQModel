@@ -116,20 +116,43 @@ every parameter it will touch. It then:
 2. **Refuses structurally** when a module that consumes the norm output has no
    2-D weight - a fused expert block, a router, a norm-to-norm chain.
 3. **Verifies numerically** by replaying the captured calibration call and
-   comparing the output with the pre-fold output. The bound is
-   `1e-3 + 8 * eps(dtype) * max|logits|`.
+   comparing the output with the pre-fold output. The strict bound is
+   `1e-3 + 8 * eps(dtype) * max|logits|`. A bf16 fold may exceed it only when
+   the drift is still noise-shaped: argmax agreement `>= 0.9`, relative RMS
+   diff `<= 5%`, and `max |diff| <= 25%` of `max|logits|`. fp16 and fp32 keep
+   the strict bound.
 4. **Rolls back and raises** on any mismatch, naming the rule, the max
-   difference, and the argmax agreement.
+   difference, the argmax agreement, and (for bf16) the relative RMS diff.
 
 Step 3 is what catches a consumer no hook can see: a functional residual, a
 fused expert parameter, or a tensor that leaves the module graph. Without it the
 model silently returns different logits at argmax agreement 0.000.
 
-Measured fold drift, Qwen2.5-0.5B, `q_proj|k_proj|v_proj`, `alpha=0.5`, on the
-real checkpoint: fp32 `4.4e-5`, fp16 `8.6e-2`, bf16 `6.9e-1` absolute, which is
-`2e-6`, `3.9e-3` and `3.2e-2` of `max|logits|` - all inside `8 * eps`. The
-smallest observed corruption (a missed MoE router) is `1.6e-1` of
-`max|logits|`, outside it.
+Measured fold drift, Qwen2.5 checkpoints, `alpha=0.5`, wikitext-2, 4x512
+tokens, on RTX 5090 except the 0.5B row (RTX 4090); 4090 values for the larger
+models are in parentheses. The drift is a share of `max|logits|`:
+
+| model, dtype | rule | max \|diff\| | RMS diff / RMS logits | argmax agreement |
+| --- | --- | --- | --- | --- |
+| 0.5B bf16 | `q|k|v` | 3.9% | 1.7% | 0.981 |
+| 1.5B bf16 | `q|gate` | 8.0% (7.1%) | 1.7% | 0.978 |
+| 7B bf16 | `q` | 11.7% (3.6%) | 2.3% | 0.985 |
+| 1.5B fp16 | `q|gate` | 0.7% | 0.2% | 0.997 |
+| 1.5B fp32 | `q|gate` | 4e-6 | 2e-6 | 1.000 |
+
+The old `8 * eps` bound was calibrated on 0.5B bf16. On real bf16 checkpoints
+the rounding of the rescaled norm and consumer weights accumulates over layers,
+and the drift is kernel-dependent (7B `q` is 11.7% on RTX 5090, 3.6% on
+RTX 4090). What stays stable is its shape: the drift is spread over the
+vocabulary (RMS 1.7-2.3% of output RMS) and does not flip predictions
+(agreement 0.978-0.985).
+
+A missed consumer is a systematic rescaling, not noise. Dropping one consumer
+of a `q|k|v` group moves the output by 94% max / 122% RMS at agreement 0.017.
+The smallest wrong fold the old check rejected, a 30% functional-residual leak,
+is 9.8% max / 12.8% RMS at agreement 0.938. The bf16 window therefore keeps a
+2.1x margin above the correct 7B drift (2.3% RMS vs 5%, 11.7% max vs 25%) and
+a 2.6x margin below the smallest wrong fold (12.8% RMS vs 5%).
 
 ## Failure contract
 
@@ -164,9 +187,12 @@ matched module or leaves a partly folded model.
 - Every consumer of the folded norm output must be a module with a 2-D weight.
   A functional consumer is caught by the numeric check, not by resolution, so it
   raises instead of folding.
-- The numeric bound scales with the storage dtype. In bf16 the fold itself moves
-  the logits by about 3% of their magnitude, so the gate is proportionally wider;
-  it is still an order of magnitude below a missed-consumer error.
+- The numeric bound scales with the storage dtype. fp16 and fp32 folds are
+  exact to about `1e-3` and `1e-5`; bf16 folds on real checkpoints drift by up
+  to 12% of `max|logits|` because the rescaled tensors are rounded and the
+  error accumulates over layers. A bf16 fold is accepted past the strict bound
+  only when the drift is noise-shaped (agreement `>= 0.9`, RMS `<= 5%`, max
+  `<= 25%`); a missed consumer is a systematic rescaling and stays outside.
 - Verification replays the captured calibration call, so the model must run
   deterministically: put it in `eval()` mode. A training-mode model with dropout
   fails the determinism precondition and the fold is refused.
