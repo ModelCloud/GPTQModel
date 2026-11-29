@@ -1,0 +1,750 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Meta-device inventory of every MODEL_MAP definition's effective AWQ fold plan.
+
+For each model type and each config variant listed in ``CONFIG_VARIANTS`` this
+builds the real vendored model on ``meta`` through the definition's own
+``LocalModelLoader.load_config`` and ``build_shell_model``, runs the normal
+Defuser conversion, binds the AWQ effective module tree to a constructor-free
+wrapper (the ``tests/awq_neutrality.py`` pattern, so no tokenizer/processor is
+loaded), then calls the current ``awq_get_modules_for_scaling`` on every
+decoder layer with synthesized meta input features.
+
+Each emitted group is then given the outcome ``AWQProcessor._quantize_layer``
+assigns it structurally, in the same order:
+
+* ``raise``: the planner or ``_validate_scale_group_conflicts`` raises; the
+  whole layer aborts (recorded on the layer, groups kept for review);
+* ``drop:width``: the Linear->Linear dimension-mismatch drop (clip + default
+  quantization, no scale);
+* ``drop:missing-feature``: a member has no captured input;
+* ``fallback``: ``_validate_scale_group`` raises ``_AWQScaleGroupError`` (the
+  members use the configured plain-quantization fallback);
+* ``raise:assert``: a multi-target group with no replay boundary, which trips
+  ``_search_best_scale``'s ``len(layers) == 1`` assertion;
+* ``applyskip``: ``apply_scale`` skips a source ``is_foldable_source`` rejects;
+* ``ok``: the group is searched and folded.
+
+Data-dependent outcomes (starved experts, empty captures, unresolvable gain
+offsets) are out of scope: every quantized module and every captured MoE root
+is assumed to have rows.
+
+Regenerate the fixture (CPU only, no downloads, about two minutes on 32 cores)::
+
+    HF_HUB_OFFLINE=1 python -P tests/module_tree/awq_fold_inventory.py --write
+
+``--check`` compares a fresh run with the committed fixture instead, and
+``--types a,b`` limits either mode to some model types.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+import logging
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "awq_fold_plans.json"
+TESTS_DIR = Path(__file__).resolve().parents[1]
+
+_PORTS = "fixtures/ports/"
+
+
+def _released(path, *key):
+    return {"fixture": _PORTS + path, "key": list(key)} if key else {"fixture": _PORTS + path}
+
+
+# Config variants per model type. ``"default"`` (``{"model_type": ...}``, the
+# config class defaults) is built for every type unless the type lists its own
+# ``"default"``. A spec may name a JSON ``fixture`` under ``tests/`` (``key``
+# descends into it) and ``overrides`` applied on top (shallow). Every other
+# variant exists because a definition or the generic planner branches on that
+# field, or because the repository pins a released config for the definition.
+CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
+    # Generic planner: the llm-awq GQA gate (`awq_scale_optimize_shape_dependent_modules`)
+    # drops v_proj -> o_proj when v and o differ in shape; the default is MHA.
+    "llama": {
+        "gqa": {"overrides": {"num_key_value_heads": 8}},
+        "yi_coder": _released("llama/checkpoint_inventory.json", "yi_coder", "config"),
+    },
+    # llama.py disables AWQ for these alias layouts.
+    "longllama": {"released": _released("llama/checkpoint_inventory.json", "longllama", "config")},
+    "stablelm_epoch": {"released": _released("llama/checkpoint_inventory.json", "stablelm_epoch", "config")},
+    "cohere": {"qk_norm": {"overrides": {"use_qk_norm": True}}},
+    "stablelm": {
+        "qk_layernorm": {"overrides": {"qk_layernorm": True}},
+        "parallel_residual": {"overrides": {"use_parallel_residual": True}},
+    },
+    # Post-layernorm residual disables the norm folds (bloom/chatglm/telechat2).
+    "bloom": {"post_ln_residual": {"overrides": {"apply_residual_connection_post_layernorm": True}}},
+    "chatglm": {
+        "post_ln_residual": {"overrides": {"apply_residual_connection_post_layernorm": True}},
+        "chatglm2_6b": _released("chatglm/checkpoint_contracts.json", "THUDM/chatglm2-6b", "config"),
+        "chatglm3_6b": _released("chatglm/checkpoint_contracts.json", "THUDM/chatglm3-6b", "config"),
+        "glm_4_9b_chat": _released("chatglm/checkpoint_contracts.json", "THUDM/glm-4-9b-chat", "config"),
+    },
+    "telechat": {"post_ln_residual": {"overrides": {"apply_residual_connection_post_layernorm": True}}},
+    "nanbeige": {"depth_attention": {"overrides": {"enable_depth_attention": True}}},
+    "ricursive": {"ffn_clamp": {"overrides": {"ffn_clamp_threshold": 20.0}}},
+    "dbrx_converted": {"clip_qkv": {"overrides": {"attn_config": {"clip_qkv": 8.0}}}},
+    # rw.py selects the two-norm tree and drops ALiBi folds from the live config.
+    "falcon": {
+        "new_decoder_architecture": {"overrides": {"new_decoder_architecture": True, "num_kv_heads": 8}},
+        "sequential_alibi": {"overrides": {"parallel_attn": False, "alibi": True, "multi_query": False}},
+    },
+    "refinedWeb": {"falcon_40b_instruct": _released("rw/checkpoint_inventory.json", "falcon-40b-instruct", "config")},
+    "refinedWebModel": {
+        "falcon_7b_instruct": _released("rw/checkpoint_inventory.json", "falcon-7b-instruct", "config"),
+        "falcon_rw_1b": _released("rw/checkpoint_inventory.json", "falcon-rw-1b", "config"),
+    },
+    # MLA without q_lora (V2-Lite / Moonlight q_proj layout) and a dense prefix.
+    "deepseek_v2": {"v2_lite": {"overrides": {"q_lora_rank": None, "first_k_dense_replace": 1}}},
+    "deepseek_v3": {"q_proj": {"overrides": {"q_lora_rank": None}}},
+    # Gemma 4 KV-shared layers, k_eq_v attention and the MoE block.
+    "gemma4_text": {
+        "kv_shared": {"overrides": {"num_kv_shared_layers": 4}},
+        "k_eq_v": {"overrides": {"attention_k_eq_v": True}},
+        # The tiny parity config enables the MoE block (with KV sharing).
+        "parity_moe": _released("native_parity/gemma4.json", "config", "text_config"),
+    },
+    "k2_horizon": {
+        "k2_horizon_0_9b": _released("k2_horizon/checkpoint_layouts.json", 0, "config"),
+        "mova_36b_a4b": _released("k2_horizon/checkpoint_layouts.json", 1, "config"),
+        "k2_horizon_375b_a23b": _released("k2_horizon/checkpoint_layouts.json", 2, "config"),
+    },
+    "deci": {"released": _released("decilm/checkpoint_contracts.json", "deci", "config")},
+    "hymba": {"released": _released("hymba/upstream_config.json")},
+    "intern_s2_preview": {"released": _released("intern_s2_preview/upstream_config.json")},
+    "lfm3_vl": {"released": _released("lfm3_vl/checkpoint_config.json")},
+    "nemotron_h_puzzle": {"released": _released("nemotron_h_puzzle/checkpoint_config.json")},
+    "nemotronh_nano_omni_reasoning_v3": {"released": _released("nemotron_omni/source_config.json")},
+    "phi4mm": {"released": _released("phi4/released_config.json", "config")},
+    "raon1_mini": {"released": _released("raon1_mini/released_config.json")},
+    "solar_open2": {"released": _released("solar_open2/released_config.json")},
+    # Types whose config class defaults do not describe a buildable checkpoint.
+    "cohere_compass": {"parity": _released("native_parity/cohere_compass.json", "config")},
+    "deepseek_ocr2": {"parity": _released("native_parity/deepseek_ocr2.json", "config")},
+    "diffusion_gemma": {"parity": _released("native_parity/diffusion_gemma.json", "config")},
+    "dots1": {"parity": _released("native_parity/dots1.json", "config")},
+    "hunyuan_v1_dense": {"parity": _released("native_parity/hunyuan_v1_dense.json", "config")},
+    "hunyuan_v1_moe": {"released": _released("hunyuan_v1_moe/released_config.json")},
+    "hunyuan_vl": {"parity": _released("native_parity/hunyuan_vl.json", "config")},
+    "kimi_k2": {"k25_text": {"fixture": "fixtures/kimi_k25/upstream_config.json", "key": ["text_config"]}},
+    # kimi_k3 builds from its checkpoint config; its planner raises by design.
+    "kimi_k3": {"released": _released("kimi_k3/checkpoint_config.json")},
+    "lfm2_moe": {"parity": _released("native_parity/lfm2_moe.json", "config")},
+    # The eight pinned LLaDA2 audits reduce to these two layouts.
+    "llada2_moe": {
+        "mini": {**_released("llada2/checkpoint_audits.json", "mini", "config"), "overrides": {"llada_version": "2.0"}},
+        "flash": {**_released("llada2/checkpoint_audits.json", "flash", "config"), "overrides": {"llada_version": "2.0"}},
+    },
+    # marin-32b-base (pinned in fixtures/ports/upstream.json) declares model_type qwen3.
+    "marin": {"released": {"overrides": {
+        "model_type": "qwen3", "vocab_size": 128256, "hidden_size": 5120, "intermediate_size": 27648,
+        "num_hidden_layers": 64, "num_attention_heads": 40, "num_key_value_heads": 8, "head_dim": 128,
+    }}},
+    "minicpmv": {
+        "v2": _released("minicpmv/release_inventory.json", "MiniCPM-V-2", "config"),
+        "v2_5": _released("minicpmv/release_inventory.json", "MiniCPM-Llama3-V-2_5", "config"),
+        "v4_5": _released("minicpmv/release_inventory.json", "MiniCPM-V-4_5", "config"),
+    },
+    # Nemotron-Ultra-253B: one block per distinct (n_heads_in_group, ffn_mult) of the
+    # released 162-layer schedule (tests/module_tree/test_decilm_local_port.py), plus
+    # every attention/FFN replacement kind.
+    "nemotron-nas": {
+        "ultra_253b_blocks": {
+            **_released("decilm/checkpoint_contracts.json", "nemotron-nas", "config"),
+            "overrides": {"num_hidden_layers": 16, "block_configs": [
+                {"attention": {"no_op": not group, "n_heads_in_group": group or None},
+                 "ffn": {"no_op": not mult, "ffn_mult": mult or None}}
+                for group, mult in (
+                    (16, .4875), (16, .975), (16, 1.4625), (16, 1.95), (0, 0), (16, 4.875), (16, 2.4375), (0, 1.95),
+                    (0, 4.875), (16, 3.4125), (16, 2.925), (0, 2.4375), (0, 36.5625), (0, 39.0), (0, 31.40625),
+                    (0, 27.5625),
+                )
+            ]},
+        },
+        "nas_layouts": {"overrides": {
+            "vocab_size": 32, "hidden_size": 32, "num_hidden_layers": 10, "num_attention_heads": 4,
+            "max_position_embeddings": 32, "rms_norm_eps": 1e-5, "block_configs": [
+                {"attention": attention, "ffn": ffn}
+                for attention in ({"n_heads_in_group": 1}, {"replace_with_linear": True}, {"no_op": True})
+                for ffn in ({"ffn_mult": 2.0}, {"replace_with_linear": True}, {"no_op": True})
+            ] + [{"attention": {"n_heads_in_group": 2}, "ffn": {"ffn_mult": 2.0}}],
+        }},
+    },
+    "qwen3_omni_moe": {"no_audio": {"overrides": {"enable_audio_output": False}}},
+    "qwen4_exp_text": {"parity": _released("native_parity/qwen4_exp.json", "config")},
+    # tests/test_qwen4_exp_support.py builds the outer model from this tiny config.
+    "qwen4_exp": {"tiny": {"overrides": {
+        "text_config": {
+            "vocab_size": 64, "hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4,
+            "num_key_value_heads": 2, "head_dim": 8, "moe_intermediate_size": 16, "shared_expert_intermediate_size": 16,
+            "num_experts": 3, "num_experts_per_tok": 2, "max_position_embeddings": 32,
+            "layer_types": ["qwen_sparse_attention", "linear_attention"], "linear_num_key_heads": 2,
+            "linear_num_value_heads": 4, "linear_key_head_dim": 8, "linear_value_head_dim": 8,
+            "linear_conv_kernel_dim": 2, "hc_count": 2, "hc_lowrank": 8, "ple_layer_ids": [2], "ple_embed_dim": 16,
+            "ple_conv_kernel_size": 2, "ngram_size": 3, "heads_per_ngram": 2, "ngram_vocab_size_base": 32,
+            "make_ngram_vocab_size_divisible_by": 2, "split_ngram_parts": 2, "indexer_n_heads": 2,
+            "indexer_kv_heads": 1, "indexer_head_dim": 8, "indexer_budget": 8, "indexer_compress_ratio": 2,
+            "bos_token_id": 1, "eos_token_id": 2, "pad_token_id": 0,
+        },
+        "vision_config": {
+            "depth": 1, "hidden_size": 32, "intermediate_size": 64, "num_heads": 4, "in_channels": 3,
+            "patch_size": 2, "spatial_merge_size": 1, "temporal_patch_size": 1, "out_hidden_size": 32,
+            "num_position_embeddings": 16,
+        },
+        "image_token_id": 60, "video_token_id": 61, "vision_start_token_id": 62, "vision_end_token_id": 63,
+    }}},
+    # The released full-size layout of tests/test_sensenova_loop_local_port.py.
+    "sensenova_loop": {"released": {"overrides": {
+        "text_config": {
+            "vocab_size": 248320, "hidden_size": 4096, "intermediate_size": 12288, "num_hidden_layers": 32,
+            "num_attention_heads": 16, "num_key_value_heads": 4, "head_dim": 256,
+            "layer_types": (["linear_attention"] * 3 + ["full_attention"]) * 8,
+            "linear_num_key_heads": 16, "linear_num_value_heads": 32, "linear_key_head_dim": 128,
+            "linear_value_head_dim": 128, "linear_conv_kernel_dim": 4, "mtp_num_hidden_layers": 1,
+            "attn_output_gate": True, "pad_token_id": 0, "eos_token_id": 3,
+            "rope_parameters": {"rope_type": "default", "rope_theta": 10000.0, "partial_rotary_factor": 0.25,
+                                "mrope_section": [0, 0, 1], "mrope_interleaved": True},
+        },
+        "vision_config": {
+            "depth": 27, "hidden_size": 1152, "intermediate_size": 4304, "num_heads": 16, "out_hidden_size": 4096,
+            "patch_size": 16, "temporal_patch_size": 2, "spatial_merge_size": 2, "num_position_embeddings": 2304,
+            "deepstack_visual_indexes": [],
+        },
+        "image_token_id": 60, "video_token_id": 61, "vision_start_token_id": 62, "vision_end_token_id": 63,
+        "loop_settings": {"counts": [2], "end": 28, "eval_count": 2, "start": 4},
+        "mhc": {"end": 28, "fixed_identity": False, "iterations": 20, "pre_scale": 1.0, "start": 4, "streams": 2},
+    }}},
+}
+
+# Model types that cannot be built from any config the repository carries.
+UNBUILDABLE: dict[str, str] = {
+    "dbrx": "registry sentinel: original DBRX has no module_tree; only defused dbrx_converted checkpoints quantize",
+    "deepseek_v41": "DeepSeekV41FlashQModel needs a text_config checkpoint (none vendored) and rejects METHOD.AWQ",
+}
+
+
+def _variants_for(model_type: str) -> dict[str, dict]:
+    variants = dict(CONFIG_VARIANTS.get(model_type, {}))
+    if model_type in UNBUILDABLE:
+        return {}
+    variants.setdefault("default", {})
+    return dict(sorted(variants.items(), key=lambda item: (item[0] != "default", item[0])))
+
+
+def _payload(model_type: str, spec: dict) -> dict:
+    payload: dict = {}
+    fixture = spec.get("fixture")
+    if fixture:
+        payload = json.loads((TESTS_DIR / fixture).read_text(encoding="utf-8"))
+        for key in spec.get("key", ()):
+            payload = payload[key]
+        payload = dict(payload)
+    payload.update(spec.get("overrides", {}))
+    payload.setdefault("model_type", model_type)
+    return payload
+
+
+def build_wrapper(model_type: str, spec: dict):
+    """Build ``model_type`` on meta and return ``(wrapper, model)``."""
+
+    import torch
+    from torch import nn
+
+    from gptqmodel.models.auto import MODEL_MAP
+    from gptqmodel.models.loader import _call_before_model_load, _convert_model_with_defuser
+    from gptqmodel.models.module_plan import ModulePlan
+    from gptqmodel.quantization.config import METHOD
+    from gptqmodel.utils.hf import build_shell_model
+
+    definition = MODEL_MAP[model_type]
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, "config.json").write_text(json.dumps(_payload(model_type, spec)), encoding="utf-8")
+        config = definition.loader.load_config(tmp)
+        _call_before_model_load(definition, model_local_path=tmp, load_quantized_model=False)
+    model = build_shell_model(definition.loader, config=config, device_map=None, _fast_init=True)
+    _convert_model_with_defuser(definition, model, cleanup_original=False)
+    tree = definition._resolve_effective_module_tree(model, SimpleNamespace(method=METHOD.AWQ))
+    wrapper = definition.__new__(definition)
+    nn.Module.__init__(wrapper)
+    wrapper.__dict__["model"] = model
+    wrapper.__dict__["effective_module_tree"] = tree
+    wrapper.__dict__["module_tree"] = tree
+    wrapper.__dict__["_module_plan"] = ModulePlan.from_tree(tree)
+    wrapper.__dict__["quantize_config"] = SimpleNamespace(method=METHOD.AWQ, device=torch.device("cpu"))
+    wrapper.__dict__["model_local_path"] = None
+    # No processor/tokenizer is loaded: the inventory only needs the decoder.
+    wrapper.__dict__["require_load_processor"] = False
+    wrapper.__dict__["model"] = wrapper.after_model_load(model, load_quantized_model=False)
+    return wrapper, wrapper.model
+
+
+def decoder_layers(wrapper, model):
+    """Yield ``(layers_path, index, layer)`` for every decoder layer AWQ visits."""
+
+    from gptqmodel.utils.model import get_layers_with_prefixes
+
+    layers, names = get_layers_with_prefixes(model, wrapper.extract_layers_node())
+    for layer, name in zip(layers, names):
+        path, _, index = name.rpartition(".")
+        yield path, int(index), layer
+
+
+def _in_features(module):
+    weight = getattr(module, "weight", None)
+    if weight is None or getattr(weight, "ndim", 0) != 2:
+        return None
+    return int(weight.shape[0] if type(module).__name__ == "Conv1D" else weight.shape[1])
+
+
+def quantized_paths(plan, layer):
+    """Concrete layer-relative paths of every declared quantized 2-D module."""
+
+    paths = []
+    modules = dict(layer.named_modules())
+    for spec in plan.specs:
+        if not spec.quantize:
+            continue
+        if spec.is_expert_placeholder:
+            pattern = spec.pattern
+            candidates = [name for name in modules if pattern.match(name)]
+        else:
+            candidates = [spec.template] if spec.template in modules else []
+        for name in candidates:
+            if _in_features(modules[name]) is not None and name not in paths:
+                paths.append(name)
+    return paths
+
+
+def synthesize_features(wrapper, model, layers_path, index, layer):
+    """Meta ``input_feat`` shaped like ``AWQProcessor._layer_input_features``.
+
+    Every quantized 2-D module the looper would register gets ``[4, in]``.
+    A layer-level MoE root that ``preprocess`` seeds gets ``[4, hidden]`` when
+    the layer owns routed experts (``stage_subset`` registers the root capture
+    hook) and an empty tensor otherwise (#4903).
+    """
+
+    import torch
+
+    plan = wrapper.module_plan()
+    modules = dict(layer.named_modules())
+    qcfg = wrapper.quantize_config
+    features = {}
+    for name in quantized_paths(plan, layer):
+        full_name = f"{layers_path}.{index}.{name}"
+        if not wrapper.should_quantize_module(model, full_name, modules[name], qcfg):
+            continue
+        features[name] = torch.empty(4, _in_features(modules[name]), device="meta")
+    seeded = {name.split(".", 1)[0] for name in features}
+    for spec in plan.moe_roots():
+        root = spec.template
+        if root not in seeded or root not in modules:
+            continue
+        policy = wrapper.awq_input_feature_aggregation(root)
+        if not policy or not policy.get("capture_root", False):
+            continue
+        owned = [name for name in features if name.startswith(f"{root}.")]
+        if any(plan.is_expert(name) for name in owned):
+            width = next(_in_features(modules[name]) for name in owned)
+            features[root] = torch.empty(4, width, device="meta")
+        else:
+            features[root] = torch.empty(0)
+    return features
+
+
+def _name(layer, module):
+    from gptqmodel.quantization.awq.utils.module import get_op_name
+
+    if module is None:
+        return None
+    if module is layer:
+        return ""
+    try:
+        return get_op_name(layer, module)
+    except ValueError:
+        return f"<foreign {type(module).__name__}>"
+
+
+def _outcome(layer, node, input_feat):
+    """Structural outcome of one group, in ``_quantize_layer`` order."""
+
+    from torch import nn
+
+    from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
+    from gptqmodel.quantization.awq.quantize.scale import is_foldable_source
+
+    layers = list(node.get("layers") or [])
+    prev_op = node.get("prev_op")
+    first = layers[0] if layers else None
+    if (
+        isinstance(prev_op, nn.Linear)
+        and isinstance(first, nn.Linear)
+        and prev_op is not first
+        and prev_op.weight.shape[0] != first.weight.shape[1]
+    ):
+        return "drop:width"
+    search = node.get("_awq_search_layers")
+    search_names = [_name(layer, member) for member in (search if search is not None else layers)]
+    if any(name not in input_feat for name in search_names):
+        return "drop:missing-feature"
+    searched = list(search) if search is not None else layers
+    module2inspect = node.get("module2inspect")
+    if module2inspect is None:
+        if len(searched) != 1:
+            return "raise:assert"
+        module2inspect = searched[0]
+    try:
+        AWQProcessor._validate_scale_group(
+            layer,
+            prev_op,
+            searched,
+            node.get("inp"),
+            module2inspect,
+            node.get("_scale_consumers"),
+            extra_layers=layers,
+            allow_outside_fold=bool(node.get("_awq_allow_outside_fold", False)),
+        )
+    except _AWQScaleGroupError as exc:
+        return f"fallback:{exc}"
+    if not is_foldable_source(prev_op):
+        return "applyskip"
+    return "ok"
+
+
+def layer_plan(wrapper, layer, input_feat):
+    """Normalized current fold plan of one decoder layer."""
+
+    from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
+
+    try:
+        nodes = wrapper.awq_get_modules_for_scaling(layer, input_feat, {})
+    except Exception as exc:  # noqa: BLE001 - the inventory records the abort
+        return {"raise": f"{type(exc).__name__}: {exc}"[:240], "groups": []}
+    groups = []
+    for node in nodes:
+        search = node.get("_awq_search_layers")
+        group = {
+            "source": _name(layer, node.get("prev_op")),
+            "targets": [_name(layer, member) for member in node.get("layers") or []],
+        }
+        if node.get("_scale_consumers"):
+            group["consumers"] = list(node["_scale_consumers"])
+        group["boundary"] = _name(layer, node.get("module2inspect"))
+        group["feature"] = node.get("_input_feature_name")
+        if search is not None:
+            group["search"] = [_name(layer, member) for member in search]
+        if node.get("_awq_allow_outside_fold"):
+            group["span_roots"] = True
+        groups.append(group)
+    plan = {"groups": groups}
+    try:
+        AWQProcessor._validate_scale_group_conflicts(layer, nodes)
+    except _AWQScaleGroupError as exc:
+        plan["raise"] = f"_AWQScaleGroupError: {exc}"
+        return plan
+    for group, node in zip(groups, nodes):
+        group["status"] = _outcome(layer, node, input_feat)
+    return plan
+
+
+# ---------------------------------------------------------------------------
+# Compaction: routed experts are written once as `#` rows with an index range.
+
+def _expert_template(value, containers):
+    """Return ``(template, index)`` when ``value`` names one routed expert."""
+
+    if not isinstance(value, str):
+        return None
+    for container in containers:
+        prefix = f"{container}."
+        if value.startswith(prefix):
+            head, _, tail = value[len(prefix):].partition(".")
+            if head.isdigit():
+                return f"{prefix}#" + (f".{tail}" if tail else ""), int(head)
+    return None
+
+
+def _template_of(item, containers):
+    """Replace one shared expert index in a string or group; ``None`` if absent/mixed."""
+
+    if isinstance(item, str):
+        return _expert_template(item, containers)
+    if isinstance(item, dict):
+        index = None
+        templated = {}
+        for key, value in item.items():
+            values = value if isinstance(value, list) else [value]
+            out = []
+            for entry in values:
+                hit = _expert_template(entry, containers)
+                if hit is None:
+                    out.append(entry)
+                    continue
+                if index is not None and hit[1] != index:
+                    return None
+                index = hit[1]
+                out.append(hit[0])
+            templated[key] = out if isinstance(value, list) else out[0]
+        if index is None:
+            return None
+        return templated, index
+    return None
+
+
+def compact(items, containers):
+    """Collapse runs ``T1(i)..Tk(i)`` for consecutive ``i`` into ``{"#": [a, b], "each": [...]}``."""
+
+    out = []
+    position = 0
+    while position < len(items):
+        first = _template_of(items[position], containers)
+        if first is None:
+            item = items[position]
+            out.append(compact_group(item, containers) if isinstance(item, dict) else item)
+            position += 1
+            continue
+        start = first[1]
+        period = []
+        cursor = position
+        while cursor < len(items):
+            hit = _template_of(items[cursor], containers)
+            if hit is None or hit[1] != start:
+                break
+            period.append(hit[0])
+            cursor += 1
+        rounds = 1
+        while True:
+            chunk = items[cursor:cursor + len(period)]
+            hits = [_template_of(entry, containers) for entry in chunk]
+            if len(chunk) != len(period) or any(
+                hit is None or hit[1] != start + rounds or hit[0] != template
+                for hit, template in zip(hits, period)
+            ):
+                break
+            cursor += len(period)
+            rounds += 1
+        period = [compact_group(entry, containers) if isinstance(entry, dict) else entry for entry in period]
+        out.append({"#": [start, start + rounds - 1], "each": period})
+        position = cursor
+    return out
+
+
+def expand(items):
+    """Inverse of ``compact``: concrete strings and groups in order."""
+
+    out = []
+    for item in items:
+        if isinstance(item, dict) and "#" in item:
+            start, stop = item["#"]
+            for index in range(start, stop + 1):
+                for entry in item["each"]:
+                    out.append(_substitute(entry, index))
+        elif isinstance(item, dict):
+            out.append({key: expand(value) if key in _LIST_KEYS else value for key, value in item.items()})
+        else:
+            out.append(item)
+    return out
+
+
+def _substitute(entry, index):
+    if isinstance(entry, str):
+        return entry.replace(".#", f".{index}", 1)
+    return {
+        key: expand([_substitute(value, index) for value in values])
+        if key in _LIST_KEYS
+        else (_substitute(values, index) if isinstance(values, str) else values)
+        for key, values in entry.items()
+    }
+
+
+_LIST_KEYS = ("targets", "consumers", "search")
+
+
+def compact_group(group, containers):
+    return {
+        key: compact(value, containers) if key in ("targets", "consumers", "search") else value
+        for key, value in group.items()
+    }
+
+
+def _ranges(indices):
+    spans = []
+    for index in indices:
+        if spans and spans[-1][1] == index - 1:
+            spans[-1][1] = index
+        else:
+            spans.append([index, index])
+    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in spans)
+
+
+def variant_inventory(model_type: str, spec: dict):
+    """Fold plan of every distinct decoder layer variant of one config variant."""
+
+    wrapper, model = build_wrapper(model_type, spec)
+    plan = wrapper.module_plan()
+    containers = sorted(
+        {container.split(".#")[0] for container in plan.expert_containers()},
+        key=len,
+        reverse=True,
+    )
+    by_path: dict[str, list] = {}
+    for layers_path, index, layer in decoder_layers(wrapper, model):
+        full_name = f"{layers_path}.{index}"
+        if not wrapper.should_quantize_layer(layer, full_name, index, wrapper.quantize_config):
+            entry = {"skip": "should_quantize_layer"}
+        else:
+            input_feat = synthesize_features(wrapper, model, layers_path, index, layer)
+            entry = layer_plan(wrapper, layer, input_feat)
+            entry["groups"] = compact(entry["groups"], containers)
+        rows = by_path.setdefault(layers_path, [])
+        for row in rows:
+            if row["plan"] == entry:
+                row["indices"].append(index)
+                break
+        else:
+            rows.append({"indices": [index], "plan": entry})
+    return {
+        path: [{"layers": _ranges(row["indices"]), **row["plan"]} for row in rows]
+        for path, rows in by_path.items()
+    }
+
+
+@contextlib.contextmanager
+def _quiet():
+    logging.disable(logging.CRITICAL)
+    sink = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+            yield
+    finally:
+        logging.disable(logging.NOTSET)
+
+
+def model_inventory(model_type: str):
+    """``{variant: {"spec": ..., "layers": {...}} | {"error": ...}}`` for one type."""
+
+    result = {}
+    for variant, spec in _variants_for(model_type).items():
+        entry = {"spec": spec} if spec else {}
+        try:
+            entry["layers"] = variant_inventory(model_type, spec)
+        except Exception as exc:  # noqa: BLE001 - recorded as an uncovered variant
+            entry["error"] = f"{type(exc).__name__}: {exc}"[:240]
+        result[variant] = entry
+    return result
+
+
+_MARKER = "@@awq-fold-inventory@@"
+
+
+def _one(model_type: str):
+    """Child-process entry: print one type's inventory as JSON on stdout."""
+
+    import warnings
+
+    warnings.filterwarnings("ignore")
+    with _quiet():
+        inventory = model_inventory(model_type)
+    sys.stdout.write("\n" + _MARKER + json.dumps(inventory) + "\n")
+
+
+def generate(types, workers: int):
+    """Run every type in its own interpreter: definitions patch module globals."""
+
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+
+    def run(model_type):
+        started = time.time()
+        proc = subprocess.run(
+            [sys.executable, "-P", __file__, "--one", model_type],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "HF_HUB_OFFLINE": "1", "CUDA_VISIBLE_DEVICES": ""},
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"{model_type}: inventory worker failed\n{proc.stderr[-2000:]}")
+        payload = next(line for line in proc.stdout.splitlines() if line.startswith(_MARKER))
+        return model_type, json.loads(payload[len(_MARKER):]), time.time() - started
+
+    out = {}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for model_type, inventory, seconds in pool.map(run, types):
+            out[model_type] = inventory
+            errors = [v for v, entry in inventory.items() if "error" in entry]
+            print(f"{model_type:28s} {seconds:6.1f}s variants={len(inventory)} errors={errors}", file=sys.stderr)
+    return out
+
+
+def dumps(inventory) -> str:
+    """Deterministic JSON with one layer variant per line."""
+
+    lines = ["{"]
+    types = sorted(inventory)
+    for t_index, model_type in enumerate(types):
+        lines.append(f"  {json.dumps(model_type)}: {{")
+        variants = inventory[model_type]
+        for v_index, (variant, entry) in enumerate(variants.items()):
+            lines.append(f"    {json.dumps(variant)}: {{")
+            parts = []
+            if "spec" in entry:
+                parts.append(f"      \"spec\": {json.dumps(entry['spec'], sort_keys=True)}")
+            if "error" in entry:
+                parts.append(f"      \"error\": {json.dumps(entry['error'])}")
+            if "layers" in entry:
+                body = []
+                for path, rows in entry["layers"].items():
+                    rendered = ",\n".join(f"        {json.dumps(row)}" for row in rows)
+                    body.append(f"        {json.dumps(path)}: [\n{rendered}\n        ]")
+                parts.append("      \"layers\": {\n" + ",\n".join(body) + "\n      }")
+            lines.append(",\n".join(parts))
+            lines.append("    }" + ("," if v_index < len(variants) - 1 else ""))
+        lines.append("  }" + ("," if t_index < len(types) - 1 else ""))
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--write", action="store_true", help="regenerate the committed fixture")
+    mode.add_argument("--check", action="store_true", help="compare a fresh run with the fixture")
+    mode.add_argument("--one", metavar="MODEL_TYPE", help=argparse.SUPPRESS)
+    parser.add_argument("--types", default="", help="comma-separated model types (default: all)")
+    parser.add_argument("--workers", type=int, default=min(32, os.cpu_count() or 1))
+    args = parser.parse_args(argv)
+
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    if args.one:
+        _one(args.one)
+        return 0
+    from gptqmodel.models.auto import MODEL_MAP
+
+    types = [t for t in args.types.split(",") if t] or sorted(MODEL_MAP)
+    fresh = generate(types, args.workers)
+    committed = json.loads(FIXTURE.read_text(encoding="utf-8")) if FIXTURE.exists() else {}
+    if args.write:
+        merged = {**committed, **json.loads(dumps(fresh))} if args.types else json.loads(dumps(fresh))
+        merged = {key: merged[key] for key in sorted(merged) if key in MODEL_MAP}
+        FIXTURE.write_text(dumps(merged), encoding="utf-8")
+        print(f"wrote {FIXTURE} ({len(merged)} model types)", file=sys.stderr)
+        return 0
+    changed = [t for t in types if json.loads(dumps({t: fresh[t]}))[t] != committed.get(t)]
+    print("changed:", changed or "none", file=sys.stderr)
+    return 1 if changed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
