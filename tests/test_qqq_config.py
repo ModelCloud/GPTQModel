@@ -108,6 +108,58 @@ def test_qqq_config_rejects_activation_order():
         )
 
 
+def test_qqq_per_channel_config_normalizes_activation_order():
+    """v7.6.0 wrote ``desc_act=True`` for per-channel QQQ checkpoints (#6179).
+
+    A single group per output channel has no activation permutation to store,
+    so the stale flag is a no-op and must be normalized instead of rejected.
+    """
+
+    config = QQQConfig(
+        bits=4,
+        group_size=-1,
+        desc_act=True,
+        offload_to_disk=False,
+    )
+
+    assert config.desc_act is False
+    assert config.to_dict()["desc_act"] is False
+
+
+def test_qqq_legacy_per_channel_checkpoint_config_loads():
+    """The exact v7.6.0 payload must load through the checkpoint parser."""
+
+    config = QuantizeConfig.from_quant_config(
+        {
+            "bits": 4,
+            "group_size": -1,
+            "desc_act": True,
+            "sym": True,
+            "quant_method": "qqq",
+            "format": "qqq",
+        }
+    )
+
+    assert isinstance(config, QQQConfig)
+    assert config.desc_act is False
+
+
+def test_qqq_grouped_checkpoint_config_still_rejects_activation_order():
+    """A grouped checkpoint still cannot represent ``desc_act=True``."""
+
+    with pytest.raises(ValueError, match="desc_act=False"):
+        QuantizeConfig.from_quant_config(
+            {
+                "bits": 4,
+                "group_size": 128,
+                "desc_act": True,
+                "sym": True,
+                "quant_method": "qqq",
+                "format": "qqq",
+            }
+        )
+
+
 def test_qqq_config_rejects_dynamic_activation_order():
     with pytest.raises(ValueError, match="model.layers.0.self_attn.q_proj"):
         QQQConfig(
@@ -120,6 +172,32 @@ def test_qqq_config_rejects_dynamic_activation_order():
             },
             offload_to_disk=False,
         )
+
+
+def test_qqq_dynamic_per_channel_activation_order_is_normalized():
+    layer = "model.layers.0.self_attn.q_proj"
+
+    config = QQQConfig(
+        bits=4,
+        group_size=-1,
+        dynamic={layer: {"desc_act": True}},
+        offload_to_disk=False,
+    )
+
+    assert config.dynamic[layer]["desc_act"] is False
+
+
+def test_qqq_dynamic_per_channel_group_override_normalizes_activation_order():
+    layer = "model.layers.0.self_attn.q_proj"
+
+    config = QQQConfig(
+        bits=4,
+        group_size=128,
+        dynamic={layer: {"group_size": -1, "desc_act": True}},
+        offload_to_disk=False,
+    )
+
+    assert config.dynamic[layer]["desc_act"] is False
 
 
 def test_qqq_kernels_declare_no_activation_order_support():
@@ -139,6 +217,36 @@ def test_qqq_linear_rejects_activation_order():
             bias=False,
             register_buffers=False,
         )
+
+
+@pytest.mark.parametrize(
+    "kernel_cls",
+    [
+        pytest.param(
+            QQQLinear,
+            id="native_qqq",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(),
+                reason="QQQLinear requires CUDA",
+            ),
+        ),
+        pytest.param(QQQTorchLinear, id="torch_qqq"),
+    ],
+)
+def test_qqq_linear_per_channel_normalizes_activation_order(kernel_cls):
+    module = kernel_cls(
+        bits=4,
+        group_size=-1,
+        desc_act=True,
+        sym=True,
+        in_features=128,
+        out_features=128,
+        bias=False,
+        register_buffers=False,
+    )
+
+    assert module.desc_act is False
+    assert module.requested_group_size == -1
 
 
 def test_qqq_quantize_rejects_activation_order_before_hessian_work():

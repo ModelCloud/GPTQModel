@@ -277,7 +277,12 @@ class QQQLinear(GroupedQuantLinear):
         # self.original_out_features = out_features
 
         if desc_act:
-            raise ValueError("QQQ does not support activation ordering (`desc_act=True`).")
+            if group_size == -1:
+                # A single group per output channel has no activation
+                # permutation; v7.6.0 checkpoints carry the stale flag.
+                desc_act = False
+            else:
+                raise ValueError("QQQ does not support activation ordering (`desc_act=True`).")
 
         super().__init__(
             bits=bits,

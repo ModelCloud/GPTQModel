@@ -9464,13 +9464,36 @@ class QQQConfig(GPTQConfig):
         super().__post_init__()
 
         if self.desc_act:
-            raise ValueError(
-                "QQQConfig: `desc_act=True` is not supported by the QQQ runtime; "
-                "use `desc_act=False`."
-            )
+            if self.group_size == -1:
+                # v7.6.0 and earlier defaulted `desc_act` to True and wrote it
+                # even for per-channel checkpoints. One group per output row
+                # has no activation permutation to store, so the stale flag is
+                # a no-op and must not reject a checkpoint those releases
+                # wrote (#6179).
+                log.info(
+                    "QQQConfig: `desc_act=True` has no effect with `group_size=-1`; "
+                    "normalizing it to False."
+                )
+                self.desc_act = False
+            else:
+                raise ValueError(
+                    "QQQConfig: `desc_act=True` is not supported by the QQQ runtime; "
+                    "use `desc_act=False`."
+                )
 
         for layer, override in (self.dynamic or {}).items():
-            if isinstance(override, dict) and bool(override.get("desc_act")):
+            if not isinstance(override, dict) or not bool(override.get("desc_act")):
+                continue
+            layer_group_size = override.get("group_size", self.group_size)
+            if layer_group_size is None:
+                layer_group_size = self.group_size
+            if int(layer_group_size) == -1:
+                log.info(
+                    f"QQQConfig: `desc_act=True` has no effect with `group_size=-1`; "
+                    f"normalizing layer `{layer}` to `desc_act=False`."
+                )
+                override["desc_act"] = False
+            else:
                 raise ValueError(
                     f"QQQConfig: `desc_act=True` is not supported by the QQQ runtime; "
                     f"layer `{layer}` must use `desc_act=False`."
