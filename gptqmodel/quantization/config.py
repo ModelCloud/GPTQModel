@@ -10732,6 +10732,19 @@ class EXL3Config(PreProcessorConfig):
         metadata={"help": "Positive regex allowlist of module names eligible for EXL3 quantization."},
     )
 
+    # EXL3 has no per-group size, activation reordering, symmetric toggle or
+    # MSE search. The implicit `lm_head` rule injected by ModuleLooper carries
+    # the GPTQ defaults; keep only the EXL3 bits/head_bits semantics and drop
+    # the rest before validation and serialization (#6216).
+    _UNUSED_DYNAMIC_KEYS: ClassVar[Tuple[str, ...]] = ("group_size", "sym", "desc_act", "mse")
+
+    @classmethod
+    def _drop_unused_dynamic_keys(cls, layer_dict: Any) -> None:
+        if not isinstance(layer_dict, Mapping):
+            return
+        for key in cls._UNUSED_DYNAMIC_KEYS:
+            layer_dict.pop(key, None)
+
     @property
     def runtime_bits(self) -> int | float:
         return self.bits
@@ -10762,6 +10775,7 @@ class EXL3Config(PreProcessorConfig):
         valid_bit_widths: List[int],
         checkpoint_format: FORMAT,
     ) -> None:
+        self._drop_unused_dynamic_keys(layer_dict)
         _validate_dynamic_numeric_overrides(self, layer_name, layer_dict)
         del valid_bit_widths, checkpoint_format
         codebook = str(layer_dict.get("codebook") or self.codebook).strip().lower()
@@ -10778,8 +10792,6 @@ class EXL3Config(PreProcessorConfig):
                     if value is None
                     else _normalize_exl3_bits(value, codebook=codebook, field=f"dynamic['{layer_name}'].head_bits")
                 )
-            elif key == "group_size" and value not in (-1, None):
-                raise ValueError("EXL3Config: `group_size` is not used; keep it at `-1`.")
 
     def __post_init__(self):
         self._normalize_preprocessor_state()
@@ -10821,6 +10833,7 @@ class EXL3Config(PreProcessorConfig):
                 **{k: v for k, v in self.dynamic.items() if not k.startswith('-')},
             }
             for layer, layer_dict in self.dynamic.items():
+                self._drop_unused_dynamic_keys(layer_dict)
                 _validate_dynamic_layer_keys(self, layer, layer_dict)
                 _validate_dynamic_smoothers(self, layer, layer_dict)
                 _validate_dynamic_applied_options(self, layer, layer_dict)
@@ -10842,6 +10855,11 @@ class EXL3Config(PreProcessorConfig):
             ):
                 head_codebook = None
             self.head_bits = _normalize_exl3_bits(self.head_bits, codebook=head_codebook, field="head_bits")
+            # `head_bits` is EXL3's request to quantize the output head
+            # (matching exllamav3). The looper visits the head only when
+            # `lm_head` is true, so leaving the default False would log and
+            # persist a head rate that never changed a weight (#6224).
+            self.lm_head = True
 
         if self.out_scales is not None:
             normalized_out_scales = str(self.out_scales).strip().lower()
@@ -10943,6 +10961,13 @@ class EXL3Config(PreProcessorConfig):
         removing those execution-only values from the saved artifact.
         """
 
+        # ModuleLooper injects the GPTQ-style implicit `lm_head` rule after
+        # construction. Strip the EXL3-unused keys here as well so the saved
+        # config can be loaded and re-saved (#6216).
+        if self.dynamic is not None:
+            for rule in self.dynamic.values():
+                self._drop_unused_dynamic_keys(rule)
+
         out = super().to_dict()
         meta_payload = out.get(META_FIELD)
         if isinstance(meta_payload, dict):
@@ -10976,12 +11001,18 @@ class EXL3Config(PreProcessorConfig):
         )
 
     def calculate_bits_per_weight(self):
-        head_bits = self.head_bits if self.head_bits is not None else self.bits
+        if not self.lm_head or self.head_bits is None:
+            log.info(
+                "Estimated Quantization BPW (bits per weight): %s bpw, based on [bits: %s]",
+                self.bits,
+                self.bits,
+            )
+            return
         log.info(
             "Estimated Quantization BPW (bits per weight): %s bpw, based on [bits: %s, head_bits: %s]",
             self.bits,
             self.bits,
-            head_bits,
+            self.head_bits,
         )
 
 @dataclass
