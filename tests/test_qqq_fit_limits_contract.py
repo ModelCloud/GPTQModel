@@ -15,9 +15,15 @@ import pytest
 import torch
 import torch.nn as nn
 
-from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.quantization.config import (
+    Fallback,
+    FallbackStrategy,
+    QQQConfig,
+    QuantizeConfig,
+    SmoothRowCol,
+)
 from gptqmodel.quantization.qqq import QQQ, Quantizer
-from gptqmodel.quantization.quantizer import FitLimits
+from gptqmodel.quantization.quantizer import SCALE_STORAGE_FLOOR, FitLimits
 
 
 WIDTH = 32
@@ -149,4 +155,46 @@ def test_a_subnormal_scale_is_floored_to_the_storage_floor():
     assert torch.isfinite(grid.scale).all()
     assert (grid.scale >= limits.scale_floor).all()
     assert (grid.scale > 0).all()
+
+def test_the_smoothed_rtn_fallback_uses_lane_aligned_limits():
+    """The fallback's per-row factor must floor the restored scale, not broadcast."""
+
+    torch.manual_seed(4468)
+    layer = nn.Linear(WIDTH, 8, bias=False, dtype=torch.float32)
+    with torch.no_grad():
+        layer.weight.fill_(1e-8)
+    qcfg = QQQConfig(
+        bits=4,
+        group_size=WIDTH,
+        fallback=Fallback(strategy=FallbackStrategy.RTN, smooth=SmoothRowCol(axis="row")),
+    )
+    task = QQQ(layer, qcfg)
+    task.quantizer.configure(4, perchannel=True, sym=True, groupsize=WIDTH)
+    assert task.nsamples == 0
+
+    quantized, scale, zero, *_rest = task.quantize(blocksize=WIDTH)
+
+    assert torch.isfinite(quantized).all()
+    assert torch.isfinite(scale).all()
+    assert scale.min().item() >= SCALE_STORAGE_FLOOR
+
+
+def test_the_int8_channel_scale_is_bounded():
+    layer = nn.Linear(WIDTH, WIDTH, bias=False, dtype=torch.float16)
+    with torch.no_grad():
+        layer.weight.copy_(_symmetric_weight(61440.0, torch.float16))
+    task = QQQ(layer, QuantizeConfig(bits=4, group_size=16, sym=True, desc_act=False))
+    task.quantizer.configure(4, perchannel=True, sym=True, groupsize=16)
+    task.H = torch.eye(WIDTH, dtype=torch.float32)
+    task._materialized_samples = WIDTH
+    task.nsamples = WIDTH
+
+    result = task.quantize(blocksize=WIDTH)
+    scale_extra = result[7]
+    quantized = result[0]
+
+    assert torch.isfinite(quantized).all()
+    assert scale_extra is not None
+    assert torch.isfinite(scale_extra).all()
+    assert (scale_extra > 0).all()
 
