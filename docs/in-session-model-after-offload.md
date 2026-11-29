@@ -36,6 +36,38 @@ finished layer. `move_module_to_cpu_pinned` leaves meta placeholders alone, so
 the disk-offloaded packed modules are untouched while the layer norms move to
 CPU with the rest of the model.
 
+## Requantize restores the loaded placement
+
+`requantize(embed_quant_config=...)` is not a fresh quantize: its decoder
+layers were loaded from a checkpoint, and the loop only replays them before
+`_rehome_requantized_endpoints` restores their original placement. The
+post-quantize CPU state is therefore transient and must not choose the
+in-session kernel. `_requantize_embeddings` records the placement first and
+resolves the kernel for that final device before the replay (#6197).
+
+```mermaid
+flowchart TD
+    A["requantize(embed_quant_config=...)"] --> B["snapshot module placement"]
+    B --> C["_requantize_final_device<br/>first loaded quant-linear device"]
+    C --> D{"loaded kernels support the final device?"}
+    D -- "yes" --> E["keep the loaded kernel"]
+    D -- "no: checkpoint layout" --> F["select_in_session_quant_linear(qcfg, final_device)<br/>switch before the replay"]
+    D -- "no: kernel-private layout" --> X["RuntimeError before the replay<br/>reload guidance"]
+    E --> G["quantize(): replay and pack endpoints"]
+    F --> G
+    G --> H["rehome uses the recorded final device<br/>not the loop's CPU probe"]
+    H --> I["_rehome_requantized_endpoints restores placement"]
+    I --> J["in-session forward"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class X failure;
+```
+
+| Situation | Before | After |
+| --- | --- | --- |
+| CUDA AWQ load (`AwqMarlinLinear`), `requantize(OUTPUT)` | The loop left layers on CPU, the post-loop probe required CPU support, and the run raised after the full replay | The recorded CUDA placement is used; the loaded Marlin layers keep their kernel and are restored to CUDA |
+| CPU load with a checkpoint-layout CUDA-only AWQ kernel | Same post-loop failure | The kernel switches to the portable reader before the replay |
+| CPU load with a repacked Marlin/Machete/Swordfish/ExLlamaV2 kernel | Reinterpreted as the portable kernel (wrong layout) or failed late | Refused before the replay; reload the checkpoint on a device the kernel supports |
+
 ## Before and after
 
 | Mechanism | Before | After |
@@ -195,4 +227,5 @@ flowchart TD
 [#4572]: https://github.com/ModelCloud/GPTQModel/issues/4572
 [#4562]: https://github.com/ModelCloud/GPTQModel/issues/4562
 [#6170]: https://github.com/ModelCloud/GPTQModel/issues/6170
+[#6197]: https://github.com/ModelCloud/GPTQModel/issues/6197
 [#4597]: https://github.com/ModelCloud/GPTQModel/issues/4597
