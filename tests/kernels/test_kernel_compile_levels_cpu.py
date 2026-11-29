@@ -48,6 +48,7 @@ from gptqmodel.nn_modules.qlinear.torch_int8 import TorchInt8Linear
 from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
 from gptqmodel.nn_modules.qlinear.vptq_torch import VPTQLinear
 from gptqmodel.quantization import FORMAT
+from tests.fp8_test_utils import pack_fp8_module
 from tests.kernels.compile_probe import probe
 
 
@@ -229,6 +230,23 @@ def _pack_original(klass, *, group_size: int = -1, bits: int = 4, none_scales: b
     return module.eval()
 
 
+def _pack_fp8():
+    module = TorchFP8Linear(
+        bits=8,
+        group_size=-1,
+        sym=True,
+        desc_act=False,
+        in_features=IN_FEATURES,
+        out_features=OUT_FEATURES,
+        bias=False,
+        register_buffers=True,
+        format="float8_e4m3fn",
+        weight_scale_method="row",
+    )
+    pack_fp8_module(module, _dense())
+    return module.eval()
+
+
 def _pack_ttbfp():
     from gptqmodel.utils.backend import BACKEND
 
@@ -308,7 +326,7 @@ CASES = [
     Case(AwqGEMVFastTorchLinear, lambda: _pack_awq(AwqGEMVFastTorchLinear, bias=True)),
     Case(GGUFTorchLinear, _pack_gguf),
     Case(TTBlockfloatLinear, _pack_ttbfp),
-    Case(TorchFP8Linear, lambda: _pack_original(TorchFP8Linear, bits=8, none_scales=True)),
+    Case(TorchFP8Linear, _pack_fp8),
     Case(
         BitsAndBytesLinear,
         lambda: _pack_original(BitsAndBytesLinear, group_size=GROUP_SIZE, none_scales=True),
