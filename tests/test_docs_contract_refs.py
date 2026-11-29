@@ -684,3 +684,23 @@ def test_models_base_citations_use_the_symbol_form():
         "cite `gptqmodel/models/base.py` by symbol, not line number: "
         f"{line_citations}"
     )
+
+
+def test_gptq_citations_use_the_symbol_form():
+    """Every guarded ``quantization/gptq.py`` citation must name its symbol.
+
+    ``gptq.py`` keeps growing, and ``hessian_inverse`` moved from line 2121
+    within a day of the #5325 triage (#5294), so a ``gptq.py:N`` citation
+    drifts within a couple of merges and turns ``main`` red. The symbol form
+    resolves against the definition instead of an offset.
+    """
+
+    line_citations = [
+        (doc, symbol, cited)
+        for doc, source, symbol, cited in CONTRACT_REFS
+        if source == "gptqmodel/quantization/gptq.py" and isinstance(cited, int)
+    ]
+    assert not line_citations, (
+        "cite `gptqmodel/quantization/gptq.py` by symbol, not line number: "
+        f"{line_citations}"
+    )
