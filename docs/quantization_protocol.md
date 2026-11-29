@@ -544,9 +544,13 @@ sequenceDiagram
   `1e-3 + 8 * eps(dtype) * max|logits|`. A bf16 fold may exceed that bound when
   the drift is still noise-shaped (argmax agreement `>= 0.9`, relative RMS diff
   `<= 5%`, max diff `<= 25%` of `max|logits|`), because bf16 rounding of the
-  rescaled tensors accumulates on real checkpoints. Anything larger - a
-  functional residual, a fused expert parameter, a consumer the resolver cannot
-  see - rolls the fold back and raises.
+  rescaled tensors accumulates on real checkpoints. fp16 takes the same path
+  with tighter bounds (agreement `>= 0.9`, RMS `<= 1.5%`, max `<= 8%`): the
+  measured correct drift is at most 2.9% max / 0.37% RMS (Llama-3.1-8B `q`),
+  while a 10% dense functional-residual leak is 10.2% max / 2.75% RMS. fp32
+  folds stay on the strict bound (measured 4e-6 of `max|logits|`). Anything
+  larger - a functional residual, a fused expert parameter, a consumer the
+  resolver cannot see - rolls the fold back and raises.
 
 A broad match such as `match="*"` also matches containers (`ModuleList`,
 `Qwen2DecoderLayer`, ...). Those are skipped and recorded in

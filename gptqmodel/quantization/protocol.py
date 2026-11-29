@@ -420,8 +420,8 @@ _SMOOTHQUANT_DEFAULT_ALPHA = 0.5
 # output by a few eps; a missed consumer moves it by a fraction of the norm
 # output, which is far larger. Measured on Qwen2.5-0.5B (q/k/v, alpha=0.5):
 # fp32 4.4e-5, fp16 8.6e-2 absolute, i.e. 2e-6 and 3.9e-3 of max|logits|.
-# The same bound holds for fp16 and fp32 on the 1.5B checkpoint, so those
-# dtypes keep it.
+# fp32 stays below it on every checkpoint; fp16 does on 0.5B/1.5B but not on
+# 7B/8B, so fp16 has its own noise-shaped window below.
 _FOLD_EPS_MULTIPLIER = 8.0
 _FOLD_ATOL = 1e-3
 
@@ -437,10 +437,27 @@ _FOLD_ATOL = 1e-3
 # 0.017, and a 30% functional-residual leak is 9.8% max / 12.8% rms at 0.938.
 # So a bf16 fold may exceed the absolute bound only when it still looks like
 # rounding noise: high argmax agreement, small relative RMS, and a max diff that
-# is not an isolated outlier. fp16/fp32 stay on the strict absolute bound.
+# is not an isolated outlier. fp32 stays on the strict absolute bound.
 _FOLD_BF16_RMS_RATIO = 0.05
 _FOLD_BF16_MAX_RATIO = 0.25
 _FOLD_BF16_ARGMAX_AGREEMENT = 0.9
+
+# fp16 has 8x the mantissa precision of bf16, so it needs a tighter window than
+# the bf16 one above. Measured fp16 folds (wikitext-2, 4x512 tokens, alpha=0.5):
+#   Llama-3.1-8B q      1.6% max / 0.21% rms on RTX 4090, 2.9% / 0.37% on 5090
+#   Qwen2.5-7B   q      1.3% max / 0.21% rms on 4090, 0.7% / 0.22% on 5090
+#   Qwen2.5-1.5B q|gate 0.7% max / 0.19% rms
+#   Qwen2.5-0.5B q|k|v  0.5% max / 0.21% rms
+# The tightest wrong fold measured is a 10% dense functional-residual leak:
+# 10.2% max / 2.75% rms on 1.5B and 50% / 39% on 8B, so fp16 can reject it
+# instead of inheriting the bf16 5% RMS window. 1.5% RMS keeps 4.1x margin above
+# the worst correct fold and 1.8x below that 10% leak; 8% max keeps 2.7x above
+# the correct fold. A 30% leak on 10% of tokens is 7.6% max / 5.4% rms and is
+# rejected by the RMS bound; a 5% dense leak (1.3% rms on 1.5B) is the residual
+# risk, as it is for bf16.
+_FOLD_FP16_RMS_RATIO = 0.015
+_FOLD_FP16_MAX_RATIO = 0.08
+_FOLD_FP16_ARGMAX_AGREEMENT = 0.9
 
 
 def smoothquant(alpha: float = _SMOOTHQUANT_DEFAULT_ALPHA) -> OperationSpec:
@@ -797,20 +814,24 @@ def _assert_fold_preserves_output(
             f"changed the output (max |diff| = {max_diff:.6g}). "
             "The forward pass is not deterministic; run the model in eval() mode."
         )
-    # A bf16 fold is exact up to the storage rounding of the rescaled tensors.
-    # That rounding accumulates across layers and is kernel-dependent, so on
-    # real checkpoints it can exceed 8*eps*max|logits| (11.7% on 7B) without any
-    # missed consumer. Accept it only when the drift is still noise-shaped:
-    # it does not flip predictions, it is small relative to the output as a
-    # whole, and its worst value is not an isolated outlier. fp16/fp32 folds are
-    # far closer to exact, so they keep the strict bound above.
+    # A low-precision fold is exact up to the storage rounding of the rescaled
+    # tensors. That rounding accumulates across layers and is kernel-dependent,
+    # so on real checkpoints it can exceed 8*eps*max|logits| (11.7% on bf16 7B,
+    # 2.9% on fp16 8B) without any missed consumer. Accept it only when the
+    # drift is still noise-shaped: it does not flip predictions, it is small
+    # relative to the output as a whole, and its worst value is not an isolated
+    # outlier. fp16 is 8x more precise than bf16, so it gets a tighter window
+    # (1.5% RMS vs 5%); fp32 folds stay on the strict bound above.
     max_ratio = max_diff / output_max_abs if output_max_abs else math.inf
+    rms_ratio = None
     if dtype == torch.bfloat16 and max_ratio <= _FOLD_BF16_MAX_RATIO:
         rms_ratio = _output_relative_rms_diff(reference, actual)
         if agreement >= _FOLD_BF16_ARGMAX_AGREEMENT and rms_ratio <= _FOLD_BF16_RMS_RATIO:
             return
-    else:
-        rms_ratio = None
+    elif dtype == torch.float16 and max_ratio <= _FOLD_FP16_MAX_RATIO:
+        rms_ratio = _output_relative_rms_diff(reference, actual)
+        if agreement >= _FOLD_FP16_ARGMAX_AGREEMENT and rms_ratio <= _FOLD_FP16_RMS_RATIO:
+            return
     raise ProtocolActionError(
         f"smoothquant rule {_rule_label(rule)} folded {sorted(folds)} but the model output changed: "
         f"max |diff| = {max_diff:.6g} ({max_ratio:.1%} of max|logits|, rounding limit {tolerance:.6g}), "
