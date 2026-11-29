@@ -6259,8 +6259,16 @@ class QuantizeConfigMeta(type):
             # payload keeps its `weight_only` marker and is not read as AWQ.
             kwargs = _lift_serialized_meta_fields(kwargs)
             target_cls = _resolve_quantize_config_class(kwargs)
-            kwargs = _drop_unapplied_smoothers(kwargs, target_cls)
-            kwargs = _drop_unapplied_options(kwargs, target_cls)
+            # Only a serialized `to_dict()` payload can describe a checkpoint
+            # written before the #5583/#5302 rejections. A fresh construction
+            # must reach `validate_smoother_support`/`validate_applied_options`
+            # and fail instead of silently discarding the option (#6171).
+            serialized_payload = isinstance(kwargs.get(META_FIELD), Mapping) and bool(
+                kwargs.get(META_FIELD)
+            )
+            if serialized_payload:
+                kwargs = _drop_unapplied_smoothers(kwargs, target_cls)
+                kwargs = _drop_unapplied_options(kwargs, target_cls)
             target_kwargs = _prepare_target_quantize_config_kwargs(target_cls, kwargs)
             return type.__call__(target_cls, *args, **target_kwargs)
         # A concrete class rebuilt from its own `to_dict()` payload must keep
@@ -6826,6 +6834,50 @@ def _drop_option_key(payload: Dict[str, Any], key: str) -> Dict[str, Any]:
     return cleaned
 
 
+_MSE_COMPONENT_DEFAULTS = {
+    "norm": 0.0,
+    "grid_budget": None,
+    "clip_grid_budget": None,
+}
+
+
+def _prune_mse_option(value: Any, ignored: Tuple[str, ...]) -> Any:
+    """Remove the ``ignored`` components from one ``mse`` option value.
+
+    ``None`` means the option no longer carries a setting and must be dropped.
+    An ``MSEConfig`` is rebuilt with only the ignored fields reset, a mapping
+    loses only the ignored keys (so its remaining fields still merge onto the
+    base config, as in ``dynamic``), and a bare number is the legacy ``norm``
+    form.
+    """
+
+    if isinstance(value, MSEConfig):
+        pruned = replace(
+            value, **{name: _MSE_COMPONENT_DEFAULTS[name] for name in ignored}
+        )
+        return pruned if _mse_non_default_components(pruned) else None
+    if isinstance(value, Mapping):
+        pruned = {name: item for name, item in value.items() if name not in ignored}
+        return pruned or None
+    if "norm" in ignored:
+        return None
+    return value
+
+
+def _set_option_value(payload: Dict[str, Any], key: str, value: Any) -> Dict[str, Any]:
+    """Replace ``key`` in a payload and in its ``meta`` copy."""
+
+    cleaned = dict(payload)
+    cleaned[key] = value
+    meta_payload = cleaned.get(META_FIELD)
+    if isinstance(meta_payload, Mapping) and key in meta_payload:
+        cleaned[META_FIELD] = {
+            **meta_payload,
+            key: asdict(value) if isinstance(value, MSEConfig) else value,
+        }
+    return cleaned
+
+
 def _drop_unapplied_options(payload: Dict[str, Any], target_cls: type) -> Dict[str, Any]:
     """Honor the weights of a checkpoint written before the #5583 rejection.
 
@@ -6856,8 +6908,12 @@ def _drop_unapplied_options(payload: Dict[str, Any], target_cls: type) -> Dict[s
     if "mse" in payload:
         ignored_mse = _ignored_mse_components(method, _mse_config(payload.get("mse")))
         if ignored_mse:
-            payload = _drop_option_key(payload, "mse")
-            dropped.append("mse")
+            pruned_mse = _prune_mse_option(payload.get("mse"), ignored_mse)
+            if pruned_mse is None:
+                payload = _drop_option_key(payload, "mse")
+            else:
+                payload = _set_option_value(payload, "mse", pruned_mse)
+            dropped.extend(f"mse.{component}" for component in ignored_mse)
 
     if method is METHOD.QQQ:
         if payload.get("gptaq") is not None:
@@ -6881,7 +6937,16 @@ def _drop_unapplied_options(payload: Dict[str, Any], target_cls: type) -> Dict[s
                         method, _mse_config(override.get("mse"))
                     )
                     if ignored_mse:
-                        blocked.append("mse")
+                        pruned_mse = _prune_mse_option(override.get("mse"), ignored_mse)
+                        if pruned_mse is None:
+                            blocked.append("mse")
+                        else:
+                            override = {**override, "mse": pruned_mse}
+                            changed = True
+                        dropped.extend(
+                            f"dynamic[{pattern}].mse.{component}"
+                            for component in ignored_mse
+                        )
                 if method is METHOD.ADMMQ and _damp_auto_increment_requested(
                     override.get("damp_auto_increment")
                 ):
