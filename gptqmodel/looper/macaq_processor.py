@@ -325,10 +325,7 @@ class MacaqProcessor(SharedInputCaptureProcessor):
         # what actually holds the contract.
         gc.collect()
 
-    def verify_calibration_dataset(self, processor_index: int) -> bool:
-        if self.calibration_dataset is None:
-            raise ValueError("MacaqProcessor's calibration_dataset must be provided.")
-        return True
+    calibration_dataset_owner = "MacaqProcessor"
 
     @classmethod
     def name(cls) -> str:

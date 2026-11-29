@@ -7588,13 +7588,7 @@ class AWQProcessor(LoopProcessor):
 
         super().finalize(model=model, **kwargs)
 
-    def verify_calibration_dataset(self, processor_index: int) -> bool:
-        """Ensures AWQ received calibration data before the quantization loop starts."""
-
-        if self.calibration_dataset is None:
-            raise ValueError("GPTQProcessor's calibration_dataset must be provided.")
-        else:
-            return True
+    calibration_dataset_owner = "GPTQProcessor"
 
     @classmethod
     def name(cls) -> str:

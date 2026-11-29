@@ -3067,12 +3067,7 @@ class ParoProcessor(LoopProcessor):
         model.quantize_config.method = METHOD.PARO
         super().finalize(model=model, **kwargs)
 
-    def verify_calibration_dataset(self, processor_index: int) -> bool:
-        """Require calibration data because Paro always needs activation replay."""
-        del processor_index
-        if self.calibration_dataset is None:
-            raise ValueError("ParoProcessor's calibration_dataset must be provided.")
-        return True
+    calibration_dataset_owner = "ParoProcessor"
 
     @classmethod
     def name(cls) -> str:

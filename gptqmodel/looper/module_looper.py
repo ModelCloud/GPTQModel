@@ -56,9 +56,7 @@ from ..utils.kernel import configure_kernel, resolve_kernel_config
 from ..utils.logger import setup_logger
 from ..utils.looper_helpers import (
     bind_processor_masks,
-    clone_module_for_devices,
     find_last_quantized_layer_index,
-    forward_batch_worker,
     move_module_to_device,
     normalize_device_like,
     plan_layer_count,
@@ -689,10 +687,6 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             self.moe_block = None
             self.module = None
             return False  # Don't suppress exceptions
-
-    def register_layer_callback(self, callback) -> None:
-        """Register or replace the layer-complete callback target."""
-        self._layer_callback = callback
 
     def register_subset_callback(self, callback) -> None:
         """Register or replace the subset event callback target."""
@@ -1676,103 +1670,6 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             apply_moe_config=apply_moe_config,
             consume_inputs=consume_inputs,
             select_forward_devices_fn=select_forward_devices,
-        )
-
-    def _run_forward_batches_single(
-        self,
-        *,
-        module: torch.nn.Module,
-        processor: LoopProcessor,
-        layer_inputs: List[List[torch.Tensor]],
-        layer_input_kwargs: List[Dict[str, torch.Tensor]],
-        position_ids: List[torch.Tensor],
-        attention_masks: List[torch.Tensor],
-        cur_layer_device: torch.device,
-        is_lm_head_module: bool,
-        shared_kv_cache_dict: Dict[int, torch.Tensor],
-        layer_index: int,
-        need_outputs: bool,
-        reuse_kv: bool,
-        progress_pb: "ProgressBar" | None = None,
-        progress_title: Optional[str] = None,
-        progress_stage: Optional[str] = None,
-        progress_rows_per_batch: Optional[List[int]] = None,
-        progress_total_rows: Optional[int] = None,
-        preserve_module_devices: bool = False,
-        apply_moe_config: bool = True,
-    ) -> List[List[torch.Tensor]]:
-        """Run cached batches on a single device and return ordered outputs when requested."""
-
-        return self._forward_executor.run_single(
-            module=module,
-            processor=processor,
-            layer_inputs=layer_inputs,
-            layer_input_kwargs=layer_input_kwargs,
-            position_ids=position_ids,
-            attention_masks=attention_masks,
-            cur_layer_device=cur_layer_device,
-            is_lm_head_module=is_lm_head_module,
-            shared_kv_cache_dict=shared_kv_cache_dict,
-            layer_index=layer_index,
-            need_outputs=need_outputs,
-            reuse_kv=reuse_kv,
-            progress_pb=progress_pb,
-            progress_title=progress_title,
-            progress_stage=progress_stage,
-            progress_rows_per_batch=progress_rows_per_batch,
-            progress_total_rows=progress_total_rows,
-            preserve_module_devices=preserve_module_devices,
-            apply_moe_config=apply_moe_config,
-        )
-
-    def _run_forward_batches_parallel(
-        self,
-        *,
-        module: torch.nn.Module,
-        processor: LoopProcessor,
-        layer_inputs: List[List[torch.Tensor]],
-        layer_input_kwargs: List[Dict[str, torch.Tensor]],
-        position_ids: List[torch.Tensor],
-        attention_masks: List[torch.Tensor],
-        cur_layer_device: torch.device,
-        is_lm_head_module: bool,
-        shared_kv_cache_dict: Dict[int, torch.Tensor],
-        layer_index: int,
-        need_outputs: bool,
-        reuse_kv: bool,
-        devices: List[torch.device],
-        progress_pb: "ProgressBar" | None = None,
-        progress_title: Optional[str] = None,
-        progress_stage: Optional[str] = None,
-        progress_rows_per_batch: Optional[List[int]] = None,
-        progress_total_rows: Optional[int] = None,
-        apply_moe_config: bool = True,
-    ) -> List[List[torch.Tensor]]:
-        """Run cached batches across device replicas and preserve batch ordering in the result."""
-
-        return self._forward_executor.run_parallel(
-            module=module,
-            processor=processor,
-            layer_inputs=layer_inputs,
-            layer_input_kwargs=layer_input_kwargs,
-            position_ids=position_ids,
-            attention_masks=attention_masks,
-            cur_layer_device=cur_layer_device,
-            is_lm_head_module=is_lm_head_module,
-            shared_kv_cache_dict=shared_kv_cache_dict,
-            layer_index=layer_index,
-            need_outputs=need_outputs,
-            reuse_kv=reuse_kv,
-            devices=devices,
-            progress_pb=progress_pb,
-            progress_title=progress_title,
-            progress_stage=progress_stage,
-            progress_rows_per_batch=progress_rows_per_batch,
-            progress_total_rows=progress_total_rows,
-            apply_moe_config=apply_moe_config,
-            clone_module_for_devices_fn=clone_module_for_devices,
-            forward_batch_worker_fn=forward_batch_worker,
-            device_thread_pool=DEVICE_THREAD_POOL,
         )
 
     def _masked_hook_wrapper(self, processor: LoopProcessor, inner_hook, hook_source: str):

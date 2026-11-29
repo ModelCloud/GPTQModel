@@ -579,6 +579,11 @@ class LoopProcessor:
     uses_awq_layer_modules: bool = False  # selects the AWQ module-tree variant
     preprocess_receives_loop_fallback: bool = False  # preprocess(fallback=, region_timer=)
 
+    # Processors that require calibration data name the owner used in
+    # ``verify_calibration_dataset``'s "<owner>'s calibration_dataset must be
+    # provided." error. ``None`` keeps the no-requirement default.
+    calibration_dataset_owner: Optional[str] = None
+
     @property
     def forward(self) -> ForwardConfig:
         """Return the forward policy from the mutable lifecycle, never a stale copy."""
@@ -1884,9 +1889,13 @@ class LoopProcessor:
         return self.num_batches
 
     def verify_calibration_dataset(self, processor_index: int) -> bool:
-        """Override point for validating or reusing calibration datasets."""
+        """Raise when a processor that declares ``calibration_dataset_owner`` has no calibration data."""
 
-        pass
+        if self.calibration_dataset_owner is None:
+            return None
+        if self.calibration_dataset is None:
+            raise ValueError(f"{self.calibration_dataset_owner}'s calibration_dataset must be provided.")
+        return True
 
     def name(self) -> str:
         """Override point for the processor name shown in logs and reports."""
