@@ -241,17 +241,17 @@ def test_config_selection_uses_subfolder_for_policy_and_dispatch(tmp_path):
     assert not marker.exists()
 
 
-def _gguf_config(path):
+def _gguf_config(path, architecture="llama"):
     """Tiny metadata-only GGUF, parsed by Transformers' actual reader."""
     def string(value):
         encoded = value.encode()
         return struct.pack("<Q", len(encoded)) + encoded
 
-    fields = [("general.architecture", 8, string("llama"))]
+    fields = [("general.architecture", 8, string(architecture))]
     for key, value in {"context_length": 32, "embedding_length": 16,
                        "feed_forward_length": 32, "block_count": 1,
                        "attention.head_count": 2, "attention.head_count_kv": 1}.items():
-        fields.append(("llama." + key, 4, struct.pack("<I", value)))
+        fields.append((f"{architecture}.{key}", 4, struct.pack("<I", value)))
     payload = b"GGUF" + struct.pack("<IQQ", 3, 0, len(fields))
     for key, tag, value in fields:
         payload += string(key) + struct.pack("<I", tag) + value
@@ -288,6 +288,41 @@ def test_gguf_policy_reads_selected_metadata_instead_of_json(tmp_path, monkeypat
     assert load_model_config(root, trust_remote_code=trust, **selected).hidden_size == 16
     assert check_and_get_model_definition(str(root), trust_remote_code=trust, **selected).__name__ == "LlamaQModel"
     assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    ("architecture", "definition"),
+    [("qwen2", "Qwen2QModel"), ("phi3", "Phi3QModel")],
+)
+@pytest.mark.parametrize("decoy_config", [False, True])
+def test_native_config_reads_gguf_metadata_without_config_json(
+    tmp_path, architecture, definition, decoy_config
+):
+    """A NativeConfig port resolves its config class from the GGUF metadata.
+
+    A GGUF repository ships no ``config.json``. ``_checkpoint_model_type`` used
+    to drop ``gguf_file``, so qwen2/phi3 failed before reading the metadata
+    (#6198). An unrelated ``config.json`` must not select the config class
+    either; the GGUF is the selected config.
+    """
+    pytest.importorskip("gguf", reason="Transformers' GGUF loader needs the gguf package")
+    path = tmp_path / "checkpoint"
+    path.mkdir()
+    if decoy_config:
+        (path / "config.json").write_text(json.dumps({"model_type": "llama", "hidden_size": 32}))
+    _gguf_config(path / "tiny.gguf", architecture=architecture)
+    selected = {"gguf_file": "tiny.gguf", "local_files_only": True}
+
+    config = load_model_config(path, trust_remote_code=False, **selected)
+
+    assert config.model_type == architecture
+    assert config.hidden_size == 16
+    assert type(config).__module__ == (
+        f"gptqmodel.models.ports.native.{architecture}.configuration_{architecture}"
+    )
+    assert check_and_get_model_definition(
+        str(path), trust_remote_code=False, **selected
+    ).__name__ == definition
 
 
 @pytest.mark.parametrize("entry", ["load", "from_pretrained", "from_quantized"])
