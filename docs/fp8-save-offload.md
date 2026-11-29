@@ -128,10 +128,10 @@ flowchart LR
 
 `ForwardConfig.allow_auto_dtype_cast` is the declarative switch. It is `True`
 for processors that later materialize a quantization source and `False` for
-`NativeProcessor`. `ModuleLooper.create_named_modules` translates it into the
-existing `auto_dtype_cast_forward_disabled` state key, which
-`_maybe_auto_dtype_cast_forward_module` already honors for EoRA and for replay
-of fully excluded layers.
+`NativeProcessor` and `EoraProcessor`. `ModuleLooper.create_named_modules`
+translates it into the existing `auto_dtype_cast_forward_disabled` state key,
+which `_maybe_auto_dtype_cast_forward_module` also honors for replay of fully
+excluded layers.
 
 | Situation | Before | After |
 | --- | --- | --- |

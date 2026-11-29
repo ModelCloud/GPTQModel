@@ -26,9 +26,6 @@ import torch
 import torch.nn as nn
 
 from .. import DEVICE_THREAD_POOL
-from ..looper.dequantize_processor import DequantizeProcessor
-from ..looper.eora_processor import EoraProcessor
-from ..looper.gptq_processor import GPTQProcessor
 from ..looper.inflight_layer import InflightLayerTracker
 from ..looper.input_cache import InputCache
 from ..looper.loop_processor import (
@@ -39,7 +36,6 @@ from ..looper.loop_processor import (
 )
 from ..looper.module_coverage import LayerModuleCoverageMixin, LayerModuleCoverageTracker
 from ..looper.named_module import NamedModule
-from ..looper.native_processor import NativeProcessor
 from ..looper.run_exit_recovery import RunExitRecovery
 from ..models import BaseQModel
 from ..models._const import SUPPORTS_MODULE_TYPES
@@ -98,11 +94,9 @@ from ..utils.p2p import (
 from ..utils.python import has_gil_control, has_gil_disabled
 from ..utils.tied_weights import lm_head_quantization_is_tied
 from ..utils.torch import CPU, META, tf32_high_precision_guard
-from .awq_processor import AWQProcessor
 from .execution_state import DeviceAssignmentState
 from .extension import LoopContext, LoopExtensions, LoopPlan, LoopStep
 from .forward_executor import ForwardExecutor
-from .paro_processor import ParoProcessor
 from .stage_inputs_capture import StageInputsCapture
 from .stage_layer import run_layer_stage
 
@@ -2152,9 +2146,9 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         each processor keeps private replay state as the two streams diverge.
         """
 
-        if previous_processor is None or not isinstance(previous_processor, NativeProcessor):
+        if previous_processor is None or not getattr(previous_processor, "native_capture", False):
             return None
-        if not isinstance(processor, GPTQProcessor):
+        if not getattr(processor, "reuses_native_capture", False):
             return None
         qcfg = self.gptq_model.quantize_config
         if getattr(qcfg, "gptaq", None) is None and getattr(qcfg, "foem", None) is None:
@@ -2243,18 +2237,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
 
         for p_index, processor in enumerate(self.processors):
             if not processor.verify_calibration_dataset(p_index):
-                if isinstance(processor, EoraProcessor) or\
-                        (isinstance(processor, GPTQProcessor) and getattr(self.gptq_model.quantize_config, "gptaq", None) is not None) or\
-                        (isinstance(processor, GPTQProcessor) and getattr(self.gptq_model.quantize_config, "foem", None) is not None):
-                    prev_processor = self.processors[p_index - 1]
-                    processor.set_calibration_dataset(prev_processor.calibration_dataset)
-                    # If calibration_dataset is None or Empty, the input_cache of the previous processor is used.
-                    processor.receive_input_cache(prev_processor.inputs_cache)
-                elif isinstance(processor, DequantizeProcessor):
-                    # DequantizeProcessor does not perform any operations on dataset.
-                    processor.set_calibration_dataset([])
-                    processor.receive_input_cache(InputCache([], [], [], []))
-
+                processor.adopt_previous_calibration(self.processors[p_index - 1])
                 continue
 
             previous_processor = self.processors[p_index - 1] if p_index else None
@@ -2304,21 +2287,14 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             )
 
         for processor in self.processors:
-            # Pre-build Paro's optional fused rotation extension before the
-            # first timed layer so layer 0 does not absorb a one-time JIT cost.
-            if isinstance(processor, ParoProcessor):
-                processor.prewarm_runtime()
+            # Pre-build optional runtime extensions (Paro's fused rotation)
+            # before the first timed layer so layer 0 does not absorb a JIT cost.
+            processor.prewarm_runtime()
 
         if region_timer is not None:
             region_timer.flush()
 
-        is_awq_quantize = any(isinstance(proc, (AWQProcessor, ParoProcessor)) for proc in self.processors)
-        # Capture-only layer groups are driven by processor forward config,
-        # not by ad-hoc processor attributes.
-        requires_activation_capture = any(
-            getattr(getattr(proc, "forward", None), "activation_capture", False)
-            for proc in self.processors
-        )
+        is_awq_quantize, requires_activation_capture = self._layer_module_flags()
         layer_modules = self.gptq_model.simple_layer_modules(
             model_config=self.gptq_model.model.config,
             quantize_config=self.gptq_model.quantize_config,
@@ -2567,6 +2543,18 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         if exclusion not in quantize_config.dynamic:
             quantize_config.dynamic[exclusion] = {}
 
+    def _layer_module_flags(self) -> Tuple[bool, bool]:
+        """Return ``(is_awq_quantize, include_capture_only)`` for the module tree."""
+
+        # Capture-only layer groups are driven by processor forward config.
+        return (
+            any(getattr(proc, "uses_awq_layer_modules", False) for proc in self.processors),
+            any(
+                getattr(getattr(proc, "forward", None), "activation_capture", False)
+                for proc in self.processors
+            ),
+        )
+
     def layer_modules_for_prefix(self, prefix: Optional[str], *, planning: bool = False):
         """Return the leaf blocks declared by the tree branch that owns ``prefix``.
 
@@ -2612,14 +2600,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             return None
         best_variant = best[0][2]
 
-        is_awq_quantize = any(
-            isinstance(proc, (AWQProcessor, ParoProcessor))
-            for proc in self.processors
-        )
-        include_capture_only = any(
-            getattr(getattr(proc, "forward", None), "activation_capture", False)
-            for proc in self.processors
-        )
+        is_awq_quantize, include_capture_only = self._layer_module_flags()
         with definition._module_tree_context(best_variant):
             if planning:
                 modules = definition.full_layer_modules(
@@ -2696,10 +2677,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                                            layer_index=layer_index)
                 if capture_only_flags.get(name, False):
                     named_module.state["capture_only"] = True
-                if isinstance(processor, EoraProcessor):
-                    named_module.state.update({
-                        "wq": processor.quantized_weights[layer_name],
-                    })
+                processor.on_named_module_created(named_module)
 
                 subset[name] = named_module
                 full[name] = named_module
@@ -2717,7 +2695,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 if expert_container is not None:
                     subset[name].state["moe_container"] = expert_container
 
-            if isinstance(processor, GPTQProcessor):
+            if getattr(processor, "preprocess_receives_loop_fallback", False):
                 processor.preprocess(subset[name], fallback=fallback, region_timer=region_timer)
             else:
                 processor.preprocess(subset[name])
@@ -2742,12 +2720,6 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                     # dense linear. Keep the module in the tree.
                     continue
                 source_module = subset[name].module
-                # EoRA runs after quantization: its forward must consume the
-                # quantized module in the model tree, not a freshly packed
-                # copy of the restored dense source.
-                if isinstance(processor, EoraProcessor):
-                    subset[name].state["auto_dtype_cast_forward_disabled"] = True
-                    continue
                 packed_module = self.gptq_model._maybe_auto_dtype_cast_forward_module(
                     source_module,
                     device=get_device(source_module),

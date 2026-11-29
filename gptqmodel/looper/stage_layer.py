@@ -25,11 +25,7 @@ import torch
 from defuser.modeling.replace_modules import materialize_model
 
 from .. import DEBUG_ON, DEVICE_THREAD_POOL
-from ..looper.awq_processor import AWQProcessor
-from ..looper.gptq_processor import GPTQProcessor
 from ..looper.named_module import NamedModule
-from ..looper.paro_processor import ParoProcessor
-from ..looper.qqq_processor import QQQProcessor
 from ..nn_modules.converter import MODULE_CONVERTER_MAP
 from ..nn_modules.hooked_linear import replace_module_with_hooked_legacy
 from ..quantization.config import GcMode, QuantizeEmbed
@@ -184,7 +180,7 @@ def _should_drain_finalize_futures_synchronously(
     }
     if len(active_accelerators) > 1:
         return True
-    return any(isinstance(process, ParoProcessor) for process, *_ in finalize_tasks)
+    return any(getattr(process, "heavy_finalize", False) for process, *_ in finalize_tasks)
 
 
 def _should_empty_cache_after_sync_finalize(
@@ -211,7 +207,7 @@ def _should_empty_cache_after_sync_finalize(
         return True
     if not getattr(looper.gptq_model.quantize_config, "offload_to_disk", False):
         return False
-    return any(isinstance(process, ParoProcessor) for process, *_ in finalize_tasks)
+    return any(getattr(process, "heavy_finalize", False) for process, *_ in finalize_tasks)
 
 
 def _trim_host_heap_after_layer() -> None:
@@ -1034,9 +1030,8 @@ def run_layer_stage(
         for p_index, processor in enumerate(looper.processors):
             if looper.gptq_model.quantize_config.activation_mode in {"w4afp8", "w4a_nvfp4"}:
                 from ..nn_modules.qlinear.w4a_llama_replay import set_w4a_replay_enabled
-                from .native_processor import NativeProcessor
 
-                set_w4a_replay_enabled(module, not isinstance(processor, NativeProcessor))
+                set_w4a_replay_enabled(module, not getattr(processor, "native_capture", False))
             # Each processor contributes a quantization phase; walk them in
             # order so their caches and side effects line up with the pipeline.
             processor.log_call_count = 0  # reset
@@ -1198,7 +1193,7 @@ def run_layer_stage(
                 # Process the layer in smaller subsets so attention groups or
                 # MoE experts can be quantized independently within a layer.
                 if DEBUG_ON and log.isEnabledFor(logging.DEBUG):
-                    if isinstance(processor, (AWQProcessor, ParoProcessor)):
+                    if getattr(processor, "uses_awq_layer_modules", False):
                         log.debug(
                             "StageLayer[%s]: layer=%s subset=%s/%s size=%s names=%s",
                             processor.name(),
@@ -1512,7 +1507,7 @@ def run_layer_stage(
                             process.submodule_finalize(module, looper.gptq_model)
 
                         # Disk offload (lifecycle TODO note preserved)
-                        if isinstance(process, (GPTQProcessor, QQQProcessor, AWQProcessor, ParoProcessor)):
+                        if getattr(process, "offloads_finalized_modules", False):
                             quant_config = getattr(looper.gptq_model, "quantize_config", None)
                             if quant_config and getattr(quant_config, "offload_to_disk", False):
                                 offload_path = getattr(quant_config, "offload_to_disk_path", None)

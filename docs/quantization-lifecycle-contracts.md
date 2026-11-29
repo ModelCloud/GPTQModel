@@ -155,6 +155,35 @@ processor = ExampleProcessor(
 
 The checkpoint adapter accepts `(PRIMARY,)` and `(PRIMARY, SECONDARY)`. Other chains raise `NotImplementedError` before the quantization loop starts.
 
+### Processor capabilities
+
+`module_looper.py` and `stage_layer.py` do not import processor classes. They read boolean class attributes and call no-op hooks declared on `LoopProcessor`; subclasses inherit them (G2PTQ from GPTQ).
+
+| Capability | True on | Consumer |
+| --- | --- | --- |
+| `native_capture` | Native | W4A replay toggle; previous side of `_reusable_initial_capture` |
+| `reuses_native_capture` | GPTQ | current side of `_reusable_initial_capture` (still also needs `gptaq` or `foem`) |
+| `heavy_finalize` | Paro | `_should_drain_finalize_futures_synchronously`, `_should_empty_cache_after_sync_finalize` |
+| `offloads_finalized_modules` | GPTQ, QQQ, AWQ, Paro | disk offload after `submodule_finalize` |
+| `uses_awq_layer_modules` | AWQ, Paro | `is_awq_quantize` for `simple_layer_modules`/`full_layer_modules` |
+| `preprocess_receives_loop_fallback` | GPTQ | `preprocess(fallback=, region_timer=)`; other processors get `preprocess(module)` |
+| `adopt_previous_calibration()` | EoRA (previous dataset and cache), Dequantize (empty) | `_loop_impl` when `verify_calibration_dataset` is falsy |
+| `on_named_module_created()` | EoRA | `create_named_modules` |
+| `prewarm_runtime()` | Paro | before the first layer |
+
+EoRA declares `ForwardConfig(allow_auto_dtype_cast=False)`, the same switch Native uses, so its forward consumes the quantized module in the tree.
+
+```mermaid
+flowchart TD
+    L["_loop_impl: each processor"] --> V{"verify_calibration_dataset"}
+    V -- "falsy" --> A["adopt_previous_calibration(previous)"]
+    V -- "raises (GPTQ, AWQ, ... without data)" --> X["ValueError"]
+    V -- "True" --> R{"previous.native_capture and<br/>reuses_native_capture and gptaq/foem"}
+    R -- yes --> C["clone Native first-layer capture"]
+    R -- no --> F["cache_inputs forward"]
+    style X fill:#fde2e1
+```
+
 ## Per-module settings API
 
 Resolve a module once when inspecting or integrating a processor:
@@ -262,6 +291,7 @@ run_layer_stage(..., plan=plan, cursor=cursor)
 | Processor selection | `_quantize_with_calibration` branched over methods and imported processors inline (`base.py:2161-2260` in the parent revision). | `QuantizationRunPlan.build` returns an ordered `ProcessorStep` tuple; `processor_class` loads only the selected processor. |
 | Calibration input requirement | `stage_subset.py:233-235` matched a hard-coded processor class tuple. | `stage_subset.py:271` reads `ProcessorLifecycleConfig.calibration`. |
 | Checkpoint admission | `gptq_checkpoint.py:249-265` matched a hard-coded processor-type set. | `gptq_checkpoint.py:244` validates declared `checkpointing` values. |
+| Shared-stage processor branches | 12 `isinstance` checks over six processor classes in `module_looper.py` and `stage_layer.py`. | [Processor capabilities](#processor-capabilities) declared on `LoopProcessor`. |
 | Per-module settings | GPTQ repeated `dynamic_get` for each field (`gptq_processor.py:129-164` in the parent revision). | `resolve_module_config` caches the first ordered match and returns one immutable snapshot (`config.py:3238`). |
 | Pack settings | Packing called `create_quant_module` with the base dynamic mapping and re-resolved rules. | `create_quant_module(..., resolved_module_config=snapshot)` uses the quantization snapshot (`utils/model.py:609`). |
 

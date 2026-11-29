@@ -99,6 +99,9 @@ class _StubProcessor:
     def preprocess(self, module, **kwargs):
         return None
 
+    def on_named_module_created(self, module):
+        return None
+
     def is_skipped(self, module) -> bool:
         return False
 
