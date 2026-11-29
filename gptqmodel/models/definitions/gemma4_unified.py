@@ -10,6 +10,7 @@ from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
+from .gemma4 import _copy_gemma4_processor_auxiliary_files
 
 
 def _prepare_gemma4_unified_replay_kwargs(model_def, layer, layer_input, additional_inputs, target_device):
@@ -111,6 +112,11 @@ class Gemma4UnifiedForConditionalGenerationGPTQ(BaseQModel):
         "#",
         _GEMMA4_UNIFIED_DECODER,
     ]
+
+    def copy_checkpoint_auxiliary_files_for_save(self, save_dir: str) -> None:
+        """Keep the source processor configuration for image and audio inputs."""
+
+        _copy_gemma4_processor_auxiliary_files(self, save_dir)
 
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         """Refresh Gemma 4 unified rope kwargs during cached layer replay."""
