@@ -53,18 +53,18 @@ existence check (the subtype does not exist at that width, for example
 
 The protocol compiler resolves `export.variant` before it constructs a
 `GGUFConfig`. `_resolve_gguf_public_format()`
-(`gptqmodel/quantization/protocol.py:1381`) normalizes the variant through the
-same alias path, compares the width (`protocol.py:1403`), and, when `bits` is
-also a full subtype, compares the resolved subtype (`protocol.py:1415`).
+(`protocol.py::_resolve_gguf_public_format`) normalizes the variant through
+the same alias path, compares the width (`protocol.py:1477`), and, when `bits`
+is also a full subtype, compares the resolved subtype (`protocol.py:1489`).
 
 ```mermaid
 flowchart TD
-    P["weight.quantize.bits + weight.export.variant"] --> Q["_resolve_gguf_public_format()<br/>protocol.py:1381"]
+    P["weight.quantize.bits + weight.export.variant"] --> Q["_resolve_gguf_public_format()<br/>protocol.py"]
     Q --> R["_normalize_gguf_config(bits, None)<br/>bits width"]
     Q --> S["_normalize_gguf_public_format(variant)"]
     S --> T{"variant is a full alias?"}
     T -->|yes| U{"variant width == bits width?"}
-    U -->|no| X["raise incompatible bits/export variant combination<br/>protocol.py:1403"]
+    U -->|no| X["raise incompatible bits/export variant combination<br/>protocol.py:1477"]
     U -->|yes| V["variant GGUFBits"]
     T -->|no| W["width-less public token<br/>q_0 / q_k_m"]
     V --> Y{"bits is a full alias?"}
@@ -92,7 +92,7 @@ comparison could run.
 | Format normalization | `_normalize_gguf_public_format()` turned `q8_0` into `q_0` and discarded the width | `_gguf_bits_spec_from_format_value()` returns the full `GGUFBits`. `_normalize_gguf_config()` compares widths before projection. |
 | Subtype rebuild | `_gguf_bits_from_components(bits, "q_0")` (`config.py::_gguf_bits_from_components`) rebuilt `Q4_0` from `bits=4` | `_normalize_gguf_config()` rejects a conflicting pair and rebuilds a consistent pair. |
 | Per-module `dynamic` | `clone_weight_only_config_for_module()` re-ran the same projection on the merged override | Both `_normalize_dynamic_layer_config()` and the clone call `_normalize_gguf_config()` to validate the merged override. |
-| Protocol | `_resolve_gguf_public_format()` (`protocol.py:1381-1420`) returned `export.variant` unchanged for an integer `bits`, and compared a raw variant with the projected token for a string `bits` | `protocol.py:1381` normalizes the variant and compares width (`protocol.py:1403`) and subtype (`protocol.py:1415`) before returning the public token |
+| Protocol | `_resolve_gguf_public_format()` (`protocol.py::_resolve_gguf_public_format`) returned `export.variant` unchanged for an integer `bits`, and compared a raw variant with the projected token for a string `bits` | `protocol.py::_resolve_gguf_public_format` normalizes the variant and compares width (`protocol.py:1477`) and subtype (`protocol.py:1489`) before returning the public token |
 
 Observable before/after for the reported pairs:
 
