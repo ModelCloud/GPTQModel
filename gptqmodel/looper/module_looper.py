@@ -1432,6 +1432,20 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
 
         return lm_head_quantization_is_tied(self.gptq_model)
 
+    def _implicit_lm_head_dynamic(self) -> Optional[Dict[str, Any]]:
+        """Return the implicit `lm_head` override, or `None` for the base contract.
+
+        AWQ consumers (vLLM, AutoAWQ and Transformers) build every quantized
+        module from the global `bits`/`group_size` and ignore `dynamic`. An
+        implicit 8-bit/g32 head therefore produces a checkpoint those loaders
+        cannot read (#6195), so AWQ leaves the head at the base contract.
+        GPTQ loaders honor `dynamic`, so they keep the 8-bit default.
+        """
+        if self.gptq_model.quantize_config.method == METHOD.AWQ:
+            return None
+
+        return {"bits": 8, "group_size": 32, "sym": True, "desc_act": False, "mse": 2.4}
+
     def _prepare_layer_direct_state_for_forward(
         self,
         module: torch.nn.Module,
@@ -2186,11 +2200,12 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 raise NotImplementedError(f"This type({type(lm_head_module)}) of lm_head quantization is currently not "
                                           f"supported. SUPPORTS_MODULE_TYPES is {SUPPORTS_MODULE_TYPES}")
 
-            lm_head_quant_config = {"bits": 8, "group_size": 32, "sym": True, "desc_act": False, "mse": 2.4}
-            if self.gptq_model.quantize_config.dynamic is None:
-                self.gptq_model.quantize_config.dynamic = {self.gptq_model.lm_head: lm_head_quant_config}
-            elif self.gptq_model.quantize_config.dynamic_get(self.gptq_model.lm_head, default=None) is None:
-                self.gptq_model.quantize_config.dynamic[self.gptq_model.lm_head] = lm_head_quant_config
+            lm_head_quant_config = self._implicit_lm_head_dynamic()
+            if lm_head_quant_config is not None:
+                if self.gptq_model.quantize_config.dynamic is None:
+                    self.gptq_model.quantize_config.dynamic = {self.gptq_model.lm_head: lm_head_quant_config}
+                elif self.gptq_model.quantize_config.dynamic_get(self.gptq_model.lm_head, default=None) is None:
+                    self.gptq_model.quantize_config.dynamic[self.gptq_model.lm_head] = lm_head_quant_config
 
         forward_pass_use_cache = self.gptq_model.model.config.use_cache if hasattr(self.gptq_model.model.config, "use_cache") else False
         self.gptq_model.model.config.use_cache = False
