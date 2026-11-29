@@ -6318,6 +6318,15 @@ class BaseQModel(nn.Module):
     ) -> nn.Module:
         if get_device(module) == META or _module_has_meta_tensors(module):
             device = self._pre_quantize_staging_device()
+            from ..utils.offload import materialize_disk_offloaded_module
+
+            if materialize_disk_offloaded_module(module, device=device):
+                # The module was disk-offloaded by this run (the pre-lm-head
+                # norm on a loaded checkpoint, for example). Restoring it from
+                # its bundle is the only source of real weights: a loaded
+                # model has no lazy turtle source for `shell_module_materialize`
+                # to read (#6231).
+                return module
             if self._materialize_floatx_layer_shell(
                 module, device, module_path=module_path
             ):

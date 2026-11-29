@@ -1957,3 +1957,28 @@ def undo_offload_to_disk(
                     shutil.rmtree(d, ignore_errors=True)
 
         return module
+
+
+def materialize_disk_offloaded_module(
+    module: nn.Module,
+    *,
+    device: torch.device = CPU,
+) -> bool:
+    """Restore one module still served by a disk-offload hook, in place.
+
+    ``pre_quantize`` can be handed a base module that the current run
+    disk-offloaded (the pre-lm-head norm, for example) while the module still
+    carries its accelerate hook. A loaded quantized checkpoint has no lazy
+    turtle source, so the generic shell materializer falls through to
+    ``Module.to()`` on meta tensors and raises ``Cannot copy out of meta
+    tensor`` (#6231). Restore this module from its own bundle instead: it is
+    about to be used and re-placed, so its payload should not stay offloaded.
+
+    Returns ``True`` when the module was restored, ``False`` when it has no
+    disk-offload hook and the caller should keep its existing path.
+    """
+
+    if not any(_owns_offload_hook(submodule) for submodule in module.modules()):
+        return False
+    undo_offload_to_disk(module, device=device)
+    return True
