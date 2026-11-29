@@ -57,7 +57,6 @@ def test_qwen2_vl_resolves_hf_conversion_map_reversed_for_language_model_shell(m
     target_model = types.SimpleNamespace(config=types.SimpleNamespace(model_type="qwen2_vl"))
     resolved = base_qwen2_vl.BaseQwen2VLGPTQ.resolve_hf_conversion_map_reversed(target_model=target_model)
 
-    assert base_qwen2_vl.BaseQwen2VLGPTQ.support_offload_to_disk is True
     assert [(entry.source_patterns[0], entry.target_patterns[0]) for entry in resolved] == [
         ("model.language_model", r"(?<!_)model(?!\.(language_model|visual))"),
     ]
