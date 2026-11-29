@@ -16,6 +16,7 @@ modules in memory on CPU, no offload hooks and no meta tensors.
 import gc
 import os
 import shutil
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -584,3 +585,86 @@ def test_untied_meta_output_embedding_fails_loudly():
 
     with pytest.raises(RuntimeError, match="remain on the meta device"):
         materialize_remaining_meta_modules(SimpleNamespace(model=model))
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="the stranded tensors only exist on an accelerator")
+def test_llava_offload_hook_round_trip_leaves_no_accelerator_tensors(tmp_path):
+    """#6180: the LLaVA generate hooks must release every module they moved.
+
+    ``pre_quantize_generate_hook_start`` materializes the vision tower and the
+    small language-model modules on the quantization device. The matching end
+    hook offloads them, but ``offload_to_disk`` skipped sub-4KB modules and
+    accelerate left non-persistent buffers (SigLIP's ``position_ids`` and the
+    rotary ``inv_freq`` pair) on the execution device. The in-session model
+    then mixed CPU weights with CUDA buffers and the first image forward
+    failed in ``position_embedding``.
+    """
+
+    from gptqmodel.models.definitions.llava import LlavaQModel
+    from gptqmodel.models.ports.native.llava.configuration_llava import LlavaConfig
+    from gptqmodel.models.ports.native.llava.modeling_llava import LlavaForConditionalGeneration
+    from gptqmodel.utils.offload import restore_disk_offloaded_modules
+
+    config = LlavaConfig(
+        text_config={
+            "model_type": "llama",
+            "vocab_size": 128,
+            "hidden_size": 64,
+            "intermediate_size": 128,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 2,
+            "max_position_embeddings": 64,
+            "bos_token_id": 1,
+            "eos_token_id": 2,
+            "pad_token_id": 0,
+        },
+        vision_config={
+            "model_type": "clip_vision_model",
+            "hidden_size": 16,
+            "intermediate_size": 32,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+            "image_size": 16,
+            "patch_size": 8,
+            "projection_dim": 16,
+        },
+        image_token_index=3,
+        image_seq_length=4,
+    )
+    model = LlavaForConditionalGeneration(config).eval().to("cuda:0")
+
+    definition = object.__new__(LlavaQModel)
+    nn.Module.__init__(definition)
+    definition.model = model
+    definition.turtle_model = None
+    definition._turtle_lock = threading.RLock()
+    definition.quantize_config = SimpleNamespace(
+        device=torch.device("cuda:0"),
+        offload_to_disk=True,
+        offload_to_disk_path=str(tmp_path / "offload"),
+    )
+
+    definition.pre_quantize_generate_hook_start()
+    # Quantization moves the decoder layers and head to CPU; the base modules
+    # stay on the quantization device until the end hook releases them.
+    model.model.language_model.layers.to("cpu")
+    model.lm_head.to("cpu")
+    definition.pre_quantize_generate_hook_end()
+    assert restore_disk_offloaded_modules(model, device=torch.device("cpu"), strict=True) == []
+
+    non_cpu = {
+        name: str(tensor.device)
+        for name, tensor in (*model.named_parameters(), *model.named_buffers())
+        if tensor.device.type != "cpu"
+    }
+    assert non_cpu == {}
+    assert not any(hasattr(module, "_hf_hook") for module in model.modules())
+
+    ids = torch.tensor([[1, 3, 3, 3, 3, 4]])
+    pixel_values = torch.rand(1, 3, 16, 16)
+    with torch.inference_mode():
+        logits = model(input_ids=ids, pixel_values=pixel_values).logits
+    assert logits.shape == (1, 6, 128)
+    assert torch.isfinite(logits).all()

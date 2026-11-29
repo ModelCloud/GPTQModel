@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from accelerate.hooks import add_hook_to_module
 from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel.looper.module_looper import ModuleLooper
@@ -22,12 +23,14 @@ from gptqmodel.utils.offload import (
     offload_to_disk,
     restore_offloaded_modules,
 )
+from gptqmodel.utils.offload_hooks import GPTQModelAlignDevicesHook
 
 
 BASE_MODULES = ("model.embed_tokens", "model.rotary_emb", "lm_head")
+DISPATCH_MODULES = ("model.norm", "model.rotary_emb", "lm_head")
 
 
-def _tiny_tied_model() -> LlamaForCausalLM:
+def _tiny_tied_model(*, tie_word_embeddings: bool = True) -> LlamaForCausalLM:
     torch.manual_seed(0)
     config = LlamaConfig(
         vocab_size=32,
@@ -41,7 +44,7 @@ def _tiny_tied_model() -> LlamaForCausalLM:
         bos_token_id=1,
         eos_token_id=2,
         pad_token_id=0,
-        tie_word_embeddings=True,
+        tie_word_embeddings=tie_word_embeddings,
     )
     return LlamaForCausalLM(config).eval()
 
@@ -57,12 +60,13 @@ def _offload_tied_base_modules(model, tmp_path):
     return entries
 
 
-def _assert_runnable(model):
+def _assert_runnable(model, *, tied: bool = True):
     embed = model.get_input_embeddings().weight
     head = model.get_output_embeddings().weight
     assert not embed.is_meta
     assert not head.is_meta
-    assert head is embed
+    if tied:
+        assert head is embed
     assert model.device.type == "cpu"
     ids = torch.tensor([[1, 3, 5]])
     with torch.inference_mode():
@@ -105,6 +109,59 @@ def test_restore_offloaded_modules_accepts_already_materialized_modules(tmp_path
     restore_offloaded_modules(model, entries, strict=True)
 
     assert not is_meta_module(model.model.rotary_emb)
+
+
+def _attach_loader_dispatch_hooks(model):
+    """Attach the resident hooks a device map puts on dispatched modules.
+
+    CPU-only stand-in for the loader's hooks: the hook type, its ownership of
+    the module's forward and the removal path are identical, and the bug
+    (removing a hook this function did not install) is device-agnostic.
+    """
+
+    hooks = {}
+    for name in DISPATCH_MODULES:
+        hook = GPTQModelAlignDevicesHook(
+            torch.device("cpu"),
+            io_same_device=True,
+            place_submodules=False,
+        )
+        add_hook_to_module(model.get_submodule(name), hook, append=True)
+        hooks[name] = hook
+    return hooks
+
+
+def test_restore_offloaded_modules_preserves_loader_dispatch_hooks(tmp_path):
+    """#6156: undo_offload_to_disk must remove only its own offload hooks.
+
+    A dispatched load installs a resident ``GPTQModelAlignDevicesHook`` on
+    ``model.norm``/``rotary_emb``/``lm_head`` that moves their inputs to the
+    module's execution device. ``offload_to_disk`` appends its temporary
+    offload hook to the same modules; restoring the base modules removed the
+    whole hook and left the in-session forward mixing devices.
+    """
+
+    model = _tiny_tied_model(tie_word_embeddings=False)
+    hooks = _attach_loader_dispatch_hooks(model)
+    modules = (*BASE_MODULES, "model.norm")
+    entries = capture_offloaded_base_modules(model, modules)
+    offload_to_disk(model=model, module=list(modules), disk_path=str(tmp_path))
+
+    # lm_head is large enough to be offloaded; norm is below the 4 KiB cutoff
+    # and rotary_emb owns no tensors, so those two are skipped by offload but
+    # still passed to the restore.
+    assert is_meta_module(model.lm_head)
+    assert not is_meta_module(model.model.norm)
+    assert not is_meta_module(model.model.rotary_emb)
+
+    assert restore_offloaded_modules(model, entries, strict=True) == []
+
+    for name, hook in hooks.items():
+        module = model.get_submodule(name)
+        # Identity proves both halves: the loader hook survived and the
+        # temporary disk-offload hook is gone (it would be a SequentialHook).
+        assert module.__dict__.get("_hf_hook") is hook
+    _assert_runnable(model, tied=False)
 
 
 def test_loop_restores_base_modules_on_success(monkeypatch, tmp_path):
