@@ -4,18 +4,94 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 # -- do not touch
+import json
 import os
 import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 from datasets import load_dataset
 
 
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 # -- end do not touch
+import models.model_test as model_test_module  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
 
 from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig  # noqa: E402
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear  # noqa: E402
+
+
+class TestPrequantizedLoadContract(unittest.TestCase):
+    """#5325 A7: `quantModel` must not send a config to a quantized checkpoint."""
+
+    @staticmethod
+    def _write_config(root: Path, payload: dict) -> str:
+        (root / "config.json").write_text(json.dumps(payload))
+        return str(root)
+
+    def test_quantize_config_is_omitted_for_a_prequantized_checkpoint(self):
+        calls = []
+
+        def fake_load(model_id_or_path, **kwargs):
+            calls.append((model_id_or_path, kwargs))
+            return SimpleNamespace(
+                tokenizer=SimpleNamespace(pad_token_id=0, eos_token_id=2),
+                quantized=True,
+                modality=set(),
+                config=SimpleNamespace(model_type="llama", pad_token_id=1, eos_token_id=2),
+            )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            checkpoint = self._write_config(
+                Path(tmp_dir),
+                {
+                    "model_type": "llama",
+                    "architectures": ["LlamaForCausalLM"],
+                    "quantization_config": {
+                        "quant_method": "gptq",
+                        "bits": 4,
+                        "group_size": 128,
+                        "checkpoint_format": "gptq",
+                    },
+                },
+            )
+            assert model_test_module._checkpoint_is_prequantized(
+                checkpoint, trust_remote_code=False, load_kwargs={}
+            )
+
+            harness = ModelTest()
+            with mock.patch.object(
+                model_test_module,
+                "GPTQModel",
+                SimpleNamespace(load=fake_load),
+            ):
+                model, _, processor = harness.quantModel(checkpoint, need_eval=False)
+
+        assert calls, "GPTQModel.load was never called"
+        assert "quantize_config" not in calls[0][1], calls[0][1]
+        assert harness._loaded_model_was_prequantized is True
+        assert model.quantized is True
+        assert processor is None
+
+    def test_dense_checkpoint_is_not_prequantized(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            checkpoint = self._write_config(
+                Path(tmp_dir), {"model_type": "llama"}
+            )
+            assert not model_test_module._checkpoint_is_prequantized(
+                checkpoint, trust_remote_code=False, load_kwargs={}
+            )
+
+    def test_legacy_quantize_sidecar_is_prequantized(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            checkpoint = Path(self._write_config(Path(tmp_dir), {"model_type": "llama"}))
+            (checkpoint / "quantize_config.json").write_text("{}")
+            assert model_test_module._checkpoint_is_prequantized(
+                str(checkpoint), trust_remote_code=False, load_kwargs={}
+            )
 
 
 class TestLmHeadLoad(ModelTest):
@@ -36,6 +112,11 @@ class TestLmHeadLoad(ModelTest):
 
     def test_eval(self):
         self.quantize_and_evaluate()
+        # #5325 A7: a pre-quantized NATIVE_MODEL_ID must reach the dedicated
+        # eval branch (no caller quantize_config, no post-quant cache), not just
+        # pass ARC by some other path.
+        assert self._loaded_model_was_prequantized is True
+        assert self._prequantized_eval_branch_hits == 1
 
 
 class TestLmHeadQuant(ModelTest):

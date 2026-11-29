@@ -34,7 +34,7 @@ from gptqmodel.models.quantization_run_plan import (
     processor_class as real_processor_class,
 )
 from gptqmodel.quantization import QuantizeConfig
-from gptqmodel.quantization.config import AutoDtypeCast
+from gptqmodel.quantization.config import AutoDtypeCast, AutoModuleDecoderConfig
 
 
 SMI_THREAD_PREFIX = "device-smi"
@@ -115,13 +115,21 @@ def _assert_no_new_smi_threads(baseline: set[int | None]) -> None:
     ("dataset", "message"),
     [
         # #4985 moved the empty check into the shared calibration preparer.
-        pytest.param([], "calibration dataset is empty", id="empty"),
+        pytest.param([], "Quantize: calibration dataset is empty.", id="empty"),
         pytest.param(
             [{"input_ids": [1, 2], "attention_mask": [1, 1]}],
-            "removed all samples",
+            (
+                "Calibration dataset is empty after CalibrationConfig.prepare_dataset removed all samples "
+                "(for example, every input_ids was shorter than CalibrationConfig.min_length). "
+                "Lower CalibrationConfig.min_length or provide longer calibration samples."
+            ),
             id="too-short",
         ),
-        pytest.param([123], "unsupported calibration example type", id="bad-row"),
+        pytest.param(
+            [123],
+            "Quantize: unsupported calibration example type <class 'int'> at index 0.",
+            id="bad-row",
+        ),
     ],
 )
 def test_calibration_rejected_before_the_looper_leaves_no_smi_threads(
@@ -132,12 +140,15 @@ def test_calibration_rejected_before_the_looper_leaves_no_smi_threads(
     baseline = {thread.ident for thread in _smi_threads()}
     qmodel = _build_qmodel(tmp_path)
 
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError) as exc_info:
         qmodel.quantize(
             CalibrationConfig(dataset=dataset, batch_size=1),
             backend=BACKEND.GPTQ_TORCH,
         )
 
+    # The message is part of the contract: the empty case previously asserted
+    # an empty pattern and therefore matched any error at all (#5325 A9).
+    assert str(exc_info.value) == message
     _assert_no_new_smi_threads(baseline)
 
 
@@ -181,10 +192,50 @@ def test_later_processor_failure_releases_the_processors_already_built(
         )
 
     # The prologue must release every processor it built, not only the ones a
-    # looper would have seen.
-    assert released, "the built processors were never released"
-    assert "GPTQProcessor" in released, released
-    assert "EoraProcessor" not in released
+    # looper would have seen -- and nothing else (#5325 A9).
+    assert released == ["GPTQProcessor"], released
+    _assert_no_new_smi_threads(baseline)
+
+
+def test_every_built_processor_is_released_when_a_later_one_fails(
+    tmp_path, monkeypatch
+):
+    """A preprocessor and GPTQ are both released when the EoRA step fails."""
+
+    baseline = {thread.ident for thread in _smi_threads()}
+    qmodel = _build_qmodel(tmp_path)
+    # PREPROCESSOR + GPTQ are built before EoRA, so this exercises the
+    # "release the already-built processors" path with more than one processor.
+    qmodel.quantize_config.preprocessors = [AutoModuleDecoderConfig()]
+
+    released: list[str] = []
+    original_release = LoopProcessor.release_failed_run
+
+    def recording_release(self) -> None:
+        released.append(type(self).__name__)
+        original_release(self)
+
+    monkeypatch.setattr(LoopProcessor, "release_failed_run", recording_release)
+
+    def failing_processor_class(step):
+        if step is ProcessorStep.EORA:
+            raise ValueError("EoRA processor construction failed")
+        return real_processor_class(step)
+
+    monkeypatch.setattr(base_module, "processor_class", failing_processor_class)
+
+    with pytest.raises(ValueError, match="EoRA processor construction failed"):
+        qmodel.quantize(
+            CalibrationConfig(
+                dataset=CALIBRATION,
+                adapter_dataset=CALIBRATION,
+                batch_size=1,
+            ),
+            backend=BACKEND.GPTQ_TORCH,
+            adapter=Lora(rank=1),
+        )
+
+    assert released == ["ModulePreProcessor", "GPTQProcessor"], released
     _assert_no_new_smi_threads(baseline)
 
 

@@ -214,6 +214,83 @@ def resolve_attn_implementation(
     return preferred.replace("flash_attention_2", "sdpa")
 
 
+def _checkpoint_is_prequantized(
+    model_id_or_path,
+    *,
+    trust_remote_code: bool = False,
+    load_kwargs: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Whether the selected checkpoint already carries quantization metadata.
+
+    ``ModelTest.quantModel`` must not hand a ``quantize_config`` to a
+    checkpoint that already has one: the loader rejects that by design and the
+    ``_loaded_model_was_prequantized`` evaluation branch stays unreachable
+    (#5325 A7). Mirror the loader's own ``is_gptqmodel_quantized`` decision
+    instead of waiting for its ``ValueError``: a native FP8/NVFP4 checkpoint is
+    still a *source* for a new quantization when a config is supplied, so it
+    must keep receiving one.
+
+    The probe is best effort. A checkpoint whose metadata cannot be read is
+    treated as not pre-quantized, which preserves the previous load attempt and
+    lets the loader raise its own diagnostic.
+    """
+
+    if not model_id_or_path:
+        return False
+
+    # Imported lazily: the harness is imported by every ModelTest, and these
+    # are private loader helpers that must not add import-time work.
+    from gptqmodel.models.auto import (
+        _get_config_load_kwargs,
+        _has_legacy_quant_sidecar,
+        _is_supported_quantization_config,
+    )
+    from gptqmodel.models.loader import native_floatx_source_format
+    from gptqmodel.utils.hf import load_model_config
+
+    try:
+        model_id_or_path = os.fspath(model_id_or_path).strip()
+    except TypeError:
+        return False
+    if not model_id_or_path:
+        return False
+
+    config_kwargs = _get_config_load_kwargs(dict(load_kwargs or {}))
+    treat_as_local_path = os.path.isdir(model_id_or_path) or os.path.isabs(model_id_or_path)
+
+    config = None
+    if not (treat_as_local_path and not os.path.isdir(model_id_or_path)):
+        try:
+            config = load_model_config(
+                model_id_or_path,
+                trust_remote_code=trust_remote_code,
+                **config_kwargs,
+            )
+        except Exception:
+            config = None
+
+    if config is not None:
+        try:
+            if native_floatx_source_format(config, model_local_path=model_id_or_path) is not None:
+                # The loader treats a native floatx checkpoint as the source for
+                # the caller's new quantization, so keep passing the config.
+                return False
+            if _is_supported_quantization_config(config):
+                return True
+        except ValueError:
+            # Unsupported activation/KV metadata: let the loader report it.
+            return False
+
+    try:
+        return _has_legacy_quant_sidecar(
+            model_id_or_path,
+            config_kwargs,
+            treat_as_local_path=treat_as_local_path,
+        )
+    except Exception:
+        return False
+
+
 class ModelTest(unittest.TestCase):
     DEBUG = True # enable extra debug output
 
@@ -1681,20 +1758,20 @@ class ModelTest(unittest.TestCase):
             ),
             **args,
         )
-        try:
-            model = GPTQModel.load(
-                model_id_or_path,
-                quantize_config=quantize_config,
-                **load_kwargs,
-            )
-        except ValueError as exc:
-            # A pre-quantized checkpoint carries its own quantization settings
-            # and rejects a caller config by design. Load it without the config
-            # so the prequantized eval branch in ``quantize_and_evaluate`` is
-            # reachable for every ModelTest with a quantized NATIVE_MODEL_ID.
-            if "cannot be applied to a quantized checkpoint" not in str(exc):
-                raise
-            model = GPTQModel.load(model_id_or_path, **load_kwargs)
+        # A pre-quantized checkpoint carries its own quantization settings and
+        # rejects a caller config by design. Probe the checkpoint metadata
+        # before loading so ``quantize_config`` is never passed for it; the
+        # ``_loaded_model_was_prequantized`` eval branch in
+        # ``quantize_and_evaluate`` then stays reachable for every ModelTest
+        # with a quantized NATIVE_MODEL_ID (#5325 A7).
+        load_call_kwargs = dict(load_kwargs)
+        if not _checkpoint_is_prequantized(
+            model_id_or_path,
+            trust_remote_code=trust_remote_code,
+            load_kwargs=load_kwargs,
+        ):
+            load_call_kwargs["quantize_config"] = quantize_config
+        model = GPTQModel.load(model_id_or_path, **load_call_kwargs)
 
         self._layer_stop_callback = None
         if DEBUG_ON and self.STOP_AFTER_LAYER is not None:
@@ -2162,6 +2239,10 @@ class ModelTest(unittest.TestCase):
 
     def quantize_and_evaluate(self):
         self.model = None
+        # Counts entries into the pre-quantized eval branch below so a test can
+        # assert the branch was reached instead of only that evaluation passed
+        # (#5325 A7).
+        self._prequantized_eval_branch_hits = 0
         # TODO fix me: LOAD_QUANTIZED_MODEL doesn't make any sense when we have QUANT_SAVE_PATH
         #if self.QUANT_SAVE_PATH:
         #    self.model, _, _ = self.quantModel(self.QUANT_SAVE_PATH, batch_size=self.QUANT_BATCH_SIZE, trust_remote_code=self.TRUST_REMOTE_CODE, dtype=self.TORCH_DTYPE)
@@ -2190,6 +2271,7 @@ class ModelTest(unittest.TestCase):
                         "Loaded checkpoint was already quantized; running Evalution directly for backend `%s`.",
                         target_backend.name,
                     )
+                    self._prequantized_eval_branch_hits += 1
                     with self.model_compat_test_context():
                         task_results = self.evaluate_model(
                             # Reuse the loaded checkpoint so a prequantized test
