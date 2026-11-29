@@ -66,8 +66,10 @@ CONTRACT_REFS = (
      "_gguf_bits_spec_from_format_value", SYMBOL_CITATION),
     ("docs/gguf-config-resolution.md", "gptqmodel/quantization/config.py",
      "_gguf_bits_from_components", SYMBOL_CITATION),
+    # `protocol.py` keeps growing (the #6201 no-grad/chunked fold check added
+    # ~74 lines above this symbol), so cite it by name.
     ("docs/gguf-config-resolution.md", "gptqmodel/quantization/protocol.py",
-     "_resolve_gguf_public_format", 1381),
+     "_resolve_gguf_public_format", SYMBOL_CITATION),
     # `awq_processor.py` keeps growing (the #4880 replay packing added ~70
     # lines above this symbol), so cite it by name.
     ("docs/layer-type-replay-masks.md", "gptqmodel/looper/awq_processor.py",
