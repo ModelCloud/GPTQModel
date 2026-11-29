@@ -3570,11 +3570,11 @@ class BaseQModel(nn.Module):
                     f"Unsupported `tokenizer` type: Expected `PreTrainedTokenizerBase`, actual = `{type(tokenizer)}`.")
 
         if format_code == FORMAT.BITBLAS:
-            from ..nn_modules.qlinear.bitblas import BITBLAS_AVAILABLE, BITBLAS_INSTALL_HINT
+            from ..nn_modules.qlinear.bitblas import BITBLAS_AVAILABLE, bitblas_unavailable_reason
             # ``is False`` (not ``not``) keeps the pre-lazy semantics: an
             # explicit ``None``/``0`` override means "unknown", not "absent".
             if BITBLAS_AVAILABLE is False:
-                raise ValueError(BITBLAS_INSTALL_HINT)
+                raise ValueError(bitblas_unavailable_reason())
 
         # overwrite quantize_config.adapter
         if adapter is not None:

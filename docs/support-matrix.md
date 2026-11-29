@@ -102,6 +102,17 @@ which can mix precisions inside a merged module.
 | `METHOD.BITSANDBYTES` | `FORMAT.BITSANDBYTES` | `BACKEND.BITSANDBYTES` |
 | `METHOD.EXL3` | `FORMAT.EXL3` | `BACKEND.EXL3_EXLLAMA_V3`, `BACKEND.EXL3_TORCH` |
 
+### BitBLAS availability
+
+`BACKEND.GPTQ_BITBLAS`, `BACKEND.AWQ_BITBLAS`, and `FORMAT.BITBLAS` are
+registered but unavailable on the supported Torch floor. Torch `>=2.15.0`
+ships CUDA 13 libraries, and the newest BitBLAS release (`0.1.0.post1`)
+bundles a TVM that links `libnvrtc.so.12`, so `import bitblas` fails with
+`OSError: libnvrtc.so.12: cannot open shared object file`. The `bitblas`
+extra is withdrawn until a BitBLAS release supports CUDA 13; selecting the
+backend raises an error that includes the import failure. The kernel code
+remains in the package for that future release.
+
 Backend aliases and dispatch rules are covered in the
 [backend reference](https://github.com/ModelCloud/GPTQModel/wiki/Kernel-Backends-Reference).
 See also [CPU dispatch](kernel-dispatch-cpu.md), [MLX](mlx-runtime.md),
@@ -111,7 +122,7 @@ See also [CPU dispatch](kernel-dispatch-cpu.md), [MLX](mlx-runtime.md),
 
 | Platform | Device |  | Optimized Arch | Kernels |
 |---|---|---|---|---|
-| 🐧 Linux | NVIDIA GPU | ✅ | `Turing+` (`sm_75+`); Marlin, NF12 and block-float CUDA `sm_80+`; backend-specific limits apply | Machete, Marlin, Swordfish, AllSpark, Exllama V3 / EXL3, Exllama V2, AWQ GEMM/GEMV, Paro CUDA/Triton, MACaQ Triton/Torch, GGUF CUDA/Triton, QQQ, VPTQ, NF12, `bf4_b`/`bf8_b` CUDA, BitBLAS, Triton, BitsAndBytes, Torch |
+| 🐧 Linux | NVIDIA GPU | ✅ | `Turing+` (`sm_75+`); Marlin, NF12 and block-float CUDA `sm_80+`; backend-specific limits apply | Machete, Marlin, Swordfish, AllSpark, Exllama V3 / EXL3, Exllama V2, AWQ GEMM/GEMV, Paro CUDA/Triton, MACaQ Triton/Torch, GGUF CUDA/Triton, QQQ, VPTQ, NF12, `bf4_b`/`bf8_b` CUDA, Triton, BitsAndBytes, Torch |
 | 🐧 Linux | AMD GPU | ✅ | `ROCm 10.1+`, `gfx950` (CDNA4), `gfx1200/1201/1250` (RDNA4); backend-specific limits apply | AWQ Triton GEMM/GEMV, Paro Triton, MACaQ Triton (`gfx1201`) / Torch, GGUF Triton, BitsAndBytes 4-bit Triton, QQQ, NF12 HIP (RDNA4), AllSpark (gfx1200/1201), `bf4_b`/`bf8_b` HIP, FP8 Torch, Torch |
 | 🐧 Linux | Tenstorrent | ✅ | `Blackhole p300c`, `DEVICE.XLA` | Packed GPTQ via Torch/XLA/PJRT or native TTNN; opt-in `bf8_b` TTNN; multi-card execution |
 | 🐧 Linux | Huawei Ascend NPU | ✅ | `Ascend 910B`, `torch-npu` / `CANN` | Native Torch kernels for GPTQ, AWQ, Paro, GGUF, QQQ, and EXL3 |

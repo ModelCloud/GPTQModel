@@ -49,6 +49,10 @@ BITBLAS_FALLBACK_TARGET = f"cuda -arch=sm_{BITBLAS_MAX_SUPPORTED_SM}"
 
 BITBLAS_TARGET = None
 BITBLAS_DATABASE_PATH = None
+# Why the last availability probe failed, when it did. Reported to a caller
+# that force-selects a BitBLAS backend so the message names the real failure
+# instead of telling the user to install a version that is already installed.
+_BITBLAS_PROBE_REASON: Optional[str] = None
 
 # TODO FIXME. ugly hack to bypass nv lib loadig for bitlbas
 def _load_cuda_libraries() -> bool:
@@ -112,8 +116,12 @@ def _load_cuda_libraries() -> bool:
 
 
 def _is_bitblas_available() -> bool:
+    global _BITBLAS_PROBE_REASON
+    _BITBLAS_PROBE_REASON = None
+
     # Allow disabling BitBLAS probing in environments where TVM import is unstable.
     if get_kernel_config().disable_bitblas:
+        _BITBLAS_PROBE_REASON = "BitBLAS probing is disabled by the kernel config (`disable_bitblas`)."
         return False
 
     try:
@@ -121,14 +129,17 @@ def _is_bitblas_available() -> bool:
     except Exception as exc:
         error_text = str(exc)
         if "libcu" not in error_text:
+            _BITBLAS_PROBE_REASON = f"`import bitblas` failed: {exc}"
             log.debug("BitBLAS import failed: %s", exc)
             return False
         if not _load_cuda_libraries():
+            _BITBLAS_PROBE_REASON = f"`import bitblas` failed because the CUDA libraries are missing: {exc}"
             log.debug("CUDA libraries missing, BitBLAS import failed: %s", exc)
             return False
         try:
             import bitblas
         except Exception as retry_exc:
+            _BITBLAS_PROBE_REASON = f"`import bitblas` failed: {retry_exc}"
             log.debug("BitBLAS import retry failed: %s", retry_exc)
             return False
     # Capture the attribute once. Reading ``bitblas.__version__`` inside the
@@ -140,9 +151,13 @@ def _is_bitblas_available() -> bool:
         minimum_version = version.parse(MINIMUM_BITBLAS_VERSION)
     except Exception as exc:
         # An unparsable or missing ``__version__`` means the build is unusable.
+        _BITBLAS_PROBE_REASON = f"BitBLAS version {raw_version!r} could not be parsed: {exc}"
         log.debug("BitBLAS version %r could not be parsed: %s", raw_version, exc)
         return False
     if parsed_version < minimum_version:
+        _BITBLAS_PROBE_REASON = (
+            f"installed BitBLAS {raw_version} is older than the required {MINIMUM_BITBLAS_VERSION}"
+        )
         log.debug(
             "BitBLAS version %s below minimum required %s",
             raw_version,
@@ -195,6 +210,8 @@ def _clear_availability_state() -> None:
     process ends.
     """
 
+    global _BITBLAS_PROBE_REASON
+    _BITBLAS_PROBE_REASON = None
     sys.modules[__name__].__dict__.pop("BITBLAS_AVAILABLE", None)
     _probe_cache_clear()
     cls = globals().get("BitblasLinear")
@@ -238,10 +255,29 @@ _BITBLAS_TARGET_ARCH_RE = pcre.compile(r"\bsm_(\d+)[a-z]*\b")
 _BITBLAS_TARGET_SM_RE = pcre.compile(r"sm_(\d+)")
 
 
-BITBLAS_INSTALL_HINT = (
-    "bitblas is not installed or the version is incompatible. "
-    f"Please install via `pip install bitblas>={MINIMUM_BITBLAS_VERSION}`."
+# No BitBLAS release supports the CUDA 13 runtime that Torch >= 2.15 CUDA
+# builds ship: 0.1.0.post1 bundles a TVM that links `libnvrtc.so.12`, so
+# `import bitblas` fails on a CUDA 13-only host. The `bitblas` extra is
+# therefore withdrawn (issue #6380); the kernel code stays so a future CUDA 13
+# release can enable it again.
+BITBLAS_UNAVAILABLE_HINT = (
+    "BitBLAS is unavailable: no BitBLAS release supports the CUDA 13 runtime "
+    "that Torch >= 2.15 CUDA builds ship (the newest release, "
+    f"{MINIMUM_BITBLAS_VERSION}, links `libnvrtc.so.12`), so the "
+    "`gptqmodel[bitblas]` extra is withdrawn. Use BACKEND.GPTQ_TORCH or "
+    "BACKEND.MARLIN instead."
 )
+# Backwards-compatible name; the message is no longer an install instruction.
+BITBLAS_INSTALL_HINT = BITBLAS_UNAVAILABLE_HINT
+
+
+def bitblas_unavailable_reason() -> str:
+    """Return why BitBLAS is unusable, including the probe's import failure."""
+
+    if _BITBLAS_PROBE_REASON:
+        return f"{BITBLAS_UNAVAILABLE_HINT} Probe detail: {_BITBLAS_PROBE_REASON}"
+    return BITBLAS_UNAVAILABLE_HINT
+
 
 BITBLAS_ROCM_UNSUPPORTED = (
     "BitBLAS (BACKEND.GPTQ_BITBLAS / AWQ_BITBLAS) is CUDA-only: it emits "
@@ -262,9 +298,9 @@ def import_bitblas():
         parsed_version = version.parse(getattr(bitblas, "__version__", ""))
         minimum_version = version.parse(MINIMUM_BITBLAS_VERSION)
     except Exception as exc:
-        raise ImportError(BITBLAS_INSTALL_HINT) from exc
+        raise ImportError(bitblas_unavailable_reason()) from exc
     if parsed_version < minimum_version:
-        raise ImportError(BITBLAS_INSTALL_HINT)
+        raise ImportError(bitblas_unavailable_reason())
 
     bitblas.set_log_level("INFO")
 
@@ -578,7 +614,7 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
         del fast_decoding  # unused, kept for signature compatibility
 
         if not bitblas_available():
-            raise ImportError(BITBLAS_INSTALL_HINT)
+            raise ImportError(bitblas_unavailable_reason())
 
         self.TORCH_DTYPE = dtype
         self._compute_dtype = self._resolve_compute_dtype(dtype)
@@ -621,7 +657,7 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
         if IS_ROCM:
             return False, NotImplementedError(BITBLAS_ROCM_UNSUPPORTED)
         if not bitblas_available():
-            return False, ValueError(BITBLAS_INSTALL_HINT)
+            return False, ValueError(bitblas_unavailable_reason())
 
         try:
             import_bitblas()
