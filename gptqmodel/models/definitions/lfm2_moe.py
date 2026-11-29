@@ -17,7 +17,9 @@ class LFM2MoeQModel(BaseQModel):
 
     fusable = FusableConfig("lfm2_moe").merge(LlamaFusableConfig(), profiles=("qkv",))
 
-    pre_lm_head_norm_module = "model.norm"
+    # LFM2-MoE applies its final norm through the embedding block, so the norm
+    # lives at ``model.embedding_norm``; there is no ``model.norm``.
+    pre_lm_head_norm_module = "model.embedding_norm"
 
     dynamic_expert_index = "num_experts"
     layer_modules_strict = False
