@@ -28,7 +28,7 @@ from .module_locks import parent_module_lock
 
 # GPT-QModel-owned disk offload: its hooks never empty the device cache per
 # forward, without replacing Accelerate's ``clear_device_cache``.
-from .offload_hooks import disk_offload
+from .offload_hooks import GPTQModelAlignDevicesHook, disk_offload
 from .safe import safetensors_save_file
 from .tensor import tensor_buffer
 from .tied_weights import retie_tied_weights, tied_weights_keys, word_embeddings_tied
@@ -376,6 +376,23 @@ def restore_disk_offloaded_modules(
             continue
         if is_meta_module(module) or _owns_offload_hook(module):
             unresolved.append(name)
+
+    # ``disk_offload`` also adds a no-op ``io_same_device`` hook to the root
+    # module it was given. Restoring the hooked children removes their offload
+    # hooks but leaves that root hook behind; after restoration it has no
+    # weights to onload and can still rewrite the module output, so drop it
+    # once its subtree is fully materialized.
+    if not unresolved:
+        for name, module in model.named_modules():
+            hook = module.__dict__.get("_hf_hook")
+            if (
+                isinstance(hook, GPTQModelAlignDevicesHook)
+                and not getattr(hook, "offload", False)
+                and getattr(hook, "execution_device", None) is None
+                and not any(_owns_offload_hook(child) for child in module.modules())
+            ):
+                remove_hook_from_module(module, recurse=False)
+                _drop_restored_class_forward(module)
 
     if not unresolved:
         return []
@@ -1457,6 +1474,15 @@ def _offload_disk_locked(
             _tensor_nbytes(tensor) for tensor in module.state_dict().values()
         )
         if total_bytes <= _SMALL_MODULE_OFFLOAD_BYTES:
+            # The caller is releasing a module from the quantization device,
+            # not keeping it resident there. A sub-4KB module (a norm, or a
+            # rotary module whose only state is non-persistent buffers) would
+            # otherwise stay on the accelerator while the rest of the model is
+            # moved to CPU, splitting the in-session model across devices
+            # (#6180).
+            from .model import move_to
+
+            move_to(module, device=CPU)
             return
 
     # Write the new bundle into a sibling temp dir and swap it in with two
@@ -1766,6 +1792,17 @@ def undo_offload_to_disk(
         for name, tensor, is_param in _iter_leaf_tensors(sub, include_buffers=include_buffers)
         if tensor.is_meta
     ]
+    # Non-persistent buffers are excluded from the offload index, so the hook
+    # leaves them on its execution device and `detach_hook` moves them back
+    # there. They are not meta leaves, so they need their own post-detach move
+    # to the requested restore device (#6180).
+    offloaded_buffers = [
+        (sub, name)
+        for sub in module.modules()
+        if include_buffers and has_offloaded_params(sub)
+        for name, tensor in sub.named_buffers(recurse=False)
+        if name in sub._non_persistent_buffers_set and not tensor.is_meta
+    ]
 
     # 1) Materialize all offloaded leaves as real tensors on the target device/dtype.
     with torch.inference_mode():
@@ -1821,6 +1858,14 @@ def undo_offload_to_disk(
                 else:
                     restored = _clone_into_buffer(tensor, device=device, dtype=dtype)
                 setattr(sub, name, restored)
+
+            for sub, name in offloaded_buffers:
+                tensor = getattr(sub, name)
+                if tensor.is_meta:
+                    continue
+                if tensor.device == device and (dtype is None or tensor.dtype == dtype) and not tensor.is_inference():
+                    continue
+                setattr(sub, name, _clone_into_buffer(tensor, device=device, dtype=dtype))
 
             # 3) Tie embedding if module is model and enabled/tied
             tie_weights = getattr(module, "tie_weights", None)
