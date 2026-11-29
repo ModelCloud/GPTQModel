@@ -29,6 +29,7 @@ from gptqmodel.nn_modules.qlinear.torch_aten_kernel import TorchAtenLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.nn_modules.qlinear.torch_fused import TorchFusedLinear
 from gptqmodel.quantization import FORMAT
+from tests.fp8_test_utils import pack_fp8_module
 
 
 CUDA = torch.cuda.is_available()
@@ -101,7 +102,7 @@ def _fp8(device, dtype):
     linear = torch.nn.Linear(k, n, bias=True)
     linear.weight.data.normal_(0, 0.2, generator=torch.Generator().manual_seed(5))
     linear.bias.data.normal_(0, 0.1, generator=torch.Generator().manual_seed(6))
-    module.pack_original(linear, scales=None, zeros=None)
+    pack_fp8_module(module, linear)
     module = module.to(device=device)
     module._scaled_mm_hard_disabled = True
     return module

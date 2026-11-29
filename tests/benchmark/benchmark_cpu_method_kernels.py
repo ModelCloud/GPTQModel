@@ -51,6 +51,7 @@ from gptqmodel.utils.paro import (
     apply_paro_rotation_reference,
     build_identity_rotation_buffers,
 )
+from tests.fp8_test_utils import pack_fp8_module
 
 
 try:
@@ -278,7 +279,7 @@ def _build_fp8(
             weight_block_size=None,
             register_buffers=False,
         )
-        module.pack_original(linear=linear, scales=None, zeros=None)
+        pack_fp8_module(module, linear)
         module._scaled_mm_hard_disabled = True
         return module.eval()
 

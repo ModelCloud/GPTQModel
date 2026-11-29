@@ -36,6 +36,7 @@ from gptqmodel.nn_modules.qlinear.vptq_cuda import VPTQCudaLinear
 from gptqmodel.nn_modules.qlinear.vptq_torch import VPTQLinear
 from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
 from gptqmodel.nn_modules.qlinear.w4a_nvfp4 import W4ANVFP4Linear
+from tests.fp8_test_utils import pack_fp8_module
 from tests.kernels.compile_probe import graph_unsafe_constructs, probe, skip_without_measurable_device
 
 
@@ -79,7 +80,7 @@ def _build_fp8():
         in_features=512, out_features=256, bias=False,
         format="float8_e4m3fn", weight_scale_method="row",
     )
-    module.pack_original(linear, scales=None, zeros=None)
+    pack_fp8_module(module, linear)
     module = module.cuda().eval()
     return module, _input(module), True
 
