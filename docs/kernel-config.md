@@ -29,6 +29,7 @@ Existing `kernel=` calls remain supported with enum/string backend selectors:
 
 ```python
 from gptqmodel import GPTQModel
+from gptqmodel.backend import BACKEND
 from gptqmodel.utils.kernel import KernelConfig
 
 model = GPTQModel.load(

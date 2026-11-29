@@ -136,7 +136,7 @@ model.quantize()  # EBSS generates the calibration data
 AWQ with EBSS:
 
 ```python
-from gptqmodel import GPTQModel, QuantizeConfig
+from gptqmodel import EBSSConfig, GPTQModel, MoEQuantConfig, QuantizeConfig
 from gptqmodel.quantization import FORMAT, METHOD
 
 qcfg = QuantizeConfig(
