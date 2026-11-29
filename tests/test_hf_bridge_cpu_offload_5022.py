@@ -11,6 +11,8 @@ import pytest
 import torch
 from torch import nn
 
+from tests.accelerator_gates import requires_nvidia_cuda
+
 
 # A map that offloads the second decoder layer plus `lm_head`, and its mirror
 # that offloads the embeddings instead. Both are the shapes the issue reports.
@@ -349,8 +351,11 @@ def test_offloaded_weights_loader_map_is_repacked_in_place(monkeypatch, disk_bac
 def test_awq_marlin_uses_the_shared_offload_post_init(monkeypatch):
     """AWQ Marlin had no offload path at all; it must share the GPTQ one."""
 
-    # Constructing the module validates the Marlin runtime, which needs CUDA.
-    _require_cuda()
+    # Constructing the module validates the Marlin runtime, which needs an
+    # NVIDIA CUDA build. HIP reports `cuda.is_available()` but has no Marlin
+    # kernel, so the CUDA-only predicate must be the NVIDIA one (#5113 item 11).
+    if not requires_nvidia_cuda():
+        pytest.skip("Marlin requires an NVIDIA CUDA build")
     from gptqmodel.nn_modules.qlinear import marlin_awq
     from gptqmodel.utils import model as model_utils
 
