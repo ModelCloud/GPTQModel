@@ -77,6 +77,10 @@ class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     require_load_processor = True
+    # Keep the standalone processor/tokenizer files required by Transformers 4.x
+    # and vLLM releases that predate the consolidated Transformers 5 format.
+    checkpoint_auxiliary_files = ("preprocessor_config.json", "processor_config.json", "tokenizer_config.json")
+    warn_missing_checkpoint_auxiliary_files = False
 
     @classmethod
     def checkpoint_key_for_save(cls, name: str) -> str:
@@ -99,25 +103,6 @@ class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
         dynamic.setdefault(r"-:vision_tower\..*", {})
         dynamic.setdefault(r"-:multi_modal_projector\..*", {})
         quantize_config.dynamic = dynamic
-
-    def copy_checkpoint_auxiliary_files_for_save(self, save_dir: str) -> None:
-        # Keep the standalone processor/tokenizer files required by Transformers 4.x
-        # and vLLM releases that predate the consolidated Transformers 5 format.
-        import os
-        import shutil
-
-        from ...utils.checkpoint_paths import assert_auxiliary_copy_allowed
-
-        filenames = (
-            "preprocessor_config.json",
-            "processor_config.json",
-            "tokenizer_config.json",
-        )
-        for filename in filenames:
-            source = os.path.join(self.model_local_path, filename)
-            if os.path.isfile(source):
-                assert_auxiliary_copy_allowed(self.model_local_path, source, kind="processor auxiliary file")
-                shutil.copy2(source, os.path.join(save_dir, filename))
 
     HF_CONVERSION_MAP_REVERSED = (
         # Gemma 3 shells expose `model.vision_tower.*`, but checkpoint tensors

@@ -154,6 +154,54 @@ def test_declared_auxiliary_file_copy_rejects_symlink_escape(tmp_path):
     assert not (save_dir / "spk_dict.pt").exists()
 
 
+# Independent literals: the files the removed Gemma `copy_checkpoint_auxiliary_files_for_save`
+# hooks copied (silently skipping absent ones) and the Qwen2.5-Omni declaration (warns).
+_DECLARED_AUXILIARY_FILES = {
+    "gemma3": (("preprocessor_config.json", "processor_config.json", "tokenizer_config.json"), False),
+    "gemma4": (("preprocessor_config.json", "processor_config.json"), False),
+    "gemma4_unified": (("preprocessor_config.json", "processor_config.json"), False),
+    "qwen2_5_omni": (("spk_dict.pt",), True),
+}
+
+
+@pytest.mark.parametrize("model_type", sorted(_DECLARED_AUXILIARY_FILES))
+def test_declared_auxiliary_files_copy_exactly_the_declared_set(tmp_path, monkeypatch, model_type):
+    import gptqmodel.models.writer as writer_module
+    from gptqmodel.models.auto import MODEL_MAP
+
+    expected, warns = _DECLARED_AUXILIARY_FILES[model_type]
+    definition = MODEL_MAP[model_type]
+    full_source, empty_source, full, empty = (tmp_path / name for name in ("src", "empty_src", "full", "empty"))
+    for directory in (full_source, empty_source, full, empty):
+        directory.mkdir()
+    for name in {name for names, _ in _DECLARED_AUXILIARY_FILES.values() for name in names} | {"tokenizer.model"}:
+        (full_source / name).write_text(name, encoding="utf-8")
+    owner = types.SimpleNamespace(
+        model_local_path=str(full_source),
+        checkpoint_auxiliary_files=definition.checkpoint_auxiliary_files,
+        warn_missing_checkpoint_auxiliary_files=definition.warn_missing_checkpoint_auxiliary_files,
+    )
+
+    assert _copy_declared_checkpoint_auxiliary_files(owner, str(full)) == list(expected)
+    assert {path.name: path.read_text(encoding="utf-8") for path in full.iterdir()} == {n: n for n in expected}
+
+    # An absent file is skipped; only a definition whose runtime needs it warns.
+    warnings = []
+    monkeypatch.setattr(writer_module.log, "warn", lambda message, *a, **k: warnings.append(message))
+    owner.model_local_path = str(empty_source)
+    assert _copy_declared_checkpoint_auxiliary_files(owner, str(empty)) == []
+    assert not list(empty.iterdir())
+    assert len(warnings) == (len(expected) if warns else 0)
+
+
+def test_no_definition_keeps_a_custom_auxiliary_copy_hook():
+    """The writer copies only declared files, so a per-definition copy hook would be dead code."""
+
+    from gptqmodel.models.auto import MODEL_MAP
+
+    assert [n for n, d in MODEL_MAP.items() if hasattr(d, "copy_checkpoint_auxiliary_files_for_save")] == []
+
+
 def test_auxiliary_hf_blob_symlink_allowed(tmp_path):
     hub = tmp_path / "hub"
     blob = hub / "blobs" / "abc"

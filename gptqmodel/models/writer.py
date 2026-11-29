@@ -1340,10 +1340,12 @@ def _copy_declared_checkpoint_auxiliary_files(owner, save_dir: str) -> List[str]
     and reject symlinks that resolve outside the checkpoint tree before
     ``shutil.copy2`` follows them. A declared file the source does not ship is
     skipped: the writer cannot invent it, and older checkpoints legitimately
-    omit optional assets.
+    omit optional assets. The skip is logged unless the definition sets
+    ``warn_missing_checkpoint_auxiliary_files = False``.
     """
     source_dir = getattr(owner, "model_local_path", None)
     declared = getattr(owner, "checkpoint_auxiliary_files", ())
+    warn_missing = getattr(owner, "warn_missing_checkpoint_auxiliary_files", True)
     if not source_dir or not declared:
         return []
     copied = []
@@ -1353,10 +1355,11 @@ def _copy_declared_checkpoint_auxiliary_files(owner, save_dir: str) -> List[str]
         )
         source_path = os.path.join(source_dir, relative)
         if not os.path.isfile(source_path):
-            log.warn(
-                f"Model: declared checkpoint auxiliary file `{relative}` is missing "
-                f"from `{source_dir}`; the saved checkpoint will not contain it."
-            )
+            if warn_missing:
+                log.warn(
+                    f"Model: declared checkpoint auxiliary file `{relative}` is missing "
+                    f"from `{source_dir}`; the saved checkpoint will not contain it."
+                )
             continue
         assert_auxiliary_copy_allowed(
             source_dir, source_path, kind="checkpoint auxiliary file"
@@ -3175,10 +3178,6 @@ def ModelWriter(cls):
         _save_tokenizer_and_processor(self, save_dir)
 
         _copy_declared_checkpoint_auxiliary_files(self, save_dir)
-
-        copy_checkpoint_auxiliary_files_for_save = getattr(self, "copy_checkpoint_auxiliary_files_for_save", None)
-        if callable(copy_checkpoint_auxiliary_files_for_save):
-            copy_checkpoint_auxiliary_files_for_save(save_dir)
 
         if self.tokenizer:
             # Use source model's tokenizer_class for cross-version compatibility

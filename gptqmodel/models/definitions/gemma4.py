@@ -21,34 +21,6 @@ from ._kv_shared_replay import (
 
 _GEMMA4_ALL_PER_LAYER_INPUTS = "__gptqmodel_gemma4_all_per_layer_inputs"
 
-_GEMMA4_PROCESSOR_AUXILIARY_FILES = (
-    "preprocessor_config.json",
-    "processor_config.json",
-)
-
-
-def _copy_gemma4_processor_auxiliary_files(model_def, save_dir: str) -> None:
-    """Copy the source checkpoint's processor configuration into the quantized output.
-
-    Gemma 4 composite checkpoints declare their image/audio preprocessors in
-    ``processor_config.json``. The writer only persists a processor it loaded,
-    and these definitions load none, so the source file is the declared
-    auxiliary set that must survive quantization.
-    """
-
-    import os
-    import shutil
-
-    from ...utils.checkpoint_paths import assert_auxiliary_copy_allowed
-
-    source_root = model_def.model_local_path
-    for filename in _GEMMA4_PROCESSOR_AUXILIARY_FILES:
-        source = os.path.join(source_root, filename)
-        if not os.path.isfile(source):
-            continue
-        assert_auxiliary_copy_allowed(source_root, source, kind="processor auxiliary file")
-        shutil.copy2(source, os.path.join(save_dir, filename))
-
 
 def _gemma4_decoder_block():
     """Return the Gemma 4 decoder block with optional attention and per-layer input modules."""
@@ -446,6 +418,10 @@ class Gemma4ForConditionalGenerationGPTQ(BaseQModel):
     support_batch_quantize = False
     pre_lm_head_norm_module = "model.language_model.norm"
     rotary_embedding = "model.language_model.rotary_emb"
+    # The writer persists only a processor it loaded, and this definition loads
+    # none, so keep the source image/audio preprocessor declarations.
+    checkpoint_auxiliary_files = ("preprocessor_config.json", "processor_config.json")
+    warn_missing_checkpoint_auxiliary_files = False
 
     @classmethod
     def get_num_experts(cls, model_config):
@@ -456,11 +432,6 @@ class Gemma4ForConditionalGenerationGPTQ(BaseQModel):
         # Runs before the checkpoint's unmaterialized-parameter guard, so the
         # repaired audio tower is what a quantized load validates (#6184).
         _restore_gemma4_audio_positional_encoding(model)
-
-    def copy_checkpoint_auxiliary_files_for_save(self, save_dir: str) -> None:
-        """Keep the source processor configuration for image and audio inputs."""
-
-        _copy_gemma4_processor_auxiliary_files(self, save_dir)
 
     module_tree = [
         "model",
