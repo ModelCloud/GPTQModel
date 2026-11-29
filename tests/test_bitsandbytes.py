@@ -38,7 +38,7 @@ from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import BitsAndBytesConfig
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import get_kernel_for_backend, select_quant_linear
-from gptqmodel.utils.kernel import KernelConfig, configure_kernel
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config
 from gptqmodel.utils.model_dequant import dequantize_model, detect_format
 
 
@@ -1278,8 +1278,23 @@ def test_bitsandbytes_cpu_packed_kernel_skips_unsupported_shapes_and_env(monkeyp
         kernel(x.to(torch.float16))
     assert not kernel._cpu_packing_active
 
+    # A constructed kernel owns a KernelConfig snapshot (see utils/kernel.py):
+    # replacing the process-wide policy afterwards must not retune it.
     _, kernel = _build_cpu_packed_kernel()
+    snapshot = kernel.kernel
+    assert snapshot == KernelConfig(bitsandbytes_cpu_packed=True)
     configure_kernel(KernelConfig(bitsandbytes_cpu_packed=False))
+    assert get_kernel_config() == KernelConfig(bitsandbytes_cpu_packed=False)
+    assert kernel.kernel is snapshot
+    assert kernel.kernel is not get_kernel_config()
+    assert kernel.kernel == KernelConfig(bitsandbytes_cpu_packed=True)
+    with torch.inference_mode():
+        kernel(x)
+    assert kernel._cpu_packing_active
+
+    # A kernel built after the change snapshots the new policy.
+    _, kernel = _build_cpu_packed_kernel()
+    assert kernel.kernel == KernelConfig(bitsandbytes_cpu_packed=False)
     with torch.inference_mode():
         kernel(x)
     assert not kernel._cpu_packing_active

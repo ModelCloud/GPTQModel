@@ -37,15 +37,25 @@
  # Copyright 2024 Zyphra Technologies and the HuggingFace Inc. team. All rights reserved.
  #
  # This code is based on EleutherAI's GPT-NeoX library and the GPT-NeoX
-@@ -1011,11 +1012,6 @@
+@@ -797,6 +798,9 @@
+     config: ZambaConfig
+     base_model_prefix = "model"
+     supports_gradient_checkpointing = True
++    # ``ZambaMambaMixer`` builds ``A_log`` from an explicit fp32 ``A`` and
++    # reads it back as fp32; keep it fp32 under every half dtype (issue #6136).
++    _keep_in_fp32_modules_strict = ["A_log"]
+     _no_split_modules = ["ZambaHybridLayer", "ZambaMambaDecoderLayer"]
+     _skip_keys_device_placement = ["past_key_values"]
+     _supports_flash_attn = True
+@@ -1010,11 +1014,6 @@
+             hidden_states=outputs.hidden_states,
              attentions=outputs.attentions,
          )
- 
+-
 -    def prepare_inputs_for_generation(self, input_ids, **kwargs):
 -        kwargs["logits_to_keep"] = self.config.num_logits_to_keep
 -        model_inputs = super().prepare_inputs_for_generation(input_ids, **kwargs)
 -        return model_inputs
--
+ 
  
  @auto_docstring(
-     custom_intro="""

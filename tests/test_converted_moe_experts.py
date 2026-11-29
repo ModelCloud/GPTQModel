@@ -151,11 +151,22 @@ _MAIN_AWQ_EXPERT_DIGESTS = {
         # AMD Zen5 sample host (AVX512), verified byte-for-byte against
         # pristine main f4cc45255 on 2026-11-24.
         "3406e0edd310add4d1eb665c54abeabebdb3c34662cbb8eb021d7c1fc165900d",
+        # AMD Eng Sample 100-000001458-01 (Zen5-class AVX512: avx512_bf16,
+        # avx512_vnni, avx_vnni), native ATEN capability = avx512. Verified on
+        # main 89dbcf91 (2026-11-29) by quantizing the same checkpoint a second
+        # time through Defuser's run_routed_experts reference loop on this
+        # host: both runs produce this digest byte for byte. The value is
+        # ATEN_CPU_CAPABILITY-sensitive (avx2/default yield other, also
+        # reference-equal values), so it is not portable to other hosts.
+        "8a1ad7bb2730b77d5c6e0d0b4d04f9224e69933b1946631d19d15aed406f5dd4",
     }),
     "qwen3_moe": frozenset({
         "23b14c84e921198df0b3c9535c4a12c9ef39588d6077049da4cfaa8fa4a51d0d",
         # Same host check as the mixtral entry above.
         "c602571c250eee5354087888c223ce92ba6d907ae1a41602e40e434c8744061c",
+        # Same AMD Eng Sample host and reference-loop check as the mixtral
+        # entry above; this value is what the native avx512 path produces.
+        "b113f1e4b48b4aca6e5f3c0efcb5272226f62a5237c5e5dfba04c09a2199b013",
     }),
 }
 
