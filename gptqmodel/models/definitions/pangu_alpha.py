@@ -79,6 +79,58 @@ class PanguAlphaQModel(BaseQModel):
                 filtered.append({**node, "layers": remaining})
         return filtered
 
+    def awq_module_replay_inputs(self, module, x, module_kwargs):
+        """Rebuild PanGu's top-query ``custom_query`` for the replayed rows.
+
+        AWQ captures only the first decoder layer's kwargs and packs rows from
+        several calibration documents into one ``[1, tokens, hidden]`` replay
+        tensor. PanGu's top-query block reads
+        ``custom_query = wqe(position_ids)`` instead of the hidden states, so
+        the captured tensor describes one document only (and is ``None`` when
+        layer 0 is an ordinary block). Replaying that tensor against the packed
+        rows made the query's token count disagree with the hidden states: a
+        9-token query was reshaped with the 15-token hidden-state length
+        (``[1, 15, heads, head_dim]`` for a 288-element tensor). Recompute the
+        query from the positions that belong to the replayed rows so both
+        tensors describe the same tokens.
+        """
+
+        x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
+
+        transformer = getattr(self.model, "transformer", None)
+        blocks = getattr(transformer, "h", None)
+        if not blocks:
+            return x, module_kwargs
+        top_block = blocks[-1]
+        if module is not top_block and module is not getattr(top_block, "attn", None):
+            return x, module_kwargs
+
+        position_ids = module_kwargs.get("position_ids")
+        if not torch.is_tensor(position_ids):
+            return x, module_kwargs
+
+        if x.dim() >= 3:
+            seq_len = int(x.shape[-2])
+        else:
+            seq_len = int(x.shape[0])
+        if int(position_ids.shape[-1]) != seq_len:
+            raise NotImplementedError(
+                "PanGu AWQ replay requires position ids aligned with the replayed rows: "
+                f"got {int(position_ids.shape[-1])} positions for {seq_len} rows"
+            )
+
+        # ``wqe`` sits outside the quantized layer tree and may still be a meta
+        # shell (lazy loading) or an offloaded placeholder; materialize it the
+        # same way the GPTQ layer replay does.
+        wqe = self._materialize_replay_module(transformer.wqe, device=x.device)
+        query = wqe(position_ids.to(device=x.device, dtype=torch.long))
+        if x.dim() >= 3:
+            query = query.expand(int(x.shape[0]), -1, -1)
+
+        module_kwargs = dict(module_kwargs)
+        module_kwargs["custom_query"] = query
+        return x, module_kwargs
+
     def prepare_layer_replay_kwargs(
         self,
         layer,

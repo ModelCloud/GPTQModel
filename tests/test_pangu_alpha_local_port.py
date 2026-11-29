@@ -425,9 +425,17 @@ def test_public_plain_awq_pack_infer_and_two_reloads(tmp_path, offload, dtype, l
         for i in range(layers)
         for name in ("attn.q_proj", "attn.k_proj", "attn.v_proj", "attn.c_proj", "mlp.c_fc", "mlp.c_proj")
     }
+    # AWQ folds the searched scales into the source norms and compensates the
+    # consumer weights, so `ln_1`/`ln_2` change even though they are not
+    # quantized. Every other non-quantized tensor must stay untouched.
+    folded = {
+        f"transformer.h.{i}.{name}"
+        for i in range(layers)
+        for name in ("ln_1", "ln_2")
+    }
     assert linears == expected
     for name, value in dense.state_dict().items():
-        if not any(name.startswith(prefix + ".") for prefix in expected):
+        if not any(name.startswith(prefix + ".") for prefix in expected | folded):
             loaded = wrapper.model.state_dict()[name]
             torch.testing.assert_close(loaded, value.to(loaded.dtype), rtol=0, atol=0)
     ids = torch.tensor([[5772, 10, 267, 29]])
