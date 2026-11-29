@@ -231,3 +231,50 @@ def test_plan_path_siblings_still_share_one_capture():
     assert features[names[0]] is features[names[1]] is features[names[2]]
     kwargs = processor._awq_feature_kwargs
     assert kwargs[names[0]] is kwargs[names[1]] is kwargs[names[2]]
+
+
+def test_replay_kwargs_reuse_requires_the_same_source_mapping():
+    """Shared rows may share kwargs only when their batch mapping agrees.
+
+    Gate/up read one activation and keep the same mapping, so they are a
+    positive reuse control.  A second expert can see the same host tensor but
+    retain it under a different capture slot (and therefore a different
+    calibration batch); reusing the first expert's positions would score it on
+    another batch's document geometry.
+    """
+
+    hidden = 4
+    processor = _processor(max_tokens=2, hidden=hidden, batch_lengths=[2, 2])
+    processor.inputs_cache.position_ids[1] = torch.tensor([[10, 11]])
+
+    shared = torch.arange(2 * hidden, dtype=torch.float32).reshape(1, 2, hidden)
+
+    def entry(batch_index):
+        return {
+            "inputs": [shared],
+            "batch_indices": [batch_index],
+            "batch_row_counts": [2],
+            "provenance": [(0, 0), (0, 1)],
+            "raw_tokens": 2,
+            "max_tokens": 2,
+        }
+
+    names = ["mlp.gate_proj", "mlp.up_proj", "mlp.experts.0.gate_proj", "mlp.experts.1.gate_proj"]
+    processor.tasks[names[0]] = entry(0)
+    processor.tasks[names[1]] = entry(0)
+    processor.tasks[names[2]] = entry(0)
+    processor.tasks[names[3]] = entry(1)
+
+    state = _AWQLayerState(modules={name: nn.Linear(hidden, hidden) for name in names})
+    features = processor._layer_input_features(state)
+    kwargs = processor._awq_feature_kwargs
+
+    # Genuine gate/up sharing keeps both the rows and the replay kwargs.
+    assert features[names[0]] is features[names[1]]
+    assert kwargs[names[0]] is kwargs[names[1]]
+    assert kwargs[names[0]]["position_ids"].tolist() == [[0, 1]]
+
+    # The same tensor under a different source mapping must not reuse kwargs.
+    assert torch.equal(features[names[3]], shared)
+    assert kwargs[names[3]]["position_ids"].tolist() == [[10, 11]]
+    assert processor.tasks[names[3]]["batch_indices"] == [1]

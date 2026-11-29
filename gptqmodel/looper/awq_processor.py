@@ -210,6 +210,356 @@ class _TokenRowPlan:
     local_indices: Dict[int, torch.Tensor]
 
 
+@dataclass(frozen=True)
+class _AWQTokenRowView:
+    """Stable replay view of one module's retained token rows.
+
+    ``provenance`` names each packed row as ``(source_index, row_index)``.
+    ``source_index`` indexes both ``batch_indices`` and ``row_counts``, which
+    are aligned to ``source_tensors``.  A consumer can therefore rebuild the
+    module's kwargs from the view alone, without knowing whether the rows came
+    from planned chunks or from the priority reservoir.
+    """
+
+    rows: torch.Tensor
+    provenance: List[Tuple[int, int]]
+    batch_indices: List[Optional[int]]
+    row_counts: List[int]
+    source_tensors: List[torch.Tensor]
+    raw_tokens: int
+    max_tokens: int
+
+
+class _AWQTokenRowOwner:
+    """Owns one module's retained token rows and their replay mapping.
+
+    Both capture paths submit the sampled tensor, its original row indices and
+    its calibration batch identity here.  The owner alone decides whether the
+    capture appends to the planned chunks or merges into the bounded priority
+    reservoir, and it changes the rows, their provenance and the replay mapping
+    together under the module's reservoir lock.  ``finalize`` waits for
+    captures that already booked a slot, publishes one stable view and then
+    ignores replay-time recaptures so they cannot corrupt that view.
+
+    The task entry remains the storage location for compatibility with the
+    rest of AWQ, but no other code transitions its row representation.
+    """
+
+    def __init__(self, processor: "AWQProcessor", module_name: str, entry: Dict[str, Any], lock):
+        self._processor = processor
+        self.module_name = module_name
+        self.entry = entry
+        self._condition = threading.Condition(lock)
+        self._pending = 0
+        self._finalized: Optional[_AWQTokenRowView] = None
+
+    def submit(
+        self,
+        tensor: torch.Tensor,
+        *,
+        row_indices: torch.Tensor,
+        batch_index: Optional[int],
+        length: int,
+        planned: bool,
+        configured_max_tokens,
+        plan: Optional[_TokenRowPlan],
+        dedupe_batch: bool = False,
+        reserved_batch_index: bool = False,
+    ) -> bool:
+        """Submit one capture and let this owner place its rows.
+
+        Returns ``False`` when the capture is a duplicate batch or arrives
+        after finalization; in both cases the retained view is unchanged.
+        """
+
+        if not torch.is_tensor(tensor):
+            return False
+        hidden = max(int(tensor.shape[-1]), 1)
+        rows = tensor.reshape(-1, hidden)
+        count = int(rows.shape[0])
+        row_indices = row_indices.reshape(-1).to(dtype=torch.int64)
+        if int(row_indices.numel()) != count:
+            raise ValueError(
+                "AWQ token-row indices must match the captured rows: "
+                f"{int(row_indices.numel())} != {count}"
+            )
+        if count and not planned and count != int(length):
+            raise ValueError(
+                "A dynamic AWQ capture must submit every row of its batch: "
+                f"{count} != {int(length)}"
+            )
+
+        with self._condition:
+            if self._finalized is not None:
+                # Replay hooks can fire after `_layer_input_features`; the
+                # finalized view is authoritative and must not move again.
+                return False
+            entry = self.entry
+            reopen_materialized = bool(entry.pop("reservoir_materialized", False))
+            if dedupe_batch and batch_index is not None and not reserved_batch_index:
+                seen_batch_indices = entry.setdefault("seen_batch_indices", set())
+                if batch_index in seen_batch_indices:
+                    return False
+                seen_batch_indices.add(batch_index)
+
+            slot = len(entry.setdefault("batch_row_counts", []))
+            entry["batch_row_counts"].append(int(length))
+            priority_key = self._processor._reservoir_priority_key(slot, batch_index)
+            entry.setdefault("priority_keys", []).append(priority_key)
+            entry.setdefault("batch_indices", []).append(batch_index)
+            entry["raw_tokens"] = int(entry.get("raw_tokens", 0)) + int(length)
+
+            if planned and entry.get("reservoir_buffer") is None and not reopen_materialized:
+                entry["max_tokens"] = int(plan.max_tokens) if plan is not None else int(
+                    entry.get("max_tokens", 0) or 0
+                )
+                budget_cap = None
+            else:
+                budget_cap = self._processor._reservoir_budget_cap(
+                    configured_max_tokens, plan, entry
+                )
+                entry["max_tokens"] = budget_cap
+            self._processor._enable_reservoir_candidates(entry, configured_max_tokens, plan)
+            self._pending += 1
+
+        # The priority draw is per-module work.  Dynamic captures keep it
+        # outside the module lock so the existing #5233 lock granularity is
+        # unchanged; planned captures only need it when a reservoir appeared
+        # while this capture was booking.
+        priorities = None
+        try:
+            if not planned:
+                priorities = self._processor._reservoir_priorities(
+                    priority_key, int(length)
+                )
+        except BaseException:
+            with self._condition:
+                self._pending -= 1
+                self._condition.notify_all()
+            raise
+
+        with self._condition:
+            try:
+                entry = self.entry
+                reservoir_exists = entry.get("reservoir_buffer") is not None
+                if planned and not reservoir_exists and not reopen_materialized:
+                    entry.setdefault("inputs", []).append(
+                        tensor if tensor.dim() == 3 else rows.unsqueeze(0)
+                    )
+                    entry.setdefault("input_sources", []).append(slot)
+                    if count:
+                        entry.setdefault("provenance", []).extend(
+                            (slot, int(row)) for row in row_indices.tolist()
+                        )
+                else:
+                    if planned:
+                        budget_cap = self._processor._reservoir_budget_cap(
+                            configured_max_tokens, plan, entry
+                        )
+                        entry["max_tokens"] = budget_cap
+                        priorities = self._processor._reservoir_priorities(
+                            priority_key, int(length)
+                        ).index_select(0, row_indices)
+                    self._processor._merge_reservoir_rows(
+                        entry,
+                        rows,
+                        priorities,
+                        source_index=slot,
+                        budget_cap=int(budget_cap),
+                        row_indices=row_indices,
+                    )
+            finally:
+                self._pending -= 1
+                self._condition.notify_all()
+        return True
+
+    def finalize(self, max_tokens: Optional[int]) -> Optional[_AWQTokenRowView]:
+        """Publish one stable row/provenance view for replay."""
+
+        with self._condition:
+            while self._pending:
+                self._condition.wait()
+            if self._finalized is not None:
+                return self._finalized
+            self._finalized = self._finalize_locked(max_tokens)
+            return self._finalized
+
+    def _finalize_locked(self, max_tokens: Optional[int]) -> Optional[_AWQTokenRowView]:
+        entry = self.entry
+        if entry.get("reservoir_buffer") is not None:
+            self._processor._materialize_reservoir_provenance(entry)
+        if entry.pop("reservoir_materialized", False):
+            # A caller materialized the reservoir directly before replay.  The
+            # rows and provenance are already the replay layout; keep them
+            # instead of treating the packed view as one planned chunk.
+            inputs = entry.get("inputs") or []
+            if not inputs:
+                return None
+            rows = inputs[0]
+            provenance = list(entry.get("provenance") or [])
+            batch_indices = list(entry.get("batch_indices") or [])
+            row_counts = list(entry.get("batch_row_counts") or [])
+            source_count = max((int(source) for source, _row in provenance), default=-1) + 1
+            if len(batch_indices) < source_count:
+                batch_indices.extend([None] * (source_count - len(batch_indices)))
+            if len(row_counts) < source_count:
+                row_counts.extend([0] * (source_count - len(row_counts)))
+            entry["inputs"] = [rows]
+            return _AWQTokenRowView(
+                rows=rows,
+                provenance=provenance,
+                batch_indices=batch_indices,
+                row_counts=row_counts,
+                source_tensors=[rows],
+                raw_tokens=int(entry.get("raw_tokens", int(rows.shape[-2])) or int(rows.shape[-2])),
+                max_tokens=int(entry.get("max_tokens", int(rows.shape[-2])) or int(rows.shape[-2])),
+            )
+        inputs = list(entry.get("inputs") or [])
+        if not inputs:
+            return None
+        provenance = list(entry.get("provenance") or [])
+        batch_indices = list(entry.get("batch_indices") or [])
+        row_counts = list(entry.get("batch_row_counts") or [])
+        sources = self._plan_chunk_sources(entry, inputs, provenance)
+
+        order = list(range(len(inputs)))
+        if sources and all(
+            0 <= int(source) < len(batch_indices)
+            and batch_indices[int(source)] is not None
+            and int(batch_indices[int(source)]) >= 0
+            for source in sources
+        ):
+            order.sort(key=lambda index: int(batch_indices[int(sources[index])]))
+
+        ordered_tensors = [inputs[index] for index in order]
+        ordered_sources = [int(sources[index]) for index in order]
+        ordered_batch_indices: List[Optional[int]] = []
+        ordered_row_counts: List[int] = []
+        for position, source in enumerate(ordered_sources):
+            ordered_batch_indices.append(
+                batch_indices[source] if source < len(batch_indices) else None
+            )
+            if source < len(row_counts) and int(row_counts[source]) > 0:
+                ordered_row_counts.append(int(row_counts[source]))
+            else:
+                tensor = ordered_tensors[position]
+                hidden = max(int(tensor.shape[-1]), 1)
+                ordered_row_counts.append(int(tensor.numel() // hidden))
+
+        # Planned chunks were already sampled to the plan's own budget.  The
+        # caller recomputes a budget from the chunk list, which would treat
+        # each sampled chunk as a fresh calibration batch and shrink an
+        # 80-row replay to the largest 40-row chunk.  Keep the plan budget.
+        plan_budget = int(entry.get("max_tokens", 0) or 0)
+        keep_plan_chunks = bool(provenance)
+        if keep_plan_chunks and plan_budget > 0:
+            max_tokens = plan_budget
+        elif max_tokens is None or int(max_tokens) <= 0:
+            max_tokens = plan_budget
+        if int(max_tokens) <= 0:
+            max_tokens = self._processor._token_row_budget_for_counts(ordered_row_counts)
+        if int(max_tokens) <= 0:
+            max_tokens = max(sum(ordered_row_counts), 1)
+
+        # Planned chunks already carry the original row indices.  Preserve
+        # them instead of re-deriving them from the sampled chunk positions,
+        # which would turn local row 3 into row 1 after a partial quota.
+        rows_by_source: Dict[int, List[int]] = {}
+        for source, row in provenance:
+            rows_by_source.setdefault(int(source), []).append(int(row))
+        chunk_rows: List[Optional[List[int]]] = []
+        for position, source in enumerate(ordered_sources):
+            tensor = ordered_tensors[position]
+            hidden = max(int(tensor.shape[-1]), 1)
+            count = int(tensor.numel() // hidden)
+            indices = rows_by_source.get(source)
+            chunk_rows.append(indices if indices is not None and len(indices) == count else None)
+
+        total_rows = sum(len(indices) if indices is not None else 0 for indices in chunk_rows)
+        if keep_plan_chunks and plan_budget <= 0:
+            # A pre-sampled chunk list without a recorded budget already owns
+            # its rows; do not re-sample it from the chunk-shaped budget.
+            actual_rows = sum(
+                int(tensor.numel() // max(int(tensor.shape[-1]), 1))
+                for tensor in ordered_tensors
+            )
+            max_tokens = max(total_rows, actual_rows, 1)
+        if all(indices is not None for indices in chunk_rows) and total_rows <= int(max_tokens):
+            hidden = max(int(ordered_tensors[0].shape[-1]), 1)
+            rows = torch.cat(
+                [tensor.reshape(-1, hidden) for tensor in ordered_tensors], dim=0
+            ).unsqueeze(0)
+            packed_provenance = [
+                (position, int(row))
+                for position, indices in enumerate(chunk_rows)
+                for row in indices
+            ]
+            packed_raw = total_rows
+        else:
+            rows, packed_raw, packed_provenance = AWQProcessor._pack_token_rows(
+                ordered_tensors,
+                max_tokens=int(max_tokens),
+                with_provenance=True,
+            )
+            # `_pack_token_rows` already reports its source in ordered-tensor
+            # index space (`row_sources[batch_index]` indexes the full list,
+            # including empty tensors).  Shifting it through a non-empty-only
+            # list applied the leading-empty offset a second time, so a
+            # zero-quota batch before a non-empty one replayed another batch's
+            # document (#6264).  Only the row is local to the sampled chunk.
+            remapped: List[Tuple[int, int]] = []
+            for packed_position, packed_row in packed_provenance:
+                position = int(packed_position)
+                indices = chunk_rows[position] if 0 <= position < len(chunk_rows) else None
+                if indices is not None and 0 <= int(packed_row) < len(indices):
+                    packed_row = indices[int(packed_row)]
+                remapped.append((position, int(packed_row)))
+            packed_provenance = remapped
+        raw_tokens = int(entry.get("raw_tokens", packed_raw) or packed_raw)
+        entry["inputs"] = [rows]
+        entry["provenance"] = list(packed_provenance)
+        entry["batch_indices"] = list(ordered_batch_indices)
+        entry["batch_row_counts"] = list(ordered_row_counts)
+        entry["input_sources"] = list(range(len(ordered_tensors)))
+        entry["max_tokens"] = int(max_tokens)
+        entry["raw_tokens"] = raw_tokens
+        return _AWQTokenRowView(
+            rows=rows,
+            provenance=list(packed_provenance),
+            batch_indices=list(ordered_batch_indices),
+            row_counts=list(ordered_row_counts),
+            source_tensors=ordered_tensors,
+            raw_tokens=raw_tokens,
+            max_tokens=int(max_tokens),
+        )
+
+    @staticmethod
+    def _plan_chunk_sources(
+        entry: Dict[str, Any],
+        inputs: List[torch.Tensor],
+        provenance: List[Tuple[int, int]],
+    ) -> List[int]:
+        """Map each planned chunk to the capture slot its provenance names."""
+
+        recorded = entry.get("input_sources")
+        if isinstance(recorded, list) and len(recorded) == len(inputs):
+            return [int(source) for source in recorded]
+        if not provenance:
+            return list(range(len(inputs)))
+        # Provenance is extended in the same order as `inputs` is appended, so
+        # the first occurrence order of its sources is the chunk order.
+        order: List[int] = []
+        seen = set()
+        for source, _row in provenance:
+            source = int(source)
+            if source not in seen:
+                seen.add(source)
+                order.append(source)
+        if len(order) == len(inputs):
+            return order
+        return list(range(len(inputs)))
+
+
 def _accumulate_awq_weight_mean(
     layers: List[nn.Linear],
     group_size: int | List[int],
@@ -843,6 +1193,7 @@ class AWQProcessor(LoopProcessor):
         self._capture_sampled_cache: Dict[Any, torch.Tensor] = {}
         self._token_row_plans: Dict[Tuple[int, Optional[int]], _TokenRowPlan] = {}
         self._reservoir_locks: Dict[str, threading.Lock] = {}
+        self._token_row_owners: Dict[str, _AWQTokenRowOwner] = {}
         self._capture_host_batch: Any = None
         self._rotary_lock = threading.Lock()
         self._rotary_cache: Dict[str, nn.Module] = {}
@@ -1629,12 +1980,13 @@ class AWQProcessor(LoopProcessor):
         hidden = max(int(feature.shape[-1]), 1)
         length = int(feature.numel() // hidden)
         if length == 0:
+            # A zero-row capture contributes no token rows, so it must not book
+            # a capture slot.  `_AWQTokenRowOwner.submit` is the only place that
+            # keeps `batch_indices` aligned with `batch_row_counts`; appending
+            # only an index here shifted every following capture's provenance
+            # onto this empty batch (#6264).
             with self.lock:
-                entry = self.tasks.get(module_name)
-                if entry is None:
-                    entry = {"inputs": [], "batch_indices": []}
-                    self.tasks[module_name] = entry
-                entry.setdefault("batch_indices", []).append(batch_index)
+                self.tasks.setdefault(module_name, {"inputs": [], "batch_indices": []})
             return
 
         configured_max_tokens = (policy or {}).get("max_tokens")
@@ -1673,67 +2025,35 @@ class AWQProcessor(LoopProcessor):
                     with self.lock:
                         sampled_cache[sampled_key] = sampled
 
+            if quota > 0 and local_idx is not None and len(local_idx) > 0:
+                row_indices = (
+                    torch.arange(length, dtype=torch.int64)
+                    if quota == length
+                    else local_idx.to(dtype=torch.int64)
+                )
+            else:
+                row_indices = torch.empty(0, dtype=torch.int64)
+
             with self.lock:
                 entry = self.tasks.get(module_name)
                 if entry is None:
                     entry = {"inputs": [], "batch_indices": []}
                     self.tasks[module_name] = entry
-                if dedupe_batch and batch_index is not None and not reserved_batch_index:
-                    seen_batch_indices = entry.setdefault("seen_batch_indices", set())
-                    if batch_index in seen_batch_indices:
-                        return
-                    seen_batch_indices.add(batch_index)
-
-                # Provenance rows name the capture slot, not the calibration
-                # batch id: captures can complete out of batch order and
-                # ``_layer_input_features`` replays them in batch order, so the
-                # slot index is what the replay kwargs index by.
-                source_index = len(entry.setdefault("batch_row_counts", []))
-                entry["batch_row_counts"].append(length)
-                # The reservoir priority seed is the calibration batch id, not
-                # this slot: data-parallel captures arrive in whatever order the
-                # replicas finish, and the slot would then select different
-                # rows run to run (#5432).
-                priority_key = self._reservoir_priority_key(source_index, batch_index)
-                entry.setdefault("priority_keys", []).append(priority_key)
-                entry["raw_tokens"] = entry.get("raw_tokens", 0) + length
-                entry["max_tokens"] = plan.max_tokens
-                self._enable_reservoir_candidates(entry, configured_max_tokens, plan)
-                entry.setdefault("batch_indices", []).append(batch_index)
-
-            if quota > 0 and local_idx is not None and len(local_idx) > 0:
-                prov_rows = list(range(length)) if quota == length else local_idx.tolist()
-            else:
-                prov_rows = []
-
-            # A plan-matched batch can arrive after this module switched to the
-            # dynamic reservoir (routed experts see the shortest batches last).
-            # Append-or-merge under the module's reservoir lock so the merge
-            # cannot overwrite rows this capture just appended, and a capture
-            # cannot race the reservoir creation that seeds from ``inputs``
-            # (#5264).
-            with self._reservoir_lock_for(module_name):
-                if entry.get("reservoir_buffer") is not None:
-                    budget_cap = self._reservoir_budget_cap(configured_max_tokens, plan, entry)
-                    row_indices = torch.tensor(prov_rows, dtype=torch.int64)
-                    priorities = self._reservoir_priorities(priority_key, length).index_select(
-                        0, row_indices
-                    )
-                    entry["max_tokens"] = budget_cap
-                    self._merge_reservoir_rows(
-                        entry,
-                        sampled.reshape(-1, hidden),
-                        priorities,
-                        source_index=source_index,
-                        budget_cap=budget_cap,
-                        row_indices=row_indices,
-                    )
-                else:
-                    entry.setdefault("inputs", []).append(sampled)
-                    if prov_rows:
-                        entry.setdefault("provenance", []).extend(
-                            (source_index, int(row)) for row in prov_rows
-                        )
+            owner = self._token_row_owner_for(module_name, entry)
+            # The owner decides append-vs-merge under the module lock, so a
+            # plan-matched batch that arrives after the reservoir exists is
+            # merged instead of being overwritten by the next capture (#5264).
+            owner.submit(
+                sampled,
+                row_indices=row_indices,
+                batch_index=batch_index,
+                length=length,
+                planned=True,
+                configured_max_tokens=configured_max_tokens,
+                plan=plan,
+                dedupe_batch=dedupe_batch,
+                reserved_batch_index=reserved_batch_index,
+            )
             return
 
         # Dynamic / streaming reservoir: routed MoE experts or cache-less runs.
@@ -1755,50 +2075,23 @@ class AWQProcessor(LoopProcessor):
         # equivalent of Algorithm R: it is a uniform sample of every row seen, so
         # a batch keeps a share proportional to its length regardless of where it
         # falls in the stream, and the memory stays O(cap).
-        feat_2d = feature.reshape(-1, hidden)
-        module_lock = self._reservoir_lock_for(module_name)
         with self.lock:
             entry = self.tasks.get(module_name)
             if entry is None:
                 entry = {"inputs": [], "batch_indices": []}
                 self.tasks[module_name] = entry
-            if dedupe_batch and batch_index is not None and not reserved_batch_index:
-                seen_batch_indices = entry.setdefault("seen_batch_indices", set())
-                if batch_index in seen_batch_indices:
-                    return
-                seen_batch_indices.add(batch_index)
-
-            source_idx = len(entry.setdefault("batch_row_counts", []))
-            entry["batch_row_counts"].append(length)
-            # Seed by the calibration batch id so a data-parallel capture order
-            # cannot change which rows survive (#5432); the slot stays the
-            # provenance/replay key below.
-            priority_key = self._reservoir_priority_key(source_idx, batch_index)
-            entry.setdefault("priority_keys", []).append(priority_key)
-            entry["raw_tokens"] = entry.get("raw_tokens", 0) + length
-            # Size the reservoir from this module's own captures, the current
-            # one included, so a routed expert keeps the pre-#5175 per-expert
-            # budget instead of the layer-wide plan budget (#5284). The budget
-            # only grows, and a growing buffer carries the rows it held.
-            budget_cap = self._reservoir_budget_cap(configured_max_tokens, plan, entry)
-            entry["max_tokens"] = budget_cap
-            self._enable_reservoir_candidates(entry, configured_max_tokens, plan)
-            entry.setdefault("batch_indices", []).append(batch_index)
-
-        # The priority draw and the slot merge are per-module work. Holding the
-        # processor-wide lock across them serialized every routed expert's
-        # capture on one lock, which dominated AWQ quantize time on MoE models
-        # (#5233). ``self.lock`` is not reentrant, so only the O(1) bookkeeping
-        # above runs under it.
-        new_priorities = self._reservoir_priorities(priority_key, length)
-        with module_lock:
-            self._merge_reservoir_rows(
-                entry,
-                feat_2d,
-                new_priorities,
-                source_index=source_idx,
-                budget_cap=budget_cap,
-            )
+        owner = self._token_row_owner_for(module_name, entry)
+        owner.submit(
+            feature,
+            row_indices=torch.arange(length, dtype=torch.int64),
+            batch_index=batch_index,
+            length=length,
+            planned=False,
+            configured_max_tokens=configured_max_tokens,
+            plan=plan,
+            dedupe_batch=dedupe_batch,
+            reserved_batch_index=reserved_batch_index,
+        )
 
     def _reservoir_lock_for(self, module_name: str) -> threading.Lock:
         """Return the per-module lock that serializes reservoir mutations."""
@@ -1813,6 +2106,26 @@ class AWQProcessor(LoopProcessor):
                 module_lock = threading.Lock()
                 reservoir_locks[module_name] = module_lock
             return module_lock
+
+    def _token_row_owner_for(self, module_name: str, entry: Dict[str, Any]) -> _AWQTokenRowOwner:
+        """Return the one owner of a module's retained token rows.
+
+        The owner is bound to one task entry.  Tests and a few callers create
+        or replace entries directly, so a replaced entry gets a fresh owner
+        rather than inheriting another capture history.
+        """
+
+        module_lock = self._reservoir_lock_for(module_name)
+        with self.lock:
+            owners = getattr(self, "_token_row_owners", None)
+            if owners is None:
+                owners = {}
+                self._token_row_owners = owners
+            owner = owners.get(module_name)
+            if owner is None or owner.entry is not entry:
+                owner = _AWQTokenRowOwner(self, module_name, entry, module_lock)
+                owners[module_name] = owner
+            return owner
 
     def _enable_reservoir_candidates(
         self,
@@ -2250,6 +2563,10 @@ class AWQProcessor(LoopProcessor):
             "reservoir_candidate_cap",
         ):
             entry.pop(key, None)
+        # The entry now holds the replay layout, not live reservoir slots.  A
+        # later capture must reopen a reservoir instead of appending to this
+        # packed view, and finalization can publish it without re-packing.
+        entry["reservoir_materialized"] = True
 
     def _capture_share_key(self, feature: torch.Tensor) -> Optional[Tuple[Any, ...]]:
         """Identity of one captured source tensor, or ``None`` when it cannot be shared.
@@ -3752,9 +4069,10 @@ class AWQProcessor(LoopProcessor):
 
     @staticmethod
     def _sibling_capture_get(
-        cache: Dict[Tuple[int, ...], Tuple[Tuple[Any, ...], Any]],
+        cache: Dict[Any, Tuple[Tuple[Any, ...], Any]],
         tensors: List[torch.Tensor],
-    ) -> Tuple[Tuple[int, ...], Any]:
+        extra: Any = None,
+    ) -> Tuple[Any, Any]:
         """Return the payload cached for exactly these captured tensors.
 
         Sibling projections are hooked separately but read one activation
@@ -3768,9 +4086,14 @@ class AWQProcessor(LoopProcessor):
         it must not match; a live one must be the same object. Keeping only
         weak references also avoids retaining every reservoir buffer for the
         rest of the layer (#5267).
+
+        ``extra`` names the source mapping a token-row payload was built from.
+        Two modules can share one activation object but retain different
+        batches or rows; their replay kwargs are only interchangeable when the
+        mapping agrees too.
         """
 
-        cache_key = tuple(id(tensor) for tensor in tensors)
+        cache_key = (tuple(id(tensor) for tensor in tensors), extra)
         cached = cache.get(cache_key)
         if cached is None:
             return cache_key, None
@@ -3785,14 +4108,28 @@ class AWQProcessor(LoopProcessor):
 
     @staticmethod
     def _sibling_capture_put(
-        cache: Dict[Tuple[int, ...], Tuple[Tuple[Any, ...], Any]],
-        cache_key: Tuple[int, ...],
+        cache: Dict[Any, Tuple[Tuple[Any, ...], Any]],
+        cache_key: Any,
         tensors: List[torch.Tensor],
         payload: Any,
     ) -> None:
         """Cache one shared capture payload without owning the capture tensors."""
 
         cache[cache_key] = (tuple(weakref.ref(tensor) for tensor in tensors), payload)
+
+    @staticmethod
+    def _token_row_mapping_key(
+        provenance: List[Tuple[int, int]],
+        batch_indices: List[Optional[int]],
+        row_counts: List[int],
+    ) -> Tuple[Any, ...]:
+        """Identity of the mapping a token-row replay payload was built from."""
+
+        return (
+            tuple((int(source), int(row)) for source, row in provenance),
+            tuple(None if index is None else int(index) for index in batch_indices),
+            tuple(int(count) for count in row_counts),
+        )
 
     def _layer_input_features(self, state: _AWQLayerState) -> Dict[str, torch.Tensor]:
         """Collapse cached per-batch inputs into one replay tensor per module.
@@ -3827,8 +4164,6 @@ class AWQProcessor(LoopProcessor):
         # Iterate over a snapshot since quantization may mutate state.modules concurrently
         for name in feature_names:
             entry = self.tasks.get(name) or {}
-            if entry.get("reservoir_buffer") is not None:
-                self._materialize_reservoir_provenance(entry)
             tensors: List[torch.Tensor] = entry.get("inputs", [])  # type: ignore[arg-type]
             batch_indices: List[Optional[int]] = entry.get("batch_indices", [])  # type: ignore[arg-type]
             if not tensors:
@@ -3842,117 +4177,89 @@ class AWQProcessor(LoopProcessor):
                 }
                 continue
 
-            # Capture hooks can complete in device/runtime order, not
-            # necessarily calibration-batch order.  Restore the serial replay
-            # order before concatenation (or before choosing the last
-            # variable-length capture) so activation statistics and their
-            # cached kwargs stay aligned with the calibration corpus.
-            if (
+            policy = self._feature_aggregation_policy(name)
+            aggregation_mode = (policy or {}).get("mode")
+            if aggregation_mode != "token_rows" and (
                 len(batch_indices) == len(tensors)
                 and all(index is not None and index >= 0 for index in batch_indices)
             ):
-                order = sorted(range(len(tensors)), key=lambda index: int(batch_indices[index]))
+                # Capture hooks can complete in device/runtime order, not
+                # necessarily calibration-batch order.  Restore the serial
+                # replay order so activation statistics and their cached
+                # kwargs stay aligned with the calibration corpus.  Token-row
+                # captures are ordered by their owner's finalized view.
+                order = sorted(
+                    range(len(tensors)), key=lambda index: int(batch_indices[index])
+                )
                 batch_indices = [batch_indices[index] for index in order]
                 tensors = [tensors[index] for index in order]
                 self._reorder_token_row_capture(entry, order)
-
-            policy = self._feature_aggregation_policy(name)
-            aggregation_mode = (policy or {}).get("mode")
             if aggregation_mode == "token_rows":
-                if "provenance" in entry and entry["provenance"]:
-                    cache_key, cat_tensor = self._sibling_capture_get(cat_cache, tensors)
-                    if cat_tensor is None:
-                        cat_tensor = (
-                            torch.cat(tensors, dim=-2)
-                            if tensors[0].dim() == 3
-                            else torch.cat([t.reshape(-1, t.shape[-1]) for t in tensors], dim=0).unsqueeze(0)
-                        )
-                        self._sibling_capture_put(cat_cache, cache_key, tensors, cat_tensor)
-                    features[name] = cat_tensor
-                    raw_tokens = entry.get("raw_tokens", int(features[name].shape[-2]))
-                    retained_tokens = int(features[name].shape[-2])
-                    max_tokens = entry.get("max_tokens", retained_tokens)
-                    provenance = entry["provenance"]
+                configured_max_tokens = (policy or {}).get("max_tokens")
+                max_tokens = (
+                    self._cap_token_rows(int(configured_max_tokens))
+                    if configured_max_tokens is not None
+                    else self._cap_token_rows(self._token_row_budget(tensors))
+                )
+                owner = self._token_row_owner_for(name, entry)
+                view = owner.finalize(max_tokens=max_tokens)
+                if view is None:
+                    features[name] = torch.empty(0)
+                    feature_kwargs[name] = {}
+                    feature_stats[name] = {
+                        "mode": "empty",
+                        "raw_tokens": 0,
+                        "retained_tokens": 0,
+                        "batches": 0,
+                    }
+                    continue
+                mapping_key = self._token_row_mapping_key(
+                    view.provenance, view.batch_indices, view.row_counts
+                )
+                cat_key, cat_tensor = self._sibling_capture_get(
+                    cat_cache, view.source_tensors, extra=mapping_key
+                )
+                if cat_tensor is None:
+                    cat_tensor = view.rows
+                    self._sibling_capture_put(
+                        cat_cache, cat_key, view.source_tensors, cat_tensor
+                    )
+                features[name] = cat_tensor
+                retained_tokens = int(cat_tensor.shape[-2])
 
-                    kwargs_key, replay_kwargs = self._sibling_capture_get(
-                        token_row_kwargs_cache, tensors
+                kwargs_key, replay_kwargs = self._sibling_capture_get(
+                    token_row_kwargs_cache, view.source_tensors, extra=mapping_key
+                )
+                if replay_kwargs is None:
+                    type_masks, replay_layer_type = self._token_row_layer_type_masks(
+                        getattr(self, "inputs_cache", None),
+                        view.batch_indices,
+                        state.layer_module,
                     )
-                    if replay_kwargs is None:
-                        type_masks, replay_layer_type = self._token_row_layer_type_masks(
-                            getattr(self, "inputs_cache", None),
-                            batch_indices,
-                            state.layer_module,
-                        )
-                        replay_kwargs = self._token_row_replay_kwargs(
-                            tensors,
-                            batch_indices,
-                            provenance,
-                            features[name].dtype,
-                            mask_overrides=type_masks,
-                            recurrent=_is_recurrent_attention_layer_type(replay_layer_type),
-                            row_counts=entry.get("batch_row_counts"),
-                        )
-                        self._sibling_capture_put(
-                            token_row_kwargs_cache, kwargs_key, tensors, replay_kwargs
-                        )
-                    feature_kwargs[name] = replay_kwargs
-                    entry["inputs"] = [features[name]]
-                    entry["batch_indices"] = [None]
-                    feature_stats[name] = {
-                        "mode": "token_rows",
-                        "raw_tokens": raw_tokens,
-                        "retained_tokens": retained_tokens,
-                        "batches": len(entry.get("batch_row_counts") or tensors),
-                        "max_tokens": max_tokens,
-                    }
-                else:
-                    configured_max_tokens = (policy or {}).get("max_tokens")
-                    max_tokens = (
-                        self._cap_token_rows(int(configured_max_tokens))
-                        if configured_max_tokens is not None
-                        else self._cap_token_rows(self._token_row_budget(tensors))
+                    replay_kwargs = self._token_row_replay_kwargs(
+                        view.source_tensors,
+                        view.batch_indices,
+                        view.provenance,
+                        cat_tensor.dtype,
+                        mask_overrides=type_masks,
+                        recurrent=_is_recurrent_attention_layer_type(replay_layer_type),
+                        row_counts=view.row_counts,
                     )
-                    if max_tokens == 0 and configured_max_tokens is None:
-                        features[name] = tensors[0].new_empty((1, 0, tensors[0].shape[-1]))
-                        raw_tokens = 0
-                        replay_kwargs = {}
-                    else:
-                        features[name], raw_tokens, provenance = self._pack_token_rows(
-                            tensors,
-                            max_tokens=max_tokens,
-                            with_provenance=True,
-                        )
-                        cache_key, replay_kwargs = self._sibling_capture_get(
-                            token_row_kwargs_cache, tensors
-                        )
-                        if replay_kwargs is None:
-                            type_masks, replay_layer_type = self._token_row_layer_type_masks(
-                                getattr(self, "inputs_cache", None),
-                                batch_indices,
-                                state.layer_module,
-                            )
-                            replay_kwargs = self._token_row_replay_kwargs(
-                                tensors,
-                                batch_indices,
-                                provenance,
-                                features[name].dtype,
-                                mask_overrides=type_masks,
-                                recurrent=_is_recurrent_attention_layer_type(replay_layer_type),
-                            )
-                            self._sibling_capture_put(
-                                token_row_kwargs_cache, cache_key, tensors, replay_kwargs
-                            )
-                    feature_kwargs[name] = replay_kwargs
-                    retained_tokens = int(features[name].shape[-2])
-                    entry["inputs"] = [features[name]]
-                    entry["batch_indices"] = [None]
-                    feature_stats[name] = {
-                        "mode": "token_rows",
-                        "raw_tokens": raw_tokens,
-                        "retained_tokens": retained_tokens,
-                        "batches": len(tensors),
-                        "max_tokens": max_tokens,
-                    }
+                    self._sibling_capture_put(
+                        token_row_kwargs_cache,
+                        kwargs_key,
+                        view.source_tensors,
+                        replay_kwargs,
+                    )
+                feature_kwargs[name] = replay_kwargs
+                entry["inputs"] = [cat_tensor]
+                feature_stats[name] = {
+                    "mode": "token_rows",
+                    "raw_tokens": view.raw_tokens,
+                    "retained_tokens": retained_tokens,
+                    "batches": len(view.row_counts) or len(view.source_tensors),
+                    "max_tokens": view.max_tokens,
+                }
             elif aggregation_mode not in (None, "batch"):
                 raise ValueError(
                     f"Unsupported AWQ feature aggregation mode {aggregation_mode!r} "
@@ -4037,6 +4344,7 @@ class AWQProcessor(LoopProcessor):
                 if task_entry and "inputs" in task_entry:
                     task_entry["inputs"].clear()
                 getattr(self, "_reservoir_locks", {}).pop(name, None)
+                getattr(self, "_token_row_owners", {}).pop(name, None)
 
         self._feature_task_names = set()
         self._feature_stats = {}

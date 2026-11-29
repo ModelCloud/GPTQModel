@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 
-from gptqmodel.looper.awq_processor import AWQProcessor, _AWQLayerState
+from gptqmodel.looper.awq_processor import AWQProcessor, _AWQLayerState, _TokenRowPlan
 from gptqmodel.looper.paro_processor import ParoProcessor, _ParoLayerState
 from gptqmodel.quantization.config import CalibrationConfig
 
@@ -426,3 +426,61 @@ def test_awq_token_rows_streaming_reservoir_keeps_every_quarter_proportional():
     # No part of the stream is dropped entirely.
     contributing = {slot for slot, _row in provenance}
     assert len(contributing) == batch_count
+
+
+def test_awq_token_rows_mixed_plan_reservoir_stays_bounded_and_mapped():
+    """A plan -> reservoir -> partial plan sequence stays within one bound.
+
+    The same expert first matches the precomputed plan, then receives a routed
+    row count that does not match it, then matches a partial plan quota.  The
+    reservoir must keep one fixed backing buffer at the configured bound, and
+    the finalized view must still map every retained row to its calibration
+    batch and original local index.
+    """
+
+    hidden = 16
+    cap = 6
+    lengths = [8, 8, 8]
+    cache = _create_mock_cache(lengths, hidden=hidden)
+    processor = _create_awq_processor(cache, policy_mode="token_rows", max_tokens=cap)
+    plan = _TokenRowPlan(
+        lengths=lengths,
+        budget=9,
+        max_tokens=cap,
+        quotas=[3, 3, 3],
+        local_indices={
+            0: torch.tensor([0, 3, 7]),
+            1: torch.tensor([1, 4, 6]),
+            2: torch.tensor([0, 2, 5]),
+        },
+    )
+    processor._token_row_plan_for_module = lambda *args, **kwargs: plan
+    module_name = "mlp.experts.0.gate_proj"
+
+    processor._set_current_batch_index(0)
+    processor._record_input_feature(module_name, torch.randn(1, 8, hidden))
+    processor._set_current_batch_index(1)
+    # A routed mismatch: five rows instead of the planned eight.
+    processor._record_input_feature(module_name, torch.randn(1, 5, hidden))
+    entry = processor.tasks[module_name]
+    first_buffer = entry["reservoir_buffer"]
+    assert first_buffer.shape == (cap, hidden)
+    assert sum(t.shape[-2] for t in entry["inputs"]) <= cap
+
+    processor._set_current_batch_index(2)
+    processor._record_input_feature(module_name, torch.randn(1, 8, hidden))
+    entry = processor.tasks[module_name]
+    assert entry["reservoir_buffer"] is first_buffer
+    assert int(entry["reservoir_used"]) == cap
+    assert sum(t.shape[-2] for t in entry["inputs"]) == cap
+
+    state = _AWQLayerState(modules={module_name: nn.Linear(hidden, hidden)})
+    features = processor._layer_input_features(state)
+    entry = processor.tasks[module_name]
+
+    assert features[module_name].shape == (1, cap, hidden)
+    assert int(entry["max_tokens"]) == cap
+    assert len(entry["provenance"]) == cap
+    for source, row in entry["provenance"]:
+        assert entry["batch_indices"][source] is not None
+        assert 0 <= int(row) < entry["batch_row_counts"][source]
