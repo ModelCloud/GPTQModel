@@ -25,7 +25,12 @@ from types import SimpleNamespace
 import pytest
 import torch
 import torch.nn.functional as F
-from awq_neutrality import assert_awq_folds_neutral
+from awq_neutrality import (
+    _capture,
+    _quantized_features,
+    _wrapper,
+    assert_awq_folds_neutral,
+)
 from transformers.cache_utils import Cache, LinearAttentionLayer
 
 from gptqmodel.looper.module_looper import ModuleLooper
@@ -35,6 +40,7 @@ from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.looped_capture import LoopedLayerCaptureMixin
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.quantization.awq.utils.module import get_op_name
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 
 
@@ -155,7 +161,7 @@ def test_inkling2_loop_public_loader_uses_local_code_and_checkpoint_keys(tmp_pat
     assert get_checkpoint_conversion_mapping("inkling2_loop") is None
     for name in ("model.language_model.embed_tokens.weight", "model.language_model.layers.1.attention_input.query"):
         torch.testing.assert_close(wrapper.model.state_dict()[name], source.state_dict()[name], rtol=0, atol=0)
-    assert type(wrapper).awq_get_modules_for_scaling is not BaseQModel.awq_get_modules_for_scaling
+    assert type(wrapper).awq_fold_declarations is not BaseQModel.awq_fold_declarations
     image_inputs = wrapper.processor.image_processor(Image.new("RGB", (7, 3)), return_tensors="pt")
     assert image_inputs["image_grid_thw"].tolist() == [[1, 1, 2]]
     assert wrapper.processor.replace_image_token(image_inputs, 0) == "<|unused_200054|>" * 2
@@ -1187,7 +1193,9 @@ def test_inkling2_loop_awq_dropped_attention_folds_are_not_neutral(
     args, kwargs = inkling2_awq_case.captured[layer]
 
     def generic(wrapper, module, input_feat, module_kwargs):
-        nodes = BaseQModel.awq_get_modules_for_scaling(wrapper, module, input_feat, module_kwargs)
+        nodes = BaseQModel._awq_generic_get_modules_for_scaling(
+            wrapper, module, input_feat, module_kwargs
+        )
         if source == "post_attention_layernorm":
             return [node for node in nodes if node["prev_op"] is module.post_attention_layernorm]
         return [node for node in nodes if node["prev_op"] is module.self_attn.o_proj.linear]
@@ -1200,6 +1208,129 @@ def test_inkling2_loop_awq_dropped_attention_folds_are_not_neutral(
             lambda: layer(*args, **kwargs),
             scaling_provider=generic,
         )
+
+
+def _inkling_declared_nodes(case, layer_index):
+    layer = case.layers[layer_index]
+    args, kwargs = case.captured[layer]
+    tree = case.definition._resolve_effective_module_tree(case.model, None)
+    wrapper = _wrapper(case.definition, case.model, tree)
+    _reference, raw_features = _capture(layer, lambda: layer(*args, **kwargs))
+    features = _quantized_features(layer, raw_features, tree)
+    nodes = wrapper.awq_get_modules_for_scaling(layer, features, {})
+    return layer, wrapper, features, nodes, args, kwargs
+
+
+def _inkling_edges(layer, nodes):
+    return [
+        (
+            get_op_name(layer, node["prev_op"]),
+            [get_op_name(layer, target) for target in node["layers"]],
+        )
+        for node in nodes
+    ]
+
+
+@pytest.mark.parametrize(
+    "layer_index",
+    [0, 2, 7, 8],
+    ids=["sliding", "full", "sliding-loop", "full-loop"],
+)
+def test_inkling2_loop_awq_declares_expected_expert_groups(
+    inkling2_awq_case, layer_index
+):
+    """Every concrete variant declares exactly the routed per-expert folds."""
+
+    layer, _wrapper_, features, nodes, args, kwargs = _inkling_declared_nodes(
+        inkling2_awq_case, layer_index
+    )
+
+    assert _inkling_edges(layer, nodes) == [
+        (source, targets) for source, targets, _consumers in EXPERT_UP_DOWN_FOLDS
+    ]
+    for node in nodes:
+        assert node["inp"] is features[node["_input_feature_name"]]
+        assert node["inp"].shape[-1] == node["prev_op"].weight.shape[0]
+
+    checked = assert_awq_folds_neutral(
+        inkling2_awq_case.definition,
+        inkling2_awq_case.model,
+        layer,
+        lambda: layer(*args, **kwargs),
+    )
+    assert checked == EXPERT_UP_DOWN_FOLDS
+
+
+def test_inkling2_loop_awq_empty_declaration_fails_positive_case(
+    inkling2_awq_case, monkeypatch
+):
+    """An explicit empty plan is plain quantization, not a qualified fold."""
+
+    layer = inkling2_awq_case.layers[0]
+    args, kwargs = inkling2_awq_case.captured[layer]
+    monkeypatch.setattr(
+        inkling2_awq_case.definition,
+        "awq_fold_declarations",
+        lambda self, layer: [],
+        raising=False,
+    )
+
+    with pytest.raises(AssertionError, match="no foldable AWQ group"):
+        assert_awq_folds_neutral(
+            inkling2_awq_case.definition,
+            inkling2_awq_case.model,
+            layer,
+            lambda: layer(*args, **kwargs),
+        )
+
+
+@pytest.mark.parametrize(
+    "layer_index",
+    [0, 2, 7, 8],
+    ids=["sliding", "full", "sliding-loop", "full-loop"],
+)
+def test_inkling2_loop_awq_declaration_matches_filter_oracle(
+    inkling2_awq_case, layer_index
+):
+    """The retired per-definition filter and the declaration emit the same edges."""
+
+    layer, wrapper, features, nodes, _args, _kwargs = _inkling_declared_nodes(
+        inkling2_awq_case, layer_index
+    )
+    generic_provider = getattr(
+        BaseQModel,
+        "_awq_generic_get_modules_for_scaling",
+        BaseQModel.awq_get_modules_for_scaling,
+    )
+    generic = generic_provider(wrapper, layer, features, {})
+    prefix, suffix = "mlp.experts.", ".up_proj"
+    filtered = []
+    for node in generic:
+        prev_op = node.get("prev_op")
+        layers = node.get("layers") or []
+        if not isinstance(prev_op, torch.nn.Linear) or len(layers) != 1:
+            continue
+        target = layers[0]
+        if not isinstance(target, torch.nn.Linear):
+            continue
+        source_name = get_op_name(layer, prev_op)
+        if not (source_name.startswith(prefix) and source_name.endswith(suffix)):
+            continue
+        expert_index = source_name[len(prefix):-len(suffix)]
+        if expert_index.isdigit() and get_op_name(layer, target) == (
+            f"{prefix}{expert_index}.down_proj"
+        ):
+            filtered.append(node)
+
+    assert _inkling_edges(layer, nodes) == _inkling_edges(layer, filtered)
+    # Every declared node reuses the generic node's captured activation: the
+    # declaration's target already supplied the generic feature, so the
+    # declared-source correction must not change Inkling's selection.
+    filtered_by_source = {id(node["prev_op"]): node for node in filtered}
+    for node in nodes:
+        original = filtered_by_source[id(node["prev_op"])]
+        assert node["_input_feature_name"] == original["_input_feature_name"]
+        assert node["inp"] is original["inp"]
 
 
 def _capture_inkling2_forward(model, layers, input_ids):

@@ -8,15 +8,22 @@ from pathlib import Path
 
 import pytest
 import torch
-from awq_neutrality import assert_awq_folds_neutral
+from awq_neutrality import (
+    _capture,
+    _quantized_features,
+    _wrapper,
+    assert_awq_folds_neutral,
+)
 from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 
+from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.pangu_alpha import PanguAlphaQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.pangu_alpha import GPTPanguConfig, GPTPanguForCausalLM
 from gptqmodel.models.ports.pangu_alpha.tokenization_pangu import GPTPanguTokenizer
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
+from gptqmodel.quantization.awq.utils.module import get_op_name
 from tests.port_assets import read_port_asset
 
 
@@ -479,6 +486,237 @@ def _pangu_awq_model():
         return model(input_ids=ids).logits
 
     return model, tree, forward
+
+
+def _pangu_block_call(model, layer):
+    """Capture the hidden states and real query HF passes to one block."""
+
+    captured = {}
+
+    def capture(module, args, kwargs):
+        captured["hidden_states"] = args[0]
+        captured["custom_query"] = kwargs.get("custom_query")
+
+    handle = layer.register_forward_pre_hook(capture, with_kwargs=True)
+    ids = torch.tensor([[1, 3, 8, 5, 2, 7]])
+    try:
+        with torch.no_grad():
+            model(input_ids=ids)
+    finally:
+        handle.remove()
+    return captured["hidden_states"], captured["custom_query"]
+
+
+def _pangu_declared_nodes(model, tree, layer):
+    hidden_states, custom_query = _pangu_block_call(model, layer)
+    kwargs = {} if custom_query is None else {"custom_query": custom_query}
+    reference, raw_features = _capture(
+        layer, lambda: layer(hidden_states, use_cache=False, **kwargs)[0]
+    )
+    features = _quantized_features(layer, raw_features, tree)
+    wrapper = _wrapper(PanguAlphaQModel, model, tree)
+    nodes = wrapper.awq_get_modules_for_scaling(layer, features, {})
+    return hidden_states, kwargs, reference, features, wrapper, nodes
+
+
+def _pangu_edges(layer, nodes):
+    return [
+        (
+            get_op_name(layer, node["prev_op"]),
+            [get_op_name(layer, target) for target in node["layers"]],
+        )
+        for node in nodes
+    ]
+
+
+@pytest.mark.parametrize(
+    "layer_index,expected",
+    [
+        (
+            0,
+            [
+                ("ln_1", ["attn.q_proj", "attn.k_proj", "attn.v_proj"]),
+                ("attn.v_proj", ["attn.c_proj"]),
+                ("ln_2", ["mlp.c_fc"]),
+            ],
+        ),
+        (
+            -1,
+            [
+                ("ln_1", ["attn.k_proj", "attn.v_proj"]),
+                ("attn.v_proj", ["attn.c_proj"]),
+                ("ln_2", ["mlp.c_fc"]),
+            ],
+        ),
+    ],
+    ids=["ordinary", "top-query"],
+)
+def test_awq_declares_pangu_layer_variant_folds(layer_index, expected):
+    """The ordinary block folds q/k/v; the top-query block folds only k/v."""
+
+    model, tree, _forward = _pangu_awq_model()
+    layer = model.transformer.h[layer_index]
+    hidden_states, kwargs, reference, _features, _wrapper_, nodes = _pangu_declared_nodes(
+        model, tree, layer
+    )
+
+    assert _pangu_edges(layer, nodes) == expected
+    if layer is model.transformer.h[-1]:
+        # HF passes a real query-embedding tensor to the top block; q_proj must
+        # not be in the norm fold.
+        assert torch.is_tensor(kwargs.get("custom_query"))
+        assert "attn.q_proj" not in expected[0][1]
+
+    snapshot = {name: value.clone() for name, value in layer.state_dict().items()}
+    scales_list = []
+    for node in nodes:
+        source_name = get_op_name(layer, node["prev_op"])
+        target_names = [get_op_name(layer, target) for target in node["layers"]]
+        if isinstance(node["prev_op"], torch.nn.Linear):
+            width = int(node["prev_op"].weight.shape[0])
+        else:
+            width = int(node["prev_op"].weight.numel())
+        scales_list.append(
+            (source_name, target_names, torch.linspace(0.55, 1.45, width), None)
+        )
+    try:
+        apply_scale(layer, scales_list)
+        with torch.no_grad():
+            actual = layer(hidden_states, use_cache=False, **kwargs)[0]
+        relative = float((actual - reference).norm() / reference.norm())
+        assert relative < 1e-5, f"declared folds changed the block output by {relative:.3e}"
+    finally:
+        layer.load_state_dict(snapshot)
+
+
+@pytest.mark.parametrize("layer_index", [0, -1], ids=["ordinary", "top-query"])
+def test_awq_pangu_declaration_matches_filter_oracle(layer_index):
+    """The retired per-definition filter and the declaration emit the same edges."""
+
+    model, tree, _forward = _pangu_awq_model()
+    layer = model.transformer.h[layer_index]
+    _args, _kwargs, _reference, features, wrapper, nodes = _pangu_declared_nodes(
+        model, tree, layer
+    )
+    generic_provider = getattr(
+        BaseQModel,
+        "_awq_generic_get_modules_for_scaling",
+        BaseQModel.awq_get_modules_for_scaling,
+    )
+    generic = generic_provider(wrapper, layer, features, {})
+    if layer is model.transformer.h[-1]:
+        q_proj = layer.attn.q_proj
+        filtered = []
+        for node in generic:
+            consumers = node.get("layers") or []
+            if q_proj not in consumers:
+                filtered.append(node)
+                continue
+            remaining = [consumer for consumer in consumers if consumer is not q_proj]
+            if remaining:
+                filtered.append({**node, "layers": remaining})
+        generic = filtered
+
+    assert _pangu_edges(layer, nodes) == _pangu_edges(layer, generic)
+
+
+@pytest.mark.parametrize("layer_index", [0, -1], ids=["ordinary", "top-query"])
+def test_awq_pangu_declaration_retains_capture_and_replay_inputs(layer_index):
+    """Migrated nodes keep the generic replay module and a valid captured input.
+
+    An ordinary block reuses the generic node's feature and tensor unchanged.
+    The top-query block's generic ``ln_1`` node read ``q_proj``'s
+    ``custom_query``; because the declaration removes ``q_proj``, that tensor is
+    not ``ln_1``'s output, so the declared node re-derives it from k/v.
+    """
+
+    model, tree, _forward = _pangu_awq_model()
+    layer = model.transformer.h[layer_index]
+    _hidden, _kwargs, _reference, features, wrapper, nodes = _pangu_declared_nodes(
+        model, tree, layer
+    )
+    generic_provider = getattr(
+        BaseQModel,
+        "_awq_generic_get_modules_for_scaling",
+        BaseQModel.awq_get_modules_for_scaling,
+    )
+    generic = generic_provider(wrapper, layer, features, {})
+    generic_by_source = {id(node["prev_op"]): node for node in generic}
+    declared_targets = {
+        declaration.source: tuple(declaration.targets)
+        for declaration in wrapper.awq_fold_declarations(layer)
+    }
+
+    for node in nodes:
+        original = generic_by_source[id(node["prev_op"])]
+        source_name = get_op_name(layer, node["prev_op"])
+        if original["_input_feature_name"] in declared_targets[source_name]:
+            assert node["inp"] is original["inp"]
+            assert node.get("kwargs") == original.get("kwargs")
+        else:
+            # The generic feature belonged to a target this declaration removed;
+            # the node must score the declared source's output instead.
+            assert node["_input_feature_name"] in declared_targets[source_name]
+            assert node["inp"] is features[node["_input_feature_name"]]
+            assert node["inp"] is not original["inp"]
+        assert node.get("module2inspect") is original.get("module2inspect")
+        if node.get("module2inspect") is not None:
+            inside = {id(module) for module in node["module2inspect"].modules()}
+            assert all(id(target) in inside for target in node["layers"])
+
+
+def test_awq_pangu_top_query_scores_declared_source_activation():
+    """The top-query ln_1 fold must score k/v on ln_1's output, not q_proj's query.
+
+    HF feeds the last block ``custom_query = wqe(position_ids)``; q_proj reads
+    that tensor instead of ``ln_1``'s output. The declaration removes q_proj
+    from the fold, so the generic node's ``attn.q_proj`` capture is the wrong
+    activation for the k/v scale search.
+    """
+
+    model, tree, _forward = _pangu_awq_model()
+    layer = model.transformer.h[-1]
+    _hidden, kwargs, _reference, features, wrapper, nodes = _pangu_declared_nodes(
+        model, tree, layer
+    )
+
+    declaration = next(
+        fold for fold in wrapper.awq_fold_declarations(layer) if fold.source == "ln_1"
+    )
+    assert declaration.targets == ("attn.k_proj", "attn.v_proj")
+    assert torch.is_tensor(kwargs.get("custom_query"))
+
+    node = next(node for node in nodes if get_op_name(layer, node["prev_op"]) == "ln_1")
+    assert node["_input_feature_name"] in declaration.targets
+    assert node["_input_feature_name"] == "attn.k_proj"
+    assert node["inp"] is features["attn.k_proj"]
+    assert node["inp"] is not features["attn.q_proj"]
+    # q_proj's capture is the query embedding: a different tensor and value.
+    assert not torch.equal(features["attn.q_proj"], features["attn.k_proj"])
+
+
+def test_awq_pangu_ordinary_declaration_keeps_generic_search_input():
+    """The ordinary block's declared folds keep the generic activation exactly."""
+
+    model, tree, _forward = _pangu_awq_model()
+    layer = model.transformer.h[0]
+    _hidden, _kwargs, _reference, features, wrapper, nodes = _pangu_declared_nodes(
+        model, tree, layer
+    )
+    generic = BaseQModel._awq_generic_get_modules_for_scaling(
+        wrapper, layer, features, {}
+    )
+    generic_by_source = {id(node["prev_op"]): node for node in generic}
+
+    assert len(nodes) == 3
+    for node in nodes:
+        original = generic_by_source[id(node["prev_op"])]
+        assert node["_input_feature_name"] == original["_input_feature_name"]
+        assert node["inp"] is original["inp"]
+        assert node["inp"] is features[node["_input_feature_name"]]
+
+    ln_1 = next(node for node in nodes if get_op_name(layer, node["prev_op"]) == "ln_1")
+    assert ln_1["_input_feature_name"] == "attn.q_proj"
 
 
 def test_awq_scale_groups_are_neutral_for_first_and_last_block():

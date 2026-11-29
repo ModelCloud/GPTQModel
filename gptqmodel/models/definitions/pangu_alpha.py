@@ -6,7 +6,7 @@
 import torch
 
 from ...utils.model import has_cpu_offload_hooks, move_to
-from ..base import BaseQModel
+from ..base import AWQFoldDeclaration, BaseQModel
 from ..local import LocalModelLoader
 
 
@@ -42,42 +42,34 @@ class PanguAlphaQModel(BaseQModel):
         },
     ]
 
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        """Drop the top-query layer's `q_proj` from the `ln_1` scaling group.
+    def awq_fold_declarations(self, layer):
+        """Declare the qualified folds of PanGu's two block variants.
 
         ``GPTPanguModel.forward`` applies ``ln_f`` before the last block and
         passes it ``custom_query = wqe(position_ids)``, so that block's
         ``q_proj`` reads query embeddings rather than ``ln_1``'s output.
-        Scaling it with the ``ln_1`` group changes the attention output
-        (q is multiplied by the scale while its input is not divided), so it
-        is removed from the node; the remaining k/v consumers keep the group.
+        Scaling it with the ``ln_1`` group would change the attention output
+        (q is multiplied by the scale while its input is not divided), so the
+        top-query variant declares only k/v for that norm. The ordinary block
+        declares q/k/v.
 
-        Every group the generic planner emits for PanGu is neutral on a real
-        forward (``ln_1 -> q/k/v``, ``attn.v_proj -> attn.c_proj`` and
-        ``ln_2 -> mlp.c_fc``); the non-neutral ``c_fc -> c_proj`` fold is
-        already suppressed by the tree's ``nosrc`` flag. This is validated by
-        ``tests/test_pangu_alpha_local_port.py`` for the first and last block.
+        Every declared fold is neutral on a real forward; the non-neutral
+        ``c_fc -> c_proj`` fold is suppressed by the tree's ``nosrc`` flag.
         """
 
-        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
         transformer = getattr(self.model, "transformer", None)
         blocks = getattr(transformer, "h", None)
-        if not blocks or blocks[-1] is not module:
-            return nodes
-        q_proj = getattr(getattr(module, "attn", None), "q_proj", None)
-        if q_proj is None:
-            return nodes
-
-        filtered = []
-        for node in nodes:
-            layers = node.get("layers") or []
-            if q_proj not in layers:
-                filtered.append(node)
-                continue
-            remaining = [consumer for consumer in layers if consumer is not q_proj]
-            if remaining:
-                filtered.append({**node, "layers": remaining})
-        return filtered
+        top_query = bool(blocks) and blocks[-1] is layer
+        norm_targets = (
+            ("attn.k_proj", "attn.v_proj")
+            if top_query
+            else ("attn.q_proj", "attn.k_proj", "attn.v_proj")
+        )
+        return [
+            AWQFoldDeclaration(source="ln_1", targets=norm_targets),
+            AWQFoldDeclaration(source="attn.v_proj", targets=("attn.c_proj",)),
+            AWQFoldDeclaration(source="ln_2", targets=("mlp.c_fc",)),
+        ]
 
     def awq_module_replay_inputs(self, module, x, module_kwargs):
         """Rebuild PanGu's top-query ``custom_query`` for the replayed rows.
