@@ -335,6 +335,42 @@ probe or the probe runs differently:
 | `TritonV2Linear` | XPU check, then `_validate`; the Triton probe is not consulted |
 | `W4AFP8Linear`, `W4ANVFP4Linear` | `_validate`, ROCm/CUDA/capability checks, then the probe last |
 
+## Checkpoint-format admission
+
+Some checkpoint layouts can only be read by a few backends. `from_quantized`
+admits them from one table, `_CHECKPOINT_BACKENDS` in
+`gptqmodel/models/loader.py`: native GGUF `Q1_0`/`Q2_0` (keyed by GGML type),
+EXL3, bitsandbytes, Marlin and BitBLAS. Each entry lists the backends kept as
+requested, what AUTO resolves to, and the error type and message for any other
+backend; `_admit_checkpoint_backend` applies it, and `_ROTATION_BACKENDS` uses
+the same shape for model-wide rotation. vLLM and SGLang read Marlin and BitBLAS
+checkpoints themselves, so those formats (`_KERNEL_ADMITTED_FORMATS`) are
+admitted after the engine hand-off. After the checkpoint load,
+`_UNSHARDED_KERNELS` rejects sharded checkpoints for Machete, Marlin and
+Swordfish, and dtypes other than fp16/bf16 for Marlin and Swordfish (#6427).
+
+```mermaid
+flowchart TD
+    A["backend after normalize_backend<br/>and _auto_select_mlx_backend"] --> K["admission_key: GGML type name<br/>for native GGUF, else format_code"]
+    K --> H1["_admit_checkpoint_backend<br/>skipped for Marlin and BitBLAS"]
+    H1 -- "not admitted" --> X["entry error type and message"]
+    H1 --> X3["EXL3: AUTO to _resolve_exl3_auto_backend<br/>EXL3_EXLLAMA_V3 needs CUDA or ROCm"]
+    X3 --> E{"VLLM or SGLANG?"}
+    E -- "yes" --> V["_validate_external_backend_format<br/>engine load, return"]
+    E -- "no" --> H2["_admit_checkpoint_backend<br/>Marlin and BitBLAS formats"]
+    H2 -- "not admitted" --> X
+    H2 --> R{"resolve_model_rotation?"}
+    R -- "yes" --> H3["_admit_checkpoint_backend<br/>with _ROTATION_BACKENDS"]
+    H3 -- "not admitted" --> X
+    R -- "no" --> M["make_quant, checkpoint load"]
+    H3 --> M
+    M --> U{"_UNSHARDED_KERNELS"}
+    U -- "sharded, or not fp16/bf16 on Marlin/Swordfish" --> XV["ValueError"]
+    U -- "ok" --> D["dispatch"]
+    classDef failure fill:#ffe0e0,stroke:#b00,color:#600
+    class X,XV failure
+```
+
 ## Failure and compatibility contract
 
 ```mermaid

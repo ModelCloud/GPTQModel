@@ -338,6 +338,49 @@ _EXTERNAL_BACKEND_FORMATS = {
     },
 }
 
+# Checkpoint layouts only some backends can read: key -> (backends admitted as requested, what AUTO
+# resolves to, error type, message). The AUTO resolution is admitted too; a callable one reads the quantize
+# config. Native GGUF checkpoints are keyed by GGML tensor type; the loader resolves EXL3's AUTO by device.
+_CHECKPOINT_BACKENDS = {
+    "Q1_0": ((BACKEND.GGUF_TORCH, BACKEND.GGUF_TRITON, BACKEND.MLX), BACKEND.AUTO, ValueError,
+             "Native Q1_0 GGUF checkpoints support AUTO, GGUF_TORCH, GGUF_TRITON, or MLX. "
+             "Actual backend: `{backend}`."),
+    "Q2_0": ((BACKEND.MLX,), BACKEND.GGUF_TORCH, ValueError,
+             "Native Q2_0 GGUF checkpoints require GGUF_TORCH or MLX. Actual backend: `{backend}`."),
+    FORMAT.EXL3: ((BACKEND.EXL3_EXLLAMA_V3, BACKEND.EXL3_TORCH, BACKEND.MLX), BACKEND.AUTO, TypeError,
+                  "FORMAT.EXL3 requires AUTO, EXL3_EXLLAMA_V3, EXL3_TORCH, or MLX backend."),
+    FORMAT.BITSANDBYTES: ((BACKEND.MLX,), BACKEND.BITSANDBYTES, TypeError,
+                          "FORMAT.BITSANDBYTES requires AUTO, BITSANDBYTES, or MLX backend."),
+    # MLX transcodes the AWQ/GPTQ packing of Marlin and BitBLAS checkpoints into its Metal layout.
+    FORMAT.MARLIN: ((BACKEND.MLX,), BACKEND.MARLIN, TypeError,
+                    "FORMAT.MARLIN requires BACKEND.AUTO or BACKEND.MARLIN: actual = `{backend}`."),
+    FORMAT.BITBLAS: ((BACKEND.MLX,), lambda qcfg: BACKEND.AWQ_BITBLAS if qcfg.quant_method == METHOD.AWQ
+                     else BACKEND.GPTQ_BITBLAS, TypeError,
+                     "FORMAT.BITBLAS requires BACKEND.AUTO or BACKEND.{auto.name}: actual = `{backend}`."),
+}
+# vLLM and SGLang read these checkpoints themselves, so they are admitted after the engine hand-off.
+_KERNEL_ADMITTED_FORMATS = (FORMAT.MARLIN, FORMAT.BITBLAS)
+_ROTATION_BACKENDS = ((BACKEND.GPTQ_TRITON, BACKEND.GPTQ_W4AFP8, BACKEND.GPTQ_W4A_NVFP4), BACKEND.GPTQ_TORCH,
+                      NotImplementedError, "`rotation` is only supported with `gptq_torch`, `gptq_triton`, "
+                      "`gptq_w4afp8`, or `gptq_w4a_nvfp4` backend, got `{backend}`.")
+# Kernels that cannot load a sharded checkpoint -> (name, whether they also require fp16/bf16).
+_UNSHARDED_KERNELS = {BACKEND.MACHETE: ("Machete", False), BACKEND.MARLIN: ("Marlin", True),
+                      BACKEND.SWORDFISH: ("Swordfish", True)}
+
+
+def _admit_checkpoint_backend(entry, backend, qcfg):
+    """Resolve AUTO for a checkpoint layout, or raise if it cannot use ``backend``."""
+    if entry is None:
+        return backend
+    admitted, auto, error, message = entry
+    if backend in admitted:
+        return backend
+    if callable(auto):
+        auto = auto(qcfg)
+    if backend in (BACKEND.AUTO, auto):
+        return auto
+    raise error(message.format(backend=backend, auto=auto))
+
 
 def _auto_select_mlx_backend(backend, device, config, qcfg, quant_method, format_code, adapter):
     """Select MLX when its Metal runtime can use the checkpoint directly."""
@@ -3632,41 +3675,16 @@ def ModelLoader(cls):
             backend, device, config, qcfg, export_quant_method, format_code, adapter
         )
 
-        if (
-            native_gguf_qspec is not None
-            and native_gguf_qspec.tensor_qtype == _ggml_quantization_type().Q1_0
-            and backend not in {BACKEND.AUTO, BACKEND.GGUF_TORCH, BACKEND.GGUF_TRITON, BACKEND.MLX}
-        ):
-            raise ValueError(
-                "Native Q1_0 GGUF checkpoints support AUTO, GGUF_TORCH, GGUF_TRITON, or MLX. "
-                f"Actual backend: `{backend}`."
-            )
-        elif (
-            native_gguf_qspec is not None
-            and native_gguf_qspec.tensor_qtype == _ggml_quantization_type().Q2_0
-        ):
-            if backend == BACKEND.AUTO:
-                backend = BACKEND.GGUF_TORCH
-            elif backend not in (BACKEND.GGUF_TORCH, BACKEND.MLX):
-                raise ValueError(
-                    "Native Q2_0 GGUF checkpoints require GGUF_TORCH or MLX. "
-                    f"Actual backend: `{backend}`."
-                )
-
+        admission_key = native_gguf_qspec.tensor_qtype.name if native_gguf_qspec is not None else format_code
+        if admission_key not in _KERNEL_ADMITTED_FORMATS:
+            backend = _admit_checkpoint_backend(_CHECKPOINT_BACKENDS.get(admission_key), backend, qcfg)
         if format_code == FORMAT.EXL3:
-            if backend not in (BACKEND.AUTO, BACKEND.EXL3_EXLLAMA_V3, BACKEND.EXL3_TORCH, BACKEND.MLX):
-                raise TypeError("FORMAT.EXL3 requires AUTO, EXL3_EXLLAMA_V3, EXL3_TORCH, or MLX backend.")
             if backend == BACKEND.AUTO:
                 backend = _resolve_exl3_auto_backend(device)
             if backend == BACKEND.EXL3_EXLLAMA_V3:
                 if not torch.cuda.is_available():
                     raise ValueError("EXL3_EXLLAMA_V3 loading requires CUDA or ROCm; use EXL3_TORCH instead.")
                 ExllamaV3Linear.validate_device(device)
-        elif format_code == FORMAT.BITSANDBYTES:
-            if backend not in (BACKEND.AUTO, BACKEND.BITSANDBYTES, BACKEND.MLX):
-                raise TypeError("FORMAT.BITSANDBYTES requires AUTO, BITSANDBYTES, or MLX backend.")
-            if backend == BACKEND.AUTO:
-                backend = BACKEND.BITSANDBYTES
 
         _reject_native_awq_gemv_on_rocm(export_quant_method, format_code, backend, device)
 
@@ -3779,31 +3797,10 @@ def ModelLoader(cls):
             _set_paged_attention_safe_cuda_graphs(instance.model)
             return instance
 
-        if format_code == FORMAT.MARLIN:
+        if format_code in _KERNEL_ADMITTED_FORMATS:
             # CUDA uses the shared Marlin backend and lets the checkpoint
-            # method/format route to the GPTQ or AWQ sub-kernel. MLX transcodes
-            # AWQ/GPTQ source packing into the native Metal layout during load.
-            if backend == BACKEND.MLX:
-                pass
-            elif backend not in (BACKEND.MARLIN, BACKEND.AUTO):
-                raise TypeError(
-                    f"FORMAT.MARLIN requires BACKEND.AUTO or BACKEND.MARLIN: actual = `{backend}`."
-                )
-            else:
-                backend = BACKEND.MARLIN
-
-        if format_code == FORMAT.BITBLAS:
-            # CUDA requires BitBLAS; MLX transcodes the portable AWQ/GPTQ
-            # checkpoint tensors without importing the CUDA runtime.
-            expected_backend = BACKEND.AWQ_BITBLAS if qcfg.quant_method == METHOD.AWQ else BACKEND.GPTQ_BITBLAS
-            if backend == BACKEND.MLX:
-                pass
-            elif backend != expected_backend and backend != BACKEND.AUTO:
-                raise TypeError(
-                    f"FORMAT.BITBLAS requires BACKEND.AUTO or BACKEND.{expected_backend.name}: actual = `{backend}`."
-                )
-            else:
-                backend = expected_backend
+            # method/format route to the GPTQ or AWQ sub-kernel.
+            backend = _admit_checkpoint_backend(_CHECKPOINT_BACKENDS[format_code], backend, qcfg)
 
         if backend in [BACKEND.GPTQ_BITBLAS, BACKEND.AWQ_BITBLAS]:
             from ..nn_modules.qlinear.bitblas import BITBLAS_AVAILABLE, bitblas_unavailable_reason
@@ -4041,18 +4038,7 @@ def ModelLoader(cls):
                         f"`rotation` is only supported for GPTQ/GPTQ_V2 checkpoints, got `{format_code}`."
                     )
                 backend = normalize_backend(backend, quant_method=qcfg.export_quant_method())
-                if backend == BACKEND.AUTO:
-                    backend = BACKEND.GPTQ_TORCH
-                if backend not in (
-                    BACKEND.GPTQ_TORCH,
-                    BACKEND.GPTQ_TRITON,
-                    BACKEND.GPTQ_W4AFP8,
-                    BACKEND.GPTQ_W4A_NVFP4,
-                ):
-                    raise NotImplementedError(
-                        "`rotation` is only supported with `gptq_torch`, `gptq_triton`, "
-                        f"`gptq_w4afp8`, or `gptq_w4a_nvfp4` backend, got `{backend}`."
-                    )
+                backend = _admit_checkpoint_backend(_ROTATION_BACKENDS, backend, qcfg)
 
             if format_code == FORMAT.EXL3:
                 if not isinstance(qcfg.tensor_storage, dict) or not qcfg.tensor_storage:
@@ -4428,29 +4414,19 @@ def ModelLoader(cls):
 
                     qcfg.runtime_format = FORMAT.GPTQ_V2
 
-        if backend == BACKEND.MACHETE:
+        kernel_limits = _UNSHARDED_KERNELS.get(backend)
+        if kernel_limits is not None and (
+                backend != BACKEND.MARLIN
+                or preload_qlinear_kernel == ExllamaV2Linear
+                or format_code == FORMAT.MARLIN):
+            kernel_name, half_only = kernel_limits
             if is_sharded:
                 raise ValueError(
-                    "Format: The loading of sharded checkpoints with Machete is currently not supported."
+                    f"Format: The loading of sharded checkpoints with {kernel_name} is currently not supported."
                 )
-
-        if backend == BACKEND.MARLIN and (
-                preload_qlinear_kernel == ExllamaV2Linear or format_code == FORMAT.MARLIN):
-            if is_sharded:
-                raise ValueError(
-                    "Format: The loading of sharded checkpoints with Marlin is currently not supported."
-                )
-            # Both Marlin sub-kernels support fp16 and bf16 compute on Ampere+.
-            if dtype not in (torch.float16, torch.bfloat16):
-                raise ValueError("Marlin kernel requires dtype=torch.float16 or dtype=torch.bfloat16.")
-
-        if backend == BACKEND.SWORDFISH:
-            if is_sharded:
-                raise ValueError(
-                    "Format: The loading of sharded checkpoints with Swordfish is currently not supported."
-                )
-            if dtype not in (torch.float16, torch.bfloat16):
-                raise ValueError("Swordfish kernel requires dtype=torch.float16 or dtype=torch.bfloat16.")
+            # Marlin (both sub-kernels, Ampere+) and Swordfish compute in fp16 and bf16 only.
+            if half_only and dtype not in (torch.float16, torch.bfloat16):
+                raise ValueError(f"{kernel_name} kernel requires dtype=torch.float16 or dtype=torch.bfloat16.")
 
         if backend in [BACKEND.GPTQ_BITBLAS, BACKEND.AWQ_BITBLAS]:
             from ..utils.bitblas import prepare_model_for_bitblas_load
