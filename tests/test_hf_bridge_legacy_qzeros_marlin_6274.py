@@ -28,6 +28,7 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear import GPTQQuantLinear
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.utils.model import _materialize_hf_sym_qzeros
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 BITS = 4
@@ -217,7 +218,7 @@ def test_legacy_symmetric_checkpoint_loads_through_plain_hf_on_cpu(tmp_path):
     )
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Marlin needs a CUDA device")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="Marlin needs an NVIDIA CUDA build")
 def test_legacy_symmetric_checkpoint_loads_on_the_auto_marlin_kernel(tmp_path):
     from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 
