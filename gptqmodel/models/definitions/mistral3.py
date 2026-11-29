@@ -13,7 +13,10 @@ class Mistral3GPTQ(BaseQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForPreTraining",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
     )
+
+    require_load_processor = True
 
     # The decoder is the verified Mistral/Llama layout, so q/k/v share the post-norm
     # hidden state and gate/up share the MLP input. The tags stay inert until the
