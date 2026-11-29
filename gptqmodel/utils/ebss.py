@@ -14,8 +14,9 @@ Clean-room implementation of Algorithm 1 in:
 
 The public MoEQuant implementation uses a greedy corpus filter for its
 calibration set; this module follows the paper's beam search instead.  It
-keeps one KV cache per candidate, so every step costs one single-token
-forward per retained branch rather than a full-vocabulary forward.
+keeps the retained branches in one batched KV cache and advances them with
+one batched single-token forward per step.  Cache types that cannot reorder
+their batch axis keep the per-branch fallback.
 
 The generated token IDs are fed directly to ``CalibrationConfig`` as
 ``List[List[int]]``.  Decoding and re-tokenizing would change the model's own
@@ -189,14 +190,31 @@ class _RoutingObserver:
                     f"({previous} vs {num_experts}); cannot build one balance term."
                 )
             self._num_experts[key] = num_experts
-            flat = indices.reshape(-1)
-            flat = flat[(flat >= 0) & (flat < num_experts)]
-            if flat.numel() == 0:
-                counts = torch.zeros(num_experts, dtype=torch.int64)
-            else:
-                counts = torch.bincount(flat.to(device="cpu"), minlength=num_experts).to(torch.int64)
+            # Keep the batch axis so a batched beam step can attribute each
+            # routing decision to its own candidate.  ``indices`` is
+            # [tokens, top_k]; EBSS incremental forwards carry one token per
+            # batch row, so every row here is one candidate.
+            rows = indices.reshape(indices.shape[0], -1).to(torch.int64)
+            row_offsets = torch.arange(
+                rows.shape[0], dtype=torch.int64, device=rows.device
+            ).unsqueeze(1) * num_experts
+            flat = (rows + row_offsets).masked_select(
+                (rows >= 0) & (rows < num_experts)
+            )
+            counts = torch.bincount(
+                flat.to(device="cpu"),
+                minlength=rows.shape[0] * num_experts,
+            ).reshape(rows.shape[0], num_experts).to(torch.int64)
             existing = self._current.get(key)
-            self._current[key] = counts if existing is None else existing + counts
+            if existing is None:
+                self._current[key] = counts
+            elif existing.shape[0] != counts.shape[0]:
+                raise ValueError(
+                    f"EBSS: router `{key}` changed its batch size within one "
+                    f"forward ({existing.shape[0]} vs {counts.shape[0]})."
+                )
+            else:
+                self._current[key] = existing + counts
 
         return hook
 
@@ -204,6 +222,18 @@ class _RoutingObserver:
         self._current = {}
 
     def end_forward(self) -> Dict[str, torch.Tensor]:
+        if not self._current:
+            raise ValueError("EBSS: model forward produced no routing assignments.")
+        result = {
+            key: value.sum(dim=0).to(torch.int64)
+            for key, value in self._current.items()
+        }
+        self._current = {}
+        return result
+
+    def end_forward_split(self) -> Dict[str, torch.Tensor]:
+        """Return per-batch-row routing counts from the last forward."""
+
         if not self._current:
             raise ValueError("EBSS: model forward produced no routing assignments.")
         result = {key: value.clone() for key, value in self._current.items()}
@@ -301,8 +331,8 @@ def _model_fits_on_device(model: nn.Module, device: torch.device) -> bool:
         return True
 
     weights = _model_tensor_bytes(model)
-    # The search holds up to ``width`` KV caches and a batch of one-token
-    # activations. Reserve 10% of the weights (at least 256 MiB) so a
+    # The search holds a KV cache with up to ``width`` rows and a batch of
+    # one-token activations. Reserve 10% of the weights (at least 256 MiB) so a
     # full-model move does not leave the search itself without headroom.
     reserve = max(256 * 1024 * 1024, weights // 10)
     return weights + reserve <= free_bytes
@@ -619,6 +649,17 @@ def generate_ebss_calibration(
     )
 
 
+def _cache_supports_batch_select(cache: Any) -> bool:
+    """Whether a cache can reorder and duplicate rows on its batch axis.
+
+    ``transformers.Cache`` subclasses expose ``batch_select_indices`` for beam
+    search.  Legacy tuple caches and custom cache objects do not; those keep
+    the per-candidate forward path.
+    """
+
+    return callable(getattr(cache, "batch_select_indices", None))
+
+
 def _sample_ebss_sequences(
     model: nn.Module,
     config: EBSSConfig,
@@ -664,6 +705,7 @@ def _sample_ebss_sequences(
                             logits=logits,
                         )
                     ]
+                    batched_cache = cache if _cache_supports_batch_select(cache) else None
 
                     for step in range(1, int(config.seq_len)):
                         width = min(int(config.width), len(candidates) * vocab_size)
@@ -679,9 +721,73 @@ def _sample_ebss_sequences(
                         scores = torch.cat(flat_scores)
                         # Eqs. 9–10 minimize the joint perplexity and imbalance cost.
                         top_indices = torch.topk(scores, width, largest=False).indices
+                        flat_indices = top_indices.tolist()
+
+                        if batched_cache is not None:
+                            # One forward for all retained beams.  Selecting the
+                            # parent rows in place is the cache equivalent of
+                            # HF beam search's reorder step and replaces the
+                            # per-child ``deepcopy``.
+                            parent_indices = [
+                                flat_index // vocab_size for flat_index in flat_indices
+                            ]
+                            tokens = [
+                                flat_index % vocab_size for flat_index in flat_indices
+                            ]
+                            batched_cache.batch_select_indices(
+                                torch.tensor(
+                                    parent_indices,
+                                    dtype=torch.long,
+                                    device=device,
+                                )
+                            )
+                            observer.begin_forward()
+                            output = model(
+                                input_ids=torch.tensor(
+                                    tokens, dtype=torch.long, device=device
+                                ).unsqueeze(1),
+                                use_cache=True,
+                                past_key_values=batched_cache,
+                            )
+                            child_cache = getattr(output, "past_key_values", None)
+                            if child_cache is None:
+                                raise ValueError(
+                                    "EBSS incremental forward returned no `past_key_values`."
+                                )
+                            child_usage = observer.end_forward_split()
+                            next_candidates = []
+                            for row, flat_index in enumerate(flat_indices):
+                                parent_index, token = divmod(flat_index, vocab_size)
+                                parent = candidates[parent_index]
+                                parent_log_probs = torch.log_softmax(
+                                    parent.logits, dim=-1
+                                )
+                                token_log_prob = float(parent_log_probs[token].item())
+                                row_usage = {
+                                    key: counts[row]
+                                    for key, counts in child_usage.items()
+                                }
+                                next_candidates.append(
+                                    _Candidate(
+                                        tokens=parent.tokens + [token],
+                                        log_prob_sum=parent.log_prob_sum
+                                        + token_log_prob,
+                                        usage=_merge_usage(
+                                            parent.usage,
+                                            row_usage,
+                                            observer.num_experts,
+                                        ),
+                                        cache=None,
+                                        logits=output.logits[row, -1]
+                                        .to(dtype=torch.float32)[:vocab_size],
+                                    )
+                                )
+                            candidates = next_candidates
+                            batched_cache = child_cache
+                            continue
 
                         next_candidates: List[_Candidate] = []
-                        for flat_index in top_indices.tolist():
+                        for flat_index in flat_indices:
                             parent_index, token = divmod(flat_index, vocab_size)
                             parent = candidates[parent_index]
                             parent_log_probs = torch.log_softmax(parent.logits, dim=-1)

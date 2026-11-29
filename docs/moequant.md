@@ -83,8 +83,10 @@ discovered router raises before its output can enter the beam.
 
 The defaults are the paper's ablation values: `width=4`, `temperature=1.2`.
 `num_sentences` and `seq_len` default to 128 and 512 and remain configurable.
-The search keeps one KV cache per branch, so a step costs `w` single-token
-forwards rather than a full-vocabulary forward per branch.
+The search keeps the `w` retained branches in one batched KV cache and
+advances them with a single batched single-token forward per step, reordering
+the cache on its batch axis instead of copying it per branch. Cache types
+without batch-axis selection keep the per-branch fallback.
 
 The first token of every sentence is drawn uniformly from the vocabulary. Its
 constant `-log V` prior cancels from all candidate rankings, so `R_S` starts at
