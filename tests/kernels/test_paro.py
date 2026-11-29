@@ -887,6 +887,11 @@ def test_paro_cpu_caches_invalidate_on_rotation_and_weight_mutation(monkeypatch)
     module.post_init()
     module.eval()
 
+    # K2: the module dtype is fixed by the first forward, so select it up
+    # front. The checkpoint operands above are FP16, so this is a real dtype
+    # move; doing it here (before any forward) is what the contract allows.
+    module.to(dtype=torch.bfloat16)
+
     x = torch.randn(7, in_features, dtype=torch.bfloat16)
     with torch.inference_mode():
         module(x)
@@ -910,8 +915,12 @@ def test_paro_cpu_caches_invalidate_on_rotation_and_weight_mutation(monkeypatch)
     with torch.inference_mode():
         module(x)
     assert module._live_cpu_layout() == "avx512"
+    assert module._rotation_runtime_key is not None
 
-    module.to(dtype=torch.float16)
+    # A post-forward dtype change is forbidden (contracts/kernel/forward-dtype.md
+    # K2), but a same-dtype ``to()`` still runs ``_apply`` and must discard the
+    # packed layout and the rotation cache.
+    module.to(dtype=torch.bfloat16)
     assert module._rotation_runtime_key is None
     assert module._live_cpu_layout() is None
     assert module.qweight.dtype == torch.int32

@@ -65,7 +65,9 @@ def test_compute_device_filter_applies_to_forward_devices(monkeypatch):
     def fake_clone_module_for_devices(
         _module, target_devices, progress_callback=None, root_module=None
     ):
-        return {device: object() for device in target_devices}
+        # ``release_module_replicas`` walks ``replica.modules()``, so a replica
+        # must be a real module even when the forward itself is stubbed.
+        return {device: torch.nn.Module() for device in target_devices}
 
     def fake_forward_batch_worker(*args, **kwargs):
         batch_idx = args[2]
@@ -192,7 +194,7 @@ def test_parallel_forward_writes_shared_kv_cache_when_model_requests_it(monkeypa
     def fake_clone_module_for_devices(
         _module, target_devices, progress_callback=None, root_module=None
     ):
-        return {device: object() for device in target_devices}
+        return {device: torch.nn.Module() for device in target_devices}
 
     kv_payload = ("kv",)
 
