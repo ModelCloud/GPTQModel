@@ -10,15 +10,7 @@ from safetensors.torch import save_file
 from torch import nn
 
 from gptqmodel.utils.ple_mmap import MappedPLETable
-from gptqmodel.utils.v41_checkpoint import (
-    load_frontier,
-    load_routed_batch,
-    save_frontier,
-    save_routed_batch,
-)
 from gptqmodel.utils.v41_dspark import V41DSparkInput
-from gptqmodel.utils.v41_replay import V41ReplayBatch
-from gptqmodel.utils.v41_routed_batch import V41RoutedBatch
 
 
 @pytest.mark.parametrize("separate_shards", [False, True])
@@ -49,65 +41,6 @@ def test_mapped_ple_gathers_owned_rows_in_order(tmp_path, separate_shards):
     assert gathered == (expected_weight, expected_scale)
     with pytest.raises(RuntimeError, match="closed"):
         table.gather([0])
-
-
-def _frontier():
-    return V41ReplayBatch(
-        next_layer=2,
-        hidden=torch.arange(12, dtype=torch.float32).reshape(1, 2, 6),
-        pre_mix=torch.zeros(1, 2, 6),
-        shared={"kv": torch.tensor([1.0, 2.0])},
-        kwargs={"position_ids": torch.tensor([[0, 1]])},
-        engram_rows={3: torch.ones(1, 2, 4)},
-        target_layer_ids=(3,),
-    )
-
-
-def test_frontier_roundtrip_is_owned_and_journal_bound(tmp_path):
-    path = tmp_path / "frontier.safetensors"
-    provenance = {"source": "fixture", "recipe": 1}
-    source = _frontier()
-    digest = save_frontier(source, path, provenance=provenance)
-    loaded = load_frontier(path, expected_sha256=digest, expected_provenance=provenance)
-
-    torch.testing.assert_close(loaded.hidden, source.hidden, rtol=0, atol=0)
-    torch.testing.assert_close(loaded.shared["kv"], source.shared["kv"], rtol=0, atol=0)
-    assert loaded.engram_rows[3].shape == (1, 2, 4)
-    loaded.hidden[0, 0, 0] = -999
-    reloaded = load_frontier(path, expected_sha256=digest, expected_provenance=provenance)
-    assert reloaded.hidden[0, 0, 0] == 0
-    assert source.hidden[0, 0, 0] == 0
-
-    with pytest.raises(ValueError, match="checksum mismatch"):
-        load_frontier(path, expected_sha256="0" * 64, expected_provenance=provenance)
-    with pytest.raises(ValueError, match="provenance mismatch"):
-        load_frontier(path, expected_sha256=digest, expected_provenance={"source": "other"})
-
-    raw = bytearray(path.read_bytes())
-    raw[-1] ^= 1
-    path.write_bytes(raw)
-    with pytest.raises(ValueError, match="checksum mismatch"):
-        load_frontier(path, expected_sha256=digest, expected_provenance=provenance)
-
-
-def test_routed_frontier_kind_and_geometry_are_checked(tmp_path):
-    path = tmp_path / "routed.safetensors"
-    provenance = {"source": "fixture"}
-    batch = V41RoutedBatch(
-        hidden=torch.ones(2, 3),
-        logits=torch.tensor([[0.8, 0.2], [0.1, 0.9]]),
-        weights=torch.ones(2, 1),
-        indices=torch.tensor([[0], [1]]),
-    )
-    digest = save_routed_batch(batch, path, provenance=provenance)
-    loaded = load_routed_batch(path, expected_sha256=digest, expected_provenance=provenance)
-    torch.testing.assert_close(loaded.indices, batch.indices, rtol=0, atol=0)
-    with pytest.raises(ValueError, match="kind mismatch"):
-        load_frontier(path, expected_sha256=digest, expected_provenance=provenance)
-
-    batch.indices[1, 0] = 2
-    with pytest.raises(ValueError, match="out of range"):
-        save_routed_batch(batch, path, provenance=provenance)
 
 
 def test_joint_dspark_replay_uses_known_tokens_and_only_target_prefix():

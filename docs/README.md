@@ -167,7 +167,6 @@ pages below document specific features, compatibility boundaries, and implementa
 
 - [DeepSeek V4.1 Flash: checkpoint module inventory](deepseek-v41-module-inventory.md)
 - [Fusion kernel inventory](fusion-kernel-inventory.md)
-- [Kimi K3 native-source calibration](kimi-k3-native-source.md)
 - [Model tree resolution](model-tree-resolution.md)
 - [Module plans and model-definition tags](module-plan-guide.md)
 - [Module tree subset ordering](module-tree-ordering.md)
