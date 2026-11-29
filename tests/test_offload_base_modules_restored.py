@@ -136,3 +136,45 @@ def test_loop_restores_base_modules_when_quantize_fails(monkeypatch, tmp_path):
     # The original failure is preserved, but the model is not left on meta.
     assert not is_meta_module(model.get_input_embeddings())
     assert model.device.type == "cpu"
+
+
+def test_capture_skips_a_base_module_that_offload_would_skip():
+    """#6184: a real parameter must not hide a ``meta`` non-persistent buffer.
+
+    ``offload_to_disk`` skips any module that owns a ``meta`` tensor, so the
+    capture list must skip it too. Recording it made the strict restore report
+    ``model.audio_tower`` as a leftover even though this run never offloaded it.
+    """
+
+    class _Tower(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.zeros(8))
+            self.register_buffer("scratch", torch.empty(2, device="meta"), persistent=False)
+
+    class _Tree(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.audio_tower = _Tower()
+
+    tree = _Tree()
+    assert not tree.audio_tower.weight.is_meta
+    assert tree.audio_tower.scratch.is_meta
+
+    assert capture_offloaded_base_modules(tree, ["audio_tower"]) == []
+
+
+def test_strict_restore_still_rejects_a_real_meta_leftover():
+    """The capture fix must not weaken the end-of-run check for real leftovers."""
+
+    model = _tiny_tied_model()
+    embed_tokens = model.model.embed_tokens
+    embed_tokens.to_empty(device=torch.device("meta"))
+    assert is_meta_module(embed_tokens)
+
+    with pytest.raises(RuntimeError, match="base modules remain on the meta device"):
+        restore_offloaded_modules(
+            model,
+            [("model.embed_tokens", embed_tokens, torch.device("cpu"))],
+            strict=True,
+        )

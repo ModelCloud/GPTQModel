@@ -220,9 +220,11 @@ def capture_offloaded_base_modules(
 ) -> List[Tuple[str, nn.Module, torch.device]]:
     """Snapshot base modules before they are offloaded.
 
-    Only modules that still hold real tensors are recorded: a module that is
-    already on meta was not offloaded by this run and has no bundle to restore
-    from.
+    Only modules that still hold real tensors are recorded: a module that owns
+    any ``meta`` tensor (a parameter or a non-persistent buffer) was not
+    offloaded by this run and has no bundle to restore from. ``offload_to_disk``
+    applies the same rule, so recording such a module would make the strict
+    restore report a false leftover (#6184).
     """
     entries: List[Tuple[str, nn.Module, torch.device]] = []
     for name in module_names:
@@ -232,9 +234,9 @@ def capture_offloaded_base_modules(
             continue
         if isinstance(module, NamedModule):
             module = module.module
-        device = get_device(module)
-        if device.type == "meta":
+        if is_meta_module(module):
             continue
+        device = get_device(module)
         entries.append((name, module, device))
     return entries
 

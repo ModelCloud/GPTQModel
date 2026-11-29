@@ -1,12 +1,19 @@
+import json
+import math
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
+from tokenizers import Tokenizer, models
 from torch import nn
-from transformers import AutoConfig
+from transformers import AutoConfig, PreTrainedTokenizerFast
 
+from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.gemma4 import Gemma4ForConditionalGenerationGPTQ, Gemma4TextQModel
+from gptqmodel.quantization.config import AutoDtypeCast, CalibrationConfig
 
 
 GEMMA4_VARIANTS = [
@@ -231,3 +238,289 @@ def test_gemma4_kv_shared_variants_store_producer_kv():
 
     assert _store_flags(model) == [True, True, False, False]
     assert [layer.self_attn.is_kv_shared_layer for layer in model.model.layers] == [False, False, True, True]
+
+
+def _tiny_gemma4_conditional_generation():
+    from gptqmodel.models.ports.native.gemma4.configuration_gemma4 import (
+        Gemma4AudioConfig,
+        Gemma4Config,
+        Gemma4TextConfig,
+    )
+    from gptqmodel.models.ports.native.gemma4.modeling_gemma4 import Gemma4ForConditionalGeneration
+
+    fixture = json.loads(
+        (Path(__file__).resolve().parent / "fixtures" / "ports" / "native_parity" / "gemma4.json").read_text()
+    )
+    text_payload = dict(fixture["config"]["text_config"])
+    text_payload.update(
+        num_hidden_layers=2,
+        layer_types=["sliding_attention", "full_attention"],
+        num_kv_shared_layers=0,
+        enable_moe_block=False,
+        num_experts=None,
+        hidden_size=32,
+        intermediate_size=32,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        head_dim=16,
+        per_layer_config={},
+        max_position_embeddings=64,
+        sliding_window=16,
+    )
+    audio_payload = dict(fixture["config"]["audio_config"])
+    audio_payload.update(
+        num_hidden_layers=1,
+        hidden_size=32,
+        num_attention_heads=2,
+        output_proj_dims=32,
+        subsampling_conv_channels=[16, 8],
+        conv_kernel_size=3,
+        attention_chunk_size=4,
+        attention_context_left=5,
+    )
+    config = Gemma4Config(
+        text_config=Gemma4TextConfig.from_dict(text_payload),
+        audio_config=Gemma4AudioConfig.from_dict(audio_payload),
+        vision_config=None,
+    )
+    config._attn_implementation = "eager"
+    torch.manual_seed(0)
+    return Gemma4ForConditionalGeneration(config).eval()
+
+
+def _write_tiny_gemma4_tokenizer(path):
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(
+            models.WordLevel({f"w{index}": index for index in range(99)}, unk_token="w0")
+        ),
+        pad_token="w0",
+        unk_token="w0",
+    )
+    tokenizer.save_pretrained(path)
+
+
+def test_gemma4_composite_default_offload_quantize_materializes_audio_tower(tmp_path):
+    """#6184: the default disk-offload run must finish with a complete audio tower.
+
+    Defuser's generic experts pass consumes the audio tower's 3-D
+    ``inv_timescales`` buffer as if it were a fused expert projection, and the
+    lazy shell starts it on ``meta``. The base-module restore then saw a
+    partially materialized ``model.audio_tower`` and raised after every decoder
+    layer had been quantized.
+    """
+
+    source = tmp_path / "source"
+    _tiny_gemma4_conditional_generation().save_pretrained(source)
+    _write_tiny_gemma4_tokenizer(source)
+
+    qmodel = GPTQModel.load(
+        str(source),
+        quantize_config=QuantizeConfig(
+            bits=4,
+            group_size=16,
+            desc_act=False,
+            device="cpu",
+            offload_to_disk=True,
+            auto_dtype_cast=AutoDtypeCast.OFF,
+        ),
+        dtype=torch.float32,
+    )
+    qmodel.quantize(
+        CalibrationConfig(
+            dataset=[{"input_ids": [2, 3, 4, 5, 6, 7, 8, 9], "attention_mask": [1] * 8}],
+            batch_size=1,
+            min_length=1,
+        ),
+        backend=BACKEND.GPTQ_TORCH,
+    )
+
+    audio_tower = qmodel.model.get_submodule("model.audio_tower")
+    assert not any(parameter.is_meta for parameter in audio_tower.parameters())
+    assert not any(buffer.is_meta for buffer in audio_tower.buffers())
+
+    rel_pos_enc = audio_tower.rel_pos_enc
+    assert not list(rel_pos_enc.children())
+    num_timescales = audio_tower.config.hidden_size // 2
+    increment = math.log(10000.0) / max(num_timescales - 1, 1)
+    expected = torch.exp(torch.arange(num_timescales, dtype=torch.float32) * -increment)
+    assert torch.allclose(rel_pos_enc.inv_timescales.reshape(-1), expected)
+
+    with torch.inference_mode():
+        logits = qmodel.model(
+            input_ids=torch.tensor([[2, 3, 4, 5]]),
+            attention_mask=torch.ones(1, 4, dtype=torch.long),
+        ).logits
+    assert logits.shape == (1, 4, 99)
+    assert torch.isfinite(logits).all()
+
+    qmodel.save(tmp_path / "quantized")
+    assert (tmp_path / "quantized" / "config.json").is_file()
+
+    # The repaired module is what the checkpoint validates on reload; Defuser
+    # must not recreate the bogus expert container before that guard runs.
+    reloaded = GPTQModel.load(str(tmp_path / "quantized"), device="cpu")
+    reloaded_audio = reloaded.model.get_submodule("model.audio_tower")
+    assert not any(parameter.is_meta for parameter in reloaded_audio.parameters())
+    assert not any(buffer.is_meta for buffer in reloaded_audio.buffers())
+    assert not list(reloaded_audio.rel_pos_enc.children())
+
+
+def _write_tiny_gemma4_multimodal_checkpoint(root, *, unified):
+    """Write a tiny Gemma 4 composite with the source processor configuration."""
+
+    import json
+
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import PreTrainedTokenizerFast
+
+    root = str(root)
+    os.makedirs(root, exist_ok=True)
+    vocab = {"[PAD]": 0, "[UNK]": 1, "[EOS]": 2, "[BOS]": 3}
+    vocab.update({f"w{index}": index for index in range(4, 64)})
+    backend = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
+    backend.pre_tokenizer = Whitespace()
+    PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        pad_token="[PAD]",
+        unk_token="[UNK]",
+        eos_token="[EOS]",
+        bos_token="[BOS]",
+    ).save_pretrained(root)
+
+    if unified:
+        from gptqmodel.models.ports.native.gemma4_unified.configuration_gemma4_unified import (
+            Gemma4UnifiedAudioConfig,
+            Gemma4UnifiedConfig,
+            Gemma4UnifiedTextConfig,
+            Gemma4UnifiedVisionConfig,
+        )
+        from gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified import (
+            Gemma4UnifiedForConditionalGeneration,
+        )
+
+        text_config = Gemma4UnifiedTextConfig(
+            vocab_size=64,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            num_key_value_heads=1,
+            head_dim=16,
+            layer_types=["full_attention"],
+            sliding_window=8,
+            max_position_embeddings=64,
+        )
+        config = Gemma4UnifiedConfig(
+            text_config=text_config,
+            vision_config=Gemma4UnifiedVisionConfig(
+                patch_size=2,
+                pooling_kernel_size=1,
+                mm_embed_dim=8,
+                mm_posemb_size=8,
+                output_proj_dims=8,
+            ),
+            audio_config=Gemma4UnifiedAudioConfig(audio_embed_dim=8),
+        )
+        model_class = Gemma4UnifiedForConditionalGeneration
+        processor_class = "Gemma4UnifiedProcessor"
+    else:
+        from gptqmodel.models.ports.native.gemma4.configuration_gemma4 import (
+            Gemma4AudioConfig,
+            Gemma4Config,
+            Gemma4TextConfig,
+            Gemma4VisionConfig,
+        )
+        from gptqmodel.models.ports.native.gemma4.modeling_gemma4 import (
+            Gemma4ForConditionalGeneration,
+        )
+
+        text_config = Gemma4TextConfig(
+            vocab_size=64,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            num_key_value_heads=1,
+            num_global_key_value_heads=1,
+            head_dim=16,
+            global_head_dim=16,
+            layer_types=["full_attention"],
+            sliding_window=8,
+            hidden_size_per_layer_input=0,
+            max_position_embeddings=64,
+        )
+        config = Gemma4Config(
+            text_config=text_config,
+            vision_config=Gemma4VisionConfig(
+                hidden_size=16,
+                intermediate_size=32,
+                num_hidden_layers=1,
+                num_attention_heads=2,
+                num_key_value_heads=2,
+                head_dim=8,
+                patch_size=16,
+                pooling_kernel_size=3,
+                position_embedding_size=64,
+                max_position_embeddings=64,
+            ),
+            audio_config=Gemma4AudioConfig(
+                hidden_size=16,
+                num_hidden_layers=1,
+                num_attention_heads=2,
+                output_proj_dims=16,
+                subsampling_conv_channels=[8, 8],
+            ),
+        )
+        model_class = Gemma4ForConditionalGeneration
+        processor_class = "Gemma4Processor"
+
+    torch.manual_seed(0)
+    model_class(config).save_pretrained(root, safe_serialization=True)
+    with open(os.path.join(root, "processor_config.json"), "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "processor_class": processor_class,
+                "image_processor": {
+                    "image_processor_type": f"{processor_class.removesuffix('Processor')}ImageProcessor",
+                    "patch_size": 2,
+                    "pooling_kernel_size": 1,
+                },
+                "feature_extractor": {
+                    "feature_extractor_type": f"{processor_class.removesuffix('Processor')}AudioFeatureExtractor",
+                },
+            },
+            handle,
+            indent=2,
+        )
+    return root
+
+
+@pytest.mark.parametrize("unified", [False, True], ids=["gemma4", "gemma4_unified"])
+def test_gemma4_quantized_save_keeps_processor_config(tmp_path, unified):
+    """Issue #6185: a quantized Gemma 4 checkpoint keeps the source processor configuration."""
+
+    from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
+
+    source = _write_tiny_gemma4_multimodal_checkpoint(tmp_path / "source", unified=unified)
+    source_processor_config = os.path.join(source, "processor_config.json")
+    assert os.path.isfile(source_processor_config)
+
+    model = GPTQModel.load(
+        source,
+        QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        device="cpu",
+        dtype=torch.float32,
+    )
+    texts = [" ".join(f"w{index}" for index in range(4, 16))] * 4
+    model.quantize(CalibrationConfig(dataset=texts, batch_size=1))
+
+    saved = tmp_path / "saved"
+    model.save(str(saved))
+
+    saved_processor_config = saved / "processor_config.json"
+    assert saved_processor_config.is_file()
+    assert saved_processor_config.read_text(encoding="utf-8") == (
+        tmp_path / "source" / "processor_config.json"
+    ).read_text(encoding="utf-8")
