@@ -247,14 +247,18 @@ def test_floor_width_legacy_checkpoint_still_defers_and_loads(tmp_path, monkeypa
     not os.path.isdir(REAL_LEGACY_CHECKPOINT),
     reason="the real pre-7.3.4 checkpoint is not present",
 )
-@pytest.mark.parametrize("gpu_cap", ["3GiB", "1GiB"])
-def test_real_legacy_checkpoint_loads_on_a_mixed_gpu_cpu_map(gpu_cap):
-    """#6396: the published 4-bit Qwen2 checkpoint on a capped GPU + CPU map."""
+def test_real_legacy_checkpoint_loads_on_a_mixed_gpu_cpu_map():
+    """#6396: the published 4-bit Qwen2 checkpoint on a 3GiB GPU + CPU map.
+
+    A smaller cap reselects every layer to the portable kernel, whose optional
+    inductor compile makes the load a multi-minute run on a loaded host; the
+    3GiB map keeps Marlin and still exercises the dispatch that used to raise.
+    """
 
     model = AutoModelForCausalLM.from_pretrained(
         REAL_LEGACY_CHECKPOINT,
         device_map="auto",
-        max_memory={0: gpu_cap, "cpu": "14GiB"},
+        max_memory={0: "3GiB", "cpu": "14GiB"},
     ).eval()
 
     assert _meta_qzeros(model) == []

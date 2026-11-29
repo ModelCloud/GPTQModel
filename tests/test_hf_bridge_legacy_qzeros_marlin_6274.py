@@ -250,14 +250,24 @@ def test_legacy_symmetric_checkpoint_loads_when_auto_resolves_to_cpu(tmp_path):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="AUTO selects Marlin only on CUDA")
-def test_legacy_deferred_qzeros_on_cpu_offload_still_raises(tmp_path):
-    """The offloaded-layer refusal is unchanged: no writable map, no rebuild."""
+def test_matching_width_legacy_checkpoint_loads_on_cpu_offload(tmp_path):
+    """A matching-width legacy checkpoint needs no offload refusal (#6396).
+
+    ``_materialize_hf_sym_qzeros`` refuses to rebuild a deferred ``qzeros`` on
+    a CPU/disk-offloaded layer, because the words live in Accelerate's map.
+    #6396 made the bridge defer only a genuine floor-width projection, so this
+    fixture (every projection 32-aligned) loads its checkpoint buffer and the
+    refusal never applies. The floor-width control keeps the refusal.
+    """
 
     legacy_dir = _build_legacy_checkpoint(tmp_path)
-    with pytest.raises(RuntimeError, match="offload_state_dict=False"):
-        AutoModelForCausalLM.from_pretrained(
-            str(legacy_dir),
-            attn_implementation="eager",
-            device_map="auto",
-            max_memory={0: "32KiB", "cpu": "4GiB"},
-        )
+    model = AutoModelForCausalLM.from_pretrained(
+        str(legacy_dir),
+        attn_implementation="eager",
+        device_map="auto",
+        max_memory={0: "32KiB", "cpu": "4GiB"},
+    ).eval()
+
+    assert not any(
+        getattr(module, "_HF_DEFER_SYM_QZEROS", False) for module in model.modules()
+    )
