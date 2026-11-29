@@ -237,13 +237,14 @@ A downstream kernel that previously relied on implicit discovery must opt in.
 Registration is decorator-friendly and returns the class:
 
 ```python
+from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import register_kernel
 
 
 @register_kernel
-class MyLinear(MyKernelBase):
+class MyLinear(BaseQuantLinear):
     SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH_ATEN]
     SUPPORTS_METHODS = [METHOD.GPTQ]
     SUPPORTS_FORMATS = {FORMAT.GPTQ_P: 5}  # > 0: AUTO candidate; 0: explicit only

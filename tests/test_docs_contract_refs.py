@@ -241,7 +241,8 @@ NOT_EXECUTED_BLOCKS = {
          "8c7893b8fb13",
          "continuation snippet: `model_path`, `calibration_data`, and `output_path` are defined in the prose; CUDA"),
     ("docs/hf_packing_api.md", 1): (
-         "12964d5cda1f", "continuation snippet: `linear`, `scales`, and `g_idx` are defined in the prose"),
+         "1f0f998865c6",
+         "continuation snippet: `linear`, `scales`, `zeros`, and `g_idx` are defined in the prose"),
     ("docs/hf_packing_api.md", 2): (
          "8df2db12455d", "continuation snippet: `gptq_module` is defined in the prose; CUDA"),
     ("docs/hf_packing_api.md", 3): (
