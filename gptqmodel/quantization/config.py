@@ -1800,11 +1800,23 @@ class SmoothMAD(SmoothMethod):
     | K              | width multiplier for MAD window           |
     | effect         | higher K = less clipping                  |
     +----------------+-------------------------------------------+
+
+    The window only trims a weight when the clamp moves it by at most half of
+    one quantization step of its row's range (``row_range / maxq``). A larger
+    move keeps the original weight: LLM rows are heavy tailed, a handful of
+    "super weights" dominate the row's dot product, and replacing them with
+    the window edge collapsed RTN quality at every ``k`` (#6174). The smoother
+    is therefore a small range trim, not a tail cut, and is safe to enable on
+    decoder projections or as a fallback smoother.
     """
     k: float = 2.75
 
     def __init__(self, k: float = 2.75, group_size_threshold: int = 128):
-        """Configure MAD-based clipping width and activation threshold."""
+        """Configure MAD-based clipping width and activation threshold.
+
+        The clip is bounded to the quantizer's own rounding error; see the
+        class docstring. The bound follows the grid width of the consumer.
+        """
 
         super().__init__(name="mad", group_size_threshold=group_size_threshold)
         self.k = _validate_smooth_number(

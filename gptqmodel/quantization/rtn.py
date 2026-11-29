@@ -253,6 +253,7 @@ class RTN:
                         block,
                         self._primary,
                         group_size=effective_group_size,
+                        maxq=maxq,
                     )
                     # Row/column smoothing restores ``scale_factor`` after
                     # quantization: the fit runs on the normalized block, so the

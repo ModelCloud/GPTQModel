@@ -589,6 +589,7 @@ class QQQ:
                     block,
                     self.fallback,
                     group_size=self.qcfg.group_size if self.qcfg.group_size != -1 else self.columns,
+                    maxq=maxq,
                 )
                 block_limits = FitLimits.for_module(
                     self.layer, restore_factor=scale_factor

@@ -162,6 +162,39 @@ instead of an early `nan`.
   all-zero/non-finite cases, all against an independent FP64 oracle.
 
 
+## SmoothMAD must not replace a super weight (#6174)
+
+`SmoothMAD` clamped every row of a group to `median +/- k * 1.4826 * MAD`.
+For Gaussian-like rows that is a `k`-sigma window, but LLM weight rows are
+heavy tailed: the largest channels carry most of the row's dot product and
+the documented `SmoothMAD(k=2.75)` recipe replaced exactly those channels with
+the window edge. The damage happens before any rounding, so the checkpoint is
+broken regardless of the quantizer. The issue's dense-weight probe found that
+even `k=8` (0.0033% of Llama-3.2-1B weights) doubled PPL.
+
+`smooth_block()` now bounds the move: it trims a weight only when the clamp
+moves it by at most half of one quantization step of its row's range
+(`row_range / maxq`), which is the grid's own rounding error. A larger move is
+a weight replacement, so the original weight is kept. The RTN, GPTQ and QQQ
+fallbacks pass `2 ** bits - 1`; GGUF and BitsAndBytes pass their format width.
+Direct callers that cannot name their grid keep the 4-bit default. Only
+`SmoothMAD` reads the bound; the other smoothers are unchanged.
+
+CPU, SmolLM2-135M, RTN 4-bit `g128`, wikitext-2 test PPL over 8 x 512-token
+windows (the quantize/save/reload path, `BACKEND.TORCH`):
+
+| weights | PPL |
+| --- | --- |
+| dense FP32 | 20.8463 |
+| RTN, no smoother | 33.2913 |
+| RTN + `SmoothMAD(k=2.75)`, before | 14863.6524 |
+| RTN + `SmoothMAD(k=2.75)`, after | 33.3387 |
+
+- `tests/test_fallback.py` — `test_smooth_mad_preserves_llm_outlier_channels`
+  (synthetic super weights, bound oracle), `test_smooth_mad_bound_uses_the_callers_grid_width`,
+  and `test_smooth_mad_preserves_outliers_through_the_fallback_quantizer`.
+
+
 ## Other options accepted but never applied (#5583)
 
 The same audit covers the other shared fields. `desc_act`, `mse`, `gptaq` and

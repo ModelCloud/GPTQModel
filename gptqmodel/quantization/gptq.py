@@ -2868,6 +2868,7 @@ class GPTQ:
                     block,
                     self.fallback,
                     group_size=effective_group_size,
+                    maxq=maxq,
                 )
                 # Row/column smoothing restores this factor after quantization.
                 # Bound scales in that final weight domain before selecting codes.

@@ -252,6 +252,7 @@ def _apply_optional_smoother(
     *,
     smooth: SmoothMethod | None,
     group_size: int,
+    maxq: int | None = None,
 ) -> torch.Tensor:
     if smooth is None:
         return weight
@@ -273,6 +274,7 @@ def _apply_optional_smoother(
             smoothed[:, start:end],
             fallback,
             group_size=effective_group_size,
+            maxq=maxq,
         )
         if scale_factor is not None:
             raise ValueError(
@@ -1985,6 +1987,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             weight,
             smooth=smooth,
             group_size=self.smooth_block_size(),
+            maxq=2 ** int(self.bits) - 1,
         )
         if weight.shape[1] != self.padded_in_features:
             if self.gguf_tensor_qtype in _GGUF_SIGN_ONLY_TYPE_INFO:
