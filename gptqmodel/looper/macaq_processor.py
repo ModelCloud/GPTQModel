@@ -46,6 +46,7 @@ from ..models.writer import (
     QUANT_LOG_LOSS,
     QUANT_LOG_NSAMPLES,
 )
+from ..nn_modules.hooked_linear import StopForward
 from ..nn_modules.qlinear.macaq import MacaqLinear, MacaqTritonLinear
 from ..quantization import macaq as macaq_core
 from ..quantization.config import METHOD
@@ -168,7 +169,18 @@ class MacaqProcessor(SharedInputCaptureProcessor):
 
     @staticmethod
     def _packed_replay_forward(linear: Module, x: torch.Tensor) -> torch.Tensor:
-        return linear._macaq_replay(x)
+        output = linear._macaq_replay(x)
+        # `HookedLinear.forward` is the only caller of the looper's inline
+        # `forward_hook`. Replacing the module's forward with the packed replay
+        # bypasses it, so a processor staged after MACaQ (EoRA) would see no
+        # calibration statistics for these modules. Honor the same hook
+        # contract here.
+        hook = getattr(linear, "forward_hook", None)
+        if hook is not None:
+            hook(linear, (x,), output)
+            if getattr(linear, "forward_hook_last", False):
+                raise StopForward("Forwarding stopped")
+        return output
 
     def _install_packed_replay(self, module: NamedModule, task: Macaq, result) -> None:
         """Replay with MXFP4 activations, as the upstream block loop does.

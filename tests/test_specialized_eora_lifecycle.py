@@ -1,12 +1,60 @@
 # SPDX-License-Identifier: Apache-2.0
 import threading
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 
 import pytest
 import torch
 
+from gptqmodel.adapter.adapter import Lora
+from gptqmodel.looper.eora_processor import EoraProcessor
+from gptqmodel.looper.macaq_processor import MacaqProcessor
+from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.paro_processor import ParoProcessor
 from gptqmodel.looper.qqq_processor import QQQProcessor
+from gptqmodel.nn_modules.hooked_linear import HookedLinear, StopForward
+from gptqmodel.quantization.config import CalibrationConfig, MacaqConfig
+
+
+def test_macaq_packed_replay_collects_eora_statistics(tmp_path):
+    """MACaQ's replay replacement must still run the looper's inline hook.
+
+    ``HookedLinear.forward`` is the only caller of the inline ``forward_hook``
+    that EoRA registers. MACaQ swaps that forward for its packed replay, so a
+    replay that skips the hook leaves the EoRA stage after it with no
+    statistics and ``quantize()`` dies after layer 0 (#6176).
+    """
+
+    dense = torch.nn.Linear(8, 8, bias=False)
+    linear = HookedLinear.from_linear(dense)
+    replay = torch.nn.Linear(8, 8, bias=False)
+    with torch.no_grad():
+        replay.weight.copy_(torch.eye(8))
+    linear._macaq_replay = replay
+    linear.forward = MethodType(MacaqProcessor._packed_replay_forward, linear)
+
+    qcfg = MacaqConfig(adapter=Lora(rank=2, path=str(tmp_path / "eora")))
+    processor = EoraProcessor(
+        tokenizer=None, qcfg=qcfg, calibration=CalibrationConfig()
+    )
+    processor.num_batches = 1
+    module = NamedModule(
+        linear, name="q_proj", full_name="layer.0.self_attn.q_proj", layer_index=0
+    )
+    processor.preprocess(module)
+    linear.forward_hook = processor.pre_process_fwd_hook("q_proj")
+
+    x = torch.randn(2, 8)
+    out = linear(x)
+
+    assert out.shape == (2, 8)
+    stats = processor._finalize_eigen_scaling_matrix("q_proj")
+    assert stats.shape == (8, 8)
+    assert torch.isfinite(stats).all()
+
+    # The replay must preserve the early-stop handshake too.
+    linear.forward_hook_last = True
+    with pytest.raises(StopForward):
+        linear(x)
 
 
 @pytest.mark.parametrize("method", ["qqq", "paro"])
