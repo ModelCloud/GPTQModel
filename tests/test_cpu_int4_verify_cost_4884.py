@@ -14,11 +14,12 @@ These tests bound both costs:
 
 * the inverse must stay within a small multiple of the forward pack of the
   same shape (the forward pack is the pure-Torch operation it inverts);
-* a transformed module's ``state_dict()`` must stay within a bounded multiple
-  of copying its own checkpoint bytes.
+* a transformed module's ``state_dict()`` must materialize a bounded multiple
+  of its own checkpoint bytes.
 
-Both bounds are ratios, so a slow or loaded host moves the numerator and the
-denominator together.
+The first bound is a ratio, so a slow or loaded host moves the numerator and
+the denominator together. The second counts allocated bytes through the CPU
+allocator hook, so host load and allocator caching cannot move it.
 """
 
 from __future__ import annotations
@@ -49,8 +50,8 @@ from gptqmodel.quantization import FORMAT
 SYNTHETIC_OUT = 4096
 SYNTHETIC_IN = 14336
 
-# Small enough that the state_dict guard runs in a few milliseconds, large
-# enough that per-op overhead does not dominate the copy baseline.
+# Small enough that the allocation guard stays quick, large enough that the
+# checkpoint payload dwarfs per-tensor bookkeeping.
 MODULE_OUT = 1024
 MODULE_IN = 8192
 MODULE_GROUP = 128
@@ -225,34 +226,67 @@ def _checkpoint_tensors(module) -> dict[str, torch.Tensor]:
     }
 
 
+def _allocated_cpu_bytes(fn) -> int:
+    """Return the CPU tensor storage ``fn`` materializes.
+
+    ``torch.profiler`` hooks the CPU allocator, so this is a property of the
+    tensor shapes/dtypes the code path allocates, not of host load or of the
+    allocator's reuse of a cached block. Only allocations are summed.
+    """
+
+    from torch.profiler import ProfilerActivity, profile
+
+    with profile(activities=[ProfilerActivity.CPU], profile_memory=True) as prof:
+        fn()
+    return sum(
+        int(event.self_cpu_memory_usage)
+        for event in prof.key_averages()
+        if event.self_cpu_memory_usage > 0
+    )
+
+
 @pytest.mark.parametrize("desc_act", [False, True], ids=["identity", "desc_act"])
 def test_transformed_state_dict_is_bounded_by_its_own_bytes(avx512_stand_in, desc_act):
-    """``state_dict()`` must stay close to one pack of the checkpoint bytes.
+    """``state_dict()`` must not materialize many copies of the checkpoint.
 
     A transformed module cannot emit the checkpoint ``qweight`` without
     rebuilding it, so the guard bounds that rebuild instead of pretending it is
-    free. The ratio is against the forward pack of the same weight, which stays
-    meaningful on a loaded host where a raw ``memcpy`` ratio does not.
+    free. The rebuild is a fixed pipeline: one checkpoint-byte buffer, one
+    contiguous int32 word buffer, and seven half-size elementwise buffers
+    (``avx512_checkpoint_bytes``), plus at most one full-size scatter buffer
+    for a ``desc_act`` layout. That is ~6.3x the checkpoint payload on this
+    shape. The old eight-pass int32 rebuild materialized ~16x the payload in
+    the rebuild alone, so the 8x bound rejects it while still leaving room for
+    an extra full-size temporary.
+
+    The measured quantity is bytes, not seconds: a loaded host cannot move it,
+    and a per-row copy of the weight is caught by the same bound (#5325).
     """
 
     module = _make_module(desc_act)
     checkpoint = _checkpoint_tensors(module)
+    payload_bytes = sum(
+        tensor.numel() * tensor.element_size() for tensor in checkpoint.values()
+    )
     _transform(module, _fake_avx512_pack)
 
-    state_dict = _best_seconds(lambda: module.state_dict())
-    forward = _best_seconds(
-        lambda: pack_hf_int4(
-            unpack_hf_int4(module.qweight, MODULE_OUT, MODULE_IN)
-        )
-    )
+    # Warm any one-time lazy state so the profiled call measures only the
+    # checkpoint rebuild, not unrelated first-call setup.
+    module.state_dict()
+    allocated = _allocated_cpu_bytes(module.state_dict)
 
-    # Compare against the forward pack of the same weight instead of a raw
-    # ``memcpy``: a small memcpy is dominated by scheduling, so its ratio is
-    # host-load dependent (#5325). The old eight-pass rebuild was ~8x the
-    # single-pass pack, so the 3x bound still catches it.
-    assert state_dict < 3 * forward, (
-        f"state_dict() took {state_dict * 1e3:.2f} ms, "
-        f"{state_dict / forward:.1f}x the forward pack of the same weight"
+    qweight_bytes = (
+        checkpoint["qweight"].numel() * checkpoint["qweight"].element_size()
+    )
+    # Guard against a profiler that silently records nothing: the rebuild must
+    # materialize at least the checkpoint qweight it emits.
+    assert allocated >= qweight_bytes, (
+        f"the allocation profiler saw only {allocated} bytes; "
+        f"the rebuilt qweight alone is {qweight_bytes} bytes"
+    )
+    assert allocated <= 8 * payload_bytes, (
+        f"state_dict() materialized {allocated} bytes, "
+        f"{allocated / payload_bytes:.1f}x the {payload_bytes}-byte checkpoint"
     )
     # The emitted checkpoint is still bitwise identical.
     emitted = module.state_dict()
