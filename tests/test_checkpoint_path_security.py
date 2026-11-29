@@ -13,7 +13,10 @@ from safetensors.torch import save_file
 from gptqmodel.looper.checkpoint_store import CheckpointError
 from gptqmodel.looper.gptq_checkpoint import _source_identity
 from gptqmodel.models.base import _QuantizedCheckpointSource
-from gptqmodel.models.writer import _save_module_replacement_safetensors
+from gptqmodel.models.writer import (
+    _copy_declared_checkpoint_auxiliary_files,
+    _save_module_replacement_safetensors,
+)
 from gptqmodel.utils.checkpoint_paths import (
     CheckpointPathError,
     assert_auxiliary_copy_allowed,
@@ -131,6 +134,24 @@ def test_auxiliary_symlink_escape_rejected(tmp_path):
 
     with pytest.raises(CheckpointPathError):
         assert_auxiliary_copy_allowed(str(source), str(source / "README.md"))
+
+
+def test_declared_auxiliary_file_copy_rejects_symlink_escape(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    secret = tmp_path / "id_rsa"
+    secret.write_text("private key", encoding="utf-8")
+    os.symlink(secret, source / "spk_dict.pt")
+    owner = types.SimpleNamespace(
+        model_local_path=str(source),
+        checkpoint_auxiliary_files=("spk_dict.pt",),
+    )
+    save_dir = tmp_path / "out"
+
+    with pytest.raises(CheckpointPathError):
+        _copy_declared_checkpoint_auxiliary_files(owner, str(save_dir))
+
+    assert not (save_dir / "spk_dict.pt").exists()
 
 
 def test_auxiliary_hf_blob_symlink_allowed(tmp_path):

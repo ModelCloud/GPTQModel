@@ -1030,6 +1030,43 @@ def _copy_missing_checkpoint_files(source_dir: str, save_dir: str) -> List[str]:
     return copied
 
 
+def _copy_declared_checkpoint_auxiliary_files(owner, save_dir: str) -> List[str]:
+    """Copy non-weight checkpoint files declared by the model definition.
+
+    ``checkpoint_auxiliary_files`` lists paths relative to the selected source
+    checkpoint directory (for example a speaker dictionary consumed by
+    ``generate()``). The source is untrusted, so validate each relative path
+    and reject symlinks that resolve outside the checkpoint tree before
+    ``shutil.copy2`` follows them. A declared file the source does not ship is
+    skipped: the writer cannot invent it, and older checkpoints legitimately
+    omit optional assets.
+    """
+    source_dir = getattr(owner, "model_local_path", None)
+    declared = getattr(owner, "checkpoint_auxiliary_files", ())
+    if not source_dir or not declared:
+        return []
+    copied = []
+    for relative in declared:
+        relative = validate_relative_checkpoint_path(
+            relative, kind="checkpoint auxiliary file"
+        )
+        source_path = os.path.join(source_dir, relative)
+        if not os.path.isfile(source_path):
+            log.warn(
+                f"Model: declared checkpoint auxiliary file `{relative}` is missing "
+                f"from `{source_dir}`; the saved checkpoint will not contain it."
+            )
+            continue
+        assert_auxiliary_copy_allowed(
+            source_dir, source_path, kind="checkpoint auxiliary file"
+        )
+        target_path = os.path.join(save_dir, relative)
+        os.makedirs(os.path.dirname(target_path), exist_ok=True)
+        shutil.copy2(source_path, target_path)
+        copied.append(relative)
+    return copied
+
+
 def _cleanup_saved_weight_files(
     save_dir: str,
     expected_files: List[str],
@@ -2910,6 +2947,8 @@ def ModelWriter(cls):
         # processor template (e.g. Qwen2-Audio), breaking multimodal chat rendering on reload.
         if hasattr(self, "processor") and isinstance(self.processor, ProcessorMixin):
             self.processor.save_pretrained(save_dir)
+
+        _copy_declared_checkpoint_auxiliary_files(self, save_dir)
 
         copy_checkpoint_auxiliary_files_for_save = getattr(self, "copy_checkpoint_auxiliary_files_for_save", None)
         if callable(copy_checkpoint_auxiliary_files_for_save):
