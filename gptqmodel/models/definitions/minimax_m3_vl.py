@@ -24,13 +24,14 @@ class MiniMaxM3VLGPTQ(BaseQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
     )
 
     # The language tower consumes image embeddings at inference time, so the
     # calibration stream must include image-conditioned activations as well.
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
-    require_load_processor = False
+    require_load_processor = True
     support_batch_quantize = False
 
     pre_lm_head_norm_module = "model.language_model.norm"

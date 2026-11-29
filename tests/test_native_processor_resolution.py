@@ -17,6 +17,7 @@ from importlib import import_module
 from pathlib import Path
 
 import pytest
+import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
@@ -253,3 +254,119 @@ def test_sub_processor_classes_resolve_package_locally(model_type, tmp_path):
         assert not resolved.__module__.startswith("transformers.models."), (model_type, attribute, resolved)
         assert resolved.__module__.startswith((NATIVE, "transformers.")), (model_type, attribute, resolved)
         (tmp_path / "processor_config.json").unlink(missing_ok=True)
+
+
+# --------------------------------------------------------------------------- #
+# Quantized multimodal checkpoints must keep the processor they were loaded
+# from (#6186): a text-only tokenizer is not enough for AutoProcessor.
+# --------------------------------------------------------------------------- #
+
+_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "ports" / "native_parity"
+
+_MULTIMODAL_PROCESSOR_DEFINITIONS = (
+    "glm4v",
+    "glm4v_moe",
+    "mistral3",
+    "mllama",
+    "llama4",
+    "voxtral",
+    "minimax_m3_vl",
+)
+
+# Text-only checkpoints reuse the multimodal class but must not require the
+# vision/audio processor files, which they do not ship.
+_TEXT_ONLY_SIBLINGS = ("glm4v_moe_text", "llama4_text", "mllama_text_model")
+
+
+def _glm4v_processor(tokenizer):
+    from gptqmodel.models.ports.native.glm4v.image_processing_glm4v import Glm4vImageProcessor
+    from gptqmodel.models.ports.native.glm4v.processing_glm4v import Glm4vProcessor
+    from gptqmodel.models.ports.native.glm4v.video_processing_glm4v import Glm4vVideoProcessor
+
+    return Glm4vProcessor(
+        image_processor=Glm4vImageProcessor(),
+        tokenizer=tokenizer,
+        video_processor=Glm4vVideoProcessor(),
+    )
+
+
+def _mistral3_processor(tokenizer):
+    from gptqmodel.models.ports.native.pixtral.image_processing_pixtral import PixtralImageProcessor
+    from gptqmodel.models.ports.native.pixtral.processing_pixtral import PixtralProcessor
+
+    return PixtralProcessor(image_processor=PixtralImageProcessor(), tokenizer=tokenizer)
+
+
+_SAVE_CASES = {
+    "glm4v": (_glm4v_processor, "Glm4vProcessor"),
+    "mistral3": (_mistral3_processor, "PixtralProcessor"),
+}
+
+
+def _write_quantizable_multimodal_checkpoint(model_type, directory, processor_factory):
+    import transformers
+
+    payload = json.loads((_FIXTURES / f"{model_type}.json").read_text())["config"]
+    config = transformers.CONFIG_MAPPING[model_type].from_dict(payload)
+    config._attn_implementation = "eager"
+    torch.manual_seed(0)
+    transformers.AutoModelForImageTextToText.from_config(config).save_pretrained(directory)
+    tokenizer = _tokenizer()
+    tokenizer.save_pretrained(directory)
+    processor_factory(tokenizer).save_pretrained(directory)
+    assert (directory / "processor_config.json").is_file()
+
+
+@pytest.mark.parametrize("model_type", sorted(_MULTIMODAL_PROCESSOR_DEFINITIONS))
+def test_multimodal_definitions_declare_native_processor(model_type):
+    definition = MODEL_MAP[model_type]
+    assert definition.require_load_processor is True
+    assert definition.loader.processor_class == f"{NATIVE}auto.NativeProcessor"
+
+
+@pytest.mark.parametrize("model_type", _TEXT_ONLY_SIBLINGS)
+def test_text_only_siblings_do_not_require_a_processor(model_type):
+    definition = MODEL_MAP[model_type]
+    assert definition.require_load_processor is False
+    assert definition.loader.processor_class is None
+
+
+@pytest.mark.parametrize("model_type", sorted(_SAVE_CASES))
+def test_quantize_save_keeps_the_multimodal_processor(model_type, tmp_path):
+    pytest.importorskip("torchvision")
+    from transformers import AutoProcessor
+
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+
+    source = tmp_path / "source"
+    quantized = tmp_path / "quantized"
+    processor_factory, expected_processor_name = _SAVE_CASES[model_type]
+    _write_quantizable_multimodal_checkpoint(model_type, source, processor_factory)
+
+    wrapped = GPTQModel.load(
+        str(source),
+        quantize_config=QuantizeConfig(
+            bits=4, group_size=-1, desc_act=False, sym=True, device="cpu"
+        ),
+        backend=BACKEND.GPTQ_TORCH,
+    )
+    wrapped.quantize(
+        CalibrationConfig(
+            dataset=[
+                {
+                    "input_ids": torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]], dtype=torch.long),
+                    "attention_mask": torch.ones((1, 8), dtype=torch.long),
+                }
+            ],
+            batch_size=1,
+            min_length=1,
+        ),
+        backend=BACKEND.GPTQ_TORCH,
+    )
+    wrapped.save(quantized)
+
+    # The quantized checkpoint must carry the processor, not only its tokenizer.
+    assert (quantized / "processor_config.json").is_file()
+    reloaded = AutoProcessor.from_pretrained(quantized)
+    assert type(reloaded).__name__ == expected_processor_name
+    assert getattr(reloaded, "image_processor", None) is not None

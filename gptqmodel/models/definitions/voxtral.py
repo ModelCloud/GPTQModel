@@ -9,7 +9,10 @@ class VoxtralGPTQ(BaseQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForPreTraining",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
     )
+
+    require_load_processor = True
 
     pre_lm_head_norm_module = ["model.language_model.norm", "model.norm"]
 

@@ -19,7 +19,10 @@ class Llama4QModel(BaseQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
     )
+
+    require_load_processor = True
 
     # The conditional-generation wrapper keeps the causal head on its inner
     # `Llama4ForCausalLM`, not at the top level.
@@ -98,6 +101,8 @@ class Llama4TextQModel(Llama4QModel):
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
     )
+
+    require_load_processor = False
 
     # `Llama4ForCausalLM` owns the head at the top level; the multimodal
     # wrapper above keeps it on `language_model`.

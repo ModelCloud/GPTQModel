@@ -40,7 +40,7 @@ def test_minimax_m3_module_tree_covers_dense_sparse_and_indexer_paths():
     flat_modules = {name for block in layer_modules for name in block}
 
     assert MiniMaxM3VLGPTQ.layer_modules_strict is False
-    assert MiniMaxM3VLGPTQ.require_load_processor is False
+    assert MiniMaxM3VLGPTQ.require_load_processor is True
     assert MiniMaxM3VLGPTQ.pre_lm_head_norm_module == "model.language_model.norm"
     assert MiniMaxM3VLGPTQ.rotary_embedding == "model.language_model.rotary_emb"
 
