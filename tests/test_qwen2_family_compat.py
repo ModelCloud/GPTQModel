@@ -50,6 +50,9 @@ def test_qwen2_vl_resolves_hf_conversion_map_reversed_for_language_model_shell(m
         else None
     )
     monkeypatch.setattr(structure_module, "import_module", lambda name: conversion_mapping_module)
+    # The definition now pins an explicit save/load map (#6360); clear it so
+    # this test still exercises the transformers conversion-mapping fallback.
+    monkeypatch.setattr(base_qwen2_vl.BaseQwen2VLGPTQ, "HF_CONVERSION_MAP_REVERSED", None)
 
     target_model = types.SimpleNamespace(config=types.SimpleNamespace(model_type="qwen2_vl"))
     resolved = base_qwen2_vl.BaseQwen2VLGPTQ.resolve_hf_conversion_map_reversed(target_model=target_model)

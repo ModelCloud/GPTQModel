@@ -867,12 +867,12 @@
         ["per_layer_input_gate"],
         ["post_per_layer_input_norm:!"],
         ["per_layer_projection"],
+        ["pre_feedforward_layernorm_2:!"],
         ["router.proj:!"],
         ["router.scale:!"],
         ["router.per_expert_scale:!"],
         ["experts.{expert_index}.gate_proj", "experts.{expert_index}.up_proj"],
         ["experts.{expert_index}.down_proj"],
-        ["pre_feedforward_layernorm_2:!"],
         ["post_feedforward_layernorm_1:!"],
         ["post_feedforward_layernorm_2:!"]
       ]
@@ -891,12 +891,12 @@
         ["per_layer_input_gate"],
         ["post_per_layer_input_norm:!"],
         ["per_layer_projection"],
+        ["pre_feedforward_layernorm_2:!"],
         ["router.proj:!"],
         ["router.scale:!"],
         ["router.per_expert_scale:!"],
         ["experts.{expert_index}.gate_proj", "experts.{expert_index}.up_proj"],
         ["experts.{expert_index}.down_proj"],
-        ["pre_feedforward_layernorm_2:!"],
         ["post_feedforward_layernorm_1:!"],
         ["post_feedforward_layernorm_2:!"]
       ]
