@@ -649,15 +649,37 @@ def generate_ebss_calibration(
     )
 
 
-def _cache_supports_batch_select(cache: Any) -> bool:
-    """Whether a cache can reorder and duplicate rows on its batch axis.
+def _cache_reorder_api(cache: Any) -> Optional[str]:
+    """Return the API that can duplicate this cache's rows, if any.
 
-    ``transformers.Cache`` subclasses expose ``batch_select_indices`` for beam
-    search.  Legacy tuple caches and custom cache objects do not; those keep
-    the per-candidate forward path.
+    The batched beam step replaces the retained parents' cache rows with one
+    forward for all of them, so every layer must be able to reorder and
+    duplicate rows on its batch axis.
+
+    ``transformers.Cache`` exposes two names for that, and they are *not*
+    interchangeable across layer types: ``batch_select_indices`` is missing
+    from ``LinearAttentionLayer``, ``LinearAttentionAndStatic*Layer`` and the
+    ``Static*`` layers, while ``reorder_cache`` is the beam-search API every
+    shipped layer implements.  Probing the ``Cache`` object alone therefore
+    accepted hybrid models and then raised
+    ``AttributeError: 'LinearAttentionLayer' object has no attribute
+    'batch_select_indices'`` on the first beam step (#6303).
+
+    ``"batch"`` keeps the existing fast path wherever it is supported, so
+    attention-only models are unaffected; ``"reorder"`` adds the hybrid
+    families (Mamba / GatedDeltaNet + attention, conv-state LFM2-MoE).
+    Legacy tuple caches and custom cache objects have neither and keep the
+    per-candidate forward path.
     """
 
-    return callable(getattr(cache, "batch_select_indices", None))
+    layers = getattr(cache, "layers", None)
+    if layers is None:
+        return "batch" if callable(getattr(cache, "batch_select_indices", None)) else None
+    if all(callable(getattr(layer, "batch_select_indices", None)) for layer in layers):
+        return "batch"
+    if all(callable(getattr(layer, "reorder_cache", None)) for layer in layers):
+        return "reorder"
+    return None
 
 
 def _sample_ebss_sequences(
@@ -705,7 +727,8 @@ def _sample_ebss_sequences(
                             logits=logits,
                         )
                     ]
-                    batched_cache = cache if _cache_supports_batch_select(cache) else None
+                    reorder_api = _cache_reorder_api(cache)
+                    batched_cache = cache if reorder_api is not None else None
 
                     for step in range(1, int(config.seq_len)):
                         width = min(int(config.width), len(candidates) * vocab_size)
@@ -734,13 +757,20 @@ def _sample_ebss_sequences(
                             tokens = [
                                 flat_index % vocab_size for flat_index in flat_indices
                             ]
-                            batched_cache.batch_select_indices(
-                                torch.tensor(
-                                    parent_indices,
-                                    dtype=torch.long,
-                                    device=device,
-                                )
+                            reorder_indices = torch.tensor(
+                                parent_indices,
+                                dtype=torch.long,
+                                device=device,
                             )
+                            if reorder_api == "batch":
+                                batched_cache.batch_select_indices(reorder_indices)
+                            else:
+                                # Hybrid caches (Mamba / GatedDeltaNet +
+                                # attention, conv-state LFM2-MoE) have no
+                                # `batch_select_indices` on their linear
+                                # layers, but every layer implements the
+                                # universal beam-search reorder (#6303).
+                                batched_cache.reorder_cache(reorder_indices)
                             observer.begin_forward()
                             output = model(
                                 input_ids=torch.tensor(
@@ -784,6 +814,12 @@ def _sample_ebss_sequences(
                                 )
                             candidates = next_candidates
                             batched_cache = child_cache
+                            reorder_api = _cache_reorder_api(child_cache)
+                            if reorder_api is None:
+                                # The next step must fall back to the
+                                # per-candidate path rather than calling an API
+                                # this cache does not implement.
+                                batched_cache = None
                             continue
 
                         next_candidates: List[_Candidate] = []
