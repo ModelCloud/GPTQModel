@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from shutil import which
 from typing import Callable, Dict, List, Optional, Tuple, Union
@@ -23,6 +24,7 @@ from filelock import FileLock
 
 from ..utils.logger import setup_logger
 from .cpp import (
+    JitCacheWriteError,
     TorchOpsJitExtension,
     cuda_include_paths_with_fallback,
     default_jit_cflags,
@@ -168,6 +170,29 @@ def _marlin_generation_lock() -> FileLock:
     )
 
 
+@contextmanager
+def _marlin_generation_guard():
+    """Acquire the generation lock only when the generated sources need writing."""
+
+    lock_path = _marlin_cache_dir() / "locks" / "marlin-generated.lock"
+    try:
+        lock = _marlin_generation_lock()
+        lock.acquire()
+    except OSError as exc:
+        raise JitCacheWriteError(
+            f"Marlin: the generated kernel cache `{_marlin_cache_dir()}` is not writable, so the "
+            f"generation lock `{lock_path}` cannot be created: {exc}. "
+            f"Pre-generate the kernels while the cache is writable (for example "
+            f"`python -c \"from gptqmodel import extension; extension.load('marlin')\"`), "
+            f"point `GPTQMODEL_CACHE_DIR` (or `XDG_CACHE_HOME`) at a writable directory, "
+            f"or make the cache writable."
+        ) from exc
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def _run_marlin_generator(
     generator: Path,
     source_root: Path,
@@ -248,10 +273,22 @@ def _ensure_generated_marlin_kernels() -> Path:
     fingerprint = _marlin_generation_fingerprint(generator)
     generated_dir = _marlin_generated_dir(fingerprint)
 
-    # The installed package tree may be read-only (system/shared venv, Docker
-    # image). Generated instantiations belong in the per-user cache, next to
-    # the other JIT sources, and a cross-process lock keeps first use safe.
-    with _marlin_generation_lock():
+    # A read-only probe must run before the lock: a populated, read-only cache
+    # needs no write, so it must not create or open a lock file. The
+    # installed package tree may be read-only (system/shared venv, Docker
+    # image), and generated instantiations belong in the per-user cache.
+    check_result = _run_marlin_generator(
+        generator,
+        source_root,
+        generated_dir,
+        check=True,
+    )
+    if check_result.returncode == 0:
+        return generated_dir
+
+    # Sources need (re)generation. Only now take the cross-process lock, and
+    # re-check under it in case another process finished generating first.
+    with _marlin_generation_guard():
         check_result = _run_marlin_generator(
             generator,
             source_root,

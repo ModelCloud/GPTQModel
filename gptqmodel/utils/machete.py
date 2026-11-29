@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import List, Optional
 
@@ -22,6 +23,7 @@ import torch
 from filelock import FileLock
 
 from .cpp import (
+    JitCacheWriteError,
     TorchOpsJitExtension,
     cuda_include_paths_with_fallback,
     default_jit_cflags,
@@ -137,6 +139,27 @@ def _acquire_machete_cache_lock(name: str) -> FileLock:
     lock_path = _machete_cache_lock_path(name)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     return FileLock(str(lock_path), timeout=_MACHETE_CACHE_LOCK_TIMEOUT_SECONDS)
+
+
+@contextmanager
+def _machete_generation_guard():
+    """Acquire the generation lock only when generated sources need writing."""
+
+    lock_path = _machete_cache_lock_path("machete-generated")
+    try:
+        lock = _acquire_machete_cache_lock("machete-generated")
+        lock.acquire()
+    except OSError as exc:
+        raise JitCacheWriteError(
+            f"Machete: the generated kernel cache `{_gptqmodel_cache_dir()}` is not writable, so the "
+            f"generation lock `{lock_path}` cannot be created: {exc}. "
+            f"Pre-generate the kernels while the cache is writable, point `GPTQMODEL_CACHE_DIR` "
+            f"(or `XDG_CACHE_HOME`) at a writable directory, or make the cache writable."
+        ) from exc
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def _cutlass_python_bindings_present(cutlass_root: Path) -> bool:
@@ -519,7 +542,13 @@ def _ensure_generated_machete_sources() -> list[Path]:
     cutlass_root = _ensure_cutlass_source()
     fingerprint = _machete_generation_signature(cutlass_root)
     generated_dir = _machete_generated_dir(fingerprint)
-    with _acquire_machete_cache_lock("machete-generated"):
+
+    # A populated, read-only cache needs no write, so probe it before taking
+    # (or creating) the cross-process generation lock.
+    if _generated_machete_sources_current(cutlass_root, generated_dir):
+        return _generated_machete_sources(generated_dir)
+
+    with _machete_generation_guard():
         if _generated_machete_sources_current(cutlass_root, generated_dir):
             return _generated_machete_sources(generated_dir)
 

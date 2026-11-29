@@ -95,6 +95,10 @@ _TORCH_OPS_FILE_LOCK_TIMEOUT_DEFAULT_SECONDS = 600.0
 _TORCH_OPS_FILE_LOCK_POLL_SECONDS = 0.1
 
 
+class JitCacheWriteError(RuntimeError):
+    """A JIT kernel cache needs a write but the cache is not writable."""
+
+
 def _python_abi_tag() -> str:
     """Return the interpreter's extension-module ABI tag."""
 
@@ -444,28 +448,9 @@ def _torch_ops_file_lock_timeout_seconds() -> float:
 
 
 @contextmanager
-def _cross_process_build_lock(lock_path: Path, *, timeout_seconds: float):
-    """Serialize on-disk JIT cache mutation across OS processes.
+def _flock_build_lock(lock_fd: int, timeout_seconds: float):
+    """Hold an exclusive `flock` on an already-open build-lock descriptor."""
 
-    The process-local `_TORCH_OPS_JIT_LOCK` cannot see other interpreters, so
-    two independent processes sharing one cache directory can race the same
-    build. This holds an exclusive `flock` on `lock_path` instead. The lock
-    belongs to this process's open file descriptor, so the kernel releases it
-    automatically when the holder exits or is killed — a dead process can
-    never leave the cache permanently locked.
-
-    Yields True when the lock was acquired within `timeout_seconds`, else
-    False so the caller can degrade loudly instead of blocking forever. Hosts
-    without `fcntl` keep the existing process-local-only behavior and yield
-    True.
-    """
-
-    if fcntl is None:
-        yield True
-        return
-
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
     acquired = False
     try:
         deadline = time.monotonic() + max(0.0, timeout_seconds)
@@ -486,6 +471,48 @@ def _cross_process_build_lock(lock_path: Path, *, timeout_seconds: float):
             except OSError:  # pragma: no cover - closing the fd still releases the lock
                 pass
         os.close(lock_fd)
+
+
+def _cross_process_build_lock(
+    lock_path: Path,
+    *,
+    timeout_seconds: float,
+    display_name: str = "JIT extension",
+    cache_root: Path | None = None,
+):
+    """Return a context manager that serializes on-disk JIT cache mutation.
+
+    The process-local `_TORCH_OPS_JIT_LOCK` cannot see other interpreters, so
+    two independent processes sharing one cache directory can race the same
+    build. This holds an exclusive `flock` on `lock_path` instead. The lock
+    belongs to this process's open file descriptor, so the kernel releases it
+    automatically when the holder exits or is killed — a dead process can
+    never leave the cache permanently locked.
+
+    The lock file is opened eagerly, before the caller enters the context, so
+    an unwritable cache fails with an actionable `JitCacheWriteError` instead
+    of a bare `OSError`. The returned context manager yields True when the
+    lock was acquired within `timeout_seconds`, else False so the caller can
+    degrade loudly instead of blocking forever. Hosts without `fcntl` keep
+    the existing process-local-only behavior and yield True.
+    """
+
+    if fcntl is None:
+        return nullcontext(True)
+
+    writable_root = cache_root if cache_root is not None else lock_path.parent
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
+    except OSError as exc:
+        raise JitCacheWriteError(
+            f"{display_name}: the JIT kernel cache `{writable_root}` is not writable, so the "
+            f"cross-process build lock `{lock_path}` cannot be created: {exc}. "
+            f"Pre-build the kernels while the cache is writable (for example "
+            f"`python -c \"from gptqmodel import extension; extension.load('all')\"`), "
+            f"point `{_TORCH_OPS_BUILD_ROOT_ENV}` at a writable directory, or make the cache writable."
+        ) from exc
+    return _flock_build_lock(lock_fd, timeout_seconds)
 
 
 def _dedupe_path_strings(paths: Sequence[str]) -> list[str]:
@@ -2095,7 +2122,10 @@ class TorchOpsJitExtension:
             if build_root.exists():
                 lock_timeout_seconds = self._build_lock_timeout_seconds()
                 with _cross_process_build_lock(
-                    self._cross_process_lock_path(), timeout_seconds=lock_timeout_seconds
+                    self._cross_process_lock_path(),
+                    timeout_seconds=lock_timeout_seconds,
+                    display_name=self.display_name,
+                    cache_root=build_root,
                 ) as build_lock_acquired:
                     if not build_lock_acquired:
                         log.warning(
@@ -2195,10 +2225,46 @@ class TorchOpsJitExtension:
                 return self._load_result
             base_build_root = self.base_build_root()
 
+            # Read-only fast path: a complete cached binary needs no cache
+            # mutation, so it must be usable without creating a lock file or
+            # any other directory. Only a build takes the cross-process lock.
+            if not force_rebuild:
+                try:
+                    cached_build_root = self.build_root()
+                except JitCacheWriteError as exc:
+                    self._load_attempted = True
+                    self._load_result = False
+                    self._last_error = str(exc)
+                    log.warning("%s", self._last_error)
+                    setup_logger().info(
+                        f"{self.display_name}: kernel cache is not writable; using fallback path."
+                    )
+                    return False
+                if self._try_load_prebuilt_library(cached_build_root):
+                    self._load_attempted = True
+                    self._load_result = True
+                    self._last_error = ""
+                    return True
+
             lock_timeout_seconds = self._build_lock_timeout_seconds()
-            with _cross_process_build_lock(
-                self._cross_process_lock_path(), timeout_seconds=lock_timeout_seconds
-            ) as build_lock_acquired:
+            try:
+                build_lock = _cross_process_build_lock(
+                    self._cross_process_lock_path(),
+                    timeout_seconds=lock_timeout_seconds,
+                    display_name=self.display_name,
+                    cache_root=base_build_root,
+                )
+            except JitCacheWriteError as exc:
+                self._load_attempted = True
+                self._load_result = False
+                self._last_error = str(exc)
+                log.warning("%s", self._last_error)
+                setup_logger().info(
+                    f"{self.display_name}: kernel cache is not writable; using fallback path."
+                )
+                return False
+
+            with build_lock as build_lock_acquired:
                 if not build_lock_acquired:
                     self._load_attempted = True
                     self._load_result = False
@@ -2211,7 +2277,7 @@ class TorchOpsJitExtension:
                     setup_logger().info(f"{self.display_name}: JIT build lock wait timed out; using fallback path.")
                     return False
 
-                # Compute the fingerprint only after the lock is held so the
+                # Recompute the fingerprint after the lock is held so the
                 # build directory and the staged sources compiled below name
                 # the same source snapshot.
                 build_root = self.build_root()
