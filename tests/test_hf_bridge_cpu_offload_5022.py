@@ -913,7 +913,7 @@ def test_post_init_refreshes_a_materialized_cpu_snapshot(monkeypatch):
         torch.testing.assert_close(storage[f"{prefix}{name}"], want, rtol=0, atol=0)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Marlin needs a CUDA device")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="Marlin needs an NVIDIA CUDA build")
 def test_post_init_refreshes_a_materialized_cpu_snapshot_on_cuda():
     """The same stale snapshot must repack from CUDA, not fail on CPU.
 
@@ -1089,7 +1089,7 @@ def v1_offload_checkpoint(tmp_path_factory):
     return _build_v1_offload_checkpoint(tmp_path_factory.mktemp("v1-offload-6274"))
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Marlin needs a CUDA device")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="Marlin needs an NVIDIA CUDA build")
 def test_v1_grouped_checkpoint_loads_with_auto_cpu_offload(
     v1_offload_checkpoint, tmp_path
 ):
