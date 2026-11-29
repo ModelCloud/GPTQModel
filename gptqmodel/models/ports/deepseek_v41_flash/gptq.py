@@ -137,7 +137,7 @@ def _quantize_projection(model, path, module, inputs, config):
 def _quantize_q4nx_projection(model, path, module, inputs, config):
     from ....exllamav3.modules.quant.exl3_lib import quantize as exl3_quantizer
     from ....looper.exllamav3_processor import build_exl3_quant_args, prepare_exl3_hessian
-    from ....utils.exl3_remote import validate_exl3_hessian_metrics
+    from ....utils.exl3_diagnostics import validate_exl3_hessian_metrics
     from .exl3 import V41Q4NXLinear
 
     started = time.perf_counter()

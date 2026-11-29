@@ -21,6 +21,8 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.solar_open import SolarOpenQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
+from gptqmodel.models.ports.native.solar_open.configuration_solar_open import SolarOpenConfig
+from gptqmodel.models.ports.native.solar_open.modeling_solar_open import SolarOpenForCausalLM
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig, VramStrategy
 from gptqmodel.utils.hf import build_shell_model
@@ -35,12 +37,8 @@ CALIBRATION_TEXTS = [
 
 
 def _tiny_model():
-    transformers = pytest.importorskip("transformers")
-    SolarOpenConfig = getattr(transformers, "SolarOpenConfig", None)
-    SolarOpenForCausalLM = getattr(transformers, "SolarOpenForCausalLM", None)
-    if SolarOpenConfig is None or SolarOpenForCausalLM is None:
-        pytest.skip("Installed Transformers does not provide Solar Open")
-
+    # Solar Open is a vendored 5.23 port: the loader only accepts the vendored
+    # config class (`build_shell_model` rejects `transformers`' config below).
     config = SolarOpenConfig(
         vocab_size=64,
         hidden_size=16,
@@ -80,7 +78,7 @@ def test_solar_open_model_type_selects_definition(monkeypatch):
     fake_config = SimpleNamespace(model_type="solar_open")
 
     monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
+    monkeypatch.setattr(auto, "load_model_config", lambda *args, **kwargs: fake_config)
 
     assert auto.check_and_get_model_definition("/tmp/solar-open") is SolarOpenQModel
 

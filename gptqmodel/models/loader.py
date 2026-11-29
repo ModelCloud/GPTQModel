@@ -2970,6 +2970,11 @@ def ModelLoader(cls):
                 else:
                     redirect_kwargs = dict(model_init_kwargs)
                     redirect_kwargs.pop("tokenizer_trust_remote_code", None)
+                    # An absent override must stay absent: a definition that
+                    # validates its load arguments rejects `tokenizer=None`
+                    # (#6403).
+                    if tokenizer_override is not None:
+                        redirect_kwargs["tokenizer"] = tokenizer_override
                     log.info(
                         "Loader: detected native quantized GGUF checkpoint `%s`; redirecting `%s` to from_quantized() with PROFILE.%s.",
                         gguf_checkpoint_path,
@@ -2983,7 +2988,6 @@ def ModelLoader(cls):
                         backend=backend,
                         kernel=kernel,
                         dtype=dtype,
-                        tokenizer=tokenizer_override,
                         trust_remote_code=trust_remote_code,
                         tokenizer_trust_remote_code=tokenizer_trust_remote_code,
                         module_tree=module_tree,
@@ -3781,11 +3785,11 @@ def ModelLoader(cls):
                 backend = expected_backend
 
         if backend in [BACKEND.GPTQ_BITBLAS, BACKEND.AWQ_BITBLAS]:
-            from ..nn_modules.qlinear.bitblas import BITBLAS_AVAILABLE, BITBLAS_INSTALL_HINT
+            from ..nn_modules.qlinear.bitblas import BITBLAS_AVAILABLE, bitblas_unavailable_reason
             # ``is False`` (not ``not``) keeps the pre-lazy semantics: an
             # explicit ``None``/``0`` override means "unknown", not "absent".
             if BITBLAS_AVAILABLE is False:
-                raise ValueError(BITBLAS_INSTALL_HINT)
+                raise ValueError(bitblas_unavailable_reason())
 
         model_local_path = str(model_local_path)
         if native_gguf_qspec is not None:
