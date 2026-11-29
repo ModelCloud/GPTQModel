@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+import hashlib
 import json
 import os
 import signal
@@ -10,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+import gptqmodel.looper.checkpoint_store as checkpoint_store_module
 from gptqmodel.looper.checkpoint_store import (
     CheckpointConfig,
     CheckpointCorrupt,
@@ -28,6 +30,59 @@ def commit(store, cursor):
         continuation=store.put(f"state-{cursor}".encode()),
         artifacts={"layer": store.put(f"weights-{cursor}".encode())},
     )
+
+
+class HashCounter:
+    def __init__(self):
+        self.bytes = 0
+        self.file_digests = 0
+
+
+def count_store_hashing(monkeypatch):
+    """Count only the bytes ``CheckpointStore`` feeds to SHA-256."""
+    counter = HashCounter()
+    real_sha256 = hashlib.sha256
+    real_file_digest = hashlib.file_digest
+
+    class CountingHash:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def update(self, data):
+            counter.bytes += len(data)
+            self._inner.update(data)
+
+        def hexdigest(self):
+            return self._inner.hexdigest()
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    class CountingStream:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def readinto(self, buffer):
+            size = self._inner.readinto(buffer)
+            counter.bytes += size or 0
+            return size
+
+        def readable(self):
+            return True
+
+    class CountingHashlib:
+        @staticmethod
+        def sha256(data=b""):
+            counter.bytes += len(data)
+            return CountingHash(real_sha256(data))
+
+        @staticmethod
+        def file_digest(stream, digest, **kwargs):
+            counter.file_digests += 1
+            return real_file_digest(CountingStream(stream), digest, **kwargs)
+
+    monkeypatch.setattr(checkpoint_store_module, "hashlib", CountingHashlib)
+    return counter
 
 
 @pytest.mark.parametrize(
@@ -76,6 +131,72 @@ def test_streamed_artifact_is_immutable_and_reused(tmp_path):
         source.write_bytes(b"changed speculative weights")
         assert store.get(ref) == b"packed weights"
         assert store.put_file(store.object_path(ref)) == ref
+
+
+def test_commit_hashes_only_new_artifacts(tmp_path, monkeypatch):
+    """Issue #6188: commit k must not re-hash the k-1 committed modules."""
+    counter = count_store_hashing(monkeypatch)
+    layers = 8
+    artifact_bytes = 64 * 1024
+    with CheckpointStore(CheckpointConfig(tmp_path / "checkpoint")) as store:
+        store.load(IDENTITY)
+        artifacts = {}
+        per_commit = []
+        for layer in range(layers):
+            source = tmp_path / f"layer-{layer}.safetensors"
+            source.write_bytes(bytes([layer + 1]) * artifact_bytes)
+            before = counter.bytes
+            artifacts[f"model.layers.{layer}"] = store.put_file(source)
+            store.commit(
+                identity=IDENTITY,
+                cursor=layer + 1,
+                continuation=store.put(f"state-{layer}".encode()),
+                artifacts=dict(artifacts),
+            )
+            store.collect()
+            per_commit.append(counter.bytes - before)
+
+    # One pass over the new artifact plus its small manifest/continuation is
+    # allowed. Re-reading any completed layer would add at least artifact_bytes.
+    limit = artifact_bytes + 8 * 1024
+    assert all(size < limit for size in per_commit), per_commit
+    assert sum(per_commit) < layers * limit, per_commit
+
+
+def test_changed_object_invalidates_verified_cache(tmp_path):
+    """A modified packed module must never be served from the lease cache."""
+    with CheckpointStore(CheckpointConfig(tmp_path)) as store:
+        ref = store.put(b"packed-module-v1")
+        assert store.object_path(ref) == tmp_path / "objects" / ref
+        (tmp_path / "objects" / ref).write_bytes(b"packed-module-v2")
+        with pytest.raises(CheckpointCorrupt, match="checksum mismatch"):
+            store.object_path(ref)
+        with pytest.raises(CheckpointCorrupt, match="checksum mismatch"):
+            store.put_file(tmp_path / "objects" / ref)
+
+
+def test_changed_source_module_is_rehashed(tmp_path):
+    source = tmp_path / "module.safetensors"
+    source.write_bytes(b"packed-module-v1")
+    with CheckpointStore(CheckpointConfig(tmp_path / "checkpoint")) as store:
+        first = store.put_file(source)
+        first_manifest = store.commit(
+            identity=IDENTITY,
+            cursor=1,
+            continuation=store.put(b"state-1"),
+            artifacts={"layer": first},
+        )
+        source.write_bytes(b"packed-module-v2")
+        second = store.put_file(source)
+        assert second != first
+        second_manifest = store.commit(
+            identity=IDENTITY,
+            cursor=2,
+            continuation=store.put(b"state-2"),
+            artifacts={"layer": second},
+        )
+        assert store.get(first_manifest["artifacts"]["layer"]) == b"packed-module-v1"
+        assert store.get(second_manifest["artifacts"]["layer"]) == b"packed-module-v2"
 
 
 def test_missing_and_corrupt_generations_fail_closed(tmp_path):
