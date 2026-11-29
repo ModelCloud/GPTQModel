@@ -54,6 +54,7 @@ from ..nn_modules.qlinear import (
     GPTQQuantLinear,
     checkpoint_qzeros_layout,
 )
+from ..nn_modules.qlinear._g_idx import canonical_g_idx, has_group_layout
 from ..nn_modules.qlinear.exllamav2 import ExllamaV2Linear
 from ..nn_modules.qlinear.exllamav2_awq import AwqExllamaV2Linear
 from ..nn_modules.qlinear.marlin import MarlinLinear
@@ -2235,8 +2236,82 @@ def _attach_checkpoint_serialization_save_guard(model) -> None:
     model.save_pretrained = save_pretrained_with_checkpoint_serialization
 
 
+def _repair_bridge_missing_g_idx(model, use_act_order: bool) -> None:
+    """Derive ``g_idx`` for bridge-loaded GPTQ layers whose checkpoint omitted it.
+
+    Transformers builds a quantized model on ``meta`` and materializes every
+    buffer the checkpoint does not contain with ``torch.empty_like``
+    (``PreTrainedModel._move_missing_keys_from_meta_to_device``). That storage
+    is uninitialized: all zeros on CUDA and random ``int32`` on CPU. A
+    ``desc_act=False`` checkpoint may legitimately omit ``g_idx`` (AutoRound's
+    ``auto_gptq`` export does), and ``GPTQModel.load`` keeps the packed layer's
+    canonical ``arange(in_features) // group_size`` placeholder for it. The
+    bridge must install the same mapping before any kernel reads the buffer.
+
+    A real index is left untouched. A third-party writer may store a block
+    permutation while declaring ``desc_act=False``, and Marlin treats that
+    index as authoritative, so only a value that is not a valid group
+    assignment is treated as uninitialized storage. ``desc_act=True`` cannot
+    rebuild its index, so an invalid one fails the load instead of decoding
+    garbage.
+    """
+
+    repaired = []
+    for name, module in model.named_modules():
+        if not isinstance(module, GPTQQuantLinear):
+            continue
+        g_idx = getattr(module, "g_idx", None)
+        if not isinstance(g_idx, torch.Tensor):
+            continue
+        is_parameter = "g_idx" in getattr(module, "_parameters", {})
+        # A kernel that already consumed the index leaves an empty placeholder;
+        # a disk-offloaded layer only holds a meta placeholder until
+        # `_post_init_offloaded` materializes it. Neither is a missing
+        # checkpoint buffer this repair owns.
+        if g_idx.is_meta or g_idx.numel() != module.in_features:
+            continue
+        group_size = getattr(module, "group_size", -1)
+        if has_group_layout(g_idx, module.in_features, group_size):
+            continue
+
+        if use_act_order or getattr(module, "desc_act", False):
+            group = int(group_size) if group_size and int(group_size) > 0 else module.in_features
+            num_groups = (module.in_features + group - 1) // group
+            raise ValueError(
+                f"`{name}` is a GPTQ layer with `desc_act=True`, but its checkpoint "
+                "supplied no usable `g_idx` (the loaded buffer is not a permutation "
+                f"of {num_groups} group(s) over {module.in_features} input rows). "
+                "Activation-order GPTQ cannot be reconstructed "
+                "without the checkpoint's group index. Reload a checkpoint that "
+                "contains `g_idx`, or convert it to `desc_act=False` if the "
+                "quantization really is plain contiguous."
+            )
+
+        replacement = canonical_g_idx(
+            module.in_features,
+            group_size,
+            device=g_idx.device,
+            dtype=g_idx.dtype,
+        )
+        if is_parameter:
+            replacement = torch.nn.Parameter(replacement, requires_grad=g_idx.requires_grad)
+        setattr(module, "g_idx", replacement)
+        repaired.append(name)
+
+    if repaired:
+        preview = ", ".join(repaired[:3])
+        if len(repaired) > 3:
+            preview += f", ... ({len(repaired) - 3} more)"
+        log.warn.once(
+            "HF bridge: checkpoint omitted `g_idx` for "
+            f"{len(repaired)} `desc_act=False` GPTQ layer(s) ({preview}); "
+            "derived the canonical `arange(in_features) // group_size` mapping."
+        )
+
+
 def hf_gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeConfig = None,
                         max_input_length: Optional[int] = None):
+    _repair_bridge_missing_g_idx(model, use_act_order)
     model = gptqmodel_post_init(model, use_act_order, quantize_config, max_input_length)
     # Transformers' quantizers call this bridge after the packed weights are
     # loaded. Attach the guard here so only bridge-loaded instances are marked:
