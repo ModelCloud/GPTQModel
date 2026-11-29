@@ -130,6 +130,49 @@ def test_head_rate_is_checked_when_dynamic_codebook_does_not_match_head():
         clone_exllamav3_config_for_module(cfg, "lm_head")
 
 
+def test_head_bits_enables_lm_head_quantization():
+    cfg = EXL3Config(bits=4.0, head_bits=6, offload_to_disk=False)
+
+    # `head_bits` is the EXL3 request to quantize the output head. The looper
+    # only visits the head when `lm_head` is true, so the rate must not be
+    # accepted, logged, and serialized while the head stays dense (#6224).
+    assert cfg.lm_head is True
+    payload = cfg.to_dict()
+    assert payload["lm_head"] is True
+    assert payload["head_bits"] == 6
+
+    restored = QuantizeConfig.from_quant_config(payload)
+    assert restored.lm_head is True
+    assert restored.head_bits == 6
+
+
+def test_head_bits_overrides_an_explicit_lm_head_false():
+    cfg = EXL3Config(
+        bits=4.0,
+        head_bits=6,
+        lm_head=False,
+        offload_to_disk=False,
+    )
+
+    # `head_bits` has no meaning unless the head is quantized; make the
+    # implied request win instead of persisting a rate that is not applied.
+    assert cfg.lm_head is True
+
+
+def test_head_bits_absent_does_not_enable_lm_head_quantization():
+    cfg = EXL3Config(
+        bits=4.0,
+        lm_head=False,
+        offload_to_disk=False,
+    )
+
+    assert cfg.head_bits is None
+    assert cfg.lm_head is False
+    payload = cfg.to_dict()
+    assert payload["lm_head"] is False
+    assert payload.get("head_bits") is None
+
+
 @pytest.mark.parametrize("bits", [1.5, 2, 4, 7])
 def test_q4nx_rejects_other_rates_in_global_and_dynamic_config(bits):
     with pytest.raises(ValueError, match="q4nx.*2.5.*3.0"):

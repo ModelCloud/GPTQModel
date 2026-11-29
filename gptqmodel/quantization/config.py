@@ -10722,6 +10722,11 @@ class EXL3Config(PreProcessorConfig):
             ):
                 head_codebook = None
             self.head_bits = _normalize_exl3_bits(self.head_bits, codebook=head_codebook, field="head_bits")
+            # `head_bits` is EXL3's request to quantize the output head
+            # (matching exllamav3). The looper visits the head only when
+            # `lm_head` is true, so leaving the default False would log and
+            # persist a head rate that never changed a weight (#6224).
+            self.lm_head = True
 
         if self.out_scales is not None:
             normalized_out_scales = str(self.out_scales).strip().lower()
@@ -10856,12 +10861,18 @@ class EXL3Config(PreProcessorConfig):
         )
 
     def calculate_bits_per_weight(self):
-        head_bits = self.head_bits if self.head_bits is not None else self.bits
+        if not self.lm_head or self.head_bits is None:
+            log.info(
+                "Estimated Quantization BPW (bits per weight): %s bpw, based on [bits: %s]",
+                self.bits,
+                self.bits,
+            )
+            return
         log.info(
             "Estimated Quantization BPW (bits per weight): %s bpw, based on [bits: %s, head_bits: %s]",
             self.bits,
             self.bits,
-            head_bits,
+            self.head_bits,
         )
 
 @dataclass
