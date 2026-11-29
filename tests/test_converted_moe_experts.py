@@ -25,6 +25,7 @@ from types import MethodType
 import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
+from torch import nn
 
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.utils.looper_helpers import clone_module_for_devices, release_module_replicas
@@ -131,45 +132,89 @@ def _expert_quant_digest(checkpoint: Path) -> str:
     return digest.hexdigest()
 
 
-# sha256 of every expert qweight/qzeros/scales tensor produced by GPT-QModel
-# main (556f4b22d; Transformers' own classes with Defuser's construction-time
-# ``Linear*SparseMoeBlock``, i.e. the ``run_routed_experts`` loop) for the tiny
-# checkpoints below on CPU torch. The pre-fix token-major ``linear_loop`` order
-# produced different scales. These track main's AWQ output: when main
-# deliberately changes AWQ numerics, regenerate them by running this test's
-# quantization on a main checkout (the vendored classes must still match).
-#
-# The mixtral scale search lands on different (equally valid) scales depending
-# on the host's CPU math kernels, independent of thread count: main and this
-# branch agree byte-for-byte on each host, but an AVX2 host (AMD EPYC 7V13)
-# yields 96206e02 while the maintainer host yields b9a9ecfd. Each value below
-# was verified against a main checkout on its host; qwen3_moe agrees on both.
-_MAIN_AWQ_EXPERT_DIGESTS = {
-    "mixtral": frozenset({
-        "b9a9ecfd674b9e42f666491dbfbe16141062a1b7511b0484ffaad2ccc6da66a0",
-        "96206e02419dd6eac36143a3b65e91a4e34b15475ef6efcfd7070e3db94ed2a3",
-        # AMD Zen5 sample host (AVX512), verified byte-for-byte against
-        # pristine main f4cc45255 on 2026-11-24.
-        "3406e0edd310add4d1eb665c54abeabebdb3c34662cbb8eb021d7c1fc165900d",
-    }),
-    "qwen3_moe": frozenset({
-        "23b14c84e921198df0b3c9535c4a12c9ef39588d6077049da4cfaa8fa4a51d0d",
-        # Same host check as the mixtral entry above.
-        "c602571c250eee5354087888c223ce92ba6d907ae1a41602e40e434c8744061c",
-    }),
-}
+class _RoutedExpert(nn.Module):
+    """Adapt a converted ``_ExpertContainer`` to ``run_routed_experts``."""
+
+    def __init__(self, container, act_fn):
+        super().__init__()
+        self.container = container
+        self.act_fn = act_fn
+
+    def forward(self, hidden_states):
+        container = self.container
+        if hasattr(container, "gate_proj"):
+            current = self.act_fn(container.gate_proj(hidden_states)) * container.up_proj(hidden_states)
+        else:
+            current = self.act_fn(container.up_proj(hidden_states))
+        return container.down_proj(current)
+
+
+def _install_routed_loop_reference(model):
+    """Run the converted experts through Defuser's own ``run_routed_experts``.
+
+    ``_routed_experts_forward`` re-implements that loop over the per-expert
+    ``_ExpertContainer`` children, which have no ``forward`` of their own.
+    Wrapping each container lets the test quantize the same checkpoint with the
+    reference loop and compare the two runs on this host.
+    """
+
+    from defuser.modeling.unfused_moe.common import run_routed_experts
+
+    def reference_forward(self, hidden_states, top_k_index, top_k_weights):
+        experts = nn.ModuleList(
+            [_RoutedExpert(self._modules[str(index)], self.act_fn) for index in range(self.num_experts)]
+        )
+        return run_routed_experts(experts, hidden_states, top_k_weights, top_k_index, self.num_experts)
+
+    patched = 0
+    for name, module in model.named_modules():
+        if name.endswith(".experts") and hasattr(module, "num_experts") and "0" in module._modules:
+            module.forward = MethodType(reference_forward, module)
+            patched += 1
+    assert patched, "no converted experts module to compare against the routed loop"
+
+
+# AWQ's scale search is sensitive to the order in which an expert sees its
+# token rows, but the resulting bytes are also a function of the host's CPU
+# matmul kernels. The same correct order produced three different digests on
+# one host under ATEN_CPU_CAPABILITY=default/avx2/avx512, independent of the
+# thread count, so a recorded digest is not portable. Quantize the same
+# checkpoint a second time with Defuser's ``run_routed_experts`` installed and
+# compare the two runs on the same host instead.
+ROUTED_LOOP_FAMILIES = ("mixtral", "qwen3_moe")
+
+
+def _quantize_expert_checkpoint(source, tokenizer, checkpoint, *, reference):
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+    from gptqmodel.quantization import FORMAT, METHOD
+    from tests.test_tiny_moe_quant_smoke import _build_calibration_dataset
+
+    torch.manual_seed(0)
+    model = GPTQModel.load(
+        str(source),
+        quantize_config=QuantizeConfig(
+            bits=4, group_size=32, desc_act=False, device="cpu", method=METHOD.AWQ, format=FORMAT.GEMM,
+        ),
+        backend=BACKEND.TORCH,
+    )
+    if reference:
+        _install_routed_loop_reference(model.model)
+    model.quantize(
+        CalibrationConfig(dataset=_build_calibration_dataset(tokenizer), batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+    model.save(checkpoint)
+    return _expert_quant_digest(checkpoint)
 
 
 @pytest.mark.cpu
 @pytest.mark.slow
-@pytest.mark.parametrize("family", sorted(_MAIN_AWQ_EXPERT_DIGESTS))
+@pytest.mark.parametrize("family", ROUTED_LOOP_FAMILIES)
 def test_tiny_moe_awq_expert_scales_match_routed_loop_reference(family, tmp_path):
     # Transformers classes only write the reference checkpoint (test oracle).
     from transformers import MixtralConfig, MixtralForCausalLM, Qwen3MoeConfig, Qwen3MoeForCausalLM
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
-    from gptqmodel.quantization import FORMAT, METHOD
-    from tests.test_tiny_moe_quant_smoke import _build_calibration_dataset, _build_local_tokenizer
+    from tests.test_tiny_moe_quant_smoke import _build_local_tokenizer
 
     common = {
         "num_hidden_layers": 1, "hidden_size": 64, "num_attention_heads": 4, "num_key_value_heads": 4,
@@ -182,24 +227,16 @@ def test_tiny_moe_awq_expert_scales_match_routed_loop_reference(family, tmp_path
         ))
     else:
         native = MixtralForCausalLM(MixtralConfig(intermediate_size=64, num_local_experts=4, **common))
-    source, quantized = tmp_path / "native", tmp_path / "quant"
+    source = tmp_path / "native"
     native.save_pretrained(source)
     tokenizer = _build_local_tokenizer(source)
 
-    model = GPTQModel.load(
-        str(source),
-        quantize_config=QuantizeConfig(
-            bits=4, group_size=32, desc_act=False, device="cpu", method=METHOD.AWQ, format=FORMAT.GEMM,
-        ),
-        backend=BACKEND.TORCH,
+    converted = _quantize_expert_checkpoint(source, tokenizer, tmp_path / "converted", reference=False)
+    reference = _quantize_expert_checkpoint(source, tokenizer, tmp_path / "reference", reference=True)
+    assert converted == reference, (
+        "converted expert loop AWQ scales differ from Defuser's run_routed_experts reference "
+        f"on this host ({converted} != {reference})"
     )
-    model.quantize(
-        CalibrationConfig(dataset=_build_calibration_dataset(tokenizer), batch_size=1, min_length=1),
-        backend=BACKEND.TORCH,
-    )
-    model.save(quantized)
-
-    assert _expert_quant_digest(quantized) in _MAIN_AWQ_EXPERT_DIGESTS[family]
 
 
 def test_converted_experts_replica_is_freed_without_a_gc_pass():

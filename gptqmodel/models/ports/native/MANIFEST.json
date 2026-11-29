@@ -752,8 +752,8 @@
   "status": "verbatim"
  },
  "glm5_next/modeling_glm5_next.py": {
-  "sha256": "c9ea01ca02d0fbd6803811cfd48a551c60fcb1f147a94c9dec024b5c3707a657",
-  "status": "verbatim"
+  "sha256": "c59fcbc22ccfd2a394c18568aab563eb8d20f7c7625293e8bc7aea44a79c2bf8",
+  "status": "patched"
  },
  "glm5_next/processing_glm5_next.py": {
   "sha256": "0f7f04db1ae6d522730bc9cbd9390296bf2bf5712f647140792f2c73c75e8b81",
@@ -1012,8 +1012,8 @@
   "status": "verbatim"
  },
  "hunyuan_v1_moe/modeling_hunyuan_v1_moe.py": {
-  "sha256": "26d08ff627b0928acc802456f4a2531c66c8af3a949f3e685427b2decccd8c97",
-  "status": "verbatim"
+  "sha256": "8bba54cf5d7125d154702b484e25345af8029cc0c377a9d95431477b406ec8a9",
+  "status": "patched"
  },
  "hunyuan_vl/__init__.py": {
   "sha256": "272769740cbb4ea00d119e3c1a3a2e740af15b8bf8cf74370cfc686b4c890cda",
@@ -1900,8 +1900,8 @@
   "status": "verbatim"
  },
  "qwen3_5/modeling_qwen3_5.py": {
-  "sha256": "c2161fe2bc568e5e9ca4b02117d67468b8061c0c0b837c1cebecc70ba1f74c85",
-  "status": "verbatim"
+  "sha256": "1b8c3ed7f0405b07538d3120cf442ab18931d5bdcb8af9f19b0605d513ee5c62",
+  "status": "patched"
  },
  "qwen3_5/tokenization_qwen3_5.py": {
   "sha256": "fdf4f0d9624a1f7177ef15bd6dda1314d80ac01c6e67f0183233e30161d8301d",
@@ -1916,8 +1916,8 @@
   "status": "verbatim"
  },
  "qwen3_5_moe/modeling_qwen3_5_moe.py": {
-  "sha256": "71a750d411484b5daae0ef8843568d28e184656c351c0d015ad84b818618e6eb",
-  "status": "verbatim"
+  "sha256": "069526d4662fd395b00f78bd9b5cf499479332f1d5cba871dc2b826287cfa47e",
+  "status": "patched"
  },
  "qwen3_moe/__init__.py": {
   "sha256": "272769740cbb4ea00d119e3c1a3a2e740af15b8bf8cf74370cfc686b4c890cda",
@@ -1940,8 +1940,8 @@
   "status": "verbatim"
  },
  "qwen3_next/modeling_qwen3_next.py": {
-  "sha256": "d19c2896ca6e2b0f152f6366967dd422ea264d7872189870ed0e06b51f0dcd5f",
-  "status": "verbatim"
+  "sha256": "a715a8d035dc471e7388ec65196256e27751ec0ca53c3ed99cf410077f165991",
+  "status": "patched"
  },
  "qwen3_omni_moe/__init__.py": {
   "sha256": "272769740cbb4ea00d119e3c1a3a2e740af15b8bf8cf74370cfc686b4c890cda",
@@ -2272,7 +2272,7 @@
   "status": "patched"
  },
  "zamba/modeling_zamba.py": {
-  "sha256": "e23dbeca586b167e1b9a88cc86b59fc1733c9e58ed4d6bb888fc8b6a7d8c0b86",
+  "sha256": "e721576b789b6374c461922c17eb18dabaa2d8f9617ea2091e458254d9b430a2",
   "status": "patched"
  },
  "zamba2/__init__.py": {

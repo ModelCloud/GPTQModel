@@ -9,8 +9,6 @@ fallback and stayed there for the life of the process.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import torch
 from torch import nn
 
@@ -22,6 +20,20 @@ from gptqmodel.nn_modules.qlinear.paro import ParoLinear
 IN_FEATURES = 128
 OUT_FEATURES = 64
 GROUP_SIZE = 32
+
+
+class _QuantizedModelStub:
+    """Duck-typed ``BaseQModel`` with the attributes ``optimize()`` reads."""
+
+    # ``optimize()`` aligns adapters before tracing the first forward. Keep the
+    # real implementation so the stub matches the product object the method is
+    # written for instead of silently skipping that step.
+    _align_adapters_for_compile = BaseQModel._align_adapters_for_compile
+
+    def __init__(self, model):
+        self.quantized = True
+        self.compiled = False
+        self.model = model
 
 
 def _paro(dtype=torch.bfloat16):
@@ -47,7 +59,7 @@ def _optimize(module, backend="eager"):
     holder = nn.Module()
     holder.add_module("layer", module)
     holder.add_module("norm", nn.LayerNorm(IN_FEATURES, dtype=torch.bfloat16))
-    stub = SimpleNamespace(quantized=True, compiled=False, model=holder)
+    stub = _QuantizedModelStub(holder)
     BaseQModel.optimize(stub, backend=backend)
     return stub
 
