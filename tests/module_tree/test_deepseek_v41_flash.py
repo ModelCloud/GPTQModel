@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import shutil
 from types import SimpleNamespace
 
 import numpy as np
@@ -17,6 +18,7 @@ from gptqmodel import GPTQModel
 from gptqmodel.models.definitions.deepseek_v41_flash import DeepSeekV41FlashQModel
 from gptqmodel.models.ports.deepseek_v41_flash.attention import V41AttentionState
 from gptqmodel.models.ports.deepseek_v41_flash.modeling import DeepSeekV41FlashForCausalLM
+from gptqmodel.utils.hf import INTERNAL_CHECKPOINT_SELECTION_KWARG, CheckpointSelection
 
 
 @pytest.fixture
@@ -185,6 +187,40 @@ def test_v41_public_load_uses_package_classes(v41_checkpoint, monkeypatch):
     assert isinstance(model, DeepSeekV41FlashQModel)
     assert type(model.model) is DeepSeekV41FlashForCausalLM
     assert type(model.model.config) is DeepSeekV41FlashForCausalLM.config_class
+
+
+def test_v41_load_reuses_the_public_checkpoint_selection(v41_checkpoint, tmp_path_factory):
+    """The definition must consume the loader's immutable selection hand-off.
+
+    The public entry points resolve one `CheckpointSelection` and pass it to
+    the definition under an internal kwarg. Rejecting that kwarg broke every
+    V4.1 load; ignoring the record would read the parent directory instead of
+    the selected nested checkpoint. Both directories hold a valid checkpoint,
+    but only the nested one carries the marker asserted below.
+    """
+    parent = tmp_path_factory.mktemp("v41_nested")
+    shutil.copytree(v41_checkpoint, parent, dirs_exist_ok=True)
+    root_config = json.loads((parent / "config.json").read_text(encoding="utf-8"))
+    root_config["text_config"]["rms_norm_eps"] = 1e-19
+    (parent / "config.json").write_text(json.dumps(root_config), encoding="utf-8")
+    shutil.copytree(v41_checkpoint, parent / "nested")
+
+    model = GPTQModel.load(str(parent), subfolder="nested", device="cpu")
+
+    assert isinstance(model, DeepSeekV41FlashQModel)
+    assert model.model_local_path == str(parent / "nested")
+    assert model.model.config.text_config.rms_norm_eps == pytest.approx(1e-20)
+
+    # The record, not the forwarded kwargs, is the source of truth: this call
+    # names the nested directory only through the hand-off.
+    selection = CheckpointSelection.from_selection_kwargs(
+        str(parent), {"subfolder": "nested"},
+    ).materialize(parent)
+    direct = DeepSeekV41FlashQModel.from_quantized(
+        str(parent), device="cpu", **{INTERNAL_CHECKPOINT_SELECTION_KWARG: selection},
+    )
+    assert direct.model_local_path == str(parent / "nested")
+    assert direct.model.config.text_config.rms_norm_eps == pytest.approx(1e-20)
 
 
 def test_v41_module_plan_accounts_for_loaded_decoder_weights(model):

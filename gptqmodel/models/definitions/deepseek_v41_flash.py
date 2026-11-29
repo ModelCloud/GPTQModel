@@ -5,7 +5,12 @@ from os import fspath
 
 from ...quantization.config import METHOD, QuantizeConfig
 from ...utils.backend import BACKEND, PROFILE, normalize_backend
-from ...utils.hf import get_config_selection_kwargs, load_hf_tokenizer, normalize_torch_dtype_kwarg
+from ...utils.hf import (
+    INTERNAL_CHECKPOINT_SELECTION_KWARG,
+    get_config_selection_kwargs,
+    load_hf_tokenizer,
+    normalize_torch_dtype_kwarg,
+)
 from ...utils.model import MODALITY
 from .._const import DEFAULT_MAX_SHARD_SIZE
 from ..base import BaseQModel
@@ -73,6 +78,7 @@ class DeepSeekV41FlashQModel(BaseQModel):
         max_memory=None,
         **kwargs,
     ):
+        checkpoint_selection = kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
         if adapter is not None or any(kwargs.pop(name, None) for name in (
             "allow_remote_adapter", "adapter_revision", "adapter_sha256",
         )):
@@ -96,6 +102,12 @@ class DeepSeekV41FlashQModel(BaseQModel):
         unsupported = set(kwargs) - selection.keys()
         if unsupported:
             raise TypeError(f"Unsupported DeepSeek V4.1 Flash load arguments: {', '.join(sorted(unsupported))}")
+        # The public entry points resolve the checkpoint selection once and hand
+        # the immutable record to the definition. Reuse that record instead of
+        # rebuilding it from the forwarded kwargs, so the config, shards, and
+        # tokenizer all read the checkpoint the caller actually selected.
+        if checkpoint_selection is not None:
+            selection = checkpoint_selection.hub_kwargs
         model, local_path, selection = load_checkpoint(
             model_id_or_path, selection=selection, dtype=dtype, device=device, device_map=device_map, max_memory=max_memory,
             backend=backend, loader=cls.loader, kernel=kernel,
