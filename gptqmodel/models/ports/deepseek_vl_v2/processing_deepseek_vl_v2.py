@@ -331,7 +331,7 @@ class DeepseekVLV2Processor(ProcessorMixin):
                 images_seq_mask += seq_mask
 
             else:
-                assert False, f"Unknown role: {message['role']}"
+                raise ValueError(f"Unknown role: {message['role']}")
 
         assert len(tokenized_data) == len(images_seq_mask), (
             f"format_messages_v2: tokenized_str's length {len(tokenized_str)} is not equal to imags_seq_mask's length {len(images_seq_mask)}"

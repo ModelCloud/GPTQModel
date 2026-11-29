@@ -539,6 +539,10 @@ class InternS1Tokenizer(PreTrainedTokenizer):
 
         self.new_sp_token_offset = [26]  # The length of sp token before the start of extra vocab
         self.tokenizer_mapping = OrderedDict()
+        # Per-instance memo for `_extra_tokenizer_offset`. `functools.lru_cache`
+        # on the method would key on ``self`` and keep every tokenizer alive
+        # for the life of the process.
+        self._extra_tokenizer_offset_cache: Dict[str, int] = {}
 
         super().__init__(
             vocab_file=vocab_file,
@@ -696,14 +700,17 @@ class InternS1Tokenizer(PreTrainedTokenizer):
                 new_offset += 1
         self.new_sp_token_offset.append(new_offset)
 
-    @lru_cache(maxsize=None)  # May cause memory leak
     def _extra_tokenizer_offset(self, tokenizer_key) -> int:
+        cached = self._extra_tokenizer_offset_cache.get(tokenizer_key)
+        if cached is not None:
+            return cached
         offset = 0
         for index, (tokenizer_name, tokenizer) in enumerate(self.tokenizer_mapping.items()):
             if tokenizer_name == tokenizer_key:
                 break
             else:
                 offset += len(tokenizer) + self.new_sp_token_offset[index]
+        self._extra_tokenizer_offset_cache[tokenizer_key] = offset
         return offset
 
     def _pop_logical_sp_token(self, extra_tokenizer_stack: list, mapping_name: str) -> None:
