@@ -380,3 +380,65 @@ def test_fingerprint_and_lock_wait_never_stage_sources(monkeypatch, tmp_path):
         assert waiter.load() is False
         assert "timed out" in waiter.last_error_message()
         assert staged.read_text(encoding="utf-8") == "int kernel_version = 1;\n"
+
+
+# Every runtime source generator in the tree, with the helper that resolves its
+# output directory and the helper that resolves the user cache root. A new
+# kernel that generates sources must be added here: the last test fails until
+# the generator is audited, which keeps "generated sources go to a writable
+# cache" a tree-wide contract instead of a fix applied to whichever kernel
+# reported it first (#6183).
+_RUNTIME_SOURCE_GENERATORS = {
+    "gptqmodel.utils.marlin": ("_marlin_generated_dir", "_marlin_cache_dir"),
+    "gptqmodel.utils.machete": ("_machete_generated_dir", "_gptqmodel_cache_dir"),
+}
+
+
+def _generator_scripts(root: Path) -> set[str]:
+    """Paths of scripts in the tree that write generated kernel sources."""
+
+    found = set()
+    for path in (root / "gptqmodel_ext").rglob("*.py"):
+        if "tests" in path.parts or path.name == "conftest.py":
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if "write_text(" in text or 'open("w"' in text:
+            found.add(str(path.relative_to(root)))
+    return found
+
+
+def test_every_runtime_source_generator_writes_under_the_cache():
+    """Generated kernel sources must never land in the installed package (#6183).
+
+    A read-only install (system/shared venv, Docker image) cannot create files
+    under ``site-packages``, so a kernel that generates sources next to itself
+    makes every load of that backend fail with ``PermissionError``. Marlin did
+    this; machete already resolved its output through the user cache.
+    """
+
+    import importlib
+
+    from gptqmodel.utils import marlin
+
+    package_root = Path(marlin.__file__).resolve().parents[1]
+
+    for module_name, (generated_helper, cache_helper) in _RUNTIME_SOURCE_GENERATORS.items():
+        module = importlib.import_module(module_name)
+        generated = Path(getattr(module, generated_helper)()).resolve()
+        cache_root = Path(getattr(module, cache_helper)()).resolve()
+
+        assert generated.is_relative_to(cache_root), (module_name, generated, cache_root)
+        assert not generated.is_relative_to(package_root), (module_name, generated, package_root)
+
+
+def test_no_unaudited_runtime_source_generator_exists():
+    """A new source generator must be added to the audited list above."""
+
+    repo_root = Path(__file__).resolve().parents[1]
+    scripts = _generator_scripts(repo_root)
+
+    audited = {"gptqmodel_ext/marlin/generate_kernels.py", "gptqmodel_ext/machete/generate.py"}
+    assert scripts == audited, (
+        "a runtime source generator was added or removed; audit where it writes its output and "
+        f"update _RUNTIME_SOURCE_GENERATORS: {sorted(scripts ^ audited)}"
+    )
