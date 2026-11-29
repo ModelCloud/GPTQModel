@@ -4,7 +4,13 @@
 # PyTorch GIL=0 (free-threaded) compatibility ledger
 
 GPT-QModel runs multi-GPU quantization and inference with `PYTHON_GIL=0` on
-free-threaded CPython (3.13t/3.14t) so worker threads really run in parallel.
+free-threaded CPython so worker threads really run in parallel. **Use 3.14t.**
+The package requires `torch>=2.15.0` since #3837, and torch 2.15 publishes
+`cp314t`/`cp315t` wheels but no `cp313t` wheel on PyPI or on any PyTorch index
+(cpu, cu126, cu128, cu130, cu132). A 3.13t environment therefore cannot
+install the current release — an unpinned `pip install gptqmodel` silently
+backtracks to an old version instead.
+
 A `3.14t` wheel only proves the extension *can* run without the GIL. It does
 not prove that an entry point is safe to call from several threads. This file
 records every PyTorch API we have encountered, what we measured, and how to

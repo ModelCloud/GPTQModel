@@ -28,4 +28,8 @@ else:
             "Python >= 3.13T (free-threading) version detected but GIL is not disabled due to manual override or `regex` package compatibility which can be ignored. Please disable GIL via env `PYTHON_GIL=0`.")
 
     log.warn(
-        "Python GIL is enabled: Multi-gpu quant acceleration for MoE models is sub-optimal and multi-core accelerated cpu packing is also disabled. We recommend Python >= 3.13.3t with Pytorch > 2.8 for mult-gpu quantization and multi-cpu packing with env `PYTHON_GIL=0`.")
+        "Python GIL is enabled: Multi-gpu quant acceleration for MoE models is sub-optimal and "
+        "multi-core accelerated cpu packing is also disabled. We recommend Python 3.14t "
+        "(free-threaded) with PyTorch >= 2.15 for mult-gpu quantization and multi-cpu packing "
+        "with env `PYTHON_GIL=0`. Do not use 3.13t: the required torch>=2.15 publishes no "
+        "cp313t wheel.")
