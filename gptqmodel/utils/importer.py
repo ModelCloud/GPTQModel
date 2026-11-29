@@ -1996,6 +1996,58 @@ def _hf_pack_backend(
     return BACKEND.AUTO
 
 
+def _hf_select(*, meta, pack, device_map, backend, **contract) -> Type[BaseQuantLinear]:
+    """Shared body of both public HF selectors.
+
+    ``contract`` holds the normalized ``select_quant_linear`` arguments:
+    bits, group_size, desc_act, sym, device, format, quant_method,
+    pack_dtype, dtype, in_features and out_features.
+    """
+
+    method, sym = contract["quant_method"], contract["sym"]
+    if contract["dtype"] is None:
+        contract["dtype"] = _hf_default_activation_dtype(contract["device"], backend=backend, pack=pack)
+    select_kwargs = {
+        **contract,
+        "allow_marlin": True,  # TODO: remove this after marlin padding is fixed
+        "dynamic": None,
+        "adapter": None,
+        "cpu_offload": auto_cpu_offload(backend, device_map),
+    }
+    backend = _hf_pack_backend(
+        backend,
+        quant_method=method,
+        format=contract["format"],
+        pack=pack,
+        select_kwargs=select_kwargs,
+    )
+    select_kwargs["cpu_offload"] = auto_cpu_offload(backend, device_map)
+    kernel_cls = select_quant_linear(backend=backend, pack=pack, **select_kwargs)
+
+    def wrap_kernel(cls):
+        # Legacy floor-width ``qzeros`` is a load-only GPTQ concern (#6178).
+        if method == METHOD.GPTQ and not pack and _hf_legacy_qzeros_layout(meta):
+            # Symmetric checkpoints defer the redundant constant qzeros. An
+            # asymmetric checkpoint needs the real tensor, so only mark it when
+            # a producer marker identifies it as a saved checkpoint; the
+            # constructor then rejects a legacy width it cannot recover.
+            if sym or (isinstance(meta, dict) and meta.get("quantizer")):
+                return _hf_legacy_qzeros_quant_linear(cls, sym=sym)
+        return cls
+
+    return _shape_safe_gptq_selection(
+        kernel_cls,
+        select_kwargs=select_kwargs,
+        group_size=contract["group_size"],
+        in_features=contract["in_features"],
+        quant_method=method,
+        backend=backend,
+        device_map=device_map,
+        pack=pack,
+        wrap_kernel=wrap_kernel,
+    )
+
+
 # public/stable api exposed to transformer/optimum
 def hf_select_quant_linear(
         bits: int,
@@ -2024,65 +2076,17 @@ def hf_select_quant_linear(
     partial-group contract, so it keeps the normal AUTO selection.
     """
 
-    # convert hf string backend to backend.enum
+    # v1 is GPTQ-only: it always packs int32 words, never reads
+    # ``meta["pack_dtype"]`` and takes no ``dtype``.
     backend = normalize_backend(backend, quant_method=METHOD.GPTQ)
-
-    if device_map is not None:
-        device = hf_normalize_device_device_map(None, device_map)
-    else:
-        device = DEVICE.CPU
-
-    dtype = _hf_default_activation_dtype(device, backend=backend, pack=pack)
-
-    select_kwargs = {
-        "bits": bits,
-        "group_size": group_size,
-        "desc_act": desc_act,
-        "sym": sym,
-        "device": device,
-        "format": FORMAT(checkpoint_format.lower()),
-        "quant_method": METHOD.GPTQ,
-        "allow_marlin": True,  # TODO: remove this after marlin padding is fixed
-        "dynamic": None,
-        "pack_dtype": torch.int32,
-        "dtype": dtype,
-        "adapter": None,
-        "cpu_offload": auto_cpu_offload(backend, device_map),
-        "in_features": in_features,
-        "out_features": out_features,
-    }
-    backend = _hf_pack_backend(
-        backend,
-        quant_method=METHOD.GPTQ,
-        format=select_kwargs["format"],
-        pack=pack,
-        select_kwargs=select_kwargs,
+    device = hf_normalize_device_device_map(None, device_map) if device_map is not None else DEVICE.CPU
+    return _hf_select(
+        bits=bits, group_size=group_size, desc_act=desc_act, sym=sym,
+        format=FORMAT(checkpoint_format.lower()), quant_method=METHOD.GPTQ, pack_dtype=torch.int32, dtype=None,
+        meta=meta, pack=pack, device=device, device_map=device_map, backend=backend,
+        in_features=in_features, out_features=out_features,
     )
-    select_kwargs["cpu_offload"] = auto_cpu_offload(backend, device_map)
-    kernel_cls = select_quant_linear(backend=backend, pack=pack, **select_kwargs)
 
-    def wrap_kernel(cls):
-        # Legacy floor-width ``qzeros`` is a load-only concern (#6178).
-        if not pack and _hf_legacy_qzeros_layout(meta):
-            # Symmetric checkpoints defer the redundant constant qzeros. An
-            # asymmetric checkpoint needs the real tensor, so only mark it when
-            # a producer marker identifies it as a saved checkpoint; the
-            # constructor then rejects a legacy width it cannot recover.
-            if sym or (isinstance(meta, dict) and meta.get("quantizer")):
-                return _hf_legacy_qzeros_quant_linear(cls, sym=sym)
-        return cls
-
-    return _shape_safe_gptq_selection(
-        kernel_cls,
-        select_kwargs=select_kwargs,
-        group_size=group_size,
-        in_features=in_features,
-        quant_method=METHOD.GPTQ,
-        backend=backend,
-        device_map=device_map,
-        pack=pack,
-        wrap_kernel=wrap_kernel,
-    )
 
 # public/stable api exposed to transformer/optimum
 def hf_select_quant_linear_v2(
@@ -2101,18 +2105,10 @@ def hf_select_quant_linear_v2(
         in_features: Optional[int] = None,
         out_features: Optional[int] = None,
 ) -> Type[BaseQuantLinear]:
-    """Select the kernel class Transformers/Optimum instantiate per layer.
+    """Like :func:`hf_select_quant_linear`, for any quant method.
 
-    ``in_features``/``out_features`` describe the layer being replaced and are
-    validated by the kernel. Pass them whenever the caller knows the layer
-    shape. Without ``in_features`` an AUTO selection that would return a
-    grouped kernel whose ``in_features % group_size == 0`` contract cannot be
-    checked (``MarlinLinear`` and other non-auto-padding kernels) returns a
-    per-layer dispatcher: group-aligned layers keep that AUTO kernel and only
-    a layer with a partial group, or a width the AUTO kernel's declared
-    divisibility contract rejects, uses the portable auto-padding Torch kernel
-    (#6336). A ``group_size`` of ``-1`` is per-channel and has no
-    partial-group contract, so it keeps the normal AUTO selection.
+    Also takes the activation ``dtype``, the AWQ ``zero_point`` (overrides
+    ``sym``) and ``meta["pack_dtype"]``; GEMV_FAST and llm-awq pack int16.
     """
 
     # convert hf string backend to backend.enum
@@ -2150,71 +2146,17 @@ def hf_select_quant_linear_v2(
     # GEMV_FAST checkpoints are packed as int16; default to int32 otherwise.
     default_pack_dtype = torch.int16 if method == METHOD.AWQ and fmt == FORMAT.GEMV_FAST else torch.int32
     pack_dtype = _normalize_dtype(pack_dtype_override, "pack_dtype") if pack_dtype_override is not None else default_pack_dtype
-
-    if device_map is not None:
-        device = hf_normalize_device_device_map(None, device_map)
-    else:
-        device = DEVICE.CPU
-
-    if normalized_dtype is None:
-        normalized_dtype = _hf_default_activation_dtype(device, backend=backend, pack=pack)
-
     if fmt == FORMAT.LLM_AWQ:
         # llm-awq uses torch.int16 to pack qweight
         pack_dtype = torch.int16
 
-    effective_sym = sym
-    if zero_point is not None:
-        effective_sym = not bool(zero_point)
-
-    select_kwargs = {
-        "bits": bits,
-        "group_size": group_size,
-        "desc_act": desc_act,
-        "sym": effective_sym,
-        "device": device,
-        "format": fmt,
-        "quant_method": method,
-        "allow_marlin": True,  # TODO: remove this after marlin padding is fixed
-        "dynamic": None,
-        "pack_dtype": pack_dtype,
-        "dtype": normalized_dtype,
-        "adapter": None,
-        "cpu_offload": auto_cpu_offload(backend, device_map),
-        "in_features": in_features,
-        "out_features": out_features,
-    }
-    backend = _hf_pack_backend(
-        backend,
-        quant_method=method,
-        format=fmt,
-        pack=pack,
-        select_kwargs=select_kwargs,
-    )
-    select_kwargs["cpu_offload"] = auto_cpu_offload(backend, device_map)
-    kernel_cls = select_quant_linear(backend=backend, pack=pack, **select_kwargs)
-
-    def wrap_kernel(cls):
-        # Legacy floor-width ``qzeros`` is a load-only GPTQ concern (#6178).
-        if (
-            method == METHOD.GPTQ
-            and not pack
-            and _hf_legacy_qzeros_layout(meta)
-        ):
-            if effective_sym or (isinstance(meta, dict) and meta.get("quantizer")):
-                return _hf_legacy_qzeros_quant_linear(cls, sym=effective_sym)
-        return cls
-
-    return _shape_safe_gptq_selection(
-        kernel_cls,
-        select_kwargs=select_kwargs,
-        group_size=group_size,
-        in_features=in_features,
-        quant_method=method,
-        backend=backend,
-        device_map=device_map,
-        pack=pack,
-        wrap_kernel=wrap_kernel,
+    device = hf_normalize_device_device_map(None, device_map) if device_map is not None else DEVICE.CPU
+    return _hf_select(
+        bits=bits, group_size=group_size, desc_act=desc_act,
+        sym=sym if zero_point is None else not bool(zero_point),
+        format=fmt, quant_method=method, pack_dtype=pack_dtype, dtype=normalized_dtype,
+        meta=meta, pack=pack, device=device, device_map=device_map, backend=backend,
+        in_features=in_features, out_features=out_features,
     )
 
 
@@ -2367,6 +2309,23 @@ def select_quant_linear(
         and selector_families == {DEVICE.CPU}
     )
     auto_inference_only_fallback = None
+    # The kernel contract every candidate is validated against.
+    contract = {
+        "bits": bits,
+        "group_size": group_size,
+        "desc_act": desc_act,
+        "sym": sym,
+        "pack_dtype": pack_dtype,
+        "dtype": dtype,
+        "dynamic": dynamic,
+        "trainable": trainable,
+        "adapter": adapter,
+        "in_features": in_features,
+        "out_features": out_features,
+    }
+
+    def supports_sharded_load(cls) -> bool:
+        return getattr(cls, "SUPPORTS_SHARDED_LOAD", getattr(cls, "SUPPORTS_SHARDS", True))
 
     def validate_candidate(cls, **kwargs):
         if gguf_qtype is not None and not cls.supports_gguf_qtype(concrete_bits):
@@ -2431,7 +2390,7 @@ def select_quant_linear(
         # we keep the original base contract with the full dynamic map so callers
         # asking for one representative kernel get a model-wide-compatible answer.
         if multi_select:
-            contracts = list(_iter_dynamic_contracts(dynamic, bits, group_size, desc_act, sym, pack_dtype, format))
+            layer_contracts = list(_iter_dynamic_contracts(dynamic, bits, group_size, desc_act, sym, pack_dtype, format))
         for k, cls in allow_quant_linears:
             if not allow_marlin and marlin_backends.intersection(
                 get_kernel_backends(cls) if getattr(cls, "SUPPORTS_BACKENDS", None) else ()
@@ -2447,10 +2406,7 @@ def select_quant_linear(
                 if os.environ.get("DEBUG"):
                     log.info(f"skip {k} for unsupported device `{device}`")
                 continue
-            supports_sharded_load = getattr(
-                cls, "SUPPORTS_SHARDED_LOAD", getattr(cls, "SUPPORTS_SHARDS", True)
-            )
-            if is_sharded and not supports_sharded_load:
+            if is_sharded and not supports_sharded_load(cls):
                 if os.environ.get("DEBUG"):
                     log.info(f"skip {k} because sharded checkpoints are not supported")
                 continue
@@ -2458,36 +2414,14 @@ def select_quant_linear(
             validated = False
             contract_err = None
             if multi_select:
-                for contract in contracts:
-                    validated, contract_err = validate_candidate(cls,
-                        bits=contract["bits"],
-                        group_size=contract["group_size"],
-                        desc_act=contract["desc_act"],
-                        sym=contract["sym"],
-                        pack_dtype=contract["pack_dtype"],
-                        dtype=dtype,
-                        dynamic=None,
-                        trainable=trainable,
-                        adapter=adapter,
-                        in_features=in_features,
-                        out_features=out_features,
+                for layer_contract in layer_contracts:
+                    validated, contract_err = validate_candidate(
+                        cls, **{**contract, **layer_contract, "dynamic": None}
                     )
                     if validated:
                         break
             else:
-                validated, contract_err = validate_candidate(cls,
-                    bits=bits,
-                    group_size=group_size,
-                    desc_act=desc_act,
-                    sym=sym,
-                    pack_dtype=pack_dtype,
-                    dtype=dtype,
-                    dynamic=dynamic,
-                    trainable=trainable,
-                    adapter=adapter,
-                    in_features=in_features,
-                    out_features=out_features,
-                )
+                validated, contract_err = validate_candidate(cls, **contract)
             if not validated:
                 last_err = contract_err
                 if os.environ.get("DEBUG"):
@@ -2504,14 +2438,7 @@ def select_quant_linear(
                         log.info(f"skip {k} because AUTO prefers a trainable CPU kernel")
                     continue
 
-            if pack:
-                if _supports_pack_api(cls):
-                    log.info(f"{'Packing ' if pack else ''}Kernel: Auto-selection: adding candidate `{cls.__name__}`")
-                    validated_qlinears.append(cls)
-                    if not multi_select:
-                        log.info(f"Kernel: selected -> `{cls.__name__}`.")
-                        return cls
-            else:
+            if not pack or _supports_pack_api(cls):
                 log.info(f"{'Packing ' if pack else ''}Kernel: Auto-selection: adding candidate `{cls.__name__}`")
                 validated_qlinears.append(cls)
                 if not multi_select:
@@ -2540,19 +2467,7 @@ def select_quant_linear(
                 else None
             )
             if portable is not None:
-                portable_ok, portable_err = validate_candidate(portable,
-                    bits=bits,
-                    group_size=group_size,
-                    desc_act=desc_act,
-                    sym=sym,
-                    pack_dtype=pack_dtype,
-                    dtype=dtype,
-                    dynamic=dynamic,
-                    trainable=trainable,
-                    adapter=adapter,
-                    in_features=in_features,
-                    out_features=out_features,
-                )
+                portable_ok, portable_err = validate_candidate(portable, **contract)
                 if portable_ok:
                     log.info(
                         f"Kernel: AUTO has no kernel for `{format}` on `{sorted(f.value for f in selector_families)}`; "
@@ -2571,10 +2486,7 @@ def select_quant_linear(
     # Handle the case where backend is not AUTO.
     qlinear = get_kernel_for_backend(backend, quant_method, format)
 
-    supports_sharded_load = getattr(
-        qlinear, "SUPPORTS_SHARDED_LOAD", getattr(qlinear, "SUPPORTS_SHARDS", True)
-    )
-    if is_sharded and not supports_sharded_load:
+    if is_sharded and not supports_sharded_load(qlinear):
         raise ValueError(f"Selected backend `{backend}` with kernel `{qlinear.__name__}` does not support sharded checkpoints.")
 
     # AWQ resolves the pack kernel per module
@@ -2593,19 +2505,7 @@ def select_quant_linear(
     ):
         gate_dynamic = None
 
-    validate, err = validate_candidate(qlinear,
-        bits=bits,
-        group_size=group_size,
-        desc_act=desc_act,
-        sym=sym,
-        pack_dtype=pack_dtype,
-        dtype=dtype,
-        dynamic=gate_dynamic,
-        trainable=trainable,
-        adapter=adapter,
-        in_features=in_features,
-        out_features=out_features,
-    )
+    validate, err = validate_candidate(qlinear, **{**contract, "dynamic": gate_dynamic})
 
     log.info(f"{'Packing ' if pack else ''}Kernel: selected: `{qlinear.__name__}`")
     if not validate:

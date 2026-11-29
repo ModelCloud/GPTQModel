@@ -276,6 +276,25 @@ state. The disk file itself is never rewritten.
 
 ## 7. Per-layer shape and kernel validation
 
+Both public selectors only normalize their own arguments and then share one
+body, `_hf_select` (`gptqmodel/utils/importer.py`). Each keeps its argument
+errors and their order; everything after normalization is the same code.
+
+```mermaid
+flowchart TD
+    V1["hf_select_quant_linear"] --> N1["GPTQ only, FORMAT(checkpoint_format.lower())<br/>pack_dtype int32, no dtype, meta pack_dtype ignored"]
+    V2["hf_select_quant_linear_v2"] --> N2["method and format enums, dtype, meta pack_dtype<br/>GEMV_FAST and llm-awq int16, zero_point sets sym"]
+    N1 --> S["_hf_select"]
+    N2 --> S
+    S --> D["no dtype: _hf_default_activation_dtype"]
+    D --> P["_hf_pack_backend"]
+    P --> Q["select_quant_linear"]
+    Q --> W["_shape_safe_gptq_selection<br/>GPTQ legacy qzeros wrapper"]
+    N1 -.->|"bad format"| E["ValueError"]
+    N2 -.->|"bad method, format or dtype"| E
+    style E fill:#f8d7da,stroke:#b02a37
+```
+
 `hf_select_quant_linear{,_v2}` return one kernel class for every replaced
 layer, so a kernel whose constructor rejects some widths can only be chosen
 safely when the caller passes the width it is about to build. The bridge
