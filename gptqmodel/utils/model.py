@@ -93,6 +93,7 @@ from .model_dequant import (
     _correct_gptq_v1_qzeros,
     _correct_legacy_int3_qzeros,
     _revert_gptq_v1_qzeros_correction,
+    pack_cols,
 )
 from .p2p import safe_module_to, safe_move_to
 from .packing import (
@@ -2572,21 +2573,45 @@ def _materialize_hf_sym_qzeros(model) -> None:
         # ``gptq_p`` layout is always logical. Regenerate the words in the
         # layout this kernel will actually read.
         runtime_format = module._load_target_qzeros_format()
-        word = qzeros_symmetric_word(
-            module.bits,
-            module.pack_dtype_bits,
-            stored=runtime_format == 1,
-        )
-        signed_word = qzeros_word_for_dtype(word, qweight.dtype)
-        module.register_buffer(
-            "qzeros",
-            torch.full(
+        if module.bits == 3:
+            # INT3 packs 32 lanes into three words (10-1-10-1-10), so there is
+            # no single constant word to fill. Pack the constant symmetric
+            # zero point with the same layout the kernel decodes.
+            zero = 1 << (module.bits - 1)
+            if runtime_format == 1:
+                zero -= 1
+            zeros = torch.full(
+                (qzeros.shape[0], module.out_features),
+                zero,
+                dtype=torch.int32,
+                device=qweight.device,
+            )
+            materialized = pack_cols(
+                zeros,
+                module.bits,
+                pack_dtype=qweight.dtype,
+                planar=bool(getattr(module, "planar", False)),
+            )
+            if tuple(materialized.shape) != tuple(qzeros.shape):
+                raise ValueError(
+                    f"{type(module).__name__}: cannot materialize 3-bit symmetric "
+                    f"qzeros of shape {tuple(qzeros.shape)} for out_features="
+                    f"{module.out_features}."
+                )
+        else:
+            word = qzeros_symmetric_word(
+                module.bits,
+                module.pack_dtype_bits,
+                stored=runtime_format == 1,
+            )
+            signed_word = qzeros_word_for_dtype(word, qweight.dtype)
+            materialized = torch.full(
                 tuple(qzeros.shape),
                 signed_word,
                 dtype=qweight.dtype,
                 device=qweight.device,
-            ),
-        )
+            )
+        module.register_buffer("qzeros", materialized)
         module.qzero_format(format=runtime_format)
         module._HF_DEFER_SYM_QZEROS = False
 
