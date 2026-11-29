@@ -138,6 +138,67 @@ def test_ebss_greedy_width_one_runs():
     assert len(sentences[0]) == 3
 
 
+def _record_forward_input_shapes(model):
+    shapes = []
+
+    def hook(_module, args, kwargs):
+        input_ids = kwargs.get("input_ids")
+        if input_ids is None and args:
+            input_ids = args[0]
+        shapes.append(tuple(input_ids.shape))
+
+    handle = model.register_forward_pre_hook(hook, with_kwargs=True)
+    return shapes, handle
+
+
+@pytest.mark.parametrize(
+    ("num_sentences", "seq_len", "width"),
+    [(2, 4, 2), (1, 3, 4)],
+    ids=["width-2", "width-4"],
+)
+def test_ebss_batches_beam_candidates_per_step(num_sentences, seq_len, width):
+    model = _tiny_model()
+    shapes, handle = _record_forward_input_shapes(model)
+    try:
+        sentences = generate_ebss_calibration(
+            model,
+            EBSSConfig(
+                num_sentences=num_sentences,
+                seq_len=seq_len,
+                width=width,
+                seed=7,
+            ),
+        )
+    finally:
+        handle.remove()
+
+    assert len(sentences) == num_sentences
+    # One seeded first-token forward per sentence, then one batched forward
+    # per step carrying every retained beam instead of one forward per beam.
+    expected = []
+    for _ in range(num_sentences):
+        expected.append((1, 1))
+        expected.extend([(width, 1)] * (seq_len - 1))
+    assert shapes == expected
+
+
+def test_ebss_batched_search_matches_sequential_path(monkeypatch):
+    model = _tiny_model()
+    config = EBSSConfig(num_sentences=2, seq_len=4, width=2, seed=7)
+    batched = generate_ebss_calibration(model, config)
+
+    # Force the per-candidate fallback used by cache types that cannot select
+    # rows on their batch axis, then require the same selected sequences.
+    if hasattr(ebss_module, "_cache_supports_batch_select"):
+        monkeypatch.setattr(
+            ebss_module, "_cache_supports_batch_select", lambda _cache: False
+        )
+    sequential = generate_ebss_calibration(model, config)
+
+    assert batched == sequential
+    assert batched == [[47, 47, 47, 62], [4, 38, 31, 29]]
+
+
 class _FixedRouter(torch.nn.Module):
     num_experts = 2
     top_k = 1
@@ -192,6 +253,23 @@ def test_observer_counts_only_dispatched_qwen_experts(token_ids):
         usage = observer.end_forward()
     assert len(usage) == 1
     torch.testing.assert_close(next(iter(usage.values())), expected)
+
+
+def test_observer_split_attributes_counts_per_batch_row():
+    model = _tiny_model()
+    tokens = torch.tensor([[1], [2]])
+    with torch.inference_mode(), _RoutingObserver(model) as observer:
+        output = model(input_ids=tokens, output_router_logits=True)
+        indices = torch.softmax(output.router_logits[0], -1).topk(2, dim=-1).indices
+        expected = torch.stack(
+            [
+                torch.bincount(row.flatten(), minlength=4)
+                for row in indices
+            ]
+        )
+        split = observer.end_forward_split()
+    assert len(split) == 1
+    torch.testing.assert_close(next(iter(split.values())), expected)
 
 
 def test_sibling_routers_have_independent_balance_terms():
