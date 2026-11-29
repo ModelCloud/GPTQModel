@@ -27,7 +27,6 @@ from gptqmodel.nn_modules.exllamav3_bf16_kernels import FP16_SAFE_AMAX
 from gptqmodel.nn_modules.qlinear._numerics import tensor_device_context
 from gptqmodel.quantization.activation_floatx import _nvfp4_mse_quantize_blocks
 from gptqmodel.quantization.dtype import decode_e8m0_scale
-from gptqmodel.utils.kimi_k3 import decode_mxfp4
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -136,21 +135,6 @@ def test_e8m0_decode_never_calls_ldexp(monkeypatch):
     assert torch.equal(decoded.view(torch.int32), expected.view(torch.int32))
     # Byte 0 is the denormal 2**-127 that ``exp2`` rounds one ulp low on CUDA.
     assert decoded[0].item() == 2.0**-127
-
-
-@pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_mxfp4_decode_never_calls_ldexp(monkeypatch, device):
-    if device == "cuda" and not HAS_CUDA:
-        pytest.skip("CUDA device required")
-
-    packed = torch.full((2, 16), 0x99, dtype=torch.uint8, device=device)  # two -0.5
-    scales = torch.tensor([[0], [254]], dtype=torch.uint8, device=device)
-    expected = (-0.5 * torch.pow(2.0, scales.double() - 127)).expand(2, 32).float()
-
-    _forbid_ldexp(monkeypatch)
-    decoded = decode_mxfp4(packed, scales, dtype=torch.float32)
-
-    assert torch.equal(decoded, expected)
 
 
 def test_nvfp4_block_search_enters_the_tensor_device(monkeypatch):

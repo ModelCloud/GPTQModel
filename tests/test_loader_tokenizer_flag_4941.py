@@ -75,13 +75,11 @@ def _dummy_qmodel(*, declare_flag: bool | None):
 
     class _DummyQModel:
         loader = _FakeInnerLoader
-        require_dtype = None
         loader_requires_dtype = False
         require_fast_init = False
         require_trust_remote_code = False
         require_pkgs = []
         supports_desc_act = [True, False]
-        support_offload_to_disk = True
         config_class = None
 
         @staticmethod

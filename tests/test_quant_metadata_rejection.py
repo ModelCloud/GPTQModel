@@ -137,3 +137,45 @@ def test_modelopt_runtime_reports_the_kv_cache_kind():
     assert found is not None
     assert found.kind == "kv_cache"
     assert found.num_bits == 8
+
+
+# Checkpoint method names that route ``GPTQModel.load`` to the quantized loader.
+# Spelled out independently of ``auto._LOADABLE_QUANT_METHODS``.
+_LOADABLE_METHOD_NAMES = (
+    "gptq", "admmq", "gguf", "fp8", "bitsandbytes", "awq", "paro", "qqq",
+    "vptq", "macaq", "nf12", "cptc", "exl3", "tt-blockfloat",
+)
+
+
+@pytest.mark.parametrize("name", _LOADABLE_METHOD_NAMES)
+@pytest.mark.parametrize("key", ["quant_format", "method", "quant_method"])
+def test_every_loadable_method_routes_from_each_metadata_key(key, name):
+    assert _is_supported_quantization_config(_config({key: name})) is True
+    assert _is_supported_quantization_config(_config({key: name.upper()})) is True
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        # A present ``method`` key shadows ``quant_method``, even when unsupported.
+        ({"method": "rtn", "quant_method": "gptq"}, False),
+        ({"method": None, "quant_method": "gptq"}, False),
+        ({"quant_method": "gptq"}, True),
+        # ``quant_format`` and ``method`` are each sufficient on their own.
+        ({"quant_format": "awq", "method": "rtn"}, True),
+        ({"quant_format": "junk", "method": "awq"}, True),
+        ({"quant_format": "junk", "quant_method": "awq"}, True),
+        ({"quant_format": "junk", "method": "rtn", "quant_method": "awq"}, False),
+        # Non-string values never match.
+        ({"quant_format": 4, "method": ["gptq"]}, False),
+        ({"quant_method": "modelopt"}, False),
+        ({}, False),
+    ],
+)
+def test_loadable_method_key_precedence(payload, expected):
+    assert _is_supported_quantization_config(_config(payload)) is expected
+
+
+def test_non_dict_quantization_config_is_not_loadable():
+    assert _is_supported_quantization_config(_config(None)) is False
+    assert _is_supported_quantization_config(types.SimpleNamespace()) is False
