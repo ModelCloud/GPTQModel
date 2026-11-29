@@ -8,10 +8,13 @@ class to the route those checks gave it.
 """
 
 import inspect
+import threading
 
 import pytest
+import torch
 
-from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+from gptqmodel.nn_modules.qlinear import AWQuantLinear, BaseQuantLinear
+from gptqmodel.nn_modules.qlinear.allspark_awq import AllSparkAwqLinear
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
 from gptqmodel.nn_modules.qlinear.exllamav2_awq import AwqExllamaV2Linear
 from gptqmodel.nn_modules.qlinear.gemm_awq_triton import AwqGEMMTritonLinear
@@ -22,7 +25,8 @@ from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils.backend import BACKEND
-from gptqmodel.utils.importer import iter_quant_linear_kernels
+from gptqmodel.utils.importer import _supports_pack_api, iter_quant_linear_kernels
+from gptqmodel.utils.model import pack_module
 
 
 def _package_kernels():
@@ -51,7 +55,9 @@ def test_pack_args_keep_the_quant_type_routing(cls):
     quant_type = cls.QUANT_TYPE
     if quant_type == "qqq":
         expected = ("scales", "s_extra")
-    elif quant_type.startswith("awq_") or quant_type == "llm-awq":
+    elif quant_type.startswith("awq_") or quant_type == "llm-awq" or cls is AllSparkAwqLinear:
+        # AllSpark's QUANT_TYPE is "allspark", so the string test sent it to
+        # `pack_original`, which it lacks; it packs through its AWQ `pack()`.
         expected = AWQ_PACK_ARGS
     else:
         expected = ()
@@ -62,6 +68,59 @@ def test_pack_args_keep_the_quant_type_routing(cls):
         params = inspect.signature(cls.pack).parameters
         takes_kwargs = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
         assert takes_kwargs or set(expected) <= set(params), (cls, list(params))
+
+
+@pytest.mark.parametrize(
+    "cls",
+    [cls for cls in QUANT_TYPE_KERNELS if issubclass(cls, AWQuantLinear) and _supports_pack_api(cls)],
+    ids=lambda cls: cls.__qualname__,
+)
+def test_packable_awq_kernels_pack_through_their_own_pack(cls):
+    # `AWQuantLinear` has no pack_original/pack_block/pack_gpu, so an empty
+    # PACK_ARGS sends a packable AWQ kernel to a packer it does not have.
+    assert cls.PACK_ARGS == AWQ_PACK_ARGS
+    assert not hasattr(cls, "pack_original")
+
+
+@torch.inference_mode()
+def test_pack_module_packs_allspark_awq_like_the_torch_awq_kernel(monkeypatch):
+    """`quantize(backend=BACKEND.ALLSPARK)` raised AttributeError: pack_original."""
+    # Packing is CPU tensor math; only the kernel's forward needs an Ampere+ GPU.
+    monkeypatch.setattr(AllSparkAwqLinear, "validate", classmethod(lambda cls, **_kw: (True, None)))
+    torch.manual_seed(0)
+    in_features, out_features = 128, 64
+    linear = torch.nn.Linear(in_features, out_features, bias=True).half()
+    # RTN/AWQ hand pack_module per-channel (out, groups) scales and zero codes.
+    weight = linear.weight.float()
+    w_min = weight.amin(dim=1, keepdim=True).clamp(max=0)
+    w_max = weight.amax(dim=1, keepdim=True).clamp(min=0)
+    scales = ((w_max - w_min) / 255).half()
+    zeros = torch.round(-w_min / scales.float()).clamp(0, 255).half()
+
+    packed = {}
+    for kernel in (AllSparkAwqLinear, AwqTorchLinear):
+        module = kernel(
+            bits=8, group_size=-1, sym=False, desc_act=False,
+            in_features=in_features, out_features=out_features, bias=True,
+            dtype=torch.float16, register_buffers=True,
+        )
+        label = pack_module(
+            name="proj",
+            qModules={"proj": module},
+            q_scales=scales.clone(),
+            q_zeros=zeros.clone(),
+            q_g_idx=None,
+            layers={"proj": linear},
+            quant_linear_cls=kernel,
+            lock=threading.Lock(),
+        )
+        assert label == "module.pack"
+        packed[kernel] = module
+
+    allspark, reference = packed[AllSparkAwqLinear], packed[AwqTorchLinear]
+    # Byte-compatible AWQ GEMM checkpoint tensors: `pack()` uses the shared packer.
+    for buffer in ("qweight", "qzeros", "scales", "bias"):
+        assert torch.equal(getattr(allspark, buffer), getattr(reference, buffer)), buffer
 
 
 def test_post_init_routes_are_declared_by_exllamav2_and_marlin():
