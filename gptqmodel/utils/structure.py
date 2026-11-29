@@ -897,6 +897,12 @@ class _LazyWeightConverter:
     def operation_names(self) -> tuple[str, ...]:
         return tuple(type(operation).__name__ for operation in self.operations)
 
+    @property
+    def is_ernie_text_vision_experts(self) -> bool:
+        # This ERNIE op is many-to-many; it needs expert-index math instead of a
+        # direct string rewrite.
+        return "ErnieFuseAndSplitTextVisionExperts" in self.operation_names
+
     def iter_direct_renamings(self) -> Iterable[_LazyWeightRenaming]:
         if not self.operations:
             return
@@ -1287,13 +1293,15 @@ class LazyTurtle:
         hf_conversion_map_reversed: Optional[Any] = None,
         target_model: Optional[nn.Module] = None,
         offload_path: Optional[str] = None,
+        checkpoint_aliases: Tuple[Tuple[str, str], ...] = (),
+        zero_pad_row_suffixes: Tuple[str, ...] = (),
     ) -> None:
         self.config = copy.deepcopy(config)
-        # Some tests and lightweight loaders pass a minimal config object.
-        # Keep the target model's type available for model-specific aliases.
-        self._model_type = getattr(self.config, "model_type", None)
-        if self._model_type is None:
-            self._model_type = getattr(getattr(target_model, "config", None), "model_type", None)
+        # Definition-declared (`BaseQModel.lazy_checkpoint_aliases`) regex rewrites
+        # tried on every runtime->checkpoint candidate, and tensor-name suffixes
+        # whose shorter checkpoint tables are zero-padded to the shell's rows.
+        self._checkpoint_aliases = tuple((re.compile(pattern), repl) for pattern, repl in checkpoint_aliases)
+        self._zero_pad_row_suffixes = tuple(zero_pad_row_suffixes)
         self._model_init_kwargs = dict(model_init_kwargs or {})
         # Pickle-checkpoint conversions belong under the configured offload root,
         # not the system TMPDIR.  `_resolve_checkpoint_source` runs before the
@@ -1596,6 +1604,8 @@ class LazyTurtle:
         hf_conversion_map_reversed: Optional[Any] = None,
         target_model: Optional[nn.Module] = None,
         offload_path: Optional[str] = None,
+        checkpoint_aliases: Tuple[Tuple[str, str], ...] = (),
+        zero_pad_row_suffixes: Tuple[str, ...] = (),
     ) -> Optional["LazyTurtle"]:
         if not model_local_path or not os.path.isdir(model_local_path):
             return None
@@ -1609,6 +1619,8 @@ class LazyTurtle:
                 hf_conversion_map_reversed=hf_conversion_map_reversed,
                 target_model=target_model,
                 offload_path=offload_path,
+                checkpoint_aliases=checkpoint_aliases,
+                zero_pad_row_suffixes=zero_pad_row_suffixes,
             )
         except Exception as exc:
             # Every caller treats `None` as a hard failure ("can't open model
@@ -2999,65 +3011,12 @@ class LazyTurtle:
             apply_chain(candidate, forward_chain)
             apply_chain(candidate, reverse_chain)
 
-        # Some Qwen4 text checkpoints store PLE tensors at the model root even
-        # though the runtime module lives inside its decoder layer.
+        # Definition-declared rewrites (e.g. Qwen4 root PLE tables, the composed
+        # DeepSeek-V4 indexer projection) that the conversion map cannot express.
         for candidate in tuple(candidates):
-            root_alias = self._qwen4_exp_root_checkpoint_alias(candidate)
-            if root_alias is not None:
-                add(root_alias)
-
-        # DeepSeek-V4 has two overlapping conversion rules for the indexer:
-        # the generic rule swaps `indexer.compressor` with
-        # `compressor.indexer`, while the leaf rule renames `wq_b` to
-        # `q_b_proj`.  Applying either rule independently (or in either
-        # declared order) misses the checkpoint spelling used by the model:
-        # `indexer.compressor.wq_b`.  Add the composed form explicitly so
-        # lazy lookup follows the same model-specific compatibility aliases
-        # as the eager Transformers loader.
-        for candidate in tuple(candidates):
-            deepseek_v4_alias = self._deepseek_v4_compressor_indexer_alias(candidate)
-            if deepseek_v4_alias is not None:
-                add(deepseek_v4_alias)
+            for pattern, repl in self._checkpoint_aliases:
+                add(pattern.sub(repl, candidate, count=1))
         return candidates
-
-    def _deepseek_v4_compressor_indexer_alias(self, name: str) -> Optional[str]:
-        """Map the nested DeepSeek-V4 indexer projection to its checkpoint key."""
-
-        if self._model_type != "deepseek_v4":
-            return None
-
-        marker = ".compressor.indexer.q_b_proj."
-        if marker not in name:
-            return None
-        return name.replace(marker, ".indexer.compressor.wq_b.", 1)
-
-    def _qwen4_exp_root_checkpoint_alias(self, name: str) -> Optional[str]:
-        """Map a layer-local Qwen4 PLE tensor to its root checkpoint key."""
-
-        if getattr(self.config, "model_type", None) not in {"qwen4_exp", "qwen4_exp_text"}:
-            return None
-
-        parts = name.split(".")
-        for index, part in enumerate(parts[:-3]):
-            if (
-                part != "layers"
-                or index + 4 >= len(parts)
-                or not parts[index + 1].isdigit()
-                or parts[index + 2 : index + 4] != ["ple", "ple_embedding"]
-            ):
-                continue
-
-            suffix = parts[index + 4 :]
-            if suffix and suffix[0] == "ngram_embedding":
-                # N-gram shards use model.ngram_embedding.* at checkpoint root.
-                root_name = "ngram_embedding"
-                suffix = suffix[1:]
-            else:
-                # PLE buffers use model.ple_embedding.* at checkpoint root.
-                root_name = "ple_embedding"
-            return ".".join(parts[:index] + [root_name] + suffix)
-
-        return None
 
     def _converter_direct_alias_candidates(self, name: str) -> list[str]:
         if not name:
@@ -3065,9 +3024,7 @@ class LazyTurtle:
 
         candidates: list[str] = []
         for converter in self._runtime_to_checkpoint_converters:
-            # This ERNIE op is many-to-many; it needs expert-index math instead
-            # of a direct string rewrite.
-            if "ErnieFuseAndSplitTextVisionExperts" in converter.operation_names:
+            if converter.is_ernie_text_vision_experts:
                 continue
             for renaming in converter.iter_direct_renamings():
                 renamed, _ = renaming.rename_source_key(name)
@@ -3088,36 +3045,7 @@ class LazyTurtle:
                         candidates.append(aliased)
         return candidates
 
-    def _is_qwen4_exp_ngram_embedding(self, module_path: str, rel_name: str) -> bool:
-        """Return whether this is the Qwen4 PLE n-gram embedding table."""
-
-        config = self.config
-        model_type = getattr(config, "model_type", None)
-        if model_type not in {"qwen4_exp", "qwen4_exp_text"}:
-            return False
-        return self._join_tensor_name(module_path, rel_name).endswith(
-            ".ple.ple_embedding.ngram_embedding.weight"
-        )
-
-    def _can_zero_pad_qwen4_exp_ngram_embedding(
-        self,
-        module_path: str,
-        rel_name: str,
-        source_shape: tuple[int, ...],
-        target_shape: tuple[int, ...],
-        concat_dim: int,
-    ) -> bool:
-        """Allow a shorter Qwen4 checkpoint table to keep the shell shape."""
-
-        return (
-            concat_dim == 0
-            and self._is_qwen4_exp_ngram_embedding(module_path, rel_name)
-            and len(source_shape) == len(target_shape)
-            and source_shape[1:] == target_shape[1:]
-            and source_shape[0] < target_shape[0]
-        )
-
-    def _append_qwen4_exp_ngram_padding(
+    def _append_zero_pad_rows(
         self,
         *,
         module_path: str,
@@ -3125,15 +3053,16 @@ class LazyTurtle:
         parts: list[torch.Tensor],
         target_shape: Optional[tuple[int, ...]],
         concat_dim: int,
-    ) -> bool:
-        """Pad rows unused by checkpoints with fixed per-head vocab sizes.
+    ) -> None:
+        """Zero-fill the rows a shorter checkpoint table lacks (`lazy_zero_pad_row_suffixes`).
 
-        Current Transformers derives prime-sized heads, which can make its
-        embedding shell slightly larger than an older fixed-size checkpoint.
+        Qwen4 n-gram tables: current Transformers derives prime-sized heads, which
+        can make its embedding shell slightly larger than an older fixed-size
+        checkpoint.
         """
 
         if not parts or target_shape is None or concat_dim >= parts[0].ndim:
-            return False
+            return
 
         source_shape = list(parts[0].shape)
         for part in parts[1:]:
@@ -3142,22 +3071,16 @@ class LazyTurtle:
                 for axis, (left, right) in enumerate(zip(source_shape, part.shape))
                 if axis != concat_dim
             ):
-                return False
+                return
             source_shape[concat_dim] += part.shape[concat_dim]
-        source_shape = tuple(source_shape)
-        if not self._can_zero_pad_qwen4_exp_ngram_embedding(
-            module_path,
-            rel_name,
-            source_shape,
-            target_shape,
-            concat_dim,
+        if (
+            concat_dim == 0
+            and self._join_tensor_name(module_path, rel_name).endswith(self._zero_pad_row_suffixes)
+            and len(source_shape) == len(target_shape)
+            and source_shape[1:] == list(target_shape[1:])
+            and source_shape[0] < target_shape[0]
         ):
-            return False
-
-        padding_shape = list(target_shape)
-        padding_shape[0] -= source_shape[0]
-        parts.append(parts[0].new_zeros(padding_shape))
-        return True
+            parts.append(parts[0].new_zeros((target_shape[0] - source_shape[0], *target_shape[1:])))
 
     @staticmethod
     def _fused_checkpoint_requests(
@@ -3320,7 +3243,7 @@ class LazyTurtle:
     ) -> tuple[Optional[str], Optional[int], Optional[int], Optional[int]]:
         combined_name = self._join_tensor_name(module_path, rel_name)
         for converter in self._runtime_to_checkpoint_converters:
-            if "ErnieFuseAndSplitTextVisionExperts" not in converter.operation_names:
+            if not converter.is_ernie_text_vision_experts:
                 continue
 
             target_count = len(converter.source_patterns)
@@ -3410,7 +3333,7 @@ class LazyTurtle:
                 runtime_candidates.append(fused_candidate)
 
         for converter in self._runtime_to_checkpoint_converters:
-            if "ErnieFuseAndSplitTextVisionExperts" in converter.operation_names:
+            if converter.is_ernie_text_vision_experts:
                 continue
 
             for source_index, runtime_pattern in enumerate(converter.source_patterns):
@@ -4184,7 +4107,6 @@ class LazyTurtle:
         rel_name: str,
         target_shape: Optional[tuple[int, ...]],
         target_dtype: Optional[torch.dtype],
-        pad_qwen4_exp_ngram: bool = True,
     ) -> torch.Tensor:
         """Read, decode and assemble every checkpoint part of one concatenated target tensor."""
 
@@ -4207,8 +4129,8 @@ class LazyTurtle:
                 ))
 
         assembly_concat_dim = self._assembly_concat_dim(concat_dim)
-        if pad_qwen4_exp_ngram and assembly_concat_dim is not None:
-            self._append_qwen4_exp_ngram_padding(
+        if assembly_concat_dim is not None:
+            self._append_zero_pad_rows(
                 module_path=module_path,
                 rel_name=rel_name,
                 parts=parts,
@@ -4662,9 +4584,6 @@ class LazyTurtle:
                             rel_name=name,
                             target_shape=target_shape,
                             target_dtype=shell_tensor.dtype,
-                            # Direct-meta buffers are not zero-padded; the Qwen4 n-gram
-                            # table that pads is a param.
-                            pad_qwen4_exp_ngram=(kind == "param"),
                         )
                         cache_key = (",".join(full_names), None, None, concat_dim, shell_tensor.dtype)
                     else:

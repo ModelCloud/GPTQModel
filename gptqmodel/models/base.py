@@ -1879,6 +1879,14 @@ class BaseQModel(nn.Module):
     # Multimodal wrappers can reuse the checkpoint rules of their text model.
     hf_conversion_model_type_alias: Optional[str] = None
 
+    # Extra runtime->checkpoint key rewrites `(regex, replacement)` LazyTurtle
+    # tries on every candidate name, for layouts the conversion map cannot express.
+    lazy_checkpoint_aliases: Tuple[Tuple[str, str], ...] = ()
+
+    # Tensor-name suffixes whose checkpoint table may have fewer rows than the
+    # shell's; LazyTurtle zero-fills the missing rows.
+    lazy_zero_pad_row_suffixes: Tuple[str, ...] = ()
+
     def __init__(
         self,
         model: PreTrainedModel,
