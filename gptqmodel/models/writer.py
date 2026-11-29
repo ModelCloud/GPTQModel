@@ -2297,6 +2297,30 @@ def ModelWriter(cls):
             log.warn("Module replacement save: no safetensors index found in `%s`; updated shards only.", save_dir)
 
         serialized_config = copy.deepcopy(self.quantize_config)
+        # A module-replacement save can pack an endpoint the source checkpoint
+        # declared dense. `requantize(embed_quant_mode=OUTPUT/BOTH)` replaces
+        # `lm_head` with a quantized module but leaves the source `lm_head`
+        # flag untouched, so the saved checkpoint used to claim a dense head
+        # while shipping `lm_head.qweight` (#6244). Derive the flag from the
+        # module that is actually serialized: vLLM keys its `ParallelLMHead`
+        # method off it, and `hf_compat_warnings` below keys the HF hazard off
+        # the same flag.
+        get_output_embeddings = getattr(self, "get_output_embeddings", None)
+        output_head = get_output_embeddings() if callable(get_output_embeddings) else None
+        if isinstance(output_head, BaseQuantLinear):
+            serialized_config.lm_head = True
+        quant_method = getattr(
+            serialized_config,
+            "method",
+            getattr(serialized_config, "quant_method", None),
+        )
+        runtime_format = resolve_quant_format(serialized_config.format, quant_method)
+        for compat_warning in hf_compat_warnings(
+            serialized_config,
+            runtime_format,
+            model=getattr(self, "model", None),
+        ):
+            log.warn(f"Model: {compat_warning}")
         serialized_config.save_pretrained(save_dir)
         quant_config_path = os.path.join(save_dir, "quantize_config.json")
         with open(quant_config_path, "r", encoding="utf-8") as handle:
