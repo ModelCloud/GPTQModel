@@ -24,8 +24,8 @@ to extend, see the audits from [Nov 17](references/2026-11-17-regressions.md),
 [Nov 20](references/2026-11-20-regressions.md), [Nov 21](references/2026-11-21-regressions.md),
 [Nov 23](references/2026-11-23-regressions.md), [Nov 24](references/2026-11-24-regressions.md),
 [Nov 25](references/2026-11-25-regressions.md), [Nov 26](references/2026-11-26-regressions.md),
-[Nov 27](references/2026-11-27-regressions.md) and
-[Nov 28](references/2026-11-28-regressions.md).
+[Nov 27](references/2026-11-27-regressions.md), [Nov 28](references/2026-11-28-regressions.md)
+and [Nov 29](references/2026-11-29-regressions.md).
 
 ## 1. Write the invariant before the patch
 
@@ -95,6 +95,14 @@ For changed serialization/load/offload paths, exercise the applicable sequence:
 `pack -> forward -> save -> load -> forward -> re-save -> reload -> forward`.
 Also test direct `state_dict()` copies into **fresh and already initialized**
 modules, `load_state_dict(assign=False/True)`, and offload/restore where used.
+
+For quantization resume, capture a module **after packing** has changed a
+constructor default. Vary one property independently (scale width, bias width
+or populated escape-table length). Restore into a fresh target and materialize
+through the offload hook. Compare every persistent key, shape, dtype and value
+with the pre-capture module. Pair the default-layout case with a bundle whose
+one changed field contradicts the saved metadata and assert rejection before
+module replacement. See the [CPU AWQ example](references/2026-11-29-regressions.md#packed-checkpoint-resume).
 
 When a packer is split or its decorators move, run each affected public
 `pack_impl` inside an outer `torch.inference_mode()`. Construct the destination
@@ -226,6 +234,11 @@ the test calls `gc.collect()` or clears caches. Disable automatic cyclic GC for
 this probe and restore its prior state in `finally`. Installing a wrapper
 alone cannot expose [trace-owned references](../../../tests/test_optimize_dynamo_release_5020.py).
 
+For disposable forward replicas, use a converted expert with an instance-bound
+method. Prove the copy owns that binding, drain the workers, and check its weak
+reference before cyclic GC on both success and worker error. Verify the source
+still owns its bound method and can forward after cleanup.
+
 For shared writable scratch, two live streams must have exclusive storage or
 a proven lease lasting until asynchronous consumption completes. An allocation
 lock does not protect a buffer after the lock is released. Verify same-stream
@@ -285,7 +298,11 @@ plausible device map or correct logits alone can hide a copy on every call.
 
 For packer selection, vary supported global widths through the public quantize
 entry point and check the actual packed class. Pair shape-free backend selection
-with concrete per-layer validation. For replacement placement, give a packed
+with concrete per-layer validation. Carry an inference-only backend from a
+dense load into an AUTO quantize call, then repeat with that backend explicitly
+requested at quantize time. Assert the inherited choice permits a capable
+packer, the explicit unsupported choice raises before calibration, and a
+packable inherited choice survives. For replacement placement, give a packed
 module a CPU metadata buffer and accelerator payload, then inspect the payload
 after rehoming. Exercise resident dispatch hooks that own execution placement.
 
@@ -344,8 +361,10 @@ For bounded AWQ capture, route one expert through a plan match, a routed
 mismatch, then another match with a partial quota (e.g. local rows 0 and 2).
 With spare capacity, enumerate every expected row and its replay position.
 At capacity, check which sources survive across early and late batches.
-Exercise single-row quotas over enough multi-token batches to expose both
-all-first and all-centre selection. Test explicit sink exclusion separately
+Exercise both one-row and partial multi-row quotas across enough batches to
+observe a full sink-selection period. Assert which batches include position
+zero and its share of **retained rows**. Include empty and fully retained
+batches as controls. Test explicit sink exclusion separately
 with a sparse boolean mask and check the surviving rows.
 
 Follow [tokenizer ownership](../gptqmodel-tokenizer-normalization/SKILL.md) for
