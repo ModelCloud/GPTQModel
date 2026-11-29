@@ -23,7 +23,13 @@ import os
 from typing import Mapping, Optional
 
 import torch
-from accelerate.hooks import AlignDevicesHook, SequentialHook, add_hook_to_module
+from accelerate.hooks import (
+    AlignDevicesHook,
+    CpuOffload,
+    SequentialHook,
+    UserCpuOffloadHook,
+    add_hook_to_module,
+)
 from accelerate.utils import (
     OffloadedWeightsLoader,
     PrefixedDataset,
@@ -33,14 +39,19 @@ from accelerate.utils import (
     send_to_device,
     set_module_tensor_to_device,
 )
+from accelerate.utils.memory import clear_device_cache
 from accelerate.utils.modeling import get_non_persistent_buffers
 from torch import nn
+
+from ..nn_modules.qlinear._fused_train_state import QZEROS_FORMAT_BUFFER
 
 
 __all__ = [
     "GPTQModelAlignDevicesHook",
+    "GPTQModelCpuOffload",
     "adopt_align_device_hooks",
     "attach_align_device_hook",
+    "cpu_offload_with_hook",
     "disk_offload",
 ]
 
@@ -65,6 +76,75 @@ def _normalize_device(device):
     if isinstance(device, int):
         return device
     return torch.device(device) if device is not None else None
+
+
+def _offload_device(module: nn.Module) -> torch.device:
+    """Return the device of the tensors a ``CpuOffload`` hook should move.
+
+    Accelerate's hook reads ``next(module.parameters())``. A packed quant module
+    owns only buffers, so a dense CPU-offloaded module that requantize replaces
+    has no parameter left for the hook to read (#6348). Prefer a parameter, then
+    the first checkpoint payload buffer. ``qzeros_format`` is a CPU-created
+    layout marker that may stay on CPU while the payload lives on the
+    accelerator, so it must not decide the placement (#6132).
+    """
+
+    for parameter in module.parameters():
+        return parameter.device
+    for name, buffer in module.named_buffers():
+        if name == QZEROS_FORMAT_BUFFER or name.endswith(f".{QZEROS_FORMAT_BUFFER}"):
+            continue
+        return buffer.device
+    return torch.device("cpu")
+
+
+class GPTQModelCpuOffload(CpuOffload):
+    """``CpuOffload`` that also drives packed (parameterless) modules.
+
+    A loaded checkpoint is dense when ``simple_dispatch_model`` attaches the
+    CPU-offload chain, but ``requantize(embed_quant_mode=OUTPUT)`` replaces the
+    offloaded ``lm_head`` with a packed module that owns buffers instead of
+    parameters. The stock hook raised ``StopIteration`` both when the
+    replacement ran and when the next hook looked at its ``prev_module_hook``.
+    The semantics are otherwise identical to Accelerate's hook.
+    """
+
+    @_compiler_disable
+    def pre_forward(self, module, *args, **kwargs):
+        if self.prev_module_hook is not None and isinstance(
+            self.prev_module_hook, UserCpuOffloadHook
+        ):
+            prev_module = self.prev_module_hook.model
+            prev_device = _offload_device(prev_module)
+
+            # Only offload the previous module if it is not already on CPU.
+            if prev_device != torch.device("cpu"):
+                self.prev_module_hook.offload()
+                clear_device_cache()
+
+        current_device = _offload_device(module)
+        if current_device == self.execution_device:
+            return args, kwargs
+
+        module.to(self.execution_device)
+        return send_to_device(args, self.execution_device), send_to_device(
+            kwargs, self.execution_device
+        )
+
+
+def cpu_offload_with_hook(
+    model: nn.Module,
+    execution_device=None,
+    prev_module_hook: Optional[UserCpuOffloadHook] = None,
+):
+    """``accelerate.cpu_offload_with_hook`` using :class:`GPTQModelCpuOffload`."""
+
+    hook = GPTQModelCpuOffload(
+        execution_device=execution_device,
+        prev_module_hook=prev_module_hook,
+    )
+    add_hook_to_module(model, hook, append=True)
+    return model, UserCpuOffloadHook(model, hook)
 
 
 class GPTQModelAlignDevicesHook(AlignDevicesHook):

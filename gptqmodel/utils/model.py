@@ -291,6 +291,108 @@ def recurse_setattr(module, name, value):
         name, rest = name.split(".", 1)
         recurse_setattr(getattr(module, name), rest, value)
 
+
+def _iter_cpu_offload_hooks(model: nn.Module):
+    """Yield every ``CpuOffload`` hook on ``model``, including nested ones."""
+
+    from accelerate.hooks import CpuOffload, SequentialHook
+
+    for module in model.modules():
+        pending = [module.__dict__.get("_hf_hook")]
+        while pending:
+            hook = pending.pop()
+            if hook is None:
+                continue
+            if isinstance(hook, SequentialHook):
+                pending.extend(hook.hooks)
+            elif isinstance(hook, CpuOffload):
+                yield hook
+
+
+def _cpu_offload_hook_of(module: nn.Module):
+    """Return the ``CpuOffload`` hook attached to ``module``, if any."""
+
+    from accelerate.hooks import CpuOffload, SequentialHook
+
+    pending = [module.__dict__.get("_hf_hook")]
+    while pending:
+        hook = pending.pop()
+        if hook is None:
+            continue
+        if isinstance(hook, SequentialHook):
+            pending.extend(hook.hooks)
+        elif isinstance(hook, CpuOffload):
+            return hook
+    return None
+
+
+def _adopt_cpu_offload_hooks(model: nn.Module) -> None:
+    """Upgrade stock ``CpuOffload`` hooks to the packed-module-safe variant."""
+
+    from accelerate.hooks import CpuOffload, SequentialHook
+
+    from .offload_hooks import GPTQModelCpuOffload
+
+    def adopt(hook):
+        if isinstance(hook, SequentialHook):
+            hook.hooks = type(hook.hooks)(adopt(inner) for inner in hook.hooks)
+            return hook
+        if type(hook) is CpuOffload:
+            hook.__class__ = GPTQModelCpuOffload
+        return hook
+
+    for module in model.modules():
+        hook = module.__dict__.get("_hf_hook")
+        if hook is not None:
+            adopt(hook)
+
+
+def _transfer_cpu_offload_hook(
+    model: nn.Module,
+    old_module: nn.Module,
+    new_module: nn.Module,
+) -> None:
+    """Move an offload hook from a replaced module to its replacement.
+
+    Requantize replaces an offloaded dense endpoint (``lm_head``) with a packed
+    module. The old hook's ``UserCpuOffloadHook`` kept the detached dense module
+    as ``prev_module_hook.model``, and the first offloaded decoder layer reads
+    that model's parameters before every forward, raising ``StopIteration``
+    (#6348). The replacement gets a fresh hook with the same execution device
+    and predecessor, and every chain link that pointed at the old module is
+    repointed at the replacement.
+    """
+
+    from accelerate.hooks import UserCpuOffloadHook, add_hook_to_module, remove_hook_from_module
+
+    from .offload_hooks import GPTQModelCpuOffload
+
+    old_hook = _cpu_offload_hook_of(old_module)
+    if old_hook is None:
+        return
+
+    execution_device = old_hook.execution_device
+    prev_module_hook = old_hook.prev_module_hook
+    # A packed replacement owns buffers instead of parameters. Every remaining
+    # hook that may read it through ``prev_module_hook`` needs the variant that
+    # can resolve a buffer-backed device.
+    _adopt_cpu_offload_hooks(model)
+    # Detach the old stack before publishing the replacement; the detached
+    # module must not keep a hook whose chain still points into the live model.
+    remove_hook_from_module(old_module)
+
+    new_hook = GPTQModelCpuOffload(
+        execution_device=execution_device,
+        prev_module_hook=prev_module_hook,
+    )
+    add_hook_to_module(new_module, new_hook)
+    new_user_hook = UserCpuOffloadHook(new_module, new_hook)
+    for hook in _iter_cpu_offload_hooks(model):
+        prev = hook.prev_module_hook
+        if isinstance(prev, UserCpuOffloadHook) and prev.model is old_module:
+            hook.prev_module_hook = new_user_hook
+
+
 def install_quant_module(
     module_root: nn.Module,
     name: str,
@@ -307,6 +409,9 @@ def install_quant_module(
     module or the untouched float one.
     """
 
+    current_module = get_module(module_root, name)
+    if current_module is not None and current_module is not quant_module:
+        _transfer_cpu_offload_hook(module_root, current_module, quant_module)
     recurse_setattr(module_root, name, quant_module)
     return quant_module
 
@@ -2094,7 +2199,7 @@ def _cpu_or_mps_placement(device) -> Optional[Tuple[str, int]]:
 def simple_dispatch_model(model, device_map):
     from accelerate.hooks import add_hook_to_module
 
-    from .offload_hooks import GPTQModelAlignDevicesHook
+    from .offload_hooks import GPTQModelAlignDevicesHook, cpu_offload_with_hook
 
     device_map = dict(device_map)
     single_root = "" in device_map and len(device_map) == 1
@@ -2163,7 +2268,9 @@ def simple_dispatch_model(model, device_map):
     prev_hook = None
     for idx, (n, d) in enumerate(cpu_offload_group):
         m = get_module_by_name_suffix(model, n)
-        _, prev_hook = accelerate.cpu_offload_with_hook(m, execution_device=main_device, prev_module_hook=prev_hook)
+        _, prev_hook = cpu_offload_with_hook(
+            m, execution_device=main_device, prev_module_hook=prev_hook
+        )
     # set first cpu offload module's prev_module_hook to the last cpu offload module's hook
     if len(cpu_offload_group) > 1:
         get_module_by_name_suffix(model, cpu_offload_group[0][0])._hf_hook.prev_module_hook = prev_hook
