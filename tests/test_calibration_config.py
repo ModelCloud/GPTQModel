@@ -12,6 +12,7 @@ attention-sink row policy and the EoRA adapter samples. `quantize()`,
 
 import dataclasses
 import inspect
+import json
 
 import pytest
 import torch
@@ -293,6 +294,27 @@ def test_quantize_end_to_end_with_sink_provenance(tiny_llama_dir, tmp_path):
     ids = torch.tensor([[4, 5, 6, 7]])
     with torch.inference_mode():
         assert torch.isfinite(reloaded.model(input_ids=ids).logits).all()
+
+
+def test_quantized_reload_records_checkpoint_name_or_path(tiny_llama_dir, tmp_path):
+    """A quantized load records the checkpoint it was loaded from (#6189).
+
+    Transformers 5 no longer writes ``_name_or_path`` into ``config.json``,
+    and ``from_config`` does not set it, so the reload used to expose an empty
+    ``config.name_or_path`` to ``serve()`` and downstream tooling.
+    """
+
+    model = GPTQModel.load(tiny_llama_dir, QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model.quantize(CalibrationConfig(dataset=_texts(), batch_size=4))
+    model.save(str(tmp_path))
+
+    # The regression only covers the missing-metadata branch if the saved
+    # config really has no name for Transformers to pick up.
+    assert not json.loads((tmp_path / "config.json").read_text()).get("_name_or_path")
+
+    reloaded = GPTQModel.load(str(tmp_path), device="cpu")
+    assert reloaded.config.name_or_path == str(tmp_path)
+    assert reloaded.model.name_or_path == str(tmp_path)
 
 
 def test_adapter_dataset_requires_a_lora_adapter(tiny_llama_dir):

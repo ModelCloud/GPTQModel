@@ -310,7 +310,11 @@ class OpenAiServer:
         self.app = FastAPI()
         self.model = model
         self.tokenizer = model.tokenizer
-        self.model_id_or_path = model.config.name_or_path
+        # A quantized load from an older checkpoint may carry an empty or stale
+        # ``_name_or_path``; the wrapper still knows the checkpoint it loaded.
+        self.model_id_or_path = str(
+            model.config.name_or_path or getattr(model, "model_local_path", "") or ""
+        )
         self.api_keys = _resolve_api_keys(api_key)
         self.api_tokens = _token_digests(self.api_keys)
         self.allowed_hosts_override = list(allowed_hosts) if allowed_hosts is not None else None

@@ -230,6 +230,22 @@ def test_chat_completion_uses_chat_schema(client):
     assert body["usage"]["total_tokens"] == body["usage"]["prompt_tokens"] + body["usage"]["completion_tokens"]
 
 
+def test_response_model_falls_back_to_the_local_checkpoint(tokenizer):
+    """An unnamed config must not make every response report ``"model": ""``."""
+
+    model = _StubModel(tokenizer)
+    model.config.name_or_path = ""
+    model.model_local_path = "/models/local-checkpoint"
+    server = OpenAiServer(model=model)
+    try:
+        response = _chat(TestClient(server.app))
+    finally:
+        server.shutdown()
+
+    assert response.status_code == 200, response.text
+    assert response.json()["model"] == "/models/local-checkpoint"
+
+
 def test_stop_parameter_stops_generation_instead_of_failing(tokenizer):
     # Real Transformers generation: this is the regression for `stop_strings`
     # without a tokenizer, so the stub must not stand in for the backend here.
