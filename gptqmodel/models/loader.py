@@ -92,6 +92,7 @@ from ..utils.hf import (
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
     INTERNAL_HF_GGUF_FILE_KWARG,
     CheckpointSelection,
+    align_generation_config_pad_token,
     assert_loaded_model_state,
     get_config_selection_kwargs,
     get_hf_config_dtype,
@@ -2778,6 +2779,20 @@ def _apply_requested_module_tree(
     model.gptqmodel_effective_module_tree = copy.deepcopy(module_tree)
 
 
+def _align_override_generation_pad_token(instance, tokenizer, tokenizer_override):
+    """Apply a caller-supplied tokenizer's pad id to the loaded generation config.
+
+    ``autofix_hf_model_config`` preserves a ``pad_token_id`` that the
+    checkpoint's ``generation_config.json`` declares (#6402). An explicit
+    tokenizer is the documented #6361 repair for a checkpoint whose own
+    tokenizer was empty or unusable, so it stays authoritative -- and only the
+    loader knows whether the caller supplied one.
+    """
+
+    if tokenizer_override is not None and tokenizer is not None:
+        align_generation_config_pad_token(instance.model, tokenizer)
+
+
 def ModelLoader(cls):
     @classmethod
     def from_pretrained(
@@ -3056,6 +3071,8 @@ def ModelLoader(cls):
             )
             _set_paged_attention_safe_cuda_graphs(instance.model)
 
+            _align_override_generation_pad_token(instance, tokenizer, tokenizer_override)
+
             assert_loaded_model_state(
                 model,
                 api_name=f"{cls.__name__}.from_pretrained",
@@ -3271,6 +3288,7 @@ def ModelLoader(cls):
         # ``offload_to_disk`` builds a meta shell that ``LazyTurtle`` fills in
         # later, so only the default-dtype invariant applies to it.
         materialized = turtle_model is None
+        _align_override_generation_pad_token(instance, tokenizer, tokenizer_override)
         assert_loaded_model_state(
             model,
             api_name=f"{cls.__name__}.from_pretrained",
@@ -3757,6 +3775,7 @@ def ModelLoader(cls):
                 checkpoint_selection=checkpoint_selection,
             )
             instance._runtime_generate = runtime_generate
+            _align_override_generation_pad_token(instance, tokenizer, tokenizer_override)
             _set_paged_attention_safe_cuda_graphs(instance.model)
             return instance
 
@@ -4607,6 +4626,7 @@ def ModelLoader(cls):
         )
         if backend == BACKEND.MLX:
             instance._runtime_generate = partial(mlx_generate, tokenizer=tokenizer)
+        _align_override_generation_pad_token(instance, tokenizer, tokenizer_override)
         _setup_rotation_online_had(
             instance.model,
             resolve_model_rotation(qcfg),
