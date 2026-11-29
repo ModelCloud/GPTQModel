@@ -787,3 +787,330 @@ def test_hf_post_init_cpu_snapshot_converts_v1_qzeros_before_repack(monkeypatch)
     for name, want in expected_tensors.items():
         key = f"{hook.weights_map.prefix}{name}"
         torch.testing.assert_close(hook.weights_map.dataset[key], want, rtol=0, atol=0)
+
+
+def _persistent_state(module):
+    return {
+        name: tensor.detach().to("cpu").clone()
+        for name, tensor in module.state_dict().items()
+        if name != "qzeros_format"
+    }
+
+
+def test_post_init_refreshes_a_materialized_cpu_snapshot(monkeypatch):
+    """The hook, not the meta probe, decides whether a snapshot exists.
+
+    A loader can materialize an offloaded layer's payload before the bridge
+    runs. The old early return then called ``post_init`` on the resident CPU
+    tensors, left them resident, and never wrote the repacked layout back into
+    the offload map. Marlin rejects that CPU payload on a real runtime; with
+    the stubbed CPU runtime this node checks the snapshot invariant directly.
+    """
+
+    import accelerate
+
+    from gptqmodel.utils.model import (
+        _cpu_offload_writable_storage,
+        _post_init_cpu_offloaded_marlin,
+    )
+
+    _stub_marlin_runtime(monkeypatch)
+    layer = _marlin_layer()
+    reference = copy.deepcopy(layer)
+    reference.post_init()
+    expected = _persistent_state(reference)
+
+    model = nn.Sequential(layer)
+    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    hook = layer._hf_hook
+    # Materialize the payload on the execution device and leave it resident:
+    # the stale snapshot the bridge can observe after the loader touched it.
+    hook.pre_forward(layer)
+    assert not layer.checkpoint_payload_is_meta()
+
+    _post_init_cpu_offloaded_marlin(layer)
+
+    assert layer.qweight.is_meta
+    storage, prefix, _ = _cpu_offload_writable_storage(hook.weights_map)
+    for name, want in expected.items():
+        torch.testing.assert_close(storage[f"{prefix}{name}"], want, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Marlin needs a CUDA device")
+def test_post_init_refreshes_a_materialized_cpu_snapshot_on_cuda():
+    """The same stale snapshot must repack from CUDA, not fail on CPU.
+
+    ``post_init`` on the resident CPU tensors raises
+    ``ValueError: GPTQ Marlin requires CUDA tensors``. Taking the hook path
+    materializes the map on the execution device first, so the repack runs on
+    CUDA and the map receives the packed layout.
+    """
+
+    import accelerate
+
+    from gptqmodel.utils.model import (
+        _cpu_offload_writable_storage,
+        _post_init_cpu_offloaded_marlin,
+    )
+
+    layer = _marlin_layer().to("cuda:0")
+    reference = copy.deepcopy(layer)
+    reference.post_init()
+    expected = _persistent_state(reference)
+
+    model = nn.Sequential(layer)
+    accelerate.cpu_offload(model, execution_device=torch.device("cuda:0"))
+    hook = layer._hf_hook
+    hook.pre_forward(layer)
+    layer.to("cpu")
+    assert layer.qweight.device.type == "cpu"
+
+    _post_init_cpu_offloaded_marlin(layer)
+
+    assert layer.qweight.is_meta
+    storage, prefix, _ = _cpu_offload_writable_storage(hook.weights_map)
+    for name, want in expected.items():
+        torch.testing.assert_close(storage[f"{prefix}{name}"], want, rtol=0, atol=0)
+
+
+class _PayloadProbe(nn.Module):
+    """The small surface ``_marlin_needs_offload_kernel`` reads."""
+
+    def __init__(self, meta: bool):
+        super().__init__()
+        self.qweight = nn.Parameter(
+            torch.empty(4, dtype=torch.int32, device="meta" if meta else "cpu"),
+            requires_grad=False,
+        )
+
+    def checkpoint_payload_is_meta(self) -> bool:
+        return self.qweight.is_meta
+
+    def runtime_device(self):
+        return self.qweight.device
+
+
+def test_marlin_needs_offload_kernel_decides_from_placement_and_hook():
+    """CPU-only coverage for the reselect decision that keeps #5022."""
+
+    import accelerate
+
+    from gptqmodel.utils.model import _marlin_needs_offload_kernel
+
+    model = nn.Sequential(_PayloadProbe(meta=True))
+    layer = model[0]
+
+    # A GPU-resident layer keeps Marlin even when the probe is meta.
+    model.hf_device_map = {"0": 0}
+    assert _marlin_needs_offload_kernel(model, "0", layer) is False
+
+    # A CPU-resident layer cannot initialize Marlin: reselect.
+    resident = _PayloadProbe(meta=False)
+    model = nn.Sequential(resident)
+    model.hf_device_map = {"0": "cpu"}
+    assert _marlin_needs_offload_kernel(model, "0", resident) is True
+
+    # A writable in-memory snapshot stays on Marlin and is refreshed by the
+    # post-init (#5022). This is the decision the stale-payload fix relies on.
+    offloaded = _PayloadProbe(meta=False)
+    model = nn.Sequential(offloaded)
+    model.hf_device_map = {"0": "cpu"}
+    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    assert offloaded.qweight.is_meta
+    assert _marlin_needs_offload_kernel(model, "0", offloaded) is False
+
+
+def _build_v1_offload_checkpoint(root):
+    """Quantize the tiny grouped Llama and rewrite its sidecars to v1."""
+
+    import json
+    import os
+    import shutil
+
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel.quantization import QuantizeConfig
+
+    bits, group, hidden, intermediate, vocab = 4, 32, 64, 128, 32
+    base = root / "base"
+    config = LlamaConfig(
+        vocab_size=vocab,
+        hidden_size=hidden,
+        intermediate_size=intermediate,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        max_position_embeddings=32,
+        tie_word_embeddings=False,
+        bos_token_id=1,
+        eos_token_id=2,
+    )
+    torch.manual_seed(0)
+    LlamaForCausalLM(config).save_pretrained(base)
+    PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(
+            WordLevel({"[UNK]": 0, "[BOS]": 1, "[EOS]": 2}, unk_token="[UNK]")
+        ),
+        unk_token="[UNK]",
+        bos_token="[BOS]",
+        eos_token="[EOS]",
+    ).save_pretrained(base)
+
+    model = GPTQModel.load(
+        str(base),
+        quantize_config=QuantizeConfig(
+            bits=bits, group_size=group, desc_act=False, sym=True, device="cpu"
+        ),
+        backend=BACKEND.GPTQ_TORCH,
+    )
+    model.quantize(
+        CalibrationConfig(
+            dataset=[
+                {
+                    "input_ids": torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]]),
+                    "attention_mask": torch.ones((1, 8), dtype=torch.long),
+                }
+            ],
+            batch_size=1,
+            min_length=1,
+        ),
+        backend=BACKEND.GPTQ_TORCH,
+    )
+    current = root / "current"
+    model.save(str(current))
+    del model
+
+    # A v1 checkpoint: `checkpoint_format: gptq`, `meta.v2: false`. The HF
+    # `quantization_config` keeps the classic AutoGPTQ shape (no `meta.v2`);
+    # `v2` in that sidecar selects #6274's pre-7.3.4 floor-width qzeros
+    # repair, which is a different checkpoint class from this v1 payload.
+    v1 = root / "v1"
+    v1.mkdir()
+    for name in os.listdir(current):
+        source = current / name
+        destination = v1 / name
+        if name.endswith(".json"):
+            with open(source, encoding="utf-8") as handle:
+                payload = json.load(handle)
+            if name == "quantize_config.json":
+                payload["checkpoint_format"] = "gptq"
+                payload["format"] = "gptq"
+                payload["backend"] = "auto"
+                payload.setdefault("meta", {})["v2"] = False
+            elif name == "config.json":
+                quantization = payload.setdefault("quantization_config", {})
+                quantization["checkpoint_format"] = "gptq"
+                quantization["format"] = "gptq"
+                quantization["backend"] = "auto"
+            with open(destination, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, indent=2)
+        elif source.is_file():
+            shutil.copy2(source, destination)
+    return v1
+
+
+@pytest.fixture(scope="module")
+def v1_offload_checkpoint(tmp_path_factory):
+    _require_cuda()
+    return _build_v1_offload_checkpoint(tmp_path_factory.mktemp("v1-offload-6274"))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Marlin needs a CUDA device")
+def test_v1_grouped_checkpoint_loads_with_auto_cpu_offload(
+    v1_offload_checkpoint, tmp_path
+):
+    """The v1 + `device_map="auto"` + `max_memory` load must initialize.
+
+    The tiny model's decoder block does not fit the 32KiB GPU budget, so
+    Accelerate offloads it while `model.embed_tokens` stays resident. AUTO
+    selects Marlin for the group-aligned layers; the bridge must repack the
+    offload snapshot instead of calling `post_init` on CPU tensors.
+    """
+
+    from transformers import AutoModelForCausalLM
+
+    from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
+    from gptqmodel.utils.model import (
+        _cpu_offload_writable_storage,
+        _layer_offload_hook,
+    )
+
+    model = AutoModelForCausalLM.from_pretrained(
+        str(v1_offload_checkpoint),
+        dtype=torch.float16,
+        device_map="auto",
+        max_memory={0: "32KiB", "cpu": "4GiB"},
+        offload_folder=str(tmp_path / "offload"),
+        attn_implementation="eager",
+    )
+    placement = dict(getattr(model, "hf_device_map", None) or {})
+    assert 0 in placement.values(), placement
+    assert "cpu" in placement.values(), placement
+
+    marlin_layers = [
+        (name, module)
+        for name, module in model.named_modules()
+        if isinstance(module, MarlinLinear)
+    ]
+
+    ids = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]], dtype=torch.long)
+    device = next(p.device for p in model.parameters() if p.device.type != "meta")
+    with torch.inference_mode():
+        logits = model(input_ids=ids.to(device)).logits
+    assert torch.isfinite(logits.float()).all()
+
+    if not marlin_layers:
+        # #6253 alone keeps the shape-blind auto-padding fallback: every
+        # quantized layer is a portable Torch kernel. The Marlin snapshot
+        # invariant only applies once #6274's per-layer dispatcher builds
+        # Marlin for the group-aligned widths.
+        from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+
+        assert all(
+            isinstance(module, TorchLinear)
+            for module in model.modules()
+            if hasattr(module, "qweight")
+        )
+        return
+    assert len(marlin_layers) == len(
+        [module for module in model.modules() if hasattr(module, "qweight")]
+    )
+
+    # The #5022 invariant: every packed tensor the hook replays is the layout
+    # a resident `post_init` produced, not the pre-repack checkpoint tensor.
+    # A second, all-GPU load is the reference; it runs the same `post_init`
+    # without an offload map.
+    reference = AutoModelForCausalLM.from_pretrained(
+        str(v1_offload_checkpoint),
+        dtype=torch.float16,
+        device_map={"": 0},
+        attn_implementation="eager",
+    )
+    expected = {
+        name: {
+            tensor_name: tensor.detach().to("cpu").clone()
+            for tensor_name, tensor in module.state_dict().items()
+            if tensor_name != "qzeros_format"
+        }
+        for name, module in reference.named_modules()
+        if isinstance(module, MarlinLinear)
+    }
+    del reference
+    torch.cuda.empty_cache()
+
+    checked = 0
+    for name, module in marlin_layers:
+        hook = _layer_offload_hook(module)
+        storage, prefix, _ = _cpu_offload_writable_storage(hook.weights_map)
+        for tensor_name, want in expected[name].items():
+            torch.testing.assert_close(
+                storage[f"{prefix}{tensor_name}"],
+                want,
+                rtol=0,
+                atol=0,
+            )
+            checked += 1
+    assert checked == 4 * len(marlin_layers)

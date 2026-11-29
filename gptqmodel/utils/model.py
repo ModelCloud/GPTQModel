@@ -2415,44 +2415,58 @@ def _post_init_cpu_offloaded_marlin(module) -> None:
     repack their checkpoint tensors into the Marlin layout during `post_init`,
     so the CPU-offload snapshot Accelerate will replay must be rewritten with the
     packed tensors (#5022).
+
+    The layer-level Accelerate hook, not `checkpoint_payload_is_meta()`, decides
+    whether a snapshot exists. The loader can leave an offloaded layer with its
+    payload already materialized on the execution device (a stale snapshot)
+    while the hook still owns the map. The meta probe is false then, and the
+    old early return called `post_init()` on those resident tensors without
+    repacking the map. Marlin rejects a CPU payload outright, and a GPU payload
+    silently left the map with the pre-repack layout.
     """
-    # Resident weights have no Accelerate snapshot to refresh.
-    if not module.checkpoint_payload_is_meta():
+    try:
+        hook = _layer_offload_hook(module)
+    except RuntimeError:
+        # Resident weights have no Accelerate snapshot to refresh. A meta
+        # payload without a layer-level hook cannot be initialized here, so let
+        # `_layer_offload_hook` report why instead of running `post_init` on
+        # placeholders.
+        if module.checkpoint_payload_is_meta():
+            raise
         module.post_init()
         return
 
-    hook = _layer_offload_hook(module)
     # CPU offload can keep layer entries in a shared dictionary under a prefix.
     # Transformers' `dispatch_model` attaches
     # `PrefixedDataset(OffloadedWeightsLoader(...))`, whose in-memory
     # `state_dict` is writable (#5022).
     storage, prefix, disk_index = _cpu_offload_writable_storage(hook.weights_map)
 
-    # Save the original offloaded names before post_init changes tensor layouts.
-    names = [
-        name
-        for name, tensor in module.named_parameters(recurse=False)
-        if tensor.is_meta
-    ]
-    names.extend(
-        name
-        for name, tensor in module.named_buffers(recurse=False)
-        if tensor.is_meta and name not in module._non_persistent_buffers_set
-    )
-    missing = [name for name in names if f"{prefix}{name}" not in storage]
+    # Save the names before post_init changes tensor layouts. Every persistent
+    # tensor already in the map must be repacked, including one the loader
+    # materialized before this bridge ran; only the tensors absent from the map
+    # are skipped (a kernel-private buffer that is not checkpoint state).
+    names = _persistent_module_tensor_names(module)
+    refresh = []
+    missing = []
+    disk_backed = []
+    for name in names:
+        key = f"{prefix}{name}"
+        tensor = getattr(module, name, None)
+        if key in storage:
+            refresh.append(name)
+        elif disk_index is not None and key in disk_index:
+            disk_backed.append(name)
+        elif isinstance(tensor, torch.Tensor) and tensor.is_meta:
+            missing.append(name)
+    if disk_backed:
+        raise RuntimeError(
+            "CPU-offloaded Marlin requires a writable in-memory weights map: "
+            f"{disk_backed} are disk-backed entries that `post_init` cannot "
+            "rewrite. Load with `offload_state_dict=False`, or select a "
+            "backend whose kernel declares `SUPPORTS_CPU_OFFLOAD`."
+        )
     if missing:
-        disk_backed = [
-            name
-            for name in missing
-            if disk_index is not None and f"{prefix}{name}" in disk_index
-        ]
-        if disk_backed:
-            raise RuntimeError(
-                "CPU-offloaded Marlin requires a writable in-memory weights map: "
-                f"{disk_backed} are disk-backed entries that `post_init` cannot "
-                "rewrite. Load with `offload_state_dict=False`, or select a "
-                "backend whose kernel declares `SUPPORTS_CPU_OFFLOAD`."
-            )
         raise RuntimeError(
             f"CPU-offloaded Marlin is missing weights map entries: {missing}."
         )
@@ -2462,7 +2476,7 @@ def _post_init_cpu_offloaded_marlin(module) -> None:
     hook.pre_forward(module)
     try:
         module.post_init()
-        for name in names:
+        for name in refresh:
             tensor = getattr(module, name, None)
             if tensor is None or tensor.is_meta:
                 raise RuntimeError(
@@ -2503,6 +2517,33 @@ def _offloaded_module_tensor_names(module) -> List[str]:
         name
         for name, tensor in module.named_buffers(recurse=False)
         if tensor.is_meta and name not in module._non_persistent_buffers_set
+    )
+    return names
+
+
+def _persistent_module_tensor_names(module) -> List[str]:
+    """Persistent parameter and buffer names an offload map replays.
+
+    Unlike ``_offloaded_module_tensor_names`` this does not filter on
+    ``is_meta``. The HF bridge can run after the loader materialized a layer's
+    payload onto its execution device, and those tensors still have to be
+    repacked into the snapshot.
+    """
+
+    names = [
+        name
+        for name, tensor in module.named_parameters(recurse=False)
+        if tensor is not None
+    ]
+    names.extend(
+        name
+        for name, tensor in module.named_buffers(recurse=False)
+        if tensor is not None
+        and name not in module._non_persistent_buffers_set
+        # The zero-point layout marker is derived from `_qzeros_format` when
+        # the state dict is emitted; it is not checkpoint payload and must not
+        # turn a disk-backed map into a repack refusal.
+        and name != QZEROS_FORMAT_BUFFER
     )
     return names
 
