@@ -150,9 +150,7 @@ flowchart TD
     style I fill:#ffcdd2,stroke:#b71c1c
 ```
 
-Other processor loads use the resolved model trust. Definition pre-load hooks that
-import checkpoint modules declare `before_model_load_requires_remote_code` and
-run only when remote trust has been resolved and the bypass is enabled.
+Other processor loads use the resolved model trust.
 
 ## Local model ports
 
@@ -249,7 +247,6 @@ the responsibility of those engines.
 | Re-save config | `AutoConfig.from_pretrained(..., trust_remote_code=True)` (`gptqmodel/models/writer.py:2638`) | `trust_remote_code=self.trust_remote_code` (`gptqmodel/models/writer.py:2638`) |
 | Dequantize config/model | Hard-coded `True` (`gptqmodel/utils/model_dequant.py:335`, `354`) | `trust_remote_code` parameter threaded from `dequantize_model()` (`gptqmodel/utils/model_dequant.py:1994`) |
 | Processor load | `self.require_trust_remote_code` (`gptqmodel/models/base.py:746`) | `self.trust_remote_code` (`gptqmodel/models/base.py:746`) |
-| K3 reference exec | `load_calibration_reference(snapshot)` with no opt-in (`gptqmodel/utils/kimi_k3.py:24-57`) | Requires `trust_remote_code=True` (`gptqmodel/utils/kimi_k3.py:24`) |
 
 Definition ownership and the security bypass additionally enforce the following
 selection contract:
@@ -271,7 +268,6 @@ selection contract:
 | Re-save config | `AutoConfig.from_pretrained(..., trust_remote_code=True)` (`gptqmodel/models/writer.py:2638`) | `trust_remote_code=self.trust_remote_code` (`gptqmodel/models/writer.py:2638`) |
 | Dequantize config/model | Hard-coded `True` (`gptqmodel/utils/model_dequant.py:335`, `354`) | `trust_remote_code` parameter threaded from `dequantize_model()` (`gptqmodel/utils/model_dequant.py:1994`) |
 | Processor load | `self.require_trust_remote_code` (`gptqmodel/models/base.py:746`) | `self.trust_remote_code` (`gptqmodel/models/base.py:746`) |
-| K3 reference exec | `load_calibration_reference(snapshot)` with no opt-in (`gptqmodel/utils/kimi_k3.py:24-57`) | Requires `trust_remote_code=True` (`gptqmodel/utils/kimi_k3.py:24`) |
 
 Tests in `tests/test_local_model_loading.py` exercise public load rejection,
 actual checkpoint config and model imports under explicit bypass, permission

@@ -243,7 +243,6 @@ def test_public_load_uses_the_kernel_policy_to_choose_the_gguf_parser(tmp_path, 
     @loader.ModelLoader
     class DummyQModel:
         loader = None
-        require_dtype = None
         loader_requires_dtype = False
         require_fast_init = False
         require_trust_remote_code = False
@@ -251,7 +250,6 @@ def test_public_load_uses_the_kernel_policy_to_choose_the_gguf_parser(tmp_path, 
         require_load_tokenizer = True
         require_pkgs = []
         supports_desc_act = [True, False]
-        support_offload_to_disk = False
         config_class = None
 
         @staticmethod
