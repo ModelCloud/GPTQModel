@@ -79,6 +79,7 @@ from ..utils.model import (
     copy_py_files,
     find_modules,
     get_model_files_size,
+    get_module,
     get_module_by_name,
     get_module_name,
     get_state_dict_for_save,
@@ -408,6 +409,38 @@ def _quantization_config_for_model_config(
     if runtime_format == FORMAT.EXL3:
         payload.pop("tensor_storage", None)
     return payload
+
+
+def _awq_dense_base_modules(owner: Any, model: torch.nn.Module) -> List[str]:
+    """Return definition-declared base modules that AWQ left dense.
+
+    A definition's ``get_base_modules()`` is its inventory of non-decoder
+    modules: embeddings, norms and multimodal towers. AWQ only quantizes the
+    decoder tree, but HF, vLLM and SGLang learn that a module stayed dense
+    solely from ``modules_to_not_convert``. Publish the containers that still
+    own a dense ``nn.Linear`` and contain no quantized layer (#6192).
+    """
+
+    get_base_modules = getattr(owner, "get_base_modules", None)
+    if not callable(get_base_modules):
+        return []
+    try:
+        base_modules = get_base_modules(model)
+    except Exception as exc:
+        log.debug("AWQ export: cannot resolve definition base modules: %s", exc)
+        return []
+
+    dense_modules: List[str] = []
+    for name in base_modules:
+        module = get_module(model, name)
+        if not isinstance(module, torch.nn.Module):
+            continue
+        children = tuple(module.modules())
+        if any(isinstance(child, BaseQuantLinear) for child in children):
+            continue
+        if any(isinstance(child, torch.nn.Linear) for child in children):
+            dense_modules.append(name)
+    return dense_modules
 
 
 def _gptq_explicit_quantized_modules(
@@ -2595,6 +2628,18 @@ def ModelWriter(cls):
                 # The save-time shell derives its generation config from the
                 # model config. Preserve the live checkpoint settings instead.
                 model_for_save.generation_config = copy.deepcopy(live_generation_config)
+
+        # AWQ leaves the definition's non-decoder towers dense, and external
+        # AWQ loaders only skip modules named in `modules_to_not_convert`.
+        # Add the definition-owned dense containers before config.json and
+        # quantize_config.json are written (#6192).
+        if getattr(quantize_config, "method", None) == METHOD.AWQ:
+            dense_modules = _awq_dense_base_modules(self, model_for_save)
+            if dense_modules:
+                declared = list(quantize_config.modules_to_not_convert or [])
+                quantize_config.modules_to_not_convert = list(
+                    dict.fromkeys([*declared, *dense_modules])
+                )
 
         # --- start config save block ---
         # Keep the Transformers config small. EXL3's per-tensor storage map can

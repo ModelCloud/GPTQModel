@@ -604,6 +604,14 @@ def test_public_awq_pack_and_two_reloads(tmp_path, text, legacy, offload):
             path = tmp_path / f"packed-{cycle}"
             wrapper.save(str(path))
             assert list(path.glob("*.safetensors"))
+            payload = json.loads((path / "config.json").read_text())["quantization_config"]
+            declared = payload.get("modules_to_not_convert") or []
+            if text:
+                assert declared == []
+            else:
+                # #6192: the shared Qwen2-VL definition leaves `model.visual`
+                # dense, so the AWQ writer must publish it for external loaders.
+                assert declared and all(name.startswith("model.visual") for name in declared)
             wrapper = GPTQModel.load(
                 str(path), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
             )
