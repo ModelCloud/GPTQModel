@@ -357,3 +357,36 @@ def test_plain_hf_bridge_restores_legacy_int3(checkpoints, reference_logits):
     legacy = hf_logits("legacy_603")
     assert torch.equal(canonical, reference_logits)
     assert torch.equal(legacy, reference_logits)
+
+
+def test_plain_hf_resave_retags_the_converted_checkpoint(
+    checkpoints, reference_logits, tmp_path
+):
+    """Canonical words must not be republished under the old producer tag."""
+
+    pytest.importorskip("optimum")
+    from transformers import AutoModelForCausalLM
+
+    model = AutoModelForCausalLM.from_pretrained(
+        str(checkpoints["legacy_603"]),
+        device_map="cpu",
+        torch_dtype=torch.float16,
+        local_files_only=True,
+    )
+    target = tmp_path / "hf_resaved"
+    model.save_pretrained(str(target))
+
+    with open(target / "config.json") as handle:
+        quantization_config = json.load(handle)["quantization_config"]
+    quantizer = quantization_config.get("meta", {}).get("quantizer", [])
+    assert not any(str(tag).startswith("gptqmodel:6.") for tag in quantizer)
+
+    reloaded = AutoModelForCausalLM.from_pretrained(
+        str(target),
+        device_map="cpu",
+        torch_dtype=torch.float16,
+        local_files_only=True,
+    )
+    with torch.inference_mode():
+        logits = reloaded(input_ids=INPUT_IDS, use_cache=False).logits.float()
+    assert torch.equal(logits, reference_logits)
