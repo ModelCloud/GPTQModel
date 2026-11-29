@@ -18,6 +18,7 @@ from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.writer import ModelWriter, _merge_selected_tensors_into_state_dict
 from gptqmodel.quantization.config import FORMAT, METHOD
+from gptqmodel.utils.checkpoint_paths import CheckpointPathError
 from gptqmodel.utils.model import TensorSource
 
 
@@ -859,6 +860,50 @@ def test_copy_existing_file(tmp_path, monkeypatch):
     with safe_open(save_dir / "model.safetensors", framework="pt", device="cpu") as handle:
         mtp_keys = set(handle.keys())
     assert mtp_keys == {"model.weight"}
+
+
+def test_copy_file_rejects_symlink_escaping_checkpoint(tmp_path, monkeypatch):
+    original_dir = tmp_path / "original"
+    original_dir.mkdir()
+    outside_file = tmp_path / "outside.safetensors"
+    save_file({"outside.weight": torch.ones(1)}, str(outside_file))
+    os.symlink(outside_file, original_dir / "mtp.safetensors")
+
+    writer = _build_writer_with_out_of_model_file(
+        str(original_dir), out_of_model_tensor_files=[{"files": ["mtp.safetensors"]}]
+    )
+    _patch_basic_env(monkeypatch, {"model.weight": _tensor_source("model.weight", torch.zeros(1))})
+    _patch_streaming(monkeypatch)
+
+    save_dir = tmp_path / "save"
+    with pytest.raises(CheckpointPathError, match="resolves outside the checkpoint tree"):
+        writer.save_quantized(save_dir=str(save_dir))
+
+    assert not (save_dir / "mtp.safetensors").exists()
+
+
+def test_copy_file_follows_hf_cache_snapshot_symlink(tmp_path, monkeypatch):
+    repo_dir = tmp_path / "hub" / "models--org--repo"
+    blob = repo_dir / "blobs" / "0123abcd"
+    snapshot = repo_dir / "snapshots" / "rev"
+    blob.parent.mkdir(parents=True)
+    snapshot.mkdir(parents=True)
+    save_file({"mtp.linear.weight": torch.full((2,), 3.0)}, str(blob))
+    os.symlink(os.path.join("..", "..", "blobs", "0123abcd"), snapshot / "mtp.safetensors")
+
+    writer = _build_writer_with_out_of_model_file(
+        str(snapshot), out_of_model_tensor_files=[{"files": ["mtp.safetensors"]}]
+    )
+    _patch_basic_env(monkeypatch, {"model.weight": _tensor_source("model.weight", torch.zeros(1))})
+    _patch_streaming(monkeypatch)
+
+    save_dir = tmp_path / "save"
+    writer.save_quantized(save_dir=str(save_dir))
+
+    copied = save_dir / "mtp.safetensors"
+    assert copied.is_file() and not copied.is_symlink()
+    with safe_open(copied, framework="pt", device="cpu") as handle:
+        torch.testing.assert_close(handle.get_tensor("mtp.linear.weight"), torch.full((2,), 3.0))
 
 
 def test_copy_existing_file_with_glm4_moe(tmp_path, monkeypatch):

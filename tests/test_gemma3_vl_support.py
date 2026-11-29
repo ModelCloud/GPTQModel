@@ -5,6 +5,7 @@ import json
 import os
 from types import SimpleNamespace
 
+import pytest
 import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
@@ -15,6 +16,7 @@ from gptqmodel.models import auto
 from gptqmodel.models.definitions import gemma3 as gemma3_def
 from gptqmodel.models.definitions.gemma3 import Gemma3ForConditionalGenerationGPTQ, Gemma3QModel
 from gptqmodel.models.writer import _convert_checkpoint_state_dict_keys
+from gptqmodel.utils.checkpoint_paths import CheckpointPathError
 from gptqmodel.utils.model import (
     MODALITY,
     TensorSource,
@@ -377,6 +379,45 @@ def test_gemma3_save_copies_legacy_processor_assets(tmp_path):
     assert (target / "tokenizer_config.json").read_text() == "{}"
     assert not os.path.exists(target / "tokenizer.model")
     assert not os.path.exists(target / "chat_template.json")
+
+
+def test_gemma3_save_rejects_legacy_processor_asset_symlink_escape(tmp_path):
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    source.mkdir()
+    target.mkdir()
+    outside_file = tmp_path / "outside.json"
+    outside_file.write_text('{"outside": true}')
+    (source / "preprocessor_config.json").write_text("{}")
+    os.symlink(outside_file, source / "processor_config.json")
+
+    model = SimpleNamespace(model_local_path=str(source))
+    with pytest.raises(CheckpointPathError, match="resolves outside the checkpoint tree"):
+        Gemma3ForConditionalGenerationGPTQ.copy_checkpoint_auxiliary_files_for_save(model, str(target))
+
+    assert not (target / "processor_config.json").exists()
+
+
+def test_gemma3_save_copies_hf_cache_snapshot_processor_assets(tmp_path):
+    repo_dir = tmp_path / "hub" / "models--org--gemma3"
+    snapshot = repo_dir / "snapshots" / "rev"
+    blobs = repo_dir / "blobs"
+    snapshot.mkdir(parents=True)
+    blobs.mkdir(parents=True)
+    filenames = ("preprocessor_config.json", "processor_config.json", "tokenizer_config.json")
+    for index, filename in enumerate(filenames):
+        (blobs / f"blob{index}").write_text(json.dumps({"name": filename}))
+        os.symlink(os.path.join("..", "..", "blobs", f"blob{index}"), snapshot / filename)
+    target = tmp_path / "target"
+    target.mkdir()
+
+    model = SimpleNamespace(model_local_path=str(snapshot))
+    Gemma3ForConditionalGenerationGPTQ.copy_checkpoint_auxiliary_files_for_save(model, str(target))
+
+    for filename in filenames:
+        copied = target / filename
+        assert not copied.is_symlink()
+        assert json.loads(copied.read_text()) == {"name": filename}
 
 
 def test_gemma3_vl_calibration_dataset_resolves_to_image_conversations(monkeypatch):
