@@ -120,3 +120,26 @@ def test_an_explicit_mixed_map_is_still_refused(monkeypatch):
 
     with pytest.raises(ValueError, match="different GPU compute capabilities"):
         normalize_device_device_map(None, {"": 0, "lm_head": 1})
+
+
+def test_keyword_map_without_a_visible_accelerator_selects_a_cpu_kernel(monkeypatch):
+    """#6165: a GPU-less CUDA wheel must hand Transformers a CPU kernel.
+
+    The bridge resolves the keyword before placement, so it must not select a
+    CUDA-only kernel whose first CPU forward crashes.
+    """
+
+    monkeypatch.setattr(torch.accelerator, "current_accelerator", lambda: torch.device("cuda"))
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 0)
+
+    assert hf_normalize_device_device_map(None, "auto") is DEVICE.CPU
+
+    kernel = hf_select_quant_linear(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        checkpoint_format="gptq",
+        device_map="auto",
+    )
+    assert DEVICE.CPU in kernel.SUPPORTS_DEVICES
