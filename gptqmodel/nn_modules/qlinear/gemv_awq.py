@@ -419,27 +419,13 @@ class AwqGEMVTritonLinear(AwqGEMVLinear):
     )
 
     @classmethod
-    def validate(cls, bits, group_size=-1, desc_act=False, sym=True, in_features=None,
-                 out_features=None, pack_dtype=None, dtype=None, dynamic=None,
-                 device=None, trainable=None, adapter=None):
+    def _validate(cls, **args):
         """Reuse the native GEMV contract, then add the Triton kernel limits."""
 
-        ok, error = super().validate(
-            bits=bits,
-            group_size=group_size,
-            desc_act=desc_act,
-            sym=sym,
-            in_features=in_features,
-            out_features=out_features,
-            pack_dtype=pack_dtype,
-            dtype=dtype,
-            dynamic=dynamic,
-            device=device,
-            trainable=trainable,
-            adapter=adapter,
-        )
+        ok, error = super()._validate(**args)
         if not ok:
             return ok, error
+        out_features = args.get("out_features")
         if out_features is not None and out_features % 8:
             return False, NotImplementedError(
                 "AwqGEMVTritonLinear requires out_features divisible by 8 "

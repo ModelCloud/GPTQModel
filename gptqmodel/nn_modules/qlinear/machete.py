@@ -188,12 +188,8 @@ class MacheteLinear(GPTQQuantLinear):
         return True, None
 
     @classmethod
-    def validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
-        ok, err = cls.cached_validate_once()
-        if not ok:
-            return ok, err
-
-        ok, err = cls._validate(**args)
+    def _validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
+        ok, err = super()._validate(**args)
         if not ok:
             return ok, err
 
