@@ -122,6 +122,45 @@ def _build_tiny_mpt(target_dir: str) -> str:
     return target_dir
 
 
+def _build_tiny_phi3(target_dir: str) -> str:
+    """Write a 1-layer Phi-3 whose HF MLP is the fused ``gate_up_proj``."""
+
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.native.phi3.configuration_phi3 import Phi3Config
+    from gptqmodel.models.ports.native.phi3.modeling_phi3 import Phi3ForCausalLM
+
+    os.makedirs(target_dir, exist_ok=True)
+    PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(
+            WordLevel({"[UNK]": 0, "[BOS]": 1, "[EOS]": 2}, unk_token="[UNK]")
+        ),
+        unk_token="[UNK]",
+        bos_token="[BOS]",
+        eos_token="[EOS]",
+        pad_token="[EOS]",
+    ).save_pretrained(target_dir)
+    config = Phi3Config(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        max_position_embeddings=64,
+        tie_word_embeddings=False,
+        bos_token_id=1,
+        eos_token_id=2,
+        pad_token_id=2,
+        attn_implementation="eager",
+    )
+    torch.manual_seed(0)
+    Phi3ForCausalLM(config).save_pretrained(target_dir, safe_serialization=True)
+    return target_dir
+
+
 CALIBRATION_TEXT = [
     "the quick brown fox jumps over the lazy dog and then keeps running "
     "through the field while the others watch"
@@ -562,6 +601,126 @@ def test_hf_compat_warning_for_defused_moe_checkpoint():
     assert hf_compat_warnings(
         QuantizeConfig(bits=4, group_size=32), FORMAT.GPTQ, model=dense
     ) == []
+
+
+def test_hf_compat_warning_for_defused_dense_gate_up_module():
+    """A defused dense gate/up block must warn that HF expects one fused module."""
+
+    from gptqmodel.models.writer import hf_compat_warnings
+
+    class _QuantLinear(torch.nn.Module):
+        QUANT_TYPE = "gptq"
+
+    def _mlp(name, *, defused_marker=False):
+        def __init__(self):
+            torch.nn.Module.__init__(self)
+            self.gate_proj = _QuantLinear()
+            self.up_proj = _QuantLinear()
+            self.down_proj = _QuantLinear()
+
+        attributes = {"__init__": __init__}
+        if defused_marker:
+            attributes["_defuser_split_gate_up_runtime"] = True
+        return type(name, (torch.nn.Module,), attributes)()
+
+    class _Layer(torch.nn.Module):
+        def __init__(self, mlp):
+            super().__init__()
+            self.mlp = mlp
+
+    class _Model(torch.nn.Module):
+        def __init__(self, mlp):
+            super().__init__()
+            self.model = torch.nn.Module()
+            self.model.layers = torch.nn.ModuleList([_Layer(mlp)])
+
+    warnings = hf_compat_warnings(
+        QuantizeConfig(bits=4, group_size=32),
+        FORMAT.GPTQ,
+        # Defuser's registry covers a source already defused before loading.
+        model=_Model(_mlp("Phi3MLP")),
+    )
+    assert len(warnings) == 1
+    warning = warnings[0]
+    assert "model.layers.0.mlp.gate_up_proj" in warning
+    assert "model.layers.0.mlp.gate_proj.*" in warning
+    assert "model.layers.0.mlp.up_proj.*" in warning
+    assert "UNEXPECTED" in warning and "MISSING" in warning
+    assert "GPTQModel.load" in warning
+
+    # The marker covers defused runtime classes outside that class registry.
+    assert len(
+        hf_compat_warnings(
+            QuantizeConfig(bits=4, group_size=32),
+            FORMAT.GPTQ,
+            model=_Model(_mlp("_DefusedMlp", defused_marker=True)),
+        )
+    ) == 1
+
+    # A native split MLP (Llama/Mistral) is loadable and must not warn.
+    assert hf_compat_warnings(
+        QuantizeConfig(bits=4, group_size=32),
+        FORMAT.GPTQ,
+        model=_Model(_mlp("LlamaMLP")),
+    ) == []
+
+
+def test_defused_dense_gate_up_checkpoint_warns_and_keeps_split_keys(tmp_path):
+    """A quantized Phi-3 checkpoint keeps split keys and must say HF cannot load it."""
+
+    from safetensors.torch import load_file
+
+    from gptqmodel.models.writer import hf_compat_warnings
+
+    source = _build_tiny_phi3(str(tmp_path / "phi3"))
+    model = GPTQModel.load(
+        source,
+        QuantizeConfig(
+            bits=4,
+            group_size=32,
+            device="cpu",
+            offload_to_disk=False,
+        ),
+    )
+    model.quantize(
+        CalibrationConfig(
+            dataset=[[1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]] * 4,
+            batch_size=1,
+            min_length=1,
+        )
+    )
+    save_dir = str(tmp_path / "quantized")
+    model.save(save_dir)
+
+    state = {}
+    for filename in os.listdir(save_dir):
+        if filename.endswith(".safetensors"):
+            state.update(load_file(os.path.join(save_dir, filename)))
+    assert "model.layers.0.mlp.gate_proj.qweight" in state
+    assert "model.layers.0.mlp.up_proj.qweight" in state
+    assert not any("gate_up_proj" in name for name in state)
+
+    warnings = hf_compat_warnings(
+        QuantizeConfig(bits=4, group_size=32),
+        FORMAT.GPTQ,
+        model=model.model,
+    )
+    assert len(warnings) == 1
+    warning = warnings[0]
+    assert "model.layers.0.mlp.gate_up_proj" in warning
+    assert "model.layers.0.mlp.gate_proj.*" in warning
+    assert "model.layers.0.mlp.up_proj.*" in warning
+    assert "GPTQModel.load" in warning
+
+    # A loaded quantized checkpoint is re-defused, so a re-save must warn too.
+    reloaded = GPTQModel.load(save_dir, device="cpu")
+    assert len(
+        hf_compat_warnings(
+            QuantizeConfig(bits=4, group_size=32),
+            FORMAT.GPTQ,
+            model=reloaded.model,
+        )
+    ) == 1
 
 
 def test_saved_config_drops_auto_map_when_remote_code_is_not_copied(tmp_path):

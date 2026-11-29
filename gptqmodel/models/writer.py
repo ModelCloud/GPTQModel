@@ -69,6 +69,7 @@ from ..utils.hf import (
 )
 from ..utils.logger import setup_logger
 from ..utils.model import (
+    FUSED_PROJECTION_UNITS,
     MODALITY,
     OffloadTensorRef,
     TensorSource,
@@ -80,6 +81,7 @@ from ..utils.model import (
     copy_py_files,
     find_modules,
     get_model_files_size,
+    get_module,
     get_module_by_name,
     get_module_name,
     get_state_dict_for_save,
@@ -310,6 +312,49 @@ def _merge_missing_config_fields(saved: Dict[str, Any], source: Dict[str, Any]) 
 _PER_EXPERT_MODULE_PATTERN = re.compile(r"(?:^|\.)experts\.\d+\.")
 
 
+def _defuser_split_gate_up_class_names() -> frozenset:
+    """Return Defuser's dense fused gate/up module classes.
+
+    Defuser owns the list of model classes whose HF definition declares one
+    fused ``gate_up_proj`` and which it rewrites into ``gate_proj``/``up_proj``.
+    Reading that registry keeps this check tied to the conversion that produced
+    the defused layout instead of a model list in the writer.
+    """
+
+    try:
+        from defuser.modeling.model_patches import _STANDARD_SPLIT_GATE_UP_CLASSES
+    except Exception:
+        return frozenset()
+    return frozenset(path.rsplit(".", 1)[-1] for path in _STANDARD_SPLIT_GATE_UP_CLASSES)
+
+
+def _defused_dense_gate_up_modules(model: Optional[torch.nn.Module]) -> List[str]:
+    """Return parents whose fused dense MLP Defuser split into gate/up.
+
+    ``patch_split_gate_up_mlp()`` marks the parent module after replacing its
+    fused ``gate_up_proj`` with ``gate_proj`` + ``up_proj``. The class-name
+    fallback covers a source checkpoint that was already defused before the
+    loader saw it, where no split happened and therefore no marker was set.
+    """
+
+    if model is None:
+        return []
+    split_classes = _defuser_split_gate_up_class_names()
+    parents: List[str] = []
+    for name, module in model.named_modules():
+        if not hasattr(module, "gate_proj") or not hasattr(module, "up_proj"):
+            continue
+        if getattr(module, "gate_up_proj", None) is not None:
+            continue
+        if not (
+            getattr(module, "_defuser_split_gate_up_runtime", False)
+            or type(module).__name__ in split_classes
+        ):
+            continue
+        parents.append(name)
+    return parents
+
+
 def _has_per_expert_quantized_modules(model: Optional[torch.nn.Module]) -> bool:
     """Return whether ``model`` stores its experts as per-expert quantized linears."""
 
@@ -397,6 +442,30 @@ def hf_compat_warnings(
             "(garbage output, no error). Load this checkpoint with "
             "`GPTQModel.load`."
         )
+    defused_gate_up = _defused_dense_gate_up_modules(model)
+    if defused_gate_up:
+        fused_suffix, shard_suffixes = next(
+            (
+                (fused, shards)
+                for fused, shards in FUSED_PROJECTION_UNITS.items()
+                if set(shards) == {"gate_proj", "up_proj"}
+            ),
+            ("gate_up_proj", ("gate_proj", "up_proj")),
+        )
+        example = defused_gate_up[0]
+        split_names = ", ".join(
+            f"`{example}.{suffix}.*`" for suffix in shard_suffixes
+        )
+        warnings.append(
+            f"This checkpoint stores {len(defused_gate_up)} defused dense MLP "
+            f"projection(s) ({split_names}) instead of the single "
+            f"`{example}.{fused_suffix}` module the Transformers model declares. "
+            "`AutoModelForCausalLM.from_pretrained` reports the split tensors as "
+            "UNEXPECTED and the fused projection as MISSING, so it "
+            "random-initializes the projection and returns garbage (or fails on "
+            "the uninitialized packed payload). Load this checkpoint with "
+            "`GPTQModel.load`."
+        )
     return warnings
 
 
@@ -411,25 +480,109 @@ def _quantization_config_for_model_config(
     return payload
 
 
+def _awq_dense_base_modules(owner: Any, model: torch.nn.Module) -> List[str]:
+    """Return definition-declared base modules that AWQ left dense.
+
+    A definition's ``get_base_modules()`` is its inventory of non-decoder
+    modules: embeddings, norms and multimodal towers. AWQ only quantizes the
+    decoder tree, but HF, vLLM and SGLang learn that a module stayed dense
+    solely from ``modules_to_not_convert``. Publish the containers that still
+    own a dense ``nn.Linear`` and contain no quantized layer (#6192).
+    """
+
+    get_base_modules = getattr(owner, "get_base_modules", None)
+    if not callable(get_base_modules):
+        return []
+    try:
+        base_modules = get_base_modules(model)
+    except Exception as exc:
+        log.debug("AWQ export: cannot resolve definition base modules: %s", exc)
+        return []
+
+    dense_modules: List[str] = []
+    for name in base_modules:
+        module = get_module(model, name)
+        if not isinstance(module, torch.nn.Module):
+            continue
+        children = tuple(module.modules())
+        if any(isinstance(child, BaseQuantLinear) for child in children):
+            continue
+        if any(isinstance(child, torch.nn.Linear) for child in children):
+            dense_modules.append(name)
+    return dense_modules
+
+
+def _definition_dense_decoder_linears(
+    owner: Any,
+    model: torch.nn.Module,
+) -> List[str]:
+    """Return block-resident ``nn.Linear`` modules the definition keeps dense.
+
+    A definition marks a non-quantized leaf with ``:!``. Optimum only
+    understands an explicit inclusion list and otherwise builds a quantized
+    layer for every ``nn.Linear`` inside ``block_name_to_quantize``, so a
+    declared dense linear in a decoder block (LFM3's ``self_attn.g_proj``)
+    needs the same explicit list as a dynamic ``-:`` exclusion.
+    """
+
+    extract_layers = getattr(owner, "extract_layers_node", None)
+    module_plan = getattr(owner, "module_plan", None)
+    if not callable(extract_layers) or not callable(module_plan):
+        return []
+    try:
+        plan = module_plan()
+    except RuntimeError:
+        # Partial writer doubles and models built before plan compilation keep
+        # the historical payload.
+        return []
+
+    prefixes = extract_layers()
+    if isinstance(prefixes, str):
+        prefixes = [prefixes]
+    prefixes = [prefix for prefix in prefixes or () if isinstance(prefix, str) and prefix]
+    if not prefixes:
+        return []
+
+    dense: List[str] = []
+    for name in find_modules(model, layers=[torch.nn.Linear]):
+        for prefix in prefixes:
+            if not name.startswith(f"{prefix}."):
+                continue
+            relative = name[len(prefix) + 1:]
+            layer_key, separator, remainder = relative.partition(".")
+            if separator and layer_key.isdigit():
+                relative = remainder
+            spec = plan.find(relative)
+            if spec is not None and not spec.quantize:
+                dense.append(name)
+            break
+    return dense
+
+
 def _gptq_explicit_quantized_modules(
     quantize_config: Any,
     model: torch.nn.Module,
+    owner: Any = None,
 ) -> Optional[List[List[str]]]:
-    """Return full module names Optimum must quantize for a GPTQ `-:` checkpoint.
+    """Return full module names Optimum must quantize for a GPTQ checkpoint.
 
     Optimum builds an uninitialized quantized layer for every module it decides
     to quantize and matches ``modules_in_block_to_quantize`` entries with
-    ``name.endswith``. A GPTQ checkpoint that relies on dynamic ``-:``
-    exclusions carries no exclusion list, so plain HF loads silently build
-    Marlin layers for the excluded modules. Declaring the exact quantized set
-    is the only lossless bridge. Optimum expects a list of groups and flattens
-    it with ``sum(..., [])``, so the names are wrapped in one group. ``None``
-    keeps the historical payload for checkpoints without exclusions.
+    ``name.endswith``. A GPTQ checkpoint whose exclusions come from dynamic
+    ``-:`` rules or from definition ``:!`` leaves carries no exclusion list,
+    so plain HF loads silently build Marlin layers for the excluded modules.
+    Declaring the exact quantized set is the only lossless bridge. Optimum
+    expects a list of groups and flattens it with ``sum(..., [])``, so the
+    names are wrapped in one group. ``None`` keeps the historical payload for
+    checkpoints without exclusions.
     """
 
     if getattr(quantize_config, "method", None) not in (METHOD.GPTQ, METHOD.ADMMQ):
         return None
-    if not quantize_config.has_dynamic_exclusions():
+    if (
+        not quantize_config.has_dynamic_exclusions()
+        and not _definition_dense_decoder_linears(owner, model)
+    ):
         return None
     return [sorted(find_modules(model, layers=[BaseQuantLinear]))]
 
@@ -2766,6 +2919,18 @@ def ModelWriter(cls):
                 # model config. Preserve the live checkpoint settings instead.
                 model_for_save.generation_config = copy.deepcopy(live_generation_config)
 
+        # AWQ leaves the definition's non-decoder towers dense, and external
+        # AWQ loaders only skip modules named in `modules_to_not_convert`.
+        # Add the definition-owned dense containers before config.json and
+        # quantize_config.json are written (#6192).
+        if getattr(quantize_config, "method", None) == METHOD.AWQ:
+            dense_modules = _awq_dense_base_modules(self, model_for_save)
+            if dense_modules:
+                declared = list(quantize_config.modules_to_not_convert or [])
+                quantize_config.modules_to_not_convert = list(
+                    dict.fromkeys([*declared, *dense_modules])
+                )
+
         # --- start config save block ---
         # Keep the Transformers config small. EXL3's per-tensor storage map can
         # be tens of megabytes and already has an authoritative home in
@@ -2797,11 +2962,12 @@ def ModelWriter(cls):
         if block_name:
             config.quantization_config["block_name_to_quantize"] = block_name
         explicit_quantized_modules = _gptq_explicit_quantized_modules(
-            quantize_config, model_for_save
+            quantize_config, model_for_save, owner=self
         )
         if explicit_quantized_modules is not None:
-            # Optimum quantizes exactly this set; without it, dynamic `-:`
-            # exclusions load as uninitialized Marlin layers in plain HF.
+            # Optimum quantizes exactly this set; without it, dynamic `-:` and
+            # definition `:!` exclusions load as uninitialized Marlin layers in
+            # plain HF.
             config.quantization_config["modules_in_block_to_quantize"] = (
                 explicit_quantized_modules
             )
