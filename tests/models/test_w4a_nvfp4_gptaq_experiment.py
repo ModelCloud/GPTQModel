@@ -32,7 +32,11 @@ def _w4a_scope_skip_reason() -> str | None:
 
     try:
         require_w4a_test_headroom(require_scope=True)
-    except RuntimeError as exc:
+    except (RuntimeError, pytest.skip.Exception) as exc:
+        # The probe runs at import time, where ``pytest.skip()`` is illegal:
+        # the helper raises ``Skipped`` instead of a test-level skip, which
+        # pytest reports as a collection error (#6341). Absorb it and let the
+        # ``pytestmark`` below perform the actual module-level skip.
         return str(exc)
     return None
 
