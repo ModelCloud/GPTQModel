@@ -541,9 +541,12 @@ sequenceDiagram
 
 - The fold is then **verified numerically**: the captured calibration call is
   replayed and the output must match the pre-fold output within
-  `1e-3 + 8 * eps(dtype) * max|logits|`. Anything larger - a functional residual,
-  a fused expert parameter, a consumer the resolver cannot see - rolls the fold
-  back and raises.
+  `1e-3 + 8 * eps(dtype) * max|logits|`. A bf16 fold may exceed that bound when
+  the drift is still noise-shaped (argmax agreement `>= 0.9`, relative RMS diff
+  `<= 5%`, max diff `<= 25%` of `max|logits|`), because bf16 rounding of the
+  rescaled tensors accumulates on real checkpoints. Anything larger - a
+  functional residual, a fused expert parameter, a consumer the resolver cannot
+  see - rolls the fold back and raises.
 
 A broad match such as `match="*"` also matches containers (`ModuleList`,
 `Qwen2DecoderLayer`, ...). Those are skipped and recorded in

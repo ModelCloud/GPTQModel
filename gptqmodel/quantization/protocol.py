@@ -419,11 +419,28 @@ _SMOOTHQUANT_DEFAULT_ALPHA = 0.5
 # ulp of the storage dtype is unavoidable, so a low-precision fold moves the
 # output by a few eps; a missed consumer moves it by a fraction of the norm
 # output, which is far larger. Measured on Qwen2.5-0.5B (q/k/v, alpha=0.5):
-# fp32 4.4e-5, fp16 8.6e-2, bf16 6.9e-1 absolute, i.e. 2e-6, 3.9e-3 and 3.2e-2
-# of max|logits| - all below 8*eps of their dtype. The smallest observed
-# corruption (a missed MoE router) is 1.6e-1 of max|logits|, above the bound.
+# fp32 4.4e-5, fp16 8.6e-2 absolute, i.e. 2e-6 and 3.9e-3 of max|logits|.
+# The same bound holds for fp16 and fp32 on the 1.5B checkpoint, so those
+# dtypes keep it.
 _FOLD_EPS_MULTIPLIER = 8.0
 _FOLD_ATOL = 1e-3
+
+# bf16 folds on real checkpoints drift past ``8 * eps * max|logits|``: the
+# rounding of the rescaled norm and consumer weights accumulates over layers,
+# and one outlier logit sets the bound while the drift is spread over the
+# vocabulary. Measured on Qwen2.5 bf16 (wikitext-2, 4x512 tokens, alpha=0.5):
+#   0.5B q|k|v   3.9% max, 1.7% rms, agreement 0.981  (RTX 4090)
+#   1.5B q|gate  8.0% max, 1.7% rms, agreement 0.978  (RTX 5090; 7.1% on 4090)
+#   7B   q      11.7% max, 2.3% rms, agreement 0.985  (RTX 5090; 3.6% on 4090)
+# The spread of the drift, not its largest single value, separates rounding from
+# a missed consumer: a dropped q|k|v consumer is 94% max / 122% rms at agreement
+# 0.017, and a 30% functional-residual leak is 9.8% max / 12.8% rms at 0.938.
+# So a bf16 fold may exceed the absolute bound only when it still looks like
+# rounding noise: high argmax agreement, small relative RMS, and a max diff that
+# is not an isolated outlier. fp16/fp32 stay on the strict absolute bound.
+_FOLD_BF16_RMS_RATIO = 0.05
+_FOLD_BF16_MAX_RATIO = 0.25
+_FOLD_BF16_ARGMAX_AGREEMENT = 0.9
 
 
 def smoothquant(alpha: float = _SMOOTHQUANT_DEFAULT_ALPHA) -> OperationSpec:
@@ -696,6 +713,28 @@ def _output_argmax_agreement(reference: Any, actual: Any) -> float:
     return 1.0 if rows == 0 else agreed / rows
 
 
+def _output_relative_rms_diff(reference: Any, actual: Any) -> float:
+    """``rms(reference - actual) / rms(reference)``, reduced chunk by chunk.
+
+    The max diff is set by the single worst logit; the RMS is what a missed
+    consumer moves systematically. Keeping the reduction chunked avoids a
+    float64 copy of the whole vocabulary (see ``_iter_output_chunks``).
+    """
+
+    import torch
+
+    diff_squares = 0.0
+    reference_squares = 0.0
+    for reference_chunk, actual_chunk in zip(_iter_output_chunks(reference), _iter_output_chunks(actual)):
+        reference_chunk = reference_chunk.to(torch.float64)
+        diff = actual_chunk.to(torch.float64) - reference_chunk
+        diff_squares += float(diff.pow(2).sum())
+        reference_squares += float(reference_chunk.pow(2).sum())
+    if reference_squares == 0.0:
+        return 0.0 if diff_squares == 0.0 else math.inf
+    return math.sqrt(diff_squares / reference_squares)
+
+
 def _assert_fold_preserves_output(
     model: Any,
     capture: _Capture,
@@ -746,7 +785,8 @@ def _assert_fold_preserves_output(
         eps = float(torch.finfo(dtype).eps)
     except TypeError:  # non-floating output dtype: fall back to the output's own
         eps = float(torch.finfo(reference.dtype).eps)
-    tolerance = _FOLD_ATOL + _FOLD_EPS_MULTIPLIER * eps * _output_max_abs(reference)
+    output_max_abs = _output_max_abs(reference)
+    tolerance = _FOLD_ATOL + _FOLD_EPS_MULTIPLIER * eps * output_max_abs
     max_diff = _output_max_abs_diff(reference, actual)
     if max_diff <= tolerance:
         return
@@ -757,10 +797,26 @@ def _assert_fold_preserves_output(
             f"changed the output (max |diff| = {max_diff:.6g}). "
             "The forward pass is not deterministic; run the model in eval() mode."
         )
+    # A bf16 fold is exact up to the storage rounding of the rescaled tensors.
+    # That rounding accumulates across layers and is kernel-dependent, so on
+    # real checkpoints it can exceed 8*eps*max|logits| (11.7% on 7B) without any
+    # missed consumer. Accept it only when the drift is still noise-shaped:
+    # it does not flip predictions, it is small relative to the output as a
+    # whole, and its worst value is not an isolated outlier. fp16/fp32 folds are
+    # far closer to exact, so they keep the strict bound above.
+    max_ratio = max_diff / output_max_abs if output_max_abs else math.inf
+    if dtype == torch.bfloat16 and max_ratio <= _FOLD_BF16_MAX_RATIO:
+        rms_ratio = _output_relative_rms_diff(reference, actual)
+        if agreement >= _FOLD_BF16_ARGMAX_AGREEMENT and rms_ratio <= _FOLD_BF16_RMS_RATIO:
+            return
+    else:
+        rms_ratio = None
     raise ProtocolActionError(
         f"smoothquant rule {_rule_label(rule)} folded {sorted(folds)} but the model output changed: "
-        f"max |diff| = {max_diff:.6g} (limit {tolerance:.6g}), "
-        f"argmax agreement = {agreement:.3f}. "
+        f"max |diff| = {max_diff:.6g} ({max_ratio:.1%} of max|logits|, rounding limit {tolerance:.6g}), "
+        f"argmax agreement = {agreement:.3f}"
+        + ("" if rms_ratio is None else f", relative RMS diff = {rms_ratio:.1%}")
+        + ". "
         "A consumer of the folded norm output is not a module the resolver can see "
         "(functional residual, fused expert parameter, or a weight shared with a non-consumer); "
         "the fold was rolled back."
