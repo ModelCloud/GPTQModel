@@ -6065,6 +6065,12 @@ def untie_word_embeddings(model: nn.Module) -> nn.Module:
     new_head.weight.data.copy_(input_embeddings.weight.data)
     if new_head.bias is not None and output_embeddings.bias is not None:
         new_head.bias.data.copy_(output_embeddings.bias.data)
+    # The output head may own a place in the loader's CPU-offload cycle. This
+    # swap runs before install_quant_module(), so without moving the hook the
+    # first offloaded layer would keep chaining to the detached dense head and
+    # the live replacement would never be onloaded (#6348 follow-up).
+    if output_embeddings is not input_embeddings:
+        _transfer_cpu_offload_hook(model, output_embeddings, new_head)
     model.set_output_embeddings(new_head)
     return model
 
