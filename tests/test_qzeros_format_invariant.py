@@ -33,7 +33,8 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
-from gptqmodel.utils.model import convert_gptq_v2_to_v1_format
+from gptqmodel.utils.checkpoint_state import checkpoint_serialization
+from gptqmodel.utils.model import convert_gptq_v2_to_v1_format, hf_convert_gptq_v2_to_v1_format
 
 
 HIDDEN = 32
@@ -170,6 +171,100 @@ def _load(path):
         dtype=torch.float16,
         local_files_only=True,
     )
+
+
+def _logits(model, input_ids):
+    with torch.inference_mode():
+        return model.model(input_ids=input_ids).logits.float()
+
+
+def _unpack_4bit_fields(words):
+    """Independent little-endian nibble unpacker for 4-bit packed qzeros words."""
+
+    unsigned = words.to(torch.int64) & 0xFFFFFFFF
+    shifts = torch.arange(0, 32, 4, dtype=torch.int64)
+    return (unsigned.unsqueeze(-1) >> shifts) & 0xF
+
+
+def test_optimum_v2_to_v1_export_keeps_live_qzeros(tmp_path):
+    """Issue #6193: ``GPTQQuantizer.save()`` must not rewrite live qzeros.
+
+    Optimum calls ``hf_convert_gptq_v2_to_v1_format`` and then
+    ``save_pretrained``. The conversion used to shift every live buffer to
+    the v1 ``zero - 1`` words while the ``REQUIRES_FORMAT_V2`` kernel kept
+    decoding v2, so the in-memory model was garbage after saving. The export
+    layout belongs to the state-dict hook: the written checkpoint must still
+    carry the v1 words, but the live model and its ``config.json`` must not
+    change meaning.
+    """
+
+    source = tmp_path / "source"
+    _write_checkpoint(str(source), FORMAT.GPTQ_V2)
+    model = _load(str(source))
+    module = model.model.get_submodule(QPROJ)
+    assert module._checkpoint_format_on_disk == FORMAT.GPTQ_V2
+    assert module.qzero_format() == 2
+
+    # Optimum assigns its serialized quantizer config to the HF model before
+    # save() calls the bridge.
+    model.model.config.quantization_config = {
+        "quant_method": "gptq",
+        "bits": BITS,
+        "group_size": GROUP,
+        "sym": True,
+        "desc_act": False,
+        "format": FORMAT.GPTQ_V2.value,
+    }
+    input_ids = torch.tensor([[1, 3, 4, 5]])
+    reference = _logits(model, input_ids)
+    live_qzeros = module.qzeros.detach().clone()
+
+    exported, converted = hf_convert_gptq_v2_to_v1_format(
+        model.model,
+        sym=True,
+        bits=BITS,
+        qlinear_kernel=TorchLinear,
+        checkpoint_format=FORMAT.GPTQ_V2.value,
+        meta=None,
+    )
+
+    assert converted is True
+    assert exported is model.model
+    assert torch.equal(module.qzeros, live_qzeros), "the export rewrote live qzeros"
+    assert module.qzero_format() == 2
+    assert torch.equal(_logits(model, input_ids), reference), "the live forward changed"
+
+    target = tmp_path / "export"
+    # Optimum's save runs inside the bridge's checkpoint-write scope, which
+    # drops the runtime layout marker from the published payload.
+    with checkpoint_serialization():
+        model.model.save_pretrained(str(target))
+    saved_qzeros = load_file(str(target / "model.safetensors"))[f"{QPROJ}.qzeros"]
+    # The hook emits the v1 ``zero - 1`` convention from a converted copy;
+    # verify it with an independent nibble oracle, not the converter itself.
+    assert torch.equal(
+        (_unpack_4bit_fields(saved_qzeros) + 1) & 0xF,
+        _unpack_4bit_fields(live_qzeros),
+    ), "the exported checkpoint does not hold v1 words"
+
+    with open(target / "config.json", encoding="utf-8") as handle:
+        saved_format = json.load(handle)["quantization_config"]["format"]
+    assert saved_format == FORMAT.GPTQ.value, (
+        "config.json labels the v1 payload with the v2 layout"
+    )
+
+    # Optimum writes quantize_config.json from its post-conversion format.
+    QuantizeConfig(
+        bits=BITS,
+        group_size=GROUP,
+        sym=True,
+        desc_act=False,
+        format=FORMAT.GPTQ,
+        offload_to_disk=False,
+    ).save_pretrained(str(target))
+    _save_tokenizer(str(target))
+    reloaded = _load(str(target))
+    assert torch.equal(_logits(reloaded, input_ids), reference)
 
 
 @pytest.mark.parametrize("sharded", [False, True], ids=["single", "sharded"])
