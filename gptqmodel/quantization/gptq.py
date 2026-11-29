@@ -2870,6 +2870,12 @@ class GPTQ:
         the live capture immediately before this call, so it also includes
         batches captured after an earlier ``finalize_hessian()``, while
         ``self.H`` is only the last finalized snapshot.
+
+        A block that is smoothed is fitted inside the normalized domain and
+        restored afterwards, so it derives one ``FitLimits`` from that block's
+        factor. Both the storage floor and the finite replay magnitude come
+        from the same derivation; splitting them would let a restored code
+        leave the module dtype (#6020).
         """
         maxq = 2 ** self.qcfg.bits - 1
         sigma = 3.0
@@ -2973,33 +2979,45 @@ class GPTQ:
                     group_size=effective_group_size,
                     maxq=maxq,
                 )
-                # Row/column smoothing restores this factor after quantization.
-                # Bound scales in that final weight domain before selecting codes.
-                scale_min = (
-                    SCALE_STORAGE_FLOOR if scale_factor is None
-                    else SCALE_STORAGE_FLOOR / scale_factor
+                # Row/column smoothing restores this factor after quantization,
+                # so the storage floor *and* the finite replay magnitude both
+                # belong to the final weight domain. Derive them together for
+                # this block: passing the un-scaled magnitude would let a
+                # smoothed code reconstruct outside the module dtype (#6020).
+                block_limits = FitLimits.for_module(
+                    self.module, restore_factor=scale_factor
                 )
                 if strategy == FallbackStrategy.MIDPOINT:
                     w_min = block_mod.min(dim=1, keepdim=True).values
                     w_max = block_mod.max(dim=1, keepdim=True).values
                     dequant, scale, zero = _affine_quantize(
-                        block_mod, w_min, w_max, scale_min, value_limit
+                        block_mod,
+                        w_min,
+                        w_max,
+                        block_limits.scale_floor,
+                        block_limits.max_abs_value,
                     )
                 elif strategy == FallbackStrategy.MEAN:
                     mean = block_mod.mean(dim=1, keepdim=True)
                     max_dev = torch.max((block_mod - mean).abs(), dim=1, keepdim=True).values
                     max_dev = torch.clamp(max_dev, min=1e-8)
                     dequant, scale, zero = _affine_quantize(
-                        block_mod, mean - max_dev, mean + max_dev, scale_min,
-                        value_limit,
+                        block_mod,
+                        mean - max_dev,
+                        mean + max_dev,
+                        block_limits.scale_floor,
+                        block_limits.max_abs_value,
                     )
                 elif strategy == FallbackStrategy.MEDIAN:
                     median = block_mod.median(dim=1, keepdim=True).values
                     max_dev = torch.max((block_mod - median).abs(), dim=1, keepdim=True).values
                     max_dev = torch.clamp(max_dev, min=1e-8)
                     dequant, scale, zero = _affine_quantize(
-                        block_mod, median - max_dev, median + max_dev, scale_min,
-                        value_limit,
+                        block_mod,
+                        median - max_dev,
+                        median + max_dev,
+                        block_limits.scale_floor,
+                        block_limits.max_abs_value,
                     )
                 elif strategy == FallbackStrategy.STDCLIP:
                     mean = block_mod.mean(dim=1, keepdim=True)
@@ -3008,16 +3026,17 @@ class GPTQ:
                     lo = mean - sigma * std
                     hi = mean + sigma * std
                     dequant, scale, zero = _affine_quantize(
-                        block_mod, lo, hi, scale_min, value_limit
+                        block_mod,
+                        lo,
+                        hi,
+                        block_limits.scale_floor,
+                        block_limits.max_abs_value,
                     )
                 elif strategy == FallbackStrategy.RTN:
                     # ``scale_factor`` is restored after quantization, so the
                     # final-domain bound is expressed in the smoothed domain by
                     # FitLimits instead of being divided by hand.
-                    self.quantizer.fit_weight(
-                        block_mod,
-                        FitLimits.for_module(self.module, restore_factor=scale_factor),
-                    )
+                    self.quantizer.fit_weight(block_mod, block_limits)
                     dequant = self.quantizer.quantize(block_mod)
                     scale, zero = _replace_zero_scale(
                         self.quantizer.scale, self.quantizer.zero
