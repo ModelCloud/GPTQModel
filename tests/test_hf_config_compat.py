@@ -14,6 +14,7 @@ from gptqmodel.utils.hf import (
     normalize_torch_dtype_kwarg,
     resolve_trust_remote_code,
 )
+from tests.log_capture import capture_log
 
 
 def test_get_hf_config_dtype_avoids_modern_deprecated_alias():
@@ -171,7 +172,7 @@ def test_resolve_trust_remote_code_overrides_when_native_support_exists(monkeypa
     assert "overriding trust_remote_code=True to False" in caplog.text
 
 
-def test_resolve_trust_remote_code_keeps_true_without_native_support(monkeypatch, caplog, tmp_path):
+def test_resolve_trust_remote_code_keeps_true_without_native_support(monkeypatch, tmp_path):
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "compat_remote_fixture"}))
     hf_utils._TRUST_REMOTE_CODE_OVERRIDE_WARNED.clear()
@@ -181,8 +182,12 @@ def test_resolve_trust_remote_code_keeps_true_without_native_support(monkeypatch
         lambda model_id_or_path: (False, None, None),
     )
 
-    with caplog.at_level("WARNING"):
+    # ``caplog`` only observes the ``logging``-backed ``log.warning`` path; a
+    # ``log.warn`` in this function would slip past ``caplog.text == ""``.
+    # ``capture_log`` records both, so the "no warning" contract is enforced
+    # regardless of which log method the implementation picks.
+    with capture_log() as logs:
         resolved = resolve_trust_remote_code(str(tmp_path), trust_remote_code=True)
 
     assert resolved is True
-    assert caplog.text == ""
+    assert logs.messages(level="WARN") == []
