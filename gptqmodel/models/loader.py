@@ -3609,6 +3609,7 @@ def ModelLoader(cls):
                 )
 
                 model.config = get_vllm_model_config(model)
+                model.config.name_or_path = str(model_id_or_path)
                 runtime_device = get_vllm_device(model)
                 if runtime_device is not None:
                     model.device = runtime_device
@@ -3630,6 +3631,7 @@ def ModelLoader(cls):
                     **sglang_kwargs,
                 )
                 model.config = hf_config
+                model.config.name_or_path = str(model_id_or_path)
                 runtime_generate = sglang_generate
             instance = cls(
                 model,
@@ -3789,6 +3791,12 @@ def ModelLoader(cls):
                     )
                 else:
                     raise
+            # ``from_pretrained`` records the caller's id/path on the config
+            # (and the model); ``from_config`` does not, so a quantized load
+            # otherwise reports "" or the quantizer's stale ``_name_or_path``
+            # through ``config.name_or_path`` (#6189).
+            model.config.name_or_path = str(model_id_or_path)
+            model.name_or_path = str(model_id_or_path)
             # This path replaces the fused experts with quantized kernels and
             # fills them from the checkpoint, so keep Defuser's per-expert
             # copies off the host (issue #4400).
