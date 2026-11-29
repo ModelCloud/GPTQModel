@@ -40,14 +40,11 @@ VOCAB = 32
 
 
 def _save_tokenizer(directory):
-    PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(
-            WordLevel({"[UNK]": 0, "[BOS]": 1, "[EOS]": 2}, unk_token="[UNK]")
-        ),
-        unk_token="[UNK]",
-        bos_token="[BOS]",
-        eos_token="[EOS]",
-    ).save_pretrained(directory)
+    # A word-level vocabulary trained on ordinary text: the HF bridge rejects
+    # a tokenizer that cannot encode text (#6386).
+    from tests.tiny_remote_models import build_wordlevel_tokenizer
+
+    build_wordlevel_tokenizer(vocab_size=VOCAB).save_pretrained(directory)
 
 
 def _tiny_llama():
