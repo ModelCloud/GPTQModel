@@ -466,8 +466,10 @@ def _capture_smoothquant_statistics(model: Any, calibration: Callable[[], None])
     ``None`` once the tensor is gone, so a recycled address can never match, and
     no activation is pinned for the duration of the run.
 
-    Only ``[in_features]`` maxima are retained. No activation tensor survives the
-    call, so this creates no dense activation cache.
+    The calibration runs under ``torch.no_grad()`` and only a detached output
+    tensor is retained for the fold check. Keeping the live output would pin the
+    whole autograd graph, i.e. every layer's saved activations, for the rest of
+    the action.
     """
 
     import torch
@@ -515,7 +517,10 @@ def _capture_smoothquant_statistics(model: Any, calibration: Callable[[], None])
 
     def _root_post_hook(module, args, output):
         if state["pass"] == 1:
-            capture.call_output = output
+            # Retain values only: a ModelOutput can carry other tensors, and a
+            # calibration that re-enables grad must not pin its graph here.
+            captured = _output_tensor(output)
+            capture.call_output = None if captured is None else captured.detach()
         return None
 
     def _accumulate_max(name, activation):
@@ -579,7 +584,8 @@ def _capture_smoothquant_statistics(model: Any, calibration: Callable[[], None])
     for name, module in norms.items():
         handles.append(module.register_forward_hook(_output_hook(name)))
     try:
-        calibration()
+        with torch.no_grad():
+            calibration()
     finally:
         for handle in handles:
             handle.remove()
@@ -622,6 +628,74 @@ def _restore_parameters(snapshot: list[tuple[Any, Any]]) -> None:
             parameter.data.copy_(saved)
 
 
+# Fold verification compares a replayed [batch, seq, vocab] output with the
+# captured reference. Casting either to float64 at full size costs ~2.3 GiB per
+# copy at a 150k vocabulary and 2048 tokens, and the check runs twice per rule.
+# Chunking bounds every temporary while still reducing to the same max |diff|
+# and argmax agreement.
+_FOLD_COMPARE_CHUNK_ELEMENTS = 1 << 22
+
+
+def _iter_output_chunks(tensor: Any):
+    """Yield 2-D views of ``tensor``, keeping the last (vocabulary) axis intact."""
+
+    if tensor.numel() == 0:
+        return
+    if tensor.ndim <= 1:
+        yield tensor.reshape(1, -1)
+        return
+    per_leading = 1
+    for size in tensor.shape[1:]:
+        per_leading *= int(size)
+    step = max(1, _FOLD_COMPARE_CHUNK_ELEMENTS // max(1, per_leading))
+    for start in range(0, int(tensor.shape[0]), step):
+        yield tensor[start : start + step].reshape(-1, tensor.shape[-1])
+
+
+def _output_is_finite(tensor: Any) -> bool:
+    import torch
+
+    for chunk in _iter_output_chunks(tensor):
+        if not bool(torch.isfinite(chunk).all()):
+            return False
+    return True
+
+
+def _output_max_abs(tensor: Any) -> float:
+    if tensor.numel() == 0:
+        return 0.0
+    # max()/min() avoid materializing a full-size abs() copy.
+    return max(abs(float(tensor.max())), abs(float(tensor.min())))
+
+
+def _output_max_abs_diff(reference: Any, actual: Any) -> float:
+    """Largest absolute difference, reduced chunk by chunk."""
+
+    import torch
+
+    if reference.numel() == 0:
+        return 0.0
+    compute_dtype = torch.float64 if torch.float64 in (reference.dtype, actual.dtype) else torch.float32
+    largest = 0.0
+    for reference_chunk, actual_chunk in zip(_iter_output_chunks(reference), _iter_output_chunks(actual)):
+        diff = (actual_chunk.to(compute_dtype) - reference_chunk.to(compute_dtype)).abs()
+        chunk_max = float(diff.max())
+        if math.isnan(chunk_max) or chunk_max > largest:
+            largest = chunk_max
+    return largest
+
+
+def _output_argmax_agreement(reference: Any, actual: Any) -> float:
+    """Fraction of positions whose last-axis argmax is unchanged, chunk by chunk."""
+
+    rows = 0
+    agreed = 0
+    for reference_chunk, actual_chunk in zip(_iter_output_chunks(reference), _iter_output_chunks(actual)):
+        agreed += int((reference_chunk.argmax(dim=-1) == actual_chunk.argmax(dim=-1)).sum())
+        rows += int(reference_chunk.shape[0])
+    return 1.0 if rows == 0 else agreed / rows
+
+
 def _assert_fold_preserves_output(
     model: Any,
     capture: _Capture,
@@ -636,6 +710,9 @@ def _assert_fold_preserves_output(
     the model computes the same function. Any consumer the resolver could not
     see - a functional residual, a fused expert parameter, a tied head - shows up
     here as an output change, and the caller then rolls the fold back.
+
+    The comparison is chunked over the batch/sequence rows, so verification
+    never allocates a float64 copy of the whole vocabulary.
     """
 
     import torch
@@ -650,7 +727,7 @@ def _assert_fold_preserves_output(
         raise ProtocolActionError(
             f"smoothquant rule {_rule_label(rule)} cannot verify the fold: the model output is not a tensor."
         )
-    if not bool(torch.isfinite(reference).all()):
+    if not _output_is_finite(reference):
         raise ProtocolActionError(
             f"smoothquant rule {_rule_label(rule)} cannot verify the fold: the reference output is not finite."
         )
@@ -664,29 +741,26 @@ def _assert_fold_preserves_output(
             f"smoothquant rule {_rule_label(rule)} cannot verify the fold: the replayed output shape changed."
         )
 
-    reference_f64 = reference.to(torch.float64)
-    actual_f64 = actual.to(torch.float64)
-    diff = (actual_f64 - reference_f64).abs()
     dtype = reference.dtype if dtype is None else dtype
     try:
         eps = float(torch.finfo(dtype).eps)
     except TypeError:  # non-floating output dtype: fall back to the output's own
         eps = float(torch.finfo(reference.dtype).eps)
-    tolerance = _FOLD_ATOL + _FOLD_EPS_MULTIPLIER * eps * reference_f64.abs().max()
-    excess = diff - tolerance
-    if not bool((excess > 0).any()):
+    tolerance = _FOLD_ATOL + _FOLD_EPS_MULTIPLIER * eps * _output_max_abs(reference)
+    max_diff = _output_max_abs_diff(reference, actual)
+    if max_diff <= tolerance:
         return
-    agreement = (reference_f64.argmax(dim=-1) == actual_f64.argmax(dim=-1)).to(torch.float64).mean()
+    agreement = _output_argmax_agreement(reference, actual)
     if folds is None:
         raise ProtocolActionError(
             f"smoothquant rule {_rule_label(rule)} cannot verify a fold: replaying the calibration call "
-            f"changed the output (max |diff| = {diff.max().item():.6g}). "
+            f"changed the output (max |diff| = {max_diff:.6g}). "
             "The forward pass is not deterministic; run the model in eval() mode."
         )
     raise ProtocolActionError(
         f"smoothquant rule {_rule_label(rule)} folded {sorted(folds)} but the model output changed: "
-        f"max |diff| = {diff.max().item():.6g} (limit {tolerance.item():.6g}), "
-        f"argmax agreement = {agreement.item():.3f}. "
+        f"max |diff| = {max_diff:.6g} (limit {tolerance:.6g}), "
+        f"argmax agreement = {agreement:.3f}. "
         "A consumer of the folded norm output is not a module the resolver can see "
         "(functional residual, fused expert parameter, or a weight shared with a non-consumer); "
         "the fold was rolled back."

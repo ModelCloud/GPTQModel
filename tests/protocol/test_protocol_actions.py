@@ -5,6 +5,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.quantization import GPTQConfig
 from gptqmodel.quantization import protocol as protocol_module
@@ -281,6 +282,95 @@ def test_smoothquant_does_not_change_the_quantized_block_output():
         hidden_after = block.input_layernorm(model.embed(input_ids))
         after = block.q_proj(hidden_after)
     torch.testing.assert_close(after, before, rtol=1e-5, atol=1e-6)
+
+
+def test_smoothquant_capture_detaches_the_calibration_output():
+    """The first pass must not keep its autograd graph alive (#6201).
+
+    ``calibration=lambda: model(input_ids)`` is the documented call. Capturing
+    the raw output retains every layer's saved activations, so a 7B calibration
+    costs tens of GiB. The captured reference only needs values.
+    """
+
+    model, input_ids = _tiny_model()
+    capture = protocol_module._capture_smoothquant_statistics(model, lambda: model(input_ids))
+
+    output = protocol_module._output_tensor(capture.call_output)
+    assert output is not None
+    assert output.requires_grad is False
+    assert output.grad_fn is None
+
+
+def test_fold_verification_does_not_materialize_full_size_float64_copies():
+    """Verifying a fold must not copy the full ``[batch, seq, vocab]`` output.
+
+    For a 150k vocabulary and 2048 tokens one float64 copy is ~2.3 GiB; the
+    check used to make several, twice per rule. Count any float64 cast of a
+    full-size output instead of measuring memory, so the regression is
+    deterministic and CPU-only.
+    """
+
+    model, input_ids = _tiny_model()
+    with torch.no_grad():
+        output_numel = model(input_ids).numel()
+
+    full_size_float64_casts = []
+
+    class _Float64CastSpy(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            kwargs = kwargs or {}
+            if func is torch.ops.aten._to_copy.default or func is torch.ops.aten.to.dtype:
+                dtype = kwargs.get("dtype")
+                if dtype is None and len(args) > 1:
+                    dtype = args[1]
+                tensor = args[0]
+                if dtype is torch.float64 and tensor.numel() >= output_numel:
+                    full_size_float64_casts.append(tuple(tensor.shape))
+            return func(*args, **kwargs)
+
+    with _Float64CastSpy():
+        report = apply_plan_actions(model, _action_plan(r".*\.q_proj$"), calibration=lambda: model(input_ids))
+
+    assert report.applied == ["balance:[.*\\.q_proj$]:smoothquant"]
+    assert full_size_float64_casts == []
+
+
+def test_chunked_output_difference_matches_the_naive_computation(monkeypatch):
+    torch.manual_seed(3)
+    reference = torch.randn(3, 5, 7)
+    actual = reference.clone()
+    actual[1, 2, 3] += 0.5
+    actual[2, 4, 0] -= 0.25
+
+    # Force many one-row chunks so the chunk boundaries are exercised.
+    monkeypatch.setattr(protocol_module, "_FOLD_COMPARE_CHUNK_ELEMENTS", 4)
+
+    max_diff = protocol_module._output_max_abs_diff(reference, actual)
+    agreement = protocol_module._output_argmax_agreement(reference, actual)
+
+    expected_diff = (actual.to(torch.float64) - reference.to(torch.float64)).abs().max().item()
+    expected_agreement = (reference.argmax(dim=-1) == actual.argmax(dim=-1)).to(torch.float64).mean().item()
+    assert max_diff == pytest.approx(expected_diff, rel=1e-5)
+    assert agreement == pytest.approx(expected_agreement)
+
+
+def test_fold_verification_still_rejects_a_changed_output():
+    """The tolerance check must keep failing a fold that moves the output."""
+
+    model, input_ids = _tiny_model()
+    capture = protocol_module._capture_smoothquant_statistics(model, lambda: model(input_ids))
+    rule = protocol_module._normalize_rule(Rule(match=r".*\.q_proj$"))
+    with torch.no_grad():
+        model.layers[0].q_proj.weight.mul_(1.5)
+
+    with pytest.raises(ProtocolActionError) as excinfo:
+        protocol_module._assert_fold_preserves_output(
+            model, capture, rule=rule, folds=["layers.0.input_layernorm"]
+        )
+
+    message = str(excinfo.value)
+    assert "the model output changed" in message
+    assert "max |diff|" in message
 
 
 def test_smoothquant_unresolvable_match_raises():
