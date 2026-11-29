@@ -194,3 +194,20 @@ def test_current_machete_generated_sources_skip_the_generation_lock(monkeypatch,
     monkeypatch.setattr(machete_module, "_acquire_machete_cache_lock", unexpected_lock)
 
     assert machete_module._ensure_generated_machete_sources() == [generated_source]
+
+
+def test_cached_cutlass_checkout_skips_the_download_lock(monkeypatch, tmp_path):
+    cached_checkout = tmp_path / "cutlass-cache"
+    cached_checkout.mkdir()
+
+    monkeypatch.delenv("GPTQMODEL_CUTLASS_DIR", raising=False)
+    monkeypatch.setattr(machete_module, "_repo_local_cutlass_root", lambda: tmp_path / "missing")
+    monkeypatch.setattr(machete_module, "_cutlass_cache_dir", lambda: cached_checkout)
+    monkeypatch.setattr(machete_module, "_validate_cutlass_checkout", lambda path, **kwargs: None)
+
+    def unexpected_lock(name):
+        raise AssertionError("download lock must not be taken when the CUTLASS cache is current")
+
+    monkeypatch.setattr(machete_module, "_acquire_machete_cache_lock", unexpected_lock)
+
+    assert machete_module._ensure_cutlass_source() == cached_checkout.resolve()

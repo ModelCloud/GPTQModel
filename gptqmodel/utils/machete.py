@@ -374,6 +374,16 @@ def _ensure_cutlass_source() -> Path:
         except RuntimeError:
             log.info("Machete: ignoring incompatible repo-local CUTLASS checkout `%s`.", repo_local_root)
 
+    # A populated, read-only CUTLASS cache needs no write, so probe it before
+    # taking (or creating) the download lock.
+    cached_checkout = _cutlass_cache_dir()
+    if cached_checkout.is_dir():
+        try:
+            _validate_cutlass_checkout(cached_checkout, require_marker=True)
+            return cached_checkout.resolve()
+        except RuntimeError:
+            log.warning("Machete: ignoring incomplete CUTLASS cache `%s`.", cached_checkout)
+
     with _acquire_machete_cache_lock(f"cutlass-{_CUTLASS_VERSION}"):
         cached_checkout = _cutlass_cache_dir()
         if cached_checkout.is_dir():
