@@ -11,11 +11,16 @@ os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 
 # -- end do not touch
 import json  # noqa: E402
+import os  # noqa: E402
+import shutil  # noqa: E402
 import tempfile  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 import torch  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
 from parameterized import parameterized  # noqa: E402
+from safetensors import safe_open  # noqa: E402
+from safetensors.torch import load_file, save_file  # noqa: E402
 
 from gptqmodel import BACKEND, GPTQModel  # noqa: E402
 from gptqmodel.looper.gptq_processor import GPTQProcessor  # noqa: E402
@@ -48,21 +53,106 @@ class TestDynamic(ModelTest):
             )
         return outputs
 
-    def _assert_usable_generation(self, model):
-        """A skipped layer must leave a model that still generates real text.
+    def _capture_reload_reference(self, model, tokenizer, prompt: str = None):
+        """Capture fixed-input logits and greedy ids from a model."""
 
-        Greedy output of a quantized 0.5B model is not a reliable answer to a
-        factual prompt, so matching ``paris``/``king`` is brittle. A model
-        whose weights were not restored instead degenerates into an empty or
-        heavily repeated continuation.
+        if prompt is None:
+            prompt = self.INFERENCE_PROMPT
+        inputs = tokenizer(prompt, return_tensors="pt")
+        with torch.inference_mode():
+            logits = model(**inputs).logits.detach().clone()
+            generated = model.generate(
+                **inputs,
+                num_beams=1,
+                do_sample=False,
+                min_new_tokens=self.GENERATE_EVAL_SIZE_MIN,
+                max_new_tokens=self.GENERATE_EVAL_SIZE_MIN,
+                pad_token_id=tokenizer.pad_token_id,
+            ).detach().clone()
+        return prompt, inputs["input_ids"].shape[1], logits, generated
+
+    def _assert_reload_matches_in_session(self, model, tokenizer, reference):
+        """A reload must reproduce the in-session model exactly.
+
+        An absolute repetition threshold is not a valid reload check: greedy
+        output of a 0.5B 4-bit model can loop on a factual prompt, and the
+        in-session model loops identically. What must hold is that save ->
+        reload preserves the computation, so compare logits and greedy ids
+        bit-for-bit against the model that produced the checkpoint.
         """
 
-        generated = self.generate(model, self.tokenizer).lower()
-        continuation = generated.split(self.INFERENCE_PROMPT.lower(), 1)[-1]
+        prompt, prompt_tokens, ref_logits, ref_generated = reference
+        _, _, logits, generated = self._capture_reload_reference(
+            model, tokenizer, prompt
+        )
+
+        if not torch.equal(ref_logits, logits):
+            max_abs = (ref_logits.float() - logits.float()).abs().max().item()
+            self.fail(
+                "reloaded logits differ from the in-session model: "
+                f"max abs diff={max_abs:.6g}"
+            )
+        if not torch.equal(ref_generated, generated):
+            if ref_generated.shape != generated.shape:
+                self.fail(
+                    "reloaded greedy token count differs from the in-session model: "
+                    f"{tuple(ref_generated.shape)} vs {tuple(generated.shape)}"
+                )
+            mismatch = (ref_generated != generated).nonzero()
+            self.fail(
+                "reloaded greedy tokens differ from the in-session model: "
+                f"first mismatch at {mismatch[0].tolist()}"
+            )
+
+        continuation = tokenizer.decode(
+            generated[0, prompt_tokens:], skip_special_tokens=True
+        ).lower()
         words = continuation.split()
-        self.assertGreaterEqual(len(words), 8, f"empty continuation: {generated!r}")
-        self.assertGreater(
-            len(set(words)), len(words) // 2, f"degenerate repetition: {generated!r}"
+        # Coherence floor only. Looping is allowed because the in-session
+        # model is the reference; empty or token-soup output is not.
+        self.assertGreaterEqual(len(words), 8, f"empty continuation: {continuation!r}")
+        self.assertGreaterEqual(
+            len(set(words)), 8, f"degenerate continuation: {continuation!r}"
+        )
+
+    def _assert_corrupted_checkpoint_is_detected(self, checkpoint_dir, reference):
+        """Prove the reload comparison has teeth on a damaged skipped layer."""
+
+        prompt, _, ref_logits, _ = reference
+        key = "model.layers.0.self_attn.q_proj.weight"  # dense, dynamically skipped
+        shard_paths = sorted(Path(checkpoint_dir).glob("*.safetensors"))
+        self.assertTrue(shard_paths, f"no safetensors shards under {checkpoint_dir!r}")
+        shard = None
+        for path in shard_paths:
+            with safe_open(str(path), framework="pt") as handle:
+                if key in handle.keys():
+                    shard = path
+                    break
+        self.assertIsNotNone(shard, f"{key!r} not found in the checkpoint shards")
+
+        with tempfile.TemporaryDirectory() as corrupt_dir:
+            shutil.copytree(checkpoint_dir, corrupt_dir, dirs_exist_ok=True)
+            with safe_open(str(shard), framework="pt") as handle:
+                metadata = handle.metadata()
+            tensors = load_file(str(shard))
+            corrupted = tensors[key].clone()
+            flat = corrupted.reshape(-1)
+            flat[0] = flat[0] + 1.0
+            tensors[key] = corrupted
+            save_file(tensors, os.path.join(corrupt_dir, shard.name), metadata=metadata)
+            del tensors
+
+            corrupted_model = GPTQModel.load(corrupt_dir, backend=BACKEND.TORCH)
+            try:
+                _, _, corrupted_logits, _ = self._capture_reload_reference(
+                    corrupted_model, self.tokenizer, prompt
+                )
+            finally:
+                del corrupted_model
+
+        self.assertFalse(
+            torch.equal(ref_logits, corrupted_logits),
+            "the reload comparison did not detect a corrupted excluded-layer weight",
         )
 
     @classmethod
@@ -145,9 +235,16 @@ class TestDynamic(ModelTest):
         dynamic = {
             r"-:model\.layers\.0\..*": {},  # skip 0 layers
         }
+        # Pin the portable CPU kernel on both sides. AUTO packs a freshly
+        # quantized GPTQ model with TorchLinear but reloads this checkpoint
+        # with TorchCpuAvx512Linear when AVX512 is available; the two kernels
+        # differ at bf16 rounding level, which is enough to move greedy tokens
+        # after a few steps. That is kernel numerics, not a checkpoint
+        # round-trip defect, so the comparison must hold the kernel fixed.
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
             quantize_config=QuantizeConfig(dynamic=dynamic),
+            backend=BACKEND.TORCH,
         )
         model.quantize(CalibrationConfig(dataset=self.calibration, batch_size=2))
 
@@ -156,11 +253,13 @@ class TestDynamic(ModelTest):
                 raise ValueError("first layer should be native module")
 
         with tempfile.TemporaryDirectory() as tmp_dir:
+            reference = self._capture_reload_reference(model, self.tokenizer)
             model.save(tmp_dir)
             del model
 
-            q_model = GPTQModel.load(tmp_dir)
-            self._assert_usable_generation(q_model)
+            q_model = GPTQModel.load(tmp_dir, backend=BACKEND.TORCH)
+            self._assert_reload_matches_in_session(q_model, self.tokenizer, reference)
+            self._assert_corrupted_checkpoint_is_detected(tmp_dir, reference)
 
 
 ######## test_dynamic_overrides.py #######
