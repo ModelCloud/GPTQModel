@@ -9,8 +9,6 @@ fallback and stayed there for the life of the process.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import torch
 from torch import nn
 
@@ -47,9 +45,15 @@ def _optimize(module, backend="eager"):
     holder = nn.Module()
     holder.add_module("layer", module)
     holder.add_module("norm", nn.LayerNorm(IN_FEATURES, dtype=torch.bfloat16))
-    stub = SimpleNamespace(quantized=True, compiled=False, model=holder)
-    BaseQModel.optimize(stub, backend=backend)
-    return stub
+    # ``optimize()`` now aligns attached adapters before tracing, so the
+    # harness has to be a real model rather than a bare namespace.
+    model = BaseQModel.__new__(BaseQModel)
+    nn.Module.__init__(model)
+    model.quantized = True
+    model.compiled = False
+    model.model = holder
+    BaseQModel.optimize(model, backend=backend)
+    return model
 
 
 def _activation(rows=2):

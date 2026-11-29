@@ -22,7 +22,6 @@ from gptqmodel.quantization.config import (
     FallbackStrategy,
     GPTQConfig,
     QQQConfig,
-    QuantizeConfig,
     RTNConfig,
     SmoothMSE,
 )
@@ -80,7 +79,10 @@ def _mse(block: torch.Tensor, dequant: torch.Tensor) -> torch.Tensor:
 
 
 def _search_mse(block: torch.Tensor, *, sym: bool, device: str) -> torch.Tensor:
-    qcfg = QuantizeConfig(bits=4, group_size=GROUP_SIZE, sym=sym, smooth=SmoothMSE())
+    # Only the weight-only RTN config applies a top-level `smooth`; the
+    # calibrated GPTQ/QQQ configs reject it and take it on `fallback.smooth`
+    # (#5302, #5401). This test only needs the shared SmoothMSE search.
+    qcfg = RTNConfig(bits=4, group_size=GROUP_SIZE, sym=sym, smooth=SmoothMSE())
     dequant, _scale, _zero = mse_optimal_quant(
         block.to(device), qcfg, MAXQ, steps=32, maxshrink=0.8
     )

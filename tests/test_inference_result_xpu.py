@@ -9,6 +9,8 @@ import os
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 import tempfile
 
+import pytest
+import torch
 from models.model_test import ModelTest
 from parameterized import parameterized
 
@@ -16,6 +18,11 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models._const import DEVICE
 
 
+def _xpu_available() -> bool:
+    return hasattr(torch, "xpu") and torch.xpu.is_available()
+
+
+@pytest.mark.skipif(not _xpu_available(), reason="the XPU backend is not available")
 class TestInferenceResultXPU(ModelTest):
     NATIVE_MODEL_ID = "/monster/data/model/Llama-3.2-1B-Instruct"
 

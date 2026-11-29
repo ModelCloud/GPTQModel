@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 import torch
 from torch import nn
 
@@ -80,6 +81,10 @@ def test_staged_copy_keeps_every_chunk_and_the_tail(monkeypatch):
     assert _bitwise_equal(module.weight, expected)
 
 
+@pytest.mark.skipif(
+    not torch.cuda.is_available(),
+    reason="pinned staging allocation needs a CUDA context",
+)
 def test_staging_buffer_is_reused_across_tensors(monkeypatch):
     _stage_cpu_tensors(monkeypatch)
     pinned_allocations = []

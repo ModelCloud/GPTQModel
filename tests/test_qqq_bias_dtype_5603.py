@@ -15,6 +15,7 @@ import pytest
 import torch
 
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 IN_FEATURES = 128
@@ -43,6 +44,11 @@ def _module(cls, **kwargs):
     )
 
 
+def _require_cuda_for(cls) -> None:
+    if cls is QQQLinear and not requires_nvidia_cuda():
+        pytest.skip("QQQLinear requires an NVIDIA CUDA device")
+
+
 def _packed(cls, source: torch.nn.Linear):
     module = _module(cls)
     module.pack(source, torch.ones(IN_FEATURES, 1))
@@ -56,6 +62,7 @@ def _forward_bfloat16(module):
 
 @pytest.mark.parametrize("cls", [QQQTorchLinear, QQQLinear])
 def test_pack_keeps_the_source_bias_width(cls):
+    _require_cuda_for(cls)
     source = _source(torch.bfloat16)
     module = _packed(cls, source)
 
@@ -75,6 +82,7 @@ def test_portable_forward_keeps_a_finite_bfloat16_bias():
 
 @pytest.mark.parametrize("cls", [QQQTorchLinear, QQQLinear])
 def test_state_dict_reload_keeps_the_bias_width(cls):
+    _require_cuda_for(cls)
     source = _source(torch.bfloat16)
     state = _packed(cls, source).state_dict()
 
