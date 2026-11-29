@@ -11,6 +11,7 @@ from torch import nn
 
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.models.writer import QUANT_LOG_NSAMPLES
+from gptqmodel.nn_modules.qlinear import PackableQuantLinear
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.quantization.config import (
     ExpertsRoutingBypass,
@@ -21,6 +22,7 @@ from gptqmodel.quantization.config import (
 )
 from gptqmodel.utils.calibration import prepare_calibration_dataset
 from gptqmodel.utils.model import get_module_by_name
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 # Explicitly selected experts for validation.
@@ -150,7 +152,15 @@ class TestMoEConfig(ModelTest):
             torch.cuda.empty_cache()
 
             quantized_model = GPTQModel.load(tmp_dir, device_map="auto")
-            target_cls = MarlinLinear if self.MOE_CONFIG else nn.Linear
+            if self.MOE_CONFIG is None:
+                target_cls = nn.Linear
+            elif requires_nvidia_cuda():
+                target_cls = MarlinLinear
+            else:
+                # CPU (and ROCm) loads select a portable Torch kernel. The
+                # subject here is the MoE structure and routing metadata, not
+                # the accelerator family, so accept any packable quant kernel.
+                target_cls = PackableQuantLinear
             assert_results(quantized_model, target_cls, self.MOE_CONFIG)
 
     def test_none_moe_config(self):

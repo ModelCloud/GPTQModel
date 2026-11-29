@@ -16,6 +16,7 @@ while the owner stays the CPU: that is exactly the partial keying the two-GPU
 data-parallel run performs.
 """
 
+import pytest
 import torch
 from torch import nn
 
@@ -126,6 +127,10 @@ def test_owner_accumulation_is_arrival_order_independent(monkeypatch):
     )
 
 
+@pytest.mark.skipif(
+    torch.cuda.device_count() < 2,
+    reason="the owner=False reduction runs on the capture-source CUDA devices",
+)
 def test_owner_accumulation_matches_the_plain_reduction(monkeypatch):
     _use_cpu_capture_sources(monkeypatch)
 

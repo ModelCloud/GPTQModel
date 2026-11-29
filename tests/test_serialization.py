@@ -78,7 +78,7 @@ class TestSerialization(unittest.TestCase):
         self.assertEqual(model.quantize_config.runtime_format, FORMAT.GPTQ_V2)
 
     def test_gptq_v1_serialization(self):
-        model = GPTQModel.load(self.MODEL_ID, device="cuda:0")
+        model = GPTQModel.load(self.MODEL_ID, device="cpu")
         model.quantize_config.format = FORMAT.GPTQ
 
         with tempfile.TemporaryDirectory() as tmpdir:

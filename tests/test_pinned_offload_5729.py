@@ -88,6 +88,11 @@ def test_staging_buffer_is_reused_across_tensors(monkeypatch):
     def tracking_empty(*args, **kwargs):
         if kwargs.get("pin_memory"):
             pinned_allocations.append(args[0] if args else None)
+            if not torch.cuda.is_available():
+                # A CPU-only host has no pinned allocator. The reuse contract
+                # is device-agnostic, so stand in a pageable buffer and count
+                # the request instead of failing the allocation.
+                kwargs.pop("pin_memory")
         return real_empty(*args, **kwargs)
 
     monkeypatch.setattr(model_utils.torch, "empty", tracking_empty)

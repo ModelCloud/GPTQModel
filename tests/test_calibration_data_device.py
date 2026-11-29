@@ -483,6 +483,10 @@ def test_stage_capture_balanced_mode_applies_compute_device_filter(monkeypatch):
     assert len(result.layer_inputs) == 3, f"Should have captured 3 batches, got {len(result.layer_inputs)}"
 
 
+@pytest.mark.skipif(
+    torch.cuda.device_count() < 2,
+    reason="Requires at least 2 CUDA devices"
+)
 def test_stage_capture_balanced_mode_empty_filter_fallback(monkeypatch):
     """
     Test StageInputsCapture: if compute_device_filter returns empty list,
@@ -870,6 +874,10 @@ def test_balanced_mode_assigns_batches_to_input_devices(monkeypatch):
     assert batch_to_device.get(3) == torch.device("cuda:1"), "Batch 3 should run on cuda:1"
 
 
+@pytest.mark.skipif(
+    torch.cuda.device_count() < 2,
+    reason="Requires at least 2 CUDA devices"
+)
 def test_balanced_mode_fallback_when_input_device_not_in_forward_devices(monkeypatch):
     """
     Test that in balanced mode, if a batch's input device is not in
