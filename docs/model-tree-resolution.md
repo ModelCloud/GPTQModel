@@ -211,7 +211,7 @@ flowchart TD
 `ModulePlan`, `shared_input.collect_leaf_specs()`, `BaseQModel` and
 `LazyTurtle._build_moe_alias_specs()` all import it, so a token has one reading.
 `BaseQModel`'s flag and MoE-root queries are answered from the compiled plan
-instead of separate tree walkers:
+instead of separate tree walkers (#6398):
 
 ```mermaid
 flowchart LR
