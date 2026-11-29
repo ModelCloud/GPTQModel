@@ -24,7 +24,12 @@ class InputCache:
 
     layer_inputs: List[List[torch.Tensor]]
     layer_input_kwargs: List[Dict[str, torch.Tensor]]
-    position_ids: List[torch.Tensor]
+    # One entry per captured batch, parallel to `layer_inputs`. The entry is
+    # `None` when that batch's first decoder layer received no explicit
+    # `position_ids` (for example a Qwen3-VL row whose mRoPE ids are carried
+    # by the rotary embeddings); replay then omits the kwarg so the layer
+    # takes the same default it took during capture (#6355).
+    position_ids: List[Optional[torch.Tensor]]
     attention_masks: List[torch.Tensor]
     src_inputs: Optional[List[List[torch.Tensor]]] = None
     # Concurrent module-tree branches are replayed independently.  The first

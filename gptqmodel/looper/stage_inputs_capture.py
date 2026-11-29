@@ -38,6 +38,38 @@ def _has_vision_inputs(example: Dict[str, Any]) -> bool:
     return any(key in example for key in _VISION_INPUT_KEYS)
 
 
+def _assert_parallel_batch_capture(
+    *,
+    context: str,
+    layer_inputs: Sequence[Any],
+    attention_masks: Sequence[Any],
+    position_ids: Sequence[Any],
+    layer_input_kwargs: Sequence[Any],
+) -> None:
+    """Reject a capture whose per-batch metadata lists lost a slot.
+
+    Replay addresses every list with the calibration batch index, so a capture
+    path that appends one list conditionally shifts the remaining entries onto
+    the wrong batches (or runs off the end) instead of failing where the
+    mistake was made. A batch whose first decoder layer received no
+    ``position_ids`` must store ``None`` in its slot, not skip the slot
+    (#6355); check the invariant where the cache is built.
+    """
+
+    expected = len(layer_inputs)
+    for name, values in (
+        ("attention_masks", attention_masks),
+        ("position_ids", position_ids),
+        ("layer_input_kwargs", layer_input_kwargs),
+    ):
+        if len(values) != expected:
+            raise RuntimeError(
+                f"{context}: captured {name} has {len(values)} entries for "
+                f"{expected} calibration batches; per-batch capture lists "
+                "must stay parallel to layer_inputs"
+            )
+
+
 def _forward_dtype(model: torch.nn.Module) -> Optional[torch.dtype]:
     """Best-effort dtype the capture forward will run in, for the `linear` prewarm join."""
     try:
@@ -203,7 +235,7 @@ class StageInputsCapture:
         src_inputs: List[List[torch.Tensor]] = []
         layer_inputs: List[List[torch.Tensor]] = []
         attention_masks: List[torch.Tensor | None] = []
-        position_ids: List[torch.Tensor] = []
+        position_ids: List[Optional[torch.Tensor]] = []
         layer_input_kwargs: List[Dict[str, Any]] = []
         branch_first_indices = _branch_first_layer_indices(layer_names)
         multi_branch = len(branch_first_indices) > 1
@@ -413,8 +445,13 @@ class StageInputsCapture:
             )
             layer_inputs.append(layer_input)
             attention_masks.append(attention_mask)
-            if pos_ids is not None:
-                position_ids.append(pos_ids)
+            # Keep every per-batch capture list parallel to `layer_inputs`.
+            # A batch whose first decoder layer received no `position_ids`
+            # (a text-only row in a multimodal calibration set, or a vision
+            # row whose mRoPE ids are carried by the rotary embeddings) still
+            # occupies its slot as `None`. Skipping the slot makes replay read
+            # another batch's positions or run off the end (#6355).
+            position_ids.append(pos_ids)
             layer_input_kwargs.append(one_kwargs)
 
             # In normal repeating layer/subset early stop happens on the last module forward
@@ -484,8 +521,8 @@ class StageInputsCapture:
                     )
                     capture["layer_inputs"].append(layer_input)
                     capture["attention_masks"].append(attention_mask)
-                    if pos_ids is not None:
-                        capture["position_ids"].append(pos_ids)
+                    # Same parallel-list invariant as `store_input_hook`.
+                    capture["position_ids"].append(pos_ids)
                     capture["layer_input_kwargs"].append(one_kwargs)
                     if len(batch_captured) == len(branch_first_indices):
                         raise StopForward("Forwarding stopped")
@@ -669,6 +706,13 @@ class StageInputsCapture:
             branch_first_layer_inputs = {}
             for branch_index in branch_first_indices:
                 capture = branch_captures[branch_index]
+                _assert_parallel_batch_capture(
+                    context=f"cache_inputs(branch={branch_index})",
+                    layer_inputs=capture["layer_inputs"],
+                    attention_masks=capture["attention_masks"],
+                    position_ids=capture["position_ids"],
+                    layer_input_kwargs=capture["layer_input_kwargs"],
+                )
                 branch_first_layer_inputs[branch_index] = InputCache(
                     layer_inputs=capture["layer_inputs"],
                     layer_input_kwargs=capture["layer_input_kwargs"],
@@ -684,6 +728,14 @@ class StageInputsCapture:
             layer_input_kwargs = first_branch.layer_input_kwargs
             position_ids = first_branch.position_ids
             attention_masks = first_branch.attention_masks
+        else:
+            _assert_parallel_batch_capture(
+                context="cache_inputs",
+                layer_inputs=layer_inputs,
+                attention_masks=attention_masks,
+                position_ids=position_ids,
+                layer_input_kwargs=layer_input_kwargs,
+            )
 
         result = InputCache(
             layer_inputs=layer_inputs,
