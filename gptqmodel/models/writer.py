@@ -69,6 +69,7 @@ from ..utils.hf import (
 )
 from ..utils.logger import setup_logger
 from ..utils.model import (
+    FUSED_PROJECTION_UNITS,
     OffloadTensorRef,
     TensorSource,
     _atomic_shard_path,
@@ -309,6 +310,49 @@ def _merge_missing_config_fields(saved: Dict[str, Any], source: Dict[str, Any]) 
 _PER_EXPERT_MODULE_PATTERN = re.compile(r"(?:^|\.)experts\.\d+\.")
 
 
+def _defuser_split_gate_up_class_names() -> frozenset:
+    """Return Defuser's dense fused gate/up module classes.
+
+    Defuser owns the list of model classes whose HF definition declares one
+    fused ``gate_up_proj`` and which it rewrites into ``gate_proj``/``up_proj``.
+    Reading that registry keeps this check tied to the conversion that produced
+    the defused layout instead of a model list in the writer.
+    """
+
+    try:
+        from defuser.modeling.model_patches import _STANDARD_SPLIT_GATE_UP_CLASSES
+    except Exception:
+        return frozenset()
+    return frozenset(path.rsplit(".", 1)[-1] for path in _STANDARD_SPLIT_GATE_UP_CLASSES)
+
+
+def _defused_dense_gate_up_modules(model: Optional[torch.nn.Module]) -> List[str]:
+    """Return parents whose fused dense MLP Defuser split into gate/up.
+
+    ``patch_split_gate_up_mlp()`` marks the parent module after replacing its
+    fused ``gate_up_proj`` with ``gate_proj`` + ``up_proj``. The class-name
+    fallback covers a source checkpoint that was already defused before the
+    loader saw it, where no split happened and therefore no marker was set.
+    """
+
+    if model is None:
+        return []
+    split_classes = _defuser_split_gate_up_class_names()
+    parents: List[str] = []
+    for name, module in model.named_modules():
+        if not hasattr(module, "gate_proj") or not hasattr(module, "up_proj"):
+            continue
+        if getattr(module, "gate_up_proj", None) is not None:
+            continue
+        if not (
+            getattr(module, "_defuser_split_gate_up_runtime", False)
+            or type(module).__name__ in split_classes
+        ):
+            continue
+        parents.append(name)
+    return parents
+
+
 def _has_per_expert_quantized_modules(model: Optional[torch.nn.Module]) -> bool:
     """Return whether ``model`` stores its experts as per-expert quantized linears."""
 
@@ -394,6 +438,30 @@ def hf_compat_warnings(
             "so those loaders report every expert tensor "
             "as MISSING/UNEXPECTED and silently random-initializes the experts "
             "(garbage output, no error). Load this checkpoint with "
+            "`GPTQModel.load`."
+        )
+    defused_gate_up = _defused_dense_gate_up_modules(model)
+    if defused_gate_up:
+        fused_suffix, shard_suffixes = next(
+            (
+                (fused, shards)
+                for fused, shards in FUSED_PROJECTION_UNITS.items()
+                if set(shards) == {"gate_proj", "up_proj"}
+            ),
+            ("gate_up_proj", ("gate_proj", "up_proj")),
+        )
+        example = defused_gate_up[0]
+        split_names = ", ".join(
+            f"`{example}.{suffix}.*`" for suffix in shard_suffixes
+        )
+        warnings.append(
+            f"This checkpoint stores {len(defused_gate_up)} defused dense MLP "
+            f"projection(s) ({split_names}) instead of the single "
+            f"`{example}.{fused_suffix}` module the Transformers model declares. "
+            "`AutoModelForCausalLM.from_pretrained` reports the split tensors as "
+            "UNEXPECTED and the fused projection as MISSING, so it "
+            "random-initializes the projection and returns garbage (or fails on "
+            "the uninitialized packed payload). Load this checkpoint with "
             "`GPTQModel.load`."
         )
     return warnings
