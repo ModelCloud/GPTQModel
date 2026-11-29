@@ -605,11 +605,17 @@ def test_awq_export_publishes_definition_dense_vision_tower(tmp_path):
     for shard in destination.glob("*.safetensors"):
         with safe_open(shard, framework="pt") as handle:
             keys.update(handle.keys())
-    assert "model.visual.blocks.0.mlp.gate_proj.weight" in keys
+    # A definition may rename its keys on save (Qwen VL writes the source
+    # layout `visual.*` / `model.layers.*`), so match the tensor by suffix
+    # instead of pinning the runtime prefix (#6360).
+    def _saved(suffix):
+        return [key for key in keys if key == suffix or key.endswith(f".{suffix}")]
+
+    assert _saved("visual.blocks.0.mlp.gate_proj.weight")
     assert not any(
-        key.startswith("model.visual.") and key.endswith(("qweight", "qzeros", "scales")) for key in keys
+        ".visual." in f".{key}" and key.endswith(("qweight", "qzeros", "scales")) for key in keys
     )
-    assert "model.language_model.layers.0.mlp.gate_proj.qweight" in keys
+    assert _saved("layers.0.mlp.gate_proj.qweight")
 
     # Reload and re-save through the writer's loaded-checkpoint branch: the
     # exclusion must survive a round trip and keep the tower dense.
