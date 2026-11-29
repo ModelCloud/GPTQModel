@@ -5,7 +5,8 @@
 Weight-only quantization builds a meta shell, so its base modules are already
 on meta before the offload capture and nothing restores them afterwards. AWQ,
 QQQ and GGUF also keep the calibration-time accelerator kernel after
-``post_quantize`` moves the packed layers to CPU.
+``post_quantize`` moves the packed layers to CPU. GPTQ's ``BACKEND.TRITON``
+packer has the same problem (#6170).
 """
 
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ from transformers import LlamaConfig, LlamaForCausalLM
 from gptqmodel.looper.weight_only_looper import WeightOnlyLooper
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.base import (
+    _kernel_supports_device,
     _switch_quant_linear_class,
     rehome_quantized_kernel,
     select_in_session_quant_linear,
@@ -26,8 +28,10 @@ from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
 from gptqmodel.nn_modules.qlinear.gguf import GGUFTorchLinear
 from gptqmodel.nn_modules.qlinear.gguf_triton import GGUFTritonKernel
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
+from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
-from gptqmodel.quantization.config import AWQConfig, GGUFConfig, QQQConfig, RTNConfig
+from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
+from gptqmodel.quantization.config import AWQConfig, GGUFConfig, GPTQConfig, QQQConfig, RTNConfig
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import clear_validation_cache
 from gptqmodel.utils.offload import is_meta_module
@@ -260,3 +264,108 @@ def test_rehome_quantized_kernel_raises_when_no_portable_kernel(monkeypatch):
 
     with pytest.raises(RuntimeError, match="reload the saved checkpoint"):
         rehome_quantized_kernel(fake_model)
+
+
+def _packed_gptq_triton_pair(
+    *,
+    bits: int = 4,
+    group_size: int = 32,
+    in_features: int = 64,
+    out_features: int = 64,
+) -> tuple[TritonV2Linear, TorchLinear]:
+    """Pack one GPTQ layout into a Triton and a Torch kernel.
+
+    A CUDA calibration run with ``BACKEND.TRITON`` leaves the Triton class on
+    the packed layers while ``post_quantize`` moves them to CPU. The Torch
+    kernel reads the identical packed buffers, so it is the expected in-session
+    replacement and the numerical reference here.
+    """
+
+    torch.manual_seed(0)
+    maxq = (1 << (bits - 1)) - 1
+    weight = torch.randn((in_features, out_features), dtype=torch.float32)
+    groups = in_features // group_size
+    grouped = weight.view(groups, group_size, out_features).permute(1, 0, 2).reshape(group_size, -1)
+    scales = torch.maximum(
+        grouped.abs().max(dim=0, keepdim=True).values,
+        torch.full((1, grouped.shape[1]), 1e-6),
+    ) / maxq
+    codes = torch.round(grouped / scales).clamp_(-maxq, maxq)
+    dense = (codes * scales).to(torch.float16)
+    dense = dense.reshape(group_size, -1, out_features).permute(1, 0, 2).reshape(in_features, out_features)
+
+    linear = nn.Linear(in_features, out_features, bias=False)
+    linear.weight.data = dense.t().contiguous()
+    scales = scales.reshape(-1, out_features).contiguous()
+    zeros = torch.full_like(scales, 1 << (bits - 1), dtype=torch.int32)
+    g_idx = torch.arange(in_features, dtype=torch.int32) // group_size
+    kwargs = {
+        "bits": bits,
+        "group_size": group_size,
+        "sym": True,
+        "desc_act": False,
+        "in_features": in_features,
+        "out_features": out_features,
+        "bias": False,
+        "pack_dtype": torch.int32,
+    }
+
+    reference = TorchLinear(**kwargs, register_buffers=True).eval()
+    reference.pack_block(linear, scales.T, zeros.T, g_idx=g_idx)
+    reference.post_init()
+
+    source = TritonV2Linear(**kwargs, register_buffers=True).eval()
+    source.pack_block(linear, scales.T, zeros.T, g_idx=g_idx)
+    source.post_init()
+    return source, reference
+
+
+def test_rehome_quantized_kernel_switches_gptq_triton_on_cpu():
+    """A TRITON-packed GPTQ layer must not stay CUDA-only on a CPU model (#6170)."""
+
+    source, reference = _packed_gptq_triton_pair()
+    cpu = torch.device("cpu")
+    # The trigger: the calibration-time kernel declares CUDA only.
+    assert not _kernel_supports_device(type(source), cpu)
+    fake_model = SimpleNamespace(
+        model=_ModuleTree(source),
+        quantize_config=GPTQConfig(bits=4, group_size=32, offload_to_disk=False),
+        qlinear_kernel=TritonV2Linear,
+    )
+
+    rehome_quantized_kernel(fake_model)
+
+    assert type(source) is TorchLinear
+    assert source.backend == BACKEND.GPTQ_TORCH
+    assert fake_model.qlinear_kernel is TorchLinear
+    assert _kernel_supports_device(type(source), cpu)
+
+    activation = torch.randn(3, 64, generator=torch.Generator().manual_seed(7)).to(torch.float16)
+    with torch.inference_mode():
+        expected = reference(activation)
+        actual = source(activation)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_rehome_gptq_triton_leaves_a_forwardable_cpu_model():
+    """The in-session tiny model must forward after a TRITON-packed GPTQ run."""
+
+    model = _tiny_tied_model()
+    hidden_size = model.config.hidden_size
+    source, _ = _packed_gptq_triton_pair(
+        group_size=32, in_features=hidden_size, out_features=hidden_size
+    )
+    model.model.layers[0].self_attn.q_proj = source
+    fake_model = SimpleNamespace(
+        model=model,
+        quantize_config=GPTQConfig(bits=4, group_size=32, offload_to_disk=False),
+        qlinear_kernel=TritonV2Linear,
+    )
+
+    rehome_quantized_kernel(fake_model)
+
+    assert type(source) is TorchLinear
+    with torch.inference_mode():
+        logits = model(input_ids=torch.tensor([[1, 3, 5]])).logits
+    assert logits.shape == (1, 3, 32)
+    assert torch.isfinite(logits).all()

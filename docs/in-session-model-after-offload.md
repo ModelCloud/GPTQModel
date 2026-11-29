@@ -23,7 +23,7 @@ flowchart TD
     M --> R["_materialize_remaining_meta_modules()<br/>shell_direct_meta_materialize for non-quantized modules still on meta"]
     R --> T["_retie_shared_embeddings: tied lm_head aliases embed_tokens again (#4597)"]
     T --> V["ensure_version_counters(model)<br/>rebind parameters that lost their counter (#4572)"]
-    V --> K["BaseQModel.quantize: rehome_quantized_kernel(self)<br/>qweight is on CPU, so AWQ GEMM / QQQ / GGUF Triton switch to a CPU kernel"]
+    V --> K["BaseQModel.quantize: rehome_quantized_kernel(self)<br/>qweight is on CPU, so AWQ GEMM / QQQ / GGUF Triton / GPTQ TRITON switch to a CPU kernel"]
     K --> D["in-session model: plain CPU tensors, no hooks"]
     Q1 -. "module keeps meta tensors or its hook" .-> F1["RuntimeError: reload the saved checkpoint"]
     R -. "module still owns meta tensors" .-> F2["RuntimeError: reload the saved checkpoint"]
@@ -43,7 +43,7 @@ CPU with the rest of the model.
 | Packed modules at loop exit | Stayed meta behind the offload hook; only base modules were restored (`gptqmodel/looper/module_looper.py:1905` at `f12b66f68`). Every forward re-read 912 tensors from the bundles | `restore_disk_offloaded_modules` materializes them on CPU and removes the hooks |
 | `model.to("cuda")` | `NotImplementedError: Cannot copy out of meta tensor` | Works |
 | Wrapper teardown (`del model; gc.collect()`) | The run-directory finalizer deleted bundles the HF model still read: `FileNotFoundError .../module.safetensors` | Nothing reads the bundles; the finalizer still deletes them ([#4368]) |
-| Kernel rehome (AWQ/QQQ/GGUF) | `rehome_quantized_kernel` found every `qweight` on meta and returned early (`gptqmodel/models/base.py:628`); AWQ ran `gemm_forward_fp32_reduce` on CPU | `qweight` is on CPU, so the module switches to `AwqTorchLinear` / `QQQTorchLinear` / `GGUFTorchLinear` |
+| Kernel rehome (AWQ/QQQ/GGUF/GPTQ TRITON) | `rehome_quantized_kernel` found every `qweight` on meta and returned early (`gptqmodel/models/base.py:628`); AWQ ran `gemm_forward_fp32_reduce` on CPU | `qweight` is on CPU, so the module switches to `AwqTorchLinear` / `QQQTorchLinear` / `GGUFTorchLinear` / `TorchLinear` |
 | Hook removal | accelerate restores `module.forward = module._old_forward`, pinning the pre-switch class's bound forward (`gptqmodel/utils/offload.py:1242` at `f12b66f68`) | `_drop_restored_class_forward` removes that instance attribute |
 | Weight-only layer norms | `post_quantize()` skipped when offload was on (`gptqmodel/looper/weight_only_looper.py:1223` at `f12b66f68`): norms stayed on `cuda:0`, embeddings on CPU | `post_quantize()` always runs |
 | Base modules from the lazy source | Materialized as inference tensors; `model.to()` raised `Inference tensors do not track version counter` | `replace_inference_parameters` rebinds them as ordinary parameters |
@@ -128,6 +128,32 @@ rebound to the same replacement.
 | EXL3 reference-offloaded packed modules (`offload_to_safetensors_reference`) | Not hooked, so not restored; they remain an export-only path ([reference offload](safetensors-reference-offload.md)) |
 | `rehome_quantized_kernel` finds no CPU kernel for the format | Unchanged: `RuntimeError` with reload guidance |
 
+## GPTQ TRITON portable reader
+
+`BACKEND.TRITON` packs GPTQ with `TritonV2Linear`, whose declared devices are
+CUDA-only. The packed buffers use the GPTQ checkpoint layout that `TorchLinear`
+reads, so the in-session rehome switches the finished layers to `TorchLinear`
+(#6170). It resolves `BACKEND.GPTQ_TORCH` explicitly instead of AUTO's CPU
+kernel: `TorchCpuAvx512Linear` builds a different runtime layout in
+`__init__`, which a class swap cannot install.
+
+```mermaid
+flowchart TD
+    A["quantize(backend=BACKEND.TRITON) finishes<br/>packed GPTQ layers on cpu"] --> B["rehome_quantized_kernel"]
+    B --> C{"every module supports the final device?"}
+    C -- yes --> D["keep the packed kernel"]
+    C -- "no: TritonV2Linear on cpu/rocm" --> E["select_in_session_quant_linear(qcfg, device, GPTQ_TORCH)"]
+    E --> F["TorchLinear<br/>same packed layout"]
+    F --> G["_switch_quant_linear_class<br/>packed buffers unchanged"]
+    G --> H["in-session forward, save(), reload"]
+    E -. "no portable GPTQ kernel" .-> X["RuntimeError: reload guidance"]
+    style X fill:#f8d7da,stroke:#b02a37,stroke-width:2px
+```
+
+W4A activation policies (`w4afp8`, `w4a_nvfp4`) keep their own CUDA-only
+kernel and are not rehomed: a plain GPTQ class swap would drop the activation
+arithmetic. Those checkpoints keep the loader's W4A guidance.
+
 ## AWQ portable readers for the GEMV layouts
 
 The native GEMV, GEMV_FAST and LLM_AWQ kernels are CUDA-only. GEMV has a
@@ -168,4 +194,5 @@ flowchart TD
 [#4450]: https://github.com/ModelCloud/GPTQModel/issues/4450
 [#4572]: https://github.com/ModelCloud/GPTQModel/issues/4572
 [#4562]: https://github.com/ModelCloud/GPTQModel/issues/4562
+[#6170]: https://github.com/ModelCloud/GPTQModel/issues/6170
 [#4597]: https://github.com/ModelCloud/GPTQModel/issues/4597

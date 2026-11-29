@@ -1095,8 +1095,10 @@ log = setup_logger()
 
 # Methods whose packing kernel may be accelerator-only. The quantize loop packs
 # every layer and ``post_quantize`` leaves it on CPU, so an in-session forward
-# must use a kernel that supports the model's final device (issue #4381).
-_IN_SESSION_KERNEL_METHODS = frozenset({METHOD.AWQ, METHOD.QQQ, METHOD.GGUF})
+# must use a kernel that supports the model's final device (issues #4381,
+# #6170). GPTQ's TRITON packer is CUDA-only; its portable counterpart is
+# ``TorchLinear``, which reads the same packed layout.
+_IN_SESSION_KERNEL_METHODS = frozenset({METHOD.AWQ, METHOD.GPTQ, METHOD.QQQ, METHOD.GGUF})
 
 
 def _kernel_supports_device(kernel, device) -> bool:
@@ -1109,13 +1111,15 @@ def _kernel_supports_device(kernel, device) -> bool:
     return DEVICE.ALL in supported or family in supported
 
 
-def select_in_session_quant_linear(qcfg, device):
+def select_in_session_quant_linear(qcfg, device, backend=BACKEND.AUTO):
     """Select a quant-linear kernel that can execute on the final device.
 
     ``quantize()`` selects its packing kernel from ``quantize_config.device``,
     which may be an accelerator while the finished layers live on CPU. Resolve
     the same method/format for the device the model actually occupies instead
-    of reusing the calibration-time choice.
+    of reusing the calibration-time choice. ``backend`` narrows the selection
+    when the method needs a specific portable kernel (GPTQ's ``TorchLinear``
+    is the only class-swap-compatible counterpart of ``TritonV2Linear``).
     """
 
     method = qcfg.export_quant_method()
@@ -1125,7 +1129,7 @@ def select_in_session_quant_linear(qcfg, device):
         group_size=qcfg.group_size,
         desc_act=qcfg.desc_act,
         sym=qcfg.sym,
-        backend=BACKEND.AUTO,
+        backend=backend,
         format=resolve_quant_format(qcfg.format, method),
         quant_method=method,
         device=normalize_device(device),
@@ -1226,9 +1230,10 @@ def rehome_quantized_kernel(model, device=None) -> None:
 
     The quantize loop deliberately leaves packed layers on CPU. For AWQ, QQQ
     and GGUF the calibration-time kernel can be CUDA-only, so the first
-    in-session forward would fail. Switch those modules to the portable Torch
-    kernel for the final device, or raise the reload-the-checkpoint guidance
-    when no layout-compatible kernel exists.
+    in-session forward would fail. GPTQ's ``BACKEND.TRITON`` packer has the
+    same problem (#6170). Switch those modules to the portable Torch kernel
+    for the final device, or raise the reload-the-checkpoint guidance when no
+    layout-compatible kernel exists.
 
     ``device`` overrides the probe of the packed modules' runtime device. A
     cancelled/failed run keeps its finished layers disk-offloaded as meta
@@ -1237,7 +1242,16 @@ def rehome_quantized_kernel(model, device=None) -> None:
     """
 
     qcfg = getattr(model, "quantize_config", None)
-    if qcfg is None or qcfg.export_quant_method() not in _IN_SESSION_KERNEL_METHODS:
+    if qcfg is None:
+        return
+    method = qcfg.export_quant_method()
+    if method not in _IN_SESSION_KERNEL_METHODS:
+        return
+    # W4A activation policies pin their own CUDA-only kernel and have no
+    # layout-compatible portable counterpart: swapping in a plain GPTQ kernel
+    # would silently drop the FP8/NVFP4 activation arithmetic. Leave those
+    # runs to the checkpoint loader's W4A guidance.
+    if method == METHOD.GPTQ and getattr(qcfg, "activation_mode", None) is not None:
         return
 
     modules = [
@@ -1261,16 +1275,21 @@ def rehome_quantized_kernel(model, device=None) -> None:
     if device is None:
         return
 
+    # GPTQ's TRITON packer shares the checkpoint layout with TorchLinear, but
+    # AUTO on CPU may pick a kernel (TorchCpuAvx512Linear) whose runtime layout
+    # is built in ``__init__``. A class swap cannot install that state, so
+    # resolve the portable GPTQ kernel explicitly.
+    selection_backend = BACKEND.GPTQ_TORCH if method == METHOD.GPTQ else BACKEND.AUTO
     current = getattr(model, "qlinear_kernel", None)
     unsupported = [module for module in modules if not _kernel_supports_device(type(module), device)]
     if not unsupported:
         if current is not None and not _kernel_supports_device(current, device):
-            model.qlinear_kernel = select_in_session_quant_linear(qcfg, device)
+            model.qlinear_kernel = select_in_session_quant_linear(qcfg, device, selection_backend)
         return
 
     selection_error = None
     try:
-        target = select_in_session_quant_linear(qcfg, device)
+        target = select_in_session_quant_linear(qcfg, device, selection_backend)
     except Exception as exc:  # pragma: no cover - defensive
         target = None
         selection_error = exc
