@@ -7584,9 +7584,15 @@ class BaseQModel(nn.Module):
         # Capture/replay inputs are owned by the existing planner: the feature
         # tensor, its per-feature kwargs and the replay module were captured in
         # the calibration pass that produced them. Reuse them when the declared
-        # source has a generic node, even if the declared targets differ (the
-        # top-query PanGu block scales k/v while its replay input is q_proj's
-        # captured `custom_query`, which is row-aligned with its kwargs).
+        # source has a generic node whose feature belongs to this declaration.
+        #
+        # A generic node can have been selected for a target the declaration
+        # removed (PanGu's top-query block: the generic `ln_1` node reads
+        # `q_proj`'s `custom_query`, while the declaration folds only k/v).
+        # That tensor is not the declared source's output, so scoring the fold
+        # on it learns scales from the wrong activation. A declared target's
+        # captured input *is* the source's output, so re-derive the feature
+        # from the declared targets whenever the generic feature is not one.
         generic_by_source = {}
         for generic_node in self._awq_generic_get_modules_for_scaling(
             layer, input_feat, module_kwargs
@@ -7595,43 +7601,78 @@ class BaseQModel(nn.Module):
             if prev_op is not None:
                 generic_by_source.setdefault(id(prev_op), generic_node)
         nodes = []
+        layer_label = self._awq_declaration_layer_label(layer)
         for declaration, source, targets, consumers in resolved:
             target_names = list(declaration.targets)
             generic = generic_by_source.get(id(source))
+            generic_feature = (
+                generic.get("_input_feature_name") if generic is not None else None
+            )
+            declared_features = [
+                name
+                for name in target_names
+                if input_feat.get(name) is not None and input_feat[name].numel() > 0
+            ]
             if (
                 generic is not None
                 and generic.get("inp") is not None
                 and generic["inp"].numel() > 0
+                and generic_feature in target_names
             ):
-                feature_name = generic.get("_input_feature_name")
+                feature_name = generic_feature
                 inp = generic["inp"]
                 node_kwargs = generic.get("kwargs")
                 module2inspect = generic.get("module2inspect")
-                if module2inspect is not None:
-                    inside = {id(module) for module in module2inspect.modules()}
-                    if not all(id(target) in inside for target in targets):
-                        module2inspect = None
-            else:
-                feature_name = next(
-                    (name for name in target_names if name in input_feat), None
-                )
-                if feature_name is None:
-                    log.debug(
-                        "awq_get_modules_for_scaling: skipping declared fold `%s`; "
-                        "none of its targets captured an input feature",
-                        declaration.source,
-                    )
-                    continue
-                inp = input_feat.get(feature_name)
+            elif declared_features:
+                # Re-derive the declared source's captured output from one of
+                # its declared consumers instead of the generic node's feature,
+                # which may belong to a removed target.
+                feature_name = declared_features[0]
+                inp = input_feat[feature_name]
                 node_kwargs = self._awq_module_kwargs_for_feature(
                     module_kwargs, feature_name
                 )
-                module2inspect = None
-            if inp is None or inp.numel() == 0:
-                log.debug(
-                    "awq_get_modules_for_scaling: skipping declared fold `%s`; "
-                    "target `%s` captured no activations",
+                module2inspect = (
+                    generic.get("module2inspect") if generic is not None else None
+                )
+                if generic is not None:
+                    log.debug(
+                        "awq_get_modules_for_scaling: declared fold `%s` uses "
+                        "target `%s`'s captured input instead of generic feature `%s`",
+                        declaration.source,
+                        feature_name,
+                        generic_feature,
+                    )
+            else:
+                # An explicit declaration that degrades to plain quantization
+                # must not be silent: name the layer and every target that had
+                # no captured activation. This is a warning, not an error: the
+                # declaration is structurally valid (the paths resolve and the
+                # plan quantizes them), and a target can legitimately not run
+                # during calibration. The rest of AWQ already treats a missing
+                # capture as a skipped group and falls back to plain
+                # quantization, so aborting the whole run here would add a new
+                # failure mode for a data condition the pipeline handles.
+                log.warning(
+                    "awq_get_modules_for_scaling: skipping declared fold `%s` on "
+                    "layer %s; none of its targets %s captured an input feature; "
+                    "they fall back to plain quantization",
                     declaration.source,
+                    layer_label,
+                    target_names,
+                )
+                continue
+            if module2inspect is not None:
+                inside = {id(module) for module in module2inspect.modules()}
+                if not all(id(target) in inside for target in targets):
+                    module2inspect = None
+            if inp is None or inp.numel() == 0:
+                log.warning(
+                    "awq_get_modules_for_scaling: skipping declared fold `%s` on "
+                    "layer %s; target `%s` captured no activations; it falls back "
+                    "to plain quantization",
+                    declaration.source,
+                    layer_label,
                     feature_name,
                 )
                 continue

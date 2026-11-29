@@ -1323,6 +1323,14 @@ def test_inkling2_loop_awq_declaration_matches_filter_oracle(
             filtered.append(node)
 
     assert _inkling_edges(layer, nodes) == _inkling_edges(layer, filtered)
+    # Every declared node reuses the generic node's captured activation: the
+    # declaration's target already supplied the generic feature, so the
+    # declared-source correction must not change Inkling's selection.
+    filtered_by_source = {id(node["prev_op"]): node for node in filtered}
+    for node in nodes:
+        original = filtered_by_source[id(node["prev_op"])]
+        assert node["_input_feature_name"] == original["_input_feature_name"]
+        assert node["inp"] is original["inp"]
 
 
 def _capture_inkling2_forward(model, layers, input_ids):

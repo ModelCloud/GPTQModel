@@ -13,6 +13,7 @@ contract, the pre-mutation validation, and the plain-quantization variant.
 from __future__ import annotations
 
 import importlib
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -112,6 +113,11 @@ class _ReorderedBranchQModel(_DeclaredBranchQModel):
 class _PlainBranchQModel(_DeclaredBranchQModel):
     def awq_fold_declarations(self, layer):
         return []
+
+
+class _GenericBranchQModel(_DeclaredBranchQModel):
+    def awq_fold_declarations(self, layer):
+        return None
 
 
 class _MissingTargetQModel(_DeclaredBranchQModel):
@@ -248,6 +254,49 @@ def test_plain_only_declaration_returns_no_fold_and_does_not_mutate():
     assert nodes == []
     for name, value in snapshot.items():
         torch.testing.assert_close(layer.state_dict()[name], value, rtol=0, atol=0)
+
+
+def test_no_declaration_keeps_the_generic_planner():
+    """``None`` is the default: the generic planner owns selection unchanged."""
+
+    layer, _model, wrapper = _case(_GenericBranchQModel)
+    features = _features()
+    declared = wrapper.awq_get_modules_for_scaling(layer, features, {})
+    generic = BaseQModel._awq_generic_get_modules_for_scaling(
+        wrapper, layer, features, {}
+    )
+
+    assert _edges(layer, declared) == _edges(layer, generic)
+    assert len(declared) == len(generic)
+    for node, original in zip(declared, generic):
+        assert node["prev_op"] is original["prev_op"]
+        assert node["inp"] is original["inp"]
+        assert node["_input_feature_name"] == original["_input_feature_name"]
+
+
+def test_declared_fold_without_captured_target_warns_and_skips(caplog):
+    """A declaration with no captured target is a warning, not a silent skip."""
+
+    layer, _model, wrapper = _case(_DeclaredBranchQModel)
+    features = {"out": torch.randn(TOKENS, WIDTH)}
+
+    with caplog.at_level(logging.WARNING):
+        nodes = wrapper.awq_get_modules_for_scaling(layer, features, {})
+
+    assert nodes == []
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.WARNING
+    ]
+    assert any(
+        "declared fold `norm`" in message
+        and type(layer).__name__ in message
+        and "mixer.left" in message
+        and "mixer.right" in message
+        and "fall back to plain quantization" in message
+        for message in messages
+    ), messages
 
 
 @pytest.mark.parametrize(
