@@ -383,3 +383,263 @@ def test_gsq_scalar_keeps_a_finite_initializer_at_the_grid_endpoint():
     assert torch.isfinite(result.weight).all()
     assert torch.equal(result.weight, weight)
     assert result.after <= result.before
+
+
+def test_gsq_scalar_refiners_keep_a_finite_replay_at_the_grid_endpoint():
+    """Both scalar refiners reject the wide-only endpoint on the same grid.
+
+    Code 0 decodes to ``-65536`` in FP32 and ``-inf`` in the FP16 replay, and
+    it really would improve the wide score, so the endpoint cannot be selected
+    just because its un-narrowed objective is better.  The finite ``-65504``
+    initializer is a separate case: its own recovered code overflows but the
+    tensor the packer receives is finite, so it must be kept verbatim.
+    """
+
+    scale, zero, groups, weight, target, config = _unrepresentable_endpoint_fixture()
+    wide_baseline = scale.float() * (1.0 - zero.float())
+    wide_endpoint = scale.float() * (0.0 - zero.float())
+    baseline_error = (wide_baseline - target).square().sum()
+    endpoint_error = (wide_endpoint - target).square().sum()
+    # Trigger: code 0 improves the wide score while narrowing to -inf.
+    assert endpoint_error < baseline_error
+    assert torch.equal(weight.float(), wide_baseline.expand_as(weight))
+
+    def affine(candidate):
+        return refine_affine_scalar(
+            candidate, scale, zero, groups, target=target, bits=4, config=config,
+            hessian=torch.ones(candidate.shape[1]), packing="gptq",
+            scale_dtype=torch.float16,
+        )
+
+    def gptq(candidate):
+        return refine_gptq_scalar(
+            candidate, scale, zero, groups, target=target, config=config,
+            hessian=torch.eye(candidate.shape[1]), bits=4,
+            scale_dtype=torch.float16,
+        )
+
+    for refine in (affine, gptq):
+        result = refine(weight)
+        assert torch.isfinite(result.weight).all()
+        assert torch.equal(result.weight, weight)
+        assert result.after <= result.before
+
+    exact = torch.full_like(weight, -65504.0)
+    for refine in (affine, gptq):
+        result = refine(exact)
+        assert torch.isfinite(result.weight).all()
+        assert torch.equal(result.weight, exact)
+        assert result.after <= result.before
+
+
+def _gptq_pack(weight, scales, zeros, g_idx, bits, group_size):
+    """Pack a returned GSQ export with the actual GPTQ packer."""
+
+    rows, columns = weight.shape
+    source = nn.Linear(columns, rows, bias=False, dtype=weight.dtype)
+    with torch.no_grad():
+        source.weight.copy_(weight)
+    module = TorchLinear(
+        bits=bits, group_size=group_size, sym=True, desc_act=False,
+        in_features=columns, out_features=rows, bias=False,
+    )
+    module.pack_original(source, scales, zeros, g_idx)
+    return module
+
+
+def _unpack_gptq(module, columns, bits):
+    """Read every code from the packed GPTQ layout independently."""
+
+    words = module.qweight.long()
+    pack = 32 // bits
+    mask = (1 << bits) - 1
+    codes = torch.empty((words.shape[1], columns), dtype=torch.float32)
+    for column in range(columns):
+        codes[:, column] = (
+            words[column // pack] >> (bits * (column % pack))
+        ) & mask
+    return codes
+
+
+def _gptq_packed_objective(module, codes, zeros, g_idx, target, hessian):
+    """Measure the checkpoint objective from packed codes and stored scales."""
+
+    stored = module.scales.float().T
+    group = g_idx.long()
+    decoded = stored[:, group] * (codes - zeros.float()[:, group])
+    return _hessian_metric(decoded, target, hessian)
+
+
+def _affine_gptq_export_fixture(rows):
+    """A grid whose FP32 source scale does not survive FP16 storage."""
+
+    columns = 16
+    scale32 = torch.tensor(0.10000000149011612, dtype=torch.float32)
+    scale16 = scale32.to(torch.float16).float()
+    scales = scale32.expand(rows, 1).clone()
+    zeros = torch.full_like(scales, 8)
+    groups = torch.zeros(columns, dtype=torch.int32)
+    # 1.5 * scale16 is off the stored grid; the packer recovers code 9 and
+    # decodes scale16. 2.5 * scale16 really can move to code 11.
+    weight = torch.stack([
+        torch.full((columns,), 1.5 * scale16),
+        torch.full((columns,), 2.5 * scale16),
+    ][:rows])
+    target = torch.stack([
+        torch.full((columns,), scale16),
+        torch.full((columns,), 3.5 * scale16),
+    ][:rows])
+    config = GSQConfig(
+        enabled=True, steps=8, candidates=4, seed=1, learn_scales=False,
+        learning_rate=0.05,
+    )
+    return weight, scales, zeros, groups, target, config, scale16
+
+
+def test_gsq_affine_gptq_packed_export_matches_after_with_a_wide_scale():
+    """The affine refiner reports the objective of its packed GPTQ export.
+
+    The source scale does not survive FP16 storage, so the checkpoint recovery
+    (FP32 source scale) and decode (FP16 stored scale) use different grids.
+    """
+
+    weight, scales, zeros, groups, target, config, _ = _affine_gptq_export_fixture(1)
+    result = refine_affine_scalar(
+        weight, scales, zeros, groups, target=target, bits=4, config=config,
+        hessian=torch.eye(weight.shape[1]), packing="gptq",
+        scale_dtype=torch.float16,
+    )
+    module = _gptq_pack(
+        result.weight, result.scales, result.zeros, result.g_idx, 4, -1,
+    )
+    codes = _unpack_gptq(module, weight.shape[1], 4)
+    measured = _gptq_packed_objective(
+        module, codes, result.zeros, result.g_idx, target, torch.eye(weight.shape[1]),
+    )
+    assert result.after == pytest.approx(measured, rel=1e-6, abs=1e-6)
+
+
+@pytest.mark.parametrize("budget", [None, 1])
+def test_gsq_affine_gptq_packed_export_matches_after_and_chunking(budget):
+    """The packed objective must agree with ``after`` under either row budget."""
+
+    weight, scales, zeros, groups, target, config, _ = _affine_gptq_export_fixture(2)
+    columns = weight.shape[1]
+    if budget is not None:
+        # Four candidates * 16 columns * 4 bytes = one row per candidate chunk.
+        config = GSQConfig(
+            enabled=True, steps=config.steps, candidates=config.candidates,
+            seed=config.seed, learn_scales=False, learning_rate=config.learning_rate,
+            max_candidate_bytes=budget * columns * 4 * config.candidates,
+        )
+    result = refine_affine_scalar(
+        weight, scales, zeros, groups, target=target, bits=4, config=config,
+        hessian=torch.eye(columns), packing="gptq", scale_dtype=torch.float16,
+    )
+    module = _gptq_pack(
+        result.weight, result.scales, result.zeros, result.g_idx, 4, -1,
+    )
+    codes = _unpack_gptq(module, columns, 4)
+    measured = _gptq_packed_objective(
+        module, codes, result.zeros, result.g_idx, target, torch.eye(columns),
+    )
+    assert result.after == pytest.approx(measured, rel=1e-6, abs=1e-6)
+    assert result.after <= result.before
+
+
+def _gptq_scalar_boundary_fixture():
+    """A GPTQ grid with an off-grid row and a row that really can move."""
+
+    columns = 16
+    scale32 = torch.tensor(0.10000000149011612, dtype=torch.float32)
+    scale16 = scale32.to(torch.float16).float()
+    scales = scale32.expand(2, 1).clone()
+    zeros = torch.full_like(scales, 8)
+    groups = torch.zeros(columns, dtype=torch.int32)
+    weight = torch.stack([
+        torch.full((columns,), 1.5 * scale16),
+        torch.full((columns,), 2.5 * scale16),
+    ]).to(torch.float16)
+    target = torch.stack([
+        # The export the old FP16 recovery called exact: code 10 -> 2*scale16.
+        torch.full((columns,), 2.0 * scale16),
+        torch.full((columns,), 3.5 * scale16),
+    ])
+    return weight, scales, zeros, groups, target
+
+
+def test_gsq_gptq_packed_export_matches_after_and_chunking():
+    """The GPTQ scalar refiner's ``after`` is measurable on its packed export.
+
+    The first row starts off the stored grid, so its packed export is a real
+    candidate; the second row can move to a better code.  Both row budgets must
+    reach the same export and report its measured objective.
+    """
+
+    weight, scales, zeros, groups, target = _gptq_scalar_boundary_fixture()
+    columns = weight.shape[1]
+    hessian = torch.eye(columns)
+    configs = (
+        GSQConfig(enabled=True, steps=8, candidates=5),
+        GSQConfig(
+            enabled=True, steps=8, candidates=5,
+            max_candidate_bytes=5 * columns * 4,
+        ),
+    )
+    results = []
+    for config in configs:
+        result = refine_gptq_scalar(
+            weight, scales, zeros, groups, target=target, bits=4,
+            hessian=hessian, config=config, scale_dtype=torch.float16,
+        )
+        module = _gptq_pack(
+            result.weight, result.scales, result.zeros, result.g_idx, 4, -1,
+        )
+        codes = _unpack_gptq(module, columns, 4)
+        measured = _gptq_packed_objective(
+            module, codes, result.zeros, result.g_idx, target, hessian,
+        )
+        assert result.after == pytest.approx(measured, rel=1e-6, abs=1e-6)
+        assert result.after < result.before
+        results.append(result)
+    # The search is deterministic, so one row per candidate chunk must reach
+    # the same packed export as both rows in one chunk.
+    torch.testing.assert_close(results[0].weight, results[1].weight, rtol=0, atol=0)
+    torch.testing.assert_close(results[0].scales, results[1].scales, rtol=0, atol=0)
+    assert results[0].after == pytest.approx(results[1].after, rel=1e-6, abs=1e-6)
+
+
+def test_gsq_gptq_keeps_the_initializer_verbatim_when_no_trial_wins():
+    """An off-grid initializer whose export is exact must not be re-decoded.
+
+    ``1.5 * scale16`` is not a checkpoint value (and narrows to the adjacent
+    FP16 value), but the packer recovers code 9 from it and the stored FP16
+    decode is exactly ``scale16``.  The initializer's export objective is zero,
+    so no trial can improve it; the returned replay must be the finite
+    initializer tensor, not a regenerated decode of its recovered code.
+    """
+
+    weight, scales, zeros, groups, _ = _gptq_scalar_boundary_fixture()
+    scale16 = scales.flatten()[0].to(torch.float16).float()
+    weight = weight[:1]
+    scales = scales[:1]
+    zeros = zeros[:1]
+    target = torch.full_like(weight, scale16)
+    result = refine_gptq_scalar(
+        weight, scales, zeros, groups, target=target, bits=4,
+        hessian=torch.eye(weight.shape[1]),
+        config=GSQConfig(enabled=True, steps=2, candidates=4, learn_scales=False),
+        scale_dtype=torch.float16,
+    )
+    assert result.before == 0.0
+    assert result.after == 0.0
+    assert torch.equal(result.weight, weight)
+
+    module = _gptq_pack(
+        result.weight, result.scales, result.zeros, result.g_idx, 4, -1,
+    )
+    codes = _unpack_gptq(module, weight.shape[1], 4)
+    measured = _gptq_packed_objective(
+        module, codes, result.zeros, result.g_idx, target, torch.eye(weight.shape[1]),
+    )
+    assert measured == pytest.approx(result.after, rel=1e-6, abs=1e-6)

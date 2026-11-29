@@ -68,6 +68,142 @@ class ScalarGSQResult:
     skipped: bool = False
 
 
+@dataclass
+class _HardExport:
+    """One hard candidate after every export conversion has been applied.
+
+    ``weight`` is the exact tensor the packer consumes, ``scales`` is the scale
+    table in the dtype the public result returns, and ``objective`` is the
+    per-row loss of the layout-specific export decoded from those tensors.
+    Ineligible rows carry ``+inf`` so a caller cannot accept them by accident.
+    """
+
+    weight: torch.Tensor
+    scales: torch.Tensor
+    objective: torch.Tensor
+
+
+def _hard_storage_dtype(packing, returned_dtype, scale_dtype):
+    """Storage dtype the layout's packer uses for the returned scale table.
+
+    The AWQ packers choose their storage from the table they receive, so a
+    return dtype that differs from the caller's hint must not silently score a
+    different grid.  GPTQ's packer is FP16-only in the checkpoint layout and
+    keeps the caller's declared storage dtype for its recovery path.
+    """
+
+    if packing == "awq_gemm":
+        return awq_storage_dtype(returned_dtype, gemm=True)
+    if packing in ("awq_gemv", "awq_gemv_fast"):
+        return torch.float16
+    return scale_dtype
+
+
+def _hard_scale_table(scales, *, scales_dtype, scale_dtype, packing):
+    """Round a scale table through the return dtype and the packer storage dtype.
+
+    The public result carries ``scales_dtype``; the packer then casts that table
+    to its own storage dtype.  Both roundings are part of the export, so the
+    same pair must drive the code bounds, the replay tensor and the objective.
+    """
+
+    returned = scales.detach().to(scales_dtype)
+    return returned, returned.to(
+        _hard_storage_dtype(packing, returned.dtype, scale_dtype)
+    )
+
+
+def _recovery_scale_table(returned, stored, packing):
+    """Scales the layout's packer uses to recover codes from the export source.
+
+    GPTQ's ``pack_original`` recovers codes with the source table it is given
+    (widened to FP32) and only stores FP16 for inference.  The AWQ packers cast
+    the source table to their storage dtype before recovering, so their
+    recovery and decode grids are the stored one.
+    """
+
+    return returned if packing == "gptq" else stored
+
+
+def _decode_export_codes(codes, stored_scales, zeros, group, packing):
+    """Decode integer codes with the checkpoint arithmetic for ``packing``."""
+
+    scale = stored_scales.float()[:, group]
+    if packing == "awq_gemv_fast":
+        offset = -(stored_scales * zeros.float()).half().float()
+        if not bool(torch.isfinite(offset).all()):
+            raise ValueError("GSQ GEMV_FAST offsets must be finite in FP16 storage")
+        return scale * codes.float() + offset[:, group]
+    return scale * (codes.float() - zeros.float()[:, group])
+
+
+def _score_hard_export(
+    scales,
+    zeros,
+    group,
+    *,
+    codes=None,
+    weight=None,
+    bits,
+    packing,
+    weight_dtype,
+    scale_dtype,
+    scales_dtype,
+    row_loss,
+):
+    """Evaluate one hard candidate through its actual export.
+
+    Supply exactly one source: ``codes`` for a candidate the search proposed,
+    or ``weight`` for the initializer that must be kept verbatim when a trial
+    fails.  Scales are rounded through the return and storage dtypes first, the
+    finite code bounds are derived on that stored grid, and the replay tensor is
+    formed (or taken verbatim) before the layout-specific recovery and decode
+    arithmetic measure the objective.  A row whose proposed codes leave the
+    grid, whose replay leaves the replay dtype's finite range, or whose export
+    is non-finite is ineligible (``objective`` is ``+inf``).
+    """
+
+    if (codes is None) == (weight is None):
+        raise ValueError("GSQ hard candidate needs exactly one of codes or weight")
+    returned, stored = _hard_scale_table(
+        scales, scales_dtype=scales_dtype, scale_dtype=scale_dtype, packing=packing,
+    )
+    if not bool(torch.isfinite(stored).all()) or bool((stored <= 0).any()):
+        raise ValueError("GSQ scales must be finite and positive in the checkpoint dtype")
+
+    code_lo, code_hi = _finite_code_bounds(
+        stored.float(), zeros.float(), 2**bits - 1, False, torch.finfo(weight_dtype).max,
+    )
+    group_lo = code_lo[:, group]
+    group_hi = code_hi[:, group]
+    if weight is None:
+        fits = ((codes >= group_lo) & (codes <= group_hi)).all(dim=1)
+        replay = _decode_export_codes(codes, stored, zeros, group, packing).to(weight_dtype)
+    else:
+        if weight.dtype != weight_dtype:
+            raise ValueError("GSQ hard initializer must already be in the replay dtype")
+        # The initializer is kept verbatim: its recovered code may reconstruct
+        # outside the finite grid (a finite -65504 endpoint whose code decodes
+        # to -65536) but the tensor the packer receives is still finite.
+        fits = torch.ones(weight.shape[0], dtype=torch.bool, device=weight.device)
+        replay = weight
+
+    recovered = affine_codes(
+        replay, _recovery_scale_table(returned, stored, packing), zeros, group, bits,
+        packing=packing,
+        scale_dtype=_hard_storage_dtype(packing, returned.dtype, scale_dtype),
+    )
+    if weight is None:
+        # The packer recovers codes from the narrowed replay tensor, so that
+        # tensor must round-trip onto the same representable grid.
+        fits = fits & ((recovered >= group_lo) & (recovered <= group_hi)).all(dim=1)
+    exported = _decode_export_codes(recovered, stored, zeros, group, packing)
+    objective = row_loss(exported)
+    valid = fits & torch.isfinite(replay).all(dim=1) & torch.isfinite(objective)
+    objective = torch.where(valid, objective, torch.full_like(objective, torch.inf))
+    return _HardExport(replay, returned, objective)
+
+
 def _match_inference_mode(result: ScalarGSQResult, source: torch.Tensor) -> ScalarGSQResult:
     """Return ``result`` in the inference mode its caller is using (#4690).
 
@@ -355,47 +491,50 @@ def _refine_rows(weight, scales, zeros, target, group, factor, bits, choices, co
     if not bool(torch.isfinite(teacher_energy)):
         raise ValueError("non-finite GSQ teacher energy")
 
-    def loss(matrix):
-        # Raw Gram quadratic. The caller normalizes the layer total once, so a
-        # zero-energy chunk cannot add a fictitious unit of teacher energy.
-        return ((matrix.float() - teacher) @ factor).square().sum()
-
     def row_loss(matrix):
         # One raw projection score per output row. Summing these reproduces
-        # ``loss`` exactly, so a per-row acceptance decision is the same
+        # the chunk loss exactly, so a per-row acceptance decision is the same
         # objective the checkpoint is reported against.
         error = matrix.float() - teacher
         return (error @ factor).square().sum(dim=1)
 
-    def recover_codes(candidate_weight, candidate_scales):
-        # Share the packer's arithmetic instead of re-deriving it here.
-        # ``affine_codes`` widens the weight, scale and zero-point to FP32
-        # before the multiply, exactly like ``pack_original``; multiplying two
-        # FP16 operands first overflowed (zero-point 8 * scale 8192 -> inf) and
-        # turned an exactly representable zero into code 14 (#5697).
-        stored = candidate_scales.to(scale_dtype)
-        return affine_codes(
-            candidate_weight, stored, zeros, group, bits,
-            packing="gptq", scale_dtype=scale_dtype,
-        ).float()
-
     def decode(codes, candidate_scales):
         stored = candidate_scales.to(scale_dtype).float()
-        if not bool(torch.isfinite(stored).all()) or bool((stored <= 0).any()):
-            raise ValueError("GSQ scales must be finite and positive in the checkpoint dtype")
-        return stored[:, group] * (codes - zero[:, group])
+        return _decode_export_codes(codes, stored, zero, group, "gptq")
 
-    def exported(candidate_weight, candidate_scales):
-        return decode(recover_codes(candidate_weight, candidate_scales), candidate_scales)
+    def score_rows(candidate_codes, candidate_scales):
+        # Every acceptance decision goes through the same hard-export
+        # operation: scale rounding, finite bounds, narrowed replay and the
+        # packer's own code recovery. Proposal generation stays local.
+        return _score_hard_export(
+            candidate_scales, zero, group,
+            codes=candidate_codes, bits=bits, packing="gptq",
+            weight_dtype=weight.dtype, scale_dtype=scale_dtype,
+            scales_dtype=scales.dtype, row_loss=row_loss,
+        )
 
-    base_codes = recover_codes(baseline, scales)
-    before = float(loss(exported(baseline, scales)))
+    # Score the initializer through the same export path, but retain the
+    # initializer tensor verbatim: a finite -65504 endpoint is valid even when
+    # regenerating it from its recovered code would narrow to -inf.
+    base_export = _score_hard_export(
+        base_scales, zero, group,
+        weight=baseline, bits=bits, packing="gptq",
+        weight_dtype=weight.dtype, scale_dtype=scale_dtype,
+        scales_dtype=scales.dtype, row_loss=row_loss,
+    )
+    before = float(base_export.objective.sum())
     if not torch.isfinite(torch.tensor(before)):
         raise ValueError("non-finite GSQ baseline objective")
 
-    current_codes = base_codes.clone()
-    current_scales = base_scales.clone()
-    best_rows = row_loss(decode(current_codes, current_scales))
+    base_codes = affine_codes(
+        baseline, base_export.scales, zero, group, bits,
+        packing="gptq", scale_dtype=scale_dtype,
+    ).float()
+    best_codes = base_codes.clone()
+    best_scales = base_export.scales.clone()
+    best_weight = base_export.weight.clone()
+    best_rows = base_export.objective.clone()
+    accepted = torch.zeros(rows, dtype=torch.bool, device=weight.device)
     history = []
     offsets = torch.tensor(
         [0] + [((-1) ** i) * ((i + 1) // 2) for i in range(1, 2 * _HARD_SWEEP_WINDOW + 1)],
@@ -411,25 +550,22 @@ def _refine_rows(weight, scales, zeros, target, group, factor, bits, choices, co
     # alone, and codes with a refit scale table. Refitting scales moves the
     # grid under the codes, so the accepted state always has its codes
     # re-searched at those scales before the next round.
-    def score_rows(candidate_codes, candidate_scales):
-        return row_loss(decode(candidate_codes, candidate_scales))
-
-    best_codes = current_codes
-    best_scales = current_scales
     rounds = min(config.steps, _HARD_SCALE_ROUNDS) if config.learn_scales else min(config.steps, _HARD_SWEEP_CAP)
     floor = 1.0 - _HARD_ACCEPT_MARGIN
     for _ in range(rounds):
         # Candidate 1: move codes on the current scale table.
-        stored_scales = current_scales.to(scale_dtype).float()
+        stored_scales = best_scales.to(scale_dtype).float()
         code_lo, code_hi = _finite_code_bounds(
             stored_scales, zero, 2**bits - 1, False, value_limit,
         )
         searched = hard_code_sweep(
-            current_codes,
-            current_scales[:, group],
+            best_codes,
+            stored_scales[:, group],
             metric=factor,
             teacher=teacher,
-            decode=lambda codes: decode(codes, current_scales),
+            decode=lambda codes: _decode_export_codes(
+                codes, stored_scales, zero, group, "gptq",
+            ),
             # ``hard_code_sweep`` passes a decoded *weight* to ``row_loss``, so
             # hand it the weight-based scorer. Passing the codes-based
             # ``score_rows`` decoded a weight as if it were codes, and the
@@ -440,15 +576,17 @@ def _refine_rows(weight, scales, zeros, target, group, factor, bits, choices, co
             code_lo=code_lo[:, group],
             code_hi=code_hi[:, group],
         )
-        code_rows = score_rows(searched, current_scales)
-        accepts = code_rows < best_rows * floor
+        candidate = score_rows(searched, best_scales)
+        accepts = torch.isfinite(candidate.objective) & (
+            candidate.objective < best_rows * floor
+        )
         best_codes = torch.where(accepts.unsqueeze(-1), searched, best_codes)
-        best_scales = torch.where(accepts.unsqueeze(-1), current_scales, best_scales)
-        best_rows = torch.where(accepts, code_rows, best_rows)
+        best_weight = torch.where(accepts.unsqueeze(-1), candidate.weight, best_weight)
+        best_scales = torch.where(accepts.unsqueeze(-1), candidate.scales, best_scales)
+        best_rows = torch.where(accepts, candidate.objective, best_rows)
+        accepted = accepted | accepts
         # Continue from each row's best accepted state so a rejected candidate
         # never feeds its worse codes or scales into the next candidate family.
-        current_codes = best_codes
-        current_scales = best_scales
         history.append(float(best_rows.sum()))
         if not config.learn_scales:
             break
@@ -457,32 +595,30 @@ def _refine_rows(weight, scales, zeros, target, group, factor, bits, choices, co
         # Every row gets its own scale trial even when its codes were already
         # optimal; whether a neighbour improved must not decide this row (#5692).
         scaled = _fit_group_scales(
-            current_codes, zero, group, teacher, factor, decode,
-            scale_dtype, current_scales,
+            best_codes, zero, group, teacher, factor, decode,
+            scale_dtype, best_scales,
         )
-        scale_lo, scale_hi = _finite_code_bounds(
-            scaled.to(scale_dtype).float(), zero, 2**bits - 1, False, value_limit,
+        candidate = score_rows(best_codes, scaled)
+        accepts = torch.isfinite(candidate.objective) & (
+            candidate.objective < best_rows * floor
         )
-        fits = (
-            (current_codes >= scale_lo[:, group])
-            & (current_codes <= scale_hi[:, group])
-        ).all(dim=1)
-        scale_rows = score_rows(current_codes, scaled)
-        accepts = (scale_rows < best_rows * floor) & fits
         if not bool(accepts.any()):
             break
-        best_scales = torch.where(accepts.unsqueeze(-1), scaled, best_scales)
-        best_rows = torch.where(accepts, scale_rows, best_rows)
-        current_scales = best_scales
+        best_weight = torch.where(accepts.unsqueeze(-1), candidate.weight, best_weight)
+        best_scales = torch.where(accepts.unsqueeze(-1), candidate.scales, best_scales)
+        best_rows = torch.where(accepts, candidate.objective, best_rows)
+        accepted = accepted | accepts
         history.append(float(best_rows.sum()))
 
-    # Final per-row acceptance against the initializer, so a row that got worse
-    # somewhere in the loop keeps its GPTQ export.
-    final_rows = score_rows(best_codes, best_scales)
-    keep = final_rows <= best_rows
-    best_codes = torch.where(keep.unsqueeze(-1), best_codes, base_codes)
-    best_scales = torch.where(keep.unsqueeze(-1), best_scales, base_scales)
-    best_weight = decode(best_codes, best_scales)
+    # Final per-row acceptance against the initializer. A row whose best state
+    # cannot be represented on the hard grid, or that never accepted a
+    # candidate, keeps the initializer tensor verbatim instead of a regenerated
+    # decode of its recovered code.
+    final = score_rows(best_codes, best_scales)
+    keep = accepted & torch.isfinite(final.objective) & (final.objective <= best_rows)
+    best_weight = torch.where(keep.unsqueeze(-1), final.weight, base_export.weight)
+    best_scales = torch.where(keep.unsqueeze(-1), final.scales, base_export.scales)
+    after_rows = torch.where(keep, final.objective, base_export.objective)
     # The aggregate history has one entry per configured step plus the
     # initializer. A converged sweep stops early and scale learning may add its
     # own entries, so normalize the length here instead of per chunk.
@@ -490,23 +626,13 @@ def _refine_rows(weight, scales, zeros, target, group, factor, bits, choices, co
     while len(history) < config.steps:
         history.append(history[-1] if history else before)
 
-    # Score the checkpoint that is actually written: the search runs in FP32,
-    # so casting to the model dtype can round a code across a half step.
-    exported_weight = best_weight.detach().to(weight.dtype)
-    finite_rows = torch.isfinite(exported_weight).all(dim=1)
-    if not bool(finite_rows.all()):
-        # The initializer itself can sit on a code whose reconstruction leaves
-        # the replay dtype's range. Keep that finite initializer for those rows
-        # instead of returning -inf from the narrowed decode.
-        exported_weight = torch.where(finite_rows.unsqueeze(-1), exported_weight, baseline)
-        best_scales = torch.where(finite_rows.unsqueeze(-1), best_scales, base_scales)
-    after = float(loss(exported(exported_weight, best_scales)))
+    after = float(after_rows.sum())
     if not torch.isfinite(torch.tensor(after)):
         raise ValueError("non-finite GSQ hard objective")
     if after > before:
         raise ValueError("GSQ hard export regressed from its initializer")
     return ScalarGSQResult(
-        exported_weight,
+        best_weight,
         best_scales.detach().to(scales.dtype),
         zeros.detach().clone(),
         group.detach().clone(),
@@ -705,28 +831,33 @@ def refine_affine_scalar(
                 value = value - 2 * ((matrix-teacher) * correction).sum()
             return value / denominator
 
-        def recover_codes(candidate_weight, candidate_scales):
-            values = affine_codes(candidate_weight, candidate_scales, zero, groups, bits,
-                                  packing=packing, scale_dtype=scale_dtype)
-            # Packing arithmetic keeps its native dtype above. Optimization
-            # needs FP32: Adam's epsilon underflows in FP16 for local grids.
-            return values.float()
+        def row_loss(matrix):
+            # The per-row form of ``loss``; summing the rows reproduces it.
+            error = project(matrix - teacher)
+            value = error.square().sum(dim=1)
+            if correction is not None:
+                value = value - 2 * ((matrix - teacher) * correction).sum(dim=1)
+            return value / denominator
 
-        def decode(codes, candidate_scales):
-            stored_scales = candidate_scales.to(scale_dtype).float()
-            if not torch.isfinite(stored_scales).all() or (stored_scales <= 0).any():
-                raise ValueError("scalar GSQ scales are not finite positive in the checkpoint dtype")
-            if packing == "awq_gemv_fast":
-                offset = -(stored_scales * zero).half().float()
-                if not torch.isfinite(offset).all():
-                    raise ValueError("scalar GSQ GEMV_FAST offsets must be finite in FP16 storage")
-                return stored_scales[:, groups] * codes + offset[:, groups]
-            return stored_scales[:, groups] * (codes - zero[:, groups])
-
-        def exported(candidate_weight, candidate_scales):
-            return decode(recover_codes(candidate_weight, candidate_scales), candidate_scales)
-
-        base_codes = recover_codes(baseline, base_scales)
+        # The initializer is scored through the same hard export the packer
+        # writes, but the tensor itself is retained verbatim. That keeps a
+        # finite -65504 endpoint even though its recovered code decodes to
+        # -65536, which would narrow to -inf in the replay dtype.
+        base_export = _score_hard_export(
+            base_scales, zero, groups,
+            weight=baseline, bits=bits, packing=packing,
+            weight_dtype=weight.dtype, scale_dtype=scale_dtype,
+            scales_dtype=scales.dtype, row_loss=row_loss,
+        )
+        base_storage = _hard_storage_dtype(
+            packing, base_export.scales.dtype, scale_dtype,
+        )
+        base_stored = base_export.scales.to(base_storage)
+        base_codes = affine_codes(
+            baseline,
+            _recovery_scale_table(base_export.scales, base_stored, packing),
+            zero, groups, bits, packing=packing, scale_dtype=base_storage,
+        ).float()
         if count == 2**bits:
             codes = torch.arange(count, device=weight.device).float().expand(n, k, count)
             valid = torch.ones((n, k, count), device=weight.device, dtype=torch.bool)
@@ -744,10 +875,10 @@ def refine_affine_scalar(
         parameters = [logits] + ([scale_delta] if config.learn_scales else [])
         optimizer = torch.optim.Adam(parameters, lr=config.learning_rate)
         rng = torch.Generator(device=weight.device).manual_seed(config.seed + _row_start)
-        before = float(loss(exported(baseline, base_scales)))
+        before = float(base_export.objective.sum())
         if not torch.isfinite(torch.tensor(before)):
             raise ValueError("non-finite scalar GSQ baseline objective")
-        best, best_weight, best_scales = before, baseline, scales.detach().clone()
+        best, best_weight, best_scales = before, baseline, base_export.scales
         history = [before]
         if hessian is None and inputs is None and cross_moment is None and not config.learn_scales:
             # The objective is plain weight MSE and the scales are fixed, so it
@@ -785,17 +916,16 @@ def refine_affine_scalar(
                 raise ValueError("non-finite scalar GSQ gradient")
             optimizer.step()
             with torch.no_grad():
-                hard_scales = (base_scales * scale_delta.exp()).to(scale_dtype).float()
-                if packing in ("awq_gemv", "awq_gemv_fast"):
-                    # Score the source scales we return: BF16 can round an
-                    # FP16 candidate again before the packer stores it.
-                    hard_scales = hard_scales.to(scales.dtype)
-                # The replay weight is narrowed to weight.dtype below. A code
-                # whose reconstruction leaves that dtype's finite range would
-                # store -inf and recover as code 0, so keep the hard selection
-                # on the representable grid before scoring it.
+                raw_scales = base_scales * scale_delta.exp()
+                # Mask logits on the same grid the shared acceptance operation
+                # uses: the scale is rounded through the returned dtype and
+                # then the packer's storage dtype.
+                _, hard_stored = _hard_scale_table(
+                    raw_scales, scales_dtype=scales.dtype, scale_dtype=scale_dtype,
+                    packing=packing,
+                )
                 code_lo, code_hi = _finite_code_bounds(
-                    hard_scales.to(scale_dtype).float(), zero, 2**bits - 1, False,
+                    hard_stored.float(), zero, 2**bits - 1, False,
                     torch.finfo(weight.dtype).max,
                 )
                 code_lo = code_lo[:, groups].unsqueeze(-1)
@@ -804,27 +934,24 @@ def refine_affine_scalar(
                 selected = logits.masked_fill(~step_valid, -torch.inf).argmax(-1, keepdim=True)
                 hard_codes = codes.gather(-1, selected).squeeze(-1)
                 hard_codes = hard_codes.clamp(code_lo.squeeze(-1), code_hi.squeeze(-1))
-                candidate = decode(hard_codes, hard_scales).to(weight.dtype)
-                if not bool(torch.isfinite(candidate).all()):
-                    # The replay dtype cannot hold this reconstruction; keep
-                    # the current best instead of scoring a different export.
+                candidate = _score_hard_export(
+                    raw_scales, zero, groups,
+                    codes=hard_codes, bits=bits, packing=packing,
+                    weight_dtype=weight.dtype, scale_dtype=scale_dtype,
+                    scales_dtype=scales.dtype, row_loss=row_loss,
+                )
+                if not bool(torch.isfinite(candidate.objective).all()):
+                    # The replay dtype cannot hold this reconstruction or the
+                    # packer recovers an out-of-grid code; keep the current
+                    # best instead of scoring a different export.
                     history.append(best)
                     continue
-                candidate_codes = recover_codes(candidate, hard_scales)
-                if bool(
-                    ((candidate_codes < code_lo.squeeze(-1))
-                     | (candidate_codes > code_hi.squeeze(-1))).any()
-                ):
-                    # The packer would recover a code outside the representable
-                    # grid from this weight; reject the candidate.
-                    history.append(best)
-                    continue
-                score = float(loss(decode(candidate_codes, hard_scales)))
+                score = float(candidate.objective.sum())
                 if not torch.isfinite(torch.tensor(score)):
                     raise ValueError("non-finite scalar GSQ hard objective")
                 history.append(score)
                 if score < best:
-                    best, best_weight, best_scales = score, candidate.clone(), hard_scales.clone()
+                    best, best_weight, best_scales = score, candidate.weight, candidate.scales
         return _match_inference_mode(
             ScalarGSQResult(best_weight.detach().to(weight.dtype), best_scales.detach().to(scales.dtype),
                             zeros.detach().clone(), g_idx.detach().clone(), before, best, history),
