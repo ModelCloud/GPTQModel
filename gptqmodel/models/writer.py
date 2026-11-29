@@ -3253,6 +3253,9 @@ def ModelWriter(cls):
                 )
                 continue
 
+            assert_auxiliary_copy_allowed(
+                self.model_local_path, original_tensor_path, kind="out_of_model_tensors file"
+            )
             target_tensor_path = os.path.join(save_dir, tensor_file_name)
             shutil.copy2(original_tensor_path, target_tensor_path)
             log.info(
