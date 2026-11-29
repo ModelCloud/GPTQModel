@@ -10,9 +10,11 @@ import os
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 # -- end do not touch
 import pytest  # noqa: E402
+import torch  # noqa: E402
 from inference_speed import InferenceSpeed  # noqa: E402
 from parameterized import parameterized  # noqa: E402
 
+from gptqmodel.nn_modules.qlinear import bitblas as bitblas_module  # noqa: E402
 from gptqmodel.utils import BACKEND  # noqa: E402
 from tests.accelerator_gates import requires_nvidia_cuda  # noqa: E402
 
@@ -30,7 +32,17 @@ GPU: 4090
 (InferenceSpeed.BITBLAS_NATIVE_MODEL_ID, BACKEND.BITBLAS, 1474),
 '''
 
-pytestmark = [pytest.mark.model, pytest.mark.slow]
+pytestmark = [
+    pytest.mark.model,
+    pytest.mark.slow,
+    # Every case drives ``device="cuda"``, so a CPU-only host cannot run any of
+    # them. Without this the suite fails instead of skipping under
+    # ``CUDA_VISIBLE_DEVICES=""`` (the rest of the model suite gates properly).
+    pytest.mark.skipif(
+        not torch.cuda.is_available(),
+        reason="inference-speed baselines require a CUDA device",
+    ),
+]
 
 class TestInferenceSpeed(InferenceSpeed):
 
@@ -47,6 +59,8 @@ class TestInferenceSpeed(InferenceSpeed):
     def test_inference_speed(self, model_path, backend, tokens_per_second, optimize, fullgraph):
         if backend == BACKEND.MARLIN and not requires_nvidia_cuda():
             pytest.skip("Marlin has no ROCm kernel")
+        if backend == BACKEND.BITBLAS and not bitblas_module.BITBLAS_AVAILABLE:
+            pytest.skip("BitBLAS backend is not available")
         # There are differences between the results of the first and second runs of bitblas
         # (there is a cache when running bitblas for the second time),
         # so only the results of the second run of bitblas are asserted.
