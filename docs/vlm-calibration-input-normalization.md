@@ -138,10 +138,6 @@ lets it accept a dataset whose leading rows are token ids. It does not call
 `split_calibration_dataset`, so it rejects columnar mappings that the shared
 splitter accepts; converting it is a follow-up, not part of #4633.
 
-`deepseek_v4.py:3247` overrides `prepare_dataset` for durable MTP replay
-batches, which are neither text nor conversations; it is not a VLM calibration
-input and is out of scope.
-
 ## Failure contract
 
 | Situation | Before #4633 | After |

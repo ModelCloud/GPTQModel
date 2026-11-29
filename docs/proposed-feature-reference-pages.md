@@ -11,6 +11,5 @@ The following reference pages document features proposed from the working fork.
 - [carry causal replay and durable recovery callbacks](looper-causal-replay.md)
 - [integrate resumable EXL3 execution](exl3-durable-execution.md)
 - [compose native checkpoint passthrough and save overlays](native-checkpoint-export.md)
-- [carry bounded V4 target and MTP calibration replay](deepseek-v4-mtp-replay.md)
 - [integrate Flash target and MTP recovery and export](glm-integrated-mtp.md)
 - [expose Dots3 Note routed experts individually](dots3-separate-experts.md)

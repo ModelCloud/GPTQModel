@@ -169,8 +169,6 @@ def test_featureless_awq_quantizes_and_packs_all_supported_linears(monkeypatch, 
 def test_awq_scale_folds_preserve_real_hyper_connected_layer_output(attention, mlp):
     from awq_neutrality import assert_awq_folds_neutral
 
-    from gptqmodel.models.definitions.deepseek_v4 import DeepSeekV4MTPQuantizationModel
-
     model = native_model(attention, mlp)
     _convert_model_with_defuser(DeepSeekV4QModel, model, cleanup_original=True)
     layer = model.model.layers[0]
@@ -204,5 +202,3 @@ def test_awq_scale_folds_preserve_real_hyper_connected_layer_output(attention, m
         ),
         *((f"{owner}.up_proj", [f"{owner}.down_proj"], []) for owner in owners),
     ]
-    # The integrated MTP adapter only owns routed experts; it stays fold-free.
-    assert DeepSeekV4MTPQuantizationModel.awq_get_modules_for_scaling(None, layer, {}, {}) == []
