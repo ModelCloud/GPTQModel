@@ -235,6 +235,13 @@ PACKAGE_MODEL_IMPORT_EXCEPTIONS = {
     },
     # Unsupported models: config fallback and native-support probe.
     "utils/hf.py": {
+        # Framework config registry, not a model family: the writer's export
+        # rule needs a side-effect-free `model_type in CONFIG_MAPPING`
+        # membership test. `AutoConfig.for_model` constructs the config
+        # (importing that family's module) and registered types such as
+        # nougat/gemma4_assistant cannot be built with default kwargs, so the
+        # public constructor cannot express membership.
+        "transformers.CONFIG_MAPPING (transformers.models.auto.configuration_auto)",
         "transformers.AutoConfig (transformers.models.auto.configuration_auto)",
         "transformers.AutoModelForCausalLM (transformers.models.auto.modeling_auto)",
     },

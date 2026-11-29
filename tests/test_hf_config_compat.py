@@ -9,6 +9,7 @@ from gptqmodel.utils.hf import (
     INTERNAL_HF_GGUF_FILE_KWARG,
     get_hf_config_dtype,
     get_hf_gguf_load_kwargs,
+    is_transformers_native_config_type,
     normalize_model_id_or_path_for_hf_gguf,
     normalize_torch_dtype_kwarg,
     resolve_trust_remote_code,
@@ -105,6 +106,23 @@ def test_normalize_model_id_or_path_for_hf_gguf_normalizes_local_file(tmp_path):
     assert model_root == str(tmp_path)
     assert kwargs[INTERNAL_HF_GGUF_FILE_KWARG] == "bonsai.gguf"
     assert get_hf_gguf_load_kwargs(kwargs) == {"gguf_file": "bonsai.gguf"}
+
+
+def test_is_transformers_native_config_type_checks_registry_membership():
+    """The writer's export rule needs membership, not config construction.
+
+    ``nougat`` and ``gemma4_assistant`` are registered Transformers model types
+    that ``AutoConfig.for_model`` cannot construct with default kwargs, so a
+    constructor-based probe would wrongly preserve remote code for them.
+    """
+
+    assert is_transformers_native_config_type("llama") is True
+    assert is_transformers_native_config_type("nougat") is True
+    assert is_transformers_native_config_type("gemma4_assistant") is True
+    # Package-owned port types that installed Transformers does not register.
+    assert is_transformers_native_config_type("minicpmv") is False
+    assert is_transformers_native_config_type(None) is False
+    assert is_transformers_native_config_type("") is False
 
 
 def test_local_brumby_runs_without_legacy_default_rope_init(monkeypatch):
