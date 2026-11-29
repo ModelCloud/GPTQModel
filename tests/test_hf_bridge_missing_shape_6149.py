@@ -10,10 +10,11 @@ group_size == 0`` contract. ``MarlinLinear`` has the highest AUTO rank, so the
 old shape-blind path returned it even for SmolLM2 (hidden 576,
 ``group_size=128``) and its constructor crashed during layer replacement.
 
-The bridge now refuses that unvalidatable selection with an actionable
-``ValueError``. A caller that supplies the width keeps the previous selection,
-and ``group_size=-1`` has no partial-group contract, so it still needs no
-shape.
+The first guard refused that selection with a ``ValueError``. That also refused
+every group-aligned checkpoint and broke plain-HF loading (#6326), so an AUTO
+selection without a width now falls back to the portable auto-padding Torch
+kernel. A caller that supplies the width keeps the previous selection, and
+``group_size=-1`` has no partial-group contract, so it still needs no shape.
 """
 
 from __future__ import annotations
@@ -90,29 +91,22 @@ def _select(bridge: str, *, group_size: int = 128, **overrides):
 
 
 @pytest.mark.parametrize("bridge", ["v1", "v2"])
-def test_missing_in_features_refuses_unvalidatable_marlin(marlin_auto, bridge):
-    """The shape-blind answer used to be Marlin, which rejects a partial group."""
+def test_missing_in_features_uses_the_auto_padding_kernel(marlin_auto, bridge):
+    """A shape-blind AUTO call must not refuse every group-aligned checkpoint.
 
-    with pytest.raises(ValueError) as excinfo:
-        _select(bridge)
+    Transformers/Optimum always omit the width. Returning Marlin could crash on
+    a partial group, but raising breaks every plain-HF load (#6326). The
+    portable Torch kernel pads a partial group, so it builds both cases.
+    """
 
-    message = str(excinfo.value)
-    assert "in_features" in message
-    assert "out_features" in message
-    assert "MarlinLinear" in message
-    assert "group_size" in message
-    # Name the upstream caller that currently omits the shape.
-    assert "GptqQuantizer" in message
-    # The remedy is explicit, not just "pass a shape".
-    assert "GPTQModel.load" in message
+    assert _select(bridge) is TorchLinear
 
 
 @pytest.mark.parametrize("bridge", ["v1", "v2"])
-def test_out_features_alone_does_not_prove_the_group_contract(marlin_auto, bridge):
+def test_out_features_alone_uses_the_auto_padding_kernel(marlin_auto, bridge):
     """``in_features`` drives the partial-group check; ``out_features`` cannot."""
 
-    with pytest.raises(ValueError, match="in_features"):
-        _select(bridge, out_features=576)
+    assert _select(bridge, out_features=576) is TorchLinear
 
 
 @pytest.mark.parametrize("bridge", ["v1", "v2"])
