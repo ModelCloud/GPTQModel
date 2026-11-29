@@ -1711,10 +1711,11 @@ def _shape_aware_gptq_kernel(
     compiles each layer at load time).
 
     The dispatcher keeps the already-selected AUTO class and builds it for
-    widths whose group is complete; only a layer whose width leaves a partial
-    group is built with the pre-selected auto-padding fallback. The per-layer
-    decision is one modulo test, so kernel selection still runs a constant
-    number of times per checkpoint, not once per module.
+    layers whose shape the kernel's declared contract accepts (a complete
+    group plus any in/out divisibility rule); only a layer that the AUTO
+    kernel cannot build is handed to the pre-selected auto-padding fallback.
+    The per-layer decision is a few modulo tests, so kernel selection still
+    runs a constant number of times per checkpoint, not once per module.
     """
 
     group = None if group_size is None else int(group_size)
@@ -1726,27 +1727,74 @@ def _shape_aware_gptq_kernel(
 
         def __new__(cls, *args, **kwargs):
             in_features = kwargs.get("in_features")
+            out_features = kwargs.get("out_features")
             if in_features is None and len(args) > 4:
                 # ``(bits, group_size, desc_act, sym, in_features, ...)``
                 in_features = args[4]
-            return cls.kernel_for_width(in_features)(*args, **kwargs)
+            if out_features is None and len(args) > 5:
+                out_features = args[5]
+            return cls.kernel_for_width(in_features, out_features)(*args, **kwargs)
 
         @classmethod
-        def kernel_for_width(cls, in_features: Optional[int]) -> Type[BaseQuantLinear]:
+        def _auto_kernel_shape_error(
+            cls,
+            in_features: int,
+            out_features: Optional[int],
+        ) -> Optional[str]:
+            """Why the AUTO kernel cannot build this layer shape, or ``None``.
+
+            ``PackedGroupedQuantLinear.validate`` enforces both the partial
+            group rule and the declared in/out divisibility lists, but the
+            shape-blind bridge selection cannot see a layer. Mirror those
+            checks here so an AUTO kernel that passes model-wide validation
+            (``out_features`` is unknown then) is not built for a layer whose
+            real width it rejects. For example, the CPU AVX512 kernel requires
+            ``out_features % 32 == 0``; without this check a model whose
+            intermediate width is 1744 crashed during layer replacement
+            instead of using the portable Torch kernel.
+            """
+
+            if (
+                cls._group_size not in (None, -1, 0)
+                and in_features % cls._group_size != 0
+            ):
+                return (
+                    f"a partial group (in_features={in_features}, "
+                    f"group_size={cls._group_size})"
+                )
+            for attr, dim, name in (
+                ("SUPPORTS_IN_FEATURES_DIVISIBLE_BY", in_features, "in_features"),
+                ("SUPPORTS_OUT_FEATURES_DIVISIBLE_BY", out_features, "out_features"),
+            ):
+                if dim is None:
+                    continue
+                divisors = getattr(cls._auto_kernel, attr, None) or ()
+                if any(dim % divisor != 0 for divisor in divisors):
+                    return f"`{name}={dim}` (must be divisible by {list(divisors)})"
+            return None
+
+        @classmethod
+        def kernel_for_width(
+            cls,
+            in_features: Optional[int],
+            out_features: Optional[int] = None,
+        ) -> Type[BaseQuantLinear]:
             """Concrete kernel class for one layer width (no selection work).
 
             A missing width keeps the shape-safe fallback: the caller cannot
             prove the group is complete, so the padding kernel is the only
-            class that always builds.
+            class that always builds. A missing ``out_features`` skips only
+            that divisibility check; the caller's kernel constructor still
+            validates it.
             """
 
             if in_features is None:
                 return cls._padding_kernel
-            if cls._group_size in (None, -1, 0) or in_features % cls._group_size == 0:
+            error = cls._auto_kernel_shape_error(in_features, out_features)
+            if error is None:
                 return cls._auto_kernel
             log.info.once(
-                f"Kernel: `{cls._auto_kernel.__name__}` cannot build a partial "
-                f"group (in_features={in_features}, group_size={cls._group_size}); "
+                f"Kernel: `{cls._auto_kernel.__name__}` cannot build {error}; "
                 f"using `{cls._padding_kernel.__name__}` for that layer."
             )
             return cls._padding_kernel
@@ -1771,8 +1819,9 @@ def _shape_safe_gptq_selection(
     """Keep #6327's shape-safe fallback without downgrading aligned layers.
 
     Select the portable auto-padding kernel once per checkpoint, then hand the
-    caller a dispatcher that uses it only for the layers that actually have a
-    partial group (#6336).
+    caller a dispatcher that uses it only for the layers the AUTO kernel
+    cannot build: a partial group (#6336) or a width its declared in/out
+    divisibility rule rejects.
 
     ``wrap_kernel`` is the bridge's construction-time compatibility wrapper
     (the legacy floor-width ``qzeros`` subclass, #6178). It runs before the
@@ -1806,8 +1855,9 @@ def _shape_safe_gptq_selection(
 
     log.info(
         f"Kernel: shape-blind AUTO selection keeps `{kernel_cls.__name__}` for "
-        f"group-aligned layers and uses `{padding_kernel.__name__}` for partial "
-        f"groups (group_size={group_size}); the decision is per layer."
+        f"layers it can build and uses `{padding_kernel.__name__}` for a partial "
+        f"group or a rejected width (group_size={group_size}); the decision is "
+        "per layer."
     )
     return _shape_aware_gptq_kernel(
         auto_kernel=kernel_cls,
@@ -1968,7 +2018,8 @@ def hf_select_quant_linear(
     grouped kernel whose ``in_features % group_size == 0`` contract cannot be
     checked (``MarlinLinear`` and other non-auto-padding kernels) returns a
     per-layer dispatcher: group-aligned layers keep that AUTO kernel and only
-    a layer with a partial group uses the portable auto-padding Torch kernel
+    a layer with a partial group, or a width the AUTO kernel's declared
+    divisibility contract rejects, uses the portable auto-padding Torch kernel
     (#6336). A ``group_size`` of ``-1`` is per-channel and has no
     partial-group contract, so it keeps the normal AUTO selection.
     """
@@ -2058,7 +2109,8 @@ def hf_select_quant_linear_v2(
     grouped kernel whose ``in_features % group_size == 0`` contract cannot be
     checked (``MarlinLinear`` and other non-auto-padding kernels) returns a
     per-layer dispatcher: group-aligned layers keep that AUTO kernel and only
-    a layer with a partial group uses the portable auto-padding Torch kernel
+    a layer with a partial group, or a width the AUTO kernel's declared
+    divisibility contract rejects, uses the portable auto-padding Torch kernel
     (#6336). A ``group_size`` of ``-1`` is per-channel and has no
     partial-group contract, so it keeps the normal AUTO selection.
     """

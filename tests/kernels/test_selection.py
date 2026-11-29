@@ -523,7 +523,9 @@ def test_hf_bridge_cpu_auto_resolves_default_dtype_6169(
 
     # The bridge resolved the dtype it never received, and AUTO honoured the
     # kernels' SUPPORTS_DTYPES instead of taking the BF16-only AVX512 kernel.
-    assert recorded == [torch.float16]
+    # A shape-blind AUTO selection may add the pre-selected padding fallback
+    # (#6336); every selection must still receive the resolved dtype.
+    assert recorded and all(dtype is torch.float16 for dtype in recorded)
     assert selected.supports_dtype(torch.float16)
     assert selected is not bf16_only_cls
 
@@ -574,7 +576,9 @@ def test_hf_bridge_v1_cpu_auto_resolves_default_dtype_6169(
         pack=False,
     )
 
-    assert recorded == [torch.float16]
+    # The dispatcher may add the pre-selected padding fallback (#6336); every
+    # selection must still receive the resolved dtype.
+    assert recorded and all(dtype is torch.float16 for dtype in recorded)
     assert selected.supports_dtype(torch.float16)
     assert selected is not TorchCpuAvx512Linear
 

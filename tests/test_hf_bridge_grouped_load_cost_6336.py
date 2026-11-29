@@ -146,6 +146,31 @@ def test_dispatcher_isinstance_covers_both_built_kernels(marlin_auto, bridge):
     assert not isinstance(torch.nn.Module(), selected)
 
 
+@pytest.mark.parametrize("bridge", ["v1", "v2"])
+def test_dispatcher_respects_out_features_divisibility(monkeypatch, marlin_auto, bridge):
+    """The AUTO kernel's declared width contract must route a layer away.
+
+    ``PackedGroupedQuantLinear.validate`` enforces
+    ``SUPPORTS_OUT_FEATURES_DIVISIBLE_BY`` (the CPU AVX512 kernel requires a
+    32-aligned ``out_features``) as well as the partial-group rule. A
+    shape-blind bridge selection cannot check it, so the per-layer dispatcher
+    must: otherwise a model with an intermediate width of 1744 crashes during
+    layer replacement instead of using the portable Torch kernel.
+    """
+
+    monkeypatch.setattr(
+        MarlinLinear, "SUPPORTS_OUT_FEATURES_DIVISIBLE_BY", [32], raising=False
+    )
+    selected = _select(bridge)
+
+    assert selected.kernel_for_width(128, 896) is MarlinLinear
+    assert selected.kernel_for_width(128, 1744) is TorchLinear
+    # Optimum constructs the class with every argument positional; the
+    # dispatcher must read ``out_features`` from that call as well.
+    assert type(selected(4, 128, False, True, 128, 896, False)) is MarlinLinear
+    assert type(selected(4, 128, False, True, 128, 1744, False)) is TorchLinear
+
+
 @pytest.fixture(scope="module")
 def tiny_aligned_gptq_checkpoint(tmp_path_factory):
     """A one-layer MPT (d_model 32) quantized with group_size 16 (aligned)."""

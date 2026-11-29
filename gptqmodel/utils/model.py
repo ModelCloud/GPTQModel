@@ -2311,6 +2311,8 @@ def _repair_bridge_missing_g_idx(model, use_act_order: bool) -> None:
             f"{len(repaired)} `desc_act=False` GPTQ layer(s) ({preview}); "
             "derived the canonical `arange(in_features) // group_size` mapping."
         )
+
+
 def _materialize_hf_sym_qzeros(model) -> None:
     """Regenerate deferred symmetric GPTQ ``qzeros`` after the HF load.
 
