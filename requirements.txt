@@ -10,6 +10,9 @@ protobuf>=7.36.2
 pillow>=13.0.0
 requests>=2.34.2
 pypcre>=0.6.6
+# 0.0.21 sets HF_HOME/HF_HUB_CACHE/TRANSFORMERS_CACHE/HF_MODULES_CACHE at
+# import; gptqmodel/_tokenicer_import.py restores them (#6359). Drop the shim
+# once a tokenicer release stops mutating the environment at import.
 tokenicer>=0.0.21
 tiktoken>=0.12.0
 # 0.2.3 is the first release whose protobuf parser accepts the released
