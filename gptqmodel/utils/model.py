@@ -60,6 +60,7 @@ from ..nn_modules.qlinear.marlin import MarlinLinear
 from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
 from ..quantization import FORMAT, QuantizeConfig
 from ..quantization.config import (
+    FORMAT_FIELD_CHECKPOINT,
     FORMAT_FIELD_CODE,
     METHOD,
     ResolvedModuleConfig,
@@ -1157,6 +1158,45 @@ def convert_gptq_v1_to_v2_format(
     return model
 
 # public/stable api exposed to transformer/optimum
+def _mark_hf_export_qzeros_v1(model: nn.Module) -> int:
+    """Record a v1 checkpoint layout for an HF/Optimum export.
+
+    The state-dict hook converts the kernel's live words to the recorded
+    checkpoint layout when it serializes, so an export never needs to rewrite
+    the live buffers. A ``REQUIRES_FORMAT_V2`` kernel keeps decoding v2 words
+    before and after ``save_pretrained`` (issue #6193).
+    """
+
+    marked = 0
+    for module in model.modules():
+        if isinstance(module, GPTQQuantLinear):
+            module._checkpoint_format_on_disk = FORMAT.GPTQ
+            marked += 1
+    return marked
+
+
+def _sync_hf_quantization_config_format(model: nn.Module, target_format: FORMAT) -> None:
+    """Point the model's HF quantization config at the exported layout.
+
+    Optimum serializes ``config.json`` from ``model.config.quantization_config``
+    and ``quantize_config.json`` from its own quantizer. Leaving the former on
+    ``gptq_v2`` while the export writes v1 words would make the two sidecars
+    disagree with each other and with the payload (issue #6193).
+    """
+
+    quantization_config = getattr(getattr(model, "config", None), "quantization_config", None)
+    if quantization_config is None:
+        return
+    if isinstance(quantization_config, dict):
+        for field in ("format", FORMAT_FIELD_CHECKPOINT):
+            if field in quantization_config:
+                quantization_config[field] = target_format.value
+        return
+    for field in ("format", FORMAT_FIELD_CHECKPOINT):
+        if hasattr(quantization_config, field):
+            setattr(quantization_config, field, target_format.value)
+
+
 def hf_convert_gptq_v2_to_v1_format(
     model: nn.Module,
     sym: bool,
@@ -1166,11 +1206,18 @@ def hf_convert_gptq_v2_to_v1_format(
     meta: Optional[Dict[str, any]],
 ) -> Tuple[nn.Module, bool]:
     # note: sym=False is valid for gptq_v2 for all gptqmodel and gptq(v1) for gptqmodel >= `0.9.0`
-    if sym and checkpoint_format == "gptq_v2":
-        quantize_config = QuantizeConfig(bits=bits)
-        return convert_gptq_v2_to_v1_format(model, quantize_config, qlinear_kernel), True
-    else:
+    if not (sym and checkpoint_format == "gptq_v2"):
         return model, False
+
+    # Record the v1 export layout instead of converting the live qzeros in
+    # place. The state-dict hook writes the same v1 words from a converted
+    # copy, while the in-memory model keeps the v2 words its kernel decodes
+    # (issue #6193).
+    if _mark_hf_export_qzeros_v1(model) == 0:
+        return model, False
+    _sync_hf_quantization_config_format(model, FORMAT.GPTQ)
+    return model, True
+
 
 def convert_gptq_v2_to_v1_format_module(
     module: BaseQuantLinear,
