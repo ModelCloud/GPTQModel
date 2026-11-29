@@ -1,0 +1,141 @@
+name: PR suite smoke
+
+# `unit_tests.yml` owns the authoritative matrix (1872 files, planned by
+# `.github/scripts/ci_workflow.py`), but it is dispatch-only and runs on the
+# self-hosted `xeon5`/`zen4` pool behind the GPU allocator. It therefore
+# cannot gate a pull request, and in practice had not completed a run since
+# 2026-06-06 — which is how a merge could break 100+ nodes unnoticed.
+#
+# This workflow is the cheap, public-runner complement. It is deliberately
+# NOT a second copy of the matrix: it answers two questions that a
+# dispatch-only suite cannot answer at review time.
+#
+#   1. Does the whole suite still import and collect?  A single broken
+#      fixture or module-scope `pytest.skip` turns `tests/` into a collection
+#      error and silently removes coverage (#6291/#6341). Collection is ~35 s
+#      and needs no model weights.
+#   2. Do the shared loading/bridge contracts still hold?  The HF bridge,
+#      tokenizer, qzeros and loader families are the surface that most
+#      changes touch, and they run on CPU in a couple of minutes.
+#
+# It is intentionally bounded: anything that loads real weights or compiles
+# kernels stays in `unit_tests.yml`.
+
+on:
+  pull_request:
+    paths:
+      - 'gptqmodel/**'
+      - 'tests/**'
+      - 'pyproject.toml'
+      - 'requirements.txt'
+      - '.github/workflows/pr_suite_smoke.yml'
+      - '.github/actions/setup-ci-runtime/**'
+  # `module-tree` loads every vendored model definition and cannot run inside a
+  # review budget, so it rides the nightly slot instead of disappearing.
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_GIL: '0'
+  LOGBAR_ANIMATION: '0'
+  # Force the CPU kernels: every job here must be runnable on a runner with no
+  # accelerator, and a CUDA-marked test must skip rather than fail.
+  CUDA_VISIBLE_DEVICES: ''
+
+concurrency:
+  group: pr-suite-smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  collect:
+    name: Collect the full suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up CI runtime
+        uses: ./.github/actions/setup-ci-runtime
+        with:
+          python-version: '3.14.10t'
+
+      - name: Install the package and its test extra
+        run: |
+          uv pip install --torch-backend cpu -e ".[test]"
+
+      - name: Collect every test file
+        # `--collect-only` exits 2 when any file fails to import or collect, so
+        # a broken fixture fails the PR instead of quietly deleting coverage.
+        run: |
+          python -m pytest tests --collect-only -q -p no:cacheprovider
+
+  loading-contracts:
+    name: HF bridge / tokenizer / qzeros contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up CI runtime
+        uses: ./.github/actions/setup-ci-runtime
+        with:
+          python-version: '3.14.10t'
+
+      - name: Install the package and its test extra
+        run: |
+          uv pip install --torch-backend cpu -e ".[test]"
+
+      - name: Run the shared loading and bridge families
+        # Path globs rather than a checked-in file list: the list would rot, and
+        # a renamed file would silently stop being tested. `tests/test_ci_pr_suite_smoke.py`
+        # asserts these globs still match a sane number of files.
+        run: |
+          cd tests
+          shopt -s nullglob
+          files=(
+            test_hf_*.py
+            test_*tokenizer*.py
+            test_missing_*.py
+            test_generation_*.py
+            test_loader*.py
+            test_load_*.py
+          )
+          printf '%s\n' "${#files[@]} files selected"
+          printf '  %s\n' "${files[@]}"
+          python -m pytest "${files[@]}" -q -rs -p no:cacheprovider
+
+  module-tree:
+    name: Model definition tree (nightly)
+    # Measured at ~12.5 min CPU-only (3648 passed / 812 skipped), so it stays
+    # off the pull-request path. It is the job that would have caught a
+    # definition rejecting a kwarg `GPTQModel.load` forwards (#6403), which no
+    # cheap glob can cover.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up CI runtime
+        uses: ./.github/actions/setup-ci-runtime
+        with:
+          python-version: '3.14.10t'
+
+      - name: Install the package and its test extra
+        run: |
+          uv pip install --torch-backend cpu -e ".[test]"
+
+      - name: Run every model definition tree
+        run: |
+          cd tests
+          python -m pytest module_tree -q -rs -p no:cacheprovider
