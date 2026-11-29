@@ -59,8 +59,6 @@ from ..nn_modules.qlinear import (
     qzeros_word_for_dtype,
 )
 from ..nn_modules.qlinear._g_idx import canonical_g_idx, has_group_layout
-from ..nn_modules.qlinear.exllamav2 import ExllamaV2Linear
-from ..nn_modules.qlinear.exllamav2_awq import AwqExllamaV2Linear
 from ..nn_modules.qlinear.marlin import MarlinLinear
 from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
 from ..quantization import FORMAT, QuantizeConfig
@@ -1654,30 +1652,12 @@ def pack_module(
     # fall back to the caller-supplied representative class (e.g. unit-test mocks).
     module_cls = type(module) if isinstance(module, BaseQuantLinear) else quant_linear_cls
 
-    # TODO FIX ME..remove hard coded qqq pack
-    if module_cls.QUANT_TYPE == "qqq":
-        if q_scales_extra is not None:
-            q_scales_extra = q_scales_extra.to(CPU)
+    if module_cls.PACK_ARGS:
+        s_extra = q_scales_extra.to(CPU) if q_scales_extra is not None else None
+        tensors = {"scales": q_scales, "zeros": q_zeros, "g_idx": q_g_idx, "s_extra": s_extra}
         packer_label = "module.pack"
-        with log_time_block(
-            packer_label,
-            logger=log,
-            module_name=name,
-        ):
-            module.pack(linear=layer, scales=q_scales, s_extra=q_scales_extra)
-    elif module_cls.QUANT_TYPE.startswith("awq_") or module_cls.QUANT_TYPE == "llm-awq":
-        packer_label = "module.pack"
-        with log_time_block(
-            packer_label,
-            logger=log,
-            module_name=name,
-        ):
-            module.pack(
-                linear=layer,
-                scales=q_scales,
-                zeros=q_zeros,
-                g_idx=q_g_idx,
-            )
+        with log_time_block(packer_label, logger=log, module_name=name):
+            module.pack(linear=layer, **{arg: tensors[arg] for arg in module_cls.PACK_ARGS})
     else:
         auto_selected = _requests_auto_pack_impl(pack_impl)
         effective_impl = (pack_impl or "original").strip().lower()
@@ -3031,30 +3011,10 @@ def _offload_execution_device(module, device_map):
 def _offload_replacement_class(module, execution_device):
     """Select a layout-compatible kernel that can initialize offloaded."""
 
-    from ..nn_modules.qlinear.gemm_awq_triton import AwqGEMMTritonLinear
-    from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
-    from ..nn_modules.qlinear.torch import TorchLinear
-    from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
-    from ..nn_modules.qlinear.tritonv2 import TritonV2Linear
-
-    module_format = getattr(module, "format", None)
-    if isinstance(module, MarlinLinear):
-        # Optimum converts a v1 checkpoint to the v2 zero-point layout before
-        # this bridge runs, so the live buffers are v2.
-        if module_format not in (None, FORMAT.GPTQ, FORMAT.GPTQ_V2):
-            return None
-        method = METHOD.GPTQ
-        format_code = FORMAT.GPTQ_V2
-        cpu_backend = BACKEND.GPTQ_TORCH
-        allowed = (TritonV2Linear, TorchLinear)
-    elif isinstance(module, AwqMarlinLinear):
-        if module_format not in (None, FORMAT.GEMM):
-            return None
-        method = METHOD.AWQ
-        format_code = FORMAT.GEMM
-        cpu_backend = BACKEND.AWQ_TORCH
-        allowed = (AwqGEMMTritonLinear, AwqTorchLinear)
-    else:
+    if type(module).OFFLOAD_REPLACEMENT is None:
+        return None
+    method, format_code, source_formats, cpu_backend, allowed = type(module).OFFLOAD_REPLACEMENT
+    if getattr(module, "format", None) not in source_formats:
         return None
 
     dtype = getattr(module, "compute_dtype", None)
@@ -3110,12 +3070,11 @@ def _reselect_offloaded_marlin_kernels(model) -> int:
     """
 
     from ..models.base import _switch_quant_linear_class
-    from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
 
     device_map = getattr(model, "hf_device_map", None)
     replaced = 0
     for name, module in list(model.named_modules()):
-        if not isinstance(module, (MarlinLinear, AwqMarlinLinear)):
+        if not isinstance(module, BaseQuantLinear) or type(module).OFFLOAD_REPLACEMENT is None:
             continue
         _convert_offloaded_marlin_qzeros(module)
         if not _marlin_needs_offload_kernel(model, name, module):
@@ -3206,24 +3165,22 @@ def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeCon
     process (issue #4129).
     """
     fixed_bytes = {}
-    model_uses_exllamav2 = False
-
-    for name, submodule in model.named_modules():
-        if isinstance(submodule, ExllamaV2Linear):
-            model_uses_exllamav2 = True
-            device = submodule.qweight.device
-            scratch_fixed = submodule.scratch_space_fixed()
-            fixed_bytes[device] = max(scratch_fixed, fixed_bytes.get(device, 0))
-        elif isinstance(submodule, AwqExllamaV2Linear):
-            model_uses_exllamav2 = True
-            device = submodule.qweight.device
+    for _, submodule in model.named_modules():
+        if not isinstance(submodule, BaseQuantLinear) or not type(submodule).POST_INIT_SCRATCH_SPACE:
+            continue
+        # The load limits size only the AWQ kernel's scratch; the GPTQ kernel
+        # keeps its `scratch_space_fixed()` defaults.
+        if METHOD.AWQ in type(submodule).SUPPORTS_METHODS:
             scratch_fixed = submodule.scratch_space_fixed(
                 max_input_len=max_input_length or 2048,
                 max_batch_size=awq_batch_size if awq_batch_size is not None else 1,
             )
-            fixed_bytes[device] = max(scratch_fixed, fixed_bytes.get(device, 0))
+        else:
+            scratch_fixed = submodule.scratch_space_fixed()
+        device = submodule.qweight.device
+        fixed_bytes[device] = max(scratch_fixed, fixed_bytes.get(device, 0))
 
-    if model_uses_exllamav2:
+    if fixed_bytes:
         from ..utils.exllamav2 import ScratchSpace
 
         # we allocate a model-persistent scratch space for each device
@@ -3253,16 +3210,15 @@ def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeCon
                     "constructing the module."
                 )
 
-    from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
-
     # The buffers need to have been initialized first before calling make_q4.
     for _, submodule in model.named_modules():
-        if isinstance(submodule, (ExllamaV2Linear, AwqExllamaV2Linear)):
-            device = submodule.qweight.device
-            submodule.post_init(scratch_space=model.device_tensors[device])
-        elif isinstance(submodule, (MarlinLinear, AwqMarlinLinear)):
+        if not isinstance(submodule, BaseQuantLinear):
+            continue
+        if type(submodule).POST_INIT_SCRATCH_SPACE:
+            submodule.post_init(scratch_space=model.device_tensors[submodule.qweight.device])
+        elif type(submodule).POST_INIT_REFRESHES_OFFLOAD_SNAPSHOT:
             _post_init_cpu_offloaded_marlin(submodule)
-        elif isinstance(submodule, BaseQuantLinear):
+        else:
             _post_init_offloaded(submodule)
 
     if quantize_config is not None and quantize_config.activation_mode in {"w4afp8", "w4a_nvfp4"}:

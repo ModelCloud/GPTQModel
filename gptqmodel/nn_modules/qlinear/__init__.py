@@ -628,6 +628,21 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     # kernel with a CPU-safe `post_init` sets this explicitly.
     SUPPORTS_CPU_OFFLOAD: bool = False
 
+    # `post_init(scratch_space=...)` takes the model-wide ExLlamaV2
+    # `ScratchSpace` that `gptqmodel_post_init` sizes from `scratch_space_fixed`.
+    POST_INIT_SCRATCH_SPACE: bool = False
+    # `post_init` repacks the checkpoint tensors, so an Accelerate CPU-offload
+    # snapshot is refreshed with the repacked layout (#5022).
+    POST_INIT_REFRESHES_OFFLOAD_SNAPSHOT: bool = False
+    # How to reinterpret an offloaded layer whose `post_init` cannot run there
+    # with an offload-safe kernel reading the same buffers (#5194): `(method,
+    # live buffer format, accepted module.format values, CPU backend, accepted
+    # kernels)`. A non-CPU execution device selects AUTO. None: never reselected.
+    OFFLOAD_REPLACEMENT: Optional[Tuple[METHOD, FORMAT, tuple, BACKEND, tuple]] = None
+    # Tensors `pack_module` passes to this kernel's own `pack(linear, ...)`.
+    # Empty: pack through the `pack_impl` choice (pack_gpu/pack_block/pack_original).
+    PACK_ARGS: Tuple[str, ...] = ()
+
     SUPPORTS_DTYPES: List[t.dtype] = None
 
     REQUIRES_FORMAT_V2: bool = False
@@ -3624,6 +3639,8 @@ class PackableQuantLinear(GPTQQuantLinear):
             # print("self qw", self.qweight, self.scales, self.qzeros)
 
 class AWQuantLinear(PackedGroupedQuantLinear):
+    PACK_ARGS = ("scales", "zeros", "g_idx")
+
     def __init__(self,
                  bias: bool = False,
                  register_buffers: bool = False,

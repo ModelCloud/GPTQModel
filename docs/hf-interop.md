@@ -243,7 +243,7 @@ stay on Marlin (#6152).
 
 ```mermaid
 flowchart TD
-    A["hf_gptqmodel_post_init after dispatch"] --> B{"Marlin module?"}
+    A["hf_gptqmodel_post_init after dispatch"] --> B{"kernel declares<br/>OFFLOAD_REPLACEMENT?"}
     B -->|"no"| C["shared gptqmodel_post_init"]
     B -->|"yes"| D{"resolved placement cpu or disk?"}
     D -->|"no"| C

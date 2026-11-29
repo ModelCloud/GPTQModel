@@ -255,6 +255,7 @@ class QQQLinear(GroupedQuantLinear):
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "qqq"
+    PACK_ARGS = ("scales", "s_extra")
 
     IN_OUTPUT_FEATURES_DIVISIBLE_BY = [(64, 256), (128, 128), (128, 64), (64, 128)]
 
