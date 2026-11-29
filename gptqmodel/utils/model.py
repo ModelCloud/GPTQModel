@@ -53,6 +53,10 @@ from ..nn_modules.qlinear import (
     BaseQuantLinear,
     GPTQQuantLinear,
     checkpoint_qzeros_layout,
+    legacy_qzeros_columns,
+    qzeros_standard_shape,
+    qzeros_symmetric_word,
+    qzeros_word_for_dtype,
 )
 from ..nn_modules.qlinear._g_idx import canonical_g_idx, has_group_layout
 from ..nn_modules.qlinear.exllamav2 import ExllamaV2Linear
@@ -2416,9 +2420,99 @@ def _repair_bridge_missing_g_idx(model, use_act_order: bool) -> None:
         )
 
 
+def _materialize_hf_sym_qzeros(model) -> None:
+    """Regenerate deferred symmetric GPTQ ``qzeros`` after the HF load.
+
+    ``_hf_legacy_qzeros_quant_linear`` omits a symmetric checkpoint's
+    ``qzeros`` from the expected state dict, so Transformers' core loader does
+    not compare its legacy floor width with the current buffer. The zero point
+    is constant, so the buffer is rebuilt in the runtime layout here before
+    ``gptqmodel_post_init`` reads it.
+    """
+
+    for module in model.modules():
+        if not getattr(module, "_HF_DEFER_SYM_QZEROS", False):
+            continue
+        if not isinstance(module, GPTQQuantLinear):
+            module._HF_DEFER_SYM_QZEROS = False
+            continue
+        qweight = getattr(module, "qweight", None)
+        qzeros = getattr(module, "qzeros", None)
+        if not isinstance(qweight, torch.Tensor) or not isinstance(qzeros, torch.Tensor):
+            raise RuntimeError(
+                f"{type(module).__name__}: cannot materialize deferred symmetric GPTQ "
+                "qzeros without qweight/qzeros buffers."
+            )
+        # Some kernels keep their own zero-point representation instead of a
+        # GPTQ ``qzeros`` buffer: Marlin carries a symmetric checkpoint's zero
+        # point in the scalar type and stores an empty placeholder parameter,
+        # so it never reads the words. Rebuilding the buffer there would replace
+        # kernel state with a layout it does not use, and ``register_buffer``
+        # raises because the name is already owned by the parameter. The
+        # deferral only hides the legacy width from the core loader, so a kernel
+        # that does not own the buffer has nothing left to repair.
+        if "qzeros" not in getattr(module, "_buffers", {}):
+            # A symmetric Marlin layer never reads the words, but the deferral
+            # still left the constructor's meta placeholder behind. A meta
+            # payload makes the post-init pass treat a resident layer as
+            # offloaded, so replace it with the empty parameter the kernel's
+            # own runtime state would install.
+            if qweight.device.type == "meta":
+                # The legacy width is only repairable while the layer is
+                # resident: an offloaded layer's buffers live in Accelerate's
+                # map, and this kernel owns its zero point in a parameter that
+                # is never rewritten. Say so instead of letting the kernel fail
+                # later with a device error.
+                raise RuntimeError(
+                    f"{type(module).__name__}: a legacy floor-width symmetric GPTQ "
+                    "checkpoint cannot be materialized on a CPU/disk-offloaded layer. "
+                    "Load it with `offload_state_dict=False` and a resident device map."
+                )
+            if (
+                isinstance(qzeros, torch.Tensor)
+                and qzeros.device.type == "meta"
+                and qweight.device.type != "meta"
+            ):
+                module.qzeros = torch.nn.Parameter(
+                    torch.empty(0, dtype=torch.int32, device=qweight.device),
+                    requires_grad=False,
+                )
+            module._HF_DEFER_SYM_QZEROS = False
+            continue
+        if qweight.device.type == "meta":
+            raise RuntimeError(
+                f"{type(module).__name__}: cannot materialize deferred symmetric GPTQ "
+                "qzeros on a meta/offloaded layer. Load with `offload_state_dict=False` "
+                "and a resident device map."
+            )
+        # A ``REQUIRES_FORMAT_V2`` kernel decodes logical zero points even
+        # while its constructor placeholder still says v1, and the planar
+        # ``gptq_p`` layout is always logical. Regenerate the words in the
+        # layout this kernel will actually read.
+        runtime_format = module._load_target_qzeros_format()
+        word = qzeros_symmetric_word(
+            module.bits,
+            module.pack_dtype_bits,
+            stored=runtime_format == 1,
+        )
+        signed_word = qzeros_word_for_dtype(word, qweight.dtype)
+        module.register_buffer(
+            "qzeros",
+            torch.full(
+                tuple(qzeros.shape),
+                signed_word,
+                dtype=qweight.dtype,
+                device=qweight.device,
+            ),
+        )
+        module.qzero_format(format=runtime_format)
+        module._HF_DEFER_SYM_QZEROS = False
+
+
 def hf_gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeConfig = None,
                         max_input_length: Optional[int] = None):
     _repair_bridge_missing_g_idx(model, use_act_order)
+    _materialize_hf_sym_qzeros(model)
     model = gptqmodel_post_init(model, use_act_order, quantize_config, max_input_length)
     # Transformers' quantizers call this bridge after the packed weights are
     # loaded. Attach the guard here so only bridge-loaded instances are marked:
@@ -4342,6 +4436,135 @@ def _prepare_variable_quant_buffers(model, checkpoint, key_converter=None) -> No
         module.register_buffer(buffer_name, torch.empty(shape, dtype=dtype, device=current.device))
 
 
+def _prepare_legacy_qzeros_buffers(model, checkpoint, key_converter=None) -> None:
+    """Size a legacy floor-width ``qzeros`` buffer for Accelerate's direct copy.
+
+    Accelerate assigns buffers with ``set_module_tensor_to_device`` and never
+    calls ``_load_from_state_dict``, so the module buffer must match the
+    checkpoint shape before the load. :func:`_finalize_legacy_qzeros` restores
+    the current width after the copy. Asymmetric checkpoints never stored the
+    truncated tail, so they are rejected here with an explicit error.
+    """
+
+    shapes = _checkpoint_tensor_shapes(checkpoint)
+    if not shapes:
+        return
+    for key, shape in shapes.items():
+        if not key.endswith(".qzeros"):
+            continue
+        runtime_key = key_converter(key) if callable(key_converter) else key
+        if not isinstance(runtime_key, str):
+            continue
+        module_name = runtime_key[: -len(".qzeros")]
+        try:
+            module = model.get_submodule(module_name)
+        except AttributeError:
+            continue
+        if not isinstance(module, GPTQQuantLinear):
+            continue
+        current = getattr(module, "qzeros", None)
+        if not isinstance(current, torch.Tensor) or current.dim() != 2:
+            continue
+        expected_shape = tuple(current.shape)
+        if tuple(shape) == expected_shape:
+            continue
+        if expected_shape != qzeros_standard_shape(
+            module.in_features,
+            module.out_features,
+            module.group_size,
+            module.bits,
+            module.pack_dtype_bits,
+        ):
+            # The module holds a kernel-private runtime qzeros layout (for
+            # example TorchAten/TorchFused int4pack affine offsets), so the
+            # packed-width translation below does not describe it. That
+            # kernel's load path converts the checkpoint words itself.
+            continue
+        legacy_cols = legacy_qzeros_columns(module.out_features, module.bits)
+        if legacy_cols == expected_shape[1]:
+            # 32-aligned projection: the legacy and current widths agree.
+            continue
+        if tuple(shape) != (expected_shape[0], legacy_cols):
+            # Not the legacy layout. Leave the generic shape error to Accelerate.
+            continue
+        if not getattr(module, "sym", False):
+            raise ValueError(
+                f"{type(module).__name__}: checkpoint uses the legacy pre-#2983 GPTQ "
+                f"qzeros layout (shape {tuple(shape)} instead of {expected_shape}). "
+                "Asymmetric (sym=False) checkpoints never stored the truncated tail zero "
+                "points, so the missing words cannot be recovered. Re-quantize with a "
+                "current GPT-QModel release, or load a sym=True checkpoint."
+            )
+        if module.bits not in (2, 4, 8) or getattr(module, "planar", False):
+            raise ValueError(
+                f"{type(module).__name__}: checkpoint uses the legacy pre-#2983 GPTQ "
+                f"qzeros layout (shape {tuple(shape)} instead of {expected_shape}), which "
+                f"cannot be padded for bits={module.bits}, planar={getattr(module, 'planar', False)}. "
+                "Re-quantize with a current GPT-QModel release."
+            )
+        if getattr(module, "_legacy_qzeros_expected_shape", None) is not None:
+            continue
+        module._legacy_qzeros_expected_shape = expected_shape
+        module.register_buffer(
+            "qzeros",
+            torch.empty(shape, dtype=current.dtype, device=current.device),
+        )
+
+
+def _finalize_legacy_qzeros(model) -> None:
+    """Pad legacy floor-width ``qzeros`` back to the current packed width."""
+
+    for module in model.modules():
+        expected_shape = getattr(module, "_legacy_qzeros_expected_shape", None)
+        if expected_shape is None:
+            continue
+        qzeros = getattr(module, "qzeros", None)
+        if not isinstance(qzeros, torch.Tensor):
+            raise RuntimeError(
+                f"{type(module).__name__}: legacy GPTQ qzeros buffer disappeared during load."
+            )
+        if qzeros.device.type == "meta":
+            raise RuntimeError(
+                f"{type(module).__name__}: legacy GPTQ qzeros cannot be padded on a "
+                "meta/offloaded layer. Load with `offload_state_dict=False` and a "
+                "resident device map."
+            )
+        legacy_cols = legacy_qzeros_columns(module.out_features, module.bits)
+        if tuple(qzeros.shape) != (expected_shape[0], legacy_cols):
+            raise RuntimeError(
+                f"{type(module).__name__}: legacy GPTQ qzeros loaded with shape "
+                f"{tuple(qzeros.shape)} instead of {(expected_shape[0], legacy_cols)}."
+            )
+        checkpoint_format = checkpoint_qzeros_layout(
+            getattr(module, "_checkpoint_format_on_disk", None)
+        )
+        if checkpoint_format is None:
+            checkpoint_format = checkpoint_qzeros_layout(getattr(module, "format", None))
+        if checkpoint_format is None:
+            checkpoint_format = 1
+        word = qzeros_symmetric_word(
+            module.bits,
+            module.pack_dtype_bits,
+            stored=checkpoint_format == 1,
+        )
+        signed_word = qzeros_word_for_dtype(word, qzeros.dtype)
+        if qzeros.numel() and not bool((qzeros == signed_word).all()):
+            raise ValueError(
+                f"{type(module).__name__}: legacy GPTQ qzeros at {tuple(qzeros.shape)} are "
+                "not the symmetric zero point. The truncated tail cannot be reconstructed; "
+                "re-quantize with a current GPT-QModel release."
+            )
+        missing = expected_shape[1] - legacy_cols
+        padding = torch.full(
+            (qzeros.shape[0], missing),
+            signed_word,
+            dtype=qzeros.dtype,
+            device=qzeros.device,
+        )
+        module.register_buffer("qzeros", torch.cat((qzeros, padding), dim=1))
+        del module._legacy_qzeros_expected_shape
+
+
 def _checkpoint_runtime_to_source_keys(
     checkpoint, key_converter,
 ) -> Optional[dict[str, str]]:
@@ -4880,6 +5103,12 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
     restore_checkpoint = checkpoint
     restore_name_map = None
     lazy_loaded = False
+    if checkpoint is not None:
+        # Accelerate copies buffers directly, and the lazy key-converted path
+        # also checks the model buffer's shape before placing a tensor. Size a
+        # legacy floor-width qzeros buffer first, then restore the current
+        # width after the copy.
+        _prepare_legacy_qzeros_buffers(model, checkpoint, key_converter=key_converter)
     if checkpoint is not None and (callable(key_converter) or fp8_weight_names):
         if len(args) <= 1 and not kwargs.get("broadcast_from_rank0", False):
             # Rename the header keys lazily instead of copying every shard
@@ -4945,6 +5174,7 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
             )
         if not lazy_loaded:
             accelerate.load_checkpoint_in_model(model, *args, **kwargs)
+        _finalize_legacy_qzeros(model)
         restore_dtypes = dict(packed_fp8_buffer_dtypes)
         if str(dtype) in {"torch.bfloat16", "bfloat16"}:
             restore_dtypes.update(dict.fromkeys(fp32_bf16_buffer_names, torch.float32))

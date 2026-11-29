@@ -42,6 +42,7 @@ from functools import lru_cache
 from typing import Dict, List, Optional, Sequence, Tuple, Type, Union
 
 import torch
+from packaging.version import InvalidVersion, Version
 
 from gptqmodel.adapter.adapter import Adapter
 
@@ -77,6 +78,15 @@ ACCELERATE_OFFLOAD_TARGETS = {"disk", "meta"}
 
 message_logged = False
 log = setup_logger()
+
+
+# PR #2983 changed the GPTQ ``qzeros`` width from ``out_features // 32 * bits``
+# (floor) to ``ceil(out_features * bits / 32)``. v7.3.4 is the first release
+# that contains it, so an older ``meta.quantizer`` marker identifies a
+# checkpoint whose symmetric ``qzeros`` tail may be missing.
+FIRST_VERSION_WITH_CEIL_QZEROS = "7.3.4"
+_HF_LEGACY_QZEROS_CLASSES: Dict[tuple, Type[BaseQuantLinear]] = {}
+_HF_LEGACY_QZEROS_CLASSES_LOCK = threading.RLock()
 
 
 # A selector device is deliberately kept separate from ``DEVICE``.  DEVICE is
@@ -1646,10 +1656,11 @@ def _needs_shape_safe_gptq_kernel(
     Transformers/Optimum cannot supply the width, so refusing the whole
     checkpoint (the first shape-blind guard) also rejected every group-aligned
     model and broke plain-HF loading (#6326). Resolve the uncertainty the other
-    way: keep the caller's explicit backend, but for an AUTO selection fall
-    back to the portable Torch kernel, which pads a partial group. That kernel
-    builds every width, so the plain-HF path keeps working for both
-    group-aligned and partial-group checkpoints.
+    way: keep the caller's explicit backend, but for an AUTO selection hand the
+    caller a per-layer dispatcher that uses the portable Torch kernel (which
+    pads a partial group) only for the widths that need it. That keeps the
+    plain-HF path working for both group-aligned and partial-group checkpoints
+    without downgrading every aligned layer (#6336).
     """
 
     if in_features is not None:
@@ -1665,6 +1676,324 @@ def _needs_shape_safe_gptq_kernel(
     if not issubclass(kernel_cls, PackedGroupedQuantLinear):
         return False
     return getattr(kernel_cls, "SUPPORTS_AUTO_PADDING", False) is not True
+
+
+class _ShapeAwareKernelMeta(type):
+    """Make ``isinstance`` accept either concrete kernel a dispatcher builds.
+
+    Optimum passes the bridge result to ``isinstance(module, quant_linear)``
+    (to skip an already-replaced layer) and to ``get_layers`` (to collect the
+    layers it created). The dispatcher builds instances of the AUTO kernel or
+    of the auto-padding fallback, never of itself, so it answers for both.
+    """
+
+    def __instancecheck__(cls, instance):
+        return isinstance(instance, cls._auto_kernel) or isinstance(
+            instance, cls._padding_kernel
+        )
+
+
+def _shape_aware_gptq_kernel(
+    *,
+    auto_kernel: Type[BaseQuantLinear],
+    padding_kernel: Type[BaseQuantLinear],
+    group_size: int,
+) -> Type[BaseQuantLinear]:
+    """Return a per-layer dispatcher for a shape-blind grouped GPTQ selection.
+
+    ``PackedGroupedQuantLinear.validate`` rejects a layer whose ``in_features``
+    is not a multiple of ``group_size`` unless the kernel pads the partial
+    group, but Transformers/Optimum select one class before any layer exists.
+    Returning the AUTO kernel for every layer crashes a partial-group
+    checkpoint (#6149); returning the portable auto-padding kernel for every
+    layer silently downgrades every group-aligned layer (#6336: Marlin is
+    1.3-2.5x faster than Torch for CUDA decode, and the Torch kernel also
+    compiles each layer at load time).
+
+    The dispatcher keeps the already-selected AUTO class and builds it for
+    layers whose shape the kernel's declared contract accepts (a complete
+    group plus any in/out divisibility rule); only a layer that the AUTO
+    kernel cannot build is handed to the pre-selected auto-padding fallback.
+    The per-layer decision is a few modulo tests, so kernel selection still
+    runs a constant number of times per checkpoint, not once per module.
+    """
+
+    group = None if group_size is None else int(group_size)
+
+    class _ShapeAwareKernel(auto_kernel, metaclass=_ShapeAwareKernelMeta):
+        _auto_kernel = auto_kernel
+        _padding_kernel = padding_kernel
+        _group_size = group
+
+        def __new__(cls, *args, **kwargs):
+            in_features = kwargs.get("in_features")
+            out_features = kwargs.get("out_features")
+            if in_features is None and len(args) > 4:
+                # ``(bits, group_size, desc_act, sym, in_features, ...)``
+                in_features = args[4]
+            if out_features is None and len(args) > 5:
+                out_features = args[5]
+            return cls.kernel_for_width(in_features, out_features)(*args, **kwargs)
+
+        @classmethod
+        def _auto_kernel_shape_error(
+            cls,
+            in_features: int,
+            out_features: Optional[int],
+        ) -> Optional[str]:
+            """Why the AUTO kernel cannot build this layer shape, or ``None``.
+
+            ``PackedGroupedQuantLinear.validate`` enforces both the partial
+            group rule and the declared in/out divisibility lists, but the
+            shape-blind bridge selection cannot see a layer. Mirror those
+            checks here so an AUTO kernel that passes model-wide validation
+            (``out_features`` is unknown then) is not built for a layer whose
+            real width it rejects. For example, the CPU AVX512 kernel requires
+            ``out_features % 32 == 0``; without this check a model whose
+            intermediate width is 1744 crashed during layer replacement
+            instead of using the portable Torch kernel.
+            """
+
+            if (
+                cls._group_size not in (None, -1, 0)
+                and in_features % cls._group_size != 0
+            ):
+                return (
+                    f"a partial group (in_features={in_features}, "
+                    f"group_size={cls._group_size})"
+                )
+            for attr, dim, name in (
+                ("SUPPORTS_IN_FEATURES_DIVISIBLE_BY", in_features, "in_features"),
+                ("SUPPORTS_OUT_FEATURES_DIVISIBLE_BY", out_features, "out_features"),
+            ):
+                if dim is None:
+                    continue
+                divisors = getattr(cls._auto_kernel, attr, None) or ()
+                if any(dim % divisor != 0 for divisor in divisors):
+                    return f"`{name}={dim}` (must be divisible by {list(divisors)})"
+            return None
+
+        @classmethod
+        def kernel_for_width(
+            cls,
+            in_features: Optional[int],
+            out_features: Optional[int] = None,
+        ) -> Type[BaseQuantLinear]:
+            """Concrete kernel class for one layer width (no selection work).
+
+            A missing width keeps the shape-safe fallback: the caller cannot
+            prove the group is complete, so the padding kernel is the only
+            class that always builds. A missing ``out_features`` skips only
+            that divisibility check; the caller's kernel constructor still
+            validates it.
+            """
+
+            if in_features is None:
+                return cls._padding_kernel
+            error = cls._auto_kernel_shape_error(in_features, out_features)
+            if error is None:
+                return cls._auto_kernel
+            log.info.once(
+                f"Kernel: `{cls._auto_kernel.__name__}` cannot build {error}; "
+                f"using `{cls._padding_kernel.__name__}` for that layer."
+            )
+            return cls._padding_kernel
+
+    _ShapeAwareKernel.__name__ = f"ShapeAware{auto_kernel.__name__}"
+    _ShapeAwareKernel.__qualname__ = _ShapeAwareKernel.__name__
+    return _ShapeAwareKernel
+
+
+def _shape_safe_gptq_selection(
+    kernel_cls: Type[BaseQuantLinear],
+    *,
+    select_kwargs: Dict[str, any],
+    group_size: int,
+    in_features: Optional[int],
+    quant_method: METHOD,
+    backend: Optional[BACKEND],
+    device_map,
+    pack: Optional[bool],
+    wrap_kernel=None,
+) -> Type[BaseQuantLinear]:
+    """Keep #6327's shape-safe fallback without downgrading aligned layers.
+
+    Select the portable auto-padding kernel once per checkpoint, then hand the
+    caller a dispatcher that uses it only for the layers the AUTO kernel
+    cannot build: a partial group (#6336) or a width its declared in/out
+    divisibility rule rejects.
+
+    ``wrap_kernel`` is the bridge's construction-time compatibility wrapper
+    (the legacy floor-width ``qzeros`` subclass, #6178). It runs before the
+    dispatcher is built and is applied to both concrete kernels, so a wrapped
+    layer keeps its wrapper whichever width branch builds it.
+    """
+
+    if wrap_kernel is not None:
+        kernel_cls = wrap_kernel(kernel_cls)
+
+    if not _needs_shape_safe_gptq_kernel(
+        kernel_cls=kernel_cls,
+        group_size=group_size,
+        in_features=in_features,
+        quant_method=quant_method,
+        backend=backend,
+    ):
+        return kernel_cls
+
+    padding_kwargs = dict(select_kwargs)
+    padding_kwargs["cpu_offload"] = auto_cpu_offload(BACKEND.GPTQ_TORCH, device_map)
+    padding_kernel = select_quant_linear(
+        backend=BACKEND.GPTQ_TORCH,
+        pack=pack,
+        **padding_kwargs,
+    )
+    if padding_kernel is kernel_cls:
+        return kernel_cls
+    if wrap_kernel is not None:
+        padding_kernel = wrap_kernel(padding_kernel)
+
+    log.info(
+        f"Kernel: shape-blind AUTO selection keeps `{kernel_cls.__name__}` for "
+        f"layers it can build and uses `{padding_kernel.__name__}` for a partial "
+        f"group or a rejected width (group_size={group_size}); the decision is "
+        "per layer."
+    )
+    return _shape_aware_gptq_kernel(
+        auto_kernel=kernel_cls,
+        padding_kernel=padding_kernel,
+        group_size=group_size,
+    )
+
+
+def _hf_legacy_qzeros_layout(meta) -> bool:
+    """Whether a HF checkpoint predates the ceil-sized GPTQ ``qzeros`` layout.
+
+    Saved checkpoints carry ``meta.quantizer``. GPT-QModel 5.x also kept the
+    legacy ``v2``/``v2_alpha`` switches there. Only a positive legacy marker
+    selects the compatibility path: a current checkpoint without producer
+    metadata keeps its exact ``qzeros`` load and shape validation.
+    """
+
+    if not isinstance(meta, dict):
+        return False
+    if "v2" in meta or "v2_alpha" in meta:
+        return True
+    quantizers = meta.get("quantizer")
+    if isinstance(quantizers, str):
+        quantizers = [quantizers]
+    if not quantizers:
+        return False
+    for entry in quantizers:
+        if not isinstance(entry, str):
+            continue
+        producer, separator, version_text = entry.partition(":")
+        if not separator or producer.strip().lower() != "gptqmodel":
+            continue
+        try:
+            return Version(version_text.strip()) < Version(
+                FIRST_VERSION_WITH_CEIL_QZEROS
+            )
+        except InvalidVersion:
+            return True
+    return False
+
+
+def _hf_legacy_qzeros_quant_linear(
+        cls: Type[BaseQuantLinear],
+        *,
+        sym: bool,
+) -> Type[BaseQuantLinear]:
+    """Return a package-owned subclass that defers symmetric ``qzeros``.
+
+    Transformers' core loader compares the model buffer shape with the
+    checkpoint tensor before any module hook runs, so a legacy floor-width
+    ``qzeros`` cannot be padded there. A symmetric GPTQ zero point is a
+    constant, so the bridge omits ``qzeros`` from the expected state dict
+    during loading and regenerates it in ``hf_gptqmodel_post_init``. This
+    accepts both the legacy and current widths without changing validation for
+    asymmetric checkpoints.
+    """
+
+    key = (cls, bool(sym))
+    with _HF_LEGACY_QZEROS_CLASSES_LOCK:
+        cached = _HF_LEGACY_QZEROS_CLASSES.get(key)
+        if cached is not None:
+            return cached
+        # ``verify_supports_params`` inspects ``cls.__dict__``; copy the
+        # declared capability set so the generated subclass passes the same
+        # kernel contract as its parent.
+        namespace = {
+            name: getattr(cls, name)
+            for name in dir(cls)
+            if name.startswith("SUPPORTS") and not callable(getattr(cls, name))
+        }
+        namespace.update(
+            {
+                "__module__": cls.__module__,
+                # Keep the parent's name: callers and tests identify kernels by
+                # ``type(module).__name__``, and this is a construction-time
+                # compatibility wrapper, not a new kernel.
+                "__qualname__": cls.__qualname__,
+                "_HF_LEGACY_QZEROS": True,
+                "_HF_CHECKPOINT_SYM": bool(sym),
+                "_HF_DEFER_SYM_QZEROS": bool(sym),
+                # Never advertise the generated subclass as a second kernel for
+                # the same backend/format; it is only a construction-time
+                # wrapper around the selected parent class.
+                "SUPPORTS_BACKEND_SELECTION": False,
+            }
+        )
+        legacy_cls = type(cls.__name__, (cls,), namespace)
+        _HF_LEGACY_QZEROS_CLASSES[key] = legacy_cls
+        return legacy_cls
+
+
+def _hf_pack_backend(
+        backend: Optional[BACKEND],
+        *,
+        quant_method: METHOD,
+        format: FORMAT,
+        pack: Optional[bool],
+        select_kwargs: Dict[str, any],
+) -> Optional[BACKEND]:
+    """Resolve the HF bridge's single ``backend`` for a packing call.
+
+    Transformers and Optimum expose one ``backend`` field for both the packing
+    call and the saved ``quantization_config``. Marlin and ExLlamaV2 are
+    inference-only kernels: they consume already-packed tensors and have no
+    pack API, so forwarding the request to ``pack=True`` failed only after the
+    whole calibration had run (#6191). Pack with the method default instead,
+    exactly as an explicit AUTO request does; the saved config keeps the
+    requested backend, so a reload selects it for inference.
+
+    The requested kernel is validated first without the pack gate. A contract
+    the backend genuinely cannot serve (bits, group size, device, ...) still
+    raises its clear error before calibration instead of packing a checkpoint
+    that the saved backend cannot reload.
+    """
+
+    if not pack or backend in (None, BACKEND.AUTO, BACKEND.AUTO_TRAINABLE):
+        return backend
+    try:
+        kernel = get_kernel_for_backend(backend, quant_method, format)
+    except ValueError:
+        # Unknown or ambiguous backend: let the packing selection report it.
+        return backend
+    if _supports_pack_api(kernel):
+        return backend
+    # Skip the pack gate so the explicit request's real contract mismatch is
+    # reported rather than a generic "cannot pack" after calibration.
+    select_quant_linear(backend=backend, pack=False, **select_kwargs)
+    log.warning(
+        "HF bridge: backend `%s` (`%s`) cannot pack quantized weights; "
+        "packing with the method default backend instead. The saved "
+        "quantization config keeps `%s` for inference.",
+        backend,
+        kernel.__name__,
+        backend,
+    )
+    return BACKEND.AUTO
 
 
 # public/stable api exposed to transformer/optimum
@@ -1687,10 +2016,12 @@ def hf_select_quant_linear(
     validated by the kernel. Pass them whenever the caller knows the layer
     shape. Without ``in_features`` an AUTO selection that would return a
     grouped kernel whose ``in_features % group_size == 0`` contract cannot be
-    checked (``MarlinLinear`` and other non-auto-padding kernels) falls back to
-    the portable auto-padding Torch kernel instead of refusing the checkpoint.
-    A ``group_size`` of ``-1`` is per-channel and has no partial-group
-    contract, so it keeps the normal AUTO selection.
+    checked (``MarlinLinear`` and other non-auto-padding kernels) returns a
+    per-layer dispatcher: group-aligned layers keep that AUTO kernel and only
+    a layer with a partial group, or a width the AUTO kernel's declared
+    divisibility contract rejects, uses the portable auto-padding Torch kernel
+    (#6336). A ``group_size`` of ``-1`` is per-channel and has no
+    partial-group contract, so it keeps the normal AUTO selection.
     """
 
     # convert hf string backend to backend.enum
@@ -1708,12 +2039,10 @@ def hf_select_quant_linear(
         "group_size": group_size,
         "desc_act": desc_act,
         "sym": sym,
-        "backend": backend,
         "device": device,
         "format": FORMAT(checkpoint_format.lower()),
         "quant_method": METHOD.GPTQ,
-        "pack": pack,
-        "allow_marlin": True, # TODO: remove this after marlin padding is fixed
+        "allow_marlin": True,  # TODO: remove this after marlin padding is fixed
         "dynamic": None,
         "pack_dtype": torch.int32,
         "dtype": dtype,
@@ -1722,20 +2051,38 @@ def hf_select_quant_linear(
         "in_features": in_features,
         "out_features": out_features,
     }
-    kernel_cls = select_quant_linear(**select_kwargs)
-    if _needs_shape_safe_gptq_kernel(
-        kernel_cls=kernel_cls,
+    backend = _hf_pack_backend(
+        backend,
+        quant_method=METHOD.GPTQ,
+        format=select_kwargs["format"],
+        pack=pack,
+        select_kwargs=select_kwargs,
+    )
+    select_kwargs["cpu_offload"] = auto_cpu_offload(backend, device_map)
+    kernel_cls = select_quant_linear(backend=backend, pack=pack, **select_kwargs)
+
+    def wrap_kernel(cls):
+        # Legacy floor-width ``qzeros`` is a load-only concern (#6178).
+        if not pack and _hf_legacy_qzeros_layout(meta):
+            # Symmetric checkpoints defer the redundant constant qzeros. An
+            # asymmetric checkpoint needs the real tensor, so only mark it when
+            # a producer marker identifies it as a saved checkpoint; the
+            # constructor then rejects a legacy width it cannot recover.
+            if sym or (isinstance(meta, dict) and meta.get("quantizer")):
+                return _hf_legacy_qzeros_quant_linear(cls, sym=sym)
+        return cls
+
+    return _shape_safe_gptq_selection(
+        kernel_cls,
+        select_kwargs=select_kwargs,
         group_size=group_size,
         in_features=in_features,
         quant_method=METHOD.GPTQ,
         backend=backend,
-    ):
-        # The caller cannot supply a width. Prefer the portable auto-padding
-        # kernel over refusing a checkpoint whose widths may all be aligned.
-        select_kwargs["backend"] = BACKEND.GPTQ_TORCH
-        select_kwargs["cpu_offload"] = auto_cpu_offload(BACKEND.GPTQ_TORCH, device_map)
-        kernel_cls = select_quant_linear(**select_kwargs)
-    return kernel_cls
+        device_map=device_map,
+        pack=pack,
+        wrap_kernel=wrap_kernel,
+    )
 
 # public/stable api exposed to transformer/optimum
 def hf_select_quant_linear_v2(
@@ -1760,10 +2107,12 @@ def hf_select_quant_linear_v2(
     validated by the kernel. Pass them whenever the caller knows the layer
     shape. Without ``in_features`` an AUTO selection that would return a
     grouped kernel whose ``in_features % group_size == 0`` contract cannot be
-    checked (``MarlinLinear`` and other non-auto-padding kernels) falls back to
-    the portable auto-padding Torch kernel instead of refusing the checkpoint.
-    A ``group_size`` of ``-1`` is per-channel and has no partial-group
-    contract, so it keeps the normal AUTO selection.
+    checked (``MarlinLinear`` and other non-auto-padding kernels) returns a
+    per-layer dispatcher: group-aligned layers keep that AUTO kernel and only
+    a layer with a partial group, or a width the AUTO kernel's declared
+    divisibility contract rejects, uses the portable auto-padding Torch kernel
+    (#6336). A ``group_size`` of ``-1`` is per-channel and has no
+    partial-group contract, so it keeps the normal AUTO selection.
     """
 
     # convert hf string backend to backend.enum
@@ -1823,11 +2172,9 @@ def hf_select_quant_linear_v2(
         "group_size": group_size,
         "desc_act": desc_act,
         "sym": effective_sym,
-        "backend": backend,
         "device": device,
         "format": fmt,
         "quant_method": method,
-        "pack": pack,
         "allow_marlin": True,  # TODO: remove this after marlin padding is fixed
         "dynamic": None,
         "pack_dtype": pack_dtype,
@@ -1837,20 +2184,38 @@ def hf_select_quant_linear_v2(
         "in_features": in_features,
         "out_features": out_features,
     }
-    kernel_cls = select_quant_linear(**select_kwargs)
-    if _needs_shape_safe_gptq_kernel(
-        kernel_cls=kernel_cls,
+    backend = _hf_pack_backend(
+        backend,
+        quant_method=method,
+        format=fmt,
+        pack=pack,
+        select_kwargs=select_kwargs,
+    )
+    select_kwargs["cpu_offload"] = auto_cpu_offload(backend, device_map)
+    kernel_cls = select_quant_linear(backend=backend, pack=pack, **select_kwargs)
+
+    def wrap_kernel(cls):
+        # Legacy floor-width ``qzeros`` is a load-only GPTQ concern (#6178).
+        if (
+            method == METHOD.GPTQ
+            and not pack
+            and _hf_legacy_qzeros_layout(meta)
+        ):
+            if effective_sym or (isinstance(meta, dict) and meta.get("quantizer")):
+                return _hf_legacy_qzeros_quant_linear(cls, sym=effective_sym)
+        return cls
+
+    return _shape_safe_gptq_selection(
+        kernel_cls,
+        select_kwargs=select_kwargs,
         group_size=group_size,
         in_features=in_features,
         quant_method=method,
         backend=backend,
-    ):
-        # The caller cannot supply a width. Prefer the portable auto-padding
-        # kernel over refusing a checkpoint whose widths may all be aligned.
-        select_kwargs["backend"] = BACKEND.GPTQ_TORCH
-        select_kwargs["cpu_offload"] = auto_cpu_offload(BACKEND.GPTQ_TORCH, device_map)
-        kernel_cls = select_quant_linear(**select_kwargs)
-    return kernel_cls
+        device_map=device_map,
+        pack=pack,
+        wrap_kernel=wrap_kernel,
+    )
 
 
 # auto select the correct/optimal QuantLinear class
