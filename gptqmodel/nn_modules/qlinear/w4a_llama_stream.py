@@ -292,26 +292,28 @@ def _bind_forward(module, function) -> None:
     # `forward` shadows that wrapper, so binding a decoder layer here would
     # silently disable activation checkpointing. Keep the same contract on
     # the replacement forward so a later `gradient_checkpointing_enable()`
-    # still recomputes the layer during backward. The checkpoint function is
-    # resolved per call because it is installed after this binding.
+    # still recomputes the layer during backward.
     if hasattr(module, "gradient_checkpointing"):
         def forward_with_checkpointing(self, *args, **kwargs):
-            checkpointing_func = getattr(self, "_gradient_checkpointing_func", None)
-            if checkpointing_func is not None and self.gradient_checkpointing and self.training:
-                # `GradientCheckpointingLayer` drops the cache kwargs before
-                # checkpointing: the backward replay would otherwise append to
-                # the cache the forward pass already mutated, and
-                # `torch.utils.checkpoint` rejects the differently shaped
-                # saved tensors. Shadowing the class forward bypasses that
-                # clearing, so reproduce it on a copy. The caller's dict (and
-                # the cache object it references) must stay untouched. Only
-                # read-only layers that opt in keep the cache itself.
-                checkpoint_kwargs = dict(kwargs)
-                checkpoint_kwargs.pop("use_cache", None)
+            if self.gradient_checkpointing and self.training:
+                # Mirror `GradientCheckpointingLayer.forward_with_checkpointing`
+                # exactly, including the missing-function failure: a cache
+                # writer must not append during the backward replay, so the
+                # cache kwargs are cleared for this call. `kwargs` is the
+                # call's own dict; the cache object itself is never mutated.
+                # This instance binding is the outermost wrapper by
+                # construction (it replaces `module.forward`), so the class
+                # wrapper's `is_outermost` guard has nothing to defer to.
+                if "use_cache" in kwargs and kwargs["use_cache"]:
+                    kwargs["use_cache"] = False
                 if not getattr(self, "_can_checkpoint_with_cache", False):
-                    checkpoint_kwargs.pop("past_key_values", None)
-                    checkpoint_kwargs.pop("layer_past", None)
-                return checkpointing_func(partial(function, self, **checkpoint_kwargs), *args)
+                    if "past_key_values" in kwargs and kwargs["past_key_values"] is not None:
+                        kwargs["past_key_values"] = None
+                    if "layer_past" in kwargs and kwargs["layer_past"] is not None:
+                        kwargs["layer_past"] = None
+                return self._gradient_checkpointing_func(
+                    partial(function, self, **kwargs), *args
+                )
             return function(self, *args, **kwargs)
 
         bound = MethodType(forward_with_checkpointing, module)
