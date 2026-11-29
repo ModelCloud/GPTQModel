@@ -7945,6 +7945,15 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             isinstance(key, str) and key.lower() == METHOD_FIELD_CODE
             for key in quantize_cfg
         )
+        # `zero_point` is AutoAWQ's negated spelling of `sym`. GPT-QModel
+        # checkpoints also write the canonical `sym` (symmetric AWQ still
+        # stores midpoint zero points), so an explicit `sym` is authoritative
+        # regardless of key order. `config.json` is serialized with
+        # `sort_keys=True`, which puts `sym` before `zero_point` (#6168).
+        explicit_sym = any(
+            isinstance(key, str) and key.lower() == SYMMETRIC_FIELD_CODE
+            for key in quantize_cfg
+        )
 
         normalized = {
             METHOD_FIELD_CODE: METHOD.GPTQ,
@@ -8004,6 +8013,8 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 key = QUANT_CONFIG_ARG_SYNONYMS[key]
             elif key in QUANT_CONFIG_ARG_SYNONYMS_NEGATED and QUANT_CONFIG_ARG_SYNONYMS_NEGATED[key] in field_names:
                 key = QUANT_CONFIG_ARG_SYNONYMS_NEGATED[key]
+                if key == SYMMETRIC_FIELD_CODE and explicit_sym:
+                    continue
                 val = not bool(val)
 
             if key == METHOD_FIELD_CODE:
@@ -9027,7 +9038,15 @@ class AWQConfig(PreProcessorConfig):
             object.__setattr__(self, "_awq_syncing", False)
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
-        out["zero_point"] = not self.sym
+        # Every AWQ layout writes a zeros tensor (`qzeros`, or `scaled_zeros`
+        # for GEMV_FAST/LLM_AWQ); symmetric AWQ stores the midpoint (8 at
+        # 4 bits) in it. Advertise the stored zero points so AutoAWQ-compatible
+        # loaders (vLLM) select a zero-point kernel such as AWQ Marlin instead
+        # of the FP16-only legacy AWQ path (#6168).
+        out["zero_point"] = True
+        # `zero_point: true` alone reloads as `sym=False`; keep the explicit
+        # symmetry so GPT-QModel round-trips a symmetric checkpoint.
+        out["sym"] = self.sym
         out["version"] = self.format
         out[FORMAT_FIELD_CODE] = self.format
         excluded = self.excluded_module_patterns()

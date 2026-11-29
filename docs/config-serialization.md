@@ -156,6 +156,45 @@ flowchart TD
     B -- no --> K["from_pretrained: HF constructor<br/>already raises for unknown keys"]
 ```
 
+## AWQ `zero_point` / `sym` export (#6168)
+
+AutoAWQ readers use `zero_point` to pick a kernel. Every GPT-QModel AWQ layout
+stores a per-group zero-point tensor (`qzeros`, or `scaled_zeros` for
+`GEMV_FAST`/`LLM_AWQ`), so the payload now always advertises
+`zero_point: true` and keeps the canonical `sym` beside it. Previously
+`zero_point = not sym` wrote `false` for the default symmetric config, and
+vLLM then refused AWQ Marlin and fell back to its FP16-only legacy kernel,
+which crashes at engine start on BF16 models.
+
+`config.json` is serialized with `sort_keys=True`, so an explicit `sym` must be
+authoritative regardless of key order. Payloads without `sym` (AutoAWQ and
+pre-#6168 GPT-QModel checkpoints) keep the `zero_point`-derived behaviour.
+
+```mermaid
+flowchart TD
+    A["quantize_config payload"] --> B{"'sym' present?"}
+    B -- yes --> C["sym = payload sym<br/>(zero_point ignored)"]
+    B -- no --> D{"'zero_point' present?"}
+    D -- yes --> E["sym = not zero_point"]
+    D -- no --> F["sym = class default<br/>(warn)"]
+    G["AWQConfig.to_dict()"] --> H["zero_point = true<br/>sym = self.sym"]
+```
+
+| Payload | Before | After |
+| --- | --- | --- |
+| `AWQConfig(bits=4, group_size=128)` (sym) | `zero_point: false`, no `sym` | `zero_point: true`, `sym: true` |
+| `AWQConfig(..., sym=False)` (affine) | `zero_point: true` | `zero_point: true`, `sym: false` |
+| AutoAWQ `zero_point: false`, no `sym` | `sym=True` | `sym=True` (unchanged) |
+| AutoAWQ `zero_point: true`, no `sym` | `sym=False` | `sym=False` (unchanged) |
+| `sym` and `zero_point` both present | last key wins, so `config.json` (sorted) and `quantize_config.json` disagreed | `sym` wins in both files |
+
+| Test | Invariant |
+| --- | --- |
+| `tests/qcfg/test_zero_point.py::test_awq_default_config_advertises_stored_zero_points` | default symmetric AWQ exports `zero_point: true` and `sym: true` |
+| `tests/qcfg/test_zero_point.py::test_awq_layouts_advertise_stored_zero_points` | GEMM/GEMV/GEMV_FAST/LLM_AWQ all advertise stored zero points |
+| `tests/qcfg/test_zero_point.py::test_awq_checkpoint_config_json_round_trips_through_the_loader` | the sorted `config.json` copy reloads as symmetric |
+| `tests/qcfg/test_zero_point.py::test_awq_default_config_is_zero_point_for_transformers` | `transformers.AwqConfig` sees `zero_point=True` |
+
 ## Not in scope
 
 `QuantizeConfig(method="gptq", format="gemm")` still auto-selects AWQ with a
