@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+
 import pytest
 import torch
 
@@ -500,3 +502,79 @@ _RESOLUTION_CASES = [
 )
 def test_quantize_config_class_resolution_order(payload, expected_name):
     assert config_module._resolve_quantize_config_class(payload).__name__ == expected_name
+
+
+# Non-default constructor kwargs so a reload that drops a class's own
+# normalization (MACaQ `macaq_rotation`, GGUF/BnB/FP8 formats) is visible.
+_SUBCLASS_CONSTRUCTOR_KWARGS = {
+    "AWQConfig": {"format": FORMAT.GEMV, "sym": False},
+    "MacaqConfig": {"rotation": "none"},
+    "FP8Config": {"format": "float8_e5m2"},
+    "BitsAndBytesConfig": {"format": "nf4"},
+    "GGUFConfig": {"bits": "q4_k_m"},
+}
+
+# Legacy payloads without `sym` that go through each class's
+# `_FACTORY_KWARGS_NORMALIZER` or its own method/format coercion.
+_SUBCLASS_LEGACY_PAYLOADS = {
+    "AWQConfig": {"bits": 4, "zero_point": True, "version": "gemm"},
+    "MacaqConfig": {"method": "macaq", "macaq_rotation": "none"},
+    "FP8Config": {"method": "fp8", "fmt": "e5m2"},
+    "BitsAndBytesConfig": {"method": "bitsandbytes", "bnb_quant_type": "nf4"},
+    "GGUFConfig": {"method": "gptq", "bits": 4, "format": "q_k_m"},
+}
+
+
+def _third_party_subclass(parent):
+    from dataclasses import dataclass
+
+    return dataclass(type(f"User{parent.__name__}", (parent,), {"__module__": __name__}))
+
+
+def _capture_warnings(monkeypatch, cls_name):
+    messages = []
+    monkeypatch.setattr(
+        config_module.log, "warn", lambda msg, *a, **k: messages.append(str(msg).replace(f"`{cls_name}`", "`<CLS>`"))
+    )
+    return messages
+
+
+@pytest.mark.parametrize("parent", config_module._CONCRETE_QUANTIZE_CONFIG_CLASSES, ids=lambda cls: cls.__name__)
+def test_third_party_subclass_round_trips_like_its_parent(parent, tmp_path, monkeypatch):
+    sub = _third_party_subclass(parent)
+    kwargs = _SUBCLASS_CONSTRUCTOR_KWARGS.get(parent.__name__, {})
+    original = sub(**kwargs)
+    # The parent built directly, never through a loader, is the oracle.
+    expected = parent(**kwargs).to_dict()
+    assert original.to_dict() == expected
+
+    payload = json.loads(json.dumps(original.to_dict(), indent=2))
+    original.save_pretrained(str(tmp_path))
+    parent_warnings = _capture_warnings(monkeypatch, parent.__name__)
+    parent.from_pretrained(str(tmp_path))
+    sub_warnings = _capture_warnings(monkeypatch, sub.__name__)
+    loaded = [sub.from_quant_config(payload), sub.from_pretrained(str(tmp_path))]
+
+    for cfg in loaded:
+        assert type(cfg) is sub
+        assert cfg.quant_method == original.quant_method
+        assert cfg.format == original.format
+        assert cfg.to_dict() == expected
+    assert not [msg for msg in sub_warnings if "incompatible" in msg]
+    assert sub_warnings == parent_warnings + parent_warnings
+
+
+@pytest.mark.parametrize("class_name", sorted(_SUBCLASS_LEGACY_PAYLOADS))
+def test_third_party_subclass_loads_legacy_payload_like_its_parent(class_name, monkeypatch):
+    parent = getattr(config_module, class_name)
+    sub = _third_party_subclass(parent)
+    payload = _SUBCLASS_LEGACY_PAYLOADS[class_name]
+
+    parent_warnings = _capture_warnings(monkeypatch, parent.__name__)
+    expected = parent.from_quant_config(json.loads(json.dumps(payload)))
+    sub_warnings = _capture_warnings(monkeypatch, sub.__name__)
+    cfg = sub.from_quant_config(json.loads(json.dumps(payload)))
+
+    assert type(expected) is parent and type(cfg) is sub
+    assert cfg.to_dict() == expected.to_dict()
+    assert sub_warnings == parent_warnings
