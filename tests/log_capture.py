@@ -28,6 +28,20 @@ at any level::
 ``capture_log()`` records both paths, so it does not depend on which method the
 production code happens to call, and its own test asserts that a message is
 captured at every level.
+
+It also refuses to hand back a capture it cannot prove is wired: the second
+path relies on a private logbar funnel (``LogBar._process``), so a logbar
+upgrade that moves that funnel would make every ``capture_log()`` assertion
+silently vacuous again. ``_verify_funnel()`` probes one proxy call before the
+block starts and raises if the probe is not recorded.
+
+One caveat that is *correct* rather than a defect: ``log.warn.once`` and
+``log.info.once`` de-duplicate **before** ``_process`` is reached, and the
+``history`` set lives on the shared logger for the whole session. A ``.once``
+message already emitted earlier in the session is therefore not re-captured
+inside a later block — that is the real "it did not warn again" answer, but it
+does mean a ``.once`` assertion depends on session order. Prefer a unique
+marker string in a test that asserts on a ``.once`` message.
 """
 
 from __future__ import annotations
@@ -111,6 +125,51 @@ class _CapturingHandler(logging.Handler):
             self.handleError(record)
 
 
+_PROBE_MESSAGE = "log-capture funnel probe"
+# Every proxy ``LogBar._init_instance_state`` installs. ``warning`` is absent on
+# purpose: it is the inherited ``logging.Logger.warning`` and needs no wrapper.
+_PROXY_METHODS = ("debug", "info", "warn", "error", "critical")
+
+
+def _verify_funnel(logger: LogBar, sink, probing, captured: CapturedLog) -> None:
+    """Fail loudly when logbar stops routing its proxies through ``_process``.
+
+    ``capture_log()`` depends on a private logbar funnel: every ``log.info`` /
+    ``log.warn`` / ``log.error`` / ``log.critical`` / ``log.debug`` call and its
+    ``.once`` variant reaches ``LogBar._process``. If a logbar upgrade moves
+    that funnel, the wrapper installed below would never run, and every
+    assertion written against ``capture_log()`` would silently pass again —
+    exactly the failure mode this helper exists to remove.
+
+    Each proxy is probed separately, so a partial re-route (one method moved to
+    a new funnel) is caught too. Probes are recorded into a throwaway buffer and
+    return before the real emitter runs, so they neither print nor mutate the
+    logger.
+    """
+
+    probe = CapturedLog()
+    sink[0] = probe
+    probing[0] = True
+    missed = []
+    try:
+        for name in _PROXY_METHODS:
+            seen = len(probe.entries)
+            getattr(logger, name)(f"{_PROBE_MESSAGE} via {name}")
+            if len(probe.entries) == seen:
+                missed.append(name)
+    finally:
+        probing[0] = False
+        sink[0] = captured
+    if missed:
+        raise RuntimeError(
+            "capture_log() cannot observe logbar messages: "
+            f"`logger.{'/`logger.'.join(missed)}` did not reach `LogBar._process`, so "
+            "logbar's internal logging funnel has changed. Every `capture_log()` "
+            "assertion would silently pass; update tests/log_capture.py to wrap the "
+            "new funnel."
+        )
+
+
 def _format_message(logger: LogBar, msg, args) -> str:
     """Format like logbar does, falling back to plain ``%`` interpolation."""
 
@@ -148,13 +207,21 @@ def capture_log() -> Iterator[CapturedLog]:
     logger.setLevel(logging.DEBUG)
 
     original_process = LogBar._process
+    # ``sink[0]`` is normally ``captured``; ``_verify_funnel`` points it at a
+    # throwaway buffer for the probe. ``probing[0]`` makes the probe return
+    # before the real emitter runs.
+    sink = [captured]
+    probing = [False]
 
     def _process(self, level, msg, *args, **kwargs):
-        captured.add(level, _format_message(self, msg, args))
+        sink[0].add(level, _format_message(self, msg, args))
+        if probing[0]:
+            return None
         return original_process(self, level, msg, *args, **kwargs)
 
     LogBar._process = _process
     try:
+        _verify_funnel(logger, sink, probing, captured)
         yield captured
     finally:
         LogBar._process = original_process

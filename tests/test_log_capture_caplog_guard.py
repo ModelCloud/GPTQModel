@@ -23,6 +23,8 @@ import logging
 import re
 from pathlib import Path
 
+import pytest
+
 from gptqmodel.utils.logger import setup_logger
 from tests.log_capture import capture_log
 
@@ -75,6 +77,39 @@ def test_capture_log_does_not_invent_messages():
 
     assert logs.text == ""
     assert logs.messages(level="WARN") == []
+
+
+@pytest.mark.parametrize("broken", ["info", "warn", "debug"])
+def test_capture_log_refuses_a_broken_funnel(monkeypatch, broken):
+    """A logbar upgrade that moves the funnel must fail loudly, not silently.
+
+    ``capture_log()`` wraps the private ``LogBar._process``. If the proxies stop
+    routing through it, the wrapper never runs and every ``capture_log()``
+    assertion would go back to being silently vacuous. The helper probes every
+    proxy on entry, so a partial re-route (just one method) has to raise too.
+    """
+
+    # ``setup_logger()`` returns the proxy; ``capture_log()`` wraps the shared
+    # ``LogBar`` behind it, so the bypass has to be installed there.
+    log = setup_logger()._logger
+
+    class _Bypass:
+        """Stand-in for a proxy that no longer calls ``_process``."""
+
+        def __init__(self, logger):
+            self.logger = logger
+
+        def __call__(self, *_args, **_kwargs):
+            return None
+
+        def once(self, *_args, **_kwargs):
+            return None
+
+    monkeypatch.setattr(log, broken, _Bypass(log), raising=True)
+
+    with pytest.raises(RuntimeError, match=rf"cannot observe logbar messages.*`logger\.{broken}`"):
+        with capture_log():
+            pass
 
 
 def test_caplog_cannot_see_the_process_path(caplog):
