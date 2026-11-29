@@ -33,6 +33,7 @@ from ..looper.loop_processor import (
     active_padding_mask,
     bind_resolved_module_config,
     get_resolved_module_config,
+    snapshot_eora_reconstructed_weight,
 )
 from ..looper.named_module import NamedModule
 from ..models import BaseQModel
@@ -6873,10 +6874,17 @@ class AWQProcessor(LoopProcessor):
                 named_module.state.update({
                     "w_wq_diff": w_wq_diff,
                 })
-
-            named_module.state.update({
-                "wq": wq,  # fp16, quantized weight but not int4 (packed qweight)
-            })
+                # EoRA's forward pass rematerializes the dense module from the
+                # checkpoint into the live parameter storage. Keep an
+                # independent copy so the packer still packs the scaled
+                # fake-quantized weight instead of the checkpoint source.
+                named_module.state.update({
+                    "wq": snapshot_eora_reconstructed_weight(wq),
+                })
+            else:
+                named_module.state.update({
+                    "wq": wq,  # fp16, quantized weight but not int4 (packed qweight)
+                })
 
             if isinstance(tp_info, dict):
                 named_module.state.pop("tp_pad_info", None)

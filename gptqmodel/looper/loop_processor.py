@@ -46,6 +46,19 @@ from ..utils.torch import CPU, DEVICE_0, DEVICE_1, HAS_NPU, memory_stats_for_dev
 
 log = setup_logger()
 
+def snapshot_eora_reconstructed_weight(weight: torch.Tensor) -> torch.Tensor:
+    """Keep EoRA's reconstructed weight independent from module rematerialization.
+
+    Sequential processors can reload the dense checkpoint into the module's
+    parameter storage before EoRA runs. A plain tensor alias would then stop
+    containing the quantizer's reconstruction and make the base packer derive
+    different logical codes. The CPU copy also avoids retaining a second full
+    weight on the quantization device.
+    """
+
+    return weight.detach().to(device=CPU, copy=True)
+
+
 def remove_processor_log(log_path: Optional[str], *, keep: bool = True) -> bool:
     """Delete a processor log file unless ``keep`` asks for it to stay.
 
