@@ -2274,7 +2274,7 @@ def _repair_bridge_missing_g_idx(model, use_act_order: bool) -> None:
         if has_group_layout(g_idx, module.in_features, group_size):
             continue
 
-        if use_act_order:
+        if use_act_order or getattr(module, "desc_act", False):
             group = int(group_size) if group_size and int(group_size) > 0 else module.in_features
             num_groups = (module.in_features + group - 1) // group
             raise ValueError(
