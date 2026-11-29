@@ -3095,7 +3095,19 @@ def ModelWriter(cls):
         # save-side build races concurrent loads (issue #4204, regression of #4129).
         from .loader import model_load_lock
 
-        config_load_kwargs = dict(getattr(self, "_config_load_kwargs", {}) or {})
+        selection = getattr(self, "_checkpoint_selection", None)
+        if selection is not None:
+            # Reopen the same checkpoint the load selected. Prefer the
+            # materialized directory: a save must not resolve a moving Hub
+            # branch again, and a local read cannot drift from the weights.
+            if selection.local_path is not None:
+                model_id_or_path = selection.local_path
+                config_load_kwargs = dict(selection.local_kwargs)
+            else:
+                model_id_or_path = selection.source
+                config_load_kwargs = dict(selection.hub_kwargs)
+        else:
+            config_load_kwargs = dict(getattr(self, "_config_load_kwargs", {}) or {})
         trust_remote_code = resolve_trust_remote_code(
             model_id_or_path, trust_remote_code=self.trust_remote_code, **config_load_kwargs
         )
