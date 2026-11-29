@@ -10,11 +10,12 @@ These tests are CPU-only and never download a model.
 
 import json
 
+import pytest
 import torch
 from transformers import GenerationConfig
 from transformers.generation import GenerationMode
 
-from gptqmodel.models.writer import _save_model_configs_without_weights
+from gptqmodel.models.writer import _save_generation_config, _save_model_configs_without_weights
 from gptqmodel.utils import hf as hf_utils
 
 
@@ -180,3 +181,27 @@ def test_saved_explicit_greedy_with_sampling_fields_is_repaired(tmp_path):
 
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert payload["do_sample"] is True
+
+
+class _StrictOnlyGenerationConfig:
+    """Strict serializer with no ``to_json_file`` fallback."""
+
+    def __init__(self):
+        self.error = ValueError(
+            "Fix these issues to save the configuration. "
+            "`do_sample=False` is incompatible with `temperature=0.7`."
+        )
+
+    def save_pretrained(self, save_dir):
+        raise self.error
+
+
+def test_missing_fallback_serializer_propagates_strict_serialization_error(tmp_path):
+    """A bare ``raise`` outside the handler surfaced ``RuntimeError`` instead."""
+    config = _StrictOnlyGenerationConfig()
+    assert not callable(getattr(config, "to_json_file", None))
+
+    with pytest.raises(ValueError, match="Fix these issues to save the configuration.") as caught:
+        _save_generation_config(config, str(tmp_path))
+
+    assert caught.value is config.error

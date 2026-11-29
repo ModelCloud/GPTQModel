@@ -616,10 +616,14 @@ def _save_generation_config(generation_config, save_dir: str) -> None:
     except ValueError as exc:
         if "Fix these issues to save the configuration." not in str(exc):
             raise
+        strict_error = exc
 
     to_json_file = getattr(generation_config, "to_json_file", None)
     if not callable(to_json_file):
-        raise
+        # No fallback serializer: propagate the strict-serialization error
+        # instead of a bare `raise` (which has no active exception here and
+        # would surface as `RuntimeError: No active exception to reraise`).
+        raise strict_error
     to_json_file(
         os.path.join(save_dir, "generation_config.json"),
         use_diff=True,

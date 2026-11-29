@@ -420,10 +420,19 @@ class VisionTransformer(nn.Module):
     def reset_classifier(self, num_classes: int, global_pool=None) -> None:
         self.num_classes = num_classes
         if global_pool is not None:
-            assert global_pool in ("", "avg", "token", "map")
+            if global_pool not in ("", "avg", "token", "map"):
+                # An `assert` here disappears under `python -O`, which would let
+                # an unknown pool name through and silently reset the head.
+                raise ValueError(
+                    f"Unsupported global_pool {global_pool!r}; expected one of "
+                    "('', 'avg', 'token', 'map')."
+                )
             if global_pool == "map" and self.attn_pool is None:
-                assert False, "Cannot currently add attention pooling in reset_classifier()."
-            elif global_pool != "map " and self.attn_pool is not None:
+                raise NotImplementedError(
+                    "Cannot currently add attention pooling in reset_classifier() "
+                    f"for global_pool={global_pool!r}."
+                )
+            elif global_pool != "map" and self.attn_pool is not None:
                 self.attn_pool = None  # remove attention pooling
             self.global_pool = global_pool
         self.head = nn.Linear(self.embed_dim, num_classes) if num_classes > 0 else nn.Identity()
