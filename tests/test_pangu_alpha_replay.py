@@ -12,12 +12,15 @@ wrong input (arg0 relative difference 0.953; GPTQ worse than RTN).
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 import torch
 import torch.nn as nn
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.pangu_alpha import PanguAlphaQModel
+from gptqmodel.utils.rocm import IS_ROCM
 
 
 def _tiny_pangu_checkpoint(path, *, dtype=torch.float32, **overrides):
@@ -405,6 +408,17 @@ def test_last_layer_replay_materializes_lazy_shell(tiny_pangu_2l):
     )
 
 
+def _gpu_dtype() -> torch.dtype:
+    """The dtype AUTO can load a GPTQ checkpoint with on a GPU.
+
+    ROCm has no fp32-capable GPTQ GPU kernel: AUTO falls back to
+    ``TorchLinear``, which only supports fp16/bf16 (#5169). NVIDIA keeps fp32
+    (AUTO selects ``ExllamaV2Linear``).
+    """
+
+    return torch.float16 if IS_ROCM else torch.float32
+
+
 @pytest.mark.parametrize(
     "device,offload_to_disk",
     [
@@ -435,6 +449,7 @@ def test_pangu_2_layer_quantize_completes(
     from gptqmodel import GPTQModel
     from gptqmodel.quantization.config import GPTQConfig
 
+    dtype = torch.float32 if device == "cpu" else _gpu_dtype()
     generator = torch.Generator().manual_seed(0)
     calibration = [
         {
@@ -452,7 +467,7 @@ def test_pangu_2_layer_quantize_completes(
             device=device,
             offload_to_disk=offload_to_disk,
         ),
-        dtype=torch.float32,
+        dtype=dtype,
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
 
@@ -461,7 +476,7 @@ def test_pangu_2_layer_quantize_completes(
     del model
 
     reloaded = GPTQModel.load(
-        str(save_path), device=device, dtype=torch.float32
+        str(save_path), device=device, dtype=dtype
     )
     reloaded.model.eval()
     with torch.no_grad():
@@ -470,3 +485,17 @@ def test_pangu_2_layer_quantize_completes(
             attention_mask=calibration[0]["attention_mask"].to(device),
         ).logits
     assert torch.isfinite(logits).all(), "reloaded PanGu logits contain non-finite values"
+
+
+def test_rocm_gpu_dtype_avoids_the_fp32_torch_fallback(monkeypatch):
+    """#5325 B4: a HIP build has no fp32 GPTQ GPU kernel, so reload in fp16.
+
+    ``TorchLinear`` (the AUTO fallback there) rejects fp32. Simulate the HIP
+    branch on CPU by flipping this module's ``IS_ROCM`` snapshot.
+    """
+
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "IS_ROCM", True)
+    assert _gpu_dtype() is torch.float16
+    monkeypatch.setattr(module, "IS_ROCM", False)
+    assert _gpu_dtype() is torch.float32
