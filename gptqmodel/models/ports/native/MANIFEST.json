@@ -120,8 +120,8 @@
   "status": "patched"
  },
  "codegen/tokenization_codegen.py": {
-  "sha256": "53cae1e53d08d2aa1f4425d0d42deb218dd27bc53c695ea4243bd9997a61b903",
-  "status": "verbatim"
+  "sha256": "2d9b73317284a08b6d209621581b23ed6a6825d1041cabf0fb9dd3bc9c72d6e9",
+  "status": "patched"
  },
  "cohere/__init__.py": {
   "sha256": "272769740cbb4ea00d119e3c1a3a2e740af15b8bf8cf74370cfc686b4c890cda",

@@ -617,7 +617,7 @@ def replace_module_with_hooked_tree(module, tree: Union[List,Dict] = [], level: 
                             log.info(f"{level_indent} Hook: follow tree node: {name} -> nest into {name}")
                         replace_module_with_hooked_tree(child, tree=next_node[name],
                                                         level=level + 1, debug=debug)
-                    elif name.isdigit and "#" in next_node:
+                    elif name.isdigit() and "#" in next_node:
                         if debug:
                             log.info(f"{level_indent} Hook: follow tree node: {name} -> nest into {name}")
                         replace_module_with_hooked_tree(child, tree=next_node["#"],
