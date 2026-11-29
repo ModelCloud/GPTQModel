@@ -64,6 +64,7 @@ with the same scale and zero.
 | `RTN` MSE branch | `mse_optimal_quant(value_limit=limits.max_abs_value)`, scored on the same cap |
 | `GPTQ._fit_weight_params` | `fit_weight(weight, FitLimits.for_module(module))`; GPTAQ and FOEM inherit it |
 | GPTQ's RTN fallback | `fit_weight(block, FitLimits.for_module(module, restore_factor=scale_factor))` |
+| `QQQ` block loop and fallback | `fit_weight(...)` for every weight fit; its local quantizer floors the scale and returns a `WeightGrid` |
 | GPTQ MIDPOINT/MEAN/MEDIAN/STDCLIP fallbacks | `_affine_quantize(..., FitLimits.for_module(module, restore_factor=scale_factor))` |
 
 A smoothing strategy returns a factor that the caller restores after

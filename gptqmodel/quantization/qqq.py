@@ -22,8 +22,11 @@ from ..quantization.config import FallbackStrategy, MSEConfig, SmoothMSE
 from ..quantization.quantizer import (
     HF_OPTIMUM,
     FitLimits,
+    WeightGrid,
     _affine_scale,
     _finite_code_bounds,
+    _floor_scale_for_storage,
+    _lane_aligned,
     _mse_shrink_grid,
     _neutralize_dead_columns,
 )
@@ -192,7 +195,7 @@ class Quantizer(nn.Module):
             self.maxq = torch.tensor(-1)
         self._maxq_value = int(self.maxq)
 
-    def find_params(self, x, weight=False, *, value_limit=None):
+    def find_params(self, x, weight=False, *, value_limit=None, scale_min=None):
         """Fit the grid; ``value_limit`` bounds codes to a finite dtype range.
 
         A symmetric INT4 group with ``scale = 2 * amax / 15`` reconstructs its
@@ -255,6 +258,13 @@ class Quantizer(nn.Module):
             else:
                 self.scale = xmax / self.maxq
                 self.zero = torch.zeros_like(self.scale)
+
+        if weight and scale_min is not None and self._maxq_value >= 0:
+            self.scale = _floor_scale_for_storage(self.scale, scale_min)
+            if not self.sym:
+                # The affine zero is defined against the scale, so it has to be
+                # recomputed after the floor moved the scale.
+                self.zero = torch.round(-xmin / self.scale)
 
         if self.mse:
             steps = int(self.maxshrink * self.grid)
@@ -351,6 +361,36 @@ class Quantizer(nn.Module):
             if self.code_lo is not None:
                 self.code_lo = self.code_lo.unsqueeze(0)
                 self.code_hi = self.code_hi.unsqueeze(0)
+
+    def fit_weight(self, x: torch.Tensor, limits: FitLimits) -> WeightGrid:
+        """Fit a weight grid inside ``limits`` (#6020); the only weight-fit entry.
+
+        QQQ's grid carries the same replay-dtype constraint as the other
+        solvers: a code whose reconstruction leaves the module's finite range
+        must not be selected, and a scale that underflows the stored dtype must
+        be floored. Activation fits keep ``find_params(weight=False)``.
+        """
+
+        if not isinstance(limits, FitLimits):
+            raise TypeError(
+                "QQQ Quantizer.fit_weight() requires FitLimits, got "
+                f"`{type(limits).__name__}`; use FitLimits.for_module(module) or "
+                "FitLimits.for_dtype(dtype) so the grid cannot exceed the replay dtype."
+            )
+        self.find_params(
+            x,
+            weight=True,
+            scale_min=_lane_aligned(limits.scale_floor),
+            value_limit=_lane_aligned(limits.max_abs_value),
+        )
+        grid = WeightGrid(
+            scale=self.scale,
+            zero=self.zero,
+            code_lo=self.code_lo,
+            code_hi=self.code_hi,
+        )
+        self._last_grid = grid
+        return grid
 
     def quantize(self, x):
         if self.ready():
@@ -630,14 +670,10 @@ class QQQ:
                         block_mod, lo, hi, block_limits.max_abs_value
                     )
                 elif strategy == FallbackStrategy.RTN:
-                    self.quantizer.find_params(
-                        block_mod,
-                        weight=True,
-                        value_limit=block_limits.max_abs_value,
-                    )
+                    grid = self.quantizer.fit_weight(block_mod, block_limits)
                     dequant = self.quantizer.quantize(block_mod)
-                    scale = self.quantizer.scale
-                    zero = self.quantizer.zero
+                    scale = grid.scale
+                    zero = grid.zero
                 else:
                     raise ValueError(f"Unsupported fallback strategy: {strategy}")
 
@@ -693,7 +729,7 @@ class QQQ:
             # ``Q`` is back in the source ``Conv1D`` [in, out] orientation;
             # the per-channel scale belongs to the output axis.
             extra_weight = Q.t() if isinstance(self.layer, transformers.Conv1D) else Q
-            quantizer_extra.find_params(extra_weight.clone(), weight=True)
+            quantizer_extra.fit_weight(extra_weight.clone(), FitLimits.for_module(self.layer))
             scale_extra = quantizer_extra.scale
 
         duration = time.time() - start_time
@@ -1050,7 +1086,7 @@ class QQQ:
         # ``Q`` is narrowed back to the module's weight dtype, so every weight
         # fit below must exclude codes whose reconstruction leaves that dtype's
         # finite range. FP32 weights keep the unconstrained grid.
-        value_limit = FitLimits.for_module(self.layer).max_abs_value
+        limits = FitLimits.for_module(self.layer)
 
         if self._tp_pad_cols:
             pad = torch.zeros(
@@ -1074,7 +1110,7 @@ class QQQ:
         # not set the per-channel scale that every live column is quantized
         # with (#5611).
         if not self.quantizer.ready():
-            self.quantizer.find_params(W, weight=True, value_limit=value_limit)
+            self.quantizer.fit_weight(W, limits)
 
         g_idx = []
         scale = []
@@ -1086,11 +1122,7 @@ class QQQ:
             groups = []
             for i in range(0, self.columns, groupsize):
                 quantizer = copy.deepcopy(self.quantizer)
-                quantizer.find_params(
-                    W[:, i: (i + groupsize)],
-                    weight=True,
-                    value_limit=value_limit,
-                )
+                quantizer.fit_weight(W[:, i: (i + groupsize)], limits)
                 scale.append(quantizer.scale)
                 zero.append(quantizer.zero)
                 groups.append(quantizer)
@@ -1157,7 +1189,7 @@ class QQQ:
                 # CUDA index tensor (issue #4538).
                 perm = perm.to(device=cpu_device)
                 invperm = invperm.to(device=cpu_device)
-            self.quantizer.find_params(W, weight=True, value_limit=value_limit)
+            self.quantizer.fit_weight(W, limits)
             if static_groups:
                 scale, zero = _move_static_groups(groups, cpu_device)
             Hinv, used_damp = _recover_factor(H)
@@ -1265,11 +1297,7 @@ class QQQ:
                         # collapses to one lookup and a constant group index.
                         if not static_groups:
                             if i1 % groupsize == 0:
-                                self.quantizer.find_params(
-                                    W[:, i1: i1 + groupsize],
-                                    weight=True,
-                                    value_limit=value_limit,
-                                )
+                                self.quantizer.fit_weight(W[:, i1: i1 + groupsize], limits)
 
                             if (i1 // groupsize) - now_idx == -1:
                                 scale.append(self.quantizer.scale)
@@ -1298,11 +1326,7 @@ class QQQ:
                             column = i1 + i
                             if not static_groups:
                                 if column % groupsize == 0:
-                                    self.quantizer.find_params(
-                                        W[:, column: column + groupsize],
-                                        weight=True,
-                                        value_limit=value_limit,
-                                    )
+                                    self.quantizer.fit_weight(W[:, column: column + groupsize], limits)
 
                                 if (column // groupsize) - now_idx == -1:
                                     scale.append(self.quantizer.scale)
@@ -1366,10 +1390,8 @@ class QQQ:
                         if groupsize != -1:
                             if not static_groups:
                                 if (i1 + i) % groupsize == 0:
-                                    self.quantizer.find_params(
-                                        W[:, (i1 + i): (i1 + i + groupsize)],
-                                        weight=True,
-                                        value_limit=value_limit,
+                                    self.quantizer.fit_weight(
+                                        W[:, (i1 + i): (i1 + i + groupsize)], limits
                                     )
 
                                 if ((i1 + i) // groupsize) - now_idx == -1:
@@ -1498,7 +1520,7 @@ class QQQ:
             # ``Q`` is back in the source ``Conv1D`` [in, out] orientation;
             # the per-channel scale belongs to the output axis.
             extra_weight = Q.t() if isinstance(self.layer, transformers.Conv1D) else Q
-            quantizer_extra.find_params(extra_weight.clone(), weight=True)
+            quantizer_extra.fit_weight(extra_weight.clone(), FitLimits.for_module(self.layer))
             scale_extra = quantizer_extra.scale
 
         duration = time.time() - start
