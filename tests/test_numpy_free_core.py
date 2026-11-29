@@ -71,7 +71,9 @@ def test_numpy_is_declared_by_the_optional_extras() -> None:
     tomllib = pytest.importorskip("tomllib")
     data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     extras = data["project"]["optional-dependencies"]
-    for extra in ("gguf", "bitblas", "mlx"):
+    # `bitblas` is withdrawn for CUDA 13 (issue #6380), so it no longer
+    # declares NumPy; `bitblas` itself still provides NumPy at runtime.
+    for extra in ("gguf", "mlx"):
         assert any(dep.lower().startswith("numpy") for dep in extras[extra]), extra
 
 
