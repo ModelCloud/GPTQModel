@@ -1703,8 +1703,6 @@ class BaseQModel(nn.Module):
     # some models require extra python packages and/or specific version of pkgs such as transformer version(internalm require '<=4.42.2')
     require_pkgs: Optional[List[str]] = None
 
-    # some models require a specific dtype, such as float16
-    require_dtype: Optional[str|torch.dtype] = None
     require_fast_init: bool = True
 
     # some models require Processor? For example, Qwen2VLImageProcessor.
@@ -1790,7 +1788,6 @@ class BaseQModel(nn.Module):
 
     server = None
 
-    support_offload_to_disk = True
     # Optional runtime->checkpoint overrides for LazyTurtle. Prefer reversed
     # `WeightRenaming` entries; legacy runtime->checkpoint dicts are still accepted.
     HF_CONVERSION_MAP_REVERSED: Optional[Any] = None
@@ -1992,14 +1989,16 @@ class BaseQModel(nn.Module):
         # auto-fix model config erors
         if isinstance(self.model, PreTrainedModel):
             autofix_hf_model_config(self.model, path=self.model_local_path)
-        # The tokenizer owns the pad token. A stale id left in the checkpoint's
-        # generation config (token 0 is `"!"` in Qwen2.5, not a pad token) must
-        # follow the tokenizer actually loaded for this model (#6361).
-        if self.tokenizer is not None:
-            generation_config = getattr(self.model, "generation_config", None)
-            pad_token_id = getattr(self.tokenizer, "pad_token_id", None)
-            if generation_config is not None and pad_token_id is not None:
-                generation_config.pad_token_id = pad_token_id
+        # `generation_config.pad_token_id` is part of the checkpoint's own
+        # generation policy and is deliberately left alone here: an explicit id
+        # must survive the load, and `None` means "no pad token", not "inherit
+        # the tokenizer's" (#6402).
+        #
+        # The stale-id repair #6361 needed already happened before this point:
+        # `load_explicit_tokenizer` aligns `config.pad_token_id` with a
+        # caller-supplied tokenizer, and the model derives its generation
+        # config from that repaired model config. Copying the tokenizer's id
+        # over `generation_config` here would undo both.
         # Reject activation-quantized checkpoints at load time so the rest of
         # the floatx decoder stack can continue assuming dense activations.
         self._configure_modelopt_runtime()
@@ -3377,11 +3376,11 @@ class BaseQModel(nn.Module):
                     f"Unsupported `tokenizer` type: Expected `PreTrainedTokenizerBase`, actual = `{type(tokenizer)}`.")
 
         if format_code == FORMAT.BITBLAS:
-            from ..nn_modules.qlinear.bitblas import BITBLAS_AVAILABLE, BITBLAS_INSTALL_HINT
+            from ..nn_modules.qlinear.bitblas import BITBLAS_AVAILABLE, bitblas_unavailable_reason
             # ``is False`` (not ``not``) keeps the pre-lazy semantics: an
             # explicit ``None``/``0`` override means "unknown", not "absent".
             if BITBLAS_AVAILABLE is False:
-                raise ValueError(BITBLAS_INSTALL_HINT)
+                raise ValueError(bitblas_unavailable_reason())
 
         # overwrite quantize_config.adapter
         if adapter is not None:

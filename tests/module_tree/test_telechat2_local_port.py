@@ -90,7 +90,6 @@ def test_all_decoder_owners_resolve(kvheads, postnorm, embednorm, device):
             assert plan.find(owner + ".undeclared") is None
     assert wrapper.fusable is None
     assert not wrapper.require_trust_remote_code
-    assert wrapper.require_dtype is None
 
 
 @pytest.mark.parametrize("kvheads", [1, 2, 4])

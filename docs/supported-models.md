@@ -53,7 +53,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Jamba / Jamba2 | `jamba` |
 | K2-Horizon (Dense / MoVA) | `k2_horizon` |
 | Kimi K2 / K2.5 | `kimi_k2`, `kimi_k25` |
-| Kimi K3 / Linear (bounded native-source calibration) | `kimi_k3`, `kimi_linear` |
+| Kimi K3 / Linear | `kimi_k3`, `kimi_linear` |
 | Klear | `klear` |
 | Laguna | `laguna` |
 | LFM2 / LFM2 MoE / LFM2-VL | `lfm2`, `lfm2_moe`, `lfm2_vl` |
@@ -111,9 +111,9 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | ZDTaichu 5.0 | `zdtaichu5_0` |
 <!-- model-types:end -->
 
-Kimi K3 / Linear quantization requires the bounded native-source runner to
-preserve AttnRes prefix/residual state; the ordinary `GPTQModel.quantize()`
-looper rejects it. See the [Kimi K3 calibration contract](kimi-k3-native-source.md).
+Kimi K3 / Linear AttnRes checkpoints are not quantizable: the ordinary
+`GPTQModel.quantize()` looper cannot preserve AttnRes prefix/residual state and
+rejects them.
 
 Qwen2.5-Omni supports quantizing its text output head with `lm_head=True`.
 The head is `thinker.lm_head`; GPTQ defaults it to 8-bit, group size 32.

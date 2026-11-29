@@ -498,6 +498,26 @@ def _unsupported_quantization_metadata(quantization_config: dict):
     return find_unsupported_metadata(quantization_config)
 
 
+# Quantization methods whose checkpoint metadata routes ``GPTQModel.load`` to
+# the quantized loader.
+_LOADABLE_QUANT_METHODS = frozenset({
+    METHOD.GPTQ,
+    METHOD.ADMMQ,
+    METHOD.GGUF,
+    METHOD.FP8,
+    METHOD.BITSANDBYTES,
+    METHOD.AWQ,
+    METHOD.PARO,
+    METHOD.QQQ,
+    METHOD.VPTQ,
+    METHOD.MACAQ,
+    METHOD.NF12,
+    METHOD.CPTC,
+    METHOD.EXL3,
+    METHOD.TT_BLOCKFLOAT,
+})
+
+
 def _is_supported_quantization_config(config: PreTrainedConfig) -> bool:
     quantization_config = getattr(config, "quantization_config", None)
     if not isinstance(quantization_config, dict):
@@ -511,45 +531,15 @@ def _is_supported_quantization_config(config: PreTrainedConfig) -> bool:
         log.error(message)
         raise ValueError(message)
 
-    quant_format = quantization_config.get("quant_format")
-    if isinstance(quant_format, str) and quant_format.lower() in (
-        METHOD.GPTQ,
-        METHOD.ADMMQ,
-        METHOD.GGUF,
-        METHOD.FP8,
-        METHOD.BITSANDBYTES,
-        METHOD.AWQ,
-        METHOD.PARO,
-        METHOD.QQQ,
-        METHOD.VPTQ,
-        METHOD.MACAQ,
-        METHOD.NF12,
-        METHOD.CPTC,
-        METHOD.EXL3,
-        METHOD.TT_BLOCKFLOAT,
-    ):
-        return True
-
-    method = quantization_config.get("method", quantization_config.get("quant_method"))
-    if isinstance(method, str) and method.lower() in (
-        METHOD.GPTQ,
-        METHOD.ADMMQ,
-        METHOD.GGUF,
-        METHOD.FP8,
-        METHOD.BITSANDBYTES,
-        METHOD.AWQ,
-        METHOD.PARO,
-        METHOD.QQQ,
-        METHOD.VPTQ,
-        METHOD.MACAQ,
-        METHOD.NF12,
-        METHOD.CPTC,
-        METHOD.EXL3,
-        METHOD.TT_BLOCKFLOAT,
-    ):
-        return True
-
-    return False
+    # Either ``quant_format`` or ``method`` may name the method; ``quant_method``
+    # is read only when the ``method`` key is absent.
+    return any(
+        isinstance(value, str) and value.lower() in _LOADABLE_QUANT_METHODS
+        for value in (
+            quantization_config.get("quant_format"),
+            quantization_config.get("method", quantization_config.get("quant_method")),
+        )
+    )
 
 
 def _uses_auto_module_decoder(quantize_config: Optional[QuantizeConfig]) -> bool:
@@ -725,7 +715,7 @@ def select_model_definition(model_type: str, config) -> type:
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
 
     # `kimi_linear` covers two incompatible layouts: the legacy AttnRes/K3
-    # checkpoint that needs the bounded K3 runner, and native Transformers
+    # checkpoint, which the ordinary looper cannot quantize, and native Transformers
     # `KimiLinearForCausalLM` (no AttnRes), which quantizes with the ordinary
     # looper. Dispatch on config fields rather than on the registry key.
     if model_type == "kimi_linear" and not is_kimi_k3_config(config):
@@ -1026,9 +1016,6 @@ class GPTQModel:
             **config_load_kwargs,
         )
 
-        # normalize config to cfg instance
-        if isinstance(quantize_config, Dict):
-            quantize_config = QuantizeConfig(**quantize_config)
         # The P2P policy lives on the quantize config for quantization; allow the
         # same object here so a post-quantized load can control it without env vars.
         if p2p is not None:
@@ -1084,6 +1071,14 @@ class GPTQModel:
                 selection=selection,
             )
 
+        # `tokenizer=None` means "let the definition load the checkpoint's own".
+        # Forwarding the default would put `tokenizer` into every definition's
+        # kwargs, and a definition that rejects unknown load arguments
+        # (`deepseek_v41_flash`) then fails before the checkpoint is read
+        # (#6403).
+        if tokenizer is not None:
+            kwargs["tokenizer"] = tokenizer
+
         if is_gptqmodel_quantized:
             if quantize_config is not None:
                 # A quantized checkpoint's bits/group_size/method/format come
@@ -1109,7 +1104,6 @@ class GPTQModel:
                 adapter_revision=adapter_revision,
                 adapter_sha256=adapter_sha256,
                 module_tree=module_tree,
-                tokenizer=tokenizer,
                 **{INTERNAL_CHECKPOINT_SELECTION_KWARG: selection},
                 **kwargs,
             )
@@ -1129,7 +1123,6 @@ class GPTQModel:
                 runtime=runtime,
                 p2p=p2p,
                 module_tree=module_tree,
-                tokenizer=tokenizer,
                 **{INTERNAL_CHECKPOINT_SELECTION_KWARG: selection},
                 **kwargs,
             )

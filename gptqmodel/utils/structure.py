@@ -4142,6 +4142,158 @@ class LazyTurtle:
             target_dtype=target_dtype,
         )
 
+    def _checkpoint_shard_or_raise(
+        self,
+        full_name: str,
+        *,
+        phase: str,
+        kind: str,
+        module_path: str,
+        rel_name: str,
+        target_shape: Optional[tuple[int, ...]],
+        expert_index: Optional[int] = None,
+        split_index: Optional[int] = None,
+        split_dim: Optional[int] = None,
+    ) -> str:
+        """Return the shard holding `full_name`, or raise the shared missing-shard error."""
+
+        shard = self._weight_map.get(full_name)
+        if shard is None:
+            raise RuntimeError(self._materialization_issue_message(
+                phase=phase,
+                kind=kind,
+                module_path=module_path,
+                rel_name=rel_name,
+                reason="checkpoint tensor mapping resolved to a missing shard",
+                full_name=full_name,
+                target_shape=target_shape,
+                expert_index=expert_index,
+                split_index=split_index,
+                split_dim=split_dim,
+            ))
+        return shard
+
+    def _read_concat_checkpoint_source(
+        self,
+        full_names: list[str],
+        concat_dim: int | _LazyCheckpointAssembly,
+        *,
+        phase: str,
+        kind: str,
+        module_path: str,
+        rel_name: str,
+        target_shape: Optional[tuple[int, ...]],
+        target_dtype: Optional[torch.dtype],
+        pad_qwen4_exp_ngram: bool = True,
+    ) -> torch.Tensor:
+        """Read, decode and assemble every checkpoint part of one concatenated target tensor."""
+
+        parts = []
+        for full_name in full_names:
+            shard = self._checkpoint_shard_or_raise(
+                full_name,
+                phase=phase,
+                kind=kind,
+                module_path=module_path,
+                rel_name=rel_name,
+                target_shape=target_shape,
+            )
+            shard_path = self._checkpoint_shard_path(shard, module_path=module_path)
+            with safe_open(shard_path, framework="pt", device="cpu") as handler:
+                parts.append(self._decode_mimo_checkpoint_tensor(
+                    full_name,
+                    handler.get_tensor(full_name),
+                    target_dtype=target_dtype,
+                ))
+
+        assembly_concat_dim = self._assembly_concat_dim(concat_dim)
+        if pad_qwen4_exp_ngram and assembly_concat_dim is not None:
+            self._append_qwen4_exp_ngram_padding(
+                module_path=module_path,
+                rel_name=rel_name,
+                parts=parts,
+                target_shape=target_shape,
+                concat_dim=assembly_concat_dim,
+            )
+        try:
+            tensor = self._assemble_checkpoint_tensor_parts(parts, concat_dim)
+        except Exception as exc:
+            raise RuntimeError(self._materialization_issue_message(
+                phase=phase,
+                kind=kind,
+                module_path=module_path,
+                rel_name=rel_name,
+                reason=f"checkpoint tensors could not be concatenated: {exc}",
+                full_name=", ".join(full_names),
+                target_shape=target_shape,
+            )) from exc
+
+        if target_shape is not None and tuple(tensor.shape) != target_shape:
+            raise RuntimeError(self._materialization_issue_message(
+                phase=phase,
+                kind=kind,
+                module_path=module_path,
+                rel_name=rel_name,
+                reason="concatenated checkpoint tensor shape does not match target tensor",
+                full_name=", ".join(full_names),
+                source_shape=tuple(tensor.shape),
+                target_shape=target_shape,
+            ))
+        return tensor
+
+    def _read_transformed_checkpoint_tensor(
+        self,
+        handler,
+        full_name: str,
+        *,
+        phase: str,
+        kind: str,
+        module_path: str,
+        rel_name: str,
+        target_shape: Optional[tuple[int, ...]],
+        target_dtype: Optional[torch.dtype],
+        expert_index: Optional[int],
+        split_index: Optional[int],
+        split_dim: Optional[int],
+        prefer_transposed: Optional[bool],
+    ) -> torch.Tensor:
+        """Read one checkpoint tensor from an open shard and reshape it into the target layout."""
+
+        checkpoint_tensor = self._decode_mimo_checkpoint_tensor(
+            full_name,
+            handler.get_tensor(full_name),
+            target_dtype=target_dtype,
+        )
+        tensor = self._transform_checkpoint_tensor(
+            checkpoint_tensor,
+            expert_index=expert_index,
+            split_index=split_index,
+            split_dim=split_dim,
+            expected_shape=target_shape,
+            prefer_transposed=prefer_transposed,
+        )
+        if tensor is None:
+            reason = "checkpoint tensor could not be reshaped into the target layout"
+            source_shape = tuple(checkpoint_tensor.shape)
+        elif target_shape is not None and tuple(tensor.shape) != target_shape:
+            reason = "target tensor shape does not match the transformed checkpoint tensor"
+            source_shape = tuple(tensor.shape)
+        else:
+            return tensor
+        raise RuntimeError(self._materialization_issue_message(
+            phase=phase,
+            kind=kind,
+            module_path=module_path,
+            rel_name=rel_name,
+            reason=reason,
+            full_name=full_name,
+            source_shape=source_shape,
+            target_shape=target_shape,
+            expert_index=expert_index,
+            split_index=split_index,
+            split_dim=split_dim,
+        ))
+
     def _copy_checkpoint_tensors_into_submodule(
         self,
         *,
@@ -4186,22 +4338,17 @@ class LazyTurtle:
             full_name, expert_index, split_index, split_dim = self._resolve_checkpoint_tensor_source(module_path, rel_name)
             if full_name is None:
                 continue
-            shard = self._weight_map.get(full_name)
-            if shard is None:
-                raise RuntimeError(
-                    self._materialization_issue_message(
-                        phase="submodule materialization",
-                        kind="param",
-                        module_path=module_path,
-                        rel_name=rel_name,
-                        reason="checkpoint tensor mapping resolved to a missing shard",
-                        full_name=full_name,
-                        target_shape=tuple(t_params[rel_name].shape),
-                        expert_index=expert_index,
-                        split_index=split_index,
-                        split_dim=split_dim,
-                    )
-                )
+            shard = self._checkpoint_shard_or_raise(
+                full_name,
+                phase="submodule materialization",
+                kind="param",
+                module_path=module_path,
+                rel_name=rel_name,
+                target_shape=tuple(t_params[rel_name].shape),
+                expert_index=expert_index,
+                split_index=split_index,
+                split_dim=split_dim,
+            )
             grouped_names.setdefault(shard, []).append(("param", rel_name, full_name, expert_index, split_index, split_dim))
 
         for rel_name, target_buffer in list(t_bufs.items()):
@@ -4256,72 +4403,16 @@ class LazyTurtle:
                         progress.draw()
 
                     target_tensor = t_params.get(rel_name) if kind == "param" else t_bufs.get(rel_name)
-                    expected_shape = tuple(target_tensor.shape) if target_tensor is not None else None
-                    parts = []
-                    for full_name in full_names:
-                        shard = self._weight_map.get(full_name)
-                        if shard is None:
-                            raise RuntimeError(
-                                self._materialization_issue_message(
-                                    phase="submodule materialization",
-                                    kind=kind,
-                                    module_path=module_path,
-                                    rel_name=rel_name,
-                                    reason="checkpoint tensor mapping resolved to a missing shard",
-                                    full_name=full_name,
-                                    target_shape=expected_shape,
-                                )
-                            )
-                        shard_path = self._checkpoint_shard_path(
-                            shard, module_path=module_path
-                        )
-                        with safe_open(shard_path, framework="pt", device="cpu") as handler:
-                            parts.append(self._decode_mimo_checkpoint_tensor(
-                                full_name,
-                                handler.get_tensor(full_name),
-                                target_dtype=(
-                                    target_tensor.dtype
-                                    if target_tensor is not None else None
-                                ),
-                            ))
-
-                    assembly_concat_dim = self._assembly_concat_dim(concat_dim)
-                    if assembly_concat_dim is not None:
-                        self._append_qwen4_exp_ngram_padding(
-                            module_path=module_path,
-                            rel_name=rel_name,
-                            parts=parts,
-                            target_shape=expected_shape,
-                            concat_dim=assembly_concat_dim,
-                        )
-                    try:
-                        tensor = self._assemble_checkpoint_tensor_parts(parts, concat_dim)
-                    except Exception as exc:
-                        raise RuntimeError(
-                            self._materialization_issue_message(
-                                phase="submodule materialization",
-                                kind=kind,
-                                module_path=module_path,
-                                rel_name=rel_name,
-                                reason=f"checkpoint tensors could not be concatenated: {exc}",
-                                full_name=", ".join(full_names),
-                                target_shape=expected_shape,
-                            )
-                        ) from exc
-
-                    if expected_shape is not None and tuple(tensor.shape) != expected_shape:
-                        raise RuntimeError(
-                            self._materialization_issue_message(
-                                phase="submodule materialization",
-                                kind=kind,
-                                module_path=module_path,
-                                rel_name=rel_name,
-                                reason="concatenated checkpoint tensor shape does not match target tensor",
-                                full_name=", ".join(full_names),
-                                source_shape=tuple(tensor.shape),
-                                target_shape=expected_shape,
-                            )
-                        )
+                    tensor = self._read_concat_checkpoint_source(
+                        full_names,
+                        concat_dim,
+                        phase="submodule materialization",
+                        kind=kind,
+                        module_path=module_path,
+                        rel_name=rel_name,
+                        target_shape=tuple(target_tensor.shape) if target_tensor is not None else None,
+                        target_dtype=target_tensor.dtype if target_tensor is not None else None,
+                    )
 
                     if kind == "param":
                         tensor_device = self._materialization_device_for_tensor(module_path, rel_name, device)
@@ -4384,43 +4475,27 @@ class LazyTurtle:
                                 progress.subtitle(f"{rel_name}: {loaded_entries + 1}/{total_entries}")
                                 progress.draw()
                             target_tensor = t_params.get(rel_name) if kind == "param" else t_bufs.get(rel_name)
-                            expected_shape = tuple(target_tensor.shape) if target_tensor is not None else None
-                            prefer_transposed = self._resolve_prefer_transposed_hint(
-                                target_model=target_model,
+                            # Raises on a shape mismatch only when the target exists; a
+                            # vanished param target is reported below.
+                            tensor = self._read_transformed_checkpoint_tensor(
+                                handler,
+                                full_name,
+                                phase="submodule materialization",
+                                kind=kind,
                                 module_path=module_path,
                                 rel_name=rel_name,
-                                modules_by_name=modules_by_name,
-                            )
-                            checkpoint_tensor = self._decode_mimo_checkpoint_tensor(
-                                full_name,
-                                handler.get_tensor(full_name),
-                                target_dtype=(
-                                    target_tensor.dtype
-                                    if target_tensor is not None else None
-                                ),
-                            )
-                            tensor = self._transform_checkpoint_tensor(
-                                checkpoint_tensor,
+                                target_shape=tuple(target_tensor.shape) if target_tensor is not None else None,
+                                target_dtype=target_tensor.dtype if target_tensor is not None else None,
                                 expert_index=expert_index,
                                 split_index=split_index,
                                 split_dim=split_dim,
-                                expected_shape=expected_shape,
-                                prefer_transposed=prefer_transposed,
-                            )
-                            if tensor is None:
-                                raise RuntimeError(self._materialization_issue_message(
-                                    phase="submodule materialization",
-                                    kind=kind,
+                                prefer_transposed=self._resolve_prefer_transposed_hint(
+                                    target_model=target_model,
                                     module_path=module_path,
                                     rel_name=rel_name,
-                                    reason="checkpoint tensor could not be reshaped into the target layout",
-                                    full_name=full_name,
-                                    source_shape=tuple(checkpoint_tensor.shape),
-                                    target_shape=expected_shape,
-                                    expert_index=expert_index,
-                                    split_index=split_index,
-                                    split_dim=split_dim,
-                                ))
+                                    modules_by_name=modules_by_name,
+                                ),
+                            )
                             if kind == "param":
                                 tensor_device = self._materialization_device_for_tensor(module_path, rel_name, device)
                                 target_param = t_params.get(rel_name)
@@ -4433,20 +4508,6 @@ class LazyTurtle:
                                         reason="target tensor disappeared before materialization",
                                         full_name=full_name,
                                         source_shape=tuple(tensor.shape),
-                                        expert_index=expert_index,
-                                        split_index=split_index,
-                                        split_dim=split_dim,
-                                    ))
-                                if target_param.shape != tensor.shape:
-                                    raise RuntimeError(self._materialization_issue_message(
-                                        phase="submodule materialization",
-                                        kind=kind,
-                                        module_path=module_path,
-                                        rel_name=rel_name,
-                                        reason="target tensor shape does not match the transformed checkpoint tensor",
-                                        full_name=full_name,
-                                        source_shape=tuple(tensor.shape),
-                                        target_shape=tuple(target_param.shape),
                                         expert_index=expert_index,
                                         split_index=split_index,
                                         split_dim=split_dim,
@@ -4469,42 +4530,22 @@ class LazyTurtle:
                                     new_buffer = safe_move_to(source, device)
                                     t_parent.register_buffer(leaf, new_buffer, persistent=persistent)
                                     t_bufs[rel_name] = new_buffer
+                                elif (
+                                    getattr(target_buffer, "is_meta", False)
+                                    or target_buffer.device.type == "meta"
+                                    or target_buffer.device != device
+                                ):
+                                    new_buffer = torch.empty_like(target_buffer, device=device)
+                                    new_buffer.copy_(
+                                        source.to(dtype=new_buffer.dtype),
+                                        non_blocking=(non_blocking and source.is_pinned()),
+                                    )
+                                    t_parent.register_buffer(leaf, new_buffer, persistent=persistent)
+                                    t_bufs[rel_name] = new_buffer
                                 else:
-                                    if tuple(target_buffer.shape) != tuple(source.shape):
-                                        raise RuntimeError(self._materialization_issue_message(
-                                            phase="submodule materialization",
-                                            kind=kind,
-                                            module_path=module_path,
-                                            rel_name=rel_name,
-                                            reason="target tensor shape does not match the transformed checkpoint tensor",
-                                            full_name=full_name,
-                                            source_shape=tuple(source.shape),
-                                            target_shape=tuple(target_buffer.shape),
-                                            expert_index=expert_index,
-                                            split_index=split_index,
-                                            split_dim=split_dim,
-                                        ))
-
-                                    if getattr(target_buffer, "is_meta", False) or target_buffer.device.type == "meta":
-                                        new_buffer = torch.empty_like(target_buffer, device=device)
-                                        new_buffer.copy_(
-                                            source.to(dtype=new_buffer.dtype),
-                                            non_blocking=(non_blocking and source.is_pinned()),
-                                        )
-                                        t_parent.register_buffer(leaf, new_buffer, persistent=persistent)
-                                        t_bufs[rel_name] = new_buffer
-                                    elif target_buffer.device != device:
-                                        new_buffer = torch.empty_like(target_buffer, device=device)
-                                        new_buffer.copy_(
-                                            source.to(dtype=new_buffer.dtype),
-                                            non_blocking=(non_blocking and source.is_pinned()),
-                                        )
-                                        t_parent.register_buffer(leaf, new_buffer, persistent=persistent)
-                                        t_bufs[rel_name] = new_buffer
-                                    else:
-                                        if source.dtype != target_buffer.dtype:
-                                            source = source.to(dtype=target_buffer.dtype)
-                                        target_buffer.copy_(source, non_blocking=(non_blocking and source.is_pinned()))
+                                    if source.dtype != target_buffer.dtype:
+                                        source = source.to(dtype=target_buffer.dtype)
+                                    target_buffer.copy_(source, non_blocking=(non_blocking and source.is_pinned()))
 
                             loaded_entries += 1
                             if progress is not None:
@@ -4598,305 +4639,84 @@ class LazyTurtle:
     ) -> int:
         synced = 0
 
+        # Params sync before buffers; each kind's names are listed when its pass starts.
         with torch.inference_mode():
-            for name, shell_param in dict(shell_sub.named_parameters(recurse=False)).items():
-                if not _is_meta_tensor(shell_param):
-                    continue
+            for kind, named_tensors, cache in (
+                ("param", shell_sub.named_parameters, param_cache),
+                ("buffer", shell_sub.named_buffers, buffer_cache),
+            ):
+                for name, shell_tensor in list(named_tensors(recurse=False)):
+                    if not _is_meta_tensor(shell_tensor):
+                        continue
 
-                concat_source = self._resolve_concat_checkpoint_tensor_sources(module_path, name)
-                if concat_source is not None:
-                    full_names, concat_dim = concat_source
-                    parts = []
-                    for full_name in full_names:
-                        shard = self._weight_map.get(full_name)
-                        if shard is None:
-                            raise RuntimeError(self._materialization_issue_message(
+                    target_shape = tuple(shell_tensor.shape)
+                    concat_source = self._resolve_concat_checkpoint_tensor_sources(module_path, name)
+                    if concat_source is not None:
+                        full_names, concat_dim = concat_source
+                        source = self._read_concat_checkpoint_source(
+                            full_names,
+                            concat_dim,
+                            phase="direct-meta sync",
+                            kind=kind,
+                            module_path=module_path,
+                            rel_name=name,
+                            target_shape=target_shape,
+                            target_dtype=shell_tensor.dtype,
+                            # Direct-meta buffers are not zero-padded; the Qwen4 n-gram
+                            # table that pads is a param.
+                            pad_qwen4_exp_ngram=(kind == "param"),
+                        )
+                        cache_key = (",".join(full_names), None, None, concat_dim, shell_tensor.dtype)
+                    else:
+                        full_name, expert_index, split_index, split_dim = self._resolve_checkpoint_tensor_source(
+                            module_path, name
+                        )
+                        if full_name is None:
+                            continue
+                        shard = self._checkpoint_shard_or_raise(
+                            full_name,
+                            phase="direct-meta sync",
+                            kind=kind,
+                            module_path=module_path,
+                            rel_name=name,
+                            target_shape=target_shape,
+                            expert_index=expert_index,
+                            split_index=split_index,
+                            split_dim=split_dim,
+                        )
+                        shard_path = self._checkpoint_shard_path(shard, module_path=module_path)
+                        with safe_open(shard_path, framework="pt", device="cpu") as handler:
+                            source = self._read_transformed_checkpoint_tensor(
+                                handler,
+                                full_name,
                                 phase="direct-meta sync",
-                                kind="param",
+                                kind=kind,
                                 module_path=module_path,
                                 rel_name=name,
-                                reason="checkpoint tensor mapping resolved to a missing shard",
-                                full_name=full_name,
-                                target_shape=tuple(shell_param.shape),
-                            ))
-                        source_path = self._checkpoint_shard_path(
-                            shard, module_path=module_path
-                        )
-                        with safe_open(source_path, framework="pt", device="cpu") as handler:
-                            parts.append(self._decode_mimo_checkpoint_tensor(
-                                full_name,
-                                handler.get_tensor(full_name),
-                                target_dtype=shell_param.dtype,
-                            ))
+                                target_shape=target_shape,
+                                target_dtype=shell_tensor.dtype,
+                                expert_index=expert_index,
+                                split_index=split_index,
+                                split_dim=split_dim,
+                                prefer_transposed=getattr(shell_sub, "is_transposed", None),
+                            )
+                        cache_key = (full_name, expert_index, split_index, split_dim, shell_tensor.dtype)
 
-                    assembly_concat_dim = self._assembly_concat_dim(concat_dim)
-                    if assembly_concat_dim is not None:
-                        self._append_qwen4_exp_ngram_padding(
-                            module_path=module_path,
-                            rel_name=name,
-                            parts=parts,
-                            target_shape=tuple(shell_param.shape),
-                            concat_dim=assembly_concat_dim,
-                        )
-                    try:
-                        source_param = self._assemble_checkpoint_tensor_parts(parts, concat_dim)
-                    except Exception as exc:
-                        raise RuntimeError(self._materialization_issue_message(
-                            phase="direct-meta sync",
-                            kind="param",
-                            module_path=module_path,
-                            rel_name=name,
-                            reason=f"checkpoint tensors could not be concatenated: {exc}",
-                            full_name=", ".join(full_names),
-                            target_shape=tuple(shell_param.shape),
-                        )) from exc
+                    if kind == "param":
+                        cache_key += (shell_tensor.requires_grad,)
+                    new_tensor = cache.get(cache_key)
+                    if new_tensor is None:
+                        new_tensor = source.to(device=device, dtype=shell_tensor.dtype).clone()
+                        if kind == "param":
+                            new_tensor = nn.Parameter(new_tensor, requires_grad=shell_tensor.requires_grad)
+                        cache[cache_key] = new_tensor
 
-                    if shell_param.shape != source_param.shape:
-                        raise RuntimeError(self._materialization_issue_message(
-                            phase="direct-meta sync",
-                            kind="param",
-                            module_path=module_path,
-                            rel_name=name,
-                            reason="concatenated checkpoint tensor shape does not match target tensor",
-                            full_name=", ".join(full_names),
-                            source_shape=tuple(source_param.shape),
-                            target_shape=tuple(shell_param.shape),
-                        ))
-
-                    cache_key = (",".join(full_names), None, None, concat_dim, shell_param.dtype, shell_param.requires_grad)
-                    new_param = param_cache.get(cache_key)
-                    if new_param is None:
-                        source_param = source_param.to(device=device, dtype=shell_param.dtype)
-                        new_param = nn.Parameter(
-                            source_param.clone(),
-                            requires_grad=shell_param.requires_grad,
-                        )
-                        param_cache[cache_key] = new_param
-
-                    shell_sub.register_parameter(name, new_param)
+                    if kind == "param":
+                        shell_sub.register_parameter(name, new_tensor)
+                    else:
+                        persistent = name not in getattr(shell_sub, "_non_persistent_buffers_set", set())
+                        shell_sub.register_buffer(name, new_tensor, persistent=persistent)
                     synced += 1
-                    continue
-
-                full_name, expert_index, split_index, split_dim = self._resolve_checkpoint_tensor_source(module_path, name)
-                if full_name is None:
-                    continue
-                shard = self._weight_map.get(full_name)
-                if shard is None:
-                    raise RuntimeError(self._materialization_issue_message(
-                        phase="direct-meta sync",
-                        kind="param",
-                        module_path=module_path,
-                        rel_name=name,
-                        reason="checkpoint tensor mapping resolved to a missing shard",
-                        full_name=full_name,
-                        target_shape=tuple(shell_param.shape),
-                        expert_index=expert_index,
-                        split_index=split_index,
-                        split_dim=split_dim,
-                    ))
-
-                source_path = self._checkpoint_shard_path(
-                    shard, module_path=module_path
-                )
-                with safe_open(source_path, framework="pt", device="cpu") as handler:
-                    checkpoint_param = self._decode_mimo_checkpoint_tensor(
-                        full_name,
-                        handler.get_tensor(full_name),
-                        target_dtype=shell_param.dtype,
-                    )
-                source_param = self._transform_checkpoint_tensor(
-                    checkpoint_param,
-                    expert_index=expert_index,
-                    split_index=split_index,
-                    split_dim=split_dim,
-                    expected_shape=tuple(shell_param.shape),
-                    prefer_transposed=getattr(shell_sub, "is_transposed", None),
-                )
-                if source_param is None:
-                    raise RuntimeError(self._materialization_issue_message(
-                        phase="direct-meta sync",
-                        kind="param",
-                        module_path=module_path,
-                        rel_name=name,
-                        reason="checkpoint tensor could not be reshaped into the target layout",
-                        full_name=full_name,
-                        source_shape=tuple(checkpoint_param.shape),
-                        target_shape=tuple(shell_param.shape),
-                        expert_index=expert_index,
-                        split_index=split_index,
-                        split_dim=split_dim,
-                    ))
-
-                if shell_param.shape != source_param.shape:
-                    raise RuntimeError(self._materialization_issue_message(
-                        phase="direct-meta sync",
-                        kind="param",
-                        module_path=module_path,
-                        rel_name=name,
-                        reason="target tensor shape does not match the transformed checkpoint tensor",
-                        full_name=full_name,
-                        source_shape=tuple(source_param.shape),
-                        target_shape=tuple(shell_param.shape),
-                        expert_index=expert_index,
-                        split_index=split_index,
-                        split_dim=split_dim,
-                    ))
-
-                cache_key = (full_name, expert_index, split_index, split_dim, shell_param.dtype, shell_param.requires_grad)
-                new_param = param_cache.get(cache_key)
-                if new_param is None:
-                    source_param = source_param.to(device=device, dtype=shell_param.dtype)
-                    new_param = nn.Parameter(
-                        source_param.clone(),
-                        requires_grad=shell_param.requires_grad,
-                    )
-                    param_cache[cache_key] = new_param
-
-                shell_sub.register_parameter(name, new_param)
-                synced += 1
-
-            for name, shell_buffer in list(dict(shell_sub.named_buffers(recurse=False)).items()):
-                if not _is_meta_tensor(shell_buffer):
-                    continue
-
-                concat_source = self._resolve_concat_checkpoint_tensor_sources(module_path, name)
-                if concat_source is not None:
-                    full_names, concat_dim = concat_source
-                    parts = []
-                    for full_name in full_names:
-                        shard = self._weight_map.get(full_name)
-                        if shard is None:
-                            raise RuntimeError(self._materialization_issue_message(
-                                phase="direct-meta sync",
-                                kind="buffer",
-                                module_path=module_path,
-                                rel_name=name,
-                                reason="checkpoint tensor mapping resolved to a missing shard",
-                                full_name=full_name,
-                                target_shape=tuple(shell_buffer.shape),
-                            ))
-                        source_path = self._checkpoint_shard_path(
-                            shard, module_path=module_path
-                        )
-                        with safe_open(source_path, framework="pt", device="cpu") as handler:
-                            parts.append(self._decode_mimo_checkpoint_tensor(
-                                full_name,
-                                handler.get_tensor(full_name),
-                                target_dtype=shell_buffer.dtype,
-                            ))
-
-                    try:
-                        source_buffer = self._assemble_checkpoint_tensor_parts(parts, concat_dim)
-                    except Exception as exc:
-                        raise RuntimeError(self._materialization_issue_message(
-                            phase="direct-meta sync",
-                            kind="buffer",
-                            module_path=module_path,
-                            rel_name=name,
-                            reason=f"checkpoint tensors could not be concatenated: {exc}",
-                            full_name=", ".join(full_names),
-                            target_shape=tuple(shell_buffer.shape),
-                        )) from exc
-
-                    if shell_buffer.shape != source_buffer.shape:
-                        raise RuntimeError(self._materialization_issue_message(
-                            phase="direct-meta sync",
-                            kind="buffer",
-                            module_path=module_path,
-                            rel_name=name,
-                            reason="concatenated checkpoint tensor shape does not match target tensor",
-                            full_name=", ".join(full_names),
-                            source_shape=tuple(source_buffer.shape),
-                            target_shape=tuple(shell_buffer.shape),
-                        ))
-
-                    persistent = name not in getattr(shell_sub, "_non_persistent_buffers_set", set())
-                    cache_key = (",".join(full_names), None, None, concat_dim, shell_buffer.dtype)
-                    new_buffer = buffer_cache.get(cache_key)
-                    if new_buffer is None:
-                        source_buffer = source_buffer.to(device=device, dtype=shell_buffer.dtype)
-                        new_buffer = source_buffer.clone()
-                        buffer_cache[cache_key] = new_buffer
-
-                    shell_sub.register_buffer(name, new_buffer, persistent=persistent)
-                    synced += 1
-                    continue
-
-                full_name, expert_index, split_index, split_dim = self._resolve_checkpoint_tensor_source(module_path, name)
-                if full_name is None:
-                    continue
-                shard = self._weight_map.get(full_name)
-                if shard is None:
-                    raise RuntimeError(self._materialization_issue_message(
-                        phase="direct-meta sync",
-                        kind="buffer",
-                        module_path=module_path,
-                        rel_name=name,
-                        reason="checkpoint tensor mapping resolved to a missing shard",
-                        full_name=full_name,
-                        target_shape=tuple(shell_buffer.shape),
-                        expert_index=expert_index,
-                        split_index=split_index,
-                        split_dim=split_dim,
-                    ))
-
-                source_path = self._checkpoint_shard_path(
-                    shard, module_path=module_path
-                )
-                with safe_open(source_path, framework="pt", device="cpu") as handler:
-                    checkpoint_buffer = self._decode_mimo_checkpoint_tensor(
-                        full_name,
-                        handler.get_tensor(full_name),
-                        target_dtype=shell_buffer.dtype,
-                    )
-                source_buffer = self._transform_checkpoint_tensor(
-                    checkpoint_buffer,
-                    expert_index=expert_index,
-                    split_index=split_index,
-                    split_dim=split_dim,
-                    expected_shape=tuple(shell_buffer.shape),
-                    prefer_transposed=getattr(shell_sub, "is_transposed", None),
-                )
-                if source_buffer is None:
-                    raise RuntimeError(self._materialization_issue_message(
-                        phase="direct-meta sync",
-                        kind="buffer",
-                        module_path=module_path,
-                        rel_name=name,
-                        reason="checkpoint tensor could not be reshaped into the target layout",
-                        full_name=full_name,
-                        source_shape=tuple(checkpoint_buffer.shape),
-                        target_shape=tuple(shell_buffer.shape),
-                        expert_index=expert_index,
-                        split_index=split_index,
-                        split_dim=split_dim,
-                    ))
-
-                if shell_buffer.shape != source_buffer.shape:
-                    raise RuntimeError(self._materialization_issue_message(
-                        phase="direct-meta sync",
-                        kind="buffer",
-                        module_path=module_path,
-                        rel_name=name,
-                        reason="target tensor shape does not match the transformed checkpoint tensor",
-                        full_name=full_name,
-                        source_shape=tuple(source_buffer.shape),
-                        target_shape=tuple(shell_buffer.shape),
-                        expert_index=expert_index,
-                        split_index=split_index,
-                        split_dim=split_dim,
-                    ))
-
-                persistent = name not in getattr(shell_sub, "_non_persistent_buffers_set", set())
-                cache_key = (full_name, expert_index, split_index, split_dim, shell_buffer.dtype)
-                new_buffer = buffer_cache.get(cache_key)
-                if new_buffer is None:
-                    source_buffer = source_buffer.to(device=device, dtype=shell_buffer.dtype)
-                    new_buffer = source_buffer.clone()
-                    buffer_cache[cache_key] = new_buffer
-
-                shell_sub.register_buffer(name, new_buffer, persistent=persistent)
-                synced += 1
 
         return synced
 

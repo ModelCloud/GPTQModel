@@ -55,6 +55,34 @@ managed offload directory. The resolved checkpoint root is retained separately
 from each attempt's private offload directory, so rerunning with the same
 `CheckpointConfig` continues to use the original `CURRENT` file.
 
+### Retired ds4rt switches
+
+The EXL3-only ds4rt features are being folded into generic, method-agnostic
+code or deleted. Their `QuantizeConfig.meta` switches are listed in
+`_RETIRED_META_KEYS` (`gptqmodel/quantization/config.py`). Nothing reads them.
+Constructing or loading a config that sets one logs a warning once per key,
+and `to_dict()` leaves the key out, so re-saving cleans the config. A dotted
+key names a nested entry.
+
+```mermaid
+flowchart LR
+    A["QuantizeConfig(meta=...)<br/>or from_quant_config"] --> B["_normalize_meta"]
+    B -->|"not a dict or non-str key"| X["ValueError"]
+    B --> C{"_retired_meta_keys"}
+    C -->|"present, first time"| W["log.warn once<br/>is retired and has no effect"]
+    C -->|"none or already warned"| D["meta kept as passed"]
+    W --> D
+    D --> E["quantize: no reader"]
+    D --> F["to_dict: _without_meta_key"]
+    style X fill:#fee,stroke:#b22
+    style W fill:#ffd,stroke:#b80
+```
+
+| `meta` key | Replacement |
+| --- | --- |
+| `ds4rt_error_ledger.run.remote_workers` | none: the HTTP remote-worker dispatch had no in-tree worker server and was removed |
+| `ds4rt_inline_mixed`, `ds4rt_inline_mixed_by_namespace` | none: inline mixed-tier upgrades were removed; use per-module `dynamic` bits |
+
 ## Responsibilities
 
 | Component | Responsibility |

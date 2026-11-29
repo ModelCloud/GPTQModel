@@ -768,17 +768,9 @@ def _save_model_configs_without_weights(
 
     # Read the source config before serializing: an in-place export overwrites
     # ``config.json`` and would otherwise lose the fields we are trying to keep.
-    source_config: Optional[Dict[str, Any]] = None
-    if source_model_dir is not None:
-        source_config_path = os.path.join(source_model_dir, "config.json")
-        if os.path.isfile(source_config_path):
-            with open(source_config_path, "r", encoding="utf-8") as handle:
-                source_config = json.load(handle)
-            if not isinstance(source_config, dict):
-                raise ValueError("Model config.json must contain a JSON object.")
+    source_config = _read_source_config(source_model_dir)
 
     config.save_pretrained(save_dir)
-    saved_config_path = os.path.join(save_dir, "config.json")
 
     # Some remote model configurations contain runtime-significant extension
     # fields that their registered Transformers config class does not declare.
@@ -787,19 +779,9 @@ def _save_model_configs_without_weights(
     # including ones nested in sub-configs such as ``text_config``, while
     # allowing the live serialized config—including the new
     # quantization_config—to override every field it knows about.
-    saved_config: Optional[Dict[str, Any]] = None
+    saved_config = _read_json_object(os.path.join(save_dir, "config.json"))
     if source_config is not None:
-        with open(saved_config_path, "r", encoding="utf-8") as handle:
-            saved_config = json.load(handle)
-        if not isinstance(saved_config, dict):
-            raise ValueError("Model config.json must contain a JSON object.")
         _merge_missing_config_fields(saved_config, source_config)
-
-    if saved_config is None:
-        with open(saved_config_path, "r", encoding="utf-8") as handle:
-            saved_config = json.load(handle)
-        if not isinstance(saved_config, dict):
-            raise ValueError("Model config.json must contain a JSON object.")
 
     preserve_remote_code = _preserve_remote_code_config(
         saved_config,
@@ -808,8 +790,7 @@ def _save_model_configs_without_weights(
         trust_remote_code=trust_remote_code,
     )
 
-    with open(saved_config_path, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(saved_config, indent=2, sort_keys=True) + "\n")
+    _write_config_json(save_dir, saved_config, sort_keys=True)
 
     if (
         preserve_remote_code
@@ -819,12 +800,74 @@ def _save_model_configs_without_weights(
     ):
         copy_py_files(save_dir, model_id_or_path=source_model_dir)
 
-    can_generate = getattr(model, "can_generate", None)
-    generation_config = getattr(model, "generation_config", None)
-    if callable(can_generate) and can_generate() and generation_config is not None:
-        _save_generation_config(generation_config, save_dir)
+    _save_live_generation_config(model, save_dir, require_can_generate=True)
 
     return preserve_remote_code
+
+
+def _read_json_object(path: str) -> Dict[str, Any]:
+    with open(path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict):
+        raise ValueError(f"Model {os.path.basename(path)} must contain a JSON object.")
+    return data
+
+
+def _read_source_config(model_dir: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Return the source checkpoint's ``config.json``, or None when absent."""
+    if model_dir is None:
+        return None
+    path = os.path.join(model_dir, "config.json")
+    return _read_json_object(path) if os.path.isfile(path) else None
+
+
+def _write_config_json(save_dir: str, config: Dict[str, Any], *, sort_keys: bool = False) -> None:
+    # Each caller keeps its historical key order so saved bytes do not change.
+    with open(os.path.join(save_dir, "config.json"), "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(config, indent=2, sort_keys=sort_keys) + "\n")
+
+
+def _stamp_quantizer_meta(quantize_config, meta_quantizer: Optional[str]) -> None:
+    """Write the GPT-QModel tooling fingerprint and URI into the config meta."""
+    quantizers = [f"{META_QUANTIZER_GPTQMODEL}:{__version__}"]
+    if meta_quantizer:
+        if len(meta_quantizer.split(":")) == 2:
+            quantizers.append(meta_quantizer.replace(" ", ""))
+        else:
+            log.warn(f"meta_quantizer: '{meta_quantizer}' format is invalid, expected: 'quantizer_name:version'")
+    quantize_config.meta_set_versionable(key=META_FIELD_QUANTIZER, value=quantizers)
+    quantize_config.meta_set(key=META_FIELD_URI, value=META_VALUE_URI)
+
+
+def _quant_runtime_format(quantize_config) -> tuple[Any, FORMAT]:
+    method = getattr(quantize_config, "method", getattr(quantize_config, "quant_method", None))
+    return method, resolve_quant_format(quantize_config.format, method)
+
+
+def _save_tokenizer_and_processor(owner, save_dir: str) -> None:
+    if owner.tokenizer:
+        owner.tokenizer.save_pretrained(save_dir)
+    # Save the processor *after* the tokenizer. `processor.save_pretrained()` re-saves its
+    # tokenizer and then writes the processor-level `chat_template.jinja`; saving in the
+    # reverse order lets a text-only tokenizer template clobber the audio/vision-aware
+    # processor template (e.g. Qwen2-Audio), breaking multimodal chat rendering on reload.
+    if hasattr(owner, "processor") and isinstance(owner.processor, ProcessorMixin):
+        owner.processor.save_pretrained(save_dir)
+
+
+def _save_live_generation_config(model, save_dir: str, *, require_can_generate: bool) -> None:
+    """Serialize the live ``model.generation_config`` (#5387).
+
+    ``require_can_generate=True`` (config-only export) saves only when the model
+    has a callable ``can_generate`` that returns True. Otherwise a missing
+    ``can_generate`` does not block the save; only a False result does.
+    """
+    generation_config = getattr(model, "generation_config", None)
+    if generation_config is None:
+        return
+    can_generate = getattr(model, "can_generate", None)
+    if can_generate() if callable(can_generate) else not require_can_generate:
+        _save_generation_config(generation_config, save_dir)
 
 
 def _save_generation_config(generation_config, save_dir: str) -> None:
@@ -1303,59 +1346,19 @@ def _copy_declared_checkpoint_auxiliary_files(owner, save_dir: str) -> List[str]
     return copied
 
 
-def _cleanup_saved_weight_files(
-    save_dir: str,
-    expected_files: List[str],
-    model_base_name: str,
-    model_save_name: str,
-) -> None:
-    expected = set(expected_files)
+def _remove_weight_files(save_dir: str, base_name: str, *, keep=()) -> None:
+    """Remove ``<base>.safetensors``, its index and its shards unless kept."""
+    keep = set(keep)
+    single_name = base_name + ".safetensors"
     shard_pattern = pcre.compile(
-        rf"{pcre.escape(model_base_name)}-\d{{5}}-of-\d{{5}}\.safetensors"
+        rf"{pcre.escape(base_name)}-\d{{5}}-of-\d{{5}}\.safetensors"
     )
 
     for filename in os.listdir(save_dir):
         full_filename = join(save_dir, filename)
-        if not isfile(full_filename):
+        if filename in keep or not isfile(full_filename):
             continue
-        if filename == model_save_name and filename not in expected:
-            os.remove(full_filename)
-            continue
-        if filename == model_save_name + ".index.json" and filename not in expected:
-            os.remove(full_filename)
-            continue
-        if shard_pattern.fullmatch(filename) and filename not in expected:
-            os.remove(full_filename)
-
-
-
-def _cleanup_stale_legacy_weight_files(
-    save_dir: str,
-    *,
-    bits: Optional[int],
-    group_size: Optional[int],
-) -> None:
-    """Remove the legacy ``gptq_model-*bit-*g`` export this config resolves to.
-
-    The writer always emits the canonical ``model`` base name, so a leftover
-    AutoGPTQ name in the same directory would shadow the new checkpoint on the
-    next load (issue #5723). Only the exact legacy name this config resolves to
-    is removed; exports for other bit/group layouts keep their files.
-    """
-    if bits is None or group_size is None:
-        return
-    legacy_base = f"gptq_model-{bits}bit-{group_size}g"
-    legacy_single = legacy_base + ".safetensors"
-    legacy_index = legacy_single + ".index.json"
-    shard_pattern = pcre.compile(
-        rf"{pcre.escape(legacy_base)}-\d{{5}}-of-\d{{5}}\.safetensors"
-    )
-
-    for filename in os.listdir(save_dir):
-        full_filename = join(save_dir, filename)
-        if not isfile(full_filename):
-            continue
-        if filename in (legacy_single, legacy_index) or shard_pattern.fullmatch(filename):
+        if filename in (single_name, single_name + ".index.json") or shard_pattern.fullmatch(filename):
             os.remove(full_filename)
 
 
@@ -2251,16 +2254,8 @@ def _cleanup_legacy_leaf_group_dir(save_dir: str, group_name: str) -> None:
     if not os.path.isdir(legacy_dir):
         return
 
-    for cleanup_base_name, cleanup_save_name in {
-        ("layer", "layer.safetensors"),
-        ("model", "model.safetensors"),
-    }:
-        _cleanup_saved_weight_files(
-            save_dir=legacy_dir,
-            expected_files=[],
-            model_base_name=cleanup_base_name,
-            model_save_name=cleanup_save_name,
-        )
+    for cleanup_base_name in ("layer", "model"):
+        _remove_weight_files(legacy_dir, cleanup_base_name)
 
     try:
         if not os.listdir(legacy_dir):
@@ -2273,7 +2268,6 @@ def _stream_state_dict_to_layer_dirs(
     state_dict: Dict[str, Any],
     save_dir: str,
     model_base_name: str,
-    model_save_name: str,
     metadata: Dict[str, str],
     max_shard_size: Optional[int],
     layer_prefixes: List[str],
@@ -2291,9 +2285,8 @@ def _stream_state_dict_to_layer_dirs(
     tensor_to_filename: Dict[str, str] = {}
     total_size = 0
     root_expected_files: List[str] = []
-    cleanup_specs = {(model_base_name, model_save_name)}
-    if model_base_name != "model" or model_save_name != "model.safetensors":
-        cleanup_specs.add(("model", "model.safetensors"))
+    model_save_name = model_base_name + ".safetensors"
+    cleanup_base_names = {model_base_name, "model"}
 
     for group_dir_name, group_state_dict in grouped_state_dict.items():
         is_layer_group = layer_groups.get(group_dir_name, False)
@@ -2304,19 +2297,19 @@ def _stream_state_dict_to_layer_dirs(
             group_model_base_name = model_base_name
             group_model_save_name = model_save_name
             relative_prefix = f"{group_dir_name}/"
-            group_cleanup_specs = cleanup_specs
+            group_cleanup_base_names = cleanup_base_names
         elif is_leaf_group and group_dir_name:
             group_dir = save_dir
             group_model_base_name = group_dir_name
             group_model_save_name = f"{group_dir_name}.safetensors"
             relative_prefix = ""
-            group_cleanup_specs = {(group_model_base_name, group_model_save_name)}
+            group_cleanup_base_names = {group_model_base_name}
         else:
             group_dir = save_dir if not group_dir_name else join(save_dir, group_dir_name)
             group_model_base_name = model_base_name
             group_model_save_name = model_save_name
             relative_prefix = "" if not group_dir_name else f"{group_dir_name}/"
-            group_cleanup_specs = cleanup_specs
+            group_cleanup_base_names = cleanup_base_names
 
         os.makedirs(group_dir, exist_ok=True)
 
@@ -2330,23 +2323,13 @@ def _stream_state_dict_to_layer_dirs(
         )
         total_size += group_total_size
 
-        for cleanup_base_name, cleanup_save_name in group_cleanup_specs:
-            _cleanup_saved_weight_files(
-                save_dir=group_dir,
-                expected_files=group_expected_files,
-                model_base_name=cleanup_base_name,
-                model_save_name=cleanup_save_name,
-            )
+        for cleanup_base_name in group_cleanup_base_names:
+            _remove_weight_files(group_dir, cleanup_base_name, keep=group_expected_files)
 
         if is_leaf_group and group_dir_name:
             _cleanup_legacy_leaf_group_dir(save_dir=save_dir, group_name=group_dir_name)
         elif group_dir_name:
-            _cleanup_saved_weight_files(
-                save_dir=save_dir,
-                expected_files=[],
-                model_base_name=group_dir_name,
-                model_save_name=f"{group_dir_name}.safetensors",
-            )
+            _remove_weight_files(save_dir, group_dir_name)
 
         if not group_dir_name and not is_leaf_group:
             root_expected_files.extend(group_expected_files)
@@ -2359,13 +2342,8 @@ def _stream_state_dict_to_layer_dirs(
             relative_filename = f"{relative_prefix}{filename}" if relative_prefix else filename
             tensor_to_filename[tensor_name] = relative_filename
 
-    for cleanup_base_name, cleanup_save_name in cleanup_specs:
-        _cleanup_saved_weight_files(
-            save_dir=save_dir,
-            expected_files=root_expected_files,
-            model_base_name=cleanup_base_name,
-            model_save_name=cleanup_save_name,
-        )
+    for cleanup_base_name in cleanup_base_names:
+        _remove_weight_files(save_dir, cleanup_base_name, keep=root_expected_files)
 
     return expected_files, tensor_to_filename, total_size
 
@@ -2539,15 +2517,7 @@ def ModelWriter(cls):
         if checkpoint_source is None or not hasattr(checkpoint_source, "_weight_map") or not hasattr(checkpoint_source, "model_local_path"):
             raise ValueError("Module replacement save requires a LazyTurtle checkpoint source.")
 
-        source_model_dir = getattr(checkpoint_source, "model_local_path", None)
-        source_config = None
-        if source_model_dir is not None:
-            source_config_path = os.path.join(source_model_dir, "config.json")
-            if os.path.isfile(source_config_path):
-                with open(source_config_path, "r", encoding="utf-8") as handle:
-                    source_config = json.load(handle)
-                if not isinstance(source_config, dict):
-                    raise ValueError("Model config.json must contain a JSON object.")
+        source_config = _read_source_config(getattr(checkpoint_source, "model_local_path", None))
         preserve_remote_code = _remote_code_export_preserved(
             source_config,
             trust_remote_code=bool(getattr(self, "trust_remote_code", False)),
@@ -2560,14 +2530,7 @@ def ModelWriter(cls):
             include_python=preserve_remote_code,
         )
 
-        quantizers = [f"{META_QUANTIZER_GPTQMODEL}:{__version__}"]
-        if meta_quantizer:
-            if len(meta_quantizer.split(":")) == 2:
-                quantizers.append(meta_quantizer.replace(" ", ""))
-            else:
-                log.warn(f"meta_quantizer: '{meta_quantizer}' format is invalid, expected: 'quantizer_name:version'")
-        self.quantize_config.meta_set_versionable(key=META_FIELD_QUANTIZER, value=quantizers)
-        self.quantize_config.meta_set(key=META_FIELD_URI, value=META_VALUE_URI)
+        _stamp_quantizer_meta(self.quantize_config, meta_quantizer)
 
         metadata = {} if safetensors_metadata is None else {str(k): str(v) for k, v in safetensors_metadata.items()}
         metadata["format"] = "pt"
@@ -2610,12 +2573,7 @@ def ModelWriter(cls):
         output_head = get_output_embeddings() if callable(get_output_embeddings) else None
         if isinstance(output_head, BaseQuantLinear):
             serialized_config.lm_head = True
-        quant_method = getattr(
-            serialized_config,
-            "method",
-            getattr(serialized_config, "quant_method", None),
-        )
-        runtime_format = resolve_quant_format(serialized_config.format, quant_method)
+        _, runtime_format = _quant_runtime_format(serialized_config)
         for compat_warning in hf_compat_warnings(
             serialized_config,
             runtime_format,
@@ -2623,13 +2581,10 @@ def ModelWriter(cls):
         ):
             log.warn(f"Model: {compat_warning}")
         serialized_config.save_pretrained(save_dir)
-        quant_config_path = os.path.join(save_dir, "quantize_config.json")
-        with open(quant_config_path, "r", encoding="utf-8") as handle:
-            quantization_config = json.load(handle)
-        config_path = os.path.join(save_dir, "config.json")
-        with open(config_path, "r", encoding="utf-8") as handle:
-            model_config = json.load(handle)
-        model_config["quantization_config"] = quantization_config
+        model_config = _read_json_object(os.path.join(save_dir, "config.json"))
+        model_config["quantization_config"] = _read_json_object(
+            os.path.join(save_dir, "quantize_config.json")
+        )
         runtime_config = getattr(self.model, "config", None)
         if runtime_config is not None and hasattr(runtime_config, "tie_word_embeddings"):
             model_config["tie_word_embeddings"] = bool(runtime_config.tie_word_embeddings)
@@ -2641,25 +2596,16 @@ def ModelWriter(cls):
             self.model,
             trust_remote_code=bool(getattr(self, "trust_remote_code", False)),
         )
-        with open(config_path, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(model_config, indent=2) + "\n")
+        _write_config_json(save_dir, model_config)
 
         if preserve_remote_code:
             copy_py_files(save_dir, model_id_or_path=self.model_local_path)
-        if self.tokenizer:
-            self.tokenizer.save_pretrained(save_dir)
-        if hasattr(self, "processor") and isinstance(self.processor, ProcessorMixin):
-            self.processor.save_pretrained(save_dir)
+        _save_tokenizer_and_processor(self, save_dir)
         # Generation settings are part of the save contract. The auxiliary-file
         # copy above only reproduces what the source checkpoint already had, so
         # edits made on the live model (``max_new_tokens`` and friends) would be
         # dropped unless the live config is serialized here (#5387).
-        generation_config = getattr(self.model, "generation_config", None)
-        can_generate = getattr(self.model, "can_generate", None)
-        if generation_config is not None and (
-            not callable(can_generate) or can_generate()
-        ):
-            _save_generation_config(generation_config, save_dir)
+        _save_live_generation_config(self.model, save_dir, require_can_generate=False)
 
     cls.save_quantized_embeddings = save_quantized_embeddings
 
@@ -2709,12 +2655,7 @@ def ModelWriter(cls):
             # Generation settings are part of the save contract. This early
             # return would otherwise drop ``generation_config.json`` and change
             # stopping behaviour on reload.
-            generation_config = getattr(self.model, "generation_config", None)
-            can_generate = getattr(self.model, "can_generate", None)
-            if generation_config is not None and (
-                not callable(can_generate) or can_generate()
-            ):
-                _save_generation_config(generation_config, save_dir)
+            _save_live_generation_config(self.model, save_dir, require_can_generate=False)
             log.info(
                 f"Saved tt-blockfloat checkpoint to {save_dir}: "
                 f"{info['layers']} packed modules, {info['payload_bytes'] / (1 << 20):.2f} MiB "
@@ -2759,24 +2700,8 @@ def ModelWriter(cls):
         pre_quantized_size_mb = get_model_files_size(self.model_local_path)
         pre_quantized_size_gb = pre_quantized_size_mb / 1024
 
-        quantizers = [f"{META_QUANTIZER_GPTQMODEL}:{__version__}"]
-        if meta_quantizer:
-            if len(meta_quantizer.split(":")) == 2:
-                quantizers.append(meta_quantizer.replace(" ",""))
-            else:
-                log.warn(f"meta_quantizer: '{meta_quantizer}' format is invalid, expected: 'quantizer_name:version'")
-
         # write gptqmodel tooling fingerprint to config
-        self.quantize_config.meta_set_versionable(
-            key=META_FIELD_QUANTIZER,
-            value=quantizers
-        )
-
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_URI,
-            value=META_VALUE_URI,
-        )
+        _stamp_quantizer_meta(self.quantize_config, meta_quantizer)
 
         # meta: write config fields to meta if they doe not participate in inference
         gptaq_cfg = getattr(self.quantize_config, "gptaq", None)
@@ -2851,8 +2776,7 @@ def ModelWriter(cls):
         quantize_config = copy.deepcopy(self.quantize_config)
 
         save_state_overlay = _validated_save_state_overlay(self)
-        quant_method = getattr(quantize_config, "method", getattr(quantize_config, "quant_method", None))
-        runtime_format = resolve_quant_format(quantize_config.format, quant_method)
+        quant_method, runtime_format = _quant_runtime_format(quantize_config)
 
         # Fail before writing any config when a loaded checkpoint's format was
         # changed to a layout that cannot be converted exactly.
@@ -3023,12 +2947,8 @@ def ModelWriter(cls):
 
         if quantize_config.dynamic:
             # Transformers sorts nested keys, but dynamic rules use first-match order.
-            quant_config_path = os.path.join(save_dir, "quantize_config.json")
-            with open(quant_config_path, "r", encoding="utf-8") as handle:
-                saved_quant_config = json.load(handle)
-            config_path = os.path.join(save_dir, "config.json")
-            with open(config_path, "r", encoding="utf-8") as handle:
-                saved_config = json.load(handle)
+            saved_quant_config = _read_json_object(os.path.join(save_dir, "quantize_config.json"))
+            saved_config = _read_json_object(os.path.join(save_dir, "config.json"))
             saved_config["quantization_config"]["dynamic"] = (
                 saved_quant_config["dynamic"]
             )
@@ -3037,8 +2957,7 @@ def ModelWriter(cls):
                 saved_config["quantization_config"]["modules_to_not_convert"] = excluded
             else:
                 saved_config["quantization_config"].pop("modules_to_not_convert", None)
-            with open(config_path, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(saved_config, indent=2) + "\n")
+            _write_config_json(save_dir, saved_config)
 
         log.info("Model: Saved quantized config metadata to `%s`.", save_dir)
 
@@ -3148,7 +3067,6 @@ def ModelWriter(cls):
                 state_dict,
                 save_dir=save_dir,
                 model_base_name="layer",
-                model_save_name="layer.safetensors",
                 metadata=metadata_dict,
                 max_shard_size=max_shard_size_bytes,
                 layer_prefixes=self.extract_layers_node(),
@@ -3163,12 +3081,7 @@ def ModelWriter(cls):
                 metadata=metadata_dict,
                 max_shard_size=max_shard_size_bytes,
             )
-            _cleanup_saved_weight_files(
-                save_dir=save_dir,
-                expected_files=expected_files,
-                model_base_name=model_base_name,
-                model_save_name=model_save_name,
-            )
+            _remove_weight_files(save_dir, model_base_name, keep=expected_files)
 
         total_size_mb = total_size_bytes / (1024 * 1024)
 
@@ -3189,11 +3102,12 @@ def ModelWriter(cls):
 
         # A stale legacy export in the output directory would shadow the
         # canonical files written above on the next load.
-        _cleanup_stale_legacy_weight_files(
-            save_dir,
-            bits=getattr(self.quantize_config, "bits", None),
-            group_size=getattr(self.quantize_config, "group_size", None),
-        )
+        # Only the exact AutoGPTQ name this config resolves to is removed
+        # (#5723); exports for other bit/group layouts keep their files.
+        legacy_bits = getattr(self.quantize_config, "bits", None)
+        legacy_group_size = getattr(self.quantize_config, "group_size", None)
+        if legacy_bits is not None and legacy_group_size is not None:
+            _remove_weight_files(save_dir, f"gptq_model-{legacy_bits}bit-{legacy_group_size}g")
 
         state_dict.clear()
 
@@ -3236,15 +3150,7 @@ def ModelWriter(cls):
         if preserve_remote_code:
             copy_py_files(save_dir, model_id_or_path=self.model_local_path)
 
-        if self.tokenizer:
-            self.tokenizer.save_pretrained(save_dir)
-
-        # Save the processor *after* the tokenizer. `processor.save_pretrained()` re-saves its
-        # tokenizer and then writes the processor-level `chat_template.jinja`; saving in the
-        # reverse order lets a text-only tokenizer template clobber the audio/vision-aware
-        # processor template (e.g. Qwen2-Audio), breaking multimodal chat rendering on reload.
-        if hasattr(self, "processor") and isinstance(self.processor, ProcessorMixin):
-            self.processor.save_pretrained(save_dir)
+        _save_tokenizer_and_processor(self, save_dir)
 
         _copy_declared_checkpoint_auxiliary_files(self, save_dir)
 
@@ -3428,9 +3334,7 @@ def ModelWriter(cls):
         # checkpoint fill below runs the same unmaterialized-parameter guard as
         # the loader, so apply the hook before it, exactly like the load path
         # (#5514, #5716).
-        after_make_quant = getattr(type(self), "after_make_quant", None)
-        if callable(after_make_quant):
-            model = after_make_quant(model)
+        model = type(self).after_make_quant(model)
 
         if qcfg.activation_mode in {"w4afp8", "w4a_nvfp4"}:
             # The native W4A load assigns the raw checkpoint words directly.

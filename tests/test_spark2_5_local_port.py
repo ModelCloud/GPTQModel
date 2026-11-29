@@ -159,7 +159,6 @@ def source_oracle(weights, config, tokens, *, padding=None, offset=0):
 def test_definition_owns_loading_and_never_requires_checkpoint_python():
     assert isinstance(Spark2_5QModel.loader, LocalModelLoader)
     assert Spark2_5QModel.require_trust_remote_code is False
-    assert not getattr(Spark2_5QModel, "before_model_load_requires_remote_code", False)
 
 
 @pytest.mark.parametrize(

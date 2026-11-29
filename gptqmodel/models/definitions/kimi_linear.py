@@ -6,7 +6,7 @@
 
 `kimi_linear` historically selected :class:`KimiLinearQModel`, which describes
 the AttnRes / K3 checkpoint layout (``block_sparse_moe.experts.*.w1``) and
-requires the bounded K3 runner. Native Transformers 5.22
+cannot be quantized by the ordinary looper. Native Transformers 5.22
 ``KimiLinearForCausalLM`` (Kimi-Linear-48B-A3B) has no AttnRes state and a
 different tree: ``self_attn`` plus ``mlp.experts``/``mlp.shared_experts``.
 """

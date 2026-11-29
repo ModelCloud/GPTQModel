@@ -7310,6 +7310,65 @@ def _drop_unapplied_smoothers(payload: Dict[str, Any], target_cls: type) -> Dict
     return payload
 
 
+# `meta` switches for retired ds4rt features. Nothing reads them anymore, but
+# silently ignoring one would change a run without telling the caller. Warn
+# once per key and name its replacement (`None`: the feature was removed). A
+# dotted key names a nested entry. `to_dict()` drops them, so re-saving a
+# config cleans it.
+_RETIRED_META_KEYS = {
+    "ds4rt_error_ledger.run.remote_workers": None,
+    "ds4rt_inline_mixed": None,
+    "ds4rt_inline_mixed_by_namespace": None,
+}
+_WARNED_RETIRED_META_KEYS: set[str] = set()
+
+
+def _retired_meta_keys(meta: Dict[str, Any]) -> List[str]:
+    """Return the retired keys present in ``meta``."""
+
+    present = []
+    for key in _RETIRED_META_KEYS:
+        node = meta
+        for part in key.split("."):
+            if not isinstance(node, dict) or part not in node:
+                break
+            node = node[part]
+        else:
+            present.append(key)
+    return present
+
+
+def _without_meta_key(meta: Dict[str, Any], key: str) -> Dict[str, Any]:
+    """Copy ``meta`` without one (possibly dotted) key; inputs stay untouched."""
+
+    head, _, rest = key.partition(".")
+    if not rest:
+        return {name: value for name, value in meta.items() if name != head}
+    return {**meta, head: _without_meta_key(meta[head], rest)}
+
+
+def _normalize_meta(meta: Optional[Dict]) -> Dict:
+    """Validate ``meta`` and warn once for every retired switch it sets."""
+
+    if meta is None:
+        return {}
+    if not isinstance(meta, dict):
+        raise ValueError("QuantizeConfig: `meta` must be a dictionary")
+    for key in meta:
+        if not isinstance(key, str):
+            raise ValueError("QuantizeConfig: `meta` keys must be strings")
+    for key in _retired_meta_keys(meta):
+        if key in _WARNED_RETIRED_META_KEYS:
+            continue
+        _WARNED_RETIRED_META_KEYS.add(key)
+        replacement = _RETIRED_META_KEYS[key]
+        if replacement is None:
+            log.warn(f"QuantizeConfig: `meta.{key}` is retired and has no effect; the feature was removed.")
+        else:
+            log.warn(f"QuantizeConfig: `meta.{key}` is retired and has no effect; use {replacement} instead.")
+    return meta
+
+
 @dataclass
 class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
     bits: Union[int, str, GGUFBits] = field(default=4, metadata={"choices": [2, 3, 4, 5, 6, 7, 8]})
@@ -7823,14 +7882,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                     raise ValueError(f"QuantizeConfig: W4A activation stream does not support weight-layout override `{layer}`.")
             self.activation = activation.to_dict()
 
-        if self.meta is not None:
-            if not isinstance(self.meta, dict):
-                raise ValueError("QuantizeConfig: `meta` must be a dictionary")
-            for key in self.meta:
-                if not isinstance(key, str):
-                    raise ValueError("QuantizeConfig: `meta` keys must be strings")
-        else:
-            self.meta = {}
+        self.meta = _normalize_meta(self.meta)
 
         self.adapter = normalize_adapter(self.adapter)
 
@@ -8385,6 +8437,8 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         smooth = _serialize_smooth_method(self.fallback.smooth if self.fallback is not None else None)
 
         meta_payload = dict(self.meta) if self.meta else {}
+        for key in _retired_meta_keys(meta_payload):
+            meta_payload = _without_meta_key(meta_payload, key)
         if self.moe:
             meta_payload["moe"] = self.moe.to_dict()
 
@@ -10984,14 +11038,7 @@ class EXL3Config(PreProcessorConfig):
             self.module_include = normalized_patterns
             _get_module_include_patterns(tuple(self.module_include))
 
-        if self.meta is not None:
-            if not isinstance(self.meta, dict):
-                raise ValueError("QuantizeConfig: `meta` must be a dictionary")
-            for key in self.meta:
-                if not isinstance(key, str):
-                    raise ValueError("QuantizeConfig: `meta` keys must be strings")
-        else:
-            self.meta = {}
+        self.meta = _normalize_meta(self.meta)
 
         self.adapter = normalize_adapter(self.adapter)
 
