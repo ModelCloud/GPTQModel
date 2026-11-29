@@ -3194,6 +3194,76 @@ def apply_dense_module_adapters(model, adapter: Optional[Adapter]) -> int:
     return applied
 
 
+def _normalize_sym_qzeros_to_midpoint(model) -> None:
+    """Rewrite a symmetric GPTQ module's stored zero points to the midpoint.
+
+    ``sym=True`` fixes the GPTQ zero point at ``2 ** (bits - 1)`` for every
+    group, so a symmetric checkpoint's packed ``qzeros`` are redundant: Marlin's
+    symmetric scalar types ignore them and apply that implicit midpoint, while
+    the portable kernels (``TorchLinear``, ``TritonV2Linear``, the CPU AVX512
+    kernels, ...) decode them. When a checkpoint's symmetric words hold some
+    other constant the two families disagree, and the portable kernels shift
+    every weight by ``(midpoint - stored) * scale`` -- silently, because the
+    word is still a well-formed packed integer (#6157).
+
+    The published trigger is a v2->v1 re-serialization that subtracted the
+    4-bit ``0x11111111`` constant from 8-bit words: ``0x80808080`` became
+    ``0x6F6F6F6F`` (zero point 111 instead of 127/128), which decoded the
+    affected layers into garbage on CPU while CUDA AUTO stayed correct.
+
+    Only a **single uniform** non-midpoint word is repaired. A data-dependent
+    table means the checkpoint really did store per-group zero points, so a
+    ``sym=True`` flag that disagrees with them is not ours to rewrite.
+    """
+
+    repaired = []
+    for name, module in model.named_modules():
+        if not isinstance(module, GPTQQuantLinear):
+            continue
+        if not getattr(module, "sym", False):
+            continue
+        bits = getattr(module, "bits", None)
+        # ``qzeros_symmetric_word`` is only defined for the continuous 2/4/8-bit
+        # layouts; the 3/5/6/7-bit words interleave lanes, so they have no
+        # single constant word to compare against.
+        if bits not in (2, 4, 8):
+            continue
+        qzeros = getattr(module, "qzeros", None)
+        if not isinstance(qzeros, torch.Tensor) or qzeros.numel() == 0:
+            continue
+        # A kernel that keeps its zero point outside a ``qzeros`` buffer
+        # (Marlin's symmetric scalar types) never reads the words, so there is
+        # nothing to normalize and no buffer to rewrite.
+        if "qzeros" not in getattr(module, "_buffers", {}):
+            continue
+        if qzeros.device.type == "meta":
+            continue
+
+        runtime_format = module.qzero_format()
+        expected = qzeros_symmetric_word(bits, module.pack_dtype_bits, stored=runtime_format == 1)
+        expected &= 0xFFFFFFFF
+        distinct = torch.unique(qzeros.detach().reshape(-1).to(torch.int64) & 0xFFFFFFFF)
+        if distinct.numel() != 1:
+            continue
+        stored_word = int(distinct[0])
+        if stored_word == expected:
+            continue
+
+        with torch.no_grad():
+            qzeros.data.fill_(qzeros_word_for_dtype(expected, qzeros.dtype))
+        repaired.append(f"{name} ({bits}-bit: {stored_word:#010x} -> {expected:#010x})")
+
+    if repaired:
+        preview = ", ".join(repaired[:3])
+        suffix = "" if len(repaired) <= 3 else f" (+{len(repaired) - 3} more)"
+        log.warn.once(
+            f"GPTQ: {len(repaired)} symmetric layer(s) stored a non-midpoint `qzeros`; "
+            "normalized to the symmetric zero point so every kernel decodes the same "
+            "weights. Marlin already ignored these words, so a CUDA AUTO load is "
+            f"unchanged while the portable/CPU kernels now match it (#6157). {preview}{suffix}"
+        )
+
+
 def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeConfig = None,
                         max_input_length: Optional[int] = None,
                         awq_batch_size: Optional[int] = None):
@@ -3205,6 +3275,11 @@ def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeCon
     concurrent ``quantize()`` used to overwrite for every later load in the
     process (issue #4129).
     """
+    # A symmetric checkpoint's zero points are redundant by definition, so a
+    # stored word that disagrees with the midpoint decodes differently per
+    # kernel. Fix the words before any kernel caches them (#6157).
+    _normalize_sym_qzeros_to_midpoint(model)
+
     fixed_bytes = {}
     model_uses_exllamav2 = False
 
