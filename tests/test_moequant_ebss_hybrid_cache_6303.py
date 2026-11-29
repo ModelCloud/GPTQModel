@@ -131,6 +131,24 @@ def test_legacy_tuple_cache_is_rejected():
     assert _cache_reorder_api(None) is None
 
 
+def test_static_cache_reorders_through_the_beam_api():
+    """`Static*` layers have `reorder_cache` only, like the linear ones."""
+
+    from transformers.cache_utils import StaticCache
+
+    from gptqmodel.utils.ebss import _cache_reorder_api
+
+    config = _hybrid_config()
+    config.layer_types = ["full_attention", "full_attention"]
+    cache = StaticCache(config=config, max_cache_len=16)
+
+    assert all(
+        not callable(getattr(layer, "batch_select_indices", None))
+        for layer in cache.layers
+    )
+    assert _cache_reorder_api(cache) == "reorder"
+
+
 def test_generate_ebss_calibration_runs_on_a_hybrid_cache():
     """The reported crash: `AttributeError: ... no attribute 'batch_select_indices'`."""
 
