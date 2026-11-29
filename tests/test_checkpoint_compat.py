@@ -125,23 +125,14 @@ def _build_tiny_mpt(target_dir: str) -> str:
 def _build_tiny_phi3(target_dir: str) -> str:
     """Write a 1-layer Phi-3 whose HF MLP is the fused ``gate_up_proj``."""
 
-    from tokenizers import Tokenizer
-    from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
-
     from gptqmodel.models.ports.native.phi3.configuration_phi3 import Phi3Config
     from gptqmodel.models.ports.native.phi3.modeling_phi3 import Phi3ForCausalLM
+    from tests.tiny_tokenizer import write_tiny_tokenizer
 
     os.makedirs(target_dir, exist_ok=True)
-    PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(
-            WordLevel({"[UNK]": 0, "[BOS]": 1, "[EOS]": 2}, unk_token="[UNK]")
-        ),
-        unk_token="[UNK]",
-        bos_token="[BOS]",
-        eos_token="[EOS]",
-        pad_token="[EOS]",
-    ).save_pretrained(target_dir)
+    # #6386 rejects a tokenizer that cannot encode text; a three-token
+    # `WordLevel` vocabulary is all-special and therefore unusable.
+    write_tiny_tokenizer(target_dir, vocab_size=64)
     config = Phi3Config(
         vocab_size=64,
         hidden_size=32,

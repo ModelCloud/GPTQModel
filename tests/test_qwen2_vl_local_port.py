@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 import torch
-from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
 
 # Transformers' own Qwen2-VL is used only as the numerical oracle.
@@ -80,6 +79,50 @@ def native_model(config):
     return model_class._from_config(config, attn_implementation="eager").eval()
 
 
+def _tiny_tokenizer(chat_template: str) -> PreTrainedTokenizerFast:
+    """Write a 64-token byte-level BPE that keeps the fixture's token ids.
+
+    #6386 rejects a checkpoint whose tokenizer cannot encode text. The old
+    ``WordLevel`` vocabulary mapped every unknown word to ``<unk>``, but the
+    package Qwen2 tokenizer rebuilds it as a BPE without an unknown token and
+    then encodes prose to nothing. A byte-level BPE encodes text and still pins
+    the ids the tiny config uses: ``<pad>``/``<s>``/``</s>``/``<unk>`` are
+    0-3 and the four vision tokens are 60-63.
+    """
+
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+
+    alphabet = (
+        "etaoinshrdlucmfwypvbgkjqxz"
+        + "ETAOINSHRDLUCMFWYPVBGKJQXZ"
+        + " .,!?"
+    )[:56]
+    # An explicit vocab keeps the ids exact: training a BPE lets the trainer
+    # add the byte-level space token and merges past the requested size.
+    vocab = {"<pad>": 0, "<s>": 1, "</s>": 2, "<unk>": 3}
+    for index, char in enumerate(alphabet, start=4):
+        vocab["Ġ" if char == " " else char] = index
+    backend = Tokenizer(models.BPE(vocab=vocab, merges=[], unk_token=None))
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    backend.add_special_tokens(
+        ["<|image_pad|>", "<|video_pad|>", "<|vision_start|>", "<|vision_end|>"]
+    )
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        pad_token="<pad>",
+        bos_token="<s>",
+        eos_token="</s>",
+        unk_token="<unk>",
+        image_token="<|image_pad|>",
+        video_token="<|video_pad|>",
+        vision_start_token="<|vision_start|>",
+        vision_end_token="<|vision_end|>",
+    )
+    tokenizer.chat_template = chat_template
+    return tokenizer
+
+
 def save_fixture(path, text=False, hostile=False, legacy=False):
     torch.manual_seed(317)
     model = native_model(tiny_config(text, tied=legacy))
@@ -95,36 +138,8 @@ def save_fixture(path, text=False, hostile=False, legacy=False):
             key = key.replace("model.language_model.", "model.").replace("model.visual.", "visual.")
             payload[key] = tensor.detach().clone().contiguous()
         save_file(payload, path / "model.safetensors", metadata={"format": "pt"})
-    tokenizer = Tokenizer(
-        models.WordLevel(
-            {
-                "<pad>": 0,
-                "<s>": 1,
-                "</s>": 2,
-                "<unk>": 3,
-                **{f"t{i}": i for i in range(4, 60)},
-                "<|image_pad|>": 60,
-                "<|video_pad|>": 61,
-                "<|vision_start|>": 62,
-                "<|vision_end|>": 63,
-            },
-            unk_token="<unk>",
-        )
-    )
-    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=tokenizer,
-        pad_token="<pad>",
-        bos_token="<s>",
-        eos_token="</s>",
-        unk_token="<unk>",
-        image_token="<|image_pad|>",
-        video_token="<|video_pad|>",
-        vision_start_token="<|vision_start|>",
-        vision_end_token="<|vision_end|>",
-    )
     template = "{% for message in messages %}{% for content in message['content'] %}{% if content['type'] == 'image' %} <|vision_start|><|image_pad|><|vision_end|> {% else %}{{ content['text'] }}{% endif %}{% endfor %}{% endfor %} t9 t12 t6 t8"
-    tokenizer.chat_template = template
+    tokenizer = _tiny_tokenizer(template)
     tokenizer.save_pretrained(path)
     if not text:
         Qwen2VLProcessor(
