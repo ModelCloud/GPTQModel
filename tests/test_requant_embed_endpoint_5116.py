@@ -10,20 +10,42 @@ and the in-session forward failed on a device mismatch before any layer ran.
 
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeEmbed
+from gptqmodel.models._const import DEVICE
+from gptqmodel.models.base import rehome_quantized_kernel
+from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+from gptqmodel.nn_modules.qlinear._awq_decode import AwqDecodeRangeMixin
+from gptqmodel.nn_modules.qlinear.marlin_awq import AwqMarlinLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchQuantEmbeddings
-from gptqmodel.quantization import FORMAT
-from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+from gptqmodel.quantization import FORMAT, METHOD
+from gptqmodel.quantization.config import AWQConfig, QuantizeConfig
 from gptqmodel.utils.device import get_device
 
 
 IN_FEATURES = 64
 OUT_FEATURES = 128
 GROUP_SIZE = 32
+
+
+class _CudaOnlyAwqMarlin(AwqDecodeRangeMixin, AwqMarlinLinear):
+    """CPU stand-in for the ``AwqMarlinLinear`` a CUDA load selects.
+
+    The test retags an ``AwqTorchLinear`` module, so its buffers stay in the
+    AWQ GEMM checkpoint layout and no Marlin repack has run. The portable
+    forward lets the calibration replay execute on this CPU runner; the real
+    repacked runtime layout is covered by the refusal test below.
+    """
+
+    forward = AwqTorchLinear.forward
+    _dequantize_weight_for_inference = AwqTorchLinear._dequantize_weight_for_inference
+    _scales_for_compute = AwqTorchLinear._scales_for_compute
+    _bias_for_compute = AwqTorchLinear._bias_for_compute
 
 
 def _packed_embedding(*, force_row_decode: bool = False) -> TorchQuantEmbeddings:
@@ -128,6 +150,19 @@ def _quantized_checkpoint() -> str:
     return output
 
 
+def _awq_quantized_checkpoint() -> str:
+    source = _tiny_llama_dir()
+    output = str(Path(tempfile.mkdtemp(prefix="requant_embed_5116_awq_")) / "quantized")
+    model = GPTQModel.load(
+        source,
+        QuantizeConfig(bits=4, group_size=32, quant_method=METHOD.AWQ, format=FORMAT.GEMM),
+        device="cpu",
+    )
+    model.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
+    model.save(output)
+    return output
+
+
 def _requantize_input(model, *, device):
     _set_endpoint_dynamic(model)
     model.requantize(
@@ -174,6 +209,119 @@ def test_requantize_input_embedding_keeps_bf16_and_runs_in_session():
         reloaded_logits = reloaded.model(input_ids=ids).logits
     assert reloaded_logits.dtype == torch.bfloat16
     assert torch.isfinite(reloaded_logits).all()
+
+
+def test_requantize_output_rehomes_a_cuda_only_awq_kernel_before_replay():
+    """A CPU endpoint must not keep the accelerator kernel a load selected.
+
+    ``GPTQModel.load`` on an accelerator selects ``AwqMarlinLinear``; the
+    requantize loop then returns every packed layer to CPU, and the old
+    post-loop probe required the loaded kernel to run there. The model was
+    restored to its real placement only after that check, so the run failed
+    after the whole replay (#6197). Resolve and switch the kernel up front.
+
+    This CPU runner cannot execute the native Marlin kernel, so the loaded
+    ``AwqTorchLinear`` module is retagged to the Marlin class with its
+    checkpoint-layout buffers and the portable forward. The retagged class
+    still declares CUDA only, which is the condition that failed.
+    """
+
+    checkpoint = _awq_quantized_checkpoint()
+    model = GPTQModel.load(checkpoint, device="cpu", backend=BACKEND.AWQ_TORCH)
+    modules = [
+        module for module in model.model.modules() if isinstance(module, BaseQuantLinear)
+    ]
+    assert modules
+    assert all(type(module) is AwqTorchLinear for module in modules)
+    for module in modules:
+        module.__class__ = _CudaOnlyAwqMarlin
+    model.qlinear_kernel = _CudaOnlyAwqMarlin
+
+    model.requantize(
+        CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
+        embed_quant_mode=QuantizeEmbed.OUTPUT,
+    )
+
+    modules = [
+        module for module in model.model.modules() if isinstance(module, BaseQuantLinear)
+    ]
+    assert all(DEVICE.CPU in module.SUPPORTS_DEVICES for module in modules)
+    assert all(type(module) is AwqTorchLinear for module in modules)
+    with torch.inference_mode():
+        logits = model.model(input_ids=torch.tensor([[4, 5, 6, 7]])).logits
+    assert logits.shape == (1, 4, 128)
+    assert torch.isfinite(logits).all()
+
+
+def test_requantize_uses_the_recorded_placement_not_the_post_loop_probe(monkeypatch):
+    """The loop's post-quantize probe is not the model's final placement.
+
+    On the reporter's CUDA model the probe reported CPU after the replay even
+    though ``_rehome_requantized_endpoints`` restored CUDA. This CPU runner
+    cannot hold CUDA tensors, so the probe is made to report CUDA for a
+    CPU-resident model; the recorded placement must still win, otherwise the
+    layers are judged against a device the model never occupies (#6197).
+    """
+
+    checkpoint = _awq_quantized_checkpoint()
+    model = GPTQModel.load(checkpoint, device="cpu", backend=BACKEND.AWQ_TORCH_ATEN)
+    modules = [
+        module for module in model.model.modules() if isinstance(module, BaseQuantLinear)
+    ]
+    assert modules
+    assert all(DEVICE.CPU in module.SUPPORTS_DEVICES for module in modules)
+    assert all(DEVICE.CUDA not in module.SUPPORTS_DEVICES for module in modules)
+    for module in modules:
+        monkeypatch.setattr(module, "runtime_device", lambda: torch.device("cuda:0"))
+
+    model.requantize(
+        CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
+        embed_quant_mode=QuantizeEmbed.OUTPUT,
+    )
+
+    with torch.inference_mode():
+        logits = model.model(input_ids=torch.tensor([[4, 5, 6, 7]])).logits
+    assert logits.shape == (1, 4, 128)
+    assert torch.isfinite(logits).all()
+
+
+def test_rehome_refuses_a_marlin_runtime_layout_module():
+    """A repacked Marlin module must not be reinterpreted as Torch AWQ.
+
+    Marlin rewrites its packed buffers into a kernel-private layout. The
+    portable kernel reads the checkpoint layout, so switching a repacked
+    module would silently produce wrong numbers; requantize must reject it
+    instead of doing the replay first.
+    """
+
+    module = AwqTorchLinear(
+        bits=4,
+        group_size=GROUP_SIZE,
+        sym=True,
+        desc_act=False,
+        in_features=IN_FEATURES,
+        out_features=OUT_FEATURES,
+        bias=False,
+        pack_dtype=torch.int32,
+        register_buffers=True,
+    )
+    module.__class__ = _CudaOnlyAwqMarlin
+    # The flag Marlin's post_init sets after repacking the buffers.
+    module._marlin_repacked = True
+    tree = torch.nn.Module()
+    tree.proj = module
+    fake_model = SimpleNamespace(
+        model=tree,
+        quantize_config=AWQConfig(
+            bits=4, format="gemm", group_size=GROUP_SIZE, offload_to_disk=False
+        ),
+        qlinear_kernel=_CudaOnlyAwqMarlin,
+    )
+
+    with pytest.raises(RuntimeError, match="reload the saved checkpoint"):
+        rehome_quantized_kernel(fake_model, device=torch.device("cpu"))
+
+    assert type(module) is _CudaOnlyAwqMarlin
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="default checkpoint dispatch requires CUDA")

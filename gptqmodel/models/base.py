@@ -1226,6 +1226,24 @@ def _switch_quant_linear_class(module: BaseQuantLinear, target_cls) -> None:
         post_init()
 
 
+def _module_has_runtime_layout(module: BaseQuantLinear) -> bool:
+    """Whether ``module`` holds a kernel-private layout with no inverse.
+
+    Marlin, Machete, Swordfish, BitBLAS and ExLlamaV2 rewrite their packed
+    buffers into a layout only that kernel can read. Reinterpreting such a
+    module as its portable counterpart produces wrong numbers, so the switch
+    must stay limited to checkpoint-layout modules.
+    """
+
+    checker = getattr(module, "_is_runtime_layout", None)
+    if not callable(checker):
+        return False
+    try:
+        return bool(checker())
+    except Exception:  # pragma: no cover - defensive
+        return True
+
+
 def rehome_quantized_kernel(model, device=None) -> None:
     """Make the in-session quantized layers runnable on their final device.
 
@@ -1297,6 +1315,12 @@ def rehome_quantized_kernel(model, device=None) -> None:
 
     if target is not None:
         for module in unsupported:
+            # A kernel-private layout (Marlin repack, ...) cannot be
+            # reinterpreted as the portable kernel; only a checkpoint-layout
+            # module can be switched. A loaded runtime-layout module is left
+            # for the final check below, which raises the reload guidance.
+            if _module_has_runtime_layout(module):
+                continue
             # Only reinterpret kernels this run actually produced. A dynamic
             # per-module format may have selected a different class; leaving it
             # untouched lets the final check raise the actionable error below.
@@ -3582,7 +3606,10 @@ class BaseQModel(nn.Module):
         # kernel (AWQ GEMM, QQQ, GGUF Triton) would fail the first in-session
         # forward. Match the runtime kernel to the device the model now lives
         # on, or raise the reload-the-checkpoint guidance (issue #4381).
-        rehome_quantized_kernel(self)
+        # Requantize restores the loaded placement afterwards, so it resolves
+        # that final device up front instead of probing the loop's transient
+        # CPU placement (#6197).
+        rehome_quantized_kernel(self, device=getattr(self, "_requantize_final_device_override", None))
 
         if self.quantize_config.activation_mode in {"w4afp8", "w4a_nvfp4"}:
             from ..nn_modules.qlinear.w4a_floatx import W4AFP8Linear
@@ -3917,6 +3944,36 @@ class BaseQModel(nn.Module):
             placement[name] = self._module_payload_device(module)
         return placement
 
+    def _requantize_final_device(
+        self,
+        placement: Dict[str, torch.device],
+        endpoint_state: Dict[str, Tuple[Optional[torch.device], Optional[torch.dtype]]],
+    ) -> Optional[torch.device]:
+        """The device the loaded quantized layers occupy before requantize.
+
+        ``_requantize_embeddings`` restores this placement after the loop, so
+        it is the device the rehomed kernels must support. The loop's own
+        post-quantize state is CPU and must not be used to decide.
+        """
+
+        model = getattr(self, "model", None)
+        if model is not None:
+            for name, module in model.named_modules():
+                if not isinstance(module, BaseQuantLinear):
+                    continue
+                device = placement.get(name)
+                if device is None:
+                    device = self._module_payload_device(module)
+                if device is not None and device.type != "meta":
+                    return device
+        for device, _ in endpoint_state.values():
+            if device is not None and device.type != "meta":
+                return device
+        for device in placement.values():
+            if device is not None and device.type != "meta":
+                return device
+        return None
+
     def _rehome_requantized_endpoints(
         self,
         endpoint_state: Dict[str, Tuple],
@@ -4014,13 +4071,26 @@ class BaseQModel(nn.Module):
                     if output_module is not None:
                         endpoint_state[output_name] = self._embedding_endpoint_state(output_module)
 
-        result = self.quantize(
-            calibration=calibration,
-            tokenizer=tokenizer,
-            backend=backend,
-            adapter=adapter,
-            embed_quant_config=embed_quant_config,
-        )
+        # The quantize loop returns every processed layer to CPU. For a loaded
+        # checkpoint that is only transient: `_rehome_requantized_endpoints`
+        # restores the placement recorded above. Resolve the kernels for that
+        # final device before the replay, so a CUDA-loaded AWQ kernel is not
+        # judged against the loop's CPU state and a CPU endpoint gets a kernel
+        # that can actually run there (#6197).
+        final_device = self._requantize_final_device(placement, endpoint_state)
+        self._requantize_final_device_override = final_device
+        try:
+            if final_device is not None:
+                rehome_quantized_kernel(self, device=final_device)
+            result = self.quantize(
+                calibration=calibration,
+                tokenizer=tokenizer,
+                backend=backend,
+                adapter=adapter,
+                embed_quant_config=embed_quant_config,
+            )
+        finally:
+            self._requantize_final_device_override = None
 
         self._rehome_requantized_endpoints(endpoint_state, placement)
 
