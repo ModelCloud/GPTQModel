@@ -44,6 +44,7 @@ from ..forward_dtype_lock import (  # noqa: F401 - re-exported
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import decode_dtype_for_scales
 from ._fused_train_state import QZEROS_FORMAT_BUFFER, _materialize_snapshot_entry
+from ._g_idx import canonical_g_idx
 from ._runtime_cache import tensor_cache_key
 
 
@@ -2022,7 +2023,7 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
         )
         self.register_buffer(
             "g_idx",
-            t.tensor([i // self.group_size for i in range(in_features)], dtype=t.int32),
+            canonical_g_idx(in_features, self.group_size),
         )
         if bias:
             self.register_buffer("bias", t.zeros(out_features, dtype=bias_dtype or t.float16))
