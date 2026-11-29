@@ -12,6 +12,7 @@ number and, where a model can be built, the bytes transformers allocates.
 """
 
 from collections.abc import Sequence
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -40,15 +41,33 @@ def _estimate(config):
     return estimate
 
 
+def _allocated_cache_layers(past_key_values):
+    """Cache layers that actually hold K/V storage.
+
+    Transformers 5.22 drops KV-shared layers from the cache entirely, while 5.23
+    keeps one cache layer per decoder layer and leaves the shared ones
+    uninitialized (``keys is None``). Some cache classes instead start with
+    zero-element tensors. Count only layers with a non-empty key/value pair so
+    the measurement is version-agnostic.
+    """
+
+    return [
+        layer
+        for layer in past_key_values.layers
+        if layer.keys is not None
+        and layer.values is not None
+        and layer.keys.numel() > 0
+        and layer.values.numel() > 0
+    ]
+
+
 def _measured(config, model_cls, tokens):
     """Bytes and cache-layer count transformers actually allocates."""
 
     model = model_cls(config).eval().to(torch.bfloat16)
     with torch.no_grad():
         output = model(torch.randint(3, config.vocab_size, (1, tokens)), use_cache=True)
-    # Transformers 5.23 may build a cache layer for every decoder layer and
-    # leave a KV-shared layer's tensors unallocated; count what was allocated.
-    layers = [layer for layer in output.past_key_values.layers if layer.keys is not None]
+    layers = _allocated_cache_layers(output.past_key_values)
     measured = sum(
         tensor.numel() * tensor.element_size()
         for layer in layers
@@ -296,6 +315,34 @@ def test_gemma3n_measured_cache_skips_the_shared_tail():
     estimate = _assert_matches_transformers(config, Gemma3nForCausalLM, 8)
     assert estimate.shared_layers == 5
     assert estimate.growing_layers == 5
+
+
+def test_measured_cache_skips_unallocated_layers():
+    """Both KV-shared cache shapes count only real K/V storage."""
+
+    keys = torch.zeros(1, 1, 2, 4, dtype=torch.bfloat16)
+    values = torch.zeros(1, 1, 2, 4, dtype=torch.bfloat16)
+    empty = torch.tensor([], dtype=torch.bfloat16)
+
+    # 5.23 keeps a cache layer per decoder layer and leaves shared ones unset.
+    cache_523 = SimpleNamespace(
+        layers=[
+            SimpleNamespace(keys=keys, values=values),
+            SimpleNamespace(keys=None, values=None),
+        ]
+    )
+    # 5.22-style DynamicLayer placeholders are zero-element tensors.
+    cache_522 = SimpleNamespace(
+        layers=[
+            SimpleNamespace(keys=keys, values=values),
+            SimpleNamespace(keys=empty, values=empty),
+        ]
+    )
+
+    for cache in (cache_523, cache_522):
+        layers = _allocated_cache_layers(cache)
+        assert len(layers) == 1
+        assert layers[0].keys is keys
 
 
 def test_gemma4_e2b_combines_per_layer_shapes_and_kv_sharing():
