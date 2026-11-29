@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from typing import Iterable, List, Optional, Set, Tuple
 
 import torch
-from accelerate.hooks import remove_hook_from_module, remove_hook_from_submodules
+from accelerate.hooks import add_hook_to_module, remove_hook_from_module, remove_hook_from_submodules
 from accelerate.utils import align_module_device, has_offloaded_params
 from torch import nn
 
@@ -323,6 +323,53 @@ def _owns_offload_hook(module: nn.Module) -> bool:
         elif getattr(hook, "offload", False):
             return True
     return False
+
+
+_PREEXISTING_HOOKS_ATTR = "_gptqmodel_preexisting_hooks"
+
+
+def _snapshot_preexisting_hooks(unit: nn.Module) -> None:
+    """Remember resident hooks before ``unit`` is disk-offloaded.
+
+    A multi-device dispatch map installs ``AlignDevicesHook``s that move each
+    module's inputs to its execution device. ``undo_offload_to_disk`` removes
+    every hook on the module tree, so without this snapshot it also strips the
+    loader's dispatch hooks and the restored model mixes devices (issue
+    #6156). Only non-offload hooks are kept: the temporary disk-offload hooks
+    are installed by this module and must still be removed.
+    """
+
+    snapshot = {}
+    for sub in unit.modules():
+        hook = sub.__dict__.get("_hf_hook")
+        if hook is None or _owns_offload_hook(sub):
+            continue
+        snapshot[sub] = hook
+    if snapshot:
+        unit.__dict__[_PREEXISTING_HOOKS_ATTR] = snapshot
+
+
+def _take_preexisting_hooks(unit: nn.Module) -> dict:
+    """Pop the snapshots stored on ``unit`` and its descendants."""
+
+    snapshot = {}
+    for sub in unit.modules():
+        hooks = sub.__dict__.pop(_PREEXISTING_HOOKS_ATTR, None)
+        if hooks:
+            snapshot.update(hooks)
+    return snapshot
+
+
+def _restore_preexisting_hooks(unit: nn.Module, snapshot: dict) -> None:
+    """Reattach loader hooks removed by the disk-offload cleanup."""
+
+    if not snapshot:
+        return
+    live = {id(sub) for sub in unit.modules()}
+    for sub, hook in snapshot.items():
+        if id(sub) not in live or sub.__dict__.get("_hf_hook", None) is not None:
+            continue
+        add_hook_to_module(sub, hook, append=True)
 
 
 def has_disk_offloaded_modules(model: nn.Module) -> bool:
@@ -1495,6 +1542,10 @@ def _offload_disk_locked(
     if os.path.isdir(old_dir):
         shutil.rmtree(old_dir)
 
+    # The loader's dispatch hooks live on the same modules as the temporary
+    # disk-offload hooks. Snapshot them before `disk_offload` wraps/removes
+    # them, so `undo_offload_to_disk` can put them back (issue #6156).
+    _snapshot_preexisting_hooks(module)
     _ = disk_offload(
         module,
         offload_dir=module_offload_dir,
@@ -1579,6 +1630,7 @@ def attach_disk_offload_hook(
             "Offload: materialized non-persistent buffers for resumed module: %s",
             ", ".join(materialized),
         )
+    _snapshot_preexisting_hooks(module)
     disk_offload(
         module,
         offload_dir=offload_dir,
@@ -1740,7 +1792,9 @@ def undo_offload_to_disk(
 
     What it does:
       1) Materializes all offloaded parameters (and optionally buffers) back into regular tensors on `device`.
-      2) Detaches all Accelerate hooks on `module` and its submodules (restoring original `forward`).
+      2) Detaches the Accelerate disk-offload hooks on `module` and its submodules
+         (restoring original `forward`), then reattaches any loader-installed
+         hooks that were present before the module was offloaded.
       3) Optionally deletes discovered offload folders on disk.
 
     Args:
@@ -1756,6 +1810,11 @@ def undo_offload_to_disk(
     #with _lock:
     # Track candidate offload dirs if user asks to delete them later.
     offload_dirs: Set[str] = set()
+    # Hooks the loader installed before this module was offloaded are not ours
+    # to remove. `disk_offload` wraps them into a SequentialHook together with
+    # its temporary offload hook, so removing the whole hook would strip the
+    # dispatch placement as well (issue #6156).
+    preexisting_hooks = _take_preexisting_hooks(module)
     # Accelerate's detach_hook reloads offloaded leaves from weights_map onto
     # their original device and dtype, even after we materialize them below.
     # Remember meta leaves so we can honor the caller's requested target after
@@ -1766,6 +1825,13 @@ def undo_offload_to_disk(
         for name, tensor, is_param in _iter_leaf_tensors(sub, include_buffers=include_buffers)
         if tensor.is_meta
     ]
+    has_offload_hook = any(_owns_offload_hook(sub) for sub in module.modules())
+    if not offloaded_leaves and not has_offload_hook:
+        # This module was not offloaded by `offload_to_disk` (for example a
+        # small norm or a tensor-less rotary embedding skipped by the size
+        # cutoff). Leave its loader hooks attached; there is nothing to undo.
+        _restore_preexisting_hooks(module, preexisting_hooks)
+        return module
 
     # 1) Materialize all offloaded leaves as real tensors on the target device/dtype.
     with torch.inference_mode():
@@ -1830,6 +1896,8 @@ def undo_offload_to_disk(
                 # when the config declares untied embeddings, and re-applies the
                 # resolved pairs otherwise (#4799).
                 retie_tied_weights(module)  # makes a tied lm_head point to embed_tokens.weight again
+
+            _restore_preexisting_hooks(module, preexisting_hooks)
 
         # 4) Optionally delete offload folders.
         if delete_offload_folders:
