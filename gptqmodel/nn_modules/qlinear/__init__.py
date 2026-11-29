@@ -537,6 +537,65 @@ def qzeros_word_for_dtype(word: int, dtype: t.dtype) -> int:
     return word
 
 
+def qzeros_bytes_already_v2_under_a_v1_label(module) -> Optional[int]:
+    """Return the observed word when a v1 label contradicts v2 ``qzeros`` bytes.
+
+    ``checkpoint_format`` / the ``qzeros_format`` marker is a *trusted* label:
+    nothing compares it with the tensors it describes. A checkpoint that
+    declares the v1 convention (``zero_point - 1``) while its ``qzeros``
+    already hold the v2/logical words is therefore converted a second time on
+    load, so every zero point lands one step high. The shift is small enough
+    to read as ordinary quantization error, which is why it goes unnoticed.
+
+    The evidence is unambiguous only when all of these hold:
+
+    * the module is symmetric, so the only correct uniform zero point is the
+      midpoint ``1 << (bits - 1)``;
+    * the width is a continuous 2/4/8-bit layout -- the only ones where a
+      single packed word covers ``pack_dtype_bits // bits`` lanes;
+    * ``qzeros`` is a packed integer buffer; a float buffer holds a kernel's
+      private affine offsets, never checkpoint words;
+    * the whole tensor is one uniform word, and that word is exactly the v2
+      midpoint. A uniform *v1* word is the correct input to the conversion,
+      and a uniform non-midpoint word is the corrupt-artifact case
+      ``_normalize_sym_qzeros_to_midpoint`` already repairs.
+
+    Returns the observed word masked to 32 bits, or ``None`` when the label
+    cannot be shown to be wrong.
+    """
+
+    if not getattr(module, "sym", False):
+        return None
+    bits = getattr(module, "bits", None)
+    if bits not in (2, 4, 8):
+        return None
+    # Planar (``gptq_p``) words are logical for every kernel and are spread
+    # across bit planes, so there is no single midpoint word to compare with.
+    if getattr(module, "format", None) == FORMAT.GPTQ_P:
+        return None
+    qzeros = getattr(module, "qzeros", None)
+    if not isinstance(qzeros, t.Tensor) or qzeros.numel() == 0:
+        return None
+    if qzeros.device.type == "meta":
+        return None
+    if qzeros.dtype.is_floating_point or qzeros.dtype.is_complex or qzeros.dtype == t.bool:
+        return None
+    pack_dtype_bits = getattr(module, "pack_dtype_bits", None)
+    if not isinstance(pack_dtype_bits, int) or pack_dtype_bits <= 0:
+        return None
+    try:
+        expected = qzeros_symmetric_word(bits, pack_dtype_bits, stored=False) & 0xFFFFFFFF
+    except ValueError:
+        return None
+    masked = qzeros.detach().reshape(-1).to(t.int64) & 0xFFFFFFFF
+    # A data-dependent table has more than one distinct word, so only a
+    # uniform tensor carries a verdict about the *label*.
+    if int(masked.min()) != int(masked.max()):
+        return None
+    observed = int(masked[0])
+    return observed if observed == expected else None
+
+
 class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     # CPU int4pack kernels rewrite checkpoint buffers into their runtime layout
     # on the first forward. Serialize that cold check-and-transform so a
@@ -2543,7 +2602,9 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
         elif isinstance(qzeros, t.Tensor):
             self.qzeros = qzeros.clone()
 
-    def _restore_qzeros_format(self, incoming_format: int, *, assign: bool = False) -> None:
+    def _restore_qzeros_format(
+        self, incoming_format: int, *, assign: bool = False, module_name: Optional[str] = None,
+    ) -> None:
         """Convert the copied qzeros words to this kernel's runtime layout."""
 
         logical_layout = getattr(self, "REQUIRES_FORMAT_V2", False) or (
@@ -2561,7 +2622,10 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
                 from ...utils.model import convert_gptq_v1_to_v2_format_module
 
                 convert_gptq_v1_to_v2_format_module(
-                    self, bits=self.bits, pack_dtype=self.pack_dtype,
+                    self,
+                    bits=self.bits,
+                    pack_dtype=self.pack_dtype,
+                    module_name=module_name,
                 )
             else:
                 self._qzeros_format = 1
@@ -2629,7 +2693,9 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
                     layout_code != self._load_target_qzeros_format()
                     or not getattr(self, "_qzeros_format_established", False)
                 ):
-                    self._restore_qzeros_format(layout_code, assign=assign)
+                    self._restore_qzeros_format(
+                        layout_code, assign=assign, module_name=prefix.rstrip("."),
+                    )
             elif layout_code == 0:
                 # A runtime-layout payload; the receiver is in the same layout
                 # or ``PackedGroupedQuantLinear`` already refused it above.
@@ -2637,7 +2703,9 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
             elif not incoming_qzeros_is_live:
                 incoming_format = self._incoming_qzeros_format(local_metadata)
                 if incoming_format is not None:
-                    self._restore_qzeros_format(incoming_format, assign=assign)
+                    self._restore_qzeros_format(
+                        incoming_format, assign=assign, module_name=prefix.rstrip("."),
+                    )
         # Derived packed layouts depend on both the loaded words and the
         # checkpoint format. Invalidate only after the format has been restored.
         self._clear_runtime_weight_cache()

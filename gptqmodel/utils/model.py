@@ -54,6 +54,7 @@ from ..nn_modules.qlinear import (
     GPTQQuantLinear,
     checkpoint_qzeros_layout,
     legacy_qzeros_columns,
+    qzeros_bytes_already_v2_under_a_v1_label,
     qzeros_standard_shape,
     qzeros_symmetric_word,
     qzeros_word_for_dtype,
@@ -1227,8 +1228,26 @@ def convert_gptq_v1_to_v2_format_module(
     pack_dtype: torch.dtype,
     *,
     legacy_int3_producer: Optional[str] = None,
+    module_name: Optional[str] = None,
 ) -> nn.Module:
     assert isinstance(module, BaseQuantLinear)
+
+    # ``checkpoint_format`` is a trusted label and nothing compares it with the
+    # tensors it describes. A publisher that rewrote ``qzeros`` to the v2 words
+    # without updating the sidecar produces a file whose label promises
+    # ``zero_point - 1`` while the tensor already holds ``zero_point``.
+    # Converting it adds one to every zero point, which is small enough to read
+    # as ordinary quantization error. Keep the words, record the observation,
+    # and let ``_warn_about_qzeros_format_labels`` report the mislabel once for
+    # the whole model.
+    if legacy_int3_producer is None:
+        already_v2 = qzeros_bytes_already_v2_under_a_v1_label(module)
+        if already_v2 is not None:
+            module._qzeros_v2_word_under_v1_label = already_v2
+            if module_name:
+                module._qzeros_v2_label_module_name = module_name
+            module.qzero_format(format=2)
+            return module
 
     log.info.once("Format: Converting GPTQ v1 to v2")
 
@@ -1333,7 +1352,7 @@ def convert_gptq_v1_to_v2_format(
     # correction (#6375).
     cfg._legacy_int3_qzero_producer = legacy_int3_producer
 
-    for _, submodule in model.named_modules():
+    for name, submodule in model.named_modules():
         # v1 checkpoint format used to do `qzeros = qzeros -= 1` before serialization, thus the
         # additions here do not overflow.
         # v1 checkpoint format with sym=False saved via convert_gptq_v2_to_v1_format() will
@@ -1344,9 +1363,12 @@ def convert_gptq_v1_to_v2_format(
                 bits=getattr(submodule, "bits", cfg.bits),
                 pack_dtype=getattr(submodule, "pack_dtype", cfg.pack_dtype),
                 legacy_int3_producer=legacy_int3_producer,
+                module_name=name,
             )
 
         #log.info(f"Format: Conversion complete: {time.time() - t}s")
+
+    _warn_about_qzeros_format_labels(model)
 
     return model
 
@@ -3282,7 +3304,43 @@ def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeCon
 
     torch_empty_cache()
 
+    _warn_about_qzeros_format_labels(model)
+
     return model
+
+
+def _warn_about_qzeros_format_labels(model) -> None:
+    """Report modules whose declared ``checkpoint_format`` contradicts their words.
+
+    ``convert_gptq_v1_to_v2_format_module`` keeps a v2 word that a v1 label
+    would otherwise convert a second time, and records the observation on each
+    module. One warning for the whole model keeps a 196-layer checkpoint from
+    emitting 196 near-identical copies of it.
+    """
+
+    offenders = []
+    observed = None
+    for name, module in model.named_modules():
+        word = getattr(module, "_qzeros_v2_word_under_v1_label", None)
+        if word is None:
+            continue
+        offenders.append(getattr(module, "_qzeros_v2_label_module_name", None) or name)
+        observed = word
+    if not offenders:
+        return
+
+    preview = ", ".join(offenders[:3])
+    if len(offenders) > 3:
+        preview += f", ... ({len(offenders)} modules)"
+    log.warn.once(
+        "Format: this checkpoint declares the v1 `qzeros` convention "
+        f"(`checkpoint_format: gptq`) but stores v2/logical words "
+        f"(`0x{observed:08X}`, the symmetric midpoint). Applying the v1->v2 "
+        "correction would add one to every zero point, so the words were kept "
+        "and the layout recorded as v2. The checkpoint metadata is wrong: set "
+        "`quantize_config.json: checkpoint_format` to `gptq_v2` at the source. "
+        f"Affected: {preview}."
+    )
 
 
 def get_checkpoints(model_id_or_path: str, extensions: List[str], possible_model_basenames: List[str], **cached_file_kwargs):
