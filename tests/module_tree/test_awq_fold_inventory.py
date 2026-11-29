@@ -150,21 +150,14 @@ AWQ_FOLD_DIFFERENCES: dict[tuple[str, str], str] = {
         "canonical-unsafe: linear_attn.v_proj -> o_proj across o_norm (6e-5 output change on a tiny model) "
         "needs `nosrc`; override:olmo_hybrid.py awq_post_norm_modules; tracker loses the linear_attn input fold"
     ),
-    # Current outcomes that are wrong (to be filed; not fixed here).
-    ("dots3_note", "default"): (
-        "bug: sliding_attention layers raise `_AWQScaleGroupError: source self_attn.kv_a_proj_with_mqa has "
-        "multiple scaling groups`; _validate_scale_group_conflicts runs before the width drop"
-    ),
+    # Fixed planner outcomes that still differ from the derivation.
     ("mimo_v2", "default"): (
-        "bug: self_attn.attention_sink_bias ends the q/k/v block, so the stale fallback folds input_layernorm "
-        "into self_attn.o_proj too (19% logits change on a tiny MHA model)"
-    ),
-    ("diffusion_gemma", "parity"): (
-        "bug: on k_eq_v layers (no v_proj) the stale fallback folds input_layernorm into self_attn.o_proj"
+        "tracker-gap: the `attention_sink_bias:!` leaf ends the q/k/v block, so since #6449 o_proj has no source "
+        "(fail-closed) and v_proj -> o_proj is not emitted; canonical folds v -> o"
     ),
     ("glm5_next", "default"): (
-        "bug: the dense `:!` shared experts read the MoE input but are not compensated consumers (2.3% logits "
-        "change on a tiny model); also " + _TRACKER_VO + "; linear-attention layers need `v_proj:nosrc` first"
+        _TRACKER_VO + "; linear-attention layers need `v_proj:nosrc` first (the dense `:!` shared experts are "
+        "compensated consumers since #6451)"
     ),
 }
 
