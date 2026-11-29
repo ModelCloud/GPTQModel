@@ -779,6 +779,62 @@ def test_compiled_parent_uses_original_path():
         torch._dynamo.reset()
 
 
+def test_fuse_then_optimize_keeps_dynamo_resume_helpers(monkeypatch):
+    """``fuse()`` then ``optimize()`` must not share a traced parent frame (#6196).
+
+    Each fused parent gets its own globals namespace, but the template code
+    object is cached per parent class. Dynamo caches transformed bytecode per
+    code object and, on a graph break, writes its resume helpers into the
+    globals of the frame it traced first; layers 1..N then hit layer 0's
+    cached resume functions with a namespace that lacks them. Marlin's CUDA
+    forward is the real graph break; the Torch CPU kernel traces cleanly, so
+    inject the same break to exercise the shared template without a GPU.
+    """
+    execute = fusion._FusionGroup.execute
+
+    def breaking_execute(group, x):
+        torch._dynamo.graph_break()
+        return execute(group, x)
+
+    monkeypatch.setattr(fusion._FusionGroup, "execute", breaking_execute)
+    model, _ = _wrapper("gptq")
+    ids = torch.tensor([[1, 2, 3, 4]])
+    with torch.inference_mode():
+        expected = model.model(ids).logits
+    plan = model.fuse()
+    assert plan.groups
+    model.optimize(backend="eager")
+    try:
+        with torch.inference_mode():
+            generated = model.generate(input_ids=ids, max_new_tokens=2, do_sample=False)
+            actual = model.model(ids).logits
+    finally:
+        torch._dynamo.reset()
+    assert generated.shape[0] == 1 and generated.shape[1] >= ids.shape[1]
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+def test_marlin_fuse_then_optimize_generate():
+    """The reported Marlin checkpoint path generates after fuse()+optimize() (#6196)."""
+    if not torch.cuda.is_available() or torch.version.hip:
+        pytest.skip("Native Marlin fusion requires NVIDIA CUDA hardware")
+    model, _ = _wrapper("gptq", torch.float16, "cuda:0", native=True)
+    ids = torch.tensor([[1, 2, 3, 4]], device="cuda:0")
+    with torch.inference_mode():
+        expected = model.model(ids).logits
+    plan = model.fuse()
+    assert plan.groups
+    model.optimize(backend="eager")
+    try:
+        with torch.inference_mode():
+            generated = model.generate(input_ids=ids, max_new_tokens=4, do_sample=False)
+            actual = model.model(ids).logits
+    finally:
+        torch._dynamo.reset()
+    assert generated.shape[0] == 1 and generated.shape[1] >= ids.shape[1]
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
 @pytest.mark.parametrize("previously_fused", [False, True])
 def test_native_construction_failure_rolls_back_installed_groups(monkeypatch, previously_fused):
     model, _ = _wrapper(automatic=previously_fused)

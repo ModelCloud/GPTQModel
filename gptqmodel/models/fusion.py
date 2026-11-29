@@ -790,7 +790,14 @@ class _FusionGroup:
         namespace = original.__globals__.copy()
         namespace.update(__gptq_execute=self.execute, __gptq_fallback=self._fallback,
                          __gptq_group_state=vars(self), __gptq_native_forward=self.native_forward)
-        direct = FunctionType(code, namespace, original.__name__, original.__defaults__)
+        # Dynamo caches transformed bytecode per code object and, on a graph
+        # break, writes its resume helpers into the frame's globals. Every
+        # group has its own namespace, so a shared template code object would
+        # reuse layer 0's resume functions with layers 1..N's globals and raise
+        # `NameError: name '__resume_at_...' is not defined` (#6196). Give each
+        # installed group its own code object so the cache and its helpers stay
+        # with the globals they were traced against.
+        direct = FunctionType(code.replace(), namespace, original.__name__, original.__defaults__)
         direct.__kwdefaults__ = original.__kwdefaults__
         direct.__annotations__ = original.__annotations__.copy()
         direct.__doc__ = original.__doc__
