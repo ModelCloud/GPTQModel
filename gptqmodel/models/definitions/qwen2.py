@@ -16,6 +16,10 @@ class Qwen2QModel(LlamaQModel):
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
     )
 
+    # Hardware-target formats this model type can prove on CPU; see
+    # `gptqmodel.quantization.solver_format`.
+    solver_format_support = frozenset({("gptq", "mxfp4", "cpu")})
+
     # Qwen2 keeps the Llama decoder layout (an `x * w` RMSNorm and a
     # post-attention norm that feeds the MLP), so model-wide rotation is
     # exact. The declaration is per model type and is never inherited; see
