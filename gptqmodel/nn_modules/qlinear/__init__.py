@@ -459,6 +459,83 @@ def checkpoint_qzeros_layout(format_code) -> int | None:
     return None
 
 
+def legacy_qzeros_columns(out_features: int, bits: int) -> int:
+    """Packed ``qzeros`` width written before PR #2983.
+
+    The legacy writer sized ``qzeros`` as ``out_features // 32 * bits``: whole
+    32-bit words only, rounding down to the last complete word. PR #2983
+    changed the width to ``ceil(out_features * bits / 32)``, which adds the
+    partial tail word(s) whenever ``out_features % 32 != 0``. The two widths
+    are identical for every projection whose width is 32-aligned.
+    """
+
+    return out_features // 32 * bits
+
+
+def qzeros_standard_shape(
+    in_features: int,
+    out_features: int,
+    group_size: int,
+    bits: int,
+    pack_dtype_bits: int,
+) -> tuple[int, int]:
+    """Shape of the packed ``qzeros`` buffer in the current GPTQ layout.
+
+    Kernels with a private runtime layout (the int4pack affine offsets of
+    ``TorchAtenLinear``/``TorchFusedLinear``, for example) rebind ``qzeros`` to
+    that layout, so the packed width only describes a module that still holds
+    checkpoint words.
+    """
+
+    return (
+        math.ceil(in_features / group_size),
+        math.ceil(out_features * bits / pack_dtype_bits),
+    )
+
+
+def qzeros_symmetric_word(bits: int, pack_dtype_bits: int, *, stored: bool) -> int:
+    """Packed word holding the symmetric zero point in every lane.
+
+    ``stored=True`` is the v1 checkpoint convention (``zero_point - 1``);
+    ``stored=False`` is the v2/logical convention. Only the continuous
+    2/4/8-bit layouts have one word per ``pack_dtype_bits // bits`` lanes, so
+    other widths have no single constant word to pad with.
+    """
+
+    if bits not in (2, 4, 8):
+        raise ValueError(
+            f"legacy GPTQ qzeros padding is only defined for 2/4/8-bit continuous packing, got bits={bits}"
+        )
+    if pack_dtype_bits % bits != 0:
+        raise ValueError(
+            f"legacy GPTQ qzeros padding needs a pack word divisible by bits, got "
+            f"pack_dtype_bits={pack_dtype_bits}, bits={bits}"
+        )
+    pack_factor = pack_dtype_bits // bits
+    zero = 1 << (bits - 1)
+    if stored:
+        zero -= 1
+    maxq = (1 << bits) - 1
+    return sum(((zero & maxq) << (bits * lane)) for lane in range(pack_factor))
+
+
+def qzeros_word_for_dtype(word: int, dtype: t.dtype) -> int:
+    """Return ``word`` as the signed value ``torch.full`` accepts for ``dtype``."""
+
+    width = {
+        t.int8: 8,
+        t.int16: 16,
+        t.int32: 32,
+        t.int64: 64,
+    }.get(dtype)
+    if width is None:
+        return word
+    word &= (1 << width) - 1
+    if word >= (1 << (width - 1)):
+        word -= 1 << width
+    return word
+
+
 class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     # CPU int4pack kernels rewrite checkpoint buffers into their runtime layout
     # on the first forward. Serialize that cold check-and-transform so a
@@ -1494,6 +1571,15 @@ class PackedGroupedQuantLinear(GroupedQuantLinear):
             persistent=True,
         )
 
+    def _prepare_legacy_qzeros_state_dict(self, state_dict, prefix, local_metadata):
+        """Translate a legacy checkpoint ``qzeros`` tensor before the copy.
+
+        GPTQ kernels override this; other packed formats (AWQ) have no legacy
+        GPTQ floor-width layout to translate.
+        """
+
+        return None
+
     def _emitted_layout_code(self) -> int:
         """Value written to the ``qzeros_format`` buffer for this state dict.
 
@@ -1686,7 +1772,18 @@ class PackedGroupedQuantLinear(GroupedQuantLinear):
     def _load_from_state_dict_locked(self, *args, **kwargs):
         state_dict = args[0] if args else kwargs.get("state_dict")
         prefix = args[1] if len(args) > 1 else kwargs.get("prefix", "")
+        local_metadata = args[2] if len(args) > 2 else kwargs.get("local_metadata", {})
         missing_keys = args[4] if len(args) > 4 else kwargs.get("missing_keys")
+
+        translated = self._prepare_legacy_qzeros_state_dict(
+            state_dict, prefix, local_metadata,
+        )
+        if translated is not None:
+            state_dict = translated
+            if args:
+                args = (state_dict, *args[1:])
+            else:
+                kwargs["state_dict"] = state_dict
 
         if state_dict is not None:
             marker = state_dict.get(prefix + QZEROS_FORMAT_BUFFER)
@@ -1843,6 +1940,14 @@ class WeightOnlyQuantLinear(BaseQuantLinear):
 
 
 class GPTQQuantLinear(PackedGroupedQuantLinear):
+    # The HF bridge may not know the checkpoint's ``qzeros`` width before the
+    # model is constructed. These markers let ``hf_select_quant_linear`` choose
+    # a legacy-aware subclass; GPT-QModel's own loader uses the checkpoint
+    # shapes directly instead.
+    _HF_LEGACY_QZEROS = False
+    _HF_CHECKPOINT_SYM = None
+    _HF_DEFER_SYM_QZEROS = False
+
     def __init__(self,
                  bits: int,
                  group_size: int,
@@ -1901,6 +2006,19 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
                     raise NotImplementedError(
                         f"planar {self.bits}-bit requires `{dim_name}` divisible by 32, got {dim_name}={dim}."
                     )
+
+        if (
+            getattr(self, "_HF_LEGACY_QZEROS", False)
+            and not bool(getattr(self, "_HF_CHECKPOINT_SYM", True))
+            and self.out_features % 32 != 0
+        ):
+            raise ValueError(
+                f"{self.__class__.__name__}: the checkpoint uses the legacy pre-#2983 GPTQ "
+                f"qzeros layout (out_features={self.out_features} is not 32-aligned). "
+                "Asymmetric (sym=False) checkpoints never stored the truncated tail zero "
+                "points, so they cannot be recovered. Re-quantize with a current GPT-QModel "
+                "release, or load a sym=True checkpoint."
+            )
 
         # GPTQ v1/v2 conversions only apply to GPTQ-style qzero storage.
         self._qzeros_format = 1
@@ -2016,6 +2134,95 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
             self.register_buffer("bias", t.zeros(out_features, dtype=bias_dtype or t.float16))
         else:
             self.bias = None
+
+    def _prepare_legacy_qzeros_state_dict(self, state_dict, prefix, local_metadata):
+        """Translate a pre-#2983 floor-width ``qzeros`` to the current layout.
+
+        The legacy writer stored ``out_features // 32 * bits`` words, dropping
+        the final partial 32-bit group whenever ``out_features % 32 != 0``.
+        For symmetric GPTQ that tail is constant (``0x77777777`` in v1,
+        ``0x88888888`` in v2 for 4-bit), so the missing words are restored
+        exactly. Asymmetric checkpoints never wrote that tail, so they are
+        rejected with an explicit error instead of a shape mismatch.
+        """
+
+        if state_dict is None:
+            return None
+        key = prefix + "qzeros"
+        incoming = state_dict.get(key)
+        live = getattr(self, "qzeros", None)
+        if (
+            not isinstance(incoming, t.Tensor)
+            or incoming.dim() != 2
+            or not isinstance(live, t.Tensor)
+            or live.dim() != 2
+        ):
+            return None
+        expected_shape = tuple(live.shape)
+        if tuple(incoming.shape) == expected_shape:
+            return None
+        if expected_shape != qzeros_standard_shape(
+            self.in_features,
+            self.out_features,
+            self.group_size,
+            self.bits,
+            self.pack_dtype_bits,
+        ):
+            # The live buffer is a kernel-private runtime layout (for example
+            # the int4pack affine offsets), not the packed checkpoint words.
+            # That kernel's own load path converts the incoming tensor, so the
+            # legacy packed-width translation does not apply.
+            return None
+
+        legacy_cols = legacy_qzeros_columns(self.out_features, self.bits)
+        if legacy_cols == expected_shape[1]:
+            # The projection is 32-aligned; the legacy and current widths agree.
+            return None
+        if tuple(incoming.shape) != (expected_shape[0], legacy_cols):
+            # Not the legacy layout. Let the normal strict load report it.
+            return None
+
+        if not getattr(self, "sym", False):
+            raise ValueError(
+                f"{self.__class__.__name__}: checkpoint uses the legacy pre-#2983 GPTQ "
+                f"qzeros layout (shape {tuple(incoming.shape)} instead of {expected_shape}). "
+                "Asymmetric (sym=False) checkpoints never stored the truncated tail zero "
+                "points, so the missing words cannot be recovered. Re-quantize with a "
+                "current GPT-QModel release, or load a sym=True checkpoint."
+            )
+        if self.bits not in (2, 4, 8) or getattr(self, "planar", False):
+            raise ValueError(
+                f"{self.__class__.__name__}: checkpoint uses the legacy pre-#2983 GPTQ "
+                f"qzeros layout (shape {tuple(incoming.shape)} instead of {expected_shape}), "
+                f"which cannot be padded for bits={self.bits}, planar={getattr(self, 'planar', False)}. "
+                "Re-quantize with a current GPT-QModel release."
+            )
+
+        incoming_format = self._incoming_qzeros_format(local_metadata)
+        if incoming_format not in (1, 2):
+            incoming_format = 1
+        word = qzeros_symmetric_word(
+            self.bits, self.pack_dtype_bits, stored=incoming_format == 1,
+        )
+        signed_word = qzeros_word_for_dtype(word, incoming.dtype)
+        if incoming.numel() and not bool((incoming == signed_word).all()):
+            raise ValueError(
+                f"{self.__class__.__name__}: checkpoint uses the legacy pre-#2983 GPTQ "
+                f"qzeros layout (shape {tuple(incoming.shape)} instead of {expected_shape}) "
+                "but its stored words are not the symmetric zero point. The truncated tail "
+                "cannot be reconstructed. Re-quantize with a current GPT-QModel release."
+            )
+
+        missing = expected_shape[1] - legacy_cols
+        padding = t.full(
+            (incoming.shape[0], missing),
+            signed_word,
+            dtype=incoming.dtype,
+            device=incoming.device,
+        )
+        translated = dict(state_dict)
+        translated[key] = t.cat((incoming, padding), dim=1)
+        return translated
 
     def _runtime_qzeros_format(self) -> int:
         """Return the live qzero word layout, defaulting to the v1 convention.
@@ -2154,6 +2361,15 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
         super()._save_to_state_dict(destination, prefix, keep_vars)
         self._write_checkpoint_layout_qzeros(destination, prefix)
         self._write_state_dict_layout_metadata(destination, prefix)
+        if getattr(self, "_HF_DEFER_SYM_QZEROS", False):
+            # The HF bridge regenerates a symmetric ``qzeros`` from its
+            # constant after loading (the checkpoint tensor is redundant and
+            # may use the legacy floor width). Hide it from the expected-key
+            # set so Transformers' core loader does not compare shapes.
+            from ...utils.checkpoint_state import is_checkpoint_serialization
+
+            if not is_checkpoint_serialization():
+                destination.pop(prefix + "qzeros", None)
 
     def checkpoint_layout_qzeros(self, qzeros=None) -> t.Tensor | None:
         """Return qzeros converted to the checkpoint layout, or ``None``.

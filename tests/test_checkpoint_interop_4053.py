@@ -28,7 +28,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
 from gptqmodel.nn_modules.qlinear.gemv_fast_awq import pack_intweight
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
@@ -423,12 +423,192 @@ def _hf_bridge_load(path, device):
     )
 
 
+def _tiny_llama_non_aligned_intermediate():
+    """A tiny Llama whose gate/up projections are 48 wide (not 32-aligned)."""
+
+    config = LlamaConfig(
+        vocab_size=VOCAB,
+        hidden_size=HIDDEN,
+        intermediate_size=48,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        max_position_embeddings=32,
+        tie_word_embeddings=False,
+        bos_token_id=1,
+        eos_token_id=2,
+    )
+    torch.manual_seed(0)
+    return config, LlamaForCausalLM(config).half()
+
+
+def _legacy_quantize_config():
+    """A ``quantize_config.json`` shaped like a pre-#2983 GPT-QModel 5.x save."""
+
+    return {
+        "bits": BITS,
+        "group_size": GROUP,
+        "desc_act": False,
+        "sym": True,
+        "quant_method": "gptq",
+        "checkpoint_format": "gptq",
+        "meta": {
+            "quantizer": ["gptqmodel:5.1.0-dev"],
+            "uri": "https://github.com/modelcloud/gptqmodel",
+            "damp_percent": 0.05,
+            "damp_auto_increment": 0.01,
+            "static_groups": False,
+            "true_sequential": True,
+            "mse": 0.0,
+            "v2": False,
+            "v2_alpha": 0.25,
+            "act_group_aware": True,
+            "pack_impl": "cpu",
+        },
+    }
+
+
+def _build_legacy_qzeros_checkpoint(tmp_path):
+    """Write current-format and pre-#2983 floor-width copies of one checkpoint."""
+
+    current_dir = tmp_path / "current"
+    legacy_dir = tmp_path / "legacy"
+    _, model = _tiny_llama_non_aligned_intermediate()
+    model.save_pretrained(current_dir)
+    _save_tokenizer(current_dir)
+
+    wrapped = GPTQModel.load(
+        str(current_dir),
+        quantize_config=QuantizeConfig(
+            bits=BITS, group_size=GROUP, desc_act=False, sym=True, device="cpu",
+        ),
+        backend=BACKEND.GPTQ_TORCH,
+    )
+    wrapped.quantize(
+        CalibrationConfig(
+            dataset=[
+                {
+                    "input_ids": torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]]),
+                    "attention_mask": torch.ones((1, 8), dtype=torch.long),
+                }
+            ],
+            batch_size=1,
+            min_length=1,
+        ),
+        backend=BACKEND.GPTQ_TORCH,
+    )
+    wrapped.save(current_dir)
+
+    shutil.copytree(current_dir, legacy_dir)
+    checkpoint_path = os.path.join(legacy_dir, "model.safetensors")
+    state = load_file(checkpoint_path)
+    legacy_state = {}
+    for name, tensor in state.items():
+        if name.endswith(".qzeros"):
+            out_features = state[name[: -len(".qzeros")] + ".scales"].shape[1]
+            legacy_cols = out_features // 32 * BITS
+            if legacy_cols < tensor.shape[1]:
+                # Symmetric GPTQ stores the same zero word in every lane; the
+                # pre-#2983 writer simply omitted the final partial word group.
+                assert torch.equal(
+                    tensor, torch.full_like(tensor, 0x77777777)
+                ), name
+                tensor = tensor[:, :legacy_cols].contiguous()
+        legacy_state[name] = tensor
+    save_file(legacy_state, checkpoint_path, metadata={"format": "pt"})
+
+    legacy_payload = _legacy_quantize_config()
+    with open(os.path.join(legacy_dir, "quantize_config.json"), "w", encoding="utf-8") as handle:
+        json.dump(legacy_payload, handle, indent=2)
+    config_path = os.path.join(legacy_dir, "config.json")
+    with open(config_path, encoding="utf-8") as handle:
+        legacy_config = json.load(handle)
+    legacy_config["quantization_config"] = {
+        **legacy_payload,
+        # The HF bridge needs an explicit CPU kernel: AUTO would select the
+        # AVX512 kernel, which rejects 48-wide out_features.
+        "backend": "gptq_torch",
+    }
+    with open(config_path, "w", encoding="utf-8") as handle:
+        json.dump(legacy_config, handle, indent=2)
+
+    # The current copy also needs the CPU kernel for the HF comparison.
+    current_config_path = os.path.join(current_dir, "config.json")
+    with open(current_config_path, encoding="utf-8") as handle:
+        current_config = json.load(handle)
+    current_config["quantization_config"]["backend"] = "gptq_torch"
+    with open(current_config_path, "w", encoding="utf-8") as handle:
+        json.dump(current_config, handle, indent=2)
+    return current_dir, legacy_dir
+
+
 def _quant_module(model):
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
     modules = [module for module in model.modules() if isinstance(module, BaseQuantLinear)]
     assert modules, "the bridge did not install a GPT-QModel kernel"
     return modules[0]
+
+
+def test_legacy_floor_width_qzeros_loads_and_pads(tmp_path):
+    """Issue #6178: GPTQModel.load must restore the dropped symmetric tail."""
+
+    current_dir, legacy_dir = _build_legacy_qzeros_checkpoint(tmp_path)
+    legacy = _load(str(legacy_dir))
+    current = _load(str(current_dir))
+
+    gate = legacy.model.model.layers[0].mlp.gate_proj
+    # gate_proj out_features=48: 4 legacy words -> 6 current words.
+    assert tuple(gate.qzeros.shape) == (1, 6)
+    assert torch.equal(
+        gate.qzeros,
+        torch.full((1, 6), -2004318072, dtype=torch.int32),
+    )
+    # The checkpoint layout stays v1 (zero_point - 1) and current width.
+    saved = legacy.model.state_dict()["model.layers.0.mlp.gate_proj.qzeros"]
+    assert tuple(saved.shape) == (1, 6)
+    assert torch.equal(saved, torch.full((1, 6), 0x77777777, dtype=torch.int32))
+
+    assert torch.equal(_logits(legacy.model), _logits(current.model))
+
+
+def test_legacy_floor_width_qzeros_loads_through_hf_bridge(tmp_path):
+    """Issue #6178: Transformers' bridge must accept the legacy width too."""
+
+    current_dir, legacy_dir = _build_legacy_qzeros_checkpoint(tmp_path)
+    legacy = _hf_bridge_load(legacy_dir, "cpu")
+    current = _hf_bridge_load(current_dir, "cpu")
+
+    gate = legacy.model.layers[0].mlp.gate_proj
+    assert tuple(gate.qzeros.shape) == (1, 6)
+    assert torch.equal(
+        gate.qzeros,
+        torch.full((1, 6), -2004318072, dtype=torch.int32),
+    )
+    assert torch.equal(_logits(legacy), _logits(current))
+
+
+def test_legacy_floor_width_asymmetric_qzeros_rejected(tmp_path):
+    """The truncated tail is unrecoverable when ``sym=False``."""
+
+    _, legacy_dir = _build_legacy_qzeros_checkpoint(tmp_path)
+    quant_config_path = os.path.join(legacy_dir, "quantize_config.json")
+    with open(quant_config_path, encoding="utf-8") as handle:
+        payload = json.load(handle)
+    payload["sym"] = False
+    with open(quant_config_path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2)
+    config_path = os.path.join(legacy_dir, "config.json")
+    with open(config_path, encoding="utf-8") as handle:
+        config = json.load(handle)
+    config["quantization_config"]["sym"] = False
+    with open(config_path, "w", encoding="utf-8") as handle:
+        json.dump(config, handle, indent=2)
+
+    with pytest.raises(ValueError, match="legacy pre-#2983 GPTQ qzeros layout"):
+        _load(str(legacy_dir))
+    with pytest.raises(ValueError, match="legacy pre-#2983 GPTQ qzeros layout"):
+        _hf_bridge_load(legacy_dir, "cpu")
 
 
 def test_hf_bridge_save_pretrained_writes_reloadable_checkpoint(tmp_path):

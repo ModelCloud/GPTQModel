@@ -14,6 +14,7 @@ from functools import lru_cache
 from typing import Dict, List, Optional, Sequence, Type, Union
 
 import torch
+from packaging.version import InvalidVersion, Version
 
 from gptqmodel.adapter.adapter import Adapter
 
@@ -44,6 +45,15 @@ ACCELERATE_OFFLOAD_TARGETS = {"disk", "meta"}
 
 message_logged = False
 log = setup_logger()
+
+
+# PR #2983 changed the GPTQ ``qzeros`` width from ``out_features // 32 * bits``
+# (floor) to ``ceil(out_features * bits / 32)``. v7.3.4 is the first release
+# that contains it, so an older ``meta.quantizer`` marker identifies a
+# checkpoint whose symmetric ``qzeros`` tail may be missing.
+FIRST_VERSION_WITH_CEIL_QZEROS = "7.3.4"
+_HF_LEGACY_QZEROS_CLASSES: Dict[tuple, Type[BaseQuantLinear]] = {}
+_HF_LEGACY_QZEROS_CLASSES_LOCK = threading.RLock()
 
 
 # A selector device is deliberately kept separate from ``DEVICE``.  DEVICE is
@@ -1402,6 +1412,89 @@ def _hf_default_activation_dtype(
     return default_dtype
 
 
+def _hf_legacy_qzeros_layout(meta) -> bool:
+    """Whether a HF checkpoint predates the ceil-sized GPTQ ``qzeros`` layout.
+
+    Saved checkpoints carry ``meta.quantizer``. GPT-QModel 5.x also kept the
+    legacy ``v2``/``v2_alpha`` switches there. Only a positive legacy marker
+    selects the compatibility path: a current checkpoint without producer
+    metadata keeps its exact ``qzeros`` load and shape validation.
+    """
+
+    if not isinstance(meta, dict):
+        return False
+    if "v2" in meta or "v2_alpha" in meta:
+        return True
+    quantizers = meta.get("quantizer")
+    if isinstance(quantizers, str):
+        quantizers = [quantizers]
+    if not quantizers:
+        return False
+    for entry in quantizers:
+        if not isinstance(entry, str):
+            continue
+        producer, separator, version_text = entry.partition(":")
+        if not separator or producer.strip().lower() != "gptqmodel":
+            continue
+        try:
+            return Version(version_text.strip()) < Version(
+                FIRST_VERSION_WITH_CEIL_QZEROS
+            )
+        except InvalidVersion:
+            return True
+    return False
+
+
+def _hf_legacy_qzeros_quant_linear(
+        cls: Type[BaseQuantLinear],
+        *,
+        sym: bool,
+) -> Type[BaseQuantLinear]:
+    """Return a package-owned subclass that defers symmetric ``qzeros``.
+
+    Transformers' core loader compares the model buffer shape with the
+    checkpoint tensor before any module hook runs, so a legacy floor-width
+    ``qzeros`` cannot be padded there. A symmetric GPTQ zero point is a
+    constant, so the bridge omits ``qzeros`` from the expected state dict
+    during loading and regenerates it in ``hf_gptqmodel_post_init``. This
+    accepts both the legacy and current widths without changing validation for
+    asymmetric checkpoints.
+    """
+
+    key = (cls, bool(sym))
+    with _HF_LEGACY_QZEROS_CLASSES_LOCK:
+        cached = _HF_LEGACY_QZEROS_CLASSES.get(key)
+        if cached is not None:
+            return cached
+        # ``verify_supports_params`` inspects ``cls.__dict__``; copy the
+        # declared capability set so the generated subclass passes the same
+        # kernel contract as its parent.
+        namespace = {
+            name: getattr(cls, name)
+            for name in dir(cls)
+            if name.startswith("SUPPORTS") and not callable(getattr(cls, name))
+        }
+        namespace.update(
+            {
+                "__module__": cls.__module__,
+                # Keep the parent's name: callers and tests identify kernels by
+                # ``type(module).__name__``, and this is a construction-time
+                # compatibility wrapper, not a new kernel.
+                "__qualname__": cls.__qualname__,
+                "_HF_LEGACY_QZEROS": True,
+                "_HF_CHECKPOINT_SYM": bool(sym),
+                "_HF_DEFER_SYM_QZEROS": bool(sym),
+                # Never advertise the generated subclass as a second kernel for
+                # the same backend/format; it is only a construction-time
+                # wrapper around the selected parent class.
+                "SUPPORTS_BACKEND_SELECTION": False,
+            }
+        )
+        legacy_cls = type(cls.__name__, (cls,), namespace)
+        _HF_LEGACY_QZEROS_CLASSES[key] = legacy_cls
+        return legacy_cls
+
+
 # public/stable api exposed to transformer/optimum
 def hf_select_quant_linear(
         bits: int,
@@ -1426,7 +1519,7 @@ def hf_select_quant_linear(
 
     dtype = _hf_default_activation_dtype(device, backend=backend, pack=pack)
 
-    return select_quant_linear(
+    quant_linear = select_quant_linear(
         bits=bits,
         group_size=group_size,
         desc_act=desc_act,
@@ -1445,6 +1538,14 @@ def hf_select_quant_linear(
         in_features=in_features,
         out_features=out_features,
     )
+    if not pack and _hf_legacy_qzeros_layout(meta):
+        # Symmetric checkpoints defer the redundant constant qzeros. An
+        # asymmetric checkpoint needs the real tensor, so only mark it when a
+        # producer marker identifies it as a saved checkpoint; the constructor
+        # then rejects a legacy width it cannot recover.
+        if sym or (isinstance(meta, dict) and meta.get("quantizer")):
+            quant_linear = _hf_legacy_qzeros_quant_linear(quant_linear, sym=sym)
+    return quant_linear
 
 # public/stable api exposed to transformer/optimum
 def hf_select_quant_linear_v2(
@@ -1515,7 +1616,7 @@ def hf_select_quant_linear_v2(
     if zero_point is not None:
         effective_sym = not bool(zero_point)
 
-    return select_quant_linear(
+    quant_linear = select_quant_linear(
         bits=bits,
         group_size=group_size,
         desc_act=desc_act,
@@ -1534,6 +1635,16 @@ def hf_select_quant_linear_v2(
         in_features=in_features,
         out_features=out_features,
     )
+    if (
+        method == METHOD.GPTQ
+        and not pack
+        and _hf_legacy_qzeros_layout(meta)
+    ):
+        if effective_sym or (isinstance(meta, dict) and meta.get("quantizer")):
+            quant_linear = _hf_legacy_qzeros_quant_linear(
+                quant_linear, sym=effective_sym,
+            )
+    return quant_linear
 
 
 # auto select the correct/optimal QuantLinear class
