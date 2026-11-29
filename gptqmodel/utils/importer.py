@@ -1402,6 +1402,53 @@ def _hf_default_activation_dtype(
     return default_dtype
 
 
+def _hf_pack_backend(
+        backend: Optional[BACKEND],
+        *,
+        quant_method: METHOD,
+        format: FORMAT,
+        pack: Optional[bool],
+        select_kwargs: Dict[str, any],
+) -> Optional[BACKEND]:
+    """Resolve the HF bridge's single ``backend`` for a packing call.
+
+    Transformers and Optimum expose one ``backend`` field for both the packing
+    call and the saved ``quantization_config``. Marlin and ExLlamaV2 are
+    inference-only kernels: they consume already-packed tensors and have no
+    pack API, so forwarding the request to ``pack=True`` failed only after the
+    whole calibration had run (#6191). Pack with the method default instead,
+    exactly as an explicit AUTO request does; the saved config keeps the
+    requested backend, so a reload selects it for inference.
+
+    The requested kernel is validated first without the pack gate. A contract
+    the backend genuinely cannot serve (bits, group size, device, ...) still
+    raises its clear error before calibration instead of packing a checkpoint
+    that the saved backend cannot reload.
+    """
+
+    if not pack or backend in (None, BACKEND.AUTO, BACKEND.AUTO_TRAINABLE):
+        return backend
+    try:
+        kernel = get_kernel_for_backend(backend, quant_method, format)
+    except ValueError:
+        # Unknown or ambiguous backend: let the packing selection report it.
+        return backend
+    if _supports_pack_api(kernel):
+        return backend
+    # Skip the pack gate so the explicit request's real contract mismatch is
+    # reported rather than a generic "cannot pack" after calibration.
+    select_quant_linear(backend=backend, pack=False, **select_kwargs)
+    log.warning(
+        "HF bridge: backend `%s` (`%s`) cannot pack quantized weights; "
+        "packing with the method default backend instead. The saved "
+        "quantization config keeps `%s` for inference.",
+        backend,
+        kernel.__name__,
+        backend,
+    )
+    return BACKEND.AUTO
+
+
 # public/stable api exposed to transformer/optimum
 def hf_select_quant_linear(
         bits: int,
@@ -1426,25 +1473,32 @@ def hf_select_quant_linear(
 
     dtype = _hf_default_activation_dtype(device, backend=backend, pack=pack)
 
-    return select_quant_linear(
-        bits=bits,
-        group_size=group_size,
-        desc_act=desc_act,
-        sym=sym,
-        backend=backend,
-        device=device,
-        format=FORMAT(checkpoint_format.lower()),
+    select_kwargs = {
+        "bits": bits,
+        "group_size": group_size,
+        "desc_act": desc_act,
+        "sym": sym,
+        "device": device,
+        "format": FORMAT(checkpoint_format.lower()),
+        "quant_method": METHOD.GPTQ,
+        "allow_marlin": True,  # TODO: remove this after marlin padding is fixed
+        "dynamic": None,
+        "pack_dtype": torch.int32,
+        "dtype": dtype,
+        "adapter": None,
+        "cpu_offload": auto_cpu_offload(backend, device_map),
+        "in_features": in_features,
+        "out_features": out_features,
+    }
+    backend = _hf_pack_backend(
+        backend,
         quant_method=METHOD.GPTQ,
+        format=select_kwargs["format"],
         pack=pack,
-        allow_marlin=True, # TODO: remove this after marlin padding is fixed
-        dynamic=None,
-        pack_dtype=torch.int32,
-        dtype=dtype,
-        adapter=None,
-        cpu_offload=auto_cpu_offload(backend, device_map),
-        in_features=in_features,
-        out_features=out_features,
+        select_kwargs=select_kwargs,
     )
+    select_kwargs["cpu_offload"] = auto_cpu_offload(backend, device_map)
+    return select_quant_linear(backend=backend, pack=pack, **select_kwargs)
 
 # public/stable api exposed to transformer/optimum
 def hf_select_quant_linear_v2(
@@ -1515,25 +1569,32 @@ def hf_select_quant_linear_v2(
     if zero_point is not None:
         effective_sym = not bool(zero_point)
 
-    return select_quant_linear(
-        bits=bits,
-        group_size=group_size,
-        desc_act=desc_act,
-        sym=effective_sym,
-        backend=backend,
-        device=device,
-        format=fmt,
+    select_kwargs = {
+        "bits": bits,
+        "group_size": group_size,
+        "desc_act": desc_act,
+        "sym": effective_sym,
+        "device": device,
+        "format": fmt,
+        "quant_method": method,
+        "allow_marlin": True,  # TODO: remove this after marlin padding is fixed
+        "dynamic": None,
+        "pack_dtype": pack_dtype,
+        "dtype": normalized_dtype,
+        "adapter": None,
+        "cpu_offload": auto_cpu_offload(backend, device_map),
+        "in_features": in_features,
+        "out_features": out_features,
+    }
+    backend = _hf_pack_backend(
+        backend,
         quant_method=method,
+        format=fmt,
         pack=pack,
-        allow_marlin=True,  # TODO: remove this after marlin padding is fixed
-        dynamic=None,
-        pack_dtype=pack_dtype,
-        dtype=normalized_dtype,
-        adapter=None,
-        cpu_offload=auto_cpu_offload(backend, device_map),
-        in_features=in_features,
-        out_features=out_features,
+        select_kwargs=select_kwargs,
     )
+    select_kwargs["cpu_offload"] = auto_cpu_offload(backend, device_map)
+    return select_quant_linear(backend=backend, pack=pack, **select_kwargs)
 
 
 # auto select the correct/optimal QuantLinear class
