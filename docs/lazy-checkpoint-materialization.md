@@ -54,3 +54,29 @@ initialization requirements.
 
 See [PR #3617](https://github.com/ModelCloud/GPTQModel/pull/3617) for the
 CUDA reproducer and change rationale.
+
+## Definition-declared checkpoint aliases and zero-padded rows
+
+Layouts a reversed HF conversion map cannot express are declared as data on
+the definition and passed by the loader; LazyTurtle has no model-type checks.
+`lazy_checkpoint_aliases` holds `(regex, replacement)` rewrites tried once on
+every runtime->checkpoint candidate (DeepSeek-V4 indexer, Qwen4Exp root PLE
+tables). `lazy_zero_pad_row_suffixes` names tensors whose concatenated
+checkpoint table may be shorter than the shell's (Qwen4Exp n-gram embedding).
+
+```mermaid
+flowchart TD
+    A["BaseQModel.lazy_checkpoint_aliases<br/>lazy_zero_pad_row_suffixes"] --> B["LazyTurtle.maybe_create"]
+    B --> C["_runtime_to_checkpoint_alias_candidates:<br/>renamings, then declared rewrites"]
+    B --> D["_read_concat_checkpoint_source"]
+    D --> E{"dim 0, declared suffix,<br/>fewer rows than shell?"}
+    E -- Yes --> F["append zero rows"]
+    E -- No --> G["assemble parts as read"]
+    F --> H{"shape equals shell?"}
+    G --> H
+    H -- No --> X["RuntimeError: concatenated shape mismatch"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class X failure;
+```
+
+Padding applies to params and buffers alike, so a suffix must name a parameter.

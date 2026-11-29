@@ -409,6 +409,7 @@ class DeepSeekV4MTPAuxiliary:
             module_tree=deepseek_v4_mtp_module_tree(),
             hf_conversion_map_reversed=deepseek_v4_mtp_checkpoint_mapping_reversed(),
             target_model=shell,
+            checkpoint_aliases=DeepSeekV4QModel.lazy_checkpoint_aliases,
         )
         if turtle is None:
             raise RuntimeError(
@@ -1448,6 +1449,14 @@ class DeepSeekV4QModel(DeepSeekV3QModel):
 
     dynamic_expert_index = "n_routed_experts"
     rotary_embedding = "model.rotary_emb"
+
+    # The indexer has two overlapping conversion rules: the generic one swaps
+    # `indexer.compressor` with `compressor.indexer`, the leaf one renames
+    # `wq_b` to `q_b_proj`. Neither alone, nor both in either order, yields
+    # the checkpoint spelling `indexer.compressor.wq_b`, so LazyTurtle tries
+    # the composed form too, as the eager Transformers loader does.
+    lazy_checkpoint_aliases = ((r"\.compressor\.indexer\.q_b_proj\.", ".indexer.compressor.wq_b."),)
+
     # Transformers intentionally ignores the integrated dSpark/MTP checkpoint
     # namespace. Preserve it byte-for-byte until a quantizer explicitly
     # replaces those tensors; silently dropping it produces an incomplete V4

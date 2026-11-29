@@ -10,6 +10,7 @@ import torch
 from safetensors.torch import save_file
 from torch import nn
 
+from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.deepseek_ocr2 import DeepSeekOCR2QModel
 
@@ -32,6 +33,7 @@ from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel
 from gptqmodel.models.definitions.qwen2_audio import Qwen2AudioGPTQ
 from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel
 from gptqmodel.models.definitions.qwen3_5_moe_text import Qwen3_5_MoeTextQModel
+from gptqmodel.models.definitions.qwen4_exp import Qwen4ExpQModel, Qwen4ExpTextQModel
 from gptqmodel.utils import structure as structure_module
 from gptqmodel.utils.structure import LazyTurtle
 from tests.test_ovis_local_port import tiny_config as tiny_ovis_config
@@ -53,6 +55,7 @@ def _build_lazy_turtle(
     module_tree=None,
     hf_conversion_map_reversed=None,
     target_model: nn.Module | None = None,
+    definition: type | None = None,
 ) -> LazyTurtle:
     model_dir = tmp_path / "source_model"
     model_dir.mkdir()
@@ -66,6 +69,8 @@ def _build_lazy_turtle(
         module_tree=module_tree,
         hf_conversion_map_reversed=hf_conversion_map_reversed,
         target_model=target_model,
+        checkpoint_aliases=getattr(definition, "lazy_checkpoint_aliases", ()),
+        zero_pad_row_suffixes=getattr(definition, "lazy_zero_pad_row_suffixes", ()),
     )
     assert turtle is not None
     return turtle
@@ -1137,6 +1142,7 @@ def test_lazy_turtle_matches_bare_deepseek_v4_rules_with_model_prefix_shell_path
         },
         hf_conversion_map_reversed=reversed_map,
         target_model=_DeepseekV4DummyModel(),
+        definition=DeepSeekV4QModel,
     )
 
     assert (
@@ -1172,6 +1178,7 @@ def test_lazy_turtle_handles_deepseek_v4_composed_renaming_order_for_attn_sinks(
         },
         hf_conversion_map_reversed=reversed_map,
         target_model=_DeepseekV4DummyModel(),
+        definition=DeepSeekV4QModel,
     )
 
     assert (
@@ -1202,6 +1209,7 @@ def test_lazy_turtle_resolves_explicit_deepseek_v4_mtp_shell_aliases(tmp_path):
         module_tree=deepseek_v4_mtp_module_tree(),
         hf_conversion_map_reversed=deepseek_v4_mtp_checkpoint_mapping_reversed(),
         target_model=shell,
+        definition=DeepSeekV4QModel,
     )
 
     expected = {
@@ -1242,6 +1250,7 @@ def test_lazy_turtle_resolves_deepseek_v4_compressor_indexer_projection_aliases(
         tmp_path,
         checkpoint_tensors,
         target_model=_DeepseekV4DummyModel(),
+        definition=DeepSeekV4QModel,
     )
 
     module_path = "model.layers.0.self_attn"
@@ -1309,6 +1318,7 @@ def test_lazy_turtle_materializes_deepseek_v4_fused_expert_params_from_w123_chec
         checkpoint_tensors,
         hf_conversion_map_reversed=reversed_map,
         target_model=_DeepseekV4DummyModel(),
+        definition=DeepSeekV4QModel,
     )
 
     shell = _DeepseekV4Shell()
@@ -1347,6 +1357,7 @@ def test_lazy_turtle_materializes_defused_deepseek_v4_expert_linears_from_w123_a
         checkpoint_tensors,
         module_tree=DeepSeekV4QModel.module_tree,
         target_model=_DeepseekV4DummyModel(),
+        definition=DeepSeekV4QModel,
     )
 
     shell = _DeepseekV4DefusedShell()
@@ -1382,6 +1393,7 @@ def test_lazy_turtle_loads_deepseek_v4_packed_expert_weight_and_scale_by_alias(t
         checkpoint_tensors,
         module_tree=DeepSeekV4QModel.module_tree,
         target_model=_DeepseekV4DummyModel(),
+        definition=DeepSeekV4QModel,
     )
 
     shell = _DeepseekV4DefusedShell()
@@ -1471,6 +1483,7 @@ def test_lazy_turtle_materializes_config_counted_shards_on_cpu_for_no_placement_
         config=shell.config,
         hf_conversion_map_reversed=reversed_map,
         target_model=shell,
+        definition=Qwen4ExpQModel,
     )
 
     ngram_embedding = shell.model.language_model.layers[0].ple.ple_embedding.ngram_embedding
@@ -1491,6 +1504,54 @@ def test_lazy_turtle_materializes_config_counted_shards_on_cpu_for_no_placement_
     qmodel.turtle_model = turtle
     assert qmodel.has_forward_device_overrides() is True
     assert qmodel.forward_device_for_module(ngram_embedding, torch.device("cuda:0")) == torch.device("cpu")
+
+
+_QWEN4_ROOT_ALIASES = {
+    "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight":
+        "model.language_model.ngram_embedding.shard_0.weight",
+    "model.layers.1.ple.ple_embedding.ngram_embedding": "model.ngram_embedding",
+    "layers.3.ple.ple_embedding.ngram_heads_offsets": "ple_embedding.ngram_heads_offsets",
+    "model.layers.1.ple.ple_embedding.ngram_embeddingX.weight": "model.ple_embedding.ngram_embeddingX.weight",
+    # Only the first `layers.N.ple.ple_embedding` segment is rewritten.
+    "x.layers.0.ple.ple_embedding.w.layers.1.ple.ple_embedding.ngram_embedding.weight":
+        "x.ple_embedding.w.layers.1.ple.ple_embedding.ngram_embedding.weight",
+}
+# Hand-written expected rewrites per MODEL_MAP key; every other key rewrites nothing.
+_DECLARED_LAZY_ALIASES = {
+    "deepseek_v4": {
+        "model.layers.0.self_attn.compressor.indexer.q_b_proj.weight":
+            "model.layers.0.self_attn.indexer.compressor.wq_b.weight",
+    },
+    "qwen4_exp": _QWEN4_ROOT_ALIASES,
+    "qwen4_exp_text": _QWEN4_ROOT_ALIASES,
+}
+_UNALIASED_PROBES = (
+    "model.layers.1.ple.ple_embedding",
+    "model.layers.x.ple.ple_embedding.w",
+    "model.xlayers.1.ple.ple_embedding.w",
+    "model.layers.0.self_attn.indexer.q_b_proj.weight",
+)
+
+
+def test_lazy_turtle_applies_only_the_declared_checkpoint_aliases_of_each_definition(tmp_path):
+    declaring = {key for key, d in MODEL_MAP.items() if d.lazy_checkpoint_aliases or d.lazy_zero_pad_row_suffixes}
+    assert declaring == set(_DECLARED_LAZY_ALIASES)
+    probes = [name for table in _DECLARED_LAZY_ALIASES.values() for name in table] + list(_UNALIASED_PROBES)
+    for model_type, definition in sorted(MODEL_MAP.items()):
+        (tmp_path / model_type).mkdir()
+        turtle = _build_lazy_turtle(tmp_path / model_type, {"dummy.weight": torch.zeros(1)}, definition=definition)
+        expected = _DECLARED_LAZY_ALIASES.get(model_type, {})
+        for name in probes:
+            want = [name, expected[name]] if name in expected else [name]
+            assert turtle._runtime_to_checkpoint_alias_candidates(name) == want, (model_type, name)
+
+        # Only Qwen4Exp zero-fills the rows a shorter n-gram table lacks.
+        parts = [torch.ones(3, 2), torch.ones(2, 2)]
+        turtle._append_zero_pad_rows(module_path="model.layers.1.ple.ple_embedding.ngram_embedding",
+                                     rel_name="weight", parts=parts, target_shape=(8, 2), concat_dim=0)
+        padded = [(3, 2), (2, 2), (3, 2)] if model_type.startswith("qwen4_exp") else [(3, 2), (2, 2)]
+        assert [tuple(part.shape) for part in parts] == padded, model_type
+        assert torch.count_nonzero(torch.cat(parts)[5:]) == 0
 
 
 def test_lazy_turtle_pads_qwen4_text_root_ngram_shards_to_shell_shape(tmp_path):
@@ -1524,6 +1585,7 @@ def test_lazy_turtle_pads_qwen4_text_root_ngram_shards_to_shell_shape(tmp_path):
         config=shell.config,
         hf_conversion_map_reversed=reversed_map,
         target_model=shell,
+        definition=Qwen4ExpTextQModel,
     )
     shell_embedding = shell.model.layers[1].ple.ple_embedding.ngram_embedding
     assert shell_embedding.weight.is_meta
