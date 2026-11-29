@@ -22,6 +22,7 @@ import torch
 from filelock import FileLock
 
 from ..utils.logger import setup_logger
+from .cache import gptqmodel_cache_dir
 from .cpp import (
     TorchOpsJitExtension,
     cuda_include_paths_with_fallback,
@@ -130,13 +131,7 @@ def _marlin_root() -> Path:
 def _marlin_cache_dir() -> Path:
     """Return the per-user cache root, following the repo's XDG convention."""
 
-    configured = os.getenv("GPTQMODEL_CACHE_DIR")
-    if configured:
-        return Path(configured).expanduser()
-    xdg_cache_home = os.getenv("XDG_CACHE_HOME")
-    if xdg_cache_home:
-        return Path(xdg_cache_home).expanduser() / "gptqmodel"
-    return Path.home() / ".cache" / "gptqmodel"
+    return gptqmodel_cache_dir()
 
 
 def _marlin_generated_dir(fingerprint: str | None = None) -> Path:

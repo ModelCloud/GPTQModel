@@ -21,6 +21,7 @@ import pcre
 import torch
 from filelock import FileLock
 
+from .cache import gptqmodel_cache_dir
 from .cpp import (
     TorchOpsJitExtension,
     cuda_include_paths_with_fallback,
@@ -92,13 +93,7 @@ def _repo_local_cutlass_root() -> Path:
 def _gptqmodel_cache_dir() -> Path:
     """Return the user cache root used by downloaded source artifacts."""
 
-    configured = os.getenv("GPTQMODEL_CACHE_DIR")
-    if configured:
-        return Path(configured).expanduser()
-    xdg_cache_home = os.getenv("XDG_CACHE_HOME")
-    if xdg_cache_home:
-        return Path(xdg_cache_home).expanduser() / "gptqmodel"
-    return Path.home() / ".cache" / "gptqmodel"
+    return gptqmodel_cache_dir()
 
 
 def _cutlass_cache_key() -> str:

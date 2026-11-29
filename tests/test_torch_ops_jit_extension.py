@@ -775,7 +775,17 @@ def test_cuda_cache_fingerprint_ignores_compiler_parallelism(tmp_path):
     assert serial != different_codegen
 
 
+def _clear_jit_cache_env(monkeypatch):
+    for name in (
+        "GPTQMODEL_TORCH_EXTENSIONS_DIR",
+        "GPTQMODEL_CACHE_DIR",
+        "XDG_CACHE_HOME",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
 def test_default_torch_ops_build_root_ignores_removed_global_override(monkeypatch):
+    _clear_jit_cache_env(monkeypatch)
     monkeypatch.setenv("GPTQMODEL_EXT_BUILD_BASE", "/tmp/obsolete-jit-root")
 
     assert cpp_module.default_torch_ops_build_root("marlin") == (
@@ -787,6 +797,62 @@ def test_default_torch_ops_build_root_respects_ci_override(monkeypatch):
     monkeypatch.setenv("GPTQMODEL_TORCH_EXTENSIONS_DIR", "/tmp/gptqmodel-ci")
 
     assert cpp_module.default_torch_ops_build_root("marlin") == Path("/tmp/gptqmodel-ci") / "marlin"
+
+
+def test_default_torch_ops_build_root_follows_gptqmodel_cache_dir(monkeypatch, tmp_path):
+    """``GPTQMODEL_CACHE_DIR`` must relocate compiled extensions too (#6228)."""
+
+    _clear_jit_cache_env(monkeypatch)
+    monkeypatch.setenv("GPTQMODEL_CACHE_DIR", str(tmp_path / "custom-cache"))
+
+    assert cpp_module.default_torch_ops_build_root("marlin") == (
+        tmp_path / "custom-cache" / "torch_extensions" / "marlin"
+    )
+
+
+def test_default_torch_ops_build_root_follows_xdg_cache_home(monkeypatch, tmp_path):
+    """Without the explicit cache dir, ``XDG_CACHE_HOME`` names the same root."""
+
+    _clear_jit_cache_env(monkeypatch)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+
+    assert cpp_module.default_torch_ops_build_root("marlin") == (
+        tmp_path / "xdg-cache" / "gptqmodel" / "torch_extensions" / "marlin"
+    )
+
+
+def test_default_torch_ops_build_root_prefers_cache_dir_over_xdg(monkeypatch, tmp_path):
+    _clear_jit_cache_env(monkeypatch)
+    monkeypatch.setenv("GPTQMODEL_CACHE_DIR", str(tmp_path / "custom-cache"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+
+    assert cpp_module.default_torch_ops_build_root("marlin") == (
+        tmp_path / "custom-cache" / "torch_extensions" / "marlin"
+    )
+
+
+def test_default_torch_ops_build_root_keeps_ci_override_above_cache_env(monkeypatch, tmp_path):
+    _clear_jit_cache_env(monkeypatch)
+    monkeypatch.setenv("GPTQMODEL_TORCH_EXTENSIONS_DIR", str(tmp_path / "ci-root"))
+    monkeypatch.setenv("GPTQMODEL_CACHE_DIR", str(tmp_path / "custom-cache"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+
+    assert cpp_module.default_torch_ops_build_root("marlin") == (tmp_path / "ci-root" / "marlin")
+
+
+def test_jit_build_root_and_generated_sources_share_one_cache_root(monkeypatch, tmp_path):
+    """The source and build caches must not diverge when the cache is moved."""
+
+    from gptqmodel.utils import machete, marlin, paro
+
+    _clear_jit_cache_env(monkeypatch)
+    monkeypatch.setenv("GPTQMODEL_CACHE_DIR", str(tmp_path / "custom-cache"))
+    root = tmp_path / "custom-cache"
+
+    assert marlin._marlin_cache_dir() == root
+    assert machete._gptqmodel_cache_dir() == root
+    assert paro._rotation_autotune_cache_dir() == root
+    assert cpp_module.default_torch_ops_build_root("marlin") == root / "torch_extensions" / "marlin"
 
 
 def test_torch_ops_jit_extension_prefers_explicit_build_root_over_global_default(monkeypatch, tmp_path):

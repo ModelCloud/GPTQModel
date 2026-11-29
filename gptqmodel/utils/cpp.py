@@ -35,6 +35,7 @@ import torch
 from torch.utils.cpp_extension import CUDA_HOME, _get_build_directory, _get_cuda_arch_flags, load
 
 from .arch import normalize_arch
+from .cache import gptqmodel_cache_dir
 from .env import env_flag
 from .jit_compile_baselines import get_jit_compile_baseline_seconds
 from .logger import setup_logger
@@ -394,7 +395,7 @@ def default_torch_ops_build_root(subdir: str) -> Path:
     override_root = os.getenv(_TORCH_OPS_BUILD_ROOT_ENV)
     if override_root:
         return Path(override_root).expanduser() / subdir
-    return Path.home() / ".cache" / "gptqmodel" / "torch_extensions" / subdir
+    return gptqmodel_cache_dir() / "torch_extensions" / subdir
 
 
 def _source_checkout_root() -> Path:
