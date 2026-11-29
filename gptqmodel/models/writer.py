@@ -473,6 +473,28 @@ def _gptq_block_name_to_quantize(
     return candidates[0] if len(candidates) == 1 else None
 
 
+def _definition_class_value(definition: Any, name: str, default: Any) -> Any:
+    """Read a definition's class-level metadata without instantiating it.
+
+    ``modality`` and ``require_load_processor`` may be instance properties that
+    depend on the loaded model (``Qwen2_5_VLQModel`` declares both that way),
+    so a plain ``getattr`` on the definition class returns the descriptor
+    itself. Export metadata has no model instance; use the nearest plain class
+    value -- normally the base definition's default -- rather than constructing
+    a model just to read it.
+    """
+
+    for cls in getattr(definition, "__mro__", (definition,)):
+        if name not in cls.__dict__:
+            continue
+        value = cls.__dict__[name]
+        if hasattr(value, "__get__"):
+            # A property/descriptor needs an instance; keep walking the MRO.
+            continue
+        return value
+    return default
+
+
 def _definition_remote_code_export(
         payload: Optional[Dict[str, Any]],
 ) -> tuple[bool, bool]:
@@ -499,33 +521,37 @@ def _definition_remote_code_export(
     if definition is None:
         return True, False
 
-    modalities = tuple(getattr(definition, "modality", None) or ())
-    self_describing = bool(getattr(definition, "require_load_processor", False)) or any(
+    modalities = _definition_class_value(definition, "modality", ()) or ()
+    if not isinstance(modalities, (list, tuple)):
+        modalities = (modalities,)
+    self_describing = bool(
+        _definition_class_value(definition, "require_load_processor", False)
+    ) or any(
         modality != MODALITY.TEXT for modality in modalities
     )
     return True, self_describing
 
 
 def _remote_code_export_preserved(
-        model_type: Optional[str],
         payload: Optional[Dict[str, Any]],
         *,
         trust_remote_code: bool,
 ) -> bool:
     """Whether a saved checkpoint must carry its source ``auto_map`` and `.py` files.
 
-    Installed Transformers keeps the historical trust-controlled behavior. For
-    any other type, a definition-owned config is native to GPT-QModel, so
-    checkpoint Python is never needed; only a multimodal/processor-bearing port
-    keeps its released metadata. A type with no package definition still needs
-    checkpoint Python under explicit trust.
+    A package definition owns its config even when installed Transformers also
+    registers the type, so checkpoint Python is never needed; only a
+    multimodal/processor-bearing port keeps its released metadata. A type with
+    no package definition keeps the historical trust-controlled behavior.
     """
 
-    if is_transformers_native_config_type(model_type):
-        return bool(trust_remote_code)
-
     definition_owned, self_describing = _definition_remote_code_export(payload)
-    return self_describing or (not definition_owned and bool(trust_remote_code))
+    if definition_owned:
+        # A package definition owns the export even when installed
+        # Transformers also registers the type: keeping the source `auto_map`
+        # would shadow the package implementation with checkpoint Python.
+        return self_describing
+    return bool(trust_remote_code)
 
 
 def _preserve_remote_code_config(
@@ -553,7 +579,6 @@ def _preserve_remote_code_config(
         saved_model_type = source_config.get("model_type")
     native_config_type = is_transformers_native_config_type(saved_model_type)
     preserve_remote_code = _remote_code_export_preserved(
-        saved_model_type,
         source_config if source_config is not None else saved_config,
         trust_remote_code=trust_remote_code,
     )
@@ -2374,7 +2399,6 @@ def ModelWriter(cls):
                 if not isinstance(source_config, dict):
                     raise ValueError("Model config.json must contain a JSON object.")
         preserve_remote_code = _remote_code_export_preserved(
-            getattr(getattr(self.model, "config", None), "model_type", None),
             source_config,
             trust_remote_code=bool(getattr(self, "trust_remote_code", False)),
         )
