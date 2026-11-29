@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import os
-from contextlib import contextmanager
 
 from .._alloc_conf import apply_default_alloc_conf
 from ..utils.logger import setup_logger
@@ -562,41 +561,6 @@ def _uses_auto_module_decoder(quantize_config: Optional[QuantizeConfig]) -> bool
         isinstance(preprocessor, AutoModuleDecoderConfig)
         for preprocessor in (getattr(quantize_config, "preprocessors", None) or [])
     )
-
-
-@contextmanager
-def _hide_unsupported_quantization_config_for_eval(model):
-    config = getattr(model, "config", None)
-    if config is None:
-        yield
-        return
-
-    quantization_config = getattr(config, "quantization_config", None)
-    if not isinstance(quantization_config, dict):
-        yield
-        return
-
-    try:
-        from transformers.quantizers import AutoQuantizationConfig
-
-        AutoQuantizationConfig.from_dict(dict(quantization_config))
-    except Exception:
-        pass
-    else:
-        yield
-        return
-
-    setattr(config, "quantization_config", None)
-    try:
-        yield
-    finally:
-        setattr(config, "quantization_config", quantization_config)
-
-
-@contextmanager
-def _hide_unsupported_quantization_config_for_lm_eval(model):
-    with _hide_unsupported_quantization_config_for_eval(model):
-        yield
 
 
 _LLAVA_HF_ARCHITECTURES = frozenset({"LlavaForConditionalGeneration"})
