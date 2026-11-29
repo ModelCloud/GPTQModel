@@ -176,6 +176,39 @@ def _restore_gemma4_per_layer_input_capture(model_def):
         delattr(language_model, "_gptqmodel_cached_all_per_layer_inputs")
 
 
+def _restore_gemma4_audio_positional_encoding(model):
+    """Rebuild the audio tower's constructor-owned relative position buffer.
+
+    Defuser's generic experts pass treats every 3-D registered tensor as a
+    fused expert projection. ``Gemma4AudioRelPositionalEncoding.inv_timescales``
+    is a non-persistent ``[1, 1, hidden_size // 2]`` buffer, so the pass
+    replaces it with a ``meta`` ``_ExpertContainer`` and the constructor-owned
+    value is lost. A lazy meta shell also starts with that buffer on ``meta``.
+    Rebuild the module from the audio config so both load paths match a native
+    load and the base-module materialization sees a complete audio tower
+    (#6184).
+    """
+
+    core = getattr(model, "model", None)
+    audio_tower = getattr(core, "audio_tower", None)
+    rel_pos_enc = getattr(audio_tower, "rel_pos_enc", None)
+    audio_config = getattr(audio_tower, "config", None)
+    if rel_pos_enc is None or audio_config is None:
+        return
+
+    buffer = getattr(rel_pos_enc, "inv_timescales", None)
+    if (
+        not list(rel_pos_enc.children())
+        and isinstance(buffer, torch.Tensor)
+        and not buffer.is_meta
+    ):
+        return
+
+    from ..ports.native.gemma4.modeling_gemma4 import Gemma4AudioRelPositionalEncoding
+
+    audio_tower.rel_pos_enc = Gemma4AudioRelPositionalEncoding(audio_config)
+
+
 class Gemma4TextQModel(LlamaQModel):
     """Quantization definition for text-only Gemma 4 checkpoints."""
     loader = LocalModelLoader(
@@ -260,6 +293,12 @@ class Gemma4ForConditionalGenerationGPTQ(BaseQModel):
     @classmethod
     def get_num_experts(cls, model_config):
         return super().get_num_experts(model_config) or 0
+
+    @classmethod
+    def after_defuser_conversion(cls, model):
+        # Runs before the checkpoint's unmaterialized-parameter guard, so the
+        # repaired audio tower is what a quantized load validates (#6184).
+        _restore_gemma4_audio_positional_encoding(model)
 
     module_tree = [
         "model",
