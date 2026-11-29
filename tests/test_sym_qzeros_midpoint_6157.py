@@ -378,3 +378,44 @@ def test_a_float_affine_offset_buffer_is_left_alone(bits):
     model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
 
     assert torch.equal(layer.qzeros, before)
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_an_offloaded_symmetric_checkpoint_is_repaired_like_a_resident_one(tmp_path, bits):
+    """A disk-offloaded layer must decode the same words as a resident one.
+
+    The repair skips a ``meta`` buffer, so it can only cover an offloaded layer
+    if accelerate has already materialized that layer when post-init runs. Pin
+    the checkpoint to a budget far below its footprint and check the outcome is
+    identical to the resident load -- offload must not change the weights
+    (#6157).
+    """
+
+    clean = _load(_build_checkpoint(tmp_path / "clean", bits=bits))
+    checkpoint = _build_checkpoint(
+        tmp_path / "corrupt", bits=bits, wrong_word=CORRUPT_WORDS[bits]
+    )
+    resident = _load(checkpoint)
+
+    offload_folder = tmp_path / "offload"
+    offload_folder.mkdir()
+    offloaded = AutoModelForCausalLM.from_pretrained(
+        str(checkpoint),
+        device_map="auto",
+        max_memory={"cpu": "1KiB"},
+        offload_folder=str(offload_folder),
+    )
+    assert "disk" in {str(place) for place in offloaded.hf_device_map.values()}, (
+        "the fixture must actually be offloaded, or this test proves nothing"
+    )
+
+    # Compare against the *clean* words, not only against the resident load: a
+    # build that repairs neither placement would still satisfy
+    # ``offloaded == resident`` while decoding both with the wrong zero point.
+    clean_words = _qzeros_words(clean)
+    resident_words = _qzeros_words(resident)
+    offloaded_words = _qzeros_words(offloaded)
+    assert clean_words, "fixture must quantize at least one projection"
+    assert resident_words == clean_words
+    assert offloaded_words == clean_words
+    torch.testing.assert_close(_logits(offloaded), _logits(clean), rtol=0, atol=0)
