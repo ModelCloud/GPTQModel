@@ -410,25 +410,77 @@ def _quantization_config_for_model_config(
     return payload
 
 
+def _definition_dense_decoder_linears(
+    owner: Any,
+    model: torch.nn.Module,
+) -> List[str]:
+    """Return block-resident ``nn.Linear`` modules the definition keeps dense.
+
+    A definition marks a non-quantized leaf with ``:!``. Optimum only
+    understands an explicit inclusion list and otherwise builds a quantized
+    layer for every ``nn.Linear`` inside ``block_name_to_quantize``, so a
+    declared dense linear in a decoder block (LFM3's ``self_attn.g_proj``)
+    needs the same explicit list as a dynamic ``-:`` exclusion.
+    """
+
+    extract_layers = getattr(owner, "extract_layers_node", None)
+    module_plan = getattr(owner, "module_plan", None)
+    if not callable(extract_layers) or not callable(module_plan):
+        return []
+    try:
+        plan = module_plan()
+    except RuntimeError:
+        # Partial writer doubles and models built before plan compilation keep
+        # the historical payload.
+        return []
+
+    prefixes = extract_layers()
+    if isinstance(prefixes, str):
+        prefixes = [prefixes]
+    prefixes = [prefix for prefix in prefixes or () if isinstance(prefix, str) and prefix]
+    if not prefixes:
+        return []
+
+    dense: List[str] = []
+    for name in find_modules(model, layers=[torch.nn.Linear]):
+        for prefix in prefixes:
+            if not name.startswith(f"{prefix}."):
+                continue
+            relative = name[len(prefix) + 1:]
+            layer_key, separator, remainder = relative.partition(".")
+            if separator and layer_key.isdigit():
+                relative = remainder
+            spec = plan.find(relative)
+            if spec is not None and not spec.quantize:
+                dense.append(name)
+            break
+    return dense
+
+
 def _gptq_explicit_quantized_modules(
     quantize_config: Any,
     model: torch.nn.Module,
+    owner: Any = None,
 ) -> Optional[List[List[str]]]:
-    """Return full module names Optimum must quantize for a GPTQ `-:` checkpoint.
+    """Return full module names Optimum must quantize for a GPTQ checkpoint.
 
     Optimum builds an uninitialized quantized layer for every module it decides
     to quantize and matches ``modules_in_block_to_quantize`` entries with
-    ``name.endswith``. A GPTQ checkpoint that relies on dynamic ``-:``
-    exclusions carries no exclusion list, so plain HF loads silently build
-    Marlin layers for the excluded modules. Declaring the exact quantized set
-    is the only lossless bridge. Optimum expects a list of groups and flattens
-    it with ``sum(..., [])``, so the names are wrapped in one group. ``None``
-    keeps the historical payload for checkpoints without exclusions.
+    ``name.endswith``. A GPTQ checkpoint whose exclusions come from dynamic
+    ``-:`` rules or from definition ``:!`` leaves carries no exclusion list,
+    so plain HF loads silently build Marlin layers for the excluded modules.
+    Declaring the exact quantized set is the only lossless bridge. Optimum
+    expects a list of groups and flattens it with ``sum(..., [])``, so the
+    names are wrapped in one group. ``None`` keeps the historical payload for
+    checkpoints without exclusions.
     """
 
     if getattr(quantize_config, "method", None) not in (METHOD.GPTQ, METHOD.ADMMQ):
         return None
-    if not quantize_config.has_dynamic_exclusions():
+    if (
+        not quantize_config.has_dynamic_exclusions()
+        and not _definition_dense_decoder_linears(owner, model)
+    ):
         return None
     return [sorted(find_modules(model, layers=[BaseQuantLinear]))]
 
@@ -2627,11 +2679,12 @@ def ModelWriter(cls):
         if block_name:
             config.quantization_config["block_name_to_quantize"] = block_name
         explicit_quantized_modules = _gptq_explicit_quantized_modules(
-            quantize_config, model_for_save
+            quantize_config, model_for_save, owner=self
         )
         if explicit_quantized_modules is not None:
-            # Optimum quantizes exactly this set; without it, dynamic `-:`
-            # exclusions load as uninitialized Marlin layers in plain HF.
+            # Optimum quantizes exactly this set; without it, dynamic `-:` and
+            # definition `:!` exclusions load as uninitialized Marlin layers in
+            # plain HF.
             config.quantization_config["modules_in_block_to_quantize"] = (
                 explicit_quantized_modules
             )
