@@ -187,8 +187,8 @@ CASES = {
 }
 
 PROCESSOR_MODEL_TYPES = {
-    "deepseek_ocr2", "diffusion_gemma", "glmasr", "inkling_mm_model", "llava", "minicpmv4_6", "qwen2_5_omni",
-    "qwen3_5_moe", "qwen4_exp",
+    "deepseek_ocr2", "diffusion_gemma", "glm4v", "glm4v_moe", "glmasr", "inkling_mm_model",
+    "llama4", "llava", "minicpmv4_6", "mistral3", "qwen2_5_omni", "qwen3_5_moe", "qwen4_exp",
 }
 
 

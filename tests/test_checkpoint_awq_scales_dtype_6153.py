@@ -24,6 +24,13 @@ from gptqmodel.looper.checkpoint_store import CheckpointError
 from gptqmodel.looper.gptq_checkpoint import QuantizationCheckpointAdapter
 from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
 from gptqmodel.quantization.config import QuantizeConfig
+from tests.accelerator_gates import requires_nvidia_cuda
+
+
+pytestmark = pytest.mark.skipif(
+    not requires_nvidia_cuda(),
+    reason="the AWQ GEMM kernel is CUDA-only",
+)
 
 
 @pytest.fixture(autouse=True)

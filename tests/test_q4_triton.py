@@ -17,13 +17,13 @@ from transformers import AutoTokenizer  # noqa: E402
 
 from gptqmodel import BACKEND, GPTQModel  # noqa: E402
 from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear  # noqa: E402
-from tests.accelerator_gates import cuda_only_skip_reason  # noqa: E402
+from tests.accelerator_gates import requires_nvidia_cuda  # noqa: E402
 
 
 # BACKEND.TRITON selects TritonV2Linear, which declares DEVICE.CUDA only. On a
-# HIP host the load correctly refuses it, so skip instead of asserting a CUDA
-# kernel runs there.
-_TRITON_CUDA_ONLY_SKIP_REASON = cuda_only_skip_reason("TritonV2Linear")
+# host without an NVIDIA GPU the load correctly refuses it, so skip instead of
+# asserting a CUDA kernel runs there.
+_TRITON_CUDA_ONLY_SKIP_REASON = None if requires_nvidia_cuda() else "TritonV2Linear is CUDA-only"
 
 
 @pytest.mark.skipif(

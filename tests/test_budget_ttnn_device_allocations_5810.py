@@ -37,6 +37,13 @@ from gptqmodel.utils.resource_budget import (
     ResourceBudget,
     RuntimeAllocationUnavailable,
 )
+from gptqmodel.utils.ttnn_runtime import is_ttnn_available
+
+
+requires_ttnn = pytest.mark.skipif(
+    not is_ttnn_available(),
+    reason="the native Tenstorrent TTNN runtime is not installed",
+)
 
 
 def _budget_bytes(module) -> int:
@@ -241,6 +248,7 @@ def _ttnn_layer() -> TTNNLinear:
     )
 
 
+@requires_ttnn
 def test_an_unbuilt_ttnn_layer_owns_no_device_storage():
     layer = _ttnn_layer()
 
@@ -249,6 +257,7 @@ def test_an_unbuilt_ttnn_layer_owns_no_device_storage():
     assert set(_parameter_devices(layer)) == {-1}
 
 
+@requires_ttnn
 def test_a_built_ttnn_layer_reports_every_chip():
     layer = _ttnn_layer()
     layer._ttnn_layer = object()
@@ -263,6 +272,7 @@ def test_a_built_ttnn_layer_reports_every_chip():
     )
 
 
+@requires_ttnn
 def test_a_built_ttnn_layer_without_a_measurement_is_unmeasured():
     layer = _ttnn_layer()
     layer._ttnn_layer = object()
@@ -273,6 +283,7 @@ def test_a_built_ttnn_layer_without_a_measurement_is_unmeasured():
         tuple(layer.iter_runtime_device_allocations())
 
 
+@requires_ttnn
 def test_clearing_the_cache_drops_the_device_storage(monkeypatch):
     from gptqmodel.nn_modules.qlinear import ttnn as ttnn_module
 
@@ -300,10 +311,12 @@ def _bf8_layer() -> TTNNBlockFloat8Linear:
     )
 
 
+@requires_ttnn
 def test_an_unbuilt_block_float_layer_owns_no_device_storage():
     assert tuple(_bf8_layer().iter_runtime_device_allocations()) == ()
 
 
+@requires_ttnn
 def test_a_built_block_float_layer_reports_every_chip():
     layer = _bf8_layer()
     layer._ttnn_weight = object()
@@ -315,6 +328,7 @@ def test_a_built_block_float_layer_reports_every_chip():
     )
 
 
+@requires_ttnn
 def test_clearing_the_block_float_cache_drops_the_device_storage():
     layer = _bf8_layer()
     layer._ttnn_weight = object()
