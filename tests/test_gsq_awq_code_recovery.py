@@ -274,6 +274,47 @@ def test_learned_scale_score_matches_actual_packed_export(device, packing, cls, 
     assert result.after <= result.before
 
 
+@pytest.mark.parametrize("chunked", [False, True])
+def test_gemv_learned_scales_that_round_again_on_return_match_the_packed_export(device, chunked):
+    """A BF16 return rounds the FP16 candidate scale again before packing.
+
+    GEMV stores FP16 scales, but the public result returns the caller's source
+    dtype.  With a BF16 source, learning a scale rounds FP16 -> BF16 -> FP16,
+    so the objective must be measured with the scale the packer actually
+    stores, not the intermediate candidate.
+    """
+
+    gen = torch.Generator().manual_seed(6092)
+    sample = torch.randn((4, 16), generator=gen).to(torch.bfloat16)
+    weight = sample.repeat(16, 8).to(device)
+    scales = torch.full((OUT_FEATURES, 1), 0.1, dtype=torch.bfloat16, device=device)
+    zeros = torch.full_like(scales, 8)
+    groups = torch.zeros(IN_FEATURES, dtype=torch.int32, device=device)
+    target = weight.float() * 1.2
+    config = GSQConfig(
+        enabled=True, steps=4, candidates=4, seed=1, learn_scales=True,
+        learning_rate=0.02,
+        max_candidate_bytes=(16 if chunked else OUT_FEATURES) * IN_FEATURES * 4 * 4,
+    )
+    result = refine_affine_scalar(
+        weight, scales, zeros, groups, target=target, bits=BITS,
+        config=config, packing="awq_gemv", scale_dtype=torch.float16,
+    )
+    assert result.after < result.before
+    assert not torch.equal(result.scales, scales)
+    assert result.scales.dtype == torch.bfloat16
+
+    packed = _packed_module(AwqGEMVLinear, result.weight, result.scales, result.zeros)
+    codes = _unpack(packed, "awq_gemv").float()
+    stored = packed.scales[:, :1].float()
+    decoded = stored[:, groups] * (codes - result.zeros.float()[:, groups])
+    measured = (
+        (decoded.double() - target.double()).square().sum()
+        / target.double().square().sum()
+    ).item()
+    assert result.after == pytest.approx(measured, rel=1e-6, abs=1e-6)
+
+
 @pytest.mark.parametrize("packing,cls", PACKERS)
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32], ids=["fp16", "bf16", "fp32"])
 def test_complete_packed_codes_at_dtype_thresholds(device, packing, cls, dtype):

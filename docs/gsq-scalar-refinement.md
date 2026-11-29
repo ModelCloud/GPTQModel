@@ -43,6 +43,28 @@ Row chunks are independent; the diagram shows one chunk. `best_rows` starts at
 the initializer's per-row score, so every accept decision is against what the
 checkpoint would otherwise contain.
 
+## One hard-candidate acceptance path
+
+Both scalar refiners decide with `_score_hard_export`, the shared operation
+that turns proposed codes and scales into the tensor the checkpoint consumes
+and scores the export that the packer recovers from it:
+
+1. Round the scale table through the dtype the public result returns and then
+   the dtype the layout stores.
+2. Derive the finite code bounds on that stored grid.
+3. Form the replay tensor in the model dtype, or take the initializer tensor
+   verbatim when the operation is scoring a failed trial's baseline.
+4. Recover codes from that export source with the layout's own packer
+   arithmetic (GPTQ recovers with the returned FP32 source scales; the AWQ
+   packers recover with their stored scale) and decode with the stored scale.
+5. Mark a row ineligible when its proposed codes leave the grid, its replay is
+   non-finite, or the recovered export objective is non-finite.
+
+The returned `weight` is the exact replay tensor used for the decision, and
+`scales` is the returned table whose storage cast was scored. A row that never
+accepts a candidate keeps its initializer verbatim, so a finite `-65504`
+endpoint is not replaced by a regenerated `-inf` decode.
+
 ## Why the relaxation was removed from the code path
 
 The previous version optimized `sum(p * codes)`, the expectation of a code
