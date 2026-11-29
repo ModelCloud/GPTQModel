@@ -11,7 +11,11 @@ from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from ._kv_shared_replay import retarget_kv_shared_attention_groups
-from .gemma4 import _copy_gemma4_processor_auxiliary_files, _gemma4_awq_replay_inputs
+from .gemma4 import (
+    _copy_gemma4_processor_auxiliary_files,
+    _gemma4_awq_replay_inputs,
+    _retarget_attention_output_folds,
+)
 
 
 def _prepare_gemma4_unified_replay_kwargs(model_def, layer, layer_input, additional_inputs, target_device):
@@ -129,7 +133,11 @@ class Gemma4UnifiedForConditionalGenerationGPTQ(BaseQModel):
         """Keep a KV-shared consumer's fold on the projection that reads the norm."""
 
         nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        return retarget_kv_shared_attention_groups(nodes)
+        # Main's KV-shared retarget covers shared consumers; the extra pass
+        # also covers `attention_k_eq_v` layers that own q_proj but no v_proj.
+        return _retarget_attention_output_folds(
+            module, retarget_kv_shared_attention_groups(nodes)
+        )
 
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         """Refresh Gemma 4 unified rope kwargs during cached layer replay."""
@@ -178,7 +186,11 @@ class Gemma4UnifiedTextQModel(BaseQModel):
         """Keep a KV-shared consumer's fold on the projection that reads the norm."""
 
         nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        return retarget_kv_shared_attention_groups(nodes)
+        # Main's KV-shared retarget covers shared consumers; the extra pass
+        # also covers `attention_k_eq_v` layers that own q_proj but no v_proj.
+        return _retarget_attention_output_folds(
+            module, retarget_kv_shared_attention_groups(nodes)
+        )
 
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         """Refresh Gemma 4 unified rope kwargs during cached layer replay."""

@@ -1175,6 +1175,11 @@ NORM_FLAG = ":norm"
 # next quantized projection, so AWQ must not fold the consumer's input scale
 # into it.
 POST_NORM_FLAG = ":postnorm"
+# Marks a non-quantized module that is part of the layer's forward graph but
+# does not read the run's fold source. Gemma 4's MoE router applies its own
+# weightless norm to the pre-norm residual, so it must not receive the scale of
+# the norm that feeds the routed experts.
+AWQ_NO_SCALE_CONSUMER_FLAG = "noconsumer"
 NON_QUANTIZE_FLAGS = (NOT_QUANTIZE_FLAG, CAPTURE_ONLY_FLAG)
 
 
@@ -2461,6 +2466,23 @@ class BaseQModel(nn.Module):
         """
 
         return set(self.get_post_norm_modules())
+
+    @classmethod
+    def get_awq_no_scale_consumer_modules(cls) -> List[str]:
+        """Layer-relative modules declared as non-consumers of a fold source.
+
+        A module in this set is executed in the same non-quantized run as a
+        fold source but reads a different tensor (Gemma 4's MoE router reads
+        the pre-norm residual). ``_norm_scale_consumers`` must not multiply its
+        input columns by the source's scale.
+        """
+
+        return cls._collect_flagged_layer_modules(AWQ_NO_SCALE_CONSUMER_FLAG)
+
+    def awq_no_scale_consumer_modules(self, layer: nn.Module) -> Set[str]:
+        """Layer-relative non-consumers for ``layer``."""
+
+        return set(self.get_awq_no_scale_consumer_modules())
 
     @classmethod
     def has_norm_flag(cls, module_spec: str) -> bool:
@@ -8136,8 +8158,13 @@ class BaseQModel(nn.Module):
             if width is None or input_width is None or width != input_width:
                 return []
             consumers = []
+            no_scale_consumers = set(self.awq_no_scale_consumer_modules(module))
             for candidate_name, candidate_module in pending_nonquant:
-                if candidate_module is prev_op_module or candidate_name in post_norm_modules:
+                if (
+                    candidate_module is prev_op_module
+                    or candidate_name in post_norm_modules
+                    or candidate_name in no_scale_consumers
+                ):
                     continue
                 if isinstance(candidate_module, nn.Linear):
                     if candidate_module.in_features == width:
@@ -8150,7 +8177,7 @@ class BaseQModel(nn.Module):
                 if all(flag not in raw_name for flag in NON_QUANTIZE_FLAGS):
                     continue
                 candidate_name = strip_non_quantize_flags(raw_name)
-                if candidate_name in consumers:
+                if candidate_name in consumers or candidate_name in no_scale_consumers:
                     continue
                 candidate_module, _ = get_module_by_name_prefix(module, candidate_name)
                 if candidate_module is None or candidate_module is prev_op_module:
