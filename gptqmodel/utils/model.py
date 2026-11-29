@@ -2555,19 +2555,28 @@ def _materialize_hf_sym_qzeros(model) -> None:
                     stored=runtime_format == 1,
                 )
                 signed_word = qzeros_word_for_dtype(word, qweight.dtype)
+                # ``_reselect_offloaded_marlin_kernels`` swaps the class in
+                # place, so the replacement still owns Marlin's tile-layout
+                # ``qzeros`` Parameter. Drop it and rebuild the words in the
+                # packed width this kernel actually decodes; Marlin's tile
+                # shape is not the portable packed shape (#6383).
+                module._parameters.pop("qzeros", None)
+                group_size = getattr(module, "group_size", -1)
                 rebuilt = torch.full(
-                    tuple(qzeros.shape),
+                    qzeros_standard_shape(
+                        module.in_features,
+                        module.out_features,
+                        group_size
+                        if isinstance(group_size, int) and group_size > 0
+                        else module.in_features,
+                        module.bits,
+                        module.pack_dtype_bits,
+                    ),
                     signed_word,
                     dtype=qweight.dtype,
                     device=qweight.device,
                 )
-                if isinstance(qzeros, torch.nn.Parameter):
-                    module.register_parameter(
-                        "qzeros",
-                        torch.nn.Parameter(rebuilt, requires_grad=False),
-                    )
-                else:
-                    module.register_buffer("qzeros", rebuilt)
+                module.register_buffer("qzeros", rebuilt)
                 module.qzero_format(format=runtime_format)
                 module._HF_DEFER_SYM_QZEROS = False
                 continue

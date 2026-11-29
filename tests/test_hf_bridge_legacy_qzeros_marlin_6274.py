@@ -151,25 +151,36 @@ def _forward(model, device):
     return logits
 
 
-def test_deferred_qzeros_are_skipped_for_a_kernel_that_owns_the_zero_point(tmp_path):
-    """A ``Parameter``-owned zero point must not be replaced by a buffer."""
+def _marlin_zero_point_owner(owned):
+    """A ``MarlinLinear`` instance without its CUDA-only constructor.
 
-    legacy_dir = _build_legacy_checkpoint(tmp_path)
-    model = _load(legacy_dir, {"": "cpu"})
+    The decision under test is the kernel's *type*, not the tensor it holds: a
+    portable kernel with a ``Parameter`` ``qzeros`` (the state a class swap
+    leaves behind) must be rebuilt, so the stand-in has to be a real Marlin
+    layer rather than a Torch layer dressed as one.
+    """
 
-    module = next(
-        m for m in model.modules()
-        if isinstance(m, GPTQQuantLinear) and "qzeros" in m._buffers
+    from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
+
+    module = MarlinLinear.__new__(MarlinLinear)
+    torch.nn.Module.__init__(module)
+    module.register_parameter(
+        "qweight",
+        torch.nn.Parameter(torch.zeros(1, dtype=torch.int32), requires_grad=False),
     )
-    # Marlin packs its zero point into a float parameter; ``nn.Parameter``
-    # rejects the integer checkpoint dtype, so mirror the float layout.
-    owned = module.qzeros.detach().float().clone()
-    del module._buffers["qzeros"]
-    module.qzeros = torch.nn.Parameter(owned)
+    module.register_parameter("qzeros", torch.nn.Parameter(owned, requires_grad=False))
     module._HF_DEFER_SYM_QZEROS = True
+    return module
+
+
+def test_deferred_qzeros_are_skipped_for_a_kernel_that_owns_the_zero_point():
+    """A Marlin ``Parameter``-owned zero point must not be replaced by a buffer."""
+
+    owned = torch.zeros(2, 8, dtype=torch.float16)
+    module = _marlin_zero_point_owner(owned)
 
     # Before the fix this raised `KeyError: attribute 'qzeros' already exists`.
-    _materialize_hf_sym_qzeros(model)
+    _materialize_hf_sym_qzeros(torch.nn.Sequential(module))
 
     assert module._HF_DEFER_SYM_QZEROS is False
     assert "qzeros" not in module._buffers
