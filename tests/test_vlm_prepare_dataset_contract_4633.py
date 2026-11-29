@@ -168,6 +168,40 @@ def test_columnar_mapping_is_unpacked_not_rendered_as_key_names(cls, monkeypatch
 @pytest.mark.parametrize(
     "cls", VLM_PREPARE_DATASET_DEFINITIONS, ids=lambda cls: cls.__name__
 )
+def test_both_edge_pads_are_stripped_and_all_pad_rows_dropped(cls, monkeypatch):
+    """#4946 strips contiguous pad positions at either edge, not just the front.
+
+    A trailing run of tokenizer pads must leave the row at its real length, an
+    interior mask zero describes a caller-built mask rather than padding and
+    must survive verbatim, and an all-padding row carries no statistics so it
+    is dropped instead of reaching the looper as an empty sample.
+    """
+
+    monkeypatch.setattr(cls, "load_processor", _fail_load_processor, raising=False)
+    model = _make_model(cls)
+    trailing_pad_ids = list(range(100, 115))
+    interior_ids = list(range(200, 216))
+    rows = [
+        {"input_ids": trailing_pad_ids + [0, 0], "attention_mask": [1] * 15 + [0, 0]},
+        {"input_ids": interior_ids, "attention_mask": [1] * 8 + [0] + [1] * 7},
+        {"input_ids": [0] * 12, "attention_mask": [0] * 12},
+    ]
+
+    batches = model.prepare_dataset(rows, batch_size=1)
+
+    assert [batch["input_ids"].tolist() for batch in batches] == [
+        [trailing_pad_ids],
+        [interior_ids],
+    ]
+    assert [batch["attention_mask"].tolist() for batch in batches] == [
+        [[1] * 15],
+        [[1] * 8 + [0] + [1] * 7],
+    ]
+
+
+@pytest.mark.parametrize(
+    "cls", VLM_PREPARE_DATASET_DEFINITIONS, ids=lambda cls: cls.__name__
+)
 def test_conversation_path_rejects_concat_size(cls):
     model = _make_model(cls)
 
