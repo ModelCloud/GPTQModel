@@ -96,6 +96,16 @@ def _drop_s_group(checkpoint):
             json.dump(data, handle)
 
 
+def _set_checkpoint_desc_act(checkpoint, desc_act):
+    path = os.path.join(checkpoint, "quantize_config.json")
+    with open(path, encoding="utf-8") as handle:
+        payload = json.load(handle)
+    payload["desc_act"] = desc_act
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle)
+    return payload
+
+
 def _generate(checkpoint, device):
     from gptqmodel import GPTQModel
 
@@ -128,6 +138,30 @@ def test_legacy_per_channel_qqq_without_empty_s_group_still_loads(tmp_path):
 
     # A grouped layer's non-empty s_group must stay required.
     model = _generate(checkpoint, "cpu")
+    assert any(type(module).__name__ == "QQQTorchLinear" for module in model.model.modules())
+
+
+def test_legacy_per_channel_qqq_with_desc_act_true_still_loads(tmp_path):
+    """v7.6.0 wrote ``desc_act=true`` for every default QQQ checkpoint (#6179).
+
+    Per-channel QQQ stores one scale per output row, so the flag is a no-op
+    there. The loader must normalize it rather than reject the checkpoint.
+    """
+
+    source = _tiny_llama(tmp_path / "dense")
+    checkpoint = _quantize_per_channel(source, tmp_path / "quantized", "cpu")
+    payload = _set_checkpoint_desc_act(checkpoint, True)
+
+    # The legacy payload this regression covers, exactly as v7.6.0 wrote it.
+    assert payload["bits"] == 4
+    assert payload["group_size"] == -1
+    assert payload["desc_act"] is True
+    assert payload["sym"] is True
+    assert payload["quant_method"] == "qqq"
+    assert payload["format"] == "qqq"
+
+    model = _generate(checkpoint, "cpu")
+    assert model.quantize_config.desc_act is False
     assert any(type(module).__name__ == "QQQTorchLinear" for module in model.model.modules())
 
 
