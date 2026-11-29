@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tupl
 import pcre
 import torch
 import torch.nn as nn
-from tokenicer import Tokenicer
 from transformers import (  # Auto*: unsupported-model fallback only (see BaseQModel.loader)
     AutoModelForCausalLM,
     AutoProcessor,
@@ -35,6 +34,7 @@ from transformers import (  # Auto*: unsupported-model fallback only (see BaseQM
 )
 
 from .. import DEVICE_THREAD_POOL
+from .._tokenicer_import import Tokenicer
 from ..adapter.adapter import Adapter
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
