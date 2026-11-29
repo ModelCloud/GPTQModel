@@ -68,8 +68,11 @@ The opt-in is the module method `set_activation_quant_method`, or the
 ```python
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
 
-weight_only = TorchFP8Linear(..., weight_scale_method="tensor")  # W8A16
-weight_only.set_activation_quant_method("per_token")             # explicit W8A8
+weight_only = TorchFP8Linear(
+    bits=8, group_size=128, sym=True, desc_act=False,
+    in_features=4096, out_features=4096, weight_scale_method="tensor",
+)  # W8A16
+weight_only.set_activation_quant_method("per_token")  # explicit W8A8
 ```
 
 `FP8Config` does not emit this keyword, so loaded checkpoints

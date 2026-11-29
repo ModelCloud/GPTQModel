@@ -311,6 +311,7 @@ variants from `model_profiles`. An explicit source alias selects that alias's
 role policy for every target:
 
 ```python
+from gptqmodel import FusableConfig, LlamaFusableConfig
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.definitions.qwen2 import Qwen2QModel
 

@@ -157,6 +157,7 @@ These are starting configurations, not identical quality or speed targets.
 ### GPTQ W8A16 or another integer weight width
 
 ```python
+from gptqmodel import BACKEND
 from gptqmodel.quantization import GPTQConfig
 
 qcfg = GPTQConfig(bits=8, group_size=128)
@@ -219,6 +220,7 @@ exact token rule, the flow, and measurements.
 ### AWQ W4A16
 
 ```python
+from gptqmodel import BACKEND
 from gptqmodel.quantization import AWQConfig
 
 qcfg = AWQConfig(bits=4, group_size=128, sym=False)
@@ -249,6 +251,7 @@ two layouts have no Triton kernel.
 ### RTN W4A16 without calibration
 
 ```python
+from gptqmodel import BACKEND
 from gptqmodel.quantization import RTNConfig
 
 qcfg = RTNConfig(bits=4, group_size=128)
@@ -261,6 +264,7 @@ GPTQ-layout checkpoint, but its quality need not match calibrated GPTQ.
 ### QQQ W4A8
 
 ```python
+from gptqmodel import BACKEND
 from gptqmodel.quantization import QQQConfig
 
 qcfg = QQQConfig(bits=4, group_size=128, sym=True, desc_act=False, mse=2.4)
@@ -303,6 +307,7 @@ neighbours. See [FP8 weight-only dispatch](fp8-weight-only-dispatch.md).
 ### GGUF block quantization
 
 ```python
+from gptqmodel import BACKEND
 from gptqmodel.quantization import GGUFConfig
 
 qcfg = GGUFConfig(bits=4, format="q_k_m")
@@ -318,6 +323,7 @@ uses GPT-QModel's native save/load workflow. Consult the
 
 ```python
 import torch
+from gptqmodel import BACKEND
 from gptqmodel.quantization import BitsAndBytesConfig
 
 qcfg = BitsAndBytesConfig(bits=4, format="nf4", compress_statistics=False)
@@ -340,6 +346,7 @@ therefore uses FP32 activations, rather than the W4A16 workflow above.
 ### Paro W4A16
 
 ```python
+from gptqmodel import BACKEND
 from gptqmodel.quantization import ParoConfig
 
 qcfg = ParoConfig(bits=4, group_size=128)
@@ -353,6 +360,7 @@ The CUDA recipe requires a compatible GPU and build toolchain.
 ### EXL3 variable bitrate
 
 ```python
+from gptqmodel import BACKEND
 from gptqmodel.quantization import EXL3Config
 
 qcfg = EXL3Config(bits=4.0, codebook="mcg")
@@ -371,6 +379,7 @@ it is not an EXL3 quantization backend.
 ### VPTQ vector codebooks
 
 ```python
+from gptqmodel import BACKEND
 from gptqmodel.quantization import VPTQConfig
 
 qcfg = VPTQConfig(
@@ -388,6 +397,7 @@ or nominally 2 bits per weight before codebook overhead. Read the
 ### MACaQ MXFP4 W4A4
 
 ```python
+from gptqmodel import BACKEND
 from gptqmodel.quantization import MacaqConfig
 
 qcfg = MacaqConfig(
