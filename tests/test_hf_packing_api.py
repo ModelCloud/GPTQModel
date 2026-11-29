@@ -227,12 +227,10 @@ def test_hf_bridge_forwards_in_features_to_kernel_validation(monkeypatch, bridge
     Transformers/Optimum select one kernel class before they build any layer, so
     the caller has to pass the width it is about to construct. Without it,
     the bridge cannot prove Marlin's ``in_features % group_size == 0`` contract
-    (SmolLM2 hidden 576 with ``group_size=128``). The bridge therefore forwards
-    the width to ``validate_quant_linear`` and, for a shape-blind AUTO call,
-    falls back to the portable auto-padding Torch kernel instead of returning a
-    grouped kernel whose constructor could raise (#6327). With the width,
-    Marlin is skipped for the partial-group layers and kept for the divisible
-    ones.
+    (SmolLM2 hidden 576 with ``group_size=128``), so it returns a per-layer
+    dispatcher: the AUTO kernel for a complete group and the auto-padding
+    kernel for a partial group (#6336). With an explicit width, Marlin is
+    skipped for the partial-group layers and kept for the divisible ones.
     """
 
     from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
@@ -254,22 +252,16 @@ def test_hf_bridge_forwards_in_features_to_kernel_validation(monkeypatch, bridge
         {METHOD.GPTQ: {FORMAT.GPTQ: {BACKEND.MARLIN: MarlinLinear, BACKEND.GPTQ_TORCH: TorchLinear}}},
         raising=False,
     )
-    # Record the widths each validation actually receives: the bridge must
-    # forward the caller's ``in_features``/``out_features`` rather than
-    # dropping them. Wrapping the boundary (instead of one kernel's
-    # ``validate``) also covers the fallback candidate.
-    validated = []
-    real_validate_quant_linear = importer.validate_quant_linear
+    # Record the width each validation actually receives: the bridge must
+    # forward the caller's ``in_features`` rather than dropping it.
+    validated_widths = []
+    real_validate = MarlinLinear.validate.__func__
 
-    def recording_validate_quant_linear(cls, **kwargs):
-        validated.append(
-            (cls, kwargs.get("in_features"), kwargs.get("out_features"))
-        )
-        return real_validate_quant_linear(cls, **kwargs)
+    def recording_validate(cls, **kwargs):
+        validated_widths.append(kwargs.get("in_features"))
+        return real_validate(cls, **kwargs)
 
-    monkeypatch.setattr(
-        importer, "validate_quant_linear", recording_validate_quant_linear
-    )
+    monkeypatch.setattr(MarlinLinear, "validate", classmethod(recording_validate))
     importer.clear_validation_cache()
 
     def select(**extra):
@@ -296,22 +288,15 @@ def test_hf_bridge_forwards_in_features_to_kernel_validation(monkeypatch, bridge
             **extra,
         )
 
-    # Shape-blind AUTO selection cannot validate Marlin's partial-group
-    # contract, so the bridge must fall back to the shape-safe Torch kernel
-    # rather than return Marlin unchecked. Marlin is still validated first (it
-    # outranks Torch), which is what proves the fallback, not a missing
-    # candidate, produced the result.
-    assert select() is TorchLinear
-    assert (MarlinLinear, None, None) in validated
-    assert (TorchLinear, None, None) in validated
-
-    # A caller-supplied width reaches validation and keeps the previous
-    # selection: Marlin for a group-aligned layer, Torch for a partial group.
-    assert select(in_features=896, out_features=896) is MarlinLinear
-    assert select(in_features=576, out_features=576) is TorchLinear
-    assert (MarlinLinear, 896, 896) in validated
-    assert (MarlinLinear, 576, 576) in validated
-    assert (TorchLinear, 576, 576) in validated
+    # Shape-blind selection is safe per layer: the aligned width keeps Marlin,
+    # the partial group is built with the auto-padding kernel.
+    shape_blind = select()
+    assert shape_blind.kernel_for_width(896) is MarlinLinear
+    assert shape_blind.kernel_for_width(576) is TorchLinear
+    assert select(in_features=896) is MarlinLinear
+    assert select(in_features=576) is not MarlinLinear
+    assert 896 in validated_widths
+    assert 576 in validated_widths
 
 
 @pytest.mark.parametrize("format_value", ["llm-awq", "LLM-AWQ", "Llm-AwQ", FORMAT.LLM_AWQ])

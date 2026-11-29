@@ -1646,10 +1646,11 @@ def _needs_shape_safe_gptq_kernel(
     Transformers/Optimum cannot supply the width, so refusing the whole
     checkpoint (the first shape-blind guard) also rejected every group-aligned
     model and broke plain-HF loading (#6326). Resolve the uncertainty the other
-    way: keep the caller's explicit backend, but for an AUTO selection fall
-    back to the portable Torch kernel, which pads a partial group. That kernel
-    builds every width, so the plain-HF path keeps working for both
-    group-aligned and partial-group checkpoints.
+    way: keep the caller's explicit backend, but for an AUTO selection hand the
+    caller a per-layer dispatcher that uses the portable Torch kernel (which
+    pads a partial group) only for the widths that need it. That keeps the
+    plain-HF path working for both group-aligned and partial-group checkpoints
+    without downgrading every aligned layer (#6336).
     """
 
     if in_features is not None:
@@ -1665,6 +1666,129 @@ def _needs_shape_safe_gptq_kernel(
     if not issubclass(kernel_cls, PackedGroupedQuantLinear):
         return False
     return getattr(kernel_cls, "SUPPORTS_AUTO_PADDING", False) is not True
+
+
+class _ShapeAwareKernelMeta(type):
+    """Make ``isinstance`` accept either concrete kernel a dispatcher builds.
+
+    Optimum passes the bridge result to ``isinstance(module, quant_linear)``
+    (to skip an already-replaced layer) and to ``get_layers`` (to collect the
+    layers it created). The dispatcher builds instances of the AUTO kernel or
+    of the auto-padding fallback, never of itself, so it answers for both.
+    """
+
+    def __instancecheck__(cls, instance):
+        return isinstance(instance, cls._auto_kernel) or isinstance(
+            instance, cls._padding_kernel
+        )
+
+
+def _shape_aware_gptq_kernel(
+    *,
+    auto_kernel: Type[BaseQuantLinear],
+    padding_kernel: Type[BaseQuantLinear],
+    group_size: int,
+) -> Type[BaseQuantLinear]:
+    """Return a per-layer dispatcher for a shape-blind grouped GPTQ selection.
+
+    ``PackedGroupedQuantLinear.validate`` rejects a layer whose ``in_features``
+    is not a multiple of ``group_size`` unless the kernel pads the partial
+    group, but Transformers/Optimum select one class before any layer exists.
+    Returning the AUTO kernel for every layer crashes a partial-group
+    checkpoint (#6149); returning the portable auto-padding kernel for every
+    layer silently downgrades every group-aligned layer (#6336: Marlin is
+    1.3-2.5x faster than Torch for CUDA decode, and the Torch kernel also
+    compiles each layer at load time).
+
+    The dispatcher keeps the already-selected AUTO class and builds it for
+    widths whose group is complete; only a layer whose width leaves a partial
+    group is built with the pre-selected auto-padding fallback. The per-layer
+    decision is one modulo test, so kernel selection still runs a constant
+    number of times per checkpoint, not once per module.
+    """
+
+    group = None if group_size is None else int(group_size)
+
+    class _ShapeAwareKernel(auto_kernel, metaclass=_ShapeAwareKernelMeta):
+        _auto_kernel = auto_kernel
+        _padding_kernel = padding_kernel
+        _group_size = group
+
+        def __new__(cls, *args, **kwargs):
+            in_features = kwargs.get("in_features")
+            if in_features is None and len(args) > 4:
+                # ``(bits, group_size, desc_act, sym, in_features, ...)``
+                in_features = args[4]
+            return cls.kernel_for_width(in_features)(*args, **kwargs)
+
+        @classmethod
+        def kernel_for_width(cls, in_features: Optional[int]) -> Type[BaseQuantLinear]:
+            """Concrete kernel class for one layer width (no selection work).
+
+            A missing width keeps the shape-safe fallback: the caller cannot
+            prove the group is complete, so the padding kernel is the only
+            class that always builds.
+            """
+
+            if in_features is None:
+                return cls._padding_kernel
+            if cls._group_size in (None, -1, 0) or in_features % cls._group_size == 0:
+                return cls._auto_kernel
+            log.info.once(
+                f"Kernel: `{cls._auto_kernel.__name__}` cannot build a partial "
+                f"group (in_features={in_features}, group_size={cls._group_size}); "
+                f"using `{cls._padding_kernel.__name__}` for that layer."
+            )
+            return cls._padding_kernel
+
+    _ShapeAwareKernel.__name__ = f"ShapeAware{auto_kernel.__name__}"
+    _ShapeAwareKernel.__qualname__ = _ShapeAwareKernel.__name__
+    return _ShapeAwareKernel
+
+
+def _shape_safe_gptq_selection(
+    kernel_cls: Type[BaseQuantLinear],
+    *,
+    select_kwargs: Dict[str, any],
+    group_size: int,
+    in_features: Optional[int],
+    quant_method: METHOD,
+    backend: Optional[BACKEND],
+    device_map,
+) -> Type[BaseQuantLinear]:
+    """Keep #6327's shape-safe fallback without downgrading aligned layers.
+
+    Select the portable auto-padding kernel once per checkpoint, then hand the
+    caller a dispatcher that uses it only for the layers that actually have a
+    partial group (#6336).
+    """
+
+    if not _needs_shape_safe_gptq_kernel(
+        kernel_cls=kernel_cls,
+        group_size=group_size,
+        in_features=in_features,
+        quant_method=quant_method,
+        backend=backend,
+    ):
+        return kernel_cls
+
+    padding_kwargs = dict(select_kwargs)
+    padding_kwargs["backend"] = BACKEND.GPTQ_TORCH
+    padding_kwargs["cpu_offload"] = auto_cpu_offload(BACKEND.GPTQ_TORCH, device_map)
+    padding_kernel = select_quant_linear(**padding_kwargs)
+    if padding_kernel is kernel_cls:
+        return kernel_cls
+
+    log.info(
+        f"Kernel: shape-blind AUTO selection keeps `{kernel_cls.__name__}` for "
+        f"group-aligned layers and uses `{padding_kernel.__name__}` for partial "
+        f"groups (group_size={group_size}); the decision is per layer."
+    )
+    return _shape_aware_gptq_kernel(
+        auto_kernel=kernel_cls,
+        padding_kernel=padding_kernel,
+        group_size=group_size,
+    )
 
 
 # public/stable api exposed to transformer/optimum
@@ -1687,10 +1811,11 @@ def hf_select_quant_linear(
     validated by the kernel. Pass them whenever the caller knows the layer
     shape. Without ``in_features`` an AUTO selection that would return a
     grouped kernel whose ``in_features % group_size == 0`` contract cannot be
-    checked (``MarlinLinear`` and other non-auto-padding kernels) falls back to
-    the portable auto-padding Torch kernel instead of refusing the checkpoint.
-    A ``group_size`` of ``-1`` is per-channel and has no partial-group
-    contract, so it keeps the normal AUTO selection.
+    checked (``MarlinLinear`` and other non-auto-padding kernels) returns a
+    per-layer dispatcher: group-aligned layers keep that AUTO kernel and only
+    a layer with a partial group uses the portable auto-padding Torch kernel
+    (#6336). A ``group_size`` of ``-1`` is per-channel and has no
+    partial-group contract, so it keeps the normal AUTO selection.
     """
 
     # convert hf string backend to backend.enum
@@ -1723,18 +1848,15 @@ def hf_select_quant_linear(
         "out_features": out_features,
     }
     kernel_cls = select_quant_linear(**select_kwargs)
-    if _needs_shape_safe_gptq_kernel(
-        kernel_cls=kernel_cls,
+    kernel_cls = _shape_safe_gptq_selection(
+        kernel_cls,
+        select_kwargs=select_kwargs,
         group_size=group_size,
         in_features=in_features,
         quant_method=METHOD.GPTQ,
         backend=backend,
-    ):
-        # The caller cannot supply a width. Prefer the portable auto-padding
-        # kernel over refusing a checkpoint whose widths may all be aligned.
-        select_kwargs["backend"] = BACKEND.GPTQ_TORCH
-        select_kwargs["cpu_offload"] = auto_cpu_offload(BACKEND.GPTQ_TORCH, device_map)
-        kernel_cls = select_quant_linear(**select_kwargs)
+        device_map=device_map,
+    )
     return kernel_cls
 
 # public/stable api exposed to transformer/optimum
@@ -1760,10 +1882,11 @@ def hf_select_quant_linear_v2(
     validated by the kernel. Pass them whenever the caller knows the layer
     shape. Without ``in_features`` an AUTO selection that would return a
     grouped kernel whose ``in_features % group_size == 0`` contract cannot be
-    checked (``MarlinLinear`` and other non-auto-padding kernels) falls back to
-    the portable auto-padding Torch kernel instead of refusing the checkpoint.
-    A ``group_size`` of ``-1`` is per-channel and has no partial-group
-    contract, so it keeps the normal AUTO selection.
+    checked (``MarlinLinear`` and other non-auto-padding kernels) returns a
+    per-layer dispatcher: group-aligned layers keep that AUTO kernel and only
+    a layer with a partial group uses the portable auto-padding Torch kernel
+    (#6336). A ``group_size`` of ``-1`` is per-channel and has no
+    partial-group contract, so it keeps the normal AUTO selection.
     """
 
     # convert hf string backend to backend.enum
@@ -1838,18 +1961,15 @@ def hf_select_quant_linear_v2(
         "out_features": out_features,
     }
     kernel_cls = select_quant_linear(**select_kwargs)
-    if _needs_shape_safe_gptq_kernel(
-        kernel_cls=kernel_cls,
+    kernel_cls = _shape_safe_gptq_selection(
+        kernel_cls,
+        select_kwargs=select_kwargs,
         group_size=group_size,
         in_features=in_features,
         quant_method=method,
         backend=backend,
-    ):
-        # The caller cannot supply a width. Prefer the portable auto-padding
-        # kernel over refusing a checkpoint whose widths may all be aligned.
-        select_kwargs["backend"] = BACKEND.GPTQ_TORCH
-        select_kwargs["cpu_offload"] = auto_cpu_offload(BACKEND.GPTQ_TORCH, device_map)
-        kernel_cls = select_quant_linear(**select_kwargs)
+        device_map=device_map,
+    )
     return kernel_cls
 
 
