@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +15,11 @@ import gptqmodel.looper.exllamav3_processor as processor_module
 from gptqmodel.looper.exllamav3_processor import EXL3Processor
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.utils.exl3_capture_frontier import EXL3CaptureRecord
-from gptqmodel.utils.exl3_projection_checkpoint import CHECKPOINT_CONTRACT
+from gptqmodel.utils.exl3_projection_checkpoint import (
+    CHECKPOINT_CONTRACT,
+    canonical_json_bytes,
+    sha256_bytes,
+)
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel
 
 
@@ -86,7 +91,6 @@ def _processor_and_module(
         }
     }
     processor.lm_head_name = "lm_head"
-    processor.error_journal_path = str(root.parent / "error-journal.jsonl")
     processor._stats_lock = threading.Lock()
     processor.durations = []
     processor.avg_losses = []
@@ -99,10 +103,27 @@ def _processor_and_module(
     return processor, module
 
 
+def _add_legacy_ledger_record(manifest_path: Path) -> None:
+    """Rewrite one committed result the way the removed error ledger stored it."""
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert "ledger_record" not in manifest["result"]
+    manifest["result"]["ledger_record"] = {
+        "schema": "ds4rt.exl3-error-ledger",
+        "record_kind": "projection",
+        "module": manifest["request"]["module"],
+    }
+    manifest.pop("manifest_sha256")
+    manifest["manifest_sha256"] = sha256_bytes(canonical_json_bytes(manifest))
+    manifest_path.write_bytes(canonical_json_bytes(manifest) + b"\n")
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="EXL3 requires CUDA")
+@pytest.mark.parametrize("legacy_ledger_record", [False, True], ids=["current", "legacy"])
 def test_process_resumes_from_packed_checkpoint_without_requantizing(
     tmp_path,
     monkeypatch,
+    legacy_ledger_record,
 ) -> None:
     torch.manual_seed(787)
     weight = (torch.randn((128, 128), dtype=torch.float32, device="cuda:0") * 0.02).to(
@@ -141,6 +162,9 @@ def test_process_resumes_from_packed_checkpoint_without_requantizing(
     assert first_processor.log[-1]["exl3_projection_checkpoint_hit"] is False
     assert len(list(checkpoint_root.rglob("*.json"))) == 1
     assert len(list(checkpoint_root.rglob("*.safetensors"))) == 1
+    if legacy_ledger_record:
+        # A checkpoint committed before the ledger was removed still hits.
+        _add_legacy_ledger_record(next(checkpoint_root.rglob("*.json")))
 
     second_processor, second_module = _processor_and_module(
         checkpoint_root,

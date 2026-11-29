@@ -7316,6 +7316,10 @@ def _drop_unapplied_smoothers(payload: Dict[str, Any], target_cls: type) -> Dict
 # dotted key names a nested entry. `to_dict()` drops them, so re-saving a
 # config cleans it.
 _RETIRED_META_KEYS = {
+    # `ds4rt_error_ledger` itself stays: its `family_join` and
+    # `run.projection_checkpoint` entries still drive EXL3 route recovery and
+    # projection checkpoints. The seed inventory only fed the removed ledger.
+    "ds4rt_error_ledger.run.projection_checkpoint_seed": None,
     "ds4rt_error_ledger.run.remote_workers": None,
     "ds4rt_inline_mixed": None,
     "ds4rt_inline_mixed_by_namespace": None,

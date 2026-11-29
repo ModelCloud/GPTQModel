@@ -58,8 +58,7 @@ flowchart TD
     Q -->|"quantizer error"| X["RuntimeError with<br/>exl3_quantization_failure_message"]
     V -->|"contract mismatch"| X
     V --> C["store.commit if configured"]
-    C --> J["append_exl3_error_journal"]
-    L --> J
-    J --> T["_stage_runtime_weight, stat row"]
+    C --> T["_stage_runtime_weight, stat row"]
+    L --> T
     style X fill:#fee,stroke:#b22
 ```

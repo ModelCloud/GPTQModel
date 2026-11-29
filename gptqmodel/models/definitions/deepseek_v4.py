@@ -18,13 +18,15 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from ...utils.exl3_error_ledger import (
+from ...utils.exl3_router_candidates import (
     ZERO_ROUTE_RECOVERY_MODE_IDENTITY,
     ZERO_ROUTE_RECOVERY_MODE_MIXED,
     ZERO_ROUTE_RECOVERY_MODE_ROUTER_NEAR,
+    has_learned_router_recovery,
+    learned_router_ranked_choices,
+    routed_expert_identity,
     zero_route_recovery_recipe,
 )
-from ...utils.exl3_router_candidates import has_learned_router_recovery, learned_router_ranked_choices
 from ..local import LocalModelLoader
 from .deepseek_v3 import DeepSeekV3QModel
 
@@ -1707,30 +1709,26 @@ class DeepSeekV4QModel(DeepSeekV3QModel):
             MTP_BLOCK_COUNT * int(self.model.config.n_routed_experts) * 3
         )
         mtp_log = list(adapter.quant_log)
-        mtp_records = [
-            entry.get("exl3_error_ledger_record")
-            for entry in mtp_log
-            if isinstance(entry.get("exl3_error_ledger_record"), dict)
-        ]
-        if len(mtp_records) != expected_projection_count or any(
-            record.get("block_namespace") != "mtp" for record in mtp_records
+        mtp_names = [entry["exl3_module"] for entry in mtp_log if "exl3_module" in entry]
+        if len(mtp_names) != expected_projection_count or any(
+            not isinstance(name, str)
+            or (routed_expert_identity(name) or {}).get("block_namespace") != "mtp"
+            for name in mtp_names
         ):
             raise RuntimeError(
-                "MTP EXL3 error-ledger coverage mismatch: "
-                f"actual={len(mtp_records)} expected={expected_projection_count}"
+                "MTP EXL3 quant-log coverage mismatch: "
+                f"actual={len(mtp_names)} expected={expected_projection_count}"
             )
         existing_modules = {
-            entry.get("exl3_error_ledger_record", {}).get("module")
-            for entry in self.quant_log
-            if isinstance(entry.get("exl3_error_ledger_record"), dict)
+            entry["exl3_module"] for entry in self.quant_log if "exl3_module" in entry
         }
-        mtp_modules = {record.get("module") for record in mtp_records}
-        if None in mtp_modules or len(mtp_modules) != expected_projection_count:
-            raise RuntimeError("MTP EXL3 error ledger has missing or duplicate modules")
+        mtp_modules = set(mtp_names)
+        if len(mtp_modules) != expected_projection_count:
+            raise RuntimeError("MTP EXL3 quant log has duplicate modules")
         collisions = existing_modules.intersection(mtp_modules)
         if collisions:
             raise RuntimeError(
-                "MTP EXL3 error ledger collides with target records: "
+                "MTP EXL3 quant log collides with target records: "
                 + ", ".join(sorted(collisions))
             )
         self.quant_log.extend(mtp_log)

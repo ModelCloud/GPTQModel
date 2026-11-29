@@ -733,16 +733,17 @@ def test_deepseek_v4_mtp_quantization_adapter_replays_one_exact_block() -> None:
     target.quant_log = []
     adapter.quantized = True
     adapter.quant_log = [
-        {
-            "exl3_error_ledger_record": {
-                "block_namespace": "mtp",
-                "module": (f"mtp.{block}.mlp.experts.{expert}.{projection}"),
-            }
-        }
+        {"exl3_module": f"mtp.{block}.mlp.experts.{expert}.{projection}"}
         for block in range(3)
         for expert in range(config.n_routed_experts)
         for projection in ("gate_proj", "up_proj", "down_proj")
     ]
+    # A target-namespace expert in the MTP log is not MTP coverage.
+    mtp_log = adapter.quant_log
+    adapter.quant_log = [*mtp_log[1:], {"exl3_module": "layers.0.mlp.experts.0.gate_proj"}]
+    with pytest.raises(RuntimeError, match="coverage mismatch"):
+        target.attach_mtp_quantization_model(adapter)
+    adapter.quant_log = mtp_log
     target.attach_mtp_quantization_model(adapter)
     assert target._mtp_quantization_model_for_save is adapter
     assert len(target.quant_log) == 27

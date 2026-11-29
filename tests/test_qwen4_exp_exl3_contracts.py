@@ -11,10 +11,7 @@ from gptqmodel.utils.exl3_capture_frontier import (
     EXL3CaptureFrontierStore,
     EXL3CaptureState,
 )
-from gptqmodel.utils.exl3_error_ledger import (
-    build_projection_record,
-    routed_expert_identity,
-)
+from gptqmodel.utils.exl3_router_candidates import routed_expert_identity
 
 
 FAMILY = {
@@ -58,19 +55,7 @@ def test_qwen_identity_preserves_legacy_glm_checkpoints():
         {"gate": SimpleNamespace(full_name=BASE)}
     )
     assert phase == "gate-up" and identities["gate"]["block_namespace"] == "base"
-    record = build_projection_record(
-        module_full_name=BASE,
-        layer_index=45,
-        bits=4,
-        codebook="mcg",
-        sample_count=32,
-        duration_seconds=1,
-        encoded_bytes=128,
-        device_names=["test"],
-        quantizer_metrics={},
-        provenance={"family_join": FAMILY},
-    )
-    assert record["block_namespace"] == "base" and record["logical_layer"] == 45
+    assert identities["gate"]["logical_layer"] == 45
 
 
 def test_qwen_frontier_round_trip_and_scoped_discard(tmp_path):

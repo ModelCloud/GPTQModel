@@ -57,7 +57,6 @@ from ..utils.checkpoint_paths import (
     validate_relative_checkpoint_path,
 )
 from ..utils.checkpoint_state import checkpoint_serialization
-from ..utils.exl3_error_ledger import write_exl3_error_ledger
 from ..utils.exllamav3 import build_exllamav3_tensor_storage
 from ..utils.hf import (
     get_hf_config_dtype,
@@ -1661,26 +1660,24 @@ def _validate_exllamav3_publication_modules(
     """Fail before META sync if a completed EXL3 result is still native.
 
     Recovery controllers may defer packed-module installation while they
-    advance through activation boundaries.  Every module represented in the
-    authoritative EXL3 error ledger must be present as an EXL3 module in the
+    advance through activation boundaries.  Every module named by an EXL3
+    quant-log row (``exl3_module``) must be present as an EXL3 module in the
     publication tree (or its declared save-state overlay) before the generic
     saver is allowed to materialize remaining META tensors.  Otherwise a
     native source weight can be reconstructed accidentally, defeating bounded
     recovery and potentially exhausting host memory on large MoE models.
     """
 
-    records = [
-        entry.get("exl3_error_ledger_record")
+    modules = [
+        entry["exl3_module"]
         for entry in (getattr(owner, "quant_log", None) or ())
-        if isinstance(entry, dict)
-        and isinstance(entry.get("exl3_error_ledger_record"), dict)
+        if isinstance(entry, dict) and "exl3_module" in entry
     ]
-    if not records:
+    if not modules:
         return 0
-    modules = [record.get("module") for record in records]
     if any(not isinstance(module, str) or not module for module in modules):
         raise RuntimeError(
-            "EXL3 publication ledger contains a missing module identity"
+            "EXL3 quant log contains a missing module identity"
         )
     expected = set(modules)
     actual = {
@@ -2703,14 +2700,6 @@ def ModelWriter(cls):
         os.makedirs(save_dir, exist_ok=True)
 
         if self.quant_log:
-            write_exl3_error_ledger(
-                save_dir,
-                (
-                    entry["exl3_error_ledger_record"]
-                    for entry in self.quant_log
-                    if isinstance(entry.get("exl3_error_ledger_record"), dict)
-                ),
-            )
             with open(os.path.join(save_dir, "quant_log.csv"), mode='w', newline='') as file:
                 w = csv.writer(file)
                 w.writerow([PROCESS_LOG_LAYER, PROCESS_LOG_MODULE, QUANT_LOG_LOSS,

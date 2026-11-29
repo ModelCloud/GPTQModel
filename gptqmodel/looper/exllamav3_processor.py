@@ -76,28 +76,6 @@ from ..utils.exl3_diagnostics import (
     exl3_quantization_failure_message,
     validate_exl3_hessian_metrics,
 )
-from ..utils.exl3_error_ledger import (
-    JOURNAL_ENV,
-    ROUTE_EVIDENCE_SCHEMA,
-    ROUTE_EVIDENCE_SCHEMA_VERSION,
-    ZERO_ROUTE_RECOVERY_AUTHORIZATION_SCHEMA,
-    ZERO_ROUTE_RECOVERY_AUTHORIZATION_SCHEMA_VERSION,
-    ZERO_ROUTE_RECOVERY_MODE_IDENTITY,
-    ZERO_ROUTE_RECOVERY_MODE_MIXED,
-    ZERO_ROUTE_RECOVERY_MODE_ROUTER_NEAR,
-    ZERO_ROUTE_RECOVERY_SCHEMA,
-    ZERO_ROUTE_RECOVERY_SCHEMA_VERSION,
-    append_exl3_error_journal,
-    build_projection_record,
-    compact_projection_record,
-    route_evidence_required,
-    routed_expert_identity,
-    validate_route_evidence,
-    validate_zero_route_recovery,
-    validate_zero_route_recovery_authorization,
-    zero_route_recovery_enabled,
-    zero_route_recovery_recipe,
-)
 from ..utils.exl3_projection_checkpoint import (
     EXL3ProjectionCheckpointStore,
     build_projection_request,
@@ -106,9 +84,25 @@ from ..utils.exl3_projection_checkpoint import (
     sha256_bytes,
 )
 from ..utils.exl3_router_candidates import (
+    ROUTE_EVIDENCE_SCHEMA,
+    ROUTE_EVIDENCE_SCHEMA_VERSION,
     ROUTER_CANDIDATE_CAPTURE_PAYLOAD_CONTRACT,
+    ZERO_ROUTE_RECOVERY_AUTHORIZATION_SCHEMA,
+    ZERO_ROUTE_RECOVERY_AUTHORIZATION_SCHEMA_VERSION,
+    ZERO_ROUTE_RECOVERY_MODE_IDENTITY,
+    ZERO_ROUTE_RECOVERY_MODE_MIXED,
+    ZERO_ROUTE_RECOVERY_MODE_ROUTER_NEAR,
+    ZERO_ROUTE_RECOVERY_SCHEMA,
+    ZERO_ROUTE_RECOVERY_SCHEMA_VERSION,
     has_learned_router_recovery,
     learned_router_ranked_choices,
+    route_evidence_required,
+    routed_expert_identity,
+    validate_route_evidence,
+    validate_zero_route_recovery,
+    validate_zero_route_recovery_authorization,
+    zero_route_recovery_enabled,
+    zero_route_recovery_recipe,
 )
 from ..utils.exllamav3 import _resolve_linear_shape, create_exllamav3_module
 from ..utils.fallback import (
@@ -952,9 +946,6 @@ class EXL3Processor(SharedInputCaptureProcessor):
         self._restored_route_accumulators: dict[
             tuple[str, int], dict[str, Any]
         ] = {}
-        self.error_journal_path = os.getenv(JOURNAL_ENV) or str(
-            Path(self.log_tmp_log_file_name).with_suffix(".exl3-error-ledger.jsonl")
-        )
 
     def set_calibration_dataset(self, calibration_dataset):
         """Rejects dataset replacement because EXL3 capture is fixed at construction."""
@@ -2733,7 +2724,7 @@ class EXL3Processor(SharedInputCaptureProcessor):
 
         del subset, previous_subset, subset_index, subset_total
 
-        ledger_provenance = self._ledger_provenance()
+        provenance = self._ledger_provenance()
         base_title = f"Quantizing {module.name} in layer"
         self.draw_progress(base_title)
 
@@ -2765,16 +2756,14 @@ class EXL3Processor(SharedInputCaptureProcessor):
         )
         quant_args = self._build_quant_args(module, module_qcfg, target_device)
         input_weight = self._quant_input_weight(capture, staging_device)
-        checkpoint_store = self._projection_checkpoint_store_for_run(
-            ledger_provenance
-        )
+        checkpoint_store = self._projection_checkpoint_store_for_run(provenance)
         checkpoint_request = None
         checkpoint_result = None
         checkpoint_hit = False
         if checkpoint_store is not None:
             family_join = (
-                ledger_provenance.get("family_join")
-                if isinstance(ledger_provenance, dict)
+                provenance.get("family_join")
+                if isinstance(provenance, dict)
                 else None
             )
             quantizer_contract = {
@@ -2891,31 +2880,11 @@ class EXL3Processor(SharedInputCaptureProcessor):
                 ) from error
             if isinstance(proxy_err, torch.Tensor):
                 proxy_err = proxy_err.item()
-            encoded_bytes = sum(
-                tensor.numel() * tensor.element_size()
-                for tensor in out_tensors.values()
-                if isinstance(tensor, torch.Tensor)
-            )
-            ledger_record = build_projection_record(
-                module_full_name=module.full_name,
-                layer_index=module.layer_index,
-                bits=quant_args["K"],
-                codebook=module_qcfg.codebook,
-                sample_count=capture.nsamples,
-                duration_seconds=duration,
-                encoded_bytes=encoded_bytes,
-                device_names=device_names,
-                quantizer_metrics=quantizer_metrics,
-                provenance=ledger_provenance,
-                route_evidence=task_entry.get("route_evidence"),
-                zero_route_recovery=task_entry.get("zero_route_recovery"),
-            )
             checkpoint_result = {
                 "duration_seconds": duration,
                 "proxy_error": proxy_err,
                 "device_names": device_names,
                 "quantizer_metrics": quantizer_metrics,
-                "ledger_record": ledger_record,
                 # Part of the stored result schema; only the removed remote
                 # workers ever set it.
                 "execution_contract": None,
@@ -2933,69 +2902,19 @@ class EXL3Processor(SharedInputCaptureProcessor):
             proxy_err = checkpoint_result.get("proxy_error")
             device_names = checkpoint_result.get("device_names")
             quantizer_metrics = checkpoint_result.get("quantizer_metrics")
-            ledger_record = checkpoint_result.get("ledger_record")
             execution_result = checkpoint_result.get("execution_result")
-            encoded_bytes = sum(
-                tensor.numel() * tensor.element_size()
-                for tensor in out_tensors.values()
-                if isinstance(tensor, torch.Tensor)
-            )
+            # Results committed before the error ledger was removed also carry
+            # a "ledger_record"; nothing reads it, so those checkpoints still hit.
             if (
                 not isinstance(duration, (int, float))
                 or isinstance(duration, bool)
                 or not isinstance(device_names, list)
                 or not all(isinstance(value, str) for value in device_names)
                 or not isinstance(quantizer_metrics, dict)
-                or not isinstance(ledger_record, dict)
                 or checkpoint_result.get("execution_contract") is not None
             ):
                 raise ValueError("EXL3 projection checkpoint result is malformed")
-            expected_ledger_record = build_projection_record(
-                module_full_name=module.full_name,
-                layer_index=module.layer_index,
-                bits=quant_args["K"],
-                codebook=module_qcfg.codebook,
-                sample_count=capture.nsamples,
-                duration_seconds=duration,
-                encoded_bytes=encoded_bytes,
-                device_names=device_names,
-                quantizer_metrics=quantizer_metrics,
-                provenance=ledger_provenance,
-                route_evidence=task_entry.get("route_evidence"),
-                zero_route_recovery=task_entry.get("zero_route_recovery"),
-            )
-            if ledger_record != expected_ledger_record:
-                legacy_ledger_record = build_projection_record(
-                    module_full_name=module.full_name,
-                    layer_index=module.layer_index,
-                    bits=quant_args["K"],
-                    codebook=module_qcfg.codebook,
-                    sample_count=capture.nsamples,
-                    duration_seconds=duration,
-                    encoded_bytes=encoded_bytes,
-                    device_names=device_names,
-                    quantizer_metrics=quantizer_metrics,
-                    provenance=ledger_provenance,
-                    route_evidence=task_entry.get("route_evidence"),
-                    zero_route_recovery=task_entry.get("zero_route_recovery"),
-                    compact_provenance=False,
-                )
-                if ledger_record != legacy_ledger_record:
-                    raise ValueError(
-                        "EXL3 projection checkpoint ledger is inconsistent"
-                    )
             checkpoint_hit = True
-
-        # The packed result and its exact ledger are now durable when the run
-        # opted into projection checkpoints. The journal remains the ordered
-        # coordinator commit barrier before tensors enter async save state.
-        journal_path = self.error_journal_path
-        with self._stats_lock:
-            ledger_record_sha256 = append_exl3_error_journal(
-                journal_path,
-                ledger_record,
-            )
-        publication_ledger_record = compact_projection_record(ledger_record)
 
         stream_payload = dict(out_tensors)
         if module.bias is not None:
@@ -3033,9 +2952,9 @@ class EXL3Processor(SharedInputCaptureProcessor):
             PROCESS_LOG_FWD_TIME: self.formatted_fwd_time(),
             PROCESS_USED_MEMORY: self.device_memory_report(),
             QUANT_LOG_LOSS_KIND: quantizer_metrics["reported_metric_kind"],
-            "exl3_error_ledger_record": publication_ledger_record,
-            "exl3_error_journal": journal_path,
-            "exl3_error_record_sha256": ledger_record_sha256,
+            # The writer and the DS4 MTP attach check that every module named
+            # here was packed before publication.
+            "exl3_module": module.full_name,
             "exl3_projection_checkpoint": (
                 checkpoint_request.get("request_sha256")
                 if checkpoint_request is not None
