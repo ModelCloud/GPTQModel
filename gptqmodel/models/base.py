@@ -164,11 +164,7 @@ from ..utils.structure import (
     alias_from_turtle_for_submodule,
     restore_init_owned_rotary_buffers,
 )
-from ..utils.tied_weights import (
-    lm_head_is_tied,
-    lm_head_quantization_is_tied,
-    word_embeddings_tied,
-)
+from ..utils.tied_weights import lm_head_quantization_is_tied
 from ..utils.torch import (
     TORCH_HAS_COMPILE,
     as_torch_device,
@@ -1784,8 +1780,6 @@ class BaseQModel(nn.Module):
 
     modality: List[MODALITY] = [MODALITY.TEXT]
 
-    quant_override_files: Dict[str, Union[str | Dict[str, Any]]] = {}
-
     # Non-weight checkpoint files (paths relative to the selected checkpoint
     # directory) that the model needs next to its weights. The writer copies
     # each declared file when saving a quantized checkpoint; a definition
@@ -1795,7 +1789,6 @@ class BaseQModel(nn.Module):
 
     # Module paths that own meta params/buffers directly, not under child modules.
     modules_with_direct_meta_tensors: List[str] = []
-    direct_meta_modules: List[str] = []  # Backward-compatible alias.
 
     server = None
 
@@ -5198,15 +5191,6 @@ class BaseQModel(nn.Module):
                         meta_quantizer=meta_quantizer,
                         eora_path=eora_path,
                         split_by=split_by)
-
-                # overwrite quant_override_files
-                for name, value in self.quant_override_files.items():
-                    json_path = os.path.join(save_dir, name)
-                    with open(json_path, "w", encoding="utf-8") as f:
-                        if isinstance(value, str):
-                            f.write(value)
-                        else:
-                            f.write(json.dumps(value))
             else:
                 self.save_pretrained(save_dir=save_dir, **kwargs)
         finally:
@@ -5238,179 +5222,6 @@ class BaseQModel(nn.Module):
             if isinstance(preprocessor, AutoModuleDecoderConfig):
                 return preprocessor
         return None
-
-    def materialize_passthrough_modules_for_save(self) -> int:
-        """Decode passthrough floatx modules in-place before saving when configured."""
-
-        decoder_cfg = self._active_auto_module_decoder_config()
-        if decoder_cfg is None or decoder_cfg.passthrough_save_policy != "decode":
-            return 0
-
-        decoded_count = 0
-        for module_name, module in list(self.model.named_modules()):
-            if isinstance(module, BaseQuantLinear) or not hasattr(module, "weight"):
-                continue
-
-            checkpoint_tensors = None
-            if isinstance(self.turtle_model, LazyTurtle):
-                checkpoint_tensors = self.turtle_model.checkpoint_tensors_for_submodule(
-                    target_model=self.model,
-                    target_submodule=module,
-                    recurse=False,
-                    module_path=module_name,
-                )
-            if not checkpoint_tensors:
-                checkpoint_tensors = dict(module.state_dict(keep_vars=True))
-            weight = checkpoint_tensors.get("weight")
-            if not isinstance(weight, torch.Tensor):
-                continue
-
-            decoder_kind = self._decoder_weight_format(
-                weight=weight,
-                checkpoint_tensors=checkpoint_tensors,
-                result_shape=tuple(getattr(module.weight, "shape", weight.shape)),
-                module_name=module_name,
-            )
-            if decoder_kind is None:
-                continue
-
-            decoded_module = self._build_decoder_quant_source_module(
-                module,
-                checkpoint_tensors=checkpoint_tensors,
-                target_dtype=decoder_cfg.target_dtype,
-                module_name=module_name,
-            )
-            self._replace_live_submodule(
-                module, decoded_module, module_path=module_name
-            )
-            decoded_count += 1
-
-        return decoded_count
-
-    def materialize_passthrough_modules_for_eval(
-        self,
-        device: torch.device,
-        *,
-        respect_forward_policy: bool = False,
-    ) -> int:
-        """Materialize passthrough floatx modules into live evaluation modules."""
-
-        decoder_cfg = self._active_auto_module_decoder_config()
-        if decoder_cfg is None:
-            return 0
-
-        target_device = torch.device(device)
-        decoded_count = 0
-        for module_name, module in list(self.model.named_modules()):
-            if isinstance(module, BaseQuantLinear) or not hasattr(module, "weight"):
-                continue
-
-            checkpoint_tensors = None
-            if isinstance(self.turtle_model, LazyTurtle):
-                checkpoint_tensors = self.turtle_model.checkpoint_tensors_for_submodule(
-                    target_model=self.model,
-                    target_submodule=module,
-                    recurse=False,
-                    module_path=module_name,
-                )
-            if not checkpoint_tensors:
-                checkpoint_tensors = dict(module.state_dict(keep_vars=True))
-            weight = checkpoint_tensors.get("weight")
-            if not isinstance(weight, torch.Tensor):
-                continue
-
-            decoder_kind = self._decoder_weight_format(
-                weight=weight,
-                checkpoint_tensors=checkpoint_tensors,
-                result_shape=tuple(getattr(module.weight, "shape", weight.shape)),
-                module_name=module_name,
-            )
-            if decoder_kind is None:
-                continue
-
-            forward_module = None
-            if respect_forward_policy and decoder_cfg.passthrough_forward_policy != "decode":
-                if decoder_kind == "fp8" and device_supports_dtype(target_device, weight.dtype, require_validation=False):
-                    forward_module = self._build_fp8_forward_module(
-                        target_submodule=module,
-                        checkpoint_tensors=checkpoint_tensors,
-                        device=target_device,
-                        target_dtype=decoder_cfg.target_dtype,
-                    )
-                elif decoder_kind == "fp4" and device_supports_native_fp4(target_device, require_validation=False):
-                    forward_module = self._build_fp4_forward_module(
-                        target_submodule=module,
-                        checkpoint_tensors=checkpoint_tensors,
-                        device=target_device,
-                        target_dtype=decoder_cfg.target_dtype,
-                    )
-
-            if forward_module is None:
-                decoded_module = self._build_decoder_quant_source_module(
-                    module,
-                    checkpoint_tensors=checkpoint_tensors,
-                    target_dtype=decoder_cfg.target_dtype,
-                    module_name=module_name,
-                )
-                forward_module = self._build_decoder_forward_module(
-                    quant_source=decoded_module,
-                    device=target_device,
-                )
-            self._replace_live_submodule(
-                module, forward_module, module_path=module_name
-            )
-            decoded_count += 1
-
-        return decoded_count
-
-    def decoded_passthrough_state_dict_entries_for_save(self) -> tuple[Dict[str, torch.Tensor], List[str]]:
-        """Return dense state-dict entries that should replace native passthrough tensors on save."""
-
-        decoder_cfg = self._active_auto_module_decoder_config()
-        if decoder_cfg is None or decoder_cfg.passthrough_save_policy != "decode":
-            return {}, []
-
-        decoded_entries: Dict[str, torch.Tensor] = {}
-        decoded_prefixes: List[str] = []
-        for module_name, module in list(self.model.named_modules()):
-            if not module_name or isinstance(module, BaseQuantLinear) or not hasattr(module, "weight"):
-                continue
-
-            checkpoint_tensors = None
-            if isinstance(self.turtle_model, LazyTurtle):
-                checkpoint_tensors = self.turtle_model.checkpoint_tensors_for_submodule(
-                    target_model=self.model,
-                    target_submodule=module,
-                    recurse=False,
-                    module_path=module_name,
-                )
-            if not checkpoint_tensors:
-                checkpoint_tensors = dict(module.state_dict(keep_vars=True))
-            weight = checkpoint_tensors.get("weight")
-            if not isinstance(weight, torch.Tensor):
-                continue
-
-            decoder_kind = self._decoder_weight_format(
-                weight=weight,
-                checkpoint_tensors=checkpoint_tensors,
-                result_shape=tuple(getattr(module.weight, "shape", weight.shape)),
-                module_name=module_name,
-            )
-            if decoder_kind is None:
-                continue
-
-            decoded_module = self._build_decoder_quant_source_module(
-                module,
-                checkpoint_tensors=checkpoint_tensors,
-                target_dtype=decoder_cfg.target_dtype,
-                module_name=module_name,
-            )
-            decoded_prefixes.append(module_name)
-            for key, tensor in decoded_module.state_dict().items():
-                decoded_entries[f"{module_name}.{key}"] = tensor.detach().cpu()
-
-        return decoded_entries, decoded_prefixes
-
 
     # returns all the loaded qlinear types, returns empty [] if non-found
     def kernels(self) -> List[Type[BaseQuantLinear]]:
@@ -5764,10 +5575,7 @@ class BaseQModel(nn.Module):
         pass
 
     def pre_quantize_generate_hook_end(self):
-        if self.quantize_config.offload_to_disk:
-            # This hook is now disabled as it's handled by the ModuleLooper after input capture.
-            # offload_to_disk(model=self.model, module=self.get_base_modules(model=self.model), disk_path=self.quantize_config.offload_to_disk_path)
-            pass
+        pass
 
     def prepare_input_capture_layer(
         self,
@@ -7480,18 +7288,6 @@ class BaseQModel(nn.Module):
             deferred_quant_source_decode=defer_quant_source_decode and forward_mode == "native",
         )
         return replacement
-
-    def move_embed(self, device: str):
-        for embed_module_name in self.get_base_modules(self.model):
-            embed_module, _ = get_module_by_name_prefix(self.model, embed_module_name)
-            if embed_module is not None:
-                self.shell_module_materialize(
-                    target_submodule=embed_module,
-                    device=device,
-                )
-
-    def awq_skip_modules_for_scaling(self) -> bool:
-        pass
 
     @classmethod
     def awq_input_feature_aggregation(cls, module_name: str) -> Optional[Dict[str, Any]]:
@@ -9290,7 +9086,7 @@ class BaseQModel(nn.Module):
         """
         out = []
         seen = set()
-        module_names = cls.modules_with_direct_meta_tensors or cls.direct_meta_modules or []
+        module_names = cls.modules_with_direct_meta_tensors or []
         for module_name in module_names:
             module = get_module(model, module_name)
             if isinstance(module, nn.Module) and module_name not in seen:
@@ -9316,10 +9112,6 @@ class BaseQModel(nn.Module):
                 seen.add(module_name)
                 out.append(module_name)
         return out
-
-    @classmethod
-    def get_direct_meta_modules(cls, model: nn.Module):
-        return cls.get_modules_with_direct_meta_tensors(model)
 
     @classmethod
     def get_base_modules(cls, model: nn.Module):
@@ -9362,52 +9154,6 @@ class BaseQModel(nn.Module):
                     seen.add(full_name)
                     out.append(full_name)
         return out
-
-    def generate_layers_modules_tree_simple(self, node):
-        """
-        Recursively walk a nested list/dict structure and:
-          1. Drop dict entries where *all* values are ':!' or ':?' flagged.
-          2. Remove ':!' / ':?' and ':<digit>' markers from strings.
-        """
-
-        # If it's a list, recurse into each element
-        if isinstance(node, list):
-            return [self.generate_layers_modules_tree_simple(x) for x in node]
-
-        # If it's a dict, process each key -> value
-        if isinstance(node, dict):
-            new_dict = {}
-            for k, v in node.items():
-                clean_key = self._parse_module_flags(k)[0] if isinstance(k, str) else k
-                # Expand tuple-of-strings blocks (special handling)
-                if isinstance(v, (tuple, list)) and all(isinstance(x, str) for x in v):
-                    # Rule 1: check if ALL entries are :!
-                    if all(any(p in {"!", "?"} for p in x.split(":")[1:]) for x in v):
-                        continue  # skip this parent entirely
-
-                    # Rule 2: strip :! and :digit markers
-                    cleaned = tuple(self._parse_module_flags(x)[0] for x in v)
-                    new_dict[clean_key] = cleaned
-                else:
-                    # Recurse deeper
-                    new_dict[clean_key] = self.generate_layers_modules_tree_simple(v)
-            return new_dict
-
-        # If it's a plain string (unlikely here), strip markers
-        if isinstance(node, str):
-            return self._parse_module_flags(node)[0]
-
-        # For other types, return as-is
-        return node
-
-    def tied_word_embedding(self) -> bool:
-        # The load-time snapshot resolves tying from the decoder config and the
-        # checkpoint, so a composite wrapper's default flag cannot claim a tie
-        # the checkpoint does not have (#4799).
-        resolved = lm_head_is_tied(self.model, self.lm_head)
-        if resolved is not None:
-            return resolved
-        return word_embeddings_tied(getattr(self.model, "config", None))
 
     # Direct children that carry the token embedding or the language head. The
     # structural `nn.Module` check is the real guard; these names only break
