@@ -438,7 +438,13 @@ def hf_check_packing_feasibility(
 
     Returns:
         ``True`` when at least one kernel can pack the contract, ``False``
-        otherwise.  Invalid arguments (unknown format/method/backend) raise
+        otherwise.  When neither ``in_features`` nor ``out_features`` is
+        supplied the probe is shape-blind: it only checks that a candidate
+        exists and does not validate the kernel's ``in_features %
+        group_size`` contract.  Callers that need a concrete kernel class
+        (``hf_select_quant_linear{,_v2}``) must pass the layer shape; that
+        bridge refuses an unvalidatable grouped kernel instead of returning
+        it.  Invalid arguments (unknown format/method/backend) raise
         ``ValueError``.
     """
     fmt = _normalize_format(format)

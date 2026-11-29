@@ -541,6 +541,7 @@ def test_hf_bridge_cpu_auto_keeps_bf16_kernel(default_torch_dtype):
         quant_method=METHOD.GPTQ,
         device_map={"": "cpu"},
         pack=False,
+        in_features=128,
     )
 
     assert selected.supports_dtype(torch.bfloat16)

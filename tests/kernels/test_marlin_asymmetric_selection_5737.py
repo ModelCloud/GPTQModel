@@ -149,6 +149,8 @@ def test_hf_select_quant_linear_v2_skips_marlin_for_asymmetric_act_order():
         "device_map": {"": "cuda:0"},
         "backend": "auto",
         "pack": False,
+        "in_features": 256,
+        "out_features": 128,
     }
 
     assert (

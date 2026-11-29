@@ -18,7 +18,12 @@ import torch
 from gptqmodel.adapter.adapter import Adapter
 
 from ..models._const import DEVICE, normalize_device
-from ..nn_modules.qlinear import BaseQuantLinear, PackableQuantLinear, new_validation_error
+from ..nn_modules.qlinear import (
+    BaseQuantLinear,
+    PackableQuantLinear,
+    PackedGroupedQuantLinear,
+    new_validation_error,
+)
 from ..quantization import FORMAT, METHOD
 from ..quantization.config import _normalize_quant_bits, quant_bits_width
 from ..utils.env import env_flag
@@ -1402,6 +1407,56 @@ def _hf_default_activation_dtype(
     return default_dtype
 
 
+def _reject_unvalidatable_shape_blind_selection(
+    *,
+    api: str,
+    kernel_cls: Type[BaseQuantLinear],
+    group_size: int,
+    in_features: Optional[int],
+    out_features: Optional[int],
+    quant_method: METHOD,
+) -> None:
+    """Refuse a grouped kernel whose partial-group contract needs a layer width.
+
+    ``PackedGroupedQuantLinear.validate`` rejects a layer whose ``in_features``
+    is not a multiple of ``group_size`` unless the kernel pads the partial
+    group. That check only runs when ``in_features`` is supplied, so a
+    shape-blind bridge call cannot tell whether the returned class can build
+    the caller's layers. The bridge returns one class for every replaced layer,
+    so guessing is unsafe: ``MarlinLinear`` has the highest AUTO rank and its
+    constructor raises for SmolLM2's hidden 576 with ``group_size=128``.
+    """
+
+    if in_features is not None:
+        return
+    if group_size in (None, -1):
+        return
+    if not issubclass(kernel_cls, PackedGroupedQuantLinear):
+        return
+    if getattr(kernel_cls, "SUPPORTS_AUTO_PADDING", False) is True:
+        return
+
+    caller = (
+        "Transformers' `GptqQuantizer` (via Optimum's "
+        "`GPTQQuantizer.select_quant_linear`)"
+        if quant_method == METHOD.GPTQ
+        else "Transformers' AWQ layer replacement"
+    )
+    raise ValueError(
+        f"{api}() cannot validate the selected `{kernel_cls.__name__}` without "
+        f"the layer shape: `in_features`/`out_features` were not both provided "
+        f"(in_features={in_features!r}, out_features={out_features!r}). "
+        f"`{kernel_cls.__name__}` is a grouped kernel that requires "
+        f"`in_features % group_size == 0` and does not pad a partial group "
+        f"(group_size={group_size}); with no width the bridge cannot prove the "
+        f"returned class can build every layer it replaces. Pass "
+        f"`in_features=<layer input width>` (and `out_features=<layer output "
+        f"width>`) for the layer being replaced. {caller} currently omits "
+        f"these arguments; a caller that cannot supply the width must load "
+        f"through `GPTQModel.load()` instead."
+    )
+
+
 # public/stable api exposed to transformer/optimum
 def hf_select_quant_linear(
         bits: int,
@@ -1416,6 +1471,18 @@ def hf_select_quant_linear(
         in_features: Optional[int] = None,
         out_features: Optional[int] = None,
 ) -> Type[BaseQuantLinear]:
+    """Select the kernel class Transformers/Optimum instantiate per layer.
+
+    ``in_features``/``out_features`` describe the layer being replaced and are
+    validated by the kernel. Pass them whenever the caller knows the layer
+    shape. Without ``in_features`` the bridge refuses (``ValueError``) to
+    return a grouped kernel whose ``in_features % group_size == 0`` contract
+    cannot be checked (``MarlinLinear`` and other non-auto-padding kernels),
+    because the returned class is used for every replaced layer. A
+    ``group_size`` of ``-1`` is per-channel and has no partial-group contract,
+    so it does not require a shape.
+    """
+
     # convert hf string backend to backend.enum
     backend = normalize_backend(backend, quant_method=METHOD.GPTQ)
 
@@ -1426,7 +1493,7 @@ def hf_select_quant_linear(
 
     dtype = _hf_default_activation_dtype(device, backend=backend, pack=pack)
 
-    return select_quant_linear(
+    kernel_cls = select_quant_linear(
         bits=bits,
         group_size=group_size,
         desc_act=desc_act,
@@ -1445,6 +1512,15 @@ def hf_select_quant_linear(
         in_features=in_features,
         out_features=out_features,
     )
+    _reject_unvalidatable_shape_blind_selection(
+        api="hf_select_quant_linear",
+        kernel_cls=kernel_cls,
+        group_size=group_size,
+        in_features=in_features,
+        out_features=out_features,
+        quant_method=METHOD.GPTQ,
+    )
+    return kernel_cls
 
 # public/stable api exposed to transformer/optimum
 def hf_select_quant_linear_v2(
@@ -1463,6 +1539,18 @@ def hf_select_quant_linear_v2(
         in_features: Optional[int] = None,
         out_features: Optional[int] = None,
 ) -> Type[BaseQuantLinear]:
+    """Select the kernel class Transformers/Optimum instantiate per layer.
+
+    ``in_features``/``out_features`` describe the layer being replaced and are
+    validated by the kernel. Pass them whenever the caller knows the layer
+    shape. Without ``in_features`` the bridge refuses (``ValueError``) to
+    return a grouped kernel whose ``in_features % group_size == 0`` contract
+    cannot be checked (``MarlinLinear`` and other non-auto-padding kernels),
+    because the returned class is used for every replaced layer. A
+    ``group_size`` of ``-1`` is per-channel and has no partial-group contract,
+    so it does not require a shape.
+    """
+
     # convert hf string backend to backend.enum
     backend = normalize_backend(backend, quant_method=quant_method)
 
@@ -1515,7 +1603,7 @@ def hf_select_quant_linear_v2(
     if zero_point is not None:
         effective_sym = not bool(zero_point)
 
-    return select_quant_linear(
+    kernel_cls = select_quant_linear(
         bits=bits,
         group_size=group_size,
         desc_act=desc_act,
@@ -1534,6 +1622,15 @@ def hf_select_quant_linear_v2(
         in_features=in_features,
         out_features=out_features,
     )
+    _reject_unvalidatable_shape_blind_selection(
+        api="hf_select_quant_linear_v2",
+        kernel_cls=kernel_cls,
+        group_size=group_size,
+        in_features=in_features,
+        out_features=out_features,
+        quant_method=method,
+    )
+    return kernel_cls
 
 
 # auto select the correct/optimal QuantLinear class

@@ -267,6 +267,14 @@ selectors that Transformers and Optimum call, and both must derive
 * `gptqmodel.utils.importer.hf_select_quant_linear_v2` — Optimum's
   `GPTQQuantizer.convert_model` and Transformers' AWQ `replace_with_awq_linear`.
 
+Both selectors also need the layer width: a grouped kernel such as
+`MarlinLinear` requires `in_features % group_size == 0`, and the bridge cannot
+check that contract when the caller omits `in_features`. The bridge now raises
+a `ValueError` that names the missing arguments and the upstream caller
+instead of returning a kernel that would fail during layer replacement
+(#6149). Pass `in_features` (and `out_features`) whenever the layer shape is
+known.
+
 `utils.importer.device_map_uses_cpu` is the single implementation (the native
 loader's `_device_map_uses_cpu` delegates to it), and
 `utils.importer.auto_cpu_offload` narrows it to AUTO: an explicit
