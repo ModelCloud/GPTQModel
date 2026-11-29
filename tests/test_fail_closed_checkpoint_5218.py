@@ -477,6 +477,8 @@ def test_every_declared_tensor_is_required(tmp_path, case_name):
 def _tiny_qwen2(directory: Path) -> None:
     from transformers import Qwen2Config, Qwen2ForCausalLM
 
+    from tests.tiny_tokenizer import write_tiny_tokenizer
+
     directory.mkdir(parents=True, exist_ok=True)
     config = Qwen2Config(
         vocab_size=128,
@@ -494,6 +496,9 @@ def _tiny_qwen2(directory: Path) -> None:
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(5218)
         Qwen2ForCausalLM(config).save_pretrained(directory, safe_serialization=True)
+    # #6386 rejects a checkpoint with no tokenizer files. The derived
+    # checkpoints below are ``copytree`` copies, so writing it here covers both.
+    write_tiny_tokenizer(directory, vocab_size=config.vocab_size)
 
 
 def _quantize_weight_only(source: Path, destination: Path, config) -> None:
