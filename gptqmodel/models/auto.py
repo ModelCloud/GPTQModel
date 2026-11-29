@@ -1084,6 +1084,14 @@ class GPTQModel:
                 selection=selection,
             )
 
+        # `tokenizer=None` means "let the definition load the checkpoint's own".
+        # Forwarding the default would put `tokenizer` into every definition's
+        # kwargs, and a definition that rejects unknown load arguments
+        # (`deepseek_v41_flash`) then fails before the checkpoint is read
+        # (#6403).
+        if tokenizer is not None:
+            kwargs["tokenizer"] = tokenizer
+
         if is_gptqmodel_quantized:
             if quantize_config is not None:
                 # A quantized checkpoint's bits/group_size/method/format come
@@ -1109,7 +1117,6 @@ class GPTQModel:
                 adapter_revision=adapter_revision,
                 adapter_sha256=adapter_sha256,
                 module_tree=module_tree,
-                tokenizer=tokenizer,
                 **{INTERNAL_CHECKPOINT_SELECTION_KWARG: selection},
                 **kwargs,
             )
@@ -1129,7 +1136,6 @@ class GPTQModel:
                 runtime=runtime,
                 p2p=p2p,
                 module_tree=module_tree,
-                tokenizer=tokenizer,
                 **{INTERNAL_CHECKPOINT_SELECTION_KWARG: selection},
                 **kwargs,
             )

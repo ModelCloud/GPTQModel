@@ -2983,6 +2983,11 @@ def ModelLoader(cls):
                 else:
                     redirect_kwargs = dict(model_init_kwargs)
                     redirect_kwargs.pop("tokenizer_trust_remote_code", None)
+                    # An absent override must stay absent: a definition that
+                    # validates its load arguments rejects `tokenizer=None`
+                    # (#6403).
+                    if tokenizer_override is not None:
+                        redirect_kwargs["tokenizer"] = tokenizer_override
                     log.info(
                         "Loader: detected native quantized GGUF checkpoint `%s`; redirecting `%s` to from_quantized() with PROFILE.%s.",
                         gguf_checkpoint_path,
@@ -2996,7 +3001,6 @@ def ModelLoader(cls):
                         backend=backend,
                         kernel=kernel,
                         dtype=dtype,
-                        tokenizer=tokenizer_override,
                         trust_remote_code=trust_remote_code,
                         tokenizer_trust_remote_code=tokenizer_trust_remote_code,
                         module_tree=module_tree,
