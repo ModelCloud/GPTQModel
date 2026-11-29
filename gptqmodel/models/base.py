@@ -5409,6 +5409,12 @@ class BaseQModel(nn.Module):
         except (OSError, ValueError) as exc:
             if self._checkpoint_declares_processor(model_local_path):
                 raise
+            if not self.load_quantized_model:
+                # Quantizing reads the *source* repository, which is expected to
+                # ship the processor the definition declares. Calibrating a
+                # multimodal model without one would silently fall back to
+                # text-only rows, so keep the failure here.
+                raise
             log.warn(
                 f"Model: `{model_local_path}` ships no processor metadata "
                 f"({', '.join(PROCESSOR_METADATA_FILES)}); loading it without a processor. "

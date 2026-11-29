@@ -51,6 +51,7 @@ def _bare_model(**attrs):
 
     model = object.__new__(BaseQModel)
     model.require_load_processor = True
+    model.load_quantized_model = True
     model._processor_load_kwargs = {}
     model.trust_remote_code = False
     model.model = None
@@ -101,6 +102,20 @@ def test_missing_processor_metadata_degrades_with_a_warning(tmp_path, capsys):
 
     assert model._resolve_processor(str(tmp_path)) is None
     assert "ships no processor metadata" in capsys.readouterr().out
+
+
+def test_quantize_load_keeps_the_missing_processor_failure(tmp_path):
+    """A source repo must ship the processor: text-only calibration is wrong."""
+
+    model = _bare_model(load_quantized_model=False)
+
+    def _raise(_path):
+        raise OSError("Can't load image processor")
+
+    model._load_required_processor = _raise
+
+    with pytest.raises(OSError, match="image processor"):
+        model._resolve_processor(str(tmp_path))
 
 
 def test_declared_processor_failure_is_not_swallowed(tmp_path):
