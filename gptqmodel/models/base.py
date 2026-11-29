@@ -1275,6 +1275,65 @@ def resolve_pack_backend(retained_backend, backend, qcfg, format_code, quant_met
     return BACKEND.AUTO
 
 
+def _quant_device_type(device) -> str:
+    """Torch runtime type of ``quantize_config.device`` (``DEVICE.ROCM`` -> ``"cuda"``)."""
+
+    if isinstance(device, (DEVICE, torch.device)):
+        return device.type
+    return str(device).split(":")[0].lower()
+
+
+# AUTO pack backend of each method whose choice depends on neither format nor
+# device. Methods absent here and from `default_pack_backend` pack as GPTQ.
+_METHOD_PACK_BACKEND = {
+    METHOD.VPTQ: BACKEND.VPTQ_TORCH,
+    METHOD.NF12: BACKEND.NF12,
+    METHOD.CPTC: BACKEND.CPTC,
+    METHOD.PARO: BACKEND.PARO_CUDA,
+    METHOD.EXL3: BACKEND.EXL3_EXLLAMA_V3,
+    METHOD.GGUF: BACKEND.AUTO,
+    METHOD.BITSANDBYTES: BACKEND.BITSANDBYTES,
+}
+
+
+def default_pack_backend(qcfg, format_code, export_quant_method) -> BACKEND:
+    """The backend an AUTO ``quantize()`` packs with.
+
+    AWQ picks by format and device: each ``awq_*_pack_backend`` helper says why
+    its native kernel is CUDA-only. QQQ's W4A8 kernel is CUDA inline PTX that
+    hipcc cannot compile, so ROCm, CPU and NPU pack with the torch kernel.
+    """
+
+    device_type = _quant_device_type(qcfg.device)
+    if export_quant_method == METHOD.AWQ:
+        if device_type == "npu" and format_code != FORMAT.GEMM:
+            raise ValueError(
+                "NPU AWQ quantization requires FORMAT.GEMM so the AwqTorchLinear runtime can run on NPU; "
+                f"actual format is `{format_code}`."
+            )
+        if format_code == FORMAT.GEMM:
+            weight_only = qcfg.uses_weight_only_lifecycle()
+            return awq_gemm_pack_backend(
+                device_type=device_type, is_rocm=IS_ROCM, weight_only=weight_only, bits=qcfg.runtime_bits
+            )
+        if format_code == FORMAT.BITBLAS:
+            return BACKEND.AWQ_BITBLAS
+        if format_code == FORMAT.GEMV:
+            return awq_gemv_pack_backend(device_type=device_type, is_rocm=IS_ROCM)
+        if format_code in [FORMAT.GEMV_FAST, FORMAT.LLM_AWQ]:
+            return awq_gemv_fast_pack_backend(device_type=device_type, is_rocm=IS_ROCM)
+        raise ValueError(f"Unsupported FORMAT: `{qcfg.format}` with `METHOD.AWQ`")
+    if qcfg.method == METHOD.QQQ:
+        return BACKEND.QQQ_TORCH if IS_ROCM or device_type in ("cpu", "npu") else BACKEND.QQQ
+    if qcfg.method == METHOD.MACAQ:
+        from ..utils.macaq_triton import triton_mxfp4_available
+
+        if device_type in ("cuda", "rocm") and triton_mxfp4_available(qcfg.device):
+            return BACKEND.MACAQ_TRITON
+        return BACKEND.MACAQ_TORCH
+    return _METHOD_PACK_BACKEND.get(qcfg.method, BACKEND.GPTQ_TORCH)
+
+
 def _switch_quant_linear_class(module: BaseQuantLinear, target_cls, *, post_init: bool = True) -> None:
     """Reinterpret one packed module with another layout-compatible kernel.
 
@@ -3228,88 +3287,7 @@ class BaseQModel(nn.Module):
 
         preferred_backend = requested_backend
         if preferred_backend in (None, BACKEND.AUTO):
-            quant_device = self.quantize_config.device
-            if isinstance(quant_device, DEVICE):
-                quant_device_type = quant_device.type
-            elif isinstance(quant_device, torch.device):
-                quant_device_type = quant_device.type
-            else:
-                quant_device_type = str(quant_device).split(":")[0].lower()
-
-            if export_quant_method == METHOD.AWQ:
-                if quant_device_type == "npu" and format_code != FORMAT.GEMM:
-                    raise ValueError(
-                        "NPU AWQ quantization requires FORMAT.GEMM so the AwqTorchLinear runtime can run on NPU; "
-                        f"actual format is `{format_code}`."
-                    )
-                if format_code == FORMAT.GEMM:
-                    # The native AWQ GEMM extension is CUDA-only, so weight-only
-                    # exports and ROCm/XPU/NPU/CPU hosts pack with the portable
-                    # torch kernel, which emits the identical AWQ GEMM layout.
-                    preferred_backend = awq_gemm_pack_backend(
-                        device_type=quant_device_type,
-                        is_rocm=IS_ROCM,
-                        weight_only=self.quantize_config.uses_weight_only_lifecycle(),
-                        bits=self.quantize_config.runtime_bits,
-                    )
-                elif format_code == FORMAT.BITBLAS:
-                    preferred_backend = BACKEND.AWQ_BITBLAS
-                elif format_code == FORMAT.GEMV:
-                    # The native GEMV extension is CUDA-only. ROCm packs the
-                    # identical GEMV layout with the portable Triton kernel
-                    # instead of selecting a class its runtime cannot build; a
-                    # CPU-only host has neither accelerator kernel and packs
-                    # with the portable Torch GEMV reader (issue #4554).
-                    preferred_backend = awq_gemv_pack_backend(
-                        device_type=quant_device_type, is_rocm=IS_ROCM
-                    )
-                elif format_code in [FORMAT.GEMV_FAST, FORMAT.LLM_AWQ]:
-                    # The native GEMV_FAST extension is CUDA-only. A host
-                    # without it -- CPU only (#4736) or ROCm, where hipcc
-                    # rejects the extension (#5109) -- packs the identical
-                    # interleaved layout with the portable Torch reader and
-                    # keeps it as the in-session kernel.
-                    preferred_backend = awq_gemv_fast_pack_backend(
-                        device_type=quant_device_type, is_rocm=IS_ROCM
-                    )
-                else:
-                    raise ValueError(f"Unsupported FORMAT: `{self.quantize_config.format}` with `METHOD.AWQ`")
-            elif self.quantize_config.method == METHOD.QQQ:
-                # QQQ's Marlin-derived W4A8 kernel is CUDA-only in practice: its
-                # extension is built from CUDA inline PTX that hipify cannot
-                # translate, so it cannot be compiled by hipcc on gfx120*.  CPU,
-                # NPU and ROCm hosts must use the portable torch implementation
-                # instead of selecting a backend that fails validation.
-                preferred_backend = (
-                    BACKEND.QQQ_TORCH
-                    if IS_ROCM or quant_device_type in ("cpu", "npu")
-                    else BACKEND.QQQ
-                )
-            elif self.quantize_config.method == METHOD.VPTQ:
-                preferred_backend = BACKEND.VPTQ_TORCH
-            elif self.quantize_config.method == METHOD.NF12:
-                preferred_backend = BACKEND.NF12
-            elif self.quantize_config.method == METHOD.CPTC:
-                preferred_backend = BACKEND.CPTC
-            elif self.quantize_config.method == METHOD.MACAQ:
-                from ..utils.macaq_triton import triton_mxfp4_available
-
-                preferred_backend = (
-                    BACKEND.MACAQ_TRITON
-                    if quant_device_type in ("cuda", "rocm")
-                    and triton_mxfp4_available(quant_device)
-                    else BACKEND.MACAQ_TORCH
-                )
-            elif self.quantize_config.method == METHOD.PARO:
-                preferred_backend = BACKEND.PARO_CUDA
-            elif self.quantize_config.method == METHOD.EXL3:
-                preferred_backend = BACKEND.EXL3_EXLLAMA_V3
-            elif self.quantize_config.method == METHOD.GGUF:
-                preferred_backend = BACKEND.AUTO
-            elif self.quantize_config.method == METHOD.BITSANDBYTES:
-                preferred_backend = BACKEND.BITSANDBYTES
-            else:
-                preferred_backend = BACKEND.GPTQ_TORCH
+            preferred_backend = default_pack_backend(self.quantize_config, format_code, export_quant_method)
 
         # Record the effective pack backend so the weight-only finalize path can
         # tell an AUTO request (which may fall back per module) from an explicit
@@ -3329,15 +3307,7 @@ class BaseQModel(nn.Module):
             ):
                 raise ValueError("EXL3 q4nx quantization requires NVIDIA CUDA.")
 
-            quant_device = self.quantize_config.device
-            if isinstance(quant_device, DEVICE):
-                quant_device_type = quant_device.type
-            elif isinstance(quant_device, torch.device):
-                quant_device_type = quant_device.type
-            else:
-                quant_device_type = str(quant_device).split(":")[0].lower()
-
-            if quant_device_type != "cuda":
+            if _quant_device_type(self.quantize_config.device) != "cuda":
                 raise ValueError("EXL3 quantization requires a CUDA/HIP quantization device.")
         else:
             # Validate quant linear before quantization starts
