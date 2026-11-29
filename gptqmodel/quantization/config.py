@@ -4582,6 +4582,90 @@ def _apply_external_checkpoint_module_filters(
         config._external_module_inclusions = tuple(dict.fromkeys(inclusion_patterns))
 
 
+def _checkpoint_dynamic_exclusions(dynamic: Any) -> "OrderedDict[str, Any]":
+    """Return the literal `-:` rules of a `dynamic` map, preserving order."""
+
+    if not isinstance(dynamic, Mapping):
+        return OrderedDict()
+    return OrderedDict(
+        (pattern, override)
+        for pattern, override in dynamic.items()
+        if isinstance(pattern, str) and pattern.startswith("-:")
+    )
+
+
+def _reconcile_checkpoint_dynamic_exclusions(
+    config: "BaseQuantizeConfig",
+    checkpoint_dir: str,
+    primary_config_filename: str,
+) -> None:
+    """Honor `-:` exclusions declared by either checkpoint metadata file.
+
+    GPT-QModel writes the same quantization payload to `quantize_config.json`
+    and to `config.json`'s `quantization_config`, and `from_pretrained` reads
+    only the first file that exists (`quantize_config.json` wins). Older
+    writers and hand-edited checkpoints can disagree: the published
+    Qwen1.5 dynamic checkpoint declares `-:model\\.layers\\.2\\..*` only in
+    `config.json`, so a load demanded packed weights for a layer the
+    checkpoint stored dense. Exclusions are additive and authoritative in
+    `dynamic`, so union them (primary first) and warn about the drift instead
+    of silently dropping either file's decision. Positive overrides stay from
+    the primary file so a stale `config.json` cannot retune bits/group_size.
+    """
+
+    if primary_config_filename == "config.json":
+        return
+    config_path = join(checkpoint_dir, "config.json")
+    if not os.path.isfile(config_path):
+        return
+    try:
+        with open(config_path, "r", encoding="utf-8") as handle:
+            transformers_config = json.load(handle)
+    except (OSError, ValueError):
+        log.warn(
+            f"QuantizeConfig: Could not read `config.json` in {checkpoint_dir!r} while reconciling "
+            f"`dynamic` exclusions; continuing with `{primary_config_filename}`."
+        )
+        return
+    quantization_config = (
+        transformers_config.get("quantization_config")
+        if isinstance(transformers_config, dict)
+        else None
+    )
+    if not isinstance(quantization_config, dict):
+        return
+
+    primary_exclusions = _checkpoint_dynamic_exclusions(getattr(config, "dynamic", None))
+    secondary_exclusions = _checkpoint_dynamic_exclusions(quantization_config.get("dynamic"))
+    only_primary = [pattern for pattern in primary_exclusions if pattern not in secondary_exclusions]
+    only_secondary = [pattern for pattern in secondary_exclusions if pattern not in primary_exclusions]
+    if not only_primary and not only_secondary:
+        return
+
+    merged: Dict[str, Any] = OrderedDict()
+    for pattern, override in primary_exclusions.items():
+        merged[pattern] = override
+    for pattern, override in secondary_exclusions.items():
+        merged.setdefault(pattern, override)
+    for pattern, override in (getattr(config, "dynamic", None) or {}).items():
+        if isinstance(pattern, str) and pattern.startswith("-:"):
+            continue
+        merged.setdefault(pattern, override)
+    config.dynamic = merged
+
+    def describe(patterns: List[str]) -> str:
+        return ", ".join(repr(pattern) for pattern in patterns) or "none"
+
+    log.warn(
+        "QuantizeConfig: `dynamic` exclusions disagree between "
+        f"`{primary_config_filename}` and `config.json` in {checkpoint_dir!r}: "
+        f"only in `{primary_config_filename}`: {describe(only_primary)}; "
+        f"only in `config.json`: {describe(only_secondary)}. "
+        "Using their union so an exclusion declared by either file is honored. "
+        "Keep both metadata files identical when saving a checkpoint."
+    )
+
+
 def dynamic_matching_pattern(dynamic: Dict[str, Dict[str, Any]], module_name: str) -> Optional[str]:
     """Return the `dynamic` pattern that decides `module_name`'s override.
 
@@ -8191,10 +8275,12 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
 
         transformers_config = False
         resolved_config_file = None
+        resolved_config_filename = None
         for quantize_config_filename in QUANT_CONFIG_FILENAME_COMPAT:
             candidate = join(checkpoint_dir, quantize_config_filename)
             if os.path.exists(candidate):
                 resolved_config_file = candidate
+                resolved_config_filename = quantize_config_filename
                 if quantize_config_filename == "config.json":
                     transformers_config = True
                 break
@@ -8209,6 +8295,13 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             if transformers_config:
                 args_from_json = args_from_json["quantization_config"]
             config = cls.from_quant_config(args_from_json, format)
+            # The sidecar wins the lookup above, but older writers can leave a
+            # `-:` exclusion only in `config.json`; never drop either decision.
+            _reconcile_checkpoint_dynamic_exclusions(
+                config,
+                checkpoint_dir,
+                resolved_config_filename,
+            )
             if config.adapter is not None and config.adapter.path not in (None, ""):
                 config.adapter._gptqmodel_checkpoint_source = (
                     os.path.abspath(checkpoint_dir), config.adapter.path,
