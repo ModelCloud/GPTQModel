@@ -149,9 +149,24 @@ def test_boolean_gptaq_and_foem_accepted_by_the_constructor():
 
 
 def test_awq_dynamic_exclusions_are_written_to_modules_to_not_convert():
-    """HF/vLLM only skip modules named in `modules_to_not_convert`."""
+    """HF/vLLM only skip plain module names, never raw regexes (#6190)."""
 
-    config = QuantizeConfig(
+    literal = QuantizeConfig(
+        bits=4,
+        group_size=128,
+        method=METHOD.AWQ,
+        dynamic={"-:model.layers.1.mlp.gate_proj": {}},
+    )
+
+    payload = literal.to_dict()
+
+    assert payload["modules_to_not_convert"] == ["model.layers.1.mlp.gate_proj"]
+    # And the compatibility key survives a GPT-QModel reload.
+    assert QuantizeConfig.from_quant_config(payload).modules_to_not_convert == payload[
+        "modules_to_not_convert"
+    ]
+
+    mixed = QuantizeConfig(
         bits=4,
         group_size=128,
         method=METHOD.AWQ,
@@ -161,19 +176,13 @@ def test_awq_dynamic_exclusions_are_written_to_modules_to_not_convert():
             "-:model.layers.1.mlp.gate_proj": {},
         },
     )
+    mixed_payload = mixed.to_dict()
 
-    payload = config.to_dict()
-
-    assert payload["modules_to_not_convert"] == [
-        ".*mlp.down_proj$",
-        "model.layers.1.mlp.gate_proj",
-    ]
-    # The exclusion rules stay authoritative in `dynamic`.
-    assert "-:.*mlp.down_proj$" in payload["dynamic"]
-    # And the compatibility key survives a GPT-QModel reload.
-    assert QuantizeConfig.from_quant_config(payload).modules_to_not_convert == payload[
-        "modules_to_not_convert"
-    ]
+    # A regex is not a substring. Without the saved model to resolve it, omit
+    # the whole mirror: a partial list would disable vLLM's dense-layer
+    # autodetection for the regex-excluded modules.
+    assert "modules_to_not_convert" not in mixed_payload
+    assert "-:.*mlp.down_proj$" in mixed_payload["dynamic"]
 
 
 def test_awq_without_exclusions_writes_no_modules_to_not_convert():

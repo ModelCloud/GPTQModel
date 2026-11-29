@@ -1,20 +1,29 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Regression tests for #4196.
+"""Regression tests for #4196 and #6190.
 
 Producer exclusions (`modules_to_not_convert`, llm-compressor `ignore`) used to
 be translated into `dynamic` rules that either kept llm-compressor's `re:`
 prefix (so they never matched) or only matched a module ending with the entry
 (so parent names did not exclude their children).  The AWQ export also wrote
 `pcre.escape`d runtime exclusions, which substring-matching consumers such as
-vLLM never skip.
+vLLM never skip.  Regex `-:` rules were written verbatim for the same reason;
+the save path now resolves them to the concrete dense module names.
 """
+
+import json
 
 import pcre
 import pytest
+import torch
+from tokenizers import Tokenizer, models, pre_tokenizers, trainers
+from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import AWQConfig
 from gptqmodel.quantization.config import (
+    METHOD,
     QuantizeConfig,
     _dynamic_exclusion_patterns,
     _external_exclusion_dynamic_pattern,
@@ -32,6 +41,40 @@ def _vllm_skips(module_name, patterns):
     """Mirror vLLM's `is_layer_skipped_awq` substring check."""
 
     return any(pattern in module_name for pattern in patterns)
+
+
+def _calibration_texts(count=8):
+    return [
+        " ".join(["the quick brown fox jumps over the lazy dog"] * (1 + index % 3))
+        for index in range(count)
+    ]
+
+
+def _tiny_llama_checkpoint(tmp_path):
+    torch.manual_seed(0)
+    source = tmp_path / "tiny-llama"
+    source.mkdir()
+    config = LlamaConfig(
+        vocab_size=128,
+        hidden_size=64,
+        intermediate_size=96,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        max_position_embeddings=128,
+    )
+    LlamaForCausalLM(config).save_pretrained(source)
+
+    specials = ["<s>", "</s>", "<unk>", "<pad>"]
+    tokenizer = Tokenizer(models.WordLevel(unk_token="<unk>"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer.add_special_tokens(specials)
+    tokenizer.train_from_iterator(
+        ["the quick brown fox jumps over the lazy dog"] * 20,
+        trainer=trainers.WordLevelTrainer(special_tokens=specials, vocab_size=128),
+    )
+    PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="<pad>").save_pretrained(source)
+    return source
 
 
 def test_re_prefix_is_stripped_and_regex_kept():
@@ -161,3 +204,104 @@ def test_awq_export_drops_re_prefix_and_round_trips():
 
     assert reloaded.dynamic_get("model.visual.blocks.0.attn.qkv") is False
     assert reloaded.dynamic_get("model.layers.0.mlp.gate") is False
+
+
+def test_awq_regex_dynamic_exclusion_is_not_exported_without_a_model():
+    pattern = r"-:.*\.1\.self_attn\..*"
+    config = AWQConfig(bits=4, group_size=32, dynamic={pattern: {}})
+
+    payload = config.to_dict()
+
+    assert "modules_to_not_convert" not in payload
+    assert payload["dynamic"] == {pattern: {}}
+
+
+def test_awq_unresolved_regex_omits_the_whole_mirror():
+    config = AWQConfig(
+        bits=4,
+        group_size=32,
+        dynamic={
+            "-:model.layers.1.mlp.gate_proj": {},
+            r"-:.*\.1\.self_attn\..*": {},
+        },
+    )
+
+    payload = config.to_dict()
+
+    # A partial list would still disable vLLM's dense-layer autodetection.
+    assert "modules_to_not_convert" not in payload
+
+
+def test_non_awq_regex_dynamic_exclusion_keeps_no_awq_mirror():
+    config = QuantizeConfig(
+        bits=4,
+        group_size=32,
+        method=METHOD.GPTQ,
+        dynamic={r"-:.*\.1\.self_attn\..*": {}},
+    )
+
+    assert "modules_to_not_convert" not in config.to_dict()
+
+
+@pytest.mark.cpu
+@pytest.mark.integration
+def test_awq_regex_dynamic_exclusion_resolves_to_dense_modules_on_save(tmp_path):
+    source = _tiny_llama_checkpoint(tmp_path)
+    pattern = r"-:.*\.1\.self_attn\..*"
+    positive = "+:model.layers.0.mlp.up_proj"
+    excluded = [
+        "model.layers.1.self_attn.q_proj",
+        "model.layers.1.self_attn.k_proj",
+        "model.layers.1.self_attn.v_proj",
+        "model.layers.1.self_attn.o_proj",
+    ]
+    qcfg = AWQConfig(
+        bits=4,
+        group_size=32,
+        device="cpu",
+        offload_to_disk=False,
+        dynamic={pattern: {}, positive: {}},
+    )
+    model = GPTQModel.load(
+        str(source), qcfg, dtype=torch.bfloat16, backend=BACKEND.AWQ_TORCH,
+    )
+    model.quantize(
+        CalibrationConfig(dataset=_calibration_texts(), batch_size=2, min_length=1),
+        backend=BACKEND.AWQ_TORCH,
+    )
+
+    for name in excluded:
+        assert not isinstance(model.model.get_submodule(name), BaseQuantLinear)
+    assert isinstance(
+        model.model.get_submodule("model.layers.0.mlp.up_proj"), BaseQuantLinear
+    )
+
+    destination = tmp_path / "quantized"
+    model.save(str(destination))
+
+    for filename in ("quantize_config.json", "config.json"):
+        payload = json.loads((destination / filename).read_text(encoding="utf-8"))
+        saved = payload.get("quantization_config", payload)
+        exported = saved["modules_to_not_convert"]
+
+        assert set(exported) == set(excluded)
+        assert all(".*" not in entry and "\\" not in entry for entry in exported)
+        assert saved["dynamic"][pattern] == {}
+        assert saved["dynamic"][positive] == {}
+        assert all(_vllm_skips(name, exported) for name in excluded)
+        assert not _vllm_skips("model.layers.0.mlp.up_proj", exported)
+
+    restored = GPTQModel.load(
+        str(destination),
+        device="cpu",
+        backend=BACKEND.AWQ_TORCH,
+        dtype=torch.bfloat16,
+    )
+    for name in excluded:
+        assert not isinstance(restored.model.get_submodule(name), BaseQuantLinear)
+    assert isinstance(
+        restored.model.get_submodule("model.layers.0.mlp.up_proj"), BaseQuantLinear
+    )
+    with torch.inference_mode():
+        logits = restored.model(input_ids=torch.tensor([[4, 5, 6, 7]])).logits
+    assert torch.isfinite(logits).all()
