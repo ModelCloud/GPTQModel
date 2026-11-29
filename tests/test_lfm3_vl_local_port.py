@@ -21,7 +21,7 @@ from gptqmodel.models.ports.native.lfm3_vl.configuration_lfm3_vl import Lfm3VlVi
 from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
 from gptqmodel.models.ports.native.qwen3_vl.video_processing_qwen3_vl import Qwen3VLVideoProcessor
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
-from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
 
@@ -174,9 +174,9 @@ def test_native_media_cache_generation_and_safetensors(tmp_path, modality, dtype
         torch.testing.assert_close(restored(**inputs, use_cache=False).logits, expected, rtol=0, atol=0)
 
 
-def test_legacy_checkpoint_conversion_is_complete_and_exact(tmp_path):
-    model = native_model()
-    model.config.save_pretrained(tmp_path)
+def legacy_checkpoint_state(model):
+    """Serialize the native model with the released pre-conversion names."""
+
     state = {name.replace(".self_attn.g_proj.", ".self_attn.gate_proj.")
              .replace(".patch_embed.", ".patchifier.")
              .replace(".self_attn.q_norm.", ".self_attn.q_layernorm.")
@@ -184,8 +184,14 @@ def test_legacy_checkpoint_conversion_is_complete_and_exact(tmp_path):
              for name, value in model.state_dict().items()
              if name != "lm_head.weight"}
     # Only the vision checkpoint uses q/k_layernorm; text keeps q/k_norm.
-    state = {name.replace(".q_layernorm.", ".q_norm.").replace(".k_layernorm.", ".k_norm.")
-             if name.startswith("model.language_model.") else name: value for name, value in state.items()}
+    return {name.replace(".q_layernorm.", ".q_norm.").replace(".k_layernorm.", ".k_norm.")
+            if name.startswith("model.language_model.") else name: value for name, value in state.items()}
+
+
+def test_legacy_checkpoint_conversion_is_complete_and_exact(tmp_path):
+    model = native_model()
+    model.config.save_pretrained(tmp_path)
+    state = legacy_checkpoint_state(model)
     save_file(state, tmp_path / "model.safetensors", metadata={"format": "pt"})
     restored, info = Lfm3VlForConditionalGeneration.from_pretrained(
         tmp_path, dtype=torch.float32, attn_implementation="eager", output_loading_info=True,
@@ -196,6 +202,43 @@ def test_legacy_checkpoint_conversion_is_complete_and_exact(tmp_path):
     inputs = media_inputs(tiny_processor())
     with torch.inference_mode():
         torch.testing.assert_close(restored(**inputs).logits, model(**inputs).logits, rtol=0, atol=0)
+
+
+def test_default_offload_to_disk_quantizes_legacy_lfm3_vl_checkpoint(tmp_path):
+    """The default LazyTurtle path applies the nested LFM3/LFM3-VL conversion maps.
+
+    Without the sub-config lookups, ``gate_proj``/``patchifier``/``q_layernorm``
+    are never renamed and those modules stay on the meta device, so quantization
+    aborts with "modules remain on the meta device".
+    """
+
+    source = tmp_path / "source"
+    model = native_model()
+    model.config.save_pretrained(source)
+    save_file(legacy_checkpoint_state(model), source / "model.safetensors", metadata={"format": "pt"})
+    tiny_processor().save_pretrained(source)
+
+    qcfg = GPTQConfig(device="cpu", bits=4, group_size=16)
+    assert qcfg.offload_to_disk is True
+    wrapper = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.TORCH,
+                             dtype=torch.float16, attn_implementation="eager")
+    assert wrapper.turtle_model is not None
+    samples = [[{"role": "user", "content": [
+        {"type": "text", "text": "t5 t6 t7 t8"},
+        {"type": "image", "image": Image.new("RGB", (4, 4), (100, 40, 20))},
+    ]}] for _ in range(2)]
+    wrapper.quantize(
+        CalibrationConfig(dataset=samples, batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+
+    assert not [name for name, param in wrapper.model.named_parameters() if param.is_meta]
+    vision = wrapper.model.model.vision_tower
+    language = wrapper.model.model.language_model
+    assert vision.patch_embed.weight.device.type == "cpu"
+    assert vision.layers[1].self_attn.q_norm.weight.device.type == "cpu"
+    assert vision.layers[1].self_attn.k_norm.weight.device.type == "cpu"
+    assert language.layers[1].self_attn.g_proj.weight.device.type == "cpu"  # ckpt: gate_proj
 
 
 @pytest.mark.parametrize("failure", ["missing_tokenizer", "audio_component", "malformed_json"])

@@ -37,6 +37,7 @@ import shutil
 import tempfile
 import threading
 import weakref
+from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import import_module
@@ -695,6 +696,12 @@ class _LazyWeightRenaming:
     # from the runtime layer index (e.g. Inkling 2 Mini's attention-residual
     # queries start at layer 1).
     index_offset: int = 0
+    # Transformers scopes a submodule's conversion map to that submodule:
+    # `scope_prefix` is the module path with one root `base_model_prefix`
+    # removed, and a rule only applies to keys below that prefix. The prefix is
+    # re-attached to the renamed key.
+    scope_prefix: Optional[str] = None
+    base_model_prefix: Optional[str] = None
 
     def __post_init__(self) -> None:
         self.source_patterns = self._coerce_patterns(self.source_patterns)
@@ -826,8 +833,21 @@ class _LazyWeightRenaming:
         return value
 
     def rename_source_key(self, source_key: str) -> tuple[str, str | None]:
+        key_to_match = source_key
+        prefix: Optional[str] = None
+        if self.scope_prefix is not None:
+            scope_prefix = f"{self.scope_prefix}." if self.scope_prefix else ""
+            base_model_prefix = f"{self.base_model_prefix}." if self.base_model_prefix else ""
+            if base_model_prefix + scope_prefix and source_key.startswith(base_model_prefix + scope_prefix):
+                prefix = base_model_prefix + scope_prefix
+            elif source_key.startswith(scope_prefix):
+                prefix = scope_prefix
+            else:
+                return source_key, None
+            key_to_match = source_key.removeprefix(prefix)
+
         _, processed_targets, compiled_sources = self._prepared_patterns()
-        match_object = compiled_sources.search(source_key)
+        match_object = compiled_sources.search(key_to_match)
         if match_object is None:
             return source_key, None
 
@@ -847,7 +867,9 @@ class _LazyWeightRenaming:
                 ),
                 replacement,
             )
-        renamed_key = source_key.replace(match_object.group(0), replacement, 1)
+        renamed_key = key_to_match.replace(match_object.group(0), replacement, 1)
+        if prefix is not None:
+            renamed_key = prefix + renamed_key
         return renamed_key, source_pattern_that_matched
 
 
@@ -2338,6 +2360,8 @@ class LazyTurtle:
                     runtime_pattern,
                     checkpoint_pattern,
                     index_offset=int(getattr(entry, "index_offset", 0) or 0),
+                    scope_prefix=getattr(entry, "scope_prefix", None),
+                    base_model_prefix=getattr(entry, "base_model_prefix", None),
                 )
             )
 
@@ -2406,6 +2430,8 @@ class LazyTurtle:
                     runtime_prefix,
                     checkpoint_pattern,
                     index_offset=-int(getattr(entry, "offset", 0) or 0),
+                    scope_prefix=getattr(entry, "scope_prefix", None),
+                    base_model_prefix=getattr(entry, "base_model_prefix", None),
                 )
             )
         return reversed_map or None
@@ -2482,16 +2508,22 @@ class LazyTurtle:
         if not callable(get_checkpoint_conversion_mapping):
             get_checkpoint_conversion_mapping = None
 
+        root_lookup_key = None
         reversed_map = cls.reverse_hf_conversion_map(getattr(target_model, "_checkpoint_conversion_mapping", None))
         if reversed_map is None and lookup_keys and get_checkpoint_conversion_mapping is not None:
             for lookup_key in lookup_keys:
                 reversed_map = cls.reverse_hf_conversion_map(get_checkpoint_conversion_mapping(lookup_key))
                 if reversed_map is not None:
+                    root_lookup_key = lookup_key
                     break
 
         if target_model is None:
             return reversed_map
-        scoped = cls._scoped_submodule_renamings(target_model, get_checkpoint_conversion_mapping)
+        scoped = cls._scoped_submodule_renamings(
+            target_model,
+            get_checkpoint_conversion_mapping,
+            root_lookup_key=root_lookup_key,
+        )
         if scoped:
             # Submodule-scoped rules rewrite runtime names first; the top-level
             # rules then map the result to the checkpoint namespace.
@@ -2499,41 +2531,94 @@ class LazyTurtle:
         return reversed_map
 
     @classmethod
-    def _scoped_submodule_renamings(cls, target_model: nn.Module, get_checkpoint_conversion_mapping) -> list[_LazyWeightRenaming]:
-        """Reverse the class-keyed renames Transformers applies inside nested submodules.
+    def _scoped_submodule_renamings(
+        cls,
+        target_model: nn.Module,
+        get_checkpoint_conversion_mapping,
+        *,
+        root_lookup_key: Optional[str] = None,
+    ) -> list[_LazyWeightRenaming]:
+        """Reverse the conversion maps Transformers applies inside nested submodules.
 
-        Transformers' ``get_model_conversion_mapping`` also applies the map
-        registered for each nested submodule's class, scoped to that submodule
-        (for example ``Qwen2AudioModel`` maps ``language_model.model`` to
-        ``language_model`` under ``model.``). Only anchored 1:1 renames are
-        scoped (the checkpoint side anchored with ``^``); LazyTurtle cannot
-        replay tensor operations per key.
+        Transformers' ``get_model_conversion_mapping`` looks up every
+        ``PreTrainedModel`` submodule by class name first and then by its
+        ``config.model_type``, and scopes the resulting transforms to that
+        submodule (for example the ``lfm3`` map rewrites
+        ``self_attn.gate_proj`` inside ``model.language_model`` and the
+        ``lfm3_vl_vision`` map rewrites ``patchifier``/``q_layernorm`` inside
+        ``model.vision_tower``). LazyTurtle must resolve checkpoint names the
+        same way or those weights stay on the meta device.
+
+        Each rule keeps the submodule prefix on the renamed key and applies the
+        map's pattern to the remainder, mirroring
+        ``WeightTransform._scoped_match``. Only 1:1 renames are scoped;
+        LazyTurtle cannot replay tensor operations per key.
         """
 
         if get_checkpoint_conversion_mapping is None or not isinstance(target_model, nn.Module):
             return []
+
+        base_model_prefix = getattr(target_model, "base_model_prefix", None)
+        if not isinstance(base_model_prefix, str):
+            base_model_prefix = ""
+
+        seen_identifiers: dict[str, list[str]] = defaultdict(list)
+        if root_lookup_key:
+            # The root model's map is applied unscoped by
+            # `infer_hf_conversion_map_reversed`; mark the identifier it was
+            # found under so nested modules do not duplicate the same rules.
+            seen_identifiers[root_lookup_key].append("")
         root_class = type(target_model).__name__
-        seen_classes: dict[str, list[tuple[str, str]]] = {}
         renamings: list[_LazyWeightRenaming] = []
+
         for module_name, submodule in target_model.named_modules():
             class_name = type(submodule).__name__
             if not module_name or class_name == root_class:
                 continue
-            if class_name not in seen_classes:
-                pairs = []
-                for entry in get_checkpoint_conversion_mapping(class_name) or ():
-                    patterns = cls._extract_weight_renaming_patterns(entry)
-                    if patterns is not None and patterns[0].startswith("^"):
-                        pairs.append(patterns)
-                seen_classes[class_name] = pairs
-            prefix = re.escape(module_name)
-            for checkpoint_pattern, runtime_pattern in seen_classes[class_name]:
+            config = getattr(submodule, "config", None)
+            model_type = getattr(config, "model_type", None) if config is not None else None
+
+            def claimed(identifier: str) -> bool:
+                # An ancestor's unscoped transforms already cover this subtree.
+                return any(
+                    seen == "" or module_name.startswith(seen + ".")
+                    for seen in seen_identifiers[identifier]
+                )
+
+            if claimed(class_name):
+                continue
+            conversions = get_checkpoint_conversion_mapping(class_name)
+            found_via_class = conversions is not None
+            if not found_via_class:
+                # Class-specific maps take priority; only deduplicate
+                # `model_type` hits the way Transformers does.
+                if model_type and claimed(model_type):
+                    continue
+                if model_type is not None:
+                    conversions = get_checkpoint_conversion_mapping(model_type)
+            if conversions is None:
+                continue
+
+            scope_prefix = module_name.removeprefix(base_model_prefix) if base_model_prefix else module_name
+            scope_prefix = scope_prefix.removeprefix(".")
+            for entry in conversions:
+                patterns = cls._extract_weight_renaming_patterns(entry)
+                if patterns is None:
+                    continue
+                checkpoint_pattern, runtime_pattern = patterns
                 renamings.append(
                     _LazyWeightRenaming(
-                        f"^{prefix}\\.{runtime_pattern.removeprefix('^')}",
-                        f"^{module_name}.{checkpoint_pattern[1:]}",
+                        runtime_pattern,
+                        checkpoint_pattern,
+                        index_offset=-int(getattr(entry, "offset", 0) or 0),
+                        scope_prefix=scope_prefix,
+                        base_model_prefix=base_model_prefix or None,
                     )
                 )
+            seen_identifiers[class_name].append(module_name)
+            if not found_via_class and model_type:
+                seen_identifiers[model_type].append(module_name)
+
         return renamings
 
     @staticmethod
