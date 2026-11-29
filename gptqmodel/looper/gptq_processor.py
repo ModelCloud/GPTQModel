@@ -1053,6 +1053,16 @@ class GPTQProcessor(LoopProcessor):
             if release_handoff is not None:
                 release_handoff()
             raise
+
+        # The block pass publishes its replay tensor and the exact packing
+        # source together. Consume that handoff once, after the last
+        # calibration forward and before writing any module state: a missing
+        # handoff is not a lossless replay, it means the solver bypassed the
+        # finalization boundary (#5960), so the refusal must leave the module
+        # untouched. Only a distinct exact source is offloaded; a lossless
+        # pass packs the installed replay copy.
+        handoff = g.take_replay_pack()
+
         gsq_diagnostics = getattr(g, "gsq_diagnostics", None)
         if gsq_diagnostics is not None:
             module.state["gsq_diagnostics"] = gsq_diagnostics
@@ -1080,13 +1090,6 @@ class GPTQProcessor(LoopProcessor):
         )
         del q_scales, q_zeros, q_g_idx
 
-        # The block pass publishes its replay tensor and the exact packing
-        # source together. Consume that handoff once, after the last
-        # calibration forward and before installing or packing anything: a
-        # missing handoff is not a lossless replay, it means the solver
-        # bypassed the finalization boundary (#5960). Only a distinct exact
-        # source is offloaded; a lossless pass packs the installed replay copy.
-        handoff = g.take_replay_pack()
         if not handoff.pack_source_is_replay:
             module.stream_state_payload_to_cpu({"pack_wq": handoff.pack_source})
         del handoff
