@@ -28,6 +28,7 @@ from transformers import Qwen2Config, Qwen2ForCausalLM
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import GPTQConfig
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 _VOCAB = 128
@@ -59,6 +60,9 @@ def _build_quantized_tied_checkpoint(root):
         tie_word_embeddings=True,
     )
     Qwen2ForCausalLM(config).to(torch.float16).save_pretrained(source)
+    # #6386 rejects a checkpoint whose tokenizer cannot encode text; this
+    # fixture is loaded through the public loader, so it ships a real one.
+    write_tiny_tokenizer(source, vocab_size=_VOCAB)
 
     generator = torch.Generator().manual_seed(1)
     calibration = [

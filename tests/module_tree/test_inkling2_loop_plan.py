@@ -111,13 +111,46 @@ def _tiny_config(configuration, **overrides):
     )
 
 
+def _write_tiny_tokenizer(path) -> None:
+    """Write a 64-token byte-level BPE for the tiny checkpoint.
+
+    #6386 rejects a checkpoint whose tokenizer cannot encode text. The fixture
+    also needs ``<|unused_200054|>`` to be token id 4 (``image_token_id``) and
+    ``[EOS]`` to be id 3, so the special tokens are pinned first and the
+    printable alphabet fills the remaining slots.
+    """
+
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    specials = ["[UNK]", "[PAD]", "[BOS]", "[EOS]", "<|unused_200054|>"]
+    alphabet = (
+        "etaoinshrdlucmfwypvbgkjqxz"
+        + "ETAOINSHRDLUCMFWYPVBGKJQXZ"
+        + " .,!?0123456789"
+    )[: 64 - len(specials)]
+    # An explicit vocab keeps the ids exact: training a BPE lets the trainer
+    # add the byte-level space token and merges past the requested size.
+    vocab = {token: index for index, token in enumerate(specials)}
+    for index, char in enumerate(alphabet, start=len(specials)):
+        vocab["Ġ" if char == " " else char] = index
+    backend = Tokenizer(models.BPE(vocab=vocab, merges=[], unk_token=None))
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        unk_token="[UNK]",
+        pad_token="[PAD]",
+        bos_token="[BOS]",
+        eos_token="[EOS]",
+        additional_special_tokens=["<|unused_200054|>"],
+    ).save_pretrained(path)
+
+
 def test_inkling2_loop_public_loader_uses_local_code_and_checkpoint_keys(tmp_path, monkeypatch):
     pytest.importorskip("torchvision")
     from PIL import Image
     from safetensors.torch import save_file
-    from tokenizers import Tokenizer
-    from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
     from transformers.conversion_mapping import get_checkpoint_conversion_mapping
 
     from gptqmodel import GPTQModel
@@ -129,18 +162,7 @@ def test_inkling2_loop_public_loader_uses_local_code_and_checkpoint_keys(tmp_pat
     config.vision_config.patch_size = 2
     config.auto_map = {"AutoConfig": "missing.BadConfig", "AutoModelForMultimodalLM": "missing.BadModel"}
     config.save_pretrained(tmp_path)
-    tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(WordLevel(
-            {"[UNK]": 0, "[PAD]": 1, "[BOS]": 2, "[EOS]": 3, "<|unused_200054|>": 4},
-            unk_token="[UNK]",
-        )),
-        unk_token="[UNK]",
-        pad_token="[PAD]",
-        bos_token="[BOS]",
-        eos_token="[EOS]",
-        additional_special_tokens=["<|unused_200054|>"],
-    )
-    tokenizer.save_pretrained(tmp_path)
+    _write_tiny_tokenizer(tmp_path)
     (tmp_path / "processor_config.json").write_text(json.dumps({
         "processor_class": "Inkling2Processor",
         "image_processor": {"image_processor_type": "Inkling2ImageProcessor", "size": {"height": 4, "width": 4}},
