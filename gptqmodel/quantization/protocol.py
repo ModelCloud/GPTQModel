@@ -438,9 +438,21 @@ _FOLD_ATOL = 1e-3
 # So a bf16 fold may exceed the absolute bound only when it still looks like
 # rounding noise: high argmax agreement, small relative RMS, and a max diff that
 # is not an isolated outlier. fp16/fp32 stay on the strict absolute bound.
+#
+# "Not an isolated outlier" needs its own measurement: a consumer that moves a
+# single logit (a functional head bias, one expert channel) keeps argmax
+# agreement at 1.0 and the global RMS tiny while moving that logit by up to the
+# max-diff bound. Rounding drift is spread over the vocabulary, so compare each
+# row's largest move with that row's RMS move. Measured bf16 folds on Qwen2.5
+# 0.5B/1.5B/7B (CPU, 4x512 tokens): weighted row peak/RMS 4.5-4.8, worst row
+# 7.9-9.8. A one-logit consumer is 32 at a 1024 vocabulary (390 at 152k), so
+# the bounds below keep ~1.7x headroom above a correct fold and reject an
+# isolated move by a wide margin.
 _FOLD_BF16_RMS_RATIO = 0.05
 _FOLD_BF16_MAX_RATIO = 0.25
 _FOLD_BF16_ARGMAX_AGREEMENT = 0.9
+_FOLD_BF16_ROW_RMS_RATIO = 8.0
+_FOLD_BF16_ROW_MAX_RATIO = 16.0
 
 
 def smoothquant(alpha: float = _SMOOTHQUANT_DEFAULT_ALPHA) -> OperationSpec:
@@ -735,6 +747,37 @@ def _output_relative_rms_diff(reference: Any, actual: Any) -> float:
     return math.sqrt(diff_squares / reference_squares)
 
 
+def _output_drift_row_ratios(reference: Any, actual: Any) -> tuple[float, float]:
+    """Peak-to-RMS ratio of the drift, per output row.
+
+    Returns ``(weighted, worst)``: ``sum(row_max) / sum(row_rms)`` and the
+    largest ``row_max / row_rms`` over rows that moved. A rounding drift moves
+    most logits in every row, so both stay near the Gaussian peak (~5). A
+    consumer the resolver cannot see can move a single logit far from the rest,
+    which shows up as a large ratio even when the global RMS is tiny. The
+    reduction is chunked like the other metrics, so no full-size float64 copy
+    is materialized.
+    """
+
+    import torch
+
+    weighted_max = 0.0
+    weighted_rms = 0.0
+    worst = 0.0
+    for reference_chunk, actual_chunk in zip(_iter_output_chunks(reference), _iter_output_chunks(actual)):
+        diff = (actual_chunk.to(torch.float64) - reference_chunk.to(torch.float64)).abs()
+        row_rms = diff.pow(2).mean(dim=-1).sqrt()
+        row_max = diff.amax(dim=-1)
+        weighted_max += float(row_max.sum())
+        weighted_rms += float(row_rms.sum())
+        moved = row_rms > 0
+        if bool(moved.any()):
+            worst = max(worst, float((row_max[moved] / row_rms[moved]).max()))
+    if weighted_rms == 0.0:
+        return (0.0 if weighted_max == 0.0 else math.inf, worst)
+    return (weighted_max / weighted_rms, worst)
+
+
 def _assert_fold_preserves_output(
     model: Any,
     capture: _Capture,
@@ -805,17 +848,24 @@ def _assert_fold_preserves_output(
     # whole, and its worst value is not an isolated outlier. fp16/fp32 folds are
     # far closer to exact, so they keep the strict bound above.
     max_ratio = max_diff / output_max_abs if output_max_abs else math.inf
+    rms_ratio = None
+    row_ratios = None
     if dtype == torch.bfloat16 and max_ratio <= _FOLD_BF16_MAX_RATIO:
         rms_ratio = _output_relative_rms_diff(reference, actual)
-        if agreement >= _FOLD_BF16_ARGMAX_AGREEMENT and rms_ratio <= _FOLD_BF16_RMS_RATIO:
+        row_ratios = _output_drift_row_ratios(reference, actual)
+        if (
+            agreement >= _FOLD_BF16_ARGMAX_AGREEMENT
+            and rms_ratio <= _FOLD_BF16_RMS_RATIO
+            and row_ratios[0] <= _FOLD_BF16_ROW_RMS_RATIO
+            and row_ratios[1] <= _FOLD_BF16_ROW_MAX_RATIO
+        ):
             return
-    else:
-        rms_ratio = None
     raise ProtocolActionError(
         f"smoothquant rule {_rule_label(rule)} folded {sorted(folds)} but the model output changed: "
         f"max |diff| = {max_diff:.6g} ({max_ratio:.1%} of max|logits|, rounding limit {tolerance:.6g}), "
         f"argmax agreement = {agreement:.3f}"
         + ("" if rms_ratio is None else f", relative RMS diff = {rms_ratio:.1%}")
+        + ("" if row_ratios is None else f", row peak/RMS = {row_ratios[0]:.2f} (worst {row_ratios[1]:.2f})")
         + ". "
         "A consumer of the folded norm output is not a module the resolver can see "
         "(functional residual, fused expert parameter, or a weight shared with a non-consumer); "

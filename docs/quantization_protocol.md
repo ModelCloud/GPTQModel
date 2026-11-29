@@ -543,8 +543,10 @@ sequenceDiagram
   replayed and the output must match the pre-fold output within
   `1e-3 + 8 * eps(dtype) * max|logits|`. A bf16 fold may exceed that bound when
   the drift is still noise-shaped (argmax agreement `>= 0.9`, relative RMS diff
-  `<= 5%`, max diff `<= 25%` of `max|logits|`), because bf16 rounding of the
-  rescaled tensors accumulates on real checkpoints. Anything larger - a
+  `<= 5%`, max diff `<= 25%` of `max|logits|`, mean row peak/RMS `<= 8`, worst
+  row `<= 16`), because bf16 rounding of the rescaled tensors accumulates on
+  real checkpoints. The row peak/RMS rejects a consumer that moves one logit
+  while leaving agreement and the global RMS intact. Anything larger - a
   functional residual, a fused expert parameter, a consumer the resolver cannot
   see - rolls the fold back and raises.
 
