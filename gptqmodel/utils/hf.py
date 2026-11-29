@@ -16,7 +16,8 @@ from typing import Any, Optional
 
 import torch
 from accelerate import init_empty_weights
-from transformers import (  # Auto*: unsupported-model config/support probes only
+from transformers import (  # Auto*/CONFIG_MAPPING: unsupported-model config/support probes only
+    CONFIG_MAPPING,
     AutoConfig,
     AutoModelForCausalLM,
     GenerationConfig,
@@ -765,9 +766,15 @@ def is_transformers_native_config_type(model_type: Optional[str]) -> bool:
     if not model_type:
         return False
 
-    from transformers.models.auto.configuration_auto import CONFIG_MAPPING
-
+    # ``CONFIG_MAPPING`` is Transformers' framework config registry, exported at
+    # the package top level (``configuration_auto.__all__``). Membership reads
+    # the lazy mapping's keys without importing a model-family module.
+    # ``AutoConfig.for_model`` is the only public constructor API, but it
+    # instantiates the config (importing that family's module) and registered
+    # types such as ``nougat``/``gemma4_assistant`` fail construction with
+    # default kwargs, so it cannot answer this membership question.
     return str(model_type) in CONFIG_MAPPING
+
 
 def load_tokenizer(tokenizer_or_path, *, model_config: Any = None, **kwargs):
     from tokenicer import Tokenicer
