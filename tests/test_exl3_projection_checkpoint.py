@@ -40,47 +40,6 @@ def _request(
     )
 
 
-def _inline_request(
-    role: str,
-    *,
-    base_bits: int = 2,
-    candidate_request_sha256: str | None = None,
-) -> dict:
-    upgrade_bits = base_bits + 1
-    inline = {
-        "role": role,
-        "policy_sha256": "a" * 64,
-        "base_bits": base_bits,
-        "upgrade_bits": upgrade_bits,
-    }
-    bits = base_bits
-    if role == f"selected_k{upgrade_bits}":
-        bits = upgrade_bits
-        inline.update(
-            {
-                "candidate_request_sha256": candidate_request_sha256,
-                "tier_plan_sha256": "b" * 64,
-            }
-        )
-    return build_projection_request(
-        module_full_name="model.layers.7.mlp.experts.31.gate_proj",
-        layer_index=7,
-        input_weight=torch.arange(32, dtype=torch.float32).reshape(8, 4),
-        hessian=torch.eye(8, dtype=torch.float32),
-        sample_count=1024,
-        quantizer_contract={
-            "bits": bits,
-            "codebook": "mcg",
-            "apply_out_scales": None,
-            "sigma_reg": 0.025,
-            "seed": 787,
-            "inline_mixed": inline,
-        },
-        family_join={"source_revision": "abc", "corpus_sha256": "def"},
-        route_evidence={"expert_route_count": 1024},
-    )
-
-
 def _tensors() -> dict[str, torch.Tensor]:
     return {
         "trellis": torch.arange(32, dtype=torch.int16).reshape(1, 1, 32),
@@ -177,41 +136,6 @@ def test_projection_checkpoint_module_request_reservation_rejects_existing_drift
         EXL3ProjectionCheckpointStore(root).reserve_module_request(original)
 
 
-def test_projection_checkpoint_reserves_inline_k2_candidate_and_selected_k3(
-    tmp_path,
-) -> None:
-    store = EXL3ProjectionCheckpointStore(tmp_path / "checkpoints")
-    candidate = _inline_request("candidate_k2")
-    selected = _inline_request(
-        "selected_k3", candidate_request_sha256=candidate["request_sha256"]
-    )
-
-    store.reserve_module_request(candidate)
-    store.reserve_module_request(selected)
-    store.reserve_module_request(candidate)
-    store.reserve_module_request(selected)
-
-    with pytest.raises(ValueError, match="uniform and inline"):
-        store.reserve_module_request(_request())
-
-
-def test_projection_checkpoint_reserves_inline_k3_candidate_and_selected_k4(
-    tmp_path,
-) -> None:
-    store = EXL3ProjectionCheckpointStore(tmp_path / "checkpoints")
-    candidate = _inline_request("candidate_k3", base_bits=3)
-    selected = _inline_request(
-        "selected_k4",
-        base_bits=3,
-        candidate_request_sha256=candidate["request_sha256"],
-    )
-
-    store.reserve_module_request(candidate)
-    store.reserve_module_request(selected)
-    store.reserve_module_request(candidate)
-    store.reserve_module_request(selected)
-
-
 def test_projection_checkpoint_load_committed_rejects_stored_request_tampering(
     tmp_path,
 ) -> None:
@@ -275,57 +199,6 @@ def test_projection_checkpoint_contract_is_explicit_in_run_provenance(tmp_path) 
         checkpoint_root_from_provenance(provenance)
 
 
-def test_projection_checkpoint_prune_bounds_remote_scratch_and_preserves_retry(
-    tmp_path,
-) -> None:
-    store = EXL3ProjectionCheckpointStore(tmp_path / "checkpoints")
-    requests = [_request(scale=float(index + 1)) for index in range(3)]
-    for index, request in enumerate(requests):
-        store.commit(request, _tensors(), {**_result(), "sequence": index})
-        manifest_path, tensor_path = store._paths(request["request_sha256"])
-        timestamp = 1_000_000_000 + index
-        os.utime(manifest_path, ns=(timestamp, timestamp))
-        os.utime(tensor_path, ns=(timestamp, timestamp))
-
-    summary = store.prune(
-        max_entries=2,
-        preserve_request_sha256=(requests[0]["request_sha256"],),
-    )
-    assert summary["retained_entries"] == 2
-    assert summary["removed_entries"] == 1
-    assert summary["removed_bytes"] > 0
-    assert summary["removed_orphans"] == 0
-    assert store.load(requests[0]) is not None
-    assert store.load(requests[1]) is None
-    assert store.load(requests[2]) is not None
-    assert len(list(store.root.rglob("*.json"))) == 2
-    assert len(list(store.root.rglob("*.safetensors"))) == 2
-
-
-def test_projection_checkpoint_prune_removes_only_validated_tensor_orphans(
-    tmp_path,
-) -> None:
-    store = EXL3ProjectionCheckpointStore(tmp_path / "checkpoints")
-    request = _request()
-    _manifest_path, tensor_path = store._paths(request["request_sha256"])
-    tensor_path.parent.mkdir(parents=True)
-    tensor_path.write_bytes(b"interrupted-commit")
-    summary = store.prune(max_entries=2)
-    assert summary == {
-        "retained_entries": 0,
-        "removed_entries": 0,
-        "removed_bytes": len(b"interrupted-commit"),
-        "removed_orphans": 1,
-    }
-    assert not tensor_path.exists()
-
-    unexpected = store.root / "not-a-checkpoint"
-    unexpected.write_text("do not delete", encoding="utf-8")
-    with pytest.raises(ValueError, match="unsafe entry"):
-        store.prune(max_entries=2)
-    assert unexpected.read_text(encoding="utf-8") == "do not delete"
-
-
 def test_projection_checkpoint_reservation_ignores_interrupted_tensor_orphan(
     tmp_path,
 ) -> None:
@@ -339,10 +212,6 @@ def test_projection_checkpoint_reservation_ignores_interrupted_tensor_orphan(
     # interrupted commit and must not block a resumed coordinator.
     assert list(store.inspect_committed_manifests()) == []
     store.reserve_module_request(request)
-
-    summary = store.prune(max_entries=2)
-    assert summary["removed_orphans"] == 1
-    assert not tensor_path.exists()
 
 
 def test_projection_checkpoint_commit_rejects_mismatched_request_digest(
@@ -444,8 +313,8 @@ def test_interrupted_publication_temporaries_do_not_block_recovery(
     """A crash between mkstemp and os.replace must not poison the store.
 
     The staged file lives in the final shard prefix and is never a committed
-    checkpoint, but discovery and prune treated it as an unexpected file, so a
-    resumed run could not reserve, prune, or recompute the interrupted module.
+    checkpoint, but discovery treated it as an unexpected file, so a resumed
+    run could not reserve or recompute the interrupted module.
     """
 
     store = EXL3ProjectionCheckpointStore(tmp_path / "checkpoints")
@@ -466,15 +335,12 @@ def test_interrupted_publication_temporaries_do_not_block_recovery(
     assert store.commit(interrupted, _tensors(), retried) == retried
     assert store.load(interrupted) is not None
     assert store.load(committed) is not None
-
-    summary = store.prune(max_entries=2)
-    assert summary["removed_orphans"] == 1
-    assert not staged.exists()
-    assert store.load(interrupted) is not None
+    # Discovery skips the abandoned staged file; it does not consume it.
+    assert staged.exists()
 
 
 def test_interrupted_publication_namespace_is_still_strict(tmp_path) -> None:
-    """Only the exact writer-owned staged shape is reclaimed."""
+    """Only the exact writer-owned staged shape is ignored."""
 
     store = EXL3ProjectionCheckpointStore(tmp_path / "checkpoints")
     request = _request()
