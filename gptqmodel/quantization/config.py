@@ -4594,6 +4594,28 @@ def _checkpoint_dynamic_exclusions(dynamic: Any) -> "OrderedDict[str, Any]":
     )
 
 
+def _checkpoint_declared_exclusions(payload: Any) -> "OrderedDict[str, Any]":
+    """Return every exclusion a metadata payload declares, normalized.
+
+    A parsed `AWQConfig` has already folded its compatibility
+    `modules_to_not_convert` list into derived `-:` rules
+    (`AWQConfig.__post_init__`).  The raw `config.json` payload has not been
+    through that step, so translate its list the same way before comparing.
+    Without this every checkpoint whose two metadata files are byte-identical
+    still looks drifted, because the derived rules only exist on the parsed
+    side.
+    """
+
+    if not isinstance(payload, Mapping):
+        return OrderedDict()
+    exclusions = _checkpoint_dynamic_exclusions(payload.get("dynamic"))
+    for name in _external_string_list(payload.get("modules_to_not_convert")):
+        pattern = _external_exclusion_dynamic_pattern(name)
+        if pattern is not None:
+            exclusions.setdefault(f"-:{pattern}", {})
+    return exclusions
+
+
 def _reconcile_checkpoint_dynamic_exclusions(
     config: "BaseQuantizeConfig",
     checkpoint_dir: str,
@@ -4636,7 +4658,10 @@ def _reconcile_checkpoint_dynamic_exclusions(
         return
 
     primary_exclusions = _checkpoint_dynamic_exclusions(getattr(config, "dynamic", None))
-    secondary_exclusions = _checkpoint_dynamic_exclusions(quantization_config.get("dynamic"))
+    # Compare like with like: the parsed sidecar carries rules derived from
+    # `modules_to_not_convert`, so translate the raw `config.json` payload the
+    # same way instead of comparing derived rules against literal ones.
+    secondary_exclusions = _checkpoint_declared_exclusions(quantization_config)
     only_primary = [pattern for pattern in primary_exclusions if pattern not in secondary_exclusions]
     only_secondary = [pattern for pattern in secondary_exclusions if pattern not in primary_exclusions]
     if not only_primary and not only_secondary:

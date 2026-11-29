@@ -135,6 +135,80 @@ def test_matching_exclusions_are_not_duplicated_or_reported(tmp_path, capsys):
     assert "`dynamic` exclusions disagree" not in capsys.readouterr().out
 
 
+_AWQ_MODULE = "model.layers.1.mlp.down_proj"
+_AWQ_DERIVED = r"-:(?:^|.*\.)model\.layers\.1\.mlp\.down_proj(?:\..*)?$"
+
+
+def _awq_payload(dynamic, modules_to_not_convert):
+    payload = _quantization_payload(dynamic)
+    payload["quant_method"] = "awq"
+    payload["modules_to_not_convert"] = list(modules_to_not_convert)
+    return payload
+
+
+def _write_awq_metadata(checkpoint, *, config_mtnc, sidecar_mtnc, dynamic=None):
+    """Write an AutoAWQ-style pair whose `modules_to_not_convert` can disagree."""
+
+    dynamic = {EXCLUSION: {}} if dynamic is None else dynamic
+    checkpoint.mkdir(parents=True, exist_ok=True)
+    (checkpoint / "config.json").write_text(
+        json.dumps(
+            {
+                "architectures": ["LlamaForCausalLM"],
+                "model_type": "llama",
+                "quantization_config": _awq_payload(dynamic, config_mtnc),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    (checkpoint / "quantize_config.json").write_text(
+        json.dumps(_awq_payload(dynamic, sidecar_mtnc), indent=2),
+        encoding="utf-8",
+    )
+
+
+def test_awq_derived_exclusions_are_not_reported_as_drift(tmp_path, capsys):
+    """A fresh AWQ save writes identical files; its derived rules must not warn.
+
+    `AWQConfig.__post_init__` folds `modules_to_not_convert` into derived `-:`
+    rules on the parsed sidecar.  Comparing those against the raw
+    `config.json` payload made every such checkpoint look drifted (#6298).
+    """
+
+    _write_awq_metadata(tmp_path, config_mtnc=[_AWQ_MODULE], sidecar_mtnc=[_AWQ_MODULE])
+
+    config = QuantizeConfig.from_pretrained(str(tmp_path))
+
+    assert config.dynamic_get(_AWQ_MODULE) is False
+    assert _AWQ_DERIVED in config.dynamic
+    assert "`dynamic` exclusions disagree" not in capsys.readouterr().out
+
+
+def test_awq_missing_modules_to_not_convert_in_config_json_is_drift(tmp_path, capsys):
+    """Genuine drift is still reported: `config.json` lost the compatibility list."""
+
+    _write_awq_metadata(tmp_path, config_mtnc=[], sidecar_mtnc=[_AWQ_MODULE])
+
+    config = QuantizeConfig.from_pretrained(str(tmp_path))
+
+    assert config.dynamic_get(_AWQ_MODULE) is False
+    output = capsys.readouterr().out
+    assert "`dynamic` exclusions disagree" in output
+    assert "only in `config.json`: none" in output
+
+
+def test_awq_config_json_modules_to_not_convert_is_honored(tmp_path, capsys):
+    """`config.json`'s own compatibility list is honored by the union."""
+
+    _write_awq_metadata(tmp_path, config_mtnc=[_AWQ_MODULE], sidecar_mtnc=[], dynamic={})
+
+    config = QuantizeConfig.from_pretrained(str(tmp_path))
+
+    assert config.dynamic_get(_AWQ_MODULE) is False
+    assert "`dynamic` exclusions disagree" in capsys.readouterr().out
+
+
 @pytest.fixture(scope="module")
 def quantized_checkpoint(tmp_path_factory):
     """Quantize one tiny 2-layer Qwen2 on CPU with layer 1 excluded."""
