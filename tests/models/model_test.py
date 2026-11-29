@@ -147,6 +147,7 @@ from gptqmodel.quantization.config import (  # noqa: E402
 from gptqmodel.utils.logger import render_table  # noqa: E402
 from gptqmodel.utils.model import MODALITY  # noqa: E402
 from gptqmodel.utils.torch import torch_empty_cache  # noqa: E402
+from tests.accelerator_gates import requires_nvidia_cuda  # noqa: E402
 from tests.eval import (  # noqa: E402
     evaluate,
     format_eval_result_table,
@@ -1039,6 +1040,20 @@ class ModelTest(unittest.TestCase):
         effective = getattr(self, "_effective_load_backend", None)
         if effective is not None and self.LOAD_BACKEND == BACKEND.MARLIN:
             return effective
+        if self.LOAD_BACKEND == BACKEND.MARLIN and not requires_nvidia_cuda():
+            # Marlin is CUDA-only. Reload paths that skip
+            # ``perform_post_quant_validation`` (e.g. a test calling
+            # ``quantModel(..., call_perform_post_quant_validation=False)``)
+            # still have to select a kernel this host can execute.
+            torch_backend = self._torch_backend()
+            # ``perform_post_quant_validation`` logs the same substitution, so
+            # this path must too: otherwise a run can look like it measured
+            # Marlin when it measured the portable torch kernel.
+            log.info(
+                f"LOAD_BACKEND `{BACKEND.MARLIN.name}` is unavailable on this host; "
+                f"reloading with `{torch_backend.name}` instead"
+            )
+            return torch_backend
         return self.LOAD_BACKEND
 
     def _torch_backend(self) -> BACKEND:
@@ -1098,20 +1113,31 @@ class ModelTest(unittest.TestCase):
             requested_group_size = getattr(self, "GROUP_SIZE", None)
             requested_sym = getattr(self, "SYM", None)
 
-            marlin_supported = True
-            if marlin_group_sizes and requested_group_size not in marlin_group_sizes:
-                marlin_supported = False
-            if marlin_sym and requested_sym not in marlin_sym:
-                marlin_supported = False
+            marlin_unsupported_reason = None
+            if not requires_nvidia_cuda():
+                # Marlin is a CUDA-only kernel, and `torch.cuda.is_available()`
+                # is also true on ROCm, where Marlin raises
+                # "Marlin kernel is not supported on ROCm". A CPU-only or HIP
+                # host must validate through the portable torch kernel instead
+                # of failing every ModelTest at the post-quant reload.
+                marlin_unsupported_reason = (
+                    "ROCm (HIP) is not supported by Marlin"
+                    if torch.cuda.is_available()
+                    else "CUDA is not available"
+                )
+            elif marlin_group_sizes and requested_group_size not in marlin_group_sizes:
+                marlin_unsupported_reason = f"group_size={requested_group_size} is unsupported"
+            elif marlin_sym and requested_sym not in marlin_sym:
+                marlin_unsupported_reason = f"sym={requested_sym} is unsupported"
 
-            if not marlin_supported:
+            if marlin_unsupported_reason is not None:
                 fallback_backend = torch_backend
                 compare_backends = tuple(
                     torch_backend if backend == BACKEND.MARLIN else backend
                     for backend in compare_backends
                 )
                 log.info(
-                    f"Marlin backend unsupported for current quant config (group_size={requested_group_size}, sym={requested_sym}); "
+                    f"Marlin backend unavailable ({marlin_unsupported_reason}); "
                     f"falling back to {torch_backend} for validation."
                 )
 
