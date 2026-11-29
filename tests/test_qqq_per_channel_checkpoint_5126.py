@@ -19,6 +19,9 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
+from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
+from gptqmodel.utils.rocm import IS_ROCM
+
 
 def _tiny_llama(path):
     from tokenizers import Tokenizer
@@ -166,7 +169,7 @@ def test_legacy_per_channel_qqq_with_desc_act_true_still_loads(tmp_path):
 
 
 @pytest.mark.cuda
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA or ROCm")
 def test_per_channel_qqq_cuda_roundtrip(tmp_path):
     source = _tiny_llama(tmp_path / "dense")
     checkpoint = _quantize_per_channel(source, tmp_path / "quantized", "cuda:0")
@@ -174,4 +177,42 @@ def test_per_channel_qqq_cuda_roundtrip(tmp_path):
     assert len(_s_group_keys(checkpoint)) == 14
 
     model = _generate(checkpoint, "cuda:0")
-    assert any(type(module).__name__ == "QQQLinear" for module in model.model.modules())
+    # AUTO selects the Marlin-derived QQQLinear on NVIDIA. On HIP that kernel
+    # cannot be built (CUDA-only inline PTX), so AUTO loads the portable
+    # QQQTorchLinear instead; both must round-trip the checkpoint (#5325 B4).
+    expected = QQQTorchLinear if IS_ROCM else QQQLinear
+    assert any(type(module) is expected for module in model.model.modules())
+
+
+def test_hip_selects_the_portable_qqq_kernel(monkeypatch):
+    """#5325 B4: HIP has no QQQ native kernel, so AUTO selects QQQTorchLinear.
+
+    Simulate the HIP branch on CPU by flipping the same module-global
+    ``IS_ROCM`` snapshot that ``QQQProcessor._quant_linear_kernel`` reads.
+    """
+
+    from types import SimpleNamespace
+
+    from gptqmodel.looper import qqq_processor
+    from gptqmodel.utils.backend import BACKEND
+
+    stub = SimpleNamespace(
+        requested_backend=BACKEND.AUTO,
+        qcfg=SimpleNamespace(device="cuda:0"),
+    )
+    # The selector short-circuits to the portable kernel on macOS.
+    monkeypatch.setattr(qqq_processor.sys, "platform", "linux")
+
+    monkeypatch.setattr(qqq_processor, "IS_ROCM", True)
+    kernel, backend = qqq_processor.QQQProcessor._quant_linear_kernel(
+        stub, torch.float16
+    )
+    assert kernel is QQQTorchLinear
+    assert backend == BACKEND.QQQ_TORCH
+
+    monkeypatch.setattr(qqq_processor, "IS_ROCM", False)
+    kernel, backend = qqq_processor.QQQProcessor._quant_linear_kernel(
+        stub, torch.float16
+    )
+    assert kernel is QQQLinear
+    assert backend == BACKEND.QQQ

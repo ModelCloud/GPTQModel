@@ -8,6 +8,7 @@ from contextlib import nullcontext
 import pytest
 import torch
 
+import gptqmodel.nn_modules.qlinear.fp8 as fp8_module
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
 from tests.fp8_test_utils import install_fp8_payload, pack_fp8_module
 
@@ -246,6 +247,18 @@ def test_fp8_decoded_weight_bound_tracks_reload():
     assert not module._weights_fit_activation_dtype(torch.float16)
 
 
+def _forward_path(module: TorchFP8Linear, x: torch.Tensor) -> str:
+    """Which W8A16 path this device takes for ``x``.
+
+    ``lean`` is the #5173 code-cast + FP32-epilogue GEMM; ``dequant`` is the
+    dequantize -> narrow -> matmul fallback. A HIP build uses the lean path
+    only when its measured native FP8 cast is bit-exact (#5429); every other
+    HIP build stays on the dequant path (#5325 B3).
+    """
+
+    return "lean" if module._lean_epilogue_eligible(x) else "dequant"
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm runtime required")
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_fp8_bias_free_cuda_in_range_weights_keep_native_path(monkeypatch, dtype):
@@ -255,6 +268,10 @@ def test_fp8_bias_free_cuda_in_range_weights_keep_native_path(monkeypatch, dtype
     activation dtype. The leaner path does not materialise a decoded weight at
     all: it casts the exact FP8 codes and applies the row scale to the FP32
     product, so no FP32 dense weight or transpose copy is made.
+
+    A HIP build whose native FP8 cast probe rejects the device cannot use the
+    lean path (#5429), so it must keep the dequantize -> narrow -> matmul
+    fallback and narrow the oracle to match (#5325 B3).
     """
     if dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
         pytest.skip("BF16 arithmetic unavailable on this device")
@@ -279,16 +296,52 @@ def test_fp8_bias_free_cuda_in_range_weights_keep_native_path(monkeypatch, dtype
 
     monkeypatch.setattr(module, "dequantize_weight", tracked)
     monkeypatch.setattr(module, "_forward_lean_scaled_matmul", counted_lean)
+    path = _forward_path(module, x)
     with torch.inference_mode():
         output = module(x)
 
-    assert lean_calls == [dtype]
-    assert dequantized == []
+    decoded = module.weight.double() / module.weight_scale_inv.double().view(-1, 1)
+    if path == "lean":
+        assert lean_calls == [dtype]
+        assert dequantized == []
+    else:
+        # ROCm keeps dequantize -> narrow -> matmul when the native cast probe
+        # rejects the device.
+        assert lean_calls == []
+        assert dequantized == [dtype]
+        decoded = decoded.to(dtype).double()
     assert output.dtype == dtype
     assert torch.isfinite(output).all()
-    decoded = module.weight.double() / module.weight_scale_inv.double().view(-1, 1)
     oracle = (x.double() @ decoded.T).to(dtype)
     torch.testing.assert_close(output, oracle, rtol=2e-3, atol=2e-3)
+
+
+def test_hip_without_the_native_cast_uses_the_dequant_path(monkeypatch):
+    """#5325 B3: simulate a HIP build that fails the native FP8 cast probe.
+
+    The module then keeps dequantize -> narrow -> matmul. The same gate selects
+    the lean path when the probe reports a bit-exact cast.
+    """
+
+    module = _bias_free_fp8_module(torch.randn(32, 64) * 0.02)
+    x = torch.randn(8, 64, dtype=torch.float16)
+    monkeypatch.setattr(fp8_module, "IS_ROCM", True)
+    monkeypatch.setattr(fp8_module, "_NATIVE_FP8_CAST_SUPPORT", {})
+    monkeypatch.setattr(fp8_module, "_probe_must_wait", lambda: False)
+    # The CPU tensor stands in for a GPU activation: only the cast gate below
+    # should decide between the lean and dequant paths.
+    monkeypatch.setattr(module, "_native_gemm_eligible", lambda *args, **kwargs: True)
+
+    monkeypatch.setattr(
+        fp8_module, "_probe_native_fp8_cast", lambda *args: torch.tensor(False)
+    )
+    assert _forward_path(module, x) == "dequant"
+
+    monkeypatch.setattr(fp8_module, "_NATIVE_FP8_CAST_SUPPORT", {})
+    monkeypatch.setattr(
+        fp8_module, "_probe_native_fp8_cast", lambda *args: torch.tensor(True)
+    )
+    assert _forward_path(module, x) == "lean"
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm runtime required")

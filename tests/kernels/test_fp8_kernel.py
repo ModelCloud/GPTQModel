@@ -37,7 +37,31 @@ def _make_fp8_kernel(*, in_features: int = 64, out_features: int = 64) -> fp8_mo
     return kernel.eval()
 
 
-def _weight_only_oracle(kernel: fp8_module.TorchFP8Linear, x: torch.Tensor) -> torch.Tensor:
+def _narrows_weight(kernel: fp8_module.TorchFP8Linear, x: torch.Tensor) -> bool:
+    """Whether this forward narrows the decoded weight before the matmul.
+
+    The #5173 lean epilogue keeps the exact FP8 codes and moves the scale into
+    an FP32 output epilogue. It is always available on CUDA, and on a HIP build
+    only when the measured native FP8 cast is bit-exact (#5429). Every other
+    HIP build keeps the dequantize -> narrow -> matmul path, and block scales
+    always decode here, so the oracle follows the module's own gate instead of
+    assuming the accelerator family. A payload that is not range-safe for the
+    activation dtype keeps the FP32 wide dequant, which does not narrow.
+    """
+
+    if kernel.weight_scale_method == "block":
+        return True
+    if kernel._lean_epilogue_eligible(x):
+        return False
+    return kernel._native_gemm_eligible(x)
+
+
+def _weight_only_oracle(
+    kernel: fp8_module.TorchFP8Linear,
+    x: torch.Tensor,
+    *,
+    narrow: bool | None = None,
+) -> torch.Tensor:
     """Decode the packed FP8 payload with independent FP64 arithmetic.
 
     This does not call ``dequantize_weight`` or any other code under test.
@@ -46,7 +70,16 @@ def _weight_only_oracle(kernel: fp8_module.TorchFP8Linear, x: torch.Tensor) -> t
     the decoded weight un-narrowed. Block scales still divide the exact codes
     into the activation dtype (FP32 opmath, one rounding), so that oracle keeps
     the same weight narrowing as the kernel.
+
+    ``narrow`` follows the forward path instead of the accelerator family: the
+    dequantize-then-matmul path rounds the decoded weight into the activation
+    dtype, while the lean epilogue keeps the exact codes. A HIP build whose
+    native FP8 cast probe rejects the device keeps the narrowing path (#5325
+    B3), so the default asks the module's gate.
     """
+
+    if narrow is None:
+        narrow = _narrows_weight(kernel, x)
 
     codes = kernel.weight.to(torch.float64)
     scale = kernel.weight_scale_inv.to(torch.float64)
@@ -72,7 +105,7 @@ def _weight_only_oracle(kernel: fp8_module.TorchFP8Linear, x: torch.Tensor) -> t
             scale[:, None, :, None],
         ).reshape(kernel.out_features, kernel.in_features)
 
-    if kernel.weight_scale_method == "block":
+    if narrow:
         decoded = decoded.to(x.dtype).to(torch.float64)
     output = x.to(torch.float64) @ decoded.t()
     if kernel.bias is not None:
@@ -293,12 +326,50 @@ def test_fp8_default_forward_is_w8a16(fmt: str, weight_scale_method: str, dtype:
 
     oracle = _weight_only_oracle(kernel, x)
     assert out.dtype == dtype
-    # With the weight narrowing matched, only the FP32-vs-FP64 reduction and
-    # the final output rounding remain. Half a bf16 ulp at unity is
-    # 2^-9 ~= 2e-3, which is the bound this tolerance allows; an oracle built
-    # from the un-narrowed FP32 weight differs by a full bf16 ulp (2^-8) and
-    # still fails here.
+    # The oracle follows the module's own path. The lean epilogue keeps the
+    # weight un-narrowed; the dequantize -> narrow -> matmul path (the only
+    # path on a HIP build whose native cast probe rejects the device, #5325
+    # B3) rounds it into the activation dtype first. With the weight narrowing
+    # matched, only the FP32-vs-FP64 reduction and the final output rounding
+    # remain. Half a bf16 ulp at unity is 2^-9 ~= 2e-3, which is the bound
+    # this tolerance allows; an oracle built from the other weight narrowing
+    # differs by a full bf16 ulp (2^-8) and still fails here.
     torch.testing.assert_close(out, oracle.to(dtype), rtol=2e-3, atol=2e-3)
+
+
+def test_hip_dequant_path_selects_the_narrowed_weight_oracle(monkeypatch):
+    """#5325 B3: simulate a HIP build that cannot use the lean epilogue.
+
+    ``_lean_epilogue_eligible`` measures the native FP8 cast on HIP (#5429).
+    A build that fails that probe keeps the dequantize -> narrow -> matmul
+    path, where the un-narrowed oracle is one bf16 output ulp away. The same
+    gate must select the wide oracle when the probe accepts the device.
+    """
+
+    kernel = _packed_gpu_kernel(weight_scale_method="row")
+    x = torch.randn(5, 64, dtype=torch.bfloat16)
+    monkeypatch.setattr(fp8_module, "IS_ROCM", True)
+    monkeypatch.setattr(fp8_module, "_NATIVE_FP8_CAST_SUPPORT", {})
+    monkeypatch.setattr(fp8_module, "_probe_must_wait", lambda: False)
+    # The CPU tensor stands in for a GPU activation: only the cast gate below
+    # should decide between the lean and dequant paths.
+    monkeypatch.setattr(kernel, "_native_gemm_eligible", lambda *args, **kwargs: True)
+
+    monkeypatch.setattr(
+        fp8_module, "_probe_native_fp8_cast", lambda *args: torch.tensor(False)
+    )
+    assert _narrows_weight(kernel, x)
+    narrowed = _weight_only_oracle(kernel, x, narrow=True)
+    wide = _weight_only_oracle(kernel, x, narrow=False)
+    torch.testing.assert_close(_weight_only_oracle(kernel, x), narrowed, rtol=0, atol=0)
+    assert (wide.float() - narrowed.float()).abs().max() > 2e-3
+
+    monkeypatch.setattr(fp8_module, "_NATIVE_FP8_CAST_SUPPORT", {})
+    monkeypatch.setattr(
+        fp8_module, "_probe_native_fp8_cast", lambda *args: torch.tensor(True)
+    )
+    assert not _narrows_weight(kernel, x)
+    torch.testing.assert_close(_weight_only_oracle(kernel, x), wide, rtol=0, atol=0)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
