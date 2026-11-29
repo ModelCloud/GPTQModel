@@ -414,6 +414,10 @@ class TorchLinear(PackableQuantLinear):
     SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
     SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
+    # `post_init` only builds derived non-persistent decode tables; the
+    # persistent packed tensors stay exactly as loaded, so Accelerate may keep
+    # them in an offload map while the layer is materialized for `post_init`.
+    SUPPORTS_CPU_OFFLOAD = True
     SUPPORTS_PLATFORM = [PLATFORM.ALL]
     SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32]
     SUPPORTS_ADAPTERS = [Lora]
@@ -488,49 +492,61 @@ class TorchLinear(PackableQuantLinear):
             format=format,
             **kwargs)
 
-        self.dequant_dtype = torch.int16 if self.bits == 8 else torch.int8
-        kernel = resolve_kernel_config(self)
-        self._streaming_enabled = kernel.torch_streaming
-        self._stream_tile_cols = kernel.torch_stream_tile
-        self._stream_double_buffers = 2
-        self._g_idx_long_cache = None
-        self._g_idx_long_cache_state = None
-        self._zeros_cache = None
-        self._zeros_cache_state = None
-        self._embedding_zeros = None
-        self._embedding_zeros_key = None
-        self._embedding_row_state = None
-        self._stream_dequant_streams = {}
-        self._cache_enabled = False
+        self._init_runtime_state(self)
+
+    @classmethod
+    def _init_runtime_state(cls, module) -> None:
+        """Install the per-instance state ``__init__`` normally builds.
+
+        ``_switch_quant_linear_class`` assigns ``__class__`` without running
+        ``__init__``, so a module reinterpreted from another packed layout
+        (Marlin) must install every attribute its decode path reads. Keeping
+        this in one hook means a new attribute here is also installed by the
+        swap instead of raising ``AttributeError`` later (#4940).
+        """
+
+        module._compile_enabled = getattr(module, "_compile_enabled", True)
+        # Marlin does not inherit ``PackableQuantLinear``, so the swap target
+        # supplies the packed-word decode default here.
+        module.enable_wf_unsqueeze = getattr(module, "enable_wf_unsqueeze", True)
+        module.dequant_dtype = torch.int16 if module.bits == 8 else torch.int8
+        kernel = resolve_kernel_config(module)
+        module._streaming_enabled = kernel.torch_streaming
+        module._stream_tile_cols = kernel.torch_stream_tile
+        module._stream_double_buffers = 2
+        module._g_idx_long_cache = None
+        module._g_idx_long_cache_state = None
+        module._zeros_cache = None
+        module._zeros_cache_state = None
+        module._embedding_zeros = None
+        module._embedding_zeros_key = None
+        module._embedding_row_state = None
+        module._stream_dequant_streams = {}
+        module._cache_enabled = False
         # Range-safe decode dtypes, refreshed eagerly by ``clear_weight_cache``
         # so a traced graph can read them as constants (#5606).
-        self._decode_dtype_cache = None
-        self._decode_fit_cache = None
-        self._decode_dtype_cache_key = None
+        module._decode_dtype_cache = None
+        module._decode_fit_cache = None
+        module._decode_dtype_cache_key = None
         triton_flag = kernel.torch_triton_dequant
         if triton_flag is None:
-            self._triton_dequant_enabled = _TRITON_DEQUANT_AVAILABLE
+            module._triton_dequant_enabled = _TRITON_DEQUANT_AVAILABLE
         else:
-            self._triton_dequant_enabled = triton_flag and _TRITON_DEQUANT_AVAILABLE
-        self._lookahead_enabled = False
-        self._rocm_gemv_enabled = kernel.torch_rocm_gemv
-        self._rocm_gemm_enabled = kernel.torch_rocm_gemm
+            module._triton_dequant_enabled = triton_flag and _TRITON_DEQUANT_AVAILABLE
+        module._lookahead_enabled = False
+        module._rocm_gemv_enabled = kernel.torch_rocm_gemv
+        module._rocm_gemm_enabled = kernel.torch_rocm_gemm
         # Keyed by g_idx identity and version so a checkpoint load, move,
         # deepcopy, or in-place write cannot leave a stale dispatch choice.
-        self._gptq_gemm_uniform_value = False
-        self._gptq_gemm_uniform_id = None
-        self._gptq_gemm_uniform_version = None
-        self._lookahead_next = None
-        self._weight_metadata = _LinearWeightMetadata(self)
+        module._gptq_gemm_uniform_value = False
+        module._gptq_gemm_uniform_id = None
+        module._gptq_gemm_uniform_version = None
+        module._lookahead_next = None
+        module._weight_metadata = _LinearWeightMetadata(module)
         if kernel.torch_cache_weights:
-            self.enable_weight_cache(True)
+            module.enable_weight_cache(True)
         if kernel.torch_lookahead:
-            self.enable_lookahead(True)
-
-        # if self.group_size != self.in_features:
-        #     self.padded_infeatures = self.in_features + (-self.in_features % self.group_size)
-        # else:
-        #     self.padded_infeatures = self.in_features
+            module.enable_lookahead(True)
 
     @classmethod
     def _validate(cls, **args) -> tuple[bool, Optional[Exception]]:

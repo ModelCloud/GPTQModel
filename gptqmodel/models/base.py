@@ -1278,16 +1278,35 @@ def resolve_pack_backend(retained_backend, backend, qcfg, format_code, quant_met
     return BACKEND.AUTO
 
 
-def _switch_quant_linear_class(module: BaseQuantLinear, target_cls) -> None:
+def _switch_quant_linear_class(module: BaseQuantLinear, target_cls, *, post_init: bool = True) -> None:
     """Reinterpret one packed module with another layout-compatible kernel.
 
     The portable Torch kernels read the same packed buffers as their
     accelerator-only counterparts (AWQ GEMM, QQQ, GGUF). Swapping the class
     keeps the packed state and hooks intact while changing only the compute
     path, which is exactly the kernel switch the in-session model needs.
+
+    ``post_init=False`` installs the target class and its runtime state but
+    leaves initialization to the caller. The HF bridge uses it for a layer
+    whose persistent tensors are still in Accelerate's offload map, so the
+    normal post-init loop can materialize and initialize it exactly once.
     """
 
+    # The HF bridge's #6178 compatibility wrapper keeps checkpoint-format
+    # markers on the generated subclass, not on the instance. They describe the
+    # checkpoint (a deferred symmetric ``qzeros`` buffer), not the compute
+    # kernel, so a class swap must carry them over: the post-load bridge keys
+    # its deferred-buffer materialization off ``_HF_DEFER_SYM_QZEROS`` and
+    # would silently skip a reselected layer after ``__class__`` drops it.
+    checkpoint_markers = tuple(
+        name
+        for name in ("_HF_LEGACY_QZEROS", "_HF_CHECKPOINT_SYM", "_HF_DEFER_SYM_QZEROS")
+        if getattr(module, name, False)
+    )
+
     module.__class__ = target_cls
+    for name in checkpoint_markers:
+        setattr(module, name, True)
     # An accelerate offload hook captures the previous class's bound ``forward``
     # in ``_old_forward`` and calls it from its wrapper, so a class swap alone
     # would keep executing the accelerator-only kernel (#4947). Rebind the
@@ -1310,12 +1329,13 @@ def _switch_quant_linear_class(module: BaseQuantLinear, target_cls) -> None:
             if isinstance(scales, torch.Tensor) and scales.dtype in (torch.float16, torch.bfloat16)
             else torch.float16
         )
-    clear = getattr(module, "clear_weight_cache", None)
-    if callable(clear):
-        clear()
-    post_init = getattr(module, "post_init", None)
-    if callable(post_init):
-        post_init()
+    if post_init:
+        clear = getattr(module, "clear_weight_cache", None)
+        if callable(clear):
+            clear()
+        initialize = getattr(module, "post_init", None)
+        if callable(initialize):
+            initialize()
 
 
 def _module_has_runtime_layout(module: BaseQuantLinear) -> bool:
