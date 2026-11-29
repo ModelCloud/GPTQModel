@@ -874,6 +874,29 @@ def _registry_kernel_classes() -> List[Type[BaseQuantLinear]]:
         return classes
 
 
+def get_kernel_inventory() -> List[Type[BaseQuantLinear]]:
+    """Return the inventory of kernel classes eligible for selection.
+
+    This is the public view of the registry that :func:`get_kernel_for_backend`,
+    the AUTO maps and the portable fallback all read: the shipped kernels
+    discovered under ``gptqmodel.nn_modules.qlinear`` plus every class passed to
+    :func:`register_kernel`.
+
+    Use it to confirm that a downstream registration took effect::
+
+        from gptqmodel.utils.importer import get_kernel_inventory, register_kernel
+
+        register_kernel(MyLinear)
+        assert MyLinear in get_kernel_inventory()
+
+    For introspection of every ``BaseQuantLinear`` subclass in the interpreter,
+    including unregistered out-of-package classes that are *not* selectable, use
+    ``iter_quant_linear_kernels()`` instead.
+    """
+
+    return _registry_kernel_classes()
+
+
 _REGISTRY_BUILD_LOCK = threading.Lock()
 _REGISTRY_BUILD_OWNER = None
 
