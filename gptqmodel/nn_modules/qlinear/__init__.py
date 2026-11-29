@@ -676,6 +676,18 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
 
         return self.CHECKPOINT_REQUIRED_BUFFERS
 
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        """Declare the packed tensor layouts this kernel can restore.
+
+        Return ``key -> TensorRule`` for the persistent tensors the kernel
+        owns, or ``None`` when the kernel has not opted into the descriptor
+        contract yet. The checkpoint adapter validates a committed descriptor
+        against these rules before installing the module.
+        """
+
+        return None
+
     def list_buffers(self) -> List:
         tensors = []
         seen = set()

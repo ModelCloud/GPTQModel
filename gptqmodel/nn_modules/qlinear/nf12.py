@@ -35,6 +35,7 @@ from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.torch import dynamo_is_compiling
 from . import WeightOnlyQuantLinear
+from ._checkpoint_layout import nf12_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import autocast_active, linear_fp32_reduce
 
@@ -174,6 +175,10 @@ class NF12Linear(WeightOnlyQuantLinear):
     REQUIRES_FORMAT_V2 = False
 
     QUANT_TYPE = "nf12"
+
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        return nf12_tensor_rules(module_config)
 
     def __init__(
         self,

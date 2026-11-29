@@ -36,6 +36,7 @@ from ...utils.logger import setup_logger
 from ...utils.planar_packing import planar_decode_rows
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling, model_execution_device_scope, model_global_state_lock, torch_compile
+from ._checkpoint_layout import gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import _HALF_DTYPES, decode_dtype_for_scales, scales_fit_dtype
 from ._g_idx import validate_g_idx_bounds
@@ -445,6 +446,10 @@ class TorchLinear(PackableQuantLinear):
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "torch"
+
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        return gptq_tensor_rules(module_config)
 
     def __init__(
         self,

@@ -12,6 +12,7 @@ from ..quantization.config import resolve_quant_format, serialize_quant_bits
 from ..quantization.module_config import ModuleConstructorConfig, module_constructor_config
 from ..utils.importer import get_auto_backend_kernel_mapping
 from .checkpoint_store import CheckpointError
+from .checkpoint_tensor_schema import capture_tensor_schema, restore_tensor_schema
 
 
 def is_packed_module(module):
@@ -78,7 +79,7 @@ def _resolve_checkpoint_kernel(checkpoint_kernel, default_kernel, config, format
     )
 
 
-def packed_module_config(module, config, *, module_name=None):
+def packed_module_config(module, config, *, module_name=None, tensor_schema=None):
     dimensions = {
         "in_features": module.in_features,
         "out_features": module.out_features,
@@ -147,6 +148,13 @@ def packed_module_config(module, config, *, module_name=None):
         # not the source config's dtype; record it so the restore template
         # matches the bundle instead of tripping the schema comparison (#4792).
         module_config["compute_dtype"] = str(module.compute_dtype)
+    if tensor_schema is None:
+        tensor_schema = capture_tensor_schema(module)
+    if tensor_schema is not None:
+        # The descriptor is the complete persistent layout of the packed
+        # state. It is authoritative on restore; the per-field hints above
+        # remain for readers of previously committed generations.
+        module_config["tensor_schema"] = tensor_schema
     return module_config
 
 
@@ -172,11 +180,13 @@ def restore_packed_module(module_config, *, name, config, kernel, lm_head_name):
                 },
             )
         module_config = dict(module_config)
+        schema_config = dict(module_config)
         kind = module_config.pop("kind", None)
         group_scales = module_config.pop("group_scales", True)
         checkpoint_kernel = module_config.pop("kernel", None)
         checkpoint_pack_dtype = module_config.pop("pack_dtype", None)
         checkpoint_format = module_config.pop("format", None)
+        checkpoint_tensor_schema = module_config.pop("tensor_schema", None)
         has_compute_dtype = "compute_dtype" in module_config
         dtype_name = module_config.pop("compute_dtype", None)
         escape_rows = module_config.pop("escape_rows", None)
@@ -263,4 +273,12 @@ def restore_packed_module(module_config, *, name, config, kernel, lm_head_name):
         if kind == "qqq" and not group_scales:
             # QQQ's pack path omits this optional buffer for per-channel scales.
             del module.s_group
+        if checkpoint_tensor_schema is not None:
+            restore_tensor_schema(
+                module,
+                checkpoint_tensor_schema,
+                kernel=kernel,
+                module_config=schema_config,
+                name=name,
+            )
         return module

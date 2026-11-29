@@ -34,6 +34,7 @@ from ...utils.macaq_triton import (
 )
 from ...utils.torch import dynamo_is_compiling
 from . import WeightOnlyQuantLinear
+from ._checkpoint_layout import macaq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context, linear_fp32_reduce
 from ._runtime_cache import tensor_cache_key
@@ -122,6 +123,10 @@ class MacaqLinear(WeightOnlyQuantLinear):
     _packed_range_key = None
     _packed_range_fits = True
     _packed_range_fits_by_dtype = None
+
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        return macaq_tensor_rules(module_config)
 
     def __init__(
         self,

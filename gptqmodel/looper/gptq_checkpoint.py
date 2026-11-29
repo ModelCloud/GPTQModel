@@ -38,6 +38,12 @@ from .checkpoint_modules import (
     restore_packed_module,
 )
 from .checkpoint_store import CheckpointError
+from .checkpoint_tensor_schema import (
+    bundle_tensor_schema,
+    parse_tensor_schema,
+    tensor_schema_from_layout,
+    validate_bundle_tensor_schema,
+)
 from .continuation import ContinuationCodec
 from .loop_processor import CheckpointSupport, checkpoint_chain_supported
 
@@ -367,7 +373,12 @@ def _source_identity(model):
 
 
 class QuantizationCheckpointAdapter:
-    VERSION = 6
+    # The continuation version gates the tensor descriptor. Manifest identity
+    # keeps the previous generation's number so a v6 checkpoint still loads;
+    # the state's own version selects the legacy reader.
+    VERSION = 7
+    IDENTITY_VERSION = 6
+    SUPPORTED_VERSIONS = frozenset({IDENTITY_VERSION, VERSION})
 
     def bind(self, context):
         self.execution = context.execution
@@ -390,7 +401,7 @@ class QuantizationCheckpointAdapter:
         config = _checkpoint_quantization_identity(self.model.quantize_config)
         self._quantization_identity = config
         return {
-            "adapter_version": self.VERSION,
+            "adapter_version": self.IDENTITY_VERSION,
             "device_topology": checkpoint_device_topology(
                 self.execution.execution_device_pools()
             ),
@@ -419,6 +430,11 @@ class QuantizationCheckpointAdapter:
             )
             if bundle.exists():
                 artifacts[name] = bundle
+                # Reusing a committed artifact: describe that artifact's
+                # header, not the meta placeholder that stands in for it.
+                tensor_schema = tensor_schema_from_layout(
+                    bundle_tensor_schema(bundle)
+                )
             else:
                 artifacts[name] = save(
                     {
@@ -426,10 +442,12 @@ class QuantizationCheckpointAdapter:
                         for key, value in module.state_dict().items()
                     }
                 )
+                tensor_schema = None
             module_configs[name] = packed_module_config(
                 module,
                 self.model.quantize_config,
                 module_name=name,
+                tensor_schema=tensor_schema,
             )
         quantization_identity = getattr(self, "_quantization_identity", None)
         if (
@@ -502,7 +520,10 @@ class QuantizationCheckpointAdapter:
         self._artifacts = artifacts
 
     def restore(self, state, artifacts):
-        if state["version"] != self.VERSION or set(state["modules"]) != set(artifacts):
+        if (
+            state["version"] not in self.SUPPORTED_VERSIONS
+            or set(state["modules"]) != set(artifacts)
+        ):
             raise CheckpointError("incompatible quantization continuation schema")
         if len(state["processors"]) != len(self.processors):
             raise CheckpointError("checkpoint processor count differs")
@@ -589,18 +610,42 @@ class QuantizationCheckpointAdapter:
                 kernel=self.model.qlinear_kernel,
                 lm_head_name=self.model.lm_head,
             )
-            expected = module.state_dict()
-            with safe_open(artifacts[name], framework="pt", device="cpu") as tensors:
-                if set(expected) != set(tensors.keys()) or any(
-                    value.shape != tensors.get_tensor(key).shape
-                    or value.dtype != tensors.get_tensor(key).dtype
-                    for key, value in expected.items()
-                ):
+            tensor_schema = module_config.get("tensor_schema")
+            if (
+                tensor_schema is None
+                and state["version"] == self.VERSION
+                and module_config.get("kind") != "exl3"
+            ):
+                raise CheckpointError(
+                    "incompatible quantization continuation schema"
+                )
+            if tensor_schema is not None:
+                # The descriptor was checked against the kernel rules while
+                # restoring the template. Now check the artifact header that
+                # will feed the offload index.
+                parsed = parse_tensor_schema(tensor_schema, name=name)
+                bundle = bundle_tensor_schema(artifacts[name])
+                validate_bundle_tensor_schema(bundle, tensor_schema, name=name)
+                expected = {
+                    key: (tuple(value.shape), value.dtype)
+                    for key, value in module.state_dict().items()
+                }
+                if expected != parsed:
                     raise CheckpointError(f"checkpoint tensor schema differs: {name}")
-                if module_config.get("kind") == "exl3":
-                    # EXL3's writer reads scalar codebook metadata from its
-                    # buffers. Its normal boundary state is materialized CPU,
-                    # unlike the disk-offloaded BaseQuantLinear lifecycle.
+            else:
+                # Reader for previously committed generations: they recorded
+                # constructor fields and per-kernel defaults, not a descriptor.
+                expected = {
+                    key: (tuple(value.shape), value.dtype)
+                    for key, value in module.state_dict().items()
+                }
+                if bundle_tensor_schema(artifacts[name]) != expected:
+                    raise CheckpointError(f"checkpoint tensor schema differs: {name}")
+            if module_config.get("kind") == "exl3":
+                # EXL3's writer reads scalar codebook metadata from its
+                # buffers. Its normal boundary state is materialized CPU,
+                # unlike the disk-offloaded BaseQuantLinear lifecycle.
+                with safe_open(artifacts[name], framework="pt", device="cpu") as tensors:
                     module.load_state_dict(
                         {key: tensors.get_tensor(key) for key in tensors.keys()},  # noqa: SIM118 -- safe_open is not iterable
                         assign=True,

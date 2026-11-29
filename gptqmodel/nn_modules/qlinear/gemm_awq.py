@@ -30,6 +30,7 @@ from ...utils.backend import BACKEND
 from ...utils.kernel import resolve_kernel_config
 from ...utils.packing_math import scale_to_storage_dtype
 from ...utils.rocm import IS_ROCM
+from ._checkpoint_layout import awq_gemm_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
     linear_wide_bias,
@@ -240,6 +241,10 @@ class AwqGEMMLinear(AWQuantLinear):
     # GEMM op has no fake/meta kernel, so ``torch.compile`` stops at EAGER.
     SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
     SUPPORTS_GRAPH_CAPTURE = True
+
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        return awq_gemm_tensor_rules(module_config)
 
     @classmethod
     def validate_once(cls) -> Tuple[bool, Optional[Exception]]:
