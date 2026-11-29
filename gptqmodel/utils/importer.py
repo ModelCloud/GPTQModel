@@ -91,6 +91,29 @@ def _current_accelerator_type() -> Optional[str]:
     return str(accelerator_type).lower()
 
 
+def _current_accelerator() -> Optional[torch.device]:
+    """Return the build accelerator only when the runtime exposes a device.
+
+    ``torch.accelerator.current_accelerator()`` reports the accelerator the
+    wheel was built for, even on a host with no usable device: the default
+    Linux CUDA wheel on a GPU-less machine still reports ``cuda``. A keyword
+    device map must resolve to CPU there instead of selecting a CUDA-only
+    kernel and building a layer-wise map over zero devices (#6165).
+    """
+
+    accelerator = torch.accelerator.current_accelerator()
+    if accelerator is None:
+        return None
+    try:
+        if torch.accelerator.device_count() < 1:
+            return None
+    except Exception:
+        # An accelerator whose device count cannot be queried has no device
+        # this process can place weights on.
+        return None
+    return accelerator
+
+
 def _as_selector_device(value) -> SelectorDevice:
     """Convert one public device value without discarding an ordinal."""
     if isinstance(value, DEVICE):
@@ -1157,7 +1180,7 @@ def normalize_device_device_map(
     """
 
     normalized_device: Optional[SelectorDevice] = default
-    accelerator = torch.accelerator.current_accelerator()
+    accelerator = _current_accelerator()
     if device is None:
         if device_map is not None:
             if isinstance(device_map, str):

@@ -1454,6 +1454,40 @@ def test_auto_device_map_rejects_mixed_visible_capabilities(monkeypatch, nvidia_
         normalize_device_device_map(None, "auto")
 
 
+@pytest.mark.parametrize("keyword", ["auto", "balanced", "sequential", "balanced_low_0"])
+def test_keyword_device_map_falls_back_to_cpu_without_a_visible_device(
+    monkeypatch, nvidia_runtime, keyword
+):
+    """#6165: a CUDA wheel on a GPU-less host must not resolve a keyword to CUDA.
+
+    ``current_accelerator()`` reports the accelerator the wheel was built for
+    even when ``device_count()`` is 0. A keyword map is not an explicit device
+    request, so it must resolve to CPU instead of selecting a CUDA-only kernel
+    and then building a layer-wise map over zero devices.
+    """
+
+    monkeypatch.setattr(
+        importer.torch.accelerator, "current_accelerator", lambda: torch.device("cuda")
+    )
+    monkeypatch.setattr(importer.torch.cuda, "device_count", lambda: 0)
+
+    assert normalize_device_device_map(None, keyword) is DEVICE.CPU
+
+
+def test_explicit_cuda_requests_still_target_cuda_without_a_visible_device(
+    monkeypatch, nvidia_runtime
+):
+    """#6165: only keyword maps fall back; explicit requests keep failing loudly."""
+
+    monkeypatch.setattr(
+        importer.torch.accelerator, "current_accelerator", lambda: torch.device("cuda")
+    )
+    monkeypatch.setattr(importer.torch.cuda, "device_count", lambda: 0)
+
+    assert normalize_device_device_map("cuda", None) == torch.device("cuda")
+    assert normalize_device_device_map(None, {"": "cuda:0"}) == torch.device("cuda:0")
+
+
 def test_expand_selector_device_family_preserves_all_visible_ordinals(monkeypatch):
     monkeypatch.setattr(importer.torch.cuda, "device_count", lambda: 2)
     monkeypatch.setattr(importer.torch.cuda, "get_device_capability", lambda device=None: (8, 0))

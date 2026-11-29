@@ -242,6 +242,20 @@ def test_unset_device_still_expands_to_the_layerwise_map(monkeypatch):
     )
 
 
+def test_keyword_map_without_a_visible_accelerator_places_the_model_on_cpu(monkeypatch):
+    """#6165: the native layer-wise builder must see one CPU device, not zero GPUs."""
+
+    monkeypatch.setattr(torch.accelerator, "current_accelerator", lambda: torch.device("cuda"))
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+
+    resolved = importer.normalize_device_device_map(None, "auto")
+
+    assert resolved is DEVICE.CPU
+    assert _layerwise_device_count(resolved) == 1
+    assert _layerwise_device_strings(resolved, 1) == ["cpu"]
+
+
 @pytest.mark.parametrize("device", ["cuda:0", torch.device("cuda:0")])
 def test_max_memory_keeps_the_indexed_device_for_the_budgeted_map(device):
     """#4068: the cap must survive when the caller also passes device="cuda:0"."""
