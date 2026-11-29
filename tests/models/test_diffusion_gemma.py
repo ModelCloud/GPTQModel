@@ -13,6 +13,7 @@ from gptqmodel.models.definitions.diffusion_gemma import DiffusionGemmaQModel
 from gptqmodel.models.ports.native.diffusion_gemma.configuration_diffusion_gemma import DiffusionGemmaConfig
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 class TestDiffusionGemma(ModelTest):
@@ -147,6 +148,9 @@ def test_quantized_checkpoint_reloads_with_tied_decoder(tmp_path, monkeypatch):
 
     model = DiffusionGemmaQModel.loader.from_config(_tiny_diffusion_gemma_config(), dtype=torch.bfloat16)
     model.save_pretrained(source)
+    # #6386 rejects a checkpoint without a usable tokenizer. Sixty tokens keep
+    # every tokenizer id below the config's image/boi/eoi ids (60-62).
+    write_tiny_tokenizer(source, vocab_size=60)
 
     # A config-only fixture has no image/audio processor assets; the processor
     # is unrelated to the quantized reload path under test.
