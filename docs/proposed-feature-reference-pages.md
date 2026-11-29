@@ -15,5 +15,3 @@ The following reference pages document features proposed from the working fork.
 - [carry bounded V4 target and MTP calibration replay](deepseek-v4-mtp-replay.md)
 - [integrate Flash target and MTP recovery and export](glm-integrated-mtp.md)
 - [expose Dots3 Note routed experts individually](dots3-separate-experts.md)
-- [carry V4.1 native source and mapped PLE replay](v41-native-source.md)
-- [carry V4.1 main-input and dSpark replay adapters](v41-dspark-replay.md)

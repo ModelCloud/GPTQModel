@@ -1,16 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""CPU ownership and integrity tests for V4.1 calibration state."""
-
-from types import SimpleNamespace
+"""CPU tests for the mapped Engram table that the DeepSeek V4.1 Flash port reads."""
 
 import pytest
 import torch
 from safetensors.torch import save_file
-from torch import nn
 
 from gptqmodel.utils.ple_mmap import MappedPLETable
-from gptqmodel.utils.v41_dspark import V41DSparkInput
 
 
 @pytest.mark.parametrize("separate_shards", [False, True])
@@ -41,37 +37,3 @@ def test_mapped_ple_gathers_owned_rows_in_order(tmp_path, separate_shards):
     assert gathered == (expected_weight, expected_scale)
     with pytest.raises(RuntimeError, match="closed"):
         table.gather([0])
-
-
-def test_joint_dspark_replay_uses_known_tokens_and_only_target_prefix():
-    config = SimpleNamespace(
-        dspark_target_layer_ids=(1, 2),
-        dspark_block_size=3,
-        dspark_noise_token_id=0,
-        hc_mult=2,
-    )
-    embedding = nn.Embedding(16, 2)
-    with torch.no_grad():
-        embedding.weight.copy_(torch.arange(32).reshape(16, 2))
-    projection = nn.Linear(2, 2, bias=False)
-    with torch.no_grad():
-        projection.weight.copy_(torch.eye(2))
-    adapter = V41DSparkInput(embedding, projection, nn.LayerNorm(2), config).eval()
-    target_features = {
-        1: torch.arange(6, dtype=torch.float32).reshape(1, 6, 1),
-        2: (torch.arange(6, dtype=torch.float32) + 2).reshape(1, 6, 1),
-    }
-    tokens = torch.tensor([[3, 4, 5, 6, 7, 8]])
-    positions = torch.tensor([1, 3])
-
-    replay = adapter.prepare_joint(target_features, tokens, positions=positions)
-    assert replay.hidden.shape == (2, 3, 2, 2)
-    assert replay.kwargs["anchor_positions"].tolist() == [1, 3]
-    torch.testing.assert_close(replay.hidden[:, 0, 0], embedding(torch.tensor([5, 7])))
-    torch.testing.assert_close(replay.hidden[:, 1:, 0], embedding(torch.zeros(2, 2, dtype=torch.long)))
-
-    changed_future = {key: value.clone() for key, value in target_features.items()}
-    for value in changed_future.values():
-        value[:, 4:] += 1000
-    replay_after_future_change = adapter.prepare_joint(changed_future, tokens, positions=positions)
-    torch.testing.assert_close(replay.kwargs["main_x"], replay_after_future_change.kwargs["main_x"], rtol=0, atol=0)

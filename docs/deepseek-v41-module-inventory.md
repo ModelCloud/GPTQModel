@@ -7,8 +7,7 @@ vision tower, and aligner. It loads the published dSpark weights under
 reads and decodes only the hashed rows needed by each request.
 
 The package-owned `DeepSeekV41FlashQModel.loader` selects the config and model
-for the published checkpoint. The separate `ports/deepseek_v41` reference
-decoder remains available through the explicit V4.1 calibration API.
+for the published checkpoint.
 
 ```python
 from gptqmodel import GPTQModel
@@ -258,7 +257,7 @@ and Engram even if all its attention and expert projections resolve.
 | Stage | Before this integration | Current path |
 | --- | --- | --- |
 | Dispatch | `deepseek_v41` failed config detection on Transformers releases without V4.1. | GPT-QModel selects `DeepSeekV41FlashQModel.loader` from the checkpoint's model type. |
-| Load | `V41Source` provided an explicit calibration API. | `load_checkpoint` validates the backbone, mapped Engram tables, vision, and dSpark keys before binding the runtime. |
+| Load | Only a separate calibration-only reference stack read the checkpoint. | `load_checkpoint` validates the backbone, mapped Engram tables, vision, and dSpark keys before binding the runtime. |
 | Forward | The public loader had no V4.1 runtime. | Engram updates the residual before the decoder block. `V41AttentionState` shares compressed KV and selections between blocks. |
 | Quantization and save | The initial loader recognized the published weight formats. | `quantize_projections` captures the backbone with Engram active. `save_checkpoint` streams untouched weights and writes the GPTQ overlay. |
 | Packed projections | The initial V4.1 runtime decoded each FP4 or FP8 projection into a temporary BF16 matrix. | `V41NativeMXLinear` uses hardware block-scaled MMA on Blackwell. `V41MarlinLinear` supplies the packed fallback on older NVIDIA GPUs, and `V41PackedLinear` provides the Torch path. |
