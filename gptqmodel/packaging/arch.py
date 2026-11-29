@@ -19,12 +19,31 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
-from typing import Any, Mapping
+from dataclasses import dataclass, field, replace
+from typing import Any, Iterable, Mapping
 
 import numpy as np
 
-from .errors import CheckpointFormatError, UnsafeTransformError, UnsupportedArchitectureError
+from .errors import (
+    CheckpointFormatError,
+    PackageError,
+    UnsafeTransformError,
+    UnsupportedArchitectureError,
+    UnsupportedTensorError,
+)
+
+
+#: Leaf requirements in one target graph declaration.
+REQUIRED = "required"
+OPTIONAL = "optional"
+FORBIDDEN = "forbidden"
+
+#: Source tensors that are derived state, not weights a GGUF file can store.
+DERIVED_BUFFER_SUFFIXES = (
+    ".rotary_emb.inv_freq",
+    ".attention.masked_bias",
+    ".attention.bias",
+)
 
 
 def head_dim(config: Mapping[str, Any]) -> int:
@@ -161,6 +180,161 @@ def llama3_rope_freqs(config: Mapping[str, Any]) -> np.ndarray:
     return np.asarray(values, dtype=np.float32)
 
 
+def _config_int(config: Mapping[str, Any], key: str) -> int:
+    value = config.get(key)
+    if type(value) is not int or value < 1:
+        raise CheckpointFormatError(
+            f"package(): `config.json` must declare an integer `{key}`, got {value!r}."
+        )
+    return value
+
+
+def _config_float(config: Mapping[str, Any], key: str) -> float:
+    value = config.get(key)
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise CheckpointFormatError(
+            f"package(): `config.json` must declare a positive `{key}`, got {value!r}."
+        )
+    return float(value)
+
+
+@dataclass(frozen=True)
+class TensorLeaf:
+    """One logical tensor in a target graph, with the shape the graph loads."""
+
+    name: str
+    shape: tuple[int, ...]
+    requirement: str = REQUIRED
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        if self.requirement not in (REQUIRED, OPTIONAL, FORBIDDEN):
+            raise ValueError(f"unknown target-graph leaf requirement {self.requirement!r}")
+        object.__setattr__(self, "shape", tuple(int(value) for value in self.shape))
+
+
+@dataclass(frozen=True)
+class ResolvedDims:
+    """Dimensions resolved once from the source config and used for every shape."""
+
+    vocab_size: int
+    hidden_size: int
+    intermediate_size: int
+    num_hidden_layers: int
+    num_attention_heads: int
+    num_key_value_heads: int
+    head_dim: int
+    query_dim: int
+    key_value_dim: int
+    max_position_embeddings: int
+    rms_norm_eps: float
+    rope_type: str
+
+
+@dataclass(frozen=True)
+class TargetGraph:
+    """The llama.cpp graph a verified architecture will load, declared up front.
+
+    ``global_leaves`` and ``block_leaves`` are the single source of truth for
+    missing leaves, supplied leaves, forbidden leaves and their logical shapes.
+    ``metadata`` holds the family metadata those shapes depend on, resolved
+    from the same dimensions.
+    """
+
+    arch: str
+    dims: ResolvedDims
+    metadata: Mapping[str, Any]
+    global_leaves: Mapping[str, TensorLeaf]
+    block_leaves: Mapping[str, TensorLeaf]
+    derived_buffers: tuple[str, ...] = DERIVED_BUFFER_SUFFIXES
+
+    @property
+    def requires_output_projection(self) -> bool:
+        return self.global_leaves["output.weight"].requirement == REQUIRED
+
+    def leaf(self, gguf_name: str) -> TensorLeaf | None:
+        leaf = self.global_leaves.get(gguf_name)
+        if leaf is not None:
+            return leaf
+        match = re.fullmatch(r"blk\.(\d+)\.(.+)", gguf_name)
+        if match is None:
+            return None
+        block = int(match.group(1))
+        if block >= self.dims.num_hidden_layers:
+            return None
+        return self.block_leaves.get(match.group(2))
+
+    def expanded(self) -> dict[str, TensorLeaf]:
+        leaves = dict(self.global_leaves)
+        for block in range(self.dims.num_hidden_layers):
+            for name, leaf in self.block_leaves.items():
+                leaves[f"blk.{block}.{name}"] = leaf
+        return leaves
+
+    def by_requirement(self, requirement: str) -> dict[str, TensorLeaf]:
+        return {name: leaf for name, leaf in self.expanded().items() if leaf.requirement == requirement}
+
+    def missing(self, present: Iterable[str]) -> list[str]:
+        present = set(present)
+        return sorted(
+            name
+            for name, leaf in self.expanded().items()
+            if leaf.requirement == REQUIRED and name not in present
+        )
+
+    def is_derived_buffer(self, source_name: str) -> bool:
+        return ("." + source_name).endswith(self.derived_buffers)
+
+    def check(self, gguf_name: str, shape: tuple[int, ...]) -> None:
+        """Validate one supplied tensor against the same declaration used for missing leaves."""
+
+        leaf = self.leaf(gguf_name)
+        if leaf is None:
+            raise UnsupportedTensorError(
+                f"package(): `{gguf_name}` is not part of the `{self.arch}` target graph; refusing to emit a "
+                "tensor the graph does not declare."
+            )
+        if leaf.requirement == FORBIDDEN:
+            detail = f": {leaf.reason}" if leaf.reason else "."
+            raise UnsafeTransformError(
+                f"package(): `{gguf_name}` (leaf `{leaf.name}`) is forbidden by the `{self.arch}` target "
+                f"graph{detail}"
+            )
+        expected = tuple(int(value) for value in leaf.shape)
+        actual = tuple(int(value) for value in shape)
+        if actual != expected:
+            raise UnsafeTransformError(
+                f"package(): `{gguf_name}` has logical shape {actual}, but the `{self.arch}` target graph "
+                f"declares leaf `{leaf.name}` with shape {expected}. Packed rows are byte-exact only when the "
+                "declared shape matches; padding, a column-wise permutation, or a fused layout would need a "
+                "dequantize/requantize pass, which packaging does not perform."
+            )
+
+    def verify_file(self, written: Mapping[str, tuple[int, ...]]) -> None:
+        """Check the file read back from disk against the contract, not the plan."""
+
+        problems: list[str] = []
+        for name, shape in written.items():
+            leaf = self.leaf(name)
+            if leaf is None:
+                problems.append(f"{name} is not declared")
+            elif leaf.requirement == FORBIDDEN:
+                problems.append(f"{name} is forbidden")
+            elif tuple(int(value) for value in shape) != tuple(int(value) for value in leaf.shape):
+                problems.append(f"{name} has shape {tuple(shape)}, expected {leaf.shape}")
+        missing = self.missing(written)
+        if problems or missing:
+            raise PackageError(
+                f"package(): the written file does not match the `{self.arch}` target graph "
+                f"(problems={problems[:5]}, missing={missing[:5]})."
+            )
+
+
 @dataclass(frozen=True)
 class ArchSpec:
     """Declared layout knowledge for one GGUF architecture string."""
@@ -168,8 +342,8 @@ class ArchSpec:
     arch: str = ""
     tokenizer_pre_by_model: Mapping[str, str] = field(default_factory=dict)
     verified: bool = False
-    required_block_leaves: tuple[str, ...] = ()
     rope_types: tuple[str, ...] = ("default", "linear")
+    derived_buffers: tuple[str, ...] = DERIVED_BUFFER_SUFFIXES
 
     def tokenizer_pre(self, model_kind: str) -> str | None:
         return self.tokenizer_pre_by_model.get(model_kind)
@@ -198,7 +372,12 @@ class ArchSpec:
         return metadata
 
     def with_config_defaults(self, config: Mapping[str, Any]) -> Mapping[str, Any]:
-        """Resolve omitted layout fields from the same config class as the source model."""
+        """Resolve omitted layout fields from the same config class as the source model.
+
+        This is the one config resolution for a verified architecture: the
+        target graph, its shapes and its metadata are all built from the result.
+        """
+
         if not self.verified:
             return config
         from ..models.ports.native.auto import CONFIG_MAPPING
@@ -207,23 +386,70 @@ class ArchSpec:
         fields = (
             "vocab_size", "hidden_size", "intermediate_size", "num_hidden_layers",
             "num_attention_heads", "num_key_value_heads", "head_dim",
-            "max_position_embeddings", "rms_norm_eps",
+            "max_position_embeddings", "rms_norm_eps", "hidden_act",
+            "attention_bias", "mlp_bias", "tie_word_embeddings",
+            "use_sliding_window", "sliding_window", "max_window_layers", "layer_types",
+            "rope_theta", "partial_rotary_factor",
         )
         defaults = {key: getattr(config_class, key, None) for key in fields}
         return {**defaults, **config}
 
-    def validate_layout(self, config: Mapping[str, Any], n_blocks: int) -> None:
+    def target_graph(self, config: Mapping[str, Any], n_blocks: int) -> TargetGraph:
+        """Resolve and validate the whole target graph before any tensor is planned."""
+
+        if not self.verified:
+            raise UnsupportedArchitectureError(
+                f"package(): architecture `{self.arch}` has no verified target graph; "
+                "only the explicit unverified path may package it."
+            )
+        dims = self._dims(config, n_blocks)
+        self._validate(config, dims, n_blocks)
+        return TargetGraph(
+            arch=self.arch,
+            dims=dims,
+            metadata=self._metadata(config, dims),
+            global_leaves=self._global_leaves(config, dims),
+            block_leaves=self._block_leaves(config, dims),
+            derived_buffers=self.derived_buffers,
+        )
+
+    def _dims(self, config: Mapping[str, Any], n_blocks: int) -> ResolvedDims:
+        heads = _config_int(config, "num_attention_heads")
+        kv_heads_value = config.get("num_key_value_heads")
+        kv_heads = heads if kv_heads_value is None else _config_int(config, "num_key_value_heads")
+        dim = head_dim(config)
+        return ResolvedDims(
+            vocab_size=_config_int(config, "vocab_size"),
+            hidden_size=_config_int(config, "hidden_size"),
+            intermediate_size=_config_int(config, "intermediate_size"),
+            num_hidden_layers=int(n_blocks),
+            num_attention_heads=heads,
+            num_key_value_heads=kv_heads,
+            head_dim=dim,
+            query_dim=heads * dim,
+            key_value_dim=kv_heads * dim,
+            max_position_embeddings=_config_int(config, "max_position_embeddings"),
+            rms_norm_eps=_config_float(config, "rms_norm_eps"),
+            rope_type=_rope_parameters(config)["rope_type"],
+        )
+
+    def _validate(self, config: Mapping[str, Any], dims: ResolvedDims, n_blocks: int) -> None:
         activation = config.get("hidden_act", "silu")
-        if self.verified and activation not in ("silu", "swish"):
+        if activation not in ("silu", "swish"):
             raise UnsafeTransformError(
                 f"package(): the {self.arch} layout uses SiLU and cannot export hidden_act={activation!r}."
             )
-        if self.arch not in ("qwen2", "qwen3"):
-            return
-        if self.arch == "qwen2" and query_dim(config) != config["hidden_size"]:
-            raise UnsafeTransformError("package(): the qwen2 layout requires query width to equal hidden_size.")
-        if self.arch == "qwen3" and config.get("attention_bias"):
-            raise UnsafeTransformError("package(): the qwen3 layout cannot represent the output projection bias.")
+        rope = _rope_parameters(config)
+        rope_type = rope["rope_type"]
+        if rope_type not in self.rope_types:
+            raise UnsafeTransformError(
+                f"package(): the {self.arch} layout cannot export RoPE type {rope_type!r}."
+            )
+        rotary_factor = rope.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0))
+        if rotary_factor not in (None, 1.0):
+            raise UnsafeTransformError(
+                f"package(): the {self.arch} layout requires full rotary dimensions."
+            )
         layer_types = config.get("layer_types")
         if layer_types is not None:
             sliding = "sliding_attention" in layer_types
@@ -234,17 +460,163 @@ class ArchSpec:
                 and n_blocks > config.get("max_window_layers", 28)
             )
         if sliding:
-            raise UnsafeTransformError(f"package(): the {self.arch} layout cannot export sliding-window attention.")
-
-    def required_leaves(self, config: Mapping[str, Any]) -> tuple[str, ...]:
-        return self.required_block_leaves
-
-    def expected_shape(self, gguf_name: str, config: Mapping[str, Any]) -> tuple[int, ...] | None:
-        if self.arch == "qwen3" and gguf_name.endswith(".attn_output.bias"):
             raise UnsafeTransformError(
-                f"package(): the qwen3 layout cannot represent output projection bias {gguf_name!r}."
+                f"package(): the {self.arch} layout cannot export sliding-window attention."
             )
-        return dense_decoder_shape(gguf_name, config)
+
+    def _metadata(self, config: Mapping[str, Any], dims: ResolvedDims) -> Mapping[str, Any]:
+        metadata: dict[str, Any] = {
+            f"{self.arch}.context_length": dims.max_position_embeddings,
+            f"{self.arch}.embedding_length": dims.hidden_size,
+            f"{self.arch}.feed_forward_length": dims.intermediate_size,
+            f"{self.arch}.attention.head_count": dims.num_attention_heads,
+            f"{self.arch}.attention.head_count_kv": dims.num_key_value_heads,
+            f"{self.arch}.rope.dimension_count": dims.head_dim,
+            f"{self.arch}.attention.key_length": dims.head_dim,
+            f"{self.arch}.attention.value_length": dims.head_dim,
+            f"{self.arch}.attention.layer_norm_rms_epsilon": dims.rms_norm_eps,
+            f"{self.arch}.vocab_size": dims.vocab_size,
+        }
+        metadata.update(self.extra_metadata(config))
+        return metadata
+
+    def _global_leaves(self, config: Mapping[str, Any], dims: ResolvedDims) -> Mapping[str, TensorLeaf]:
+        tied = bool(config.get("tie_word_embeddings"))
+        output_requirement = OPTIONAL if tied else REQUIRED
+        rope_requirement = REQUIRED if dims.rope_type == "llama3" else FORBIDDEN
+        return {
+            "token_embd.weight": TensorLeaf("token_embd.weight", (dims.vocab_size, dims.hidden_size)),
+            "output_norm.weight": TensorLeaf("output_norm.weight", (dims.hidden_size,)),
+            "output.weight": TensorLeaf(
+                "output.weight",
+                (dims.vocab_size, dims.hidden_size),
+                output_requirement,
+                reason="tied embeddings reuse token_embd",
+            ),
+            "rope_freqs.weight": TensorLeaf(
+                "rope_freqs.weight",
+                (dims.head_dim // 2,),
+                rope_requirement,
+                reason="only the llama3 RoPE layout writes rope_freqs",
+            ),
+        }
+
+    def _block_leaves(self, config: Mapping[str, Any], dims: ResolvedDims) -> Mapping[str, TensorLeaf]:
+        attention_bias = bool(config.get("attention_bias"))
+        mlp_bias = bool(config.get("mlp_bias"))
+        attention_reason = "the resolved config does not declare an attention bias"
+        mlp_reason = "the resolved config does not declare an MLP bias"
+        attention_requirement = REQUIRED if attention_bias else FORBIDDEN
+        mlp_requirement = REQUIRED if mlp_bias else FORBIDDEN
+        hidden = dims.hidden_size
+        query = dims.query_dim
+        kv = dims.key_value_dim
+        dim = dims.head_dim
+        intermediate = dims.intermediate_size
+        return {
+            "attn_norm.weight": TensorLeaf("attn_norm.weight", (hidden,)),
+            "attn_q.weight": TensorLeaf("attn_q.weight", (query, hidden)),
+            "attn_q.bias": TensorLeaf(
+                "attn_q.bias", (query,), attention_requirement, reason=attention_reason
+            ),
+            "attn_k.weight": TensorLeaf("attn_k.weight", (kv, hidden)),
+            "attn_k.bias": TensorLeaf(
+                "attn_k.bias", (kv,), attention_requirement, reason=attention_reason
+            ),
+            "attn_v.weight": TensorLeaf("attn_v.weight", (kv, hidden)),
+            "attn_v.bias": TensorLeaf(
+                "attn_v.bias", (kv,), attention_requirement, reason=attention_reason
+            ),
+            "attn_q_norm.weight": TensorLeaf(
+                "attn_q_norm.weight", (dim,), FORBIDDEN, reason="the target graph has no q norm"
+            ),
+            "attn_k_norm.weight": TensorLeaf(
+                "attn_k_norm.weight", (dim,), FORBIDDEN, reason="the target graph has no k norm"
+            ),
+            "attn_output.weight": TensorLeaf("attn_output.weight", (hidden, query)),
+            "attn_output.bias": TensorLeaf(
+                "attn_output.bias", (hidden,), attention_requirement, reason=attention_reason
+            ),
+            "ffn_norm.weight": TensorLeaf("ffn_norm.weight", (hidden,)),
+            "ffn_gate.weight": TensorLeaf("ffn_gate.weight", (intermediate, hidden)),
+            "ffn_gate.bias": TensorLeaf(
+                "ffn_gate.bias", (intermediate,), mlp_requirement, reason=mlp_reason
+            ),
+            "ffn_up.weight": TensorLeaf("ffn_up.weight", (intermediate, hidden)),
+            "ffn_up.bias": TensorLeaf(
+                "ffn_up.bias", (intermediate,), mlp_requirement, reason=mlp_reason
+            ),
+            "ffn_down.weight": TensorLeaf("ffn_down.weight", (hidden, intermediate)),
+            "ffn_down.bias": TensorLeaf(
+                "ffn_down.bias", (hidden,), mlp_requirement, reason=mlp_reason
+            ),
+        }
+
+
+@dataclass(frozen=True)
+class Qwen2Spec(ArchSpec):
+    """Qwen2 layout: q/k/v biases always, no output or MLP bias, q width == hidden."""
+
+    arch: str = "qwen2"
+    tokenizer_pre_by_model: Mapping[str, str] = field(default_factory=lambda: {"gpt2": "qwen2"})
+    verified: bool = True
+
+    def _validate(self, config: Mapping[str, Any], dims: ResolvedDims, n_blocks: int) -> None:
+        super()._validate(config, dims, n_blocks)
+        if dims.query_dim != dims.hidden_size:
+            raise UnsafeTransformError(
+                "package(): the qwen2 layout requires query width to equal hidden_size."
+            )
+
+    def _block_leaves(self, config: Mapping[str, Any], dims: ResolvedDims) -> Mapping[str, TensorLeaf]:
+        leaves = dict(super()._block_leaves(config, dims))
+        for name in ("attn_q.bias", "attn_k.bias", "attn_v.bias"):
+            leaves[name] = replace(leaves[name], requirement=REQUIRED, reason="")
+        leaves["attn_output.bias"] = replace(
+            leaves["attn_output.bias"],
+            requirement=FORBIDDEN,
+            reason="the qwen2 graph has no output projection bias",
+        )
+        for name in ("ffn_gate.bias", "ffn_up.bias", "ffn_down.bias"):
+            leaves[name] = replace(
+                leaves[name], requirement=FORBIDDEN, reason="the qwen2 graph has no MLP bias"
+            )
+        return leaves
+
+
+@dataclass(frozen=True)
+class Qwen3Spec(ArchSpec):
+    """Qwen3 layout: q/k norms, no attention bias, no MLP bias."""
+
+    arch: str = "qwen3"
+    tokenizer_pre_by_model: Mapping[str, str] = field(default_factory=lambda: {"gpt2": "qwen2"})
+    verified: bool = True
+
+    def _validate(self, config: Mapping[str, Any], dims: ResolvedDims, n_blocks: int) -> None:
+        super()._validate(config, dims, n_blocks)
+        if config.get("attention_bias"):
+            raise UnsafeTransformError(
+                "package(): the qwen3 layout cannot represent the output projection bias."
+            )
+
+    def _block_leaves(self, config: Mapping[str, Any], dims: ResolvedDims) -> Mapping[str, TensorLeaf]:
+        leaves = dict(super()._block_leaves(config, dims))
+        for name in ("attn_q.bias", "attn_k.bias", "attn_v.bias"):
+            leaves[name] = replace(
+                leaves[name], requirement=FORBIDDEN, reason="the qwen3 graph has no attention bias"
+            )
+        leaves["attn_output.bias"] = replace(
+            leaves["attn_output.bias"],
+            requirement=FORBIDDEN,
+            reason="the qwen3 graph has no output projection bias",
+        )
+        for name in ("ffn_gate.bias", "ffn_up.bias", "ffn_down.bias"):
+            leaves[name] = replace(
+                leaves[name], requirement=FORBIDDEN, reason="the qwen3 graph has no MLP bias"
+            )
+        leaves["attn_q_norm.weight"] = TensorLeaf("attn_q_norm.weight", (dims.head_dim,), REQUIRED)
+        leaves["attn_k_norm.weight"] = TensorLeaf("attn_k_norm.weight", (dims.head_dim,), REQUIRED)
+        return leaves
 
 
 @dataclass(frozen=True)
@@ -255,14 +627,6 @@ class LlamaSpec(ArchSpec):
     tokenizer_pre_by_model: Mapping[str, str] = field(default_factory=lambda: {"gpt2": "llama-bpe"})
     verified: bool = True
     rope_types: tuple[str, ...] = ("default", "linear", "llama3")
-
-    def required_leaves(self, config: Mapping[str, Any]) -> tuple[str, ...]:
-        leaves = self.required_block_leaves
-        if config.get("attention_bias"):
-            leaves += ("attn_q.bias", "attn_k.bias", "attn_v.bias", "attn_output.bias")
-        if config.get("mlp_bias"):
-            leaves += ("ffn_gate.bias", "ffn_up.bias", "ffn_down.bias")
-        return leaves
 
     def row_permutation(self, gguf_name: str, config: Mapping[str, Any]) -> np.ndarray | None:
         heads = int(config["num_attention_heads"])
@@ -281,18 +645,8 @@ class LlamaSpec(ArchSpec):
 
 #: Architectures whose packed layout and metadata this writer has verified.
 ARCH_SPECS: Mapping[str, ArchSpec] = {
-    "qwen2": ArchSpec(
-        arch="qwen2",
-        tokenizer_pre_by_model={"gpt2": "qwen2"},
-        verified=True,
-        required_block_leaves=("attn_q.bias", "attn_k.bias", "attn_v.bias"),
-    ),
-    "qwen3": ArchSpec(
-        arch="qwen3",
-        tokenizer_pre_by_model={"gpt2": "qwen2"},
-        verified=True,
-        required_block_leaves=("attn_q_norm.weight", "attn_k_norm.weight"),
-    ),
+    "qwen2": Qwen2Spec(),
+    "qwen3": Qwen3Spec(),
     "llama": LlamaSpec(),
 }
 
@@ -314,7 +668,16 @@ def resolve_spec(arch: str, allow_unverified: bool) -> ArchSpec:
 __all__ = [
     "ARCH_SPECS",
     "ArchSpec",
+    "DERIVED_BUFFER_SUFFIXES",
+    "FORBIDDEN",
     "LlamaSpec",
+    "OPTIONAL",
+    "Qwen2Spec",
+    "Qwen3Spec",
+    "REQUIRED",
+    "ResolvedDims",
+    "TargetGraph",
+    "TensorLeaf",
     "dense_decoder_shape",
     "head_dim",
     "key_value_dim",
