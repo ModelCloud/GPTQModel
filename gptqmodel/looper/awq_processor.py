@@ -501,25 +501,18 @@ class _AWQTokenRowOwner:
                 max_tokens=int(max_tokens),
                 with_provenance=True,
             )
-            nonempty_positions = [
-                position
-                for position, tensor in enumerate(ordered_tensors)
-                if int(tensor.numel()) > 0
-            ]
+            # `_pack_token_rows` already reports its source in ordered-tensor
+            # index space (`row_sources[batch_index]` indexes the full list,
+            # including empty tensors).  Shifting it through a non-empty-only
+            # list applied the leading-empty offset a second time, so a
+            # zero-quota batch before a non-empty one replayed another batch's
+            # document (#6264).  Only the row is local to the sampled chunk.
             remapped: List[Tuple[int, int]] = []
             for packed_position, packed_row in packed_provenance:
-                position = (
-                    nonempty_positions[packed_position]
-                    if packed_position < len(nonempty_positions)
-                    else packed_position
-                )
-                indices = (
-                    chunk_rows[position]
-                    if position < len(chunk_rows)
-                    else None
-                )
-                if indices is not None and packed_row < len(indices):
-                    packed_row = indices[packed_row]
+                position = int(packed_position)
+                indices = chunk_rows[position] if 0 <= position < len(chunk_rows) else None
+                if indices is not None and 0 <= int(packed_row) < len(indices):
+                    packed_row = indices[int(packed_row)]
                 remapped.append((position, int(packed_row)))
             packed_provenance = remapped
         raw_tokens = int(entry.get("raw_tokens", packed_raw) or packed_raw)
@@ -1987,12 +1980,13 @@ class AWQProcessor(LoopProcessor):
         hidden = max(int(feature.shape[-1]), 1)
         length = int(feature.numel() // hidden)
         if length == 0:
+            # A zero-row capture contributes no token rows, so it must not book
+            # a capture slot.  `_AWQTokenRowOwner.submit` is the only place that
+            # keeps `batch_indices` aligned with `batch_row_counts`; appending
+            # only an index here shifted every following capture's provenance
+            # onto this empty batch (#6264).
             with self.lock:
-                entry = self.tasks.get(module_name)
-                if entry is None:
-                    entry = {"inputs": [], "batch_indices": []}
-                    self.tasks[module_name] = entry
-                entry.setdefault("batch_indices", []).append(batch_index)
+                self.tasks.setdefault(module_name, {"inputs": [], "batch_indices": []})
             return
 
         configured_max_tokens = (policy or {}).get("max_tokens")

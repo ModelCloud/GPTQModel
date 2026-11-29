@@ -616,3 +616,188 @@ def test_finalization_waits_for_a_booked_capture_before_publishing_replay():
     assert processor._awq_feature_kwargs[module_name]["position_ids"].tolist() == [
         [0, 1, 2, 0, 1, 2, 3]
     ]
+
+
+def _planned_processor(lengths, max_tokens, hidden=4):
+    """A token-row processor whose plan is built by the real plan builder."""
+
+    processor = _processor(max_tokens=max_tokens, hidden=hidden)
+    processor.inputs_cache = _cache(lengths, hidden)
+    # Tag every batch's positions with its calibration index so a replay that
+    # names the wrong source is visible in `position_ids`, not just provenance.
+    processor.inputs_cache.position_ids = [
+        torch.arange(10 * batch, 10 * batch + length, dtype=torch.long).unsqueeze(0)
+        for batch, length in enumerate(lengths)
+    ]
+    return processor
+
+
+def _capture_planned_batches(processor, module_name, lengths, hidden=4):
+    """Capture one calibration batch per length, tagging rows as ``batch*100+row``."""
+
+    for batch, length in enumerate(lengths):
+        processor._set_current_batch_index(batch)
+        values = (
+            torch.arange(length, dtype=torch.float32) + 100.0 * batch
+        ).reshape(1, length, 1).expand(1, length, hidden).clone()
+        processor._record_input_feature(module_name, values)
+
+
+def _assert_plan_replay(
+    lengths, max_tokens, expected_provenance, expected_batches, expected_positions
+):
+    hidden = 4
+    processor = _planned_processor(lengths, max_tokens, hidden)
+    module_name = "mlp.experts.0.gate_proj"
+    _capture_planned_batches(processor, module_name, lengths, hidden)
+
+    state = _AWQLayerState(modules={module_name: torch.nn.Linear(hidden, hidden)})
+    features = processor._layer_input_features(state)
+    entry = processor.tasks[module_name]
+
+    assert entry["provenance"] == expected_provenance
+    assert processor._awq_feature_kwargs[module_name]["position_ids"].tolist() == [
+        expected_positions
+    ]
+    for packed_row, (source, row) in enumerate(expected_provenance):
+        batch = expected_batches[source]
+        assert entry["batch_indices"][source] == batch
+        assert float(features[module_name][0, packed_row, 0]) == 100.0 * batch + row
+
+
+def test_token_row_provenance_keeps_sources_when_zero_quota_batches_lead():
+    """A zero-quota batch before a non-empty one must not shift provenance.
+
+    With plan lengths ``[2, 3, 4, 5, 6]`` and ``max_tokens=3`` the real plan
+    builder gives quotas ``[1, 0, 1, 0, 1]``.  ``_pack_token_rows`` already
+    reports the input-tensor index of each retained row, so applying the
+    non-empty-only position map a second time replayed batch 2's row as batch 4
+    (#6264).
+    """
+
+    lengths = [2, 3, 4, 5, 6]
+    processor = _planned_processor(lengths, max_tokens=3)
+    plan = processor._token_row_plan_for_module("mlp.experts.0.gate_proj", 4, 3)
+    assert plan.quotas == [1, 0, 1, 0, 1]
+    assert {batch: rows.tolist() for batch, rows in plan.local_indices.items()} == {
+        0: [0],
+        2: [2],
+        4: [3],
+    }
+
+    _assert_plan_replay(
+        lengths,
+        max_tokens=3,
+        expected_provenance=[(0, 0), (2, 2), (4, 3)],
+        expected_batches=[0, 1, 2, 3, 4],
+        expected_positions=[0, 22, 43],
+    )
+
+
+def test_token_row_provenance_keeps_sources_when_zero_quota_batch_follows():
+    """A zero-quota batch after a non-empty one must not shift later sources."""
+
+    lengths = [4, 0, 5, 6]
+    processor = _planned_processor(lengths, max_tokens=3)
+    plan = processor._token_row_plan_for_module("mlp.experts.0.gate_proj", 4, 3)
+    assert plan.quotas == [1, 0, 1, 1]
+
+    _assert_plan_replay(
+        lengths,
+        max_tokens=3,
+        expected_provenance=[(0, 0), (1, 2), (2, 3)],
+        expected_batches=[0, 2, 3],
+        expected_positions=[0, 22, 33],
+    )
+
+
+def test_token_row_provenance_all_non_empty_plan_is_unchanged():
+    """With no empty capture the packed position already is the source index."""
+
+    lengths = [2, 3, 4, 5]
+    processor = _planned_processor(lengths, max_tokens=4)
+    plan = processor._token_row_plan_for_module("mlp.experts.0.gate_proj", 4, 4)
+    assert plan.quotas == [1, 1, 1, 1]
+
+    _assert_plan_replay(
+        lengths,
+        max_tokens=4,
+        expected_provenance=[(0, 0), (1, 1), (2, 2), (3, 2)],
+        expected_batches=[0, 1, 2, 3],
+        expected_positions=[0, 11, 22, 32],
+    )
+
+
+def test_token_row_provenance_remaps_non_contiguous_local_rows():
+    """Sampled rows keep their original row indices across an empty capture."""
+
+    hidden = 4
+    lengths = [5, 6, 7, 8]
+    processor = _processor(max_tokens=6, hidden=hidden)
+    processor.inputs_cache = _cache(lengths, hidden)
+    processor.inputs_cache.position_ids = [
+        torch.arange(10 * batch, 10 * batch + length, dtype=torch.long).unsqueeze(0)
+        for batch, length in enumerate(lengths)
+    ]
+    plan = _TokenRowPlan(
+        lengths=lengths,
+        budget=6,
+        max_tokens=6,
+        quotas=[2, 0, 2, 2],
+        local_indices={
+            0: torch.tensor([0, 3]),
+            2: torch.tensor([1, 5]),
+            3: torch.tensor([2, 6]),
+        },
+    )
+    processor._token_row_plan_for_module = lambda *args, **kwargs: plan
+    module_name = "mlp.experts.0.gate_proj"
+    _capture_planned_batches(processor, module_name, lengths, hidden)
+
+    state = _AWQLayerState(modules={module_name: torch.nn.Linear(hidden, hidden)})
+    features = processor._layer_input_features(state)
+    entry = processor.tasks[module_name]
+    expected_provenance = [(0, 0), (0, 3), (2, 1), (2, 5), (3, 2), (3, 6)]
+
+    assert entry["provenance"] == expected_provenance
+    assert processor._awq_feature_kwargs[module_name]["position_ids"].tolist() == [
+        [0, 3, 21, 25, 32, 36]
+    ]
+    for packed_row, (source, row) in enumerate(expected_provenance):
+        assert entry["batch_indices"][source] == source
+        assert float(features[module_name][0, packed_row, 0]) == 100.0 * source + row
+
+
+def test_zero_length_token_row_capture_does_not_book_a_batch_slot():
+    """An empty capture must not shift the next capture onto its batch.
+
+    The capture path used to append only ``batch_indices`` for a zero-length
+    token-row feature, without the ``batch_row_counts`` slot that
+    ``_AWQTokenRowOwner`` books.  The next real batch then took slot 0 and its
+    provenance resolved to the empty batch (#6264 follow-up).
+    """
+
+    hidden = 4
+    processor = _processor(max_tokens=4, hidden=hidden)
+    processor.inputs_cache = _cache([0, 4], hidden)
+    processor.inputs_cache.position_ids = [
+        torch.zeros(1, 0, dtype=torch.long),
+        torch.arange(10, 14, dtype=torch.long).unsqueeze(0),
+    ]
+    module_name = "mlp.down_proj"
+
+    processor._set_current_batch_index(0)
+    processor._record_input_feature(module_name, torch.empty(1, 0, hidden))
+    processor._set_current_batch_index(1)
+    processor._record_input_feature(module_name, torch.full((1, 4, hidden), 1.0))
+
+    entry = processor.tasks[module_name]
+    assert entry["batch_indices"] == [1]
+    assert entry["batch_row_counts"] == [4]
+
+    state = _AWQLayerState(modules={module_name: torch.nn.Linear(hidden, hidden)})
+    features = processor._layer_input_features(state)
+    assert features[module_name].shape == (1, 4, hidden)
+    assert processor._awq_feature_kwargs[module_name]["position_ids"].tolist() == [
+        [10, 11, 12, 13]
+    ]
