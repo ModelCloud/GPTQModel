@@ -43,6 +43,12 @@ if ensure_modelscope_available():
 else:
     from huggingface_hub import snapshot_download
 
+try:
+    from huggingface_hub.errors import IncompleteSnapshotError
+except ImportError:  # pragma: no cover - huggingface_hub < 2 has no such check
+    class IncompleteSnapshotError(Exception):
+        """Placeholder for a Hub version that never raises this error."""
+
 import defuser
 from packaging.version import InvalidVersion, Version
 from transformers import PretrainedConfig
@@ -2430,20 +2436,71 @@ def set_dtype_compat(model_init_kwargs: dict, torch_dtype):
     """Set the Transformers 5.23 ``dtype`` model-init argument."""
     model_init_kwargs["dtype"] = torch_dtype
 
+
+def _partial_snapshot_has_load_inputs(
+    snapshot_path: str,
+    *,
+    subfolder: Optional[str],
+    gguf_file: Optional[str],
+) -> bool:
+    """Whether a cached snapshot missing non-load files still has the load's entry point.
+
+    Transformers resolves a Hub id through ``config.json`` (or the selected
+    GGUF file) and only fetches what it reads. A download filtered with
+    ``--include``/``--exclude`` therefore legitimately lacks READMEs, git
+    metadata and duplicate ``original/*`` weights. GPT-QModel reads the
+    snapshot as a directory, so it accepts the same partial cache only when
+    the file that selects the checkpoint is present; otherwise the Hub's
+    incomplete-snapshot error is the accurate diagnostic.
+    """
+
+    checkpoint_dir = resolve_checkpoint_subfolder(snapshot_path, subfolder)
+    if os.path.isfile(os.path.join(checkpoint_dir, "config.json")):
+        return True
+    if gguf_file:
+        for base in (checkpoint_dir, snapshot_path):
+            if os.path.isfile(os.path.join(base, gguf_file)):
+                return True
+    return False
+
+
 def get_model_local_path(pretrained_model_id_or_path, **kwargs):
     is_local = os.path.isdir(pretrained_model_id_or_path)
     if is_local or os.path.isabs(pretrained_model_id_or_path):
         return os.path.normpath(pretrained_model_id_or_path)
-    kwargs.pop(INTERNAL_HF_GGUF_FILE_KWARG, None)
+    gguf_file = kwargs.pop(INTERNAL_HF_GGUF_FILE_KWARG, None)
+
     def _log_removed(removed: list[str]):
         log.debug("Loader: dropping unsupported snapshot_download kwargs: %s", ", ".join(removed))
 
-    return safe_kwargs_call(
-        snapshot_download,
-        pretrained_model_id_or_path,
-        kwargs=kwargs,
-        on_removed=_log_removed,
-    )
+    try:
+        return safe_kwargs_call(
+            snapshot_download,
+            pretrained_model_id_or_path,
+            kwargs=kwargs,
+            on_removed=_log_removed,
+        )
+    except IncompleteSnapshotError as exc:
+        # huggingface_hub 2.x fails the whole snapshot when the Hub is
+        # unreachable and the cached tree lists any file not on disk. A
+        # filtered pre-download (`--include`/`--exclude`) is a supported
+        # offline cache as long as the load inputs are present (#6172). Stay
+        # on the cached snapshot: the caller is already offline or asked for
+        # `local_files_only`, so there is no network fallback to attempt.
+        snapshot_path = getattr(exc, "snapshot_path", None)
+        if snapshot_path is None or not _partial_snapshot_has_load_inputs(
+            snapshot_path,
+            subfolder=kwargs.get("subfolder"),
+            gguf_file=gguf_file,
+        ):
+            raise
+        log.info(
+            "Loader: using partial cached snapshot `%s` for `%s`; "
+            "the missing files are not load inputs",
+            snapshot_path,
+            pretrained_model_id_or_path,
+        )
+        return snapshot_path
 
 
 def _requires_tokenizer(cls) -> bool:
