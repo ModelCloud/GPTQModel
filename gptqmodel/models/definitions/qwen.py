@@ -44,15 +44,23 @@ class QwenQModel(BaseQModel):
     def awq_module_replay_inputs(self, module, x, module_kwargs):
         """Rebuild Qwen-1's positional scaffolding for the packed replay rows.
 
-        ``QWenAttention.forward`` takes ``positions`` (one absolute index per
-        token) and ``ntk_alpha`` (one dynamic-NTK scale per batch). Both are
-        computed by ``QWenModel.forward`` for the calibration batch and passed
-        down as keyword arguments, so the first-layer capture stores the last
-        batch's values. AWQ packs rows from several documents into one
-        ``[1, tokens, hidden]`` replay tensor; replaying the captured
-        ``positions`` against those rows either broadcasts the wrong rotary
-        offsets (when the lengths happen to match) or raises in
-        ``apply_rotary_pos_emb``. Recompute both from the replayed rows.
+        ``QWenAttention.forward`` takes ``positions`` (one index per token into
+        the sequence it is currently running) and ``ntk_alpha`` (one dynamic-NTK
+        scale per batch). Both are computed by ``QWenModel.forward`` for the
+        calibration batch and passed down as keyword arguments, so the
+        first-layer capture stores the last batch's values. AWQ packs rows from
+        several documents into one ``[1, tokens, hidden]`` replay tensor;
+        replaying the captured ``positions`` against those rows either
+        broadcasts the wrong rotary offsets (when the lengths happen to match)
+        or raises in ``apply_rotary_pos_emb``.
+
+        The replay is a new synthetic sequence, so ``positions`` must index that
+        sequence: ``QWenAttention`` also derives its causal ``allowed`` grid
+        from ``positions`` and intersects it with the replay's block-diagonal
+        mask. Per-document position ids would leave every later document unable
+        to see its own earlier tokens, so the packed rows use ``arange``. RoPE
+        is relative, so this keeps each document's rotary geometry intact up to
+        the constant shift between documents.
         """
 
         x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
@@ -70,19 +78,11 @@ class QwenQModel(BaseQModel):
         else:
             return x, module_kwargs
 
-        position_ids = module_kwargs.get("position_ids")
-        if (
-            torch.is_tensor(position_ids)
-            and position_ids.ndim in (1, 2)
-            and int(position_ids.shape[-1]) == seq_len
-        ):
-            # `QWenModel.forward` passes one physical index per token; every
-            # batch row shares the same `positions` vector.
-            positions = position_ids if position_ids.ndim == 1 else position_ids[0]
-        else:
-            # The packed rows always carry real positions through
-            # `position_ids`; arange is the correct dense-calibration fallback.
-            positions = torch.arange(seq_len, device=x.device, dtype=torch.long)
+        # `positions` indexes the replay's own key axis, not the source
+        # documents: `QWenAttention` builds `arange(key_length) <= positions`
+        # and ANDs the replay's block-diagonal mask into it. The packed rows are
+        # a fresh dense sequence, so their positions are `arange(rows)`.
+        positions = torch.arange(seq_len, device=x.device, dtype=torch.long)
 
         config = getattr(module, "config", None)
         alpha = torch.ones(batch, device=x.device, dtype=torch.float32)

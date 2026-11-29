@@ -15,6 +15,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.models.definitions.nemotron_labs_diffusion import (
     NemotronLabsDiffusionQModel,
 )
@@ -86,7 +87,13 @@ def _nemotron_definition(model):
 
 @pytest.mark.parametrize("dynamic_ntk", [False, True], ids=["static-ntk", "dynamic-ntk"])
 def test_qwen_awq_replay_rebuilds_positions_and_ntk_alpha(dynamic_ntk):
-    """Qwen-1 must not replay the last batch's 9 positions for 15 packed rows."""
+    """Qwen-1 must not replay the last batch's 9 positions for 15 packed rows.
+
+    The hook runs after ``AWQProcessor._sanitize_kwargs`` in production, which
+    drops ``position_ids`` for ``QWenAttention`` (it has no ``**kwargs``). This
+    test therefore feeds the hook the production-shaped kwargs and asserts the
+    dense ``arange`` path that production takes.
+    """
 
     model = _qwen_model(use_dynamic_ntk=dynamic_ntk)
     definition = _qwen_definition(model)
@@ -103,12 +110,25 @@ def test_qwen_awq_replay_rebuilds_positions_and_ntk_alpha(dynamic_ntk):
         "positions": torch.arange(9),
         "ntk_alpha": torch.tensor([7.0]),
         "position_ids": position_ids,
+        "_awq_rotary_position_ids": position_ids,
     }
+    kwargs = AWQProcessor._sanitize_kwargs(None, stale, attention)
 
-    out_x, kwargs = definition.awq_module_replay_inputs(attention, x, stale)
+    # Production drops the per-document ids: `positions` must index the
+    # replay's own key axis, and `QWenAttention` ANDs its causal grid into the
+    # replay's block-diagonal mask.
+    assert "position_ids" not in kwargs
+    assert "_awq_rotary_position_ids" in kwargs
+
+    out_x, kwargs = definition.awq_module_replay_inputs(attention, x, kwargs)
 
     assert out_x is x
-    torch.testing.assert_close(kwargs["positions"], position_ids[0])
+    torch.testing.assert_close(
+        kwargs["positions"], torch.arange(packed_rows)
+    )
+    # The real per-document ids are *not* replayed: document B's positions
+    # restart at zero, which would break the causal grid.
+    assert not torch.equal(kwargs["positions"], position_ids[0])
     assert kwargs["ntk_alpha"].shape == (1,)
     if dynamic_ntk:
         # 2 ** ceil(log2(15 / 8) + 1) - 1 == 3
@@ -156,9 +176,15 @@ def test_nemotron_labs_diffusion_awq_replay_rebuilds_scale_position_ids():
         "scale_position_ids": torch.arange(7).unsqueeze(0),
         "diffusion_lm": True,
         "block_training": False,
+        "_awq_rotary_position_ids": position_ids,
     }
+    kwargs = AWQProcessor._sanitize_kwargs(None, stale, attention)
 
-    out_x, kwargs = definition.awq_module_replay_inputs(attention, x, stale)
+    # `Ministral3Attention.forward` takes `**kwargs`, so the packed ids reach
+    # the hook; this is the branch production uses.
+    assert "position_ids" in kwargs
+
+    out_x, kwargs = definition.awq_module_replay_inputs(attention, x, kwargs)
 
     assert out_x is x
     torch.testing.assert_close(kwargs["scale_position_ids"], position_ids)
@@ -166,24 +192,3 @@ def test_nemotron_labs_diffusion_awq_replay_rebuilds_scale_position_ids():
     # the stale capture produced; the rebuilt context must run.
     output, _ = attention(x, **kwargs)
     assert output.shape == x.shape
-
-
-def test_nemotron_labs_diffusion_awq_replay_rebuilds_block_training_scale():
-    model = _nemotron_model()
-    definition = _nemotron_definition(model)
-    attention = model.encoder.layers[0].self_attn
-
-    packed_rows = 10
-    x = torch.randn(1, packed_rows, model.config.hidden_size)
-    kwargs = {
-        "position_ids": torch.arange(packed_rows).unsqueeze(0),
-        "scale_position_ids": torch.arange(4).unsqueeze(0),
-        "block_training": True,
-    }
-
-    _, rebuilt = definition.awq_module_replay_inputs(attention, x, kwargs)
-
-    torch.testing.assert_close(
-        rebuilt["scale_position_ids"],
-        torch.arange(packed_rows).unsqueeze(0),
-    )

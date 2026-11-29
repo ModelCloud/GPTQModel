@@ -62,28 +62,26 @@ class NemotronLabsDiffusionQModel(BaseQModel):
         else:
             return x, module_kwargs
 
-        if bool(module_kwargs.get("block_training", False)):
-            # Block-diffusion training scales queries by their index in the
-            # concatenated noisy/clean canvas, not by the token positions.
+        # `Ministral3Attention.forward` takes `**kwargs`, so `_sanitize_kwargs`
+        # keeps the packed `position_ids`; `_token_row_replay_kwargs` rebuilds
+        # them from the retained rows' documents. AWQ calibration always runs
+        # with `is_training=False`, so `block_training` is False and the scale
+        # follows those token positions.
+        position_ids = module_kwargs.get("position_ids")
+        if (
+            torch.is_tensor(position_ids)
+            and position_ids.ndim in (1, 2)
+            and int(position_ids.shape[-1]) == seq_len
+        ):
+            scale_position_ids = (
+                position_ids.reshape(1, -1)
+                if position_ids.ndim == 1
+                else position_ids
+            )
+        else:
             scale_position_ids = torch.arange(
                 seq_len, device=x.device, dtype=torch.long
             ).unsqueeze(0)
-        else:
-            position_ids = module_kwargs.get("position_ids")
-            if (
-                torch.is_tensor(position_ids)
-                and position_ids.ndim in (1, 2)
-                and int(position_ids.shape[-1]) == seq_len
-            ):
-                scale_position_ids = (
-                    position_ids.reshape(1, -1)
-                    if position_ids.ndim == 1
-                    else position_ids
-                )
-            else:
-                scale_position_ids = torch.arange(
-                    seq_len, device=x.device, dtype=torch.long
-                ).unsqueeze(0)
 
         module_kwargs = dict(module_kwargs)
         module_kwargs["scale_position_ids"] = scale_position_ids.to(
