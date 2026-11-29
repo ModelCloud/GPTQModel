@@ -1106,8 +1106,12 @@ class AWQFoldDeclaration:
         object.__setattr__(self, "consumers", _awq_fold_paths(self.consumers))
 
 
-def _awq_fold_paths(value):
-    """Normalize one declared path or a sequence of paths to a tuple."""
+def _awq_fold_paths(value) -> Tuple[str, ...]:
+    """Normalize one declared path or a sequence of paths to a tuple.
+
+    A declaration accepts either spelling, so the length is intentionally
+    caller-defined: ``"a.b"`` and ``["a.b"]`` both mean one path.
+    """
 
     if isinstance(value, str):
         return (value,)
