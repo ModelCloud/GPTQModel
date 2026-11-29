@@ -21,7 +21,6 @@ the head consumer read the same object.
 
 from __future__ import annotations
 
-import itertools
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
@@ -41,6 +40,10 @@ class ReplayRecordReleasedError(ReplayRecordError):
 
 class MissingReplayRecordStateError(ReplayRecordError):
     """A consumer required architecture state the producer never recorded."""
+
+
+class AmbiguousReplayRecordOwnerError(ReplayRecordError):
+    """A plain-list consumer cannot be attributed to one live capture run."""
 
 
 @dataclass(frozen=True, order=True)
@@ -247,7 +250,39 @@ class ReplayRecordSequence(Sequence[Any]):
             record.release_payload()
 
 
-_RUN_SEQUENCE = itertools.count(1)
+_RUN_LOCK = threading.Lock()
+_RUN_COUNTER = 0
+_RESERVED_RUNS: set[int] = set()
+
+
+def _mint_run_id() -> int:
+    """Mint a process-unique run id that never reuses an explicit id."""
+
+    global _RUN_COUNTER
+    with _RUN_LOCK:
+        while True:
+            _RUN_COUNTER += 1
+            if _RUN_COUNTER not in _RESERVED_RUNS:
+                _RESERVED_RUNS.add(_RUN_COUNTER)
+                return _RUN_COUNTER
+
+
+def _reserve_run_id(run: int) -> int:
+    """Reserve an explicit run id and advance the default sequence past it.
+
+    Continuation restore legitimately rebuilds an owner with the id of the
+    capture it is restoring, so an already-reserved id is accepted. What must
+    never happen is a *later default* owner minting that same id and producing
+    colliding record identities.
+    """
+
+    global _RUN_COUNTER
+    if run < 1:
+        raise ValueError("replay record run ids must be positive")
+    with _RUN_LOCK:
+        _RESERVED_RUNS.add(run)
+        _RUN_COUNTER = max(_RUN_COUNTER, run)
+        return run
 
 
 class ReplayRecordOwner:
@@ -259,12 +294,23 @@ class ReplayRecordOwner:
         run: Optional[int] = None,
         final_layer_index: Optional[int] = None,
     ) -> None:
-        self.run = next(_RUN_SEQUENCE) if run is None else int(run)
+        self.run = _mint_run_id() if run is None else _reserve_run_id(int(run))
         self.final_layer_index = final_layer_index
         self._records: Dict[ReplayRecordIdentity, ReplayRecord] = {}
         self._per_layer: Dict[int, List[ReplayRecord]] = {}
         self._visits: Dict[Tuple[int, int], int] = {}
         self._released = False
+        self._lock = threading.Lock()
+
+    def __getstate__(self) -> Dict[str, Any]:
+        """Make the owner deepcopy/pickle-able by dropping the runtime lock."""
+
+        state = self.__dict__.copy()
+        state.pop("_lock", None)
+        return state
+
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        self.__dict__.update(state)
         self._lock = threading.Lock()
 
     @property
@@ -414,8 +460,6 @@ class ReplayRecordOwner:
             run=int(state["run"]),
             final_layer_index=state["final_layer_index"],
         )
-        while next(_RUN_SEQUENCE) <= owner.run:
-            pass
         owner._released = bool(state["released"])
         if owner._released:
             return owner

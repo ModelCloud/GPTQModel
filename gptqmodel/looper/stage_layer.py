@@ -41,6 +41,7 @@ from ..utils.offload import offload_to_disk
 from ..utils.torch import CPU, torch_empty_cache, torch_sync
 from .extension import LoopPlan, LoopStep
 from .loop_processor import prepare_layer_runtime_weights_for_forward
+from .replay_records import ReplayRecordOwner
 from .stage_subset import SubsetPlan, build_layer_subset_plans, run_subset_stage
 
 
@@ -99,6 +100,39 @@ def _branch_replay_cache(
     if owner is None:
         return None, False
     return branch_caches[owner], owner == layer_index
+
+
+def _processor_replay_owner(processor) -> Optional[ReplayRecordOwner]:
+    """Return the capture run that feeds ``processor``, when it has one.
+
+    A looped-decoder capture gives every calibrated processor its own cache and
+    replay-record owner. The lm_head stage must name the owner of the processor
+    it is currently quantizing; otherwise the definition would fall back to the
+    model-level "most recent capture" pointer and read another processor's
+    final-layer bank.
+    """
+
+    cache = getattr(processor, "inputs_cache", None)
+    if cache is None:
+        return None
+    unwrap = getattr(cache, "unwrap", None)
+    if callable(unwrap):
+        cache = unwrap()
+    owner = getattr(cache, "replay_owner", None)
+    return owner if isinstance(owner, ReplayRecordOwner) else None
+
+
+def _run_lm_head_pre_quantize_hook(gptq_model, inputs, processor):
+    """Call the definition head hook with the processor's replay owner."""
+
+    owner = _processor_replay_owner(processor)
+    if owner is None:
+        # Non-looped captures (and the stage's lightweight test doubles) have
+        # no replay records; keep their historical one-argument contract.
+        return gptq_model.lm_head_pre_quantize_generate_hook(inputs)
+    return gptq_model.lm_head_pre_quantize_generate_hook(
+        inputs, replay_owner=owner
+    )
 
 
 def _log_cuda_memory_diagnostics(log, layer_index) -> None:
@@ -512,8 +546,10 @@ def _capture_pristine_group_context(
         (is_lm_head_module or is_embeddings_module)
         and clean_layer_inputs is not layer_inputs
     ):
-        clean_layer_inputs = looper.gptq_model.lm_head_pre_quantize_generate_hook(
-            [list(batch) for batch in clean_layer_inputs]
+        clean_layer_inputs = _run_lm_head_pre_quantize_hook(
+            looper.gptq_model,
+            [list(batch) for batch in clean_layer_inputs],
+            processor,
         )
     if subset_plans:
         processor.receive_pristine_layer_module(
@@ -831,7 +867,9 @@ def run_layer_stage(
                 position_ids = processor.inputs_cache.position_ids
                 attention_masks = processor.inputs_cache.attention_masks
             if (is_output_embeddings_module or is_lm_head_module) and layer_inputs:
-                layer_inputs = looper.gptq_model.lm_head_pre_quantize_generate_hook(layer_inputs)
+                layer_inputs = _run_lm_head_pre_quantize_hook(
+                    looper.gptq_model, layer_inputs, processor
+                )
             output_requirement = getattr(
                 looper.gptq_model, "quantization_layer_output_required", None
             )

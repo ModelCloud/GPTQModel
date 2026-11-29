@@ -9,6 +9,7 @@ import torch
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 
 from ...looper.replay_records import (
+    AmbiguousReplayRecordOwnerError,
     MissingReplayRecordStateError,
     ReplayRecord,
     ReplayRecordOwner,
@@ -311,7 +312,10 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
     ]
 
     def lm_head_pre_quantize_generate_hook(
-        self, inputs: List[List[torch.Tensor]]
+        self,
+        inputs: List[List[torch.Tensor]],
+        *,
+        replay_owner: Optional[ReplayRecordOwner] = None,
     ) -> List[List[torch.Tensor]]:
         """Feed the head its real input: ``norm(final_input(block_states, h))``.
 
@@ -327,13 +331,17 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
         ``norm(h)``. Overriding this hook also makes
         :meth:`BaseQModel.last_block_objective_modules` return ``None`` so G2PTQ
         falls back to block MSE instead of scoring a different head path.
+
+        ``replay_owner`` is the capture run of the processor whose final-layer
+        outputs these are. The stage layer always names it, because a plain
+        head-input list no longer carries the records that produced it.
         """
 
         if not inputs:
             return inputs
 
         language_model = self.model.model.language_model
-        records = self._head_replay_records(inputs)
+        records = self._head_replay_records(inputs, replay_owner=replay_owner)
         final_input = self.pre_quantize(language_model.final_input)
         resolved = self._resolved_pre_lm_head_norm_candidates()
         if not resolved:
@@ -364,28 +372,48 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
         # same payload may still be the captured input of another consumer.
         return transformed_inputs
 
-    def _head_replay_records(self, inputs) -> tuple:
+    def _head_replay_records(
+        self,
+        inputs,
+        *,
+        replay_owner: Optional[ReplayRecordOwner] = None,
+    ) -> tuple:
         """Resolve the identified records that produced ``inputs``.
 
         The lm_head stage normally receives the final decoder layer's replayed
-        outputs as a plain list, so the records come from the run owner. When
-        the caller still holds the record-backed sequence (for example a
-        forward-only processor that does not republish outputs), use the
-        sequence's own identities.
+        outputs as a plain list, so the caller names the capture run that
+        produced them (its processor's replay owner). When the caller still
+        holds the record-backed sequence (for example a forward-only processor
+        that does not republish outputs), use the sequence's own identities and
+        validate them against the named run.
+
+        A plain list with no named owner is accepted only while exactly one
+        capture run is live. With several live captures the association is
+        ambiguous, so this raises instead of silently reading the most recent
+        capture's bank.
         """
+
+        if replay_owner is not None and not isinstance(
+            replay_owner, ReplayRecordOwner
+        ):
+            raise TypeError(
+                "Inkling2Loop lm_head calibration expects a ReplayRecordOwner "
+                f"for `replay_owner`, got {type(replay_owner).__name__}."
+            )
 
         record_at = getattr(inputs, "record_at", None)
         if callable(record_at):
-            return tuple(record_at(index) for index in range(len(inputs)))
+            records = tuple(record_at(index) for index in range(len(inputs)))
+            if replay_owner is not None:
+                records = tuple(
+                    replay_owner.require_record(record.identity)
+                    for record in records
+                )
+            return records
 
-        owner = getattr(self, "_looped_replay_owner", None)
-        if not isinstance(owner, ReplayRecordOwner):
-            raise MissingReplayRecordStateError(
-                "Inkling2Loop lm_head calibration requires the replay-record "
-                "owner of the current capture run; restart without a mid-model "
-                "checkpoint so the calibration inputs are captured by this "
-                "definition."
-            )
+        owner = replay_owner
+        if owner is None:
+            owner = self._sole_head_replay_owner()
         records = owner.final_layer_records()
         if len(records) != len(inputs):
             raise MissingReplayRecordStateError(
@@ -395,6 +423,37 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
                 "associated with their batch/visit identity."
             )
         return records
+
+    def _sole_head_replay_owner(self) -> ReplayRecordOwner:
+        """Return the only live capture run, or raise when the choice is ambiguous."""
+
+        owners: List[ReplayRecordOwner] = []
+
+        def remember(candidate) -> None:
+            if isinstance(candidate, ReplayRecordOwner) and all(
+                candidate is not existing for existing in owners
+            ):
+                owners.append(candidate)
+
+        remember(getattr(self, "_looped_replay_owner", None))
+        for cache in getattr(self, "_looped_input_caches", ()) or ():
+            remember(getattr(cache, "replay_owner", None))
+        if not owners:
+            raise MissingReplayRecordStateError(
+                "Inkling2Loop lm_head calibration requires the replay-record "
+                "owner of the current capture run; restart without a mid-model "
+                "checkpoint so the calibration inputs are captured by this "
+                "definition."
+            )
+        if len(owners) > 1:
+            raise AmbiguousReplayRecordOwnerError(
+                "Inkling2Loop lm_head calibration received plain head inputs "
+                f"while {len(owners)} capture runs are live "
+                f"(runs {sorted(owner.run for owner in owners)}); the head "
+                "inputs cannot be attributed to one processor. Pass the "
+                "processor's replay owner to the head hook."
+            )
+        return owners[0]
 
     def move_input_capture_example(
         self,

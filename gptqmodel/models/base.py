@@ -6356,7 +6356,20 @@ class BaseQModel(nn.Module):
 
         return layer_input_kwargs
 
-    def lm_head_pre_quantize_generate_hook(self, inputs: List[List[torch.tensor]]) -> List[List[torch.tensor]]:
+    def lm_head_pre_quantize_generate_hook(
+        self,
+        inputs: List[List[torch.tensor]],
+        *,
+        replay_owner: Any = None,
+    ) -> List[List[torch.tensor]]:
+        """Transform head inputs before head calibration.
+
+        ``replay_owner`` names the replay-record capture run that produced
+        ``inputs`` for definitions that associate head state with identified
+        records. The base hook has no such state and ignores it.
+        """
+
+        del replay_owner
         resolved = self._resolved_pre_lm_head_norm_candidates()
         if resolved:
             norm, _ = resolved[0]
