@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 from pathlib import Path
 from shutil import copy2, which
 
@@ -597,8 +599,10 @@ def test_marlin_runtime_device_validation_rejects_cpu(monkeypatch):
         )
 
 
-def test_marlin_sources_have_no_turing_path():
-    marlin_root = marlin_utils._ensure_generated_marlin_kernels()
+def test_marlin_sources_have_no_turing_path(monkeypatch, tmp_path):
+    monkeypatch.setenv("GPTQMODEL_CACHE_DIR", str(tmp_path / "cache"))
+    marlin_root = marlin_utils._marlin_root()
+    generated_root = marlin_utils._ensure_generated_marlin_kernels()
     gemm_cu = (marlin_root / "gptq_marlin.cu").read_text(encoding="utf-8")
     generator_py = (marlin_root / "generate_kernels.py").read_text(encoding="utf-8")
     template_h = (marlin_root / "marlin_template.h").read_text(encoding="utf-8")
@@ -619,7 +623,7 @@ def test_marlin_sources_have_no_turing_path():
         assert "Turing" not in source
     assert "m16n8k8" not in mma_h
     assert "stages == 2" not in gemm_cu
-    for kernel_file in marlin_root.glob("kernel_*.cu"):
+    for kernel_file in generated_root.glob("kernel_*.cu"):
         # Generated instantiations end with ``STAGES, GROUP_BLOCKS, IS_ZP_FLOAT>``.
         assert "pipe_stages" in kernel_file.read_text(encoding="utf-8")
         assert not re.search(r", (true|false), 2, -?\d+, (true|false)>", kernel_file.read_text(encoding="utf-8")), kernel_file.name
@@ -644,17 +648,99 @@ def test_mxfp8_contract_is_present_in_marlin_sources():
     assert "if constexpr (s_type == vllm::kFE4M3fn || s_type == vllm::kFE8M0fnu)" in template_h
 
 
-def test_ensure_generated_marlin_kernels_repairs_stale_generated_sources(monkeypatch, tmp_path):
+_EXPECTED_GENERATED_KERNELS = {
+    f"kernel_{dtype}_{suffix}.cu"
+    for dtype in ("fp16", "bf16")
+    for suffix in ("ku4", "ku4b8", "ku8", "ku8b128", "kfe4m3fn", "kfe2m1f")
+}
+
+
+def _isolated_marlin_source_root(tmp_path: Path, *, copy_sources: bool = False) -> Path:
     source_root = marlin_utils._marlin_root()
-    test_root = tmp_path / "marlin"
-    test_root.mkdir()
-    copy2(source_root / "generate_kernels.py", test_root / "generate_kernels.py")
+    test_root = tmp_path / "site-packages" / "gptqmodel_ext" / "marlin"
+    test_root.mkdir(parents=True)
+    if copy_sources:
+        shutil.copytree(
+            source_root,
+            test_root,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("kernel_*.cu"),
+        )
+    else:
+        copy2(source_root / "generate_kernels.py", test_root / "generate_kernels.py")
+    return test_root
+
+
+def test_ensure_generated_marlin_kernels_writes_to_user_cache_not_package(
+    monkeypatch, tmp_path
+):
+    test_root = _isolated_marlin_source_root(tmp_path)
+    cache_root = tmp_path / "cache"
 
     monkeypatch.setattr(marlin_utils, "_marlin_root", lambda: test_root)
+    monkeypatch.setenv("GPTQMODEL_CACHE_DIR", str(cache_root))
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
 
-    assert marlin_utils._ensure_generated_marlin_kernels() == test_root
+    generated_dir = marlin_utils._ensure_generated_marlin_kernels()
 
-    kernel_path = test_root / "kernel_bf16_kfe4m3fn.cu"
+    # The installed package tree is never a generation target, even when it is
+    # writable. This is the read-only-install invariant: only the user cache
+    # receives kernel_*.cu files.
+    assert generated_dir != test_root
+    assert generated_dir.is_relative_to(cache_root)
+    assert not generated_dir.is_relative_to(test_root)
+    assert list(test_root.glob("kernel_*.cu")) == []
+    assert {
+        path.name for path in generated_dir.glob("kernel_*.cu")
+    } == _EXPECTED_GENERATED_KERNELS
+
+
+def test_marlin_sources_read_generated_kernels_from_user_cache(monkeypatch, tmp_path):
+    test_root = _isolated_marlin_source_root(tmp_path, copy_sources=True)
+    cache_root = tmp_path / "cache"
+    for path in test_root.rglob("*"):
+        if path.is_file():
+            os.chmod(path, 0o444)
+    os.chmod(test_root, 0o555)
+
+    monkeypatch.setattr(marlin_utils, "_marlin_root", lambda: test_root)
+    monkeypatch.setenv("GPTQMODEL_CACHE_DIR", str(cache_root))
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+
+    try:
+        sources = marlin_utils._marlin_sources("fp16")
+    finally:
+        # pytest's tmp_path cleanup cannot remove a read-only tree when the
+        # test suite itself runs unprivileged.
+        for path in test_root.rglob("*"):
+            if path.is_file():
+                os.chmod(path, 0o644)
+        os.chmod(test_root, 0o755)
+    generated_sources = [
+        Path(source) for source in sources if Path(source).name.startswith("kernel_fp16_")
+    ]
+
+    assert generated_sources
+    assert all(path.is_relative_to(cache_root) for path in generated_sources)
+    assert all(path.is_file() for path in generated_sources)
+    assert list(test_root.glob("kernel_*.cu")) == []
+    assert {path.name for path in generated_sources} == {
+        name for name in _EXPECTED_GENERATED_KERNELS if name.startswith("kernel_fp16_")
+    }
+
+
+def test_ensure_generated_marlin_kernels_repairs_stale_generated_sources(monkeypatch, tmp_path):
+    test_root = _isolated_marlin_source_root(tmp_path)
+    cache_root = tmp_path / "cache"
+    monkeypatch.setattr(marlin_utils, "_marlin_root", lambda: test_root)
+    monkeypatch.setenv("GPTQMODEL_CACHE_DIR", str(cache_root))
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+
+    generated_dir = marlin_utils._ensure_generated_marlin_kernels()
+    assert generated_dir != test_root
+    assert generated_dir.is_relative_to(cache_root)
+
+    kernel_path = generated_dir / "kernel_bf16_kfe4m3fn.cu"
     original_text = kernel_path.read_text(encoding="utf-8")
     assert "vllm::kFE8M0fnu.id()" in original_text
 
@@ -664,8 +750,9 @@ def test_ensure_generated_marlin_kernels_repairs_stale_generated_sources(monkeyp
     kernel_path.write_text(stale_text, encoding="utf-8")
     assert "vllm::kFE8M0fnu.id()" not in kernel_path.read_text(encoding="utf-8")
 
-    assert marlin_utils._ensure_generated_marlin_kernels() == test_root
+    assert marlin_utils._ensure_generated_marlin_kernels() == generated_dir
     assert kernel_path.read_text(encoding="utf-8") == original_text
+    assert list(test_root.glob("kernel_*.cu")) == []
 
 
 def test_gptq_marlin_repack_prefers_requested_dtype_extension(monkeypatch):
