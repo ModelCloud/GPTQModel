@@ -21,6 +21,7 @@ from typing import Optional, Tuple
 import torch
 
 from ..utils.torch import dynamo_is_compiling
+from .cache import gptqmodel_cache_dir
 from .cpp import (
     TorchOpsJitExtension,
     default_jit_cflags,
@@ -693,13 +694,8 @@ def _rotation_autotune_cache_enabled() -> bool:
 
 def _rotation_autotune_cache_dir() -> Path:
     """Return the user cache root, matching the other GPTQModel caches."""
-    configured = os.getenv("GPTQMODEL_CACHE_DIR")
-    if configured:
-        return Path(configured).expanduser()
-    xdg_cache_home = os.getenv("XDG_CACHE_HOME")
-    if xdg_cache_home:
-        return Path(xdg_cache_home).expanduser() / "gptqmodel"
-    return Path.home() / ".cache" / "gptqmodel"
+
+    return gptqmodel_cache_dir()
 
 
 def _rotation_autotune_cache_identity(device_index: int) -> str:
