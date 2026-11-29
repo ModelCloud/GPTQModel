@@ -213,6 +213,8 @@ NOT_EXECUTED_BLOCKS = {
         "needs a CUDA device and downloads `Qwen/Qwen2.5-0.5B-Instruct`; `calibration_texts` comes from the prose"),
     ("docs/backend-selection.md", 0): (
         "8ee58317f214", "loads placeholder Hub ids (`org/model`); no checkpoint is available in CI"),
+    ("docs/backend-selection.md", 1): (
+        "1f829c6ed679", "illustrative registration snippet: `MyKernelBase` is the caller's base class"),
     ("docs/calibration-config.md", 0): (
         "e024d016d3fd", "downloads `Qwen/Qwen3-0.6B`; `calibration_texts` comes from the prose"),
     ("docs/cptc.md", 0): (
@@ -241,7 +243,7 @@ NOT_EXECUTED_BLOCKS = {
          "8c7893b8fb13",
          "continuation snippet: `model_path`, `calibration_data`, and `output_path` are defined in the prose; CUDA"),
     ("docs/hf_packing_api.md", 1): (
-         "12964d5cda1f", "continuation snippet: `linear`, `scales`, and `g_idx` are defined in the prose"),
+         "1f0f998865c6", "continuation snippet: `linear`, `scales`, and `g_idx` are defined in the prose"),
     ("docs/hf_packing_api.md", 2): (
          "8df2db12455d", "continuation snippet: `gptq_module` is defined in the prose; CUDA"),
     ("docs/hf_packing_api.md", 3): (
