@@ -5382,8 +5382,16 @@ class BaseQModel(nn.Module):
         self.server.start(host=host, port=port, async_mode=async_mode)
 
     def serve_shutdown(self):
-        if self.server is not None:
-            self.server.shutdown()
+        server = self.server
+        if server is None:
+            return
+        try:
+            server.shutdown()
+        finally:
+            # Drop the server (and therefore the model/tokenizer references it
+            # owns) so a serve/shutdown/reload loop can release the weights.
+            # This is safe to call twice and safe when `serve()` was never used.
+            self.server = None
 
     def serve_wait_until_ready(self, timeout: int = 30, check_interval: float = 0.1):
         if self.server is not None:
