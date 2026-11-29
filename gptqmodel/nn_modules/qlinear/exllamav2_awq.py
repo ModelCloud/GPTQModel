@@ -1,0 +1,339 @@
+# SPDX-FileCopyrightText: 2024-2025 ModelCloud.ai
+# SPDX-FileCopyrightText: 2024-2025 qubitium@modelcloud.ai
+# SPDX-License-Identifier: Apache-2.0
+# Contact: qubitium@modelcloud.ai, x.com/qubitium
+
+import torch
+
+from ...adapter.adapter import Adapter, Lora
+from ...models._const import DEVICE, PLATFORM
+from ...nn_modules.qlinear import AWQuantLinear
+from ...quantization import FORMAT, METHOD
+from ...quantization.awq.utils.packing_utils import unpack_reorder_pack
+from ...utils.backend import BACKEND
+from ...utils.exllamav2 import (
+    EXLLAMAV2_AWQ_ROCM_UNSUPPORTED,
+    ScratchSpace,
+    exllamav2_awq_gemm_half_q_half,
+    exllamav2_awq_make_q_matrix,
+    exllamav2_awq_runtime_available,
+    exllamav2_awq_runtime_error,
+    exllamav2_free_q_matrix,
+)
+from ...utils.logger import setup_logger
+from ...utils.rocm import IS_ROCM
+from ._compile_support import COMPILE_LEVEL
+from ._runtime_cache import tensor_cache_key
+
+
+log = setup_logger()
+
+
+class AwqExllamaV2Linear(AWQuantLinear):
+    SUPPORTS_BACKENDS = [BACKEND.AWQ_EXLLAMA_V2]
+    SUPPORTS_METHODS = [METHOD.AWQ]
+    SUPPORTS_FORMATS = {FORMAT.GEMM: 80}
+    SUPPORTS_BITS = [4]
+    # TODO: intel is reporting v2 has accuracy issues with group-size == 16 for this kernel
+    # disable for now until we can validate this issue: ref https://github.com/ModelCloud/GPTQModel/issues/1515
+    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
+    SUPPORTS_DESC_ACT = [True, False]
+    SUPPORTS_SYM = [True, False]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [32]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [32]
+
+    SUPPORTS_DEVICES = [DEVICE.CUDA] # ROCm has broken accuracies issues
+    SUPPORTS_PLATFORM = [PLATFORM.LINUX, PLATFORM.WIN32]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = [Lora]
+
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+
+    # ``ext_awq.cpp`` has a native quantized GEMM only for FP16 activations.
+    # BF16/FP32 inputs take the extension's dense fallback, which rebuilds the
+    # full FP16 weight and an FP32 copy on every forward (the same fallback
+    # #4213 measured for the GPTQ sibling). AUTO must therefore rank ExLlamaV2
+    # below kernels with a native path for those dtypes. Explicit backend
+    # selection still reaches this kernel.
+    AUTO_NON_FP16_PRIORITY = 1
+
+    REQUIRES_FORMAT_V2 = True
+
+    # for transformers/optimum tests compat
+    QUANT_TYPE = "awq_exllamav2"
+
+    @classmethod
+    def auto_select_priority(cls, fmt, dtype=None):
+        priority = super().auto_select_priority(fmt, dtype)
+        if dtype is not None and dtype != torch.float16:
+            # Never raise the declared rank; only demote the dense fallback.
+            return min(priority, cls.AUTO_NON_FP16_PRIORITY)
+        return priority
+
+    # Measured on sm_80 (A100-class, torch 2.15.0.dev20260928+cu130): eager and an explicit
+    # ``torch.cuda.graph`` capture both run with matching output; the q-handle
+    # cache is filled before capture, so ``forward`` only dispatches. Dynamo
+    # stops at EAGER on ``tensor.is_inference()``.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_GRAPH_CAPTURE = True
+
+    def __init__(
+            self,
+            bits: int,
+            group_size: int,
+            sym: bool,
+            desc_act: bool,
+            in_features: int,
+            out_features: int,
+            bias: bool = False,
+            pack_dtype: torch.dtype = torch.int32,
+            adapter: Adapter = None,
+            **kwargs,
+    ):
+        super().__init__(
+            bits=bits,
+            group_size=group_size,
+            sym=sym,
+            desc_act=desc_act,
+            in_features=in_features,
+            out_features=out_features,
+            bias=bias,
+            pack_dtype=pack_dtype,
+            backend=kwargs.pop("backend", BACKEND.AWQ_EXLLAMA_V2),
+            adapter=adapter,
+            **kwargs)
+        self.q_handle = None
+        self._awq_repacked = False
+        self._q_handle_key = None
+        self._native_shuffled = False
+
+    @classmethod
+    def validate_once(cls):
+        # The native ExLlamaV2 AWQ extension is CUDA-only: hipcc cannot build it
+        # and the kernel had accuracy regressions on ROCm. Fail fast with an
+        # actionable error instead of attempting the JIT build.
+        if IS_ROCM:
+            return False, NotImplementedError(EXLLAMAV2_AWQ_ROCM_UNSUPPORTED)
+        # Validate through the shared JIT loader so import-time checks match the
+        # runtime build path used on first kernel access.
+        if not exllamav2_awq_runtime_available():
+            return False, ImportError(exllamav2_awq_runtime_error())
+        return True, None
+
+    def ext_make_q_matrix_awq(self, qweight, qzeros, scales, *, already_shuffled=False) -> int:
+        runtime_scales = scales if scales.dtype == torch.float16 else scales.to(dtype=torch.float16)
+        return exllamav2_awq_make_q_matrix(
+            qweight,
+            None,
+            None,
+            None,
+            None,
+            None,
+            qzeros,
+            runtime_scales,
+            None,
+            **({"already_shuffled": True} if already_shuffled else {}),
+        )
+
+    def post_init(self, scratch_space: ScratchSpace):
+        # if self.padded_infeatures != self.in_features:
+        #     self.qweight.resize_(self.padded_infeatures // self.pack_dtype_bits * self.bits, self.out_features)
+        #     self.qzeros.resize_(
+        #         math.ceil(self.padded_infeatures / self.group_size),
+        #         self.out_features // self.pack_dtype_bits * self.bits
+        #     )
+        #     self.scales.resize_((math.ceil(self.padded_infeatures / self.group_size), self.out_features), )
+        #     self.g_idx = torch.tensor([i // self.group_size for i in range(self.padded_infeatures)], dtype=torch.int32,
+        #                               device=self.g_idx.device)
+
+        if not exllamav2_awq_runtime_available():
+            raise ModuleNotFoundError("ExLlamaV2 AWQ torch.ops kernels are not properly installed. Error: " + exllamav2_awq_runtime_error())
+
+        self._release_q_handle()
+        # awq only accepts float16
+        self.scales = self.scales.to(dtype=torch.float16)
+
+        assert self.qweight.device.type == "cuda"
+        assert self.qweight.device.index is not None
+
+        self._ensure_q_handle()
+
+        super().post_init()
+
+    def _release_q_handle(self) -> None:
+        if self.q_handle is not None:
+            exllamav2_free_q_matrix(self.q_handle, awq=True)
+            self.q_handle = None
+        self._q_handle_key = None
+
+    def clear_weight_cache(self) -> None:
+        """Release native pointers derived from the current packed buffers."""
+
+        self._release_q_handle()
+
+    def _save_to_state_dict(self, destination, prefix, keep_vars):
+        if getattr(self, "_awq_repacked", False) or getattr(self, "_native_shuffled", False):
+            from ...utils.checkpoint_state import is_checkpoint_serialization
+
+            if is_checkpoint_serialization():
+                raise RuntimeError(
+                    "ExLlamaV2 AWQ repacks and shuffles `qweight` into its native runtime "
+                    "layout; the original checkpoint tensors cannot be reconstructed. Use "
+                    "`GPTQModel.save()`/`save_quantized()` for a loadable checkpoint, or "
+                    "reload the original checkpoint."
+                )
+        super()._save_to_state_dict(destination, prefix, keep_vars)
+        metadata = getattr(destination, "_metadata", None)
+        if metadata is not None:
+            metadata.setdefault(prefix[:-1], {})["exllamav2_native_shuffled"] = self._native_shuffled
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        state = args[0] if args else kwargs.get("state_dict", {})
+        prefix = args[1] if len(args) > 1 else kwargs.get("prefix", "")
+        local_metadata = args[2] if len(args) > 2 else kwargs.get("local_metadata", {})
+        runtime_state = bool(local_metadata.get("exllamav2_native_shuffled", False))
+        weight = state.get(prefix + "qweight")
+        native_shape = (self.in_features // self.pack_factor, self.out_features)
+        if self._awq_repacked and not runtime_state:
+            if weight is not None and tuple(weight.shape) != native_shape and prefix + "qzeros" not in state:
+                raise RuntimeError("ExLlamaV2 AWQ checkpoint qweight also requires qzeros")
+            if weight is None and prefix + "qzeros" in state:
+                raise RuntimeError("ExLlamaV2 AWQ checkpoint qzeros also requires qweight")
+        if weight is not None:
+            self._release_q_handle()
+            if getattr(self, "_fusion_native_view", False):
+                for name in ("qweight", "qzeros", "scales", "bias"):
+                    tensor = getattr(self, name, None)
+                    if tensor is not None:
+                        self.register_buffer(name, tensor.clone(memory_format=torch.contiguous_format))
+                self._fusion_native_view = False
+            for name in ("qweight", "qzeros"):
+                incoming = state.get(prefix + name)
+                current = getattr(self, name)
+                if incoming is not None and current.shape != incoming.shape:
+                    self.register_buffer(name, torch.empty(incoming.shape, dtype=current.dtype, device=current.device))
+        super()._load_from_state_dict(*args, **kwargs)
+        if weight is not None:
+            self._awq_repacked = tuple(weight.shape) == native_shape
+            self._native_shuffled = self._awq_repacked
+
+    def _ensure_q_handle(self) -> int:
+        if getattr(self, "_fusion_native_view", False):
+            if self.q_handle is None:
+                raise RuntimeError("ExLlamaV2 AWQ fusion view lost its native descriptor")
+            return self.q_handle
+        if self.scales.dtype != torch.float16:
+            self.scales = self.scales.to(dtype=torch.float16)
+        native_shape = (self.in_features // self.pack_factor, self.out_features)
+        if self._awq_repacked and tuple(self.qweight.shape) != native_shape:
+            # A caller can replace the registered buffers with checkpoint
+            # words after a native handle was built. Clearing the handle does
+            # not reset the one-way flag, but the raw AWQ layout has a distinct
+            # shape. Repack it before binding another native descriptor.
+            self._release_q_handle()
+            self._awq_repacked = False
+            self._native_shuffled = False
+        if not self._awq_repacked:
+            # A state-dict load restores checkpoint words. Finalize them before
+            # binding a new descriptor, just as post_init does on first load.
+            self.qweight, self.qzeros = unpack_reorder_pack(self.qweight, self.qzeros, self.bits)
+            self._awq_repacked = True
+        key = (
+            tensor_cache_key(self.qweight),
+            tensor_cache_key(self.qzeros),
+            tensor_cache_key(self.scales),
+        )
+        if self.q_handle is not None and self._q_handle_key != key:
+            self._release_q_handle()
+        if self.q_handle is None:
+            already_shuffled = getattr(self, "_native_shuffled", False)
+            self.q_handle = self.ext_make_q_matrix_awq(
+                self.qweight, self.qzeros, self.scales,
+                **({"already_shuffled": True} if already_shuffled else {}),
+            )
+            self._native_shuffled = True
+            self._q_handle_key = key
+        return self.q_handle
+
+    def forward(self, x: torch.Tensor):
+        if self.input_rows(x) == 0:
+            return self.empty_linear_output(x)
+        self._ensure_q_handle()
+        # The availability probe resolves the JIT extension, so pay it once per
+        # module. A failed probe is never memoised.
+        if not getattr(self, "_runtime_ok", False):
+            if not exllamav2_awq_runtime_available():
+                raise ModuleNotFoundError(
+                    "ExLlamaV2 AWQ torch.ops kernels are not properly installed. Error: "
+                    + exllamav2_awq_runtime_error()
+                )
+            self._runtime_ok = True
+
+        input_dtype = x.dtype
+        out_shape = x.shape[:-1] + (self.out_features,)
+
+        x = x.reshape(-1, x.shape[-1]).contiguous()
+        # LoRA runs after the visible output cast and must receive the
+        # caller's activation dtype, so adapter weights stay in that dtype.
+        adapter_x = x
+        # Keep FP16 activations on the quantized kernel and request an FP32
+        # output when a bias must be applied before the single visible cast.
+        wide_bias = self.bias is not None and x.dtype == torch.float16
+        out = torch.empty(
+            (x.shape[0], self.out_features),
+            dtype=torch.float32 if wide_bias else x.dtype,
+            device=x.device,
+        )
+        handle, temporaries = self.q_handle, None
+        if getattr(self, "_fusion_native_view", False):
+            from ...utils.exllamav2 import exllamav2_clone_q_matrix
+
+            handle, temporaries = exllamav2_clone_q_matrix(self, awq=True, compact=True)
+        try:
+            exllamav2_awq_gemm_half_q_half(x, handle, out, False)
+        finally:
+            if temporaries is not None:
+                from ...utils.exllamav2 import exllamav2_free_q_matrix
+
+                exllamav2_free_q_matrix(handle, awq=True)
+
+        if self.bias is not None:
+            out = out + self.bias.to(device=out.device, dtype=torch.float32)
+        if out.dtype != input_dtype:
+            out = out.to(dtype=input_dtype)
+
+        if self.adapter:
+            out = self.adapter.apply(x=adapter_x, out=out)
+
+        return out.view(out_shape)
+
+    def temp_dq_size(self):
+        """Bytes of retained dense-weight scratch: zero by design.
+
+        The quantized kernel decodes inside its launch and the row-count
+        fallback allocates a transient tensor per call, so no dense weight
+        buffer is attached to the handle or the model.
+        """
+        return 0
+
+    def temp_fwd_size(self, max_input_len, max_batch_size):
+        """
+        Returns the size of the temporary buffer required for the fwd kernel.
+        """
+        return self.out_features * max_input_len * max_batch_size * 4 + 128
+
+    def scratch_space_fixed(self, max_input_len=2048, max_batch_size=8):
+        """
+        Returns the size of the fixed scratch space required for the kernel.
+        """
+        return self.temp_dq_size() + self.temp_fwd_size(max_input_len, max_batch_size)
+
+
+def next_multiple(x, multiple):
+    return ((x + multiple - 1) // multiple) * multiple
+
+
+__all__ = ["AwqExllamaV2Linear"]

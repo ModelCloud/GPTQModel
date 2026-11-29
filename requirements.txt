@@ -1,0 +1,26 @@
+accelerate>=1.15.0
+torch>=2.15.0
+safetensors>=0.8.0
+filelock>=4.2.4
+transformers>=5.23.0,<5.24
+threadpoolctl>=3.8.0
+packaging>=26.3
+device-smi>=0.5.7
+protobuf>=7.36.2
+pillow>=13.0.0
+requests>=2.34.2
+pypcre>=0.6.6
+tokenicer>=0.0.21
+tiktoken>=0.12.0
+# 0.2.3 is the first release whose protobuf parser accepts the released
+# InternLM/InternLM2 and InternVL vocabularies: those carry a piece at index
+# 354 that is a single NUL byte under byte_fallback, which 0.2.1/0.2.2 reject
+# with "piece must not include null character" instead of treating as UNUSED.
+sentencepiece>=0.2.3
+logbar>=0.4.16
+jinja2>=3.1.6
+ninja>=1.13.2
+datasets>=5.1.0
+torchao>=0.18.0
+defuser>=0.0.33
+xxhash>=4.0.2

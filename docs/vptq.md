@@ -1,0 +1,450 @@
+<!-- SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0 -->
+
+# VPTQ (Vector Post-Training Quantization)
+
+VPTQ compresses each weight matrix with learned vector codebooks: weights are
+split into sub-vectors, every sub-vector is replaced by the index of its
+nearest codebook entry, and an optional residual codebook refines the result.
+GPT-QModel implements the recipe from
+[microsoft/VPTQ](https://github.com/microsoft/VPTQ)
+([paper](https://arxiv.org/abs/2409.17066)) as a Torch quantization path with
+Torch reference inference (`BACKEND.VPTQ_TORCH`) and hybrid CUDA inference
+(`BACKEND.VPTQ_CUDA`). Both use the same
+`METHOD.VPTQ` / `FORMAT.VPTQ` checkpoint layout.
+
+The pipeline is:
+
+1. Collect the per-module Hessian `H = E[x^T x]` from calibration data.
+2. Optionally re-order input channels by descending Hessian diagonal
+   (`enable_perm`) and normalize per-channel ranges (`enable_norm`).
+3. Learn a per-group codebook with weighted k-means over weight sub-vectors.
+4. Run a GPTQ-style sequential pass that compensates each column's vector
+   quantization error with the inverse Hessian.
+5. Optionally learn a residual codebook over the remaining error and repeat
+   the pass with a two-stage (main + residual) lookup.
+
+## Do I need to pre-generate Hessians?
+
+No. GPT-QModel accumulates the Hessian online while it streams the calibration
+dataset through the model, exactly like GPTQ. You only need to pass a
+calibration dataset to `model.quantize(CalibrationConfig(dataset=...))`; no offline Hessian files are
+required. Quantization without calibration is not supported for VPTQ and
+raises a `ValueError`.
+
+## Calibration coverage and fallback
+
+Modules that never receive calibration traffic (for example MoE experts that
+are never routed to) cannot produce a Hessian. By default GPT-QModel prunes
+those modules from VPTQ quantization and keeps them dense. If you configure
+`fallback` (see `Fallback`/`FallbackStrategy`), low-coverage modules are kept
+and quantized with the Hessian-free fallback instead: plain vector
+quantization with uniform codebook weights and no Hessian error compensation.
+This is the VPTQ analogue of the RTN fallback used by GPTQ, and it is also
+applied automatically when a module's Hessian is unusable (all-zero or
+non-finite), so a never-invoked module is never silently zeroed.
+
+## Example: Llama 3.2 1B Instruct
+
+```py
+from datasets import load_dataset
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel.quantization import VPTQConfig
+
+model_id = "meta-llama/Llama-3.2-1B-Instruct"
+quant_path = "Llama-3.2-1B-Instruct-VPTQ"
+
+calibration_dataset = load_dataset(
+    "allenai/c4",
+    data_files="en/c4-train.00001-of-01024.json.gz",
+    split="train",
+).select(range(1024))["text"]
+
+qcfg = VPTQConfig(
+    vector_lens=[-1, 8],        # [-1, 8] = 8-weight vectors, no outlier codebook
+    num_centroids=[-1, 4096],   # 4096 main codebook entries
+    num_res_centroids=[-1, 16], # 16-entry residual codebook
+)
+
+model = GPTQModel.load(model_id, qcfg)
+model.quantize(CalibrationConfig(dataset=calibration_dataset, batch_size=1), backend=BACKEND.VPTQ_TORCH)
+model.save(quant_path)
+```
+
+The default configuration stores 12 main bits plus 4 residual bits per
+8-weight vector, i.e. a nominal 2 bits-per-weight label. The derived label is
+reported as `config.bits` and can be tuned by changing the codebook sizes
+(`num_centroids`, `num_res_centroids`) and `vector_lens`.
+
+## Configuration reference
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `vector_lens` | `[-1, 8]` | `[outlier_vector_len, vector_len]`; `-1` disables the outlier codebook. `vector_len` is the number of weights per sub-vector. |
+| `num_centroids` | `[-1, 4096]` | `[outlier_num_centroids, num_centroids]`; each entry must be a power of two, `-1` disables. |
+| `num_res_centroids` | `[-1, 16]` | `[outlier_res_centroids, num_res_centroids]`; residual codebook sizes, `-1` disables the residual stage. |
+| `npercent` | `0.0` | Percentage of input channels assigned to the outlier codebook. Requires `vector_lens[0] > 0`. |
+| `group_size` | `-1` | Number of input channels per codebook. `-1` lets `group_num` decide. |
+| `group_num` | `-1` | Number of codebooks. `-1` lets `group_size` decide; cannot be combined with `group_size`. |
+| `kmeans_mode` | `"hessian"` | Sample weighting for codebook learning: `"hessian"` (Hessian-diagonal weighted, the reference default) or `""` (uniform). |
+| `kmeans_iters` | `100` | Maximum Lloyd iterations per codebook. |
+| `kmeans_tol` | `1e-5` | Relative centroid-movement tolerance for early stop. |
+| `kmeans_seed` | `0` | Seed for centroid initialization. Repeated runs on the same device are bitwise reproducible; the CUDA and ROCm `randperm` streams differ (see [Reproducibility](#reproducibility)). |
+| `enable_norm` | `False` | Per-channel min/max normalization before vector quantization. |
+| `norm_dim` | `0` | Normalization axis: `0` (columns) or `1` (rows). |
+| `enable_perm` | `False` | Re-order input channels by descending Hessian diagonal before quantization. |
+| `block_size` | `128` | GPTQ error-propagation block size. |
+| `percdamp` | `0.01` | Hessian damping percentage, applied once to the mean-normalized Hessian by the error-propagation pass (`percdamp=0` adds no damping). |
+
+`bits` is derived from the codebook configuration and is not a storage
+parameter; passing an explicit `bits` only logs the derived value. Per-layer
+`dynamic` overrides are not supported for VPTQ.
+
+Configuration constraints:
+
+- `num_centroids[1]` must be a power of two of at least `2`, and `npercent > 0`
+  additionally requires `vector_lens[0] > 0` and `num_centroids[0]` of at least
+  `2`. A one-entry codebook needs zero index bits and cannot be packed.
+- `num_res_centroids[1]` must be `-1` (disabled) or a power of two of at least
+  `2`. A one-entry residual codebook needs zero index bits and is rejected
+  rather than silently disabling residual refinement.
+- The main and residual index widths together may not exceed 32 bits, the width
+  of one packed word.
+- `num_res_centroids[0]` must stay `-1`: the runtime has no residual codebook
+  for the outlier group.
+- `group_num` may not exceed the input channels available for grouped
+  quantization (after the outlier split when the outlier codebook is enabled);
+  a larger value would leave a codebook group without any channel and is
+  rejected before quantization starts.
+- With `group_num`, channels left over by the division are added to the outlier
+  set while the outlier codebook is enabled. Without an outlier codebook the
+  remainder stays in the last group, and the last group's zero padding is
+  dropped when the weight is reconstructed. The same holds for a trailing
+  partial group when `group_size` is set explicitly. Because every group shares
+  one `group_size`, a `group_num` whose ceiling division would start a group
+  past the last channel is rejected before quantization instead of producing an
+  empty trailing codebook. The error suggests an exact replacement
+  `group_num`, or an explicit `group_size` with `group_num=-1`; either preserves
+  the computed group width. Valid group counts do not form a contiguous range:
+  for 64 input channels, 31 groups leave empty codebooks, while both 32 and 64
+  groups are valid.
+
+## Reproducibility
+
+VPTQ quantization is reproducible for a fixed device, seed, calibration
+dataset and configuration: repeated runs produce a bitwise-identical checkpoint
+(codebooks, residual codebooks, indices and packed weights).
+
+The codebook update is a weighted segment sum, and `index_add_` reduces with
+floating-point atomics on CUDA and HIP. Atomic summation order is not fixed, so
+each Lloyd iteration used to change the codebook in its last bits; the
+sequential column pass then amplified a flipped near-tie into a different
+checkpoint for the same seed and calibration (issue #4137). The quantizer runs
+that reduction by sorting the vectors by assigned centroid and summing each
+contiguous bucket with `torch.segment_reduce`, a per-segment kernel with no
+floating-point atomics, so the summation order is fixed and repeated runs are
+bitwise identical. A float `torch.cumsum` is not used because it is itself
+nondeterministic on CUDA and HIP (issue #4224). The reduction is local to the
+quantizer; it does not toggle the process-global
+`torch.use_deterministic_algorithms` switch, which would also re-route a
+concurrent quantization worker's kernels and can raise for an op that has no
+deterministic implementation.
+
+One Lloyd iteration reduces two quantities over the same assignment: the
+weighted vector sums and the per-centroid weight totals. Both share a single
+`_SegmentPlan` — the stable `argsort`, bucket lengths and non-empty mask — that
+is built once per iteration and applied to each source array. Rebuilding that
+plan for the second reduction only repeated the sort and `bincount`; sharing it
+leaves the reduction order, the FP64 accumulation and the resulting codebook
+bits unchanged.
+
+Cross-device results are **not** bit-identical. `kmeans_seed` seeds the initial
+`randperm`, and CUDA and ROCm draw that permutation from different device RNG
+streams, so their initial centroids differ. Both streams are uniform, so
+neither device is biased, but a CUDA run and a ROCm run of the same
+configuration can land on different equal-loss solutions and therefore report
+different held-out perplexity. A checkpoint produced on one device still runs
+on the other. Compare runs on one device when checking a change; a
+cross-platform comparison needs the same starting checkpoint, not the same
+seed.
+
+## Packed index writer
+
+`pack_vptq_indices()` serializes each group's `(residual << index_bits) | index`
+values into a little-endian 32-bit word stream. The writer accumulates word
+fragments instead of expanding every index into one int64 lane per bit: an
+element of `total_bits` bits touches at most two words, so two `scatter_add_`
+passes per element replace the per-bit expansion. Element fields never overlap,
+so the additions are equivalent to OR-ing, and the words stay bitwise identical
+to the per-bit writer (pinned by the pure-Python oracle in `tests/test_vptq.py`).
+
+The per-bit expansion allocated `2 * 8 * total_bits` bytes per index (about
+256 B at the default 12+4 bits) in two full-size temporaries, and
+`submodule_finalize()` runs the packers for gate/up/down concurrently on the CPU
+worker pool. A Llama-3.1-8B `down_proj` index set therefore crossed 5 GiB host
+`RssAnon`. The writer now processes bounded column blocks
+(`_PACK_BLOCK_ELEMENTS`), so its peak host memory no longer grows with the
+layer width: the same 7.34M-index set peaks at ~90 MiB instead of ~1.9 GiB and
+packs about four times faster. `test_vptq_pack_streams_words_without_per_bit_expansion`
+bounds the peak RSS so the expansion cannot return unnoticed (issue #5034).
+
+## Group layout resolution
+
+`VPTQ.quantize_weight()` and `VPTQLinear.__init__()` share
+`vptq_group_setting()`, so an invalid layout fails before codebook training or
+packed-buffer allocation. The requested codebook count stays explicit; the
+resolver never silently reduces it. This contract was introduced in
+[PR #3851](https://github.com/ModelCloud/GPTQModel/pull/3851).
+
+```mermaid
+flowchart TD
+    Q["VPTQ.quantize_weight()"] --> R["vptq_group_setting()"]
+    L["VPTQLinear.__init__()"] --> R
+    R --> V{"Valid dimensions and exclusive group_size/group_num?"}
+    V -->|No| E["ValueError: invalid configuration"]
+    V -->|Yes| P["Clamp initial_outlier_size from npercent when enabled;<br/>remaining_columns = in_features - initial_outlier_size"]
+    P --> G{"Explicit group_num?"}
+    G -->|Yes| C{"group_num exceeds remaining_columns?"}
+    C -->|Yes| E
+    C -->|No| O{"enable_outlier?"}
+    O -->|Yes| A["Move remainder to outlier_size; use floor group width"]
+    O -->|No| W["Use ceiling group width; count nonempty groups"]
+    W --> N{"nonempty_group_num equals group_num?"}
+    N -->|No| F["ValueError: empty codebook groups;<br/>suggest exact group_num or group_size with group_num=-1"]
+    N -->|Yes| H
+    A --> H
+    G -->|No| S["Explicit group_size: ceiling group count;<br/>otherwise one group"]
+    S --> H{"Positive resolved group count and width?"}
+    H -->|No| E
+    H -->|Yes| T["Return outlier_size, group_size, group_num"]
+    T --> K["VPTQ: train codebooks and quantize"]
+    T --> B["VPTQLinear: allocate packed indices and codebooks"]
+    classDef failure fill:#ffe0e0,stroke:#b91c1c,color:#111;
+    class E,F failure;
+```
+
+| Mechanism | Before | Current behavior |
+| --- | --- | --- |
+| No-outlier ceiling layout | [`vptq_group_setting()` at `e31004984:gptqmodel/utils/vptq.py:88`](https://github.com/ModelCloud/GPTQModel/blob/e310049849b109c9da64d2c542a7ea99594f55a0/gptqmodel/utils/vptq.py#L88) kept the requested count even when trailing groups owned no channels. | Reject before quantization or allocation when the nonempty count differs from the request. |
+| Recovery advice | [`b5e811aa5:gptqmodel/utils/vptq.py:96`](https://github.com/ModelCloud/GPTQModel/blob/b5e811aa526872aaf50d33e15c5b817cc8177168/gptqmodel/utils/vptq.py#L96) suggested an upper bound, although smaller counts can still be invalid. | Suggest an exact count or an explicit width with `group_num=-1`. |
+| Valid partial groups | [`e31004984:gptqmodel/utils/vptq.py:88`](https://github.com/ModelCloud/GPTQModel/blob/e310049849b109c9da64d2c542a7ea99594f55a0/gptqmodel/utils/vptq.py#L88) and [`:92`](https://github.com/ModelCloud/GPTQModel/blob/e310049849b109c9da64d2c542a7ea99594f55a0/gptqmodel/utils/vptq.py#L92) used ceiling division. | Preserve the layout and trim padding during reconstruction. |
+
+For example, 64 input channels with `group_num=31` imply a width of 3, but
+only 22 groups own channels. The error recommends `group_num=22`, or
+`group_size=3` with `group_num=-1`. Both produce 22 nonempty groups and two
+padding columns. A still smaller count can introduce empty groups again, so
+the recommendation is an exact replacement rather than a maximum.
+
+## Supported modules
+
+VPTQ quantizes `nn.Linear` and `transformers.Conv1D` layers. Convolution
+modules (`nn.Conv1d`, `nn.Conv2d`) are rejected: the runtime reconstructs a
+dense linear weight and cannot preserve convolutional semantics. `transformers.Conv1D`
+stores its weight as `(in_features, out_features)` and is transposed into the
+same `F.linear` layout as a linear layer.
+
+LoRA/EoRA adapters are supported: when a model is loaded with an adapter, the
+kernel adds the adapter projection to the dequantized linear output.
+
+## Quality and codebook size
+
+Reconstruction quality is driven by the codebook sizes and the vector length.
+The default (`4096` main + `16` residual centroids over 8-weight vectors,
+2 bits per weight) is a compact configuration; quality degrades sharply if the
+codebooks are shrunk much below it. The reference implementation's
+higher-quality ~3-bit recipe is:
+
+```py
+qcfg = VPTQConfig(
+    vector_lens=[-1, 8],
+    num_centroids=[-1, 65536],
+    num_res_centroids=[-1, 256],
+    enable_perm=True,
+    enable_norm=True,
+    kmeans_mode="hessian",
+)
+```
+
+`enable_perm` re-orders input channels by Hessian importance and `enable_norm`
+normalizes per-channel ranges before vector quantization; both are optional
+and trade extra quantization time for accuracy.
+
+## Nearest-centroid assignment
+
+Both the codebook fit (`_weighted_kmeans`) and the sequential column pass
+(`_quantize_column`) ask the same question: which codebook entry is the squared
+nearest to a weight sub-vector? `gptqmodel/quantization/vptq.py::_chunked_assign`
+owns that answer, and it must return the entry with the smallest true
+`||x - c||^2`, not the smallest value of an algebraically equal expression
+computed in low precision.
+
+### Old flow: expanded distance only
+
+```mermaid
+flowchart TD
+    A["row block x"] --> B["addmm: ||c||^2 - 2 x.c in float32"]
+    B --> C["min -> index"]
+    C --> D["residual = score + ||x||^2"]
+    D --> E["k-means inertia / GPTQ column error"]
+```
+
+The expanded form keeps a large codebook affordable, but `||c||^2` and `x.c` are
+each of the order of the weight magnitude while their difference is the distance
+between two candidates. When a row sits close to a codebook entry the FFMA
+result rounds to the same value for the exact entry and for a neighbour one
+stored ULP away, so `min` resolves the tie by index instead of by distance. The
+same cancellation let the reported residual fall below zero, and the loss that
+consumed it disagreed with the index that was stored.
+
+### New flow: centred screen plus direct re-decision
+
+```mermaid
+flowchart TD
+    A["_chunked_assign(data, centroids)"] --> B{"rows * centroids * dim <= work bound"}
+    B -- yes --> C["_exact_assign: float64 (x - c)^2, tiled"]
+    C --> R["return index, direct distance"]
+    B -- no --> D["_screen_setup: shift by codebook mean"]
+    D --> E["float32 screen + AM-GM rounding bound"]
+    E --> F{"runner-up - best <= bound?"}
+    F -- no --> G["keep screened index"]
+    F -- yes --> H["_exact_assign on flagged rows only"]
+    G --> I["_direct_residual at stored index"]
+    H --> I
+    I --> R
+```
+
+* The screen subtracts the codebook mean from both operands, so
+  `||x' - c'||^2 - ||x'||^2 = ||c'||^2 - 2 x'.c'` is of the order of the
+  codebook spread rather than the weight magnitude, and the argmin is unchanged.
+* The screen accumulates in float32 (float64 for float64 callers) and computes a
+  per-row rounding bound from the operand norms. A row whose winner does not
+  clear the runner-up by that bound is re-decided from direct float64
+  differences against the whole codebook. Far-outlier entries inflate the bound,
+  so they route to the direct pass instead of hiding a close neighbour.
+* The residual always comes from a direct difference at the stored index, so it
+  cannot be negative and it agrees with the codebook entry the checkpoint
+  records.
+* Both passes tile rows and candidate ranges by `chunk_bytes`; a tall input or a
+  wide codebook cannot materialize `rows x centroids x vector_len` at once.
+* Ties resolve to the lowest codebook index in both paths.
+
+| Situation | Before | After |
+| --- | --- | --- |
+| Row equals codebook entry `c1`; `c0` differs by one FP16 ULP, `vector_len=16` | stores `0`, residual `0`, column SSE `9.5e-7` | stores `1`, residual `0`, column SSE `0` |
+| Two vectors one ULP apart, two centres, `kmeans_iters=10` | both rows to centre `0`, inertia `4.77e-7` | one row per centre, inertia `0` |
+| Exact tie at the midpoint of two entries | lowest index (unchanged) | lowest index (unchanged) |
+| Far outliers plus a one-ULP neighbour | neighbour can win | exact entry wins |
+
+The screen decides the common case without a host read. The work bound chooses
+the direct pass for the small per-column assignments of the sequential pass,
+where a single scalar read per chunk would drain the device pipeline; large
+codebook fits stay on the screen and pay one read per chunk.
+
+## Inference and checkpoint compatibility
+
+Checkpoints saved by GPT-QModel contain `FORMAT.VPTQ`. `BACKEND.AUTO`, the
+default for `GPTQModel.load`, HF/optimum loading, and the evaluation harnesses,
+selects `BACKEND.VPTQ_CUDA` on an NVIDIA host where the extension builds;
+`BACKEND.VPTQ_TORCH` is the reference implementation and the fallback.
+For matching activation and codebook dtypes, the fused CUDA kernel is used
+through four activation rows across vector lengths and outlier configurations.
+Larger batches reconstruct the dense weight once with the CUDA dequantization
+op, then use Torch/cuBLAS GEMM. Dtype mismatches use the same dequantization plus
+GEMM path. FP16, BF16, and FP32 are supported when stored in the checkpoint.
+Torch inference also runs on CPU and other Torch devices.
+
+Selection is by declared `SUPPORTS_FORMATS` rank, then the kernel's
+`validate_once` probe. `VPTQCudaLinear` declares `FORMAT.VPTQ: 110` against the
+portable kernel's `100`, so AUTO orders the native kernel first. `validate_once`
+then has the final say: it rejects ROCm (CUDA-only sources), a host without a
+CUDA device, and a host where the VPTQ JIT extension cannot build. Any of those
+leaves AUTO on `VPTQLinear`, and `BACKEND.VPTQ_TORCH` always stays explicitly
+selectable.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| AUTO rank for `FORMAT.VPTQ` | [`vptq_cuda.py:33`](https://github.com/ModelCloud/GPTQModel/blob/50a5b9fe0/gptqmodel/nn_modules/qlinear/vptq_cuda.py#L33) and [`vptq_torch.py:49`](https://github.com/ModelCloud/GPTQModel/blob/50a5b9fe0/gptqmodel/nn_modules/qlinear/vptq_torch.py#L49) both declared `100`, so the selector's stable sort kept registry order and `VPTQ_TORCH` won. | `VPTQCudaLinear` declares `110`; the tie is gone and the native kernel is tried first. |
+| Availability check | `validate_once` only rejected ROCm and a missing CUDA device, so a raised rank would have selected a kernel whose JIT extension never built | `validate_once` also probes `vptq_cuda_runtime_available()` and returns that build error, so AUTO falls back to `VPTQLinear`. |
+| Benchmark script bias | `scripts/benchmark_vptq_cuda.py` passed the stored FP32 `module.bias` straight to the native op, which `RuntimeError`s on the dtype mismatch | The script narrows an exactly representable bias the way `VPTQCudaLinear.forward` does. |
+
+```mermaid
+flowchart TD
+    A["GPTQModel.load(backend=BACKEND.AUTO or unset)"] --> B["select_quant_linear()<br/>METHOD.VPTQ / FORMAT.VPTQ"]
+    B --> C["Rank AUTO candidates by SUPPORTS_FORMATS<br/>VPTQCudaLinear 110, VPTQLinear 100"]
+    C --> D["VPTQCudaLinear.cached_validate_once()"]
+    D --> E{"IS_ROCM?"}
+    E -->|Yes| T["VPTQLinear<br/>portable Torch kernel"]
+    E -->|No| F{"torch.cuda.is_available()?"}
+    F -->|No| T
+    F -->|Yes| G{"vptq_cuda_runtime_available()<br/>JIT extension loaded?"}
+    G -->|No| T
+    G -->|Yes| H["VPTQCudaLinear<br/>fused native kernel"]
+    T --> I["Forward on CPU / HIP / no toolchain"]
+    H --> J["Fused GEMV up to 4 rows,<br/>native dequantize + GEMM above"]
+    classDef fallback fill:#ffe0e0,stroke:#b91c1c,color:#111;
+    class T fallback;
+```
+
+To compare `VPTQ_CUDA` directly with `VPTQ_TORCH` on a CUDA host, run
+`python scripts/benchmark_vptq_cuda.py /path/to/checkpoint --dtype float16`.
+Both forwards use the same module state and activation tensor. It compares
+dispatch, direct fused GEMV, dequantization plus GEMM, and `VPTQ_TORCH`. The
+benchmark reports synchronized GPU-event time and full wall-clock latency for
+each route, with median, minimum, and p90 by layer and activation row count.
+Use `--synthetic` to compare deterministic packed layers without loading a
+checkpoint, for example:
+
+```bash
+python scripts/benchmark_vptq_cuda.py \
+  --synthetic \
+  --shapes 2048x2048,4096x4096 \
+  --batch-sizes 1,8,32,128 \
+  --dtype bfloat16 \
+  --output ./vptq-backend-bf16.json
+```
+
+Synthetic codebooks are seeded and scaled to keep activation outputs near unit
+variance. The Torch path calls the portable `VPTQLinear.forward` implementation,
+including Torch index unpacking, codebook lookup, and `F.linear`; the CUDA path
+calls the native module forward. Run both FP16 and BF16 when comparing the
+target GPU.
+
+### Bias epilogue precision
+
+Both backends store one bias per output feature. The buffer is FP32 so an FP32
+checkpoint bias keeps its range; through `VPTQLinear.forward`,
+`VPTQCudaLinear.forward`, and the shared `linear_fp32_reduce` helper, a bias
+wider than the activation is added after a wide reduction and the result is
+rounded once to the activation dtype. A narrower bias is widened losslessly
+inside the epilogue. The native fused kernel only accepts a bias whose dtype
+matches its low-precision output, so it is skipped when the stored bias has a
+value that FP16/BF16 cannot represent. An FP32 buffer whose values are all
+representable is narrowed losslessly for the kernel: it adds the bias after its
+own FP32 (FP64 for BF16) accumulation, so only the storage dtype changes. See
+[low-precision bias epilogues](low-precision-bias-epilogue.md) for the full
+flow, including FP4 and FP8.
+
+VPTQ checkpoints are not understood by Transformers, vLLM, or SGLang, and the
+checkpoint/resume feature is not available for VPTQ quantizations.
+
+## Short PR benchmark
+
+For a compact method comparison, run `scripts/benchmark_vptq.py` with one model
+and a fresh output directory. The default matrix is `dense`, VPTQ 2/4/8-bit,
+and GPTQ 2/4/8-bit. It reports WikiText-2 perplexity using 128 calibration
+rows of 512 tokens each and an 8192-token evaluation window; ARC and throughput are
+optional because they materially increase the runtime.
+
+```bash
+python scripts/benchmark_vptq.py \
+  --model Qwen/Qwen3-0.6B \
+  --output-root ./benchmark-vptq
+```
+
+Repeat the command with `Qwen/Qwen3-8B` for the larger reference model.
+
+Use `--with-arc` or `--with-speed` only when those additional measurements are
+needed. To use multiple GPUs, launch one configuration per visible device with
+`--configs vptq2`, `--configs vptq4`, and so on, then collect each
+`results.json` into the PR table. Do not commit generated checkpoints or result
+files.

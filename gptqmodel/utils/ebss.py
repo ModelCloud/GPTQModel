@@ -1,0 +1,846 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+# Contact: qubitium@modelcloud.ai, x.com/qubitium
+
+"""Expert-Balanced Self-Sampling (EBSS) for MoE calibration.
+
+Clean-room implementation of Algorithm 1 in:
+
+    Zhixuan Chen, Xing Hu, Dawei Yang, Zukang Xu, Xu Chen, Zhihang Yuan,
+    Sifan Zhou, and Jiangyong Yu.  "MoEQuant: Enhancing Quantization for
+    Mixture-of-Experts Large Language Models via Expert-Balanced Sampling and
+    Affinity Guidance."  ICML 2025, PMLR 267:8245-8260.
+    https://arxiv.org/abs/2505.03804
+
+The public MoEQuant implementation uses a greedy corpus filter for its
+calibration set; this module follows the paper's beam search instead.  It
+keeps the retained branches in one batched KV cache and advances them with
+one batched single-token forward per step.  Cache types that cannot reorder
+their batch axis keep the per-branch fallback.
+
+The generated token IDs are fed directly to ``CalibrationConfig`` as
+``List[List[int]]``.  Decoding and re-tokenizing would change the model's own
+distribution and is deliberately avoided.
+"""
+
+from __future__ import annotations
+
+import copy
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import torch
+from torch import nn
+
+from ..quantization.config import EBSSConfig
+from .logger import setup_logger
+from .model import (
+    MOE_TOPK_FIELD_NAMES,
+    _get_local_expert_count,
+    find_moe_routing_modules,
+)
+from .p2p import safe_module_to, safe_move_to
+
+
+log = setup_logger()
+
+_INTEGER_DTYPES = (torch.int8, torch.int16, torch.int32, torch.int64, torch.uint8)
+
+
+def _router_top_k(router: nn.Module, indices: Optional[torch.Tensor]) -> int:
+    for field_name in MOE_TOPK_FIELD_NAMES:
+        value = getattr(router, field_name, None)
+        if isinstance(value, int) and value > 0:
+            return value
+    if indices is not None and indices.ndim >= 1 and indices.shape[-1] > 0:
+        return int(indices.shape[-1])
+    raise ValueError(
+        f"EBSS: router `{type(router).__name__}` exposes neither a positive top-k "
+        "field nor integer routing indices."
+    )
+
+
+def _router_num_experts(router: nn.Module, indices: Optional[torch.Tensor]) -> int:
+    value = _get_local_expert_count(router)
+    if value is not None:
+        return value
+    if indices is not None and indices.numel() > 0:
+        return int(indices.max().item()) + 1
+    raise ValueError(
+        f"EBSS: router `{type(router).__name__}` exposes no expert count; "
+        "cannot compute the expert-balance term."
+    )
+
+
+def _extract_router_indices(output: Any, router: nn.Module) -> torch.Tensor:
+    """Return the router's hard top-k assignments from any supported shape.
+
+    Ports on the Transformers 5.23 ABI return either ``(logits, scores,
+    indices)`` or a plain logits tensor.  Integer tensors in a tuple are the
+    authoritative assignments; a logits-only router is resolved with its own
+    ``top_k``.  Anything else fails closed instead of guessing.
+    """
+
+    indices: Optional[torch.Tensor] = None
+    logits: Optional[torch.Tensor] = None
+
+    if isinstance(output, dict):
+        for key in ("indices", "top_k_index", "selected_experts"):
+            value = output.get(key)
+            if torch.is_tensor(value) and value.dtype in _INTEGER_DTYPES:
+                indices = value
+                break
+        for key in ("logits", "router_logits"):
+            value = output.get(key)
+            if torch.is_tensor(value) and value.is_floating_point():
+                logits = value
+                break
+    elif isinstance(output, (tuple, list)):
+        for value in output:
+            if torch.is_tensor(value) and value.dtype in _INTEGER_DTYPES:
+                indices = value
+            elif torch.is_tensor(value) and value.is_floating_point() and logits is None:
+                logits = value
+    elif torch.is_tensor(output):
+        if output.dtype in _INTEGER_DTYPES:
+            indices = output
+        elif output.is_floating_point():
+            logits = output
+
+    if indices is None and logits is not None:
+        expert_count = _get_local_expert_count(router)
+        if logits.ndim == 0 or (expert_count is not None and logits.shape[-1] != expert_count):
+            raise ValueError(f"EBSS: expected logits with an expert axis of size {expert_count}, got {logits.shape}.")
+        top_k = _router_top_k(router, None)
+        indices = torch.topk(logits, min(top_k, int(logits.shape[-1])), dim=-1).indices
+
+    if indices is None:
+        raise ValueError(
+            f"EBSS: router `{type(router).__name__}` returned no integer routing "
+            "indices and no logits; cannot compute expert usage."
+        )
+    if indices.ndim == 1:
+        return indices.reshape(-1, 1)
+    if indices.ndim == 2:
+        return indices
+    if indices.ndim == 3 and indices.shape[-1] == 1:
+        return indices.squeeze(-1)
+    if indices.ndim == 3 and indices.shape[1] == 1:
+        return indices.squeeze(1)
+    raise ValueError(
+        "EBSS: unsupported router-index shape "
+        f"{tuple(indices.shape)}; expected [tokens], [tokens, top_k], or a "
+        "singleton trailing/leading expert axis."
+    )
+
+
+class _RoutingObserver:
+    """Collect one forward pass's hard expert assignments, keyed by layer."""
+
+    def __init__(self, model: nn.Module):
+        self.model = model
+        self._handles: List[Any] = []
+        self._current: Dict[str, torch.Tensor] = {}
+        self._num_experts: Dict[str, int] = {}
+
+    def __enter__(self) -> "_RoutingObserver":
+        candidates = set(find_moe_routing_modules(self.model))
+        routers = {name: module for name, module in self.model.named_modules() if name and module in candidates}
+        # LM heads and MoE blocks can mirror their gates' top-k metadata.
+        # Their outputs are vocabulary logits or hidden states, not routes.
+        ancestors = set()
+        for name in routers:
+            parent = name.rpartition(".")[0]
+            while parent and parent not in ancestors:
+                ancestors.add(parent)
+                parent = parent.rpartition(".")[0]
+        if not routers:
+            raise ValueError(
+                "EBSS requires a MoE model with discoverable routing modules; "
+                "none were found."
+            )
+        try:
+            for name, router in routers.items():
+                if name in ancestors:
+                    continue
+                self._handles.append(router.register_forward_hook(self._make_hook(name, router)))
+        except BaseException:
+            for handle in self._handles:
+                handle.remove()
+            self._handles.clear()
+            raise
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        for handle in self._handles:
+            handle.remove()
+        self._handles.clear()
+        self._current.clear()
+        return False
+
+    def _make_hook(self, key: str, router: nn.Module):
+        def hook(_module, _inputs, output):
+            indices = _extract_router_indices(output, router)
+            num_experts = _router_num_experts(router, indices)
+            previous = self._num_experts.get(key)
+            if previous is not None and previous != num_experts:
+                raise ValueError(
+                    f"EBSS: routers in `{key}` disagree on the expert count "
+                    f"({previous} vs {num_experts}); cannot build one balance term."
+                )
+            self._num_experts[key] = num_experts
+            # Keep the batch axis so a batched beam step can attribute each
+            # routing decision to its own candidate.  ``indices`` is
+            # [tokens, top_k]; EBSS incremental forwards carry one token per
+            # batch row, so every row here is one candidate.
+            rows = indices.reshape(indices.shape[0], -1).to(torch.int64)
+            row_offsets = torch.arange(
+                rows.shape[0], dtype=torch.int64, device=rows.device
+            ).unsqueeze(1) * num_experts
+            flat = (rows + row_offsets).masked_select(
+                (rows >= 0) & (rows < num_experts)
+            )
+            counts = torch.bincount(
+                flat.to(device="cpu"),
+                minlength=rows.shape[0] * num_experts,
+            ).reshape(rows.shape[0], num_experts).to(torch.int64)
+            existing = self._current.get(key)
+            if existing is None:
+                self._current[key] = counts
+            elif existing.shape[0] != counts.shape[0]:
+                raise ValueError(
+                    f"EBSS: router `{key}` changed its batch size within one "
+                    f"forward ({existing.shape[0]} vs {counts.shape[0]})."
+                )
+            else:
+                self._current[key] = existing + counts
+
+        return hook
+
+    def begin_forward(self) -> None:
+        self._current = {}
+
+    def end_forward(self) -> Dict[str, torch.Tensor]:
+        if not self._current:
+            raise ValueError("EBSS: model forward produced no routing assignments.")
+        result = {
+            key: value.sum(dim=0).to(torch.int64)
+            for key, value in self._current.items()
+        }
+        self._current = {}
+        return result
+
+    def end_forward_split(self) -> Dict[str, torch.Tensor]:
+        """Return per-batch-row routing counts from the last forward."""
+
+        if not self._current:
+            raise ValueError("EBSS: model forward produced no routing assignments.")
+        result = {key: value.clone() for key, value in self._current.items()}
+        self._current = {}
+        return result
+
+    @property
+    def num_experts(self) -> Dict[str, int]:
+        return dict(self._num_experts)
+
+
+@dataclass
+class _Candidate:
+    tokens: List[int]
+    log_prob_sum: float
+    usage: Dict[str, torch.Tensor]
+    cache: Any
+    logits: torch.Tensor
+
+
+def _merge_usage(
+    base: Dict[str, torch.Tensor],
+    extra: Dict[str, torch.Tensor],
+    num_experts: Dict[str, int],
+) -> Dict[str, torch.Tensor]:
+    merged = {key: value.clone() for key, value in base.items()}
+    for key, counts in extra.items():
+        existing = merged.get(key)
+        if existing is None:
+            merged[key] = counts.clone()
+        else:
+            merged[key] = existing + counts
+    for key in num_experts:
+        merged.setdefault(key, torch.zeros(num_experts[key], dtype=torch.int64))
+    return merged
+
+
+def _expert_balance(usage: Dict[str, torch.Tensor], num_experts: Dict[str, int]) -> float:
+    """Return the paper's layer-averaged expert-balance term (Eq. 3-4)."""
+
+    sigmas: List[float] = []
+    for key, counts in usage.items():
+        expert_count = int(num_experts.get(key, 0))
+        total = int(counts.sum().item())
+        if expert_count <= 1 or total <= 0:
+            sigmas.append(0.0)
+            continue
+        frequencies = counts.to(dtype=torch.float64) / float(total)
+        sigmas.append(float(frequencies.std(correction=1).item()))
+    if not sigmas:
+        return 0.0
+    return sum(sigmas) / float(len(sigmas))
+
+
+def _input_device(model: nn.Module) -> torch.device:
+    embeddings = model.get_input_embeddings() if hasattr(model, "get_input_embeddings") else None
+    if embeddings is not None:
+        for parameter in embeddings.parameters():
+            if not parameter.is_meta:
+                return parameter.device
+    for parameter in model.parameters():
+        if not parameter.is_meta:
+            return parameter.device
+    raise ValueError("EBSS requires materialized model weights; the model is still on meta.")
+
+
+def _model_tensor_bytes(model: nn.Module) -> int:
+    """Bytes held by the model's distinct parameters and buffers."""
+
+    seen = set()
+    total = 0
+    for tensor in list(model.parameters()) + list(model.buffers()):
+        if id(tensor) in seen or tensor.is_meta:
+            continue
+        seen.add(id(tensor))
+        total += tensor.numel() * tensor.element_size()
+    return total
+
+
+def _model_fits_on_device(model: nn.Module, device: torch.device) -> bool:
+    """Whether a full-model staging copy has room beside the EBSS workspace.
+
+    A CUDA device is the only runtime here that reports free memory cheaply.
+    Other runtimes keep the previous best-effort attempt and fall back if the
+    allocation raises.
+    """
+
+    if device.type != "cuda":
+        return True
+
+    from .resource_budget import device_memory_bytes
+
+    free_bytes, _ = device_memory_bytes(device.index)
+    if free_bytes is None:
+        return True
+
+    weights = _model_tensor_bytes(model)
+    # The search holds a KV cache with up to ``width`` rows and a batch of
+    # one-token activations. Reserve 10% of the weights (at least 256 MiB) so a
+    # full-model move does not leave the search itself without headroom.
+    reserve = max(256 * 1024 * 1024, weights // 10)
+    return weights + reserve <= free_bytes
+
+
+def _snapshot_tensor_placements(
+    model: nn.Module,
+) -> List[Tuple[nn.Module, str, str, torch.device]]:
+    """Record every module-owned tensor's device before a staging move."""
+
+    placements: List[Tuple[nn.Module, str, str, torch.device]] = []
+    for module in model.modules():
+        for name, parameter in module.named_parameters(recurse=False):
+            placements.append((module, "_parameters", name, parameter.device))
+        for name, buffer in module.named_buffers(recurse=False):
+            placements.append((module, "_buffers", name, buffer.device))
+    return placements
+
+
+def _restore_tensor_placements(
+    placements: List[Tuple[nn.Module, str, str, torch.device]],
+) -> None:
+    """Move every recorded tensor back to its original device.
+
+    Tensors are updated through ``.data`` so their identity (and tied
+    embedding/head relationships) survives the round trip. That also covers
+    non-persistent buffers such as rotary tables.
+    """
+
+    with torch.no_grad():
+        for module, attribute, name, device in placements:
+            holder = getattr(module, attribute, None)
+            if holder is None:
+                continue
+            tensor = holder.get(name)
+            if tensor is None or tensor.is_meta or tensor.device == device:
+                continue
+            tensor.data = safe_move_to(tensor.data, device)
+
+
+def _move_module_direct_tensors(module: nn.Module, device: torch.device) -> None:
+    """Move only ``module``'s own tensors, never its children."""
+
+    with torch.no_grad():
+        for _, parameter in list(module.named_parameters(recurse=False)):
+            if parameter.is_meta or parameter.device == device:
+                continue
+            parameter.data = safe_move_to(parameter.data, device)
+        for _, buffer in list(module.named_buffers(recurse=False)):
+            if buffer.is_meta or buffer.device == device:
+                continue
+            buffer.data = safe_move_to(buffer.data, device)
+
+
+def _resolve_decoder_layers(
+    model: nn.Module,
+    layer_prefixes: Optional[Sequence[str]],
+) -> List[nn.Module]:
+    """Resolve the decoder-layer modules named by ``extract_layers_node()``."""
+
+    if isinstance(layer_prefixes, str):
+        layer_prefixes = (layer_prefixes,)
+    modules = dict(model.named_modules())
+    layers: List[nn.Module] = []
+    seen = set()
+    for prefix in layer_prefixes or ():
+        if not isinstance(prefix, str) or not prefix:
+            continue
+        container = modules.get(prefix)
+        if container is None:
+            continue
+        children = list(container.children())
+        if not children and any(True for _ in container.parameters()):
+            children = [container]
+        for child in children:
+            if id(child) in seen or not any(True for _ in child.parameters()):
+                continue
+            seen.add(id(child))
+            layers.append(child)
+    return layers
+
+
+def _is_out_of_memory(error: BaseException) -> bool:
+    oom_type = getattr(torch, "OutOfMemoryError", None)
+    if oom_type is not None and isinstance(error, oom_type):
+        return True
+    return isinstance(error, RuntimeError) and "out of memory" in str(error).lower()
+
+
+def _empty_device_cache(device: torch.device) -> None:
+    if device.type != "cuda":
+        return
+    try:
+        torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+@contextmanager
+def _layerwise_model_execution(
+    model: nn.Module,
+    device: torch.device,
+    layer_prefixes: Optional[Sequence[str]],
+):
+    """Run forwards with one decoder layer resident at a time.
+
+    Accelerate's ``CpuOffload`` hook moves a layer to the execution device for
+    its forward and the chain offloads the previous layer before loading the
+    next one. Everything outside the decoder layers (embeddings, rotary
+    buffers, final norm and head) is small enough to stay resident.
+    """
+
+    from accelerate import cpu_offload_with_hook
+
+    layers = _resolve_decoder_layers(model, layer_prefixes)
+    if not layers:
+        raise ValueError("EBSS layer-wise staging requires at least one decoder layer.")
+
+    placements = _snapshot_tensor_placements(model)
+    hooks: List[Any] = []
+    previous = None
+    try:
+        for layer in layers:
+            _, hook = cpu_offload_with_hook(
+                layer,
+                execution_device=device,
+                prev_module_hook=previous,
+            )
+            hooks.append(hook)
+            previous = hook
+
+        layer_modules = {id(module) for layer in layers for module in layer.modules()}
+        for module in model.modules():
+            if id(module) in layer_modules:
+                continue
+            _move_module_direct_tensors(module, device)
+
+        yield
+    finally:
+        for hook in reversed(hooks):
+            try:
+                hook.offload()
+            except Exception as error:
+                log.warn("MoEQuant EBSS: could not offload a staged layer: %s", error)
+        for hook in hooks:
+            try:
+                hook.remove()
+            except Exception as error:
+                log.warn("MoEQuant EBSS: could not remove a staging hook: %s", error)
+        _restore_tensor_placements(placements)
+
+
+def _generate_with_staged_device(
+    model: nn.Module,
+    config: EBSSConfig,
+    *,
+    progress: Optional[Any],
+    target_device: torch.device,
+    layer_prefixes: Optional[Sequence[str]],
+) -> List[List[int]]:
+    """Run the search on ``target_device``, restoring the model afterwards."""
+
+    placements = _snapshot_tensor_placements(model)
+
+    if _model_fits_on_device(model, target_device):
+        log.info(
+            "MoEQuant EBSS: staging the full model on %s for the search.",
+            target_device,
+        )
+        try:
+            safe_module_to(model, target_device)
+        except BaseException as error:
+            _restore_tensor_placements(placements)
+            if not _is_out_of_memory(error) or torch.device("cpu") == target_device:
+                raise
+            _empty_device_cache(target_device)
+            log.warn(
+                "MoEQuant EBSS: the full model did not fit on %s (%s); "
+                "switching to layer-wise staging.",
+                target_device,
+                error,
+            )
+        else:
+            try:
+                sentences = _sample_ebss_sequences(
+                    model,
+                    config,
+                    progress=progress,
+                    device=target_device,
+                )
+            except BaseException as error:
+                _restore_tensor_placements(placements)
+                if not _is_out_of_memory(error):
+                    raise
+                _empty_device_cache(target_device)
+                log.warn(
+                    "MoEQuant EBSS: the full-model search ran out of memory on %s; "
+                    "switching to layer-wise staging.",
+                    target_device,
+                )
+            else:
+                _restore_tensor_placements(placements)
+                return sentences
+    else:
+        log.warn(
+            "MoEQuant EBSS: model weights need %.1f MiB but %s does not have "
+            "enough free memory; using layer-wise staging.",
+            _model_tensor_bytes(model) / (1024 * 1024),
+            target_device,
+        )
+
+    if _resolve_decoder_layers(model, layer_prefixes):
+        try:
+            with _layerwise_model_execution(model, target_device, layer_prefixes):
+                return _sample_ebss_sequences(
+                    model,
+                    config,
+                    progress=progress,
+                    device=target_device,
+                )
+        except BaseException as error:
+            if not _is_out_of_memory(error):
+                raise
+            _empty_device_cache(target_device)
+            log.warn(
+                "MoEQuant EBSS: layer-wise staging also ran out of memory on %s; "
+                "falling back to the model's existing placement.",
+                target_device,
+            )
+    else:
+        log.warn(
+            "MoEQuant EBSS: no decoder layers were provided for layer-wise "
+            "staging; falling back to the model's existing placement."
+        )
+
+    return _sample_ebss_sequences(
+        model,
+        config,
+        progress=progress,
+        device=_input_device(model),
+    )
+
+
+def _vocab_size(model: nn.Module) -> int:
+    config = getattr(model, "config", None)
+    value = getattr(config, "vocab_size", None)
+    if isinstance(value, int) and value > 0:
+        return value
+    embeddings = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
+    if embeddings is not None and getattr(embeddings, "weight", None) is not None:
+        return int(embeddings.weight.shape[0])
+    raise ValueError("EBSS cannot resolve the model vocabulary size.")
+
+
+def generate_ebss_calibration(
+    model: nn.Module,
+    config: EBSSConfig,
+    *,
+    progress: Optional[Any] = None,
+    device: Optional[Any] = None,
+    layer_prefixes: Optional[Sequence[str]] = None,
+) -> List[List[int]]:
+    """Generate ``config.num_sentences`` token sequences with Algorithm 1.
+
+    The first token of each sentence is drawn uniformly from the vocabulary.
+    Its constant ``-log V`` prior cancels from every ranking, so ``R_S`` starts
+    at zero.  The balance term uses the prefix's routing statistics because the
+    next token's routing is only known after the branch is forwarded; the final
+    sentence score uses the complete sequence.
+
+    ``progress`` is an optional callable invoked as ``progress(sentence_index,
+    total)`` after each sentence.  The model is temporarily switched to eval
+    mode; each module's training mode and every routing hook are restored in ``finally``.
+
+    ``device`` requests the device the search must execute on.  When it differs
+    from the model's current input-embedding device the model is staged there
+    for the search and its previous placement is restored afterwards.  A model
+    that does not fit is run one decoder layer at a time using the layer paths
+    in ``layer_prefixes`` (normally ``BaseQModel.extract_layers_node()``).
+    """
+
+    if not isinstance(config, EBSSConfig):
+        raise TypeError("generate_ebss_calibration expects an EBSSConfig.")
+    if config.width < 1:
+        raise ValueError("EBSS width must be at least 1.")
+    max_positions = getattr(getattr(model, "config", None), "max_position_embeddings", None)
+    if (
+        isinstance(max_positions, int)
+        and max_positions > 0
+        and int(config.seq_len) > max_positions
+    ):
+        raise ValueError(
+            f"EBSS seq_len={int(config.seq_len)} exceeds the model's "
+            f"max_position_embeddings={max_positions}."
+        )
+
+    from .torch import as_torch_device
+
+    current_device = _input_device(model)
+    target_device = None if device is None else as_torch_device(device)
+    if target_device is None or target_device == current_device:
+        return _sample_ebss_sequences(
+            model,
+            config,
+            progress=progress,
+            device=current_device,
+        )
+    return _generate_with_staged_device(
+        model,
+        config,
+        progress=progress,
+        target_device=target_device,
+        layer_prefixes=layer_prefixes,
+    )
+
+
+def _cache_supports_batch_select(cache: Any) -> bool:
+    """Whether a cache can reorder and duplicate rows on its batch axis.
+
+    ``transformers.Cache`` subclasses expose ``batch_select_indices`` for beam
+    search.  Legacy tuple caches and custom cache objects do not; those keep
+    the per-candidate forward path.
+    """
+
+    return callable(getattr(cache, "batch_select_indices", None))
+
+
+def _sample_ebss_sequences(
+    model: nn.Module,
+    config: EBSSConfig,
+    *,
+    progress: Optional[Any],
+    device: torch.device,
+) -> List[List[int]]:
+    vocab_size = _vocab_size(model)
+    training_modes = [(module, module.training) for module in model.modules()]
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(int(config.seed))
+    sentences: List[List[int]] = []
+
+    observer = _RoutingObserver(model)
+    try:
+        model.eval()
+        with observer:
+            with torch.inference_mode():
+                for sentence_index in range(config.num_sentences):
+                    first = int(torch.randint(0, vocab_size, (1,), generator=generator).item())
+                    observer.begin_forward()
+                    output = model(
+                        input_ids=torch.tensor([[first]], dtype=torch.long, device=device),
+                        use_cache=True,
+                    )
+                    cache = getattr(output, "past_key_values", None)
+                    if cache is None:
+                        raise ValueError(
+                            "EBSS requires a model forward that returns `past_key_values`; "
+                            f"{type(model).__name__} returned none."
+                        )
+                    logits = output.logits[0, -1].to(dtype=torch.float32)
+                    if logits.numel() < vocab_size:
+                        vocab_size = int(logits.numel())
+                    logits = logits[:vocab_size]
+                    usage = observer.end_forward()
+                    candidates = [
+                        _Candidate(
+                            tokens=[first],
+                            log_prob_sum=0.0,
+                            usage=_merge_usage({}, usage, observer.num_experts),
+                            cache=cache,
+                            logits=logits,
+                        )
+                    ]
+                    batched_cache = cache if _cache_supports_batch_select(cache) else None
+
+                    for step in range(1, int(config.seq_len)):
+                        width = min(int(config.width), len(candidates) * vocab_size)
+                        flat_scores: List[torch.Tensor] = []
+                        for candidate in candidates:
+                            sigma = _expert_balance(candidate.usage, observer.num_experts)
+                            log_probs = torch.log_softmax(candidate.logits, dim=-1)
+                            length = len(candidate.tokens)
+                            flat_scores.append(
+                                -(candidate.log_prob_sum + log_probs) / float(length + 1)
+                                + sigma / float(config.temperature)
+                            )
+                        scores = torch.cat(flat_scores)
+                        # Eqs. 9–10 minimize the joint perplexity and imbalance cost.
+                        top_indices = torch.topk(scores, width, largest=False).indices
+                        flat_indices = top_indices.tolist()
+
+                        if batched_cache is not None:
+                            # One forward for all retained beams.  Selecting the
+                            # parent rows in place is the cache equivalent of
+                            # HF beam search's reorder step and replaces the
+                            # per-child ``deepcopy``.
+                            parent_indices = [
+                                flat_index // vocab_size for flat_index in flat_indices
+                            ]
+                            tokens = [
+                                flat_index % vocab_size for flat_index in flat_indices
+                            ]
+                            batched_cache.batch_select_indices(
+                                torch.tensor(
+                                    parent_indices,
+                                    dtype=torch.long,
+                                    device=device,
+                                )
+                            )
+                            observer.begin_forward()
+                            output = model(
+                                input_ids=torch.tensor(
+                                    tokens, dtype=torch.long, device=device
+                                ).unsqueeze(1),
+                                use_cache=True,
+                                past_key_values=batched_cache,
+                            )
+                            child_cache = getattr(output, "past_key_values", None)
+                            if child_cache is None:
+                                raise ValueError(
+                                    "EBSS incremental forward returned no `past_key_values`."
+                                )
+                            child_usage = observer.end_forward_split()
+                            next_candidates = []
+                            for row, flat_index in enumerate(flat_indices):
+                                parent_index, token = divmod(flat_index, vocab_size)
+                                parent = candidates[parent_index]
+                                parent_log_probs = torch.log_softmax(
+                                    parent.logits, dim=-1
+                                )
+                                token_log_prob = float(parent_log_probs[token].item())
+                                row_usage = {
+                                    key: counts[row]
+                                    for key, counts in child_usage.items()
+                                }
+                                next_candidates.append(
+                                    _Candidate(
+                                        tokens=parent.tokens + [token],
+                                        log_prob_sum=parent.log_prob_sum
+                                        + token_log_prob,
+                                        usage=_merge_usage(
+                                            parent.usage,
+                                            row_usage,
+                                            observer.num_experts,
+                                        ),
+                                        cache=None,
+                                        logits=output.logits[row, -1]
+                                        .to(dtype=torch.float32)[:vocab_size],
+                                    )
+                                )
+                            candidates = next_candidates
+                            batched_cache = child_cache
+                            continue
+
+                        next_candidates: List[_Candidate] = []
+                        for flat_index in flat_indices:
+                            parent_index, token = divmod(flat_index, vocab_size)
+                            parent = candidates[parent_index]
+                            parent_log_probs = torch.log_softmax(parent.logits, dim=-1)
+                            token_log_prob = float(parent_log_probs[token].item())
+
+                            child_cache = copy.deepcopy(parent.cache)
+                            observer.begin_forward()
+                            output = model(
+                                input_ids=torch.tensor([[token]], dtype=torch.long, device=device),
+                                use_cache=True,
+                                past_key_values=child_cache,
+                            )
+                            child_cache = getattr(output, "past_key_values", None)
+                            if child_cache is None:
+                                raise ValueError(
+                                    "EBSS incremental forward returned no `past_key_values`."
+                                )
+                            child_usage = observer.end_forward()
+                            next_candidates.append(
+                                _Candidate(
+                                    tokens=parent.tokens + [token],
+                                    log_prob_sum=parent.log_prob_sum + token_log_prob,
+                                    usage=_merge_usage(
+                                        parent.usage, child_usage, observer.num_experts
+                                    ),
+                                    cache=child_cache,
+                                    logits=output.logits[0, -1].to(dtype=torch.float32)[:vocab_size],
+                                )
+                            )
+                        candidates = next_candidates
+
+                    def final_score(candidate: _Candidate) -> float:
+                        sigma = _expert_balance(candidate.usage, observer.num_experts)
+                        return (
+                            -candidate.log_prob_sum / float(len(candidate.tokens))
+                            + sigma / float(config.temperature)
+                        )
+
+                    best = min(candidates, key=final_score)
+                    sentences.append(list(best.tokens))
+                    if progress is not None:
+                        progress(sentence_index + 1, int(config.num_sentences))
+    finally:
+        for module, was_training in training_modes:
+            if module.training != was_training:
+                module.train(was_training)
+
+    log.info(
+        "MoEQuant EBSS: generated %d sentences of %d tokens (width=%d, temperature=%.3f, seed=%d).",
+        len(sentences),
+        int(config.seq_len),
+        int(config.width),
+        float(config.temperature),
+        int(config.seed),
+    )
+    return sentences

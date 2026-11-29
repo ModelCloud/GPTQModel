@@ -1,0 +1,390 @@
+# MLX runtime generation and conversion flow
+
+This page describes how GPT-QModel drives an MLX model through the standard
+`BaseQModel.generate()` API and how the MLX backend turns a GPTQ/AWQ checkpoint
+into MLX-LM weights and config. It records the flow introduced for issue #4076
+so the input normalization, the exact packed transfer, and the `dynamic`
+fallback stay reviewable without reading the diff.
+
+There is **no public conversion entry point**. The former
+`gptqmodel.utils.mlx.convert_gptq_to_mlx_weights()` function was removed together with
+`GPTQModel.export()`, with no shim and no compatibility alias: converting
+weights for another runtime is a step of that runtime's backend, not a public
+API. MLX support is reached through
+`GPTQModel.load(..., backend=BACKEND.MLX)`, which runs the conversion
+internally (`gptqmodel.utils.mlx._convert_gptq_to_mlx_weights`).
+
+The MLX runtime is the only part that needs Apple Silicon and Metal. Converting
+a checkpoint is pure numpy: `repack_gptq` / `repack_awq` decode the stored
+checkpoint words and repack them into MLX's affine layout. Conversion therefore
+runs on any OS; only loading the converted model for inference requires Metal.
+
+## Generation path
+
+`BaseQModel.generate()` keeps one normalization point for every external
+runtime (`models/base.py`, `_generate_with_runtime`). It maps a string or a
+list of strings to `prompts=`, a tensor to `input_ids=`, and leaves a mapping
+untouched. The MLX adapter (`utils/mlx.py`, `mlx_generate`) consumes those
+keys, converts token tensors to the token lists `mlx_lm.generate` accepts, and
+maps the HF-style options onto `mlx_lm` sampling parameters.
+
+```mermaid
+flowchart TD
+    A["BaseQModel.generate(inputs, kwargs)"] --> B{"_runtime_generate set?"}
+    B -- no --> C["Transformers model.generate"]
+    B -- yes --> D["_generate_with_runtime(runtime_generate, inputs, kwargs)"]
+    D --> E{"inputs type"}
+    E -- "str or list[str]" --> F["kwargs.prompts = inputs"]
+    E -- "mapping" --> G["merge mapping into kwargs"]
+    E -- "tensor or None" --> H["kwargs.input_ids = inputs"]
+    F --> I["mlx_generate(model, tokenizer, kwargs)"]
+    G --> I
+    H --> I
+    I --> J{"prompt / prompts / input_ids present?"}
+    J -- no --> K["ValueError: MLX requires prompts or input_ids"]
+    J -- yes --> L["_mlx_prompt_list -> list of str or token lists"]
+    L --> L2["_mlx_strip_padding<br/>attention_mask rows or pad_token_id"]
+    L2 --> M["map max_new_tokens or max_tokens"]
+    M --> N["map seed, per-call eos_token_id, stop, do_sample, sampler"]
+    N --> N2{"unsupported kwargs left?"}
+    N2 -- yes --> N3["warn with the argument names"]
+    N2 -- no --> O["mlx_lm.generate per prompt"]
+    N3 --> O
+    O --> P{"one prompt?"}
+    P -- yes --> Q["return str"]
+    P -- no --> R["return list[str]"]
+    style K fill:#f8d7da,stroke:#b02a37
+```
+
+Option mapping:
+
+| Standard `generate()` argument | MLX mapping |
+| --- | --- |
+| `prompts=` (str or list of str) | each string is passed to `mlx_lm.generate` |
+| `input_ids=` (tensor or token list) | tensor is moved to CPU and converted to a token list; a 2-D tensor is treated as a batch |
+| `attention_mask=` (tensor or nested list) | pad positions are removed from each token row before generation; a row/length mismatch raises `ValueError` |
+| `pad_token_id` | fallback when no mask is given: leading and trailing pad ids are trimmed |
+| `prompt=` (legacy adapter argument) | still accepted, unchanged |
+| `max_new_tokens` | wins over `max_tokens`; becomes `mlx_lm` `max_tokens` |
+| `max_tokens` | legacy fallback, default `256` |
+| `eos_token_id` (int or list) | added to a per-call copy of the tokenizer's EOS id set; the shared tokenizer is not mutated |
+| `stop` (str or list of str) | generation result is trimmed at the earliest stop string |
+| `seed` | `mx.random.seed(seed)` before generation |
+| `do_sample=False` / `True` | greedy (`temperature=0.0`) / `temperature=1.0` when no temperature is supplied |
+| `temperature`, `top_p`, `min_p`, `min_tokens_to_keep`, `sampler` | passed to `make_sampler` |
+| `repetition_penalty` | `make_logits_processors(repetition_penalty=...)` |
+| any other keyword | logged as unsupported instead of being dropped silently |
+
+## Conversion path
+
+`_convert_gptq_to_mlx_weights` first tries `_packed_mlx_weights`, the exact
+transfer: every supported packed source layer is decoded with the numpy repack
+and rebuilt as an MLX quantized module. Only when that transfer is unavailable
+does conversion fall back to `quantize_model`, and that fallback now receives
+`_mlx_quant_predicate`, which applies the same `dynamic` rules.
+
+```mermaid
+flowchart TD
+    A["_convert_gptq_to_mlx_weights(..., stock_compatible=True)"] --> C{"dynamic override valid?"}
+    R["GPTQModel.load(backend='mlx')"] --> C
+    C -- "bits unsupported" --> D["ValueError"]
+    C -- ok --> E["_packed_mlx_weights(model, config, lm_head_name)"]
+    E --> F{"custom-runtime layer?<br/>group 16, paro, qqq, gguf, bnb, exl3, macaq, nf12"}
+    F -- "yes, stock_compatible=True" --> G["return None"]
+    F -- "no" --> H["repack exact words into direct<br/>weight / scales / biases names"]
+    F -- "yes, runtime load" --> I["custom MLX runtime class"]
+    G --> J["quantize_model(..., quant_predicate=_mlx_quant_predicate)"]
+    J --> K{"format requantizable?"}
+    K -- no --> L["ValueError naming the format"]
+    K -- yes --> M["stock MLX-LM checkpoint"]
+    H --> N{"stock_compatible?"}
+    N -- yes --> M
+    N -- no --> I
+    I --> O["custom-runtime checkpoint<br/>_gptqmodel_*_runtime flag"]
+    style G fill:#fff3cd,stroke:#997404
+    style L fill:#f8d7da,stroke:#b02a37
+    style M fill:#d9f2d9,stroke:#2e7d32
+```
+
+`_mlx_quant_predicate` uses `dynamic_get(dynamic, path)`, so the same
+first-match and `-:` exclusion semantics as quantization apply to the
+requantization fallback. A `+:` override without a `bits` key keeps the base
+bit width.
+
+### Stock-compatible conversion (#4091 item 10)
+
+Before this fix, the conversion path called `_convert_gptq_to_mlx_weights` with the
+same packed transfer as the runtime loader. On Linux, #4083 made that transfer
+available, so every GPTQ/AWQ `TorchLinear` was wrapped in `MlxGPTQLinear` /
+`MlxAWQLinear` and written with `*.linear.*` key names plus a
+`_gptqmodel_custom_mlx_runtime` flag. Stock `mlx_lm.load` builds
+`nn.QuantizedLinear` and rejected those names:
+
+```
+ValueError: Received 576 parameters not in model:
+model.layers.0.mlp.down_proj.linear.biases ...
+```
+
+`_convert_gptq_to_mlx_weights(..., stock_compatible=True)` keeps the conversion
+on the stock layout. The exact packed transfer still runs for layers that map
+onto a stock `nn.QuantizedLinear` (direct `weight` / `scales` / `biases`
+names), and layers that need the custom runtime (group 16, Paro, QQQ,
+GGUF, bitsandbytes, EXL3) go through the stock `quantize_model` fallback.
+Formats with no requantization path fail with the existing `ValueError` naming
+the format instead of writing an unreadable layout. The in-process
+`GPTQModel.load(backend="mlx")` path keeps `stock_compatible=False`, so its
+custom kernels are unchanged.
+
+| Situation | Before #4091 | After #4091 |
+| --- | --- | --- |
+| Linux conversion of a GPTQ/AWQ checkpoint | `*.linear.*` keys + custom-runtime flag; stock `mlx_lm.load` rejects | direct keys; stock `nn.QuantizedLinear`; `mlx_lm.load` succeeds |
+| Export of a group-16 / Paro / QQQ / GGUF / bitsandbytes / EXL3 / MACaQ / NF12 checkpoint | custom-runtime layout | requantization when supported, otherwise `ValueError` naming the format |
+| Runtime `GPTQModel.load(backend="mlx")` | exact packed transfer + custom runtime | unchanged |
+
+### Before/after mechanism
+
+| Mechanism | Before #4076 | After #4076 |
+| --- | --- | --- |
+| Runtime prompt key | `utils/mlx.py` `mlx_generate` popped only `prompt`; `BaseQModel._generate_with_runtime` sends `prompts`/`input_ids` | adapter accepts `prompt`, `prompts`, `input_ids`; tensor inputs become token lists |
+| Token budget | `max_tokens = kwargs.pop("max_tokens", 256)` ignored `max_new_tokens` | `max_new_tokens` maps to `max_tokens`; legacy `max_tokens` still works |
+| Sampling options | `eos_token_id`, `stop`, `seed`, `do_sample` were dropped | mapped to EOS ids, stop trimming, `mx.random.seed`, greedy/temperature sampler |
+| Exact transfer platform gate | `_MlxLinearContract.source_compatible` called `validate`, which ran `validate_once` (Darwin + arm64 + Metal) | `_validate_source` skips the runtime platform gate; `pack_source` is pure numpy |
+| `dynamic` in requantization | `quantize_model(...)` had no `quant_predicate`, so exclusions were quantized and overrides lost | `_mlx_quant_predicate` returns `False` for `-:` and `{bits, group_size}` for `+:` |
+| Override without `bits` | `utils/mlx.py` read `config["bits"]` and raised `KeyError` | `config.get("bits", gptq_config["bits"])`; the stray debug print is gone |
+
+### Failure and ambiguity contract
+
+| Situation | Behavior |
+| --- | --- |
+| No prompt, `prompts`, or `input_ids` | `ValueError("MLX requires prompts or input_ids to be provided")` |
+| Empty prompt list | `ValueError("MLX requires a non-empty prompt")` |
+| Unsupported `dynamic` bit width | `ValueError` before any model work |
+| Packed source layer layout mismatch | `_packed_mlx_weights` returns `None`; conversion falls back to requantization with the predicate |
+| Packed layer names do not match the MLX model | warning, then float conversion fallback (`_packed_mlx_weights` returns `None`) |
+| Unsupported format with no transferable packed state | `ValueError` naming the format |
+| MLX runtime on non-Apple hardware | kernel selection still rejects it through `validate_once`; only conversion is platform-free |
+| `attention_mask` row or length mismatch | `ValueError` before generation |
+| `attention_mask` with string prompts | warning; the mask is ignored because there are no token positions |
+| `eos_token_id` on one call | applied to a per-call tokenizer copy; the shared tokenizer keeps its EOS set |
+| Export layer needs the custom runtime | stock requantization when the format supports it, otherwise `ValueError` naming the format |
+
+## Measured conversion result
+
+Qwen2.5-0.5B-Instruct RTN 4-bit group 128 with
+`dynamic={"-:.*mlp\\.down_proj": {}, "+:.*self_attn\\.o_proj": {"bits": 8, "group_size": 32}}`,
+converted on Linux with `mlx-cpu 0.32.4` + `mlx-lm 0.32.2`:
+
+| Layer | Before | After |
+| --- | --- | --- |
+| converted `quantization` | `{group_size: 128, bits: 4, mode: affine}` (no per-layer entries) | adds `model.layers.0.self_attn.o_proj: {bits: 8, group_size: 32, mode: affine}` |
+| `layers.0.self_attn.o_proj` rel err vs fp16 | 0.1104 | 0.0051 |
+| `layers.0.mlp.down_proj` | quantized 4-bit g128, rel err 0.1089 | fp16, rel err 0.0000 |
+
+The after column is an exact packed transfer: the converted affine words are the
+source layer's own codes, with the source scales cast to float16 as MLX
+requires.
+
+## MACaQ and NF12 Metal kernels
+
+Two additional formats transfer their packed checkpoint state unchanged and run
+on dedicated Metal kernels.
+
+MACaQ's MXFP4 storage is already OCP MXFP4: one E2M1 nibble per value with the
+low nibble holding the even column, plus one E8M0 scale byte per 32 values. That
+is byte-identical to MLX's `mxfp4` quantization mode, so the transfer is a
+`uint8 -> uint32` reinterpretation with no repack and no requantization. The
+module keeps MACaQ's 32-wide block Hadamard matrix and diagonal pre-scale and
+applies them to the activations, then calls MLX's MXFP4 matmul. `w4a16` uses
+`quantized_matmul`; `w4a4` uses the fused `qqmm` through 16 rows and an explicit
+quantize/dequantize pair above it, because MLX's fused activation quantization
+stops winning on wide token blocks (measured on this host: equal at 16 rows,
+5x slower at 512). MLX chooses its own E8M0 exponent and tie handling for that
+activation rounding, so W4A4 output tracks the Torch MACaQ kernel within the
+4-bit activation grid rather than bit-for-bit; W4A16 is unaffected.
+
+### NF12 linear dispatch
+
+`MlxNF12Linear` runs packed inference through `mx.fast.metal_kernel`, with
+runtime Metal compilation and no Xcode dependency. It uses the packed
+checkpoint, escapes and exponent base directly. The TensorOps kernel and
+shape thresholds come from [NF12 PR #13](https://github.com/dphnAI/nf12/pull/13).
+
+| Workload | Previous route | Current route |
+| --- | --- | --- |
+| 1–4 tokens | SIMD dot products | SIMD dot products |
+| 5–16 tokens | Register MMA | TensorOps for eligible 16-token calls, otherwise register MMA |
+| 17 or more tokens | Sliced decode and MLX matmul | TensorOps for eligible FP16 and BF16 prefill, register MMA for narrow FP32 routers, otherwise sliced decode and MLX matmul |
+
+```mermaid
+flowchart TD
+    A["MlxNF12Linear.__call__ or MlxNF12Embedding.as_linear"] --> B{"_project validates input"}
+    B -->|Invalid| E[Raise ValueError]
+    B -->|Empty| Z[Return empty output]
+    B -->|Valid| C{"_linear_route · shape, dtype and Metal capability"}
+    C -->|Eligible prefill| T["_tensor_prefill"]
+    C -->|Short calls or narrow FP32 routers| G["_fused_linear"]
+    C -->|Other larger calls| D["_decode_matmul"]
+    T --> O[Restore activation dtype and leading dimensions]
+    G --> O
+    D --> O
+```
+
+TensorOps requires macOS 27 or later and Metal's Apple10 GPU family. Each
+SIMD group decodes a BF16 tile and feeds it directly to the matrix units.
+The kernel preserves FP16 or BF16 activation storage, reduces split-K in FP32
+in a fixed order and applies bias before rounding. Narrow router projections
+with fewer than 512 outputs are eligible at 17–128 tokens and 2048–8192 inputs.
+On M5 Ultra, selected projections use 32- or 64-output TensorOps tiles and
+tune the SIMD group count and split-K to the shape. The tiles still read the
+canonical 16 × 64 packed super-atoms.
+FP32 router prefill uses register MMA to preserve the activation mantissa.
+The decode fallback uses temporary
+slices of up to 64 MiB per slice, using BF16 math for matching BF16 activations
+and bias and FP32 operands otherwise.
+
+MACaQ folds its diagonal pre-scale and 32-wide block Hadamard into one Metal
+dispatch instead of a multiply plus a batched matmul, which removes an
+intermediate activation buffer and one dispatch per layer at the token counts
+that matter for decode and small-batch prefill.
+
+### NF12 embedding layouts on MLX Metal
+
+| Weight use | Canonical embedding path | Layout selected by `from_weight` on M5 Ultra |
+| --- | --- | --- |
+| Tied token embedding and output head | One shared 16 × 64 table | One shared 16 × 64 table, with `as_linear` for the output head |
+| Untied token embedding | 16 × 64 | Row-major blocks of 64 columns, with a separate output head |
+
+Lookups read all columns of a handful of token rows, often at scattered
+vocabulary positions. A row-major block holds 64 columns of one row in 96
+contiguous bytes. The Metal gather uses those blocks to avoid loading packed
+groups shared with other rows. A vocabulary projection reads every output row
+and works on neighboring rows together. The 16 × 64 format lets a SIMD group
+load and decode those rows cooperatively for TensorOps. Keep that format for
+all linear weights, including untied output heads.
+
+Use `MlxNF12Embedding.from_weight` with a canonical
+`gptqmodel_nf12.NF12Weight` and pass `tied=True` if the model calls the embedding
+module's `as_linear` method for logits.
+
+```python
+from gptqmodel.nn_modules.qlinear.mlx_nf12 import MlxNF12Embedding
+
+# Each weight is a canonical gptqmodel_nf12.NF12Weight.
+shared = MlxNF12Embedding.from_weight(tied_weight, tied=True)
+untied = MlxNF12Embedding.from_weight(input_weight, tied=False)
+
+token_vectors = untied(token_ids)
+logits = shared.as_linear(hidden_states)
+```
+
+```mermaid
+flowchart TD
+    W[Canonical NF12Weight] --> F[MlxNF12Embedding.from_weight]
+    F --> R{"Untied on M5 Ultra?"}
+    R -->|Yes| P[rowmajor_pack_cpu]
+    P --> G[Row-major Metal gather]
+    G -->|as_linear requested| E[Raise ValueError]
+    R -->|No| C[Canonical Metal gather]
+    C -->|Shared table used for logits| L[as_linear]
+```
+
+The untied path repacks once at load time and retains a single packed table
+plus the split escape records, including any extra records for metadata that
+collides with the escape marker. Other Metal devices use canonical storage.
+Both gather variants return BF16 and give a `+0.0` row for an out-of-range ID.
+They use a custom Metal gather kernel. TensorOps is used in eligible
+projections. The row-major layout is runtime storage. Keep canonical tensors
+for checkpoint interchange. Dense embeddings keep their original loading path.
+
+On an M5 Ultra, five synthetic NF12 tables with widths of 2,048 to 8,192
+columns were **1.50×** faster at 2,048 random IDs on geometric mean, with a
+range of **1.43–1.70×** versus the canonical gather on `main`. At one or 32
+IDs, geometric mean latency was within 2%. For a 128,256 × 4,096 table,
+the one-time CPU repack and MLX transfer took about 0.71 seconds.
+
+### Measured Metal result
+
+One 4096x4096 BF16 layer on an M5 Ultra (36-core CPU, 256 GiB unified memory),
+median of 20 timed repetitions after three warmups, against the portable Torch
+MPS path for the same packed checkpoint:
+
+| Format | Rows | Torch MPS | MLX Metal | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| MACaQ W4A16 | 1 | 4.46 ms | 0.26 ms | 17x |
+| MACaQ W4A16 | 512 | 3.67 ms | 0.46 ms | 8x |
+| MACaQ W4A4 | 1 | 4.46 ms | 0.24 ms | 19x |
+| MACaQ W4A4 | 512 | 5.45 ms | 0.47 ms | 12x |
+| NF12 | 1 | 5.10 ms | 0.26 ms | 20x |
+| NF12 | 512 | 5.17 ms | 0.50 ms | 10x |
+
+The NF12 prefill number is dominated by the decode pass: at this layer size a
+32 MB elementwise pass already takes 0.27 ms on this GPU, so the fused
+single-row kernel and the decode both sit at the small-workload floor rather
+than at the 650 GB/s the device reaches on 512 MB working sets.
+
+### Small-token result (4, 8 and 16 rows)
+
+One 4096 -> 14336 BF16 projection on the same M5 Ultra, best of five
+50-repetition trials, against the previous dispatch for the same packed
+checkpoint:
+
+| Format | Rows | Before | After | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| NF12 | 4 | 0.45 ms | 0.29 ms | 1.5x |
+| NF12 | 8 | 0.49 ms | 0.30 ms | 1.6x |
+| NF12 | 16 | 0.39 ms | 0.31 ms | 1.2x |
+| MACaQ W4A4 | 8 | 0.11 ms | 0.09 ms | 1.1x |
+| MACaQ W4A16 | 8 | 0.10 ms | 0.09 ms | 1.1x |
+
+The NF12 gain is a traffic reduction, not a tuning artifact: the previous path
+moved 88 MB of packed weights plus a 117 MB dense BF16 write and a 117 MB read
+per layer, while the packed paths move only the 88 MB of packed weights. That
+ratio is why a packed path is the default through 16 tokens: on a
+bandwidth-limited M1-class GPU the same layer is bandwidth-bound, so the path
+that avoids the dense round trip wins by the full traffic ratio rather than the
+1.2-1.6x an M5 Ultra shows at its much higher bandwidth. The later
+decode-plus-dot kernel replaced the fused tile for 1..15 rows on this host,
+because it keeps the same traffic without paying a barrier per super-atom; the
+tile now covers exactly 16 rows on wide outputs. Above 16 tokens the padded MMA
+tile re-reads the packed stream per token block and the dense matmul becomes
+compute-bound, so the decode-plus-matmul path takes over.
+
+## Not in scope
+
+The custom MLX runtime classes (`MlxGPTQLinear`, `MlxGroup16Linear`,
+`MlxParoLinear`, `MlxQQQLinear`, `MlxGGUFLinear`) are still
+used by the in-process `GPTQModel.load(backend="mlx")` path, as are
+`MacaqMlxQuantLinear` and `NF12MlxQuantLinear`. Conversion for a stock
+`mlx_lm` checkpoint no longer depends on them: the backend's
+`stock_compatible=True` conversion (`_convert_gptq_to_mlx_weights`) emits the stock
+`mlx_lm` layout described above. Checkpoints written by earlier versions with
+`*.linear.*` keys and the `_gptqmodel_custom_mlx_runtime` flag still require
+the GPT-QModel MLX loader.
+
+FP8 is not part of the MLX runtime: the invented Metal FP8 kernels and their
+loader were removed. `_build_mlx_model_from_checkpoint` rejects `FORMAT.FP8`
+before conversion, so production MXFP8/NVFP8 checkpoints load through the
+Torch backend.
+
+## RoPE configuration (transformers 5)
+
+transformers 5 stores the rotary setup as `rope_parameters` and omits the
+top-level `rope_theta` / `rope_scaling` pair. Most `mlx_lm` architectures only
+read the flat pair, so a config forwarded unchanged makes the converted or
+in-process MLX model run with `rope_theta=10000` and no scaling, silently
+changing its positional encoding.
+
+`gptqmodel/utils/mlx_rope.py` translates the fields before the MLX model is
+built and before the converted `config.json` is written:
+
+| Source (`rope_parameters`) | Emitted |
+| --- | --- |
+| `rope_theta` | top-level `rope_theta` |
+| `rope_type` other than `default`, plus `factor`, `high_freq_factor`, `low_freq_factor`, `original_max_position_embeddings`, `partial_rotary_factor` | top-level `rope_scaling` |
+| `rope_type: default` | no `rope_scaling` |
+| per-layer-type dicts (`full_attention` / `sliding_attention`) | collapsed when every type agrees; `ValueError` otherwise |
+| `rope_parameters` itself | kept, for architectures such as `qwen3` that read it |
+
+A `rope_parameters` mapping without `rope_theta` logs a warning instead of
+silently accepting mlx-lm's 10000 default. `qwen3` configs are left untouched
+because their `ModelArgs` read the nested form directly.

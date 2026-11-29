@@ -1,0 +1,1337 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from __future__ import annotations
+
+import platform
+import sys
+from functools import lru_cache
+from typing import Dict, Optional, Tuple
+
+import torch
+import torch.nn as nn
+import transformers
+from packaging import version
+from torch.nn.modules.conv import _ConvNd
+
+from ...models._const import DEVICE, PLATFORM
+from ...quantization import FORMAT, METHOD
+from ...quantization.config import (
+    _normalize_bitsandbytes_block_size,
+    _normalize_bitsandbytes_format,
+)
+from ...utils.backend import BACKEND
+from ...utils.cpu_features import cpu_bf16x3_matmul, has_avx512_bf16
+from ...utils.kernel import resolve_kernel_config
+from ...utils.logger import setup_logger
+from . import WeightOnlyQuantLinear
+from ._compile_support import COMPILE_LEVEL
+from ._numerics import tensor_device_context
+from .gguf import _apply_optional_smoother
+
+
+log = setup_logger()
+
+MINIMUM_BITSANDBYTES_VERSION = "0.49.0"
+BITSANDBYTES_INSTALL_HINT = (
+    "bitsandbytes is not installed or is too old. "
+    "Install a recent 0.49.x build, for example `pip install bitsandbytes>=0.49.3`."
+)
+
+_BITSANDBYTES_4BIT_STATE_BUFFER_NAMES = (
+    "weight_absmax",
+    "weight_quant_map",
+    "weight_nested_absmax",
+    "weight_nested_quant_map",
+    "weight_quant_state",
+)
+_BITSANDBYTES_8BIT_STATE_BUFFER_NAMES = ("weight_scb",)
+_MLX_4BIT_MIN_ELEMENTS = 4 * 1024 * 1024
+_MLX_INT8_MIN_ELEMENTS = 8 * 1024 * 1024
+_CPU_PACKED_SMALL_WEIGHT_ELEMENTS = 512 * 512
+_CPU_PACKED_SMALL_WEIGHT_MAX_M = 512
+_CPU_PACKED_SMALL_WEIGHT_MULTITHREAD_MAX_M = 64
+_CPU_PACKED_WIDE_WEIGHT_MAX_M = 48
+_CPU_PACKED_SINGLE_THREAD_MAX_M = 32
+_CPU_PACKED_SMALL_WEIGHT_MIN_THREADS = 4
+_CPU_PACKED_REL_TOL = 2e-3
+_CPU_INT8_DENSE_MIN_ROWS = 64
+_CPU_INT8_DENSE_MAX_ROWS = 256
+_CPU_INT8_DENSE_SQUARE = 512
+_CPU_INT8_DENSE_MAX_WEIGHT_ELEMENTS = 512 * 512
+_CPU_INT8_DENSE_TILE_FEATURES = 512
+# bitsandbytes uses a separate small-M kernel for at most 16 rows; above that
+# the 2-D INT8 GEMM goes to cuBLASLt IMMA (#4746).
+_BNB_INT8_IMMA_MAX_ROWS = 16
+# The native fused INT8 epilogue indexes its single output buffer with 32-bit
+# arithmetic; a problem holding 2**31 elements or more answers with
+# ``Error invalid argument ... ops.cu``, which terminates the interpreter
+# instead of raising (#5097). Stay below that limit.
+_INT8_NATIVE_EPILOGUE_MAX_ELEMENTS = 2**31 - 1
+# ``int8_vectorwise_quant`` indexes the flattened activation with 32-bit
+# arithmetic as well. At 2**31 input elements and above its CUDA kernel faults
+# with ``cudaErrorIllegalAddress``; the error is sticky and takes the CUDA
+# context down with it (#5205). The quantizer is row-local, so above this limit
+# it is run over bounded row chunks instead of one launch.
+_INT8_NATIVE_QUANT_MAX_ELEMENTS = 2**31 - 1
+# Elements per FP32 epilogue chunk: bounds the transient scratch at roughly two
+# 2**25-element tiles (the FP32 chunk and its INT32 exponent) regardless of the
+# output width.
+_INT8_EPILOGUE_CHUNK_ELEMENTS = 1 << 25
+
+
+def _is_bitsandbytes_available() -> bool:
+    try:
+        import bitsandbytes as bnb
+        return version.parse(bnb.__version__) >= version.parse(MINIMUM_BITSANDBYTES_VERSION)
+    except Exception as exc:  # pragma: no cover - optional dependency
+        # A missing package, a shared-library failure, or an unparsable
+        # ``__version__`` all mean "this backend is unusable", never a crash.
+        # ``validate_once`` promises a ``(bool, exception)`` tuple, so the probe
+        # must not raise either.
+        log.debug("bitsandbytes is unavailable: %s", exc)
+        return False
+
+
+@lru_cache(maxsize=1)
+def _probe_bitsandbytes_available() -> bool:
+    """Probe bitsandbytes once, on first real use.
+
+    Importing bitsandbytes is expensive and must not happen while the kernel
+    registry is merely being discovered. The probe is cached so repeated
+    ``validate_once`` calls stay cheap.
+    """
+
+    return _is_bitsandbytes_available()
+
+
+_probe_cache_clear = _probe_bitsandbytes_available.cache_clear
+
+
+def bitsandbytes_available() -> bool:
+    """Return whether a supported bitsandbytes is usable.
+
+    The legacy ``BITSANDBYTES_AVAILABLE`` name is materialized from the probe on first
+    attribute access, so this accessor reads the same attribute when present
+    and otherwise probes.
+    """
+
+    namespace = sys.modules[__name__].__dict__
+    if "BITSANDBYTES_AVAILABLE" in namespace:
+        return bool(namespace["BITSANDBYTES_AVAILABLE"])
+    return _probe_bitsandbytes_available()
+
+
+def _clear_availability_state() -> None:
+    """Drop the materialized value, the probe result and validation caches.
+
+    This is the escape hatch for tests and for long-lived processes where the
+    environment changes after the first probe (a package installed later, a
+    toolchain that becomes available). It also removes a value restored by
+    ``monkeypatch.undo()``, which is indistinguishable from an explicit
+    override once materialized.
+
+    The kernel's ``cached_validate_once()`` result is invalidated as well, or a
+    kernel that failed before the backend appeared stays unselectable until the
+    process ends.
+    """
+
+    global _VALIDATED_BITSANDBYTES
+
+    sys.modules[__name__].__dict__.pop("BITSANDBYTES_AVAILABLE", None)
+    # The validated module is cached on the forward path; drop it with the
+    # version probe so a later install/upgrade is re-validated.
+    _VALIDATED_BITSANDBYTES = None
+    _probe_cache_clear()
+    cls = globals().get("BitsAndBytesLinear")
+    if cls is not None:
+        cls.cached_validate_once.cache_clear()
+    # ``validate_quant_linear()`` keeps its own bounded cache of
+    # ``(bool, error)`` results. Clearing only the kernel-level cache leaves a
+    # stale "unavailable" answer there, and that cache short-circuits before
+    # ``validate()`` is ever called again. Import lazily: ``importer`` imports
+    # the kernel package, so a module-level import here would be circular.
+    from ...utils.importer import clear_validation_cache
+
+    clear_validation_cache()
+
+
+# ``cache_clear`` is the documented knob; keep it on the probe, extended with
+# the materialized attribute so clearing really re-arms everything.
+_probe_bitsandbytes_available.cache_clear = _clear_availability_state
+
+
+def __getattr__(name: str):
+    if name == "BITSANDBYTES_AVAILABLE":
+        # Materialize the probe as a normal module attribute. A plain attribute
+        # keeps ``del`` and ``monkeypatch`` semantics working: pytest reads the
+        # old value from ``__dict__`` and restores it on ``undo()``, so two
+        # consecutive patch contexts behave like they did before the lazy
+        # change.
+        value = _probe_bitsandbytes_available()
+        sys.modules[__name__].__dict__[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    # ``__getattr__`` names are invisible to ``dir()``/star-import unless
+    # advertised. Keep the pre-lazy surface.
+    return sorted(set(globals()) | {"BITSANDBYTES_AVAILABLE"})
+
+
+_VALIDATED_BITSANDBYTES = None
+
+
+def import_bitsandbytes():
+    """Import bitsandbytes and validate its version once per process."""
+
+    global _VALIDATED_BITSANDBYTES
+
+    cached = _VALIDATED_BITSANDBYTES
+    if cached is not None:
+        return cached
+
+    import bitsandbytes as bnb
+
+    # ``getattr`` + ``try`` keep a build with a missing or unparsable
+    # ``__version__`` on the documented ``ImportError`` path instead of letting
+    # ``AttributeError`` escape the kernel constructor.
+    try:
+        parsed_version = version.parse(getattr(bnb, "__version__", ""))
+    except Exception as exc:
+        raise ImportError(BITSANDBYTES_INSTALL_HINT) from exc
+    if parsed_version < version.parse(MINIMUM_BITSANDBYTES_VERSION):
+        raise ImportError(BITSANDBYTES_INSTALL_HINT)
+
+    _VALIDATED_BITSANDBYTES = bnb
+    return bnb
+
+
+@lru_cache(maxsize=1)
+def _cpu_packed_kernels():
+    try:
+        from bitsandbytes.functional import (
+            _convert_weight_packed_for_cpu,
+            _convert_weight_packed_for_cpu_inverse,
+            has_avx512bf16,
+        )
+    except Exception as exc:  # pragma: no cover - optional dependency
+        log.debug("bitsandbytes CPU packed kernels unavailable: %s", exc)
+        return None
+
+    try:
+        if not has_avx512bf16():
+            return None
+    except Exception as exc:  # pragma: no cover - optional dependency
+        log.debug("bitsandbytes AVX512-BF16 probe failed: %s", exc)
+        return None
+
+    return _convert_weight_packed_for_cpu, _convert_weight_packed_for_cpu_inverse
+
+
+@lru_cache(maxsize=1)
+def _mlx_quantization_available() -> bool:
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        return False
+    try:
+        import mlx.core  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+@lru_cache(maxsize=1)
+def _triton_backend():
+    """Load the RDNA Triton 4-bit kernels lazily; ``None`` when unavailable."""
+
+    try:
+        from . import bitsandbytes_triton
+
+        return bitsandbytes_triton
+    except Exception as exc:  # pragma: no cover - optional acceleration
+        log.debug("bitsandbytes Triton kernels unavailable: %s", exc)
+        return None
+
+
+def _mlx_array_to_cpu_tensor(value) -> torch.Tensor:
+    return torch.from_dlpack(value).cpu().contiguous()
+
+
+def _quantize_4bit_weight_mlx_to_torch(
+    weight: torch.Tensor,
+    *,
+    bnb,
+    quant_type: str,
+    block_size: int,
+    compress_statistics: bool,
+):
+    import mlx.core as mx
+
+    from ...quantization.mlx_bitsandbytes import quantize_4bit_weight_mlx
+
+    packed, absmax = quantize_4bit_weight_mlx(
+        mx.from_dlpack(weight),
+        quant_type=quant_type,
+        block_size=block_size,
+        compress_statistics=False,
+    )
+    absmax = _mlx_array_to_cpu_tensor(absmax)
+    code = bnb.functional.get_4bit_type(quant_type, device="cpu")
+    if compress_statistics:
+        offset = absmax.mean()
+        nested_absmax, nested_state = bnb.functional.quantize_blockwise(
+            absmax - offset,
+            blocksize=256,
+        )
+        quant_state = bnb.functional.QuantState(
+            absmax=nested_absmax,
+            shape=weight.shape,
+            code=code,
+            blocksize=block_size,
+            quant_type=quant_type,
+            dtype=weight.dtype,
+            offset=offset,
+            state2=nested_state,
+        )
+    else:
+        quant_state = bnb.functional.QuantState(
+            absmax=absmax,
+            shape=weight.shape,
+            code=code,
+            blocksize=block_size,
+            quant_type=quant_type,
+            dtype=weight.dtype,
+        )
+    return _mlx_array_to_cpu_tensor(packed), quant_state
+
+
+def _quantize_int8_weight_mlx_to_torch(weight: torch.Tensor):
+    import mlx.core as mx
+
+    from ...quantization.mlx_bitsandbytes import quantize_int8_weight_mlx
+
+    packed, scales = quantize_int8_weight_mlx(mx.from_dlpack(weight))
+    return _mlx_array_to_cpu_tensor(packed), _mlx_array_to_cpu_tensor(scales)
+
+
+def _dequantize_int8_weight(
+    weight: torch.Tensor,
+    weight_scb: torch.Tensor,
+) -> torch.Tensor:
+    """Dequantize BnB INT8 weights with the same row-scale math as the native op.
+
+    Divide the code by 127 before applying the row scale. Evaluating
+    ``weight_scb / 127`` first underflows to zero for a subnormal row absmax
+    (for example ``2**-145``) and erases every finite value in that row.
+    """
+
+    return (weight.to(torch.float32) / 127.0) * weight_scb.to(torch.float32).unsqueeze(1)
+
+
+def _int8_imma_misaligned(in_features: int, out_features: int) -> bool:
+    """Return whether cuBLASLt INT8 IMMA rejects this 2-D GEMM shape.
+
+    ``int8_linear_matmul`` handles ``in_features % 4 != 0`` itself with an FP32
+    fallback. For the remaining shapes, cuBLASLt IMMA needs ``in_features``
+    divisible by 16 and ``out_features`` divisible by 4; otherwise the first
+    launch with more than 16 rows raises ``cublasLt ran into an error!``
+    (#4746). Keep this predicate exact so aligned shapes stay on the native
+    kernel.
+    """
+
+    if in_features % 4 != 0:
+        return False
+    return in_features % 16 != 0 or out_features % 4 != 0
+
+
+def _int8_vectorwise_quant_native_chunked(
+    x: torch.Tensor,
+    *,
+    in_features: int,
+) -> tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
+    """Run the native FP16 row quantizer over bounded row chunks.
+
+    ``bitsandbytes.functional.int8_vectorwise_quant`` faults with
+    ``cudaErrorIllegalAddress`` once the flattened activation holds 2**31
+    elements or more, and the sticky error kills the CUDA context (#5205).
+    Quantization is row-local, so visiting rows in chunks below that limit is
+    value-identical to a single launch while the fast native kernel is kept.
+    """
+
+    bnb = import_bitsandbytes()
+    rows = x.shape[0]
+    chunk_rows = max(1, _INT8_NATIVE_QUANT_MAX_ELEMENTS // max(in_features, 1))
+    codes = torch.empty(x.shape, dtype=torch.int8, device=x.device)
+    stats: Optional[torch.Tensor] = None
+    for start in range(0, rows, chunk_rows):
+        end = min(start + chunk_rows, rows)
+        chunk_codes, chunk_stats, chunk_outliers = bnb.functional.int8_vectorwise_quant(
+            x[start:end],
+            threshold=0.0,
+        )
+        if chunk_outliers is not None and chunk_outliers.numel() > 0:
+            return codes, chunk_stats, chunk_outliers
+        if stats is None:
+            stats = torch.empty((rows,), dtype=chunk_stats.dtype, device=chunk_stats.device)
+        codes[start:end] = chunk_codes
+        stats[start:end] = chunk_stats
+    if stats is None:  # pragma: no cover - the caller never passes an empty row set
+        stats = torch.empty((rows,), dtype=torch.float32, device=x.device)
+    return codes, stats, None
+
+
+def _int8_vectorwise_quant_fp32(
+    x: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, None]:
+    """LLM.int8() row quantizer that keeps the row scale in FP32.
+
+    ``bitsandbytes.functional.int8_vectorwise_quant`` accepts FP16 only, so a
+    BF16/FP32 activation had to be narrowed first and any magnitude above
+    65504 became inf. Compute the row absmax and codes in FP32 instead. The
+    returned statistics match the native op (the row absmax, not the divided
+    scale), so the shared dequant epilogue stays valid.
+    """
+
+    x_fp32 = x.to(torch.float32).reshape(-1, x.shape[-1])
+    row_absmax = x_fp32.abs().amax(dim=1)
+    # Normalize by the row absmax before applying the code range. Computing
+    # ``row_absmax / 127`` first underflows to zero for a subnormal row and
+    # then selects the unit denominator meant for a genuinely zero row, which
+    # erases every finite code. A zero row keeps the unit denominator so its
+    # codes stay zero.
+    safe_absmax = torch.where(row_absmax == 0, torch.ones_like(row_absmax), row_absmax)
+    codes = (x_fp32 / safe_absmax[:, None] * 127.0).round().clamp(-127, 127).to(torch.int8)
+    return codes, row_absmax, None
+
+
+def _int8_fp32_epilogue_scale(
+    mm_out: torch.Tensor,
+    x_stats: torch.Tensor,
+    weight_scb: torch.Tensor,
+) -> torch.Tensor:
+    """Scale an exact INT32 INT8 dot product by both absmaxes in FP32.
+
+    The epilogue value is ``mm_out * row_absmax * col_absmax / 127**2``, a
+    single product of finite FP32 values. Evaluating it left to right can
+    overflow an intermediate even though the product is representable: an
+    activation absmax of ``2**120`` times a weight absmax of ``2**-120``
+    overflows at ``16129 * 2**120`` before the decreasing weight absmax is
+    applied (#5694). Split both absmaxes into a mantissa in ``[0.5, 1)`` and a
+    binary exponent, multiply the integer dot by the sub-unit mantissas, and
+    restore the summed exponent with ``ldexp``. ``frexp``/``ldexp`` are exact,
+    so the power-of-two rescaling adds no rounding and saturates only where
+    the exact product itself leaves the FP32 range.
+    """
+
+    row_mant, row_exp = torch.frexp(x_stats.to(torch.float32).reshape(-1, 1))
+    col_mant, col_exp = torch.frexp(weight_scb.to(torch.float32).reshape(1, -1))
+    # The ``/ 127**2`` rides on the sub-unit mantissas so the integer dot is
+    # multiplied by values below one: no intermediate can overflow.
+    scaled = mm_out.to(torch.float32) * (row_mant / 127.0) * (col_mant / 127.0)
+    # ``ldexp`` launches on the *current* CUDA device and faults when the
+    # operands live on another one (a ``device_map`` split, or a caller that
+    # left ``cuda:0`` current while this layer sits on ``cuda:1``) (#5263).
+    with tensor_device_context(scaled):
+        return torch.ldexp(scaled, row_exp + col_exp)
+
+
+def _int8_chunked_fp32_epilogue(
+    mm_out: torch.Tensor,
+    x_stats: torch.Tensor,
+    weight_scb: torch.Tensor,
+    *,
+    bias: Optional[torch.Tensor] = None,
+    out_dtype: torch.dtype = torch.float16,
+) -> torch.Tensor:
+    """Apply the INT8 row/column scales over bounded row chunks.
+
+    This is the FP32 epilogue already used for bias and non-FP16 activations:
+    scale the exact INT32 product first, add a bias before the single output
+    rounding, and never materialize more than one chunk of FP32 scratch. The
+    chunking only decides which rows are visited together, so every element
+    keeps the value the unchunked expression produces.
+    """
+
+    rows, cols = mm_out.shape
+    chunk_rows = max(1, _INT8_EPILOGUE_CHUNK_ELEMENTS // max(cols, 1))
+
+    out = torch.empty((rows, cols), dtype=out_dtype, device=mm_out.device)
+    for start in range(0, rows, chunk_rows):
+        end = min(start + chunk_rows, rows)
+        # The same exponent-safe scaling as the unchunked FP32 epilogue, so a
+        # chunked result is bitwise identical to the single-expression form.
+        chunk = _int8_fp32_epilogue_scale(
+            mm_out[start:end],
+            x_stats[start:end],
+            weight_scb,
+        )
+        if bias is not None:
+            chunk = chunk + bias.to(torch.float32)
+        out[start:end] = chunk.to(out_dtype)
+    return out
+
+
+def _cpu_packed_max_rows(
+    *,
+    in_features: int,
+    out_features: int,
+    threads: Optional[int] = None,
+) -> int:
+    """Return the measured packed-kernel crossover for the current CPU shape.
+
+    The packed GEMV path wins decode-sized batches. Its tiled GEMM scales worse
+    than canonical dequantize-plus-GEMM as rows grow, while smaller weights
+    amortize that overhead over more rows. The crossover also depends on the
+    active PyTorch intra-op thread count.
+    """
+
+    if threads is None:
+        threads = torch.get_num_threads()
+    if threads <= 1:
+        return _CPU_PACKED_SINGLE_THREAD_MAX_M
+    if in_features * out_features <= _CPU_PACKED_SMALL_WEIGHT_ELEMENTS:
+        if threads >= _CPU_PACKED_SMALL_WEIGHT_MIN_THREADS:
+            return _CPU_PACKED_SMALL_WEIGHT_MAX_M
+        return _CPU_PACKED_SMALL_WEIGHT_MULTITHREAD_MAX_M
+    return _CPU_PACKED_WIDE_WEIGHT_MAX_M
+
+
+def _cpu_int8_dense_should_use(
+    *,
+    rows: int,
+    in_features: int,
+    out_features: int,
+    compute_dtype: torch.dtype,
+    kernel=None,
+) -> bool:
+    """Return whether a tiled FP32 recompute is accurate and faster than native INT8.
+
+    The native path is an A8W8 format: it quantizes activations as well as
+    weights. The measured crossover for a 512x512 BF16 layer is 64 to 256 rows;
+    below that the native A8W8 kernel wins, and above it the larger oneDNN
+    native GEMM catches up. Other small shapes regress in the current oneDNN
+    dispatch, so they stay native until a shape-specific crossover is measured.
+    The tiled path dequantizes only one bounded feature tile at a time and never
+    retains a dense weight.
+    """
+
+    if not resolve_kernel_config(kernel).bitsandbytes_cpu_int8_dense:
+        return False
+    if not has_avx512_bf16():
+        return False
+    if compute_dtype != torch.bfloat16 or not (
+        _CPU_INT8_DENSE_MIN_ROWS <= rows <= _CPU_INT8_DENSE_MAX_ROWS
+    ):
+        return False
+    if in_features != _CPU_INT8_DENSE_SQUARE or out_features != _CPU_INT8_DENSE_SQUARE:
+        return False
+    return in_features * out_features <= _CPU_INT8_DENSE_MAX_WEIGHT_ELEMENTS
+
+
+def _weight_to_matrix(linear: nn.Module) -> torch.Tensor:
+    weight = linear.weight.detach()
+    if isinstance(linear, _ConvNd):
+        weight = weight.flatten(1)
+    if isinstance(linear, transformers.pytorch_utils.Conv1D):
+        weight = weight.T
+    return weight
+
+
+def _packed_state_key_to_buffer_name(key: str) -> str:
+    if key.startswith("quant_state."):
+        return "weight_quant_state"
+    return f"weight_{key}"
+
+
+@lru_cache(maxsize=256)
+@torch.inference_mode(False)
+@torch.no_grad()
+def _buffer_spec_4bit(
+    *,
+    in_features: int,
+    out_features: int,
+    compute_dtype: torch.dtype,
+    quant_type: str,
+    block_size: int,
+    compress_statistics: bool,
+) -> Tuple[Tuple[str, Tuple[int, ...], torch.dtype], ...]:
+    bnb = import_bitsandbytes()
+
+    # Quantize a template once so the registered buffers match the exact
+    # packed layout bitsandbytes expects during checkpoint load.
+    template_dtype = compute_dtype if compute_dtype is not None else torch.float16
+    template = torch.zeros((out_features, in_features), dtype=template_dtype, device="cpu")
+    # Metadata construction also creates temporary tensors inside BNB. Do not
+    # inherit a caller's meta-device context when deriving the packed schema.
+    with torch.device("cpu"):
+        qweight, quant_state = bnb.functional.quantize_4bit(
+            template,
+            blocksize=block_size,
+            compress_statistics=compress_statistics,
+            quant_type=quant_type,
+            quant_storage=torch.uint8,
+        )
+
+        spec = [("weight", tuple(qweight.shape), qweight.dtype)]
+        for key, tensor in quant_state.as_dict(packed=True).items():
+            spec.append((_packed_state_key_to_buffer_name(key), tuple(tensor.shape), tensor.dtype))
+    return tuple(spec)
+
+
+class BitsAndBytesLinear(WeightOnlyQuantLinear):
+    # 4-bit stores `weight` plus the quant-state metadata/absmax/quant-map
+    # tensors; compressed statistics add the nested pair, and 8-bit stores
+    # `weight_scb`. A buffer this instance does not allocate (uncompressed
+    # stats, the other bit width) is skipped by the validator, so the union
+    # never refuses a valid checkpoint.
+    CHECKPOINT_REQUIRED_BUFFERS = (
+        "weight",
+        "weight_absmax",
+        "weight_quant_map",
+        "weight_nested_absmax",
+        "weight_nested_quant_map",
+        "weight_quant_state",
+        "weight_scb",
+    )
+
+    # Measured on RTX 4090 (sm_89), RTX 5090 (sm_120) and Radeon R9700
+    # (gfx1201) with torch 2.15/2.16: dynamo, aot_eager, inductor and
+    # reduce-overhead all pass, and an explicit eager CUDA-graph capture
+    # replays the eager output. The accelerator path is straight-line; the CPU
+    # packing branch is never taken on a device. (The old static `data_ptr()`
+    # hit came from a comment, not an executed call.)
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.CUDAGRAPH
+    # CPU, torch 2.16.0.dev20261021+cpu: the CPU forward is plain tensor
+    # math and reaches ``INDUCTOR`` (dynamo/aot_eager/inductor pass); only
+    # the CUDA path is capture-safe, so the base stays ``CUDAGRAPH``.
+    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
+    SUPPORTS_GRAPH_CAPTURE = True
+    # ... and the #4669 policy flag follows the capability: a static-cache
+    # `generate()` compiles this forward to one graph with zero breaks and the
+    # compiled decode is 2.2-3.5x faster than eager on the same hardware
+    # (#4984). AUTO selects this kernel for every BitsAndBytes checkpoint on
+    # CUDA, so opting out here made the default 3.5x slower.
+    SUPPORTS_COMPILE = True
+
+    @staticmethod
+    def _weight_to_matrix(linear: nn.Module) -> torch.Tensor:
+        """Expose the weight-only processor's reference-weight conversion hook."""
+        return _weight_to_matrix(linear)
+
+    SUPPORTS_BACKENDS = [BACKEND.BITSANDBYTES]
+    SUPPORTS_METHODS = [METHOD.BITSANDBYTES]
+    SUPPORTS_FORMATS = {FORMAT.BITSANDBYTES: 40}
+    SUPPORTS_BITS = [4, 8]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    # HIP uses torch's CUDA namespace for both the vendor 4/8-bit kernels and
+    # our tuned 4-bit Triton path. Keep AMD explicit at the support-family gate.
+    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
+    SUPPORTS_PLATFORM = [PLATFORM.ALL]
+    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32, torch.int64]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+
+    QUANT_TYPE = "bitsandbytes"
+
+    def __init__(
+        self,
+        bits: int,
+        group_size: int,
+        sym: bool,
+        desc_act: bool,
+        in_features: int,
+        out_features: int,
+        bias: bool = False,
+        pack_dtype: torch.dtype = torch.int32,
+        dtype: torch.dtype = torch.float16,
+        register_buffers: bool = True,
+        format: Optional[str] = None,
+        block_size: Optional[int] = None,
+        compress_statistics: Optional[bool] = None,
+        bnb_quant_type: Optional[str] = None,
+        bnb_block_size: Optional[int] = None,
+        bnb_compress_statistics: Optional[bool] = None,
+        **kwargs,
+    ):
+        raw_format = format if format is not None else bnb_quant_type
+        raw_block_size = block_size if block_size is not None else bnb_block_size
+        raw_compress_statistics = (
+            compress_statistics if compress_statistics is not None else bnb_compress_statistics
+        )
+
+        self.bnb_format = _normalize_bitsandbytes_format(raw_format, bits=bits)
+        self.bnb_block_size = _normalize_bitsandbytes_block_size(raw_block_size)
+        self.bnb_compress_statistics = True if raw_compress_statistics is None else bool(raw_compress_statistics)
+        self.compute_dtype = dtype
+        self.quant_state = None
+        self._quant_state_signature = None
+        self._cpu_packing_active = False
+        self._cpu_packing_disabled = False
+        self._int8_dense_disabled = False
+
+        super().__init__(
+            bits=bits,
+            in_features=in_features,
+            out_features=out_features,
+            bias=bias,
+            backend=kwargs.pop("backend", BACKEND.BITSANDBYTES),
+            adapter=kwargs.pop("adapter", None),
+            register_buffers=False,
+            dtype=dtype,
+            pack_dtype=pack_dtype,
+            **kwargs,
+        )
+
+        if register_buffers:
+            self._allocate_buffers(bias=bias)
+
+    @classmethod
+    def validate_once(cls) -> Tuple[bool, Optional[Exception]]:
+        if not bitsandbytes_available():
+            return False, ImportError(BITSANDBYTES_INSTALL_HINT)
+
+        try:
+            import_bitsandbytes()
+        except Exception as exc:
+            return False, exc
+        return True, None
+
+    @property
+    def is_4bit(self) -> bool:
+        return self.bits == 4
+
+    def smooth_block_size(self) -> int:
+        return self.bnb_block_size
+
+    def _allocate_buffers(self, *, bias: bool) -> None:
+        if self.is_4bit:
+            buffer_spec = _buffer_spec_4bit(
+                in_features=self.in_features,
+                out_features=self.out_features,
+                compute_dtype=self.compute_dtype,
+                quant_type=self.bnb_format,
+                block_size=self.bnb_block_size,
+                compress_statistics=self.bnb_compress_statistics,
+            )
+        else:
+            buffer_spec = (
+                ("weight", (self.out_features, self.in_features), torch.int8),
+                ("weight_scb", (self.out_features,), torch.float32),
+            )
+
+        for buffer_name, shape, dtype in buffer_spec:
+            value = torch.zeros(shape, dtype=dtype)
+            if buffer_name in self._buffers:
+                self._buffers[buffer_name] = value
+            else:
+                self.register_buffer(buffer_name, value)
+
+        if bias:
+            # The INT8 bias is checkpoint state, not compute state: keep it in
+            # FP32 (the widest supported source precision) so a value such as
+            # -257 is not rounded to a BF16/FP16 compute dtype before the first
+            # forward (#5695). The 4-bit vendor kernel consumes the bias at the
+            # compute dtype, so that path keeps its existing storage.
+            bias_dtype = self.compute_dtype if self.is_4bit else torch.float32
+            bias_tensor = torch.zeros(self.out_features, dtype=bias_dtype)
+            if "bias" in self._buffers:
+                self._buffers["bias"] = bias_tensor
+            else:
+                self.register_buffer("bias", bias_tensor)
+        else:
+            self.bias = None
+
+    def list_buffers(self):
+        self._ensure_unpacked()
+        buffers = []
+        if hasattr(self, "weight") and self.weight is not None:
+            buffers.append(self.weight)
+
+        state_buffer_names = (
+            _BITSANDBYTES_4BIT_STATE_BUFFER_NAMES if self.is_4bit else _BITSANDBYTES_8BIT_STATE_BUFFER_NAMES
+        )
+        for buffer_name in state_buffer_names:
+            tensor = getattr(self, buffer_name, None)
+            if tensor is not None:
+                buffers.append(tensor)
+
+        if hasattr(self, "bias") and self.bias is not None:
+            buffers.append(self.bias)
+        return buffers
+
+    def extra_repr(self) -> str:
+        extra = (
+            f"in_features={self.in_features}, out_features={self.out_features}, "
+            f"bias={self.bias is not None}, bits={self.bits}"
+        )
+        if self.is_4bit:
+            return (
+                f"{extra}, format={self.bnb_format}, "
+                f"block_size={self.bnb_block_size}, "
+                f"compress_statistics={self.bnb_compress_statistics}"
+            )
+        return f"{extra}, format={self.bnb_format}"
+
+    def _quant_state_payload(self) -> Dict[str, torch.Tensor]:
+        payload: Dict[str, torch.Tensor] = {
+            "absmax": self.weight_absmax,
+            "quant_map": self.weight_quant_map,
+            f"quant_state.bitsandbytes__{self.bnb_format}": self.weight_quant_state,
+        }
+        if hasattr(self, "weight_nested_absmax"):
+            payload["nested_absmax"] = self.weight_nested_absmax
+        if hasattr(self, "weight_nested_quant_map"):
+            payload["nested_quant_map"] = self.weight_nested_quant_map
+        return payload
+
+    def _refresh_quant_state(self, *, force: bool = False):
+        if not self.is_4bit:
+            self.quant_state = None
+            self._quant_state_signature = None
+            return None
+
+        if self._cpu_packing_active:
+            self._ensure_unpacked()
+
+        bnb = import_bitsandbytes()
+        # Read registered buffers from ``_buffers``: the module attribute path
+        # is a per-tensor dictionary-chain lookup and this signature runs on
+        # every forward. ``torch.Size`` and ``torch.device`` compare by value,
+        # so the cached-state guard is unchanged. Test doubles that are not
+        # modules keep the attribute fallback.
+        buffers = getattr(self, "_buffers", None)
+        if buffers is not None:
+            weight = buffers.get("weight")
+            absmax = buffers.get("weight_absmax")
+            quant_map = buffers.get("weight_quant_map")
+            quant_state_tensor = buffers.get("weight_quant_state")
+            if (
+                weight is not None
+                and absmax is not None
+                and quant_map is not None
+                and quant_state_tensor is not None
+            ):
+                tensors = (weight, absmax, quant_map, quant_state_tensor)
+            else:
+                tensors = (
+                    self.weight,
+                    self.weight_absmax,
+                    self.weight_quant_map,
+                    self.weight_quant_state,
+                )
+        else:
+            tensors = (
+                self.weight,
+                self.weight_absmax,
+                self.weight_quant_map,
+                self.weight_quant_state,
+            )
+        signature = tuple(
+            (tensor.shape, tensor.device, tensor.dtype)
+            for tensor in tensors
+        )
+        if not force and self.quant_state is not None and signature == self._quant_state_signature:
+            return self.quant_state
+
+        self.quant_state = bnb.functional.QuantState.from_dict(
+            self._quant_state_payload(),
+            device=self.weight.device,
+        )
+        self._quant_state_signature = signature
+        return self.quant_state
+
+    def _cpu_packing_supported(self, x: torch.Tensor, compute_dtype: torch.dtype) -> bool:
+        if self._cpu_packing_disabled or not self.kernel.bitsandbytes_cpu_packed:
+            return False
+        if not self.is_4bit or self.training or self.weight.device.type != "cpu":
+            return False
+        if compute_dtype != torch.bfloat16:
+            return False
+        if self.out_features % 32 != 0 or self.in_features % 2 != 0:
+            return False
+        if self.in_features % self.bnb_block_size != 0:
+            return False
+        if torch.is_grad_enabled() and (
+            x.requires_grad or (self.bias is not None and self.bias.requires_grad)
+        ):
+            return False
+
+        rows = x.numel() // self.in_features
+        if rows <= 0 or rows > _cpu_packed_max_rows(
+            in_features=self.in_features,
+            out_features=self.out_features,
+        ):
+            return False
+        return _cpu_packed_kernels() is not None
+
+    def _pack_cpu(self) -> bool:
+        kernels = _cpu_packed_kernels()
+        if kernels is None or self.quant_state is None:
+            return False
+
+        convert, _ = kernels
+        bnb = import_bitsandbytes()
+        try:
+            state_copy = bnb.functional.QuantState.from_dict(
+                self.quant_state.as_dict(),
+                device=self.weight.device,
+            )
+            packed_weight, packed_state = convert(self.weight, state_copy)
+        except Exception as exc:
+            log.debug("bitsandbytes CPU packed conversion failed: %s", exc)
+            self._cpu_packing_disabled = True
+            return False
+
+        self._buffers["weight"] = packed_weight
+        self.quant_state = packed_state
+        self._cpu_packing_active = True
+        return True
+
+    def _ensure_unpacked(self, *, refresh: bool = False) -> None:
+        if not self._cpu_packing_active:
+            return
+
+        kernels = _cpu_packed_kernels()
+        if kernels is None:
+            raise RuntimeError("bitsandbytes CPU packed kernel is no longer available.")
+
+        _, inverse = kernels
+        qweight, _ = inverse(self.weight, self.quant_state)
+        self._buffers["weight"] = qweight
+        self._cpu_packing_active = False
+        self.quant_state = None
+        self._quant_state_signature = None
+        if refresh and self.is_4bit:
+            self._refresh_quant_state(force=True)
+
+    def _cpu_packing_accuracy_ok(
+        self,
+        packed_out: torch.Tensor,
+        canonical_out: torch.Tensor,
+    ) -> bool:
+        packed = packed_out.float()
+        canonical = canonical_out.float()
+        if not torch.isfinite(packed).all() or not torch.isfinite(canonical).all():
+            return False
+
+        denominator = canonical.norm()
+        if denominator == 0:
+            return torch.equal(packed, canonical)
+        relative_error = (packed - canonical).norm() / denominator
+        return bool(relative_error <= _CPU_PACKED_REL_TOL)
+
+    def _int8_dequant_tiled_forward(
+        self,
+        x: torch.Tensor,
+        bias: Optional[torch.Tensor],
+    ) -> torch.Tensor:
+        """Recompute an INT8 layer from bounded FP32 tiles without caching weights."""
+
+        x_flat = x.reshape(-1, self.in_features)
+        output = torch.zeros(
+            (x_flat.shape[0], self.out_features),
+            dtype=torch.float32,
+            device=x_flat.device,
+        )
+
+        for start in range(0, self.in_features, _CPU_INT8_DENSE_TILE_FEATURES):
+            end = min(start + _CPU_INT8_DENSE_TILE_FEATURES, self.in_features)
+            weight = _dequantize_int8_weight(
+                self.weight[:, start:end],
+                self.weight_scb,
+            )
+            output = output + torch.matmul(
+                x_flat[:, start:end].to(torch.float32),
+                weight.t(),
+            )
+
+        if bias is not None:
+            output = output + bias.to(torch.float32)
+        return output.reshape(x.shape[:-1] + (self.out_features,)).to(x.dtype)
+
+    def _cpu_int8_tiled_forward(
+        self,
+        x: torch.Tensor,
+        bias: Optional[torch.Tensor],
+    ) -> torch.Tensor:
+        """Run the tiled INT8 recompute with oneDNN BF16x3 on the CPU."""
+
+        with cpu_bf16x3_matmul():
+            return self._int8_dequant_tiled_forward(x, bias)
+
+    def _save_to_state_dict(self, destination, prefix, keep_vars):
+        self._ensure_unpacked()
+        super()._save_to_state_dict(destination, prefix, keep_vars)
+
+    def _load_from_state_dict(
+        self,
+        state_dict,
+        prefix,
+        local_metadata,
+        strict,
+        missing_keys,
+        unexpected_keys,
+        error_msgs,
+    ):
+        self._ensure_unpacked()
+        quant_state_key = f"{prefix}weight_quant_state"
+        loaded_quant_state = state_dict.get(quant_state_key)
+        if loaded_quant_state is not None and self.is_4bit:
+            current = self._buffers.get("weight_quant_state")
+            if current is None or current.shape != loaded_quant_state.shape:
+                self._buffers["weight_quant_state"] = torch.empty_like(loaded_quant_state)
+        super()._load_from_state_dict(
+            state_dict,
+            prefix,
+            local_metadata,
+            strict,
+            missing_keys,
+            unexpected_keys,
+            error_msgs,
+        )
+        self._cpu_packing_disabled = False
+
+    def _apply(self, fn, recurse=True):
+        self._ensure_unpacked()
+        bias = self._buffers.get("bias")
+        if self.is_4bit or bias is None:
+            return super()._apply(fn, recurse=recurse)
+
+        # The INT8 bias is stored in FP32 independently of the compute dtype.
+        # Hide it from the generic transform so ``to(bfloat16)``/``to(float16)``
+        # cannot round it, then move it to the device the transform selected.
+        # ``to_empty`` materializes buffers from uninitialized storage, so a
+        # meta bias is recreated on the target device instead of copied.
+        self._buffers["bias"] = None
+        try:
+            result = super()._apply(fn, recurse=recurse)
+        finally:
+            self._buffers["bias"] = bias
+        target_device = self.weight.device
+        if bias.device.type == "meta" and target_device.type != "meta":
+            self._buffers["bias"] = torch.empty_like(bias, device=target_device, dtype=torch.float32)
+        else:
+            self._buffers["bias"] = bias.to(device=target_device, dtype=torch.float32)
+        return result
+
+    def post_init(self):
+        self._ensure_unpacked()
+        super().post_init()
+        if self.is_4bit:
+            self._refresh_quant_state(force=True)
+
+    def dequantize_weight(self) -> torch.Tensor:
+        self._ensure_unpacked()
+        bnb = import_bitsandbytes()
+        if self.is_4bit:
+            quant_state = self._refresh_quant_state()
+            return bnb.functional.dequantize_4bit(self.weight, quant_state=quant_state).contiguous()
+        return _dequantize_int8_weight(self.weight, self.weight_scb).contiguous()
+
+    def pack(self, linear: nn.Module, scales: torch.Tensor, zeros: torch.Tensor, g_idx: torch.Tensor = None):
+        self.pack_original(linear=linear, scales=scales, zeros=zeros, g_idx=g_idx)
+
+    def pack_block(
+        self,
+        linear: nn.Module,
+        scales: torch.Tensor,
+        zeros: torch.Tensor,
+        g_idx: torch.Tensor = None,
+        block_in: int = 8192,
+        workers: int = 1,
+    ):
+        del block_in, workers
+        self.pack_original(linear=linear, scales=scales, zeros=zeros, g_idx=g_idx)
+
+    @torch.inference_mode(False)
+    @torch.no_grad()
+    def pack_original(
+        self,
+        linear: nn.Module,
+        scales: torch.Tensor,
+        zeros: torch.Tensor,
+        g_idx: torch.Tensor = None,
+        smooth=None,
+    ):
+        del scales, zeros, g_idx
+
+        self._ensure_unpacked()
+        self._cpu_packing_disabled = False
+        bnb = import_bitsandbytes()
+        weight = _apply_optional_smoother(
+            _weight_to_matrix(linear).to(device="cpu").clone(),
+            smooth=smooth,
+            group_size=self.smooth_block_size(),
+            maxq=2 ** int(self.bits) - 1,
+        ).contiguous()
+
+        if self.is_4bit:
+            weight = weight.to(torch.float32 if self.compute_dtype == torch.float32 else self.compute_dtype)
+            if (
+                _mlx_quantization_available()
+                and weight.numel() >= _MLX_4BIT_MIN_ELEMENTS
+            ):
+                qweight, quant_state = _quantize_4bit_weight_mlx_to_torch(
+                    weight,
+                    bnb=bnb,
+                    quant_type=self.bnb_format,
+                    block_size=self.bnb_block_size,
+                    compress_statistics=self.bnb_compress_statistics,
+                )
+            else:
+                qweight, quant_state = bnb.functional.quantize_4bit(
+                    weight,
+                    blocksize=self.bnb_block_size,
+                    compress_statistics=self.bnb_compress_statistics,
+                    quant_type=self.bnb_format,
+                    quant_storage=torch.uint8,
+                )
+            self._buffers["weight"] = qweight.contiguous()
+            for key, tensor in quant_state.as_dict(packed=True).items():
+                self._buffers[_packed_state_key_to_buffer_name(key)] = tensor.contiguous()
+            self._refresh_quant_state(force=True)
+        else:
+            # Keep the INT8 weight scale in FP32: narrowing the source to FP16
+            # first overflows any weight magnitude above 65504.
+            weight = weight.to(torch.float32).contiguous()
+            if _mlx_quantization_available() and weight.numel() >= _MLX_INT8_MIN_ELEMENTS:
+                qweight, scales = _quantize_int8_weight_mlx_to_torch(weight.to(torch.float16))
+                outlier_cols = None
+            else:
+                qweight, scales, outlier_cols = _int8_vectorwise_quant_fp32(weight)
+            if outlier_cols is not None and outlier_cols.numel() > 0:
+                raise NotImplementedError(
+                    "BitsAndBytesLinear only supports the direct int8 vectorwise path without outlier routing."
+                )
+            self._buffers["weight"] = qweight.contiguous()
+            self._buffers["weight_scb"] = scales.contiguous()
+
+        if linear.bias is not None:
+            # Keep the INT8 bias in FP32 so the source value survives the pack;
+            # the forward epilogue casts it once, after the exact INT32 product.
+            # The 4-bit kernel still takes its bias at the compute dtype.
+            bias_dtype = self.compute_dtype if self.is_4bit else torch.float32
+            bias = linear.bias.detach().to(device="cpu", dtype=bias_dtype).contiguous()
+            if "bias" in self._buffers:
+                self._buffers["bias"] = bias
+            else:
+                self.register_buffer("bias", bias)
+        else:
+            self.bias = None
+
+    def forward(self, x: torch.Tensor):
+        # The native INT8 vectorwise quantizer and matmul reject an M=0
+        # problem, and bitsandbytes answers with ``Error invalid argument``
+        # from ops.cu, which terminates the interpreter instead of raising.
+        # Return the empty Linear output before any native launch.
+        if self.input_rows(x) == 0:
+            return self.empty_linear_output(x)
+
+        bnb = import_bitsandbytes()
+
+        input_dtype = x.dtype
+        compute_dtype = self.compute_dtype if self.compute_dtype is not None else input_dtype
+        bias = None if self.bias is None else self.bias.to(compute_dtype)
+
+        if self.is_4bit:
+            x_compute = x.to(compute_dtype)
+            # RDNA (and other tuned ROCm families) get a fused Triton GEMM for
+            # the row band where the vendor HIP kernel is 2.4x-6.3x slower.
+            # Below that band, and everywhere on CUDA/CPU, bitsandbytes stays.
+            triton_backend = _triton_backend()
+            if (
+                triton_backend is not None
+                and self.weight.device.type == "cuda"
+                and not self._cpu_packing_active
+                # The raw Triton launch has no backward; fall back to the
+                # vendor kernel when autograd must flow through the input.
+                and not (torch.is_grad_enabled() and x.requires_grad)
+                and triton_backend.should_use(
+                    self.weight.device,
+                    compute_dtype,
+                    x.numel() // self.in_features,
+                    kernel=self.kernel,
+                )
+            ):
+                quant_state = self._refresh_quant_state()
+                out = triton_backend.matmul_4bit(
+                    x_compute,
+                    self.weight,
+                    quant_state,
+                    bias=bias,
+                    out_dtype=input_dtype,
+                )
+                return out.to(input_dtype)
+            if self._cpu_packing_active:
+                if not self._cpu_packing_supported(x, compute_dtype):
+                    self._ensure_unpacked(refresh=True)
+                    quant_state = self._refresh_quant_state()
+                    out = bnb.matmul_4bit(
+                        x_compute,
+                        self.weight.t(),
+                        quant_state=quant_state,
+                        bias=bias,
+                    )
+                else:
+                    try:
+                        out = bnb.matmul_4bit(
+                            x_compute,
+                            self.weight,
+                            quant_state=self.quant_state,
+                            bias=bias,
+                        )
+                    except Exception as exc:
+                        log.debug("bitsandbytes CPU packed forward failed: %s", exc)
+                        self._cpu_packing_disabled = True
+                        self._ensure_unpacked(refresh=True)
+                        quant_state = self._refresh_quant_state()
+                        out = bnb.matmul_4bit(
+                            x_compute,
+                            self.weight.t(),
+                            quant_state=quant_state,
+                            bias=bias,
+                        )
+            elif self._cpu_packing_supported(x, compute_dtype):
+                quant_state = self._refresh_quant_state()
+                canonical_out = bnb.matmul_4bit(
+                    x_compute,
+                    self.weight.t(),
+                    quant_state=quant_state,
+                    bias=bias,
+                )
+                if self._pack_cpu():
+                    try:
+                        packed_out = bnb.matmul_4bit(
+                            x_compute,
+                            self.weight,
+                            quant_state=self.quant_state,
+                            bias=bias,
+                        )
+                    except Exception as exc:
+                        log.debug("bitsandbytes CPU packed forward failed: %s", exc)
+                        self._cpu_packing_disabled = True
+                        self._ensure_unpacked(refresh=True)
+                        out = canonical_out
+                    else:
+                        if self._cpu_packing_accuracy_ok(packed_out, canonical_out):
+                            out = packed_out
+                        else:
+                            self._cpu_packing_disabled = True
+                            self._ensure_unpacked(refresh=True)
+                            out = canonical_out
+                else:
+                    out = canonical_out
+            else:
+                quant_state = self._refresh_quant_state()
+                out = bnb.matmul_4bit(
+                    x_compute,
+                    self.weight.t(),
+                    quant_state=quant_state,
+                    bias=bias,
+                )
+            return out.to(input_dtype)
+
+        # The INT8 bias is stored in FP32; every epilogue below adds it in
+        # FP32 after the exact INT32 product, so do not pre-round it here.
+        bias = self.bias
+
+        rows = x.numel() // self.in_features
+        if (
+            not self._int8_dense_disabled
+            and self.weight.device.type == "cpu"
+            and not (torch.is_grad_enabled() and x.requires_grad)
+            and _cpu_int8_dense_should_use(
+                rows=rows,
+                in_features=self.in_features,
+                out_features=self.out_features,
+                compute_dtype=compute_dtype,
+                kernel=self.kernel,
+            )
+        ):
+            return self._cpu_int8_tiled_forward(x, bias)
+
+        if (
+            self.weight.device.type == "cuda"
+            and rows > _BNB_INT8_IMMA_MAX_ROWS
+            and _int8_imma_misaligned(self.in_features, self.out_features)
+        ):
+            # cuBLASLt IMMA raises for these shapes once M > 16 (#4746).
+            # Dequantize the INT8 weight and use the same bounded FP32 tiled
+            # epilogue as the CPU recompute; decode-sized M stays native.
+            return self._int8_dequant_tiled_forward(x, bias)
+
+        # ``int8_vectorwise_quant`` and ``int8_linear_matmul`` are rank-2
+        # kernels. Flatten arbitrary leading activation dimensions and restore
+        # them afterwards. Without the flatten, a [batch, seq, K] activation
+        # reduces the wrong axis in the row quantizer and the rank-2 row scale
+        # no longer matches the rank-3 product in the epilogue. The copy is
+        # required: ``reshape`` can return a row-strided view (for example
+        # ``hidden[:, -1:, :]``), and the native quantizer reads ``data_ptr()``
+        # as packed [M, K] rows instead of honoring the tensor strides.
+        x_flat = x.reshape(-1, self.in_features).contiguous()
+
+        if x.dtype == torch.float16:
+            if x_flat.numel() <= _INT8_NATIVE_QUANT_MAX_ELEMENTS:
+                x_int8, x_stats, outlier_cols = bnb.functional.int8_vectorwise_quant(
+                    x_flat,
+                    threshold=0.0,
+                )
+            else:
+                # #5205: the native quantizer's 32-bit input indexing faults
+                # above 2**31 elements, so chunk the same kernel by rows.
+                x_int8, x_stats, outlier_cols = _int8_vectorwise_quant_native_chunked(
+                    x_flat,
+                    in_features=self.in_features,
+                )
+        else:
+            x_int8, x_stats, outlier_cols = _int8_vectorwise_quant_fp32(x_flat)
+        if outlier_cols is not None and outlier_cols.numel() > 0:
+            raise NotImplementedError(
+                "BitsAndBytesLinear only supports the direct int8 vectorwise path without outlier routing."
+            )
+
+        x_int8 = x_int8.contiguous()
+        mm_out = bnb.functional.int8_linear_matmul(x_int8, self.weight)
+        fits_native_epilogue = mm_out.numel() <= _INT8_NATIVE_EPILOGUE_MAX_ELEMENTS
+        if x.dtype == torch.float16 and bias is None and fits_native_epilogue:
+            # The native fused epilogue is safe without a bias: there is no
+            # later cancellation that could be destroyed by its FP16 rounding.
+            out = bnb.functional.int8_mm_dequant(mm_out, x_stats, self.weight_scb)
+        elif fits_native_epilogue:
+            # ``int8_mm_dequant`` runs its epilogue in FP16, which rounds (or
+            # overflows) the partial sum before a cancelling bias is added. Keep
+            # the row/column scales and the bias in FP32 and round once.
+            out = _int8_fp32_epilogue_scale(mm_out, x_stats, self.weight_scb)
+            if bias is not None:
+                out = out + bias.to(torch.float32)
+        else:
+            # #5097: at 2**31 output elements and above the native epilogue
+            # fails with ``Error invalid argument`` from ops.cu, which exits the
+            # interpreter instead of raising. Apply the same FP32 epilogue, in
+            # row chunks, for every dtype and bias case at that size.
+            out = _int8_chunked_fp32_epilogue(
+                mm_out,
+                x_stats,
+                self.weight_scb,
+                bias=bias,
+                out_dtype=input_dtype,
+            )
+        return out.reshape(x.shape[:-1] + (self.out_features,)).to(input_dtype)
+
+
+BitsAndBytes4bitLinear = BitsAndBytesLinear
+
+__all__ = [
+    # Resolved lazily by module ``__getattr__``; ruff cannot see it as a global.
+    "BITSANDBYTES_AVAILABLE",  # noqa: F822
+    "BITSANDBYTES_INSTALL_HINT",
+    "bitsandbytes_available",
+    "BitsAndBytes4bitLinear",
+    "BitsAndBytesLinear",
+    "import_bitsandbytes",
+]

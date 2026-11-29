@@ -1,0 +1,469 @@
+# SPDX-FileCopyrightText: 2024-2025 ModelCloud.ai
+# SPDX-FileCopyrightText: 2024-2025 qubitium@modelcloud.ai
+# SPDX-License-Identifier: Apache-2.0
+# Contact: qubitium@modelcloud.ai, x.com/qubitium
+
+# Adapted from vllm at https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/layers/quantization/gptq_marlin.py
+
+from typing import Optional, Tuple
+
+import torch
+
+from ...adapter.adapter import Adapter, Lora
+from ...models._const import DEVICE, PLATFORM
+from ...nn_modules.qlinear import AWQuantLinear
+from ...quantization import FORMAT, METHOD
+from ...utils.backend import BACKEND
+from ...utils.logger import setup_logger
+from ...utils.marlin import (
+    _marlin_all_visible_devices_supported,
+    apply_awq_marlin_linear,
+    apply_awq_marlin_linear_padded,
+    awq_marlin_repack,
+    awq_to_marlin_zero_points,
+    marlin_import_exception,
+    marlin_is_tile_aligned,
+    marlin_make_workspace_new,
+    marlin_pad_awq_qweight,
+    marlin_pad_awq_qzeros,
+    marlin_pad_dim,
+    marlin_pad_scales,
+    marlin_padded_nk,
+    marlin_permute_bias,
+    marlin_permute_scales,
+    marlin_runtime_available,
+    marlin_runtime_error,
+    marlin_stream_workspace,
+    marlin_validate_runtime_device,
+    replace_parameter,
+)
+from ...utils.marlin_scalar_type import scalar_types
+from ...utils.rocm import IS_ROCM
+from ._compile_support import COMPILE_LEVEL
+
+
+log = setup_logger()
+
+_AWQ_MARLIN_MIN_CAPABILITY = (8, 0)
+
+
+class AwqMarlinLinear(AWQuantLinear):
+    # AWQ sub-kernel of the shared Marlin backend. ``BACKEND.MARLIN`` plus the
+    # checkpoint method/format selects this class; no separate AWQ-specific
+    # backend name is required.
+    SUPPORTS_BACKENDS = [BACKEND.MARLIN]
+    SUPPORTS_METHODS = [METHOD.AWQ]
+    SUPPORTS_FORMATS = {FORMAT.GEMM: 90, FORMAT.MARLIN: 90}
+    SUPPORTS_BITS = [4, 8]
+    SUPPORTS_GROUP_SIZE = [-1, 32, 64, 128]
+    SUPPORTS_DESC_ACT = [True, False]
+    SUPPORTS_SYM = [True, False]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+
+    SUPPORTS_DEVICES = [DEVICE.CUDA]
+    SUPPORTS_PLATFORM = [PLATFORM.LINUX]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = [Lora]
+
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
+
+    REQUIRES_FORMAT_V2 = False
+
+    # The Marlin evaluator adds the bias to its FP32 accumulator before the
+    # visible cast, so the buffer keeps its checkpoint width instead of
+    # following the model dtype at load time.
+    MODEL_DTYPE_BUFFERS = ()
+
+    # for transformers/optimum tests compat
+    QUANT_TYPE = "awq_marlin"
+
+    # Measured on sm_80 (A100-class, torch 2.15.0.dev20260928+cu130): eager and an explicit
+    # ``torch.cuda.graph`` capture both run with matching output. The Marlin
+    # custom op reached through ``apply_awq_marlin_linear`` has no fake/meta
+    # kernel, so ``torch.compile`` stops at EAGER.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_GRAPH_CAPTURE = True
+
+    # num_bits -> type
+    TYPE_MAP = {
+        4: scalar_types.uint4,
+        8: scalar_types.uint8,
+    }
+
+    def __init__(
+            self, bits: int,
+            group_size: int,
+            desc_act: bool,
+            sym: bool,
+            in_features: int,
+            out_features: int,
+            bias: bool = False,
+            pack_dtype: torch.dtype = torch.int32,
+            adapter: Adapter = None,
+            register_buffers=False,
+            **kwargs):
+        self.max_par = 8  # partitioning for large inputs
+        self.compute_dtype = kwargs.get("dtype") or torch.float16
+
+        selected_backend = kwargs.pop("backend", BACKEND.MARLIN)
+        # Keep runtime padding opt-in until tail-shape performance is measured.
+        if selected_backend in (BACKEND.AUTO, BACKEND.AUTO_TRAINABLE) and not marlin_is_tile_aligned(
+            out_features, in_features
+        ):
+            raise NotImplementedError(
+                "Automatic AWQ Marlin selection keeps tile-misaligned shapes "
+                "on the next compatible backend; request BACKEND.MARLIN explicitly "
+                "to enable runtime tile padding."
+            )
+
+        super().__init__(
+            bits=bits,
+            group_size=group_size,
+            sym=sym,
+            desc_act=desc_act,
+            in_features=in_features,
+            out_features=out_features,
+            bias=bias,
+            pack_dtype=pack_dtype,
+            backend=selected_backend,
+            adapter=adapter,
+            register_buffers=False,
+            **kwargs)
+
+        # Same reduction policy as GPTQ Marlin (`MarlinConfig(fp32=...)`).
+        self.fp32 = self.kernel.marlin_fp32
+
+        if register_buffers:
+            self.register_parameter(
+                "qweight",
+                torch.nn.Parameter(
+                    torch.empty(
+                        self.in_features,
+                        self.out_features // self.pack_factor,
+                        dtype=torch.int32,
+                    ),
+                    requires_grad=False
+                ),
+            )
+            self.register_parameter(
+                "qzeros",
+                torch.nn.Parameter(
+                    torch.empty(
+                        self.in_features // self.group_size,
+                        self.out_features // self.pack_factor,
+                        dtype=torch.int32,
+                    ),
+                    requires_grad=False
+                )
+            )
+
+            self.register_parameter(
+                "scales",
+                torch.nn.Parameter(
+                    torch.empty(
+                        self.in_features // self.group_size,
+                        self.out_features,
+                        dtype=self.compute_dtype,
+                    ),
+                    requires_grad=False
+                )
+            )
+
+            if bias:
+                self.register_buffer(
+                    "bias",
+                    torch.zeros(
+                        (out_features),
+                        dtype=self.compute_dtype,
+                    ),
+                )
+            else:
+                self.bias = None
+
+        # Runtime-only buffers must follow device-map and later module moves.
+        self.register_buffer(
+            "workspace", torch.empty(0, dtype=torch.int32), persistent=False
+        )
+        self.register_buffer(
+            "g_idx", torch.empty(0, dtype=torch.int32), persistent=False
+        )
+        self.register_buffer(
+            "g_idx_sort_indices",
+            torch.empty(0, dtype=torch.int32),
+            persistent=False,
+        )
+
+        self.is_lm_head = False
+        if kwargs.get("name") is not None and kwargs.get("lm_head_name") is not None:
+            self.is_lm_head = kwargs["name"] == kwargs["lm_head_name"]
+
+        if self.bits not in self.TYPE_MAP:
+            raise ValueError(f"Unsupported num_bits = {self.bits}. "
+                             f"Supported num_bits = {self.TYPE_MAP.keys()}")
+
+        self.weight_type = self.TYPE_MAP[self.bits]
+
+    # def optimize(self, backend: str = "inductor", mode: str = None, fullgraph: bool = False):
+    #     if self.optimized:
+    #         return
+    #
+    #     # compile dequantize
+    #     self.forward = torch_compile(self.forward, backend=backend, mode=mode, fullgraph=fullgraph)
+    #
+    #     super().optimize()
+
+    @classmethod
+    def validate_once(cls) -> Tuple[bool, Optional[Exception]]:
+        if marlin_import_exception is not None:
+            return False, ImportError(marlin_import_exception)
+        return True, None
+
+    @classmethod
+    def _validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
+        ok, err = super()._validate(**args)
+        if not ok:
+            return ok, err
+
+        bits = args.get("bits", 4)
+        in_features = args.get("in_features")
+        out_features = args.get("out_features")
+        if out_features is None:
+            return True, None
+
+        # AWQ packs N into int32 words; padding cannot repair a partial word.
+        pack_factor = 32 // bits
+        if out_features % pack_factor != 0:
+            return False, NotImplementedError(
+                "AWQ Marlin out_features must be divisible by "
+                f"pack_factor={pack_factor}; got N={out_features}."
+            )
+
+        # Keep uint8 tails on fallback until zero-point thread configs are validated.
+        if bits != 4 and in_features is not None and not marlin_is_tile_aligned(
+            out_features, in_features
+        ):
+            return False, NotImplementedError(
+                "AWQ Marlin runtime tile padding is enabled only for 4-bit "
+                f"weights; got bits={bits}."
+            )
+
+        return True, None
+
+    @classmethod
+    def validate_device(cls, device: DEVICE | torch.device):
+        super().validate_device(device)
+        if (device.type if isinstance(device, torch.device) else device) in ("cuda", DEVICE.CUDA):
+            if IS_ROCM:
+                raise NotImplementedError("Marlin kernel is not supported on ROCm.")
+            if isinstance(device, DEVICE):
+                if not _marlin_all_visible_devices_supported(_AWQ_MARLIN_MIN_CAPABILITY):
+                    raise NotImplementedError("Marlin kernel only supports compute capability >= 8.0.")
+                return
+            target = device if isinstance(device, torch.device) else device.to_torch_device()
+            try:
+                marlin_validate_runtime_device(
+                    target,
+                    min_capability=_AWQ_MARLIN_MIN_CAPABILITY,
+                    backend_name="AWQ Marlin",
+                )
+            except ValueError as exc:
+                raise NotImplementedError(str(exc)) from exc
+
+    def post_init(self):
+        device = self.qweight.device
+        marlin_validate_runtime_device(
+            device,
+            min_capability=_AWQ_MARLIN_MIN_CAPABILITY,
+            backend_name="AWQ Marlin",
+        )
+
+        if not marlin_runtime_available(self.compute_dtype):
+            raise ModuleNotFoundError(
+                "Marlin torch.ops kernels are not properly installed. Error: "
+                + marlin_runtime_error(self.compute_dtype)
+            )
+
+        # Allocate marlin workspace. Each CUDA stream that runs this module
+        # gets its own zeroed copy of these lock counters (#4683).
+        self.workspace = marlin_make_workspace_new(device)
+        self._marlin_stream_workspaces = {}
+
+        # group_size=K and group_size=-1 both mean one channelwise group.
+        marlin_group_size = (
+            -1
+            if self.requested_group_size == self.in_features
+            else self.requested_group_size
+        )
+        padded_n, padded_k = marlin_padded_nk(
+            self.out_features,
+            self.in_features,
+            marlin_group_size,
+        )
+        self._marlin_tile_padding = (
+            None
+            if (padded_n, padded_k) == (self.out_features, self.in_features)
+            else (padded_n, padded_k)
+        )
+
+        # Repack weights from AWQ format to marlin format.
+        padded_qweight = marlin_pad_awq_qweight(
+            self.qweight.contiguous(),
+            self.out_features,
+            self.in_features,
+            padded_n,
+            padded_k,
+            self.bits,
+        )
+        marlin_qweight = awq_marlin_repack(
+            padded_qweight,
+            padded_k,
+            padded_n,
+            self.bits,
+            dtype=self.compute_dtype)
+        replace_parameter(self, "qweight", marlin_qweight)
+
+        # Permute scales from AWQ format to marlin format.
+        padded_scales = marlin_pad_scales(
+            self.scales.contiguous(),
+            self.out_features,
+            self.in_features,
+            padded_n,
+            padded_k,
+            marlin_group_size,
+        )
+        marlin_scales = marlin_permute_scales(
+            padded_scales,
+            size_k=padded_k,
+            size_n=padded_n,
+            group_size=marlin_group_size)
+        replace_parameter(self, "scales", marlin_scales)
+
+        # Permute zero-points from AWQ format to marlin format.
+        padded_qzeros = marlin_pad_awq_qzeros(
+            self.qzeros.contiguous(),
+            self.out_features,
+            self.in_features,
+            padded_n,
+            padded_k,
+            marlin_group_size,
+            self.bits,
+        )
+        padded_groups = 1 if marlin_group_size == -1 else padded_k // marlin_group_size
+        marlin_zp = awq_to_marlin_zero_points(
+            padded_qzeros,
+            size_k=padded_groups,
+            size_n=padded_n,
+            num_bits=self.bits)
+        replace_parameter(self, "qzeros", marlin_zp)
+
+        # AWQ does not use activation-order indices.
+        self.g_idx = torch.empty(0, dtype=torch.int, device=device)
+        self.g_idx_sort_indices = torch.empty(0, dtype=torch.int, device=device)
+
+        if hasattr(self, "bias") and self.bias is not None:
+            # The kernel addresses the bias in its padded tile order, so the
+            # launch operand is derived per call (``_kernel_bias``) instead of
+            # replacing the registered buffer. ``self.bias`` therefore keeps
+            # the checkpoint width and order.
+            self._marlin_bias_padding = (self.out_features, padded_n)
+
+        # AWQ words are now repacked and permuted into Marlin's runtime layout;
+        # the original checkpoint tensors are no longer recoverable.
+        self._marlin_repacked = True
+
+        super().post_init()
+
+    def _save_to_state_dict(self, destination, prefix, keep_vars):
+        if getattr(self, "_marlin_repacked", False):
+            from ...utils.checkpoint_state import is_checkpoint_serialization
+
+            if is_checkpoint_serialization():
+                raise RuntimeError(
+                    "AWQ Marlin rewrites `qweight`/`qzeros` into its runtime layout; the "
+                    "original checkpoint tensors cannot be reconstructed. Use "
+                    "`GPTQModel.save()`/`save_quantized()` for a loadable checkpoint, or "
+                    "reload the original checkpoint."
+                )
+        super()._save_to_state_dict(destination, prefix, keep_vars)
+
+    def _kernel_bias(self, x: torch.Tensor) -> Optional[torch.Tensor]:
+        """Return the FP32, tile-ordered bias operand for this call.
+
+        ``self.bias`` keeps the checkpoint width and order; the padded,
+        Marlin-permuted FP32 operand exists only for this launch.
+        """
+
+        bias = self.bias
+        if bias is None:
+            return None
+        if bias.device != x.device:
+            bias = bias.to(device=x.device)
+        source, padded = getattr(
+            self, "_marlin_bias_padding", (self.out_features, self.out_features)
+        )
+        if bias.dtype != torch.float32:
+            bias = bias.to(dtype=torch.float32)
+        if bias.shape != (source,):
+            bias = bias.reshape(-1)
+        return marlin_permute_bias(marlin_pad_dim(bias, source, padded))
+
+    def forward(self, x: torch.Tensor):
+        if self.input_rows(x) == 0:
+            return self.empty_linear_output(x)
+        assert self.workspace.numel() > 0, (
+            "module.post_init() must be called before module.forward(). "
+            "Use marlin_post_init() on the whole model."
+        )
+
+        x = x.contiguous() if self.is_lm_head else x
+
+        if self.scales.dtype != x.dtype:
+            self.scales.data = self.scales.data.to(x.dtype)
+
+        bias = self._kernel_bias(x)
+        workspace = marlin_stream_workspace(self)
+
+        # Aligned layers retain the original decode-sensitive call path.
+        if self._marlin_tile_padding is None:
+            out = apply_awq_marlin_linear(
+                input=x,
+                weight=self.qweight,
+                weight_scale=self.scales,
+                weight_zp=self.qzeros,
+                g_idx=self.g_idx,
+                g_idx_sort_indices=self.g_idx_sort_indices,
+                workspace=workspace,
+                quant_type=self.weight_type,
+                output_size_per_partition=self.out_features,
+                input_size_per_partition=self.in_features,
+                bias=bias,
+                use_fp32_reduce=self.fp32,
+            )
+        else:
+            out = apply_awq_marlin_linear_padded(
+                tile_padding=self._marlin_tile_padding,
+                input=x,
+                weight=self.qweight,
+                weight_scale=self.scales,
+                weight_zp=self.qzeros,
+                g_idx=self.g_idx,
+                g_idx_sort_indices=self.g_idx_sort_indices,
+                workspace=workspace,
+                quant_type=self.weight_type,
+                output_size_per_partition=self.out_features,
+                input_size_per_partition=self.in_features,
+                bias=bias,
+                use_fp32_reduce=self.fp32,
+            )
+
+        if self.adapter:
+            out = self.adapter.apply(x=x, out=out)
+
+        return out
+
+
+__all__ = ["AwqMarlinLinear"]
