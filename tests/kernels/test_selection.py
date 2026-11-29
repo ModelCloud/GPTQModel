@@ -465,6 +465,286 @@ def test_cpu_auto_select_prioritizes_avx512_then_torch_aten_for_awq(monkeypatch)
         assert candidates[0] is TorchAtenAwqLinear
 
 
+@pytest.fixture
+def default_torch_dtype():
+    """Set the process default dtype for one test and restore it afterwards."""
+
+    original = torch.get_default_dtype()
+
+    def _set(dtype):
+        torch.set_default_dtype(dtype)
+        return dtype
+
+    try:
+        yield _set
+    finally:
+        torch.set_default_dtype(original)
+
+
+@pytest.mark.parametrize(
+    ("method", "fmt", "bf16_only_cls"),
+    [
+        (METHOD.GPTQ, FORMAT.GPTQ, TorchCpuAvx512Linear),
+        (METHOD.AWQ, FORMAT.GEMM, TorchCpuAvx512AwqLinear),
+    ],
+)
+def test_hf_bridge_cpu_auto_resolves_default_dtype_6169(
+    monkeypatch, default_torch_dtype, method, fmt, bf16_only_cls
+):
+    """The HF bridge must not load an FP16 model on a BF16-only CPU kernel.
+
+    transformers/optimum never pass the model dtype, but they call the
+    selector inside transformers' ``local_torch_dtype`` window, which sets the
+    process default dtype to the model dtype. Before #6169 the bridge dropped
+    that signal, so AUTO on an AVX512-BF16 host returned the BF16-only kernel
+    for an FP16 checkpoint and every forward used its dense dequant fallback.
+    """
+
+    recorded = []
+    real_select = importer.select_quant_linear
+
+    def recording_select(**kwargs):
+        recorded.append(kwargs.get("dtype"))
+        return real_select(**kwargs)
+
+    monkeypatch.setattr(importer, "select_quant_linear", recording_select)
+
+    default_torch_dtype(torch.float16)
+    selected = importer.hf_select_quant_linear_v2(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=method == METHOD.GPTQ,
+        format=fmt,
+        quant_method=method,
+        device_map={"": "cpu"},
+        pack=False,
+    )
+
+    # The bridge resolved the dtype it never received, and AUTO honoured the
+    # kernels' SUPPORTS_DTYPES instead of taking the BF16-only AVX512 kernel.
+    assert recorded == [torch.float16]
+    assert selected.supports_dtype(torch.float16)
+    assert selected is not bf16_only_cls
+
+
+def test_hf_bridge_cpu_auto_keeps_bf16_kernel(default_torch_dtype):
+    """The BF16 default dtype keeps the AVX512-BF16 fast path (#6169)."""
+
+    default_torch_dtype(torch.bfloat16)
+    selected = importer.hf_select_quant_linear_v2(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        format=FORMAT.GPTQ,
+        quant_method=METHOD.GPTQ,
+        device_map={"": "cpu"},
+        pack=False,
+    )
+
+    assert selected.supports_dtype(torch.bfloat16)
+    if TorchCpuAvx512Linear.cached_validate_once()[0]:
+        assert selected is TorchCpuAvx512Linear
+
+
+def test_hf_bridge_v1_cpu_auto_resolves_default_dtype_6169(
+    monkeypatch, default_torch_dtype
+):
+    """The legacy GPTQ bridge entry point resolves the same dtype (#6169)."""
+
+    recorded = []
+    real_select = importer.select_quant_linear
+
+    def recording_select(**kwargs):
+        recorded.append(kwargs.get("dtype"))
+        return real_select(**kwargs)
+
+    monkeypatch.setattr(importer, "select_quant_linear", recording_select)
+
+    default_torch_dtype(torch.float16)
+    selected = importer.hf_select_quant_linear(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        checkpoint_format="gptq",
+        device_map={"": "cpu"},
+        pack=False,
+    )
+
+    assert recorded == [torch.float16]
+    assert selected.supports_dtype(torch.float16)
+    assert selected is not TorchCpuAvx512Linear
+
+
+@pytest.mark.parametrize(
+    ("method", "fmt"),
+    [(METHOD.GPTQ, FORMAT.GPTQ), (METHOD.AWQ, FORMAT.GEMM)],
+)
+def test_hf_bridge_selects_inside_transformers_dtype_window_6169(method, fmt):
+    """The production call context is transformers' dtype window (#6169).
+
+    ``from_pretrained`` calls ``hf_quantizer.preprocess_model`` inside
+    ``local_torch_dtype(model_dtype)``. The bridge must resolve that dtype and
+    still work while the window holds the global-state writer.
+    """
+
+    from transformers.modeling_utils import local_torch_dtype
+
+    before = torch.get_default_dtype()
+    with local_torch_dtype(torch.float16):
+        assert torch.get_default_dtype() is torch.float16
+        selected = importer.hf_select_quant_linear_v2(
+            bits=4,
+            group_size=128,
+            desc_act=False,
+            sym=method == METHOD.GPTQ,
+            format=fmt,
+            quant_method=method,
+            device_map={"": "cpu"},
+            pack=False,
+        )
+
+    assert torch.get_default_dtype() is before
+    assert selected.supports_dtype(torch.float16)
+
+
+def test_hf_bridge_cpu_explicit_dtype_wins_over_default(default_torch_dtype):
+    """An explicit ``dtype`` still overrides the process default (#6169)."""
+
+    default_torch_dtype(torch.bfloat16)
+    selected = importer.hf_select_quant_linear_v2(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        format=FORMAT.GPTQ,
+        quant_method=METHOD.GPTQ,
+        dtype=torch.float16,
+        device_map={"": "cpu"},
+        pack=False,
+    )
+
+    assert selected.supports_dtype(torch.float16)
+    assert selected is not TorchCpuAvx512Linear
+
+
+@pytest.mark.parametrize(
+    ("method", "fmt"),
+    [(METHOD.GPTQ, FORMAT.GPTQ), (METHOD.AWQ, FORMAT.GEMM)],
+)
+def test_hf_bridge_fp16_cpu_kernel_forwards_6169(
+    default_torch_dtype, method, fmt
+):
+    """The bridge-selected FP16 CPU kernel runs an FP16 forward (#6169).
+
+    Before the fix the bridge returned a kernel that declares itself BF16-only,
+    so an FP16 model fell into that kernel's dense dequant fallback. The
+    selected kernel must both declare FP16 support and serve the activation.
+    """
+
+    default_torch_dtype(torch.float16)
+    kernel_cls = importer.hf_select_quant_linear_v2(
+        bits=4,
+        group_size=32,
+        desc_act=False,
+        sym=True,
+        format=fmt,
+        quant_method=method,
+        device_map={"": "cpu"},
+        pack=False,
+    )
+    assert kernel_cls.supports_dtype(torch.float16)
+
+    layer = kernel_cls(
+        bits=4,
+        group_size=32,
+        sym=True,
+        desc_act=False,
+        in_features=128,
+        out_features=64,
+        bias=False,
+        pack_dtype=torch.int32,
+        register_buffers=True,
+    )
+    layer.post_init()
+    layer.qweight.zero_()
+    layer.qzeros.zero_()
+    layer.scales.fill_(0.01)
+    if method == METHOD.GPTQ:
+        layer.g_idx = torch.arange(128, dtype=torch.int32) // 32
+
+    out = layer(torch.randn(2, 128, dtype=torch.float16))
+
+    assert tuple(out.shape) == (2, 64)
+    assert out.dtype is torch.float16
+    assert torch.isfinite(out).all()
+
+
+def test_hf_bridge_does_not_default_dtype_for_non_cpu(monkeypatch, default_torch_dtype):
+    """Non-CPU placements keep the previous dtype-free selection (#6169)."""
+
+    recorded = []
+
+    def stub_select(**kwargs):
+        recorded.append(kwargs.get("dtype"))
+        return TorchLinear
+
+    monkeypatch.setattr(importer, "select_quant_linear", stub_select)
+
+    default_torch_dtype(torch.float16)
+    selected = importer.hf_select_quant_linear_v2(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        format=FORMAT.GPTQ,
+        quant_method=METHOD.GPTQ,
+        device_map={"": "cuda:0"},
+        pack=False,
+    )
+
+    assert selected is TorchLinear
+    assert recorded == [None]
+
+
+@pytest.mark.parametrize("ambient", [torch.float32, torch.float64])
+def test_hf_bridge_leaves_non_half_default_dtype_alone(
+    monkeypatch, default_torch_dtype, ambient
+):
+    """FP32/FP64 defaults keep the previous CPU AUTO ranking (#6169).
+
+    Only the half dtypes are resolved from the ambient default. FP32 has a
+    single CPU candidate (``TorchFusedLinear``) whose availability is narrower
+    than the half kernels', and a caller-set default such as ``float64`` is not
+    a model dtype at all, so neither may turn into a selection error.
+    """
+
+    recorded = []
+
+    def stub_select(**kwargs):
+        recorded.append(kwargs.get("dtype"))
+        return TorchLinear
+
+    monkeypatch.setattr(importer, "select_quant_linear", stub_select)
+
+    default_torch_dtype(ambient)
+    selected = importer.hf_select_quant_linear_v2(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        format=FORMAT.GPTQ,
+        quant_method=METHOD.GPTQ,
+        device_map={"": "cpu"},
+        pack=False,
+    )
+
+    assert selected is TorchLinear
+    assert recorded == [None]
+
+
 def test_cpu_auto_select_prioritizes_cpp_kernel_for_gguf(monkeypatch):
     _force_auto_candidates_valid(monkeypatch, METHOD.GGUF, FORMAT.GGUF)
 
