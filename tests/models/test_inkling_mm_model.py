@@ -6,6 +6,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 from model_test import ModelTest
 from safetensors.torch import save_file
@@ -16,6 +17,7 @@ from transformers.masking_utils import create_causal_mask, create_sliding_window
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.inkling import InklingMMQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
+from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.utils.structure import LazyTurtle
 
 
@@ -85,7 +87,7 @@ def test_inkling_model_type_selects_definition(monkeypatch):
     fake_config = SimpleNamespace(model_type="inkling_mm_model")
 
     monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False: trust_remote_code)
-    monkeypatch.setattr(auto.AutoConfig, "from_pretrained", lambda *args, **kwargs: fake_config)
+    monkeypatch.setattr(auto, "load_model_config", lambda *args, **kwargs: fake_config)
 
     assert auto.check_and_get_model_definition("/tmp/inkling") is InklingMMQModel
 
@@ -97,7 +99,11 @@ def test_inkling_module_tree_covers_attention_dense_and_routed_experts():
     )
     flat_modules = {name for block in layer_modules for name in block}
 
-    assert InklingMMQModel.loader is AutoModelForMultimodalLM
+    assert isinstance(InklingMMQModel.loader, LocalModelLoader)
+    assert (
+        InklingMMQModel.loader.model_class
+        == "gptqmodel.models.ports.native.auto.NativeForMultimodalLM"
+    )
     assert InklingMMQModel.layer_modules_strict is False
     assert InklingMMQModel.extract_layers_node() == ["model.language_model.layers"]
     assert InklingMMQModel.pre_lm_head_norm_module == "model.language_model.norm"
@@ -158,10 +164,12 @@ def test_inkling_multimodal_capture_materializes_preforward_modules_on_quant_dev
     core_model = model.model
     assert [module for module, _device in wrapper.materialize_calls] == [
         core_model.language_model.embed_tokens,
-        core_model.language_model.embed_norm,
         core_model.vision_tower,
         core_model.audio_tower,
     ]
+    # Inkling's RMS norm is a child of the embedding, so materializing
+    # ``embed_tokens`` must cover it as well.
+    assert hasattr(core_model.language_model.embed_tokens, "embed_norm")
     assert all(device == torch.device("cuda:0") for _module, device in wrapper.materialize_calls)
 
 
@@ -362,6 +370,10 @@ class TestInklingMMModel(ModelTest):
     }
     EVAL_TASKS_FAST = ModelTest.derive_fast_eval_tasks(EVAL_TASKS_SLOW)
 
+    @pytest.mark.skipif(
+        not (MODEL_PATH / "config.json").is_file(),
+        reason=f"Inkling checkpoint is not available at {MODEL_PATH}",
+    )
     def test_inkling_mm_model(self):
         self.quantize_and_evaluate()
 

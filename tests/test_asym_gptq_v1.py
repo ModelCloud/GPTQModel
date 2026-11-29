@@ -12,6 +12,7 @@ os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 from models.model_test import ModelTest  # noqa: E402
 
 from gptqmodel.quantization import FORMAT  # noqa: E402
+from tests.accelerator_gates import requires_nvidia_cuda  # noqa: E402
 
 
 class Test(ModelTest):
@@ -26,4 +27,8 @@ class Test(ModelTest):
     SYM = False
 
     def test(self):
+        if not requires_nvidia_cuda():
+            self.skipTest(
+                "ModelTest evaluates with BACKEND.MARLIN by default, which requires NVIDIA CUDA"
+            )
         self.quantize_and_evaluate()

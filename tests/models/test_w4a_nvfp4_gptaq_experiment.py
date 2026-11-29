@@ -18,12 +18,32 @@ import json
 import os
 from pathlib import Path
 
+import pytest
 from safetensors import safe_open
 from w4a_gb10_memory import require_w4a_test_headroom
 
 from gptqmodel.quantization.config import GPTAQConfig
 from tests.models.test_llama3_2_w4a_nvfp4 import TestLlama3_2_W4ANVFP4
 from tests.models.w4a_calibration_data import load_calibration_artifact
+
+
+def _w4a_scope_skip_reason() -> str | None:
+    """Return the wrapper-scope error, or None when the GB10 scope is active."""
+
+    try:
+        require_w4a_test_headroom(require_scope=True)
+    except RuntimeError as exc:
+        return str(exc)
+    return None
+
+
+# Both this module's GPTAQ class and the imported acceptance class inherit the
+# same wrapper precondition, so skip the whole module when the scope is absent.
+_W4A_SCOPE_SKIP_REASON = _w4a_scope_skip_reason()
+pytestmark = pytest.mark.skipif(
+    _W4A_SCOPE_SKIP_REASON is not None,
+    reason=_W4A_SCOPE_SKIP_REASON or "",
+)
 
 
 def gptaq_alpha() -> float:
