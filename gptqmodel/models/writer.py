@@ -631,28 +631,6 @@ def _gptq_block_name_to_quantize(
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _definition_class_value(definition: Any, name: str, default: Any) -> Any:
-    """Read a definition's class-level metadata without instantiating it.
-
-    ``modality`` and ``require_load_processor`` may be instance properties that
-    depend on the loaded model (``Qwen2_5_VLQModel`` declares both that way),
-    so a plain ``getattr`` on the definition class returns the descriptor
-    itself. Export metadata has no model instance; use the nearest plain class
-    value -- normally the base definition's default -- rather than constructing
-    a model just to read it.
-    """
-
-    for cls in getattr(definition, "__mro__", (definition,)):
-        if name not in cls.__dict__:
-            continue
-        value = cls.__dict__[name]
-        if hasattr(value, "__get__"):
-            # A property/descriptor needs an instance; keep walking the MRO.
-            continue
-        return value
-    return default
-
-
 def _definition_remote_code_export(
         payload: Optional[Dict[str, Any]],
 ) -> tuple[bool, bool]:
@@ -679,11 +657,11 @@ def _definition_remote_code_export(
     if definition is None:
         return True, False
 
-    modalities = _definition_class_value(definition, "modality", ()) or ()
+    modalities = getattr(definition, "modality", ()) or ()
     if not isinstance(modalities, (list, tuple)):
         modalities = (modalities,)
     self_describing = bool(
-        _definition_class_value(definition, "require_load_processor", False)
+        getattr(definition, "require_load_processor", False)
     ) or any(
         modality != MODALITY.TEXT for modality in modalities
     )

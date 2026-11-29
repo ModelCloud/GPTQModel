@@ -13,7 +13,7 @@ from test_qwen2_5_vl_local_port import composite_config, text_config
 from torch import nn
 
 from gptqmodel.models.auto import MODEL_MAP
-from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel
+from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel, Qwen2_5_VLTextQModel
 from gptqmodel.models.fusable import require_fusable_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.utils.model import get_layers_with_prefixes
@@ -48,14 +48,15 @@ def test_actual_native_weight_owners_and_layout_isolation(text_only, kv_heads, d
     config = text_config(kv_heads) if text_only else composite_config()
     if not text_only:
         config.text_config.num_key_value_heads = kv_heads
-    original_tree = copy.deepcopy(Qwen2_5_VLQModel.module_tree)
+    definition = Qwen2_5_VLTextQModel if text_only else Qwen2_5_VLQModel
+    original_tree = copy.deepcopy(definition.module_tree)
     with torch.device(device):
-        model = Qwen2_5_VLQModel.loader.from_config(config, attn_implementation="eager")
+        model = definition.loader.from_config(config, attn_implementation="eager")
     defuser.convert_model(model, cleanup_original=False)
-    tree = Qwen2_5_VLQModel._resolve_effective_module_tree(model, None)
+    tree = definition._resolve_effective_module_tree(model, None)
     model.gptqmodel_effective_module_tree = tree
-    assert Qwen2_5_VLQModel._resolve_effective_module_tree(model, None) == tree
-    wrapper = Qwen2_5_VLQModel.__new__(Qwen2_5_VLQModel)
+    assert definition._resolve_effective_module_tree(model, None) == tree
+    wrapper = definition.__new__(definition)
     nn.Module.__init__(wrapper)
     wrapper.model = model
     wrapper.effective_module_tree = tree
@@ -77,20 +78,23 @@ def test_actual_native_weight_owners_and_layout_isolation(text_only, kv_heads, d
             assert wrapper.module_plan().find(owner + ".undeclared") is None
     expected_bases = {"embed_tokens", "norm", "rotary_emb"} if text_only else {"model.visual"}
     assert set(wrapper.get_base_modules(model)) == expected_bases
-    assert "norm" in wrapper.pre_lm_head_norm_module
+    assert [name for _, name in wrapper._resolved_pre_lm_head_norm_candidates()] == (
+        ["norm"] if text_only else ["model.language_model.norm"]
+    )
     assert wrapper.require_load_processor is (not text_only)
-    assert Qwen2_5_VLQModel.module_tree == original_tree
+    assert definition.module_tree == original_tree
     if text_only:
         assert not any("visual" in key or "language_model" in key for key in model.state_dict())
         assert len(model.state_dict()) == 26
         assert not hasattr(model, "lm_head")
-    assert MODEL_MAP[config.model_type] is Qwen2_5_VLQModel
+    assert MODEL_MAP[config.model_type] is definition
 
 
 def test_text_fusion_is_explicitly_unqualified_and_composite_policy_unchanged():
     assert require_fusable_config(Qwen2_5_VLQModel, "qwen2_5_vl") is Qwen2_5_VLQModel.fusable
+    assert Qwen2_5_VLTextQModel.fusable is Qwen2_5_VLQModel.fusable
     with pytest.raises(ValueError):
-        require_fusable_config(Qwen2_5_VLQModel, "qwen2_5_vl_text")
+        require_fusable_config(Qwen2_5_VLTextQModel, "qwen2_5_vl_text")
     # Preserve the registered default case; the runtime text tree is independent.
     tree = Qwen2_5_VLQModel._resolve_effective_module_tree(SimpleNamespace(), None)
     with Qwen2_5_VLQModel._module_tree_context(tree):
