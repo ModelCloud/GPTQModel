@@ -27,6 +27,7 @@ from ...utils.model import move_to
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
+from .glm_shared_indexer import GlmSharedIndexerAwqReplayMixin
 
 
 GLM5_NEXT_MTP_LAYER = 45
@@ -244,7 +245,7 @@ class Glm5NextQuantizationLoader(LocalModelLoader):
         return _attach_glm5_next_mtp(super().from_pretrained(model_local_path, **kwargs))
 
 
-class Glm5NextQModel(BaseQModel):
+class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
     loader = Glm5NextQuantizationLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
