@@ -37,9 +37,11 @@ class Dots3NoteQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
-                "q_proj:0", "q_a_proj:0", "kv_a_proj_with_mqa:0",
-                "q_b_proj:1:in=q_a", "kv_b_proj:1:in=kv_a", "g_proj:1",
-                "indexer.wq_b:1", "indexer.wk:1", "indexer.weights_proj:1",
+                # Every projection reading the input_layernorm output shares
+                # stage 0, so AWQ folds that norm into all of them at once.
+                "q_proj:0", "q_a_proj:0", "kv_a_proj_with_mqa:0", "g_proj:0",
+                "indexer.wk:0", "indexer.weights_proj:0",
+                "q_b_proj:1:in=q_a", "kv_b_proj:1:in=kv_a", "indexer.wq_b:1",
                 "o_proj:2",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
