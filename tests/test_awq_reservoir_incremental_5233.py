@@ -54,6 +54,23 @@ def _processor(max_tokens, hidden):
     return processor
 
 
+def _cache(lengths, hidden):
+    """A minimal inputs cache with per-batch masks and position ids."""
+
+    cache = SimpleNamespace(
+        layer_inputs=[],
+        attention_masks=[],
+        position_ids=[],
+        layer_input_kwargs=[],
+    )
+    for length in lengths:
+        cache.layer_inputs.append([torch.randn(1, length, hidden)])
+        cache.attention_masks.append(torch.ones(1, length, dtype=torch.bool))
+        cache.position_ids.append(torch.arange(length, dtype=torch.long).unsqueeze(0))
+        cache.layer_input_kwargs.append({})
+    return cache
+
+
 def test_reservoir_reuses_one_buffer_instead_of_rebuilding_it():
     hidden = 4
     processor = _processor(max_tokens=64, hidden=hidden)
@@ -364,3 +381,238 @@ def test_concurrent_captures_keep_the_lowest_priority_rows():
     }
     processor._materialize_reservoir_provenance(entry)
     assert set(entry["provenance"]) == expected
+
+
+def test_one_expert_mixed_plan_reservoir_replays_exact_rows_and_mapping():
+    """Plan -> reservoir -> partial plan -> reservoir keeps one owned row set.
+
+    The routed expert alternates between plan-matched and dynamic captures, and
+    the batches complete out of calibration order.  Every retained row must
+    replay exactly once with its own local row index and position, and the
+    finalized entry must still map each row back to its calibration batch.
+    """
+
+    hidden = 2
+    processor = _processor(max_tokens=16, hidden=hidden)
+    lengths = [6, 4, 5, 3]
+    processor.inputs_cache = _cache(lengths, hidden)
+    plan = _TokenRowPlan(
+        lengths=lengths,
+        budget=8,
+        max_tokens=16,
+        quotas=[2, 2, 2, 2],
+        local_indices={
+            0: torch.tensor([0, 4]),
+            1: torch.tensor([1, 3]),
+            2: torch.tensor([1, 3]),
+            3: torch.tensor([0, 2]),
+        },
+    )
+    processor._token_row_plan_for_module = lambda *args, **kwargs: plan
+    module_name = "mlp.experts.11.gate_proj"
+
+    # Batch 0 and the partial-plan batch 3 match; batches 2 and 1 arrive with
+    # routed row counts that do not match the plan and open the reservoir.
+    captures = [
+        (0, 6),  # plan: rows 0 and 4
+        (2, 4),  # routed mismatch: every row
+        (3, 3),  # partial plan: rows 0 and 2
+        (1, 2),  # routed mismatch: every row
+    ]
+    for batch, length in captures:
+        processor._set_current_batch_index(batch)
+        values = (
+            torch.arange(length, dtype=torch.float32) + 100.0 * batch
+        ).reshape(1, length, 1)
+        processor._record_input_feature(
+            module_name, values.expand(1, length, hidden).clone()
+        )
+
+    state = _AWQLayerState(modules={module_name: torch.nn.Linear(hidden, hidden)})
+    features = processor._layer_input_features(state)
+    replayed = features[module_name]
+
+    expected_values = [
+        0.0,
+        4.0,
+        200.0,
+        201.0,
+        202.0,
+        203.0,
+        300.0,
+        302.0,
+        100.0,
+        101.0,
+    ]
+    assert [int(value) for value in replayed[0, :, 0].tolist()] == expected_values
+    assert processor._awq_feature_kwargs[module_name]["position_ids"].tolist() == [
+        [0, 4, 0, 1, 2, 3, 0, 2, 0, 1]
+    ]
+
+    entry = processor.tasks[module_name]
+    assert len(entry["provenance"]) == len(expected_values)
+    for packed_row, (source, row) in enumerate(entry["provenance"]):
+        batch = entry["batch_indices"][source]
+        assert batch is not None
+        assert 0 <= int(row) < entry["batch_row_counts"][source]
+        assert expected_values[packed_row] == 100.0 * int(batch) + int(row)
+
+
+def test_full_reservoir_keeps_the_owned_population_and_stable_buffer():
+    """At capacity, the owner keeps the exact bottom-k rows in one buffer.
+
+    Plan captures seed the first transition with the earliest rows still
+    represented, and later routed captures reuse the same backing storage.
+    """
+
+    hidden = 1
+    cap = 4
+    processor = _processor(max_tokens=cap, hidden=hidden)
+    lengths = [5, 4]
+    plan = _TokenRowPlan(
+        lengths=lengths,
+        budget=5,
+        max_tokens=cap,
+        quotas=[3, 2],
+        local_indices={0: torch.tensor([0, 2, 4]), 1: torch.tensor([1, 3])},
+    )
+    processor._token_row_plan_for_module = lambda *args, **kwargs: plan
+    module_name = "mlp.experts.12.down_proj"
+
+    submitted = []
+    for batch, length in [(0, 5), (1, 4)]:
+        processor._set_current_batch_index(batch)
+        values = (
+            torch.arange(length, dtype=torch.float32) + 100.0 * batch
+        ).reshape(1, length, hidden)
+        processor._record_input_feature(module_name, values)
+        rows = plan.local_indices[batch].tolist()
+        priorities = processor._reservoir_priorities(batch, length).index_select(
+            0, torch.tensor(rows)
+        )
+        submitted.extend(
+            ((batch, row), float(priority))
+            for row, priority in zip(rows, priorities.tolist())
+        )
+
+    # First routed capture seeds the reservoir from the plan rows.
+    processor._set_current_batch_index(2)
+    processor._record_input_feature(
+        module_name, torch.tensor([[[200.0], [201.0], [202.0]]])
+    )
+    entry = processor.tasks[module_name]
+    first_buffer = entry["reservoir_buffer"]
+    assert first_buffer.shape == (cap, hidden)
+    assert int(entry["reservoir_used"]) == cap
+    seeded_sources = set(entry["reservoir_sources"][:cap].tolist())
+    assert seeded_sources & {0, 1}, "the transition must keep earlier plan rows"
+    submitted.extend(
+        ((2, row), float(priority))
+        for row, priority in enumerate(processor._reservoir_priorities(2, 3).tolist())
+    )
+
+    for batch in range(3, 8):
+        processor._set_current_batch_index(batch)
+        values = (
+            torch.arange(3, dtype=torch.float32) + 100.0 * batch
+        ).reshape(1, 3, hidden)
+        processor._record_input_feature(module_name, values)
+        assert processor.tasks[module_name]["reservoir_buffer"] is first_buffer
+        submitted.extend(
+            ((batch, row), float(priority))
+            for row, priority in enumerate(
+                processor._reservoir_priorities(batch, 3).tolist()
+            )
+        )
+
+    expected = {
+        pair
+        for pair, _priority in sorted(submitted, key=lambda item: item[1])[:cap]
+    }
+    state = _AWQLayerState(modules={module_name: torch.nn.Linear(hidden, hidden)})
+    features = processor._layer_input_features(state)
+    entry = processor.tasks[module_name]
+
+    assert features[module_name].shape == (1, cap, hidden)
+    assert int(entry["max_tokens"]) == cap
+    assert set(entry["provenance"]) == expected
+    for packed_row, (source, row) in enumerate(entry["provenance"]):
+        batch = entry["batch_indices"][source]
+        assert batch is not None
+        assert (int(batch), int(row)) in expected
+        assert float(features[module_name][0, packed_row, 0]) == (
+            100.0 * int(batch) + int(row)
+        )
+
+
+def test_finalization_waits_for_a_booked_capture_before_publishing_replay():
+    """A capture that booked a slot before replay must reach the replay view.
+
+    ``_layer_input_features`` used to materialize the reservoir without the
+    module lock.  A capture already past its booking could then merge after
+    replay had copied the earlier rows, so its rows never reached the forward.
+    """
+
+    hidden = 2
+    processor = _processor(max_tokens=64, hidden=hidden)
+    processor.inputs_cache.attention_masks = [
+        torch.ones(1, 3, dtype=torch.bool),
+        torch.ones(1, 4, dtype=torch.bool),
+    ]
+    processor.inputs_cache.position_ids = [
+        torch.arange(3, dtype=torch.long).unsqueeze(0),
+        torch.arange(4, dtype=torch.long).unsqueeze(0),
+    ]
+    module_name = "mlp.experts.13.gate_proj"
+
+    processor._set_current_batch_index(0)
+    processor._record_input_feature(
+        module_name, torch.tensor([[[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]]])
+    )
+
+    real_priorities = processor._reservoir_priorities
+    booked = threading.Event()
+    release = threading.Event()
+
+    def gated_priorities(seed_key, count):
+        values = real_priorities(seed_key, count)
+        if count == 4:
+            booked.set()
+            assert release.wait(10), "the replay never released the capture"
+        return values
+
+    processor._reservoir_priorities = gated_priorities
+    errors = []
+
+    def capture():
+        try:
+            processor._set_current_batch_index(1)
+            processor._record_input_feature(
+                module_name,
+                torch.tensor([[[100.0, 100.0], [101.0, 101.0], [102.0, 102.0], [103.0, 103.0]]]),
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    capture_thread = threading.Thread(target=capture, daemon=True)
+    capture_thread.start()
+    assert booked.wait(10), "the second capture did not book its slot"
+
+    def release_capture():
+        assert booked.wait(10)
+        release.wait(1.5)
+        release.set()
+
+    threading.Thread(target=release_capture, daemon=True).start()
+
+    state = _AWQLayerState(modules={module_name: torch.nn.Linear(hidden, hidden)})
+    features = processor._layer_input_features(state)
+    capture_thread.join(timeout=15)
+
+    assert not capture_thread.is_alive()
+    assert errors == []
+    values = [int(value) for value in features[module_name][0, :, 0].tolist()]
+    assert values == [0, 1, 2, 100, 101, 102, 103]
+    assert processor._awq_feature_kwargs[module_name]["position_ids"].tolist() == [
+        [0, 1, 2, 0, 1, 2, 3]
+    ]
