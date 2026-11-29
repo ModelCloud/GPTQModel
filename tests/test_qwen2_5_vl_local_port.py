@@ -14,7 +14,7 @@ from transformers import Qwen2_5_VLTextConfig as OracleTextConfig
 from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLTextModel as OracleTextModel
 
 from gptqmodel import CalibrationConfig
-from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel
+from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel, Qwen2_5_VLTextQModel
 from gptqmodel.models.ports.native.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLConfig, Qwen2_5_VLTextConfig
 from gptqmodel.models.ports.native.qwen2_5_vl.modeling_qwen2_5_vl import (
     Qwen2_5_VLForConditionalGeneration,
@@ -77,9 +77,9 @@ def test_text_alias_is_exact_native_headless_backbone_and_root_tree():
     assert not hasattr(model, "lm_head") and model.get_output_embeddings() is None
     assert not model.can_generate() and not hasattr(model, "generate")
     assert output.past_key_values.get_seq_length() == 4
-    tree = Qwen2_5_VLQModel._resolve_effective_module_tree(model, None)
-    with Qwen2_5_VLQModel._module_tree_context(tree):
-        assert Qwen2_5_VLQModel.extract_layers_node() == ["layers"]
+    tree = Qwen2_5_VLTextQModel._resolve_effective_module_tree(model, None)
+    with Qwen2_5_VLTextQModel._module_tree_context(tree):
+        assert Qwen2_5_VLTextQModel.extract_layers_node() == ["layers"]
 
 
 def test_composite_remains_exact_native_class():
