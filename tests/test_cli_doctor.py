@@ -10,6 +10,10 @@ optional one must not be, and a bad `--model` path must name the problem.
 """
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -186,7 +190,7 @@ def test_extension_check_reports_the_torch_jit_cache(monkeypatch, tmp_path):
     artifact = tmp_path / "torch_extensions" / "py312_cu132" / "allspark_spike" / "allspark_spike.so"
     artifact.parent.mkdir(parents=True)
     artifact.touch()
-    monkeypatch.setattr(doctor, "_torch_extension_artifacts", lambda: [artifact])
+    monkeypatch.setattr(doctor, "_torch_extension_artifacts", lambda: ([], [artifact]))
 
     row = doctor._extension_checks()[0]
 
@@ -220,3 +224,142 @@ def test_rocm_devices_use_hip_labels(monkeypatch):
 
     assert row.name == "hip:0"
     assert "gfx1201" in row.detail
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PORT_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "ports" / "xing4_0" / "assets"
+
+
+def test_a_missing_dependency_is_a_message_not_a_traceback(tmp_path):
+    """The console-script launcher must survive a broken install."""
+
+    blocker = tmp_path / "blocker"
+    blocker.mkdir()
+    (blocker / "torch.py").write_text("raise ImportError('simulated missing torch')\n")
+    env = os.environ.copy()
+    env.pop("GPTQ_BYPASS_SAFETY_CHECKS", None)
+    env["PYTHONPATH"] = os.pathsep.join([str(blocker), str(REPO_ROOT)])
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from gptqmodel_cli import main; raise SystemExit(main(['doctor']))",
+        ],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert result.returncode == 2
+    assert "required dependency" in result.stderr
+    assert "simulated missing torch" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_a_port_backed_model_is_not_told_to_enable_checkpoint_python():
+    checks = doctor._model_checks(str(PORT_FIXTURE))
+
+    assert not any(check.status == doctor.FAIL for check in checks)
+    model_type = next(check for check in checks if check.name == "model_type")
+    assert model_type.detail == "xing4_0"
+
+
+def test_the_8k_kv_total_uses_bounded_storage():
+    from transformers import MistralConfig
+
+    config = MistralConfig(
+        hidden_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        sliding_window=1024,
+        max_position_embeddings=8192,
+    )
+    from gptqmodel.utils.kv_cache import estimate_kv_cache
+
+    expected = estimate_kv_cache(config).kv_bytes_for(8192)
+
+    row = doctor._kv_cache_checks(config)[0]
+
+    assert expected > 0
+    assert f"{expected / 2**20:.1f} MiB" in row.detail
+    assert "8k 0 MiB" not in row.detail
+
+
+def test_a_sidecar_only_checkpoint_is_not_reported_as_dense(tmp_path):
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "llama", "architectures": ["LlamaForCausalLM"]}))
+    (tmp_path / "quantize_config.json").write_text(
+        json.dumps({"bits": 4, "group_size": 32, "method": "gptq", "sym": True, "desc_act": False})
+    )
+
+    row = next(check for check in doctor._model_checks(str(tmp_path)) if check.name == "quantization")
+
+    assert row.status == doctor.OK
+    assert "4 bit" in row.detail
+    assert "group 32" in row.detail
+
+
+def test_the_generic_torch_cache_only_counts_registered_extensions(tmp_path, monkeypatch):
+    from gptqmodel.utils import cache as cache_module
+
+    generic = tmp_path / "generic"
+    unrelated = generic / "py312" / "unrelated"
+    unrelated.mkdir(parents=True)
+    (unrelated / "libunrelated.so").touch()
+    monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(generic))
+    monkeypatch.setenv("GPTQMODEL_TORCH_EXTENSIONS_DIR", str(tmp_path / "empty"))
+    monkeypatch.setattr(cache_module, "gptqmodel_cache_dir", lambda: tmp_path / "package")
+
+    _package, found = doctor._torch_extension_artifacts()
+
+    assert found == []
+
+    registered = generic / "py312" / "gptqmodel_probe"
+    registered.mkdir()
+    (registered / "libprobe.so").touch()
+
+    _package, found = doctor._torch_extension_artifacts()
+
+    assert len(found) == 1
+
+
+def test_the_package_jit_cache_is_counted(tmp_path, monkeypatch):
+    from gptqmodel.utils import cache as cache_module
+
+    build = tmp_path / "package_cache" / "torch_extensions" / "allspark" / "deadbeefdeadbeef"
+    build.mkdir(parents=True)
+    (build / "gptqmodel_allspark_ops.so").touch()
+    monkeypatch.setenv("GPTQMODEL_TORCH_EXTENSIONS_DIR", str(tmp_path / "package_cache" / "torch_extensions"))
+    monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(tmp_path / "generic"))
+    monkeypatch.setattr(cache_module, "gptqmodel_cache_dir", lambda: tmp_path / "no_package_cache")
+
+    package, generic = doctor._torch_extension_artifacts()
+
+    assert len(package) == 1
+    assert generic == []
+    assert doctor._extension_checks()[0].status == doctor.OK
+
+
+def test_dependency_verdict_follows_the_requirements(monkeypatch):
+    from packaging.requirements import Requirement
+
+    specs = {
+        "accelerate": [Requirement("accelerate>=1.15.0")],
+        "torchao": [Requirement("torchao>=0.18.0")],
+    }
+    monkeypatch.setattr(doctor, "_supported_specs", lambda: specs)
+    monkeypatch.setattr(
+        doctor, "_module_version", lambda name: {"accelerate": "1.14.0", "torchao": "0.17.0"}.get(name)
+    )
+    monkeypatch.setattr(doctor, "_module_installed", lambda name: name in specs)
+
+    checks = doctor._dependency_checks()
+
+    accelerate = next(check for check in checks if check.name == "accelerate")
+    torchao = next(check for check in checks if check.name == "torchao")
+    assert accelerate.status == doctor.WARN
+    assert torchao.status == doctor.WARN
+    assert ">=1.15.0" in accelerate.detail
+
