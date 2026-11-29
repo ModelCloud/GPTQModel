@@ -2165,7 +2165,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                         f"supported types are {SUPPORTS_MODULE_TYPES}."
                     )
                 if self.gptq_model.quantize_config.dynamic_get(name, default=None) is None:
-                    missing_defaults[name] = dict(default_config)
+                    missing_defaults[self.gptq_model.dynamic_module_pattern(name)] = dict(default_config)
             if missing_defaults:
                 self.gptq_model.quantize_config.dynamic = {**missing_defaults, **dynamic}
 
@@ -2187,10 +2187,11 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                                           f"supported. SUPPORTS_MODULE_TYPES is {SUPPORTS_MODULE_TYPES}")
 
             lm_head_quant_config = {"bits": 8, "group_size": 32, "sym": True, "desc_act": False, "mse": 2.4}
+            lm_head_pattern = self.gptq_model.dynamic_module_pattern(self.gptq_model.lm_head)
             if self.gptq_model.quantize_config.dynamic is None:
-                self.gptq_model.quantize_config.dynamic = {self.gptq_model.lm_head: lm_head_quant_config}
+                self.gptq_model.quantize_config.dynamic = {lm_head_pattern: lm_head_quant_config}
             elif self.gptq_model.quantize_config.dynamic_get(self.gptq_model.lm_head, default=None) is None:
-                self.gptq_model.quantize_config.dynamic[self.gptq_model.lm_head] = lm_head_quant_config
+                self.gptq_model.quantize_config.dynamic[lm_head_pattern] = lm_head_quant_config
 
         forward_pass_use_cache = self.gptq_model.model.config.use_cache if hasattr(self.gptq_model.model.config, "use_cache") else False
         self.gptq_model.model.config.use_cache = False

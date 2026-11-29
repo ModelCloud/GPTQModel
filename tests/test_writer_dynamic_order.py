@@ -52,6 +52,13 @@ def writer(tmp_path: Path) -> LlamaQModel:
     )
 
 
+def test_plain_text_model_keeps_bare_dynamic_head_key(writer: LlamaQModel) -> None:
+    """Text models already match vLLM's `lm_head` prefix; do not rewrite it."""
+
+    assert writer.dynamic_module_pattern("lm_head") == "lm_head"
+    assert writer.dynamic_module_pattern("embed_tokens") == "embed_tokens"
+
+
 @pytest.mark.parametrize("embedding_only", [False, True])
 @pytest.mark.parametrize(
     "dynamic",
