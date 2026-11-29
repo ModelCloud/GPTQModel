@@ -2,44 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dots 3 Note routed-expert model definition for EXL3 quantization."""
 
-import torch
-import torch.nn as nn
-
 from ...utils.exl3_router_candidates import bind_sigmoid_grouped_router_recovery
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
-
-
-class _SeparateDots3Experts(nn.ModuleList):
-    """Preserve native per-expert checkpoint names as individual Linear modules.
-
-    The upstream Transformers implementation stacks expert projections during
-    model construction. That representation cannot expose a separate Hessian or
-    EXL3 payload for each of the 256 routed experts. This adapter implements the
-    same top-k weighted scatter while keeping `.experts.<id>.<proj>` names.
-    """
-
-    def __init__(self, config):
-        from ..ports.native.dots3_note.modeling_dots3_note import Dots3NoteTextMLP
-
-        super().__init__([
-            Dots3NoteTextMLP(config, intermediate_size=config.moe_intermediate_size)
-            for _ in range(config.num_local_experts)
-        ])
-
-    def forward(self, hidden_states, top_k_index, top_k_weights):
-        output = torch.zeros_like(hidden_states)
-        # The router may omit most experts for a calibration batch. Calling only
-        # selected modules keeps forward replay bounded on a 121 GiB Spark.
-        for expert_id in torch.unique(top_k_index).tolist():
-            if expert_id < 0 or expert_id >= len(self):
-                raise IndexError(f"Dots3 router selected invalid expert {expert_id}")
-            token_idx, top_k_pos = torch.where(top_k_index == expert_id)
-            values = self[expert_id](hidden_states[token_idx])
-            values = values * top_k_weights[token_idx, top_k_pos, None]
-            output.index_add_(0, token_idx, values.to(output.dtype))
-        return output
 
 
 class Dots3NoteQModel(BaseQModel):
@@ -47,6 +13,12 @@ class Dots3NoteQModel(BaseQModel):
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
     )
+
+    # The vendored port stacks the checkpoint's per-expert projections into
+    # 3-D ``Dots3NoteExperts`` parameters; Defuser has no registry entry for
+    # this model type, so the loader runs its generic experts pass to restore
+    # the per-expert ``experts.<id>.{gate,up,down}_proj`` linears.
+    defuser_generic_experts = True
 
     layer_modules_strict = False  # decoder layer 0 is dense
     dynamic_expert_index = "n_routed_experts"
@@ -79,25 +51,6 @@ class Dots3NoteQModel(BaseQModel):
             },
         },
     ]
-
-    def before_model_load(self, model_local_path: str, load_quantized_model: bool):
-        del model_local_path, load_quantized_model
-        from ..ports.native.dots3_note import modeling_dots3_note
-
-        modeling_dots3_note.Dots3NoteTextExperts = _SeparateDots3Experts
-        pretrained = modeling_dots3_note.Dots3NotePreTrainedModel
-        if not getattr(pretrained, "_gptqmodel_separate_expert_init", False):
-            original_init = pretrained._init_weights
-
-            def _init_separate_expert_weights(self, module):
-                # The native initializer expects stacked gate_up_proj fields.
-                # Individual Linear children have already been initialized.
-                if isinstance(module, _SeparateDots3Experts):
-                    return
-                return original_init(self, module)
-
-            pretrained._init_weights = _init_separate_expert_weights
-            pretrained._gptqmodel_separate_expert_init = True
 
     def after_model_load(self, model, load_quantized_model=False):
         del load_quantized_model
