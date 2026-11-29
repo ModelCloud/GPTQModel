@@ -37,6 +37,41 @@ normalisers. `backend` and `zero_point` are serialized compatibility keys; the
 factory accepts them so `QuantizeConfig(**config.to_dict())` keeps working, and
 `zero_point` is translated to `sym`.
 
+## Per-class factory coercion
+
+Both `_prepare_target_quantize_config_kwargs` (the factory) and
+`from_quant_config` call `_normalize_quantize_config_payload_for_target_cls`.
+That function reads three class attributes from `target_cls` itself. A subclass
+that does not redeclare them gets the base defaults.
+
+```mermaid
+flowchart TD
+    A["payload, target_cls"] --> B{"target_cls is MacaqConfig<br/>and macaq_rotation set"}
+    B -->|yes| C["rotation = macaq_rotation"]
+    B -->|no| D
+    C --> D{"_FACTORY_FORMATS non-empty<br/>and format parses"}
+    D -->|"format not in _FACTORY_FORMATS"| E["log.info Auto fix format<br/>format = _FACTORY_FORMATS[0]"]
+    D -->|"kept or unparseable"| F
+    E --> F{"method parses and<br/>!= _FACTORY_METHOD"}
+    F -->|"GGUFConfig + gptq"| G["silent coerce"]
+    F -->|other| H["log.warn Auto-fix method"]
+    F -->|"equal or unparseable"| I
+    G --> I["_FACTORY_KWARGS_NORMALIZER if set"]
+    H --> I
+```
+
+| Class | `_FACTORY_METHOD` | `_FACTORY_FORMATS` | `_FACTORY_KWARGS_NORMALIZER` |
+| --- | --- | --- | --- |
+| base default (GPTQ, RTN) | `GPTQ` | `()` | `None` (RTN: `_normalize_rtn_kwargs`) |
+| ADMMQ, AWQ, CPTC | own method | `()` | `None` |
+| Paro, QQQ, VPTQ, NF12, TT block-float, EXL3 | own method | `<X>_EXPORT_FORMATS` | `None` |
+| MACaQ | `MACAQ` | `MACAQ_EXPORT_FORMATS` | `None` |
+| FP8, BitsAndBytes, GGUF | own method | `()` | `_normalize_{fp8,bitsandbytes,gguf}_kwargs` |
+
+`_resolve_quantize_config_class` keeps its probe order. Its
+`method == M or format == F` steps are the ordered
+`_METHOD_OR_FORMAT_CONFIG_CLASSES` rows.
+
 ## EXL3 normalisation
 
 ```mermaid

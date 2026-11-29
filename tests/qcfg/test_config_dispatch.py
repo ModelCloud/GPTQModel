@@ -385,3 +385,118 @@ def test_autoawq_gemv_fast_keeps_an_explicit_pack_dtype():
     )
 
     assert cfg.pack_dtype == torch.int32
+
+
+
+# Per-class factory coercion, written out from the former `if target_cls is X`
+# chain: (coerced method, replacement for a foreign format, other kept formats,
+# kwargs normalizer and a payload it accepts).
+_FACTORY_CONTRACT = {
+    "GPTQConfig": (METHOD.GPTQ, None, (), None),
+    "ADMMQConfig": (METHOD.ADMMQ, None, (), None),
+    "AWQConfig": (METHOD.AWQ, None, (), None),
+    "CPTCConfig": (METHOD.CPTC, None, (), None),
+    "ParoConfig": (METHOD.PARO, FORMAT.PARO, (), None),
+    "QQQConfig": (METHOD.QQQ, FORMAT.QQQ, (), None),
+    "VPTQConfig": (METHOD.VPTQ, FORMAT.VPTQ, (), None),
+    "NF12Config": (METHOD.NF12, FORMAT.NF12, (), None),
+    "TTBlockfloatConfig": (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT, (), None),
+    "EXL3Config": (METHOD.EXL3, FORMAT.EXL3, (), None),
+    "MacaqConfig": (METHOD.MACAQ, FORMAT.MXFP4_MACAQ, (FORMAT.MXFP4,), None),
+    "FP8Config": (METHOD.FP8, None, (), ("_normalize_fp8_kwargs", {"format": "e5m2", "weight_block_size": [128, 128]})),
+    "BitsAndBytesConfig": (METHOD.BITSANDBYTES, None, (), ("_normalize_bitsandbytes_kwargs", {"bits": 4, "format": "fp4"})),
+    "RTNConfig": (METHOD.GPTQ, None, (), ("_normalize_rtn_kwargs", {"bits": 4, "weight_only": {"method": "gguf"}})),
+    "GGUFConfig": (METHOD.GGUF, None, (), ("_normalize_gguf_kwargs", {"bits": "q4_k_m"})),
+}
+
+
+@pytest.mark.parametrize("class_name", sorted(_FACTORY_CONTRACT))
+def test_factory_payload_coercion_follows_per_class_contract(class_name, monkeypatch):
+    target_cls = getattr(config_module, class_name)
+    expected_method, forced_format, kept_formats, normalizer = _FACTORY_CONTRACT[class_name]
+    foreign = (METHOD.QQQ if expected_method == METHOD.AWQ else METHOD.AWQ).value
+    normalize = config_module._normalize_quantize_config_payload_for_target_cls
+
+    if normalizer is not None:
+        # The class's own kwargs normalizer runs exactly once, after method coercion.
+        name, extra = normalizer
+        expected = getattr(config_module, name)({**extra, "method": expected_method})
+        expected = config_module._filter_quantize_config_payload_for_target_cls(target_cls, expected)
+        assert config_module._prepare_target_quantize_config_kwargs(target_cls, {"method": foreign, **extra}) == expected
+        return
+
+    logs = []
+    monkeypatch.setattr(config_module.log, "info", lambda msg, *a, **k: logs.append(("info", msg)))
+    monkeypatch.setattr(config_module.log, "warn", lambda msg, *a, **k: logs.append(("warn", msg)))
+    out = normalize(target_cls, {"method": foreign, "format": "GEMV", "weight_only": "kept"})
+    assert out["method"] == expected_method and out["weight_only"] == "kept"
+    assert [level for level, msg in logs if f"`{target_cls.__name__}`" in msg] == ["warn"]
+    format_fixes = [msg for _, msg in logs if "Auto fix `format`" in msg]
+    if forced_format is None:
+        assert out["format"] == "GEMV" and not format_fixes
+        return
+    assert out["format"] == forced_format
+    assert format_fixes == [f"QuantizeConfig: Auto fix `format` to `{forced_format}`"]
+    for kept in (forced_format,) + kept_formats:
+        logs.clear()
+        assert normalize(target_cls, {"method": expected_method.value, "format": kept.value.upper()}) == {
+            "method": expected_method,
+            "format": kept,
+        }
+        assert not logs
+    # An unparseable format is left for the class to reject.
+    assert normalize(target_cls, {"format": "not-a-format"})["format"] == "not-a-format"
+
+
+def test_factory_payload_coercion_gguf_gptq_and_macaq_rotation(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(config_module.log, "warn", lambda msg, *a, **k: warnings.append(msg))
+    normalize = config_module._normalize_quantize_config_payload_for_target_cls
+    assert normalize(GGUFConfig, {"method": "gptq", "bits": 4})["method"] == METHOD.GGUF
+    assert not warnings
+    payload = {"method": "macaq", "macaq_rotation": "hadamard", "rotation": None}
+    macaq = normalize(config_module.MacaqConfig, payload)
+    assert macaq["rotation"] == "hadamard" and "macaq_rotation" not in macaq
+    assert normalize(GPTQConfig, payload)["macaq_rotation"] == "hadamard"
+
+
+# `method == M or format == F` order of the former if-chain, after the GGUF,
+# weight-only, FP8 and bitsandbytes probes. None: no such trigger.
+_RESOLUTION_ORDER = (
+    ("exl3", "exl3", "EXL3Config"),
+    ("paro", "paro", "ParoConfig"),
+    ("vptq", "vptq", "VPTQConfig"),
+    (None, "mxfp4_macaq", "MacaqConfig"),
+    ("nf12", "nf12", "NF12Config"),
+    ("cptc", "cptc", "CPTCConfig"),
+    ("tt-blockfloat", "tt_blockfloat", "TTBlockfloatConfig"),
+    ("qqq", "qqq", "QQQConfig"),
+    ("admmq", None, "ADMMQConfig"),
+    ("awq", None, "AWQConfig"),
+)
+# Every earlier row's format paired with every later row's method.
+_RESOLUTION_CASES = [
+    ({"method": later_method, "format": earlier_format}, earlier_name)
+    for index, (_, earlier_format, earlier_name) in enumerate(_RESOLUTION_ORDER)
+    for later_method, _, _ in _RESOLUTION_ORDER[index + 1:]
+    if earlier_format is not None and later_method is not None
+]
+
+
+@pytest.mark.parametrize(
+    "payload,expected_name",
+    _RESOLUTION_CASES
+    + [
+        ({"method": "admmq", "format": "gemm"}, "ADMMQConfig"),
+        ({"method": "awq", "format": "gptq"}, "AWQConfig"),
+        ({"method": "gptq", "format": "gemv"}, "AWQConfig"),
+        ({"method": "macaq", "format": "exl3"}, "MacaqConfig"),
+        ({"method": "exl3", "format": "fp8"}, "FP8Config"),
+        ({"method": "paro", "format": "bitsandbytes"}, "BitsAndBytesConfig"),
+        ({"method": "gptq", "format": "marlin"}, "GPTQConfig"),
+        ({"method": "awq", "format": "marlin"}, "AWQConfig"),
+        ({"method": "bogus", "format": "bogus"}, "GPTQConfig"),
+    ],
+)
+def test_quantize_config_class_resolution_order(payload, expected_name):
+    assert config_module._resolve_quantize_config_class(payload).__name__ == expected_name
