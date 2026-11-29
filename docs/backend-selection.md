@@ -222,6 +222,40 @@ flowchart LR
     G["Later load replaces active policy"] --> F
 ```
 
+## AUTO pack backend in `quantize()`
+
+When `quantize()` resolves to `BACKEND.AUTO` (or `None`), it packs with
+`default_pack_backend(qcfg, format_code, export_quant_method)` in
+`gptqmodel/models/base.py`. The result is recorded as `model.quantize_backend`.
+For every method except EXL3, it is then checked by
+`select_quant_linear(..., pack=True)` before calibration.
+
+```mermaid
+flowchart TD
+    A["quantize(backend=AUTO)"] --> D["device_type = _quant_device_type(qcfg.device)"]
+    D --> W{"export_quant_method == AWQ?"}
+    W -- yes --> N{"npu and format != GEMM?"}
+    N -- yes --> E1["ValueError: NPU AWQ requires FORMAT.GEMM"]
+    N -- no --> F{"format_code"}
+    F -- GEMM --> G1["awq_gemm_pack_backend"]
+    F -- BITBLAS --> G2["AWQ_BITBLAS"]
+    F -- GEMV --> G3["awq_gemv_pack_backend"]
+    F -- "GEMV_FAST / LLM_AWQ" --> G4["awq_gemv_fast_pack_backend"]
+    F -- other --> E2["ValueError: Unsupported FORMAT"]
+    W -- no --> Q{"qcfg.method"}
+    Q -- QQQ --> Q1["QQQ_TORCH if IS_ROCM or cpu/npu, else QQQ"]
+    Q -- MACAQ --> M1["MACAQ_TRITON if cuda/rocm and triton_mxfp4_available, else MACAQ_TORCH"]
+    Q -- other --> T["_METHOD_PACK_BACKEND.get(method, GPTQ_TORCH)"]
+    classDef failure fill:#ffe0e0,stroke:#b00,color:#600
+    class E1,E2 failure
+```
+
+`_METHOD_PACK_BACKEND` lists the methods whose backend is a constant: VPTQ,
+NF12, CPTC, PARO, EXL3, GGUF (`AUTO`) and BitsAndBytes. This replaced an
+11-arm `if/elif` that was written inline in `quantize()` and chose the same
+backends. That chain also parsed the device type twice; both places now call
+`_quant_device_type`.
+
 ## Kernel membership and registration
 
 Only the kernels shipped in `gptqmodel.nn_modules.qlinear` are selectable by
