@@ -67,12 +67,12 @@ class W4AFP8Linear(PackableQuantLinear):
     # is an expansion of the native INT4 codes and is rebuilt per call.
     _WEIGHT_CACHE_NAMES: Tuple[str, ...] = ()
 
-    def __init__(self, bits: int, group_size: int, sym: bool, desc_act: bool,
+    def __init__(self, bits: int, group_size: int, desc_act: bool, sym: bool,
                  in_features: int, out_features: int, bias: bool = False,
                  pack_dtype: torch.dtype = torch.int32, register_buffers: bool = True,
                  **kwargs):
         super().__init__(
-            bits=bits, group_size=group_size, sym=sym, desc_act=desc_act,
+            bits=bits, group_size=group_size, desc_act=desc_act, sym=sym,
             in_features=in_features, out_features=out_features, bias=bias,
             pack_dtype=pack_dtype, register_buffers=register_buffers,
             backend=kwargs.pop("backend", BACKEND.GPTQ_W4AFP8),

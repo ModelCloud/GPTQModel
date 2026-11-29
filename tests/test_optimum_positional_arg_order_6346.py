@@ -19,6 +19,8 @@ shape-blind HF loads, so #6344's repair guard read the swapped
 
 from __future__ import annotations
 
+import inspect
+
 import pytest
 import torch
 from torch import nn
@@ -28,6 +30,8 @@ from gptqmodel.nn_modules.qlinear.torch_aten_kernel import TorchAtenLinear
 from gptqmodel.nn_modules.qlinear.torch_cpu_avx512 import TorchCpuAvx512Linear
 from gptqmodel.nn_modules.qlinear.torch_fused import TorchFusedLinear
 from gptqmodel.nn_modules.qlinear.torch_int8 import TorchInt8Linear
+from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
+from gptqmodel.nn_modules.qlinear.w4a_nvfp4 import W4ANVFP4Linear
 from gptqmodel.quantization import FORMAT
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.model import hf_gptqmodel_post_init
@@ -51,6 +55,15 @@ PORTABLE_KERNELS = [
     (TorchCpuAvx512Linear, 4),
     (TorchFusedLinear, 4),
     (TorchInt8Linear, 8),
+]
+
+# CUDA W4A kernels are also returned by the bridge when the checkpoint names a
+# saved ``gptq_w4afp8``/``gptq_w4a_nvfp4`` backend, and Optimum builds every
+# returned class positionally. They only support ``sym=True, desc_act=False``,
+# so the old order inverted both into a state the kernel rejects.
+W4A_KERNELS = [
+    (W4AFP8Linear, 4),
+    (W4ANVFP4Linear, 4),
 ]
 
 
@@ -82,6 +95,33 @@ def test_positional_construction_uses_optimum_order(kernel_cls, bits):
     layer = kernel_cls(bits, GROUP_SIZE, True, False, IN_FEATURES, OUT_FEATURES, False)
     assert layer.sym is False
     assert layer.desc_act is True
+
+
+@pytest.mark.parametrize(
+    "kernel_cls,bits",
+    W4A_KERNELS,
+    ids=[cls.__name__ for cls, _ in W4A_KERNELS],
+)
+def test_w4a_positional_construction_uses_optimum_order(kernel_cls, bits):
+    """The CUDA W4A GPTQ kernels must also accept Optimum's positional order.
+
+    Their constructors validate the accelerator, so this inspects the declared
+    order instead of building a layer. A subclass that forwards ``*args``
+    (``W4ANVFP4Linear``) inherits its parent's concrete signature.
+    """
+
+    for base in kernel_cls.__mro__:
+        init = base.__dict__.get("__init__")
+        if init is None:
+            continue
+        params = list(inspect.signature(init).parameters)
+        if params == ["self", "args", "kwargs"]:
+            continue
+        break
+    else:  # pragma: no cover - every kernel resolves to a concrete __init__
+        raise AssertionError(f"{kernel_cls.__name__} has no concrete __init__")
+
+    assert params[:5] == ["self", "bits", "group_size", "desc_act", "sym"], params
 
 
 def _canonical_g_idx() -> torch.Tensor:
