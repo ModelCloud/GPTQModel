@@ -443,8 +443,11 @@ class DummyRequirePkgModel:
 
 
 def test_phi4_model_definition_requires_required_packages():
-    assert "backoff>=2.2.1" in Phi4MMGPTQ.require_pkgs
-    assert "optimum>=1.24.0" in Phi4MMGPTQ.require_pkgs
+    # `backoff`/`optimum` were requirements of the removed remote-code path,
+    # not of the package-owned native port (#6365). Requiring them here would
+    # reject a valid install, and the port's optional torchvision/scipy imports
+    # are already reported by LocalModelLoader with the matching extras hint.
+    assert Phi4MMGPTQ.require_pkgs == []
 
 
 def test_check_versions_passes_when_version_matches(monkeypatch):
