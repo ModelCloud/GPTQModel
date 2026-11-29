@@ -123,6 +123,7 @@ from ..utils.hf import (
     CheckpointSelection,
     autofix_hf_model_config,
     get_config_selection_kwargs,
+    load_explicit_tokenizer,
     load_model_config,
     resolve_checkpoint_subfolder,
     resolve_trust_remote_code,
@@ -1959,7 +1960,7 @@ class BaseQModel(nn.Module):
             if isinstance(tokenizer, Tokenicer):
                 self.tokenizer = tokenizer
             elif isinstance(tokenizer, PreTrainedTokenizerBase):
-                self.tokenizer = Tokenicer.load(
+                self.tokenizer = load_explicit_tokenizer(
                     tokenizer,
                     trust_remote_code=trust_remote_code,
                     model_config=getattr(self.model, "config", None),
@@ -1975,6 +1976,14 @@ class BaseQModel(nn.Module):
         # auto-fix model config erors
         if isinstance(self.model, PreTrainedModel):
             autofix_hf_model_config(self.model, path=self.model_local_path)
+        # The tokenizer owns the pad token. A stale id left in the checkpoint's
+        # generation config (token 0 is `"!"` in Qwen2.5, not a pad token) must
+        # follow the tokenizer actually loaded for this model (#6361).
+        if self.tokenizer is not None:
+            generation_config = getattr(self.model, "generation_config", None)
+            pad_token_id = getattr(self.tokenizer, "pad_token_id", None)
+            if generation_config is not None and pad_token_id is not None:
+                generation_config.pad_token_id = pad_token_id
         # Reject activation-quantized checkpoints at load time so the rest of
         # the floatx decoder stack can continue assuming dense activations.
         self._configure_modelopt_runtime()
@@ -3501,12 +3510,19 @@ class BaseQModel(nn.Module):
         # Use the provided tokenizer if one is passed to quantize()
         if tokenizer is not None:
             if isinstance(tokenizer, PreTrainedTokenizerBase):
-                # TODO FIX ME...this is a bug
-                self.tokenizer = Tokenicer.load(
+                # The supplied tokenizer's own pad metadata is authoritative.
+                # Re-deriving it from `model_config.pad_token_id` reused the id
+                # an earlier unusable tokenizer had written (`0` -> `"!"` in
+                # Qwen2.5 instead of `<|endoftext|>`) (#6361).
+                self.tokenizer = load_explicit_tokenizer(
                     tokenizer,
                     trust_remote_code=self.trust_remote_code,
                     model_config=getattr(self.model, "config", None),
                 )
+                generation_config = getattr(self.model, "generation_config", None)
+                pad_token_id = getattr(self.tokenizer, "pad_token_id", None)
+                if generation_config is not None and pad_token_id is not None:
+                    generation_config.pad_token_id = pad_token_id
             else:
                 raise ValueError(
                     f"Unsupported `tokenizer` type: Expected `PreTrainedTokenizerBase`, actual = `{type(tokenizer)}`.")
@@ -3975,7 +3991,7 @@ class BaseQModel(nn.Module):
             )
 
         if tokenizer is not None:
-            self.tokenizer = Tokenicer.load(
+            self.tokenizer = load_explicit_tokenizer(
                 tokenizer,
                 trust_remote_code=self.trust_remote_code,
                 model_config=getattr(self.model, "config", None),
@@ -4644,8 +4660,7 @@ class BaseQModel(nn.Module):
         # Use the provided tokenizer if one is passed to quantize()
         if tokenizer is not None:
             if isinstance(tokenizer, PreTrainedTokenizerBase):
-                # TODO FIX ME...this is a bug
-                self.tokenizer = Tokenicer.load(
+                self.tokenizer = load_explicit_tokenizer(
                     tokenizer,
                     trust_remote_code=self.trust_remote_code,
                     model_config=getattr(self.model, "config", None),

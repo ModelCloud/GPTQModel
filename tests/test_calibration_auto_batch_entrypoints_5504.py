@@ -16,7 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from transformers import Qwen2Config, Qwen2ForCausalLM
+from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
+from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, NormConfig
 from gptqmodel.models.base import BaseQModel
@@ -81,6 +82,26 @@ def _build_quantized(tmp_path: Path, calibration: CalibrationConfig | None = Non
         tie_word_embeddings=True,
     )
     Qwen2ForCausalLM(config).to(torch.float16).save_pretrained(source)
+    # A checkpoint without tokenizer files is rejected at load time (#6361);
+    # this fixture only needs a loadable model, so give it a usable (byte-level)
+    # tokenizer that can encode ordinary text.
+    tokenizer_backend = Tokenizer(models.BPE(unk_token=None))
+    tokenizer_backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tokenizer_backend.decoder = decoders.ByteLevel()
+    tokenizer_backend.train_from_iterator(
+        ["The capital of France is Paris.", "tiny calibration text"],
+        trainer=trainers.BpeTrainer(
+            vocab_size=300,
+            special_tokens=["<pad>", "<unk>", "<eos>"],
+            initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
+        ),
+    )
+    PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer_backend,
+        pad_token="<pad>",
+        unk_token="<unk>",
+        eos_token="<eos>",
+    ).save_pretrained(source)
 
     model = GPTQModel.load(
         str(source),

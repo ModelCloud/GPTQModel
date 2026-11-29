@@ -2811,6 +2811,9 @@ def ModelLoader(cls):
         checkpoint_selection = model_init_kwargs.pop(
             INTERNAL_CHECKPOINT_SELECTION_KWARG, None
         )
+        # A caller-supplied tokenizer replaces the checkpoint's own. It is not a
+        # model-construction kwarg, so consume it here before any HF call.
+        tokenizer_override = model_init_kwargs.pop("tokenizer", None)
         backend, kernel = resolve_quantize_backend(backend, quantize_config, kernel, runtime)
         if p2p is not None and quantize_config is not None:
             # The loopers read this field and install it before enabling peers.
@@ -2933,14 +2936,24 @@ def ModelLoader(cls):
         # whole text path: these checkpoints never ship one and calibration
         # samples are named tensors, so the loader must not require it.
         if _requires_tokenizer(cls):
-            tokenizer = load_hf_tokenizer(
-                model_local_path,
-                model_config=config,
-                trust_remote_code=tokenizer_trust_remote_code,
-                # The local port reuses the normalized Tokenicer wrapper.
-                return_tokenicer=True,
-                **_get_tokenizer_load_kwargs(model_init_kwargs),
-            )
+            if tokenizer_override is not None:
+                # The explicit tokenizer is authoritative, including its pad
+                # token, when the checkpoint ships no usable tokenizer (#6361).
+                tokenizer = load_hf_tokenizer(
+                    tokenizer_override,
+                    model_config=config,
+                    trust_remote_code=tokenizer_trust_remote_code,
+                    return_tokenicer=True,
+                )
+            else:
+                tokenizer = load_hf_tokenizer(
+                    model_local_path,
+                    model_config=config,
+                    trust_remote_code=tokenizer_trust_remote_code,
+                    # The local port reuses the normalized Tokenicer wrapper.
+                    return_tokenicer=True,
+                    **_get_tokenizer_load_kwargs(model_init_kwargs),
+                )
         else:
             tokenizer = None
 
@@ -2983,6 +2996,7 @@ def ModelLoader(cls):
                         backend=backend,
                         kernel=kernel,
                         dtype=dtype,
+                        tokenizer=tokenizer_override,
                         trust_remote_code=trust_remote_code,
                         tokenizer_trust_remote_code=tokenizer_trust_remote_code,
                         module_tree=module_tree,
@@ -3310,6 +3324,9 @@ def ModelLoader(cls):
     ):
         kwargs = _TrackedKwargs(kwargs)
         checkpoint_selection = kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
+        # A caller-supplied tokenizer replaces the checkpoint's own. It is not a
+        # runtime/model-construction kwarg, so consume it here before any HF call.
+        tokenizer_override = kwargs.pop("tokenizer", None)
         backend, kernel = resolve_backend_config(backend, kernel, runtime)
         warn_unsupported_rocm()
 
@@ -3661,30 +3678,40 @@ def ModelLoader(cls):
         qcfg.calculate_bits_per_weight()
 
         if _requires_tokenizer(cls):
-            tokenizer = load_hf_tokenizer(
-                model_local_path,
-                model_config=config,
-                trust_remote_code=tokenizer_trust_remote_code,
-                # The local port reuses the normalized Tokenicer wrapper.
-                return_tokenicer=True,
-                # The tokenizer must come from the same directory and revision as
-                # the config and weights. A nested checkpoint keeps all of them in
-                # the requested subfolder, so resolving only the weights there would
-                # load the root tokenizer (or fail on a repo that has none).
-                **_get_tokenizer_load_kwargs(
-                    {
-                        "cache_dir": cache_dir,
-                        "force_download": force_download,
-                        "resume_download": resume_download,
-                        "proxies": proxies,
-                        "local_files_only": local_files_only,
-                        "use_auth_token": use_auth_token,
-                        "revision": revision,
-                        "subfolder": subfolder,
-                    }
-                ),
-                **hf_gguf_load_kwargs,
-            )
+            if tokenizer_override is not None:
+                # The explicit tokenizer is authoritative, including its pad
+                # token, when the checkpoint ships no usable tokenizer (#6361).
+                tokenizer = load_hf_tokenizer(
+                    tokenizer_override,
+                    model_config=config,
+                    trust_remote_code=tokenizer_trust_remote_code,
+                    return_tokenicer=True,
+                )
+            else:
+                tokenizer = load_hf_tokenizer(
+                    model_local_path,
+                    model_config=config,
+                    trust_remote_code=tokenizer_trust_remote_code,
+                    # The local port reuses the normalized Tokenicer wrapper.
+                    return_tokenicer=True,
+                    # The tokenizer must come from the same directory and revision as
+                    # the config and weights. A nested checkpoint keeps all of them in
+                    # the requested subfolder, so resolving only the weights there would
+                    # load the root tokenizer (or fail on a repo that has none).
+                    **_get_tokenizer_load_kwargs(
+                        {
+                            "cache_dir": cache_dir,
+                            "force_download": force_download,
+                            "resume_download": resume_download,
+                            "proxies": proxies,
+                            "local_files_only": local_files_only,
+                            "use_auth_token": use_auth_token,
+                            "revision": revision,
+                            "subfolder": subfolder,
+                        }
+                    ),
+                    **hf_gguf_load_kwargs,
+                )
         else:
             tokenizer = None
 
