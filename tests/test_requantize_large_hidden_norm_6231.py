@@ -23,6 +23,7 @@ from transformers import Qwen2Config, Qwen2ForCausalLM
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeEmbed
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import QuantizeConfig
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 HIDDEN_SIZE = 2304
@@ -48,6 +49,7 @@ def _untied_qwen2_dir(path):
         tie_word_embeddings=False,
     )
     Qwen2ForCausalLM(config).save_pretrained(path)
+    write_tiny_tokenizer(path, vocab_size=VOCAB_SIZE)
 
 
 def _calibration_rows(count=4, length=24):

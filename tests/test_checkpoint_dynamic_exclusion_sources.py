@@ -25,6 +25,7 @@ from transformers import Qwen2Config, Qwen2ForCausalLM
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import GPTQConfig, QuantizeConfig
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 EXCLUSION = r"-:model\.layers\.1\..*"
@@ -279,6 +280,7 @@ def quantized_checkpoint(tmp_path_factory):
         tie_word_embeddings=True,
     )
     Qwen2ForCausalLM(model_config).to(torch.float16).save_pretrained(source)
+    write_tiny_tokenizer(source, vocab_size=_VOCAB)
 
     generator = torch.Generator().manual_seed(1)
     calibration = [

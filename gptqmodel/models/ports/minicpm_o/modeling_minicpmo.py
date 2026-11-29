@@ -654,9 +654,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
                     idx += 1
                 final_audio_embeds.append(target_audio_embeds)
 
-                return final_audio_embeds
-            else:
-                return final_audio_embeds
+            return final_audio_embeds
         else:
             return []
 

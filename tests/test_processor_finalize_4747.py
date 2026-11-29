@@ -35,19 +35,64 @@ from gptqmodel.quantization.config import AWQConfig, GPTAQConfig, QuantizeConfig
 LOOPER_DIR = Path(__file__).resolve().parents[1] / "gptqmodel" / "looper"
 
 
-def _finalize_overrides():
-    """Every `def finalize` in a looper module, as (module, class, node)."""
+def _looper_trees():
+    """Parse every looper module once, as (module name, AST)."""
 
-    for path in sorted(LOOPER_DIR.glob("*.py")):
-        if path.name in ("loop_processor.py", "input_cache.py"):
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+    return [
+        (path.name, ast.parse(path.read_text(encoding="utf-8")))
+        for path in sorted(LOOPER_DIR.glob("*.py"))
+    ]
+
+
+def _base_name(base: ast.expr) -> str:
+    if isinstance(base, ast.Name):
+        return base.id
+    if isinstance(base, ast.Attribute):
+        return base.attr
+    return ast.unparse(base)
+
+
+def _loop_processor_subclasses(trees):
+    """Names of the classes that transitively derive from `LoopProcessor`.
+
+    The looper package contains helper classes (for example the AWQ token-row
+    owner) with their own unrelated `finalize` methods. Only real processors
+    have a `LoopProcessor.finalize` to chain to (#6363).
+    """
+
+    bases = {}
+    for _, tree in trees:
         for node in ast.walk(tree):
-            if not isinstance(node, ast.ClassDef):
+            if isinstance(node, ast.ClassDef):
+                bases[node.name] = {_base_name(base) for base in node.bases}
+
+    derived = {"LoopProcessor"}
+    changed = True
+    while changed:
+        changed = False
+        for name, parents in bases.items():
+            if name not in derived and parents & derived:
+                derived.add(name)
+                changed = True
+    return derived
+
+
+def _finalize_overrides(trees=None):
+    """Every `def finalize` on a LoopProcessor subclass, as (module, class, node)."""
+
+    trees = _looper_trees() if trees is None else trees
+    derived = _loop_processor_subclasses(trees)
+    for module, tree in trees:
+        for node in ast.walk(tree):
+            if (
+                not isinstance(node, ast.ClassDef)
+                or node.name == "LoopProcessor"
+                or node.name not in derived
+            ):
                 continue
             for item in node.body:
                 if isinstance(item, ast.FunctionDef) and item.name == "finalize":
-                    yield path.name, node.name, item
+                    yield module, node.name, item
 
 
 def _calls_super_finalize(node: ast.FunctionDef) -> bool:
@@ -69,8 +114,33 @@ def _calls_super_finalize(node: ast.FunctionDef) -> bool:
 def test_every_finalize_override_chains_to_the_base():
     overrides = list(_finalize_overrides())
     assert overrides, "no finalize overrides found; the AST probe is broken"
+    classes = {cls for _, cls, _ in overrides}
+    # A helper class with its own unrelated `finalize` is not a processor and
+    # must not be inspected, while the real processors must still be (#6363).
+    assert {"NativeProcessor", "AWQProcessor", "GPTQProcessor"} <= classes
+    assert "_AWQTokenRowOwner" not in classes
     missing = [f"{module}:{cls}" for module, cls, node in overrides if not _calls_super_finalize(node)]
     assert not missing, f"finalize overrides that skip LoopProcessor.finalize: {missing}"
+
+
+def test_probe_flags_a_processor_override_that_skips_the_base():
+    """Self-check: the probe still catches a deliberately broken processor."""
+
+    tree = ast.parse(
+        "class LoopProcessor:\n"
+        "    def finalize(self, model, **kwargs):\n"
+        "        pass\n"
+        "class _Helper:\n"
+        "    def finalize(self):\n"
+        "        pass\n"
+        "class BrokenProcessor(LoopProcessor):\n"
+        "    def finalize(self, model, **kwargs):\n"
+        "        pass\n"
+    )
+    overrides = list(_finalize_overrides([("broken.py", tree)]))
+
+    assert [(module, cls) for module, cls, _ in overrides] == [("broken.py", "BrokenProcessor")]
+    assert not _calls_super_finalize(overrides[0][2])
 
 
 def test_native_finalize_releases_the_shared_cleanup():

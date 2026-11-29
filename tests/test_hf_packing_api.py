@@ -227,12 +227,10 @@ def test_hf_bridge_forwards_in_features_to_kernel_validation(monkeypatch, bridge
     Transformers/Optimum select one kernel class before they build any layer, so
     the caller has to pass the width it is about to construct. Without it,
     the bridge cannot prove Marlin's ``in_features % group_size == 0`` contract
-    (SmolLM2 hidden 576 with ``group_size=128``). The bridge therefore forwards
-    the width to ``validate_quant_linear`` and, for a shape-blind AUTO call,
-    falls back to the portable auto-padding Torch kernel instead of returning a
-    grouped kernel whose constructor could raise (#6327). With the width,
-    Marlin is skipped for the partial-group layers and kept for the divisible
-    ones.
+    (SmolLM2 hidden 576 with ``group_size=128``), so it returns a per-layer
+    dispatcher: the AUTO kernel for a complete group and the auto-padding
+    kernel for a partial group (#6336). With an explicit width, Marlin is
+    skipped for the partial-group layers and kept for the divisible ones.
     """
 
     from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
@@ -254,22 +252,16 @@ def test_hf_bridge_forwards_in_features_to_kernel_validation(monkeypatch, bridge
         {METHOD.GPTQ: {FORMAT.GPTQ: {BACKEND.MARLIN: MarlinLinear, BACKEND.GPTQ_TORCH: TorchLinear}}},
         raising=False,
     )
-    # Record the widths each validation actually receives: the bridge must
-    # forward the caller's ``in_features``/``out_features`` rather than
-    # dropping them. Wrapping the boundary (instead of one kernel's
-    # ``validate``) also covers the fallback candidate.
-    validated = []
-    real_validate_quant_linear = importer.validate_quant_linear
+    # Record the width each validation actually receives: the bridge must
+    # forward the caller's ``in_features`` rather than dropping it.
+    validated_widths = []
+    real_validate = MarlinLinear.validate.__func__
 
-    def recording_validate_quant_linear(cls, **kwargs):
-        validated.append(
-            (cls, kwargs.get("in_features"), kwargs.get("out_features"))
-        )
-        return real_validate_quant_linear(cls, **kwargs)
+    def recording_validate(cls, **kwargs):
+        validated_widths.append(kwargs.get("in_features"))
+        return real_validate(cls, **kwargs)
 
-    monkeypatch.setattr(
-        importer, "validate_quant_linear", recording_validate_quant_linear
-    )
+    monkeypatch.setattr(MarlinLinear, "validate", classmethod(recording_validate))
     importer.clear_validation_cache()
 
     def select(**extra):
@@ -296,22 +288,141 @@ def test_hf_bridge_forwards_in_features_to_kernel_validation(monkeypatch, bridge
             **extra,
         )
 
-    # Shape-blind AUTO selection cannot validate Marlin's partial-group
-    # contract, so the bridge must fall back to the shape-safe Torch kernel
-    # rather than return Marlin unchecked. Marlin is still validated first (it
-    # outranks Torch), which is what proves the fallback, not a missing
-    # candidate, produced the result.
-    assert select() is TorchLinear
-    assert (MarlinLinear, None, None) in validated
-    assert (TorchLinear, None, None) in validated
+    # Shape-blind selection is safe per layer: the aligned width keeps Marlin,
+    # the partial group is built with the auto-padding kernel.
+    shape_blind = select()
+    assert shape_blind.kernel_for_width(896) is MarlinLinear
+    assert shape_blind.kernel_for_width(576) is TorchLinear
+    assert select(in_features=896) is MarlinLinear
+    assert select(in_features=576) is not MarlinLinear
+    assert 896 in validated_widths
+    assert 576 in validated_widths
 
-    # A caller-supplied width reaches validation and keeps the previous
-    # selection: Marlin for a group-aligned layer, Torch for a partial group.
-    assert select(in_features=896, out_features=896) is MarlinLinear
-    assert select(in_features=576, out_features=576) is TorchLinear
-    assert (MarlinLinear, 896, 896) in validated
-    assert (MarlinLinear, 576, 576) in validated
-    assert (TorchLinear, 576, 576) in validated
+
+@pytest.mark.parametrize("bridge", ["v1", "v2"])
+@pytest.mark.parametrize(
+    ("backend", "kernel_name"),
+    [("marlin", "MarlinLinear"), ("exllama_v2", "ExllamaV2Linear")],
+)
+def test_hf_bridge_packs_with_a_packable_kernel_for_an_inference_backend_6191(
+    monkeypatch, bridge, backend, kernel_name
+):
+    """#6191: the HF bridge must not pack with an inference-only kernel.
+
+    Transformers/Optimum expose one ``backend`` field for both the packing
+    call and the saved ``quantization_config``. Marlin and ExLlamaV2 consume
+    already-packed tensors and have no pack API, so forwarding the request to
+    ``pack=True`` raised only after the whole calibration had finished. The
+    bridge must pack with a kernel that can pack, while ``pack=False`` still
+    selects the requested kernel for inference.
+    """
+
+    from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
+    from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
+    from gptqmodel.utils import importer
+    from gptqmodel.utils.importer import _supports_pack_api
+
+    kernels = {"MarlinLinear": MarlinLinear, "ExllamaV2Linear": ExllamaV2Linear}
+    inference_kernel = kernels[kernel_name]
+
+    # These kernels are CUDA-only; make them selectable on this CPU test host.
+    for kernel_cls in kernels.values():
+        monkeypatch.setattr(kernel_cls, "SUPPORTS_DEVICES", [DEVICE.ALL], raising=False)
+        monkeypatch.setattr(
+            kernel_cls, "cached_validate_once", classmethod(lambda cls: (True, None))
+        )
+        monkeypatch.setattr(
+            kernel_cls, "validate_device", classmethod(lambda cls, _device: None)
+        )
+    importer.clear_validation_cache()
+
+    warnings = []
+    monkeypatch.setattr(
+        importer.log,
+        "warning",
+        lambda message, *args, **kwargs: warnings.append(
+            message % args if args else message
+        ),
+    )
+
+    def select(pack):
+        # #6149: a shape-blind call refuses a grouped inference kernel, so
+        # supply a width that satisfies ``in_features % group_size == 0``.
+        # The #6191 contract under test is the pack-vs-inference backend split.
+        if bridge == "v1":
+            return importer.hf_select_quant_linear(
+                bits=4,
+                group_size=128,
+                desc_act=False,
+                sym=True,
+                checkpoint_format="gptq_v2",
+                device_map={"": "cpu"},
+                backend=backend,
+                in_features=128,
+                out_features=128,
+                pack=pack,
+            )
+        return importer.hf_select_quant_linear_v2(
+            bits=4,
+            group_size=128,
+            desc_act=False,
+            sym=True,
+            format=FORMAT.GPTQ_V2,
+            quant_method=METHOD.GPTQ,
+            device_map={"": "cpu"},
+            backend=backend,
+            in_features=128,
+            out_features=128,
+            pack=pack,
+        )
+
+    # The requested backend still wins for inference/loading.
+    assert select(pack=False) is inference_kernel
+
+    # Packing uses a kernel with a pack API instead of raising after calibration.
+    packing_kernel = select(pack=True)
+
+    assert packing_kernel is not inference_kernel
+    assert _supports_pack_api(packing_kernel)
+    assert len(warnings) == 1
+    assert "cannot pack" in warnings[0]
+
+
+def test_hf_bridge_rejects_an_inference_backend_that_cannot_serve_the_contract_6191(
+    monkeypatch,
+):
+    """An unsatisfiable explicit backend still fails clearly, not silently.
+
+    Falling back to the method default for packing is only safe when the
+    requested backend can actually serve the contract on reload. Marlin has no
+    3-bit kernel, so ``backend="marlin"`` must raise before calibration instead
+    of packing a checkpoint the saved config cannot load.
+    """
+
+    from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
+    from gptqmodel.utils import importer
+
+    monkeypatch.setattr(MarlinLinear, "SUPPORTS_DEVICES", [DEVICE.ALL], raising=False)
+    monkeypatch.setattr(
+        MarlinLinear, "cached_validate_once", classmethod(lambda cls: (True, None))
+    )
+    monkeypatch.setattr(
+        MarlinLinear, "validate_device", classmethod(lambda cls, _device: None)
+    )
+    importer.clear_validation_cache()
+
+    with pytest.raises(ValueError, match="only supports"):
+        importer.hf_select_quant_linear_v2(
+            bits=3,
+            group_size=128,
+            desc_act=False,
+            sym=True,
+            format=FORMAT.GPTQ_V2,
+            quant_method=METHOD.GPTQ,
+            device_map={"": "cpu"},
+            backend="marlin",
+            pack=True,
+        )
 
 
 @pytest.mark.parametrize("format_value", ["llm-awq", "LLM-AWQ", "Llm-AwQ", FORMAT.LLM_AWQ])

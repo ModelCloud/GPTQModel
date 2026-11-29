@@ -15,6 +15,9 @@ The negative cases below are the important half: a functional consumer the
 resolver cannot see must still be rejected.
 """
 
+import copy
+import math
+
 import pytest
 import torch
 from torch import nn
@@ -70,26 +73,29 @@ class _ReplayDelta(nn.Module):
 def _bf16_drift(
     reference: torch.Tensor,
     *,
-    max_ratio: float,
     rms_ratio: float,
     seed: int = 0,
 ) -> torch.Tensor:
-    """Build a drift shaped like accumulated bf16 fold rounding.
+    """Build a dense, heavy-tailed drift shaped like accumulated bf16 rounding.
 
-    The largest single move lands on the current argmax, so no prediction can
-    flip; the rest is spread over the vocabulary at the measured relative RMS.
-    The test passes the measured Qwen2.5-7B values: 11.7% max, 2.3% RMS,
-    argmax agreement 0.985.
+    A real bf16 fold moves most logits a little and a few rows much further:
+    measured Qwen2.5 0.5B/1.5B/7B, the worst logit is 8-10x its row's RMS diff
+    and is never an isolated element. Reproduce that shape with Gaussian noise,
+    a sparse within-row tail, and a lognormal per-row scale, then normalise to
+    the requested relative RMS. At the 7B's 2.3% RMS this lands at ~11% of
+    ``max|logits|``, past the strict bound, while staying inside the bf16
+    window's row-peak bounds.
     """
 
+    reference64 = reference.to(torch.float64)
     generator = torch.Generator().manual_seed(seed)
-    delta = torch.randn(reference.shape, generator=generator, dtype=torch.float64)
-    delta -= delta.mean()
-    delta *= (rms_ratio * reference.to(torch.float64).pow(2).mean().sqrt()) / delta.pow(2).mean().sqrt()
-    target = float(max_ratio * reference.abs().max())
-    flat = delta.reshape(-1, reference.shape[-1])
-    columns = reference.reshape(-1, reference.shape[-1]).argmax(dim=-1)
-    flat[torch.arange(flat.shape[0]), columns] = target
+    noise = torch.randn(reference.shape, generator=generator, dtype=torch.float64)
+    tail = torch.randn(reference.shape, generator=generator, dtype=torch.float64) * 3.0
+    tail_mask = torch.rand(reference.shape, generator=generator, dtype=torch.float64) < 0.002
+    noise = torch.where(tail_mask, tail, noise)
+    row_scale = torch.exp(2.4 * torch.randn(reference.shape[:-1], generator=generator, dtype=torch.float64))
+    delta = noise * row_scale.unsqueeze(-1)
+    delta *= (rms_ratio * reference64.pow(2).mean().sqrt()) / delta.pow(2).mean().sqrt()
     return delta.to(reference.dtype)
 
 
@@ -111,11 +117,11 @@ def _assert_replayed(
 
 
 def test_bf16_rounding_drift_past_the_old_bound_is_accepted():
-    """The 7B bf16 drift (11.7% of max|logits|, 2.3% RMS) must be accepted."""
+    """The 7B bf16 drift shape (11% of max|logits|, 2.3% RMS) must be accepted."""
 
     torch.manual_seed(0)
     reference = torch.randn(4, 16, 1024) * 2.0
-    delta = _bf16_drift(reference, max_ratio=0.117, rms_ratio=0.023)
+    delta = _bf16_drift(reference, rms_ratio=0.023)
     model = _ReplayDelta(reference, delta)
     model(torch.zeros(1, 1, dtype=torch.long))  # consume the capture call
 
@@ -123,6 +129,9 @@ def test_bf16_rounding_drift_past_the_old_bound_is_accepted():
     assert protocol_module._output_max_abs_diff(reference, reference + delta) > old_limit
     assert protocol_module._output_argmax_agreement(reference, reference + delta) == 1.0
     assert _rms_ratio(reference, reference + delta) <= 0.05
+    weighted, worst = protocol_module._output_drift_row_ratios(reference, reference + delta)
+    assert weighted <= protocol_module._FOLD_BF16_ROW_RMS_RATIO
+    assert worst <= protocol_module._FOLD_BF16_ROW_MAX_RATIO
 
     # Fails at origin/main with ProtocolActionError; passes with the bf16 gate.
     _assert_replayed(model, reference, dtype=torch.bfloat16)
@@ -133,12 +142,25 @@ def test_fp32_drift_stays_on_the_strict_bound():
 
     torch.manual_seed(0)
     reference = torch.randn(4, 16, 1024) * 2.0
-    delta = _bf16_drift(reference, max_ratio=0.117, rms_ratio=0.023)
+    delta = _bf16_drift(reference, rms_ratio=0.023)
     model = _ReplayDelta(reference, delta)
     model(torch.zeros(1, 1, dtype=torch.long))
 
     with pytest.raises(ProtocolActionError, match="the model output changed"):
         _assert_replayed(model, reference, dtype=torch.float32)
+
+
+def test_fp16_drift_stays_on_the_strict_bound():
+    """fp16 folds are exact to a few 1e-3, so they keep the strict bound too."""
+
+    torch.manual_seed(0)
+    reference = torch.randn(4, 16, 1024) * 2.0
+    delta = _bf16_drift(reference, rms_ratio=0.023)
+    model = _ReplayDelta(reference, delta)
+    model(torch.zeros(1, 1, dtype=torch.long))
+
+    with pytest.raises(ProtocolActionError, match="the model output changed"):
+        _assert_replayed(model, reference, dtype=torch.float16)
 
 
 def test_bf16_systematic_drift_is_rejected():
@@ -147,6 +169,62 @@ def test_bf16_systematic_drift_is_rejected():
     torch.manual_seed(1)
     reference = torch.randn(4, 16, 1024) * 2.0
     delta = torch.randn_like(reference) * (0.3 * reference.pow(2).mean().sqrt())
+    model = _ReplayDelta(reference, delta)
+    model(torch.zeros(1, 1, dtype=torch.long))
+
+    with pytest.raises(ProtocolActionError, match="the model output changed"):
+        _assert_replayed(model, reference, dtype=torch.bfloat16)
+
+
+def test_isolated_logit_drift_is_rejected_by_the_row_peak_check():
+    """One logit per row moved by 20% of max|logits| is not rounding noise.
+
+    This drift keeps every threshold the bf16 window used to check: no argmax
+    flip, 2.9% relative RMS, and 20% of max|logits|. Only its shape gives it
+    away: a rounding drift moves most logits in a row, this moves one.
+    """
+
+    torch.manual_seed(0)
+    reference = torch.randn(4, 16, 1024) * 2.0
+    delta = torch.zeros_like(reference)
+    flat = delta.reshape(-1, reference.shape[-1])
+    columns = reference.reshape(-1, reference.shape[-1]).argmax(dim=-1)
+    flat[torch.arange(flat.shape[0]), columns] = 0.2 * reference.abs().max()
+    actual = reference + delta
+
+    max_diff = protocol_module._output_max_abs_diff(reference, actual)
+    max_ratio = max_diff / protocol_module._output_max_abs(reference)
+    assert protocol_module._output_argmax_agreement(reference, actual) == 1.0
+    assert max_ratio <= protocol_module._FOLD_BF16_MAX_RATIO
+    assert _rms_ratio(reference, actual) <= protocol_module._FOLD_BF16_RMS_RATIO
+
+    weighted, worst = protocol_module._output_drift_row_ratios(reference, actual)
+    assert weighted > protocol_module._FOLD_BF16_ROW_RMS_RATIO
+    assert worst > protocol_module._FOLD_BF16_ROW_MAX_RATIO
+
+    model = _ReplayDelta(reference, delta)
+    model(torch.zeros(1, 1, dtype=torch.long))
+    with pytest.raises(ProtocolActionError, match="row peak/RMS"):
+        _assert_replayed(model, reference, dtype=torch.bfloat16)
+
+
+def test_nan_replay_is_rejected():
+    """NaN comparisons are False, so a NaN drift must reach the raise path."""
+
+    torch.manual_seed(0)
+    reference = torch.randn(2, 4, 32)
+    delta = torch.full_like(reference, float("nan"))
+    model = _ReplayDelta(reference, delta)
+    model(torch.zeros(1, 1, dtype=torch.long))
+
+    with pytest.raises(ProtocolActionError, match="the model output changed"):
+        _assert_replayed(model, reference, dtype=torch.bfloat16)
+
+
+def test_infinite_replay_is_rejected():
+    torch.manual_seed(0)
+    reference = torch.randn(2, 4, 32)
+    delta = torch.full_like(reference, float("inf"))
     model = _ReplayDelta(reference, delta)
     model(torch.zeros(1, 1, dtype=torch.long))
 
@@ -167,6 +245,23 @@ def test_chunked_relative_rms_matches_the_naive_computation(monkeypatch):
         (actual.to(torch.float64) - reference64).pow(2).mean().sqrt() / reference64.pow(2).mean().sqrt()
     ).item()
     assert got == pytest.approx(expected, rel=1e-6)
+
+
+def test_chunked_row_peak_ratios_match_the_naive_computation(monkeypatch):
+    torch.manual_seed(3)
+    reference = torch.randn(3, 5, 7)
+    actual = reference + 0.05 * torch.randn_like(reference)
+    actual[0, 1, 2] += 0.4
+
+    monkeypatch.setattr(protocol_module, "_FOLD_COMPARE_CHUNK_ELEMENTS", 4)
+
+    weighted, worst = protocol_module._output_drift_row_ratios(reference, actual)
+    diff = (actual.to(torch.float64) - reference.to(torch.float64)).abs().reshape(-1, 7)
+    row_rms = diff.pow(2).mean(dim=-1).sqrt()
+    row_max = diff.amax(dim=-1)
+    moved = row_rms > 0
+    assert weighted == pytest.approx(float(row_max[moved].sum() / row_rms[moved].sum()), rel=1e-9)
+    assert worst == pytest.approx(float((row_max[moved] / row_rms[moved]).max()), rel=1e-9)
 
 
 class _ResidualReuseBlock(nn.Module):
@@ -215,6 +310,60 @@ class _LeakBlock(nn.Module):
     def forward(self, x):
         hidden = self.norm(x)
         return x + self.leak * hidden + self.proj(hidden)
+
+
+class _IsolatedLogitConsumer(nn.Module):
+    """The norm output also drives one logit functionally, with no module boundary."""
+
+    def __init__(self, hidden: int = 16, vocab: int = 1024, coeff: float = 0.3):
+        super().__init__()
+        self.norm = nn.LayerNorm(hidden)
+        with torch.no_grad():
+            self.norm.weight.mul_(0.05)
+        self.proj = nn.Linear(hidden, hidden)
+        self.lm_head = nn.Linear(hidden, vocab, bias=False)
+        self.register_buffer("direction", torch.randn(hidden))
+        self.coeff = coeff
+
+    def forward(self, x):
+        hidden = self.norm(x)
+        logits = self.lm_head(self.proj(hidden))
+        value = (hidden * self.direction).sum(dim=-1)
+        logits = logits.clone()
+        logits[..., 0] = logits[..., 0] + self.coeff * value
+        return logits
+
+
+def test_isolated_logit_consumer_is_still_rejected(monkeypatch):
+    """A consumer that moves one logit must not pass as bf16 rounding.
+
+    With the row-peak bounds disabled this fold is accepted by the previous
+    bf16 window: 24% of max|logits|, 1.3% relative RMS, agreement 0.94. The
+    drift is one logit per row, so the row peak/RMS is 30-32 against 4.5-4.8
+    for a real fold.
+    """
+
+    torch.manual_seed(0)
+    block = _IsolatedLogitConsumer().eval().to(torch.bfloat16)
+    x = torch.randn(2, 16, 16, dtype=torch.bfloat16)
+    with torch.no_grad():
+        before = block(x).clone()
+
+    with monkeypatch.context() as relaxed_bounds:
+        relaxed_bounds.setattr(protocol_module, "_FOLD_BF16_ROW_RMS_RATIO", math.inf)
+        relaxed_bounds.setattr(protocol_module, "_FOLD_BF16_ROW_MAX_RATIO", math.inf)
+        relaxed = copy.deepcopy(block)
+        report = apply_plan_actions(relaxed, _plan(r"^proj$"), calibration=lambda: relaxed(x))
+        assert report.applied
+    with torch.no_grad():
+        after = relaxed(x)
+    max_ratio = protocol_module._output_max_abs_diff(before, after) / protocol_module._output_max_abs(before)
+    assert max_ratio > 0.15
+    assert _rms_ratio(before, after) <= protocol_module._FOLD_BF16_RMS_RATIO
+    assert protocol_module._output_argmax_agreement(before, after) >= protocol_module._FOLD_BF16_ARGMAX_AGREEMENT
+
+    with pytest.raises(ProtocolActionError, match="row peak/RMS"):
+        apply_plan_actions(block, _plan(r"^proj$"), calibration=lambda: block(x))
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32], ids=["bf16", "fp32"])

@@ -15,6 +15,7 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
 from gptqmodel.models.ports.native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from gptqmodel.quantization.config import AWQConfig
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 _HIDDEN = 128
@@ -39,6 +40,7 @@ def _build_native_awq_checkpoint(directory: Path, group_size: int) -> Path:
         tie_word_embeddings=True,
     )
     Qwen2ForCausalLM(config).to(torch.float16).save_pretrained(source)
+    write_tiny_tokenizer(source, vocab_size=_VOCAB)
 
     generator = torch.Generator().manual_seed(1)
     calibration = [

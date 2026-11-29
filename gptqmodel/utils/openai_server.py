@@ -231,6 +231,64 @@ def _resolve_eos_token_ids(model, tokenizer) -> list[int]:
     return list(dict.fromkeys(ids))
 
 
+def _flatten_content_parts(content) -> str:
+    """Return the plain text of one OpenAI ``content`` field.
+
+    The Chat Completions API accepts either a string or an array of content
+    parts (``[{"type": "text", "text": "..."}]``). Chat templates consume plain
+    text, so the parts are concatenated in order. Passing the array straight to
+    ``apply_chat_template`` either raised ``can only concatenate str (not
+    "list") to str`` on templates that interpolate ``message.content`` (Qwen2.5)
+    or rendered the Python repr of the list into the prompt (Llama-3.x), which
+    silently inflated the prompt and conditioned the model on text the caller
+    never sent (#6378).
+
+    A non-text part is rejected: this server is text-only, and dropping an
+    image silently would answer a different question than the caller asked.
+    """
+
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, (list, tuple)):
+        raise ValueError(
+            "`messages[].content` must be a string or an array of content parts."
+        )
+
+    texts = []
+    for part in content:
+        if isinstance(part, str):
+            texts.append(part)
+            continue
+        if not isinstance(part, dict):
+            raise ValueError(
+                "`messages[].content` parts must be objects with a `type` field."
+            )
+        part_type = part.get("type", "text")
+        if part_type != "text":
+            raise ValueError(
+                f"Unsupported content part type `{part_type}`: this server accepts text parts only."
+            )
+        text = part.get("text")
+        if not isinstance(text, str):
+            raise ValueError("A `text` content part needs a string `text` field.")
+        texts.append(text)
+    return "".join(texts)
+
+
+def _normalize_chat_messages(messages) -> list:
+    """Flatten every message's ``content`` into the text a template expects."""
+
+    normalized = []
+    for message in messages:
+        if not isinstance(message, dict):
+            raise ValueError("Each entry of `messages` must be an object.")
+        content = _flatten_content_parts(message.get("content"))
+        normalized.append({**message, "content": content})
+    return normalized
+
+
 def _capture_rng_state():
     """Capture the CPU RNG state plus the accelerator state when it exists.
 
@@ -461,6 +519,13 @@ class OpenAiServer:
             if not request.messages:
                 raise HTTPException(status_code=400, detail="`messages` must not be empty.")
 
+            # The SDK lets `content` be a string or an array of content parts;
+            # templates only understand text, so flatten before templating.
+            try:
+                messages = _normalize_chat_messages(request.messages)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
             # Keep strong locals for the whole request so a concurrent
             # `shutdown()` can drop the server's references without breaking a
             # generation that already started.
@@ -477,7 +542,7 @@ class OpenAiServer:
 
             try:
                 model_inputs = tokenizer.apply_chat_template(
-                    request.messages,
+                    messages,
                     add_generation_prompt=True,
                     return_tensors='pt',
                 )

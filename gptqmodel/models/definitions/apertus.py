@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from types import SimpleNamespace
+
 from transformers import ProcessorMixin
 
 from ...utils.looper_helpers import normalize_device_like
@@ -60,6 +62,40 @@ class Apertus1p5TextQModel(ApertusQModel):
 
 class Apertus1p5QModel(BaseQModel):
     """Apertus 1.5 multimodal wrapper with an Apertus language backbone."""
+
+    # The released checkpoint stores the vision tokenizer encoder with the
+    # EMU3.5/U-ViT layout (`encoder.down.{stage}.block.{i}.resnet_child`,
+    # `encoder.down.{stage}.attn.{i}`, `encoder.down.{stage}.downsample`), while
+    # the port exposes the equivalent `encoder.stages.{stage}.layers.{i}.resnet`,
+    # `...layers.{i}.attention` and `...stages.{stage}.downsample` modules. The
+    # extra `resnet` hop and the `stages`/`layers` <-> `down`/`block` renames
+    # cannot be inferred, so every encoder stage tensor resolved to no
+    # checkpoint source and LazyTurtle silently left it on `meta`; the first
+    # `resnet.norm1` then failed with "Tensor on device meta is not on the
+    # expected device" during input capture. Declare the 1:1 map explicitly.
+    HF_CONVERSION_MAP_REVERSED = (
+        SimpleNamespace(
+            source_patterns=[
+                r"^model\.vision_tokenizer\.encoder\.stages\.(\d+)\.layers\.(\d+)\.resnet\.(.+)$"
+            ],
+            target_patterns=[r"^model.vision_tokenizer.encoder.down.\1.block.\2.\3"],
+            operations=[],
+        ),
+        SimpleNamespace(
+            source_patterns=[
+                r"^model\.vision_tokenizer\.encoder\.stages\.(\d+)\.layers\.(\d+)\.attention\.(.+)$"
+            ],
+            target_patterns=[r"^model.vision_tokenizer.encoder.down.\1.attn.\2.\3"],
+            operations=[],
+        ),
+        SimpleNamespace(
+            source_patterns=[
+                r"^model\.vision_tokenizer\.encoder\.stages\.(\d+)\.downsample\.(.+)$"
+            ],
+            target_patterns=[r"^model.vision_tokenizer.encoder.down.\1.downsample.\2"],
+            operations=[],
+        ),
+    )
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.apertus.configuration_apertus1p5.Apertus1p5Config",

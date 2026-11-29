@@ -50,53 +50,112 @@ def _copy_gemma4_processor_auxiliary_files(model_def, save_dir: str) -> None:
         shutil.copy2(source, os.path.join(save_dir, filename))
 
 
+def _gemma4_decoder_block():
+    """Return the Gemma 4 decoder block with optional attention and per-layer input modules."""
+
+    return {
+        "input_layernorm": ("input_layernorm:!",),
+        "self_attn": (
+            "q_norm:!",
+            "q_proj:0:in=x",
+            "k_norm:!",
+            "k_proj:0:in=x",
+            "v_norm:!",
+            # MHA configs pass v through a scale-free `v_norm`, so v_proj's
+            # output is not o_proj's input.
+            "v_proj:0:in=x:nosrc",
+            "o_proj:1",
+        ),
+        "post_attention_layernorm": ("post_attention_layernorm:!",),
+        "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
+        "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+        # Both norms sit on a residual branch: `post_feedforward_layernorm`
+        # is added to the residual before the per-layer input block, and
+        # `post_per_layer_input_norm(per_layer_projection(...))` is added to
+        # that block's residual. The per-layer input gate reads the
+        # post-residual hidden state, and its output passes through GELU and
+        # a multiply, so neither norm may absorb a consumer's input scale.
+        "post_feedforward_layernorm": ("post_feedforward_layernorm:!:postnorm",),
+        "per_layer_input_gate": ("per_layer_input_gate:0",),
+        # Applied to `per_layer_projection`'s output before that block's
+        # residual add, so it is a post-norm too.
+        "post_per_layer_input_norm": ("post_per_layer_input_norm:!:postnorm",),
+        "per_layer_projection": ("per_layer_projection:1",),
+        # `enable_moe_block=True` adds a routed expert branch beside the
+        # dense MLP. The experts read this norm, not
+        # `pre_feedforward_layernorm`; declaring it after the expert block
+        # let the tracker anchor the routed gate/up group on the dense
+        # norm and merge both branches into one non-neutral fold.
+        "pre_feedforward_layernorm_2": ("pre_feedforward_layernorm_2:!",),
+        # `enable_moe_block=True` adds a routed expert branch beside the
+        # dense MLP. The router is a tiny gate and keeps its dtype; it
+        # reads the pre-norm residual, not the norm that feeds the experts,
+        # so it is not a scale consumer of that fold source.
+        "router": {
+            "proj": ("proj:!:noconsumer",),
+            "scale": ("scale:!",),
+            "per_expert_scale": ("per_expert_scale:!",),
+        },
+        "experts:moe": {
+            "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+        },
+        # MoE-only norms. They are checkpoint-owned and never quantized.
+        "post_feedforward_layernorm_1": ("post_feedforward_layernorm_1:!:postnorm",),
+        "post_feedforward_layernorm_2": ("post_feedforward_layernorm_2:!:postnorm",),
+    }
+
+
 def _gemma4_module_tree():
     """Return the Gemma 4 decoder traversal with optional attention and per-layer input modules."""
 
-    return [
-        "model",
-        "layers",
-        "#",
-        {
-            "input_layernorm": ("input_layernorm:!",),
-            "self_attn": (
-                "q_norm:!",
-                "q_proj:0:in=x",
-                "k_norm:!",
-                "k_proj:0:in=x",
-                "v_norm:!",
-                # MHA configs pass v through a scale-free `v_norm`, so v_proj's
-                # output is not o_proj's input.
-                "v_proj:0:in=x:nosrc",
-                "o_proj:1",
-            ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
-            "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
-            # Applied to the MLP output before the residual add; the per-layer
-            # input gate reads the post-residual hidden state, not this norm.
-            "post_feedforward_layernorm": ("post_feedforward_layernorm:!:postnorm",),
-            "per_layer_input_gate": ("per_layer_input_gate:0",),
-            # Applied to `per_layer_projection`'s output before that block's
-            # residual add, so it is a post-norm too.
-            "post_per_layer_input_norm": ("post_per_layer_input_norm:!:postnorm",),
-            "per_layer_projection": ("per_layer_projection:1",),
-            # `enable_moe_block=True` adds a routed expert branch beside the
-            # dense MLP. The router is a tiny gate and keeps its dtype.
-            "router": {
-                "proj": ("proj:!",),
-                "scale": ("scale:!",),
-                "per_expert_scale": ("per_expert_scale:!",),
-            },
-            "experts:moe": {
-                "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
-            },
-            # MoE-only norms. They are checkpoint-owned and never quantized.
-            "pre_feedforward_layernorm_2": ("pre_feedforward_layernorm_2:!",),
-            "post_feedforward_layernorm_1": ("post_feedforward_layernorm_1:!:postnorm",),
-            "post_feedforward_layernorm_2": ("post_feedforward_layernorm_2:!:postnorm",),
-        },
-    ]
+    return ["model", "layers", "#", _gemma4_decoder_block()]
+
+
+def _retarget_attention_output_folds(layer, nodes):
+    """Keep an attention fold on the projections that read the input norm.
+
+    A KV-shared consumer owns only ``q_proj`` and ``o_proj``; an
+    ``attention_k_eq_v`` full-attention layer owns ``q_proj``/``k_proj`` but no
+    ``v_proj``. In both layouts the tree tracker has no ``v_proj`` to anchor
+    ``o_proj``, so it falls back to the input norm and
+    ``_merge_shared_source_nodes`` merges ``o_proj`` into the norm-fed group.
+    ``o_proj`` reads the attention output, not the norm, so folding that scale
+    is not output-preserving (measured ~1e-1 relative change). Retarget the
+    group to the norm-fed projections only; ``o_proj`` is left on plain
+    quantization because it has no foldable source of its own.
+
+    A single surviving member is scored on itself: a KV-shared consumer's
+    attention replay needs cross-layer ``shared_kv_states``, and the Hymba
+    single-member precedent (#5098) makes the projection its own boundary.
+    """
+
+    from ...quantization.awq.utils.module import get_op_name
+
+    retargeted = []
+    for node in nodes:
+        members = list(node.get("layers") or [])
+        kept = []
+        removed = False
+        for member in members:
+            name = get_op_name(layer, member)
+            parent_name, _, leaf = name.rpartition(".")
+            parent = layer.get_submodule(parent_name) if parent_name else layer
+            if leaf == "o_proj" and getattr(parent, "q_proj", None) is not None:
+                removed = True
+                continue
+            kept.append(member)
+        if not removed:
+            retargeted.append(node)
+            continue
+        if not kept:
+            # The layer owns no norm-fed projection; quantize it plainly.
+            continue
+        retargeted_node = dict(node)
+        retargeted_node["layers"] = kept
+        if len(kept) == 1:
+            retargeted_node["module2inspect"] = kept[0]
+        retargeted.append(retargeted_node)
+    return retargeted
 
 
 def _capture_gemma4_positional_inputs(model_def, args, kwargs, batch_device):
@@ -327,7 +386,11 @@ class Gemma4TextQModel(LlamaQModel):
         """Keep a KV-shared consumer's fold on the projection that reads the norm."""
 
         nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        return retarget_kv_shared_attention_groups(nodes)
+        # Main's KV-shared retarget covers shared consumers; the extra pass
+        # also covers `attention_k_eq_v` layers that own q_proj but no v_proj.
+        return _retarget_attention_output_folds(
+            module, retarget_kv_shared_attention_groups(nodes)
+        )
 
     @classmethod
     def get_num_experts(cls, model_config):
@@ -404,45 +467,7 @@ class Gemma4ForConditionalGenerationGPTQ(BaseQModel):
         "language_model",
         "layers",
         "#",
-        {
-            "input_layernorm": ("input_layernorm:!",),
-            "self_attn": (
-                "q_norm:!",
-                "q_proj:0:in=x",
-                "k_norm:!",
-                "k_proj:0:in=x",
-                "v_norm:!",
-                # MHA configs pass v through a scale-free `v_norm`, so v_proj's
-                # output is not o_proj's input. Same declaration as the text
-                # tree in `_gemma4_module_tree`.
-                "v_proj:0:in=x:nosrc",
-                "o_proj:1",
-            ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
-            "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
-            # Both norms sit on a residual branch: `post_feedforward_layernorm`
-            # is added to the residual before the per-layer input block, and
-            # `post_per_layer_input_norm(per_layer_projection(...))` is added to
-            # that block's residual. The per-layer input gate reads the
-            # post-residual hidden state, and its output passes through GELU and
-            # a multiply, so neither norm may absorb a consumer's input scale.
-            "post_feedforward_layernorm": ("post_feedforward_layernorm:!:postnorm",),
-            "per_layer_input_gate": ("per_layer_input_gate:0",),
-            "post_per_layer_input_norm": ("post_per_layer_input_norm:!:postnorm",),
-            "per_layer_projection": ("per_layer_projection:1",),
-            "router": {
-                "proj": ("proj:!",),
-                "scale": ("scale:!",),
-                "per_expert_scale": ("per_expert_scale:!",),
-            },
-            "experts:moe": {
-                "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
-            },
-            "pre_feedforward_layernorm_2": ("pre_feedforward_layernorm_2:!",),
-            "post_feedforward_layernorm_1": ("post_feedforward_layernorm_1:!:postnorm",),
-            "post_feedforward_layernorm_2": ("post_feedforward_layernorm_2:!:postnorm",),
-        },
+        _gemma4_decoder_block(),
     ]
 
     def awq_module_replay_inputs(self, module, x, module_kwargs):
@@ -455,7 +480,11 @@ class Gemma4ForConditionalGenerationGPTQ(BaseQModel):
         """Keep a KV-shared consumer's fold on the projection that reads the norm."""
 
         nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        return retarget_kv_shared_attention_groups(nodes)
+        # Main's KV-shared retarget covers shared consumers; the extra pass
+        # also covers `attention_k_eq_v` layers that own q_proj but no v_proj.
+        return _retarget_attention_output_folds(
+            module, retarget_kv_shared_attention_groups(nodes)
+        )
 
     def capture_first_layer_positional_inputs(self, args, kwargs, batch_device):
         """Keep Gemma 4 per-layer adapter inputs when decoder layers are replayed in isolation."""

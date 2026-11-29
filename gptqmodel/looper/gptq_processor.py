@@ -25,6 +25,7 @@ from ..looper.loop_processor import (
     bind_resolved_module_config,
     get_resolved_module_config,
     install_moe_padding_zero_hook,
+    snapshot_eora_reconstructed_weight,
 )
 from ..looper.named_module import NamedModule
 from ..models import BaseQModel
@@ -83,19 +84,6 @@ from ..utils.torch import HAS_NPU
 
 log = setup_logger()
 lock = threading.Lock()
-
-
-def snapshot_eora_reconstructed_weight(weight: torch.Tensor) -> torch.Tensor:
-    """Keep EoRA's reconstructed weight independent from module rematerialization.
-
-    Sequential processors can reload the dense checkpoint into the module's
-    parameter storage before EoRA runs. A plain tensor alias would then stop
-    containing GPTQ's reconstruction and make the base packer derive different
-    logical codes. The CPU copy also avoids retaining a second full weight on
-    the quantization device.
-    """
-
-    return weight.detach().to(device=CPU, copy=True)
 
 
 def enable_w4afp8_replay(linear: torch.nn.Module) -> None:

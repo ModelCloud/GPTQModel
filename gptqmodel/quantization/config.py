@@ -98,6 +98,12 @@ AWQ_PACKING_BACKEND_FIELD = "backend"
 
 MIN_VERSION_WITH_V2 = "0.9.0"
 
+# #2763 (first released in 7.0.0) made the INT3 v1 qzero conversion shift each
+# logical field. Earlier GPT-QModel releases applied swapped per-word constants
+# before serialization, so their v1 INT3 checkpoints are not canonical on disk
+# and need a one-time correction when loaded (#6375).
+FIRST_VERSION_WITH_CANONICAL_INT3_QZEROS = "7.0.0"
+
 META_FIELD = "meta"
 # quantizer is the tool that did the quantization
 META_FIELD_QUANTIZER = "quantizer"
@@ -7932,10 +7938,44 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             values = [values]
         result = []
         for val in values:
+            if not isinstance(val, str):
+                continue
             parts = val.split(":")
             if len(parts) >= 2:
                 result.append((parts[0].lower(), parts[1].lower()))
         return result
+
+    def legacy_int3_qzeros_producer(self) -> Optional[str]:
+        """Return the GPT-QModel version that wrote pre-7.0 INT3 v1 qzeros.
+
+        ``meta.quantizer`` records ``producer:version`` tags. Only a
+        ``gptqmodel`` tag below
+        :data:`FIRST_VERSION_WITH_CANONICAL_INT3_QZEROS` identifies a
+        checkpoint whose INT3 qzeros were saved with the swapped per-word
+        constants (#6375). Third-party checkpoints (AutoGPTQ, llm-compressor,
+        absent meta) and GPT-QModel >= 7.0 checkpoints return ``None`` and
+        keep the canonical v1 layout.
+
+        Optimum appends the version of the library doing the loading to the
+        producer list, so several ``gptqmodel`` tags can be present. The
+        oldest one wins: a checkpoint written by 6.0.3 is still legacy even
+        when a 7.x loader records its own tag.
+        """
+
+        legacy_version = None
+        legacy_parsed = None
+        canonical = version.parse(FIRST_VERSION_WITH_CANONICAL_INT3_QZEROS)
+        for producer, producer_version in self.meta_get_versionable(META_FIELD_QUANTIZER):
+            if producer != META_QUANTIZER_GPTQMODEL:
+                continue
+            try:
+                parsed = version.parse(producer_version)
+            except version.InvalidVersion:
+                continue
+            if parsed < canonical and (legacy_parsed is None or parsed < legacy_parsed):
+                legacy_version = producer_version
+                legacy_parsed = parsed
+        return legacy_version
 
     def is_quantized_by_gptaq(self) -> bool:
         result = self.meta_get_versionable(META_FIELD_QUANTIZER)
@@ -10758,6 +10798,21 @@ class EXL3Config(PreProcessorConfig):
         for key in cls._UNUSED_DYNAMIC_KEYS:
             layer_dict.pop(key, None)
 
+    def _validate_unused_dynamic_keys(self, layer_name: str, layer_dict: Any) -> None:
+        """Validate the numeric EXL3-unused keys before they are dropped (#6362).
+
+        #6216 drops `group_size`/`sym`/`desc_act`/`mse` so the implicit GPTQ
+        `lm_head` rule still loads, but dropping a value must not turn a
+        non-finite one into a silent accept: `NaN`/`inf` is a caller error
+        exactly like it is for `bits`/`head_bits` (#5437).
+        """
+
+        if not isinstance(layer_dict, Mapping):
+            return
+        pending = {key: layer_dict[key] for key in self._UNUSED_DYNAMIC_KEYS if key in layer_dict}
+        if pending:
+            _validate_dynamic_numeric_overrides(self, layer_name, pending)
+
     @property
     def runtime_bits(self) -> int | float:
         return self.bits
@@ -10788,6 +10843,7 @@ class EXL3Config(PreProcessorConfig):
         valid_bit_widths: List[int],
         checkpoint_format: FORMAT,
     ) -> None:
+        self._validate_unused_dynamic_keys(layer_name, layer_dict)
         self._drop_unused_dynamic_keys(layer_dict)
         _validate_dynamic_numeric_overrides(self, layer_name, layer_dict)
         del valid_bit_widths, checkpoint_format
@@ -10852,6 +10908,7 @@ class EXL3Config(PreProcessorConfig):
                 **{k: v for k, v in self.dynamic.items() if not k.startswith('-')},
             }
             for layer, layer_dict in self.dynamic.items():
+                self._validate_unused_dynamic_keys(layer, layer_dict)
                 self._drop_unused_dynamic_keys(layer_dict)
                 _validate_dynamic_layer_keys(self, layer, layer_dict)
                 _validate_dynamic_smoothers(self, layer, layer_dict)

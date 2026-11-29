@@ -40,6 +40,11 @@ The save path computes the set from the live model
 "modules_in_block_to_quantize": [["model.layers.0.self_attn.q_proj", "..."]]
 ```
 
+The same list is written when the model definition itself keeps a decoder-block
+`nn.Linear` dense with `:!` (for example LFM3's `self_attn.g_proj`). Those
+exclusions come from the compiled module plan, not from a hard-coded name list,
+so they stay in sync with the definition that decided not to quantize them.
+
 One group is required because Optimum flattens the field with
 `sum(..., [])`; a flat list of strings raises `TypeError`. Full names are
 suffix-matched by Optimum, and `GPTQModel.load` accepts either a block-relative

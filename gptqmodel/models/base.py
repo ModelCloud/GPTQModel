@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tupl
 import pcre
 import torch
 import torch.nn as nn
-from tokenicer import Tokenicer
 from transformers import (  # Auto*: unsupported-model fallback only (see BaseQModel.loader)
     AutoModelForCausalLM,
     AutoProcessor,
@@ -35,6 +34,7 @@ from transformers import (  # Auto*: unsupported-model fallback only (see BaseQM
 )
 
 from .. import DEVICE_THREAD_POOL
+from .._tokenicer_import import Tokenicer
 from ..adapter.adapter import Adapter
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
@@ -123,6 +123,7 @@ from ..utils.hf import (
     CheckpointSelection,
     autofix_hf_model_config,
     get_config_selection_kwargs,
+    load_explicit_tokenizer,
     load_model_config,
     resolve_checkpoint_subfolder,
     resolve_trust_remote_code,
@@ -1175,6 +1176,11 @@ NORM_FLAG = ":norm"
 # next quantized projection, so AWQ must not fold the consumer's input scale
 # into it.
 POST_NORM_FLAG = ":postnorm"
+# Marks a non-quantized module that is part of the layer's forward graph but
+# does not read the run's fold source. Gemma 4's MoE router applies its own
+# weightless norm to the pre-norm residual, so it must not receive the scale of
+# the norm that feeds the routed experts.
+AWQ_NO_SCALE_CONSUMER_FLAG = "noconsumer"
 NON_QUANTIZE_FLAGS = (NOT_QUANTIZE_FLAG, CAPTURE_ONLY_FLAG)
 
 
@@ -1273,16 +1279,35 @@ def resolve_pack_backend(retained_backend, backend, qcfg, format_code, quant_met
     return BACKEND.AUTO
 
 
-def _switch_quant_linear_class(module: BaseQuantLinear, target_cls) -> None:
+def _switch_quant_linear_class(module: BaseQuantLinear, target_cls, *, post_init: bool = True) -> None:
     """Reinterpret one packed module with another layout-compatible kernel.
 
     The portable Torch kernels read the same packed buffers as their
     accelerator-only counterparts (AWQ GEMM, QQQ, GGUF). Swapping the class
     keeps the packed state and hooks intact while changing only the compute
     path, which is exactly the kernel switch the in-session model needs.
+
+    ``post_init=False`` installs the target class and its runtime state but
+    leaves initialization to the caller. The HF bridge uses it for a layer
+    whose persistent tensors are still in Accelerate's offload map, so the
+    normal post-init loop can materialize and initialize it exactly once.
     """
 
+    # The HF bridge's #6178 compatibility wrapper keeps checkpoint-format
+    # markers on the generated subclass, not on the instance. They describe the
+    # checkpoint (a deferred symmetric ``qzeros`` buffer), not the compute
+    # kernel, so a class swap must carry them over: the post-load bridge keys
+    # its deferred-buffer materialization off ``_HF_DEFER_SYM_QZEROS`` and
+    # would silently skip a reselected layer after ``__class__`` drops it.
+    checkpoint_markers = tuple(
+        name
+        for name in ("_HF_LEGACY_QZEROS", "_HF_CHECKPOINT_SYM", "_HF_DEFER_SYM_QZEROS")
+        if getattr(module, name, False)
+    )
+
     module.__class__ = target_cls
+    for name in checkpoint_markers:
+        setattr(module, name, True)
     # An accelerate offload hook captures the previous class's bound ``forward``
     # in ``_old_forward`` and calls it from its wrapper, so a class swap alone
     # would keep executing the accelerator-only kernel (#4947). Rebind the
@@ -1305,12 +1330,13 @@ def _switch_quant_linear_class(module: BaseQuantLinear, target_cls) -> None:
             if isinstance(scales, torch.Tensor) and scales.dtype in (torch.float16, torch.bfloat16)
             else torch.float16
         )
-    clear = getattr(module, "clear_weight_cache", None)
-    if callable(clear):
-        clear()
-    post_init = getattr(module, "post_init", None)
-    if callable(post_init):
-        post_init()
+    if post_init:
+        clear = getattr(module, "clear_weight_cache", None)
+        if callable(clear):
+            clear()
+        initialize = getattr(module, "post_init", None)
+        if callable(initialize):
+            initialize()
 
 
 def _module_has_runtime_layout(module: BaseQuantLinear) -> bool:
@@ -1959,7 +1985,7 @@ class BaseQModel(nn.Module):
             if isinstance(tokenizer, Tokenicer):
                 self.tokenizer = tokenizer
             elif isinstance(tokenizer, PreTrainedTokenizerBase):
-                self.tokenizer = Tokenicer.load(
+                self.tokenizer = load_explicit_tokenizer(
                     tokenizer,
                     trust_remote_code=trust_remote_code,
                     model_config=getattr(self.model, "config", None),
@@ -1975,6 +2001,14 @@ class BaseQModel(nn.Module):
         # auto-fix model config erors
         if isinstance(self.model, PreTrainedModel):
             autofix_hf_model_config(self.model, path=self.model_local_path)
+        # The tokenizer owns the pad token. A stale id left in the checkpoint's
+        # generation config (token 0 is `"!"` in Qwen2.5, not a pad token) must
+        # follow the tokenizer actually loaded for this model (#6361).
+        if self.tokenizer is not None:
+            generation_config = getattr(self.model, "generation_config", None)
+            pad_token_id = getattr(self.tokenizer, "pad_token_id", None)
+            if generation_config is not None and pad_token_id is not None:
+                generation_config.pad_token_id = pad_token_id
         # Reject activation-quantized checkpoints at load time so the rest of
         # the floatx decoder stack can continue assuming dense activations.
         self._configure_modelopt_runtime()
@@ -2461,6 +2495,23 @@ class BaseQModel(nn.Module):
         """
 
         return set(self.get_post_norm_modules())
+
+    @classmethod
+    def get_awq_no_scale_consumer_modules(cls) -> List[str]:
+        """Layer-relative modules declared as non-consumers of a fold source.
+
+        A module in this set is executed in the same non-quantized run as a
+        fold source but reads a different tensor (Gemma 4's MoE router reads
+        the pre-norm residual). ``_norm_scale_consumers`` must not multiply its
+        input columns by the source's scale.
+        """
+
+        return cls._collect_flagged_layer_modules(AWQ_NO_SCALE_CONSUMER_FLAG)
+
+    def awq_no_scale_consumer_modules(self, layer: nn.Module) -> Set[str]:
+        """Layer-relative non-consumers for ``layer``."""
+
+        return set(self.get_awq_no_scale_consumer_modules())
 
     @classmethod
     def has_norm_flag(cls, module_spec: str) -> bool:
@@ -3501,12 +3552,19 @@ class BaseQModel(nn.Module):
         # Use the provided tokenizer if one is passed to quantize()
         if tokenizer is not None:
             if isinstance(tokenizer, PreTrainedTokenizerBase):
-                # TODO FIX ME...this is a bug
-                self.tokenizer = Tokenicer.load(
+                # The supplied tokenizer's own pad metadata is authoritative.
+                # Re-deriving it from `model_config.pad_token_id` reused the id
+                # an earlier unusable tokenizer had written (`0` -> `"!"` in
+                # Qwen2.5 instead of `<|endoftext|>`) (#6361).
+                self.tokenizer = load_explicit_tokenizer(
                     tokenizer,
                     trust_remote_code=self.trust_remote_code,
                     model_config=getattr(self.model, "config", None),
                 )
+                generation_config = getattr(self.model, "generation_config", None)
+                pad_token_id = getattr(self.tokenizer, "pad_token_id", None)
+                if generation_config is not None and pad_token_id is not None:
+                    generation_config.pad_token_id = pad_token_id
             else:
                 raise ValueError(
                     f"Unsupported `tokenizer` type: Expected `PreTrainedTokenizerBase`, actual = `{type(tokenizer)}`.")
@@ -3975,7 +4033,7 @@ class BaseQModel(nn.Module):
             )
 
         if tokenizer is not None:
-            self.tokenizer = Tokenicer.load(
+            self.tokenizer = load_explicit_tokenizer(
                 tokenizer,
                 trust_remote_code=self.trust_remote_code,
                 model_config=getattr(self.model, "config", None),
@@ -4644,8 +4702,7 @@ class BaseQModel(nn.Module):
         # Use the provided tokenizer if one is passed to quantize()
         if tokenizer is not None:
             if isinstance(tokenizer, PreTrainedTokenizerBase):
-                # TODO FIX ME...this is a bug
-                self.tokenizer = Tokenicer.load(
+                self.tokenizer = load_explicit_tokenizer(
                     tokenizer,
                     trust_remote_code=self.trust_remote_code,
                     model_config=getattr(self.model, "config", None),
@@ -8136,8 +8193,13 @@ class BaseQModel(nn.Module):
             if width is None or input_width is None or width != input_width:
                 return []
             consumers = []
+            no_scale_consumers = set(self.awq_no_scale_consumer_modules(module))
             for candidate_name, candidate_module in pending_nonquant:
-                if candidate_module is prev_op_module or candidate_name in post_norm_modules:
+                if (
+                    candidate_module is prev_op_module
+                    or candidate_name in post_norm_modules
+                    or candidate_name in no_scale_consumers
+                ):
                     continue
                 if isinstance(candidate_module, nn.Linear):
                     if candidate_module.in_features == width:
@@ -8150,7 +8212,7 @@ class BaseQModel(nn.Module):
                 if all(flag not in raw_name for flag in NON_QUANTIZE_FLAGS):
                     continue
                 candidate_name = strip_non_quantize_flags(raw_name)
-                if candidate_name in consumers:
+                if candidate_name in consumers or candidate_name in no_scale_consumers:
                     continue
                 candidate_module, _ = get_module_by_name_prefix(module, candidate_name)
                 if candidate_module is None or candidate_module is prev_op_module:
