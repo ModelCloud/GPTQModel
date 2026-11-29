@@ -21,6 +21,7 @@ from gptqmodel.models.definitions.qwen3_5_moe import Qwen3_5_MoeQModel
 from gptqmodel.models.definitions.qwen3_moe import Qwen3MoeQModel
 from gptqmodel.models.definitions.qwen3_next import Qwen3NextGPTQ
 from gptqmodel.models.definitions.qwen3_omni_moe import Qwen3OmniMoeGPTQ
+from gptqmodel.models.module_plan import split_spec
 from gptqmodel.utils.model import get_layers_with_prefixes, thinker_multimodal_model
 
 
@@ -55,7 +56,7 @@ class TestDots1Struct(ModelTest):
         self.assertIn("k_norm:!", Dots1QModel.module_tree[3]["self_attn"])
         mlp_key = next(
             key for key in Dots1QModel.module_tree[3].keys()
-            if Dots1QModel._parse_module_flags(key)[0] == "mlp"
+            if split_spec(key)[0] == "mlp"
         )
         self.assertIn("gate_proj:0", Dots1QModel.module_tree[3][mlp_key][""])
         self.assertIn("#", Dots1QModel.module_tree[3][mlp_key]["experts"])
@@ -77,7 +78,7 @@ class TestMarinModuleTree(ModelTest):
         self.assertTrue(hasattr(decoder_layer.self_attn, "o_proj"))
         attention_specs = Qwen3QModel.module_tree[3]["self_attn"]
         attention_flags = {
-            Qwen3QModel._parse_module_flags(spec)[0]: Qwen3QModel._parse_module_flags(spec)[1]
+            split_spec(spec)[0]: split_spec(spec)[1]
             for spec in attention_specs
         }
         self.assertIn("!", attention_flags["q_norm"])
@@ -101,7 +102,7 @@ class TestMarinAwqModuleTree(ModelTest):
         self.assertTrue(hasattr(decoder_layer.self_attn, "o_proj"))
         attention_specs = Qwen3QModel.module_tree[3]["self_attn"]
         attention_flags = {
-            Qwen3QModel._parse_module_flags(spec)[0]: Qwen3QModel._parse_module_flags(spec)[1]
+            split_spec(spec)[0]: split_spec(spec)[1]
             for spec in attention_specs
         }
         self.assertIn("!", attention_flags["q_norm"])

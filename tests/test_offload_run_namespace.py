@@ -282,7 +282,6 @@ def test_base_model_save_keeps_private_run_dir_for_in_session_use(tmp_path):
             nn.Module.__init__(self)
             self.quantized = True
             self.quantize_config = config
-            self.quant_override_files = {}
             self._model_free_weight_only_replacements_only = False
 
         def _warn_fused_unit_dynamic_overrides(self):

@@ -106,6 +106,8 @@ class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
         import os
         import shutil
 
+        from ...utils.checkpoint_paths import assert_auxiliary_copy_allowed
+
         filenames = (
             "preprocessor_config.json",
             "processor_config.json",
@@ -114,6 +116,7 @@ class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
         for filename in filenames:
             source = os.path.join(self.model_local_path, filename)
             if os.path.isfile(source):
+                assert_auxiliary_copy_allowed(self.model_local_path, source, kind="processor auxiliary file")
                 shutil.copy2(source, os.path.join(save_dir, filename))
 
     HF_CONVERSION_MAP_REVERSED = (

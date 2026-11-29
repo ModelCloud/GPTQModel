@@ -18,6 +18,8 @@ auto-round and other integrators, so the tests assert:
    CPU reference path when CUDA is available
 """
 
+import contextlib
+
 import pytest
 import torch
 import torch.nn as nn
@@ -218,6 +220,46 @@ def test_hf_public_apis_accept_legacy_method_qualified_backend_strings(monkeypat
             4, 128, False, False, format=FORMAT.GEMM, quant_method=METHOD.AWQ,
             backend=awq_legacy, device=DEVICE.CPU, repack=True,
         )
+
+
+def test_hf_bridges_forward_one_select_contract(monkeypatch):
+    """v1 and v2 share one selector body; only v2 reads ``dtype``/``meta["pack_dtype"]``.
+
+    Record (without replacing) each bridge's ``select_quant_linear`` call. For
+    the same GPTQ request both must forward the identical contract; v1 keeps
+    int32 words despite the meta and only sees the CPU AUTO default dtype
+    (#6169). Each keeps its own bad-format error text.
+    """
+
+    from gptqmodel.utils import importer
+
+    calls = []
+    real_select = importer.select_quant_linear
+    monkeypatch.setattr(importer, "select_quant_linear", lambda **kw: calls.append(kw) or real_select(**kw))
+    common = {"bits": 4, "group_size": 128, "desc_act": False, "sym": True, "pack": False,
+              "device_map": "cpu", "in_features": 256, "out_features": 256}
+    gptq = {"format": "gptq", "quant_method": "gptq"}
+    int16_meta = {"pack_dtype": "int16"}
+    previous_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(torch.bfloat16)
+    try:
+        v1 = importer.hf_select_quant_linear(checkpoint_format="GPTQ", meta=int16_meta, **common)
+        v2 = importer.hf_select_quant_linear_v2(**gptq, **common)
+        with contextlib.suppress(NotImplementedError, ValueError):  # only the contract matters
+            importer.hf_select_quant_linear_v2(**gptq, dtype="float16", meta=int16_meta, **common)
+    finally:
+        torch.set_default_dtype(previous_dtype)
+
+    assert v1 is v2
+    assert calls[0] == calls[1]
+    assert (calls[0]["format"], calls[0]["pack_dtype"], calls[0]["dtype"]) == (
+        FORMAT.GPTQ, torch.int32, torch.bfloat16
+    )
+    assert (calls[2]["pack_dtype"], calls[2]["dtype"]) == (torch.int16, torch.float16)
+    with pytest.raises(ValueError, match="'bogus' is not a valid FORMAT"):
+        importer.hf_select_quant_linear(checkpoint_format="bogus", **common)
+    with pytest.raises(ValueError, match="Unsupported format: `bogus`"):
+        importer.hf_select_quant_linear_v2(format="bogus", quant_method="gptq", **common)
 
 
 @pytest.mark.parametrize("bridge", ["v1", "v2"])
