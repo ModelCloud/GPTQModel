@@ -35,8 +35,6 @@ from torch.nn import Module
 from torch.utils.checkpoint import checkpoint as torch_checkpoint
 
 from ..looper.loop_processor import (
-    DTYPE_SIZE_COLUMN,
-    MODULE_FEATURE_COLUMN,
     CalibrationTypes,
     CheckpointSupport,
     ForwardConfig,
@@ -48,15 +46,7 @@ from ..looper.loop_processor import (
 from ..looper.named_module import NamedModule
 from ..models import BaseQModel
 from ..models.writer import (
-    PROCESS_LOG_FWD_TIME,
-    PROCESS_LOG_LAYER,
-    PROCESS_LOG_MODULE,
-    PROCESS_LOG_NAME,
-    PROCESS_LOG_TIME,
     PROCESS_USED_MEMORY,
-    QUANT_LOG_DAMP,
-    QUANT_LOG_LOSS,
-    QUANT_LOG_NSAMPLES,
 )
 from ..nn_modules.hooked_linear import (
     HookedLinear,
@@ -96,7 +86,6 @@ from ..quantization.paro.optimization import (
 from ..utils.fallback import normalize_fallback, resolve_threshold, should_use_fallback
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import (
-    create_quant_module,
     get_module_by_name_prefix,
     install_quant_module,
     move_to,
@@ -647,28 +636,15 @@ class ParoProcessor(LoopProcessor):
     def _log_quant_result(self, module: NamedModule, feat: torch.Tensor, val_loss: float, duration: float) -> None:
         """Append one quantization log row using the same format as other processors."""
         n_samples = 0 if feat.numel() == 0 else feat.reshape(-1, feat.shape[-1]).shape[0]
-
-        stat = {
-            PROCESS_LOG_NAME: self.name(),
-            PROCESS_LOG_LAYER: module.layer_index,
-            PROCESS_LOG_MODULE: module.name,
-            MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
-            DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
-            QUANT_LOG_LOSS: f"{val_loss:.10f}",
-            QUANT_LOG_NSAMPLES: f"{n_samples}",
-            QUANT_LOG_DAMP: "",
-            PROCESS_LOG_TIME: f"{duration:.3f}",
-            PROCESS_LOG_FWD_TIME: self.formatted_fwd_time(),
-            PROCESS_USED_MEMORY: self.device_memory_report(),
-        }
-
-        with self.lock:
-            self.durations.append(duration)
-            self.avg_losses.append(val_loss)
-        self.module_names.append(f"layer-{module.layer_index}-{module.name}")
-        self.log.append(stat)
-
-        self.log_new_row(stat)
+        self.record_stat_row(
+            module,
+            loss=val_loss,
+            nsamples=n_samples,
+            damp="",
+            duration=duration,
+            extra={PROCESS_USED_MEMORY: self.device_memory_report()},
+            dynamic=False,
+        )
 
     def _quantize_one_module(
         self,
@@ -2994,40 +2970,22 @@ class ParoProcessor(LoopProcessor):
         layers = {module.full_name: model.model.get_submodule(module.full_name)}
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
 
-        with log_time_block(
-            "create_quant_module",
-            logger=log,
-            module_name=module_label,
-        ):
-            with parent_module_lock(module.full_name):
-                qmodule = create_quant_module(
-                    name=module.full_name,
-                    linear_cls=quant_linear_cls,
-                    bits=self.qcfg.runtime_bits,
-                    desc_act=self.qcfg.desc_act,
-                    dynamic=self.qcfg.dynamic,
-                    group_size=self.qcfg.group_size,
-                    module=model.model,
-                    submodule=module,
-                    sym=self.qcfg.sym,
-                    device=self.qcfg.device,
-                    lm_head_name=model.lm_head,
-                    pack_dtype=self.qcfg.pack_dtype,
-                    format=self.format,
-                    register_buffers=False,
-                    # The optimizer built this module's buffers from the
-                    # per-module config, so the packed layer must be
-                    # constructed from the same one: a top-level `krot`/
-                    # `kernel` silently resized or rerouted the copy (#5659).
-                    init_kwargs=(
-                        module_qcfg.quant_linear_init_kwargs()
-                        if isinstance(module_qcfg, BaseQuantizeConfig)
-                        else self.qcfg.quant_linear_init_kwargs()
-                    ),
-                    resolved_module_config=resolved_cfg,
-                    install=False,
-                )
-
+        with parent_module_lock(module.full_name):
+            qmodule = self.build_quant_module(
+                module,
+                model,
+                quant_linear_cls,
+                format=self.format,
+                # The optimizer built this module's buffers from the
+                # per-module config, so the packed layer must be
+                # constructed from the same one: a top-level `krot`/
+                # `kernel` silently resized or rerouted the copy (#5659).
+                init_kwargs=(
+                    module_qcfg.quant_linear_init_kwargs()
+                    if isinstance(module_qcfg, BaseQuantizeConfig)
+                    else self.qcfg.quant_linear_init_kwargs()
+                ),
+            )
         if qmodule is None:
             raise RuntimeError(
                 f"ParoProcessor: module `{module.full_name}` resolved to an excluded "
@@ -3109,12 +3067,7 @@ class ParoProcessor(LoopProcessor):
         model.quantize_config.method = METHOD.PARO
         super().finalize(model=model, **kwargs)
 
-    def verify_calibration_dataset(self, processor_index: int) -> bool:
-        """Require calibration data because Paro always needs activation replay."""
-        del processor_index
-        if self.calibration_dataset is None:
-            raise ValueError("ParoProcessor's calibration_dataset must be provided.")
-        return True
+    calibration_dataset_owner = "ParoProcessor"
 
     @classmethod
     def name(cls) -> str:

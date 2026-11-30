@@ -6070,120 +6070,31 @@ def _serialize_export_quant_method(
 
 
 def _normalize_quantize_config_payload_for_target_cls(target_cls, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Coerce a factory payload to `target_cls`'s declared `_FACTORY_*` method, formats and kwargs.
+
+    Class checks here are inherited (attribute lookup, `issubclass`) so a
+    third-party subclass of a concrete config loads like its parent.
+    """
+
     normalized = dict(payload)
 
-    if target_cls is AWQConfig:
-        expected_method = METHOD.AWQ
-    elif target_cls is FP8Config:
-        expected_method = METHOD.FP8
-    elif target_cls is BitsAndBytesConfig:
-        expected_method = METHOD.BITSANDBYTES
-    elif target_cls is EXL3Config:
-        expected_method = METHOD.EXL3
-        format_value = normalized.get(FORMAT_FIELD_CODE)
-        normalized_format = None
-        if format_value is not None:
-            try:
-                normalized_format = _normalize_format(format_value)
-                normalized[FORMAT_FIELD_CODE] = normalized_format
-            except ValueError:
-                normalized_format = None
-        if normalized_format is not None and normalized_format != FORMAT.EXL3:
-            log.info(f"QuantizeConfig: Auto fix `format` to `{FORMAT.EXL3}`")
-            normalized[FORMAT_FIELD_CODE] = FORMAT.EXL3
-    elif target_cls is ParoConfig:
-        expected_method = METHOD.PARO
-        format_value = normalized.get(FORMAT_FIELD_CODE)
-        normalized_format = None
-        if format_value is not None:
-            try:
-                normalized_format = _normalize_format(format_value)
-                normalized[FORMAT_FIELD_CODE] = normalized_format
-            except ValueError:
-                normalized_format = None
-        if normalized_format is not None and normalized_format != FORMAT.PARO:
-            log.info(f"QuantizeConfig: Auto fix `format` to `{FORMAT.PARO}`")
-            normalized[FORMAT_FIELD_CODE] = FORMAT.PARO
-    elif target_cls is GGUFConfig:
-        expected_method = METHOD.GGUF
-    elif target_cls is QQQConfig:
-        expected_method = METHOD.QQQ
-        format_value = normalized.get(FORMAT_FIELD_CODE)
-        normalized_format = None
-        if format_value is not None:
-            try:
-                normalized_format = _normalize_format(format_value)
-                normalized[FORMAT_FIELD_CODE] = normalized_format
-            except ValueError:
-                normalized_format = None
-        if normalized_format is not None and normalized_format != FORMAT.QQQ:
-            log.info(f"QuantizeConfig: Auto fix `format` to `{FORMAT.QQQ}`")
-            normalized[FORMAT_FIELD_CODE] = FORMAT.QQQ
-    elif target_cls is ADMMQConfig:
-        expected_method = METHOD.ADMMQ
-    elif target_cls is MacaqConfig:
-        expected_method = METHOD.MACAQ
-        # MACaQ checkpoints store their per-layer transform under
-        # `macaq_rotation`; the shared `rotation` key is model-wide (#4225).
-        if MACAQ_ROTATION_FIELD in normalized:
-            normalized["rotation"] = normalized.pop(MACAQ_ROTATION_FIELD)
-        format_value = normalized.get(FORMAT_FIELD_CODE)
-        normalized_format = None
-        if format_value is not None:
-            try:
-                normalized_format = _normalize_format(format_value)
-                normalized[FORMAT_FIELD_CODE] = normalized_format
-            except ValueError:
-                normalized_format = None
-        # `MacaqConfig.__post_init__` derives the exact format from
-        # `rotation`/`pre_mode`; only foreign formats are corrected here.
-        if normalized_format is not None and normalized_format not in MACAQ_EXPORT_FORMATS:
-            log.info(f"QuantizeConfig: Auto fix `format` to `{FORMAT.MXFP4_MACAQ}`")
-            normalized[FORMAT_FIELD_CODE] = FORMAT.MXFP4_MACAQ
-    elif target_cls is VPTQConfig:
-        expected_method = METHOD.VPTQ
-        format_value = normalized.get(FORMAT_FIELD_CODE)
-        normalized_format = None
-        if format_value is not None:
-            try:
-                normalized_format = _normalize_format(format_value)
-                normalized[FORMAT_FIELD_CODE] = normalized_format
-            except ValueError:
-                normalized_format = None
-        if normalized_format is not None and normalized_format != FORMAT.VPTQ:
-            log.info(f"QuantizeConfig: Auto fix `format` to `{FORMAT.VPTQ}`")
-            normalized[FORMAT_FIELD_CODE] = FORMAT.VPTQ
-    elif target_cls is CPTCConfig:
-        expected_method = METHOD.CPTC
-    elif target_cls is NF12Config:
-        expected_method = METHOD.NF12
-        format_value = normalized.get(FORMAT_FIELD_CODE)
-        normalized_format = None
-        if format_value is not None:
-            try:
-                normalized_format = _normalize_format(format_value)
-                normalized[FORMAT_FIELD_CODE] = normalized_format
-            except ValueError:
-                normalized_format = None
-        if normalized_format is not None and normalized_format != FORMAT.NF12:
-            log.info(f"QuantizeConfig: Auto fix `format` to `{FORMAT.NF12}`")
-            normalized[FORMAT_FIELD_CODE] = FORMAT.NF12
-    elif target_cls is TTBlockfloatConfig:
-        expected_method = METHOD.TT_BLOCKFLOAT
-        format_value = normalized.get(FORMAT_FIELD_CODE)
-        normalized_format = None
-        if format_value is not None:
-            try:
-                normalized_format = _normalize_format(format_value)
-                normalized[FORMAT_FIELD_CODE] = normalized_format
-            except ValueError:
-                normalized_format = None
-        if normalized_format is not None and normalized_format != FORMAT.TT_BLOCKFLOAT:
-            log.info(f"QuantizeConfig: Auto fix `format` to `{FORMAT.TT_BLOCKFLOAT}`")
-            normalized[FORMAT_FIELD_CODE] = FORMAT.TT_BLOCKFLOAT
-    else:
-        expected_method = METHOD.GPTQ
+    # MACaQ checkpoints store their per-layer transform under
+    # `macaq_rotation`; the shared `rotation` key is model-wide (#4225).
+    if issubclass(target_cls, MacaqConfig) and MACAQ_ROTATION_FIELD in normalized:
+        normalized["rotation"] = normalized.pop(MACAQ_ROTATION_FIELD)
 
+    accepted_formats = target_cls._FACTORY_FORMATS
+    format_value = normalized.get(FORMAT_FIELD_CODE)
+    if accepted_formats and format_value is not None:
+        try:
+            format_value = normalized[FORMAT_FIELD_CODE] = _normalize_format(format_value)
+        except ValueError:
+            format_value = None
+        if format_value is not None and format_value not in accepted_formats:
+            log.info(f"QuantizeConfig: Auto fix `format` to `{accepted_formats[0]}`")
+            normalized[FORMAT_FIELD_CODE] = accepted_formats[0]
+
+    expected_method = target_cls._FACTORY_METHOD
     method = normalized.get(METHOD_FIELD_CODE)
     normalized_method = None
     if method is not None:
@@ -6194,7 +6105,7 @@ def _normalize_quantize_config_payload_for_target_cls(target_cls, payload: Dict[
             normalized_method = None
 
     if normalized_method is not None and normalized_method != expected_method:
-        if target_cls is GGUFConfig and normalized_method == METHOD.GPTQ:
+        if issubclass(target_cls, GGUFConfig) and normalized_method == METHOD.GPTQ:
             pass
         else:
             log.warn(
@@ -6203,7 +6114,8 @@ def _normalize_quantize_config_payload_for_target_cls(target_cls, payload: Dict[
             )
         normalized[METHOD_FIELD_CODE] = expected_method
 
-    return normalized
+    kwargs_normalizer = target_cls._FACTORY_KWARGS_NORMALIZER
+    return kwargs_normalizer(normalized) if kwargs_normalizer is not None else normalized
 
 
 def _filter_quantize_config_payload_for_target_cls(target_cls, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -6359,14 +6271,6 @@ def _validate_quantize_config_factory_kwargs(target_cls, payload: Dict[str, Any]
 def _prepare_target_quantize_config_kwargs(target_cls, payload: Dict[str, Any]) -> Dict[str, Any]:
     _validate_quantize_config_factory_kwargs(target_cls, payload)
     normalized = _normalize_quantize_config_payload_for_target_cls(target_cls, payload)
-    if target_cls is RTNConfig:
-        normalized = _normalize_rtn_kwargs(normalized)
-    elif target_cls is GGUFConfig:
-        normalized = _normalize_gguf_kwargs(normalized)
-    elif target_cls is FP8Config:
-        normalized = _normalize_fp8_kwargs(normalized)
-    elif target_cls is BitsAndBytesConfig:
-        normalized = _normalize_bitsandbytes_kwargs(normalized)
     return _filter_quantize_config_payload_for_target_cls(target_cls, normalized)
 
 
@@ -7316,6 +7220,10 @@ def _drop_unapplied_smoothers(payload: Dict[str, Any], target_cls: type) -> Dict
 # dotted key names a nested entry. `to_dict()` drops them, so re-saving a
 # config cleans it.
 _RETIRED_META_KEYS = {
+    # `ds4rt_error_ledger` itself stays: its `family_join` and
+    # `run.projection_checkpoint` entries still drive EXL3 route recovery and
+    # projection checkpoints. The seed inventory only fed the removed ledger.
+    "ds4rt_error_ledger.run.projection_checkpoint_seed": None,
     "ds4rt_error_ledger.run.remote_workers": None,
     "ds4rt_inline_mixed": None,
     "ds4rt_inline_mixed_by_namespace": None,
@@ -7371,6 +7279,14 @@ def _normalize_meta(meta: Optional[Dict]) -> Dict:
 
 @dataclass
 class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
+    # Factory coercion (`QuantizeConfig(...)`, `from_quant_config`): a foreign
+    # payload `method` becomes `_FACTORY_METHOD`; a parsed `format` outside a
+    # non-empty `_FACTORY_FORMATS` becomes its first entry; then the class's
+    # `_FACTORY_KWARGS_NORMALIZER` runs.
+    _FACTORY_METHOD: ClassVar[METHOD] = METHOD.GPTQ
+    _FACTORY_FORMATS: ClassVar[Tuple[FORMAT, ...]] = ()
+    _FACTORY_KWARGS_NORMALIZER: ClassVar[Optional[Callable[[Dict[str, Any]], Dict[str, Any]]]] = None
+
     bits: Union[int, str, GGUFBits] = field(default=4, metadata={"choices": [2, 3, 4, 5, 6, 7, 8]})
 
     # allow dynamic bitsize per layer, if None or some layer not set, use bits
@@ -8350,14 +8266,6 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         normalized = _drop_unapplied_smoothers(normalized, target_cls)
         normalized = _drop_unapplied_options(normalized, target_cls)
         normalized = _normalize_quantize_config_payload_for_target_cls(target_cls, normalized)
-        if target_cls is RTNConfig:
-            normalized = _normalize_rtn_kwargs(normalized)
-        elif target_cls is GGUFConfig:
-            normalized = _normalize_gguf_kwargs(normalized)
-        elif target_cls is FP8Config:
-            normalized = _normalize_fp8_kwargs(normalized)
-        elif target_cls is BitsAndBytesConfig:
-            normalized = _normalize_bitsandbytes_kwargs(normalized)
 
         if format_auto_inferred:
             log.info(
@@ -8371,7 +8279,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         if resolved_format_family in {FORMAT.BITBLAS, FORMAT.BITSANDBYTES}:
             normalized["desc_act"] = False
 
-        if "sym" not in normalized and target_cls not in {GGUFConfig, FP8Config, BitsAndBytesConfig, EXL3Config}:
+        if "sym" not in normalized and not issubclass(target_cls, (GGUFConfig, FP8Config, BitsAndBytesConfig, EXL3Config)):
             log.warn(
                 "QuantizeConfig: config does not contain `sym` (symmetric quantization). This may result in silent errors. Defaulting to `sym=True`."
             )
@@ -9031,6 +8939,8 @@ class ADMMQConfig(GPTQConfig):
     pairswap_seed: int = field(default=0)
     pairswap_condition_threshold: float = field(default=5e4)
 
+    _FACTORY_METHOD = METHOD.ADMMQ
+
     def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
         return (METHOD.ADMMQ,)
 
@@ -9160,6 +9070,8 @@ class AWQConfig(PreProcessorConfig):
             "help": "Stream and chunk AWQ scale-search activations to reduce peak memory during reference and reconstruction forwards."
         },
     )
+
+    _FACTORY_METHOD = METHOD.AWQ
 
     def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
         return (METHOD.AWQ,)
@@ -9478,6 +9390,9 @@ class ParoConfig(PreProcessorConfig):
     opt_channel_scale_clamp_min: float = field(default=PARO_OPT_SCALE_CLAMP_MIN_DEFAULT)
     opt_channel_scale_clamp_max: float = field(default=PARO_OPT_SCALE_CLAMP_MAX_DEFAULT)
 
+    _FACTORY_METHOD = METHOD.PARO
+    _FACTORY_FORMATS = PARO_EXPORT_FORMATS
+
     def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
         return (METHOD.PARO,)
 
@@ -9718,6 +9633,9 @@ class QQQConfig(GPTQConfig):
     method: METHOD = field(default=METHOD.QQQ)
     format: FORMAT = field(default=FORMAT.QQQ)
 
+    _FACTORY_METHOD = METHOD.QQQ
+    _FACTORY_FORMATS = QQQ_EXPORT_FORMATS
+
     def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
         return (METHOD.QQQ,)
 
@@ -9853,6 +9771,9 @@ class VPTQConfig(GPTQConfig):
     # GPTQ error-propagation block size and damping
     block_size: int = field(default=128)
     percdamp: float = field(default=0.01)
+
+    _FACTORY_METHOD = METHOD.VPTQ
+    _FACTORY_FORMATS = VPTQ_EXPORT_FORMATS
 
     def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
         return (METHOD.VPTQ,)
@@ -10089,6 +10010,10 @@ class MacaqConfig(PreProcessorConfig):
         "activation_precision",
     })
 
+    # `__post_init__` derives the exact format from `rotation`/`pre_mode`.
+    _FACTORY_METHOD = METHOD.MACAQ
+    _FACTORY_FORMATS = MACAQ_EXPORT_FORMATS
+
     @property
     def model_rotation(self) -> Optional[str]:
         # `rotation` is MACaQ's own per-layer transform, applied by its
@@ -10291,6 +10216,9 @@ class FP8Config(PreProcessorConfig):
     weight_block_size: Optional[Union[List[int], Tuple[int, int]]] = field(default=None)
     weight_scale_semantics: str = field(default="multiplier")
 
+    _FACTORY_METHOD = METHOD.FP8
+    _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_fp8_kwargs)
+
     def _resolve_checkpoint_format(self) -> FORMAT:
         self.format = _normalize_fp8_fmt(self.format)
         return FORMAT.FP8
@@ -10433,6 +10361,8 @@ class CPTCConfig(PreProcessorConfig):
     yaqa: bool = field(default=False)
     yaqa_seed: int = field(default=0)
 
+    _FACTORY_METHOD = METHOD.CPTC
+
     def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
         return (METHOD.CPTC,)
 
@@ -10504,6 +10434,9 @@ class NF12Config(PreProcessorConfig):
     # Force one exponent base for every module (0..120). None searches for the
     # base with the fewest escaped groups, as the format specifies.
     exp_base: Optional[int] = field(default=None)
+
+    _FACTORY_METHOD = METHOD.NF12
+    _FACTORY_FORMATS = NF12_EXPORT_FORMATS
 
     def _resolve_checkpoint_format(self) -> FORMAT:
         return FORMAT.NF12
@@ -10597,6 +10530,9 @@ class TTBlockfloatConfig(PreProcessorConfig):
     # Width of the tied embedding / output head payload.
     embed_bits: int = field(default=8, metadata={"choices": [4, 8]})
 
+    _FACTORY_METHOD = METHOD.TT_BLOCKFLOAT
+    _FACTORY_FORMATS = TT_BLOCKFLOAT_EXPORT_FORMATS
+
     def _resolve_checkpoint_format(self) -> FORMAT:
         return FORMAT.TT_BLOCKFLOAT
 
@@ -10654,6 +10590,9 @@ class BitsAndBytesConfig(PreProcessorConfig):
     sym: bool = field(default=True)
     block_size: int = field(default=64)
     compress_statistics: bool = field(default=True)
+
+    _FACTORY_METHOD = METHOD.BITSANDBYTES
+    _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_bitsandbytes_kwargs)
 
     def _resolve_checkpoint_format(self) -> FORMAT:
         bits = _normalize_quant_bits(
@@ -10844,6 +10783,9 @@ class EXL3Config(PreProcessorConfig):
     # the GPTQ defaults; keep only the EXL3 bits/head_bits semantics and drop
     # the rest before validation and serialization (#6216).
     _UNUSED_DYNAMIC_KEYS: ClassVar[Tuple[str, ...]] = ("group_size", "sym", "desc_act", "mse")
+
+    _FACTORY_METHOD = METHOD.EXL3
+    _FACTORY_FORMATS = EXL3_EXPORT_FORMATS
 
     @classmethod
     def _drop_unused_dynamic_keys(cls, layer_dict: Any) -> None:
@@ -11193,6 +11135,8 @@ class RTNConfig(PreProcessorConfig):
     format: FORMAT = field(default=FORMAT.GPTQ)
     gsq: Optional[GSQConfig] = field(default=None)
 
+    _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_rtn_kwargs)
+
     def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
         return (METHOD.GPTQ,)
 
@@ -11237,6 +11181,9 @@ class GGUFConfig(PreProcessorConfig):
     desc_act: Optional[bool] = field(default=False, init=False, repr=False)
     sym: bool = field(default=True, init=False, repr=False)
     _gguf_bits: GGUFBits = field(init=False, repr=False, compare=False)
+
+    _FACTORY_METHOD = METHOD.GGUF
+    _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_gguf_kwargs)
 
     @property
     def runtime_bits(self) -> GGUFBits:
@@ -11448,6 +11395,23 @@ def clone_weight_only_config_for_module(
 clone_rtn_config_for_module = clone_weight_only_config_for_module
 
 
+# Ordered `method == M or format == F` rows of `_resolve_quantize_config_class`,
+# checked after its GGUF, weight-only, FP8 and bitsandbytes probes. `None`
+# never matches.
+_METHOD_OR_FORMAT_CONFIG_CLASSES = (
+    (METHOD.EXL3, FORMAT.EXL3, EXL3Config),
+    (METHOD.PARO, FORMAT.PARO, ParoConfig),
+    (METHOD.VPTQ, FORMAT.VPTQ, VPTQConfig),
+    (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
+    (METHOD.NF12, FORMAT.NF12, NF12Config),
+    (METHOD.CPTC, FORMAT.CPTC, CPTCConfig),
+    (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT, TTBlockfloatConfig),
+    (METHOD.QQQ, FORMAT.QQQ, QQQConfig),
+    (METHOD.ADMMQ, None, ADMMQConfig),
+    (METHOD.AWQ, None, AWQConfig),
+)
+
+
 def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantizeConfig]:
     method = payload.get(METHOD_FIELD_CODE, payload.get(QUANT_METHOD_FIELD, METHOD.GPTQ))
     raw_format_value = payload.get(FORMAT_FIELD_CODE, payload.get(FORMAT_FIELD_CHECKPOINT, FORMAT.GPTQ))
@@ -11520,26 +11484,9 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
         return FP8Config
     if method == METHOD.BITSANDBYTES or format_value == FORMAT.BITSANDBYTES or _looks_like_bitsandbytes_format(raw_format_value):
         return BitsAndBytesConfig
-    if method == METHOD.EXL3 or format_value == FORMAT.EXL3:
-        return EXL3Config
-    if method == METHOD.PARO or format_value == FORMAT.PARO:
-        return ParoConfig
-    if method == METHOD.VPTQ or format_value == FORMAT.VPTQ:
-        return VPTQConfig
-    if format_value == FORMAT.MXFP4_MACAQ:
-        return MacaqConfig
-    if method == METHOD.NF12 or format_value == FORMAT.NF12:
-        return NF12Config
-    if method == METHOD.CPTC or format_value == FORMAT.CPTC:
-        return CPTCConfig
-    if method == METHOD.TT_BLOCKFLOAT or format_value == FORMAT.TT_BLOCKFLOAT:
-        return TTBlockfloatConfig
-    if method == METHOD.QQQ or format_value == FORMAT.QQQ:
-        return QQQConfig
-    if method == METHOD.ADMMQ:
-        return ADMMQConfig
-    if method == METHOD.AWQ:
-        return AWQConfig
+    for row_method, row_format, config_cls in _METHOD_OR_FORMAT_CONFIG_CLASSES:
+        if method == row_method or format_value == row_format:
+            return config_cls
     if format_value in {FORMAT.GEMM, FORMAT.GEMV, FORMAT.GEMV_FAST, FORMAT.LLM_AWQ}:
         return AWQConfig
     if format_value == FORMAT.MARLIN:
@@ -11547,27 +11494,12 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
     return GPTQConfig
 
 
+_CONCRETE_QUANTIZE_CONFIG_CLASSES = (
+    GPTQConfig, ADMMQConfig, AWQConfig, ParoConfig, QQQConfig, VPTQConfig, MacaqConfig, CPTCConfig,
+    NF12Config, TTBlockfloatConfig, FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, GGUFConfig,
+)
+
+
 def _known_quantize_config_field_names() -> set[str]:
-    field_names: set[str] = set()
-    for cls in (
-        BaseQuantizeConfig,
-        PreProcessorConfig,
-        QuantizeConfig,
-        GPTQConfig,
-        ADMMQConfig,
-        AWQConfig,
-        ParoConfig,
-        QQQConfig,
-        VPTQConfig,
-        MacaqConfig,
-        CPTCConfig,
-        NF12Config,
-        TTBlockfloatConfig,
-        FP8Config,
-        BitsAndBytesConfig,
-        EXL3Config,
-        RTNConfig,
-        GGUFConfig,
-    ):
-        field_names.update(field.name for field in fields(cls))
-    return field_names
+    # Every concrete class inherits the base fields.
+    return {field.name for cls in _CONCRETE_QUANTIZE_CONFIG_CLASSES for field in fields(cls)}

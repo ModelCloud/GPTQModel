@@ -1563,6 +1563,43 @@ def _load_sanitized_generation_config(path: str) -> Optional[GenerationConfig]:
     return cfg
 
 
+def _declares_generation_pad_token(path: str) -> bool:
+    """Whether ``generation_config.json`` declares its own ``pad_token_id``.
+
+    An explicit ``null`` counts as declared: it means "this checkpoint has no
+    pad token", which is a different statement from the key being absent. That
+    distinction is what #6402 needs, because the model's derived id must not
+    overwrite either form.
+    """
+
+    declared = _read_generation_config_payload(path)
+    return isinstance(declared, dict) and "pad_token_id" in declared
+
+
+def align_generation_config_pad_token(model: PreTrainedModel, tokenizer) -> bool:
+    """Make a caller-supplied tokenizer own the model's generation pad id.
+
+    ``autofix_hf_model_config`` preserves a ``pad_token_id`` that the
+    checkpoint's ``generation_config.json`` declares, because that file is the
+    checkpoint's generation policy (#6402). A caller-supplied tokenizer is the
+    documented repair for a checkpoint whose own tokenizer was empty or
+    unusable (#6361), so its pad id must win over the stale value that the
+    unusable tokenizer wrote.
+
+    Only the loader knows whether the caller supplied a tokenizer, so it calls
+    this after construction. Returns whether the id changed.
+    """
+
+    pad_token_id = getattr(tokenizer, "pad_token_id", None)
+    generation_config = getattr(model, "generation_config", None)
+    if pad_token_id is None or generation_config is None:
+        return False
+    if getattr(generation_config, "pad_token_id", None) == pad_token_id:
+        return False
+    generation_config.pad_token_id = pad_token_id
+    return True
+
+
 # TODO FIXME! Pre-quantized use AutoModelForCausalLM.from_pretrained() but post-quantized use AutoModelForCausalLM.from_config()
 def autofix_hf_model_config(model: PreTrainedModel, path: str = None):
     if model.can_generate():
@@ -1587,8 +1624,17 @@ def autofix_hf_model_config(model: PreTrainedModel, path: str = None):
                     cfg = GenerationConfig.from_pretrained(pretrained_model_name=path)
                     _sanitize_generation_config(cfg, drop_sampling_fields=False)
                 if cfg != model.generation_config:
-                    # migrated pad_token_id to config
-                    if hasattr(model.generation_config, "pad_token_id"):
+                    # ``generation_config.json`` is the checkpoint's own
+                    # generation policy, so a pad id it declares -- including
+                    # an explicit ``null`` -- survives the load (#6402). Only a
+                    # file that declares no pad id inherits the model's derived
+                    # one. An explicit caller-supplied tokenizer overrides the
+                    # file afterwards through ``align_generation_config_pad_token``
+                    # (#6361), which is a caller decision this function cannot
+                    # observe.
+                    if not _declares_generation_pad_token(path) and hasattr(
+                        model.generation_config, "pad_token_id"
+                    ):
                         cfg.pad_token_id = model.generation_config.pad_token_id
 
                     model.generation_config = cfg

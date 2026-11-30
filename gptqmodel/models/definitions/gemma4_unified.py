@@ -12,7 +12,6 @@ from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from ._kv_shared_replay import retarget_kv_shared_attention_groups
 from .gemma4 import (
-    _copy_gemma4_processor_auxiliary_files,
     _gemma4_awq_replay_inputs,
     _retarget_attention_output_folds,
 )
@@ -109,6 +108,8 @@ class Gemma4UnifiedForConditionalGenerationGPTQ(BaseQModel):
     support_batch_quantize = False
     pre_lm_head_norm_module = "model.language_model.norm"
     rotary_embedding = "model.language_model.rotary_emb"
+    checkpoint_auxiliary_files = ("preprocessor_config.json", "processor_config.json")
+    warn_missing_checkpoint_auxiliary_files = False
 
     module_tree = [
         "model",
@@ -117,11 +118,6 @@ class Gemma4UnifiedForConditionalGenerationGPTQ(BaseQModel):
         "#",
         _GEMMA4_UNIFIED_DECODER,
     ]
-
-    def copy_checkpoint_auxiliary_files_for_save(self, save_dir: str) -> None:
-        """Keep the source processor configuration for image and audio inputs."""
-
-        _copy_gemma4_processor_auxiliary_files(self, save_dir)
 
     def awq_module_replay_inputs(self, module, x, module_kwargs):
         """Supply the producer's K/V when AWQ replays a KV-shared consumer attention."""

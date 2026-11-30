@@ -54,13 +54,12 @@ from ..nn_modules.qlinear import (
     GPTQQuantLinear,
     checkpoint_qzeros_layout,
     legacy_qzeros_columns,
+    qzeros_bytes_already_v2_under_a_v1_label,
     qzeros_standard_shape,
     qzeros_symmetric_word,
     qzeros_word_for_dtype,
 )
 from ..nn_modules.qlinear._g_idx import canonical_g_idx, has_group_layout
-from ..nn_modules.qlinear.exllamav2 import ExllamaV2Linear
-from ..nn_modules.qlinear.exllamav2_awq import AwqExllamaV2Linear
 from ..nn_modules.qlinear.marlin import MarlinLinear
 from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
 from ..quantization import FORMAT, QuantizeConfig
@@ -1227,8 +1226,26 @@ def convert_gptq_v1_to_v2_format_module(
     pack_dtype: torch.dtype,
     *,
     legacy_int3_producer: Optional[str] = None,
+    module_name: Optional[str] = None,
 ) -> nn.Module:
     assert isinstance(module, BaseQuantLinear)
+
+    # ``checkpoint_format`` is a trusted label and nothing compares it with the
+    # tensors it describes. A publisher that rewrote ``qzeros`` to the v2 words
+    # without updating the sidecar produces a file whose label promises
+    # ``zero_point - 1`` while the tensor already holds ``zero_point``.
+    # Converting it adds one to every zero point, which is small enough to read
+    # as ordinary quantization error. Keep the words, record the observation,
+    # and let ``_warn_about_qzeros_format_labels`` report the mislabel once for
+    # the whole model.
+    if legacy_int3_producer is None:
+        already_v2 = qzeros_bytes_already_v2_under_a_v1_label(module)
+        if already_v2 is not None:
+            module._qzeros_v2_word_under_v1_label = already_v2
+            if module_name:
+                module._qzeros_v2_label_module_name = module_name
+            module.qzero_format(format=2)
+            return module
 
     log.info.once("Format: Converting GPTQ v1 to v2")
 
@@ -1333,7 +1350,7 @@ def convert_gptq_v1_to_v2_format(
     # correction (#6375).
     cfg._legacy_int3_qzero_producer = legacy_int3_producer
 
-    for _, submodule in model.named_modules():
+    for name, submodule in model.named_modules():
         # v1 checkpoint format used to do `qzeros = qzeros -= 1` before serialization, thus the
         # additions here do not overflow.
         # v1 checkpoint format with sym=False saved via convert_gptq_v2_to_v1_format() will
@@ -1344,9 +1361,12 @@ def convert_gptq_v1_to_v2_format(
                 bits=getattr(submodule, "bits", cfg.bits),
                 pack_dtype=getattr(submodule, "pack_dtype", cfg.pack_dtype),
                 legacy_int3_producer=legacy_int3_producer,
+                module_name=name,
             )
 
         #log.info(f"Format: Conversion complete: {time.time() - t}s")
+
+    _warn_about_qzeros_format_labels(model)
 
     return model
 
@@ -1654,30 +1674,12 @@ def pack_module(
     # fall back to the caller-supplied representative class (e.g. unit-test mocks).
     module_cls = type(module) if isinstance(module, BaseQuantLinear) else quant_linear_cls
 
-    # TODO FIX ME..remove hard coded qqq pack
-    if module_cls.QUANT_TYPE == "qqq":
-        if q_scales_extra is not None:
-            q_scales_extra = q_scales_extra.to(CPU)
+    if module_cls.PACK_ARGS:
+        s_extra = q_scales_extra.to(CPU) if q_scales_extra is not None else None
+        tensors = {"scales": q_scales, "zeros": q_zeros, "g_idx": q_g_idx, "s_extra": s_extra}
         packer_label = "module.pack"
-        with log_time_block(
-            packer_label,
-            logger=log,
-            module_name=name,
-        ):
-            module.pack(linear=layer, scales=q_scales, s_extra=q_scales_extra)
-    elif module_cls.QUANT_TYPE.startswith("awq_") or module_cls.QUANT_TYPE == "llm-awq":
-        packer_label = "module.pack"
-        with log_time_block(
-            packer_label,
-            logger=log,
-            module_name=name,
-        ):
-            module.pack(
-                linear=layer,
-                scales=q_scales,
-                zeros=q_zeros,
-                g_idx=q_g_idx,
-            )
+        with log_time_block(packer_label, logger=log, module_name=name):
+            module.pack(linear=layer, **{arg: tensors[arg] for arg in module_cls.PACK_ARGS})
     else:
         auto_selected = _requests_auto_pack_impl(pack_impl)
         effective_impl = (pack_impl or "original").strip().lower()
@@ -2543,10 +2545,15 @@ def _materialize_hf_sym_qzeros(model) -> None:
 
             if not isinstance(module, (MarlinLinear, AwqMarlinLinear)):
                 if qweight.device.type == "meta":
+                    # Do not recommend ``offload_state_dict=False`` here: it
+                    # only controls whether the state dict is staged to disk
+                    # during the load, never where a layer is placed. Placement
+                    # comes from the resolved device map, so the only remedy is
+                    # a resident map.
                     raise RuntimeError(
                         f"{type(module).__name__}: a legacy floor-width symmetric GPTQ "
                         "checkpoint cannot be materialized on a CPU/disk-offloaded layer. "
-                        "Load it with `offload_state_dict=False` and a resident device map."
+                        "Load it on a resident device map: this layer must not be offloaded."
                     )
                 runtime_format = module._load_target_qzeros_format()
                 word = qzeros_symmetric_word(
@@ -2594,7 +2601,7 @@ def _materialize_hf_sym_qzeros(model) -> None:
                 raise RuntimeError(
                     f"{type(module).__name__}: a legacy floor-width symmetric GPTQ "
                     "checkpoint cannot be materialized on a CPU/disk-offloaded layer. "
-                    "Load it with `offload_state_dict=False` and a resident device map."
+                    "Load it on a resident device map: this layer must not be offloaded."
                 )
             if (
                 isinstance(qzeros, torch.Tensor)
@@ -2610,8 +2617,8 @@ def _materialize_hf_sym_qzeros(model) -> None:
         if qweight.device.type == "meta":
             raise RuntimeError(
                 f"{type(module).__name__}: cannot materialize deferred symmetric GPTQ "
-                "qzeros on a meta/offloaded layer. Load with `offload_state_dict=False` "
-                "and a resident device map."
+                "qzeros on a meta/offloaded layer. Load it on a resident device map: "
+                "this layer must not be offloaded."
             )
         # A ``REQUIRES_FORMAT_V2`` kernel decodes logical zero points even
         # while its constructor placeholder still says v1, and the planar
@@ -2748,7 +2755,7 @@ def _post_init_offloaded(module) -> None:
         raise RuntimeError(
             f"`{type(module).__name__}` was dispatched to a disk-offloaded layer, "
             "but its `post_init` needs resident tensors and it does not declare "
-            "`SUPPORTS_CPU_OFFLOAD`. Load with `offload_state_dict=False`, or "
+            "`SUPPORTS_CPU_OFFLOAD`. Load it on a resident device map, or "
             "select a backend whose kernel declares `SUPPORTS_CPU_OFFLOAD`."
         )
     hook = _layer_offload_hook(module)
@@ -2816,7 +2823,7 @@ def _post_init_cpu_offloaded_marlin(module) -> None:
         raise RuntimeError(
             "CPU-offloaded Marlin requires a writable in-memory weights map: "
             f"{disk_backed} are disk-backed entries that `post_init` cannot "
-            "rewrite. Load with `offload_state_dict=False`, or select a "
+            "rewrite. Load it on a resident device map, or select a "
             "backend whose kernel declares `SUPPORTS_CPU_OFFLOAD`."
         )
     if missing:
@@ -3031,30 +3038,10 @@ def _offload_execution_device(module, device_map):
 def _offload_replacement_class(module, execution_device):
     """Select a layout-compatible kernel that can initialize offloaded."""
 
-    from ..nn_modules.qlinear.gemm_awq_triton import AwqGEMMTritonLinear
-    from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
-    from ..nn_modules.qlinear.torch import TorchLinear
-    from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
-    from ..nn_modules.qlinear.tritonv2 import TritonV2Linear
-
-    module_format = getattr(module, "format", None)
-    if isinstance(module, MarlinLinear):
-        # Optimum converts a v1 checkpoint to the v2 zero-point layout before
-        # this bridge runs, so the live buffers are v2.
-        if module_format not in (None, FORMAT.GPTQ, FORMAT.GPTQ_V2):
-            return None
-        method = METHOD.GPTQ
-        format_code = FORMAT.GPTQ_V2
-        cpu_backend = BACKEND.GPTQ_TORCH
-        allowed = (TritonV2Linear, TorchLinear)
-    elif isinstance(module, AwqMarlinLinear):
-        if module_format not in (None, FORMAT.GEMM):
-            return None
-        method = METHOD.AWQ
-        format_code = FORMAT.GEMM
-        cpu_backend = BACKEND.AWQ_TORCH
-        allowed = (AwqGEMMTritonLinear, AwqTorchLinear)
-    else:
+    if type(module).OFFLOAD_REPLACEMENT is None:
+        return None
+    method, format_code, source_formats, cpu_backend, allowed = type(module).OFFLOAD_REPLACEMENT
+    if getattr(module, "format", None) not in source_formats:
         return None
 
     dtype = getattr(module, "compute_dtype", None)
@@ -3110,12 +3097,11 @@ def _reselect_offloaded_marlin_kernels(model) -> int:
     """
 
     from ..models.base import _switch_quant_linear_class
-    from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
 
     device_map = getattr(model, "hf_device_map", None)
     replaced = 0
     for name, module in list(model.named_modules()):
-        if not isinstance(module, (MarlinLinear, AwqMarlinLinear)):
+        if not isinstance(module, BaseQuantLinear) or type(module).OFFLOAD_REPLACEMENT is None:
             continue
         _convert_offloaded_marlin_qzeros(module)
         if not _marlin_needs_offload_kernel(model, name, module):
@@ -3194,6 +3180,116 @@ def apply_dense_module_adapters(model, adapter: Optional[Adapter]) -> int:
     return applied
 
 
+def _normalize_sym_qzeros_to_midpoint(model) -> None:
+    """Rewrite a symmetric GPTQ module's stored zero points to the midpoint.
+
+    ``sym=True`` fixes the GPTQ zero point at ``2 ** (bits - 1)`` for every
+    group, so a symmetric checkpoint's packed ``qzeros`` are redundant: Marlin's
+    symmetric scalar types ignore them and apply that implicit midpoint, while
+    the portable kernels (``TorchLinear``, ``TritonV2Linear``, the CPU AVX512
+    kernels, ...) decode them. When a checkpoint's symmetric words hold some
+    other constant the two families disagree, and the portable kernels shift
+    every weight by ``(midpoint - stored) * scale`` -- silently, because the
+    word is still a well-formed packed integer (#6157).
+
+    The published trigger is a v2->v1 re-serialization that subtracted the
+    4-bit ``0x11111111`` constant from 8-bit words: ``0x80808080`` became
+    ``0x6F6F6F6F`` (zero point 111 instead of 127/128), which decoded the
+    affected layers into garbage on CPU while CUDA AUTO stayed correct.
+
+    Only a **single uniform** non-midpoint word is repaired. A data-dependent
+    table means the checkpoint really did store per-group zero points, so a
+    ``sym=True`` flag that disagrees with them is not ours to rewrite.
+    """
+
+    repaired = []
+    for name, module in model.named_modules():
+        if not isinstance(module, GPTQQuantLinear):
+            continue
+        if not getattr(module, "sym", False):
+            continue
+        bits = getattr(module, "bits", None)
+        # ``qzeros_symmetric_word`` is only defined for the continuous 2/4/8-bit
+        # layouts; the 3/5/6/7-bit words interleave lanes, so they have no
+        # single constant word to compare against.
+        if bits not in (2, 4, 8):
+            continue
+        qzeros = getattr(module, "qzeros", None)
+        if not isinstance(qzeros, torch.Tensor) or qzeros.numel() == 0:
+            continue
+        # A kernel that keeps its zero point outside a ``qzeros`` buffer
+        # (Marlin's symmetric scalar types) never reads the words, so there is
+        # nothing to normalize and no buffer to rewrite.
+        if "qzeros" not in getattr(module, "_buffers", {}):
+            continue
+        # Some kernels replace the packed checkpoint words with their own
+        # representation in a floating dtype: ``TorchAtenLinear`` and
+        # ``TorchFusedLinear`` rebind ``qzeros`` to the affine offsets of their
+        # int4pack layout, which are exactly ``0`` for a symmetric checkpoint.
+        # Filling such a buffer with a packed word would store ~2e9 in every
+        # offset, so only a packed integer buffer can hold checkpoint words.
+        if qzeros.dtype.is_floating_point or qzeros.dtype.is_complex or qzeros.dtype == torch.bool:
+            continue
+        # ``_qzeros_format`` starts as a constructor placeholder (v1) and only
+        # records the real layout once packing, loading or an explicit
+        # conversion resolves it. A ``REQUIRES_FORMAT_V2`` kernel decodes v2
+        # while that placeholder still says v1 (issue #4377), so guessing the
+        # layout here would rewrite a *correct* v2 word to the v1 word and
+        # corrupt a clean checkpoint. Leave an unresolved layout to the
+        # existing conversion path, exactly as ``_materialize_hf_sym_qzeros``
+        # does with ``_load_target_qzeros_format()``.
+        if not getattr(module, "_qzeros_format_established", False):
+            continue
+        if qzeros.device.type == "meta":
+            continue
+        # A kernel may rebind ``qzeros`` to its own runtime layout once the
+        # first forward runs. ``TorchCpuAvx512Linear`` replaces the packed
+        # checkpoint words with a per-field zero-point byte table: ``uint8``,
+        # one entry per (group, output) pair, every value the midpoint ``8``.
+        # That is correct kernel state, but its values are uniform and it is
+        # an integer buffer, so without this guard the midpoint heuristic
+        # treats it as a corrupt packed word and ``fill_`` overflows the byte
+        # dtype ("value cannot be converted to type uint8_t without overflow").
+        # Only a buffer in the packed checkpoint shape can hold a packed word;
+        # this is the same test ``_translate_legacy_qzeros`` uses to recognise
+        # a kernel-private layout.
+        group_size = getattr(module, "group_size", -1)
+        if not isinstance(group_size, int) or group_size <= 0:
+            group_size = module.in_features
+        if tuple(qzeros.shape) != qzeros_standard_shape(
+            module.in_features,
+            module.out_features,
+            group_size,
+            module.bits,
+            module.pack_dtype_bits,
+        ):
+            continue
+
+        runtime_format = module._load_target_qzeros_format()
+        expected = qzeros_symmetric_word(bits, module.pack_dtype_bits, stored=runtime_format == 1)
+        expected &= 0xFFFFFFFF
+        distinct = torch.unique(qzeros.detach().reshape(-1).to(torch.int64) & 0xFFFFFFFF)
+        if distinct.numel() != 1:
+            continue
+        stored_word = int(distinct[0])
+        if stored_word == expected:
+            continue
+
+        with torch.no_grad():
+            qzeros.data.fill_(qzeros_word_for_dtype(expected, qzeros.dtype))
+        repaired.append(f"{name} ({bits}-bit: {stored_word:#010x} -> {expected:#010x})")
+
+    if repaired:
+        preview = ", ".join(repaired[:3])
+        suffix = "" if len(repaired) <= 3 else f" (+{len(repaired) - 3} more)"
+        log.warn.once(
+            f"GPTQ: {len(repaired)} symmetric layer(s) stored a non-midpoint `qzeros`; "
+            "normalized to the symmetric zero point so every kernel decodes the same "
+            "weights. Marlin already ignored these words, so a CUDA AUTO load is "
+            f"unchanged while the portable/CPU kernels now match it (#6157). {preview}{suffix}"
+        )
+
+
 def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeConfig = None,
                         max_input_length: Optional[int] = None,
                         awq_batch_size: Optional[int] = None):
@@ -3205,25 +3301,28 @@ def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeCon
     concurrent ``quantize()`` used to overwrite for every later load in the
     process (issue #4129).
     """
-    fixed_bytes = {}
-    model_uses_exllamav2 = False
+    # A symmetric checkpoint's zero points are redundant by definition, so a
+    # stored word that disagrees with the midpoint decodes differently per
+    # kernel. Fix the words before any kernel caches them (#6157).
+    _normalize_sym_qzeros_to_midpoint(model)
 
-    for name, submodule in model.named_modules():
-        if isinstance(submodule, ExllamaV2Linear):
-            model_uses_exllamav2 = True
-            device = submodule.qweight.device
-            scratch_fixed = submodule.scratch_space_fixed()
-            fixed_bytes[device] = max(scratch_fixed, fixed_bytes.get(device, 0))
-        elif isinstance(submodule, AwqExllamaV2Linear):
-            model_uses_exllamav2 = True
-            device = submodule.qweight.device
+    fixed_bytes = {}
+    for _, submodule in model.named_modules():
+        if not isinstance(submodule, BaseQuantLinear) or not type(submodule).POST_INIT_SCRATCH_SPACE:
+            continue
+        # The load limits size only the AWQ kernel's scratch; the GPTQ kernel
+        # keeps its `scratch_space_fixed()` defaults.
+        if METHOD.AWQ in type(submodule).SUPPORTS_METHODS:
             scratch_fixed = submodule.scratch_space_fixed(
                 max_input_len=max_input_length or 2048,
                 max_batch_size=awq_batch_size if awq_batch_size is not None else 1,
             )
-            fixed_bytes[device] = max(scratch_fixed, fixed_bytes.get(device, 0))
+        else:
+            scratch_fixed = submodule.scratch_space_fixed()
+        device = submodule.qweight.device
+        fixed_bytes[device] = max(scratch_fixed, fixed_bytes.get(device, 0))
 
-    if model_uses_exllamav2:
+    if fixed_bytes:
         from ..utils.exllamav2 import ScratchSpace
 
         # we allocate a model-persistent scratch space for each device
@@ -3253,16 +3352,15 @@ def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeCon
                     "constructing the module."
                 )
 
-    from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
-
     # The buffers need to have been initialized first before calling make_q4.
     for _, submodule in model.named_modules():
-        if isinstance(submodule, (ExllamaV2Linear, AwqExllamaV2Linear)):
-            device = submodule.qweight.device
-            submodule.post_init(scratch_space=model.device_tensors[device])
-        elif isinstance(submodule, (MarlinLinear, AwqMarlinLinear)):
+        if not isinstance(submodule, BaseQuantLinear):
+            continue
+        if type(submodule).POST_INIT_SCRATCH_SPACE:
+            submodule.post_init(scratch_space=model.device_tensors[submodule.qweight.device])
+        elif type(submodule).POST_INIT_REFRESHES_OFFLOAD_SNAPSHOT:
             _post_init_cpu_offloaded_marlin(submodule)
-        elif isinstance(submodule, BaseQuantLinear):
+        else:
             _post_init_offloaded(submodule)
 
     if quantize_config is not None and quantize_config.activation_mode in {"w4afp8", "w4a_nvfp4"}:
@@ -3282,7 +3380,43 @@ def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeCon
 
     torch_empty_cache()
 
+    _warn_about_qzeros_format_labels(model)
+
     return model
+
+
+def _warn_about_qzeros_format_labels(model) -> None:
+    """Report modules whose declared ``checkpoint_format`` contradicts their words.
+
+    ``convert_gptq_v1_to_v2_format_module`` keeps a v2 word that a v1 label
+    would otherwise convert a second time, and records the observation on each
+    module. One warning for the whole model keeps a 196-layer checkpoint from
+    emitting 196 near-identical copies of it.
+    """
+
+    offenders = []
+    observed = None
+    for name, module in model.named_modules():
+        word = getattr(module, "_qzeros_v2_word_under_v1_label", None)
+        if word is None:
+            continue
+        offenders.append(getattr(module, "_qzeros_v2_label_module_name", None) or name)
+        observed = word
+    if not offenders:
+        return
+
+    preview = ", ".join(offenders[:3])
+    if len(offenders) > 3:
+        preview += f", ... ({len(offenders)} modules)"
+    log.warn.once(
+        "Format: this checkpoint declares the v1 `qzeros` convention "
+        f"(`checkpoint_format: gptq`) but stores v2/logical words "
+        f"(`0x{observed:08X}`, the symmetric midpoint). Applying the v1->v2 "
+        "correction would add one to every zero point, so the words were kept "
+        "and the layout recorded as v2. The checkpoint metadata is wrong: set "
+        "`quantize_config.json: checkpoint_format` to `gptq_v2` at the source. "
+        f"Affected: {preview}."
+    )
 
 
 def get_checkpoints(model_id_or_path: str, extensions: List[str], possible_model_basenames: List[str], **cached_file_kwargs):
@@ -4993,8 +5127,8 @@ def _finalize_legacy_qzeros(model) -> None:
         if qzeros.device.type == "meta":
             raise RuntimeError(
                 f"{type(module).__name__}: legacy GPTQ qzeros cannot be padded on a "
-                "meta/offloaded layer. Load with `offload_state_dict=False` and a "
-                "resident device map."
+                "meta/offloaded layer. Load it on a resident device map: this layer "
+                "must not be offloaded."
             )
         legacy_cols = legacy_qzeros_columns(module.out_features, module.bits)
         if tuple(qzeros.shape) != (expected_shape[0], legacy_cols):

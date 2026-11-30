@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from torch import nn
 
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.loop_processor import CalibrationConfig
@@ -169,8 +170,6 @@ def test_featureless_awq_quantizes_and_packs_all_supported_linears(monkeypatch, 
 def test_awq_scale_folds_preserve_real_hyper_connected_layer_output(attention, mlp):
     from awq_neutrality import assert_awq_folds_neutral
 
-    from gptqmodel.models.definitions.deepseek_v4 import DeepSeekV4MTPQuantizationModel
-
     model = native_model(attention, mlp)
     _convert_model_with_defuser(DeepSeekV4QModel, model, cleanup_original=True)
     layer = model.model.layers[0]
@@ -204,5 +203,57 @@ def test_awq_scale_folds_preserve_real_hyper_connected_layer_output(attention, m
         ),
         *((f"{owner}.up_proj", [f"{owner}.down_proj"], []) for owner in owners),
     ]
-    # The integrated MTP adapter only owns routed experts; it stays fold-free.
-    assert DeepSeekV4MTPQuantizationModel.awq_get_modules_for_scaling(None, layer, {}, {}) == []
+
+
+def _native_input_layernorm_readers(layer, forward):
+    """Names of the layer's linears whose native input is exactly the input_layernorm output."""
+
+    captured, inputs, handles = {}, {}, []
+    handles.append(layer.input_layernorm.register_forward_hook(lambda m, a, out: captured.update(norm=out)))
+    for name, module in layer.named_modules():
+        if isinstance(module, nn.Linear):
+            handles.append(module.register_forward_pre_hook(lambda m, a, n=name: inputs.update({n: a[0]})))
+    try:
+        with torch.inference_mode():
+            forward()
+    finally:
+        for handle in handles:
+            handle.remove()
+    return {name for name, value in inputs.items() if torch.equal(value, captured["norm"])}
+
+
+@pytest.mark.parametrize("attention", ATTENTION_TYPES)
+def test_awq_input_layernorm_fold_skips_width_matched_non_readers(attention):
+    from awq_neutrality import assert_awq_folds_neutral
+
+    # V4-Flash's grouped output projection has per-group input width
+    # 64 heads * 512 / 8 groups == hidden_size 4096. Reproduce that here
+    # (4 * 8 / 2 == 16), and let q_lora_rank match too, so the indexer's
+    # q_b_proj (which reads the q latent) also has the norm's width.
+    model = native_model(attention, "moe", num_attention_heads=4, q_lora_rank=16)
+    config = model.config
+    assert config.num_attention_heads * config.head_dim // config.o_groups == config.hidden_size
+    assert config.q_lora_rank == config.hidden_size
+    _convert_model_with_defuser(DeepSeekV4QModel, model, cleanup_original=True)
+    layer = model.model.layers[0]
+    # Eight tokens close four compression windows, so the compressor/indexer run.
+    ids = torch.randint(3, 30, (1, 8))
+
+    def forward():
+        return model(input_ids=ids, use_cache=False).logits
+
+    readers = _native_input_layernorm_readers(layer, forward)
+    expected = {"self_attn.q_a_proj", "self_attn.kv_proj"}
+    if attention != "sliding_attention":
+        expected |= {"self_attn.compressor.kv_proj", "self_attn.compressor.gate_proj"}
+    if attention == "compressed_sparse_attention":
+        expected |= {
+            "self_attn.compressor.indexer.kv_proj",
+            "self_attn.compressor.indexer.gate_proj",
+            "self_attn.compressor.indexer.scorer.weights_proj",
+        }
+    assert readers == expected
+
+    checked = assert_awq_folds_neutral(DeepSeekV4QModel, model, layer, forward)
+    folded = [set(targets) | set(consumers) for source, targets, consumers in checked if source == "input_layernorm"]
+    assert folded == [readers]

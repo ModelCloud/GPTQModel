@@ -58,6 +58,8 @@ from ...utils.marlin import (
 from ...utils.marlin_scalar_type import scalar_types
 from ...utils.rocm import IS_ROCM
 from ._compile_support import COMPILE_LEVEL
+from .torch import TorchLinear
+from .tritonv2 import TritonV2Linear
 
 
 log = setup_logger()
@@ -132,6 +134,12 @@ class MarlinLinear(GPTQQuantLinear):
 
     # for transformers/optimum tests compat
     QUANT_TYPE = "marlin"
+
+    POST_INIT_REFRESHES_OFFLOAD_SNAPSHOT = True
+    # Optimum converts a v1 checkpoint to the v2 zero-point layout before the
+    # HF bridge runs, so the live buffers are v2.
+    OFFLOAD_REPLACEMENT = (METHOD.GPTQ, FORMAT.GPTQ_V2, (None, FORMAT.GPTQ, FORMAT.GPTQ_V2),
+                           BACKEND.GPTQ_TORCH, (TritonV2Linear, TorchLinear))
 
     # (num_bits, is_sym) -> quant_type. The symmetric types carry an implicit
     # ``2 ** (bits - 1)`` zero point; the asymmetric types read the packed

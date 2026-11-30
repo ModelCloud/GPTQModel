@@ -11,43 +11,28 @@ import torch
 from torch.nn import Module
 
 from ..looper.loop_processor import (
-    DTYPE_SIZE_COLUMN,
-    MODULE_FEATURE_COLUMN,
     CalibrationTypes,
     CheckpointSupport,
     ForwardConfig,
     ProcessorLifecycleConfig,
     bind_resolved_module_config,
-    get_resolved_module_config,
 )
 from ..looper.named_module import NamedModule
 from ..looper.shared_input import SharedInputCaptureProcessor
 from ..models import BaseQModel
 from ..models._const import DEVICE
-from ..models.writer import (
-    PROCESS_LOG_FWD_TIME,
-    PROCESS_LOG_LAYER,
-    PROCESS_LOG_MODULE,
-    PROCESS_LOG_NAME,
-    PROCESS_LOG_TIME,
-    QUANT_LOG_DAMP,
-    QUANT_LOG_LOSS,
-    QUANT_LOG_NSAMPLES,
-)
 from ..nn_modules.qlinear.qqq import QQQ_ROCM_UNSUPPORTED, QQQLinear, QQQTorchLinear
 from ..quantization.config import (
     METHOD,
     CalibrationConfig,
     QuantizeConfig,
     apply_scalar_module_overrides,
-    resolve_quant_format,
 )
 from ..quantization.qqq import QQQ
 from ..utils.backend import BACKEND
 from ..utils.fallback import normalize_fallback
 from ..utils.logger import log_time_block, setup_logger
-from ..utils.model import create_quant_module, install_quant_module, move_to, pack_module
-from ..utils.module_locks import parent_module_lock
+from ..utils.model import move_to, pack_module
 from ..utils.rocm import IS_ROCM
 from ..utils.torch import CPU
 
@@ -299,35 +284,7 @@ class QQQProcessor(SharedInputCaptureProcessor):
         #         value=duration,
         #         iteration=name_index,
         #     )
-        if isinstance(avg_loss, str):
-            loss_display = avg_loss
-        else:
-            loss_display = f"{avg_loss:.10f}" if isinstance(avg_loss, (int, float)) else "unknown"
-
-        stat = {
-            PROCESS_LOG_NAME:  self.name(),
-            PROCESS_LOG_LAYER: module.layer_index,
-            PROCESS_LOG_MODULE: module.name,
-            MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
-            DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
-            QUANT_LOG_LOSS: loss_display,
-            QUANT_LOG_NSAMPLES: f"{nsamples}",
-            QUANT_LOG_DAMP: f"{damp_percent:.5f}",
-            PROCESS_LOG_TIME: f"{duration:.3f}",
-            PROCESS_LOG_FWD_TIME: self.formatted_fwd_time(),
-        }
-
-        if self.qcfg.dynamic is not None:
-            stat["dynamic"] = self.qcfg.dynamic_get(layer_name=module.full_name)
-
-        with self.lock:
-            self.durations.append(duration)
-            if isinstance(avg_loss, (int, float)):
-                self.avg_losses.append(avg_loss)
-            self.module_names.append(f"layer-{module.layer_index}-{module.name}")
-            self.log.append(stat)
-
-        self.log_new_row(stat)
+        self.record_stat_row(module, loss=avg_loss, nsamples=nsamples, damp=f"{damp_percent:.5f}", duration=duration)
 
         with self.lock:
             module.state.update({"q_scales": q_scales})
@@ -382,32 +339,7 @@ class QQQProcessor(SharedInputCaptureProcessor):
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
         quant_linear_cls, backend = self._quant_linear_kernel(dtype=module.weight.dtype)
 
-        # replace module with quantized module
-        with log_time_block(
-            "create_quant_module",
-            logger=log,
-            module_name=module_label,
-        ):
-            qmodule = create_quant_module(
-                name=module.full_name,
-                linear_cls=quant_linear_cls,
-                bits=self.qcfg.runtime_bits,
-                desc_act=self.qcfg.desc_act,
-                dynamic=self.qcfg.dynamic,
-                group_size=self.qcfg.group_size,
-                module=model.model,
-                submodule=module,
-                sym=self.qcfg.sym,
-                device=self.qcfg.device,
-                lm_head_name=model.lm_head,
-                pack_dtype=self.qcfg.pack_dtype,
-                format=resolve_quant_format(self.qcfg.format, self.qcfg.method),
-                backend=backend,
-                register_buffers=False,
-                resolved_module_config=get_resolved_module_config(module),
-                install=False,
-            )
-
+        qmodule = self.build_quant_module(module, model, quant_linear_cls, backend=backend)
         if qmodule is None:
             raise RuntimeError(
                 f"QQQProcessor: module `{module.full_name}` resolved to an excluded "
@@ -438,16 +370,7 @@ class QQQProcessor(SharedInputCaptureProcessor):
                 device=module.state.get("quant_device"),
             )
 
-        # TODO: store module quant results in module, not global processor result
-        with self.lock:
-            self.result_pop(module.full_name)
-
-        # Publish the packed kernel with one assignment; installing it before
-        # packing left an unusable projection behind when packing was
-        # interrupted (issue #5089).
-        with parent_module_lock(module.full_name):
-            install_quant_module(model.model, module.full_name, qmodule)
-        module.unregister_parameter("weight")
+        self.publish_quant_module(module, model, qmodule)
 
     def finalize(self, model: BaseQModel, **kwargs):
         """Marks the model as QQQ-quantized and runs shared finalization logic."""
@@ -459,13 +382,7 @@ class QQQProcessor(SharedInputCaptureProcessor):
 
         super().finalize(model=model, **kwargs)
 
-    def verify_calibration_dataset(self, processor_index: int) -> bool:
-        """Ensures QQQ received calibration data before the quantization loop starts."""
-
-        if self.calibration_dataset is None:
-            raise ValueError("GPTQProcessor's calibration_dataset must be provided.")
-        else:
-            return True
+    calibration_dataset_owner = "GPTQProcessor"
 
     @classmethod
     def name(cls) -> str:

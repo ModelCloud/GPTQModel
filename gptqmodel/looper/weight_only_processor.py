@@ -51,7 +51,7 @@ from ..quantization.rtn import RTN
 from ..utils.backend import BACKEND
 from ..utils.importer import select_quant_linear
 from ..utils.logger import log_time_block, setup_logger
-from ..utils.model import create_quant_module, install_quant_module, pack_module
+from ..utils.model import pack_module
 from ..utils.module_locks import parent_module_lock
 
 
@@ -275,27 +275,10 @@ class WeightOnlyProcessor(LoopProcessor):
         last_error = None
         for candidate in self._quant_linear_candidates(model, active_qcfg):
             try:
-                with log_time_block("create_quant_module", logger=log, module_name=module_label):
-                    with parent_module_lock(parent_key):
-                        qmodule = create_quant_module(
-                            name=module.full_name,
-                            linear_cls=candidate,
-                            bits=active_qcfg.runtime_bits,
-                            desc_act=active_qcfg.desc_act,
-                            dynamic=active_qcfg.dynamic,
-                            group_size=active_qcfg.group_size,
-                            module=model.model,
-                            submodule=module,
-                            sym=active_qcfg.sym,
-                            device=active_qcfg.device,
-                            lm_head_name=model.lm_head,
-                            pack_dtype=active_qcfg.pack_dtype,
-                            format=resolve_quant_format(active_qcfg.format, active_qcfg.method),
-                            register_buffers=False,
-                            init_kwargs=active_qcfg.quant_linear_init_kwargs(),
-                            resolved_module_config=get_resolved_module_config(module),
-                            install=False,
-                        )
+                with parent_module_lock(parent_key):
+                    qmodule = self.build_quant_module(
+                        module, model, candidate, qcfg=active_qcfg, init_kwargs=active_qcfg.quant_linear_init_kwargs()
+                    )
             except NotImplementedError as error:
                 # A validated kernel can still refuse the module's concrete
                 # layout. Retry the next AUTO candidate instead of aborting.
@@ -368,10 +351,7 @@ class WeightOnlyProcessor(LoopProcessor):
                 self._update_logged_stat(module, **{QUANT_LOG_LOSS: f"{active_qcfg.method.value}: {mean_abs_err:.7f}"})
             module.state.pop("tp_pad_info", None)
             module.state.pop("quant_source_module", None)
-            with parent_module_lock(parent_key):
-                install_quant_module(model.model, module.full_name, qmodule)
-            # Drop the float weight only after the tree no longer references it.
-            module.unregister_parameter("weight")
+            self.publish_quant_module(module, model, qmodule)
             return
 
         pack_start = time.perf_counter() if timer is not None else None
@@ -403,10 +383,7 @@ class WeightOnlyProcessor(LoopProcessor):
         del q_scales, q_zeros, q_g_idx
         module.state.pop("tp_pad_info", None)
         module.state.pop("quant_source_module", None)
-        with parent_module_lock(parent_key):
-            install_quant_module(model.model, module.full_name, qmodule)
-        # Drop the float weight only after the tree no longer references it.
-        module.unregister_parameter("weight")
+        self.publish_quant_module(module, model, qmodule)
 
     def finalize(self, model: BaseQModel, **kwargs):
         """Marks the model quantized and runs shared processor finalization."""

@@ -324,6 +324,14 @@ def test_qwen4_exp_outer_lazy_materialization_loads_ple_shards(tmp_path):
     with torch.device("meta"):
         shell = model_cls(config).eval()
     assert _convert_model_with_defuser(Qwen4ExpQModel, shell, cleanup_original=False)
+    # LazyTurtle zero-pads any concat source ending in a declared suffix, params
+    # and buffers alike; the suffix must name the n-gram table, a parameter.
+    suffixes = Qwen4ExpQModel.lazy_zero_pad_row_suffixes
+    assert Qwen4ExpTextQModel.lazy_zero_pad_row_suffixes == suffixes
+    assert [name for name, _ in shell.named_parameters() if name.endswith(suffixes)] == [
+        "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight"
+    ]
+    assert not [name for name, _ in shell.named_buffers() if name.endswith(suffixes)]
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(tmp_path),
         config=shell.config,
@@ -331,6 +339,8 @@ def test_qwen4_exp_outer_lazy_materialization_loads_ple_shards(tmp_path):
         module_tree=Qwen4ExpQModel.module_tree,
         hf_conversion_map_reversed=Qwen4ExpQModel.resolve_hf_conversion_map_reversed(target_model=shell),
         target_model=shell,
+        checkpoint_aliases=Qwen4ExpQModel.lazy_checkpoint_aliases,
+        zero_pad_row_suffixes=Qwen4ExpQModel.lazy_zero_pad_row_suffixes,
     )
     assert turtle is not None
 

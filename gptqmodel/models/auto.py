@@ -229,10 +229,10 @@ from .definitions.phi4 import Phi4MMGPTQ  # noqa: E402
 from .definitions.qwen import QwenQModel  # noqa: E402
 from .definitions.qwen2 import Qwen2QModel  # noqa: E402
 from .definitions.qwen2_5_omni import Qwen2_5_OmniGPTQ
-from .definitions.qwen2_5_vl import Qwen2_5_VLQModel  # noqa: E402
+from .definitions.qwen2_5_vl import Qwen2_5_VLQModel, Qwen2_5_VLTextQModel  # noqa: E402
 from .definitions.qwen2_audio import Qwen2AudioGPTQ  # noqa: E402
 from .definitions.qwen2_moe import Qwen2MoeQModel  # noqa: E402
-from .definitions.qwen2_vl import Qwen2VLQModel  # noqa: E402
+from .definitions.qwen2_vl import Qwen2VLQModel, Qwen2VLTextQModel  # noqa: E402
 from .definitions.qwen3 import Qwen3QModel  # noqa: E402
 from .definitions.qwen3_moe import Qwen3MoeQModel  # noqa: E402
 from .definitions.qwen3_next import Qwen3NextGPTQ  # noqa: E402
@@ -375,9 +375,9 @@ MODEL_MAP = {
     "qwen3_moe": Qwen3MoeQModel,
     "qwen3_next": Qwen3NextGPTQ,
     "qwen2_vl": Qwen2VLQModel,
-    "qwen2_vl_text": Qwen2VLQModel,
+    "qwen2_vl_text": Qwen2VLTextQModel,
     "qwen2_5_vl": Qwen2_5_VLQModel,
-    "qwen2_5_vl_text": Qwen2_5_VLQModel,
+    "qwen2_5_vl_text": Qwen2_5_VLTextQModel,
     "qwen2_5_omni": Qwen2_5_OmniGPTQ,
     "qwen2_audio": Qwen2AudioGPTQ,
     "qwen3_omni_moe": Qwen3OmniMoeGPTQ,

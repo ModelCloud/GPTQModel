@@ -11,6 +11,11 @@ The numerical and checkpoint evidence is in [device validation](fusion-device-va
 include every dtype and native request. Unavailable and other-family cases are
 not counted as validated. A registry declaration alone is not an executed test.
 
+The JSON is a dated snapshot (`date_utc` `2026-11-07`), not a live view. Its
+BitBLAS entries still carry the pre-withdrawal reason string, which recommends
+`pip install bitblas>=0.1.0.post1`; that extra is withdrawn (issue #6380), so
+use the BitBLAS exclusion below rather than the reason recorded in the snapshot.
+
 | Exact class | CPU | RTX 4090 | R9700 |
 | --- | --- | --- | --- |
 | `AWQBitBLASMlxQuantLinear` | — | — | — |

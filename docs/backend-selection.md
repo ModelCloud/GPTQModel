@@ -222,6 +222,40 @@ flowchart LR
     G["Later load replaces active policy"] --> F
 ```
 
+## AUTO pack backend in `quantize()`
+
+When `quantize()` resolves to `BACKEND.AUTO` (or `None`), it packs with
+`default_pack_backend(qcfg, format_code, export_quant_method)` in
+`gptqmodel/models/base.py`. The result is recorded as `model.quantize_backend`.
+For every method except EXL3, it is then checked by
+`select_quant_linear(..., pack=True)` before calibration.
+
+```mermaid
+flowchart TD
+    A["quantize(backend=AUTO)"] --> D["device_type = _quant_device_type(qcfg.device)"]
+    D --> W{"export_quant_method == AWQ?"}
+    W -- yes --> N{"npu and format != GEMM?"}
+    N -- yes --> E1["ValueError: NPU AWQ requires FORMAT.GEMM"]
+    N -- no --> F{"format_code"}
+    F -- GEMM --> G1["awq_gemm_pack_backend"]
+    F -- BITBLAS --> G2["AWQ_BITBLAS"]
+    F -- GEMV --> G3["awq_gemv_pack_backend"]
+    F -- "GEMV_FAST / LLM_AWQ" --> G4["awq_gemv_fast_pack_backend"]
+    F -- other --> E2["ValueError: Unsupported FORMAT"]
+    W -- no --> Q{"qcfg.method"}
+    Q -- QQQ --> Q1["QQQ_TORCH if IS_ROCM or cpu/npu, else QQQ"]
+    Q -- MACAQ --> M1["MACAQ_TRITON if cuda/rocm and triton_mxfp4_available, else MACAQ_TORCH"]
+    Q -- other --> T["_METHOD_PACK_BACKEND.get(method, GPTQ_TORCH)"]
+    classDef failure fill:#ffe0e0,stroke:#b00,color:#600
+    class E1,E2 failure
+```
+
+`_METHOD_PACK_BACKEND` lists the methods whose backend is a constant: VPTQ,
+NF12, CPTC, PARO, EXL3, GGUF (`AUTO`) and BitsAndBytes. This replaced an
+11-arm `if/elif` that was written inline in `quantize()` and chose the same
+backends. That chain also parsed the device type twice; both places now call
+`_quant_device_type`.
+
 ## Kernel membership and registration
 
 Only the kernels shipped in `gptqmodel.nn_modules.qlinear` are selectable by
@@ -298,6 +332,83 @@ quantized-embeddings module, a compile-only probe).
 An explicit registration is a user declaration rather than a cache entry, so it
 survives `build_kernel_support_maps.cache_clear()`; only the derived maps and
 the kernel-import snapshot are dropped.
+
+## Kernel validation
+
+Selection, construction and fusion all ask a kernel class `cls.validate(...)`
+whether it serves a layer contract. `BaseQuantLinear.validate` is the one
+orchestrator: it runs the cached runtime probe (`cached_validate_once()`), then
+`cls._validate(**contract)`. A kernel adds its own checks in a `_validate`
+override that calls `super()._validate(**kwargs)` first, so the shared checks
+always run before the kernel-specific ones.
+
+```mermaid
+flowchart TD
+    A["select_quant_linear / constructor / fusion"] --> B["BaseQuantLinear.validate"]
+    B --> C["cached_validate_once()<br/>runtime probe, cached per class"]
+    C -- "probe fails" --> X["False, probe error"]
+    C -- "ok" --> D["BaseQuantLinear._validate<br/>verify_supports_params once per class,<br/>adapter, pack_dtype, dtype, platform,<br/>device, training, bits, dynamic bits, shape"]
+    D --> E["GroupedQuantLinear._validate<br/>group_size, sym, desc_act,<br/>one loop over dynamic rules"]
+    E --> F["kernel _validate override<br/>Machete, Swordfish, AwqGEMVTriton, ..."]
+    D -- "unsupported" --> Y["False, NotImplementedError"]
+    E -- "unsupported" --> Y
+    F -- "unsupported" --> Y
+    F -- "ok" --> Z["True, None"]
+    classDef failure fill:#ffe0e0,stroke:#b00,color:#600
+    class X,Y failure
+```
+
+`verify_supports_params` raises `ValueError` when a class does not declare a
+`SUPPORTS_*` value that its template leaves `None` (`BaseQuantLinear`, plus
+`GroupedQuantLinear` for grouped kernels). A failing class is checked again on
+every call.
+
+A few kernels keep a `validate` override because a check must run before the
+probe or the probe runs differently:
+
+| Kernel | Before `BaseQuantLinear.validate` |
+| --- | --- |
+| `QQQLinear` (and subclasses) | raises `ValueError` for an unsupported in/out shape |
+| `AwqGEMVLinear`, `AwqGEMVTritonLinear`, `AwqGEMVTorchLinear` | resolves `group_size=-1` to `in_features` and rejects non-native groups |
+| `AwqGemvMlxQuantLinear` | calls `BaseQuantLinear.validate` directly, skipping the GEMV gate |
+| `TritonV2Linear` | XPU check, then `_validate`; the Triton probe is not consulted |
+| `W4AFP8Linear`, `W4ANVFP4Linear` | `_validate`, ROCm/CUDA/capability checks, then the probe last |
+
+## Checkpoint-format admission
+
+Some checkpoint layouts can only be read by a few backends. `from_quantized`
+admits them from one table, `_CHECKPOINT_BACKENDS` in
+`gptqmodel/models/loader.py`: native GGUF `Q1_0`/`Q2_0` (keyed by GGML type),
+EXL3, bitsandbytes, Marlin and BitBLAS. Each entry lists the backends kept as
+requested, what AUTO resolves to, and the error type and message for any other
+backend; `_admit_checkpoint_backend` applies it, and `_ROTATION_BACKENDS` uses
+the same shape for model-wide rotation. vLLM and SGLang read Marlin and BitBLAS
+checkpoints themselves, so those formats (`_KERNEL_ADMITTED_FORMATS`) are
+admitted after the engine hand-off. After the checkpoint load,
+`_UNSHARDED_KERNELS` rejects sharded checkpoints for Machete, Marlin and
+Swordfish, and dtypes other than fp16/bf16 for Marlin and Swordfish (#6427).
+
+```mermaid
+flowchart TD
+    A["backend after normalize_backend<br/>and _auto_select_mlx_backend"] --> K["admission_key: GGML type name<br/>for native GGUF, else format_code"]
+    K --> H1["_admit_checkpoint_backend<br/>skipped for Marlin and BitBLAS"]
+    H1 -- "not admitted" --> X["entry error type and message"]
+    H1 --> X3["EXL3: AUTO to _resolve_exl3_auto_backend<br/>EXL3_EXLLAMA_V3 needs CUDA or ROCm"]
+    X3 --> E{"VLLM or SGLANG?"}
+    E -- "yes" --> V["_validate_external_backend_format<br/>engine load, return"]
+    E -- "no" --> H2["_admit_checkpoint_backend<br/>Marlin and BitBLAS formats"]
+    H2 -- "not admitted" --> X
+    H2 --> R{"resolve_model_rotation?"}
+    R -- "yes" --> H3["_admit_checkpoint_backend<br/>with _ROTATION_BACKENDS"]
+    H3 -- "not admitted" --> X
+    R -- "no" --> M["make_quant, checkpoint load"]
+    H3 --> M
+    M --> U{"_UNSHARDED_KERNELS"}
+    U -- "sharded, or not fp16/bf16 on Marlin/Swordfish" --> XV["ValueError"]
+    U -- "ok" --> D["dispatch"]
+    classDef failure fill:#ffe0e0,stroke:#b00,color:#600
+    class X,XV failure
+```
 
 ## Failure and compatibility contract
 

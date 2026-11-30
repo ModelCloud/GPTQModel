@@ -68,6 +68,20 @@ only each expert's `up_proj -> down_proj`. Their previous
 filter logic as a comparison oracle plus the negative controls that apply the
 excluded attention folds and measure output drift.
 
+### Role-derived default folds (not consumed yet)
+
+`gptqmodel.models.awq_folds.canonical_awq_folds(plan, layer, blocks)` derives a
+layer's default folds from module-plan roles and the declared blocks, with no
+"previous module" fallback: a declared norm feeds the next block's projections
+(no present quantized block in between; a MoE gate/up block reads the norm
+before its root, and `:in=<tag>` siblings share one norm), `v -> o` and
+`up -> down` join siblings of one parent, and one source has one group.
+Production still uses the generic planner. `tests/module_tree/test_awq_fold_inventory.py`
+pins every `MODEL_MAP` type's current effective plan in
+`tests/module_tree/fixtures/awq_fold_plans.json` (regenerate with
+`python -P tests/module_tree/awq_fold_inventory.py --write`) and compares the
+derivation with it; `AWQ_FOLD_DIFFERENCES` lists every reviewed exception.
+
 ## Flow
 
 ```mermaid
@@ -81,7 +95,7 @@ flowchart TD
     J --> K{"prev_op found?"}
     K -- "no" --> I
     K -- "yes" --> L["generate_node_for_awq_scaling"]
-    L --> M["update tracker to block[-1]"]
+    L --> M["update tracker to the last block entry<br/>that resolves on this layer"]
     M --> N["_merge_shared_source_nodes<br/>one group per gain norm"]
     N --> O["_filter_awq_scaling_sources"]
     O --> P{"prev_op nosrc,<br/>non-quantized Linear,<br/>or width mismatch?"}
@@ -99,6 +113,18 @@ flowchart TD
 The tracker update runs for every block, including blocks skipped because
 `prev_op is None`. That keeps the "previous linear in tree order" fallback
 available for the next block instead of leaving `last_module` unset.
+
+For a quantized block the layer owns, the tracker always names a module of that
+block or nothing; it never keeps a source from before the block. A trailing
+`:!` entry that resolves to no module is skipped: MiMo-V2 declares
+`self_attn: ("qkv_proj:0", "q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1",
+"attention_sink_bias:!")`, and `attention_sink_bias` is a parameter. A trailing
+quantized entry the layer lacks (the split `v_proj` on a fused `qkv_proj`
+layout) clears the tracker, because the producer of the next block is unknown.
+Retaining the earlier source folded `self_attn.o_proj` into `input_layernorm`
+whenever `num_attention_heads * v_head_dim == hidden_size`. A block the layer
+does not own at all still keeps the earlier tracker, so an absent sibling
+branch (`mamba` vs `self_attn`, #4759) does not take the source away.
 
 `_filter_awq_scaling_sources` therefore rejects a 2-D source that the plan
 declares `:!`/`:?`. Tree order alone cannot tell a sequential producer from a
@@ -382,7 +408,11 @@ always-run registry contract covers every registered alias and method case.
 norm into a single scaling group. The merged group divides that norm once and
 multiplies every quantized consumer (all routed experts plus `shared_experts`,
 or both parallel branches) and every declared `_scale_consumers` entry (router,
-`shared_expert_gate`, `g_proj`, `output_gate`) by the same scale. The merged
+`shared_expert_gate`, `g_proj`, `output_gate`) by the same scale. An expert
+family the tree keeps dense under the `:moe` root (GLM-5.3's
+`shared_experts: ("gate_proj:!", "up_proj:!", "down_proj:!")`) still reads the
+MoE input, so its declared non-quantized gate/up leaves are scale consumers of
+that group too. The merged
 group re-inspects a common parent when every consumer shares one, so the scale
 search still scores the combined block. If the retained inspection boundary
 cannot cover the complete group, the search-safety checks above reject it.
@@ -498,6 +528,7 @@ flowchart TD
 | `Cohere2-MoE` shared experts | undeclared, unscaled (0.01) | declared and merged into the routed group |
 | `olmoe` `q_norm`/`k_norm` | full-width norms picked as `prev_op` (0.29) | group index `0` keeps them inside the q/k/v block |
 | `laguna` `g_proj` | omitted consumer (0.006) | declared `:!` sibling; collected as a scale consumer |
+| `glm5_next` dense `shared_experts` | `:!` gate/up read the folded MoE input uncompensated (0.023) | non-quantized gate/up leaves under the `:moe` root are scale consumers |
 
 ## Remote-code family trees
 

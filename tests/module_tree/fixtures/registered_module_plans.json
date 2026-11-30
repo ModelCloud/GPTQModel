@@ -165,11 +165,11 @@
     "qwen2": "Qwen2QModel",
     "qwen2_5_omni": "Qwen2_5_OmniGPTQ",
     "qwen2_5_vl": "Qwen2_5_VLQModel",
-    "qwen2_5_vl_text": "Qwen2_5_VLQModel",
+    "qwen2_5_vl_text": "Qwen2_5_VLTextQModel",
     "qwen2_audio": "Qwen2AudioGPTQ",
     "qwen2_moe": "Qwen2MoeQModel",
     "qwen2_vl": "Qwen2VLQModel",
-    "qwen2_vl_text": "Qwen2VLQModel",
+    "qwen2_vl_text": "Qwen2VLTextQModel",
     "qwen3": "Qwen3QModel",
     "qwen3_5": "Qwen3_5QModel",
     "qwen3_5_moe": "Qwen3_5_MoeQModel",
@@ -2304,6 +2304,17 @@
         ["mlp.down_proj"]
       ]
     },
+    "Qwen2_5_VLTextQModel/gptq": {
+      "layers": ["layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
+        ["self_attn.o_proj"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate_proj", "mlp.up_proj"],
+        ["mlp.down_proj"]
+      ]
+    },
     "Qwen2AudioGPTQ/gptq": {
       "layers": ["model.language_model.layers"],
       "blocks": [
@@ -2331,6 +2342,17 @@
     },
     "Qwen2VLQModel/gptq": {
       "layers": ["model.language_model.layers", "language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
+        ["self_attn.o_proj"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate_proj", "mlp.up_proj"],
+        ["mlp.down_proj"]
+      ]
+    },
+    "Qwen2VLTextQModel/gptq": {
+      "layers": ["layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
@@ -2801,8 +2823,8 @@
       "layers": ["model.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q_proj", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"],
-        ["self_attn.q_b_proj", "self_attn.kv_b_proj", "self_attn.g_proj", "self_attn.indexer.wq_b", "self_attn.indexer.wk", "self_attn.indexer.weights_proj"],
+        ["self_attn.q_proj", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.g_proj", "self_attn.indexer.wk", "self_attn.indexer.weights_proj"],
+        ["self_attn.q_b_proj", "self_attn.kv_b_proj", "self_attn.indexer.wq_b"],
         ["self_attn.o_proj"],
         ["post_attention_layernorm:!"],
         ["mlp.gate:!"],

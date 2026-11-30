@@ -387,7 +387,7 @@ class G2PTQProcessor(GPTQProcessor):
 
         G2PTQ modules never share a Hessian: each one owns a Fisher estimate
         built from its own output-activation gradients, so
-        ``_hessian_capture_signature`` returns ``None`` for every task.
+        ``_shared_input_task_signature`` returns ``None`` for every task.
         """
 
         if model is not None:

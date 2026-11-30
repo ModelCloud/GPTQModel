@@ -15,7 +15,10 @@ from transformers import BatchEncoding
 from gptqmodel.models import auto
 from gptqmodel.models.definitions import gemma3 as gemma3_def
 from gptqmodel.models.definitions.gemma3 import Gemma3ForConditionalGenerationGPTQ, Gemma3QModel
-from gptqmodel.models.writer import _convert_checkpoint_state_dict_keys
+from gptqmodel.models.writer import (
+    _convert_checkpoint_state_dict_keys,
+    _copy_declared_checkpoint_auxiliary_files,
+)
 from gptqmodel.utils.checkpoint_paths import CheckpointPathError
 from gptqmodel.utils.model import (
     MODALITY,
@@ -359,6 +362,15 @@ def test_gemma3_save_config_excludes_unquantized_multimodal_modules():
     }
 
 
+def _gemma3_save_owner(source):
+    definition = Gemma3ForConditionalGenerationGPTQ
+    return SimpleNamespace(
+        model_local_path=str(source),
+        checkpoint_auxiliary_files=definition.checkpoint_auxiliary_files,
+        warn_missing_checkpoint_auxiliary_files=definition.warn_missing_checkpoint_auxiliary_files,
+    )
+
+
 def test_gemma3_save_copies_legacy_processor_assets(tmp_path):
     import os
 
@@ -371,8 +383,8 @@ def test_gemma3_save_copies_legacy_processor_assets(tmp_path):
     (source / "tokenizer_config.json").write_text("{}")
     (source / "tokenizer.model").write_bytes(b"unused")
 
-    model = SimpleNamespace(model_local_path=str(source))
-    Gemma3ForConditionalGenerationGPTQ.copy_checkpoint_auxiliary_files_for_save(model, str(target))
+    model = _gemma3_save_owner(source)
+    _copy_declared_checkpoint_auxiliary_files(model, str(target))
 
     assert (target / "preprocessor_config.json").read_text() == "{}"
     assert (target / "processor_config.json").read_text() == "{}"
@@ -391,9 +403,9 @@ def test_gemma3_save_rejects_legacy_processor_asset_symlink_escape(tmp_path):
     (source / "preprocessor_config.json").write_text("{}")
     os.symlink(outside_file, source / "processor_config.json")
 
-    model = SimpleNamespace(model_local_path=str(source))
+    model = _gemma3_save_owner(source)
     with pytest.raises(CheckpointPathError, match="resolves outside the checkpoint tree"):
-        Gemma3ForConditionalGenerationGPTQ.copy_checkpoint_auxiliary_files_for_save(model, str(target))
+        _copy_declared_checkpoint_auxiliary_files(model, str(target))
 
     assert not (target / "processor_config.json").exists()
 
@@ -411,8 +423,8 @@ def test_gemma3_save_copies_hf_cache_snapshot_processor_assets(tmp_path):
     target = tmp_path / "target"
     target.mkdir()
 
-    model = SimpleNamespace(model_local_path=str(snapshot))
-    Gemma3ForConditionalGenerationGPTQ.copy_checkpoint_auxiliary_files_for_save(model, str(target))
+    model = _gemma3_save_owner(snapshot)
+    _copy_declared_checkpoint_auxiliary_files(model, str(target))
 
     for filename in filenames:
         copied = target / filename

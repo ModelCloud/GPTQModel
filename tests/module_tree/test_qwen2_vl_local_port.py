@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel
+from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel, Qwen2VLTextQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.qwen2_vl.configuration_qwen2_vl import Qwen2VLConfig, Qwen2VLTextConfig
 from tests.port_assets import PORTS, read_port_json
@@ -49,11 +49,12 @@ def test_pinned_checkpoint_shapes_and_live_plan_ownership(text):
         expected = shapes
         assert not any("lm_head" in key for key in actual)
     assert actual == expected
-    tree = Qwen2VLQModel._resolve_effective_module_tree(model, None)
+    definition = Qwen2VLTextQModel if text else Qwen2VLQModel
+    tree = definition._resolve_effective_module_tree(model, None)
     plan = ModulePlan.from_tree(tree)
     prefix = "layers." if text else "model.language_model.layers."
-    with Qwen2VLQModel._module_tree_context(tree):
-        assert Qwen2VLQModel.extract_layers_node() == (
+    with definition._module_tree_context(tree):
+        assert definition.extract_layers_node() == (
             ["layers"] if text else ["model.language_model.layers", "language_model.layers"]
         )
     for name in actual:
@@ -91,10 +92,10 @@ def test_text_layout_and_tagged_bias_owners(kv_heads, device):
     )
     with torch.device(device):
         model = Qwen2VLQModel.loader.from_config(config)
-    tree = Qwen2VLQModel._resolve_effective_module_tree(model, None)
+    tree = Qwen2VLTextQModel._resolve_effective_module_tree(model, None)
     plan = ModulePlan.from_tree(tree)
-    assert Qwen2VLQModel.build_layer_modules(tree, include_capture_only=True) == BLOCKS
-    assert Qwen2VLQModel.get_base_modules(model) == ["embed_tokens", "norm", "rotary_emb"]
+    assert Qwen2VLTextQModel.build_layer_modules(tree, include_capture_only=True) == BLOCKS
+    assert Qwen2VLTextQModel.get_base_modules(model) == ["embed_tokens", "norm", "rotary_emb"]
     for key, value in model.state_dict().items():
         if key.startswith("layers."):
             owner = key.rsplit(".", 1)[0]
@@ -109,3 +110,4 @@ def test_default_registry_case_stays_composite():
     tree = Qwen2VLQModel._resolve_effective_module_tree(SimpleNamespace(), None)
     assert tree == Qwen2VLQModel.module_tree
     assert "qwen2_vl_text" not in Qwen2VLQModel.fusable.model_types
+    assert Qwen2VLTextQModel.fusable is Qwen2VLQModel.fusable

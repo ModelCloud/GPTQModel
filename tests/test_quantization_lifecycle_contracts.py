@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import importlib
 import os
 import subprocess
 import sys
@@ -137,6 +138,56 @@ def test_lifecycle_calibration_policy_is_declared_by_processor():
 
     assert policy.validate_input_coverage
     assert policy.prune_uncovered_modules
+
+
+# Error text each processor raised before the eight copies were folded into
+# ``LoopProcessor.verify_calibration_dataset``. AWQ and QQQ really did say
+# "GPTQProcessor"; G2PTQ inherits GPTQ's text.
+_MISSING_CALIBRATION_ERRORS = {
+    ("gptqmodel.looper.gptq_processor", "GPTQProcessor"): "GPTQProcessor",
+    ("gptqmodel.looper.g2ptq_processor", "G2PTQProcessor"): "GPTQProcessor",
+    ("gptqmodel.looper.awq_processor", "AWQProcessor"): "GPTQProcessor",
+    ("gptqmodel.looper.qqq_processor", "QQQProcessor"): "GPTQProcessor",
+    ("gptqmodel.looper.native_processor", "NativeProcessor"): "NativeProcessor",
+    ("gptqmodel.looper.exllamav3_processor", "EXL3Processor"): "EXL3Processor",
+    ("gptqmodel.looper.macaq_processor", "MacaqProcessor"): "MacaqProcessor",
+    ("gptqmodel.looper.vptq_processor", "VPTQProcessor"): "VPTQProcessor",
+    ("gptqmodel.looper.paro_processor", "ParoProcessor"): "ParoProcessor",
+}
+
+
+def _bare_processor(module_name, class_name, calibration_dataset):
+    processor = object.__new__(getattr(importlib.import_module(module_name), class_name))
+    processor.calibration_dataset = calibration_dataset
+    return processor
+
+
+@pytest.mark.parametrize(("module_name", "class_name"), sorted(_MISSING_CALIBRATION_ERRORS))
+@pytest.mark.parametrize("processor_index", [0, 1])
+def test_calibrated_processors_keep_their_missing_dataset_error(module_name, class_name, processor_index):
+    owner = _MISSING_CALIBRATION_ERRORS[(module_name, class_name)]
+
+    with pytest.raises(ValueError) as excinfo:
+        _bare_processor(module_name, class_name, None).verify_calibration_dataset(processor_index)
+    assert str(excinfo.value) == f"{owner}'s calibration_dataset must be provided."
+
+    for dataset in ([], [{"input_ids": [1]}]):
+        assert _bare_processor(module_name, class_name, dataset).verify_calibration_dataset(processor_index) is True
+
+
+@pytest.mark.parametrize(
+    ("module_name", "class_name"),
+    [
+        ("gptqmodel.looper.loop_processor", "LoopProcessor"),
+        ("gptqmodel.looper.weight_only_processor", "WeightOnlyProcessor"),
+        ("gptqmodel.looper.shared_input", "SharedInputCaptureProcessor"),
+    ],
+)
+def test_processors_without_calibration_owner_do_not_check_the_dataset(module_name, class_name):
+    # No ``calibration_dataset`` attribute: the default must not read it.
+    processor = object.__new__(getattr(importlib.import_module(module_name), class_name))
+
+    assert processor.verify_calibration_dataset(0) is None
 
 
 def test_processor_lifecycle_config_is_mutable():

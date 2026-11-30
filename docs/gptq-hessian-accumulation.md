@@ -142,12 +142,12 @@ regression is `tests/test_descact_cap_sync_4950.py`; the quality contract stays
 ## Shared-input dedup for calibrated quantizers
 
 `SharedInputPlan` already groups sibling projections that read the same
-activation (`:in=<tag>`). `GPTQProcessor` turned that plan into a leader/
-follower capture; `SharedInputCaptureMixin` gives QQQ, VPTQ, MACaQ and EXL3 the
-same election, and GPTAQ/FOEM now participate in `GPTQProcessor`'s election
-instead of being excluded. JointQ participates too, but in a cohort of its own:
-it adopts the leader's `H` only, never `dXXT`, and never shares a capture with a
-plain GPTQ task.
+activation (`:in=<tag>`). `SharedInputCaptureMixin` turns that plan into one
+leader/follower election for GPTQ, QQQ, VPTQ, MACaQ and EXL3. Each processor
+supplies only its hooks: task lookup, enable check, capture signature, cohort
+reset and adoption. GPTAQ/FOEM take part in `GPTQProcessor`'s election. JointQ
+does too, but in a cohort of its own: it adopts the leader's `H` only, never
+`dXXT`, and never shares a capture with a plain GPTQ task.
 
 ```mermaid
 flowchart TD
@@ -181,10 +181,11 @@ already deduplicated by `share_hessian_state_from`.
 
 | Mechanism | Before | After |
 | --- | --- | --- |
-| QQQ / VPTQ / MACaQ election | no plan; every sibling accumulated `H` | `SharedInputCaptureMixin.begin_shared_input_capture` (`gptqmodel/looper/shared_input.py:153`) |
+| QQQ / VPTQ / MACaQ election | no plan; every sibling accumulated `H` | `SharedInputCaptureMixin.begin_shared_input_capture` (`gptqmodel/looper/shared_input.py:154`) |
+| GPTQ election | a private copy of the election in `GPTQProcessor` | the same mixin; `GPTQProcessor` clears factor caches in `_shared_input_begin_cohort` and attaches one `SharedHessianFactorCache` per plain-GPTQ leader in `_shared_input_task_adopt` (`gptqmodel/looper/gptq_processor.py:545`) |
 | EXL3 election | plain `GPTQ` capture per projection | same mixin over `tasks[name]["capture"]` |
-| GPTAQ / FOEM election | excluded by `type(task) is GPTQ` | `_hessian_capture_signature` (`gptqmodel/looper/gptq_processor.py:435`) admits them with `dXXT` |
-| JointQ election | n/a | own `("jointq", columns, accumulation settings)` signature (`gptqmodel/looper/gptq_processor.py:508`); shares `H` only, so a group mixing JointQ with plain GPTQ warns and captures independently |
+| GPTAQ / FOEM election | excluded by `type(task) is GPTQ` | `_shared_input_task_signature` (`gptqmodel/looper/gptq_processor.py:517`) admits them with `dXXT` |
+| JointQ election | n/a | own `("jointq", columns, accumulation settings)` signature (`gptqmodel/looper/gptq_processor.py:535`); shares `H` only, so a group mixing JointQ with plain GPTQ warns and captures independently |
 | QQQ GSQ | n/a | excluded: its moments, not `H`, drive quantization |
 | Follower capture | one `add_batch`/`addmm_` per sibling | hook is a no-op; leader copy is bitwise equal |
 

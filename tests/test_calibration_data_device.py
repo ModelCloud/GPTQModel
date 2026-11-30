@@ -770,7 +770,7 @@ def test_balanced_mode_assigns_batches_to_input_devices(monkeypatch):
     Test that in balanced mode, batches are assigned to the device
     where their input already resides.
 
-    Tests: module_looper.py _run_forward_batches_parallel balanced mode logic
+    Tests: forward_executor.py ForwardExecutor.run_parallel balanced mode logic
     """
     from gptqmodel.looper.module_looper import ModuleLooper
 
@@ -824,14 +824,6 @@ def test_balanced_mode_assigns_batches_to_input_devices(monkeypatch):
         return DummyFuture(fn(*args, **kwargs))
 
     monkeypatch.setattr(
-        "gptqmodel.looper.module_looper.clone_module_for_devices",
-        fake_clone_module_for_devices,
-    )
-    monkeypatch.setattr(
-        "gptqmodel.looper.module_looper.forward_batch_worker",
-        fake_forward_batch_worker,
-    )
-    monkeypatch.setattr(
         "gptqmodel.looper.module_looper.DEVICE_THREAD_POOL.submit",
         fake_submit,
     )
@@ -851,7 +843,7 @@ def test_balanced_mode_assigns_batches_to_input_devices(monkeypatch):
         [torch.zeros(1, 1, device=torch.device("cuda:1"))],
     ]
 
-    looper._run_forward_batches_parallel(
+    looper._forward_executor.run_parallel(
         module=module,
         processor=processor,
         layer_inputs=layer_inputs,
@@ -865,6 +857,8 @@ def test_balanced_mode_assigns_batches_to_input_devices(monkeypatch):
         need_outputs=False,
         reuse_kv=False,
         devices=all_devices,
+        clone_module_for_devices_fn=fake_clone_module_for_devices,
+        forward_batch_worker_fn=fake_forward_batch_worker,
     )
 
     # Verify batches were assigned to their input device
@@ -883,7 +877,7 @@ def test_balanced_mode_fallback_when_input_device_not_in_forward_devices(monkeyp
     Test that in balanced mode, if a batch's input device is not in
     forward_devices, it falls back to round-robin assignment.
 
-    Tests: module_looper.py _run_forward_batches_parallel fallback logic
+    Tests: forward_executor.py ForwardExecutor.run_parallel fallback logic
     """
     from gptqmodel.looper.module_looper import ModuleLooper
 
@@ -941,14 +935,6 @@ def test_balanced_mode_fallback_when_input_device_not_in_forward_devices(monkeyp
         return DummyFuture(fn(*args, **kwargs))
 
     monkeypatch.setattr(
-        "gptqmodel.looper.module_looper.clone_module_for_devices",
-        fake_clone_module_for_devices,
-    )
-    monkeypatch.setattr(
-        "gptqmodel.looper.module_looper.forward_batch_worker",
-        fake_forward_batch_worker,
-    )
-    monkeypatch.setattr(
         "gptqmodel.looper.module_looper.DEVICE_THREAD_POOL.submit",
         fake_submit,
     )
@@ -968,7 +954,7 @@ def test_balanced_mode_fallback_when_input_device_not_in_forward_devices(monkeyp
         [torch.zeros(1, 1, device=torch.device("cuda:0"))],
     ]
 
-    looper._run_forward_batches_parallel(
+    looper._forward_executor.run_parallel(
         module=module,
         processor=processor,
         layer_inputs=layer_inputs,
@@ -982,6 +968,8 @@ def test_balanced_mode_fallback_when_input_device_not_in_forward_devices(monkeyp
         need_outputs=False,
         reuse_kv=False,
         devices=forward_devices,
+        clone_module_for_devices_fn=fake_clone_module_for_devices,
+        forward_batch_worker_fn=fake_forward_batch_worker,
     )
 
     # All batches should be assigned to either cuda:1 or cuda:2 (fallback)
@@ -999,10 +987,10 @@ def test_balanced_mode_fallback_when_input_device_not_in_forward_devices(monkeyp
 
 def test_output_moved_to_input_device_in_single_mode(monkeypatch):
     """
-    Test that in _run_forward_batches_single, outputs are moved
+    Test that in ForwardExecutor.run_single, outputs are moved
     back to the same device as the input.
 
-    Tests: module_looper.py _run_forward_batches_single output device preservation
+    Tests: forward_executor.py ForwardExecutor.run_single output device preservation
     """
     from gptqmodel.looper.module_looper import ModuleLooper
 
@@ -1036,7 +1024,7 @@ def test_output_moved_to_input_device_in_single_mode(monkeypatch):
     # that plain nn.Linear doesn't accept
     module = torch.nn.Linear(1, 1)
 
-    outputs = looper._run_forward_batches_single(
+    outputs = looper._forward_executor.run_single(
         module=module,
         processor=processor,
         layer_inputs=layer_inputs,
@@ -1063,10 +1051,10 @@ def test_output_moved_to_input_device_in_single_mode(monkeypatch):
 )
 def test_output_moved_to_input_device_in_parallel_mode(monkeypatch):
     """
-    Test that in _run_forward_batches_parallel, outputs are moved
+    Test that in ForwardExecutor.run_parallel, outputs are moved
     back to the same device as each batch's input.
 
-    Tests: module_looper.py _run_forward_batches_parallel output device preservation
+    Tests: forward_executor.py ForwardExecutor.run_parallel output device preservation
     """
     from gptqmodel.looper.module_looper import ModuleLooper
 
@@ -1122,14 +1110,6 @@ def test_output_moved_to_input_device_in_parallel_mode(monkeypatch):
         return DummyFuture(fn(*args, **kwargs))
 
     monkeypatch.setattr(
-        "gptqmodel.looper.module_looper.clone_module_for_devices",
-        fake_clone_module_for_devices,
-    )
-    monkeypatch.setattr(
-        "gptqmodel.looper.module_looper.forward_batch_worker",
-        fake_forward_batch_worker,
-    )
-    monkeypatch.setattr(
         "gptqmodel.looper.module_looper.DEVICE_THREAD_POOL.submit",
         fake_submit,
     )
@@ -1147,7 +1127,7 @@ def test_output_moved_to_input_device_in_parallel_mode(monkeypatch):
         [torch.zeros(1, 4, device=torch.device("cuda:1"))],
     ]
 
-    outputs = looper._run_forward_batches_parallel(
+    outputs = looper._forward_executor.run_parallel(
         module=module,
         processor=processor,
         layer_inputs=layer_inputs,
@@ -1161,6 +1141,8 @@ def test_output_moved_to_input_device_in_parallel_mode(monkeypatch):
         need_outputs=True,
         reuse_kv=False,
         devices=all_devices,
+        clone_module_for_devices_fn=fake_clone_module_for_devices,
+        forward_batch_worker_fn=fake_forward_batch_worker,
     )
 
     # Verify outputs are on same device as their inputs
@@ -1201,7 +1183,7 @@ def test_auto_forward_data_parallel_false_uses_single_mode(monkeypatch):
         single_called[0] = True
         return []
 
-    # Patch the forward_executor's run_single method (not looper's non-existent _run_forward_batches_single)
+    # Patch the forward executor's serial path to observe mode selection.
     looper._forward_executor.run_single = patched_single
 
     class DummyProcessor:
@@ -1229,7 +1211,7 @@ def test_auto_forward_data_parallel_false_uses_single_mode(monkeypatch):
         reuse_kv=False,
     )
 
-    assert single_called[0], "Should have called _run_forward_batches_single"
+    assert single_called[0], "Should have called ForwardExecutor.run_single"
 
 
 # ============================================================================

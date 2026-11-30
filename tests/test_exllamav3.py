@@ -199,6 +199,7 @@ def test_retired_ds4rt_meta_keys_warn_once_and_are_not_saved(monkeypatch, make_c
                 "family_join": {"source_revision": "test"},
                 "run": {
                     "projection_checkpoint": {"root": "/tmp/projections"},
+                    "projection_checkpoint_seed": {"files": []},
                     "remote_workers": {"token_env": "UNUSED"},
                 },
             },
@@ -212,6 +213,7 @@ def test_retired_ds4rt_meta_keys_warn_once_and_are_not_saved(monkeypatch, make_c
     make_config(retired_meta())
 
     retired = {
+        "meta.ds4rt_error_ledger.run.projection_checkpoint_seed",
         "meta.ds4rt_error_ledger.run.remote_workers",
         "meta.ds4rt_inline_mixed",
         "meta.ds4rt_inline_mixed_by_namespace",
@@ -228,7 +230,7 @@ def test_retired_ds4rt_meta_keys_warn_once_and_are_not_saved(monkeypatch, make_c
     saved = cfg.to_dict()["meta"]
     assert "ds4rt_inline_mixed" not in saved
     assert "ds4rt_inline_mixed_by_namespace" not in saved
-    # Only the retired nested switch leaves the provenance; its siblings stay.
+    # Only the retired nested switches leave the provenance; their siblings stay.
     assert saved["ds4rt_error_ledger"] == {
         "family_join": {"source_revision": "test"},
         "run": {"projection_checkpoint": {"root": "/tmp/projections"}},

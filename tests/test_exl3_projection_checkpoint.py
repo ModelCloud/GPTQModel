@@ -55,7 +55,6 @@ def _result() -> dict:
         "proxy_error": 0.125,
         "device_names": ["cuda:0"],
         "quantizer_metrics": {"reported_metric_kind": "test"},
-        "ledger_record": {"record_kind": "projection", "module": "test"},
     }
 
 

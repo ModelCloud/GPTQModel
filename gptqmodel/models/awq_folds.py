@@ -1,0 +1,333 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""AWQ fold declarations and the role-derived default fold set of a layer.
+
+``AWQFoldDeclaration`` is the one relation format between an AWQ scale source
+and the modules that read its output. ``canonical_awq_folds`` derives the
+default set for one constructed decoder layer from the module plan and the
+definition's declared blocks, without a "previous module" fallback:
+
+1. **norm -> block.** The nearest norm declared in an all-non-quantized block
+   before a block of quantized projections feeds the projections whose input
+   width matches it. A present quantized block in between stops the search; an
+   absent one (an alternative mixer this layer does not own) does not. A
+   width-matching norm that is ``nosrc`` or not foldable leaves the block
+   unscaled; a ``postnorm`` norm is skipped.
+2. **MoE.** A MoE gate/up block reads the norm before the MoE root even across
+   a parallel branch. Routers, shared-expert gates and dense (``:!``) expert
+   gate/up projections under the root are compensated consumers.
+3. **``:in=`` siblings.** A block whose search is blocked reuses the norm of an
+   earlier block with the same ``:in=<tag>``; both merge into one group.
+4. **v -> o and up -> down** between quantized siblings of one parent, gated
+   by width and by the legacy GQA shape gate.
+
+Folds are emitted in block order and merged by source, so one source has one
+group.
+
+Production does not call ``canonical_awq_folds`` yet: the AWQ planner is still
+``BaseQModel._awq_generic_get_modules_for_scaling``.
+``tests/module_tree/test_awq_fold_inventory.py`` compares this derivation with
+that planner's effective output for every ``MODEL_MAP`` type.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import torch
+from torch import nn
+from transformers.pytorch_utils import Conv1D
+
+from ..quantization.awq.quantize.scale import is_foldable_source
+from ..quantization.norm_tuning import norm_type_of
+from .module_plan import ModulePlan, ModuleSpec
+
+
+# A definition may declare the qualified AWQ folds of a concrete layer variant
+# instead of letting the generic planner select them from tree order. The
+# declaration is resolved against the constructed layer before scale search or
+# any weight mutation; a malformed path is rejected with the layer and path.
+# ``None`` keeps the generic planner in charge and ``[]`` declares that no fold
+# is qualified, so the layer is explicitly quantized plainly.
+@dataclass(frozen=True)
+class AWQFoldDeclaration:
+    """One qualified AWQ fold for a concrete layer variant.
+
+    Paths are relative to the decoder layer. ``source`` is divided by the
+    searched channel scale, ``targets`` are the quantized projections that read
+    that output and receive the scale, and ``consumers`` are additional
+    non-quantized modules that read the same output and must be compensated.
+
+    ``boundary`` is the module whose forward scores a candidate scale
+    (``None``: the single target itself) and ``span_roots`` marks a group whose
+    targets live in sibling branches the boundary cannot replay; those are
+    folded but not scored. ``canonical_awq_folds`` fills both. The declaration
+    resolver does not read them yet: today the generic planner still owns the
+    replay boundary of declared folds.
+    """
+
+    source: str
+    targets: Tuple[str, ...]
+    consumers: Tuple[str, ...] = ()
+    boundary: Optional[str] = None
+    span_roots: bool = False
+
+    def __post_init__(self):
+        object.__setattr__(self, "targets", _awq_fold_paths(self.targets))
+        object.__setattr__(self, "consumers", _awq_fold_paths(self.consumers))
+
+
+def _awq_fold_paths(value) -> Tuple[str, ...]:
+    """Normalize one declared path or a sequence of paths to a tuple.
+
+    A declaration accepts either spelling, so the length is intentionally
+    caller-defined: ``"a.b"`` and ``["a.b"]`` both mean one path.
+    """
+
+    if isinstance(value, str):
+        return (value,)
+    if value is None:
+        return ()
+    try:
+        return tuple(value)
+    except TypeError:
+        return (value,)
+
+
+def _awq_common_parent(paths: Sequence[str]) -> str:
+    """Deepest module path that contains every declared target path."""
+
+    if not paths:
+        return ""
+    split = [path.split(".") for path in paths]
+    common = []
+    for parts in zip(*split):
+        if len(set(parts)) != 1:
+            break
+        common.append(parts[0])
+    return ".".join(common)
+
+
+def _in_tags(spec: Optional[ModuleSpec]) -> Tuple[str, ...]:
+    return () if spec is None else tuple(flag[3:] for flag in spec.flags if flag.startswith("in="))
+
+
+def _top(path: str) -> str:
+    return path.split(".", 1)[0]
+
+
+def _parent(path: str) -> str:
+    return path.rsplit(".", 1)[0] if "." in path else ""
+
+
+def _weight_2d(module: Optional[nn.Module]) -> Optional[torch.Tensor]:
+    weight = getattr(module, "weight", None)
+    if isinstance(weight, torch.Tensor) and weight.ndim == 2 and not isinstance(module, Conv1D):
+        return weight
+    return None
+
+
+def _reads(module: Optional[nn.Module], width: int) -> bool:
+    """Whether ``module`` applies a 2-D ``[out, in]`` weight to a ``width``-wide input."""
+
+    weight = _weight_2d(module)
+    return weight is not None and int(weight.shape[1]) == width
+
+
+def _norm_width(module: nn.Module) -> Optional[int]:
+    """Width of a per-channel norm, else ``None`` (not a norm, or no 1-D gain)."""
+
+    weight = getattr(module, "weight", None)
+    if norm_type_of(module) is None or not isinstance(weight, nn.Parameter) or weight.ndim != 1:
+        return None
+    return int(weight.numel())
+
+
+def _block_entries(plan: ModulePlan, modules: Dict[str, nn.Module], block: Sequence[str]):
+    """Resolved ``(path, spec, quantized)`` entries of one declared block."""
+
+    entries = []
+    for raw in block:
+        path = raw.split(":", 1)[0]
+        module = modules.get(path)
+        if module is None:
+            continue
+        spec = plan.find(path)
+        quantized = ":" not in raw and spec is not None and spec.quantize and _weight_2d(module) is not None
+        entries.append((path, spec, quantized))
+    return entries
+
+
+def _find_norm(history, modules, block_paths, *, moe_gate_up: bool):
+    """Nearest declared norm before a block, plus the non-quantized run after it.
+
+    Walk back over earlier blocks. Only an all-non-quantized block (a declared
+    norm/router run) can hold the source; a block with a present quantized
+    projection stops the walk, because that projection produces this block's
+    input. A MoE gate/up block is the exception: the routed and shared experts
+    of every branch read the norm before the MoE root (sequential or parallel
+    decoder), so it walks past quantized blocks. A width-matching norm is the
+    producer: it is the fold source unless it is ``nosrc`` or not foldable,
+    which leaves the block unscaled. ``postnorm`` norms consume the block
+    output and are skipped.
+    """
+
+    run = []
+    widths = {int(_weight_2d(modules[path]).shape[1]) for path in block_paths}
+    for entries in reversed(history):
+        if any(quantized for _, _, quantized in entries):
+            if moe_gate_up:
+                continue
+            return None, run
+        for path, spec, _ in reversed(entries):
+            module = modules[path]
+            flags = set(spec.flags) if spec is not None else set()
+            width = _norm_width(module)
+            if width is None or "postnorm" in flags or width not in widths:
+                run.insert(0, path)
+                continue
+            if "nosrc" in flags or not is_foldable_source(module):
+                return None, run
+            return (path, width), run
+    return None, run
+
+
+def _linear_edges(entries, layer_entries, modules, gqa_shape_gate) -> List[AWQFoldDeclaration]:
+    """``v -> o`` and ``up -> down`` folds onto ``entries`` from a quantized sibling."""
+
+    folds = []
+    for path, spec, quantized in entries:
+        target = modules[path]
+        if not quantized or not isinstance(target, nn.Linear):
+            continue
+        for target_role, source_role in (("o", "v"), ("down", "up")):
+            if target_role not in spec.roles:
+                continue
+            sources = [
+                source_path
+                for source_path, source_spec, source_quantized in layer_entries
+                if source_quantized
+                and source_path != path
+                and _parent(source_path) == _parent(path)
+                and source_role in source_spec.roles
+                and "nosrc" not in source_spec.flags
+                and isinstance(modules[source_path], nn.Linear)
+                and modules[source_path].out_features == target.in_features
+            ]
+            if not sources:
+                continue
+            source = modules[sources[-1]]
+            if spec.template in gqa_shape_gate and source.weight.shape != target.weight.shape:
+                continue
+            folds.append(AWQFoldDeclaration(sources[-1], (path,)))
+    return folds
+
+
+def canonical_awq_folds(
+    plan: ModulePlan,
+    layer: nn.Module,
+    blocks: Sequence[Sequence[str]],
+    *,
+    gqa_shape_gate: Sequence[str] = (),
+) -> List[AWQFoldDeclaration]:
+    """Derive the default AWQ folds of ``layer`` from module-plan roles.
+
+    ``blocks`` are the definition's declared quantization blocks for AWQ
+    (``full_layer_modules(config, is_awq_quantize=True, include_capture_only=True)``):
+    they fix stage order and the routed-expert expansion. ``gqa_shape_gate``
+    lists ``o`` templates whose ``v -> o`` fold also needs equal weight shapes
+    (``awq_scale_optimize_shape_dependent_modules``, the llm-awq GQA gate).
+    The result is merged by source, in block order.
+    """
+
+    modules = dict(layer.named_modules())
+    gqa_shape_gate = set(gqa_shape_gate or ())
+    layer_entries = [entry for block in blocks for entry in _block_entries(plan, modules, block)]
+    norm_by_tag: Dict[str, Tuple[str, int]] = {}
+    history = []
+    folds: List[AWQFoldDeclaration] = []
+    for block in blocks:
+        entries = _block_entries(plan, modules, block)
+        members = [path for path, _, quantized in entries if quantized]
+        if members:
+            tags = {tag for path in members for tag in _in_tags(plan.find(path))}
+            moe_gate_up = any(
+                plan.is_moe(path) and {"gate", "up"} & set(plan.roles(path)) for path in members
+            )
+            norm, run = _find_norm(history, modules, members, moe_gate_up=moe_gate_up)
+            if norm is None and len(tags) == 1:
+                norm, run = norm_by_tag.get(next(iter(tags))), []
+            if norm is not None:
+                source, width = norm
+                if len(tags) == 1:
+                    norm_by_tag[next(iter(tags))] = norm
+                targets = tuple(path for path in members if _reads(modules[path], width))
+                consumers = [
+                    path
+                    for path, spec, quantized in [e for block_entries in history for e in block_entries if e[0] in run] + entries
+                    if not quantized
+                    and (spec is None or not ({"noconsumer", "postnorm"} & set(spec.flags)))
+                    and _reads(modules[path], width)
+                ]
+                for root in plan.moe_roots():
+                    owner = modules.get(root.template)
+                    if owner is None or not any(path.startswith(f"{root.template}.") for path in targets):
+                        continue
+                    # Every branch of the MoE root reads its input: routers and
+                    # shared-expert gates (direct children with a 2-D weight),
+                    # and the gate/up of an expert family kept dense (`:!`).
+                    readers = [(f"{root.template}.{name}", child) for name, child in owner.named_children()]
+                    readers += [
+                        (path, module)
+                        for path, module in modules.items()
+                        if path.startswith(f"{root.template}.")
+                        and (spec := plan.find(path)) is not None
+                        and not spec.quantize
+                        and {"gate", "up"} & set(spec.roles)
+                    ]
+                    for child_path, child in readers:
+                        child_spec = plan.find(child_path)
+                        if (child_spec is None or not child_spec.quantize) and child_path not in consumers and _reads(child, width):
+                            consumers.append(child_path)
+                if targets:
+                    first = targets[0]
+                    if _top(source) != _top(first) and "." in first:
+                        boundary = _top(first)
+                    elif len(targets) > 1:
+                        boundary = _awq_common_parent(targets) or None
+                    else:
+                        boundary = None
+                    folds.append(AWQFoldDeclaration(source, targets, tuple(consumers), boundary=boundary))
+        folds.extend(_linear_edges(entries, layer_entries, modules, gqa_shape_gate))
+        history.append(entries)
+    return merge_by_source(folds)
+
+
+def merge_by_source(folds: Sequence[AWQFoldDeclaration]) -> List[AWQFoldDeclaration]:
+    """Merge folds that share a source into one group, keeping first-seen order.
+
+    One source is divided once, so it has one group. The first fold keeps its
+    boundary; when the merged targets leave it (parallel branches of one norm),
+    the group spans roots: the boundary's members are scored and the rest are
+    folded with the same scale.
+    """
+
+    merged: Dict[str, AWQFoldDeclaration] = {}
+    for fold in folds:
+        base = merged.get(fold.source)
+        if base is None:
+            merged[fold.source] = fold
+            continue
+        targets = base.targets + tuple(path for path in fold.targets if path not in base.targets)
+        consumers = base.consumers + tuple(path for path in fold.consumers if path not in base.consumers)
+        boundary = _awq_common_parent(targets) or base.boundary
+        span_roots = boundary is not None and any(
+            path != boundary and not path.startswith(f"{boundary}.") for path in targets
+        )
+        merged[fold.source] = AWQFoldDeclaration(base.source, targets, consumers, boundary, span_roots)
+    return list(merged.values())
+
+
+__all__ = ["AWQFoldDeclaration", "canonical_awq_folds", "merge_by_source"]

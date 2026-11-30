@@ -178,6 +178,46 @@ flowchart TD
 `BaseQuantLinear` is `False` (fail closed). An explicit `gptq_marlin` or
 `gptq_exllamav2` request with a CPU-offload map raises with the same message.
 
+### Kernel declarations that pick the post-init, offload and pack route
+
+`gptqmodel_post_init`, `_reselect_offloaded_marlin_kernels`,
+`_offload_replacement_class` and `pack_module` read class attributes declared
+on `BaseQuantLinear`. They do not test kernel classes or `QUANT_TYPE` names.
+
+| Declaration (default) | Set by | Read by |
+| --- | --- | --- |
+| `POST_INIT_SCRATCH_SPACE` (`False`) | `ExllamaV2Linear`, `AwqExllamaV2Linear` | `gptqmodel_post_init` sizes one `ScratchSpace` per device and calls `post_init(scratch_space=...)`. Only the AWQ kernel (`METHOD.AWQ` in `SUPPORTS_METHODS`) is sized from `max_input_length`/`awq_batch_size`. |
+| `POST_INIT_REFRESHES_OFFLOAD_SNAPSHOT` (`False`) | `MarlinLinear`, `AwqMarlinLinear` | `gptqmodel_post_init` calls `_post_init_cpu_offloaded_marlin` (#5022) |
+| `OFFLOAD_REPLACEMENT` (`None`) | `MarlinLinear`, `AwqMarlinLinear` | the HF bridge reselection (#6152), below: `(method, live format, accepted module.format values, CPU backend, accepted kernels)` |
+| `PACK_ARGS` (`()`) | `AWQuantLinear` and `AWQBitBlasKernel`: `scales, zeros, g_idx`; `QQQLinear`: `scales, s_extra` | `pack_module` calls `module.pack(linear, **those tensors)`. Empty means the `pack_impl` choice. |
+
+```mermaid
+flowchart TD
+    A["gptqmodel_post_init: each BaseQuantLinear"] --> B{"POST_INIT_SCRATCH_SPACE?"}
+    B -- "yes" --> C["post_init(scratch_space=model.device_tensors[device])"]
+    B -- "no" --> D{"POST_INIT_REFRESHES_OFFLOAD_SNAPSHOT?"}
+    D -- "yes" --> E["_post_init_cpu_offloaded_marlin"]
+    D -- "no" --> F["_post_init_offloaded<br/>payload probe below"]
+    style C fill:#d1e7dd,stroke:#146c43,stroke-width:2px
+    style E fill:#d1e7dd,stroke:#146c43,stroke-width:2px
+    style F fill:#d1e7dd,stroke:#146c43,stroke-width:2px
+```
+
+Before #6445, `gptqmodel/utils/model.py` used `isinstance` checks against
+`ExllamaV2Linear`/`AwqExllamaV2Linear` and `MarlinLinear`/`AwqMarlinLinear`
+in `gptqmodel_post_init` and `_reselect_offloaded_marlin_kernels`. It used a
+per-class `if` chain that imported five kernels in `_offload_replacement_class`,
+and `QUANT_TYPE == "qqq"` / `startswith("awq_")` / `== "llm-awq"` in
+`pack_module`. Every concrete kernel kept its route. The one route that was
+wrong is `AllSparkAwqLinear`'s: its `QUANT_TYPE` (`"allspark"`) never matched
+the AWQ test, so it went to `pack_original`, which it does not have, and
+`quantize(backend=BACKEND.ALLSPARK)` raised `AttributeError`. It now inherits
+the AWQ `PACK_ARGS` and packs through its own `pack()`.
+`TorchCpuAvx512AwqLinear`, `TorchFusedAwqLinear` and `TorchInt8AwqLinear`
+reset `PACK_ARGS = ()`; they have no packer and are load-only.
+`tests/test_kernel_post_init_declarations.py` pins every kernel class to its
+route and checks that each packable AWQ kernel packs through its own `pack()`.
+
 ### The post-init payload probe
 
 `gptqmodel_post_init` runs `post_init` for every remaining `BaseQuantLinear`.

@@ -557,18 +557,6 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
             torch_dtype=dtype,
         )
 
-    @classmethod
-    def _validate_kernel_combo(
-        cls,
-        *,
-        bits: int,
-        sym: bool,
-        dtype: Optional[torch.dtype],
-        dynamic: Optional[dict] = None,
-    ) -> Tuple[bool, Optional[Exception]]:
-        del bits, sym, dtype, dynamic
-        return True, None
-
     def __init__(
         self,
         bits: int,
@@ -591,10 +579,6 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
     ) -> None:
         if dtype not in self.SUPPORTS_DTYPES:
             raise ValueError(f"{self.__class__.__name__} only supports dtypes {self.SUPPORTS_DTYPES}: actual dtype = {dtype}")
-
-        ok, err = self.__class__._validate_kernel_combo(bits=bits, sym=sym, dtype=dtype)
-        if not ok:
-            raise err
 
         super().__init__(
             bits=bits,
@@ -664,41 +648,6 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
         except Exception as exc:  # pragma: no cover - import errors handled above
             return False, exc
         return True, None
-
-    @classmethod
-    def validate(
-        cls,
-        bits: int,
-        group_size: int,
-        desc_act: bool,
-        sym: bool,
-        in_features: int = None,
-        out_features: int = None,
-        pack_dtype: torch.dtype = None,
-        dtype: Optional[torch.dtype] = None,
-        dynamic: Optional[dict] = None,
-        device: Optional[DEVICE] = None,
-        trainable: Optional[bool] = None,
-        adapter: Optional[Adapter] = None,
-    ) -> Tuple[bool, Optional[Exception]]:
-        ok, err = cls._validate_kernel_combo(bits=bits, sym=sym, dtype=dtype, dynamic=dynamic)
-        if not ok:
-            return False, err
-
-        return super().validate(
-            bits=bits,
-            group_size=group_size,
-            desc_act=desc_act,
-            sym=sym,
-            in_features=in_features,
-            out_features=out_features,
-            pack_dtype=pack_dtype,
-            dtype=dtype,
-            dynamic=dynamic,
-            device=device,
-            trainable=trainable,
-            adapter=adapter,
-        )
 
     def _validate_parameters(self, in_features: int, out_features: int) -> None:
         # This wrapper keeps a conservative 16-wide gate because the current GPTQ/AWQ BitBLAS

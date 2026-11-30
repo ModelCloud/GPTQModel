@@ -7,8 +7,11 @@ with `quantize_config.json` winning over `config.json`.  A checkpoint that
 declares a `-:` exclusion only in `config.json` therefore lost it on load and
 demanded packed weights for a layer that was intentionally stored dense.  The
 published ``Qwen1.5-1.8B-Chat-GPTQ-4bits-dynamic-cfg-with-lm_head-symFalse``
-checkpoint reproduces this: only `config.json` carries
-``-:model\\.layers\\.2\\..*``.
+checkpoint reproduced this: only `config.json` carried
+``-:model\\.layers\\.2\\..*``.  That sidecar has since been repaired on the
+artifact itself, so the published copy now agrees and takes the
+``test_local_checkpoint_loads_when_both_metadata_files_agree`` path; the drift
+tests below stay the guard for any other checkpoint that still disagrees.
 
 The loader now unions the `-:` rules from both files (exclusions are
 additive) and warns about the drift.  These tests build local fixtures; they
@@ -373,3 +376,30 @@ def test_local_checkpoint_loads_when_only_sidecar_declares_exclusion(
     )
 
     _assert_excluded_layer_stayed_dense(model)
+
+
+def test_local_checkpoint_loads_when_both_metadata_files_agree(
+    quantized_checkpoint, tmp_path, capsys
+):
+    """End-to-end: the published checkpoint's repaired shape.
+
+    Both metadata files declare the exclusion, so the reconcile step has
+    nothing to union and must not report drift.  The exclusion still has to be
+    honored: this is the state the published Qwen1.5 checkpoint is in now, and
+    it is the only shape a re-save can produce.
+    """
+
+    checkpoint = _copy_checkpoint(quantized_checkpoint, tmp_path / "checkpoint")
+    assert EXCLUSION in _read_dynamic(checkpoint / "config.json")["dynamic"]
+    assert EXCLUSION in _read_dynamic(checkpoint / "quantize_config.json")["dynamic"]
+
+    model = GPTQModel.load(
+        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+    )
+
+    _assert_excluded_layer_stayed_dense(model)
+    input_ids = torch.tensor([[1, 2, 3, 4]])
+    with torch.inference_mode():
+        logits = model.model(input_ids=input_ids).logits
+    assert torch.isfinite(logits).all()
+    assert "`dynamic` exclusions disagree" not in capsys.readouterr().out

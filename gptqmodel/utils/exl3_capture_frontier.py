@@ -21,7 +21,7 @@ import torch
 import xxhash
 from safetensors.torch import load_file as load_safetensors_file
 
-from .exl3_error_ledger import routed_expert_identity, routed_expert_processor_layer
+from .exl3_router_candidates import routed_expert_identity, routed_expert_processor_layer
 from .safe import safetensors_save_file as save_safetensors_file
 
 

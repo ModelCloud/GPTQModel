@@ -29,6 +29,7 @@ from fastapi.dependencies import models as fastapi_dependency_models
 
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.utils.openai_server import OpenAiServer
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 pytestmark = [pytest.mark.cpu]
@@ -237,8 +238,8 @@ _GPU_MODEL_PATH = "/monster/data/model/Qwen2.5-0.5B-Instruct-gptq-4bit"
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.cuda.get_device_capability(0) < (8, 0),
-    reason="the VRAM check needs a Marlin-capable CUDA device",
+    not requires_nvidia_cuda() or torch.cuda.get_device_capability(0) < (8, 0),
+    reason="the VRAM check needs a Marlin-capable NVIDIA CUDA device",
 )
 @pytest.mark.skipif(not os.path.isdir(_GPU_MODEL_PATH), reason="local GPU checkpoint is unavailable")
 def test_gpu_memory_does_not_grow_across_serve_cycles():

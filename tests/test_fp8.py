@@ -11,6 +11,7 @@ from gptqmodel.quantization.config import METHOD, FP8Config, QuantizeConfig, Wei
 from gptqmodel.quantization.dtype import available_float8_dtype_names
 from gptqmodel.utils.model_dequant import detect_format
 from tests.fp8_test_utils import quantize_fp8_weight
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 # FP8 is load-only. GPT-QModel no longer invents an FP8 checkpoint: the config
@@ -252,6 +253,8 @@ def _build_legacy_fp8_checkpoint(
     (target_dir / "quantize_config.json").write_text(
         json.dumps(quantization_config, indent=2), encoding="utf-8"
     )
+    # #6386 rejects a checkpoint with no tokenizer files.
+    write_tiny_tokenizer(target_dir, vocab_size=config.vocab_size)
 
 
 def _legacy_fp8_reference_logits(checkpoint_dir, input_ids):

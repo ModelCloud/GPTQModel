@@ -18,7 +18,6 @@ import weakref
 from collections import defaultdict
 from collections.abc import Mapping
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
 from itertools import count
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
 
@@ -185,6 +184,7 @@ from ._const import (
     META,
     normalize_device,
 )
+from .awq_folds import AWQFoldDeclaration, _awq_common_parent
 from .fusable import FusableConfig, require_fusable_config
 from .loader import ModelLoader, _setup_rotation_online_had, model_load_lock
 from .local import LocalModelLoader, local_model_loader_for_config
@@ -1094,62 +1094,6 @@ CAPTURE_ONLY_FLAG = ":?"
 # second consumer between the leaf and the quantized block (see
 # docs/awq-scaling-groups.md).
 AWQ_NO_SCALE_SOURCE_FLAG = "nosrc"
-# A definition may declare the qualified AWQ folds of a concrete layer variant
-# instead of letting the generic planner select them from tree order. The
-# declaration is resolved against the constructed layer before scale search or
-# any weight mutation; a malformed path is rejected with the layer and path.
-# ``None`` keeps the generic planner in charge and ``[]`` declares that no fold
-# is qualified, so the layer is explicitly quantized plainly.
-@dataclass(frozen=True)
-class AWQFoldDeclaration:
-    """One qualified AWQ fold for a concrete layer variant.
-
-    Paths are relative to the decoder layer. ``source`` is divided by the
-    searched channel scale, ``targets`` are the quantized projections that read
-    that output and receive the scale, and ``consumers`` are additional
-    non-quantized modules that read the same output and must be compensated.
-    """
-
-    source: str
-    targets: Tuple[str, ...]
-    consumers: Tuple[str, ...] = ()
-
-    def __post_init__(self):
-        object.__setattr__(self, "targets", _awq_fold_paths(self.targets))
-        object.__setattr__(self, "consumers", _awq_fold_paths(self.consumers))
-
-
-def _awq_fold_paths(value) -> Tuple[str, ...]:
-    """Normalize one declared path or a sequence of paths to a tuple.
-
-    A declaration accepts either spelling, so the length is intentionally
-    caller-defined: ``"a.b"`` and ``["a.b"]`` both mean one path.
-    """
-
-    if isinstance(value, str):
-        return (value,)
-    if value is None:
-        return ()
-    try:
-        return tuple(value)
-    except TypeError:
-        return (value,)
-
-
-def _awq_common_parent(paths: Sequence[str]) -> str:
-    """Deepest module path that contains every declared target path."""
-
-    if not paths:
-        return ""
-    split = [path.split(".") for path in paths]
-    common = []
-    for parts in zip(*split):
-        if len(set(parts)) != 1:
-            break
-        common.append(parts[0])
-    return ".".join(common)
-
-
 class AWQFoldDeclarationError(ValueError):
     """A definition's declared AWQ fold does not resolve against the layer."""
 
@@ -1273,6 +1217,65 @@ def resolve_pack_backend(retained_backend, backend, qcfg, format_code, quant_met
         backend,
     )
     return BACKEND.AUTO
+
+
+def _quant_device_type(device) -> str:
+    """Torch runtime type of ``quantize_config.device`` (``DEVICE.ROCM`` -> ``"cuda"``)."""
+
+    if isinstance(device, (DEVICE, torch.device)):
+        return device.type
+    return str(device).split(":")[0].lower()
+
+
+# AUTO pack backend of each method whose choice depends on neither format nor
+# device. Methods absent here and from `default_pack_backend` pack as GPTQ.
+_METHOD_PACK_BACKEND = {
+    METHOD.VPTQ: BACKEND.VPTQ_TORCH,
+    METHOD.NF12: BACKEND.NF12,
+    METHOD.CPTC: BACKEND.CPTC,
+    METHOD.PARO: BACKEND.PARO_CUDA,
+    METHOD.EXL3: BACKEND.EXL3_EXLLAMA_V3,
+    METHOD.GGUF: BACKEND.AUTO,
+    METHOD.BITSANDBYTES: BACKEND.BITSANDBYTES,
+}
+
+
+def default_pack_backend(qcfg, format_code, export_quant_method) -> BACKEND:
+    """The backend an AUTO ``quantize()`` packs with.
+
+    AWQ picks by format and device: each ``awq_*_pack_backend`` helper says why
+    its native kernel is CUDA-only. QQQ's W4A8 kernel is CUDA inline PTX that
+    hipcc cannot compile, so ROCm, CPU and NPU pack with the torch kernel.
+    """
+
+    device_type = _quant_device_type(qcfg.device)
+    if export_quant_method == METHOD.AWQ:
+        if device_type == "npu" and format_code != FORMAT.GEMM:
+            raise ValueError(
+                "NPU AWQ quantization requires FORMAT.GEMM so the AwqTorchLinear runtime can run on NPU; "
+                f"actual format is `{format_code}`."
+            )
+        if format_code == FORMAT.GEMM:
+            weight_only = qcfg.uses_weight_only_lifecycle()
+            return awq_gemm_pack_backend(
+                device_type=device_type, is_rocm=IS_ROCM, weight_only=weight_only, bits=qcfg.runtime_bits
+            )
+        if format_code == FORMAT.BITBLAS:
+            return BACKEND.AWQ_BITBLAS
+        if format_code == FORMAT.GEMV:
+            return awq_gemv_pack_backend(device_type=device_type, is_rocm=IS_ROCM)
+        if format_code in [FORMAT.GEMV_FAST, FORMAT.LLM_AWQ]:
+            return awq_gemv_fast_pack_backend(device_type=device_type, is_rocm=IS_ROCM)
+        raise ValueError(f"Unsupported FORMAT: `{qcfg.format}` with `METHOD.AWQ`")
+    if qcfg.method == METHOD.QQQ:
+        return BACKEND.QQQ_TORCH if IS_ROCM or device_type in ("cpu", "npu") else BACKEND.QQQ
+    if qcfg.method == METHOD.MACAQ:
+        from ..utils.macaq_triton import triton_mxfp4_available
+
+        if device_type in ("cuda", "rocm") and triton_mxfp4_available(qcfg.device):
+            return BACKEND.MACAQ_TRITON
+        return BACKEND.MACAQ_TORCH
+    return _METHOD_PACK_BACKEND.get(qcfg.method, BACKEND.GPTQ_TORCH)
 
 
 def _switch_quant_linear_class(module: BaseQuantLinear, target_cls, *, post_init: bool = True) -> None:
@@ -1780,8 +1783,11 @@ class BaseQModel(nn.Module):
     # directory) that the model needs next to its weights. The writer copies
     # each declared file when saving a quantized checkpoint; a definition
     # declares only the files its own runtime consumes, for example a speaker
-    # dictionary that `generate()` reads at load time.
+    # dictionary that `generate()` reads at load time. A declared file the
+    # source does not ship is skipped, with a warning unless
+    # `warn_missing_checkpoint_auxiliary_files` is False (optional assets).
     checkpoint_auxiliary_files: Tuple[str, ...] = ()
+    warn_missing_checkpoint_auxiliary_files: bool = True
 
     # Module paths that own meta params/buffers directly, not under child modules.
     modules_with_direct_meta_tensors: List[str] = []
@@ -1816,6 +1822,14 @@ class BaseQModel(nn.Module):
 
     # Multimodal wrappers can reuse the checkpoint rules of their text model.
     hf_conversion_model_type_alias: Optional[str] = None
+
+    # Extra runtime->checkpoint key rewrites `(regex, replacement)` LazyTurtle
+    # tries on every candidate name, for layouts the conversion map cannot express.
+    lazy_checkpoint_aliases: Tuple[Tuple[str, str], ...] = ()
+
+    # Tensor-name suffixes whose checkpoint table may have fewer rows than the
+    # shell's; LazyTurtle zero-fills the missing rows.
+    lazy_zero_pad_row_suffixes: Tuple[str, ...] = ()
 
     def __init__(
         self,
@@ -3228,88 +3242,7 @@ class BaseQModel(nn.Module):
 
         preferred_backend = requested_backend
         if preferred_backend in (None, BACKEND.AUTO):
-            quant_device = self.quantize_config.device
-            if isinstance(quant_device, DEVICE):
-                quant_device_type = quant_device.type
-            elif isinstance(quant_device, torch.device):
-                quant_device_type = quant_device.type
-            else:
-                quant_device_type = str(quant_device).split(":")[0].lower()
-
-            if export_quant_method == METHOD.AWQ:
-                if quant_device_type == "npu" and format_code != FORMAT.GEMM:
-                    raise ValueError(
-                        "NPU AWQ quantization requires FORMAT.GEMM so the AwqTorchLinear runtime can run on NPU; "
-                        f"actual format is `{format_code}`."
-                    )
-                if format_code == FORMAT.GEMM:
-                    # The native AWQ GEMM extension is CUDA-only, so weight-only
-                    # exports and ROCm/XPU/NPU/CPU hosts pack with the portable
-                    # torch kernel, which emits the identical AWQ GEMM layout.
-                    preferred_backend = awq_gemm_pack_backend(
-                        device_type=quant_device_type,
-                        is_rocm=IS_ROCM,
-                        weight_only=self.quantize_config.uses_weight_only_lifecycle(),
-                        bits=self.quantize_config.runtime_bits,
-                    )
-                elif format_code == FORMAT.BITBLAS:
-                    preferred_backend = BACKEND.AWQ_BITBLAS
-                elif format_code == FORMAT.GEMV:
-                    # The native GEMV extension is CUDA-only. ROCm packs the
-                    # identical GEMV layout with the portable Triton kernel
-                    # instead of selecting a class its runtime cannot build; a
-                    # CPU-only host has neither accelerator kernel and packs
-                    # with the portable Torch GEMV reader (issue #4554).
-                    preferred_backend = awq_gemv_pack_backend(
-                        device_type=quant_device_type, is_rocm=IS_ROCM
-                    )
-                elif format_code in [FORMAT.GEMV_FAST, FORMAT.LLM_AWQ]:
-                    # The native GEMV_FAST extension is CUDA-only. A host
-                    # without it -- CPU only (#4736) or ROCm, where hipcc
-                    # rejects the extension (#5109) -- packs the identical
-                    # interleaved layout with the portable Torch reader and
-                    # keeps it as the in-session kernel.
-                    preferred_backend = awq_gemv_fast_pack_backend(
-                        device_type=quant_device_type, is_rocm=IS_ROCM
-                    )
-                else:
-                    raise ValueError(f"Unsupported FORMAT: `{self.quantize_config.format}` with `METHOD.AWQ`")
-            elif self.quantize_config.method == METHOD.QQQ:
-                # QQQ's Marlin-derived W4A8 kernel is CUDA-only in practice: its
-                # extension is built from CUDA inline PTX that hipify cannot
-                # translate, so it cannot be compiled by hipcc on gfx120*.  CPU,
-                # NPU and ROCm hosts must use the portable torch implementation
-                # instead of selecting a backend that fails validation.
-                preferred_backend = (
-                    BACKEND.QQQ_TORCH
-                    if IS_ROCM or quant_device_type in ("cpu", "npu")
-                    else BACKEND.QQQ
-                )
-            elif self.quantize_config.method == METHOD.VPTQ:
-                preferred_backend = BACKEND.VPTQ_TORCH
-            elif self.quantize_config.method == METHOD.NF12:
-                preferred_backend = BACKEND.NF12
-            elif self.quantize_config.method == METHOD.CPTC:
-                preferred_backend = BACKEND.CPTC
-            elif self.quantize_config.method == METHOD.MACAQ:
-                from ..utils.macaq_triton import triton_mxfp4_available
-
-                preferred_backend = (
-                    BACKEND.MACAQ_TRITON
-                    if quant_device_type in ("cuda", "rocm")
-                    and triton_mxfp4_available(quant_device)
-                    else BACKEND.MACAQ_TORCH
-                )
-            elif self.quantize_config.method == METHOD.PARO:
-                preferred_backend = BACKEND.PARO_CUDA
-            elif self.quantize_config.method == METHOD.EXL3:
-                preferred_backend = BACKEND.EXL3_EXLLAMA_V3
-            elif self.quantize_config.method == METHOD.GGUF:
-                preferred_backend = BACKEND.AUTO
-            elif self.quantize_config.method == METHOD.BITSANDBYTES:
-                preferred_backend = BACKEND.BITSANDBYTES
-            else:
-                preferred_backend = BACKEND.GPTQ_TORCH
+            preferred_backend = default_pack_backend(self.quantize_config, format_code, export_quant_method)
 
         # Record the effective pack backend so the weight-only finalize path can
         # tell an AUTO request (which may fall back per module) from an explicit
@@ -3329,15 +3262,7 @@ class BaseQModel(nn.Module):
             ):
                 raise ValueError("EXL3 q4nx quantization requires NVIDIA CUDA.")
 
-            quant_device = self.quantize_config.device
-            if isinstance(quant_device, DEVICE):
-                quant_device_type = quant_device.type
-            elif isinstance(quant_device, torch.device):
-                quant_device_type = quant_device.type
-            else:
-                quant_device_type = str(quant_device).split(":")[0].lower()
-
-            if quant_device_type != "cuda":
+            if _quant_device_type(self.quantize_config.device) != "cuda":
                 raise ValueError("EXL3 quantization requires a CUDA/HIP quantization device.")
         else:
             # Validate quant linear before quantization starts
@@ -7859,6 +7784,13 @@ class BaseQModel(nn.Module):
             non-quantized run. A router is always a direct child of the MoE block
             with a 2-D ``weight`` of the block-input width; taking it from the
             module hierarchy keeps the rule structural instead of name-based.
+
+            Every expert family under the root reads that input through its
+            gate/up projections. A family kept dense (GLM-5.3's
+            ``shared_experts`` declared ``gate_proj:!``/``up_proj:!``) is not a
+            fold target, so its declared non-quantized gate/up leaves are
+            consumers too; without them the folded norm scale changes the
+            dense branch's output.
             """
 
             moe_root = _block_moe_root(block)
@@ -7867,11 +7799,27 @@ class BaseQModel(nn.Module):
             root_module, _ = get_module_by_name_prefix(module, moe_root)
             if root_module is None:
                 return []
+            readers = [
+                (f"{moe_root}.{child_name}", child)
+                for child_name, child in root_module.named_children()
+            ]
+            no_scale_consumers = set(self.get_awq_no_scale_consumer_modules())
+            for child_name, child in root_module.named_modules():
+                child_path = f"{moe_root}.{child_name}"
+                spec = plan.find(child_path) if child_name else None
+                if (
+                    spec is not None
+                    and not spec.quantize
+                    and {"gate", "up"} & set(spec.roles)
+                    and child_path not in no_scale_consumers
+                ):
+                    readers.append((child_path, child))
             consumers = []
-            for child_name, child in root_module.named_children():
+            for child_path, child in readers:
                 if any(child is excluded_module for excluded_module in excluded):
                     continue
-                child_path = f"{moe_root}.{child_name}"
+                if child_path in consumers:
+                    continue
                 spec = plan.find(child_path)
                 if spec is not None and spec.quantize:
                     continue
@@ -8271,7 +8219,18 @@ class BaseQModel(nn.Module):
                 assert {"gate", "up"} & set(block_roles[block[last_up_proj_index]])
             else:
                 candidate_name = strip_non_quantize_flags(block[-1])
-            _try_update_last_module(candidate_name)
+            if not _try_update_last_module(candidate_name) and not block_absent:
+                # This layer owns the block, but its last declaration resolves
+                # to no module: MiMo-V2's `self_attn.attention_sink_bias:!` is a
+                # parameter, and an alternative layout may lack the declared
+                # module. The block's output producer is then unknown, so clear
+                # the tracker. Keeping the source from before the block folded
+                # `self_attn.o_proj` into `input_layernorm`; walking back to an
+                # earlier entry is not safe either (Hymba's mixer block ends with
+                # unrelated `:!` norms). A block this layer does not own at all
+                # keeps the tracker for its sibling branch (#4759).
+                last_module = None
+                last_module_name = None
 
         def format_nodes(nodes):
             out = []

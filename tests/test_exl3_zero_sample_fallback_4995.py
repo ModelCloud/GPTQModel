@@ -393,12 +393,11 @@ def _packed_tensors(weight: torch.Tensor, bits: int) -> dict[str, torch.Tensor]:
     }
 
 
-def _process_processor(journal_path) -> processor_module.EXL3Processor:
+def _process_processor() -> processor_module.EXL3Processor:
     processor = processor_module.EXL3Processor.__new__(processor_module.EXL3Processor)
     processor.qcfg = EXL3Config(bits=4)
     processor.tasks = {}
     processor.lm_head_name = "lm_head"
-    processor.error_journal_path = str(journal_path)
     processor._stats_lock = threading.Lock()
     processor.durations = []
     processor.avg_losses = []
@@ -421,7 +420,7 @@ def test_unrouted_expert_is_packed_end_to_end(tmp_path, monkeypatch):
     capture.expected_nsamples = EXPECTED_TOKENS
     capture.quantizer.configure(perchannel=True)
 
-    processor = _process_processor(tmp_path / "error-journal.jsonl")
+    processor = _process_processor()
     processor.tasks[module.name] = _task_entry(capture, fallback=Fallback())
 
     observed: dict[str, object] = {}
@@ -435,6 +434,7 @@ def test_unrouted_expert_is_packed_end_to_end(tmp_path, monkeypatch):
         return None, 0.01, _packed_tensors(weight, int(quant_args["K"]))
 
     monkeypatch.setattr(processor_module, "quantize_exl3", fake_quantize_exl3)
+    monkeypatch.chdir(tmp_path)
 
     stat = processor.process(module)
 
@@ -444,8 +444,11 @@ def test_unrouted_expert_is_packed_end_to_end(tmp_path, monkeypatch):
     # The starved expert is packed and staged, not dropped or aborted.
     assert module.module.weight.is_meta
     assert module.state["trellis"].shape == (WIDTH // 16, WIDTH // 16, observed["bits"] * 16)
-    assert stat["exl3_error_ledger_record"]["quantizer_metrics"]["quantizer_path"] == "fallback"
+    assert stat["exl3_module"] == EXPERT_FULL_NAME
+    assert stat["loss_kind"] == "unweighted_reconstruction_mse"
     assert processor.log[-1]["exl3_projection_checkpoint_hit"] is False
+    # No per-projection side file (the removed error journal) lands in the cwd.
+    assert list(tmp_path.iterdir()) == []
 
 
 def _quantizer_contract() -> dict[str, object]:

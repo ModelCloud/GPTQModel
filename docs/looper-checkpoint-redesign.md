@@ -81,6 +81,7 @@ flowchart LR
 | `meta` key | Replacement |
 | --- | --- |
 | `ds4rt_error_ledger.run.remote_workers` | none: the HTTP remote-worker dispatch had no in-tree worker server and was removed |
+| `ds4rt_error_ledger.run.projection_checkpoint_seed` | none: it was only compacted into the EXL3 error ledger, which was removed |
 | `ds4rt_inline_mixed`, `ds4rt_inline_mixed_by_namespace` | none: inline mixed-tier upgrades were removed; use per-module `dynamic` bits |
 
 ## Responsibilities

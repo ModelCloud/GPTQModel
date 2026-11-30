@@ -1,5 +1,3 @@
-from collections.abc import Sequence
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -8,41 +6,21 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from gptqmodel.looper.exllamav3_processor import EXL3Processor
-from gptqmodel.looper.named_module import NamedModule
-from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.deepseek_v4 import (
     MTP_CAPTURE_ATTENTION_MASK,
     MTP_CAPTURE_DECODE_MASK,
     MTP_CAPTURE_INPUT_IDS,
-    DeepSeekV4MTPAuxiliary,
-    DeepSeekV4MTPAuxiliaryShell,
-    DeepSeekV4MTPPrefixRuntime,
     DeepSeekV4MTPQuantizationModel,
-    DeepSeekV4MTPReplay,
-    DeepSeekV4MTPReplayBatch,
-    DeepSeekV4MTPTargetTapEvent,
     DeepSeekV4QModel,
-    DeepSeekV4TargetAnchorResolver,
-    deepseek_v4_mtp_source_projection_prefix,
-    expected_deepseek_v4_mtp_checkpoint_keys,
     patch_deepseek_v4_router_precision,
-    validate_deepseek_v4_mtp_checkpoint_keys,
 )
 from gptqmodel.models.ports.native.deepseek_v4.configuration_deepseek_v4 import DeepseekV4Config
 from gptqmodel.models.ports.native.deepseek_v4.modeling_deepseek_v4 import (
     DeepseekV4ForCausalLM,
-    DeepseekV4HyperHead,
-    DeepseekV4RMSNorm,
 )
 from gptqmodel.nn_modules.hooked_linear import HookedLinear
-from gptqmodel.quantization.config import AutoModuleDecoderConfig, EXL3Config
-from gptqmodel.utils.exl3_capture_frontier import (
-    EXL3CaptureFrontierStore,
-    EXL3CaptureState,
-)
-from gptqmodel.utils.kernel import KernelConfig, configure_kernel
+from gptqmodel.quantization.config import AutoModuleDecoderConfig
 
 
 def _tiny_v4_config() -> DeepseekV4Config:
@@ -75,26 +53,10 @@ def _tiny_v4_config() -> DeepseekV4Config:
 @pytest.mark.parametrize(
     ("runtime", "checkpoint"),
     (
-        ("mtp.0.mlp.experts.7.gate_proj", "mtp.0.ffn.experts.7.w1"),
-        ("mtp.1.mlp.experts.8.up_proj", "mtp.1.ffn.experts.8.w3"),
-        ("mtp.2.mlp.experts.9.down_proj", "mtp.2.ffn.experts.9.w2"),
-    ),
-)
-def test_mtp_save_overlay_maps_runtime_projections_to_checkpoint_prefixes(
-    runtime,
-    checkpoint,
-):
-    assert deepseek_v4_mtp_source_projection_prefix(runtime) == checkpoint
-
-
-@pytest.mark.parametrize(
-    ("runtime", "checkpoint"),
-    (
         (
             "model.layers.4.mlp.experts.7.gate_proj",
             "layers.4.ffn.experts.7.w1",
         ),
-        ("mtp.1.mlp.experts.8.up_proj", "mtp.1.ffn.experts.8.w3"),
     ),
 )
 def test_deepseek_v4_exl3_resolves_native_checkpoint_projection(
@@ -321,549 +283,6 @@ def test_auto_decoder_materializes_unquantized_linear_subclass_with_its_forward(
     assert isinstance(replacement, GroupedLinear)
     assert named.state["auto_module_decoder"]["target_dtype"] == torch.bfloat16
     assert named.state["auto_module_decoder_forward_mode"] == "decode"
-
-
-def test_deepseek_v4_mtp_checkpoint_contract_is_exact_and_does_not_trust_nextn_count() -> (
-    None
-):
-    config = _tiny_v4_config()
-    assert config.num_nextn_predict_layers == 1
-    keys = expected_deepseek_v4_mtp_checkpoint_keys(config)
-    report = validate_deepseek_v4_mtp_checkpoint_keys(config, keys)
-
-    assert report == {
-        "block_count": 3,
-        "target_layer_ids": [0, 1, 2],
-        "routed_experts_per_block": 3,
-        "tensor_count": len(keys),
-    }
-    assert "mtp.0.ffn.experts.0.w1.weight" in keys
-    assert "mtp.2.ffn.experts.2.w3.scale" in keys
-    assert "mtp.0.main_proj.weight" in keys
-    assert "mtp.2.confidence_head.proj.weight" in keys
-
-    config.vision_n_layers = 1
-    vision_keys = expected_deepseek_v4_mtp_checkpoint_keys(config)
-    assert "mtp.0.ffn.gate.bias_vl" in vision_keys
-    assert "mtp.2.ffn.gate.bias_vl" in vision_keys
-    validate_deepseek_v4_mtp_checkpoint_keys(config, vision_keys)
-    config.vision_n_layers = 0
-
-    missing = set(keys)
-    missing.remove("mtp.1.ffn.experts.2.w2.scale")
-    try:
-        validate_deepseek_v4_mtp_checkpoint_keys(config, missing)
-    except RuntimeError as exc:
-        assert "missing=1" in str(exc)
-    else:
-        raise AssertionError("an incomplete MTP namespace was accepted")
-
-    unexpected = set(keys)
-    unexpected.add("mtp.3.ffn.gate.weight")
-    try:
-        validate_deepseek_v4_mtp_checkpoint_keys(config, unexpected)
-    except RuntimeError as exc:
-        assert "unexpected=1" in str(exc)
-    else:
-        raise AssertionError("an unknown MTP block was accepted")
-
-
-def test_deepseek_v4_mtp_shell_is_defused_patched_and_fail_closed() -> None:
-    shell = DeepSeekV4MTPAuxiliaryShell(_tiny_v4_config())
-
-    assert shell.target_layer_ids == (0, 1, 2)
-    assert shell.base_num_hidden_layers == 3
-    assert shell.config.num_hidden_layers == 6
-    assert shell.config.layer_types[-3:] == ["sliding_attention"] * 3
-    assert shell.config.mlp_layer_types[-3:] == ["moe"] * 3
-    assert len(shell.mtp) == 3
-    assert shell.mtp[0].main_proj.in_features == 48
-    assert shell.mtp[0].main_proj.out_features == 16
-    assert shell.mtp[2].confidence_head.proj.in_features == 20
-    assert shell.mtp[2].markov_head.markov_w1.weight.shape == (32, 4)
-
-    for block in shell.mtp:
-        assert block.self_attn.layer_type == "sliding_attention"
-        assert len(block.mlp.experts) == 3
-        assert hasattr(block.mlp.experts[0], "gate_proj")
-        assert hasattr(block.mlp.experts[0], "up_proj")
-        assert hasattr(block.mlp.experts[0], "down_proj")
-        assert block.mlp.gate._gptqmodel_v4_fp32_router
-        assert block.mlp.gate.weight.dtype is torch.bfloat16
-        assert block.mlp.gate.e_score_correction_bias.dtype is torch.float32
-        assert block.self_attn.sinks.dtype is torch.float32
-        assert block.attn_hc.fn.dtype is torch.float32
-
-    try:
-        shell()
-    except RuntimeError as exc:
-        assert "must not be appended to target layers" in str(exc)
-    else:
-        raise AssertionError("generic MTP shell forward did not fail closed")
-
-
-def test_deepseek_v4_mtp_replay_keeps_five_rows_joint_and_uses_target_lane_means() -> (
-    None
-):
-    torch.manual_seed(0xD54)
-    config = _tiny_v4_config()
-    shell = DeepSeekV4MTPAuxiliaryShell(config, device="cpu")
-    with torch.no_grad():
-        for parameter in shell.parameters():
-            if parameter.is_floating_point():
-                parameter.normal_(mean=0.0, std=0.02)
-        for block in shell.mtp:
-            block.mlp.gate.e_score_correction_bias.zero_()
-    embedding = torch.randn(config.vocab_size, config.hidden_size, dtype=torch.bfloat16)
-    replay = DeepSeekV4MTPReplay(shell, embedding_weight=embedding)
-
-    target_outputs = tuple(
-        torch.randn(2, 4, config.hc_mult, config.hidden_size, dtype=torch.bfloat16)
-        for _ in range(3)
-    )
-    collapsed = tuple(
-        DeepSeekV4MTPReplay.collapse_target_layer_output(value)
-        for value in target_outputs
-    )
-    for source, tap in zip(target_outputs, collapsed):
-        torch.testing.assert_close(tap, source.mean(dim=2))
-
-    batch = DeepSeekV4MTPReplayBatch(
-        target_taps=collapsed,
-        anchor_token_ids=torch.tensor([7, 9]),
-        main_position_ids=torch.tensor([[0, 1, 2, 3], [0, 0, 5, 6]]),
-        main_attention_mask=torch.tensor(
-            [[True, True, True, True], [False, False, True, True]]
-        ),
-    )
-    ffn_shapes = []
-    result = replay.replay(
-        batch,
-        prepare_ffn=lambda block_index, _block, hidden, token_ids: ffn_shapes.append(
-            (block_index, tuple(hidden.shape), tuple(token_ids.shape))
-        ),
-    )
-
-    assert result.proposal_token_ids.tolist() == [
-        [7, 31, 31, 31, 31],
-        [9, 31, 31, 31, 31],
-    ]
-    assert result.proposal_position_ids.tolist() == [
-        [4, 5, 6, 7, 8],
-        [7, 8, 9, 10, 11],
-    ]
-    assert result.projected_main.shape == (2, 4, config.hidden_size)
-    assert result.terminal_residual.shape == (
-        2,
-        5,
-        config.hc_mult,
-        config.hidden_size,
-    )
-    assert ffn_shapes == [
-        (0, (2, 5, config.hidden_size), (2, 5)),
-        (1, (2, 5, config.hidden_size), (2, 5)),
-        (2, (2, 5, config.hidden_size), (2, 5)),
-    ]
-    assert len(result.routes) == 3
-    for block_index, route in enumerate(result.routes):
-        assert route.block_index == block_index
-        assert route.logits.shape == (2, 5, config.n_routed_experts)
-        assert route.weights.shape == (2, 5, config.num_experts_per_tok)
-        assert route.indices.shape == (2, 5, config.num_experts_per_tok)
-        assert route.logits.dtype is torch.float32
-        assert route.weights.dtype is torch.float32
-
-    projected_result = replay.replay(
-        DeepSeekV4MTPReplayBatch(
-            target_taps=None,
-            projected_main=result.projected_main,
-            anchor_token_ids=batch.anchor_token_ids,
-            main_position_ids=batch.main_position_ids,
-            main_attention_mask=batch.main_attention_mask,
-        )
-    )
-    assert torch.equal(projected_result.terminal_residual, result.terminal_residual)
-    for projected_route, tap_route in zip(projected_result.routes, result.routes):
-        assert torch.equal(projected_route.indices, tap_route.indices)
-        assert torch.equal(projected_route.weights, tap_route.weights)
-
-
-def test_deepseek_v4_mtp_auxiliary_opens_without_target_shell(
-    monkeypatch, tmp_path
-) -> None:
-    config = _tiny_v4_config()
-    expected_keys = expected_deepseek_v4_mtp_checkpoint_keys(config)
-    fake_turtle = SimpleNamespace(
-        _weight_map=dict.fromkeys(expected_keys, "model.safetensors")
-    )
-    captured = {}
-
-    from gptqmodel.utils.structure import LazyTurtle
-
-    def maybe_create(**kwargs):
-        captured.update(kwargs)
-        return fake_turtle
-
-    monkeypatch.setattr(LazyTurtle, "maybe_create", maybe_create)
-    auxiliary = DeepSeekV4MTPAuxiliary.from_checkpoint(
-        config=config,
-        model_local_path=str(tmp_path),
-    )
-
-    assert isinstance(auxiliary.model, DeepSeekV4MTPAuxiliaryShell)
-    assert auxiliary.turtle_model is fake_turtle
-    assert auxiliary.checkpoint_contract == {
-        "block_count": 3,
-        "target_layer_ids": [0, 1, 2],
-        "routed_experts_per_block": 3,
-        "tensor_count": len(expected_keys),
-    }
-    assert captured["target_model"] is auxiliary.model
-    assert captured["model_local_path"] == str(tmp_path)
-    assert captured["module_tree"][0] == "mtp"
-
-
-def test_deepseek_v4_mtp_quantization_adapter_builds_without_target_model() -> None:
-    config = _tiny_v4_config()
-    shell = DeepSeekV4MTPAuxiliaryShell(config, device="cpu")
-    auxiliary = DeepSeekV4MTPAuxiliary(
-        model=shell,
-        turtle_model=SimpleNamespace(),
-        checkpoint_contract={"test": True},
-    )
-    embedding = torch.randn(config.vocab_size, config.hidden_size, dtype=torch.bfloat16)
-    qcfg = EXL3Config(bits=3.0, device="cpu")
-
-    adapter = DeepSeekV4MTPQuantizationModel.from_auxiliary(
-        auxiliary=auxiliary,
-        embedding_weight=embedding,
-        quantize_config=qcfg,
-        model_local_path="/tmp/deepseek-v4-test",
-    )
-
-    assert adapter.model is shell
-    assert adapter.model_local_path == "/tmp/deepseek-v4-test"
-    assert adapter.quantize_config.bits == 3.0
-    assert qcfg.module_include is None
-    assert adapter.quantize_config.module_is_included("mtp.1.mlp.experts.2.down_proj")
-    assert not adapter.quantize_config.module_is_included(
-        "mtp.1.mlp.shared_experts.down_proj"
-    )
-
-
-def test_deepseek_v4_mtp_post_quantize_preserves_lazy_terminal_passthroughs() -> None:
-    config = _tiny_v4_config()
-    shell = DeepSeekV4MTPAuxiliaryShell(config, device="cpu")
-    auxiliary = DeepSeekV4MTPAuxiliary(
-        model=shell,
-        turtle_model=SimpleNamespace(),
-        checkpoint_contract={"test": True},
-    )
-    adapter = DeepSeekV4MTPQuantizationModel.from_auxiliary(
-        auxiliary=auxiliary,
-        embedding_weight=torch.randn(
-            config.vocab_size, config.hidden_size, dtype=torch.bfloat16
-        ),
-        quantize_config=EXL3Config(bits=3.0, device="cpu"),
-        model_local_path="/tmp/deepseek-v4-test",
-    )
-    terminal = shell.mtp[-1]
-    passthrough = {
-        name: terminal._modules[name].to(device="meta")
-        for name in ("hc_head", "norm", "markov_head", "confidence_head")
-    }
-    tensor_passthrough = {}
-    for path in adapter._PASSTHROUGH_TENSORS:
-        owner_path, leaf = path.rsplit(".", 1)
-        owner = terminal.get_submodule(owner_path)
-        parameter = owner._parameters[leaf]
-        expected = nn.Parameter(
-            parameter.detach().to(device="meta"),
-            requires_grad=parameter.requires_grad,
-        )
-        owner._parameters[leaf] = expected
-        tensor_passthrough[path] = expected
-
-    assert adapter.post_quantize(terminal) is terminal
-    for name, expected in passthrough.items():
-        assert terminal._modules[name] is expected
-        assert all(
-            tensor.is_meta for tensor in (*expected.parameters(), *expected.buffers())
-        )
-    for path, expected in tensor_passthrough.items():
-        owner_path, leaf = path.rsplit(".", 1)
-        assert terminal.get_submodule(owner_path)._parameters[leaf] is expected
-    assert all(
-        tensor.device.type == "cpu"
-        for name, tensor in (
-            tuple(terminal.named_parameters()) + tuple(terminal.named_buffers())
-        )
-        if name not in tensor_passthrough
-        and not any(name == root or name.startswith(f"{root}.") for root in passthrough)
-    )
-
-
-def test_deepseek_v4_mtp_terminal_deferred_exl3_weight_can_finalize() -> None:
-    config = _tiny_v4_config()
-    shell = DeepSeekV4MTPAuxiliaryShell(config, device="cpu")
-    auxiliary = DeepSeekV4MTPAuxiliary(
-        model=shell,
-        turtle_model=SimpleNamespace(),
-        checkpoint_contract={"test": True},
-    )
-    adapter = DeepSeekV4MTPQuantizationModel.from_auxiliary(
-        auxiliary=auxiliary,
-        embedding_weight=torch.randn(
-            config.vocab_size, config.hidden_size, dtype=torch.bfloat16
-        ),
-        quantize_config=EXL3Config(bits=3.0, device="cpu"),
-        model_local_path="/tmp/deepseek-v4-test",
-    )
-    terminal = shell.mtp[-1]
-    for name in ("hc_head", "norm", "markov_head", "confidence_head"):
-        terminal._modules[name].to(device="meta")
-
-    linear = terminal.mlp.experts[0].gate_proj
-    named = NamedModule(
-        linear,
-        "mlp.experts.0.gate_proj",
-        "mtp.2.mlp.experts.0.gate_proj",
-        2,
-    )
-    processor = EXL3Processor.__new__(EXL3Processor)
-    packed = {
-        "trellis": torch.zeros(1),
-        "suh": torch.zeros(1),
-        "svh": torch.zeros(1),
-    }
-    named.state.update(packed)
-    processor._stage_runtime_weight(
-        module=named,
-        out_tensors=packed,
-        target_device=torch.device("cpu"),
-    )
-    processor.prepare_layer_post_quantize(
-        model=adapter,
-        layer_module=terminal,
-        layer_index=2,
-        processed_modules={named.name: named},
-        is_lm_head_module=False,
-    )
-
-    assert adapter.post_quantize(terminal) is terminal
-    assert linear.weight.device.type == "cpu"
-    assert linear.weight.numel() == 0
-
-
-def test_deepseek_v4_mtp_post_quantize_rejects_meta_block_body() -> None:
-    config = _tiny_v4_config()
-    shell = DeepSeekV4MTPAuxiliaryShell(config, device="cpu")
-    auxiliary = DeepSeekV4MTPAuxiliary(
-        model=shell,
-        turtle_model=SimpleNamespace(),
-        checkpoint_contract={"test": True},
-    )
-    adapter = DeepSeekV4MTPQuantizationModel.from_auxiliary(
-        auxiliary=auxiliary,
-        embedding_weight=torch.randn(
-            config.vocab_size, config.hidden_size, dtype=torch.bfloat16
-        ),
-        quantize_config=EXL3Config(bits=3.0, device="cpu"),
-        model_local_path="/tmp/deepseek-v4-test",
-    )
-    terminal = shell.mtp[-1]
-    terminal.self_attn.q_a_norm.weight = nn.Parameter(
-        terminal.self_attn.q_a_norm.weight.detach().to(device="meta"),
-        requires_grad=False,
-    )
-
-    with pytest.raises(RuntimeError, match="unexpected meta tensors"):
-        adapter.post_quantize(terminal)
-
-
-def test_deepseek_v4_mtp_quantization_adapter_replays_one_exact_block() -> None:
-    torch.manual_seed(0xD55)
-    config = _tiny_v4_config()
-    shell = DeepSeekV4MTPAuxiliaryShell(config, device="cpu")
-    with torch.no_grad():
-        for parameter in shell.parameters():
-            if parameter.is_floating_point():
-                parameter.normal_(mean=0.0, std=0.02)
-        for block in shell.mtp:
-            block.mlp.gate.e_score_correction_bias.zero_()
-    auxiliary = DeepSeekV4MTPAuxiliary(
-        model=shell,
-        turtle_model=SimpleNamespace(),
-        checkpoint_contract={"test": True},
-    )
-    embedding = torch.randn(config.vocab_size, config.hidden_size, dtype=torch.bfloat16)
-    target = object.__new__(DeepSeekV4QModel)
-    nn.Module.__init__(target)
-    target.quantize_config = EXL3Config(bits=2.0, device="cpu")
-    target.qlinear_kernel = None
-    target.trust_remote_code = False
-    target.model_local_path = "/tmp/deepseek-v4-test"
-
-    adapter = DeepSeekV4MTPQuantizationModel.from_target_model(
-        target,
-        auxiliary=auxiliary,
-        embedding_weight=embedding,
-    )
-    assert target.quantize_config.module_include is None
-    assert adapter.quantize_config.module_is_included("mtp.2.mlp.experts.2.down_proj")
-    assert not adapter.quantize_config.module_is_included(
-        "mtp.2.mlp.shared_experts.down_proj"
-    )
-    assert adapter.extract_layers_node() == ["mtp"]
-    modules = {
-        name
-        for block in adapter.simple_layer_modules(
-            model_config=config,
-            quantize_config=adapter.quantize_config,
-        )
-        for name in block
-    }
-    assert "mlp.experts.2.gate_proj" in modules
-    assert "mlp.experts.2.up_proj" in modules
-    assert "mlp.experts.2.down_proj" in modules
-    assert not any(name.startswith("self_attn.") for name in modules)
-    assert not any(name.startswith("mlp.shared_experts.") for name in modules)
-
-    target.model = SimpleNamespace(config=config)
-    target.quant_log = []
-    adapter.quantized = True
-    adapter.quant_log = [
-        {
-            "exl3_error_ledger_record": {
-                "block_namespace": "mtp",
-                "module": (f"mtp.{block}.mlp.experts.{expert}.{projection}"),
-            }
-        }
-        for block in range(3)
-        for expert in range(config.n_routed_experts)
-        for projection in ("gate_proj", "up_proj", "down_proj")
-    ]
-    target.attach_mtp_quantization_model(adapter)
-    assert target._mtp_quantization_model_for_save is adapter
-    assert len(target.quant_log) == 27
-
-    batch = DeepSeekV4MTPReplayBatch(
-        target_taps=None,
-        projected_main=torch.randn(2, 4, config.hidden_size, dtype=torch.bfloat16),
-        anchor_token_ids=torch.tensor([3, 7]),
-        main_position_ids=torch.tensor([[0, 1, 2, 3], [0, 0, 5, 6]]),
-        main_attention_mask=torch.tensor(
-            [[True, True, True, True], [False, False, True, True]]
-        ),
-    )
-    prepared = adapter.prepare_dataset(
-        [batch], calibration_dataset_sort=None, batch_size=1
-    )
-    assert prepared[0]["input_ids"].shape == (2, 5)
-    assert prepared[0]["attention_mask"].all()
-
-    class LazyReplay(Sequence):
-        row_counts = [2]
-        gptqmodel_calibration_summary = {
-            "batch_count": 1,
-            "input_ids_total_length": 10,
-            "input_ids_max_length": 5,
-            "total_calibration_tokens": 10,
-        }
-
-        def __init__(self):
-            self.reads = 0
-
-        def __len__(self):
-            return 1
-
-        def __getitem__(self, index):
-            if index != 0:
-                raise IndexError(index)
-            self.reads += 1
-            return batch
-
-    lazy = LazyReplay()
-    lazy_prepared = adapter.prepare_dataset(
-        lazy, calibration_dataset_sort=None, batch_size=1
-    )
-    assert lazy.reads == 0
-    lazy_cache = adapter.build_quantization_input_cache(
-        layers=list(adapter.model.mtp),
-        layer_names=[f"mtp.{index}" for index in range(3)],
-        calibration_data=lazy_prepared,
-        use_cache=False,
-    )
-    assert lazy.reads == 0
-    lazy_inputs = lazy_cache.layer_inputs[0]
-    lazy_kwargs = lazy_cache.layer_input_kwargs[0]
-    lazy_positions = lazy_cache.position_ids[0]
-    lazy_mask = lazy_cache.attention_masks[0]
-    assert lazy.reads == 1
-    assert lazy_cache.layer_inputs.row_counts == [2]
-
-    reference = DeepSeekV4MTPReplay(shell, embedding_weight=embedding)
-    state = reference.prepare_batch(batch)
-    torch.testing.assert_close(lazy_inputs[0], state.residual)
-    assert torch.equal(lazy_positions, state.proposal_position_ids)
-    assert torch.equal(lazy_mask, prepared[0]["attention_mask"])
-    assert torch.equal(
-        lazy_kwargs["_gptqmodel_mtp_projected_main"], state.projected_main
-    )
-    expected, _ = reference.replay_block(0, state, capture_route=False)
-    actual = adapter.run_input_capture(
-        prepared[0], use_cache=False, data_device=torch.device("cpu")
-    )
-    torch.testing.assert_close(actual, expected)
-
-    looper = SimpleNamespace(
-        gptq_model=adapter,
-        _batch_row_count=lambda value: int(value[0].shape[0]),
-    )
-    cache = StageInputsCapture(looper).cache_inputs(
-        layers=list(adapter.model.mtp),
-        layer_names=[f"mtp.{index}" for index in range(3)],
-        calibration_data=prepared,
-        use_cache=False,
-    )
-    assert len(cache.layer_inputs) == 1
-    torch.testing.assert_close(cache.layer_inputs[0][0], state.residual)
-    assert torch.equal(cache.position_ids[0], state.proposal_position_ids)
-    assert torch.equal(cache.attention_masks[0], prepared[0]["attention_mask"])
-    assert torch.equal(
-        cache.layer_input_kwargs[0]["_gptqmodel_mtp_projected_main"],
-        state.projected_main,
-    )
-    assert torch.equal(
-        cache.layer_input_kwargs[0]["_gptqmodel_mtp_proposal_token_ids"],
-        state.proposal_token_ids,
-    )
-    replay_kwargs = dict(cache.layer_input_kwargs[0])
-    routes = []
-    handles = [
-        block.mlp.gate.register_forward_hook(
-            lambda _module, _args, output: routes.append(output)
-        )
-        for block in adapter.model.mtp
-    ]
-    try:
-        residual = cache.layer_inputs[0][0]
-        for block in adapter.model.mtp:
-            residual = block(
-                residual,
-                attention_mask=cache.attention_masks[0],
-                position_ids=cache.position_ids[0],
-                **replay_kwargs,
-            )
-    finally:
-        for handle in handles:
-            handle.remove()
-    full_reference = reference.replay(batch)
-    torch.testing.assert_close(residual, full_reference.terminal_residual)
-    assert len(routes) == 3
-    for output in routes:
-        _, _, indices = output
-        assert indices.shape == (2 * 5, config.num_experts_per_tok)
 
 
 class _RecoveryExpert(nn.Module):
@@ -1409,161 +828,6 @@ def test_deepseek_v4_true_zero_without_near_rows_uses_identity_hessian() -> None
         }
 
 
-def test_deepseek_v4_target_anchor_resolver_matches_native_fp32_greedy_head() -> None:
-    torch.manual_seed(0xA4C40)
-    config = _tiny_v4_config()
-    hc_head = DeepseekV4HyperHead(config).to(dtype=torch.bfloat16)
-    norm = DeepseekV4RMSNorm(config.hidden_size, eps=config.rms_norm_eps).to(
-        dtype=torch.bfloat16
-    )
-    lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False).to(
-        dtype=torch.bfloat16
-    )
-    resolver = DeepSeekV4TargetAnchorResolver(
-        hc_head=hc_head,
-        norm=norm,
-        lm_head=lm_head,
-        position_chunk_size=2,
-        vocab_chunk_size=7,
-    )
-    raw = torch.randn(2, 4, config.hc_mult, config.hidden_size, dtype=torch.bfloat16)
-    input_ids = torch.arange(8).reshape(2, 4)
-    attention_mask = torch.tensor(
-        [[False, True, True, True], [True, True, True, False]]
-    )
-    decode_mask = torch.tensor([[False, True, False, True], [True, False, True, True]])
-    position_ids = torch.tensor([[0, 3, 4, 5], [8, 9, 10, 0]])
-
-    anchors = resolver(
-        raw,
-        input_ids,
-        attention_mask,
-        decode_mask,
-        position_ids,
-    )
-    eligible = attention_mask & decode_mask
-    selected = raw[eligible].unsqueeze(0)
-    reference_hidden = norm(hc_head(selected)).squeeze(0)
-    reference = F.linear(reference_hidden.float(), lm_head.weight.float()).argmax(-1)
-    assert torch.equal(anchors[eligible], reference)
-    assert torch.equal(anchors[~eligible], torch.full_like(anchors[~eligible], -1))
-
-
-def test_deepseek_v4_target_tap_sink_receives_only_official_lane_means() -> None:
-    config = _tiny_v4_config()
-    harness = object.__new__(DeepSeekV4QModel)
-    harness.model = SimpleNamespace(config=config)
-    events = []
-
-    assert not harness.quantization_layer_output_required(
-        layer_index=2, layer_name="model.layers.2", layer_count=3
-    )
-    harness.set_mtp_target_tap_sink(events.append)
-    assert harness.quantization_layer_output_required(
-        layer_index=2, layer_name="model.layers.2", layer_count=3
-    )
-    assert not harness.quantization_layer_output_required(
-        layer_index=3, layer_name="model.layers.3", layer_count=3
-    )
-
-    raw = torch.randn(2, 5, config.hc_mult, config.hidden_size, dtype=torch.bfloat16)
-    positions = torch.arange(5).unsqueeze(0).expand(2, -1)
-    mask = torch.ones(2, 5, dtype=torch.bool)
-    harness.receive_quantization_layer_outputs(
-        layer_index=2,
-        layer_name="model.layers.2",
-        layer_outputs=[[raw]],
-        layer_input_kwargs=[{"input_ids": torch.arange(10).reshape(2, 5)}],
-        position_ids=[positions],
-        attention_masks=[mask],
-    )
-
-    assert len(events) == 1
-    event = events[0]
-    assert isinstance(event, DeepSeekV4MTPTargetTapEvent)
-    assert event.layer_index == 2
-    assert event.layer_name == "model.layers.2"
-    assert event.raw_layer_outputs[0] is raw
-    assert event.position_ids[0] is positions
-    assert event.attention_masks[0] is mask
-    torch.testing.assert_close(event.collapsed_target_taps[0], raw.mean(dim=2))
-
-
-def test_deepseek_v4_mtp_output_boundary_prunes_superseded_capture(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    capture_root = tmp_path / "capture"
-    family_join = {"recipe": "test"}
-    capture_store = EXL3CaptureFrontierStore(
-        capture_root,
-        family_join=family_join,
-    )
-    for layer_index in (0, 1):
-        module = f"mtp.{layer_index}.mlp.experts.0.gate_proj"
-        subset = {
-            "mlp.experts.0.gate_proj": SimpleNamespace(full_name=module),
-        }
-        capture_store.commit(
-            layer_index=layer_index,
-            subset_index=0,
-            subset_total=1,
-            subset=subset,
-            states=[
-                EXL3CaptureState(
-                    module=module,
-                    hessian=torch.eye(2, dtype=torch.float32),
-                    sample_count=1,
-                    route_evidence=None,
-                )
-            ],
-        )
-    layer_zero = next(capture_root.glob("layer-000000-*"))
-    layer_one = next(capture_root.glob("layer-000001-*"))
-    configure_kernel(KernelConfig(exl3_capture_frontier=str(capture_root)))
-
-    harness = object.__new__(DeepSeekV4MTPQuantizationModel)
-    harness.configure_mtp_activation_store(
-        str(tmp_path / "activations"),
-        provenance={
-            "plan_sha256": "a" * 64,
-            "family_join": family_join,
-        },
-    )
-    writer = harness.create_quantization_layer_output_writer(
-        layer_index=0,
-        expected_batches=1,
-        progress_stage="Forward replay",
-        apply_moe_config=False,
-    )
-    assert writer is not None
-    writer.put(0, [torch.zeros(1, 2)])
-    writer.finalize()
-
-    assert not layer_zero.exists()
-    assert layer_one.is_dir()
-
-
-def test_deepseek_v4_target_tap_sink_rejects_uncollapsible_output() -> None:
-    config = _tiny_v4_config()
-    harness = object.__new__(DeepSeekV4QModel)
-    harness.model = SimpleNamespace(config=config)
-    harness.set_mtp_target_tap_sink(lambda _event: None)
-    try:
-        harness.receive_quantization_layer_outputs(
-            layer_index=2,
-            layer_name="model.layers.2",
-            layer_outputs=[[torch.zeros(2, 5, config.hidden_size)]],
-            layer_input_kwargs=[{}],
-            position_ids=[],
-            attention_masks=[],
-        )
-    except RuntimeError as exc:
-        assert "[batch, sequence, hc, hidden]" in str(exc)
-    else:
-        raise AssertionError("a rank-3 target boundary was accepted as a raw mHC tap")
-
-
 def test_deepseek_v4_preserves_original_token_mask_metadata_without_forwarding_it() -> (
     None
 ):
@@ -1732,95 +996,6 @@ def test_deepseek_v4_after_load_preserves_source_fp32_and_requires_router_covera
         assert "coverage mismatch" in str(exc)
     else:
         raise AssertionError("missing DeepSeek V4 router coverage was accepted")
-
-
-def test_deepseek_v4_prefix_runtime_owns_exact_projector_anchor_and_embedding(
-    monkeypatch,
-) -> None:
-    torch.manual_seed(0xA4C41)
-    config = _tiny_v4_config()
-    model = DeepseekV4ForCausalLM(config).to(dtype=torch.bfloat16)
-    harness = object.__new__(DeepSeekV4QModel)
-    nn.Module.__init__(harness)
-    harness.model = DeepSeekV4QModel.after_model_load(harness, model)
-
-    shell = DeepSeekV4MTPAuxiliaryShell(config, device="cpu")
-    with torch.no_grad():
-        for parameter in shell.parameters():
-            if parameter.is_floating_point():
-                parameter.normal_(mean=0.0, std=0.02)
-    auxiliary = DeepSeekV4MTPAuxiliary(
-        model=shell,
-        turtle_model=SimpleNamespace(),
-        checkpoint_contract={"test": True},
-    )
-
-    from gptqmodel.utils.structure import LazyTurtle
-
-    harness.turtle_model = object.__new__(LazyTurtle)
-    mtp_materialized = []
-    target_materialized = []
-    monkeypatch.setattr(
-        harness,
-        "build_mtp_auxiliary",
-        lambda *, device="meta": auxiliary,
-    )
-    monkeypatch.setattr(
-        harness,
-        "materialize_mtp_replay_submodule",
-        lambda _auxiliary, module, **_kwargs: mtp_materialized.append(module) or module,
-    )
-    monkeypatch.setattr(
-        harness,
-        "shell_module_materialize",
-        lambda *, target_submodule, module_path, **_kwargs: (
-            target_materialized.append(module_path) or target_submodule
-        ),
-    )
-
-    runtime = harness.build_mtp_prefix_runtime(
-        device="cpu",
-        position_chunk_size=2,
-        vocab_chunk_size=7,
-    )
-    assert isinstance(runtime, DeepSeekV4MTPPrefixRuntime)
-    assert mtp_materialized == [shell.mtp[0].main_proj, shell.mtp[0].main_norm]
-    assert target_materialized == [
-        "model.hc_head",
-        "model.norm",
-        "lm_head",
-        "model.embed_tokens",
-    ]
-
-    taps = tuple(
-        torch.randn(2, 3, config.hidden_size, dtype=torch.bfloat16) for _ in range(3)
-    )
-    expected = shell.mtp[0].main_norm(shell.mtp[0].main_proj(torch.cat(taps, -1)))
-    torch.testing.assert_close(runtime.project_target_taps(taps), expected)
-    assert runtime.build_replay().embedding_weight is runtime.target_embedding.weight
-    assert runtime.target_hc_head is not model.model.hc_head
-    assert runtime.target_norm is not model.model.norm
-    assert runtime.target_lm_head is not model.lm_head
-    assert runtime.target_embedding is not model.model.embed_tokens
-
-    for target in (
-        model.model.hc_head,
-        model.model.norm,
-        model.lm_head,
-        model.model.embed_tokens,
-    ):
-        target.to(device="meta")
-
-    raw = torch.randn(2, 3, config.hc_mult, config.hidden_size, dtype=torch.bfloat16)
-    input_ids = torch.arange(6).reshape(2, 3)
-    attention_mask = torch.ones_like(input_ids, dtype=torch.bool)
-    decode_mask = torch.tensor([[False, True, True], [True, False, True]])
-    position_ids = torch.arange(3).expand(2, -1)
-    anchors = runtime.anchor_resolver(
-        raw, input_ids, attention_mask, decode_mask, position_ids
-    )
-    assert torch.all(anchors[decode_mask] >= 0)
-    assert torch.all(anchors[~decode_mask] == -1)
 
 
 def _tiny_v4_quantizable_config() -> DeepseekV4Config:
@@ -1993,3 +1168,51 @@ def test_deepseek_v4_source_layout_keys_convert_to_runtime_names(tmp_path):
 
     # Converting the runtime layout is the identity.
     assert [name for name in runtime_names if converter(name) != name] == []
+
+
+def test_default_quantize_keeps_integrated_mtp_tensors_native(tmp_path):
+    """A default quantize never builds or quantizes the integrated MTP blocks.
+
+    The target model has no ``mtp`` module, so the writer republishes every
+    source ``mtp.*`` tensor byte-for-byte through ``out_of_model_tensors``.
+    """
+
+    from safetensors.torch import load_file, save_file
+
+    from gptqmodel import GPTQModel
+    from gptqmodel.quantization.config import FORMAT, CalibrationConfig, RTNConfig
+    from gptqmodel.utils.backend import BACKEND
+    from tests.tiny_remote_models import build_wordlevel_tokenizer
+
+    dense_dir = tmp_path / "dense"
+    torch.manual_seed(0)
+    DeepseekV4ForCausalLM(_tiny_v4_quantizable_config()).save_pretrained(dense_dir)
+    build_wordlevel_tokenizer().save_pretrained(dense_dir)
+    (shard,) = dense_dir.glob("*.safetensors")
+    generator = torch.Generator().manual_seed(1)
+    mtp = {
+        "mtp.0.attn_norm.weight": torch.randn(64, generator=generator).to(torch.bfloat16),
+        "mtp.0.ffn.experts.0.w1.weight": torch.randn(64, 64, generator=generator).to(torch.bfloat16),
+        "mtp.0.ffn.experts.0.w1.scale": torch.rand(64, 1, generator=generator),
+        "mtp.2.hc_head_fn": torch.randn(2, 128, generator=generator),
+    }
+    save_file({**load_file(str(shard)), **mtp}, str(shard), metadata={"format": "pt"})
+
+    wrapped = GPTQModel.load(
+        str(dense_dir),
+        RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, device="cpu"),
+        dtype=torch.bfloat16,
+        backend=BACKEND.GPTQ_TORCH,
+    )
+    assert not hasattr(wrapped.model, "mtp")
+    calibration = [{"input_ids": torch.randint(5, 120, (1, 12), generator=generator)}]
+    wrapped.quantize(
+        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
+        backend=BACKEND.GPTQ_TORCH,
+    )
+    wrapped.save(tmp_path / "quantized")
+
+    saved = _saved_tensors(tmp_path / "quantized")
+    assert sorted(name for name in saved if name.startswith("mtp.")) == sorted(mtp)
+    for name, tensor in mtp.items():
+        assert saved[name].dtype == tensor.dtype and torch.equal(saved[name], tensor), name

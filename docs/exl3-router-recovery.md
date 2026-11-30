@@ -18,9 +18,15 @@ flowchart TD
 
 | Before this extraction layer | Carried implementation |
 |---|---|
-| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/utils/exl3_router_candidates.py:79`: `learned_router_ranked_choices` |
-| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/utils/exl3_router_candidates.py:225`: `bind_softmax_router_recovery` |
-| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/utils/exl3_router_candidates.py:238`: `bind_sigmoid_grouped_router_recovery` |
+| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/utils/exl3_router_candidates.py:136`: `learned_router_ranked_choices` |
+| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/utils/exl3_router_candidates.py:282`: `bind_softmax_router_recovery` |
+| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/utils/exl3_router_candidates.py:295`: `bind_sigmoid_grouped_router_recovery` |
+
+The same module owns the routed-expert identity (`routed_expert_identity`), the
+natural-route evidence contract (`validate_route_evidence`) and the zero-route
+recovery recipe and validators. They moved here when the EXL3 error ledger,
+their former home, was removed; route capture, recovery, projection
+checkpoints and capture frontiers still use them.
 
 The previous stack layer supplies dependencies. Standalone store/policy APIs are connected by the later processor, looper and model layers rather than being enabled implicitly here.
 

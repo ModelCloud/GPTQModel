@@ -35,6 +35,7 @@ from gptqmodel.models.loader import (
 )
 from gptqmodel.utils.hf import assert_loaded_model_state
 from gptqmodel.utils.model import _tie_weights_after_checkpoint_load
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 def _tiny_config() -> Qwen2Config:
@@ -360,7 +361,10 @@ def test_concurrent_foreign_construction_does_not_break_quantized_loads(tmp_path
 
     torch.manual_seed(0)
     source = tmp_path / "dense"
-    Qwen2ForCausalLM(_tiny_config()).to(torch.float16).save_pretrained(source)
+    config = _tiny_config()
+    Qwen2ForCausalLM(config).to(torch.float16).save_pretrained(source)
+    # #6386 rejects a checkpoint with no tokenizer files.
+    write_tiny_tokenizer(source, vocab_size=config.vocab_size)
 
     quantized = tmp_path / "quantized"
     model = GPTQModel.load(

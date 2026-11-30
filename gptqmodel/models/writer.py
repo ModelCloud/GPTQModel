@@ -57,7 +57,6 @@ from ..utils.checkpoint_paths import (
     validate_relative_checkpoint_path,
 )
 from ..utils.checkpoint_state import checkpoint_serialization
-from ..utils.exl3_error_ledger import write_exl3_error_ledger
 from ..utils.exllamav3 import build_exllamav3_tensor_storage
 from ..utils.hf import (
     get_hf_config_dtype,
@@ -631,28 +630,6 @@ def _gptq_block_name_to_quantize(
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _definition_class_value(definition: Any, name: str, default: Any) -> Any:
-    """Read a definition's class-level metadata without instantiating it.
-
-    ``modality`` and ``require_load_processor`` may be instance properties that
-    depend on the loaded model (``Qwen2_5_VLQModel`` declares both that way),
-    so a plain ``getattr`` on the definition class returns the descriptor
-    itself. Export metadata has no model instance; use the nearest plain class
-    value -- normally the base definition's default -- rather than constructing
-    a model just to read it.
-    """
-
-    for cls in getattr(definition, "__mro__", (definition,)):
-        if name not in cls.__dict__:
-            continue
-        value = cls.__dict__[name]
-        if hasattr(value, "__get__"):
-            # A property/descriptor needs an instance; keep walking the MRO.
-            continue
-        return value
-    return default
-
-
 def _definition_remote_code_export(
         payload: Optional[Dict[str, Any]],
 ) -> tuple[bool, bool]:
@@ -679,11 +656,11 @@ def _definition_remote_code_export(
     if definition is None:
         return True, False
 
-    modalities = _definition_class_value(definition, "modality", ()) or ()
+    modalities = getattr(definition, "modality", ()) or ()
     if not isinstance(modalities, (list, tuple)):
         modalities = (modalities,)
     self_describing = bool(
-        _definition_class_value(definition, "require_load_processor", False)
+        getattr(definition, "require_load_processor", False)
     ) or any(
         modality != MODALITY.TEXT for modality in modalities
     )
@@ -1340,10 +1317,12 @@ def _copy_declared_checkpoint_auxiliary_files(owner, save_dir: str) -> List[str]
     and reject symlinks that resolve outside the checkpoint tree before
     ``shutil.copy2`` follows them. A declared file the source does not ship is
     skipped: the writer cannot invent it, and older checkpoints legitimately
-    omit optional assets.
+    omit optional assets. The skip is logged unless the definition sets
+    ``warn_missing_checkpoint_auxiliary_files = False``.
     """
     source_dir = getattr(owner, "model_local_path", None)
     declared = getattr(owner, "checkpoint_auxiliary_files", ())
+    warn_missing = getattr(owner, "warn_missing_checkpoint_auxiliary_files", True)
     if not source_dir or not declared:
         return []
     copied = []
@@ -1353,10 +1332,11 @@ def _copy_declared_checkpoint_auxiliary_files(owner, save_dir: str) -> List[str]
         )
         source_path = os.path.join(source_dir, relative)
         if not os.path.isfile(source_path):
-            log.warn(
-                f"Model: declared checkpoint auxiliary file `{relative}` is missing "
-                f"from `{source_dir}`; the saved checkpoint will not contain it."
-            )
+            if warn_missing:
+                log.warn(
+                    f"Model: declared checkpoint auxiliary file `{relative}` is missing "
+                    f"from `{source_dir}`; the saved checkpoint will not contain it."
+                )
             continue
         assert_auxiliary_copy_allowed(
             source_dir, source_path, kind="checkpoint auxiliary file"
@@ -1661,26 +1641,24 @@ def _validate_exllamav3_publication_modules(
     """Fail before META sync if a completed EXL3 result is still native.
 
     Recovery controllers may defer packed-module installation while they
-    advance through activation boundaries.  Every module represented in the
-    authoritative EXL3 error ledger must be present as an EXL3 module in the
+    advance through activation boundaries.  Every module named by an EXL3
+    quant-log row (``exl3_module``) must be present as an EXL3 module in the
     publication tree (or its declared save-state overlay) before the generic
     saver is allowed to materialize remaining META tensors.  Otherwise a
     native source weight can be reconstructed accidentally, defeating bounded
     recovery and potentially exhausting host memory on large MoE models.
     """
 
-    records = [
-        entry.get("exl3_error_ledger_record")
+    modules = [
+        entry["exl3_module"]
         for entry in (getattr(owner, "quant_log", None) or ())
-        if isinstance(entry, dict)
-        and isinstance(entry.get("exl3_error_ledger_record"), dict)
+        if isinstance(entry, dict) and "exl3_module" in entry
     ]
-    if not records:
+    if not modules:
         return 0
-    modules = [record.get("module") for record in records]
     if any(not isinstance(module, str) or not module for module in modules):
         raise RuntimeError(
-            "EXL3 publication ledger contains a missing module identity"
+            "EXL3 quant log contains a missing module identity"
         )
     expected = set(modules)
     actual = {
@@ -2703,14 +2681,6 @@ def ModelWriter(cls):
         os.makedirs(save_dir, exist_ok=True)
 
         if self.quant_log:
-            write_exl3_error_ledger(
-                save_dir,
-                (
-                    entry["exl3_error_ledger_record"]
-                    for entry in self.quant_log
-                    if isinstance(entry.get("exl3_error_ledger_record"), dict)
-                ),
-            )
             with open(os.path.join(save_dir, "quant_log.csv"), mode='w', newline='') as file:
                 w = csv.writer(file)
                 w.writerow([PROCESS_LOG_LAYER, PROCESS_LOG_MODULE, QUANT_LOG_LOSS,
@@ -3175,10 +3145,6 @@ def ModelWriter(cls):
         _save_tokenizer_and_processor(self, save_dir)
 
         _copy_declared_checkpoint_auxiliary_files(self, save_dir)
-
-        copy_checkpoint_auxiliary_files_for_save = getattr(self, "copy_checkpoint_auxiliary_files_for_save", None)
-        if callable(copy_checkpoint_auxiliary_files_for_save):
-            copy_checkpoint_auxiliary_files_for_save(save_dir)
 
         if self.tokenizer:
             # Use source model's tokenizer_class for cross-version compatibility

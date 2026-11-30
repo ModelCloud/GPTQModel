@@ -305,13 +305,7 @@ class NativeProcessor(LoopProcessor):
         self.native_inp_caches = {}
         super().finalize(model=model, **kwargs)
 
-    def verify_calibration_dataset(self, processor_index: int) -> bool:
-        """Ensures a calibration dataset was provided before running capture."""
-
-        if self.calibration_dataset is None:
-            raise ValueError("NativeProcessor's calibration_dataset must be provided.")
-        else:
-            return True
+    calibration_dataset_owner = "NativeProcessor"
 
     def name(self) -> str:
         """Returns the processor label used in logs and lifecycle reporting."""

@@ -51,11 +51,7 @@ def test_exl3_publication_guard_rejects_native_recovery_target():
     owner = SimpleNamespace(
         model=torch.nn.Module(),
         quant_log=[
-            {
-                "exl3_error_ledger_record": {
-                    "module": "experts.0.gate_proj"
-                }
-            }
+            {"exl3_module": "experts.0.gate_proj"}
         ],
     )
     owner.model.experts = torch.nn.ModuleList([torch.nn.Module()])
@@ -69,11 +65,7 @@ def test_exl3_publication_guard_accepts_packed_recovery_target():
     owner = SimpleNamespace(
         model=torch.nn.Module(),
         quant_log=[
-            {
-                "exl3_error_ledger_record": {
-                    "module": "experts.0.gate_proj"
-                }
-            }
+            {"exl3_module": "experts.0.gate_proj"}
         ],
     )
     owner.model.experts = torch.nn.ModuleList([torch.nn.Module()])

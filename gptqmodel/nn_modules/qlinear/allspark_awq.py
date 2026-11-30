@@ -92,6 +92,8 @@ class AllSparkAwqLinear(AWQuantLinear):
     REQUIRES_FORMAT_V2 = False
 
     QUANT_TYPE = "allspark"
+    # PACK_ARGS: inherited from AWQuantLinear. The only packer here is the AWQ
+    # `pack()`; the `pack_impl` route calls pack_original, which this class lacks.
 
     # Measured on sm_80 (A100-class, torch 2.15.0.dev20260928+cu130): eager and an explicit
     # ``torch.cuda.graph`` capture both run with matching output. The packed

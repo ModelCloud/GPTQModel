@@ -35,6 +35,21 @@ class Qwen4ExpQModel(BaseQModel):
 
     # The outer config reuses the text model's PLE checkpoint mapping.
     hf_conversion_model_type_alias = "qwen4_exp_text"
+
+    # Some checkpoints store the layer-local PLE tables at the model root:
+    # `<p>layers.N.ple.ple_embedding.ngram_embedding.*` -> `<p>ngram_embedding.*`,
+    # any other `<p>layers.N.ple.ple_embedding.*` -> `<p>ple_embedding.*`.
+    lazy_checkpoint_aliases = (
+        (
+            r"^((?:.*?\.)?)layers\.\d+\.ple\."
+            r"(?:ple_embedding\.(?=ngram_embedding(?:\.|$))|(?=ple_embedding\.))(.*)$",
+            r"\1\2",
+        ),
+    )
+    # Current Transformers sizes the n-gram heads by primes, so its table can
+    # have more rows than an older fixed-size checkpoint; the rest are zeros.
+    lazy_zero_pad_row_suffixes = (".ple.ple_embedding.ngram_embedding.weight",)
+
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     # GQA makes o_proj shape-incompatible with the Q/K/V AWQ scale group.

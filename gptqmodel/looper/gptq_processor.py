@@ -14,35 +14,21 @@ import torch
 from torch.nn import Module
 
 from ..looper.loop_processor import (
-    DTYPE_SIZE_COLUMN,
-    MODULE_FEATURE_COLUMN,
     CalibrationTypes,
     CheckpointSupport,
     ForwardConfig,
-    LoopProcessor,
     ProcessorLifecycleConfig,
     active_padding_mask,
     bind_resolved_module_config,
-    get_resolved_module_config,
     install_moe_padding_zero_hook,
     snapshot_eora_reconstructed_weight,
 )
 from ..looper.named_module import NamedModule
+from ..looper.shared_input import SharedInputCaptureProcessor
 from ..models import BaseQModel
 from ..models._const import CPU
 from ..models.module_plan import _model_module_plan
-from ..models.shared_input import SharedInputPlan
-from ..models.writer import (
-    PROCESS_LOG_FWD_TIME,
-    PROCESS_LOG_LAYER,
-    PROCESS_LOG_MODULE,
-    PROCESS_LOG_NAME,
-    PROCESS_LOG_TIME,
-    PROCESS_USED_MEMORY,
-    QUANT_LOG_DAMP,
-    QUANT_LOG_LOSS,
-    QUANT_LOG_NSAMPLES,
-)
+from ..models.writer import PROCESS_USED_MEMORY
 from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
 from ..nn_modules.qlinear.w4a_boundary import layer_mlp_policy
 from ..quantization import ADMMQ, FOEM, G2PTQ, GPTAQ, GPTQ, JointQ
@@ -70,14 +56,13 @@ from ..quantization.config import (
     _normalize_jointq,
     apply_scalar_module_overrides,
     normalize_gsq_config,
-    resolve_quant_format,
 )
 from ..quantization.gptq import SharedHessianFactorCache
 from ..utils.attn_mask import align_single_head_capture
 from ..utils.device import get_device
 from ..utils.fallback import normalize_fallback
 from ..utils.logger import log_time_block, setup_logger
-from ..utils.model import create_quant_module, install_quant_module, pack_module
+from ..utils.model import pack_module
 from ..utils.module_locks import parent_module_lock
 from ..utils.torch import HAS_NPU
 
@@ -205,7 +190,7 @@ def _capture_payload(value: Any) -> Any:
     return value.data if torch.is_tensor(value) else value
 
 
-class GPTQProcessor(LoopProcessor):
+class GPTQProcessor(SharedInputCaptureProcessor):
     """Captures activations and quantizes modules with GPTQ, GPTAQ, FOEM or ADMM-Q."""
 
     reuses_native_capture = True
@@ -247,16 +232,7 @@ class GPTQProcessor(LoopProcessor):
         # activations and applies the current batch mask itself.
         self.preserve_batch_keep_mask = True
 
-        # Shared-input Hessian dedup state. The plan is derived once per
-        # effective model tree; `_shared_input_leaders` is `{follower: leader}` for the subset
-        # pass currently being captured and is cleared once followers adopt.
-        self._shared_input_plan: Optional[SharedInputPlan] = None
-        self._shared_input_plan_owner: Optional[Any] = None
-        self._shared_input_plan_lock = threading.Lock()
-        self._shared_input_leaders: Dict[str, str] = {}
-        self._shared_input_capture_generation = 0
-        self.shared_input_dedup_count = 0
-        self.shared_input_dedup_telemetry: Dict[str, Any] = {}
+        self._init_shared_input_capture()
         self._activation_amax: Dict[str, torch.Tensor] = {}
         self._activation_headroom: Dict[str, NVFP4ActivationHeadroom] = {}
         self._activation_global_scales: Dict[str, float] = {}
@@ -508,31 +484,6 @@ class GPTQProcessor(LoopProcessor):
         else:
             return False
 
-    def _resolve_shared_input_plan(self, model) -> Optional[SharedInputPlan]:
-        """Derive the explicit `:in=<tag>` plan once per model instance."""
-
-        # The effective module tree is instance-specific (method overrides and
-        # auto-detection must not share a plan solely by model class).  Keep a
-        # strong reference and compare by identity; using ``id`` alone would
-        # permit false hits after object collection and id reuse.
-        owner = model
-        with self._shared_input_plan_lock:
-            if self._shared_input_plan_owner is owner:
-                return self._shared_input_plan
-
-            plan: Optional[SharedInputPlan] = None
-            shared_input_plan = getattr(model, "shared_input_plan", None)
-            if callable(shared_input_plan):
-                inner = getattr(model, "model", None)
-                plan = shared_input_plan(
-                    model_config=getattr(inner, "config", None),
-                    quantize_config=getattr(model, "quantize_config", None),
-                )
-
-            self._shared_input_plan = plan
-            self._shared_input_plan_owner = owner
-            return plan
-
     @staticmethod
     def _hessian_accumulation_settings(task: GPTQ) -> Tuple[Any, ...]:
         """Settings that alter the numerical result of Hessian accumulation; members must match to share `H`."""
@@ -549,7 +500,7 @@ class GPTQProcessor(LoopProcessor):
             task.sink_row_cap_median_multiple(),
         )
 
-    def _hessian_capture_signature(self, task: Any) -> Optional[Tuple[Any, ...]]:
+    def _shared_input_task_signature(self, task: Any) -> Optional[Tuple[Any, ...]]:
         """Numerical capture contract; ``None`` excludes the task from sharing.
 
         GPTQ and ADMM-Q accumulate the same Hessian. GPTAQ and FOEM each
@@ -574,128 +525,32 @@ class GPTQProcessor(LoopProcessor):
             return ("jointq", task.columns, *self._hessian_accumulation_settings(task))
         return None
 
-    def begin_shared_input_capture(
-        self,
-        model,
-        subset_names: List[str],
-        is_lm_head_module: bool = False,
-    ) -> Dict[str, str]:
-        """Elects one Hessian capture leader per explicit shared-input group present in this subset.
+    def _shared_input_task_enabled(self, task: Any) -> bool:
+        return bool(task.qcfg.hessian.dedup_shared_inputs)
 
-        GPTQ, ADMM-Q, GPTAQ, FOEM and JointQ tasks share when their capture
-        signatures match. GPTAQ and FOEM also adopt ``dXXT``; JointQ adopts
-        ``H`` only and never joins a plain GPTQ cohort. Groups that are split
-        across subsets dedup only among the members captured in this pass.
-        """
-
-        with self.lock:
-            self._shared_input_leaders = {}
-            tasks = dict(self.tasks)
-        # A cache belongs to one capture cohort.  Never let a later layer or
-        # subset accidentally reuse artifacts from a prior cohort.
+    def _shared_input_begin_cohort(self, tasks: Dict[str, Any], subset_names: List[str]) -> None:
+        # A factor cache belongs to one capture cohort.  Never let a later
+        # layer or subset reuse artifacts from a prior cohort.
         for name in subset_names:
             task = tasks.get(name)
             if type(task) is GPTQ:
                 task.clear_shared_hessian_cache()
 
-        if is_lm_head_module or not self.qcfg.hessian.dedup_shared_inputs:
-            return {}
-
-        plan = self._resolve_shared_input_plan(model)
-        if plan is None or not plan.shared_groups:
-            return {}
-
-        leaders: Dict[str, str] = {}
-        with self.lock:
-            self._shared_input_capture_generation += 1
-        for group in plan.shared_groups:
-            if not group.explicit:
-                continue
-            members: List[Tuple[str, Tuple[Any, ...]]] = []
-            for name in subset_names:
-                if name not in group.modules:
-                    continue
-                task = tasks.get(name)
-                if task is None or not task.qcfg.hessian.dedup_shared_inputs:
-                    continue
-                signature = self._hessian_capture_signature(task)
-                if signature is None:
-                    continue
-                members.append((name, signature))
-            if len(members) < 2:
-                continue
-            leader, leader_signature = members[0]
-            for follower, follower_signature in members[1:]:
-                if follower_signature != leader_signature:
-                    log.warn(
-                        f"Quantization: shared-input group `{group.key}` mixes Hessian capture "
-                        f"settings ({leader}={leader_signature}, {follower}={follower_signature}); "
-                        "not sharing Hessian."
-                    )
-                    continue
-                leaders[follower] = leader
-
-        with self.lock:
-            self._shared_input_leaders = leaders
-        return dict(leaders)
-
-    def end_shared_input_capture(self, subset_names: List[str]) -> Dict[str, Any]:
-        """Copies finalized Hessians and returns lifecycle telemetry for this capture pass."""
-
-        with self.lock:
-            leaders = self._shared_input_leaders
-            self._shared_input_leaders = {}
-            tasks = dict(self.tasks)
-
-        adopted = 0
-        caches: Dict[str, SharedHessianFactorCache] = {}
-        for follower, leader in leaders.items():
-            follower_task = tasks.get(follower)
-            leader_task = tasks.get(leader)
-            if follower_task is None or leader_task is None:
-                continue
-            follower_task.adopt_hessian_from(leader_task)
-            if type(leader_task) is GPTQ and type(follower_task) is GPTQ:
-                # Publish the factor cache only after the follower owns its Hessian copy.
-                cache = caches.get(leader)
-                if cache is None:
-                    cache = SharedHessianFactorCache(
-                        self._shared_input_capture_generation,
-                        leader,
-                        leader=leader,
-                    )
-                    caches[leader] = cache
-                    leader_task.attach_shared_hessian_cache(cache)
-                follower_task.attach_shared_hessian_cache(cache)
-            adopted += 1
-
-        with self.lock:
-            self.shared_input_dedup_count += adopted
-            telemetry = {
-                "enabled": bool(self.qcfg.hessian.dedup_shared_inputs),
-                "expected_followers": len(leaders),
-                "adopted_followers": adopted,
-                "cumulative_adopted_followers": self.shared_input_dedup_count,
-                "leader_count": len(set(leaders.values())),
-                "follower_to_leader": dict(leaders),
-                "subset_module_count": len(subset_names),
-                "status": "verified" if adopted == len(leaders) else "mismatch",
-            }
-            self.shared_input_dedup_telemetry = telemetry
-        return dict(telemetry)
-
-    def shared_input_leader(self, name: str) -> Optional[str]:
-        """Returns the module whose Hessian `name` will adopt in the current pass, if any."""
-
-        leaders = getattr(self, "_shared_input_leaders", None)
-        if not leaders:
-            return None
-
-        lock = getattr(self, "lock", None)
-        if lock is None:
-            return leaders.get(name)
-        with lock:
-            return leaders.get(name)
+    def _shared_input_task_adopt(self, follower: Any, leader: Any) -> None:
+        follower.adopt_hessian_from(leader)
+        if type(leader) is GPTQ and type(follower) is GPTQ:
+            # Publish the factor cache only after the follower owns its Hessian
+            # copy. The leader's cache was cleared when this cohort began, so
+            # its first follower creates the cache and the rest join it.
+            cache = leader._shared_hessian_cache
+            if cache is None:
+                cache = SharedHessianFactorCache(
+                    self._shared_input_capture_generation,
+                    leader.name,
+                    leader=leader.name,
+                )
+                leader.attach_shared_hessian_cache(cache)
+            follower.attach_shared_hessian_cache(cache)
 
     def pre_process_fwd_hook(self, name: str) -> Callable[[Module, Tuple[torch.Tensor, ...], torch.Tensor], None]:
         """Returns the forward hook that feeds captured batches into the GPTQ task."""
@@ -1086,11 +941,6 @@ class GPTQProcessor(LoopProcessor):
             module.stream_state_payload_to_cpu({"pack_wq": handoff.pack_source})
         del handoff
 
-        with self.lock:
-            self.durations.append(duration)
-            if isinstance(avg_loss, (int, float)):
-                self.avg_losses.append(avg_loss)
-            self.module_names.append(f"layer-{module.layer_index}-{module.name}")
         ## Assign the quantized weight to the weight
         #gptq[name].layer.weight.data = q_full_weight.to(device=gptq[name].device)
 
@@ -1114,52 +964,29 @@ class GPTQProcessor(LoopProcessor):
 
 
 
-        if isinstance(avg_loss, str):
-            loss_display = avg_loss
-        else:
-            loss_display = f"{avg_loss:.10f}" if isinstance(avg_loss, (int, float)) else "unknown"
-
-        stat = {
-            PROCESS_LOG_NAME:  self.name(),
-            PROCESS_LOG_LAYER: module.layer_index,
-            PROCESS_LOG_MODULE: module.name,
-            MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
-            DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
-            QUANT_LOG_LOSS: loss_display,
-            QUANT_LOG_NSAMPLES: f"{nsamples}",
-            QUANT_LOG_DAMP: f"{damp_percent:.5f}",
-            PROCESS_LOG_TIME: f"{duration:.3f}",
-            PROCESS_LOG_FWD_TIME: self.formatted_fwd_time(),
-            PROCESS_USED_MEMORY: self.device_memory_report(),
-        }
-
+        extra = {PROCESS_USED_MEMORY: self.device_memory_report()}
         if workspace_summary:
             requests = int(workspace_summary.get("requests", 0) or 0)
             if requests:
                 hit_rate = float(workspace_summary.get("hit_rate", 0.0) or 0.0)
                 chunk_rows = workspace_summary.get("chunk_rows")
-                stat["workspace_cache_requests"] = str(requests)
-                stat["workspace_cache_hit_rate"] = f"{hit_rate:.1%}"
-                stat["workspace_stage_dtype"] = workspace_summary.get("staging_dtype", "")
+                extra["workspace_cache_requests"] = str(requests)
+                extra["workspace_cache_hit_rate"] = f"{hit_rate:.1%}"
+                extra["workspace_stage_dtype"] = workspace_summary.get("staging_dtype", "")
                 if chunk_rows is not None:
-                    stat["workspace_chunk_rows"] = str(chunk_rows)
+                    extra["workspace_chunk_rows"] = str(chunk_rows)
         if workspace_totals:
             total_requests = int(workspace_totals.get("requests", 0) or 0)
             if total_requests:
                 cumulative_hit_rate = (
                     float(workspace_totals.get("materialized_hits", 0) or 0.0) / total_requests
                 )
-                stat["workspace_total_requests"] = str(total_requests)
-                stat["workspace_total_hit_rate"] = f"{cumulative_hit_rate:.1%}"
+                extra["workspace_total_requests"] = str(total_requests)
+                extra["workspace_total_hit_rate"] = f"{cumulative_hit_rate:.1%}"
 
-        if self.qcfg.dynamic is not None:
-            stat["dynamic"] = self.qcfg.dynamic_get(layer_name=module.full_name)
-
-        with self.lock:
-            self.log.append(stat)
-
-        # Log the new row
-        self.log_new_row(stat)
+        self.record_stat_row(
+            module, loss=avg_loss, nsamples=nsamples, damp=f"{damp_percent:.5f}", duration=duration, extra=extra
+        )
 
         g.log_workspace_stats(context="gptq_process")
 
@@ -1263,7 +1090,6 @@ class GPTQProcessor(LoopProcessor):
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
         parent_key = getattr(module, "full_name", getattr(module, "name", None))
 
-        # replace module with quantized module
         timer = getattr(model, "quant_region_timer", None)
 
         # Build and pack the kernel off-model and publish it only once packing
@@ -1272,30 +1098,8 @@ class GPTQProcessor(LoopProcessor):
         # exception landed in `pack_module`, and every later forward then
         # raised `AttributeError` (issue #5089).
         create_start = time.perf_counter() if timer is not None else None
-        with log_time_block(
-            "create_quant_module",
-            logger=log,
-            module_name=module_label,
-        ):
-            with parent_module_lock(parent_key):
-                qmodule = create_quant_module(
-                    name=module.full_name,
-                    linear_cls=model.qlinear_kernel,
-                    bits=self.qcfg.runtime_bits,
-                    desc_act=self.qcfg.desc_act,
-                    dynamic=self.qcfg.dynamic,
-                    group_size=self.qcfg.group_size,
-                    module=model.model,
-                    submodule=module,
-                    sym=self.qcfg.sym,
-                    device=self.qcfg.device,
-                    lm_head_name=model.lm_head,
-                    pack_dtype=self.qcfg.pack_dtype,
-                    format=resolve_quant_format(self.qcfg.format, self.qcfg.method),
-                    register_buffers=False,
-                    resolved_module_config=get_resolved_module_config(module),
-                    install=False,
-                )
+        with parent_module_lock(parent_key):
+            qmodule = self.build_quant_module(module, model, model.qlinear_kernel)
         if timer is not None and create_start is not None:
             timer.record(
                 "submodule_finalize_create",
@@ -1354,17 +1158,8 @@ class GPTQProcessor(LoopProcessor):
                 source=f"{module_label} [{packer_label or 'module.pack_original'}]",
             )
 
-        # The kernel is complete; publish it with one assignment under the same
-        # parent lock the creation and packing used.
-        if qmodule is not None:
-            with parent_module_lock(parent_key):
-                install_quant_module(model.model, module.full_name, qmodule)
-
-        # TODO: store module quant results in module, not global processor result
-        self.result_pop(module.full_name)
-
         del q_scales, q_zeros, q_g_idx
-        module.unregister_parameter("weight")
+        self.publish_quant_module(module, model, qmodule)
 
     def finalize(self, model: BaseQModel, **kwargs):
         """Marks the model as GPTQ-quantized and runs shared finalization logic."""
@@ -1413,13 +1208,7 @@ class GPTQProcessor(LoopProcessor):
                 alert,
             )
 
-    def verify_calibration_dataset(self, processor_index: int) -> bool:
-        """Ensures GPTQ received calibration data before the quantization loop starts."""
-
-        if self.calibration_dataset is None:
-            raise ValueError("GPTQProcessor's calibration_dataset must be provided.")
-        else:
-            return True
+    calibration_dataset_owner = "GPTQProcessor"
 
     def name(self) -> str:
         """Returns `gptaq` when GPTAQ overrides are active, otherwise `gptq`."""

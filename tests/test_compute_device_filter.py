@@ -87,14 +87,6 @@ def test_compute_device_filter_applies_to_forward_devices(monkeypatch):
         return DummyFuture(fn(*args, **kwargs))
 
     monkeypatch.setattr(
-        "gptqmodel.looper.module_looper.clone_module_for_devices",
-        fake_clone_module_for_devices,
-    )
-    monkeypatch.setattr(
-        "gptqmodel.looper.module_looper.forward_batch_worker",
-        fake_forward_batch_worker,
-    )
-    monkeypatch.setattr(
         "gptqmodel.looper.module_looper.DEVICE_THREAD_POOL.submit",
         fake_submit,
     )
@@ -106,7 +98,7 @@ def test_compute_device_filter_applies_to_forward_devices(monkeypatch):
     module = torch.nn.Linear(1, 1)
     processor = DummyProcessor()
 
-    outputs = looper._run_forward_batches_parallel(
+    outputs = looper._forward_executor.run_parallel(
         module=module,
         processor=processor,
         layer_inputs=[[torch.zeros(1, 1)], [torch.zeros(1, 1)]],
@@ -120,6 +112,8 @@ def test_compute_device_filter_applies_to_forward_devices(monkeypatch):
         need_outputs=False,
         reuse_kv=False,
         devices=devices,
+        clone_module_for_devices_fn=fake_clone_module_for_devices,
+        forward_batch_worker_fn=fake_forward_batch_worker,
     )
 
     assert outputs == []
@@ -215,14 +209,6 @@ def test_parallel_forward_writes_shared_kv_cache_when_model_requests_it(monkeypa
         return DummyFuture(fn(*args, **kwargs))
 
     monkeypatch.setattr(
-        "gptqmodel.looper.module_looper.clone_module_for_devices",
-        fake_clone_module_for_devices,
-    )
-    monkeypatch.setattr(
-        "gptqmodel.looper.module_looper.forward_batch_worker",
-        fake_forward_batch_worker,
-    )
-    monkeypatch.setattr(
         "gptqmodel.looper.module_looper.DEVICE_THREAD_POOL.submit",
         fake_submit,
     )
@@ -232,7 +218,7 @@ def test_parallel_forward_writes_shared_kv_cache_when_model_requests_it(monkeypa
     )
 
     shared_kv_cache_dict = {}
-    outputs = looper._run_forward_batches_parallel(
+    outputs = looper._forward_executor.run_parallel(
         module=torch.nn.Linear(1, 1),
         processor=DummyProcessor(),
         layer_inputs=[[torch.zeros(1, 1)]],
@@ -246,6 +232,8 @@ def test_parallel_forward_writes_shared_kv_cache_when_model_requests_it(monkeypa
         need_outputs=False,
         reuse_kv=False,
         devices=devices,
+        clone_module_for_devices_fn=fake_clone_module_for_devices,
+        forward_batch_worker_fn=fake_forward_batch_worker,
     )
 
     assert outputs == []

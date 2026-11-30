@@ -537,6 +537,73 @@ def qzeros_word_for_dtype(word: int, dtype: t.dtype) -> int:
     return word
 
 
+def qzeros_bytes_already_v2_under_a_v1_label(module) -> Optional[int]:
+    """Return the observed word when a v1 label contradicts v2 ``qzeros`` bytes.
+
+    ``checkpoint_format`` / the ``qzeros_format`` marker is a *trusted* label:
+    nothing compares it with the tensors it describes. A checkpoint that
+    declares the v1 convention (``zero_point - 1``) while its ``qzeros``
+    already hold the v2/logical words is therefore converted a second time on
+    load, so every zero point lands one step high. The shift is small enough
+    to read as ordinary quantization error, which is why it goes unnoticed.
+
+    The evidence is unambiguous only when all of these hold:
+
+    * the module is symmetric, so the only correct uniform zero point is the
+      midpoint ``1 << (bits - 1)``;
+    * the width is a continuous 2/4/8-bit layout -- the only ones where a
+      single packed word covers ``pack_dtype_bits // bits`` lanes;
+    * ``qzeros`` is a packed integer buffer; a float buffer holds a kernel's
+      private affine offsets, never checkpoint words;
+    * the whole tensor is one uniform word, and that word is exactly the v2
+      midpoint. A uniform *v1* word is the correct input to the conversion,
+      and a uniform non-midpoint word is the corrupt-artifact case
+      ``_normalize_sym_qzeros_to_midpoint`` already repairs.
+
+    Returns the observed word masked to 32 bits, or ``None`` when the label
+    cannot be shown to be wrong.
+    """
+
+    if not getattr(module, "sym", False):
+        return None
+    bits = getattr(module, "bits", None)
+    if bits not in (2, 4, 8):
+        return None
+    # Planar (``gptq_p``) words are logical for every kernel and are spread
+    # across bit planes, so there is no single midpoint word to compare with.
+    if getattr(module, "format", None) == FORMAT.GPTQ_P:
+        return None
+    qzeros = getattr(module, "qzeros", None)
+    if not isinstance(qzeros, t.Tensor) or qzeros.numel() == 0:
+        return None
+    if qzeros.device.type == "meta":
+        return None
+    if qzeros.dtype.is_floating_point or qzeros.dtype.is_complex or qzeros.dtype == t.bool:
+        return None
+    pack_dtype_bits = getattr(module, "pack_dtype_bits", None)
+    if not isinstance(pack_dtype_bits, int) or pack_dtype_bits <= 0:
+        return None
+    try:
+        logical = qzeros_symmetric_word(bits, pack_dtype_bits, stored=False)
+    except ValueError:
+        return None
+    flat = qzeros.detach().reshape(-1)
+    # A data-dependent table has more than one distinct word, so only a
+    # uniform tensor carries a verdict about the *label*.
+    if int(flat.min()) != int(flat.max()):
+        return None
+    # Compare the *stored* signed value. An int8/int16 buffer holds the packed
+    # word sign-extended (``0x8888`` is stored as ``-30584``), so widening a
+    # copy to int64 and masking it to 32 bits yields ``0xFFFF8888`` and can
+    # never equal the expected ``0x8888``. Casting the expected word to the
+    # buffer's dtype makes the comparison width-correct for every pack dtype
+    # the portable kernels accept (int8/int16/int32, plus uint8).
+    observed = int(flat[0].item())
+    if observed != qzeros_word_for_dtype(logical, qzeros.dtype):
+        return None
+    return logical & 0xFFFFFFFF
+
+
 class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     # CPU int4pack kernels rewrite checkpoint buffers into their runtime layout
     # on the first forward. Serialize that cold check-and-transform so a
@@ -627,6 +694,21 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     # False. Kernels that declare DEVICE.CPU are implicitly safe; a CUDA-only
     # kernel with a CPU-safe `post_init` sets this explicitly.
     SUPPORTS_CPU_OFFLOAD: bool = False
+
+    # `post_init(scratch_space=...)` takes the model-wide ExLlamaV2
+    # `ScratchSpace` that `gptqmodel_post_init` sizes from `scratch_space_fixed`.
+    POST_INIT_SCRATCH_SPACE: bool = False
+    # `post_init` repacks the checkpoint tensors, so an Accelerate CPU-offload
+    # snapshot is refreshed with the repacked layout (#5022).
+    POST_INIT_REFRESHES_OFFLOAD_SNAPSHOT: bool = False
+    # How to reinterpret an offloaded layer whose `post_init` cannot run there
+    # with an offload-safe kernel reading the same buffers (#5194): `(method,
+    # live buffer format, accepted module.format values, CPU backend, accepted
+    # kernels)`. A non-CPU execution device selects AUTO. None: never reselected.
+    OFFLOAD_REPLACEMENT: Optional[Tuple[METHOD, FORMAT, tuple, BACKEND, tuple]] = None
+    # Tensors `pack_module` passes to this kernel's own `pack(linear, ...)`.
+    # Empty: pack through the `pack_impl` choice (pack_gpu/pack_block/pack_original).
+    PACK_ARGS: Tuple[str, ...] = ()
 
     SUPPORTS_DTYPES: List[t.dtype] = None
 
@@ -1074,40 +1156,31 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
                              dtype=dtype, dynamic=dynamic, device=device, trainable=trainable, adapter=adapter)
 
     @classmethod
-    # internal method and should not be overriden
+    @lru_cache(maxsize=None)
     def verify_supports_params(cls):
+        """Raise unless ``cls`` declares every ``SUPPORTS_*`` a template base leaves ``None``.
+
+        The templates are ``BaseQuantLinear`` and, for grouped kernels,
+        ``GroupedQuantLinear``; ``None`` there means "every concrete kernel
+        must declare this in its own class body". Declarations are class
+        constants, so a class that passes is verified once.
         """
-        Validate that SUPPORTS parameters are not None or empty lists, raising an exception if the validation fails.
-        """
-        base_supports_variables = [
-            (name, value) for name, value in BaseQuantLinear.__dict__.items()
-            if name.startswith("SUPPORTS") and not callable(value) and value is None
-        ]
-        child_supports_variables = [
-            (name, value) for name, value in cls.__dict__.items()
+        declared = {
+            name: value for name, value in vars(cls).items()
             if name.startswith("SUPPORTS") and not callable(value)
-        ]
-
-        base_supports_variables.sort(key=lambda x: x[0])
-        child_supports_variables.sort(key=lambda x: x[0])
-
-        base_variable_names = {name for name, value in base_supports_variables}
-        child_variable_names = {name for name, value in child_supports_variables}
-
-        missing_variables = base_variable_names - child_variable_names
-
-        if missing_variables:
-            raise ValueError(
-                f"{cls.__name__} these SUPPORTS variables are not overridden: {', '.join(sorted(missing_variables))}")
-
-        for name, value in child_supports_variables:
-            if not name.startswith("SUPPORTS") or callable(value):
+        }
+        for template, label in ((BaseQuantLinear, "SUPPORTS"), (GroupedQuantLinear, "grouped SUPPORTS")):
+            if not issubclass(cls, template):
                 continue
-            if value is None:
-                raise ValueError(f"{cls.__name__}.{name} cannot be None.")
-
-            # if isinstance(value, list) and not value:
-            #     raise ValueError(f"{cls.__name__}.{name} cannot be an empty list.")
+            missing = sorted(
+                name for name, value in vars(template).items()
+                if name.startswith("SUPPORTS") and value is None and name not in declared
+            )
+            if missing:
+                raise ValueError(f"{cls.__name__} these {label} variables are not overridden: {', '.join(missing)}")
+            none_declared = sorted(name for name, value in declared.items() if value is None)
+            if none_declared:
+                raise ValueError(f"{cls.__name__}.{none_declared[0]} cannot be None.")
 
     @classmethod
     def supports_dtype(cls, dtype: Optional[t.dtype]) -> bool:
@@ -1399,33 +1472,6 @@ class GroupedQuantLinear(BaseQuantLinear):
     SUPPORTS_DESC_ACT: List[bool] = None
     SUPPORTS_SYM: List[bool] = None
 
-    @classmethod
-    def verify_supports_params(cls):
-        super().verify_supports_params()
-
-        grouped_supports_variables = [
-            (name, value) for name, value in GroupedQuantLinear.__dict__.items()
-            if name.startswith("SUPPORTS") and not callable(value) and value is None
-        ]
-        child_supports_variables = [
-            (name, value) for name, value in cls.__dict__.items()
-            if name.startswith("SUPPORTS") and not callable(value)
-        ]
-
-        grouped_variable_names = {name for name, _ in grouped_supports_variables}
-        child_variable_names = {name for name, _ in child_supports_variables}
-        missing_variables = grouped_variable_names - child_variable_names
-
-        if missing_variables:
-            raise ValueError(
-                f"{cls.__name__} these grouped SUPPORTS variables are not overridden: "
-                f"{', '.join(sorted(missing_variables))}"
-            )
-
-        for name, value in child_supports_variables:
-            if name in grouped_variable_names and value is None:
-                raise ValueError(f"{cls.__name__}.{name} cannot be None.")
-
     def __init__(self,
                  bits: int,
                  group_size: int,
@@ -1507,29 +1553,17 @@ class GroupedQuantLinear(BaseQuantLinear):
             return False, NotImplementedError(err)
 
         if dynamic is not None:
-            dynamic_group_size = {}
-            for pattern, pattern_dict in dynamic.items():
-                dynamic_group_size[pattern] = pattern_dict.get("group_size", group_size)
-            for layer, layer_group_size in dynamic_group_size.items():
-                if layer_group_size not in cls.SUPPORTS_GROUP_SIZE:
-                    err = f"{cls} only supports `{cls.SUPPORTS_GROUP_SIZE}` group_size: actual group_size = `{layer_group_size}` for layer `{layer}`"
-                    return False, NotImplementedError(err)
-
-            dynamic_sym = {}
-            for pattern, pattern_dict in dynamic.items():
-                dynamic_sym[pattern] = pattern_dict.get("sym", sym)
-            for layer, layer_sym in dynamic_sym.items():
-                if layer_sym not in cls.SUPPORTS_SYM:
-                    err = f"{cls} only supports sym `{cls.SUPPORTS_SYM}`: actual sym = `{layer_sym}` for layer `{layer}`"
-                    return False, NotImplementedError(err)
-
-            dynamic_desc_act = {}
-            for pattern, pattern_dict in dynamic.items():
-                dynamic_desc_act[pattern] = pattern_dict.get("desc_act", desc_act)
-            for layer, layer_desc_act in dynamic_desc_act.items():
-                if layer_desc_act not in cls.SUPPORTS_DESC_ACT:
-                    err = f"{cls} only supports desc_act `{cls.SUPPORTS_DESC_ACT}`: actual desc_act = `{layer_desc_act}` for layer `{layer}`"
-                    return False, NotImplementedError(err)
+            for field, supported, default in (
+                    ("group_size", cls.SUPPORTS_GROUP_SIZE, group_size),
+                    ("sym", cls.SUPPORTS_SYM, sym),
+                    ("desc_act", cls.SUPPORTS_DESC_ACT, desc_act),
+            ):
+                for layer, rule in dynamic.items():
+                    value = rule.get(field, default)
+                    if value not in supported:
+                        what = f"`{supported}` {field}" if field == "group_size" else f"{field} `{supported}`"
+                        err = f"{cls} only supports {what}: actual {field} = `{value}` for layer `{layer}`"
+                        return False, NotImplementedError(err)
 
         if in_features is not None:
             validate = in_features % group_size == 0 or cls.SUPPORTS_AUTO_PADDING
@@ -2543,7 +2577,9 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
         elif isinstance(qzeros, t.Tensor):
             self.qzeros = qzeros.clone()
 
-    def _restore_qzeros_format(self, incoming_format: int, *, assign: bool = False) -> None:
+    def _restore_qzeros_format(
+        self, incoming_format: int, *, assign: bool = False, module_name: Optional[str] = None,
+    ) -> None:
         """Convert the copied qzeros words to this kernel's runtime layout."""
 
         logical_layout = getattr(self, "REQUIRES_FORMAT_V2", False) or (
@@ -2561,7 +2597,10 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
                 from ...utils.model import convert_gptq_v1_to_v2_format_module
 
                 convert_gptq_v1_to_v2_format_module(
-                    self, bits=self.bits, pack_dtype=self.pack_dtype,
+                    self,
+                    bits=self.bits,
+                    pack_dtype=self.pack_dtype,
+                    module_name=module_name,
                 )
             else:
                 self._qzeros_format = 1
@@ -2629,7 +2668,9 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
                     layout_code != self._load_target_qzeros_format()
                     or not getattr(self, "_qzeros_format_established", False)
                 ):
-                    self._restore_qzeros_format(layout_code, assign=assign)
+                    self._restore_qzeros_format(
+                        layout_code, assign=assign, module_name=prefix.rstrip("."),
+                    )
             elif layout_code == 0:
                 # A runtime-layout payload; the receiver is in the same layout
                 # or ``PackedGroupedQuantLinear`` already refused it above.
@@ -2637,7 +2678,9 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
             elif not incoming_qzeros_is_live:
                 incoming_format = self._incoming_qzeros_format(local_metadata)
                 if incoming_format is not None:
-                    self._restore_qzeros_format(incoming_format, assign=assign)
+                    self._restore_qzeros_format(
+                        incoming_format, assign=assign, module_name=prefix.rstrip("."),
+                    )
         # Derived packed layouts depend on both the loaded words and the
         # checkpoint format. Invalidate only after the format has been restored.
         self._clear_runtime_weight_cache()
@@ -3624,6 +3667,8 @@ class PackableQuantLinear(GPTQQuantLinear):
             # print("self qw", self.qweight, self.scales, self.qzeros)
 
 class AWQuantLinear(PackedGroupedQuantLinear):
+    PACK_ARGS = ("scales", "zeros", "g_idx")
+
     def __init__(self,
                  bias: bool = False,
                  register_buffers: bool = False,

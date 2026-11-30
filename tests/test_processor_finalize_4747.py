@@ -21,15 +21,13 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from tokenizers.pre_tokenizers import Whitespace
-from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.native_processor import NativeProcessor
 from gptqmodel.quantization.config import AWQConfig, GPTAQConfig, QuantizeConfig
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 LOOPER_DIR = Path(__file__).resolve().parents[1] / "gptqmodel" / "looper"
@@ -162,31 +160,24 @@ def test_native_finalize_releases_the_shared_cleanup():
 
 def _tiny_model(directory: Path) -> None:
     directory.mkdir(parents=True, exist_ok=True)
+    config = LlamaConfig(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        max_position_embeddings=64,
+        pad_token_id=0,
+        bos_token_id=1,
+        eos_token_id=2,
+        tie_word_embeddings=False,
+    )
     torch.manual_seed(0)
-    LlamaForCausalLM(
-        LlamaConfig(
-            vocab_size=64,
-            hidden_size=32,
-            intermediate_size=64,
-            num_hidden_layers=1,
-            num_attention_heads=4,
-            num_key_value_heads=2,
-            max_position_embeddings=64,
-            pad_token_id=0,
-            bos_token_id=1,
-            eos_token_id=2,
-            tie_word_embeddings=False,
-        )
-    ).save_pretrained(directory)
-    tokenizer = Tokenizer(WordLevel(unk_token="[UNK]"))
-    tokenizer.pre_tokenizer = Whitespace()
-    PreTrainedTokenizerFast(
-        tokenizer_object=tokenizer,
-        bos_token="[BOS]",
-        eos_token="[EOS]",
-        unk_token="[UNK]",
-        pad_token="[PAD]",
-    ).save_pretrained(directory)
+    LlamaForCausalLM(config).save_pretrained(directory)
+    # #6386 rejects a tokenizer that cannot encode ordinary text; an untrained
+    # `WordLevel` vocabulary is empty and therefore unusable.
+    write_tiny_tokenizer(directory, vocab_size=config.vocab_size)
 
 
 def _calibration():
