@@ -4913,8 +4913,8 @@ def test_checkpoint_payload_is_safetensors(tmp_path):
     assert not os.path.exists(os.path.join(out, bq.BLOCKFLOAT_PAYLOAD_LEGACY))
 
 
-def test_legacy_pickle_payload_still_loads(tmp_path):
-    """Checkpoints written before the switch must keep loading."""
+def test_legacy_pickle_payload_is_refused(tmp_path, monkeypatch):
+    """A pre-safetensors pickle payload is refused, never unpickled."""
 
     import importlib
     import os
@@ -4943,8 +4943,11 @@ def test_legacy_pickle_payload_still_loads(tmp_path):
     )
     torch.save(tensors, os.path.join(out, bq.BLOCKFLOAT_PAYLOAD_LEGACY))
 
-    restored = bq.load_native_checkpoint_into_dense_model(model, out)
-    assert restored
+    from gptqmodel.weight_loader import UnsafeCheckpointError
+
+    monkeypatch.setattr(torch, "load", lambda *a, **k: pytest.fail("pickle payload was unpickled"))
+    with pytest.raises(UnsafeCheckpointError, match="pickle"):
+        bq.load_native_checkpoint_into_dense_model(model, out)
 
 
 def test_native_checkpoint_restores_a_fresh_model(tmp_path):

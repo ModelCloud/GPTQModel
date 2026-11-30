@@ -196,13 +196,16 @@ def validate_tensor_files(directory):
     root = Path(directory)
     files = set()
     legacy = {".bin", ".pt", ".pth", ".ckpt"}
+    # Pickle weights are never read: a checkpoint whose only tensor source is
+    # pickle is refused (convert it to safetensors first). Pickle files next to
+    # safetensors weights are ignored, because every GPT-QModel reader and
+    # Transformers' default load the safetensors files.
+    pickle_sources = []
     for path in root.iterdir():
         if path.suffix == ".safetensors":
             files.add(path)
         if path.suffix in legacy:
-            assert_source_read_allowed(str(root), str(path), kind="legacy tensor file")
-            if not path.is_file():
-                raise UnsafeModelArtifactError(f"Unsafe legacy tensor file {str(path)!r}: expected a regular file")
+            pickle_sources.append(path)
         if ".index" not in path.suffixes or path.suffix != ".json":
             continue
         safe_index = ".safetensors" in path.suffixes
@@ -219,9 +222,15 @@ def validate_tensor_files(directory):
                 files.add(target)
             elif safe_index or target.suffix not in legacy:
                 raise UnsafeModelArtifactError(f"Unsafe checkpoint shard in {str(path)!r}: unexpected file format")
+            else:
+                pickle_sources.append(target)
             assert_source_read_allowed(str(root), str(target), kind="checkpoint shard")
-            if target.suffix in legacy and not target.is_file():
-                raise UnsafeModelArtifactError(f"Unsafe legacy checkpoint shard {str(target)!r}: expected a regular file")
+    if pickle_sources and not files:
+        raise UnsafeModelArtifactError(
+            f"Unsafe checkpoint {str(root)!r}: its weights are pickle files "
+            f"({', '.join(sorted({p.name for p in pickle_sources})[:4])}). GPT-QModel does not load pickle "
+            "checkpoints; convert the checkpoint to safetensors first."
+        )
     for path in sorted(files):
         validate_safetensors_file(root, path)
 
