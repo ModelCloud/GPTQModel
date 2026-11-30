@@ -750,3 +750,89 @@ def test_awq_token_row_replay_uses_the_layer_attention_type():
     # And it must not become one causal block across documents: with one
     # document here the mask is the native causal grid.
     assert not bool(allowed[0, SEQ - 1])
+
+
+def _cohere_compass_text():
+    from gptqmodel.models.definitions.cohere_compass import CohereCompassQModel
+    from gptqmodel.models.ports.native.cohere_compass.configuration_cohere_compass import (
+        CohereCompassTextConfig,
+    )
+    from gptqmodel.models.ports.native.cohere_compass.modeling_cohere_compass import (
+        CohereCompassTextModel,
+    )
+
+    torch.manual_seed(0)
+    config = CohereCompassTextConfig(
+        vocab_size=32,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=8,
+        max_position_embeddings=64,
+        sliding_window=SLIDING_WINDOW,
+        layer_types=["sliding_attention", "full_attention"],
+        # Cohere Compass checkpoints declare no rotary table for the
+        # full-attention layers, so the model hands them `None`.
+        rope_parameters={
+            "sliding_attention": {
+                "rope_type": "default",
+                "rope_theta": 50000.0,
+                "mrope_section": [2, 1, 1],
+            },
+            "full_attention": None,
+        },
+        pad_token_id=0,
+        bos_token_id=1,
+        eos_token_id=2,
+        tie_word_embeddings=False,
+    )
+    return CohereCompassTextModel(config).eval(), CohereCompassQModel
+
+
+def test_cohere_compass_full_attention_replay_keeps_none_position_embeddings():
+    """A layer type with ``rope_parameters[type] = None`` has no rotary tuple.
+
+    Rebuilding the per-layer-type replay kwargs called the sliding rotary table
+    with ``layer_type="full_attention"`` and raised ``KeyError``. The model
+    itself passes ``position_embeddings=None`` for that type, so replay must do
+    the same instead of reusing the base type's captured tuple.
+    """
+
+    model, qmodel_cls = _cohere_compass_text()
+    qmodel = object.__new__(qmodel_cls)
+    nn.Module.__init__(qmodel)
+    qmodel.model = model
+    qmodel._layer_type_replay_source = {"attention_mask": None}
+
+    hidden_states = torch.zeros(1, SEQ, model.config.hidden_size)
+    position_ids = torch.arange(SEQ, dtype=torch.long).unsqueeze(0)
+    captured_rotary = (torch.zeros(SEQ, 4), torch.zeros(SEQ, 4))
+    layer_type_kwargs = qmodel._build_layer_type_replay_kwargs(
+        args=(hidden_states,),
+        kwargs={
+            "hidden_states": hidden_states,
+            "position_ids": position_ids,
+            "position_embeddings": captured_rotary,
+        },
+        batch_device=torch.device("cpu"),
+    )
+    assert layer_type_kwargs is not None
+    assert layer_type_kwargs["by_type"]["full_attention"]["position_embeddings"] is None
+
+    full_attention_layer = model.layers[1]
+    assert qmodel._resolve_layer_replay_type(
+        full_attention_layer, layer_type_kwargs["layer_types"]
+    ) == "full_attention"
+    additional_inputs = {
+        "attention_mask": None,
+        "position_embeddings": captured_rotary,
+    }
+    qmodel._apply_layer_type_replay_kwargs(
+        layer=full_attention_layer,
+        layer_type_kwargs=layer_type_kwargs,
+        additional_inputs=additional_inputs,
+        target_device=torch.device("cpu"),
+    )
+    assert additional_inputs["position_embeddings"] is None
