@@ -340,7 +340,7 @@ def test_input_capture_recognizes_expert_only_mixed_source(tmp_path: Path) -> No
     harness.turtle_model = LazyTurtle.maybe_create(
         model_local_path=str(tmp_path),
         config=shell.config,
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         target_model=shell,
     )
     harness._active_auto_module_decoder_config = AutoModuleDecoderConfig
@@ -394,7 +394,7 @@ def test_module_decoder_and_lazy_materialization_agree(
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(tmp_path),
         config=shell.config,
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         target_model=shell,
     )
 

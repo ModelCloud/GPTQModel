@@ -276,7 +276,6 @@ def test_saved_checkpoint_uses_source_layout_and_excludes_dense_vision_tower(
     hf_model = AutoModelForImageTextToText.from_pretrained(
         str(output),
         dtype=torch.float16,
-        device_map={"": "cpu"},
         attn_implementation="eager",
     )
     torch.testing.assert_close(_logits(hf_model, inputs), expected, atol=0, rtol=0)

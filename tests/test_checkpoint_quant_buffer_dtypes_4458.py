@@ -28,6 +28,7 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.weight_loader import Placement
 
 
 LOAD_DTYPE = torch.bfloat16
@@ -194,7 +195,7 @@ def test_quant_buffers_load_at_checkpoint_dtype(tmp_path, kind):
         target,
         checkpoint=str(checkpoint),
         dtype=LOAD_DTYPE,
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
     )
 
     model_dtype_buffers = type(target.proj).MODEL_DTYPE_BUFFERS

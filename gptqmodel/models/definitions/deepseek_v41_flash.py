@@ -65,7 +65,7 @@ class DeepSeekV41FlashQModel(BaseQModel):
     def from_quantized(
         cls,
         model_id_or_path,
-        device_map=None,
+        placement=None,
         device=None,
         backend=BACKEND.AUTO,
         adapter=None,
@@ -75,9 +75,12 @@ class DeepSeekV41FlashQModel(BaseQModel):
         kernel=None,
         p2p=None,
         runtime=None,
-        max_memory=None,
         **kwargs,
     ):
+        from ..loader import _reject_accelerate_placement_kwargs, resolve_accel_device
+
+        _reject_accelerate_placement_kwargs("DeepSeekV41FlashQModel.from_quantized", kwargs)
+        device = resolve_accel_device(device)
         checkpoint_selection = kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
         if adapter is not None or any(kwargs.pop(name, None) for name in (
             "allow_remote_adapter", "adapter_revision", "adapter_sha256",
@@ -113,7 +116,7 @@ class DeepSeekV41FlashQModel(BaseQModel):
         if checkpoint_selection is not None:
             selection = checkpoint_selection.hub_kwargs
         model, local_path, selection = load_checkpoint(
-            model_id_or_path, selection=selection, dtype=dtype, device=device, device_map=device_map, max_memory=max_memory,
+            model_id_or_path, selection=selection, dtype=dtype, device=device, placement=placement,
             backend=backend, loader=cls.loader, kernel=kernel,
         )
         if explicit_tokenizer is not None:

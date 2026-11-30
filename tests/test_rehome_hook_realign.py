@@ -15,6 +15,7 @@ from gptqmodel.weight_loader import (
     AlignDevicesHook,
     CpuOffload,
     ModelHook,
+    Placement,
     SequentialHook,
     add_hook_to_module,
     cpu_offload_with_hook,
@@ -309,7 +310,7 @@ def test_dispatch_pipeline_preserves_offloaded_child_hook() -> None:
     expected = model(inputs)
     simple_dispatch_model(
         model,
-        {"block": "cpu", "next_block": "cpu", "block.0": "cuda:0"},
+        Placement({"block": "cpu>cuda:0", "next_block": "cpu>cuda:0", "block.0": "cuda:0"}),
     )
     with torch.no_grad():
         torch.testing.assert_close(model(inputs).cpu(), expected)

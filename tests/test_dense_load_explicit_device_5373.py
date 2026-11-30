@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""An explicit ``device`` must place a dense load, not Transformers' ``auto`` (#5373).
+"""An explicit ``device`` must place a dense load, not an automatic policy (#5373).
 
 ``GPTQModel.load(dense, device="cpu")`` used the resolved device for dtype
-selection and then forwarded ``device_map="auto"`` to Transformers whenever the
-caller omitted ``device_map``. On a CUDA host the auto policy fills the first
-visible GPU, so the returned model lived on ``cuda:0`` although the caller asked
-for CPU. The dense path now turns an explicit device into a root mapping.
+selection and then placed the model with an automatic policy whenever the caller
+omitted a placement. On a CUDA host that filled the first visible GPU, so the
+returned model lived on ``cuda:0`` although the caller asked for CPU. The dense
+path turns an explicit device into a whole-model placement.
 """
 
 from pathlib import Path
@@ -17,7 +17,8 @@ from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel import GPTQModel
 from gptqmodel.models._const import DEVICE
-from gptqmodel.models.loader import _dense_placement_device_map
+from gptqmodel.models.loader import _dense_placement
+from gptqmodel.weight_loader import Placement
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -43,34 +44,31 @@ def _tiny_dense(directory: Path) -> Path:
     return directory
 
 
-def test_dense_placement_keeps_the_auto_policy_when_nothing_is_requested():
-    assert _dense_placement_device_map(None, None, None) == "auto"
+def test_dense_placement_is_accel_auto_when_nothing_is_requested():
+    assert _dense_placement(None, None, None) == Placement.single("accel:auto")
 
 
-def test_dense_placement_turns_an_explicit_device_into_a_root_map():
-    assert _dense_placement_device_map("cpu", None, torch.device("cpu")) == {"": "cpu"}
-    assert _dense_placement_device_map(
-        torch.device("cpu"), None, torch.device("cpu")
-    ) == {"": "cpu"}
-    assert _dense_placement_device_map(
-        "cuda:0", None, torch.device("cuda", 0)
-    ) == {"": "cuda:0"}
+def test_dense_placement_turns_an_explicit_device_into_a_whole_model_placement():
+    assert _dense_placement("cpu", None, torch.device("cpu")) == Placement.single("cpu")
+    assert _dense_placement(torch.device("cpu"), None, torch.device("cpu")) == Placement.single("cpu")
+    assert _dense_placement("cuda:0", None, torch.device("cuda", 0)) == Placement.single("cuda:0")
     # The DEVICE enum resolution drops the ordinal, so the family target is the
     # accelerator's default device.
-    assert _dense_placement_device_map(DEVICE.CPU, None, torch.device("cpu")) == {"": "cpu"}
+    assert _dense_placement(DEVICE.CPU, None, torch.device("cpu")) == Placement.single("cpu")
 
 
-def test_dense_placement_lets_an_explicit_device_map_win():
-    explicit = {"": "cuda:0"}
+def test_dense_placement_lets_an_explicit_placement_win():
+    explicit = Placement({"": "cuda:0"})
 
-    assert _dense_placement_device_map("cpu", explicit, torch.device("cpu")) is explicit
-    assert _dense_placement_device_map("cpu", "balanced", torch.device("cpu")) == "balanced"
+    assert _dense_placement("cpu", explicit, torch.device("cpu")) is explicit
+    assert _dense_placement("cpu", "accel", torch.device("cpu")) == Placement.single("accel")
+    assert _dense_placement("cpu", {"": "cuda:1"}, torch.device("cpu")) == Placement({"": "cuda:1"})
 
 
-def test_dense_placement_keeps_auto_for_a_device_pool():
+def test_dense_placement_leaves_a_device_pool_to_the_layer_split():
     pool = (torch.device("cuda", 0), torch.device("cuda", 1))
 
-    assert _dense_placement_device_map(["cuda:0", "cuda:1"], None, pool) == "auto"
+    assert _dense_placement(["cuda:0", "cuda:1"], None, pool) is None
 
 
 @pytest.mark.skipif(

@@ -71,7 +71,7 @@ def _create_turtle(
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(source_dir),
         config=SimpleNamespace(model_type="fake_lazy_turtle"),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         target_model=target_model or _FakeCheckpointModel(),
         offload_path=None if offload_path is None else str(offload_path),
     )

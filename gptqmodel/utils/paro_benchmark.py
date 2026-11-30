@@ -63,8 +63,8 @@ def _visible_cuda_device_name() -> str:
     return torch.cuda.get_device_name(torch.device("cuda:0"))
 
 
-def _single_gpu_device_map() -> dict[str, str] | str:
-    return {"": "cuda:0"} if torch.cuda.is_available() else "cpu"
+def _single_gpu_placement() -> str:
+    return "accel:0" if torch.cuda.is_available() else "cpu"
 
 
 def _load_local_calibration_parquet():
@@ -721,7 +721,7 @@ def run_paro_first_layer_case(
         quantize_config=QuantizeConfig(method=METHOD.PARO, format=FORMAT.PARO),
         trust_remote_code=False,
         dtype=normalized_dtype,
-        device_map=_single_gpu_device_map(),
+        placement=_single_gpu_placement(),
     )
     dynamic = build_prefix_layer_dynamic(probe_model, num_quant_layers=num_quant_layers)
     _cleanup_model(probe_model)
@@ -828,7 +828,7 @@ def run_paro_selected_modules_case(
         quantize_config=QuantizeConfig(method=METHOD.PARO, format=FORMAT.PARO),
         trust_remote_code=False,
         dtype=normalized_dtype,
-        device_map=_single_gpu_device_map(),
+        placement=_single_gpu_placement(),
     )
     dynamic = build_selected_modules_dynamic(probe_model, layer_idx=layer_idx, module_names=module_names)
     _cleanup_model(probe_model)

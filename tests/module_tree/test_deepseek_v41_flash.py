@@ -19,6 +19,7 @@ from gptqmodel.models.definitions.deepseek_v41_flash import DeepSeekV41FlashQMod
 from gptqmodel.models.ports.deepseek_v41_flash.attention import V41AttentionState
 from gptqmodel.models.ports.deepseek_v41_flash.modeling import DeepSeekV41FlashForCausalLM
 from gptqmodel.utils.hf import INTERNAL_CHECKPOINT_SELECTION_KWARG, CheckpointSelection
+from gptqmodel.weight_loader import Placement
 
 
 @pytest.fixture
@@ -499,7 +500,7 @@ def test_v41_cuda_load_runs_packed_projections(v41_checkpoint, monkeypatch):
         pytest.skip(marlin_runtime_error(torch.bfloat16))
 
     source = GPTQModel.load(v41_checkpoint, device="cpu").model
-    loaded = GPTQModel.load(v41_checkpoint, device_map="auto", max_memory={device.index: "1GiB"}).model
+    loaded = GPTQModel.load(v41_checkpoint, placement=Placement.budget({str(device): "1GiB"})).model
     reference = GPTQModel.load(v41_checkpoint, device=device, backend="torch").model
     assert isinstance(reference.layers[1].attn.wq_a, layers.V41PackedLinear)
     assert torch.equal(

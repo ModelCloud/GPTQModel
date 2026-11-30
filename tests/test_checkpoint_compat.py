@@ -445,7 +445,7 @@ def test_untied_lm_head_quantizes_and_reloads(tmp_path):
     assert quantization_config["dynamic"]["lm_head"]["bits"] == 8
     del model
 
-    reloaded = GPTQModel.load(str(saved_dir), device_map="auto")
+    reloaded = GPTQModel.load(str(saved_dir), placement="accel")
     assert isinstance(reloaded.model.lm_head, BaseQuantLinear)
     assert reloaded.model.lm_head.bits == 8
     input_ids = reloaded.tokenizer("the quick brown fox", return_tensors="pt").input_ids.to(

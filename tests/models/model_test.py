@@ -1240,11 +1240,11 @@ class ModelTest(unittest.TestCase):
                         model_path,
                         trust_remote_code=trust_remote_code,
                         backend=backend,
-                        device_map={"": "cuda:0"},
+                        placement="cuda:0",
                     )
                 except torch.OutOfMemoryError:
                     log.warn(
-                        "Post-quant load with device_map={'': 'cuda:0'} OOMed for backend `%s`; retrying with loader defaults.",
+                        "Post-quant load with placement='cuda:0' OOMed for backend `%s`; retrying with loader defaults.",
                         backend.name,
                     )
                     torch_empty_cache()
@@ -1751,10 +1751,10 @@ class ModelTest(unittest.TestCase):
         load_kwargs = dict(
             trust_remote_code=trust_remote_code,
             dtype=dtype,
-            device_map=(
-                {"": "cpu"}
+            placement=(
+                "cpu"
                 if self.LOAD_BACKEND == torch_fused_backend
-                else "auto"
+                else "accel"
             ),
             **args,
         )
@@ -1905,7 +1905,7 @@ class ModelTest(unittest.TestCase):
                                 path,
                                 trust_remote_code=trust_remote_code,
                                 backend=target_backend,
-                                device_map={"": "cuda:0"},
+                                placement="cuda:0",
                             )
                         else:
                             q_model = self.loadQuantModel(path, trust_remote_code=trust_remote_code, backend=target_backend)
@@ -1957,16 +1957,16 @@ class ModelTest(unittest.TestCase):
         active_backend = backend if backend is not None else self._current_load_backend()
         torch_fused_backend = self._torch_fused_backend()
 
-        default_device_map = {"": "cpu"} if active_backend == torch_fused_backend else "auto"
+        default_placement = "cpu" if active_backend == torch_fused_backend else "accel"
         explicit_device = "device" in load_kwargs
-        inserted_device_map = False
-        if "device_map" not in load_kwargs and not explicit_device:
-            load_kwargs["device_map"] = default_device_map
-            inserted_device_map = True
+        inserted_placement = False
+        if "placement" not in load_kwargs and not explicit_device:
+            load_kwargs["placement"] = default_placement
+            inserted_placement = True
 
         # Post-quant CI runs may expose multiple GPUs; pin loading to the first one to avoid spread-out auto maps.
         if (
-            (inserted_device_map or load_kwargs.get("device_map") == "auto")
+            (inserted_placement or load_kwargs.get("placement") == "accel")
             and not explicit_device
             and active_backend != torch_fused_backend
             and torch.cuda.is_available()
@@ -1980,7 +1980,7 @@ class ModelTest(unittest.TestCase):
 
             if multi_device:
                 if self.EVAL_SINGLE_GPU:
-                    load_kwargs["device_map"] = {"": "cuda:0"}
+                    load_kwargs["placement"] = "cuda:0"
 
         model = GPTQModel.load(
             model_id_or_path,

@@ -10,7 +10,7 @@ import torch.nn as nn
 
 from gptqmodel.models.writer import ModelWriter
 from gptqmodel.quantization.config import FORMAT, METHOD
-from gptqmodel.weight_loader import load_checkpoint_in_model
+from gptqmodel.weight_loader import load_into_existing
 
 
 class _DummyKernel:
@@ -262,7 +262,7 @@ def test_split_by_layer_index_loads_nested_layer_shards(tmp_path, monkeypatch):
         for tensor in reloaded.state_dict().values():
             tensor.zero_()
 
-    load_checkpoint_in_model(reloaded, checkpoint=str(save_dir / "model.safetensors.index.json"))
+    load_into_existing(reloaded, str(save_dir / "model.safetensors.index.json"))
 
     reloaded_state = reloaded.state_dict()
     for name, expected in expected_state.items():

@@ -175,7 +175,7 @@ def test_lfm2_vl_lazy_turtle_resolves_siglip2_vision_model_prefix(tmp_path):
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         module_tree=LFM2VLQModel.module_tree,
         hf_conversion_map_reversed=LFM2VLQModel.resolve_hf_conversion_map_reversed(),
         target_model=shell,

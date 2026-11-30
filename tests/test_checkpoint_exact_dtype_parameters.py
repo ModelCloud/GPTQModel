@@ -10,6 +10,7 @@ import torch.nn as nn
 from safetensors.torch import save_file
 
 import gptqmodel.utils.model as model_utils
+from gptqmodel.weight_loader import Placement
 
 
 class _Packed(nn.Module):
@@ -57,7 +58,7 @@ def test_declared_storage_parameters_keep_the_checkpoint_dtype(tmp_path):
         model,
         checkpoint=str(checkpoint),
         dtype=torch.bfloat16,
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
     )
 
     assert model.experts.codes.dtype == torch.uint8

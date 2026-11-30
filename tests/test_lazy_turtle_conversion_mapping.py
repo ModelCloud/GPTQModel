@@ -53,7 +53,7 @@ def _build_lazy_turtle(
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=config or SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         module_tree=module_tree,
         hf_conversion_map_reversed=hf_conversion_map_reversed,
         target_model=target_model,
@@ -1630,7 +1630,7 @@ def _split_shard_gate_up_turtle(tmp_path, shell):
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         hf_conversion_map_reversed=reversed_map,
         target_model=shell,
     )
@@ -2064,7 +2064,7 @@ def test_lazy_turtle_converts_non_safetensors_checkpoints_via_full_model_reload(
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None, model_type="dummy"),
-        model_init_kwargs={"device_map": {"": "cpu"}, "trust_remote_code": False},
+        model_init_kwargs={"trust_remote_code": False},
         hf_conversion_map_reversed={},
         target_model=_ConvertibleCheckpointModel(),
     )
@@ -2101,7 +2101,7 @@ def test_lazy_turtle_surfaces_transformers_full_reload_failure(tmp_path):
         LazyTurtle.maybe_create(
             model_local_path=str(model_dir),
             config=SimpleNamespace(_experts_implementation=None, model_type="dummy"),
-            model_init_kwargs={"device_map": {"": "cpu"}},
+            model_init_kwargs={},
             hf_conversion_map_reversed={},
             target_model=_FailingConvertibleCheckpointModel(),
         )
@@ -2132,7 +2132,7 @@ def test_lazy_turtle_registers_atexit_cleanup_for_temporary_checkpoint_dir(tmp_p
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None, model_type="dummy"),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         hf_conversion_map_reversed={},
         target_model=_ConvertibleCheckpointModel(),
     )

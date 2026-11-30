@@ -90,7 +90,7 @@ def _build_lazy_turtle(tmp_path: Path, tensors: dict[str, torch.Tensor]) -> Lazy
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
     return turtle

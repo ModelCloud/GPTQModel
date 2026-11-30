@@ -23,7 +23,7 @@ from safetensors.torch import save_file
 
 import gptqmodel.utils.model as model_utils
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
-from gptqmodel.weight_loader import load_checkpoint_in_model
+from gptqmodel.weight_loader import Placement, WeightLoader
 
 
 class _FP8LoadModel(torch.nn.Module):
@@ -130,29 +130,21 @@ def _checkpoint_keys(path):
 
 def _capture_generic_checkpoint(monkeypatch):
     seen = {"calls": 0}
-    real = model_utils._weight_loader_load_checkpoint
+    real = model_utils._load_with_weight_loader
 
-    def wrapper(model, *args, **kwargs):
+    def wrapper(model, checkpoint, **kwargs):
         seen["calls"] += 1
-        checkpoint = kwargs.get("checkpoint")
-        if checkpoint is None and args:
-            checkpoint = args[0]
         seen["keys"] = _checkpoint_keys(checkpoint)
-        return real(model, *args, **kwargs)
+        return real(model, checkpoint, **kwargs)
 
-    monkeypatch.setattr(model_utils, "_weight_loader_load_checkpoint", wrapper)
+    monkeypatch.setattr(model_utils, "_load_with_weight_loader", wrapper)
     return seen
 
 
-def _old_path_load(model, checkpoint, fp8_dtypes, metadata_names, device_map):
+def _old_path_load(model, checkpoint, fp8_dtypes, metadata_names, device):
     """Reproduce the pre-fix load: the generic loader widens FP8, then the loader restores it."""
 
-    load_checkpoint_in_model(
-        model,
-        checkpoint=str(checkpoint),
-        dtype=torch.bfloat16,
-        device_map=device_map,
-    )
+    WeightLoader(Placement.single(device), dtype=torch.bfloat16).load(model, str(checkpoint))
     restore = dict(fp8_dtypes)
     restore.update(dict.fromkeys(metadata_names, torch.float32))
     model_utils._restore_checkpoint_buffers(
@@ -189,7 +181,7 @@ def test_fp8_load_keeps_packed_weights_out_of_generic_loader(tmp_path, monkeypat
         model,
         checkpoint=str(checkpoint),
         dtype=torch.bfloat16,
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
         keep_in_fp32_modules=metadata_names,
         fp32_bf16_buffer_names=metadata_names,
         packed_fp8_buffer_dtypes=fp8_dtypes,
@@ -209,7 +201,7 @@ def test_fp8_load_keeps_packed_weights_out_of_generic_loader(tmp_path, monkeypat
 
     reference = _FP8LoadModel()
     _old_path_load(
-        reference, checkpoint, fp8_dtypes, metadata_names, device_map={"": "cpu"}
+        reference, checkpoint, fp8_dtypes, metadata_names, device="cpu"
     )
     _assert_bitwise(model, reference.state_dict())
 
@@ -228,7 +220,7 @@ def test_fp8_load_subset_handles_shards_and_key_conversion(tmp_path, monkeypatch
         model,
         checkpoint=str(index),
         dtype=torch.bfloat16,
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
         keep_in_fp32_modules=metadata_names,
         fp32_bf16_buffer_names=metadata_names,
         packed_fp8_buffer_dtypes=fp8_dtypes,
@@ -268,7 +260,7 @@ def test_fp8_load_peak_drops_and_skips_model_dtype_materialization(tmp_path):
     old_model = _FP8LoadModel(count=count, size=size)
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats()
-    _old_path_load(old_model, checkpoint, fp8_dtypes, metadata_names, {"": "cuda"})
+    _old_path_load(old_model, checkpoint, fp8_dtypes, metadata_names, "cuda:0")
     old_peak = torch.cuda.max_memory_allocated()
     del old_model
     gc.collect()
@@ -280,7 +272,7 @@ def test_fp8_load_peak_drops_and_skips_model_dtype_materialization(tmp_path):
         new_model,
         checkpoint=str(checkpoint),
         dtype=torch.bfloat16,
-        device_map={"": "cuda"},
+        placement=Placement.single("cuda"),
         keep_in_fp32_modules=metadata_names,
         fp32_bf16_buffer_names=metadata_names,
         packed_fp8_buffer_dtypes=fp8_dtypes,

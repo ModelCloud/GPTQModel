@@ -21,7 +21,7 @@ from gptqmodel.weight_loader import (
     cpu_offload_with_hook,
     find_tied_parameters,
     init_empty_weights,
-    load_checkpoint_in_model,
+    load_into_existing,
     load_offloaded_weight,
     offload_weight,
     remove_hook_from_submodules,
@@ -113,8 +113,12 @@ def test_placement_is_explicit():
         Placement({"layers.[0:3]": "cpu", "layers.[2:4]": "cuda:0"}).resolve("layers.2.proj.weight")
     with pytest.raises(PlacementError, match="matches no module"):
         Placement({"": "cpu", "layrs.0": "cpu"}).check(Tiny())
-    with pytest.raises(PlacementError):
-        Placement.from_device_map("auto")
+    for keyword in ("auto", "balanced", "sequential"):
+        with pytest.raises(PlacementError):
+            Placement.single(keyword)
+    with pytest.raises(PlacementError, match="bare ordinal"):
+        Placement({"": 0})
+    assert not hasattr(Placement, "from_device_map")
     with pytest.raises(PlacementError, match="empty range"):
         Placement({"layers.[3:1]": "cpu"})
 
@@ -214,13 +218,48 @@ def test_disk_offload_dispatch_runs_on_cpu(tmp_path):
     remove_hook_from_submodules(model)
 
 
-def test_compat_entry_point_device_map(tmp_path):
+def test_load_into_existing_keeps_slot_device_and_dtype(tmp_path):
     reference = Tiny()
     _save(reference, str(tmp_path))
-    model = _meta_model()
-    load_checkpoint_in_model(model, str(tmp_path), device_map={"": "cpu"}, dtype="torch.bfloat16")
+    model = Tiny().to(torch.bfloat16)
+    report = load_into_existing(model, str(tmp_path))
+    assert not report.unexpected
     assert model.embed.weight.dtype == torch.bfloat16
+    torch.testing.assert_close(model.embed.weight.float(), reference.embed.weight.bfloat16().float())
     assert model.head.weight is model.embed.weight
+
+
+def test_bind_co_locates_explicitly_split_ties():
+    model = Tiny()  # head tied to embed
+    split = Placement({"": "cpu", "head": "cpu>cpu", "layers": "cpu"})
+    bound = split.bind(model)
+    assert bound.resolve("head.weight") == bound.resolve("embed.weight")
+
+
+# ------------------------------------------------------------------- budgets
+def test_budget_policy_binds_by_packing_in_order():
+    from gptqmodel.weight_loader import Target
+
+    model = Tiny(vocab=32, dim=16, layers=4, tie=False)
+    per_layer = sum(t.numel() * t.element_size() for t in model.layers[0].state_dict().values())
+    placement = Placement.budget({"cpu": per_layer * 2 + 4096, "cuda:1": 1 << 30})  # binding never touches the device
+    assert not placement.is_bound
+    with pytest.raises(PlacementError, match="bind"):
+        placement.resolve("layers.0.proj.weight")
+    bound = placement.bind(model)
+    assert bound.is_bound
+    assert bound.resolve("layers.0.proj.weight") == Target.parse("cpu>cuda:1")  # cpu budget = offload
+    assert bound.resolve("layers.3.proj.weight").execution == torch.device("cuda:1")
+
+
+def test_budget_policy_validates_input():
+    with pytest.raises(PlacementError):
+        Placement.budget({})
+    with pytest.raises(PlacementError):
+        Placement.budget({0: "1GiB"})
+    with pytest.raises(ValueError):
+        Placement.budget({"cpu": "lots"})
+    assert "budget(" in str(Placement.budget({"cpu": "1GiB"}).rules[""])
 
 
 # -------------------------------------------------------------------- hooks
@@ -433,9 +472,12 @@ def test_accel_auto_is_unbound_until_bind():
 
 
 @pytest.mark.skipif(CUDA_COUNT < 2, reason="needs 2 CUDA devices")
-def test_accel_auto_balances_and_keeps_explicit_rules(tmp_path):
-    from gptqmodel.weight_loader import plan_auto
+def test_accel_auto_balances_and_keeps_explicit_rules(tmp_path, monkeypatch):
+    from gptqmodel.weight_loader import plan_auto, planner
 
+    # Equal free memory: the balanced split is then an even, two-device split
+    # regardless of what else shares the host's GPUs.
+    monkeypatch.setattr(planner, "accelerator_free_memory", lambda device: 1 << 34)
     model = Tiny(layers=8)
     rules = plan_auto(model, "", devices=["cuda:0", "cuda:1"])
     owners = [rules[f"layers.{i}"].execution.index for i in range(8)]
@@ -653,3 +695,47 @@ def test_safe_open_device(tmp_path):
         assert handle.get_tensor("a").device == torch.device("cuda:0")
     with wl_safe_open(str(tmp_path / "a.safetensors"), device=0) as handle:
         assert handle.get_tensor("a").device == torch.device("cuda:0")
+
+
+@pytest.mark.skipif(CUDA_COUNT < 1, reason="needs CUDA")
+def test_rules_on_a_module_list_dispatch_to_its_children(tmp_path):
+    """A ModuleList's forward never runs, so its hooks must live on the children."""
+
+    from gptqmodel.utils.model import simple_dispatch_model
+
+    torch.manual_seed(0)
+    reference = Tiny()
+    _save(reference, str(tmp_path))
+    ids = torch.randint(0, 32, (2, 5))
+    for placement in (
+        Placement({"": "cuda:0", "layers": "cpu>cuda:0"}),
+        Placement({"": "cpu", "layers": "cuda:0"}),
+    ):
+        model = _meta_model()
+        WeightLoader(placement).load(model, str(tmp_path))
+        WeightLoader(placement).dispatch(model)
+        torch.testing.assert_close(model(ids).cpu(), reference(ids))
+
+        # The quantized-load path: tensors loaded to their storage, then dispatched.
+        dispatched = _meta_model()
+        WeightLoader(placement).load(dispatched, str(tmp_path))
+        simple_dispatch_model(dispatched, placement)
+        # simple_dispatch_model has no root input hook: inputs go to the embedding device.
+        torch.testing.assert_close(dispatched(ids.to(dispatched.embed.weight.device)).cpu(), reference(ids))
+
+
+def test_accel_auto_without_a_visible_accelerator_binds_to_cpu(monkeypatch):
+    """#6165: a CPU-only host (or a CUDA wheel with no visible device) loads on CPU."""
+
+    from gptqmodel.weight_loader import device as wl_device
+    from gptqmodel.weight_loader import planner
+
+    monkeypatch.setattr(planner, "accelerator_count", lambda: 0)
+    bound = Placement({"": "accel"}).bind(Tiny())
+    assert bound.resolve("layers.0.proj.weight") == Target.parse("cpu")
+
+    monkeypatch.setattr(wl_device.torch.accelerator, "current_accelerator", lambda: torch.device("cuda"))
+    monkeypatch.setattr(wl_device.torch.accelerator, "device_count", lambda: 0)
+    assert wl_device.accelerator_type() is None
+    with pytest.raises(PlacementError, match="no accelerator"):
+        Target.parse("accel:0")  # an explicit ordinal still fails loudly

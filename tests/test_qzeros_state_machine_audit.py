@@ -385,7 +385,7 @@ def _loaded_words(model):
 
 
 def _load(directory):
-    return AutoModelForCausalLM.from_pretrained(str(directory), device_map="cpu")
+    return AutoModelForCausalLM.from_pretrained(str(directory))
 
 
 def test_a_clean_checkpoint_word_survives_the_load(tmp_path):

@@ -643,7 +643,7 @@ class ExllamaV3Linear(ForwardDtypeLockMixin, nn.Module):
         # ``pow(2, exponent)`` rather than ``ldexp``: ``torch.ldexp`` launches
         # on the *current* device and faults with an illegal memory access when
         # its inputs live on another GPU, which is the normal state for a
-        # ``device_map`` split or an explicit ``cuda:1`` placement (#5263).
+        # multi-device placement or an explicit ``cuda:1`` placement (#5263).
         # ``2**exponent`` is exact for every integer exponent here, and only
         # the rows above the FP16 bound reach this value. The exponent is
         # converted to the bound's explicit FP32/FP64 dtype so neither the

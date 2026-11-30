@@ -161,7 +161,7 @@ def test_requantize_rejects_a_bad_mode_before_replaying_a_real_checkpoint():
     from gptqmodel import GPTQModel
     from gptqmodel.utils.backend import BACKEND
 
-    model = GPTQModel.load(checkpoint, device_map={"": "cuda:0"}, backend=BACKEND.AUTO)
+    model = GPTQModel.load(checkpoint, placement="cuda:0", backend=BACKEND.AUTO)
     model.quantize = lambda **_kwargs: pytest.fail("must reject before the layer replay")
     embed_name = model.get_input_embeddings_name()
     before = type(dict(model.model.named_modules())[embed_name])

@@ -430,7 +430,7 @@ def _int8_fp32_epilogue_scale(
     # multiplied by values below one: no intermediate can overflow.
     scaled = mm_out.to(torch.float32) * (row_mant / 127.0) * (col_mant / 127.0)
     # ``ldexp`` launches on the *current* CUDA device and faults when the
-    # operands live on another one (a ``device_map`` split, or a caller that
+    # operands live on another one (a multi-device placement, or a caller that
     # left ``cuda:0`` current while this layer sits on ``cuda:1``) (#5263).
     with tensor_device_context(scaled):
         return torch.ldexp(scaled, row_exp + col_exp)

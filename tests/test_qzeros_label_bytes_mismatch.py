@@ -367,7 +367,7 @@ def _loaded_qzeros_words(path):
 
     from gptqmodel.nn_modules.qlinear import GPTQQuantLinear
 
-    model = AutoModelForCausalLM.from_pretrained(str(path), device_map={"": "cpu"})
+    model = AutoModelForCausalLM.from_pretrained(str(path))
     words = set()
     for _, module in model.named_modules():
         if isinstance(module, GPTQQuantLinear) and "qzeros" in getattr(module, "_buffers", {}):

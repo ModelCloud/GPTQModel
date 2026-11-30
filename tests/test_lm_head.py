@@ -159,7 +159,7 @@ class TestLmHeadQuant(ModelTest):
 
             model = GPTQModel.load(
                 tmp_dir,
-                device_map="auto",
+                placement="accel",
             )
 
             task_results = self.evaluate_model(model=model,

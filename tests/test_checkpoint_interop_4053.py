@@ -411,10 +411,9 @@ def _hf_bridge_load(path, device):
 
     return AutoModelForCausalLM.from_pretrained(
         str(path),
-        device_map=device,
         dtype=torch.float16,
         local_files_only=True,
-    )
+    ).to(device)
 
 
 def _tiny_llama_non_aligned_intermediate():

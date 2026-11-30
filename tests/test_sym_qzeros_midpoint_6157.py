@@ -35,6 +35,7 @@ from gptqmodel.nn_modules.qlinear import (
 )
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.utils import model as model_utils
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 GROUP = 32
@@ -142,11 +143,13 @@ def _build_checkpoint(directory, *, bits, wrong_word=None):
         json.dump(config, handle, indent=2)
     with open(os.path.join(directory, "quantize_config.json"), "w", encoding="utf-8") as handle:
         json.dump(payload, handle, indent=2)
+    # GPTQModel.load reads a tokenizer with the checkpoint.
+    write_tiny_tokenizer(directory, vocab_size=VOCAB)
     return directory
 
 
 def _load(directory):
-    return AutoModelForCausalLM.from_pretrained(str(directory), device_map="cpu")
+    return AutoModelForCausalLM.from_pretrained(str(directory))
 
 
 def _logits(model):
@@ -382,42 +385,40 @@ def test_a_float_affine_offset_buffer_is_left_alone(bits):
 
 @pytest.mark.parametrize("bits", [4, 8])
 def test_an_offloaded_symmetric_checkpoint_is_repaired_like_a_resident_one(tmp_path, bits):
-    """A disk-offloaded layer must decode the same words as a resident one.
+    """A disk-offloaded layer must decode the same words as a resident one (#6157).
 
-    The repair skips a ``meta`` buffer, so it can only cover an offloaded layer
-    if accelerate has already materialized that layer when post-init runs. Pin
-    the checkpoint to a budget far below its footprint and check the outcome is
-    identical to the resident load -- offload must not change the weights
-    (#6157).
+    The decoder layers are stored in the offload directory (``disk>cpu``) and
+    re-read for every forward. Offload must not change the weights: the
+    offloaded load must produce exactly the logits of the clean checkpoint, like
+    the resident load of the same corrupt checkpoint. (The Transformers
+    ``device_map="auto"`` + ``offload_folder`` spelling cannot run in a
+    GPT-QModel process, #6471.)
     """
 
-    clean = _load(_build_checkpoint(tmp_path / "clean", bits=bits))
+    from gptqmodel import GPTQModel
+
+    clean = GPTQModel.load(str(_build_checkpoint(tmp_path / "clean", bits=bits)), device="cpu").model
     checkpoint = _build_checkpoint(
         tmp_path / "corrupt", bits=bits, wrong_word=CORRUPT_WORDS[bits]
     )
-    resident = _load(checkpoint)
+    resident = GPTQModel.load(str(checkpoint), device="cpu").model
 
-    offload_folder = tmp_path / "offload"
-    offload_folder.mkdir()
-    offloaded = AutoModelForCausalLM.from_pretrained(
+    offload_dir = tmp_path / "offload"
+    offloaded = GPTQModel.load(
         str(checkpoint),
-        device_map="auto",
-        max_memory={"cpu": "1KiB"},
-        offload_folder=str(offload_folder),
-    )
+        placement={"": "cpu", "model.layers": "disk>cpu"},
+        offload_dir=str(offload_dir),
+    ).model
     assert "disk" in {str(place) for place in offloaded.hf_device_map.values()}, (
         "the fixture must actually be offloaded, or this test proves nothing"
     )
 
-    # Compare against the *clean* words, not only against the resident load: a
-    # build that repairs neither placement would still satisfy
+    # Compare against the *clean* checkpoint, not only against the resident
+    # load: a build that repairs neither placement would still satisfy
     # ``offloaded == resident`` while decoding both with the wrong zero point.
-    clean_words = _qzeros_words(clean)
-    resident_words = _qzeros_words(resident)
-    offloaded_words = _qzeros_words(offloaded)
-    assert clean_words, "fixture must quantize at least one projection"
-    assert resident_words == clean_words
-    assert offloaded_words == clean_words
+    assert _qzeros_words(clean), "fixture must quantize at least one projection"
+    assert _qzeros_words(resident) == _qzeros_words(clean)
+    torch.testing.assert_close(_logits(resident), _logits(clean), rtol=0, atol=0)
     torch.testing.assert_close(_logits(offloaded), _logits(clean), rtol=0, atol=0)
 
 

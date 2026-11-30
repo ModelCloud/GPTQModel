@@ -340,7 +340,7 @@ def _build_lazy_turtle_from_checkpoint_tensors(
     source = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert source is not None
     return source
@@ -715,7 +715,7 @@ def test_lazy_turtle_materializes_recursive_submodule(tmp_path):
     source = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
 
     assert source is not None
@@ -762,7 +762,7 @@ def test_lazy_turtle_materializes_submodule_when_shell_has_extra_root_prefix(tmp
     source = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
 
     assert source is not None
@@ -826,7 +826,7 @@ def test_lazy_turtle_hf_conversion_map_reversed_resolves_nested_language_model_p
     source = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         hf_conversion_map_reversed=(
             SimpleNamespace(source_patterns=["model.language_model"], target_patterns=["model"]),
             SimpleNamespace(source_patterns=["language_model"], target_patterns=["model"]),
@@ -1151,7 +1151,7 @@ def test_lazy_turtle_materializes_split_gate_up_from_fused_checkpoint_tensor(tmp
     source = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert source is not None
 
@@ -1206,7 +1206,7 @@ def test_lazy_turtle_materializes_split_gate_up_when_aliases_resolve_to_fused_ch
     source = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         hf_conversion_map_reversed=(
             SimpleNamespace(source_patterns=["block.gate_proj.weight"], target_patterns=["block.gate_up_proj.weight"]),
             SimpleNamespace(source_patterns=["block.up_proj.weight"], target_patterns=["block.gate_up_proj.weight"]),
@@ -1311,7 +1311,7 @@ def test_lazy_turtle_materializes_split_experts_from_fused_checkpoint_tensors(tm
     source = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert source is not None
 
@@ -1418,7 +1418,7 @@ def test_lazy_turtle_materializes_rectangular_qwen_style_experts_from_fused_chec
     source = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert source is not None
 
@@ -1490,7 +1490,7 @@ def test_lazy_turtle_materializes_leaf_qwen_style_expert_gate_proj_from_fused_ch
     source = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert source is not None
 
@@ -1600,7 +1600,7 @@ def test_lazy_turtle_materializes_rectangular_transposed_experts_from_fused_chec
     source = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert source is not None
 
@@ -1678,7 +1678,7 @@ def test_lazy_turtle_materializes_leaf_transposed_expert_gate_proj_from_fused_ch
     source = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert source is not None
 
@@ -1825,7 +1825,7 @@ def test_alias_all_from_lazy_turtle_restores_direct_meta_tensors(tmp_path):
     source = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
 
     assert source is not None

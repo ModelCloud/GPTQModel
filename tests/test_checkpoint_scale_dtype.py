@@ -34,9 +34,7 @@ def test_gptq_scales_are_restored_from_the_checkpoint(monkeypatch, tmp_path):
     model = _Model()
     captured = {}
 
-    monkeypatch.setattr(
-        model_utils, "_weight_loader_load_checkpoint", lambda *args, **kwargs: None
-    )
+    monkeypatch.setattr(model_utils, "_load_with_weight_loader", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         model_utils, "_tie_weights_after_checkpoint_load", lambda *args, **kwargs: None
     )

@@ -154,14 +154,14 @@ class TestTransformers(ModelTest):
                 f"{HF_ADAPTER_WEIGHT_KEY_PREFIX}model.layers.5.self_attn.v_proj.lora_B.weight"
             ]
 
-            model = AutoModelForCausalLM.from_pretrained(path, device_map="cuda")
+            model = AutoModelForCausalLM.from_pretrained(path).to("cuda")
             log.info("PEFT: converting model to lora model")
             model.load_adapter(adapter.path)
 
             self.assert_adapter_load(model, origin_lora_a_weight, origin_lora_b_weight)
             del model
 
-            model = AutoModelForCausalLM.from_pretrained(adapter.path, device_map="cuda")
+            model = AutoModelForCausalLM.from_pretrained(adapter.path).to("cuda")
             log.info("PEFT: load model by adapter.path")
 
             self.assert_adapter_load(model, origin_lora_a_weight, origin_lora_b_weight)
@@ -177,7 +177,7 @@ class TestTransformers(ModelTest):
 
             del origin_lora_a_weight, origin_lora_b_weight, adapter_weights
         else:
-            model = AutoModelForCausalLM.from_pretrained(path, device_map="cuda")
+            model = AutoModelForCausalLM.from_pretrained(path).to("cuda")
             print("model", model)
 
         tokenizer = AutoTokenizer.from_pretrained(path)

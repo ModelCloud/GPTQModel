@@ -12,6 +12,7 @@ from safetensors.torch import save_file
 
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
 from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.weight_loader import Placement
 
 
 class _Model(torch.nn.Module):
@@ -130,7 +131,7 @@ def test_fp8_reload_retains_packed_bytes_and_oracle(tmp_path, monkeypatch, dtype
         model,
         checkpoint=str(checkpoint),
         dtype=dtype,
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
         keep_in_fp32_modules=["proj.weight_scale_inv", "proj.bias"],
         fp32_bf16_buffer_names=["proj.weight_scale_inv", "proj.bias"],
         packed_fp8_buffer_dtypes={"proj.weight": getattr(torch, fmt)},
@@ -149,7 +150,7 @@ def test_fp8_reload_restores_key_converted_packed_weight(tmp_path):
         model,
         checkpoint=str(checkpoint),
         dtype=torch.bfloat16,
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
         keep_in_fp32_modules=["proj.weight_scale_inv", "proj.bias"],
         fp32_bf16_buffer_names=["proj.weight_scale_inv", "proj.bias"],
         packed_fp8_buffer_dtypes={"proj.weight": torch.float8_e5m2},
@@ -173,7 +174,7 @@ def test_fp8_reload_rejects_expanded_source_weight(tmp_path):
             _Model(),
             checkpoint=str(checkpoint),
             dtype=torch.float16,
-            device_map={"": "cpu"},
+            placement=Placement.single("cpu"),
             keep_in_fp32_modules=["proj.weight_scale_inv", "proj.bias"],
             packed_fp8_buffer_dtypes={"proj.weight": torch.float8_e5m2},
         )
@@ -194,7 +195,7 @@ def test_fp8_reload_keeps_fp32_bias_for_cancellation(tmp_path, dtype):
         model,
         checkpoint=str(checkpoint),
         dtype=dtype,
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
         keep_in_fp32_modules=["proj.weight_scale_inv", "proj.bias"],
         fp32_bf16_buffer_names=["proj.weight_scale_inv", "proj.bias"],
         packed_fp8_buffer_dtypes={"proj.weight": torch.float8_e5m2},

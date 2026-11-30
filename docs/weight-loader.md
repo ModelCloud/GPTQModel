@@ -5,6 +5,22 @@ execution hooks and offload are handled by `gptqmodel.weight_loader`, which
 depends only on `torch` and `safetensors`. The guiding rule is that placement is
 **explicit**: every tensor resolves to exactly one rule, or the load fails.
 
+## Breaking changes
+
+- **`device_map` and `max_memory` are removed from GPT-QModel APIs.**
+  `GPTQModel.load` / `from_pretrained` / `from_quantized` raise `TypeError` for
+  `device_map=`, `max_memory=`, `offload_folder=`, `offload_state_dict=` and
+  `offload_buffers=`. Use `placement=` (a `Placement`, a target string such as
+  `"accel"` / `"accel:0"` / `"cpu>accel:0"`, a rules dict, or
+  `Placement.budget({...})`) and `offload_dir=` for `disk>` targets.
+- **In a GPT-QModel process, Transformers behaves as if Accelerate is not
+  installed.** `import gptqmodel` installs `gptqmodel._accelerate_isolation`, so
+  Transformers' own `from_pretrained(..., device_map=..., max_memory=...,
+  offload_folder=...)` raises Transformers' "requires `accelerate`" error, even
+  when Accelerate is installed. Loading a GPT-QModel checkpoint through plain
+  Transformers with a device map is no longer supported: load it with
+  `GPTQModel.load(..., placement=...)`.
+
 ## Placement
 
 A `Placement` is a set of rules mapping a module path to a target:
@@ -54,9 +70,15 @@ concrete execution device), and `accel:N` beyond the visible device count.
 - A tensor that matches no rule is an error; add a rule or a `""` root rule.
 - `Placement.check(model)` also fails when a rule matches no module or tensor,
   so typos fail loudly.
-- An `accel:auto` placement is unbound until `Placement.bind(model)` resolves
-  it. `WeightLoader` binds once per load, so loading and dispatch agree on the
-  devices.
+- `accel:auto` and budget placements are unbound until `Placement.bind(model)`
+  resolves them. `WeightLoader` binds once per load, so loading and dispatch
+  agree on the devices. Binding also keeps every tied-weight group on one
+  target, even when explicit rules split it: the group follows its first
+  member that runs resident on an accelerator, else its first registered
+  member (#4866).
+- `cpu` / `cpu:0` and `mps` / `mps:0` name the same device and compare equal.
+- Bare integer ordinals and Accelerate's keywords (`auto`, `balanced`,
+  `balanced_low_0`, `sequential`) are rejected.
 
 ### Builders
 
@@ -65,10 +87,9 @@ concrete execution device), and `accel:N` beyond the visible device count.
   `stack.[0:count]` into contiguous, near-equal runs (layer `i` goes to
   `devices[i * len(devices) // count]`). Everything else goes to `rest`
   (default: the first device), and `overrides` adds more rules.
-- `Placement.from_device_map(dict, offload_execution=..., cpu_offload=...)`
-  converts an explicit legacy dict. Integer values become ordinals,
-  `"disk"` becomes `disk><offload_execution>`, and with `cpu_offload=True`
-  `"cpu"` becomes `cpu><offload_execution>`. Keyword strings are rejected.
+- `Placement.budget({"accel:0": "20GiB", "accel:1": "20GiB", "cpu": "64GiB"})`
+  is a lazily bound policy (whole model): it binds to `plan_budget` below. A
+  `"cpu"` budget is CPU offload executing on the first accelerator budget.
 
 ## Placement policies
 
@@ -83,25 +104,39 @@ embedding.
 | --- | --- |
 | `plan_layers(model, devices)` | Blocks are split into contiguous, near-equal runs over `devices`. Units before the first block go to the first device, units after the last block go to the last device. No memory is read. |
 | `plan_budget(model, budgets)` | Units are packed in module order onto `{device: bytes or "10GiB"}` in the given order. A unit is never split and a budget is never exceeded. A `"cpu"` budget becomes `cpu><first accelerator>` and `"disk"` becomes `disk><first accelerator>`. Raises if the model does not fit. No memory is read. |
-| `accel:auto` (`plan_auto`) | **Balanced, then best fit** over every visible accelerator. Units get contiguous runs sized in proportion to each device's free memory (times a 0.9 headroom), which is an even split on identical devices. If a run does not fit its device, the units are re-packed first-fit in device order. Raises instead of spilling to CPU or disk. Rules more specific than the auto rule keep their explicit targets. |
+| `accel:auto` (`plan_auto`) | **Balanced, then best fit** over every visible accelerator. Units get contiguous runs sized in proportion to each device's free memory (times a 0.9 headroom), which is an even split on identical devices. If a run does not fit its device, the units are re-packed first-fit in device order. Raises instead of spilling to CPU or disk. Rules more specific than the auto rule keep their explicit targets. With no visible accelerator the policy binds to CPU (#6165). |
 
-## How `device_map` maps onto placements
+## Public API: `placement=`
 
-`GPTQModel.load` never passes `device_map` to transformers (transformers needs
-Accelerate for any non-`None` map). The model loads on CPU and
-`WeightLoader.place()` applies the placement:
+GPT-QModel does not consume Accelerate's placement vocabulary. `GPTQModel.load`,
+`GPTQModel.from_pretrained` and `GPTQModel.from_quantized` take `placement=`
+and `device=`:
 
-| `device_map` request | Placement |
+| Argument | Meaning |
 | --- | --- |
-| a `Placement` | used as is |
-| one device: `"cuda:1"`, `"accel:0"`, `torch.device`, `int` (read as `accel:N`) | the whole model there |
-| an explicit dict | its rules; in a map that also names an accelerator, `"cpu"` entries become CPU offload and `"disk"` entries disk offload, executing on the first named accelerator |
-| `"accel"`, `"accel:auto"`, `"auto"`, `"balanced"`, `"balanced_low_0"`, `"sequential"` | `accel:auto`; with a device pool (`device=("cuda:0", "cuda:1")`) `plan_layers` over the pool; with `max_memory`, `plan_budget` |
+| `placement=Placement(...)` | used as is (bound to the model when it is a policy) |
+| `placement="accel"` / `"accel:auto"` | `accel:auto` |
+| `placement="accel:1"`, `"cuda:1"`, `"cpu"`, `"cpu>accel:0"`, `torch.device` | the whole model on that target |
+| `placement={"": "accel:0", "model.layers.[16:]": "accel:1"}` | those rules (the Placement language) |
+| `placement=Placement.budget({...})` | budget packing (quantized loads use GPT-QModel's deterministic layer-wise builder under the budget) |
+| `device="accel:1"` / `"cuda:1"` / `("accel:0", "accel:1")` | one device (whole model) or a device pool (layer-wise split) |
+| `offload_dir=...` | directory for `disk>` targets of an explicit placement |
 
-A dense load with no `device` and no `device_map` uses the `"auto"` request
-(that is, `accel:auto`). Quantized loads (`from_quantized`) build GPT-QModel's
-own layer-wise map and execute it through the same `weight_loader` loader and
-hooks.
+Passing `device_map=`, `max_memory=`, `offload_folder=`, `offload_state_dict=`
+or `offload_buffers=` raises `TypeError` naming the replacement: there is no
+translation of Accelerate maps.
+
+A dense load never hands a placement to Transformers (Transformers needs
+Accelerate for any `device_map`). It loads on CPU and `WeightLoader.place()`
+applies the placement. With no `device` and no `placement` a dense load binds
+`accel:auto`; a device pool is split with `plan_layers`. Quantized loads
+(`from_quantized`) build GPT-QModel's own layer-wise assignment (or bind the
+explicit placement to the meta model) and execute it through the same loader
+and hooks.
+
+The only place a `device_map` is still read is the HF bridge
+(`hf_select_quant_linear*`), which Transformers and Optimum call with their own
+map when a user loads a GPT-QModel checkpoint through plain Transformers.
 
 ## WeightLoader
 
@@ -136,8 +171,8 @@ loader.dispatch(model)
   single hook, and offloaded subtrees get per-module offload hooks. The root
   hook returns outputs on the input device. `model.hf_device_map` publishes
   storage tiers (`"cpu"`, `"disk"` or the device), the form transformers reads.
-- `load_checkpoint_in_model(model, checkpoint, device_map, ...)` is the
-  device-map flavoured entry point used by GPT-QModel's checkpoint loaders.
+- `load_into_existing(model, checkpoint)` copies each tensor onto the device
+  and dtype its model slot already has (no placement to apply).
 
 ### Hooks and offload store
 

@@ -894,22 +894,25 @@ def test_native_ttnn_chip_ordinal_is_not_checkpoint_placement(device, device_map
     """
 
     from gptqmodel.models.loader import _resolve_native_ttnn_placement
+    from gptqmodel.weight_loader import Placement
 
-    requested, explicit, resolved = _resolve_native_ttnn_placement(device, device_map, None)
+    requested, explicit, resolved = _resolve_native_ttnn_placement(device, device_map)
     assert requested is None
-    assert explicit == {"": "cpu"}
+    assert explicit == Placement.single("cpu")
     assert resolved == ordinal
 
 
 def test_native_ttnn_placement_without_a_named_chip_is_unchanged():
     from gptqmodel.models.loader import _resolve_native_ttnn_placement
+    from gptqmodel.weight_loader import Placement
 
-    assert _resolve_native_ttnn_placement(None, None, None) == (None, None, None)
+    assert _resolve_native_ttnn_placement(None, None) == (None, None, None)
     # A bare family names no chip, so the kernel keeps its default chip 0.
-    assert _resolve_native_ttnn_placement("xla", None, None) == (None, None, None)
-    assert _resolve_native_ttnn_placement(DEVICE.XLA, None, None) == (None, None, None)
+    assert _resolve_native_ttnn_placement("xla", None) == (None, None, None)
+    assert _resolve_native_ttnn_placement(DEVICE.XLA, None) == (None, None, None)
     # A budget is a layer-wise request and names no single chip.
-    assert _resolve_native_ttnn_placement("xla:1", None, {"xla": "8GiB"}) == (None, None, None)
+    budget = Placement.budget({"xla:0": "8GiB"})
+    assert _resolve_native_ttnn_placement("xla:1", budget) == (budget, None, None)
 
 
 @pytest.mark.parametrize(
@@ -931,7 +934,7 @@ def test_native_ttnn_rejects_a_multi_chip_placement(device, device_map):
     from gptqmodel.models.loader import _resolve_native_ttnn_placement
 
     with pytest.raises(ValueError, match="one chip per process"):
-        _resolve_native_ttnn_placement(device, device_map, None)
+        _resolve_native_ttnn_placement(device, device_map)
 
 
 def test_native_ttnn_ordinal_is_applied_to_every_native_kernel():

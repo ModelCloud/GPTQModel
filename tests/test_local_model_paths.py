@@ -28,8 +28,8 @@ def _record_dense_placement(monkeypatch):
 
     placements = []
 
-    def record(model, placement_kwargs, *, devices=None):
-        placements.append({"placement_kwargs": dict(placement_kwargs), "devices": devices})
+    def record(model, placement, *, devices=None, offload_dir=None):
+        placements.append({"placement": placement, "devices": devices})
         return model
 
     monkeypatch.setattr(loader, "_place_hf_loaded_model", record)
@@ -502,7 +502,7 @@ def test_gptqmodel_from_pretrained_routes_quantized_source_with_auto_decoder_to_
     assert captured["kwargs"]["trust_remote_code"] is False
     assert captured["kwargs"]["backend"] == BACKEND.AUTO
     assert captured["kwargs"]["device"] is None
-    assert captured["kwargs"]["device_map"] is None
+    assert captured["kwargs"]["placement"] is None
 
 
 def test_from_pretrained_redirect_preserves_explicit_load_options(monkeypatch):
@@ -531,7 +531,7 @@ def test_from_pretrained_redirect_preserves_explicit_load_options(monkeypatch):
         quantize_config=None,
         backend=BACKEND.TORCH,
         device="cpu",
-        device_map={"": "cpu"},
+        placement="cpu",
         dtype=torch.float32,
         fuse=True,
         revision="abc123",
@@ -543,7 +543,7 @@ def test_from_pretrained_redirect_preserves_explicit_load_options(monkeypatch):
     kwargs = captured["kwargs"]
     assert kwargs["backend"] == BACKEND.TORCH
     assert kwargs["device"] == "cpu"
-    assert kwargs["device_map"] == {"": "cpu"}
+    assert kwargs["placement"] == "cpu"
     assert kwargs["dtype"] == torch.float32
     assert kwargs["fuse"] is True
     assert kwargs["revision"] == "abc123"
@@ -933,7 +933,10 @@ def test_model_loader_from_pretrained_forwards_dtype_kwarg(monkeypatch):
     assert "torch_dtype" not in load_calls[0]
     # Placement is GPT-QModel's job: transformers never receives a device_map.
     assert "device_map" not in load_calls[0]
-    assert placements == [{"placement_kwargs": {"device_map": "auto"}, "devices": None}]
+    from gptqmodel.weight_loader import Placement
+
+    # No device and no placement: the dense load binds ``accel:auto``.
+    assert placements == [{"placement": Placement.single("accel:auto"), "devices": None}]
 
 
 def test_model_loader_from_pretrained_normalizes_direct_gguf_path(monkeypatch):

@@ -38,8 +38,9 @@ Targets
     fit* (if a device cannot hold its run, units are re-packed first-fit in
     device order). It raises when the subtree does not fit at all; it never
     spills to CPU or disk on its own. Rules more specific than the auto rule
-    keep their explicit targets. An auto placement is bound to a concrete one
-    with :meth:`Placement.bind` (``WeightLoader`` does that itself).
+    keep their explicit targets. On a host without a visible accelerator the
+    policy binds the subtree to CPU. An auto placement is bound to a concrete
+    one with :meth:`Placement.bind` (``WeightLoader`` does that itself).
 
 Resolution
     A tensor uses the most specific matching rule (most path segments). Two
@@ -68,6 +69,7 @@ __all__ = ["Placement", "PlacementError", "Target"]
 DISK = "disk"
 _RANGE = re.compile(r"^\[(\d*):(\d*)\]$")
 AUTO = "auto"
+BUDGET = "budget"
 _DEVICE_MAP_KEYWORDS = frozenset({"auto", "balanced", "balanced_low_0", "sequential"})
 
 TargetLike = Union[str, torch.device, "Target"]
@@ -77,9 +79,20 @@ class PlacementError(ValueError):
     """An invalid or ambiguous placement."""
 
 
+# Families with one device per process: ``cpu`` / ``cpu:0`` and ``mps`` /
+# ``mps:0`` name the same device and must compare equal (#5713).
+_SINGLE_DEVICE_TYPES = frozenset({"cpu", "mps"})
+
+
+def _canonical(device: torch.device) -> torch.device:
+    if device.type in _SINGLE_DEVICE_TYPES and device.index == 0:
+        return torch.device(device.type)
+    return device
+
+
 def _device(value: Union[str, torch.device], *, where: str) -> torch.device:
     if isinstance(value, torch.device):
-        return value
+        return _canonical(value)
     if isinstance(value, bool) or isinstance(value, int):
         raise PlacementError(
             f"{where}: bare ordinal {value!r} is ambiguous; write the device out, e.g. 'cuda:{value}'."
@@ -104,7 +117,7 @@ def _device(value: Union[str, torch.device], *, where: str) -> torch.device:
         except ValueError as exc:
             raise PlacementError(f"{where}: {exc}") from None
     try:
-        return torch.device(text)
+        return _canonical(torch.device(text))
     except (RuntimeError, ValueError) as exc:
         raise PlacementError(f"{where}: invalid device {value!r}: {exc}") from None
 
@@ -113,18 +126,22 @@ def _device(value: Union[str, torch.device], *, where: str) -> torch.device:
 class Target:
     """Where a tensor is stored and where its module executes.
 
-    ``Target.AUTO`` (``"accel"`` / ``"accel:auto"``) is unresolved until the
-    placement is bound to a model.
+    Policy targets -- ``accel:auto`` (``"accel"`` / ``"accel:auto"``) and
+    budgets (:meth:`Placement.budget`) -- are unresolved until the placement
+    is bound to a model.
     """
 
-    storage: Union[torch.device, str]  # torch.device, "disk", or "auto"
+    storage: Union[torch.device, str]  # torch.device, "disk", "auto" or "budget"
     execution: Optional[torch.device]
+    # (device label, bytes) pairs for a budget policy, in packing order.
+    budgets: Tuple[Tuple[str, int], ...] = ()
 
     @classmethod
     def parse(cls, value: TargetLike, *, where: str = "placement") -> "Target":
         if isinstance(value, Target):
             return value
         if isinstance(value, torch.device):
+            value = _canonical(value)
             return cls(value, value)
         if isinstance(value, str) and value.strip() in (ACCEL, f"{ACCEL}:{AUTO}"):
             return AUTO_TARGET
@@ -147,8 +164,18 @@ class Target:
         return self.storage == AUTO
 
     @property
+    def is_budget(self) -> bool:
+        return self.storage == BUDGET
+
+    @property
+    def is_policy(self) -> bool:
+        """Resolved only by :meth:`Placement.bind` (``accel:auto`` or a budget)."""
+
+        return self.storage in (AUTO, BUDGET)
+
+    @property
     def offloaded(self) -> bool:
-        if self.is_auto:
+        if self.is_policy:
             return False
         return self.storage == DISK or self.storage != self.execution
 
@@ -159,6 +186,8 @@ class Target:
     def __str__(self) -> str:
         if self.is_auto:
             return f"{ACCEL}:{AUTO}"
+        if self.is_budget:
+            return "budget(" + ", ".join(f"{device}={size}" for device, size in self.budgets) + ")"
         if not self.offloaded:
             return str(self.execution)
         return f"{self.storage}>{self.execution}"
@@ -273,39 +302,29 @@ class Placement:
         return cls(rules)
 
     @classmethod
-    def from_device_map(
-        cls,
-        device_map: Mapping[str, Union[int, str, torch.device]],
-        *,
-        offload_execution: Optional[Union[str, torch.device]] = None,
-        cpu_offload: bool = False,
-    ) -> "Placement":
-        """Convert an explicit legacy ``device_map`` dict.
+    def budget(cls, budgets: Mapping[str, Union[int, str]]) -> "Placement":
+        """Pack the model into explicit per-device byte budgets, in the given order.
 
-        Integer values are ordinals of ``offload_execution``'s family when
-        given, else of CUDA. ``"disk"`` entries become ``disk><offload_execution>``
-        and, with ``cpu_offload=True``, ``"cpu"`` entries become
-        ``cpu><offload_execution>``. Keyword maps (``"auto"``...) are rejected.
+        ``Placement.budget({"accel:0": "20GiB", "accel:1": "20GiB", "cpu": "64GiB"})``
+        binds (:meth:`bind`) to :func:`.planner.plan_budget`: units are packed
+        in module order, never split, never over a budget; a ``"cpu"`` budget
+        means CPU offload executing on the first accelerator and ``"disk"``
+        disk offload. A model that does not fit raises.
         """
 
-        if isinstance(device_map, str):
-            raise PlacementError(
-                f"device_map={device_map!r} is a placement policy, not a placement. "
-                "Pass an explicit Placement / dict of module path -> device."
-            )
-        family = torch.device(offload_execution).type if offload_execution is not None else "cuda"
-        rules: Dict[str, TargetLike] = {}
-        for key, value in device_map.items():
-            if isinstance(value, int) and not isinstance(value, bool):
-                value = torch.device(family, value)
-            if isinstance(value, str) and value == DISK:
-                if offload_execution is None:
-                    raise PlacementError(f"device_map[{key!r}] = 'disk' needs an `offload_execution` device.")
-                value = f"disk>{torch.device(offload_execution)}"
-            elif cpu_offload and offload_execution is not None and str(value) == "cpu":
-                value = f"cpu>{torch.device(offload_execution)}"
-            rules[key] = value
-        return cls(rules)
+        from .device import convert_file_size_to_int
+
+        if not isinstance(budgets, Mapping) or not budgets:
+            raise PlacementError("Placement.budget needs a non-empty mapping of device -> size.")
+        pairs = []
+        for key, size in budgets.items():
+            if not isinstance(key, str):
+                raise PlacementError(f"Placement.budget keys are device strings ('accel:0', 'cpu', 'disk'), got {key!r}.")
+            label = key.strip()
+            if label not in ("cpu", DISK):
+                _device(label, where=f"budget[{key!r}]")
+            pairs.append((label, convert_file_size_to_int(size)))
+        return cls({"": Target(BUDGET, None, tuple(pairs))})
 
     # --------------------------------------------------------------- resolving
     @property
@@ -334,37 +353,50 @@ class Placement:
         rule = self._match(name)
         if rule is None:
             raise PlacementError(f"No placement rule covers `{name}` (add a rule or a '' root rule).")
-        if rule.target.is_auto:
+        if rule.target.is_policy:
             raise PlacementError(
-                f"`{name}` uses {ACCEL}:{AUTO} (rule {rule.key!r}); bind the placement to a model first."
+                f"`{name}` uses the {rule.target} policy (rule {rule.key!r}); bind the placement to a model first."
             )
         return rule.target
 
     @property
     def is_bound(self) -> bool:
-        """``False`` while any rule is ``accel:auto``."""
+        """``False`` while any rule is a policy (``accel:auto`` or a budget)."""
 
-        return not any(rule.target.is_auto for rule in self._rules)
+        return not any(rule.target.is_policy for rule in self._rules)
 
     def bind(self, model: nn.Module, *, dtype: Optional[torch.dtype] = None) -> "Placement":
-        """Resolve every ``accel:auto`` rule against ``model``; returns a concrete placement.
+        """Resolve every policy rule against ``model``; returns a concrete placement.
 
         ``dtype`` is the floating dtype the tensors will have after loading
-        (sizes of a meta-built model are measured at that width).
+        (sizes of a meta-built model are measured at that width). A tied-weight
+        group can only hold one tensor, so every member follows the group's
+        first registered member (the input embedding of a tied head) -- also
+        for explicit rules that split it (#4866). Returns ``self`` when nothing
+        had to change.
         """
 
+        from .planner import _co_locate_ties, plan_auto, plan_budget
+
         if self.is_bound:
-            return self
-        from .planner import plan_auto
+            ordered = OrderedDict((rule.key, rule.target) for rule in self._rules)
+            _co_locate_ties(model, ordered)
+            if ordered == OrderedDict((rule.key, rule.target) for rule in self._rules):
+                return self
+            return Placement(ordered)
 
         rules: Dict[str, TargetLike] = {rule.key: rule.target for rule in self._rules}
         for rule in self._rules:
+            if rule.target.is_budget:
+                if rule.key != "":
+                    raise PlacementError(f"A budget policy applies to the whole model ('' rule), not {rule.key!r}.")
+                rules.update(plan_budget(model, dict(rule.target.budgets)).rules)
+                continue
             if not rule.target.is_auto:
                 continue
             owned = lambda name, _rule=rule: self._match(name) is _rule  # noqa: E731
             for key, target in plan_auto(model, rule.key, owned, dtype=dtype).items():
                 rules[key] = target
-        from .planner import _co_locate_ties
 
         ordered = OrderedDict(rules)
         _co_locate_ties(model, ordered)
@@ -405,8 +437,29 @@ class Placement:
                     entries[name] = self.resolve(name)
         return entries
 
-    def device_map(self, model: nn.Module) -> Dict[str, Union[str, torch.device]]:
-        """Legacy storage map (``"disk"`` / ``torch.device``) for ``model``."""
+    def concrete_rules(self, model: nn.Module) -> Dict[str, Target]:
+        """Rules with every ``[a:b]`` range expanded to the matching module names.
+
+        Plain keys (module or tensor paths) are kept verbatim; resolution is
+        unchanged because an expanded key has the range rule's depth.
+        """
+
+        if not self.is_bound:
+            raise PlacementError("Bind the placement to the model before expanding it.")
+        names = [name for name, _ in model.named_modules()]
+        expanded: Dict[str, Target] = {}
+        for rule in self._rules:
+            if not any(isinstance(segment, tuple) for segment in rule.segments):
+                expanded[rule.key] = rule.target
+                continue
+            for name in names:
+                parts = _split(name)
+                if len(parts) == rule.depth and rule.matches(parts):
+                    expanded[name] = rule.target
+        return expanded
+
+    def storage_map(self, model: nn.Module) -> Dict[str, Union[str, torch.device]]:
+        """``module -> storage`` (``torch.device`` or ``"disk"``), as published in ``hf_device_map``."""
 
         return {name: target.storage for name, target in self.module_targets(model).items()}
 
@@ -415,7 +468,7 @@ class Placement:
 
         seen: List[torch.device] = []
         for rule in self._rules:
-            if rule.target.is_auto:
+            if rule.target.is_policy:
                 continue
             if rule.target.execution not in seen:
                 seen.append(rule.target.execution)
