@@ -84,6 +84,10 @@ def _normalize_method(quant_method: Optional[Union[str, METHOD]]) -> METHOD:
     # read and write its artifacts with the GPTQ layout.
     if method == METHOD.ADMMQ:
         return METHOD.GPTQ
+    # OSTQuant fuses its transforms before the GPTQ solve and exports the same
+    # packed layout.
+    if method == METHOD.OSTQUANT:
+        return METHOD.GPTQ
     return method
 
 

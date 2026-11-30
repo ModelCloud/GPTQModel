@@ -474,6 +474,7 @@ from .quantization import (
     MSEConfig,
     NormConfig,
     NormType,
+    OstQuantConfig,
     QQQConfig,
     QuantizeConfig,
     QuantizeEmbed,

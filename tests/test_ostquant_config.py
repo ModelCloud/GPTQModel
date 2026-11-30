@@ -1,0 +1,177 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""OSTQuant configuration surface, factory resolution and model support gate."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from gptqmodel._quant_methods import EXPORTED_QUANT_METHOD_NAMES
+from gptqmodel.models.base import (
+    OST_SUPPORTED_MODEL_TYPES,
+    ost_supported,
+    validate_ost_model_support,
+)
+from gptqmodel.models.definitions.gemma2 import Gemma2QModel
+from gptqmodel.models.definitions.llama import LlamaQModel
+from gptqmodel.models.definitions.qwen2 import Qwen2QModel
+from gptqmodel.models.quantization_run_plan import ProcessorStep, QuantizationRunPlan
+from gptqmodel.quantization.config import (
+    FORMAT,
+    METHOD,
+    METHOD_SUPPORTED_BITS,
+    QUANT_METHOD_FORMAT_MAPPING,
+    GPTAQConfig,
+    GSQConfig,
+    GSQTrainingConfig,
+    OstQuantConfig,
+    QuantizeConfig,
+    SmootherConfig,
+)
+from gptqmodel.utils.packing import _normalize_method
+
+
+def _fake_definition(cls, model_type):
+    instance = object.__new__(cls)
+    instance.model = SimpleNamespace(config=SimpleNamespace(model_type=model_type))
+    return instance
+
+
+def test_ostquant_method_metadata_and_export():
+    assert METHOD.OSTQUANT.value == "ostquant"
+    assert METHOD_SUPPORTED_BITS[METHOD.OSTQUANT] == (3, 4, 5, 6, 7, 8)
+    assert QUANT_METHOD_FORMAT_MAPPING[METHOD.OSTQUANT] == {
+        FORMAT.GPTQ,
+        FORMAT.GPTQ_V2,
+        FORMAT.GPTQ_P,
+        FORMAT.MARLIN,
+        FORMAT.BITBLAS,
+    }
+    assert EXPORTED_QUANT_METHOD_NAMES["ostquant"] == "gptq"
+    assert _normalize_method("ostquant") == METHOD.GPTQ
+
+
+def test_ostquant_config_defaults():
+    config = OstQuantConfig()
+    assert config.method == METHOD.OSTQUANT
+    assert config.format == FORMAT.GPTQ
+    assert config.export_quant_method() == METHOD.GPTQ
+    assert config.bits == 4
+    assert config.group_size == 128
+    assert config.sym is True
+    assert config.ost_steps == 150
+    assert config.ost_kl_top == 1000
+    assert config.ost_seed == 42
+    assert config.ost_womi is True
+    assert config.ost_neutrality_tol == pytest.approx(5e-2)
+    # Disk offload defaults to True on the base config; OSTQuant disables it.
+    assert config.offload_to_disk is False
+
+
+def test_ostquant_factory_and_serialization_roundtrip():
+    factory = QuantizeConfig(method="ostquant", bits=4, group_size=64, ost_steps=7, ost_seed=11)
+    assert isinstance(factory, OstQuantConfig)
+    assert factory.ost_steps == 7
+    assert factory.ost_seed == 11
+
+    payload = factory.to_dict()
+    assert payload["method"] == METHOD.OSTQUANT
+    assert payload["quant_method"] == "gptq"
+    assert payload["meta"]["ost"]["ost_steps"] == 7
+    assert payload["meta"]["ost"]["version"] == 1
+
+    restored = QuantizeConfig.from_quant_config(payload)
+    assert isinstance(restored, OstQuantConfig)
+    assert restored.method == METHOD.OSTQUANT
+    assert restored.ost_steps == 7
+    assert restored.ost_seed == 11
+    assert restored.bits == 4
+    assert restored.group_size == 64
+
+
+def test_ostquant_run_plan_uses_the_gptq_processor():
+    plan = QuantizationRunPlan.build(
+        OstQuantConfig(bits=4, group_size=128),
+        format_code=FORMAT.GPTQ,
+        pack_backend=None,
+        loop_backend=None,
+        batch_size=1,
+        needs_lora=False,
+    )
+    assert plan.method == METHOD.OSTQUANT
+    assert plan.export_method == METHOD.GPTQ
+    assert plan.processors == (ProcessorStep.GPTQ,)
+    assert plan.checkpoint_supported is True
+
+
+def test_ostquant_5_6_7_bit_selects_the_planar_layout():
+    # GPTQ-family 5/6/7-bit weights only exist in the planar checkpoint layout;
+    # the shared config validation must switch OSTQuant to it as well.
+    for bits in (5, 6, 7):
+        assert OstQuantConfig(bits=bits).format == FORMAT.GPTQ_P
+    assert OstQuantConfig(bits=4).format == FORMAT.GPTQ
+
+
+def test_ostquant_rejects_two_bit_weights():
+    with pytest.raises(ValueError):
+        OstQuantConfig(bits=2)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"activation": "w4afp8"},
+        {"rotation": "hadamard"},
+        {"sym": False},
+        {"dynamic": {"q_proj": {"bits": 3}}},
+        {"preprocessors": [SmootherConfig()]},
+        {"smoother": SmootherConfig()},
+        {"mse": 2.4},
+        {"gptaq": GPTAQConfig()},
+        {"gsq": GSQConfig(enabled=True)},
+        {"gsq_training": GSQTrainingConfig(enabled=True)},
+        {"mock_quantization": True},
+        {"static_groups": True},
+        {"act_group_aware": True},
+    ],
+)
+def test_ostquant_rejects_incompatible_options(kwargs):
+    with pytest.raises((TypeError, ValueError, NotImplementedError)):
+        OstQuantConfig(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"ost_steps": -1},
+        {"ost_kl_top": 0},
+        {"ost_seed": -1},
+        {"ost_learning_rate": 0.0},
+        {"ost_scaling_learning_rate": -1.0},
+        {"ost_neutrality_tol": 0.0},
+        {"ost_womi": "yes"},
+    ],
+)
+def test_ostquant_rejects_invalid_schedule_values(kwargs):
+    with pytest.raises((TypeError, ValueError)):
+        OstQuantConfig(**kwargs)
+
+
+def test_ostquant_support_gate_is_per_model_type():
+    assert OST_SUPPORTED_MODEL_TYPES == frozenset({"llama", "qwen2"})
+    assert LlamaQModel.__dict__["supports_ost"] == frozenset({"llama"})
+    assert Qwen2QModel.__dict__["supports_ost"] == frozenset({"qwen2"})
+
+    assert ost_supported(_fake_definition(LlamaQModel, "llama")) is True
+    assert ost_supported(_fake_definition(Qwen2QModel, "qwen2")) is True
+    assert ost_supported(_fake_definition(LlamaQModel, "mistral")) is False
+    assert ost_supported(_fake_definition(Gemma2QModel, "gemma2")) is False
+
+    class _InheritedOnly(LlamaQModel):
+        pass
+
+    # A subclass without its own declaration must not inherit the opt-in.
+    assert ost_supported(_fake_definition(_InheritedOnly, "llama")) is False
+    with pytest.raises(ValueError, match="OSTQuant is not supported"):
+        validate_ost_model_support(_fake_definition(_InheritedOnly, "llama"))

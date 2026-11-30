@@ -40,6 +40,9 @@ _CALIBRATED_PRIMARY = {
     # ADMM-Q shares the GPTQ calibration processor and swaps only the
     # per-module weight solver.
     METHOD.ADMMQ: ProcessorStep.GPTQ,
+    # OSTQuant fuses its transformations before the GPTQ calibration loop and
+    # then shares the GPTQ processor unchanged.
+    METHOD.OSTQUANT: ProcessorStep.GPTQ,
     METHOD.QQQ: ProcessorStep.QQQ,
     METHOD.VPTQ: ProcessorStep.VPTQ,
     METHOD.MACAQ: ProcessorStep.MACAQ,

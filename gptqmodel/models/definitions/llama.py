@@ -58,6 +58,12 @@ class LlamaQModel(BaseQModel):
     # docs/rotation-model-support.md.
     supports_rotation = frozenset({"llama"})
 
+    # OSTQuant learns and fuses orthogonal/scaling transforms around the same
+    # plain decoder layout: an `x * w` RMSNorm and a post-attention norm that
+    # feeds the MLP. The declaration is per model type and is never inherited;
+    # see `gptqmodel.models.base.ost_supported`.
+    supports_ost = frozenset({"llama"})
+
     fusable = FusableConfig((
         "llama", "cohere", "cohere2", "gemma", "granite", "helium", "mistral",
         "olmo", "olmo2", "seed_oss", "smollm3", "stablelm",

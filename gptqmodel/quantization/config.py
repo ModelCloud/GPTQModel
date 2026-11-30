@@ -196,6 +196,9 @@ class METHOD(str, Enum):
     # ADMM-Q: an ADMM split between the continuous Hessian-weighted update and
     # the discrete grid projection. It exports the ordinary GPTQ packing.
     ADMMQ = "admmq"
+    # OSTQuant: a calibration-time orthogonal/scaling transformation stage
+    # applied before the ordinary GPTQ weight solve. It exports GPTQ packing.
+    OSTQUANT = "ostquant"
     GGUF = "gguf"
     FP8 = "fp8"
     BITSANDBYTES = "bitsandbytes"
@@ -252,6 +255,10 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     # Pure weight-only 2-bit is not a usable quality point, so it is rejected
     # instead of being advertised as supported (see docs/admmq.md).
     METHOD.ADMMQ: (3, 4, 5, 6, 7, 8),
+    # OSTQuant is a GPTQ-family pre-transform: it produces the same packed
+    # tensors. Pure weight-only 2-bit is not a usable quality point, so it is
+    # rejected like ADMM-Q instead of being advertised.
+    METHOD.OSTQUANT: (3, 4, 5, 6, 7, 8),
     # AWQ native GEMM/GEMV kernels require 4 bits.
     # RCO also allocates 2- and 3-bit modules, which only the portable torch
     # kernel (`AwqTorchLinear`, 2-8 bits) can pack and run. Request GEMM plus
@@ -3131,6 +3138,15 @@ QUANT_METHOD_FORMAT_MAPPING = {
     },
     # ADMM-Q writes ordinary GPTQ-packed tensors, so it shares that format set.
     METHOD.ADMMQ: {
+        FORMAT.GPTQ,
+        FORMAT.GPTQ_V2,
+        FORMAT.GPTQ_P,
+        FORMAT.MARLIN,
+        FORMAT.BITBLAS,
+    },
+    # OSTQuant fuses its transforms before the GPTQ solve, so the exported
+    # checkpoint is an ordinary GPTQ layout.
+    METHOD.OSTQUANT: {
         FORMAT.GPTQ,
         FORMAT.GPTQ_V2,
         FORMAT.GPTQ_P,
@@ -6093,6 +6109,13 @@ _ADMMQ_SOLVER_FIELDS = (
     "stagnation_window", "stagnation_tol", "refresh_on_stagnation", "refresh_accept_rel", "pairswap_mode",
     "pairswap_rounds", "pairswap_pairs", "pairswap_batch", "pairswap_seed", "pairswap_condition_threshold",
 )
+# OSTQuant transformation schedule, written to `meta` in this order
+# (`_META_FIELDS`). The exported tensors are already fused, so these are
+# calibration settings that never change inference.
+_OST_META_KEYS = (
+    "ost_steps", "ost_learning_rate", "ost_scaling_learning_rate", "ost_kl_top", "ost_seed", "ost_womi",
+    "ost_neutrality_tol",
+)
 # Declared `to_dict()` fields that serialize as a fresh JSON list.
 _LIST_SERIALIZED_FIELDS = frozenset({"opt_betas", "vector_lens", "num_centroids", "num_res_centroids", "exp_offsets"})
 # Quantization-time offload paths, placement policy and worker-lifecycle
@@ -6148,6 +6171,9 @@ _SERIALIZED_META_FIELD_NAMES = (
     *_PARO_OPT_FIELDS,
     "scale_search_chunked_activations",
     *_ADMMQ_SOLVER_FIELDS,
+    # OSTQuant transformation schedule. These are calibration settings: the
+    # exported tensors are already fused, so they never change inference.
+    *_OST_META_KEYS,
 )
 
 
@@ -6375,6 +6401,7 @@ _CALIBRATED_METHODS = frozenset(
     {
         METHOD.GPTQ,
         METHOD.ADMMQ,
+        METHOD.OSTQUANT,
         METHOD.QQQ,
         METHOD.AWQ,
         METHOD.PARO,
@@ -6386,7 +6413,9 @@ _CALIBRATED_METHODS = frozenset(
 
 #: Calibrated methods whose fallback path does read a smoother. The others
 #: have no smoothing step anywhere, so pointing at `fallback` would be wrong.
-_FALLBACK_SMOOTHER_METHODS = frozenset({METHOD.GPTQ, METHOD.ADMMQ, METHOD.QQQ})
+_FALLBACK_SMOOTHER_METHODS = frozenset(
+    {METHOD.GPTQ, METHOD.ADMMQ, METHOD.OSTQUANT, METHOD.QQQ}
+)
 
 #: Weight-only methods whose packing path never applies a top-level `smooth`.
 #: NF12 is a lossless format and refuses one at pack time; the Tenstorrent
@@ -6573,6 +6602,7 @@ def validate_smoother_support(qcfg: Any) -> None:
 _MSE_APPLIED_COMPONENTS: Dict[METHOD, frozenset] = {
     METHOD.GPTQ: frozenset({"norm", "grid_budget"}),
     METHOD.ADMMQ: frozenset({"norm", "grid_budget"}),
+    METHOD.OSTQUANT: frozenset({"norm", "grid_budget"}),
     METHOD.QQQ: frozenset({"norm", "grid_budget"}),
     METHOD.AWQ: frozenset({"clip_grid_budget"}),
 }
@@ -7616,7 +7646,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 if not layer.startswith('-')
             )
         if (
-            self.method in (METHOD.GPTQ, METHOD.ADMMQ)
+            self.method in (METHOD.GPTQ, METHOD.ADMMQ, METHOD.OSTQUANT)
             and format_family in (FORMAT.GPTQ, FORMAT.GPTQ_V2)
             and planar_only_bits
         ):
@@ -8896,6 +8926,184 @@ class ADMMQConfig(GPTQConfig):
             "grid_budget": self.mse.grid_budget,
             "clip_grid_budget": self.mse.clip_grid_budget,
         }
+
+
+@dataclass
+class OstQuantConfig(GPTQConfig):
+    """Configuration for the OSTQuant weight-only pre-quantization stage.
+
+    OSTQuant ("OstQuant: Refining Large Language Model Quantization with
+    Orthogonal and Scaling Transformations for Better Distribution Fitting",
+    ICLR 2025, arXiv:2501.13987) learns equivalent orthogonal and diagonal
+    scaling transformations, fuses them into the model weights, and then runs
+    the ordinary weight quantizer. This class owns only the calibration-time
+    transformation stage; the exported tensors are standard GPTQ-packed
+    tensors, so the checkpoint publishes ``quant_method: gptq`` and records
+    ``method: ostquant`` plus ``meta.ost`` for provenance.
+
+    Scope: W4A16 weight-only quantization for the plain Llama/Qwen2 decoder
+    layout (see ``supports_ost`` on the definitions). The paper's W4A4/KV4
+    pipeline needs activation and KV-cache kernels that this repository does
+    not have for this method, so activation quantization, model-wide
+    ``rotation``, per-module ``dynamic`` rules, preprocessors and multi-device
+    placement are rejected instead of silently changing the result. The
+    reference W4A16 setting uses per-channel weights (``group_size=-1``);
+    grouped weights are supported but show smaller gains.
+    """
+
+    method: METHOD = field(default=METHOD.OSTQUANT)
+    format: FORMAT = field(default=FORMAT.GPTQ)
+
+    # Transformation optimization schedule. The reference W4A16 recipe uses a
+    # larger global batch and 100-150 steps with cosine decay; the learning
+    # rates below are the values used by the reference implementation. This
+    # stage reuses the calibration batch size instead of introducing a second
+    # batch-size knob.
+    ost_steps: int = field(
+        default=150,
+        metadata={"help": "Optimization steps for the orthogonal/scaling transformations; 0 fuses the initialization"},
+    )
+    ost_learning_rate: float = field(
+        default=0.01689753172873217,
+        metadata={"help": "Initial learning rate for the orthogonal transformation parameters"},
+    )
+    ost_scaling_learning_rate: float = field(
+        default=0.0017898822675917248,
+        metadata={"help": "Initial learning rate for the diagonal scaling parameters"},
+    )
+    ost_kl_top: int = field(
+        default=1000,
+        metadata={"help": "Number of teacher classes in the KL-Top distillation loss"},
+    )
+    ost_seed: int = field(default=42, metadata={"help": "Seed for WOMI initialization and batch order"})
+    ost_womi: bool = field(
+        default=True,
+        metadata={"help": "Initialize orthogonal transforms with Weight Outlier Minimization Initialization"},
+    )
+    ost_neutrality_tol: float = field(
+        default=5e-2,
+        metadata={"help": "Relative logit tolerance for the post-fusion equivalence check"},
+    )
+
+    _METHOD = METHOD.OSTQUANT
+    _EXPORT_FORMATS = GPTQ_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _META_FIELDS = _OST_META_KEYS
+
+    def export_quant_method(self) -> METHOD:
+        # The transformation stage is fused before the GPTQ solve, so every
+        # exported tensor uses the GPTQ packing contract.
+        return METHOD.GPTQ
+
+    def __post_init__(self):
+        # Disk offload keeps decoder layers on disk and stages them one at a
+        # time. The transformation stage needs the whole model resident, so
+        # follow the model-wide rotation precedent and disable it instead of
+        # rejecting the default (`offload_to_disk` defaults to True).
+        if self.offload_to_disk:
+            log.warn(
+                "OstQuantConfig: `offload_to_disk` is incompatible with OSTQuant; "
+                "disabling disk offload."
+            )
+            self.offload_to_disk = False
+        super().__post_init__()
+        self._validate_ost_options()
+        if self.group_size != -1:
+            log.warn(
+                "OstQuantConfig: the paper's W4A16 setting uses per-channel weights "
+                "(`group_size=-1`); grouped weight quantization can show smaller gains."
+            )
+
+        owner = "OstQuantConfig"
+        if self.activation is not None:
+            raise ValueError(
+                f"{owner}: `activation` is not supported; OSTQuant is a weight-only "
+                "(W4A16) transformation stage in this implementation."
+            )
+        if self.rotation is not None:
+            raise ValueError(
+                f"{owner}: `rotation` cannot be combined with OSTQuant; the method "
+                "fuses its own orthogonal transforms."
+            )
+        if not self.sym:
+            raise ValueError(
+                f"{owner}: OSTQuant requires symmetric weight quantization (`sym=True`)."
+            )
+        if self.dynamic:
+            raise ValueError(
+                f"{owner}: per-module `dynamic` rules are not supported; the "
+                "transformation optimization assumes one weight grid for every "
+                "decoder projection."
+            )
+        if self.preprocessors:
+            raise ValueError(
+                f"{owner}: `preprocessors` are not supported; the OSTQuant stage "
+                "must run on the source weights before the GPTQ processor."
+            )
+        if self.smoother is not None:
+            raise ValueError(
+                f"{owner}: `smoother` is not supported; the OSTQuant stage owns the "
+                "weight transformation."
+            )
+        if float(getattr(self.mse, "norm", 0.0) or 0.0) > 0.0:
+            raise ValueError(
+                f"{owner}: the `mse` shrink-grid search is not supported; OSTQuant "
+                "trains against the plain GPTQ grid. Set `mse=0`."
+            )
+        if self.p2p is not None:
+            raise ValueError(
+                f"{owner}: `p2p` is not supported; OSTQuant runs on a single device."
+            )
+        for name, value in (
+            ("gptaq", self.gptaq),
+            ("foem", self.foem),
+            ("g2ptq", self.g2ptq),
+            ("jointq", self.jointq),
+            ("moequant", self.moequant),
+        ):
+            if value is not None:
+                raise ValueError(
+                    f"{owner}: `{name}` is not supported; OSTQuant must run with "
+                    "plain GPTQ calibration."
+                )
+        if self.gsq is not None and self.gsq.enabled:
+            raise ValueError(f"{owner}: per-linear GSQ is not supported.")
+        if self.gsq_training is not None and self.gsq_training.enabled:
+            raise ValueError(f"{owner}: staged GSQ is not supported.")
+        if self.mock_quantization:
+            raise ValueError(f"{owner}: `mock_quantization` is not supported.")
+        if self.static_groups:
+            raise ValueError(f"{owner}: `static_groups` is not supported.")
+        if self.act_group_aware:
+            raise ValueError(f"{owner}: `act_group_aware` is not supported.")
+
+    def _validate_ost_options(self) -> None:
+        owner = "OstQuantConfig"
+        if isinstance(self.ost_steps, bool) or not isinstance(self.ost_steps, int) or self.ost_steps < 0:
+            raise ValueError(f"{owner}: `ost_steps` must be an integer >= 0, got {self.ost_steps!r}.")
+        if isinstance(self.ost_kl_top, bool) or not isinstance(self.ost_kl_top, int) or self.ost_kl_top < 1:
+            raise ValueError(f"{owner}: `ost_kl_top` must be an integer >= 1, got {self.ost_kl_top!r}.")
+        if isinstance(self.ost_seed, bool) or not isinstance(self.ost_seed, int) or self.ost_seed < 0:
+            raise ValueError(f"{owner}: `ost_seed` must be an integer >= 0, got {self.ost_seed!r}.")
+        for name in ("ost_learning_rate", "ost_scaling_learning_rate"):
+            value = _validate_finite_float(owner, name, getattr(self, name), minimum=0.0)
+            if value <= 0.0:
+                raise ValueError(f"{owner}: `{name}` must be greater than 0, got {value!r}.")
+        tolerance = _validate_finite_float(owner, "ost_neutrality_tol", self.ost_neutrality_tol, minimum=0.0)
+        if tolerance <= 0.0:
+            raise ValueError(
+                f"{owner}: `ost_neutrality_tol` must be greater than 0, got {tolerance!r}."
+            )
+        if not isinstance(self.ost_womi, bool):
+            raise ValueError(f"{owner}: `ost_womi` must be a bool, got {self.ost_womi!r}.")
+
+    def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
+        super()._update_meta_payload(meta_payload)
+        # Grouped copy with a schema version. The flat keys are written by
+        # `_META_FIELDS` immediately after this hook.
+        payload = {name: getattr(self, name) for name in _OST_META_KEYS}
+        payload["version"] = 1
+        meta_payload["ost"] = payload
 
 
 @dataclass
@@ -11009,6 +11217,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT, TTBlockfloatConfig),
     (METHOD.QQQ, FORMAT.QQQ, QQQConfig),
     (METHOD.ADMMQ, None, ADMMQConfig),
+    (METHOD.OSTQUANT, None, OstQuantConfig),
     (METHOD.AWQ, None, AWQConfig),
 )
 
@@ -11096,8 +11305,9 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
-    GPTQConfig, ADMMQConfig, AWQConfig, ParoConfig, QQQConfig, VPTQConfig, MacaqConfig, CPTCConfig,
-    NF12Config, TTBlockfloatConfig, FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, GGUFConfig,
+    GPTQConfig, ADMMQConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, VPTQConfig,
+    MacaqConfig, CPTCConfig, NF12Config, TTBlockfloatConfig, FP8Config, BitsAndBytesConfig,
+    EXL3Config, RTNConfig, GGUFConfig,
 )
 
 

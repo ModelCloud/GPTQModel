@@ -1,0 +1,347 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""Numerical checks for the OSTQuant effective weights, fusion and fake grid."""
+
+
+import pytest
+import torch
+
+from gptqmodel.quantization.config import GPTQConfig
+from gptqmodel.quantization.ost import state as ost_state
+from gptqmodel.quantization.ost.fake_quant import fake_quantize_weight
+from gptqmodel.quantization.ost.state import (
+    build_ost_state,
+    effective_parameters,
+    fuse_state,
+    layer_effective_weights,
+)
+from gptqmodel.quantization.quantizer import Quantizer
+
+
+class _Owner:
+    """The subset of ``BaseQModel`` the state builder reads."""
+
+    lm_head = "lm_head"
+    pre_lm_head_norm_module = "model.norm"
+
+    def __init__(self, model):
+        self.model = model
+
+    def extract_layers_node(self):
+        return ["model.layers"]
+
+    def get_input_embeddings_name(self):
+        return "model.embed_tokens"
+
+    def get_output_embeddings_name(self):
+        return "lm_head"
+
+    def _pre_quantize_device(self):
+        return torch.device("cpu")
+
+
+def _llama_model():
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    config = LlamaConfig(
+        hidden_size=32,
+        intermediate_size=64,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        num_hidden_layers=2,
+        vocab_size=64,
+        tie_word_embeddings=False,
+        attention_bias=True,
+        mlp_bias=True,
+    )
+    torch.manual_seed(0)
+    model = LlamaForCausalLM(config).float().eval()
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if name.endswith("norm.weight") or "layernorm.weight" in name:
+                parameter.normal_(0.5, 0.5)
+    return model
+
+
+def _qwen2_model():
+    from transformers import Qwen2Config, Qwen2ForCausalLM
+
+    config = Qwen2Config(
+        hidden_size=32,
+        intermediate_size=64,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        num_hidden_layers=2,
+        vocab_size=64,
+        tie_word_embeddings=True,
+    )
+    torch.manual_seed(1)
+    model = Qwen2ForCausalLM(config).float().eval()
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if name.endswith("norm.weight") or "layernorm.weight" in name:
+                parameter.normal_(0.5, 0.5)
+    return model
+
+
+def _state(model, *, seed=1, lm_head=False):
+    return build_ost_state(
+        _Owner(model),
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+        seed=seed,
+        womi=True,
+        bits=4,
+        group_size=16,
+        sym=True,
+        lm_head=lm_head,
+    )
+
+
+@pytest.mark.parametrize("factory", [_llama_model, _qwen2_model])
+def test_effective_weights_reproduce_the_original_forward(factory):
+    model = factory()
+    if model.config.tie_word_embeddings:
+        # The stage separates the tied pair before building the student graph.
+        model.lm_head.weight = torch.nn.Parameter(model.lm_head.weight.detach().clone())
+        model.config.tie_word_embeddings = False
+    state = _state(model)
+    tokens = torch.tensor([[1, 2, 3, 4, 5, 6]])
+    mask = torch.ones_like(tokens)
+    with torch.no_grad():
+        expected = model(input_ids=tokens, attention_mask=mask).logits
+        parameters = effective_parameters(state, fake_quant=False, include_head=False)
+        actual = torch.func.functional_call(
+            model,
+            parameters,
+            args=(),
+            kwargs={"input_ids": tokens, "attention_mask": mask},
+        ).logits
+    relative = (actual - expected).norm().item() / expected.norm().item()
+    assert relative < 1e-5
+
+
+@pytest.mark.parametrize("factory", [_llama_model, _qwen2_model])
+def test_fusion_is_neutral_and_rollback_restores_the_model(factory):
+    model = factory()
+    state = _state(model)
+    tokens = torch.tensor([[1, 2, 3, 4]])
+    mask = torch.ones_like(tokens)
+    tied = model.config.tie_word_embeddings
+    with torch.no_grad():
+        expected = model(input_ids=tokens, attention_mask=mask).logits.clone()
+
+    rollback = fuse_state(state, model)
+    with torch.no_grad():
+        fused = model(input_ids=tokens, attention_mask=mask).logits
+    relative = (fused - expected).norm().item() / expected.norm().item()
+    assert relative < 1e-5
+    assert (fused.argmax(-1) == expected.argmax(-1)).float().mean().item() == 1.0
+
+    rollback()
+    with torch.no_grad():
+        restored = model(input_ids=tokens, attention_mask=mask).logits
+    assert torch.equal(restored, expected)
+    if tied:
+        assert model.lm_head.weight is model.model.embed_tokens.weight
+        assert model.config.tie_word_embeddings is True
+
+
+@pytest.mark.parametrize("factory", [_llama_model, _qwen2_model])
+def test_fusion_rolls_back_when_a_write_raises(factory, monkeypatch):
+    model = factory()
+    state = _state(model)
+    tokens = torch.tensor([[1, 2, 3, 4]])
+    mask = torch.ones_like(tokens)
+    with torch.no_grad():
+        expected = model(input_ids=tokens, attention_mask=mask).logits.clone()
+
+    original = ost_state.layer_effective_weights
+    calls = {"count": 0}
+
+    def failing(layer, *args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise RuntimeError("injected fusion failure")
+        return original(layer, *args, **kwargs)
+
+    monkeypatch.setattr(ost_state, "layer_effective_weights", failing)
+    with pytest.raises(RuntimeError, match="injected fusion failure"):
+        fuse_state(state, model)
+    monkeypatch.undo()
+
+    with torch.no_grad():
+        restored = model(input_ids=tokens, attention_mask=mask).logits
+    assert torch.equal(restored, expected)
+    if model.config.tie_word_embeddings:
+        assert model.lm_head.weight is model.model.embed_tokens.weight
+
+
+def test_fused_norms_are_the_inverse_scalings():
+    model = _llama_model()
+    state = _state(model)
+    rollback = fuse_state(state, model)
+    try:
+        for layer, state_layer in zip(model.model.layers, state.layers):
+            assert torch.allclose(
+                layer.input_layernorm.weight,
+                1.0 / state_layer.s_norm_qkv,
+                atol=1e-6,
+            )
+            assert torch.allclose(
+                layer.post_attention_layernorm.weight,
+                1.0 / state_layer.s_norm_upgate,
+                atol=1e-6,
+            )
+        assert torch.allclose(model.model.norm.weight, torch.ones_like(model.model.norm.weight))
+    finally:
+        rollback()
+
+
+def test_effective_parameter_names_exist_in_the_model():
+    model = _llama_model()
+    state = _state(model)
+    names = set(dict(model.named_parameters(remove_duplicate=False)))
+    parameters = effective_parameters(state, fake_quant=False, include_head=True)
+    missing = sorted(set(parameters) - names)
+    assert missing == []
+
+
+def test_fake_quant_matches_the_gptq_grid():
+    torch.manual_seed(0)
+    weight = torch.randn(8, 32)
+    # GPTQ fits one grid per input group; the solver slices the weight before
+    # calling `find_params`, so mirror that here instead of fitting the whole
+    # row at once.
+    qcfg = GPTQConfig(bits=4, group_size=16, sym=True, mse=0)
+    quantizer = Quantizer(qcfg)
+    quantizer.configure(perchannel=True)
+    expected_groups = []
+    for slice_ in weight.split(16, dim=1):
+        quantizer.find_params(slice_, weight=True)
+        expected_groups.append(quantizer.quantize(slice_))
+    expected = torch.cat(expected_groups, dim=1)
+    actual = fake_quantize_weight(weight, bits=4, group_size=16, sym=True)
+    assert torch.equal(actual, expected)
+
+    qcfg = GPTQConfig(bits=4, group_size=-1, sym=True, mse=0)
+    quantizer = Quantizer(qcfg)
+    quantizer.configure(perchannel=True)
+    quantizer.find_params(weight, weight=True)
+    expected = quantizer.quantize(weight)
+    actual = fake_quantize_weight(weight, bits=4, group_size=-1, sym=True)
+    assert torch.equal(actual, expected)
+
+
+def test_fake_quant_uses_a_straight_through_gradient():
+    torch.manual_seed(0)
+    weight = torch.randn(8, 16, requires_grad=True)
+    quantized = fake_quantize_weight(weight, bits=4, group_size=8, sym=True)
+    assert not torch.equal(quantized.detach(), weight.detach())
+    quantized.sum().backward()
+    assert torch.equal(weight.grad, torch.ones_like(weight))
+
+
+def test_womi_transforms_are_orthogonal():
+    model = _llama_model()
+    state = _state(model)
+    for parameter in [state.r_res] + [layer.r_ov for layer in state.layers]:
+        value = parameter.float()
+        identity = torch.eye(value.shape[-1], dtype=value.dtype)
+        product = torch.matmul(value.transpose(-1, -2), value)
+        assert (product - identity).abs().max().item() < 1e-5
+
+
+def test_r_ov_womi_reads_the_o_proj_input_columns(monkeypatch):
+    model = _llama_model()
+    recorded = []
+    original = ost_state._womi_matrix
+
+    def spy(rows, *, width, generator, device, dtype):
+        rows = list(rows)
+        recorded.append((width, rows[0].clone()))
+        return original(rows, width=width, generator=generator, device=device, dtype=dtype)
+
+    monkeypatch.setattr(ost_state, "_womi_matrix", spy)
+    state = _state(model)
+    layer = state.layers[0]
+    head_dim = layer.head_dim
+    expected = (
+        layer.o_proj.weight.detach()
+        .reshape(
+            layer.hidden_size,
+            layer.num_kv_heads,
+            layer.num_kv_groups,
+            head_dim,
+        )[:, 0, :, :]
+        .reshape(-1, head_dim)
+        .to(torch.float32)
+    )
+    r_ov_calls = [rows for width, rows in recorded if width == head_dim]
+    assert len(r_ov_calls) == len(state.layers) * layer.num_kv_heads
+    assert torch.equal(r_ov_calls[0], expected)
+
+
+def test_layer_effective_weights_shapes_and_biases():
+    model = _llama_model()
+    state = _state(model)
+    layer = state.layers[0]
+    weights = layer_effective_weights(
+        layer,
+        state.r_res,
+        fake_quant=False,
+        bits=4,
+        group_size=16,
+        sym=True,
+    )
+    assert weights["q"].shape == layer.q_proj.weight.shape
+    assert weights["k"].shape == layer.k_proj.weight.shape
+    assert weights["v"].shape == layer.v_proj.weight.shape
+    assert weights["o"].shape == layer.o_proj.weight.shape
+    assert weights["up"].shape == layer.up_proj.weight.shape
+    assert weights["gate"].shape == layer.gate_proj.weight.shape
+    assert weights["down"].shape == layer.down_proj.weight.shape
+    assert weights["q_bias"].shape == layer.q_proj.bias.shape
+    assert weights["k_bias"].shape == layer.k_proj.bias.shape
+    assert weights["v_bias"].shape == layer.v_proj.bias.shape
+    assert weights["o_bias"].shape == layer.o_proj.bias.shape
+
+
+def test_checkpointed_effective_weights_match_direct_gradients(monkeypatch):
+    model = _llama_model()
+    state = _state(model)
+
+    def direct_loss():
+        parameters = effective_parameters(state, fake_quant=False, include_head=False)
+        return sum(value.float().sum() for value in parameters.values() if value is not None)
+
+    # Direct evaluation: replace the checkpoint helper with a plain call.
+    monkeypatch.setattr(
+        ost_state,
+        "checkpoint",
+        lambda function, *args, **kwargs: function(
+            *args, **{key: value for key, value in kwargs.items() if key != "use_reentrant"}
+        ),
+    )
+    direct_loss().backward()
+    direct = {
+        name: parameter.grad.detach().clone()
+        for name, parameter in state.parameters()
+        if parameter.grad is not None
+    }
+    for _, parameter in state.parameters():
+        parameter.grad = None
+
+    # Checkpointed evaluation recomputes the same chain during backward.
+    monkeypatch.undo()
+    direct_loss().backward()
+    checkpointed = {
+        name: parameter.grad.detach().clone()
+        for name, parameter in state.parameters()
+        if parameter.grad is not None
+    }
+
+    assert set(direct) == set(checkpointed)
+    for name, gradient in direct.items():
+        assert torch.allclose(gradient, checkpointed[name], atol=1e-6, rtol=1e-5), name
