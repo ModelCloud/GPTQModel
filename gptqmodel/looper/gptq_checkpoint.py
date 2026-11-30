@@ -22,6 +22,7 @@ from safetensors.torch import save
 
 from ..adapter.adapter import Lora
 from ..quantization.config import METHOD, resolve_model_rotation
+from ..utils.auto_dtype_cast import AutoNF12HookedLinear
 from ..utils.checkpoint_paths import (
     CheckpointPathError,
     assert_source_read_allowed,
@@ -424,10 +425,21 @@ class QuantizationCheckpointAdapter:
             },
         }
 
-    def capture(self):
+    def capture(self, pending=None):
+        """Capture a quiesced boundary.
+
+        ``pending`` holds the processed but not yet finalized modules of the
+        running layer at a subset step; their results resume that layer.
+        """
         artifacts = {}
         module_configs = {}
+        # Forward-only NF12 views of untouched source weights inside a running
+        # layer (subset steps): the resumed run rebuilds them from the source.
+        transient = []
         for name, module in self.model.model.named_modules():
+            if isinstance(module, AutoNF12HookedLinear):
+                transient.append(name)
+                continue
             if not is_packed_module(module):
                 continue
             bundle = self._artifacts.get(
@@ -467,6 +479,12 @@ class QuantizationCheckpointAdapter:
         processor_states = [
             processor.continuation_state_dict() for processor in self.processors
         ]
+        pending_results = {}
+        for name, module in (pending or {}).items():
+            result = self.processor.module_result_state_dict(module)
+            if result is None:
+                raise CheckpointError(f"no subset-boundary result for {name}")
+            pending_results[name] = result
         # Scaling methods also mutate non-quantized weights (e.g. layer norms).
         # Preserve every materialized direct parameter/buffer, including device
         # tags; untouched lazy meta tensors remain backed by the source model.
@@ -474,7 +492,10 @@ class QuantizationCheckpointAdapter:
         dense_aliases = {}
         tensor_owners = {}
         for name, module in self.model.model.named_modules():
-            if any(name == packed or name.startswith(packed + ".") for packed in module_configs):
+            if any(
+                name == owner or name.startswith(owner + ".")
+                for owner in (*module_configs, *transient)
+            ):
                 continue
             values = {
                 key: value
@@ -510,6 +531,8 @@ class QuantizationCheckpointAdapter:
                 "python_rng": random.getstate(),
                 "numpy_rng": numpy_rng,
             }
+            if pending_results:
+                state["pending"] = pending_results
             # The caller serializes immediately while the boundary is quiescent;
             # preserve source device tags until the codec writes CPU-owned copies.
         emit_device_telemetry(
@@ -681,6 +704,7 @@ class QuantizationCheckpointAdapter:
         )
         for processor, processor_state in zip(self.processors, state["processors"]):
             processor.load_continuation_state_dict(processor_state)
+        self.restored_results = dict(state.get("pending", {}))
         self.shared_state.clear()
         self.shared_state.update(state["shared_state"])
         torch.random.set_rng_state(state["rng"])

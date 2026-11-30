@@ -91,6 +91,10 @@ def count_store_hashing(monkeypatch):
         {"resume": "sometimes"},
         {"interval": "layer:0"},
         {"interval": "layer:step"},
+        {"interval": "subset:0"},
+        {"module_results": 1},
+        {"module_results": True},
+        {"interval": "subset:2", "module_results": True},
         {"strict_device_check": 1},
         {"keep_last": 1},
     ],
@@ -105,9 +109,28 @@ def test_checkpoint_config_defaults_and_interval(tmp_path):
     assert config.path == "auto"
     config = CheckpointConfig(tmp_path)
     assert config.interval == "layer:1"
-    assert config.interval_layers == 1
+    assert config.interval_steps == 1
     assert config.strict_device_check is True
-    assert CheckpointConfig(tmp_path, interval="layer:3").interval_layers == 3
+    assert CheckpointConfig(tmp_path, interval="layer:3").interval_steps == 3
+    assert config.module_results is False and config.subset_steps is False
+    subset = CheckpointConfig(tmp_path, interval="subset:1", module_results=True)
+    assert subset.subset_steps and subset.interval_steps == 1
+
+
+def test_module_results_live_until_dropped(tmp_path):
+    key = "a" * 64
+    with CheckpointStore(CheckpointConfig(tmp_path)) as store:
+        assert store.result_path(key) is None
+        store.put_result(key, b"solved module")
+        store.collect()  # Results are reachable although no manifest names them.
+        assert store.result_path(key).read_bytes() == b"solved module"
+        commit(store, 1)
+        store.drop_results()
+        store.collect()
+        assert store.result_path(key) is None
+        assert not list((tmp_path / "objects").glob(hashlib.sha256(b"solved module").hexdigest()))
+        with pytest.raises(ValueError):
+            store.put_result("not-a-digest", b"")
 
 
 def test_commit_load_and_retention(tmp_path):

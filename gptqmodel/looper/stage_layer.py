@@ -621,9 +621,17 @@ def run_layer_stage(
     layer_index_offset = 1 if quant_input_embeddings else 0
 
     extensions = getattr(looper, "extensions", None)
+    # Subset steps are boundaries inside their layer's step: layer index ->
+    # [(step, committed before this run started)] in group order.
+    subset_steps: Dict[int, List[Tuple[LoopStep, bool]]] = {}
+    if plan is not None:
+        for position, step in enumerate(plan.steps):
+            if step.kind == "subset":
+                subset_steps.setdefault(step.index, []).append((step, position < cursor))
     if planned_steps is None:
         execution_steps = ((layer_index, None) for layer_index in pb)
     else:
+        planned_steps = tuple(step for step in planned_steps if step.kind != "subset")
         execution_steps = (
             (
                 _step_progress_index(
@@ -928,7 +936,43 @@ def run_layer_stage(
                 if planned_step is not None
                 else progress_index == len(pb) - 1
             )
+            # Subset steps need a single-processor chain (CheckpointExtension).
+            layer_subset_steps = subset_steps.get(model_layer_index, [])
+            published_groups = 0
+
+            def publish_subset_steps(through_group):
+                # Empty groups have no plan; their steps pass with the next one.
+                nonlocal published_groups
+                pending = {named.full_name: named for named in processed_subset.values()}
+                for step, committed in layer_subset_steps[published_groups:through_group + 1]:
+                    if not committed:
+                        extensions.publish(step, pending=pending)
+                published_groups = through_group + 1
+
             for subset_plan in subset_plans:
+                if layer_subset_steps and layer_subset_steps[subset_plan.group_index][1]:
+                    # Committed before this run: install the stored results
+                    # instead of replaying the subset forward and process().
+                    restored = extensions.module_results
+                    for named in subset_plan.modules.values():
+                        result = restored.restored_result(named.full_name)
+                        if result is None:
+                            raise RuntimeError(
+                                f"resumed subset has no stored result for `{named.full_name}`"
+                            )
+                        # Same placement (memoized per module) and dense source
+                        # as the interrupted run's process() saw.
+                        looper._prepare_named_module_for_quantization(
+                            processor=processor,
+                            named_module=named,
+                            fallback_device=cur_layer_device,
+                        )
+                        named.state.pop("auto_dtype_cast_was_applied", False)
+                        processor.load_module_result_state_dict(named, result)
+                    processed_subset.update(subset_plan.modules)
+                    previous_subset_processed = subset_plan.modules
+                    last_subset_plan = subset_plan
+                    continue
                 # Process the layer in smaller subsets so attention groups or
                 # MoE experts can be quantized independently within a layer.
                 if DEBUG_ON and log.isEnabledFor(logging.DEBUG):
@@ -989,6 +1033,8 @@ def run_layer_stage(
                 # its first complete subset. The extracted local owns the
                 # inputs for exactly as long as this layer still needs them.
                 del subset_result
+                if layer_subset_steps:
+                    publish_subset_steps(subset_plan.group_index)
                 if durable_progress_logs:
                     log.info(
                         "StageLayer: layer=%s processor=%s subset=%s/%s complete modules=%s",
@@ -998,6 +1044,9 @@ def run_layer_stage(
                         subset_plan.subset_total,
                         len(subset_plan.modules),
                     )
+
+            if layer_subset_steps:
+                publish_subset_steps(len(layer_subset_steps) - 1)
 
             layer_outputs: List[List[torch.Tensor]] = []
             replay_plan = last_subset_plan

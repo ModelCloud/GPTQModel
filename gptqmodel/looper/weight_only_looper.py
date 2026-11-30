@@ -1062,13 +1062,27 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             last_quantized_layer_index,
         )
         try:
-            plan = LoopPlan(tuple(
-                LoopStep("layer", index, get_layer_name(layer_names, index))
-                for index in range(planned_layer_count)
-            ) + ((LoopStep("lm_head", layer_count, lm_head_name),) if quant_lm_head_in_loop else ()))
+            steps = []
+            for index in range(planned_layer_count):
+                layer_name = get_layer_name(layer_names, index)
+                if self.extensions.subset_steps:
+                    steps.extend(
+                        LoopStep("subset", index, f"{layer_name}:subset{group}")
+                        for group in range(len(layer_modules))
+                    )
+                steps.append(LoopStep("layer", index, layer_name))
+            if quant_lm_head_in_loop:
+                steps.append(LoopStep("lm_head", layer_count, lm_head_name))
+            plan = LoopPlan(tuple(steps))
             start_step = self.extensions.start(LoopContext(
                 plan, self.gptq_model, (self.processor,), {}, self,
             ))
+            committed = set(plan.steps[:start_step])
+            layer_steps = {step.index: step for step in plan.steps if step.kind != "subset"}
+            subset_steps = {}
+            for step in plan.steps:
+                if step.kind == "subset":
+                    subset_steps.setdefault(step.index, []).append(step)
             self._quantize_embedding_targets(embedding_targets, layer_count=layer_count, pb=pb)
             if embed_only:
                 total_log = {self.processor.name(): self.processor.log}
@@ -1079,7 +1093,8 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
 
             for progress_index in range(len(embedding_targets), total_layers):
                 layer_index = progress_index - len(embedding_targets)
-                if layer_index < start_step:
+                layer_step = layer_steps.get(layer_index)
+                if layer_step in committed:
                     continue
                 is_lm_head_module = layer_index >= layer_count
 
@@ -1152,7 +1167,11 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                 )
 
                 self.processor.collect_memory_info(layer_index)
-                for subset_names in subsets:
+                group_steps = subset_steps.get(layer_index)
+                for group, subset_names in enumerate(subsets):
+                    if group_steps and group_steps[group] in committed:
+                        # Packed and restored by the checkpoint before this run.
+                        continue
                     subset_named_modules: List[NamedModule] = []
                     for module_name in subset_names:
                         named = self._resolve_named_module(
@@ -1198,6 +1217,8 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                         subset_named_modules.append(named)
 
                     self._finalize_subset_modules(self._quantize_subset_modules(subset_named_modules))
+                    if group_steps:
+                        self.extensions.publish(group_steps[group])
 
                 # Move the finished layer to CPU even when its packed modules
                 # are disk-offloaded: `post_quantize` leaves their meta
@@ -1211,7 +1232,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                 # The layer is back on its home device; a later failure must not
                 # try to restore it again (it may already be a packed module).
                 self._clear_inflight_layer()
-                self.extensions.publish(plan.steps[layer_index])
+                self.extensions.publish(layer_step)
                 if pb is not None:
                     pb.current_iter_step = progress_index + 1
                     pb.draw()

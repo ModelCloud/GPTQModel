@@ -109,6 +109,8 @@ class SubsetPlan:
     module_chunks: List[Dict[str, NamedModule]]
     ordered_module_names: List[str] = field(default_factory=list)
     restore_forward_device_overrides: bool = True
+    # Position in layer_module_groups(); empty groups get no plan.
+    group_index: int = 0
 
     def __post_init__(self) -> None:
         """Freeze an explicit ordered module list for forward replay decisions."""
@@ -161,14 +163,24 @@ class SubsetStageResult:
     plan: Optional[SubsetPlan]
 
 
-def _collect_worker_results(futures, prior_error: Optional[BaseException] = None):
-    """Resolve every submitted worker before propagating the first error."""
+def _collect_worker_results(
+    futures,
+    prior_error: Optional[BaseException] = None,
+    on_result: Optional[Callable[[Any], None]] = None,
+):
+    """Resolve every submitted worker before propagating the first error.
+
+    ``on_result`` sees each result in submission order as soon as it resolves.
+    """
 
     results = []
     worker_error = None
     for future in futures:
         try:
-            results.append(future.result())
+            result = future.result()
+            if on_result is not None:
+                on_result(result)
+            results.append(result)
         except _WORKER_FAILURES as exc:
             if worker_error is None:
                 worker_error = exc
@@ -452,6 +464,7 @@ def build_subset_plan(
     fallback,
     layer_inputs: List[List[torch.Tensor]],
     planning_layer_modules: Optional[List[List[str]]] = None,
+    group_index: int = 0,
 ) -> SubsetPlan:
     """Plan subset execution before any hooks, forwards, or quant work begin.
 
@@ -677,7 +690,29 @@ def build_subset_plan(
         calibration_coverage_policy=calibration_coverage_policy,
         module_chunks=module_chunks,
         restore_forward_device_overrides=restore_forward_device_overrides,
+        group_index=group_index,
     )
+
+
+def layer_module_groups(
+    looper: "ModuleLooper",
+    processor: LoopProcessor,
+    layer_modules: List[List[str]],
+    layers_prefix: Optional[str],
+) -> List[List[str]]:
+    """Return the module-name groups a decoder layer runs as subsets, in order.
+
+    Concurrent tree branches may declare different quantizable leaves.  Use
+    the branch that owns this layer instead of the flat union so a text layer
+    is never asked to resolve a vision-only leaf (and vice versa).
+    """
+    branch_layer_modules = looper.layer_modules_for_prefix(layers_prefix, planning=False)
+    if branch_layer_modules is not None:
+        layer_modules = branch_layer_modules
+    if processor.forward.all_modules_in_single_pass:
+        # Native-style processors consume one merged replay over the whole layer.
+        return [sum(layer_modules, [])]
+    return layer_modules
 
 
 def build_layer_subset_plans(
@@ -697,30 +732,20 @@ def build_layer_subset_plans(
 ) -> List[SubsetPlan]:
     """Build every subset plan for one processor before layer execution starts."""
 
-    # Concurrent tree branches may declare different quantizable leaves.  Use
-    # the branch that owns this layer instead of the flat union so a text layer
-    # is never asked to resolve a vision-only leaf (and vice versa).
-    branch_layer_modules = looper.layer_modules_for_prefix(layers_prefix, planning=False)
-    if branch_layer_modules is not None:
-        layer_modules = branch_layer_modules
     branch_planning_modules = looper.layer_modules_for_prefix(layers_prefix, planning=True)
     if branch_planning_modules is not None:
         planning_layer_modules = branch_planning_modules
 
-    forward = processor.forward
     if embedding_module_name is not None:
         module_name_groups = [[embedding_module_name]]
+    elif is_lm_head_module:
+        module_name_groups = [[looper.gptq_model.lm_head]]
     else:
-        module_name_groups = [[looper.gptq_model.lm_head]] if is_lm_head_module else layer_modules
-
-    if forward.all_modules_in_single_pass:
-        # Native-style processors consume one merged replay over the whole layer.
-        # Build one plan up front so the layer stage does not keep re-deriving
-        # merged subset state while it is also coordinating execution.
-        module_name_groups = [sum(module_name_groups, [])]
+        module_name_groups = layer_module_groups(looper, processor, layer_modules, layers_prefix)
 
     subsets: List[Dict[str, NamedModule]] = []
-    for names in module_name_groups:
+    group_indices: List[int] = []
+    for group_index, names in enumerate(module_name_groups):
         subset = looper.create_named_modules(
             module,
             full,
@@ -736,6 +761,7 @@ def build_layer_subset_plans(
         # exclusions so execution only sees real work.
         if subset:
             subsets.append(subset)
+            group_indices.append(group_index)
 
     # Lazy packed checkpoints can leave forward-only (`:!`) linear leaves on
     # META because no quantization subset preprocesses them. Wrap only those
@@ -775,8 +801,9 @@ def build_layer_subset_plans(
             fallback=fallback,
             layer_inputs=layer_inputs,
             planning_layer_modules=planning_layer_modules,
+            group_index=group_index,
         )
-        for index, subset in enumerate(subsets)
+        for index, (subset, group_index) in enumerate(zip(subsets, group_indices))
     ]
 
 
@@ -1545,6 +1572,33 @@ def _run_single_subset_pass(
     processed_subset: Dict[str, NamedModule] = {}
     futures = []
 
+    # A result stored by an interrupted attempt replaces process() when the
+    # module's weight and calibration statistic are unchanged.
+    extensions = getattr(looper, "extensions", None)
+    results = extensions.module_results if extensions else None
+    result_keys: Dict[str, str] = {}
+    reused: Dict[str, NamedModule] = {}
+    if results is not None:
+        for name in active_subset_names:
+            named_module = subset[name]
+            key = results.result_key(processor, named_module)
+            if key is None:
+                continue
+            stored = results.load_result(key)
+            if stored is None:
+                result_keys[name] = key
+            else:
+                processor.load_module_result_state_dict(named_module, stored)
+                reused[name] = named_module
+
+    def save_result(result):
+        name, named_module = result
+        key = result_keys.get(name)
+        if key is not None:
+            state = processor.module_result_state_dict(named_module)
+            if state is not None:
+                results.save_result(key, state)
+
     if subset_event_cb:
         subset_event_cb(
             stage="quant_start",
@@ -1626,6 +1680,8 @@ def _run_single_subset_pass(
     submission_error = None
     try:
         for name in active_subset_names:
+            if name in reused:
+                continue
             named_module = subset[name]
             # Launch processing for every module in the subset; tasks may run in
             # parallel as allowed by the device thread pool.
@@ -1652,9 +1708,14 @@ def _run_single_subset_pass(
     except _WORKER_FAILURES as exc:
         submission_error = exc
 
-    for name, named_module in _collect_worker_results(
-        futures, prior_error=submission_error
-    ):
+    for name, named_module in [
+        *reused.items(),
+        *_collect_worker_results(
+            futures,
+            prior_error=submission_error,
+            on_result=save_result if result_keys else None,
+        ),
+    ]:
         # Collect results in submission order so the final subset map preserves
         # deterministic iteration for downstream consumers.
         if isinstance(named_module, NamedModule) and named_module.state.get(

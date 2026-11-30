@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -901,3 +902,270 @@ def test_resumed_quantize_leaves_a_usable_in_session_model(tmp_path, monkeypatch
     ids = tokenizer("the quick brown fox", return_tensors="pt")["input_ids"]
     with torch.inference_mode():
         assert resumed.model(input_ids=ids).logits.shape[:2] == (1, ids.shape[1])
+
+
+def _tiny_native(tmp_path, family):
+    torch.manual_seed(1234)
+    native = tmp_path / "native"
+    config_args = {
+        "num_hidden_layers": 2,
+        "hidden_size": 64,
+        "intermediate_size": 128,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 4,
+        "vocab_size": 128,
+        "pad_token_id": 0,
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+    }
+    build_native_model(family, config_args, moe_intermediate_size=32).save_pretrained(native)
+    return native, _build_calibration_dataset(_build_local_tokenizer(native))
+
+
+def _quantize_tiny(tmp_path, native, calibration, family, output, checkpoint, rtn=False, device="cpu"):
+    from gptqmodel.quantization.config import RTNConfig
+
+    torch.manual_seed(6789)
+    config = (RTNConfig if rtn else QuantizeConfig)(
+        bits=4,
+        group_size=32,
+        **({} if rtn else {"desc_act": False}),
+        device=device,
+        offload_to_disk=True,
+        offload_to_disk_path=str(tmp_path / f"offload-{output}"),
+        moe=MoEConfig(routing=ExpertsRoutingOverride())
+        if family == "qwen3_moe"
+        else None,
+    )
+    model = GPTQModel.load(str(native), quantize_config=config, backend=BACKEND.TORCH)
+    model.quantize(
+        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+        checkpoint=checkpoint,
+    )
+    model.save(tmp_path / output)
+    return load_file(tmp_path / output / "model.safetensors")
+
+
+@pytest.mark.parametrize(
+    ("family", "rtn", "device", "stop_group"),
+    [
+        pytest.param(family, rtn, "cpu", 1, id=f"{family}-{'rtn' if rtn else 'gptq'}")
+        for family in ("llama", "qwen3_moe")
+        for rtn in (False, True)
+    ]
+    # Every subset of layer 1 committed, its layer step not.
+    + [pytest.param("llama", False, "cpu", 3, id="llama-gptq-last-subset")]
+    + [
+        pytest.param(
+            family,
+            False,
+            "cuda:0",
+            1,
+            id=f"{family}-gptq-cuda",
+            marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires cuda:0"),
+        )
+        for family in ("llama", "qwen3_moe")
+    ],
+)
+def test_quantized_tensors_equal_after_subset_resume(
+    tmp_path, monkeypatch, family, rtn, device, stop_group
+):
+    from gptqmodel.looper.extension import LoopStep
+    from gptqmodel.looper.gptq_processor import GPTQProcessor
+    from gptqmodel.looper.weight_only_looper import WeightOnlyLooper
+
+    native, calibration = _tiny_native(tmp_path, family)
+    baseline = _quantize_tiny(tmp_path, native, calibration, family, "baseline", None, rtn, device)
+    checkpoint = CheckpointConfig(tmp_path / "checkpoints", interval="subset:1")
+    boundaries = []
+    original = CheckpointExtension.on_boundary
+
+    def stop(extension, boundary):
+        boundaries.append(boundary.step)
+        if boundary.step == LoopStep("subset", 1, f"model.layers.1:subset{stop_group}"):
+            assert rtn or boundary.pending, "GPTQ subsets stay unfinalized until the layer ends"
+            signal.raise_signal(signal.SIGTERM)
+        original(extension, boundary)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CheckpointExtension, "on_boundary", stop)
+        with pytest.raises(CheckpointStopped):
+            _quantize_tiny(tmp_path, native, calibration, family, "interrupted", checkpoint, rtn, device)
+    assert [step.kind for step in boundaries[:3]] == ["subset"] * 3
+
+    processed = []
+    if rtn:
+        quantize = WeightOnlyLooper._quantize_subset_modules
+
+        def record(looper, modules):
+            processed.extend(module.full_name for module in modules)
+            return quantize(looper, modules)
+
+        monkeypatch.setattr(WeightOnlyLooper, "_quantize_subset_modules", record)
+    else:
+        process = GPTQProcessor.process
+
+        def record(processor, module, *args, **kwargs):
+            processed.append(module.full_name)
+            return process(processor, module, *args, **kwargs)
+
+        monkeypatch.setattr(GPTQProcessor, "process", record)
+    resumed = _quantize_tiny(tmp_path, native, calibration, family, "resumed", checkpoint, rtn, device)
+    # Layer-1 subsets up to stop_group (q/k/v, o_proj, then the MLP groups)
+    # were committed and are never quantized again; the rest of layer 1 is.
+    if stop_group == 1:
+        assert processed and all(".layers.1.mlp." in name for name in processed)
+    else:
+        assert not processed
+    assert_identical_tensors(baseline, resumed)
+
+
+def test_module_results_skip_solved_experts_after_kill(tmp_path):
+    """SIGKILL after 3 of the 8 layer-1 expert gate/up solves; resume solves 5."""
+    native, _ = _tiny_native(tmp_path, "qwen3_moe")
+    driver = Path(__file__).with_name("checkpoint_quantization_driver.py")
+
+    def run(mode, expected):
+        output = tmp_path / mode
+        result = run_guarded_driver(
+            [
+                sys.executable,
+                str(driver),
+                "--model",
+                str(native),
+                "--checkpoint",
+                str(tmp_path / "checkpoints"),
+                "--output",
+                str(output),
+                "--mode",
+                mode,
+                "--interval",
+                "subset:1",
+                "--module-results",
+                "--trace-process",
+            ],
+            tmp_path=tmp_path,
+            mode=mode,
+            timeout=300,
+        )
+        assert result.returncode == expected, (
+            result.stdout.decode()[-10000:] + result.stderr.decode()[-10000:]
+        )
+        return result.stdout.decode(), output
+
+    def processed(stdout):
+        return [line.split(" ", 1)[1] for line in stdout.splitlines() if line.startswith("PROCESS ")]
+
+    reference, baseline_path = run("baseline", 0)
+    killed, _ = run("kill-results", -signal.SIGKILL)
+    saved = [line.split(" ", 1)[1] for line in killed.splitlines() if line.startswith("RESULT_SAVED ")]
+    assert len(saved) == 3
+    expert_gate_up = {
+        name
+        for name in processed(reference)
+        if ".layers.1.mlp.experts." in name and name.endswith(("gate_proj", "up_proj"))
+    }
+    assert len(expert_gate_up) == 8 and set(saved) <= expert_gate_up
+    resumed, resumed_path = run("run", 0)
+    resumed_names = processed(resumed)
+    # Layer 0 and layer-1 attention were committed; 3 expert solves are reused.
+    assert not [name for name in resumed_names if ".layers.0." in name or ".self_attn." in name]
+    assert sorted(name for name in resumed_names if name in expert_gate_up) == sorted(
+        expert_gate_up - set(saved)
+    )
+    assert_identical_tensors(
+        load_file(baseline_path / "model.safetensors"),
+        load_file(resumed_path / "model.safetensors"),
+    )
+
+
+def test_module_result_misses_when_hessian_changes(tmp_path, monkeypatch):
+    import shutil
+
+    from gptqmodel.looper.gptq_processor import GPTQProcessor
+    from gptqmodel.quantization.gptq import GPTQ
+
+    native, calibration = _tiny_native(tmp_path, "qwen3_moe")
+    config = CheckpointConfig(tmp_path / "checkpoints", interval="subset:1", module_results=True)
+
+    class Crash(Exception):
+        pass
+
+    saved = []
+    save_result = CheckpointExtension.save_result
+
+    def crash_after_three(extension, key, state):
+        # The run "dies" after its third layer-1 expert result: the solves
+        # still draining afterwards never reach the store.
+        if len(saved) == 3:
+            return
+        save_result(extension, key, state)
+        if state["stat"]["layer"] == 1 and ".experts." in state["stat"]["module"]:
+            saved.append(state["stat"]["module"])
+            if len(saved) == 3:
+                raise Crash
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CheckpointExtension, "save_result", crash_after_three)
+        with pytest.raises(Crash):
+            _quantize_tiny(tmp_path, native, calibration, "qwen3_moe", "interrupted", config)
+    shutil.copytree(tmp_path / "checkpoints", tmp_path / "tampered")
+
+    processed = []
+    process = GPTQProcessor.process
+
+    def record(processor, module, *args, **kwargs):
+        if ".layers.1.mlp.experts." in module.full_name and module.name.endswith(("gate_proj", "up_proj")):
+            processed.append(module.full_name)
+        return process(processor, module, *args, **kwargs)
+
+    monkeypatch.setattr(GPTQProcessor, "process", record)
+    _quantize_tiny(tmp_path, native, calibration, "qwen3_moe", "control", config)
+    assert len(processed) == 5
+
+    # Another calibration batch scale reaches only the layer-1 expert Hessians.
+    add_batch = GPTQ.add_batch
+
+    def scaled(task, inp, out, batch_index=None):
+        if ".layers.1.mlp.experts." in task._named_module.full_name:
+            inp = inp * 1.5
+        return add_batch(task, inp, out, batch_index=batch_index)
+
+    monkeypatch.setattr(GPTQ, "add_batch", scaled)
+    processed.clear()
+    _quantize_tiny(
+        tmp_path,
+        native,
+        calibration,
+        "qwen3_moe",
+        "tampered",
+        replace(config, path=tmp_path / "tampered"),
+    )
+    assert len(processed) == 8
+
+
+@pytest.mark.parametrize("interval", ["layer:1", "subset:1"])
+def test_checkpoint_plan_steps(tmp_path, monkeypatch, interval):
+    from gptqmodel.looper.extension import LoopStep
+
+    native, calibration = _tiny_native(tmp_path, "llama")
+    plans = []
+    prepare = CheckpointExtension.prepare
+
+    def record(extension, plan, identity):
+        plans.append(plan.steps)
+        return prepare(extension, plan, identity)
+
+    monkeypatch.setattr(CheckpointExtension, "prepare", record)
+    _quantize_tiny(
+        tmp_path, native, calibration, "llama", "plan", CheckpointConfig(tmp_path / "ckpt", interval=interval)
+    )
+    expected = []
+    for index in range(2):
+        name = f"model.layers.{index}"
+        if interval == "subset:1":
+            # q/k/v, o, gate/up and down run as four subsets.
+            expected += [LoopStep("subset", index, f"{name}:subset{group}") for group in range(4)]
+        expected.append(LoopStep("layer", index, name))
+    assert plans == [tuple(expected)]

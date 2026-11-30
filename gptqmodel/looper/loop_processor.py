@@ -558,6 +558,9 @@ class LoopProcessor:
     reuses_native_capture: bool = False  # may replay a prior native capture (GPTAQ/FOEM)
     heavy_finalize: bool = False  # layer boundary drains finalize and empties cache
     offloads_finalized_modules: bool = False  # finalized modules go to offload_to_disk
+    # Continuation is complete after every module subset: a processed module's
+    # module_result_state_dict() plus the layer's dense tensors resume it.
+    checkpoint_subset_boundaries: bool = False
     uses_awq_layer_modules: bool = False  # selects the AWQ module-tree variant
     preprocess_receives_loop_fallback: bool = False  # preprocess(fallback=, region_timer=)
 
@@ -1074,6 +1077,35 @@ class LoopProcessor:
             self.log.append(stat)
         self.log_new_row(stat)
 
+    def module_stat_row(self, module) -> Optional[Dict[str, Any]]:
+        """Return the row ``record_stat_row`` published for ``module``."""
+        with self.lock:
+            for row in reversed(self.log):
+                if (row.get(PROCESS_LOG_LAYER), row.get(PROCESS_LOG_MODULE)) == (module.layer_index, module.name):
+                    return dict(row)
+        return None
+
+    def restore_stat_row(self, stat: Dict[str, Any]) -> None:
+        """Re-publish a row from an earlier attempt unless the restored log has it.
+
+        Rows of the running layer form the tail of ``log``, so the scan stops
+        at the first row of another layer.
+        """
+        with self.lock:
+            for row in reversed(self.log):
+                if row.get(PROCESS_LOG_LAYER) != stat[PROCESS_LOG_LAYER]:
+                    break
+                if row.get(PROCESS_LOG_MODULE) == stat[PROCESS_LOG_MODULE]:
+                    return
+            self.durations.append(float(stat[PROCESS_LOG_TIME]))
+            try:
+                self.avg_losses.append(float(stat[QUANT_LOG_LOSS]))
+            except ValueError:
+                pass
+            self.module_names.append(f"layer-{stat[PROCESS_LOG_LAYER]}-{stat[PROCESS_LOG_MODULE]}")
+            self.log.append(stat)
+        self.log_new_row(stat)
+
     def build_quant_module(self, module, model, linear_cls, *, qcfg=None, **overrides):
         """Create ``module``'s quant kernel off-model, or ``None`` when its resolved config excludes it.
 
@@ -1562,6 +1594,18 @@ class LoopProcessor:
             for key in ("durations", "module_names", "gpu_memorys", "cpu_memorys", "log_call_count", "avg_losses"):
                 if key in state.get("statistics", {}):
                     setattr(self, key, state["statistics"][key])
+
+    def module_result_statistic(self, module: NamedModule) -> Optional[torch.Tensor]:
+        """Return the calibration statistic process() consumes, or None to never cache."""
+        return None
+
+    def module_result_state_dict(self, module: NamedModule) -> Optional[Dict[str, Any]]:
+        """Return everything process() left for finalization, or None if ineligible."""
+        return None
+
+    def load_module_result_state_dict(self, module: NamedModule, state: Dict[str, Any]) -> None:
+        """Install a module_result_state_dict() result in place of process()."""
+        raise NotImplementedError(f"{type(self).__name__} has no module results")
 
     def collect_memory_info(self, layer_index: int):
         """Records current accelerator and CPU memory snapshots for diagnostics."""

@@ -12,7 +12,8 @@ try:
             # Defaults to the quantization config's offload_to_disk_path.
             path="auto",
             resume="auto",  # also "required" or "never"
-            interval="layer:1",
+            interval="layer:1",  # or "subset:<n>"
+            module_results=False,  # True requires interval="subset:1"
             keep_last=2,
         ),
     )
@@ -44,8 +45,10 @@ corrupt. `required` rejects a missing checkpoint; `never` requires a new
 directory. Legacy `GPTQMODEL_RESUME` is retired: old marker/offload files cannot
 provide a complete continuation and are not migrated or replayed.
 
-`interval` currently uses the form `"layer:<positive integer>"`; for example,
-`"layer:2"` publishes after every two completed layers. Checkpointing requires
+`interval` uses the form `"layer:<positive integer>"` or
+`"subset:<positive integer>"`; for example, `"layer:2"` publishes after every
+two completed layers. See [subset steps and module results](#subset-steps-and-module-results)
+for the subset form. Checkpointing requires
 `QuantizeConfig(offload_to_disk=True)`. Each attempt receives a private
 offload directory under the checkpoint path, and those durable offload bundles
 are the artifacts used by resume and final model saving.
@@ -54,6 +57,57 @@ explicit path when the checkpoint must survive recreation of an automatically
 managed offload directory. The resolved checkpoint root is retained separately
 from each attempt's private offload directory, so rerunning with the same
 `CheckpointConfig` continues to use the original `CURRENT` file.
+
+### Subset steps and module results
+
+`interval="subset:<n>"` adds one `LoopStep("subset", layer, "<layer>:subset<g>")`
+per module group of `layer_module_groups()` before each layer step, and commits
+every `n` planned steps. A crash then loses at most one subset instead of one
+layer. Empty groups (structure or dynamic exclusions) publish together with the
+next group. `module_results=True` (only with `"subset:1"`) also stores each
+module's result inside the running subset as soon as `process()` returns, so a
+resume re-runs that subset's forward but solves only the modules without a
+stored result. The default `interval="layer:1"`, `module_results=False` plans
+exactly the layer steps and runs none of this.
+
+A processor opts in through `LoopProcessor` defaults: the
+`checkpoint_subset_boundaries` flag, `module_result_statistic()`,
+`module_result_state_dict()` and `load_module_result_state_dict()`. Plain
+GPTQ and RTN (weight-only) opt in. Subset steps require a single-processor
+chain; anything else is rejected in `on_start`, before restore.
+
+```mermaid
+flowchart TD
+    A["ModuleLooper builds LoopPlan"] -->|"interval subset:n"| B["subset steps, then layer step, per layer"]
+    A -->|"interval layer:n"| C["layer steps only, unchanged"]
+    B --> D["CheckpointExtension.on_start"]
+    D -->|"processor chain lacks checkpoint_subset_boundaries"| X["NotImplementedError"]
+    D --> E["run_layer_stage from cursor"]
+    E -->|"subset committed before this run"| F["restored_result per module<br/>load_module_result_state_dict"]
+    E -->|"subset to run"| G["forward, then per module"]
+    G -->|"module_results and result_key hits"| H["load_result, skip process"]
+    G -->|"miss"| I["process, then save_result"]
+    F --> J["publish subset step with pending modules"]
+    H --> J
+    I --> J
+    J --> K["adapter.capture stores module_result_state_dict of pending"]
+    K -->|"commit"| L["drop_results"]
+    F -->|"no stored result"| Y["RuntimeError"]
+    style X fill:#fee,stroke:#b22
+    style Y fill:#fee,stroke:#b22
+```
+
+| Situation | `interval="layer:1"` (before and after) | `interval="subset:1"` |
+| --- | --- | --- |
+| Crash in layer `L`, subset `s` | resume replays layer `L` from its inputs | resume restores subsets before `s` from the continuation's `pending` results and replays only `s` onward |
+| Crash after `k` of `m` modules of subset `s` solved | all `m` solved again | with `module_results=True`, `m - k` solved again |
+| Changed calibration, weight or earlier subset | identity mismatch rejects resume | identity mismatch rejects resume; a result key covers identity, module, weight and statistic sha256, so a changed Hessian misses |
+
+The result cache lives in `<checkpoint>/results/<key>`, each entry naming a
+content-addressed object. `collect()` keeps those objects reachable until the
+next commit drops the entries. Each subset commit rewrites the full
+continuation, including the running layer's materialized tensors and the layer
+inputs, so `subset:1` costs one continuation write per subset.
 
 ### Retired ds4rt switches
 

@@ -265,6 +265,8 @@ class G2PTQProcessor(GPTQProcessor):
         calibration=CalibrationTypes.EACH_MODULE_NEEDS_INPUT,
         checkpointing=CheckpointSupport.PRIMARY,
     )
+    # The block refresh starts from a pristine copy of the whole layer.
+    checkpoint_subset_boundaries = False
 
     def __init__(
         self,
