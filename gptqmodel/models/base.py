@@ -90,6 +90,7 @@ from ..quantization.rotation.rotation import (
     rotate_model,
     validate_rotation_dimensions,
 )
+from ..utils.artifact_security import UnsafeModelArtifactError, validate_chat_template
 from ..utils.attn_mask import normalize_seq_mask
 from ..utils.backend import (
     BACKEND,
@@ -5205,7 +5206,9 @@ class BaseQModel(nn.Module):
         if not self.require_load_processor:
             return None
         try:
-            return self._load_required_processor(model_local_path)
+            processor = self._load_required_processor(model_local_path)
+        except UnsafeModelArtifactError:
+            raise
         except (OSError, ValueError) as exc:
             if self._checkpoint_declares_processor(model_local_path):
                 raise
@@ -5221,6 +5224,11 @@ class BaseQModel(nn.Module):
                 f"Multimodal image/audio input is unavailable for this checkpoint. ({exc})"
             )
             return None
+
+        validate_chat_template(getattr(processor, "chat_template", None), "loaded processor")
+        tokenizer = getattr(processor, "tokenizer", None)
+        validate_chat_template(getattr(tokenizer, "chat_template", None), "processor tokenizer")
+        return processor
 
     def _load_required_processor(self, model_local_path: str):
         """Load the processor this definition declares as required."""

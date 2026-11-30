@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
 
 import torch
 
+from ..utils.artifact_security import UnsafeModelArtifactError, validate_checkpoint_artifacts
 from ..utils.hf import _compile_keep_in_fp32_matcher
 from ..utils.kernel import KernelConfig, configure_kernel
 from ..utils.modelscope import ensure_modelscope_available
@@ -2634,7 +2635,16 @@ def _partial_snapshot_has_load_inputs(
     return False
 
 
-def get_model_local_path(pretrained_model_id_or_path, **kwargs):
+def get_model_local_path(pretrained_model_id_or_path, *, checkpoint_selection=None, **kwargs):
+    if checkpoint_selection is None:
+        return _resolve_model_local_path(pretrained_model_id_or_path, **kwargs)
+    kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = checkpoint_selection.selection_kwargs.get("gguf_file")
+    root = _resolve_model_local_path(pretrained_model_id_or_path, **kwargs)
+    validate_checkpoint_artifacts(resolve_checkpoint_subfolder(root, checkpoint_selection.subfolder), kwargs)
+    return root
+
+
+def _resolve_model_local_path(pretrained_model_id_or_path, **kwargs):
     is_local = os.path.isdir(pretrained_model_id_or_path)
     if is_local or os.path.isabs(pretrained_model_id_or_path):
         return os.path.normpath(pretrained_model_id_or_path)
@@ -2764,6 +2774,8 @@ def _resolve_native_quantized_gguf_checkpoint(
 
     try:
         spec = internal_gguf.inspect_quantized_checkpoint(gguf_checkpoint_path)
+    except UnsafeModelArtifactError:
+        raise
     except Exception as exc:
         log.debug("Loader: failed to inspect GGUF checkpoint `%s`: %s", gguf_checkpoint_path, exc)
         return None, None
@@ -3045,7 +3057,6 @@ def ModelLoader(cls):
 
         tokenizer_trust_remote_code = model_init_kwargs_without_internal.pop("tokenizer_trust_remote_code", trust_remote_code)
         config_load_kwargs = {**get_config_selection_kwargs(model_init_kwargs_without_internal), **hf_gguf_load_kwargs}
-        model_local_path = get_model_local_path(pretrained_model_id_or_path, **model_init_kwargs_without_internal)
         # One selection for this load: Hub/Transformers calls keep the original
         # source plus selection kwargs; filesystem-only consumers receive the
         # materialized selected directory without a second `subfolder`.
@@ -3053,6 +3064,9 @@ def ModelLoader(cls):
             checkpoint_selection = CheckpointSelection.from_selection_kwargs(
                 pretrained_model_id_or_path, config_load_kwargs
             )
+        model_local_path = get_model_local_path(
+            pretrained_model_id_or_path, checkpoint_selection=checkpoint_selection, **model_init_kwargs_without_internal
+        )
         checkpoint_selection = checkpoint_selection.materialize(model_local_path)
         config_load_kwargs = checkpoint_selection.hub_kwargs
         checkpoint_dir = checkpoint_selection.require_local_path()
@@ -3569,11 +3583,13 @@ def ModelLoader(cls):
             device = auto_select_device(normalize_device_device_map(None, requested_device_map), backend)
 
         config_load_kwargs = {**get_config_selection_kwargs(kwargs_without_internal), **hf_gguf_load_kwargs}
-        model_local_path = get_model_local_path(model_id_or_path, **kwargs_without_internal)
         if checkpoint_selection is None:
             checkpoint_selection = CheckpointSelection.from_selection_kwargs(
                 model_id_or_path, config_load_kwargs
             )
+        model_local_path = get_model_local_path(
+            model_id_or_path, checkpoint_selection=checkpoint_selection, **kwargs_without_internal
+        )
         checkpoint_selection = checkpoint_selection.materialize(model_local_path)
         config_load_kwargs = checkpoint_selection.hub_kwargs
         trust_remote_code = resolve_trust_remote_code(
