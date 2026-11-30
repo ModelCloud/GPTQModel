@@ -7,6 +7,8 @@ from ..local import LocalModelLoader
 
 
 class Ministral3GPTQ(BaseQModel):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",

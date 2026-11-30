@@ -12,7 +12,6 @@ from transformers.models.glm_moe_dsa.modeling_glm_moe_dsa import (
 )
 
 from gptqmodel.models import auto
-from gptqmodel.models.definitions.deepseek_v4 import DeepSeekV4MTPQuantizationModel
 from gptqmodel.models.definitions.glm_moe_dsa import GlmMoeDsaQModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 from gptqmodel.utils.exl3_router_candidates import learned_router_ranked_choices
@@ -152,35 +151,11 @@ def test_glm_moe_dsa_module_tree_expands_dense_and_sparse_paths():
     assert "mlp.shared_experts.down_proj" in flat_modules
 
 
-def test_glm_moe_dsa_preserves_checkpoint_only_mtp_and_delegates_recovery(
-    monkeypatch,
-):
+def test_glm_moe_dsa_preserves_checkpoint_only_mtp_and_opts_into_recovery():
     assert GlmMoeDsaQModel.out_of_model_tensors == {
         "prefixes": ["model.layers.78"]
     }
-    sentinel = object()
-    observed = {}
-
-    def fake_recovery(self, **kwargs):
-        observed["self"] = self
-        observed.update(kwargs)
-        return sentinel
-
-    monkeypatch.setattr(
-        DeepSeekV4MTPQuantizationModel,
-        "zero_route_recovery_context",
-        fake_recovery,
-    )
-    model_def = GlmMoeDsaQModel.__new__(GlmMoeDsaQModel)
-    kwargs = {
-        "looper": object(),
-        "processor": object(),
-        "layer_module": torch.nn.Module(),
-        "subset": {},
-        "task_names": (),
-    }
-    assert model_def.zero_route_recovery_context(**kwargs) is sentinel
-    assert observed == {"self": model_def, **kwargs}
+    assert GlmMoeDsaQModel.zero_route_recovery is True
 
 
 def test_glm_moe_dsa_tiny_model_matches_definition():

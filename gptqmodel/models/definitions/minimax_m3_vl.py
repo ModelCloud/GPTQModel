@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Dict, Optional
+from typing import Optional
 
 from PIL import Image
 from transformers import ProcessorMixin
@@ -19,6 +19,8 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class MiniMaxM3VLGPTQ(BaseQModel):
+    awq_groups_from_tree_order = True
+
     fusable = FusableConfig("minimax_m3_vl").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     loader = LocalModelLoader(
@@ -89,9 +91,6 @@ class MiniMaxM3VLGPTQ(BaseQModel):
                     "MiniMax-M3 VL calibration supports image content only."
                 )
         return image_inputs or None
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
 
     def load_processor(self) -> ProcessorMixin:
         # The checkpoint advertises a remote `processing_minimax.MiniMaxVLProcessor`

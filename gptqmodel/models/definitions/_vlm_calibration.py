@@ -7,9 +7,10 @@
 
 ``quantize()`` accepts both pre-tokenized rows (``input_ids``) and chat
 conversations. Vision-language processors only understand conversations, so
-definitions that override ``prepare_dataset`` use these helpers to keep the
-base text path for pre-tokenized rows instead of handing token ids to
-``processor.apply_chat_template`` (issue #4228).
+``BaseQModel.prepare_dataset`` routes definitions that declare
+``conversation_calibration = True`` (and the remaining custom overrides)
+through these helpers, which keep the base text path for pre-tokenized rows
+instead of handing token ids to ``processor.apply_chat_template`` (issue #4228).
 
 The base text path keeps only ``input_ids``/``attention_mask``. A row that also
 carries multimodal inputs (``pixel_values``, ``image_grid_thw``, ...) cannot use
@@ -363,6 +364,17 @@ def _model_processor(model: Any) -> Any:
     return model.load_processor()
 
 
+def prepare_text_template_batch(processor: Any, conversations: list[Any], **media: Any) -> Any:
+    """Render the chat template as text, then let the processor encode it with ``media``.
+
+    For processors that take ``images=``/``audio=`` next to an already rendered
+    prompt instead of tokenizing the conversation in ``apply_chat_template``.
+    """
+
+    text = processor.apply_chat_template(conversations, tokenize=False, add_generation_prompt=True)
+    return processor(text=text, **media, videos=None, padding=True, return_tensors="pt")
+
+
 def prepare_vlm_calibration_dataset(
     model: Any,
     calibration_dataset: Any,
@@ -378,8 +390,9 @@ def prepare_vlm_calibration_dataset(
 ) -> list[Any]:
     """Prepare VLM calibration data through the shared #4228/#4308 contract.
 
-    Every vision-language ``prepare_dataset`` override delegates here so the
-    contract cannot drift per model again:
+    ``BaseQModel.prepare_dataset`` delegates here for definitions that declare
+    ``conversation_calibration = True``, and so do custom vision-language
+    ``prepare_dataset`` overrides, so the contract cannot drift per model again:
 
     * pre-tokenized rows (and columnar mappings) take the base text path;
     * ``CalibrationConfig.concat_size`` is rejected for conversations;
@@ -387,10 +400,11 @@ def prepare_vlm_calibration_dataset(
     * rows that mix token ids with conversations are rejected.
 
     ``prepare_batch(processor, conversations)`` prepares one processor batch and
-    is the usual hook: it defaults to the model's
-    ``prepare_inputs_for_conversations``. Definitions whose input rows are not
-    chat conversations pass ``prepare_conversations`` instead; it receives the
-    raw non-tokenized rows and returns the prepared batches.
+    defaults to the model's ``prepare_inputs_for_conversations`` (the base one
+    applies the chat template with ``chat_template_kwargs``). Definitions whose
+    input rows are not chat conversations pass ``prepare_conversations``
+    instead; it receives the raw non-tokenized rows and returns the prepared
+    batches.
 
     ``accept_processor_rows`` lets a definition take rows its own processor
     already produced (see ``processor_prepared_rows``) as ready batches. They
@@ -428,12 +442,7 @@ def prepare_vlm_calibration_dataset(
         batches = list(prepare_conversations(conversations))
     else:
         if prepare_batch is None:
-            prepare_batch = getattr(model, "prepare_inputs_for_conversations", None)
-            if prepare_batch is None:
-                raise ValueError(
-                    f"{label}: the VLM calibration helper needs a "
-                    "`prepare_inputs_for_conversations` hook or an explicit `prepare_batch`."
-                )
+            prepare_batch = model.prepare_inputs_for_conversations
         processor = processor if processor is not None else _model_processor(model)
         batches = [
             prepare_batch(processor, batch)

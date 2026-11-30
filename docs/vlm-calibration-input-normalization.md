@@ -3,23 +3,25 @@
 Vision-language definitions do not hand calibration rows straight to
 `processor.apply_chat_template`. `quantize()` accepts raw text, chat
 conversations, and pre-tokenized rows (`input_ids` + `attention_mask`), while a
-multimodal processor only understands conversations. Every definition that
-overrides `BaseQModel.prepare_dataset` therefore delegates to one shared helper,
-`prepare_vlm_calibration_dataset` in
-`gptqmodel/models/definitions/_vlm_calibration.py`, so the decision cannot drift
-per model again (issues #4228, #4308, #4371, #4455, #4633).
+multimodal processor only understands conversations. A definition declares
+`conversation_calibration = True` and `BaseQModel.prepare_dataset` routes it
+through one shared helper, `prepare_vlm_calibration_dataset` in
+`gptqmodel/models/definitions/_vlm_calibration.py`; the few definitions that
+still override `prepare_dataset` call the same helper, so the decision cannot
+drift per model again (issues #4228, #4308, #4371, #4455, #4633).
 
 ## The flow
 
-`BaseQModel.quantize` passes the same five calibration options to whichever
-`prepare_dataset` the definition provides. The override supplies only its
-processor hook; the helper owns the row split, the option handling, and the
-batch finalization.
+`BaseQModel.quantize` passes the same five calibration options to
+`prepare_dataset`. The definition supplies only data or its processor hook; the
+helper owns the row split, the option handling, and the batch finalization.
 
 ```mermaid
 flowchart TD
-    A["BaseQModel.quantize<br/>CalibrationConfig"] --> B["definition.prepare_dataset"]
-    B --> C["prepare_vlm_calibration_dataset"]
+    A["BaseQModel.quantize<br/>CalibrationConfig"] --> B["BaseQModel.prepare_dataset"]
+    B -->|"conversation_calibration = False"| E
+    B -->|"conversation_calibration = True"| C["prepare_vlm_calibration_dataset"]
+    O["custom prepare_dataset override"] --> C
     C --> D["split_calibration_dataset"]
     D -->|"pre-tokenized rows / columnar mapping"| E["prepare_calibration_dataset<br/>base text path"]
     D -->|"mixed token ids + conversations"| F["ValueError:<br/>mixes pre-tokenized rows"]
@@ -77,19 +79,36 @@ iterating the column labels.
 | plain `{"input_ids": [7, 8, 9]}` | one token row | unchanged, still one token row |
 | `pandas.DataFrame({"foo": ...})` | no error until the misleading length check | `ValueError` naming the accepted columns |
 
-Two shapes of per-model work remain, and both delegate:
+Three shapes of per-model work remain, and all delegate:
 
-- `prepare_inputs_for_conversations(processor, conversations)` prepares one
-  processor batch. It is the default hook, and every definition whose processor
-  call is a plain `apply_chat_template` supplies only this method.
+- `chat_template_kwargs` is data. The base
+  `prepare_inputs_for_conversations(processor, conversations)` calls
+  `processor.apply_chat_template(conversations, tokenize=True,
+  add_generation_prompt=True, return_dict=True, return_tensors="pt",
+  **chat_template_kwargs)` with a per-call copy, so a processor that fills
+  nested `processor_kwargs` in place cannot change the declaration. Entries
+  override the defaults (`{"padding": True}`,
+  `{"processor_kwargs": {"padding": True}}`, `{"add_generation_prompt": False}`).
+- A `prepare_inputs_for_conversations` override builds one batch some other
+  way: Qwen2-VL, Qwen2.5-Omni, Ovis2 and ERNIE-4.5-VL render the template as
+  text and call the processor with the media (`prepare_text_template_batch`);
+  MiniCPM-o/V normalize the conversation first; Qwen2-Audio passes audio only.
 - `prepare_conversations(rows)` receives the raw non-chat rows and returns the
   prepared batches. Models whose calibration rows are not chat conversations
   (`{"image", "text"}` OCR rows, Ovis `{"conversations", "image"}` rows, OpenVLA
   prompt rows) use it; the split and option contract still runs in the helper.
 
 Processors are resolved with `self.processor` first and `load_processor()` only
-when none is loaded. A pre-tokenized dataset never reaches either, so it cannot
-load a multimodal processor at all.
+when none is loaded. The base `load_processor()` returns the loaded processor or
+loads it through the definition's loader with the model config and tokenizer;
+definitions that deliberately reload on every call (Apertus, LFM3-VL/Omni,
+LocateAnything, Mage-VL, MiniCPM-o/V, Nemotron-Omni, ZD-Taichu5) and the
+Qwen3-VL/MiniMax-M3 variants keep their own. A pre-tokenized dataset never
+reaches either, so it cannot load a multimodal processor at all.
+
+`calibration_data_min_length` left unset keeps each path's default: 10 tokens
+for token rows, and no length filter for processor-prepared conversation
+batches, as the per-model overrides behaved.
 
 ## What the helper replaced
 
@@ -105,11 +124,11 @@ chat prompt or calibrated on the literal text `"input_ids"`, and
 | `inkling.py:132` | no split; `del kwargs`; no `padding=True` | delegates; `padding=True` |
 | `hunyuan_vl.py:110` | no split; `del kwargs` | delegates via new hook |
 | `muse_glimmer.py:83` | no split; `del kwargs` | delegates |
-| `ernie4_5_vl_moe.py:399` | no split; options ignored | delegates; `_prepare_calibration_batch` |
+| `ernie4_5_vl_moe.py:399` | no split; options ignored | delegates; `prepare_inputs_for_conversations` |
 | `minimax_m3_vl.py:114` | no split; options ignored | delegates; `_prepare_calibration_batches` |
 | `nemotron_omni.py:138` | no split; options ignored | delegates; `_prepare_calibration_batches` |
 | `qwen3_omni_moe.py:94` | no split; options ignored | delegates; `_prepare_calibration_batches` |
-| `qwen2_audio.py:81` | no split; options ignored | delegates; `_prepare_calibration_batch` |
+| `qwen2_audio.py:81` | no split; options ignored | delegates; `prepare_inputs_for_conversations` |
 | `interns1.py:127` | no split; options ignored; no padding | delegates; `padding=True` |
 | `intern_s2_preview.py:187` | no split; `del kwargs` | delegates via new hook |
 | `lfm3_vl.py:143`, `lfm3_omni.py:139` | no split; options ignored; no padding | delegates; `padding=True` |
@@ -176,13 +195,19 @@ cast rule keep their override.
 ## Conformance test
 
 `tests/test_vlm_prepare_dataset_contract_4633.py` discovers every exported
-definition with its own `prepare_dataset` (`"prepare_dataset" in cls.__dict__`)
-and pins the contract with a stub tokenizer and a fail-closed processor loader:
+definition with its own `prepare_dataset` or `conversation_calibration`
+declaration and pins the contract with a stub tokenizer and a fail-closed
+processor loader:
 
 - pre-tokenized mapping rows keep their exact ids and masks;
 - a columnar mapping is unpacked instead of rendered as `"input_ids"`;
 - conversations reject `CalibrationConfig.concat_size`;
-- `batch_size=2` pads unequal conversations for Cohere Compass and Inkling.
+- `batch_size=2` pads unequal conversations for Cohere Compass and Inkling;
+- every definition on the base chat-template path is listed with the exact
+  `apply_chat_template` kwargs its removed per-model method passed, and the
+  declaration is unchanged after a processor mutates nested kwargs;
+- conversation batches are length-filtered only when `min_length` is passed.
 
-A new VLM definition cannot skip the contract: adding an override puts it in the
-parametrization automatically.
+A new VLM definition cannot skip the contract: adding an override or a
+`conversation_calibration` declaration puts it in the parametrization
+automatically.

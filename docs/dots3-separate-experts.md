@@ -8,10 +8,10 @@ This page describes the shipped API and conditional calls carried from the worki
 flowchart TD
     S0["Dots3NoteQModel"]
     M0_1["Dots3NoteQModel.after_model_load"]
-    M0_2["Dots3NoteQModel.zero_route_recovery_context"]
+    M0_2["Dots3NoteQModel.zero_route_recovery = True"]
     E["RuntimeError"]
     S0 -. "exposes" .-> M0_1
-    S0 -. "exposes" .-> M0_2
+    S0 -. "declares" .-> M0_2
     S0 -->|"raises on rejected input/state"| E
     style E fill:#fee,stroke:#b22
 ```

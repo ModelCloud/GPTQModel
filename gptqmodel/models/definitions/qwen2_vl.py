@@ -12,6 +12,8 @@ from .base_qwen2_vl import BaseQwen2VLGPTQ
 
 
 class Qwen2VLQModel(BaseQwen2VLGPTQ):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.qwen2_vl.Qwen2VLConfigLoader",
         model_class="gptqmodel.models.ports.qwen2_vl.Qwen2VLModelLoader",
@@ -19,11 +21,6 @@ class Qwen2VLQModel(BaseQwen2VLGPTQ):
         tokenizer_class="gptqmodel.models.ports.qwen2_vl.Qwen2Tokenizer",
     )
     fusable = FusableConfig("qwen2_vl").merge(LlamaFusableConfig())
-
-    def load_processor(self):
-        # BaseQModel already selected the native processor with the normalized
-        # tokenizer. Conversation calibration must reuse that owned instance.
-        return self.processor
 
 
 class Qwen2VLTextQModel(Qwen2VLQModel):
@@ -37,7 +34,7 @@ class Qwen2VLTextQModel(Qwen2VLQModel):
     # No vision tower to stage, and text calibration rows carry no pixels, so
     # the inherited `run_input_capture` always takes its plain-text path.
     calibration_device_module_paths = BaseQModel.calibration_device_module_paths
-    prepare_dataset = BaseQModel.prepare_dataset
+    conversation_calibration = False
 
     @classmethod
     def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):

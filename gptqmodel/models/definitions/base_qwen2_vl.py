@@ -4,23 +4,17 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 from types import SimpleNamespace
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 import torch
 from PIL import Image
-from transformers import ProcessorMixin
 
-from ...utils.calibration import batched_conversations
 from ...utils.image import extract_vision_info, fetch_image
 from ...utils.model import MODALITY, get_module, move_to
 from ...weight_loader.translate import CheckpointTranslator
 from ..base import BaseQModel
 from ..local import LocalModelLoader
-from ._vlm_calibration import (
-    finalize_conversation_batches,
-    pop_conversation_calibration_options,
-    split_calibration_dataset,
-)
+from ._vlm_calibration import prepare_text_template_batch
 
 
 class BaseQwen2VLGPTQ(BaseQModel):
@@ -68,6 +62,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
     require_load_processor = True
+    conversation_calibration = True
 
     @classmethod
     def checkpoint_key_for_save(cls, name: str) -> str:
@@ -367,42 +362,6 @@ class BaseQwen2VLGPTQ(BaseQModel):
             image_inputs = None
         return image_inputs
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        processor = self.__dict__.get("processor")
-        if processor is not None:
-            return processor
-        return self.loader.load_processor(
-            self.model_local_path,
-            config=self.model.config,
-            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        label = type(self).__name__
-        pretokenized, conversations = split_calibration_dataset(calibration_dataset, label=label)
-        if pretokenized is not None:
-            return super().prepare_dataset(pretokenized, batch_size=batch_size, **kwargs)
-
-        sort, min_length = pop_conversation_calibration_options(kwargs, label=label)
-        processor = self.load_processor()
-        calib_data = []
-        for batch in batched_conversations(conversations, batch_size, process_func=self.preprocess_dataset):
-            text = processor.apply_chat_template(
-                batch, tokenize=False, add_generation_prompt=True
-            )
-            image_inputs = self.process_vision_info(batch)
-            inputs = processor(
-                text=text,
-                images=image_inputs,
-                videos=None,
-                padding=True,
-                return_tensors="pt",
-            )
-            calib_data.append(inputs)
-        del processor
-        return finalize_conversation_batches(
-            calib_data, sort=sort, min_length=min_length, label=label
-        )
+    @classmethod
+    def prepare_inputs_for_conversations(cls, processor, conversations):
+        return prepare_text_template_batch(processor, conversations, images=cls.process_vision_info(conversations))

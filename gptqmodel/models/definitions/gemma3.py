@@ -4,25 +4,16 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 from types import SimpleNamespace
-from typing import Dict
 
-from transformers import ProcessorMixin
-
-from ...utils.calibration import batched_conversations
-from ...utils.model import MODALITY, move_to, nested_move_to
+from ...utils.model import MODALITY, move_to
 from ...weight_loader.translate import CheckpointTranslator
-from ..base import BaseQModel
+from ..base import BaseQModel, outer_replay_key
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from . import LlamaQModel
-from ._vlm_calibration import (
-    finalize_conversation_batches,
-    pop_conversation_calibration_options,
-    split_calibration_dataset,
-)
 
 
-_GEMMA3_REPLAY_MASK_MAPPING = "__gptqmodel_gemma3_replay_mask_mapping"
+_GEMMA3_REPLAY_MASK_MAPPING = outer_replay_key("attention_mask")
 
 
 class Gemma3QModel(LlamaQModel):
@@ -75,6 +66,7 @@ class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     require_load_processor = True
+    conversation_calibration = True
     # Keep the standalone processor/tokenizer files required by Transformers 4.x
     # and vLLM releases that predate the consolidated Transformers 5 format.
     checkpoint_auxiliary_files = ("preprocessor_config.json", "processor_config.json", "tokenizer_config.json")
@@ -87,6 +79,13 @@ class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
         "model.vision_tower",
         "model.multi_modal_projector",
     )
+
+    # ``Gemma3Model.forward`` hands the text decoder a ``full_attention`` /
+    # ``sliding_attention`` mask dict built from ``token_type_ids`` so image
+    # tokens attend bidirectionally inside each image block. The first-layer
+    # hook only sees the tensor selected for layer 0, so replay keeps the whole
+    # dict instead of rebuilding it without the image-block overlay.
+    replay_outer_kwargs = ("attention_mask",)
 
     @classmethod
     def checkpoint_key_for_save(cls, name: str) -> str:
@@ -168,58 +167,6 @@ class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
 
     lm_head_module = "model.lm_head"
 
-    def _language_model(self):
-        return self.model.model.language_model
-
-    def _start_replay_mask_capture(self) -> None:
-        """Capture the per-layer-type masks Gemma-3's outer model builds.
-
-        ``Gemma3Model.forward`` hands the text decoder a ``full_attention`` /
-        ``sliding_attention`` mask dict built from ``token_type_ids`` so image
-        tokens attend bidirectionally inside each image block. The first-layer
-        hook only sees the tensor selected for layer 0, so keep the whole dict
-        for replay instead of rebuilding it without the image-block overlay.
-        """
-
-        self._stop_replay_mask_capture()
-        language_model = self._language_model()
-
-        def capture_outer_inputs(module, args, kwargs):
-            del args
-            attention_mask = kwargs.get("attention_mask")
-            if isinstance(attention_mask, dict):
-                setattr(module, _GEMMA3_REPLAY_MASK_MAPPING, attention_mask)
-
-        self._gemma3_mask_capture_handle = language_model.register_forward_pre_hook(
-            capture_outer_inputs,
-            with_kwargs=True,
-        )
-
-    def _stop_replay_mask_capture(self) -> None:
-        handle = getattr(self, "_gemma3_mask_capture_handle", None)
-        if handle is not None:
-            handle.remove()
-            delattr(self, "_gemma3_mask_capture_handle")
-
-        language_model = self._language_model()
-        if hasattr(language_model, _GEMMA3_REPLAY_MASK_MAPPING):
-            delattr(language_model, _GEMMA3_REPLAY_MASK_MAPPING)
-
-    def capture_first_layer_input_kwargs(self, args, kwargs, batch_device, layer_input_kwargs):
-        layer_input_kwargs = super().capture_first_layer_input_kwargs(
-            args,
-            kwargs,
-            batch_device,
-            layer_input_kwargs,
-        )
-        mask_mapping = getattr(self._language_model(), _GEMMA3_REPLAY_MASK_MAPPING, None)
-        if isinstance(mask_mapping, dict):
-            layer_input_kwargs[_GEMMA3_REPLAY_MASK_MAPPING] = nested_move_to(
-                mask_mapping,
-                device=batch_device,
-            )
-        return layer_input_kwargs
-
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         mask_mapping = additional_inputs.pop(_GEMMA3_REPLAY_MASK_MAPPING, None)
         additional_inputs = super().prepare_layer_replay_kwargs(
@@ -240,49 +187,3 @@ class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
         if mask is not None:
             additional_inputs["attention_mask"] = move_to(mask, device=target_device)
         return additional_inputs
-
-    def pre_quantize_generate_hook_start(self):
-        super().pre_quantize_generate_hook_start()
-        self._start_replay_mask_capture()
-
-    def pre_quantize_generate_hook_end(self):
-        self._stop_replay_mask_capture()
-        super().pre_quantize_generate_hook_end()
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        # BaseQModel already loaded the vendored processor with the normalized
-        # tokenizer through this definition's loader.
-        return self.processor
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            add_generation_prompt=True,
-            return_tensors="pt",
-            return_dict=True,
-            tokenize=True,
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        label = type(self).__name__
-        pretokenized, conversations = split_calibration_dataset(calibration_dataset, label=label)
-        if pretokenized is not None:
-            return super().prepare_dataset(pretokenized, batch_size=batch_size, **kwargs)
-
-        sort, min_length = pop_conversation_calibration_options(kwargs, label=label)
-        processor = self.load_processor()
-        calib_data = []
-        for batch in batched_conversations(conversations, batch_size, process_func=self.preprocess_dataset):
-            calib_data.append(self.prepare_inputs_for_conversations(processor, batch))
-        del processor
-        return finalize_conversation_batches(
-            calib_data, sort=sort, min_length=min_length, label=label
-        )

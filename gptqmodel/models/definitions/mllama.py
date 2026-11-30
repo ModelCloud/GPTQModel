@@ -15,6 +15,8 @@ from ..local import LocalModelLoader
 
 # TODO FIXME: we currently do not support quantizing cross attention layer (pixel_values)
 class MLlamaQModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     # NativeForPreTraining resolves the vendored MllamaForConditionalGeneration for mllama.
     fusable = FusableConfig("mllama").merge(LlamaFusableConfig())
 

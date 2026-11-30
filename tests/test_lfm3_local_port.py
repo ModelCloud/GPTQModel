@@ -202,11 +202,11 @@ def test_hybrid_replay_matches_native_context_across_batches(dtype, explicit_pos
             seen.clear()
             mask = (ids != 0).long()
             positions = mask.cumsum(-1).sub(1).clamp_min(0) if explicit_positions else None
-            wrapper._start_outer_input_capture()
+            wrapper._start_outer_replay_capture()
             with torch.inference_mode():
                 model(ids, attention_mask=mask, position_ids=positions, use_cache=False)
             captured = wrapper.capture_first_layer_input_kwargs((), {}, torch.device("cpu"), {})
-            wrapper._stop_outer_input_capture()
+            wrapper._stop_outer_replay_capture()
             native_calls = list(seen)
             for layer, inputs, native_kwargs in native_calls:
                 replay = wrapper.prepare_layer_replay_kwargs(layer, [inputs], dict(captured), torch.device("cpu"))
@@ -223,10 +223,10 @@ def test_hybrid_replay_matches_native_context_across_batches(dtype, explicit_pos
                     expected = layer(inputs, **native_kwargs)
                     actual = layer(inputs, **replay)
                     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-            assert not hasattr(model.model, "__gptqmodel_lfm3_attention_mask")
-            assert not hasattr(model.model, "__gptqmodel_lfm3_position_ids")
+            assert "_outer_replay_inputs" not in wrapper.__dict__
+            assert not model.model._forward_pre_hooks
     finally:
-        wrapper._stop_outer_input_capture()
+        wrapper._stop_outer_replay_capture()
         for handle in handles:
             handle.remove()
 

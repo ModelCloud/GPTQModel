@@ -3,12 +3,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Dict, Optional
+from typing import Optional
 
 import torch
 from PIL import Image
 from torch import nn
-from transformers import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
 from ...utils.image import fetch_image
@@ -22,6 +21,8 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class DeepSeekVLV2QModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.deepseek_vl_v2.configuration_deepseek_vl_v2.DeepseekVLV2Config",
         model_class="gptqmodel.models.ports.deepseek_vl_v2.modeling_deepseek_vl_v2.DeepseekVLV2ForCausalLM",
@@ -156,19 +157,6 @@ class DeepSeekVLV2QModel(BaseQModel):
                 else:
                     image_inputs.append(fetch_image({"image": image}).convert("RGB"))
         return image_inputs or None
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        if self.processor is not None:
-            return self.processor
-        tokenizer = getattr(self.tokenizer, "tokenizer", self.tokenizer)
-        return self.loader.load_processor(
-            self.model_local_path,
-            config=self.model.config,
-            tokenizer=tokenizer,
-        )
 
     def _prepare_calibration_batches(self, conversations):
         processor = self.load_processor()

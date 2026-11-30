@@ -3,8 +3,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Dict
-
 from transformers import ProcessorMixin
 
 from ...utils.image import load_image_from_url
@@ -94,9 +92,6 @@ class InternS1QModel(BaseQModel):
             blocks["mlp:moe:?"] = moe
             blocks.pop("mlp", None)
         return tree
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
 
     @classmethod
     def prepare_inputs_for_conversations(

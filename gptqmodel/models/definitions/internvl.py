@@ -9,16 +9,10 @@ from typing import Any, Dict
 import torch
 from transformers import ProcessorMixin
 
-from ...utils.calibration import batched_conversations
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..fusable import FusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import (
-    finalize_conversation_batches,
-    pop_conversation_calibration_options,
-    split_calibration_dataset,
-)
 from .qwen2 import Qwen2QModel
 
 
@@ -61,6 +55,7 @@ class InternVLQModel(BaseQModel):
         tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
     )
     require_load_processor = True
+    conversation_calibration = True
     support_batch_quantize = False
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
@@ -90,45 +85,8 @@ class InternVLQModel(BaseQModel):
         "model.multi_modal_projector",
     )
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
     def load_processor(self) -> ProcessorMixin:
         return self.__dict__.get("processor") or type(self).loader.load_processor(self.model_local_path)
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            add_generation_prompt=True,
-            tokenize=True,
-            return_dict=True,
-            return_tensors="pt",
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        label = type(self).__name__
-        pretokenized, conversations = split_calibration_dataset(calibration_dataset, label=label)
-        if pretokenized is not None:
-            return super().prepare_dataset(pretokenized, batch_size=batch_size, **kwargs)
-
-        sort, min_length = pop_conversation_calibration_options(kwargs, label=label)
-        processor = self.load_processor()
-        calib_data = []
-        for batch in batched_conversations(
-            conversations,
-            batch_size,
-            process_func=self.preprocess_dataset,
-        ):
-            calib_data.append(self.prepare_inputs_for_conversations(processor, batch))
-        del processor
-        return finalize_conversation_batches(
-            calib_data, sort=sort, min_length=min_length, label=label
-        )
 
     def move_input_capture_example(
         self,

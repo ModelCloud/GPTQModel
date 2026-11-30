@@ -89,6 +89,8 @@ def test_cohere_compass_pre_quantize_hook_materializes_multimodal_roots():
     model.model.language_model.embed_tokens = nn.Embedding(4, 4)
     model.model.language_model.norm = nn.LayerNorm(4)
     model.model.language_model.rotary_emb = nn.Identity()
+    # The outer replay capture observes the module that owns the decoder layers.
+    model.model.language_model.layers = nn.ModuleList()
     model.model.visual = nn.Linear(4, 4)
 
     qmodel = object.__new__(CohereCompassQModel)
@@ -111,7 +113,7 @@ def test_cohere_compass_pre_quantize_hook_materializes_multimodal_roots():
         (model.model.language_model.rotary_emb, cpu, "model.language_model.rotary_emb"),
         (model.model.visual, cpu, "model.visual"),
     ]
-    qmodel._stop_outer_input_capture()
+    qmodel._stop_outer_replay_capture()
 
 
 def test_cohere_compass_replay_kwargs_follow_layer_attention_type(monkeypatch):
@@ -228,7 +230,7 @@ def test_cohere_compass_isolated_replay_matches_outer_text_loop():
 
         handles.append(layer.register_forward_pre_hook(capture_layer_inputs, with_kwargs=True))
 
-    qmodel._start_outer_input_capture()
+    qmodel._start_outer_replay_capture()
     try:
         with torch.no_grad():
             native_output = language_model(
@@ -246,7 +248,7 @@ def test_cohere_compass_isolated_replay_matches_outer_text_loop():
             layer_input_kwargs={},
         )
     finally:
-        qmodel._stop_outer_input_capture()
+        qmodel._stop_outer_replay_capture()
         for handle in handles:
             handle.remove()
 

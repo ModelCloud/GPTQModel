@@ -8,6 +8,8 @@ from ..local import LocalModelLoader
 
 
 class MossQModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         "gptqmodel.models.ports.moss.configuration_moss.MossConfig",
         "gptqmodel.models.ports.moss.modeling_moss.MossForCausalLM",

@@ -12,6 +12,8 @@ from ..local import LocalModelLoader
 
 
 class QwenQModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         "gptqmodel.models.ports.qwen.configuration_qwen.QWenConfig",
         "gptqmodel.models.ports.qwen.modeling_qwen.QWenLMHeadModel",

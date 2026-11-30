@@ -10,6 +10,8 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class KimiK25QModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     # Kimi-K2.5 wraps a DeepSeek-V3 text backbone with a vision tower and
     # projector. Quantize the language model and keep the vision path in base.
     loader = LocalModelLoader(

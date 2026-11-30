@@ -21,6 +21,8 @@ _CAPTURE_PADDING_MASK_ATTR = "_solar_open2_capture_padding_mask"
 class SolarOpen2QModel(BaseQModel):
     """GPTQ definition for Solar Open 2's hybrid-attention MoE decoder."""
 
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.solar_open2.configuration_solar_open2.SolarOpen2Config",
         model_class="gptqmodel.models.ports.solar_open2.modeling_solar_open2.SolarOpen2ForCausalLM",

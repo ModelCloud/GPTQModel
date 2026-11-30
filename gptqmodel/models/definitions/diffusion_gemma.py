@@ -8,7 +8,6 @@ from typing import Any, Dict
 
 import torch
 from torch import nn
-from transformers import ProcessorMixin
 from transformers.pytorch_utils import id_tensor_storage
 
 from ...nn_modules.qlinear import BaseQuantLinear
@@ -18,7 +17,6 @@ from ...utils.torch import torch_empty_cache
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 _DIFFUSION_GEMMA_MASKS = "__gptqmodel_diffusion_gemma_attention_masks"
@@ -204,6 +202,7 @@ class DiffusionGemmaQModel(BaseQModel):
         tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
     )
     require_load_processor = True
+    conversation_calibration = True
     support_batch_quantize = False
     layer_modules_strict = False
     checkpoint_source_tie_weights = False
@@ -404,35 +403,6 @@ class DiffusionGemmaQModel(BaseQModel):
             device=target_device,
         )
         return additional_inputs
-
-    def load_processor(self) -> ProcessorMixin:
-        processor = getattr(self, "processor", None)
-        if processor is not None:
-            return processor
-        return self.loader.load_processor(
-            self.model_local_path,
-            config=self.model.config,
-            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
-        )
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            tokenize=True,
-            add_generation_prompt=True,
-            return_dict=True,
-            return_tensors="pt",
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        return prepare_vlm_calibration_dataset(
-            self, calibration_dataset, batch_size=batch_size, options=kwargs
-        )
 
     def move_input_capture_example(
         self,

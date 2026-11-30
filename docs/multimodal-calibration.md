@@ -7,9 +7,36 @@ decoder layer. Layer-by-layer replay cannot see that work unless the definition
 captures it, so the calibration Hessian is built from activations the real model
 never produces.
 
-This page documents the four outer-loop contracts fixed for issue #4015. It
-extends [calibration layer replay](calibration-replay.md), which covers the
+This page documents the four outer-loop contracts fixed for issue #4015 and the
+shared outer-forward capture that items 1 and 3 use. It extends
+[calibration layer replay](calibration-replay.md), which covers the
 per-layer-type mask and rotary selection.
+
+## Outer decoder-stack kwargs
+
+`replay_outer_kwargs` declares the kwargs of the decoder stack's forward (the
+owner of the `extract_layers_node()` layer list) that replay needs. The base
+capture caches each one, `None` included, under `outer_replay_key(name)`; the
+leading underscore keeps the keys out of AWQ module forwards.
+
+```mermaid
+flowchart TD
+    A["base pre_quantize_generate_hook_start"] --> B{"replay_outer_kwargs declared?"}
+    B -- no --> Z["no outer hook"]
+    B -- yes --> C["_outer_replay_module<br/>owner of the first resolvable layers path"]
+    C -- "no layers path resolves" --> X["ValueError"]
+    C --> D["forward pre-hook keeps the declared kwargs"]
+    D --> E["capture_first_layer_input_kwargs<br/>caches _gptqmodel_outer_name"]
+    E --> F["definition replay hooks consume the keys"]
+    G["base pre_quantize_generate_hook_end"] --> H["_stop_outer_replay_capture"]
+    style X fill:#ffccc7,stroke:#cf1322
+```
+
+LFM3 (with LFM3-VL and LFM3-Omni) keeps `attention_mask` and `position_ids`.
+Cohere Compass keeps both plus the DeepStack pair and caches 3-D position ids
+batch-first. Gemma-3 keeps `attention_mask` (section 3). `DeepStackReplayMixin`
+keeps `visual_pos_masks` and `deepstack_visual_embeds` (section 1).
+DiffusionGemma keeps its own capture: it caches the mask only when it is a dict.
 
 ## 1. DeepStack residual replay
 
@@ -30,7 +57,7 @@ flowchart TD
     end
     subgraph NEW["AFTER - DeepStackReplayMixin"]
         direction TB
-        B0["language-model forward pre-hook<br/>captures visual_pos_masks<br/>and deepstack_visual_embeds"] --> B1["capture_first_layer_input_kwargs<br/>stores private replay keys"]
+        B0["outer decoder-stack pre-hook<br/>replay_outer_kwargs: visual_pos_masks<br/>and deepstack_visual_embeds"] --> B1["capture_first_layer_input_kwargs<br/>stores private replay keys"]
         B1 --> B2["replay layer i"]
         B2 --> B3["update_layer_replay_kwargs_from_output"]
         B3 --> B4{"layer index inside deepstack range?"}
@@ -46,16 +73,16 @@ flowchart TD
 ```
 
 `DeepStackReplayMixin` is defined in
-`gptqmodel/models/definitions/base_qwen3_vl.py:32`. `BaseQwen3VLGPTQ` and
+`gptqmodel/models/definitions/base_qwen3_vl.py`. `BaseQwen3VLGPTQ` and
 `Qwen3OmniMoeGPTQ` inherit it; `Qwen3_VL_MoeQModel` inherits it through
 `BaseQwen3VLGPTQ`. The mixin's private keys are popped by
 `prepare_layer_replay_kwargs` before the decoder layer forward.
 
 | Mechanism | Before | After |
 | --- | --- | --- |
-| DeepStack capture | none; `BaseQwen3VLGPTQ` had no replay hooks (`gptqmodel/models/definitions/base_qwen3_vl.py:37` on `origin/main`) | language-model pre-hook + `capture_first_layer_input_kwargs` (`:72`) |
-| DeepStack application | none | `update_layer_replay_kwargs_from_output` calls the model's own `_deepstack_process` and copies into the stored output (`:111`) |
-| Replay kwargs | private keys would leak into the layer forward | `prepare_layer_replay_kwargs` pops them (`:99`) |
+| DeepStack capture | none; `BaseQwen3VLGPTQ` had no replay hooks | declared `replay_outer_kwargs` on the mixin; the base outer-forward capture caches them |
+| DeepStack application | none | `update_layer_replay_kwargs_from_output` calls the model's own `_deepstack_process` and copies into the stored output |
+| Replay kwargs | private keys would leak into the layer forward | `prepare_layer_replay_kwargs` pops them |
 
 ## 2. Qwen2.5-Omni lazy checkpoint aliases
 
@@ -114,7 +141,7 @@ flowchart TD
     end
     subgraph NEW["AFTER - capture the per-layer-type mask dict"]
         direction TB
-        F["language-model forward pre-hook<br/>captures full_attention and sliding_attention masks"] --> G["capture_first_layer_input_kwargs<br/>stores the dict"]
+        F["outer decoder-stack pre-hook<br/>replay_outer_kwargs: attention_mask"] --> G["capture_first_layer_input_kwargs<br/>stores the dict"]
         G --> H["prepare_layer_replay_kwargs"]
         H --> I["super selects per-type mask and rotary"]
         I --> J["override with the captured dict entry<br/>for the layer's declared type"]
@@ -126,11 +153,10 @@ flowchart TD
     style K fill:#f6ffed,stroke:#389e0d
 ```
 
-The capture hook is `_start_replay_mask_capture`
-(`gptqmodel/models/definitions/gemma3.py:161`); replay selection is
-`prepare_layer_replay_kwargs` (`:210`). The captured dict is authoritative for
-the mask, while the base definition still supplies the per-type
-`position_embeddings`.
+The capture is the declared `replay_outer_kwargs = ("attention_mask",)` on
+`Gemma3ForConditionalGenerationGPTQ`; replay selection is its
+`prepare_layer_replay_kwargs`. The captured dict is authoritative for the mask,
+while the base definition still supplies the per-type `position_embeddings`.
 
 ## 4. Batch-size greater than one
 
@@ -177,7 +203,7 @@ calls now pass `padding=True`
 
 | Situation | Behaviour |
 | --- | --- |
-| model passes no `deepstack_visual_embeds` | the mixin captures `None` and replay is unchanged |
+| model passes no `deepstack_visual_embeds` | the cached keys hold `None` and replay is unchanged |
 | layer index outside `len(deepstack_visual_embeds)` | no residual is applied |
 | language model has no `_deepstack_process` | no residual is applied |
 | Gemma-3 layer type missing from the captured dict | the base per-type mask is kept |

@@ -830,8 +830,10 @@ def test_subset_pass_restored_capture_skips_forward(monkeypatch):
     assert processor.restored["subset_index"] == 2
 
 
-def test_subset_pass_finishes_zero_route_recovery_before_quant_fanout(monkeypatch):
+@pytest.mark.parametrize("opted_in", [True, False])
+def test_subset_pass_finishes_zero_route_recovery_before_quant_fanout(monkeypatch, opted_in):
     events = []
+    recovery_calls = []
 
     class DummyPB:
         def manual(self):
@@ -932,9 +934,11 @@ def test_subset_pass_finishes_zero_route_recovery_before_quant_fanout(monkeypatc
 
     class DummyQModel:
         quantize_config = QuantizeConfig(bits=4, group_size=128)
+        zero_route_recovery = opted_in
 
-        def zero_route_recovery_context(self, **_kwargs):
-            return RecoveryContext()
+    def fake_recovery_context(gptq_model, **kwargs):
+        recovery_calls.append((gptq_model, kwargs))
+        return RecoveryContext()
 
     class DummyLooper(_StageLooperDouble):
         def layer_modules_for_prefix(self, prefix, *, planning=False):
@@ -968,6 +972,9 @@ def test_subset_pass_finishes_zero_route_recovery_before_quant_fanout(monkeypatc
         "_emit_moe_parallel_quant_subset_telemetry",
         lambda **_kwargs: None,
     )
+    monkeypatch.setattr(
+        stage_subset_module, "zero_route_recovery_context", fake_recovery_context
+    )
     plan = SubsetPlan(
         modules={projection.name: projection},
         subset_index=0,
@@ -989,30 +996,61 @@ def test_subset_pass_finishes_zero_route_recovery_before_quant_fanout(monkeypatc
         module_chunks=[{projection.name: projection}],
     )
 
-    processed, outputs, _ = stage_subset_module._run_single_subset_pass(
-        looper=DummyLooper(),
-        processor=DummyProcessor(),
-        module=torch.nn.Identity(),
-        plan=plan,
-        layer_inputs=[[torch.zeros(1, 1, 4)]],
-        layer_input_kwargs=[{}],
-        position_ids=[],
-        attention_masks=[],
-        cur_layer_device=torch.device("cpu"),
-        is_lm_head_module=False,
-        layer_descriptor="mtp.1",
-        layer_title="MTP 1",
-        layer_index=1,
-        full={projection.name: projection},
-        fallback=None,
-        shared_kv_cache_dict={},
-        pb=None,
-        logger=DummyLogger(),
-        is_awq_processor=False,
-    )
+    looper = DummyLooper()
+    processor = DummyProcessor()
+    layer = torch.nn.Identity()
+
+    def run_pass():
+        return stage_subset_module._run_single_subset_pass(
+            looper=looper,
+            processor=processor,
+            module=layer,
+            plan=plan,
+            layer_inputs=[[torch.zeros(1, 1, 4)]],
+            layer_input_kwargs=[{}],
+            position_ids=[],
+            attention_masks=[],
+            cur_layer_device=torch.device("cpu"),
+            is_lm_head_module=False,
+            layer_descriptor="mtp.1",
+            layer_title="MTP 1",
+            layer_index=1,
+            full={projection.name: projection},
+            fallback=None,
+            shared_kv_cache_dict={},
+            pb=None,
+            logger=DummyLogger(),
+            is_awq_processor=False,
+        )
+
+    if not opted_in:
+        with pytest.raises(RuntimeError, match="no direct-expert recovery"):
+            run_pass()
+        assert recovery_calls == []
+        assert events == ["forward_prepare", "Forward", "census"]
+        return
+
+    processed, outputs, _ = run_pass()
 
     assert outputs is None
     assert processed == {projection.name: projection}
+    # The looper hands the owning model and the planned tasks to the one
+    # shared recovery implementation.
+    assert len(recovery_calls) == 1
+    recovery_model, recovery_kwargs = recovery_calls[0]
+    assert recovery_model is looper.gptq_model
+    assert recovery_kwargs.keys() == {
+        "looper",
+        "processor",
+        "layer_module",
+        "subset",
+        "task_names",
+    }
+    assert recovery_kwargs["looper"] is looper
+    assert recovery_kwargs["processor"] is processor
+    assert recovery_kwargs["layer_module"] is layer
+    assert recovery_kwargs["subset"] == {projection.name: projection}
+    assert recovery_kwargs["task_names"] == (projection.name,)
     assert events == [
         "forward_prepare",
         "Forward",

@@ -3,14 +3,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Dict
-
 from transformers import ProcessorMixin
 
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 from .lfm3 import LFM3QModel
 
 
@@ -66,6 +63,8 @@ class LFM3OmniQModel(LFM3QModel):
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"padding": True}
     require_trust_remote_code = False
     layer_modules_strict = False
 
@@ -93,46 +92,14 @@ class LFM3OmniQModel(LFM3QModel):
             *(f"model.{name}" for name in self._NON_TEXT_MODULES if getattr(core_model, name, None) is not None),
         )
 
-    def pre_quantize_generate_hook_start(self):
-        BaseQModel.pre_quantize_generate_hook_start(self)
-        self._start_outer_input_capture()
-
-    def pre_quantize_generate_hook_end(self):
-        self._stop_outer_input_capture()
-        BaseQModel.pre_quantize_generate_hook_end(self)
+    # The declared side modules replace the text definition's own staging.
+    pre_quantize_generate_hook_start = BaseQModel.pre_quantize_generate_hook_start
 
     def load_processor(self) -> ProcessorMixin:
         return self.loader.load_processor(
             self.model_local_path,
             config=self.model.config,
             tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
-        )
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            add_generation_prompt=True,
-            return_tensors="pt",
-            return_dict=True,
-            tokenize=True,
-            padding=True,
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        return prepare_vlm_calibration_dataset(
-            self,
-            calibration_dataset,
-            batch_size=batch_size,
-            options=kwargs,
-            preprocess_func=self.preprocess_dataset,
         )
 
 

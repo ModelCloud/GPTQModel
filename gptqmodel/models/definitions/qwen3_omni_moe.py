@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Dict, Optional
+from typing import Optional
 
 import torch
 from PIL import Image
@@ -43,6 +43,8 @@ _THINKER_LAYER_MODULES = {
 
 
 class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, ThinkerEmbeddingsMixin, BaseQModel):
+    awq_groups_from_tree_order = True
+
     fusable = FusableConfig("qwen3_omni_moe").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     ATTENTION_MASKS_REQUIRED_FOR_INPUT = True
@@ -93,12 +95,6 @@ class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, T
                     "Qwen3-Omni calibration supports image content only."
                 )
         return image_inputs or None
-
-    def _deepstack_language_model(self):
-        return thinker_text_model(self.model)
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
 
     def load_processor(self) -> ProcessorMixin:
         return self.__dict__.get("processor") or type(self).loader.load_processor(self.model_local_path)
@@ -172,10 +168,10 @@ class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, T
             self.shell_module_materialize(self.model.talker, self.quantize_config.device)
         if hasattr(self.model, "code2wav"):
             self.shell_module_materialize(self.model.code2wav, self.quantize_config.device)
-        self._start_deepstack_input_capture()
+        self._start_outer_replay_capture()
 
     def pre_quantize_generate_hook_end(self):
-        self._stop_deepstack_input_capture()
+        self._stop_outer_replay_capture()
         text_model = thinker_text_model(self.model)
         mm_model = thinker_multimodal_model(self.model)
         if self.quantize_config.offload_to_disk:

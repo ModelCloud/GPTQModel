@@ -3,10 +3,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Dict
-
-from transformers import ProcessorMixin
-
 from ...utils.calibration import batched
 from ...utils.model import MODALITY, get_module
 from ..base import BaseQModel
@@ -81,19 +77,6 @@ class DeepSeekOCR2QModel(BaseQModel):
             if get_module(model, module_name) is not None:
                 base_modules.append(module_name)
         return base_modules
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        processor = getattr(self, "processor", None)
-        if processor is not None:
-            return processor
-        return self.loader.load_processor(
-            self.model_local_path,
-            config=self.model.config,
-            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
-        )
 
     def _prepare_calibration_batches(self, conversations, batch_size):
         processor = self.load_processor()

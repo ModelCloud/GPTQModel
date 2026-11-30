@@ -17,6 +17,8 @@ class MimoV2FlashQModel(BaseQModel):
     definition and fell back to `BaseQModel` ("no explicit module_tree").
     """
 
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",

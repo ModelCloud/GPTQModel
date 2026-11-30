@@ -5,11 +5,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 import torch
 from PIL import Image
-from transformers import ProcessorMixin
 from transformers.masking_utils import create_causal_mask
 
 from ...utils.image import extract_vision_info, fetch_image
@@ -20,10 +19,12 @@ from .._const import CPU
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import prepare_vlm_calibration_dataset
+from ._vlm_calibration import prepare_text_template_batch
 
 
 class Ernie4_5_VLMoeQModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     fusable = FusableConfig("ernie4_5_vl_moe").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     loader = LocalModelLoader(
@@ -33,6 +34,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
     )
 
     require_load_processor = True
+    conversation_calibration = True
     require_trust_remote_code = False
     # Deliberately non-strict: one tree serves both dense and sparse layers, so
     # each decoder layer legitimately misses the other branch's specs. A dense
@@ -395,12 +397,6 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
             image_inputs = None
         return image_inputs
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        return self.processor
-
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
         nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
         mlp = getattr(module, "mlp", None)
@@ -430,28 +426,9 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
                 node["_scale_consumers"] = consumers + [name for name in routers if name not in consumers]
         return nodes
 
-    def _prepare_calibration_batch(self, processor, batch):
-        text = processor.apply_chat_template(
-            batch, tokenize=False, add_generation_prompt=True
-        )
-        image_inputs = self.process_vision_info(batch)
-        return processor(
-            text=text,
-            images=image_inputs,
-            videos=None,
-            padding=True,
-            return_tensors="pt",
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        return prepare_vlm_calibration_dataset(
-            self,
-            calibration_dataset,
-            batch_size=batch_size,
-            options=kwargs,
-            prepare_batch=self._prepare_calibration_batch,
-            preprocess_func=self.preprocess_dataset,
-        )
+    @classmethod
+    def prepare_inputs_for_conversations(cls, processor, conversations):
+        return prepare_text_template_batch(processor, conversations, images=cls.process_vision_info(conversations))
 
 
 __all__ = ["Ernie4_5_VLMoeQModel"]

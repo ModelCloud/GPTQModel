@@ -33,6 +33,8 @@ def _replay_positions_match(position_ids, seq_len: int) -> bool:
 
 
 class MimoV2QModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.mimo_v2.configuration_mimo_v2.MiMoV2Config",
         model_class="gptqmodel.models.ports.mimo_v2.modeling_mimo_v2.MiMoV2ForCausalLM",

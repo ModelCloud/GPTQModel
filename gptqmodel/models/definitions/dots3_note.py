@@ -9,6 +9,8 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class Dots3NoteQModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
@@ -22,6 +24,8 @@ class Dots3NoteQModel(BaseQModel):
 
     layer_modules_strict = False  # decoder layer 0 is dense
     dynamic_expert_index = "n_routed_experts"
+    # Same top-8 sigmoid/grouped-router recovery policy as GLM.
+    zero_route_recovery = True
     pre_lm_head_norm_module = "model.norm"
     rotary_embedding = "model.rotary_emb"
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
@@ -65,18 +69,3 @@ class Dots3NoteQModel(BaseQModel):
         if routers != expected:
             raise RuntimeError(f"Dots3 router count mismatch: {routers} != {expected}")
         return model
-
-    def zero_route_recovery_context(
-        self, *, looper, processor, layer_module, subset, task_names
-    ):
-        # Dots3 and GLM use the same top-8 sigmoid/grouped-router policy.
-        from .deepseek_v4 import DeepSeekV4MTPQuantizationModel
-
-        return DeepSeekV4MTPQuantizationModel.zero_route_recovery_context(
-            self,
-            looper=looper,
-            processor=processor,
-            layer_module=layer_module,
-            subset=subset,
-            task_names=task_names,
-        )

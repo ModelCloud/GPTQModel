@@ -37,38 +37,50 @@ Introduced by the fixes for issues #4005, #4017, #4039, #4093 (items 1-6) and
 
 ## Declared folds per layer variant
 
-A definition whose layer variants do not follow one data flow can declare the
-qualified folds instead of post-filtering the generic plan. Override
-`BaseQModel.awq_fold_declarations(layer)` and return one
-`AWQFoldDeclaration(source, targets, consumers=())` per fold, or `[]` when the
-variant is explicitly quantized plainly. `None` (the default) keeps the generic
-planner in charge.
+`BaseQModel.awq_get_modules_for_scaling` builds the scaling groups from
+`awq_fold_declarations(layer)`: one `AWQFoldDeclaration(source, targets,
+consumers=(), boundary=None, span_roots=False)` per fold. The default is the
+role-derived fold set below plus the definition's `awq_folds` data. A
+definition whose layer variants do not follow one data flow overrides the
+method for that condition and returns its own folds, or `[]` when the variant
+is explicitly quantized plainly.
 
-Paths are relative to the decoder layer. The declaration is resolved against
-the constructed layer before scale search or weight mutation:
+Paths are relative to the decoder layer. Every declaration, derived or
+written, is resolved against the constructed layer before scale search or
+weight mutation:
 
 - the source must exist, be declared by the module tree, and be foldable;
-- every target must be an `nn.Linear` the module tree already quantizes, and
-  its input width must match the source's output width;
+- every target must be a module the module tree already quantizes that applies
+  an `[out, in]` weight (an `nn.Linear`, or a router the AWQ tree quantizes),
+  and its input width must match the source's output width;
+- a multi-target fold needs one parent module to replay, unless it spans
+  sibling branches of its `boundary` (`span_roots`);
 - additional consumers must have a 2-D weight of that width and must not be
   quantized targets;
 - a target or consumer claimed by two sources, an unresolved path, or a
   duplicate source raises `AWQFoldDeclarationError` naming the layer and the
   offending path.
 
-The module tree still owns quantization order and coverage. Resolved paths are
-translated into the existing scaling nodes; when the same source has a generic
-node, its captured feature tensor, per-feature kwargs and replay module are
-retained so the search/replay interface does not change.
+Each fold becomes one scaling node. Its replay module is `boundary` (by
+default the first target's top-level block, the targets' common parent, or the
+single target itself); a `span_roots` fold scores the targets inside the
+boundary and folds the same scale into the rest (#4741). The search input is
+the source's output as the fold's first branch captured it: the first target
+under the first target's parent that has a capture. A gate/up group under a MoE
+root reads the root capture when it holds rows (#4760); a group with routed
+experts always does and is skipped when the root captured nothing (#4697),
+while a dense prefix layer keeps its own target (#4903). A group without
+captured rows is skipped and its targets quantize plainly, except a routed
+expert's `down` group, whose empty capture the processor's starved-member
+fallback owns (#4675).
 
-PanGu and Inkling are the pilot migrations. PanGu declares `ln_1 -> q/k/v` on
+PanGu and Inkling override the declarations. PanGu declares `ln_1 -> q/k/v` on
 an ordinary block and `ln_1 -> k/v` on the top-query block; Inkling declares
-only each expert's `up_proj -> down_proj`. Their previous
-`awq_get_modules_for_scaling` filters are removed, and the AWQ tests keep the
-filter logic as a comparison oracle plus the negative controls that apply the
+only each expert's `up_proj -> down_proj`. The AWQ tests keep their retired
+filters as comparison oracles plus the negative controls that apply the
 excluded attention folds and measure output drift.
 
-### Role-derived default folds (not consumed yet)
+### Role-derived default folds
 
 `gptqmodel.models.awq_folds.canonical_awq_folds(plan, layer, blocks)` derives a
 layer's default folds from module-plan roles and the declared blocks, with no
@@ -76,22 +88,23 @@ layer's default folds from module-plan roles and the declared blocks, with no
 (no present quantized block in between; a MoE gate/up block reads the norm
 before its root, and `:in=<tag>` siblings share one norm), `v -> o` and
 `up -> down` join siblings of one parent, and one source has one group.
-Production still uses the generic planner. `tests/module_tree/test_awq_fold_inventory.py`
-pins every `MODEL_MAP` type's current effective plan in
-`tests/module_tree/fixtures/awq_fold_plans.json` (regenerate with
-`python -P tests/module_tree/awq_fold_inventory.py --write`) and compares the
-derivation with it; `AWQ_FOLD_DIFFERENCES` lists every reviewed exception.
 
 A fold the role rules cannot name is data on the definition, not a method:
 `awq_folds = (AWQFoldDeclaration("self_attn.v_proj", "self_attn.dense"),)`
 (a projection without a v/o/up/down role, or a norm declared after its
 consumer). `canonical_awq_folds(..., declared=awq_folds)` applies a declared
 fold to the layers that own its source, emits it after the block holding its
-first target, and merges it by source; an unresolved target fails loudly. A
-fold without a `boundary` gets the derivation's default replay module. The
-inventory test compares `awq_fold_declarations(layer)` when a definition
-overrides it, else the derivation plus `awq_folds`, so it pins exactly what a
-declaration-driven planner would consume.
+first target, and merges it by source; an unresolved target fails loudly.
+
+A definition whose declarations do not yet reproduce its effective groups sets
+`awq_groups_from_tree_order = True` and keeps the tree-order tracker
+(`_awq_generic_get_modules_for_scaling`, below). `tests/module_tree/test_awq_fold_inventory.py`
+pins every `MODEL_MAP` type's effective plan in
+`tests/module_tree/fixtures/awq_fold_plans.json` (regenerate with
+`python -P tests/module_tree/awq_fold_inventory.py --write`), including every
+node field the processor reads; `TRACKER_PLANNED` names why each opted-out
+definition still needs the tracker, and `AWQ_FOLD_DIFFERENCES` lists the
+reviewed differences between the declarations and the effective plan.
 
 ## Fold legality rules
 
@@ -102,7 +115,7 @@ keeps its own outcome and its place in the pipeline:
 | Check | Caller | Outcome |
 | --- | --- | --- |
 | `planned_group`: `nosrc` or non-quantized 2-D source, gain-norm width | `_filter_awq_scaling_sources` (planner) | `DROP` |
-| `declared_fold`: paths, plan specs, foldability, widths, claims | `_resolve_awq_fold_declarations` | `RAISE` (`AWQFoldDeclarationError`) |
+| `declared_fold`: paths, plan specs, foldability, widths, claims | `_resolve_awq_fold_declarations`, for every declared fold | `RAISE` (`AWQFoldDeclarationError`) |
 | `check_layer`: shared source, overlapping or tied targets/consumers | `_quantize_layer`, before any data-dependent filtering | `RAISE` (`_AWQScaleGroupError`) |
 | `check_layer`: Linear -> Linear width mismatch | `_quantize_layer`, after the fallback policy | `DROP` |
 | `check_replay`: live bindings, widths, replay boundary | `_search_best_scale` | `FALLBACK` |
@@ -111,7 +124,37 @@ keeps its own outcome and its place in the pipeline:
 
 ```mermaid
 flowchart TD
-    A["awq_get_modules_for_scaling<br/>iterate full_layer_modules"] --> B{"non-quantized block?"}
+    A["awq_get_modules_for_scaling"] --> B{"awq_groups_from_tree_order?"}
+    B -- "no" --> C["awq_fold_declarations(layer)<br/>default: canonical_awq_folds + awq_folds"]
+    C --> D["_resolve_awq_fold_declarations<br/>declared_fold per fold"]
+    D -- "malformed" --> E["raise AWQFoldDeclarationError"]
+    D --> F["merge_by_source<br/>boundary and span_roots"]
+    F --> G{"search input captured?<br/>MoE root or first branch"}
+    G -- "no" --> H["skip group<br/>targets quantize plainly"]
+    G -- "yes" --> I["generate_node_for_awq_scaling<br/>feature, kwargs, boundary"]
+    B -- "yes" --> T["_awq_generic_get_modules_for_scaling<br/>tree-order tracker, below"]
+    T --> M["_merge_shared_source_nodes"]
+    I --> O["_filter_awq_scaling_sources"]
+    M --> O
+    O --> P{"prev_op nosrc,<br/>non-quantized Linear,<br/>or width mismatch?"}
+    P -- "yes" --> Q["drop group<br/>consumer uses plain quantization"]
+    P -- "no" --> R["keep group"]
+    Q --> S["AWQProcessor._quantize_layer"]
+    R --> S
+    S --> U{"apply_scale can fold prev_op?"}
+    U -- "yes" --> V["divide norm, scale consumers<br/>and declared scale consumers"]
+    U -- "no" --> W["skip group<br/>layer stays quantized"]
+    style E fill:#f8d7da,stroke:#842029,stroke-width:2px
+    style H fill:#fff3cd,stroke:#997404,stroke-width:2px
+    style Q fill:#fff3cd,stroke:#997404,stroke-width:2px
+    style W fill:#fff3cd,stroke:#997404,stroke-width:2px
+```
+
+### Tree-order tracker (opted-out definitions only)
+
+```mermaid
+flowchart TD
+    A["_awq_generic_get_modules_for_scaling<br/>iterate full_layer_modules"] --> B{"non-quantized block?"}
     B -- "yes" --> C["resolve block[-1]<br/>track last_gain_norm<br/>and last_norm_candidate"]
     B -- "no" --> G["resolve feature_name and inp"]
     G --> H{"inp captured?"}
@@ -122,17 +165,6 @@ flowchart TD
     K -- "yes" --> L["generate_node_for_awq_scaling"]
     L --> M["update tracker to the last block entry<br/>that resolves on this layer"]
     M --> N["_merge_shared_source_nodes<br/>one group per gain norm"]
-    N --> O["_filter_awq_scaling_sources"]
-    O --> P{"prev_op nosrc,<br/>non-quantized Linear,<br/>or width mismatch?"}
-    P -- "yes" --> Q["drop group<br/>consumer uses plain quantization"]
-    P -- "no" --> R["keep group"]
-    Q --> S["AWQProcessor._quantize_layer"]
-    R --> S
-    S --> T{"apply_scale can fold prev_op?"}
-    T -- "yes" --> U["divide norm, scale consumers<br/>and declared scale consumers"]
-    T -- "no" --> V["skip group<br/>layer stays quantized"]
-    style Q fill:#fff3cd,stroke:#997404,stroke-width:2px
-    style V fill:#fff3cd,stroke:#997404,stroke-width:2px
 ```
 
 The tracker update runs for every block, including blocks skipped because

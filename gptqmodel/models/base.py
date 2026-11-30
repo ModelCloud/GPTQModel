@@ -150,6 +150,7 @@ from ..utils.model import (
     has_cpu_offload_hooks,
     move_module_to_cpu_pinned,
     move_to,
+    nested_move_to,
     warn_fused_unit_dynamic_conflicts,
 )
 from ..utils.model_dequant import infer_block_shape
@@ -197,7 +198,7 @@ from ._const import (
     META,
     normalize_device,
 )
-from .awq_folds import AWQFoldDeclaration, _awq_common_parent
+from .awq_folds import AWQFoldDeclaration, canonical_awq_folds, merge_by_source
 from .fusable import FusableConfig, require_fusable_config
 from .loader import ModelLoader, _setup_rotation_online_had, model_load_lock
 from .local import LocalModelLoader, local_model_loader_for_config
@@ -1481,6 +1482,17 @@ def _module_owns_direct_meta_tensors(module: nn.Module) -> bool:
 # selecting the entry for the layer being replayed and dropping the key again.
 _LAYER_TYPE_REPLAY_KWARGS_KEY = "_gptqmodel_layer_type_replay_kwargs"
 
+
+def outer_replay_key(name: str) -> str:
+    """Cached layer-kwargs key of the outer decoder-stack kwarg `name`.
+
+    See `BaseQModel.replay_outer_kwargs`. The leading underscore keeps the key
+    out of AWQ module forwards (`AWQProcessor._sanitize_kwargs`).
+    """
+
+    return f"_gptqmodel_outer_{name}"
+
+
 # `transformers` names the windowed attention layer type this string; every other
 # declared type (`full_attention`, `hybrid`, ...) uses the plain causal mask.
 _LAYER_TYPE_SLIDING = "sliding_attention"
@@ -1662,9 +1674,13 @@ class BaseQModel(nn.Module):
 
     # AWQ folds the role-derived default (`awq_folds.canonical_awq_folds`) cannot name, as layer-relative data:
     # a projection without a v/o/up/down role, or a norm the block walk does not reach. They are added to the
-    # derived folds and merged by source. Not consumed yet: the AWQ planner is still the tree tracker;
-    # tests/module_tree/test_awq_fold_inventory.py pins the declarations against its effective plan.
+    # derived folds and merged by source (`awq_fold_declarations`).
     awq_folds: Tuple[AWQFoldDeclaration, ...] = ()
+
+    # True keeps the definition's AWQ scaling groups on the tree-order tracker
+    # (`_awq_generic_get_modules_for_scaling`) because its fold declarations do not yet reproduce them.
+    # tests/module_tree/test_awq_fold_inventory.py::TRACKER_PLANNED names the divergence of each one.
+    awq_groups_from_tree_order = False
 
     # Some definitions require an explicit request to execute checkpoint Python.
     require_trust_remote_code = None
@@ -1676,6 +1692,15 @@ class BaseQModel(nn.Module):
 
     # some models require Processor? For example, Qwen2VLImageProcessor.
     require_load_processor = False
+
+    # Conversation calibration (VLM/omni): chat rows go through the processor
+    # (`prepare_inputs_for_conversations`) under the shared #4228 contract in
+    # `definitions/_vlm_calibration.py`; token rows keep the text path.
+    conversation_calibration: bool = False
+
+    # Extra keyword arguments for the base `prepare_inputs_for_conversations`
+    # call to `processor.apply_chat_template`; entries override its defaults.
+    chat_template_kwargs: Mapping[str, Any] = types.MappingProxyType({})
 
     # Some checkpoints ship no tokenizer at all (Decision Transformer offline-RL
     # models). A definition that sets this to False is loaded without one; the
@@ -1708,6 +1733,10 @@ class BaseQModel(nn.Module):
     # prefixes (for example ``mlp.experts``) and values are config attributes.
     # Entries not matching a key continue to use ``dynamic_expert_index``.
     dynamic_expert_indices: Optional[Dict[str, str]] = None
+
+    # Learned-router MoE: EXL3 route-coverage top-up runs
+    # `utils.exl3_router_candidates.zero_route_recovery_context` on this model.
+    zero_route_recovery = False
 
     # Policy exception: only a model with no MODEL_MAP definition reaches this
     # default; it runs Transformers' own (or checkpoint) code, never a port.
@@ -1769,6 +1798,12 @@ class BaseQModel(nn.Module):
     # `pre_quantize_generate_hook_end` releases them; override
     # `calibration_device_module_paths()` only when a path depends on layout.
     calibration_device_modules: Tuple[str, ...] = ()
+
+    # Kwargs of the decoder stack's forward (the owner of the layer list) that
+    # replay needs but the first-layer hook never sees, e.g. the raw padding
+    # mask or DeepStack embeds. The base capture hooks cache each one, `None`
+    # included, under `outer_replay_key(name)` for the definition's replay hooks.
+    replay_outer_kwargs: Tuple[str, ...] = ()
 
     # Module paths that own meta params/buffers directly, not under child modules.
     modules_with_direct_meta_tensors: List[str] = []
@@ -2783,18 +2818,61 @@ class BaseQModel(nn.Module):
         calibration_dataset_concat_size: Optional[int] = None,
         calibration_dataset_sort: Optional[str] = None,
         batch_size: int = 1,
-        calibration_data_min_length: int = 10,
+        calibration_data_min_length: Optional[int] = None,
         calibration_concat_separator: Optional[str] = None,
     ):
+        options = {
+            "calibration_dataset_concat_size": calibration_dataset_concat_size,
+            "calibration_dataset_sort": calibration_dataset_sort,
+            "calibration_concat_separator": calibration_concat_separator,
+        }
+        # Unset keeps each path's default: 10 tokens for token rows, and no
+        # length filter for processor-prepared conversation batches.
+        if calibration_data_min_length is not None:
+            options["calibration_data_min_length"] = calibration_data_min_length
+        if self.conversation_calibration:
+            from .definitions._vlm_calibration import prepare_vlm_calibration_dataset
+
+            return prepare_vlm_calibration_dataset(
+                self,
+                calibration_dataset,
+                batch_size=batch_size,
+                options=options,
+                preprocess_func=self.preprocess_dataset,
+            )
         return prepare_calibration_dataset(
-            self,
-            calibration_dataset=calibration_dataset,
-            calibration_dataset_concat_size=calibration_dataset_concat_size,
-            calibration_dataset_sort=calibration_dataset_sort,
-            batch_size=batch_size,
-            calibration_data_min_length=calibration_data_min_length,
-            calibration_concat_separator=calibration_concat_separator,
-            logger=log,
+            self, calibration_dataset=calibration_dataset, batch_size=batch_size, logger=log, **options
+        )
+
+    def preprocess_dataset(self, sample):
+        """Per-row hook applied to each conversation before batching."""
+        return sample
+
+    def load_processor(self):
+        """Return the processor BaseQModel loaded, or load it through the definition's loader."""
+        processor = self.__dict__.get("processor")
+        if processor is not None:
+            return processor
+        return type(self).loader.load_processor(
+            self.model_local_path,
+            config=self.model.config,
+            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
+        )
+
+    @classmethod
+    def prepare_inputs_for_conversations(cls, processor, conversations):
+        """Build one calibration batch with the processor's chat template."""
+        # Copy per call: `apply_chat_template` fills nested dicts such as
+        # `processor_kwargs` in place, which must not leak into the class attribute.
+        return processor.apply_chat_template(
+            conversations,
+            **{
+                "tokenize": True,
+                "add_generation_prompt": True,
+                "return_dict": True,
+                "return_tensors": "pt",
+                **copy.deepcopy(dict(cls.chat_template_kwargs)),
+            },
         )
 
     def calibrate_activations(self, samples: List[torch.Tensor], *, progress=None) -> Dict[str, Any]:
@@ -5322,8 +5400,10 @@ class BaseQModel(nn.Module):
                 module_path=path,
             )
             setattr(parent, name, module)
+        self._start_outer_replay_capture()
 
     def pre_quantize_generate_hook_end(self):
+        self._stop_outer_replay_capture()
         for path in self.calibration_device_module_paths():
             parent, name = _get_parent_and_leaf_by_path(self.model, path)
             module = getattr(parent, name)
@@ -5394,6 +5474,42 @@ class BaseQModel(nn.Module):
         self._layer_type_replay_source = None
         self._layer_type_replay_rotary = None
 
+    def _outer_replay_module(self) -> nn.Module:
+        """The decoder stack whose forward feeds every layer: the owner of the layer list."""
+
+        for path in self.extract_layers_node():
+            try:
+                self.model.get_submodule(path)
+            except AttributeError:
+                continue
+            return self.model.get_submodule(path.rpartition(".")[0])
+        raise ValueError(
+            f"{type(self).__name__}: none of the layer paths {self.extract_layers_node()!r} "
+            "resolves, so `replay_outer_kwargs` has no decoder stack to observe."
+        )
+
+    def _start_outer_replay_capture(self) -> None:
+        """Record `replay_outer_kwargs` from every outer decoder-stack forward."""
+
+        self._stop_outer_replay_capture()
+        names = self.replay_outer_kwargs
+        if not names:
+            return
+
+        def capture(_module, _args, kwargs):
+            self._outer_replay_inputs = {name: kwargs.get(name) for name in names}
+
+        self._outer_replay_handle = self._outer_replay_module().register_forward_pre_hook(
+            capture,
+            with_kwargs=True,
+        )
+
+    def _stop_outer_replay_capture(self) -> None:
+        handle = self.__dict__.pop("_outer_replay_handle", None)
+        if handle is not None:
+            handle.remove()
+        self.__dict__.pop("_outer_replay_inputs", None)
+
     def capture_first_layer_input_kwargs(
         self,
         args: tuple[Any, ...],
@@ -5401,8 +5517,15 @@ class BaseQModel(nn.Module):
         batch_device: torch.device,
         layer_input_kwargs: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Allow model definitions to persist extra first-layer replay metadata during calibration capture."""
+        """Cache `replay_outer_kwargs`; definitions may persist more first-layer replay metadata."""
 
+        outer_inputs = self.__dict__.get("_outer_replay_inputs") or {}
+        # Read through getattr: test doubles borrow this unbound method.
+        for name in getattr(self, "replay_outer_kwargs", ()):
+            layer_input_kwargs[outer_replay_key(name)] = nested_move_to(
+                outer_inputs.get(name),
+                device=batch_device,
+            )
         return layer_input_kwargs
 
     @staticmethod
@@ -7082,13 +7205,15 @@ class BaseQModel(nn.Module):
             "mode": "token_rows",
         }
 
-    def awq_fold_declarations(self, layer) -> Optional[Sequence[AWQFoldDeclaration]]:
+    def awq_fold_declarations(self, layer) -> Sequence[AWQFoldDeclaration]:
         """Declare the qualified AWQ folds of one concrete layer variant.
 
-        Return ``None`` (the default) to let the generic planner select sources
-        from the module tree, ``[]`` to declare that no fold is qualified so the
-        layer is quantized plainly, or one :class:`AWQFoldDeclaration` per fold.
-        Paths are relative to ``layer``. The declaration is resolved against the
+        The default is the module plan's role-derived folds plus the
+        definition's ``awq_folds`` data (``canonical_awq_folds``). A definition
+        overrides this only for a config or layer-variant condition: return
+        ``[]`` to declare that no fold is qualified so the layer is quantized
+        plainly, or one :class:`AWQFoldDeclaration` per fold. Paths are
+        relative to ``layer``. The declaration is resolved against the
         constructed layer before scale search or weight mutation; a path that
         does not resolve, a target that the module tree does not quantize, or a
         target/consumer claimed by two sources raises
@@ -7098,7 +7223,13 @@ class BaseQModel(nn.Module):
         declaration can only fold modules the plan already quantizes.
         """
 
-        return None
+        return canonical_awq_folds(
+            self._awq_module_plan(),
+            layer,
+            self.full_layer_modules(self.model.config, is_awq_quantize=True, include_capture_only=True),
+            gqa_shape_gate=self.awq_scale_optimize_shape_dependent_modules or (),
+            declared=self.awq_folds,
+        )
 
     def _awq_declaration_layer_label(self, layer) -> str:
         try:
@@ -7192,138 +7323,84 @@ class BaseQModel(nn.Module):
             kwargs.update(specific)
         return kwargs
 
-    def _awq_nodes_from_declarations(
-        self, layer, input_feat, module_kwargs, declarations
-    ):
-        """Translate resolved declarations into the existing scaling nodes."""
+    def _awq_nodes_from_declarations(self, layer, input_feat, module_kwargs, declarations):
+        """Translate the layer's fold declarations into the processor's scaling nodes.
+
+        A group searches on the source's output as its first branch (the first
+        target's parent) captured it: the first target there with a capture.
+        A gate/up group under a MoE root reads the root capture instead when
+        it holds rows (#4760); one with routed experts always does, so an empty
+        root skips it (#4697), while a dense prefix layer keeps its own target
+        (#4903). A group without captured rows is skipped and its targets
+        quantize plainly. The role-derived default keeps a routed expert's empty
+        ``down`` capture, so the processor's starved-member fallback owns the
+        unrouted expert (#4675); a definition's own declarations skip it (#5995).
+        """
 
         resolved = self._resolve_awq_fold_declarations(layer, declarations)
-        if not resolved:
-            # An explicit empty plan is plain quantization: do not pay for the
-            # generic planner and do not emit any scale group.
-            return []
-        # Capture/replay inputs are owned by the existing planner: the feature
-        # tensor, its per-feature kwargs and the replay module were captured in
-        # the calibration pass that produced them. Reuse them when the declared
-        # source has a generic node whose feature belongs to this declaration.
-        #
-        # A generic node can have been selected for a target the declaration
-        # removed (PanGu's top-query block: the generic `ln_1` node reads
-        # `q_proj`'s `custom_query`, while the declaration folds only k/v).
-        # That tensor is not the declared source's output, so scoring the fold
-        # on it learns scales from the wrong activation. A declared target's
-        # captured input *is* the source's output, so re-derive the feature
-        # from the declared targets whenever the generic feature is not one.
-        generic_by_source = {}
-        for generic_node in self._awq_generic_get_modules_for_scaling(
-            layer, input_feat, module_kwargs
-        ):
-            prev_op = generic_node.get("prev_op")
-            if prev_op is not None:
-                generic_by_source.setdefault(id(prev_op), generic_node)
-        nodes = []
+        folds = merge_by_source([declaration for declaration, *_ in resolved])
+        plan = self._awq_module_plan()
         layer_label = self._awq_declaration_layer_label(layer)
-        for declaration, source, targets, consumers in resolved:
-            target_names = list(declaration.targets)
-            generic = generic_by_source.get(id(source))
-            generic_feature = (
-                generic.get("_input_feature_name") if generic is not None else None
-            )
-            declared_features = [
-                name
-                for name in target_names
-                if input_feat.get(name) is not None and input_feat[name].numel() > 0
-            ]
-            if (
-                generic is not None
-                and generic.get("inp") is not None
-                and generic["inp"].numel() > 0
-                and generic_feature in target_names
-            ):
-                feature_name = generic_feature
-                inp = generic["inp"]
-                node_kwargs = generic.get("kwargs")
-                module2inspect = generic.get("module2inspect")
-            elif declared_features:
-                # Re-derive the declared source's captured output from one of
-                # its declared consumers instead of the generic node's feature,
-                # which may belong to a removed target.
-                feature_name = declared_features[0]
-                inp = input_feat[feature_name]
-                node_kwargs = self._awq_module_kwargs_for_feature(
-                    module_kwargs, feature_name
-                )
-                module2inspect = (
-                    generic.get("module2inspect") if generic is not None else None
-                )
-                if generic is not None:
-                    log.debug(
-                        "awq_get_modules_for_scaling: declared fold `%s` uses "
-                        "target `%s`'s captured input instead of generic feature `%s`",
-                        declaration.source,
-                        feature_name,
-                        generic_feature,
-                    )
+        derived = type(self).awq_fold_declarations is BaseQModel.awq_fold_declarations
+        nodes = []
+        for fold, (_, source, targets, consumers) in zip(folds, resolved):
+            first = fold.targets[0]
+            root = next((spec.template for spec in plan.moe_roots() if first.startswith(f"{spec.template}.")), None)
+            root_feat = input_feat.get(root) if root and {"gate", "up"} & set(plan.roles(first)) else None
+            if root_feat is not None and (root_feat.numel() > 0 or any(map(plan.is_expert, fold.targets))):
+                feature = root
             else:
-                # An explicit declaration that degrades to plain quantization
-                # must not be silent: name the layer and every target that had
-                # no captured activation. This is a warning, not an error: the
-                # declaration is structurally valid (the paths resolve and the
-                # plan quantizes them), and a target can legitimately not run
-                # during calibration. The rest of AWQ already treats a missing
-                # capture as a skipped group and falls back to plain
-                # quantization, so aborting the whole run here would add a new
-                # failure mode for a data condition the pipeline handles.
+                branch = first.rsplit(".", 1)[0]
+                feature = next(
+                    (path for path in fold.targets if path.rsplit(".", 1)[0] == branch and path in input_feat), None
+                )
+            inp = input_feat.get(feature) if feature is not None else None
+            if inp is None:
                 log.warning(
-                    "awq_get_modules_for_scaling: skipping declared fold `%s` on "
-                    "layer %s; none of its targets %s captured an input feature; "
-                    "they fall back to plain quantization",
-                    declaration.source,
+                    "awq_get_modules_for_scaling: skipping declared fold `%s` on layer %s; none of its targets %s "
+                    "captured an input feature; they fall back to plain quantization",
+                    fold.source,
                     layer_label,
-                    target_names,
+                    list(fold.targets),
                 )
                 continue
-            if module2inspect is not None:
-                inside = {id(module) for module in module2inspect.modules()}
-                if not all(id(target) in inside for target in targets):
-                    module2inspect = None
-            if inp is None or inp.numel() == 0:
+            if inp.numel() == 0 and not (
+                derived and plan.is_expert(feature) and "down" in plan.roles(feature)
+            ):
                 log.warning(
-                    "awq_get_modules_for_scaling: skipping declared fold `%s` on "
-                    "layer %s; target `%s` captured no activations; it falls back "
-                    "to plain quantization",
-                    declaration.source,
+                    "awq_get_modules_for_scaling: skipping declared fold `%s` on layer %s; %s captured no "
+                    "activations; its targets fall back to plain quantization",
+                    fold.source,
                     layer_label,
-                    feature_name,
+                    f"declared MoE root `{feature}`" if feature == root else f"target `{feature}`",
                 )
                 continue
-            if module2inspect is None and len(targets) > 1:
-                module2inspect, _ = get_module_by_name_prefix(
-                    layer, _awq_common_parent(target_names)
-                )
+            boundary = layer.get_submodule(fold.boundary) if fold.boundary else None
             node, _ = generate_node_for_awq_scaling(
                 inp=inp,
                 prev_op=source,
-                module_kwargs=node_kwargs,
+                module_kwargs=self._awq_module_kwargs_for_feature(module_kwargs, feature),
                 nodes_size=len(nodes),
                 subset=targets,
-                module2inspect=module2inspect,
+                module2inspect=boundary,
             )
-            node["_input_feature_name"] = feature_name
+            node["_input_feature_name"] = feature
             if consumers:
-                node["_scale_consumers"] = list(consumers)
+                node["_scale_consumers"] = consumers
+            if fold.span_roots:
+                # Sibling branches of one norm: score the members the boundary
+                # replays and fold the same scale into the rest (#4741).
+                inside = {id(child) for child in boundary.modules()}
+                node["_awq_search_layers"] = [target for target in targets if id(target) in inside]
+                node["_awq_allow_outside_fold"] = True
             nodes.append(node)
-        nodes = self._merge_shared_source_nodes(layer, nodes)
         return self._filter_awq_scaling_sources(layer, nodes)
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        declarations = self.awq_fold_declarations(module)
-        if declarations is not None:
-            return self._awq_nodes_from_declarations(
-                module, input_feat, module_kwargs, declarations
-            )
-        return self._awq_generic_get_modules_for_scaling(
-            module, input_feat, module_kwargs
+        if self.awq_groups_from_tree_order:
+            return self._awq_generic_get_modules_for_scaling(module, input_feat, module_kwargs)
+        return self._awq_nodes_from_declarations(
+            module, input_feat, module_kwargs, self.awq_fold_declarations(module)
         )
 
     def _awq_generic_get_modules_for_scaling(self, module, input_feat, module_kwargs):

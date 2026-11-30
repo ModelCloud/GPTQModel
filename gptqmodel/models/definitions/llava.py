@@ -3,18 +3,10 @@
 
 from types import SimpleNamespace
 
-from transformers import ProcessorMixin
-
-from ...utils.calibration import batched_conversations
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..fusable import FusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import (
-    finalize_conversation_batches,
-    pop_conversation_calibration_options,
-    split_calibration_dataset,
-)
 from .llama import LlamaQModel
 
 
@@ -30,6 +22,8 @@ class LlavaQModel(BaseQModel):
         tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
     )
     require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"padding": True}
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     calibration_vision_module = "model.vision_tower"
 
@@ -82,37 +76,3 @@ class LlavaQModel(BaseQModel):
         "model.vision_tower",
         "model.multi_modal_projector",
     )
-
-    def load_processor(self) -> ProcessorMixin:
-        processor = getattr(self, "processor", None)
-        if processor is not None:
-            return processor
-        return self.loader.load_processor(
-            self.model_local_path,
-            config=self.model.config,
-            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        label = type(self).__name__
-        pretokenized, conversations = split_calibration_dataset(calibration_dataset, label=label)
-        if pretokenized is not None:
-            return super().prepare_dataset(pretokenized, batch_size=batch_size, **kwargs)
-
-        sort, min_length = pop_conversation_calibration_options(kwargs, label=label)
-        processor = self.processor or self.load_processor()
-        calibration = []
-        for batch in batched_conversations(conversations, batch_size):
-            calibration.append(
-                processor.apply_chat_template(
-                    batch,
-                    add_generation_prompt=True,
-                    padding=True,
-                    tokenize=True,
-                    return_dict=True,
-                    return_tensors="pt",
-                )
-            )
-        return finalize_conversation_batches(
-            calibration, sort=sort, min_length=min_length, label=label
-        )

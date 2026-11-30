@@ -85,9 +85,7 @@ EXPECTED = {
 
 # Model-specific work around the shared staging, covered by each family's own tests.
 _EXTRAS = (
-    "_start_outer_input_capture", "_stop_outer_input_capture",
-    "_start_deepstack_input_capture", "_stop_deepstack_input_capture",
-    "_start_replay_mask_capture", "_stop_replay_mask_capture",
+    "_start_outer_replay_capture", "_stop_outer_replay_capture",
     "_move_direct_parameters", "_restore_vision_position_ids",
 )
 

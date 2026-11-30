@@ -35,6 +35,9 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Information Analysis",
 ]
 
+[project.scripts]
+gptqmodel = "gptqmodel_cli:main"
+
 [project.urls]
 Homepage = "https://github.com/ModelCloud/GPTQModel"
 

@@ -4,7 +4,6 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 from copy import deepcopy
-from typing import Dict
 
 from PIL import Image
 from transformers import ProcessorMixin
@@ -22,6 +21,8 @@ from ._vlm_calibration import (
 
 
 class MiniCPMVQModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.minicpmv.configuration_minicpm.MiniCPMVConfig",
         model_class="gptqmodel.models.ports.minicpmv.modeling_minicpmv.MiniCPMV",
@@ -69,9 +70,6 @@ class MiniCPMVQModel(BaseQModel):
         "vpm",
         "resampler",
     )
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
 
     def load_processor(self) -> ProcessorMixin:
         return type(self).loader.load_processor(

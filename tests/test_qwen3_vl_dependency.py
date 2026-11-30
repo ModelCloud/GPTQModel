@@ -69,12 +69,13 @@ def _module(**children):
 
 
 class _LanguageModel(nn.Module):
-    """Minimal module layout the deepstack hook can register on."""
+    """Minimal decoder stack: the outer replay hook registers on the owner of `layers`."""
 
     def __init__(self, embed_tokens, rotary_emb):
         super().__init__()
         self.embed_tokens = embed_tokens
         self.rotary_emb = rotary_emb
+        self.layers = nn.ModuleList()
 
 
 def test_qwen3_vl_pre_quantize_hooks_use_inner_model_layout():
