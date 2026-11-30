@@ -1046,6 +1046,52 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                 module.module, scale, recipe or self.qcfg.activation_recipe or "least_squares"
             )
 
+    @property
+    def checkpoint_subset_boundaries(self) -> bool:
+        """Plain GPTQ leaves its whole result in the weight and ``module.state``.
+
+        EoRA diffs, W4A activation replay and GSQ/ADMM-Q diagnostics keep
+        state elsewhere, so those runs stay on layer boundaries.
+        """
+        return (
+            self.qcfg.method == METHOD.GPTQ
+            and self.qcfg.activation_mode is None
+            and getattr(self.qcfg, "gsq", None) is None
+            and not self.calculate_w_wq_diff
+        )
+
+    def module_result_statistic(self, module: NamedModule) -> Optional[torch.Tensor]:
+        """The normalized Hessian ``process()`` will solve against."""
+        task = self.tasks.get(module.name)
+        if not self.checkpoint_subset_boundaries or type(task) is not GPTQ:
+            return None
+        return task.snapshot_hessian(target_device=CPU)
+
+    def module_result_state_dict(self, module: NamedModule) -> Optional[Dict[str, Any]]:
+        if not self.checkpoint_subset_boundaries:
+            return None
+        module.stream_sync()
+        state = {
+            key: module.state[key]
+            for key in ("q_scales", "q_zeros", "q_g_idx", "pack_wq")
+            if key in module.state
+        }
+        state["weight"] = module.module.weight.data
+        state["stat"] = self.module_stat_row(module)
+        return state
+
+    def load_module_result_state_dict(self, module: NamedModule, state: Dict[str, Any]) -> None:
+        with self.lock:
+            task = self.tasks.get(module.name)
+            if task is not None:
+                task.free()
+        weight = module.module.weight
+        weight.data = state["weight"].to(device=weight.device)
+        for key in ("q_scales", "q_zeros", "q_g_idx", "pack_wq"):
+            if key in state:
+                module.state[key] = state[key]
+        self.restore_stat_row(state["stat"])
+
     # submodule_finalized is called in reverse after all next sequential processes are called
     def submodule_finalize(self, module: NamedModule, model: BaseQModel, **kwargs):
         """Creates the quantized module and packs the saved GPTQ tensors into it."""

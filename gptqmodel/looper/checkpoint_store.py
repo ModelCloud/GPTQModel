@@ -31,7 +31,12 @@ class CheckpointCorrupt(CheckpointError):
 class CheckpointConfig:
     path: str | Path = "auto"
     resume: str = "auto"
+    # "layer:<n>" commits after every n layers; "subset:<n>" also plans one
+    # step per module subset, so at most one subset is lost on a crash.
     interval: str = "layer:1"
+    # Persist each module's result inside the running subset as soon as it is
+    # solved; a resume skips process() for modules whose inputs are unchanged.
+    module_results: bool = False
     keep_last: int = 2
     strict_device_check: bool = True
     _resolved_path: str | Path | None = field(
@@ -47,19 +52,29 @@ class CheckpointConfig:
             raise ValueError(  # noqa: TRY004 - preserve config validation API
                 "interval must be a string such as 'layer:1'"
             )
-        match = re.fullmatch(r"layer:(\d+)", self.interval.strip())
-        if match is None or int(match.group(1)) < 1:
+        match = re.fullmatch(r"(layer|subset):(\d+)", self.interval.strip())
+        if match is None or int(match.group(2)) < 1:
             raise ValueError(
-                "interval must use the form 'layer:<positive integer>'"
+                "interval must use the form 'layer:<positive integer>' or "
+                "'subset:<positive integer>'"
             )
+        if type(self.module_results) is not bool:
+            raise ValueError("module_results must be a boolean")
+        if self.module_results and match.group(0) != "subset:1":
+            raise ValueError("module_results requires interval='subset:1'")
         if type(self.keep_last) is not int or self.keep_last < 2:
             raise ValueError("keep_last must be at least two")
         if not str(self.path):
             raise ValueError("checkpoint path cannot be empty")
 
     @property
-    def interval_layers(self) -> int:
-        """Return the layer interval encoded by ``interval``."""
+    def subset_steps(self) -> bool:
+        """Whether the execution plan carries one step per module subset."""
+        return self.interval.strip().startswith("subset:")
+
+    @property
+    def interval_steps(self) -> int:
+        """Return the number of planned steps between commits."""
         return int(self.interval.split(":", 1)[1])
 
     def resolve_path(self, offload_path: str | Path) -> str | Path:
@@ -285,6 +300,47 @@ class CheckpointStore:
         finally:
             temporary.unlink(missing_ok=True)
 
+    def put_result(self, key: str, data: bytes) -> None:
+        """Store an object under a caller-derived key until the next commit.
+
+        Results are a cache inside one uncommitted step: a commit captures
+        everything they describe, so ``drop_results`` clears them afterwards.
+        """
+        if re.fullmatch(r"[0-9a-f]{64}", key) is None:
+            raise ValueError("result key must be a sha256 hex digest")
+        digest = self.put(data)
+        directory = self.root / "results"
+        directory.mkdir(exist_ok=True)
+        self._atomic_write(directory / key, digest.encode())
+
+    def result_path(self, key: str) -> Path | None:
+        """Return the verified object stored under ``key``, or None on a miss."""
+        self._check_owner()
+        try:
+            digest = (self.root / "results" / key).read_text()
+            return self.object_path(digest)
+        except (FileNotFoundError, CheckpointCorrupt):
+            # A damaged cache entry is recomputed, never trusted.
+            return None
+
+    def _result_digests(self):
+        directory = self.root / "results"
+        if not directory.is_dir():
+            return set()
+        return {
+            path.read_text()
+            for path in directory.iterdir()
+            if re.fullmatch(r"[0-9a-f]{64}", path.name)
+        }
+
+    def drop_results(self):
+        self._check_owner()
+        directory = self.root / "results"
+        if directory.is_dir():
+            for path in directory.iterdir():
+                path.unlink()
+            _sync_directory(directory)
+
     def _current(self):
         path = self.root / "CURRENT"
         if not path.exists():
@@ -435,6 +491,7 @@ class CheckpointStore:
             manifest = self._manifest(ref)
             reachable.add(manifest["continuation"])
             reachable.update(manifest["artifacts"].values())
+        reachable |= self._result_digests()
         for path in (self.root / "objects").iterdir():
             if re.fullmatch(r"\.(?:[0-9a-f]{64}\.)?[0-9a-f]{32}\.tmp", path.name) or (
                 re.fullmatch(r"[0-9a-f]{64}", path.name) and path.name not in reachable

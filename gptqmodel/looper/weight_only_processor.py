@@ -79,6 +79,8 @@ class WeightOnlyProcessor(LoopProcessor):
         ),
         checkpointing=CheckpointSupport.PRIMARY,
     )
+    # WeightOnlyLooper packs every subset before its boundary.
+    checkpoint_subset_boundaries = True
 
     def __init__(
         self,

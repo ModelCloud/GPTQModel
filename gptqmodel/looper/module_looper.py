@@ -88,6 +88,7 @@ from .extension import LoopContext, LoopExtensions, LoopPlan, LoopStep
 from .forward_executor import ForwardExecutor
 from .stage_inputs_capture import StageInputsCapture
 from .stage_layer import run_layer_stage
+from .stage_subset import layer_module_groups
 
 
 # Model-level hooks that decide what the initial calibration capture records.
@@ -2050,10 +2051,16 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         steps = []
         if quant_input_embeddings:
             steps.append(LoopStep("input_embeddings", -1, "input_embeddings"))
-        steps.extend(
-            LoopStep("layer", index, get_layer_name(layer_names, index))
-            for index in range(planned_layer_count)
-        )
+        for index in range(planned_layer_count):
+            layer_name = get_layer_name(layer_names, index)
+            if self.extensions.subset_steps:
+                # One boundary per module group, published after its process().
+                groups = layer_module_groups(self, self.processors[0], layer_modules, layer_name)
+                steps.extend(
+                    LoopStep("subset", index, f"{layer_name}:subset{group}")
+                    for group in range(len(groups))
+                )
+            steps.append(LoopStep("layer", index, layer_name))
         if quant_output_embeddings:
             steps.append(LoopStep("output_embeddings", layer_count, "output_embeddings"))
         elif self.gptq_model.quantize_config.lm_head:
