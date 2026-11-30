@@ -1702,6 +1702,12 @@ class BaseQModel(nn.Module):
     # Preserve adapter-supplied position_embeddings during AWQ replay instead of rebuilding them from the root rotary.
     awq_preserve_explicit_position_embeddings = False
 
+    # AWQ folds the role-derived default (`awq_folds.canonical_awq_folds`) cannot name, as layer-relative data:
+    # a projection without a v/o/up/down role, or a norm the block walk does not reach. They are added to the
+    # derived folds and merged by source. Not consumed yet: the AWQ planner is still the tree tracker;
+    # tests/module_tree/test_awq_fold_inventory.py pins the declarations against its effective plan.
+    awq_folds: Tuple[AWQFoldDeclaration, ...] = ()
+
     # Some definitions require an explicit request to execute checkpoint Python.
     require_trust_remote_code = None
 

@@ -12,8 +12,10 @@ behavior pin for the AWQ planner migration:
   on meta and re-plans one representative layer of every recorded layer
   variant. ``python -P tests/module_tree/awq_fold_inventory.py --check``
   re-plans every layer.
-* ``test_canonical_folds_match_inventory`` compares ``canonical_awq_folds``
-  with the groups the current code actually searches and folds (``ok``).
+* ``test_canonical_folds_match_inventory`` compares the declared folds (a
+  definition's ``awq_fold_declarations`` layer variant, else
+  ``canonical_awq_folds`` plus its ``awq_folds`` data) with the groups the
+  current code actually searches and folds (``ok``).
   ``AWQ_FOLD_DIFFERENCES`` lists the reviewed exceptions; an entry must still
   differ, so the list can only shrink as data declarations land.
 * ``test_inventory_covers_every_model_map_entry`` keeps the fixture complete.
@@ -39,7 +41,7 @@ from module_tree.awq_fold_inventory import (
 )
 
 from gptqmodel.models.auto import MODEL_MAP
-from gptqmodel.models.awq_folds import canonical_awq_folds
+from gptqmodel.models.awq_folds import AWQFoldDeclaration, canonical_awq_folds, merge_by_source
 
 
 INVENTORY = json.loads(FIXTURE.read_text(encoding="utf-8"))
@@ -48,8 +50,8 @@ INVENTORY = json.loads(FIXTURE.read_text(encoding="utf-8"))
 # effective plan, keyed by ``(model_type, config variant)``. Each value starts
 # with what closes it:
 #
-# * ``needs-data``: the current fold is correct but its names carry no role;
-#   the definition must declare it (PR 4a).
+# * ``needs-data``: the current fold is correct but cannot be declared as
+#   ``awq_folds`` data yet.
 # * ``override:<file>``: a definition post-filter the role rules do not
 #   reproduce; it becomes a fold-declaration variant (PRs 5-7).
 # * ``tracker-gap``: the current planner misses a fold the derivation finds;
@@ -72,22 +74,12 @@ _RAON = (
     "override:raon1_mini.py keeps only the two decoder norms as sources; canonical-unsafe: its SiTU-GLU bounds "
     "up_proj with tanh and o_proj reads a gated o_norm/context, so up->down and v->o need `nosrc`"
 )
+_PHI4 = (
+    "needs-data + override:phi4.py: the lora_A adapter consumers are data, but the override also sets "
+    "`_awq_allow_partial_replay` (the adapters never run in replay), which AWQFoldDeclaration cannot express "
+    "and the inventory does not record"
+)
 AWQ_FOLD_DIFFERENCES: dict[tuple[str, str], str] = {
-    # Naming gaps: correct folds whose projections carry no v/o/up/down role.
-    ("exaone", "default"): "needs-data: attn.attention.v_proj -> out_proj, mlp.c_fc_1 -> c_proj",
-    ("gpt_neo", "default"): "needs-data: attn.attention.v_proj -> out_proj",
-    ("gptj", "default"): "needs-data: attn.v_proj -> out_proj",
-    ("gpt_pangu", "default"): (
-        "needs-data: attn.v_proj -> c_proj; override:pangu_alpha.py awq_fold_declarations "
-        "(top-query layer folds ln_1 -> k/v only)"
-    ),
-    ("opt", "default"): "needs-data: self_attn.v_proj -> out_proj, fc1 -> fc2 (ReLU MLP, exact for positive scales)",
-    ("phi", "default"): "needs-data: self_attn.v_proj -> dense",
-    ("lfm2_moe", "parity"): "needs-data: self_attn.v_proj -> out_proj",
-    ("qwen", "default"): "needs-data + override:qwen.py: Qwen-1 mlp.w1 (gate role by name) -> c_proj",
-    ("granitemoehybrid", "default"): (
-        "needs-data: mamba.norm (gated RMSNorm declared after out_proj in the stage-0 block) -> mamba.out_proj"
-    ),
     # Definition post-filters and declarations.
     ("chatglm", "default"): "override:chatglm.py: re-anchors the input_layernorm replay boundary to the target",
     ("chatglm", "chatglm2_6b"): "override:chatglm.py: re-anchors the input_layernorm replay boundary",
@@ -118,13 +110,12 @@ AWQ_FOLD_DIFFERENCES: dict[tuple[str, str], str] = {
     ),
     ("lfm3_omni", "default"): "override:lfm3.py: keeps only norm sources; drops operator_norm on attention layers",
     ("nemotron_h", "default"): "override:nemotron_h.py: MoE layers return no groups",
-    ("phi4mm", "default"): "override:phi4.py: adds the lora_A adapters as qkv/gate_up consumers",
-    ("phi4mm", "released"): "override:phi4.py: adds the lora_A adapters as qkv/gate_up consumers",
+    ("phi4mm", "default"): _PHI4,
+    ("phi4mm", "released"): _PHI4,
     ("raon1_mini", "default"): _RAON,
     ("raon1_mini", "released"): _RAON,
     ("deci", "default"): "override:decilm.py: appends v_proj -> o_proj after the MLP folds (fold order differs)",
     ("nemotron-nas", "nas_layouts"): "override:decilm.py: appends v_proj -> o_proj after the MLP folds",
-    ("inkling2_loop", "default"): "override:inkling2_loop.py awq_fold_declarations: only per-expert up -> down",
     # The tracker misses folds the derivation finds.
     ("apertus", "default"): _TRACKER_VO,
     ("apertus1p5", "default"): _TRACKER_VO,
@@ -264,6 +255,15 @@ def _effective(row):
     ]
 
 
+def declared_folds(wrapper, plan, layer, blocks, gate):
+    """The folds a definition declares for ``layer``: a layer-variant method, else roles plus data."""
+
+    declared = wrapper.awq_fold_declarations(layer)
+    if declared is not None:
+        return merge_by_source(declared)
+    return canonical_awq_folds(plan, layer, blocks, gqa_shape_gate=gate, declared=wrapper.awq_folds)
+
+
 def test_canonical_folds_match_inventory(built):
     model_type, variant, wrapper, model, layers = built
     plan = wrapper.module_plan()
@@ -274,7 +274,7 @@ def test_canonical_folds_match_inventory(built):
         if "skip" in row:
             continue
         index = _first_index(row["layers"])
-        folds = canonical_awq_folds(plan, layers[(layers_path, index)], blocks, gqa_shape_gate=gate)
+        folds = declared_folds(wrapper, plan, layers[(layers_path, index)], blocks, gate)
         actual = [
             {
                 "source": fold.source,
@@ -288,8 +288,33 @@ def test_canonical_folds_match_inventory(built):
         expected = _effective(row)
         if actual != expected:
             mismatches.append((f"{layers_path}.{index}", expected, actual))
+    # A declared fold applies only to layers owning its source, so a stale or
+    # misspelled source would silently apply nowhere.
+    owned = {name for layer in layers.values() for name, _ in layer.named_modules()} if wrapper.awq_folds else set()
+    assert not [fold.source for fold in wrapper.awq_folds if fold.source not in owned], (
+        f"{model_type}/{variant}: an awq_folds source resolves on no decoder layer"
+    )
     reason = AWQ_FOLD_DIFFERENCES.get((model_type, variant))
     if reason is None:
         assert not mismatches, json.dumps(mismatches, indent=1)[:6000]
     else:
         assert mismatches, f"{model_type}/{variant} now matches; remove it from AWQ_FOLD_DIFFERENCES ({reason})"
+
+
+def test_awq_folds_resolve_strictly():
+    """A declared fold applies to the layers owning its source; any other unresolved path fails loudly."""
+
+    with _quiet():
+        wrapper, model = build_wrapper("lfm2_moe", _variants_for("lfm2_moe")["parity"])
+    plan = wrapper.module_plan()
+    blocks = wrapper.full_layer_modules(model.config, is_awq_quantize=True, include_capture_only=True)
+    attention, conv = (layer for _, _, layer in decoder_layers(wrapper, model))
+    fold = AWQFoldDeclaration("self_attn.v_proj", "self_attn.out_proj")
+    assert fold in canonical_awq_folds(plan, attention, blocks, declared=(fold,))
+    assert fold not in canonical_awq_folds(plan, attention, blocks)
+    # The conv layer owns no self_attn: the fold does not apply there.
+    assert canonical_awq_folds(plan, conv, blocks, declared=(fold,)) == canonical_awq_folds(plan, conv, blocks)
+    with pytest.raises(ValueError, match="do not resolve"):
+        canonical_awq_folds(plan, attention, blocks, declared=(AWQFoldDeclaration("self_attn.v_proj", "self_attn.o"),))
+    with pytest.raises(ValueError, match="not a quantized block member"):
+        canonical_awq_folds(plan, attention, blocks, declared=(AWQFoldDeclaration("self_attn.v_proj", "ffn_norm"),))
