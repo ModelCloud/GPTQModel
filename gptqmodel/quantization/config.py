@@ -11256,6 +11256,7 @@ class SINQConfig(RTNConfig):
     _EXPORT_FORMATS = SINQ_EXPORT_FORMATS
     _DEFAULT_DESC_ACT = False
     _WEIGHT_ONLY_LIFECYCLE = True
+    _OUTPUT_FIELDS = ("sinkhorn_iters", "kurtosis_threshold", "tiling_mode")
     _FACTORY_FORMATS = (FORMAT.SINQ,)
     _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_sinq_kwargs)
 
@@ -11359,12 +11360,6 @@ class SINQConfig(RTNConfig):
                     f"SINQConfig: dynamic override `{key}` must stay `{FORMAT.SINQ.value}` "
                     f"for layer `{layer_name}`."
                 )
-
-    def _update_output_payload(self, out: Dict[str, Any]) -> None:
-        super()._update_output_payload(out)
-        out["sinkhorn_iters"] = self.sinkhorn_iters
-        out["kurtosis_threshold"] = self.kurtosis_threshold
-        out["tiling_mode"] = self.tiling_mode
 
     def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
         super()._update_meta_payload(meta_payload)
