@@ -595,13 +595,13 @@ def infer_quant_methods(cls: Type[BaseQuantLinear]) -> List[METHOD]:
     ]
 
 
-def get_kernel_backends(cls: Type[BaseQuantLinear]) -> List[BACKEND]:
+def get_kernel_backends(cls: Type[BaseQuantLinear], quant_method: Optional[METHOD] = None) -> List[BACKEND]:
+    """Return declared backends, resolving legacy aliases for the requested method."""
     backends = []
     for backend in cls.SUPPORTS_BACKENDS:
-        if isinstance(backend, BACKEND):
-            backends.append(backend)
-        else:
-            backends.append(BACKEND(str(backend).lower()))
+        if not isinstance(backend, BACKEND):
+            backend = BACKEND(str(backend).lower())
+        backends.append(normalize_backend(backend, quant_method=quant_method))
     return backends
 
 
@@ -646,7 +646,7 @@ def get_kernel_for_backend(backend: BACKEND, quant_method: METHOD, fmt: FORMAT) 
     backend = normalize_backend(backend, quant_method=quant_method)
     matches = []
     for cls in _registry_kernel_classes():
-        if backend not in get_kernel_backends(cls):
+        if backend not in get_kernel_backends(cls, quant_method):
             continue
         if not _declares_method(cls, quant_method):
             continue
@@ -879,6 +879,29 @@ def _registry_kernel_classes() -> List[Type[BaseQuantLinear]]:
         return classes
 
 
+def get_kernel_inventory() -> List[Type[BaseQuantLinear]]:
+    """Return the inventory of kernel classes eligible for selection.
+
+    This is the public view of the registry that :func:`get_kernel_for_backend`,
+    the AUTO maps and the portable fallback all read: the shipped kernels
+    discovered under ``gptqmodel.nn_modules.qlinear`` plus every class passed to
+    :func:`register_kernel`.
+
+    Use it to confirm that a downstream registration took effect::
+
+        from gptqmodel.utils.importer import get_kernel_inventory, register_kernel
+
+        register_kernel(MyLinear)
+        assert MyLinear in get_kernel_inventory()
+
+    For introspection of every ``BaseQuantLinear`` subclass in the interpreter,
+    including unregistered out-of-package classes that are *not* selectable, use
+    ``iter_quant_linear_kernels()`` instead.
+    """
+
+    return _registry_kernel_classes()
+
+
 _REGISTRY_BUILD_LOCK = threading.Lock()
 _REGISTRY_BUILD_OWNER = None
 
@@ -917,8 +940,8 @@ def _build_kernel_support_maps_cached():
         if not isinstance(supports_formats, dict):
             raise ValueError(f"{cls.__name__}.SUPPORTS_FORMATS must be a dict of FORMAT -> priority.")
 
-        for backend in get_kernel_backends(cls):
-            for method in infer_quant_methods(cls):
+        for method in infer_quant_methods(cls):
+            for backend in get_kernel_backends(cls, method):
                 for fmt, priority in supports_formats.items():
                     if not isinstance(fmt, FORMAT):
                         fmt = FORMAT(str(fmt).lower())
@@ -1086,13 +1109,32 @@ def _kernel_declaration_triples(
     if not getattr(cls, "SUPPORTS_METHODS", None):
         raise ValueError(f"{cls.__name__}.SUPPORTS_METHODS must declare at least one method.")
 
+    # Normalize and validate every format/priority pair before returning a
+    # triple, using the same rules the map builder applies. Registration must
+    # be at least as strict as the builder: a class whose priority is not an
+    # int used to register successfully and then make *every* later lookup
+    # raise, leaving the process unable to select any kernel.
+    normalized_formats = {}
+    for fmt, priority in formats.items():
+        if not isinstance(fmt, FORMAT):
+            try:
+                fmt = FORMAT(str(fmt).lower())
+            except ValueError as exc:
+                raise ValueError(
+                    f"{cls.__name__}.SUPPORTS_FORMATS key `{fmt!r}` is not a FORMAT: {exc}"
+                ) from exc
+        if not isinstance(priority, int):
+            raise ValueError(
+                f"{cls.__name__}.SUPPORTS_FORMATS[{fmt}] priority must be an int, "
+                f"got `{priority!r}`."
+            )
+        normalized_formats[fmt] = priority
+
     triples = []
     seen = set()
-    for backend in get_kernel_backends(cls):
-        for method in infer_quant_methods(cls):
-            for fmt in formats:
-                if not isinstance(fmt, FORMAT):
-                    fmt = FORMAT(str(fmt).lower())
+    for method in infer_quant_methods(cls):
+        for backend in get_kernel_backends(cls, method):
+            for fmt in normalized_formats:
                 triple = (backend, method, fmt)
                 if triple in seen:
                     continue
@@ -1115,7 +1157,9 @@ def register_kernel(cls: Type[BaseQuantLinear]) -> Type[BaseQuantLinear]:
 
     Registration publishes membership and invalidates the derived AUTO maps
     under the registry lock. The backend/method/format triples the class
-    declares must be unclaimed: a class may not replace a shipped owner (or a
+    declares must be unclaimed after method-specific backend alias resolution.
+    Each class must satisfy the same capability declarations required by
+    kernel validation. A class may not replace a shipped owner (or a
     previously registered one) by reusing its triple. A conflict raises
     ``ValueError`` naming both owners and leaves the inventory unchanged.
 
@@ -1123,6 +1167,12 @@ def register_kernel(cls: Type[BaseQuantLinear]) -> Type[BaseQuantLinear]:
     explicit-only reader that is skipped by AUTO but remains reachable through
     ``get_kernel_for_backend()`` and, when it declares ``PORTABLE_FALLBACK``,
     through the portable fallback.
+
+    ``SUPPORTS_BACKEND_SELECTION = False`` is a hard opt-out, not a default:
+    registration rejects such a class instead of overriding it. That flag marks
+    a class the selector must never pick (a quantized-embeddings module, a
+    compile-only probe), so letting an explicit registration inject it would
+    defeat the reason it exists.
     """
 
     global _REGISTRY_BUILD_OWNER
@@ -1132,9 +1182,22 @@ def register_kernel(cls: Type[BaseQuantLinear]) -> Type[BaseQuantLinear]:
             f"register_kernel() expects a BaseQuantLinear subclass, got `{cls!r}`."
         )
 
+    # ``SUPPORTS_BACKEND_SELECTION = False`` is a hard exclusion the discovery
+    # walk honours, so registration must not be able to undo it: a class the
+    # selector is forbidden to pick would otherwise re-enter the inventory
+    # through ``_REGISTERED_KERNELS``.
+    if not getattr(cls, "SUPPORTS_BACKEND_SELECTION", True):
+        raise ValueError(
+            f"Cannot register kernel `{cls.__name__}`: it declares "
+            "`SUPPORTS_BACKEND_SELECTION = False`, which removes it from backend "
+            "selection. Clear that flag (and check the class really is a "
+            "selectable linear kernel) before registering it."
+        )
+
     # Validate the declarations before taking any lock so a malformed class
     # cannot publish a partially built inventory entry.
     triples = _kernel_declaration_triples(cls)
+    cls.verify_supports_params()
 
     # A kernel module must not mutate the registry while the map builder is
     # importing it: the build lock is not re-entrant. Registration from a
@@ -2483,7 +2546,7 @@ def select_quant_linear(
             layer_contracts = list(_iter_dynamic_contracts(dynamic, bits, group_size, desc_act, sym, pack_dtype, format))
         for k, cls in allow_quant_linears:
             if not allow_marlin and marlin_backends.intersection(
-                get_kernel_backends(cls) if getattr(cls, "SUPPORTS_BACKENDS", None) else ()
+                get_kernel_backends(cls, quant_method) if getattr(cls, "SUPPORTS_BACKENDS", None) else ()
             ):
                 if os.environ.get("DEBUG"):
                     log.info(f"skip {k} because Marlin selection is disabled")

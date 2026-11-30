@@ -145,27 +145,19 @@ def test_external_subclass_keeps_builtin_owner_with_warm_maps(tmp_path):
 
 
 _REGISTERED_MODULE = """
-from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils.backend import BACKEND
+from tests.kernels.registration import external_torch_kernel
 
 
-class FirstExternal(TorchLinear):
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH_ATEN]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ_P: 5}
-
-
-class SecondExternal(TorchLinear):
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH_ATEN]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ_P: 5}
-
-
-class ShippedClone(TorchLinear):
-    SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH]
-    SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ: 5}
+declarations = dict(
+    SUPPORTS_BACKENDS=[BACKEND.GPTQ_TORCH_ATEN],
+    SUPPORTS_METHODS=[METHOD.GPTQ],
+    SUPPORTS_FORMATS={FORMAT.GPTQ_P: 5},
+)
+FirstExternal = external_torch_kernel("FirstExternal", **declarations)
+SecondExternal = external_torch_kernel("SecondExternal", **declarations)
+ShippedClone = external_torch_kernel("ShippedClone", SUPPORTS_FORMATS={FORMAT.GPTQ: 5})
 """
 
 

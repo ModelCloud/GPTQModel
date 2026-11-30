@@ -276,41 +276,95 @@ backends. That chain also parsed the device type twice; both places now call
 
 ## Kernel membership and registration
 
-Only the kernels shipped in `gptqmodel.nn_modules.qlinear` are selectable by
-default. `gptqmodel.utils.importer.iter_quant_linear_kernels()` remains the
-live `BaseQuantLinear.__subclasses__()` view for introspection, so a test
-helper or downstream class is still visible there. It is not selectable:
-`get_kernel_for_backend()`, the AUTO maps and the portable fallback all read
-one inventory of shipped kernels plus explicit registrations. Importing an
-out-of-package subclass therefore cannot displace an existing owner or make an
-explicit lookup raise "Multiple kernels matched".
+Only kernels shipped in `gptqmodel.nn_modules.qlinear` are selectable by
+default. Use `iter_quant_linear_kernels()` to inspect imported classes that
+declare their own `SUPPORTS_FORMATS` and allow backend selection.
+`get_kernel_inventory()` returns the shipped kernels and explicit registrations
+used by `get_kernel_for_backend()`, the AUTO maps and the portable fallback.
+Both accessors live in `gptqmodel.utils.importer`.
 
-A downstream kernel that previously relied on implicit discovery must opt in.
-Registration is decorator-friendly and returns the class:
+```mermaid
+flowchart LR
+    subgraph before["Before explicit registration"]
+        B1["iter_quant_linear_kernels()"] --> B2["get_kernel_for_backend()<br/>portable fallback"]
+        B2 -- "explicit lookup with two owners" --> B3["ValueError"]
+        B1 -- "shipped package only" --> B4["AUTO maps"]
+    end
+    subgraph after["With explicit registration"]
+        A1["Shipped kernels"] --> A5["_registry_kernel_classes()"]
+        A2["register_kernel(cls)"] --> A3["Validate capabilities and resolve<br/>backend for each method"]
+        A3 -- "invalid declaration or occupied triple" --> E["ValueError"]
+        A3 -- "valid, unclaimed triples" --> A5
+        A5 --> A7["get_kernel_inventory()"]
+        A5 --> A6["get_kernel_for_backend()<br/>AUTO maps<br/>portable fallback"]
+    end
+    classDef failure fill:#ffe0e0,stroke:#b00,color:#600
+    class B3,E failure
+```
+
+**Migration.** A downstream subclass that previously participated in implicit
+discovery declared its own `SUPPORTS_FORMATS`. Call `register_kernel()` to
+make that class selectable. Each concrete kernel declares the required
+`SUPPORTS_*` attributes in its own class body. The example below reuses
+`TorchLinear`'s implementation and capabilities for a distinct backend and
+format combination, then checks explicit lookup and CPU AUTO selection.
 
 ```python
-from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+import torch
+
+from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils.backend import BACKEND
-from gptqmodel.utils.importer import register_kernel
+from gptqmodel.utils.importer import get_kernel_for_backend, register_kernel, select_quant_linear
 
 
 @register_kernel
-class MyLinear(BaseQuantLinear):
+class MyLinear(TorchLinear):
+    locals().update({k: v for k, v in vars(TorchLinear).items() if k.startswith("SUPPORTS_")})
     SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH_ATEN]
     SUPPORTS_METHODS = [METHOD.GPTQ]
-    SUPPORTS_FORMATS = {FORMAT.GPTQ_P: 5}  # > 0: AUTO candidate; 0: explicit only
+    SUPPORTS_FORMATS = {FORMAT.GPTQ_P: 5}
+
+
+assert get_kernel_for_backend(BACKEND.GPTQ_TORCH_ATEN, METHOD.GPTQ, FORMAT.GPTQ_P) is MyLinear
+candidates = select_quant_linear(
+    bits=4, group_size=128, desc_act=False, sym=True, device="cpu",
+    format=FORMAT.GPTQ_P, pack_dtype=torch.int32, multi_select=True,
+)
+assert MyLinear in candidates
 ```
 
-Registration rejects a backend/method/format triple already owned by a
-different kernel, naming both classes and leaving the prior inventory usable.
-A class cannot replace a shipped owner by reusing its triple; give the new
-kernel a distinct triple instead. Membership and the derived AUTO maps are
-published together under the registry lock, so a reader never observes a
-half-applied registration. A `SUPPORTS_FORMATS` priority of `0` stays out of
-AUTO but remains reachable through `get_kernel_for_backend()` and, when the
-class declares `PORTABLE_FALLBACK` (or `PORTABLE_CPU_FALLBACK`), through the
-portable fallback for a supported device family.
+Registration calls `verify_supports_params()` before publishing the class.
+A missing required capability such as `SUPPORTS_DEVICES` raises at
+registration. The class also needs a non-empty `SUPPORTS_FORMATS` dictionary
+mapping formats to integer priorities and non-empty `SUPPORTS_BACKENDS` and
+`SUPPORTS_METHODS` declarations with recognized values.
+
+Registration, explicit lookup and the AUTO maps resolve backend aliases for
+each declared method. For GPTQ, `BACKEND.TORCH` and `BACKEND.GPTQ_TORCH`
+refer to the same backend. Registering either spelling for an already owned
+backend, method and format raises `ValueError` naming both classes. A
+successful registration publishes the class and invalidates the derived maps
+under the registry lock.
+
+| Declaration | Before registration validation | After registration validation |
+| --- | --- | --- |
+| Missing required `SUPPORTS_DEVICES` | Registration succeeds and AUTO can raise during device filtering. | Registration rejects the class and existing AUTO candidates remain usable. |
+| Legacy alias for an occupied triple | AUTO can select the external class while explicit lookup selects the shipped owner. | Registration rejects the conflict and both routes retain the original owner. |
+
+A `SUPPORTS_FORMATS` priority of `0` leaves the reader reachable through
+explicit lookup. A reader that declares `PORTABLE_FALLBACK` (or
+`PORTABLE_CPU_FALLBACK`) can also serve a supported device family through
+portable fallback. Positive priorities enter AUTO.
+
+`SUPPORTS_BACKEND_SELECTION = False` is a hard exclusion, not a default that
+registration may override: such a class is rejected by `register_kernel()`,
+because the flag marks something the selector must never pick (a
+quantized-embeddings module, a compile-only probe).
+
+An explicit registration is a user declaration rather than a cache entry, so it
+survives `build_kernel_support_maps.cache_clear()`; only the derived maps and
+the kernel-import snapshot are dropped.
 
 ## Kernel validation
 
