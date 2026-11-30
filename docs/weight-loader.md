@@ -7,6 +7,11 @@ depends only on `torch` and `safetensors`. The guiding rule is that placement is
 
 ## Breaking changes
 
+- **Pickle checkpoints are not loaded.** A checkpoint whose weights are only
+  `.bin` / `.pt` / `.pth` / `.ckpt` files (or a pickle shard index) is refused
+  with "convert the checkpoint to safetensors first"; LazyTurtle no longer
+  converts such sources. A pickle file next to safetensors weights is ignored and
+  never unpickled. The legacy Tenstorrent `blockfloat.pt` payload is refused too.
 - **`device_map` and `max_memory` are removed from GPT-QModel APIs.**
   `GPTQModel.load` / `from_pretrained` / `from_quantized` raise `TypeError` for
   `device_map=`, `max_memory=`, `offload_folder=`, `offload_state_dict=` and

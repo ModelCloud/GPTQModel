@@ -25,10 +25,7 @@ Notes:
 - Large layer stacks are capped to the first 4 children by default.
 """
 
-import atexit
 import copy
-import gc
-import hashlib
 import inspect
 import json
 import os
@@ -50,7 +47,6 @@ from torch import nn
 from ..models.module_plan import iter_variants, split_aliases
 from ..utils.logger import setup_logger
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
-from .artifact_security import require_weights_only
 from .checkpoint_paths import assert_source_read_allowed, validate_relative_checkpoint_path
 from .p2p import safe_move_to
 from .tied_weights import (
@@ -1096,156 +1092,6 @@ def restore_init_owned_rotary_buffers(model: nn.Module) -> int:
     return restored
 
 
-# ---------------------------------------------------------------------------
-# LazyTurtle pickle-checkpoint conversion cache
-# ---------------------------------------------------------------------------
-#
-# Converting a `.bin`/`.pt` checkpoint to safetensors materializes a full model
-# copy on disk.  That copy must live at least as long as every LazyTurtle that
-# reads from it, be shared by concurrent turtles for the same source, and be
-# removed as soon as the last one is released (issue #4205).  The cache below
-# owns those directories; turtles hold a refcounted lease backed by a
-# `weakref.finalize` callback so garbage collection releases the directory even
-# when callers never call `close()`.
-
-_CONVERSION_COMPLETE_MARKER = ".lazyturtle-complete"
-_CONVERSION_CACHE: Dict[tuple, "_ConvertedCheckpoint"] = {}
-_CONVERSION_CACHE_LOCK = threading.Lock()
-_CONVERSION_PATH_LOCKS: Dict[str, threading.RLock] = {}
-# Only these model-init kwargs select the conversion output location.  The
-# configured GPTQModel offload path arrives as `offload_to_disk_path`; the
-# transformers spelling is accepted for callers that reuse HF kwargs.
-_CONVERSION_OFFLOAD_KWARGS = ("offload_to_disk_path", "offload_folder")
-
-
-@dataclass
-class _ConvertedCheckpoint:
-    path: str
-    refcount: int = 0
-
-
-def _normalize_conversion_root(value: Any) -> Optional[str]:
-    if value is None:
-        return None
-    try:
-        value = os.fspath(value)
-    except TypeError:
-        return None
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    if not value or value == "auto":
-        return None
-    return os.path.abspath(os.path.expanduser(value))
-
-
-def _conversion_stable_json(value: Any) -> str:
-    def _default(obj: Any) -> str:
-        if isinstance(obj, torch.dtype):
-            return str(obj)
-        if isinstance(obj, bytes):
-            return obj.hex()
-        if isinstance(obj, type):
-            return f"{obj.__module__}.{obj.__qualname__}"
-        if callable(obj):
-            return f"{getattr(obj, '__module__', '')}.{getattr(obj, '__qualname__', type(obj).__qualname__)}"
-        return repr(obj)
-
-    try:
-        return json.dumps(value, sort_keys=True, default=_default)
-    except Exception:
-        return repr(value)
-
-
-def _conversion_path_lock(path: str) -> threading.RLock:
-    with _CONVERSION_CACHE_LOCK:
-        lock = _CONVERSION_PATH_LOCKS.get(path)
-        if lock is None:
-            lock = threading.RLock()
-            _CONVERSION_PATH_LOCKS[path] = lock
-        return lock
-
-
-def _conversion_is_complete(path: str) -> bool:
-    if os.path.islink(path) or not os.path.isdir(path):
-        return False
-    return os.path.isfile(os.path.join(path, _CONVERSION_COMPLETE_MARKER))
-
-
-def _perform_conversion(path: str, convert) -> None:
-    root = os.path.dirname(path)
-    os.makedirs(root, exist_ok=True)
-    if os.path.islink(path):
-        raise RuntimeError(f"LazyTurtle: conversion target `{path}` is a symlink")
-    staging = tempfile.mkdtemp(
-        prefix=f".{os.path.basename(path)}.tmp-",
-        dir=root,
-    )
-    try:
-        convert(staging)
-        # The marker is written inside the staging directory and published by
-        # the atomic rename, so a directory without it is always partial.
-        marker = os.path.join(staging, _CONVERSION_COMPLETE_MARKER)
-        with open(marker, "w", encoding="utf-8") as fp:
-            fp.write("ok\n")
-            fp.flush()
-            os.fsync(fp.fileno())
-        if os.path.lexists(path):
-            if os.path.islink(path) or not os.path.isdir(path):
-                raise RuntimeError(f"LazyTurtle: conversion target `{path}` is unsafe")
-            shutil.rmtree(path)
-        os.replace(staging, path)
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
-
-
-def _acquire_conversion(*, key: tuple, path: str, convert) -> None:
-    """Ensure `path` holds a complete conversion, holding one cache refcount."""
-
-    lock = _conversion_path_lock(path)
-    with lock:
-        with _CONVERSION_CACHE_LOCK:
-            entry = _CONVERSION_CACHE.get(key)
-            if entry is None:
-                entry = _ConvertedCheckpoint(path=path)
-                _CONVERSION_CACHE[key] = entry
-            elif entry.path != path:
-                raise RuntimeError("LazyTurtle: conversion cache path changed")
-            entry.refcount += 1
-        try:
-            if not _conversion_is_complete(path):
-                _perform_conversion(path, convert)
-        except BaseException:
-            _release_conversion(key, path)
-            raise
-
-
-def _release_conversion(key: tuple, path: str) -> None:
-    lock = _conversion_path_lock(path)
-    with lock:
-        with _CONVERSION_CACHE_LOCK:
-            entry = _CONVERSION_CACHE.get(key)
-            if entry is None:
-                return
-            entry.refcount -= 1
-            if entry.refcount > 0:
-                return
-            _CONVERSION_CACHE.pop(key, None)
-        shutil.rmtree(path, ignore_errors=True)
-
-
-def _cleanup_all_conversions() -> None:
-    with _CONVERSION_CACHE_LOCK:
-        paths = [entry.path for entry in _CONVERSION_CACHE.values()]
-        _CONVERSION_CACHE.clear()
-    for path in paths:
-        shutil.rmtree(path, ignore_errors=True)
-
-
-atexit.register(_cleanup_all_conversions)
-
-
 def _tie_partners(tied: Optional[Dict[str, str]], name: str) -> tuple:
     """Runtime names tied to ``name`` in either direction, as ``a.b`` pairs."""
 
@@ -1293,7 +1139,6 @@ class LazyTurtle:
         module_tree: Optional[Any] = None,
         hf_conversion_map_reversed: Optional[Any] = None,
         target_model: Optional[nn.Module] = None,
-        offload_path: Optional[str] = None,
         checkpoint_aliases: Tuple[Tuple[str, str], ...] = (),
         zero_pad_row_suffixes: Tuple[str, ...] = (),
     ) -> None:
@@ -1304,17 +1149,18 @@ class LazyTurtle:
         self._checkpoint_aliases = tuple((re.compile(pattern), repl) for pattern, repl in checkpoint_aliases)
         self._zero_pad_row_suffixes = tuple(zero_pad_row_suffixes)
         self._model_init_kwargs = dict(model_init_kwargs or {})
-        # Pickle-checkpoint conversions belong under the configured offload root,
-        # not the system TMPDIR.  `_resolve_checkpoint_source` runs before the
-        # rest of the shell is built, so resolve this first.
-        self._conversion_root = _normalize_conversion_root(offload_path) or self._infer_conversion_root(
-            target_model
-        )
-        self._conversion_leases: Dict[tuple, Any] = {}
-        self.model_local_path, self._weight_map = self._resolve_checkpoint_source(
-            model_local_path=model_local_path,
-            target_model=target_model,
-        )
+        # Safetensors only: a pickle-only checkpoint is refused, never converted
+        # (unpickling can execute code). Convert it to safetensors first.
+        self.model_local_path = model_local_path
+        try:
+            self._weight_map = self._load_weight_map(model_local_path)
+        except FileNotFoundError:
+            from ..weight_loader import UnsafeCheckpointError
+
+            raise UnsafeCheckpointError(
+                f"{model_local_path}: no safetensors weights. GPT-QModel does not load pickle "
+                "checkpoints (.bin/.pt/.pth/.ckpt); convert the checkpoint to safetensors first."
+            ) from None
         # Lazy checkpoint name resolution must come from model-definition truth.
         self._module_tree = copy.deepcopy(module_tree)
         self._module_tree_layer_prefixes, self._moe_alias_specs = self._build_moe_alias_specs(self._module_tree)
@@ -1356,98 +1202,6 @@ class LazyTurtle:
         )
         self._native_fp32_names = weakref.WeakKeyDictionary()
 
-    def close(self) -> None:
-        """Release the converted checkpoint directory held by this turtle.
-
-        The directory is shared with every other live turtle that reads the same
-        source/config and is removed only when the last lease is released.
-        """
-
-        leases = getattr(self, "_conversion_leases", None)
-        if not leases:
-            return
-        self._conversion_leases = {}
-        for finalizer in leases.values():
-            finalizer()
-
-    def __enter__(self) -> "LazyTurtle":
-        return self
-
-    def __exit__(self, exc_type, exc_value, traceback) -> None:
-        self.close()
-
-    def _infer_conversion_root(self, target_model: Optional[nn.Module]) -> Optional[str]:
-        """Resolve the configured offload root from the turtle's load settings."""
-
-        for key in _CONVERSION_OFFLOAD_KWARGS:
-            value = (self._model_init_kwargs or {}).get(key)
-            root = _normalize_conversion_root(value)
-            if root is not None:
-                return root
-        if target_model is not None:
-            for attr in ("quantize_config", "_quantize_config"):
-                quantize_config = getattr(target_model, attr, None)
-                if quantize_config is None:
-                    continue
-                root = _normalize_conversion_root(
-                    getattr(quantize_config, "offload_to_disk_path", None)
-                )
-                if root is not None:
-                    return root
-        return None
-
-    def _conversion_root_for(self, target_model: Optional[nn.Module]) -> str:
-        return (
-            getattr(self, "_conversion_root", None)
-            or self._infer_conversion_root(target_model)
-            or os.path.abspath(tempfile.gettempdir())
-        )
-
-    def _conversion_cache_digest(
-        self,
-        *,
-        model_local_path: str,
-        resolved_archive_file: str,
-        target_model: Optional[nn.Module],
-    ) -> str:
-        model_cls = type(target_model) if target_model is not None else None
-        config = getattr(self, "config", None)
-        to_dict = getattr(config, "to_dict", None)
-        if callable(to_dict):
-            try:
-                config_payload = to_dict()
-            except Exception:
-                config_payload = repr(config)
-        else:
-            config_payload = repr(config)
-        load_kwargs = dict(getattr(self, "_model_init_kwargs", {}) or {})
-        source_stat = None
-        try:
-            stat = os.stat(resolved_archive_file)
-            source_stat = [stat.st_size, stat.st_mtime_ns]
-        except OSError:
-            pass
-        payload = {
-            "source": os.path.realpath(model_local_path),
-            "archive": [os.path.realpath(resolved_archive_file), source_stat],
-            "class": (
-                f"{model_cls.__module__}.{model_cls.__qualname__}"
-                if model_cls is not None
-                else None
-            ),
-            "config": config_payload,
-            "load_kwargs": load_kwargs,
-        }
-        return hashlib.sha256(_conversion_stable_json(payload).encode("utf-8")).hexdigest()[:16]
-
-    def _register_conversion_lease(self, *, key: tuple, path: str) -> None:
-        leases = getattr(self, "_conversion_leases", None)
-        if leases is None:
-            leases = {}
-            self._conversion_leases = leases
-        if key in leases:
-            return
-        leases[key] = weakref.finalize(self, _release_conversion, key, path)
 
     def configure_active_source_staging(
         self,
@@ -1603,7 +1357,6 @@ class LazyTurtle:
         module_tree: Optional[Any] = None,
         hf_conversion_map_reversed: Optional[Any] = None,
         target_model: Optional[nn.Module] = None,
-        offload_path: Optional[str] = None,
         checkpoint_aliases: Tuple[Tuple[str, str], ...] = (),
         zero_pad_row_suffixes: Tuple[str, ...] = (),
     ) -> Optional["LazyTurtle"]:
@@ -1618,7 +1371,6 @@ class LazyTurtle:
                 module_tree=module_tree,
                 hf_conversion_map_reversed=hf_conversion_map_reversed,
                 target_model=target_model,
-                offload_path=offload_path,
                 checkpoint_aliases=checkpoint_aliases,
                 zero_pad_row_suffixes=zero_pad_row_suffixes,
             )
@@ -1740,113 +1492,6 @@ class LazyTurtle:
             # config and ties an untied `lm_head` to the embedding (#4799).
             retie_tied_weights(target_model)
         return target_submodule
-
-    def _convert_checkpoint_source_to_safetensors(
-        self,
-        *,
-        model_local_path: str,
-        target_model: Optional[nn.Module],
-    ) -> str:
-        from .model import get_checkpoints
-
-        _, resolved_archive_file, _ = get_checkpoints(
-            model_local_path,
-            extensions=list(self._FALLBACK_CHECKPOINT_EXTENSIONS),
-            possible_model_basenames=["model", "pytorch_model"],
-        )
-        root = self._conversion_root_for(target_model)
-        digest = self._conversion_cache_digest(
-            model_local_path=model_local_path,
-            resolved_archive_file=resolved_archive_file,
-            target_model=target_model,
-        )
-        key = (root, digest)
-        # Keep the process id in the name so two processes loading the same
-        # source never share a directory that one of them may delete.
-        path = os.path.join(root, f"{self._TEMPDIR_PREFIX}{os.getpid()}-{digest}")
-
-        def _convert(staging_dir: str) -> None:
-            # Keep a last-resort interpreter-exit cleanup in addition to the
-            # refcounted lease, so a crash in an unrelated finalizer cannot
-            # strand a model-sized directory.
-            atexit.register(shutil.rmtree, path, ignore_errors=True)
-            log.info(
-                "LazyTurtle: no safetensors found under `%s`; converting `%s` into cached safetensors at `%s`.",
-                model_local_path,
-                resolved_archive_file,
-                path,
-            )
-            self._export_checkpoint_to_safetensors(
-                model_local_path=model_local_path,
-                target_model=target_model,
-                output_dir=staging_dir,
-            )
-
-        _acquire_conversion(key=key, path=path, convert=_convert)
-        self._register_conversion_lease(key=key, path=path)
-        return path
-
-    def _export_checkpoint_to_safetensors(
-        self,
-        *,
-        model_local_path: str,
-        target_model: Optional[nn.Module],
-        output_dir: str,
-    ) -> None:
-        model_cls = type(target_model) if target_model is not None else None
-        if model_cls is None or not callable(getattr(model_cls, "from_pretrained", None)):
-            raise TypeError("LazyTurtle: transformers-based fallback requires a target model class with from_pretrained().")
-
-        load_kwargs = dict(self._model_init_kwargs)
-        require_weights_only(load_kwargs)
-        load_kwargs["weights_only"] = True
-        # The temporary safetensors export needs a full CPU materialization pass,
-        # not the shell/offload settings used by the lazy runtime itself.
-        load_kwargs["low_cpu_mem_usage"] = False
-
-        loaded_model = None
-        try:
-            try:
-                loaded_model = model_cls.from_pretrained(
-                    model_local_path,
-                    config=copy.deepcopy(self.config),
-                    **load_kwargs,
-                )
-            except TypeError:
-                loaded_model = model_cls.from_pretrained(
-                    model_local_path,
-                    **load_kwargs,
-                )
-
-            if not callable(getattr(loaded_model, "save_pretrained", None)):
-                raise TypeError(
-                    f"LazyTurtle: `{model_cls.__name__}` does not provide save_pretrained(), "
-                    "cannot convert checkpoint via transformers full-model load."
-                )
-            loaded_model.save_pretrained(output_dir, safe_serialization=True)
-        finally:
-            if loaded_model is not None:
-                del loaded_model
-            gc.collect()
-
-    def _resolve_checkpoint_source(
-        self,
-        *,
-        model_local_path: str,
-        target_model: Optional[nn.Module],
-    ) -> tuple[str, Dict[str, str]]:
-        try:
-            weight_map = self._load_weight_map(model_local_path)
-            return model_local_path, weight_map
-        except FileNotFoundError:
-            # Keep the fast path untouched for native safetensors models and only
-            # pay the conversion cost when the local checkpoint is pickle-based.
-            tempdir = self._convert_checkpoint_source_to_safetensors(
-                model_local_path=model_local_path,
-                target_model=target_model,
-            )
-            weight_map = self._load_weight_map(tempdir)
-            return tempdir, weight_map
 
     def _checkpoint_has_parameter(self, parameter_name: str) -> Optional[bool]:
         """Return whether the checkpoint stores one runtime parameter name."""

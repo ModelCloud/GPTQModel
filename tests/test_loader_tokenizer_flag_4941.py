@@ -13,18 +13,28 @@ and the whole load aborted (#4923, #4941). An absent attribute has to mean
 "text model", which is what every definition did before #4894; only an explicit
 ``require_load_tokenizer = False`` may skip the text path.
 
-These tests drive the real ``ModelLoader.from_pretrained`` with the ``.bin``
-source harness from ``test_lazy_turtle_conversion_cache.py``.
+These tests drive the real ``ModelLoader.from_pretrained`` on a minimal
+safetensors source (GPT-QModel never loads pickle checkpoints).
 """
 
 from __future__ import annotations
 
 import pytest
+import torch
+from safetensors.torch import save_file
+from torch import nn
 
 from gptqmodel.models import loader
 from gptqmodel.models.loader import _requires_tokenizer
 from gptqmodel.quantization import QuantizeConfig
-from tests.test_lazy_turtle_conversion_cache import _FakeCheckpointModel, _patch_bin_source
+
+
+class _FakeCheckpointModel(nn.Module):
+    """Minimal shell the stubbed loader builds; owns no tensors."""
+
+
+def _write_safetensors_source(source_dir) -> None:
+    save_file({"weight": torch.zeros(1)}, str(source_dir / "model.safetensors"), metadata={"format": "pt"})
 
 
 def _install_loader_stubs(monkeypatch, *, tokenizer_calls, source_dir, base_config):
@@ -102,7 +112,7 @@ def _dummy_qmodel(*, declare_flag: bool | None):
 def _run_load(monkeypatch, tmp_path, *, declare_flag):
     source_dir = tmp_path / "source"
     source_dir.mkdir()
-    _patch_bin_source(monkeypatch, source_dir)
+    _write_safetensors_source(source_dir)
     tokenizer_calls = []
     _install_loader_stubs(
         monkeypatch,
