@@ -1290,8 +1290,9 @@ def default_pack_backend(qcfg, format_code, export_quant_method) -> BACKEND:
     """The backend an AUTO ``quantize()`` packs with.
 
     AWQ picks by format and device: each ``awq_*_pack_backend`` helper says why
-    its native kernel is CUDA-only. QQQ's W4A8 kernel is CUDA inline PTX that
-    hipcc cannot compile, so ROCm, CPU and NPU pack with the torch kernel.
+    its native kernel is CUDA-only. QQQ packs with the portable kernel on
+    ROCm, CPU and NPU. The AUTO selector checks native runtime availability
+    for other targets.
     """
 
     device_type = _quant_device_type(qcfg.device)
@@ -1314,7 +1315,7 @@ def default_pack_backend(qcfg, format_code, export_quant_method) -> BACKEND:
             return awq_gemv_fast_pack_backend(device_type=device_type, is_rocm=IS_ROCM)
         raise ValueError(f"Unsupported FORMAT: `{qcfg.format}` with `METHOD.AWQ`")
     if qcfg.method == METHOD.QQQ:
-        return BACKEND.QQQ_TORCH if IS_ROCM or device_type in ("cpu", "npu") else BACKEND.QQQ
+        return BACKEND.QQQ_TORCH if IS_ROCM or device_type in ("cpu", "npu") else BACKEND.AUTO
     if qcfg.method == METHOD.MACAQ:
         from ..utils.macaq_triton import triton_mxfp4_available
 
@@ -3409,8 +3410,15 @@ class BaseQModel(nn.Module):
             if _quant_device_type(self.quantize_config.device) != "cuda":
                 raise ValueError("EXL3 quantization requires a CUDA/HIP quantization device.")
         else:
+            pack_device = self.quantize_config.device
+            pack_activation_dtype = None
+            if export_quant_method == METHOD.QQQ:
+                pack_activation_dtype = getattr(self.model, "dtype", None)
+            else:
+                pack_device = normalize_device(pack_device)
+
             # Validate quant linear before quantization starts
-            _ = select_quant_linear(
+            pack_kernel = select_quant_linear(
                 bits=self.quantize_config.runtime_bits,
                 dynamic=self.quantize_config.dynamic,
                 group_size=self.quantize_config.group_size,
@@ -3419,10 +3427,14 @@ class BaseQModel(nn.Module):
                 backend=preferred_backend,
                 format=format_code,
                 quant_method=export_quant_method,
-                device=normalize_device(self.quantize_config.device),
+                device=pack_device,
+                dtype=pack_activation_dtype,
                 pack=True,
                 pack_dtype=self.quantize_config.pack_dtype,
             )
+            if export_quant_method == METHOD.QQQ and preferred_backend == BACKEND.AUTO:
+                preferred_backend = pack_kernel.SUPPORTS_BACKENDS[0]
+                self.quantize_backend = preferred_backend
 
         # Use the provided tokenizer if one is passed to quantize()
         if tokenizer is not None:
@@ -3475,7 +3487,8 @@ class BaseQModel(nn.Module):
                     sym=self.quantize_config.sym,
                     pack=True,
                     dynamic=self.quantize_config.dynamic,
-                    device=normalize_device(self.quantize_config.device),
+                    device=pack_device,
+                    dtype=pack_activation_dtype,
                     pack_dtype=self.quantize_config.pack_dtype,
                     multi_select=False,
                     backend=preferred_backend,

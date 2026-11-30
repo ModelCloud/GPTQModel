@@ -415,7 +415,7 @@ def test_qqq_grouped_cuda_matches_torch_rounding_and_saturation():
 
 @pytest.mark.cuda
 @pytest.mark.parametrize("tokens", [1, 17])
-@pytest.mark.parametrize("dtype", [torch.float16])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="CUDA required")
 def test_qqq_grouped_cuda_matches_torch_for_regular_values(tokens, dtype):
     if torch.cuda.get_device_capability()[0] < 8:
@@ -426,7 +426,7 @@ def test_qqq_grouped_cuda_matches_torch_for_regular_values(tokens, dtype):
     torch.manual_seed(42)
     in_features = 256
     out_features = 128
-    linear = torch.nn.Linear(in_features, out_features, bias=False, dtype=torch.float16)
+    linear = torch.nn.Linear(in_features, out_features, bias=False, dtype=dtype)
     linear.weight.data.normal_(0, 0.08)
     scales = torch.rand((out_features, 2), dtype=torch.float16) * 0.02 + 0.01
     s_channel = torch.rand(out_features, dtype=torch.float32) * 0.5 + 0.75
@@ -457,8 +457,8 @@ def test_qqq_grouped_cuda_matches_torch_for_regular_values(tokens, dtype):
 
 @pytest.mark.cuda
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="CUDA required")
-def test_qqq_grouped_cuda_rejects_bfloat16():
-    """QQQLinear is FP16-only; BF16 callers must use BACKEND.QQQ_TORCH."""
+def test_qqq_grouped_cuda_rejects_float32():
+    """Only the FP16 and BF16 output epilogues exist; FP32 has no native path."""
 
     if torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("QQQ CUDA requires compute capability >= 8.0")
@@ -466,8 +466,8 @@ def test_qqq_grouped_cuda_rejects_bfloat16():
         pytest.skip(qqq_module.qqq_runtime_error())
 
     module = _build_module()
-    with pytest.raises(NotImplementedError, match="FP16 kernel"):
-        module(torch.randn(2, module.in_features, dtype=torch.bfloat16).cuda())
+    with pytest.raises(NotImplementedError, match="FP16 and BF16"):
+        module(torch.randn(2, module.in_features, dtype=torch.float32).cuda())
 
 
 @pytest.mark.cuda

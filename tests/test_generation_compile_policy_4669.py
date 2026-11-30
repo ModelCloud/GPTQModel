@@ -263,7 +263,7 @@ def test_kernel_declarations():
     assert MacaqTritonLinear.SUPPORTS_COMPILE is False
     # The portable QQQ/VPTQ forwards trace with zero breaks and their compiled
     # static-cache decode is several times faster than eager (#5102). The
-    # FP16-only QQQ CUDA kernel and the fused VPTQ CUDA kernel stay out: their
+    # non-compilable QQQ CUDA kernel and the fused VPTQ CUDA kernel stay out: their
     # own decode loops recompile and lose.
     assert QQQTorchLinear.SUPPORTS_COMPILE is True
     assert QQQLinear.SUPPORTS_COMPILE is False

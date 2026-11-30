@@ -28,8 +28,8 @@ class TestLlama3_2_QQQ(ModelTest):
     EVAL_BATCH_SIZE = 64
     DATASET_CONCAT_SIZE = 2048
     USE_FLASH_ATTN = False
-    # QQQ's Marlin-derived kernel is FP16-only (SUPPORTS_DTYPES = [torch.float16]);
-    # Llama-3.2-1B's config dtype is BF16, so pin the test to FP16.
+    # QQQ's Marlin-derived kernel serves both FP16 and BF16; pin FP16 so this
+    # accuracy baseline stays on the dtype it was recorded with.
     TORCH_DTYPE = torch.float16
 
     METHOD = METHOD.QQQ

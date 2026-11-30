@@ -26,7 +26,7 @@ PR #4001 (issue #3977).
 ```mermaid
 flowchart TD
     A["quantized linear forward"] --> B{"activation dtype"}
-    B -- "BF16 QQQ" --> C["QQQLinear rejects BF16; AUTO selects QQQTorchLinear (FP32)"]
+    B -- "BF16 QQQ" --> C["QQQLinear writes BF16; bias added in the FP32 epilogue"]
     B -- "FP16 QQQ" --> D["QQQLinear.dynamic_quant on the original FP16 A"]
     B -- "BF16/FP32 BnB INT8" --> E["_int8_vectorwise_quant_fp32"]
     B -- "FP16 BnB INT8" --> F["bnb int8_vectorwise_quant"]
@@ -45,7 +45,7 @@ flowchart TD
 
 | Path | Before | After |
 | --- | --- | --- |
-| `QQQLinear.forward` | Cast `A` to FP16, then `dynamic_quant`; `SUPPORTS_DTYPES` included BF16 | BF16 rejected by the native kernel; `QQQTorchLinear` (AUTO for BF16) computes in FP32. FP16 bias added in FP32 |
+| `QQQLinear.forward` | Cast `A` to FP16, then `dynamic_quant`; `SUPPORTS_DTYPES` included BF16 | `dynamic_quant` runs on the stored FP16/BF16 activation; the kernel writes the activation dtype. Bias added in FP32 before the single cast |
 | `BitsAndBytesLinear` INT8 | `int8_vectorwise_quant(x.to(float16))` and an FP16 `int8_mm_dequant`; weight packed through `weight.to(float16)` | `_int8_vectorwise_quant_fp32` for BF16/FP32, FP32 weight scale, FP32 `mm * x_stats * weight_scb / 127**2 + bias` epilogue |
 | `matmul_fp32_reduce` (`_numerics.py`) | ROCm-only `_can_fuse_hip_bias`; CPU rounded before the bias | `_can_fuse_hip_bias` also covers CPU; `addmm` keeps the sum and bias in FP32 |
 | CPU `TorchAten`/`TorchAtenAwq`/`TorchFusedAwq`/`AwqTorch` | `out.add_(self.bias)` after an FP16 matmul or fused op | biased layers use `matmul_fp32_reduce`; unbiased layers keep the fused kernel |
