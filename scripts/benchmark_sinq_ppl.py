@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""WikiText-2 perplexity for the SINQ weight quantizer.
+
+Quantizes one pretrained model with RTN, GPTQ and SINQ under the same
+calibration windows, reloads every saved checkpoint, and scores all of them
+(plus the unquantized model) on the same WikiText-2 test tokens.
+
+RTN runs with the asymmetric affine grid SINQ also uses, so the RTN/SINQ pair
+differs only in the Sinkhorn normalization. GPTQ is the calibrated reference
+and uses its usual symmetric grid.
+
+Example:
+
+    python scripts/benchmark_sinq_ppl.py \
+        --model Qwen/Qwen2.5-0.5B-Instruct \
+        --configs dense,rtn,gptq,sinq
+"""
+
+from __future__ import annotations
+
+import argparse
+import gc
+import json
+import math
+import os
+import time
+from pathlib import Path
+
+import torch
+from datasets import load_dataset
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig, RTNConfig, SINQConfig
+
+
+def token_chunks(tokenizer, split, seqlen, limit):
+    dataset = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", split=split)
+    text = "\n\n".join(row for row in dataset["text"] if row.strip())
+    ids = tokenizer(text, add_special_tokens=False, return_tensors="pt").input_ids[0]
+    chunks = []
+    for start in range(0, len(ids) - seqlen + 1, seqlen):
+        chunks.append(ids[start : start + seqlen])
+        if len(chunks) >= limit:
+            break
+    if not chunks:
+        raise RuntimeError(f"No {seqlen}-token window available for split {split!r}.")
+    return chunks
+
+
+def calibration_texts(tokenizer, seqlen, limit):
+    chunks = token_chunks(tokenizer, "train", seqlen, limit)
+    return [tokenizer.decode(chunk) for chunk in chunks]
+
+
+def perplexity(model, chunks, device):
+    total_nll = 0.0
+    total_tokens = 0
+    with torch.inference_mode():
+        for chunk in chunks:
+            input_ids = chunk.unsqueeze(0).to(device)
+            # The causal-LM loss shifts labels internally; a pre-shifted pair
+            # would score every token against the wrong target.
+            out = model(input_ids=input_ids, labels=input_ids)
+            count = input_ids.shape[1] - 1
+            total_nll += float(out.loss) * count
+            total_tokens += count
+    return math.exp(total_nll / total_tokens)
+
+
+def build_config(name, args):
+    common = {
+        "bits": args.bits,
+        "group_size": args.group_size,
+        "desc_act": False,
+        "format": FORMAT.GPTQ,
+        "device": args.device,
+    }
+    if name == "rtn":
+        # Asymmetric affine grid: the same grid family SINQ fits on top of.
+        return RTNConfig(**common, sym=False)
+    if name == "rtn_sym":
+        return RTNConfig(**common, sym=True)
+    if name == "gptq":
+        return QuantizeConfig(method=METHOD.GPTQ, **common, sym=True)
+    if name == "sinq":
+        return SINQConfig(
+            bits=args.bits,
+            group_size=args.group_size,
+            sinkhorn_iters=args.sinkhorn_iters,
+            kurtosis_threshold=args.kurtosis_threshold,
+            device=args.device,
+        )
+    raise ValueError(f"Unsupported config: {name}")
+
+
+def quantize(name, args, calibration, output_dir):
+    started = time.perf_counter()
+    torch.cuda.reset_peak_memory_stats(args.device)
+    model = GPTQModel.load(args.model, build_config(name, args), dtype=torch.float16)
+    if name == "gptq":
+        model.quantize(CalibrationConfig(dataset=calibration, batch_size=args.batch_size))
+    else:
+        # Weight-only methods need no calibration windows.
+        model.quantize()
+    elapsed = time.perf_counter() - started
+    peak_gib = torch.cuda.max_memory_allocated(args.device) / 2**30
+    saved = output_dir / name
+    model.save_quantized(str(saved))
+    del model
+    gc.collect()
+    torch.cuda.empty_cache()
+    return saved, elapsed, peak_gib
+
+
+def evaluate(checkpoint, args, eval_chunks):
+    model = GPTQModel.load(str(checkpoint), dtype=torch.float16)
+    score = perplexity(model.model, eval_chunks, args.device)
+    del model
+    gc.collect()
+    torch.cuda.empty_cache()
+    return score
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", required=True, help="Local path or Hub id of the pretrained model")
+    parser.add_argument("--configs", default="dense,rtn,gptq,sinq")
+    parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--bits", type=int, default=4)
+    parser.add_argument("--group-size", type=int, default=128)
+    parser.add_argument("--sinkhorn-iters", type=int, default=16)
+    parser.add_argument("--kurtosis-threshold", type=float, default=5.0)
+    parser.add_argument("--calib-samples", type=int, default=128)
+    parser.add_argument("--calib-seqlen", type=int, default=512)
+    parser.add_argument("--batch-size", type=int, default=1)
+    parser.add_argument("--eval-chunks", type=int, default=16)
+    parser.add_argument("--eval-seqlen", type=int, default=2048)
+    parser.add_argument("--output-dir", type=Path, default=Path("/tmp/sinq_ppl"))
+    args = parser.parse_args()
+    args.device = torch.device(args.device)
+    if args.device.type != "cuda":
+        raise ValueError("This benchmark requires a CUDA or ROCm device.")
+    torch.cuda.set_device(args.device)
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
+    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    calibration = calibration_texts(tokenizer, args.calib_seqlen, args.calib_samples)
+    eval_chunks = token_chunks(tokenizer, "test", args.eval_seqlen, args.eval_chunks)
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+
+    rows = []
+    for name in [item.strip() for item in args.configs.split(",") if item.strip()]:
+        if name == "dense":
+            model = AutoModelForCausalLM.from_pretrained(
+                args.model, torch_dtype=torch.float16, device_map={"": args.device}
+            ).eval()
+            score = perplexity(model, eval_chunks, args.device)
+            del model
+            gc.collect()
+            torch.cuda.empty_cache()
+            row = {"config": name, "ppl": score}
+        else:
+            checkpoint, seconds, peak_gib = quantize(name, args, calibration, args.output_dir)
+            row = {
+                "config": name,
+                "ppl": evaluate(checkpoint, args, eval_chunks),
+                "quant_seconds": round(seconds, 1),
+                "peak_gib": round(peak_gib, 2),
+            }
+        row.update(
+            model=args.model,
+            bits=args.bits,
+            group_size=args.group_size,
+            calib_samples=args.calib_samples,
+            calib_seqlen=args.calib_seqlen,
+            eval_chunks=len(eval_chunks),
+            eval_seqlen=args.eval_seqlen,
+        )
+        print(json.dumps(row, sort_keys=True), flush=True)
+        rows.append(row)
+
+    reference = next((row["ppl"] for row in rows if row["config"] == "rtn"), None)
+    if reference:
+        for row in rows:
+            row["delta_vs_rtn_pct"] = round((row["ppl"] / reference - 1.0) * 100.0, 2)
+    (args.output_dir / "results.json").write_text(json.dumps(rows, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()

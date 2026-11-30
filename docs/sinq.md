@@ -172,6 +172,51 @@ Three-bit packing requires both matrix axes to be divisible by 32. The
 2/4/8-bit packers handle a partial final input word through the original
 packer when a shape is not 32-aligned.
 
+## Measured impact
+
+WikiText-2 perplexity, weight-only, `group_size=128`. GPTQ sees 128
+calibration windows of 512 tokens; every row is scored on the same 32768
+evaluation tokens (16 x 2048) and every checkpoint is reloaded before
+scoring. RTN uses the asymmetric affine grid SINQ also uses, so the RTN/SINQ
+pair differs only in the Sinkhorn normalization; GPTQ is the calibrated,
+symmetric reference.
+
+### Qwen2.5-0.5B-Instruct
+
+| Bits | FP16 | RTN (asym) | GPTQ (sym, calibrated) | SINQ | SINQ vs RTN |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4 | 13.918 | 16.623 | 15.176 | 16.008 | -3.7% |
+| 3 | 13.918 | 60.677 | 23.292 | 45.727 | -24.6% |
+| 2 | 13.918 | 629,552 | 6,403 | 228,730 | -63.7% |
+
+### SmolLM2-135M
+
+| Bits | FP16 | RTN (asym) | GPTQ (sym, calibrated) | SINQ | SINQ vs RTN |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4 | 14.540 | 19.600 | 17.511 | 18.154 | -7.4% |
+| 3 | 14.540 | 118.933 | 37.384 | 69.165 | -41.8% |
+| 2 | 14.540 | 6,819,889 | 66,353 | 1,078,868 | -84.2% |
+
+SINQ beats RTN at every width and the gap grows as the grid gets coarser:
+-3.7% / -24.6% / -63.7% on Qwen2.5-0.5B-Instruct and -7.4% / -41.8% /
+-84.2% on SmolLM2-135M for 4/3/2 bits. Calibrated GPTQ stays ahead at 4 and
+3 bits, which is expected because SINQ never sees activations. Two-bit at
+group 128 is not a usable configuration for any of the three methods; the row
+is listed only to show the low-bit trend.
+
+Quantization cost tracks RTN, not GPTQ: on Qwen2.5-0.5B-Instruct at 4 bits,
+SINQ takes 9.8 s versus 10.7 s for RTN and 44.0 s for GPTQ in the same run
+(single measurement; the script also records peak memory in `results.json`).
+
+Reproduce with:
+
+```bash
+python scripts/benchmark_sinq_ppl.py \
+    --model Qwen/Qwen2.5-0.5B-Instruct \
+    --configs dense,rtn,gptq,sinq \
+    --bits 4 --group-size 128
+```
+
 ## Limitations
 
 - Only calibration-free SINQ is implemented. A-SINQ, NF4/NF3 codebooks, and
@@ -189,7 +234,9 @@ tiles, boundary values, the kurtosis fallback, all advertised bit widths,
 group sizes, non-32-aligned 2/4/8-bit packing, checkpoint round trips, and the
 HF alias warning. Device tests cover FP16 and BF16 quantization, packing,
 forward parity against `effective_weight`, the dtype contract, and kernel
-selection on NVIDIA CUDA and AMD ROCm.
+selection on NVIDIA CUDA and AMD ROCm. `scripts/benchmark_sinq_ppl.py`
+reproduces the WikiText-2 table above: it quantizes, saves, reloads, and
+scores dense/RTN/GPTQ/SINQ on the same calibration and evaluation windows.
 
 ## References
 
