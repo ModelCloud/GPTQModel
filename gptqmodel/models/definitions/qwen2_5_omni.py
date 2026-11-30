@@ -11,6 +11,8 @@ from .base_qwen2_5_omni import BaseQwen2_5_OmniGPTQ
 
 
 class Qwen2_5_OmniGPTQ(BaseQwen2_5_OmniGPTQ):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForTextToWaveform",

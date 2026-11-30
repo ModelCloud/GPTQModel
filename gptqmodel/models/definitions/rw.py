@@ -9,6 +9,8 @@ from ..local import LocalModelLoader
 class RwgQModel(BaseQModel):
     """Historical RW aliases with explicit config translation to native Falcon."""
 
+    awq_groups_from_tree_order = True
+
     require_trust_remote_code = False
 
     loader = LocalModelLoader(

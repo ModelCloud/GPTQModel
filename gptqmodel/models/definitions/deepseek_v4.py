@@ -194,6 +194,9 @@ def patch_deepseek_v4_checkpoint_precision(model) -> dict[str, int]:
 
 
 class DeepSeekV4QModel(DeepSeekV3QModel):
+    # Its fold declarations reproduce the tracker exactly (the V3 parent's differ).
+    awq_groups_from_tree_order = False
+
     # V3 owns a package config/model bridge for Kimi-K2. V4 loads the vendored
     # Transformers 5.23 port and must not inherit the V3 local loader.
     loader = LocalModelLoader(

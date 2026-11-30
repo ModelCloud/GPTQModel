@@ -13,6 +13,8 @@ from .base_qwen2_vl import BaseQwen2VLGPTQ
 
 
 class Qwen2_5_VLQModel(BaseQwen2VLGPTQ):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.qwen2_5_vl.modeling_qwen2_5_vl.Qwen2_5_VLConfigLoader",
         model_class="gptqmodel.models.ports.qwen2_5_vl.modeling_qwen2_5_vl.Qwen2_5_VLModelLoader",

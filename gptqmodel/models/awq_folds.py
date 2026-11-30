@@ -29,10 +29,11 @@ definition's declared blocks, without a "previous module" fallback:
 Folds are emitted in block order and merged by source, so one source has one
 group.
 
-Production does not call ``canonical_awq_folds`` yet: the AWQ planner is still
-``BaseQModel._awq_generic_get_modules_for_scaling``.
-``tests/module_tree/test_awq_fold_inventory.py`` compares this derivation with
-that planner's effective output for every ``MODEL_MAP`` type.
+``BaseQModel.awq_fold_declarations`` returns this set by default and
+``awq_get_modules_for_scaling`` builds the AWQ scaling groups from it; a
+definition with ``awq_groups_from_tree_order`` still uses the tree tracker.
+``tests/module_tree/test_awq_fold_inventory.py`` pins both against every
+``MODEL_MAP`` type's effective plan.
 """
 
 from __future__ import annotations
@@ -50,12 +51,11 @@ from ..quantization.norm_tuning import norm_type_of
 from .module_plan import ModulePlan, ModuleSpec
 
 
-# A definition may declare the qualified AWQ folds of a concrete layer variant
-# instead of letting the generic planner select them from tree order. The
+# The AWQ folds of a concrete layer variant: the role-derived default plus
+# ``awq_folds`` data, or a definition's ``awq_fold_declarations`` override. The
 # declaration is resolved against the constructed layer before scale search or
 # any weight mutation; a malformed path is rejected with the layer and path.
-# ``None`` keeps the generic planner in charge and ``[]`` declares that no fold
-# is qualified, so the layer is explicitly quantized plainly.
+# ``[]`` declares that no fold is qualified, so the layer is quantized plainly.
 @dataclass(frozen=True)
 class AWQFoldDeclaration:
     """One qualified AWQ fold for a concrete layer variant.
@@ -69,8 +69,7 @@ class AWQFoldDeclaration:
     ``span_roots`` marks a group whose targets live in sibling branches the
     boundary cannot replay; those are folded but not scored. ``merge_by_source``
     fills both: ``None`` becomes ``_default_boundary`` (``None`` there means the
-    single target itself). The declaration resolver does not read them yet:
-    today the generic planner still owns the replay boundary of declared folds.
+    single target itself). A ``span_roots`` fold needs a ``boundary``.
     """
 
     source: str

@@ -11,6 +11,8 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class Llama4QModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     # some bug in the attention_mask of transformers.modeling_llama4,
     # so batch quantization for Llama4 is temporarily not supported.
     fusable = FusableConfig("llama4").merge(LlamaFusableConfig(), profiles=("qkv",))

@@ -23,6 +23,8 @@ from .qwen3_5 import Qwen3_5QModel
 
 
 class MiniCPMV4_6QModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     fusable = FusableConfig("minicpmv4_6").merge(Qwen3_5QModel.fusable)
 
     loader = LocalModelLoader(

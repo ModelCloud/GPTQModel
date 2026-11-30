@@ -115,9 +115,12 @@ class _PlainBranchQModel(_DeclaredBranchQModel):
         return []
 
 
-class _GenericBranchQModel(_DeclaredBranchQModel):
-    def awq_fold_declarations(self, layer):
-        return None
+class _DefaultBranchQModel(BaseQModel):
+    module_tree = _TREE
+
+
+class _TreeOrderBranchQModel(_DefaultBranchQModel):
+    awq_groups_from_tree_order = True
 
 
 class _MissingTargetQModel(_DeclaredBranchQModel):
@@ -256,22 +259,32 @@ def test_plain_only_declaration_returns_no_fold_and_does_not_mutate():
         torch.testing.assert_close(layer.state_dict()[name], value, rtol=0, atol=0)
 
 
-def test_no_declaration_keeps_the_generic_planner():
-    """``None`` is the default: the generic planner owns selection unchanged."""
+def test_default_declaration_is_the_role_derived_fold_set():
+    """Without an override the folds come from module-plan roles, not tree order.
 
-    layer, _model, wrapper = _case(_GenericBranchQModel)
+    The layer computes ``out(left(norm(x))) + right(norm(x))``. The tree tracker
+    takes each block's predecessor in tree order and folds ``left`` into
+    ``right`` and ``right`` into ``out``; neither reads that output. The
+    role-derived default folds only the norm into the block after it, and
+    ``right`` (a sibling the tree does not tag ``:in=``) stays unscaled.
+    ``awq_groups_from_tree_order`` keeps the tracker.
+    """
+
+    layer, model, wrapper = _case(_DefaultBranchQModel)
+    tracker = _wrapper(_TreeOrderBranchQModel, model, _TreeOrderBranchQModel.module_tree)
     features = _features()
-    declared = wrapper.awq_get_modules_for_scaling(layer, features, {})
-    generic = BaseQModel._awq_generic_get_modules_for_scaling(
-        wrapper, layer, features, {}
-    )
 
-    assert _edges(layer, declared) == _edges(layer, generic)
-    assert len(declared) == len(generic)
-    for node, original in zip(declared, generic):
-        assert node["prev_op"] is original["prev_op"]
-        assert node["inp"] is original["inp"]
-        assert node["_input_feature_name"] == original["_input_feature_name"]
+    nodes = wrapper.awq_get_modules_for_scaling(layer, features, {})
+    assert _edges(layer, nodes) == [("norm", ("mixer.left",))]
+    assert nodes[0]["inp"] is features["mixer.left"]
+    assert nodes[0]["module2inspect"] is layer.mixer
+    generic = BaseQModel._awq_generic_get_modules_for_scaling(wrapper, layer, features, {})
+    assert _edges(layer, generic) == [
+        ("norm", ("mixer.left",)),
+        ("mixer.left", ("mixer.right",)),
+        ("mixer.right", ("out",)),
+    ]
+    assert _edges(layer, tracker.awq_get_modules_for_scaling(layer, features, {})) == _edges(layer, generic)
 
 
 def test_declared_fold_without_captured_target_warns_and_skips(caplog):

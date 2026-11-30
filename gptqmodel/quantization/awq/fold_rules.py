@@ -16,6 +16,7 @@ from typing import List, NamedTuple, Optional, Tuple
 
 import torch
 from torch import nn
+from transformers.pytorch_utils import Conv1D
 
 from .quantize.scale import is_foldable_source
 from .utils.module import get_op_by_name, get_op_name
@@ -165,8 +166,9 @@ def declared_fold(layer, plan, fold, index: int, claimed) -> Verdict:
         previous = owners.get(path)
         if spec is None or not spec.quantize:
             reason = "target is not a quantized module in the module tree"
-        elif not isinstance(target, nn.Linear):
-            reason = f"target {type(target).__name__} is not an nn.Linear"
+        elif isinstance(target, Conv1D) or getattr(getattr(target, "weight", None), "ndim", 0) != 2:
+            # A quantized router (Qwen3-Next's AWQ tree) applies its 2-D weight as a Linear does.
+            reason = f"target {type(target).__name__} has no [out, in] weight"
         elif path == source_path:
             reason = "target is the fold source"
         elif previous is not None:
@@ -179,8 +181,9 @@ def declared_fold(layer, plan, fold, index: int, claimed) -> Verdict:
             owners[path] = source_path
             continue
         return Verdict(RAISE, reason, path)
-    # One forward must score every target (the common parent is the replay).
-    if len({path.split(".", 1)[0] for path in fold.targets}) > 1:
+    # One forward must score every target (the common parent is the replay),
+    # unless the fold spans sibling branches of its declared boundary.
+    if not (fold.span_roots and fold.boundary) and len({path.split(".", 1)[0] for path in fold.targets}) > 1:
         return Verdict(RAISE, "multi-target fold has no common parent module for search replay", fold.targets[0])
 
     for path in fold.consumers:

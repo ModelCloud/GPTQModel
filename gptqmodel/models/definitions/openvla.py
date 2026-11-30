@@ -29,6 +29,8 @@ class OpenVLAQModel(BaseQModel):
     native dtype, matching the reference OpenVLA inference path.
     """
 
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.openvla.configuration_prismatic.OpenVLAConfig",
         model_class="gptqmodel.models.ports.openvla.modeling_prismatic.OpenVLAForActionPrediction",

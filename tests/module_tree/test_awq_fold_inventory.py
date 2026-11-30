@@ -12,12 +12,16 @@ behavior pin for the AWQ planner migration:
   on meta and re-plans one representative layer of every recorded layer
   variant. ``python -P tests/module_tree/awq_fold_inventory.py --check``
   re-plans every layer.
-* ``test_canonical_folds_match_inventory`` compares the declared folds (a
-  definition's ``awq_fold_declarations`` layer variant, else
-  ``canonical_awq_folds`` plus its ``awq_folds`` data) with the groups the
-  current code actually searches and folds (``ok``).
-  ``AWQ_FOLD_DIFFERENCES`` lists the reviewed exceptions; an entry must still
-  differ, so the list can only shrink as data declarations land.
+* ``test_canonical_folds_match_inventory`` compares the declared folds
+  (``awq_fold_declarations``: ``canonical_awq_folds`` plus ``awq_folds`` data,
+  or a definition's layer-variant override) with the groups the current code
+  actually searches and folds (``ok``). ``AWQ_FOLD_DIFFERENCES`` lists the
+  reviewed exceptions; an entry must still differ, so the list can only shrink
+  as data declarations land.
+* ``test_tracker_planned_cases_still_need_the_tracker`` re-plans the
+  definitions that keep ``awq_groups_from_tree_order`` from their fold
+  declarations: exactly the ``TRACKER_PLANNED`` cases must differ from the
+  inventory, so that list can only shrink too.
 * ``test_inventory_covers_every_model_map_entry`` keeps the fixture complete.
 """
 
@@ -132,6 +136,16 @@ AWQ_FOLD_DIFFERENCES: dict[tuple[str, str], str] = {
     ("qwen3_5", "default"): _DELTANET,
     ("qwen_drive", "default"): _DELTANET,
     ("sensenova_loop", "released"): _DELTANET,
+    ("nanbeige", "qk_layernorm"): _TRACKER_VO,
+    ("minimax", "mha"): "tracker-gap: the MHA layout's v_proj -> o_proj is not emitted by the tracker; canonical folds it",
+    ("solar_open2", "tiny_mha"): (
+        "canonical-unsafe: with MHA widths v_proj -> o_proj matches, but o_proj reads the sigmoid-gated or KDA "
+        "gated-norm output; needs `v_proj:nosrc`"
+    ),
+    ("exaone", "gqa"): (
+        "needs-data: the `awq_folds` fold attn.attention.v_proj -> out_proj is width-mismatched on GQA layouts "
+        "(the tracker's group is width-dropped); data folds are not width-gated yet"
+    ),
     # The derivation needs data before it can be consumed.
     ("bailing_hybrid", "default"): (
         "canonical-unsafe: v_proj -> o_proj across the linear-attention output norm (1e-3 output change on a "
@@ -150,6 +164,55 @@ AWQ_FOLD_DIFFERENCES: dict[tuple[str, str], str] = {
         _TRACKER_VO + "; linear-attention layers need `v_proj:nosrc` first (the dense `:!` shared experts are "
         "compensated consumers since #6451)"
     ),
+}
+
+# Cases whose definition keeps ``awq_groups_from_tree_order = True`` because
+# planning them from their fold declarations changes an effective group. Every
+# other case of such a definition must equal the inventory once the tracker's
+# ``drop:width`` groups are removed: the width-mismatched Linear->Linear guesses
+# (fused QKV -> dense, GQA v -> o, MLA latents) `check_layer` drops. Those
+# groups are only observable before the drop, where the fallback policy sends a
+# starved member (a coverage threshold at or above full calibration, or a
+# `dynamic` exclusion of a co-member) to the configured fallback.
+_ADDS = "declarations add {} (the tracker misses it; adopting it changes numerics)"
+
+
+
+_DECILM = "override:decilm.py appends v_proj -> o_proj and up_proj -> down_proj, which the declarations hold: duplicate source"
+TRACKER_PLANNED: dict[tuple[str, str], str] = {
+    ("afmoe", "default"): _ADDS.format("self_attn.v_proj -> o_proj, and on dense layer 0 pre_mlp_layernorm -> mlp"),
+    ("apertus", "default"): _ADDS.format("self_attn.v_proj -> o_proj"),
+    ("apertus1p5", "default"): _ADDS.format("self_attn.v_proj -> o_proj"),
+    ("apertus1p5_text", "default"): _ADDS.format("self_attn.v_proj -> o_proj"),
+    ("bailing_hybrid", "default"): _ADDS.format("self_attn.v_proj -> o_proj (canonical-unsafe on linear attention)"),
+    ("exaone4_5", "default"): _ADDS.format("self_attn.v_proj -> o_proj"),
+    ("glm5_next", "default"): _ADDS.format("self_attn.v_proj -> o_proj"),
+    ("hrm_text", "default"): _ADDS.format("self_attn.v_proj -> o_proj"),
+    ("mage_vl", "default"): _ADDS.format("self_attn.v_proj -> o_proj"),
+    ("mimo_v2", "default"): _ADDS.format("self_attn.v_proj -> o_proj"),
+    ("olmo_hybrid", "default"): _ADDS.format(
+        "input_layernorm -> linear_attn, linear_attn.v_proj -> o_proj (canonical-unsafe) and the dense "
+        "post_attention_layernorm -> mlp fold"
+    ),
+    ("qwen3_5", "default"): _ADDS.format("input_layernorm -> linear_attn.in_proj_qkv, in_proj_z"),
+    ("qwen3_vl", "default"): _ADDS.format("self_attn.v_proj -> o_proj"),
+    ("qwen3_vl_moe", "default"): _ADDS.format("self_attn.v_proj -> o_proj"),
+    ("qwen_drive", "default"): _ADDS.format("input_layernorm -> linear_attn.in_proj_qkv, in_proj_z"),
+    ("sensenova_loop", "released"): _ADDS.format("input_layernorm -> linear_attn.in_proj_qkv, in_proj_z"),
+    ("qwen", "default"): (
+        "override:qwen.py appends mlp.w1 -> c_proj with the layer kwargs; the `awq_folds` fold carries "
+        "mlp.c_proj's per-feature kwargs"
+    ),
+    ("nanbeige", "qk_layernorm"): _ADDS.format("self_attn.v_proj -> o_proj"),
+    ("minimax", "mha"): _ADDS.format("self_attn.v_proj -> o_proj"),
+    ("solar_open2", "tiny_mha"): _ADDS.format("self_attn.v_proj -> o_proj (canonical-unsafe: o_proj reads a gated output)"),
+    ("exaone", "gqa"): "the `awq_folds` fold attn.attention.v_proj -> out_proj raises: GQA v_proj is narrower than out_proj",
+    # openvla also keeps the tracker: its phi-2 backbone needs `self_attn.v_proj -> dense`, which no role
+    # names and `awq_folds` cannot declare for one backbone only (tests/module_tree/test_openvla_local_port.py).
+    ("deci", "default"): _DECILM,
+    ("deci", "released"): _DECILM,
+    ("nemotron-nas", "nas_layouts"): _DECILM,
+    ("nemotron-nas", "ultra_253b_blocks"): _DECILM,
 }
 
 CASES = [
@@ -202,10 +265,12 @@ def test_inventory_covers_every_model_map_entry():
     assert set(CONFIG_VARIANTS) <= set(MODEL_MAP)
     assert set(UNBUILDABLE) <= set(MODEL_MAP)
     assert set(AWQ_FOLD_DIFFERENCES) <= set(CASES), "a listed difference names no inventory case"
+    assert set(TRACKER_PLANNED) <= set(CASES), "a tracker-planned case names no inventory case"
 
 
-def test_current_planner_matches_inventory(built):
-    model_type, variant, wrapper, model, layers = built
+def _plan_mismatches(model_type, variant, wrapper, model, layers):
+    """Representative layers whose fresh plan differs from the inventory."""
+
     recorded = {}
     for layers_path, row in _rows(model_type, variant):
         recorded.setdefault(layers_path, []).extend(_covered(row["layers"]))
@@ -218,6 +283,7 @@ def test_current_planner_matches_inventory(built):
 
     plan = wrapper.module_plan()
     containers = sorted({c.split(".#")[0] for c in plan.expert_containers()}, key=len, reverse=True)
+    mismatches = []
     for layers_path, row in _rows(model_type, variant):
         index = _first_index(row["layers"])
         layer = layers[(layers_path, index)]
@@ -229,7 +295,46 @@ def test_current_planner_matches_inventory(built):
             features = synthesize_features(wrapper, model, layers_path, index, layer)
             actual = layer_plan(wrapper, layer, features)
         actual["groups"] = compact(actual["groups"], containers)
-        assert actual == expected, f"{model_type}/{variant} {layers_path}.{index}"
+        if actual != expected:
+            mismatches.append((f"{layers_path}.{index}", expected, actual))
+    return mismatches
+
+
+def test_current_planner_matches_inventory(built):
+    mismatches = _plan_mismatches(*built)
+    assert not mismatches, json.dumps(mismatches, indent=1)[:6000]
+
+
+def test_tracker_planned_cases_still_need_the_tracker(built):
+    model_type, variant, wrapper, model, layers = built
+    reason = TRACKER_PLANNED.get((model_type, variant))
+    if not type(wrapper).awq_groups_from_tree_order:
+        assert reason is None, f"{model_type}/{variant} plans from declarations; remove it from TRACKER_PLANNED"
+        return
+    wrapper.__dict__["awq_groups_from_tree_order"] = False
+    try:
+        mismatches = _plan_mismatches(*built)
+    finally:
+        del wrapper.__dict__["awq_groups_from_tree_order"]
+    changed = [
+        (layer, expected, actual)
+        for layer, expected, actual in mismatches
+        if _groups(expected, width_drops=False) != _groups(actual)
+    ]
+    if reason is None:
+        assert not changed, (
+            f"{model_type}/{variant}: its fold declarations change an effective group; list why in TRACKER_PLANNED\n"
+            + json.dumps(changed, indent=1)[:6000]
+        )
+    else:
+        assert changed, f"{model_type}/{variant} now matches from declarations; remove it from TRACKER_PLANNED ({reason})"
+
+
+def _groups(row, width_drops=True):
+    """A layer row with expanded groups, without the ``drop:width`` ones unless ``width_drops``."""
+
+    groups = [group for group in expand(row["groups"]) if width_drops or group.get("status") != "drop:width"]
+    return {**row, "groups": groups}
 
 
 _COMPARED = ("source", "targets", "consumers", "boundary", "span_roots")
@@ -255,26 +360,14 @@ def _effective(row):
     ]
 
 
-def declared_folds(wrapper, plan, layer, blocks, gate):
-    """The folds a definition declares for ``layer``: a layer-variant method, else roles plus data."""
-
-    declared = wrapper.awq_fold_declarations(layer)
-    if declared is not None:
-        return merge_by_source(declared)
-    return canonical_awq_folds(plan, layer, blocks, gqa_shape_gate=gate, declared=wrapper.awq_folds)
-
-
 def test_canonical_folds_match_inventory(built):
     model_type, variant, wrapper, model, layers = built
-    plan = wrapper.module_plan()
-    gate = wrapper.awq_scale_optimize_shape_dependent_modules or ()
-    blocks = wrapper.full_layer_modules(model.config, is_awq_quantize=True, include_capture_only=True)
     mismatches = []
     for layers_path, row in _rows(model_type, variant):
         if "skip" in row:
             continue
         index = _first_index(row["layers"])
-        folds = declared_folds(wrapper, plan, layers[(layers_path, index)], blocks, gate)
+        folds = merge_by_source(wrapper.awq_fold_declarations(layers[(layers_path, index)]))
         actual = [
             {
                 "source": fold.source,

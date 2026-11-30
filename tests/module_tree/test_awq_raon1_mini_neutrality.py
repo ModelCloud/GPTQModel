@@ -88,7 +88,7 @@ def test_raon_generic_planner_gives_o_proj_no_source():
     for layer in model.model.layers:
         tree = Raon1MiniQModel.module_tree
         _, features = _capture(layer, forward)
-        nodes = BaseQModel.awq_get_modules_for_scaling(
+        nodes = BaseQModel._awq_generic_get_modules_for_scaling(
             _wrapper(Raon1MiniQModel, model, tree), layer, _quantized_features(layer, features, tree), {}
         )
         assert nodes
