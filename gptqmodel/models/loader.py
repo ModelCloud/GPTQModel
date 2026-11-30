@@ -2308,6 +2308,24 @@ def _hf_loader_from_pretrained_with_dynamic_module_retry(
         return loader.from_pretrained(model_local_path, **retry_kwargs)
 
 
+def _direct_cpu_build(cls, model_local_path, checkpoint_dir, config, init_kwargs, gguf_kwargs, *, stored_kwargs):
+    """Load the quantization source straight to CPU (no-offload path and meta-shell fallback).
+
+    The model gets its own copy of ``config``, is defused like a shell model, and
+    records ``stored_kwargs`` as its ``_model_init_kwargs``.
+    """
+
+    model = _hf_loader_from_pretrained_with_dynamic_module_retry(
+        cls.loader, model_local_path, source_dir=checkpoint_dir, config=config, **init_kwargs, **gguf_kwargs
+    )
+    if getattr(model, "config", None) is config:
+        model.config = copy.deepcopy(config)
+    _convert_model_with_defuser(cls, model, cleanup_original=False)
+    model._model_init_kwargs = stored_kwargs
+    _maybe_print_module_tree(model=model)
+    return model
+
+
 def _load_tt_blockfloat_model(
     model_cls,
     *,
@@ -2341,11 +2359,7 @@ def _load_tt_blockfloat_model(
     )
     model, restored, info = build_tt_blockfloat_model(checkpoint_dir, dtype=dtype)
 
-    model_config = model.config.to_dict()
-    seq_len = find_config_seq_len(
-        model_config,
-        ["max_position_embeddings", "max_seq_len", "seq_length", "n_positions", "multimodal_max_length"],
-    )
+    seq_len = find_config_seq_len(model.config.to_dict(), _SEQ_LEN_KEYS)
     model.seqlen = seq_len if seq_len is not None else 4096
 
     qcfg = quantize_config_from_checkpoint(checkpoint_dir)
@@ -2580,6 +2594,42 @@ def _get_tokenizer_load_kwargs(model_init_kwargs: Dict) -> Dict:
     kwargs = get_config_selection_kwargs(model_init_kwargs)
     kwargs.update(get_hf_gguf_load_kwargs(model_init_kwargs))
     return kwargs
+
+
+def _load_tokenizer(
+    cls, model_local_path, tokenizer_override, *, config, trust_remote_code, selection_kwargs, **extra
+):
+    """Load the wrapper's tokenizer, or ``None`` for a definition without a text path.
+
+    Definitions that declare no tokenizer (Decision Transformer) never ship one and
+    calibrate on named tensors. An explicit tokenizer is authoritative, including
+    its pad token, when the checkpoint ships no usable tokenizer (#6361).
+    """
+
+    if not _requires_tokenizer(cls):
+        return None
+    if tokenizer_override is not None:
+        return load_hf_tokenizer(
+            tokenizer_override, model_config=config, trust_remote_code=trust_remote_code, return_tokenicer=True
+        )
+    # The local port reuses the normalized Tokenicer wrapper.
+    return load_hf_tokenizer(
+        model_local_path, model_config=config, trust_remote_code=trust_remote_code, return_tokenicer=True,
+        **_get_tokenizer_load_kwargs(selection_kwargs), **extra,
+    )
+
+
+_SEQ_LEN_KEYS = ("max_position_embeddings", "max_seq_len", "seq_length", "n_positions", "multimodal_max_length")
+
+
+def _set_model_seqlen(model) -> None:
+    """Set ``model.seqlen`` from the first sequence-length key in its config, else 4096."""
+
+    config_seq_len = find_config_seq_len(model.config.to_dict(), _SEQ_LEN_KEYS)
+    if config_seq_len is None:
+        log.warn("Model: can't get model's sequence length from model config, will set to 4096.")
+        config_seq_len = 4096
+    model.seqlen = config_seq_len
 
 
 def _resolve_local_gguf_checkpoint_path(model_local_path: str, hf_gguf_load_kwargs: Dict[str, str]) -> Optional[str]:
@@ -2977,30 +3027,10 @@ def ModelLoader(cls):
                 model_dtype=dtype,
             )
 
-        # Definitions that declare no tokenizer (Decision Transformer) skip the
-        # whole text path: these checkpoints never ship one and calibration
-        # samples are named tensors, so the loader must not require it.
-        if _requires_tokenizer(cls):
-            if tokenizer_override is not None:
-                # The explicit tokenizer is authoritative, including its pad
-                # token, when the checkpoint ships no usable tokenizer (#6361).
-                tokenizer = load_hf_tokenizer(
-                    tokenizer_override,
-                    model_config=config,
-                    trust_remote_code=tokenizer_trust_remote_code,
-                    return_tokenicer=True,
-                )
-            else:
-                tokenizer = load_hf_tokenizer(
-                    model_local_path,
-                    model_config=config,
-                    trust_remote_code=tokenizer_trust_remote_code,
-                    # The local port reuses the normalized Tokenicer wrapper.
-                    return_tokenicer=True,
-                    **_get_tokenizer_load_kwargs(model_init_kwargs),
-                )
-        else:
-            tokenizer = None
+        tokenizer = _load_tokenizer(
+            cls, model_local_path, tokenizer_override, config=config,
+            trust_remote_code=tokenizer_trust_remote_code, selection_kwargs=model_init_kwargs,
+        )
 
         gguf_checkpoint_path, native_gguf_qspec = _resolve_native_quantized_gguf_checkpoint(
             checkpoint_dir,
@@ -3216,19 +3246,12 @@ def ModelLoader(cls):
                     fallback_init_kwargs = model_init_kwargs_without_internal.copy()
                     fallback_init_kwargs.pop("device_map", None)
                     fallback_init_kwargs["low_cpu_mem_usage"] = False
-                    model = _hf_loader_from_pretrained_with_dynamic_module_retry(
-                        cls.loader,
-                        model_local_path,
-                        source_dir=checkpoint_dir,
-                        config=config,
-                        **fallback_init_kwargs,
-                        **hf_gguf_load_kwargs,
+                    # Records the kwargs without the GGUF selection, unlike the
+                    # no-offload load below.
+                    model = _direct_cpu_build(
+                        cls, model_local_path, checkpoint_dir, config, fallback_init_kwargs,
+                        hf_gguf_load_kwargs, stored_kwargs=fallback_init_kwargs,
                     )
-                    if getattr(model, "config", None) is config:
-                        model.config = copy.deepcopy(config)
-                    _convert_model_with_defuser(cls, model, cleanup_original=False)
-                    model._model_init_kwargs = fallback_init_kwargs
-                    _maybe_print_module_tree(model=model)
                     turtle_model = None
                 else:
                     _convert_model_with_defuser(cls, model, cleanup_original=False)
@@ -3269,36 +3292,17 @@ def ModelLoader(cls):
                     turtle_model.warn_if_checkpoint_shards_are_not_layerwise()
             else:
                 log.info("Loader: loading model directly to CPU (not using meta device or turtle_model)")
-                model = _hf_loader_from_pretrained_with_dynamic_module_retry(
-                    cls.loader,
-                    model_local_path,
-                    source_dir=checkpoint_dir,
-                    config=config,
-                    **model_init_kwargs_without_internal,
-                    **hf_gguf_load_kwargs,
+                model = _direct_cpu_build(
+                    cls, model_local_path, checkpoint_dir, config, model_init_kwargs_without_internal,
+                    hf_gguf_load_kwargs, stored_kwargs={**model_init_kwargs_without_internal, **hf_gguf_load_kwargs},
                 )
-                if getattr(model, "config", None) is config:
-                    model.config = copy.deepcopy(config)
-                _convert_model_with_defuser(cls, model, cleanup_original=False)
-                direct_model_init_kwargs = dict(model_init_kwargs_without_internal)
-                direct_model_init_kwargs.update(hf_gguf_load_kwargs)
-                model._model_init_kwargs = direct_model_init_kwargs
-                _maybe_print_module_tree(model=model)
-
                 turtle_model = None
 
         _apply_requested_module_tree(
             cls, model, module_tree, quantize_config, allow_auto=True
         )
 
-        model_config = model.config.to_dict()
-        seq_len_keys = ["max_position_embeddings", "max_seq_len", "seq_length", "n_positions", "multimodal_max_length"]
-        config_seq_len = find_config_seq_len(model_config, seq_len_keys)
-        if config_seq_len is not None:
-            model.seqlen = config_seq_len
-        else:
-            log.warn("Model: can't get model's sequence length from model config, will set to 4096.")
-            model.seqlen = 4096
+        _set_model_seqlen(model)
 
         model.eval()
         turtle_model.eval() if turtle_model is not None else None
@@ -3697,43 +3701,18 @@ def ModelLoader(cls):
 
         qcfg.calculate_bits_per_weight()
 
-        if _requires_tokenizer(cls):
-            if tokenizer_override is not None:
-                # The explicit tokenizer is authoritative, including its pad
-                # token, when the checkpoint ships no usable tokenizer (#6361).
-                tokenizer = load_hf_tokenizer(
-                    tokenizer_override,
-                    model_config=config,
-                    trust_remote_code=tokenizer_trust_remote_code,
-                    return_tokenicer=True,
-                )
-            else:
-                tokenizer = load_hf_tokenizer(
-                    model_local_path,
-                    model_config=config,
-                    trust_remote_code=tokenizer_trust_remote_code,
-                    # The local port reuses the normalized Tokenicer wrapper.
-                    return_tokenicer=True,
-                    # The tokenizer must come from the same directory and revision as
-                    # the config and weights. A nested checkpoint keeps all of them in
-                    # the requested subfolder, so resolving only the weights there would
-                    # load the root tokenizer (or fail on a repo that has none).
-                    **_get_tokenizer_load_kwargs(
-                        {
-                            "cache_dir": cache_dir,
-                            "force_download": force_download,
-                            "resume_download": resume_download,
-                            "proxies": proxies,
-                            "local_files_only": local_files_only,
-                            "use_auth_token": use_auth_token,
-                            "revision": revision,
-                            "subfolder": subfolder,
-                        }
-                    ),
-                    **hf_gguf_load_kwargs,
-                )
-        else:
-            tokenizer = None
+        # The tokenizer must come from the same directory and revision as the
+        # config and weights; a nested checkpoint keeps it in the subfolder.
+        tokenizer = _load_tokenizer(
+            cls, model_local_path, tokenizer_override, config=config,
+            trust_remote_code=tokenizer_trust_remote_code,
+            selection_kwargs={
+                "cache_dir": cache_dir, "force_download": force_download, "resume_download": resume_download,
+                "proxies": proxies, "local_files_only": local_files_only, "use_auth_token": use_auth_token,
+                "revision": revision, "subfolder": subfolder,
+            },
+            **hf_gguf_load_kwargs,
+        )
 
         if backend == BACKEND.VLLM or backend == BACKEND.SGLANG:
             runtime_generate = None
@@ -4532,14 +4511,7 @@ def ModelLoader(cls):
             )
 
         # == step4: set seqlen == #
-        model_config = model.config.to_dict()
-        seq_len_keys = ["max_position_embeddings", "max_seq_len", "seq_length", "n_positions", "multimodal_max_length"]
-        config_seq_len = find_config_seq_len(model_config, seq_len_keys)
-        if config_seq_len is not None:
-            model.seqlen = config_seq_len
-        else:
-            log.warn("can't get model's sequence length from model config, will set to 4096.")
-            model.seqlen = 4096
+        _set_model_seqlen(model)
 
         if native_ttnn_ordinal is not None:
             # `post_init` opens the mesh, so the ordinal must be on every kernel
