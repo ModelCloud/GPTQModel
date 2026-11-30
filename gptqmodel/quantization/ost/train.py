@@ -36,9 +36,8 @@ def kl_top_loss(
 ) -> torch.Tensor:
     """KL divergence over the teacher's top-k classes only.
 
-    The teacher's top-k indices select the student classes, so the loss ignores
-    the uninformative long tail while keeping the full-vocabulary probability
-    mass in the teacher's top-k renormalization.
+    The teacher's top-k indices select the classes for both models. Each
+    distribution is normalized over those classes.
     """
 
     if student_logits.shape != teacher_logits.shape:
@@ -101,7 +100,9 @@ def _move_batch(batch: Dict[str, torch.Tensor], device: torch.device) -> Dict[st
     moved = {}
     for key, value in batch.items():
         if isinstance(value, torch.Tensor):
-            moved[key] = value.to(device, non_blocking=True)
+            value = value.to(device, non_blocking=True)
+            # Calibration may have been prepared under inference mode.
+            moved[key] = value.clone() if value.is_inference() else value
         else:
             moved[key] = value
     moved.setdefault("use_cache", False)
@@ -120,17 +121,14 @@ def train_ost_transforms(
     seed: int,
     device: torch.device,
 ) -> Dict[str, float]:
-    """Optimize the transformation parameters against the frozen teacher."""
+    """Optimize the transformations against the teacher in evaluation mode."""
 
     if steps <= 0:
         return {"steps": 0, "initial_loss": 0.0, "final_loss": 0.0, "orthogonality_error": 0.0}
     if not batches:
         raise ValueError("OSTQuant: at least one calibration batch is required.")
 
-    for parameter in model.parameters():
-        parameter.requires_grad_(False)
-    model.eval()
-
+    transform_parameters = [parameter for _, parameter in state.parameters()]
     optimizer = OstOptimizer(
         orthogonal_parameters(state),
         scaling_parameters(state),
@@ -147,8 +145,8 @@ def train_ost_transforms(
         with torch.no_grad():
             teacher_logits = _extract_logits(model(**batch))
 
-        parameters = effective_parameters(state, fake_quant=True, include_head=state.lm_head)
         with torch.enable_grad():
+            parameters = effective_parameters(state, fake_quant=True, include_head=state.lm_head)
             student_logits = _extract_logits(
                 torch.func.functional_call(
                     model,
@@ -163,7 +161,7 @@ def train_ost_transforms(
                 batch.get("attention_mask"),
                 top_k=top_k,
             )
-            loss.backward()
+            loss.backward(inputs=transform_parameters)
 
         optimizer.step(steps)
         optimizer.zero_grad()

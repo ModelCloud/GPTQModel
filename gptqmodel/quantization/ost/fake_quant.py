@@ -17,10 +17,10 @@ from __future__ import annotations
 
 import torch
 
+from ..quantizer import SCALE_STORAGE_FLOOR, FitLimits, _affine_scale, _finite_code_bounds, quantize
 
-# GPTQ stores group scales as FP16 and bounds them before encoding. Mirror the
-# same floor so an all-zero group cannot divide by zero during optimization.
-SCALE_FLOOR = 2.0**-24
+
+SCALE_FLOOR = SCALE_STORAGE_FLOOR
 
 
 def _grouped_weight(weight: torch.Tensor, group_size: int):
@@ -44,8 +44,9 @@ def fake_quantize_weight(
     """Return the GPTQ grid reconstruction of ``weight`` with an STE gradient.
 
     ``weight`` may be a plain tensor or a parameter that is part of the
-    optimization graph. The returned tensor is ``weight + (grid - weight)``
-    with the grid term detached, so the backward pass is the identity.
+    optimization graph. The grid is computed from detached weights, and
+    adding the zero-valued difference from those weights gives an identity
+    gradient without changing the rounded reconstruction.
     """
 
     if isinstance(bits, bool) or not isinstance(bits, int) or bits < 2:
@@ -61,22 +62,24 @@ def fake_quantize_weight(
     if weight.dim() != 2:
         raise ValueError(f"OSTQuant fake quantization expects a 2-D weight, got {tuple(weight.shape)}.")
 
-    groups, in_features, pad = _grouped_weight(weight, group_size)
+    detached = weight.detach()
+    groups, in_features, pad = _grouped_weight(detached.float(), group_size)
     maxq = (1 << bits) - 1
-    # GPTQ's symmetric grid is centered on the midpoint code, so the fitted
-    # range is [-amax, amax] with a full 2**bits - 1 step count. This holds for
-    # the per-row (`group_size == -1`) and grouped layouts alike.
+    # Fit in the GPTQ solver's working dtype and exclude codes whose
+    # reconstruction would overflow the source dtype when narrowed.
     amax = groups.abs().amax(dim=-1, keepdim=True)
-    scale = (2.0 * amax / maxq).clamp_min(SCALE_FLOOR)
-    zero = float(1 << (bits - 1))
-    codes = (torch.round(groups / scale) + zero).clamp(0, maxq) - zero
-    grid = codes * scale
+    amax = torch.where(amax == 0, 1.0, amax)
+    limits = FitLimits.for_dtype(weight.dtype)
+    scale = _affine_scale(-amax, amax, maxq).clamp_min(limits.scale_floor)
+    zero = torch.full_like(scale, 1 << (bits - 1))
+    code_lo, code_hi = _finite_code_bounds(scale, zero, maxq, False, limits.max_abs_value)
+    grid = quantize(groups, scale, zero, maxq, False, code_lo=code_lo, code_hi=code_hi)
     if pad:
         grid = grid.reshape(weight.shape[0], -1)[:, :in_features]
     else:
         grid = grid.reshape(weight.shape)
 
-    return weight + (grid - weight).detach()
+    return grid.to(weight.dtype) + (weight - detached)
 
 
 __all__ = ["SCALE_FLOOR", "fake_quantize_weight"]

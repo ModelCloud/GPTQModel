@@ -23,13 +23,9 @@ import torch
 import torch.nn as nn
 from torch.utils.checkpoint import checkpoint
 
-from ...utils.logger import setup_logger
 from ..rotation.hadamard_utils import hadamard_supported, matmul_hadU
 from ..rotation.rotation import resolve_head_dim
 from .fake_quant import fake_quantize_weight
-
-
-log = setup_logger()
 
 
 def _expand_kv_vector(vector: torch.Tensor, kv_heads: int, groups: int, head_dim: int) -> torch.Tensor:
@@ -298,8 +294,8 @@ def build_ost_state(
 
     config = getattr(model, "config", None)
     head_dim = resolve_head_dim(config)
-    if head_dim is None or head_dim <= 0:
-        raise ValueError("OSTQuant: cannot resolve the attention head width.")
+    if head_dim is None or head_dim <= 0 or head_dim % 2:
+        raise ValueError("OSTQuant: expected a positive even rotary head width.")
     num_heads = int(getattr(config, "num_attention_heads", 0) or 0)
     num_kv_heads = int(getattr(config, "num_key_value_heads", num_heads) or num_heads)
     if num_heads <= 0 or num_kv_heads <= 0 or num_heads % num_kv_heads != 0:
@@ -497,7 +493,7 @@ class _LayerBuilder:
             r_ov=torch.nn.Parameter(r_ov, requires_grad=True),
             s_norm_qkv=torch.nn.Parameter(ones(self.hidden_size), requires_grad=True),
             s_norm_upgate=torch.nn.Parameter(ones(self.hidden_size), requires_grad=True),
-            s_qk=torch.nn.Parameter(ones(self.num_kv_heads * self.head_dim), requires_grad=True),
+            s_qk=torch.nn.Parameter(ones(self.num_kv_heads * (self.head_dim // 2)), requires_grad=True),
             s_ov=torch.nn.Parameter(ones(self.num_kv_heads * self.head_dim), requires_grad=True),
             s_up_down=torch.nn.Parameter(ones(intermediate_size), requires_grad=True),
         )
@@ -535,6 +531,13 @@ class _LayerBuilder:
         )
 
 
+def _expand_rotary_pair_scales(layer: OstLayer, scale: torch.Tensor) -> torch.Tensor:
+    """Share one scale across the two channels mixed by Llama/Qwen2 RoPE."""
+
+    half = scale.reshape(layer.num_kv_heads, layer.head_dim // 2)
+    return torch.cat((half, half), dim=-1).reshape(-1)
+
+
 def _layer_weight_tensors(
     layer: OstLayer,
     r_res: torch.Tensor,
@@ -565,7 +568,7 @@ def _layer_weight_tensors(
     w_post = layer.w_post.to(dtype)
     s_norm_qkv = s_norm_qkv.to(dtype)
     s_norm_upgate = s_norm_upgate.to(dtype)
-    s_qk = s_qk.to(dtype)
+    s_qk = _expand_rotary_pair_scales(layer, s_qk.to(dtype))
     s_ov = s_ov.to(dtype)
     s_up_down = s_up_down.to(dtype)
     r_ov = r_ov.to(dtype)
@@ -624,7 +627,7 @@ def _layer_bias_tensors(
 
     dtype = _work_dtype(layer.q_proj.weight.dtype)
     r = r_res.to(dtype)
-    s_qk = layer.s_qk.to(dtype)
+    s_qk = _expand_rotary_pair_scales(layer, layer.s_qk.to(dtype))
     s_ov = layer.s_ov.to(dtype)
     s_up_down = layer.s_up_down.to(dtype)
     r_ov = layer.r_ov.to(dtype)
@@ -868,7 +871,9 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
     if tied_parameter:
         # Folding the final norm into the head requires an independent head
         # weight; a tied head would otherwise corrupt the embedding.
-        head.weight = torch.nn.Parameter(original_head_weight.detach().clone())
+        head.weight = torch.nn.Parameter(
+            original_head_weight.detach().clone(), requires_grad=original_head_weight.requires_grad,
+        )
         model.config.tie_word_embeddings = False
 
     storage_dtype = state.dtype

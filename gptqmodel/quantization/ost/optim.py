@@ -3,10 +3,10 @@
 """Riemannian Adam for the OSTQuant orthogonal parameters.
 
 The orthogonal transforms live on the Stiefel manifold. Each step projects the
-Euclidean gradient onto the tangent space, applies the Adam moment update in
-that tangent space, and retracts the result with a QR factorization. The
-diagonal scaling parameters use ordinary Adam. Both groups share a cosine
-learning-rate decay.
+Euclidean gradient onto the tangent space and adapts the step size using
+the gradient's manifold norm. After the QR retraction, the first moment is
+projected onto the new tangent space. The diagonal scaling parameters use
+ordinary Adam. Both groups share a cosine learning-rate decay.
 """
 
 from __future__ import annotations
@@ -73,12 +73,9 @@ class OstOptimizer:
         betas: Tuple[float, float] = (0.9, 0.999),
         eps: float = 1e-8,
         scaling_min: float = 1e-3,
-        stabilize: float = 10.0,
     ) -> None:
         if not (0.0 <= betas[0] < 1.0) or not (0.0 <= betas[1] < 1.0):
             raise ValueError(f"OSTQuant: invalid Adam betas {betas!r}.")
-        if stabilize <= 0.0:
-            raise ValueError(f"OSTQuant: `stabilize` must be positive, got {stabilize!r}.")
         self._orthogonal = list(orthogonal)
         self._scaling = list(scaling)
         self._rotation_lr = float(rotation_learning_rate)
@@ -86,12 +83,12 @@ class OstOptimizer:
         self._beta1, self._beta2 = float(betas[0]), float(betas[1])
         self._eps = float(eps)
         self._scaling_min = float(scaling_min)
-        # The reference implementation runs geoopt's RiemannianAdam with
-        # `stabilize=10`, which divides the configured learning rate by ten.
-        self._stabilize = float(stabilize)
         self._step = 0
         self._orthogonal_m = [torch.zeros_like(param, dtype=torch.float32) for _, param in self._orthogonal]
-        self._orthogonal_v = [torch.zeros_like(param, dtype=torch.float32) for _, param in self._orthogonal]
+        self._orthogonal_v = [
+            param.new_zeros((*param.shape[:-2], 1, 1), dtype=torch.float32)
+            for _, param in self._orthogonal
+        ]
         self._scaling_m = [torch.zeros_like(param, dtype=torch.float32) for _, param in self._scaling]
         self._scaling_v = [torch.zeros_like(param, dtype=torch.float32) for _, param in self._scaling]
 
@@ -112,14 +109,8 @@ class OstOptimizer:
         self._step += 1
         bias1 = 1.0 - self._beta1**self._step
         bias2 = 1.0 - self._beta2**self._step
-        rotation_lr = (
-            cosine_learning_rate(self._rotation_lr, self._step - 1, total_steps)
-            / self._stabilize
-        )
-        scaling_lr = (
-            cosine_learning_rate(self._scaling_lr, self._step - 1, total_steps)
-            / self._stabilize
-        )
+        rotation_lr = cosine_learning_rate(self._rotation_lr, self._step - 1, total_steps)
+        scaling_lr = cosine_learning_rate(self._scaling_lr, self._step - 1, total_steps)
 
         for index, (_, param) in enumerate(self._orthogonal):
             gradient = param.grad
@@ -130,10 +121,12 @@ class OstOptimizer:
             moment = self._orthogonal_m[index]
             variance = self._orthogonal_v[index]
             moment.mul_(self._beta1).add_(tangent, alpha=1.0 - self._beta1)
-            variance.mul_(self._beta2).addcmul_(tangent, tangent, value=1.0 - self._beta2)
+            norm_sq = tangent.square().sum(dim=(-2, -1), keepdim=True)
+            variance.mul_(self._beta2).add_(norm_sq, alpha=1.0 - self._beta2)
             update = (moment / bias1) / ((variance / bias2).sqrt_().add_(self._eps))
             retracted = retract_qr(param.to(torch.float32), -rotation_lr * update)
             param.copy_(retracted.to(param.dtype))
+            moment.copy_(project_stiefel(moment, retracted))
 
         for index, (_, param) in enumerate(self._scaling):
             gradient = param.grad

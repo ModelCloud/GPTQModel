@@ -76,6 +76,26 @@ def test_ost_optimizer_updates_orthogonal_and_scaling_parameters():
     assert rotation.grad is None and scaling.grad is None
 
 
+def test_rotation_adam_uses_a_manifold_norm_per_head():
+    rotation = torch.nn.Parameter(torch.eye(2).repeat(2, 1, 1))
+    rotation.grad = torch.tensor([[[0.0, -1.0], [1.0, 0.0]], [[0.0, 3.0], [-3.0, 0.0]]])
+    learning_rate = 0.2
+    optimizer = OstOptimizer(
+        [("rotation", rotation)], [], rotation_learning_rate=learning_rate, scaling_learning_rate=0.1,
+    )
+
+    optimizer.step(1)
+
+    # Each head starts at identity with a tangent gradient. Adam's corrected
+    # first update has unit Frobenius norm, and QR normalizes the two columns.
+    step = learning_rate / 2**0.5
+    expected = torch.tensor([
+        [[1.0, step], [-step, 1.0]],
+        [[1.0, -step], [step, 1.0]],
+    ]) / (1 + step**2)**0.5
+    torch.testing.assert_close(rotation, expected, rtol=1e-6, atol=1e-6)
+
+
 def test_ost_optimizer_clamps_scaling_away_from_zero():
     scaling = torch.nn.Parameter(torch.ones(4))
     optimizer = OstOptimizer(

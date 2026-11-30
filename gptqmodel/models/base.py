@@ -3519,8 +3519,9 @@ class BaseQModel(nn.Module):
         # the GPTQ loop. The fusion mutates the model in place, so validate
         # every input and prepare the calibration batches first, exactly like
         # rotation above.
-        if self.quantize_config.method == METHOD.OSTQUANT:
-            from ..quantization.ost import apply_ostquant, ostquant_ready
+        is_ostquant = self.quantize_config.method == METHOD.OSTQUANT
+        if is_ostquant:
+            from ..quantization.ost import ostquant_ready
 
             if embed_quant_config is not None:
                 raise NotImplementedError(
@@ -3545,7 +3546,6 @@ class BaseQModel(nn.Module):
                 batch_size=batch_size,
                 field="dataset",
             )
-            self.ostquant_stats = apply_ostquant(self, prepared_calibration_dataset)
 
         # Warn before the (possibly long) quantization run: inference engines
         # (vLLM, SGLang) fuse these modules and resolve `dynamic` from the fused
@@ -3562,7 +3562,8 @@ class BaseQModel(nn.Module):
         # 332/795 differing tensors across processes. Paro accumulates no
         # Hessian, but hipBLASLt selects its rotation-optimization GEMM kernels
         # per process, so seeded runs diverged (issue #4460); rocBLAS is the
-        # documented speed-for-reproducibility trade-off. AWQ and RTN keep
+        # documented speed-for-reproducibility trade-off. OSTQuant shares the
+        # pin across transform training and GPTQ calibration. AWQ and RTN keep
         # hipBLASLt, which is 8-14x faster for their fp16/bf16 GEMMs on
         # gfx1201. Every run pins its backend for the whole run; a concurrent
         # run that needs the other one waits rather than flipping it mid-run
@@ -3572,6 +3573,10 @@ class BaseQModel(nn.Module):
             or (run_plan.method == METHOD.CPTC and self.quantize_config.requires_calibration_dataset())
         )
         with blas_context:
+            if is_ostquant:
+                from ..quantization.ost import apply_ostquant
+
+                self.ostquant_stats = apply_ostquant(self, prepared_calibration_dataset)
             if run_plan.weight_only:
                 if calibration.exclude_attention_sinks and not self.quantize_config.requires_calibration_dataset():
                     log.warn(

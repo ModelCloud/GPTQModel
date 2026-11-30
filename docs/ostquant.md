@@ -50,9 +50,12 @@ model.
 | `R_ov` | `[kv_heads, head_dim, head_dim]` | per-KV-head value/output rotation |
 | `S_norm_qkv` | `[hidden]` | input-norm / QKV channel scaling |
 | `S_norm_upgate` | `[hidden]` | post-attention norm / MLP channel scaling |
-| `S_qk` | `[kv_heads * head_dim]` | per-Q/K channel scaling |
+| `S_qk` | `[kv_heads * (head_dim / 2)]` | one scale per Q/K rotary pair |
 | `S_ov` | `[kv_heads * head_dim]` | per-V/O channel scaling |
 | `S_up_down` | `[intermediate]` | up/down channel scaling |
+
+GPT-QModel repeats each `S_qk` scale across the two channels mixed by RoPE,
+which lets the reciprocal query and key scales cancel across token positions.
 
 For one decoder layer, with the input and post-attention norm gains folded into
 the projections:
@@ -124,10 +127,10 @@ classes:
 
 The default schedule is 150 steps with a cosine learning-rate decay. The
 orthogonal parameters use Riemannian Adam: the gradient is projected onto the
-Stiefel tangent space, the Adam moments are updated there, and the result is
-retracted with a sign-canonicalized QR factorization. The diagonal scalings use
-ordinary Adam. A `stabilize` divisor of 10 matches the reference optimizer's
-effective learning rate.
+Stiefel tangent space. Each matrix has one second moment based on its tangent
+gradient norm. The step uses a sign-canonicalized QR retraction, and the first
+moment is projected onto the new tangent space. The diagonal scalings use
+ordinary Adam.
 
 The FP32 transform chain is recomputed during backward with activation
 checkpointing, so training holds the final storage-dtype weights and one
@@ -164,6 +167,8 @@ flowchart TD
 
 ### After: OSTQuant before GPTQ
 
+Transform training and GPTQ calibration share the deterministic BLAS scope.
+
 ```mermaid
 flowchart TD
     A[Load materialized model] --> B[Validate method, model type, single device, materialized weights]
@@ -192,26 +197,30 @@ flowchart TD
 
 ## Usage
 
+Pass the model source, representative calibration rows, the output directory,
+and the target device. For example, the source can be
+`Qwen/Qwen2.5-0.5B-Instruct`.
+
 ```python
 import torch
 
-from gptqmodel import BACKEND, GPTQModel, CalibrationConfig
-from gptqmodel.quantization import OstQuantConfig
+from gptqmodel import CalibrationConfig, GPTQModel, OstQuantConfig
 
-qcfg = OstQuantConfig(
-    bits=4,
-    group_size=-1,  # per-channel, the paper's W4A16 setting
-    desc_act=False,
-    sym=True,
-    device="cuda:0",
-    ost_steps=150,
-    ost_kl_top=1000,
-    ost_seed=42,
-)
 
-model = GPTQModel.load("Qwen/Qwen2.5-0.5B-Instruct", quantize_config=qcfg, dtype=torch.bfloat16)
-model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1))
-model.save("Qwen2.5-0.5B-OSTQuant-W4A16")
+def quantize_ostquant(source, calibration, output_dir, *, device):
+    qcfg = OstQuantConfig(
+        bits=4,
+        group_size=-1,
+        desc_act=False,
+        sym=True,
+        device=device,
+        ost_steps=150,
+        ost_kl_top=1000,
+        ost_seed=42,
+    )
+    model = GPTQModel.load(source, quantize_config=qcfg, dtype=torch.bfloat16)
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1))
+    model.save(output_dir)
 ```
 
 The stage reuses the calibration batches that the GPTQ processor would have
@@ -221,6 +230,8 @@ scale already absorbs much of the outlier structure the transforms target, so
 the per-channel setting is where the measured gain is largest.
 
 ## Measured results
+
+The measurements below use the initial OSTQuant implementation at `f9d34ed9f`.
 
 WikiText-2 test perplexity, 32 × 2048 tokens, 4-bit symmetric weights,
 `desc_act=False`. Calibration is 64 × 2048-token rows from the WikiText-2

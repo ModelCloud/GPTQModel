@@ -1,16 +1,20 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""End-to-end OSTQuant quantize/save check on a tiny Llama model."""
+"""End-to-end OSTQuant quantize and save checks on tiny Llama and Qwen2 models."""
 
 import json
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import pytest
 import torch
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel.models import base as model_base
+from gptqmodel.quantization import ost
 from gptqmodel.quantization.config import METHOD, OstQuantConfig
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 _CALIBRATION_TEXTS = [
@@ -20,27 +24,17 @@ _CALIBRATION_TEXTS = [
 ] * 2
 
 
-def _build_tiny_llama_fixture(model_dir: Path):
-    from tokenizers import Tokenizer
-    from tokenizers.models import WordLevel
-    from tokenizers.pre_tokenizers import Whitespace
-    from tokenizers.trainers import WordLevelTrainer
-    from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+def _build_tiny_fixture(model_dir: Path, model_type: str):
+    from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM
 
-    tokenizer = Tokenizer(WordLevel(unk_token="[UNK]"))
-    tokenizer.pre_tokenizer = Whitespace()
-    trainer = WordLevelTrainer(special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"])
-    tokenizer.train_from_iterator(_CALIBRATION_TEXTS, trainer=trainer)
-    fast_tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=tokenizer,
-        bos_token="[BOS]",
-        eos_token="[EOS]",
-        unk_token="[UNK]",
-        pad_token="[PAD]",
-    )
-    fast_tokenizer.save_pretrained(model_dir)
+    write_tiny_tokenizer(model_dir, texts=_CALIBRATION_TEXTS)
+    tokenizer = PreTrainedTokenizerFast.from_pretrained(model_dir)
 
-    config = LlamaConfig(
+    config_class, model_class = {
+        "llama": (LlamaConfig, LlamaForCausalLM),
+        "qwen2": (Qwen2Config, Qwen2ForCausalLM),
+    }[model_type]
+    config = config_class(
         num_hidden_layers=1,
         hidden_size=64,
         intermediate_size=96,
@@ -48,22 +42,35 @@ def _build_tiny_llama_fixture(model_dir: Path):
         num_key_value_heads=4,
         vocab_size=128,
         max_position_embeddings=128,
-        pad_token_id=0,
-        bos_token_id=2,
-        eos_token_id=3,
+        pad_token_id=tokenizer.pad_token_id,
+        bos_token_id=tokenizer.bos_token_id,
+        eos_token_id=tokenizer.eos_token_id,
+        tie_word_embeddings=model_type == "qwen2",
     )
     torch.manual_seed(0)
-    LlamaForCausalLM(config).save_pretrained(model_dir)
-    return fast_tokenizer
+    model = model_class(config)
+    with torch.no_grad():
+        model.model.norm.weight.copy_(torch.linspace(0.5, 1.5, config.hidden_size))
+    model.save_pretrained(model_dir)
+    return tokenizer
 
 
 @pytest.mark.slow
-def test_ostquant_quantize_save_and_metadata(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("model_type", "grad_context"),
+    [
+        pytest.param("llama", nullcontext, id="grad"),
+        pytest.param("llama", torch.no_grad, id="no_grad"),
+        pytest.param("llama", torch.inference_mode, id="inference_mode"),
+        pytest.param("qwen2", nullcontext, id="tied_qwen2"),
+    ],
+)
+def test_ostquant_quantize_save_and_metadata(tmp_path: Path, monkeypatch, model_type, grad_context):
     model_dir = tmp_path / "native"
     quantized_dir = tmp_path / "quantized"
     model_dir.mkdir()
 
-    tokenizer = _build_tiny_llama_fixture(model_dir)
+    tokenizer = _build_tiny_fixture(model_dir, model_type)
     calibration = []
     for text in _CALIBRATION_TEXTS:
         encoded = tokenizer(text, return_tensors="pt")
@@ -81,10 +88,35 @@ def test_ostquant_quantize_save_and_metadata(tmp_path: Path):
         ost_seed=5,
     )
     model = GPTQModel.load(str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH)
-    model.quantize(
-        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
-        backend=BACKEND.TORCH,
-    )
+    if model_type == "qwen2":
+        assert model.model.get_input_embeddings().weight is model.model.get_output_embeddings().weight
+
+    # Observe policy placement while leaving the actual training and GPTQ run in place.
+    deterministic_blas = False
+    original_blas_context = model_base.quant_blas_backend
+    original_apply = ost.apply_ostquant
+
+    @contextmanager
+    def observe_blas_context(*, deterministic):
+        nonlocal deterministic_blas
+        with original_blas_context(deterministic=deterministic):
+            deterministic_blas = deterministic
+            try:
+                yield
+            finally:
+                deterministic_blas = False
+
+    def check_ost_blas_context(owner, batches):
+        assert deterministic_blas, "OSTQuant training ran outside the deterministic BLAS scope"
+        return original_apply(owner, batches)
+
+    monkeypatch.setattr(model_base, "quant_blas_backend", observe_blas_context)
+    monkeypatch.setattr(ost, "apply_ostquant", check_ost_blas_context)
+    with grad_context():
+        model.quantize(
+            CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
+            backend=BACKEND.TORCH,
+        )
 
     assert model.quantized is True
     assert model.quantize_config.method == METHOD.OSTQUANT
@@ -111,6 +143,11 @@ def test_ostquant_quantize_save_and_metadata(tmp_path: Path):
     # The exported checkpoint publishes the GPTQ packing contract but keeps the
     # OSTQuant method and schedule for provenance, and it must load and run.
     reloaded = GPTQModel.load(str(quantized_dir), device="cpu", backend=BACKEND.TORCH)
+    if model_type == "qwen2":
+        assert reloaded.model.config.tie_word_embeddings is False
+        reloaded_head = reloaded.model.get_output_embeddings().weight
+        assert reloaded_head is not reloaded.model.get_input_embeddings().weight
+        torch.testing.assert_close(reloaded_head, model.model.get_output_embeddings().weight, rtol=0, atol=0)
     assert reloaded.quantize_config.method == METHOD.OSTQUANT
     assert reloaded.quantize_config.ost_steps == 1
     assert reloaded.quantize_config.ost_seed == 5

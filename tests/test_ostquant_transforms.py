@@ -7,7 +7,8 @@
 import pytest
 import torch
 
-from gptqmodel.quantization.config import GPTQConfig
+from gptqmodel.quantization.config import GPTQConfig, OstQuantConfig
+from gptqmodel.quantization.ost import apply as ost_apply
 from gptqmodel.quantization.ost import state as ost_state
 from gptqmodel.quantization.ost.fake_quant import fake_quantize_weight
 from gptqmodel.quantization.ost.state import (
@@ -16,7 +17,7 @@ from gptqmodel.quantization.ost.state import (
     fuse_state,
     layer_effective_weights,
 )
-from gptqmodel.quantization.quantizer import Quantizer
+from gptqmodel.quantization.quantizer import FitLimits, Quantizer
 
 
 class _Owner:
@@ -123,9 +124,16 @@ def test_effective_weights_reproduce_the_original_forward(factory):
 
 
 @pytest.mark.parametrize("factory", [_llama_model, _qwen2_model])
-def test_fusion_is_neutral_and_rollback_restores_the_model(factory):
+@pytest.mark.parametrize("learned_qk", [False, True], ids=["initial_qk", "learned_qk"])
+def test_fusion_is_neutral_and_rollback_restores_the_model(factory, learned_qk):
     model = factory()
     state = _state(model)
+    if learned_qk:
+        with torch.no_grad():
+            for layer in state.layers:
+                layer.q_proj.weight.mul_(20)
+                layer.k_proj.weight.mul_(20)
+                layer.s_qk.copy_(torch.linspace(0.5, 2.0, layer.s_qk.numel()))
     tokens = torch.tensor([[1, 2, 3, 4]])
     mask = torch.ones_like(tokens)
     tied = model.config.tie_word_embeddings
@@ -146,6 +154,39 @@ def test_fusion_is_neutral_and_rollback_restores_the_model(factory):
     if tied:
         assert model.lm_head.weight is model.model.embed_tokens.weight
         assert model.config.tie_word_embeddings is True
+
+
+def test_neutrality_check_rolls_back_large_fp16_logits(monkeypatch):
+    model = _llama_model().half()
+    owner = _Owner(model)
+    owner.quantize_config = OstQuantConfig(group_size=-1, ost_steps=0, ost_womi=False)
+    batch = {"input_ids": torch.arange(1, 17).unsqueeze(0), "use_cache": False}
+    with torch.no_grad():
+        model.lm_head.weight.mul_(50_000)
+        reference = model(**batch).logits
+    assert torch.isfinite(reference).all()
+    assert torch.isinf(reference.norm())
+    before = {name: p.detach().clone() for name, p in model.named_parameters()}
+
+    original_fuse = ost_apply.fuse_state
+
+    def perturb_fused_head(state, model):
+        rollback = original_fuse(state, model)
+        with torch.no_grad():
+            model.lm_head.weight.mul_(1.25)
+            fused = model(**batch).logits
+        assert torch.isfinite(fused).all()
+        relative = (fused.double() - reference.double()).norm() / reference.double().norm()
+        assert relative > 0.2
+        return rollback
+
+    monkeypatch.setattr(ost_apply, "fuse_state", perturb_fused_head)
+    with pytest.raises(RuntimeError, match="changed the unquantized logits"):
+        ost_apply.apply_ostquant(owner, [batch])
+    for name, parameter in model.named_parameters():
+        torch.testing.assert_close(parameter, before[name], rtol=0, atol=0)
+    with torch.no_grad():
+        torch.testing.assert_close(model(**batch).logits, reference, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("factory", [_llama_model, _qwen2_model])
@@ -176,6 +217,31 @@ def test_fusion_rolls_back_when_a_write_raises(factory, monkeypatch):
     assert torch.equal(restored, expected)
     if model.config.tie_word_embeddings:
         assert model.lm_head.weight is model.model.embed_tokens.weight
+
+
+def test_failed_ostquant_preserves_teacher_state(monkeypatch):
+    model = _qwen2_model().train()
+    model.model.layers[0].eval()
+    model.model.norm.weight.requires_grad_(False)
+    owner = _Owner(model)
+    owner.quantize_config = OstQuantConfig(group_size=-1, ost_steps=1, ost_kl_top=8)
+    tied_weight = model.model.embed_tokens.weight
+    grad_flags = {name: p.requires_grad for name, p in model.named_parameters()}
+    training_modes = {name: module.training for name, module in model.named_modules()}
+
+    def fail_after_training(state, model):
+        assert any((layer.s_norm_qkv != 1).any() for layer in state.layers)
+        raise RuntimeError("injected post-training failure")
+
+    monkeypatch.setattr(ost_apply, "fuse_state", fail_after_training)
+    batch = {"input_ids": torch.arange(1, 9).unsqueeze(0)}
+    with pytest.raises(RuntimeError, match="injected post-training failure"):
+        ost_apply.apply_ostquant(owner, [batch])
+    assert {name: p.requires_grad for name, p in model.named_parameters()} == grad_flags
+    assert {name: module.training for name, module in model.named_modules()} == training_modes
+    assert all(p.grad is None for p in model.parameters())
+    assert model.model.embed_tokens.weight is model.lm_head.weight is tied_weight
+    assert model.config.tie_word_embeddings is True
 
 
 def test_fused_norms_are_the_inverse_scalings():
@@ -232,6 +298,39 @@ def test_fake_quant_matches_the_gptq_grid():
     expected = quantizer.quantize(weight)
     actual = fake_quantize_weight(weight, bits=4, group_size=-1, sym=True)
     assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("group_size", [-1, 16])
+def test_fake_quant_matches_the_gptq_grid_at_dtype_boundaries(dtype, group_size):
+    half = torch.tensor(0.5, dtype=dtype)
+    below = torch.nextafter(half, torch.zeros_like(half)).item()
+    above = torch.nextafter(half, torch.ones_like(half)).item()
+    maximum = torch.finfo(dtype).max
+    weight = torch.tensor([
+        [7.5, -7.5, below, 0.5, above, -below, -0.5, -above] + [0.0] * 8 + [1.5, -1.5, 0.0],
+        [maximum, -maximum, maximum / 2] + [0.0] * 16,
+        [0.0] * 19,
+    ], dtype=dtype)
+    qcfg = GPTQConfig(bits=4, group_size=group_size, sym=True, mse=0)
+    quantizer = Quantizer(qcfg)
+    quantizer.configure(perchannel=True)
+    width = weight.size(1) if group_size == -1 else group_size
+    expected_groups = []
+    for chunk in weight.split(width, dim=1):
+        work = chunk.float()
+        quantizer.fit_weight(work, FitLimits.for_dtype(dtype))
+        expected_groups.append(quantizer.quantize(work).to(dtype))
+    expected = torch.cat(expected_groups, dim=1)
+
+    # With a unit grid, rounding to even maps exactly 0.5 to 0 and the
+    # next representable input to 1. The positive endpoint clips at 7.
+    torch.testing.assert_close(
+        expected[0, :8], weight.new_tensor([7, -8, 0, 0, 1, 0, 0, -1]), rtol=0, atol=0,
+    )
+    assert torch.isfinite(expected).all()
+    actual = fake_quantize_weight(weight, bits=4, group_size=group_size, sym=True)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 def test_fake_quant_uses_a_straight_through_gradient():

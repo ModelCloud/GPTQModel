@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Dict, Sequence
 
 import torch
@@ -65,9 +66,22 @@ def _extract_logits(outputs) -> torch.Tensor:
 
 
 def _relative_error(actual: torch.Tensor, expected: torch.Tensor) -> float:
-    difference = (actual - expected).norm()
-    denominator = expected.norm().clamp_min(1e-12)
-    return float((difference / denominator).item())
+    dtype = torch.promote_types(expected.dtype, torch.float32)
+    squared_error = expected.new_zeros((), dtype=dtype)
+    squared_reference = expected.new_zeros((), dtype=dtype)
+    # Widen in chunks so a large vocabulary does not require full FP32 logits.
+    elements_per_chunk = 1 << 20
+    for actual_chunk, reference_chunk in zip(
+        actual.flatten().split(elements_per_chunk),
+        expected.flatten().split(elements_per_chunk),
+        strict=True,
+    ):
+        reference_chunk = reference_chunk.to(dtype)
+        difference = actual_chunk - reference_chunk
+        squared_error.add_(torch.dot(difference, difference))
+        squared_reference.add_(torch.dot(reference_chunk, reference_chunk))
+    error, reference = torch.stack((squared_error, squared_reference)).sqrt().tolist()
+    return error / max(reference, 1e-12) if math.isfinite(reference) else math.inf
 
 
 def _verification_batch(batches: Sequence[Dict[str, torch.Tensor]], device: torch.device):
@@ -82,6 +96,7 @@ def _verification_batch(batches: Sequence[Dict[str, torch.Tensor]], device: torc
     raise ValueError("OSTQuant: no calibration batch with `input_ids` is available.")
 
 
+@torch.inference_mode(False)
 def apply_ostquant(
     owner,
     batches: Sequence[Dict[str, torch.Tensor]],
@@ -96,6 +111,7 @@ def apply_ostquant(
     target = owner._pre_quantize_device()
     current = _model_device(model)
     original_device = current
+    training_modes = [(module, module.training) for module in model.modules()]
     if target.type == "cpu" and current.type != "cpu":
         # `_pre_quantize_device` falls back to CPU when the config does not
         # name a device. Keep an already-placed accelerator model there instead
@@ -106,6 +122,7 @@ def apply_ostquant(
             logger.info("OSTQuant: moving the materialized model from %s to %s.", current, target)
             model.to(target)
             current = target
+        model.eval()
         dtype = next(model.parameters()).dtype
 
         state = build_ost_state(
@@ -130,7 +147,9 @@ def apply_ostquant(
         )
         original_head_weight = head.weight
         if tied:
-            head.weight = torch.nn.Parameter(original_head_weight.detach().clone())
+            head.weight = torch.nn.Parameter(
+                original_head_weight.detach().clone(), requires_grad=original_head_weight.requires_grad,
+            )
             model.config.tie_word_embeddings = False
 
         rollback = None
@@ -149,10 +168,7 @@ def apply_ostquant(
 
             verification = _verification_batch(batches, current)
             with torch.no_grad():
-                teacher_logits = _extract_logits(model(**verification))
-                # The model is still in its original frame here: training only
-                # updated the detached transform parameters.
-                pre_fusion_logits = teacher_logits.clone()
+                pre_fusion_logits = _extract_logits(model(**verification))
 
             rollback = fuse_state(state, model)
             with torch.no_grad():
@@ -160,11 +176,11 @@ def apply_ostquant(
             if not bool(torch.isfinite(fused_logits).all()):
                 raise RuntimeError("OSTQuant: the fused model produced non-finite logits.")
             relative = _relative_error(fused_logits, pre_fusion_logits)
-            if relative > float(config.ost_neutrality_tol):
+            if not math.isfinite(relative) or relative > float(config.ost_neutrality_tol):
                 raise RuntimeError(
                     "OSTQuant: the fused transformations changed the unquantized "
-                    f"logits by {relative:.3e}, above the configured tolerance "
-                    f"{config.ost_neutrality_tol:.3e}. No weights were changed."
+                    f"logits (relative error {relative:.3e}, tolerance "
+                    f"{config.ost_neutrality_tol:.3e}). No weights were changed."
                 )
         except BaseException:
             if rollback is not None:
@@ -183,6 +199,8 @@ def apply_ostquant(
         )
         return stats
     finally:
+        for module, was_training in training_modes:
+            module.training = was_training
         if current != original_device:
             # The quantize loop expects to stage one layer at a time from the
             # model's original placement; leaving the whole fused model on the

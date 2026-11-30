@@ -172,7 +172,7 @@ def _floor_scale_for_storage(
 def _affine_scale(
     xmin: torch.Tensor,
     xmax: torch.Tensor,
-    maxq: torch.Tensor,
+    maxq: int | torch.Tensor,
 ) -> torch.Tensor:
     """Fit the affine grid step without overflowing the endpoint subtraction.
 
