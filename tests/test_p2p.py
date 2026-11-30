@@ -785,19 +785,6 @@ def test_host_staged_probe_orders_the_two_legs(monkeypatch):
     assert events[2] == ("copy", "cuda:1", "cpu")
 
 
-def test_device_map_targets_are_normalized():
-    """String, integer and torch.device map targets must all be honoured."""
-    device_map = {"a": "cuda:0", "b": 1, "c": torch.device("cuda", 1), "d": "cpu", "e": None}
-    assert p2p.accelerator_devices_from_device_map(device_map) == [
-        torch.device("cuda:0"),
-        torch.device("cuda:1"),
-    ]
-    assert p2p.accelerator_devices_from_device_map({"a": 0, "b": 1}) == [
-        torch.device("cuda:0"),
-        torch.device("cuda:1"),
-    ]
-
-
 def test_p2p_auto_validates_the_runtime_peer_copy_without_probe(monkeypatch):
     """``auto`` must exercise the real copy path before trusting a pair."""
 

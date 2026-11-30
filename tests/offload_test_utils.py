@@ -221,7 +221,7 @@ def offload_to_safetensors_reference(
         try:
             os.unlink(temporary)
         except FileNotFoundError:
-            pass
+            pass  # already renamed into place, or never created
 
     module.to_empty(device=torch.device("meta"), recurse=True)
     return index
