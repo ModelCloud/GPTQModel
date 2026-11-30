@@ -450,6 +450,77 @@ def test_factory_payload_coercion_follows_per_class_contract(class_name, monkeyp
     assert normalize(target_cls, {"format": "not-a-format"})["format"] == "not-a-format"
 
 
+_GPTQ_FORMATS = (FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P, FORMAT.MARLIN, FORMAT.BITBLAS)
+
+# Per-class answers, written out from the former one-line method overrides:
+# (allowed method, export formats, `desc_act=None` default, weight-only
+# lifecycle, load-only).
+_DECLARED_CONTRACT = {
+    "GPTQConfig": (METHOD.GPTQ, _GPTQ_FORMATS, False, False, False),
+    "ADMMQConfig": (METHOD.ADMMQ, _GPTQ_FORMATS, False, False, False),
+    "AWQConfig": (
+        METHOD.AWQ,
+        (FORMAT.GEMM, FORMAT.GEMV, FORMAT.GEMV_FAST, FORMAT.MARLIN, FORMAT.BITBLAS, FORMAT.LLM_AWQ),
+        False, False, False,
+    ),
+    "ParoConfig": (METHOD.PARO, (FORMAT.PARO,), True, False, False),
+    "QQQConfig": (METHOD.QQQ, (FORMAT.QQQ,), False, False, False),
+    "VPTQConfig": (METHOD.VPTQ, (FORMAT.VPTQ,), False, False, False),
+    "MacaqConfig": (METHOD.MACAQ, (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4), False, False, False),
+    "FP8Config": (METHOD.FP8, (FORMAT.FP8,), False, True, True),
+    "CPTCConfig": (METHOD.CPTC, (FORMAT.CPTC,), False, True, False),
+    "NF12Config": (METHOD.NF12, (FORMAT.NF12,), False, True, False),
+    "TTBlockfloatConfig": (METHOD.TT_BLOCKFLOAT, (FORMAT.TT_BLOCKFLOAT,), False, True, False),
+    "BitsAndBytesConfig": (METHOD.BITSANDBYTES, (FORMAT.BITSANDBYTES,), False, True, False),
+    "EXL3Config": (METHOD.EXL3, (FORMAT.EXL3,), False, False, False),
+    "RTNConfig": (
+        METHOD.GPTQ,
+        (FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P, FORMAT.GEMM, FORMAT.GEMV, FORMAT.GEMV_FAST, FORMAT.LLM_AWQ),
+        False, True, False,
+    ),
+    "GGUFConfig": (METHOD.GGUF, (FORMAT.GGUF,), False, True, False),
+}
+
+
+def test_declared_contract_covers_every_concrete_class():
+    assert sorted(_DECLARED_CONTRACT) == sorted(cls.__name__ for cls in config_module._CONCRETE_QUANTIZE_CONFIG_CLASSES)
+
+
+@pytest.mark.parametrize("class_name", sorted(_DECLARED_CONTRACT))
+def test_declared_method_formats_and_lifecycle_match_per_class_contract(class_name):
+    method, formats, desc_act_default, weight_only, load_only = _DECLARED_CONTRACT[class_name]
+    cls = getattr(config_module, class_name)
+    cfg = cls()
+
+    assert cfg.allowed_quant_methods() == (method,)
+    assert cfg.supported_export_formats() == formats
+    assert cfg.default_desc_act() is desc_act_default
+    assert cfg.uses_weight_only_lifecycle() is weight_only
+    assert cfg.requires_calibration_dataset() is (not weight_only)
+    assert cfg.is_load_only() is load_only
+    if class_name != "GGUFConfig":  # GGUF `desc_act` is `init=False`
+        assert cls(desc_act=None).desc_act is desc_act_default
+
+
+def test_third_party_subclass_method_overrides_still_decide():
+    from dataclasses import dataclass
+
+    def subclass(parent, **methods):
+        return dataclass(type(f"User{parent.__name__}", (parent,), {"__module__": __name__, **methods}))
+
+    paro = config_module.ParoConfig
+    assert paro(desc_act=None).desc_act is True
+    assert subclass(paro, default_desc_act=lambda self: False)(desc_act=None).desc_act is False
+    with pytest.raises(ValueError, match=r"`method` must be one of \['awq'\]"):
+        subclass(GPTQConfig, allowed_quant_methods=lambda self: (METHOD.AWQ,))()
+    narrowed = subclass(AWQConfig, supported_export_formats=lambda self: (FORMAT.GEMM,))
+    assert narrowed(format=FORMAT.GEMV).format == FORMAT.GEMM
+    assert AWQConfig(format=FORMAT.GEMV).format == FORMAT.GEMV
+    calibrated_rtn = subclass(RTNConfig, uses_weight_only_lifecycle=lambda self: False)()
+    assert calibrated_rtn.requires_calibration_dataset() is True
+    assert subclass(GPTQConfig, is_load_only=lambda self: True)().is_load_only() is True
+
+
 def test_factory_payload_coercion_gguf_gptq_and_macaq_rotation(monkeypatch):
     warnings = []
     monkeypatch.setattr(config_module.log, "warn", lambda msg, *a, **k: warnings.append(msg))

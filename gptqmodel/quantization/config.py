@@ -6070,7 +6070,7 @@ def _serialize_export_quant_method(
 
 
 def _normalize_quantize_config_payload_for_target_cls(target_cls, payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Coerce a factory payload to `target_cls`'s declared `_FACTORY_*` method, formats and kwargs.
+    """Coerce a factory payload to `target_cls`'s declared `_METHOD` and `_FACTORY_*` formats and kwargs.
 
     Class checks here are inherited (attribute lookup, `issubclass`) so a
     third-party subclass of a concrete config loads like its parent.
@@ -6094,7 +6094,7 @@ def _normalize_quantize_config_payload_for_target_cls(target_cls, payload: Dict[
             log.info(f"QuantizeConfig: Auto fix `format` to `{accepted_formats[0]}`")
             normalized[FORMAT_FIELD_CODE] = accepted_formats[0]
 
-    expected_method = target_cls._FACTORY_METHOD
+    expected_method = METHOD.GPTQ if target_cls._METHOD is None else target_cls._METHOD
     method = normalized.get(METHOD_FIELD_CODE)
     normalized_method = None
     if method is not None:
@@ -7279,11 +7279,21 @@ def _normalize_meta(meta: Optional[Dict]) -> Dict:
 
 @dataclass
 class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
+    # Per-method declarations, read by `allowed_quant_methods()`,
+    # `supported_export_formats()`, `default_desc_act()`,
+    # `uses_weight_only_lifecycle()` and `is_load_only()`. `_METHOD` is the
+    # only `method` a concrete class accepts (`None`: any). `_EXPORT_FORMATS`
+    # `None` reads `QUANT_METHOD_FORMAT_MAPPING[method]`.
+    _METHOD: ClassVar[Optional[METHOD]] = None
+    _EXPORT_FORMATS: ClassVar[Optional[Tuple[FORMAT, ...]]] = None
+    _DEFAULT_DESC_ACT: ClassVar[bool] = True
+    _WEIGHT_ONLY_LIFECYCLE: ClassVar[bool] = False
+    _LOAD_ONLY: ClassVar[bool] = False
+
     # Factory coercion (`QuantizeConfig(...)`, `from_quant_config`): a foreign
-    # payload `method` becomes `_FACTORY_METHOD`; a parsed `format` outside a
-    # non-empty `_FACTORY_FORMATS` becomes its first entry; then the class's
-    # `_FACTORY_KWARGS_NORMALIZER` runs.
-    _FACTORY_METHOD: ClassVar[METHOD] = METHOD.GPTQ
+    # payload `method` becomes `_METHOD` (GPTQ when `None`); a parsed `format`
+    # outside a non-empty `_FACTORY_FORMATS` becomes its first entry; then the
+    # class's `_FACTORY_KWARGS_NORMALIZER` runs.
     _FACTORY_FORMATS: ClassVar[Tuple[FORMAT, ...]] = ()
     _FACTORY_KWARGS_NORMALIZER: ClassVar[Optional[Callable[[Dict[str, Any]], Dict[str, Any]]]] = None
 
@@ -7597,13 +7607,15 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                     )
 
     def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
-        return tuple(METHOD)
+        return tuple(METHOD) if self._METHOD is None else (self._METHOD,)
 
     def is_load_only(self) -> bool:
         """Whether this config may only load checkpoints, never quantize or export."""
-        return False
+        return self._LOAD_ONLY
 
     def supported_export_formats(self) -> Tuple[FORMAT, ...]:
+        if self._EXPORT_FORMATS is not None:
+            return self._EXPORT_FORMATS
         valid_formats = QUANT_METHOD_FORMAT_MAPPING.get(self.method, None)
         if valid_formats is None:
             raise ValueError(f"QuantizeConfig: Unsupported `method`: {self.method}")
@@ -7613,7 +7625,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         return _resolve_export_quant_method(resolve_quant_format(self.format, self.method), fallback_method=self.method)
 
     def default_desc_act(self) -> bool:
-        return True
+        return self._DEFAULT_DESC_ACT
 
     def _ensure_offload_temp_dir(self) -> None:
         if self.offload_to_disk and not self.offload_to_disk_path:
@@ -7684,7 +7696,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             )
 
         # TODO FIXME awq compat which didn't have checkpoint_format before merging to gptqmodel
-        if self.quant_method == METHOD.AWQ and self.format not in [FORMAT.MARLIN, FORMAT.GEMV, FORMAT.GEMV_FAST, FORMAT.GEMM, FORMAT.BITBLAS, FORMAT.LLM_AWQ]:
+        if self.quant_method == METHOD.AWQ and self.format not in AWQ_EXPORT_FORMATS:
             log.info(f"QuantizeConfig: Auto fix `format` to `{FORMAT.GEMM}`")
             self.format = FORMAT.GEMM
             format_family = self._resolve_checkpoint_format()
@@ -8464,7 +8476,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         return self.moe.routing_bypass()
 
     def uses_weight_only_lifecycle(self) -> bool:
-        return False
+        return self._WEIGHT_ONLY_LIFECYCLE
 
     def requires_calibration_dataset(self) -> bool:
         return not self.uses_weight_only_lifecycle()
@@ -8596,14 +8608,9 @@ class GPTQConfig(PreProcessorConfig):
     )
     hessian: Optional[HessianConfig] = field(default_factory=HessianConfig)
 
-    def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
-        return (METHOD.GPTQ,)
-
-    def supported_export_formats(self) -> Tuple[FORMAT, ...]:
-        return GPTQ_EXPORT_FORMATS
-
-    def default_desc_act(self) -> bool:
-        return False
+    _METHOD = METHOD.GPTQ
+    _EXPORT_FORMATS = GPTQ_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
 
     def __post_init__(self):
         desc_act_user_value = self.desc_act
@@ -8939,22 +8946,13 @@ class ADMMQConfig(GPTQConfig):
     pairswap_seed: int = field(default=0)
     pairswap_condition_threshold: float = field(default=5e4)
 
-    _FACTORY_METHOD = METHOD.ADMMQ
-
-    def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
-        return (METHOD.ADMMQ,)
-
-    def supported_export_formats(self) -> Tuple[FORMAT, ...]:
-        return GPTQ_EXPORT_FORMATS
+    _METHOD = METHOD.ADMMQ
 
     def export_quant_method(self) -> METHOD:
         # Every exported tensor uses the GPTQ packing contract, including
         # `FORMAT.MARLIN`, whose generic resolver would otherwise fall back to
         # this config's internal method.
         return METHOD.GPTQ
-
-    def default_desc_act(self) -> bool:
-        return False
 
     def __post_init__(self):
         if self.mse is None:
@@ -9071,18 +9069,11 @@ class AWQConfig(PreProcessorConfig):
         },
     )
 
-    _FACTORY_METHOD = METHOD.AWQ
-
-    def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
-        return (METHOD.AWQ,)
-
-    def supported_export_formats(self) -> Tuple[FORMAT, ...]:
-        return AWQ_EXPORT_FORMATS
-
-    def default_desc_act(self) -> bool:
-        # AWQ runtimes do not use GPTQ-style activation reordering unless the
-        # checkpoint explicitly asks for it.
-        return False
+    _METHOD = METHOD.AWQ
+    _EXPORT_FORMATS = AWQ_EXPORT_FORMATS
+    # AWQ runtimes do not use GPTQ-style activation reordering unless the
+    # checkpoint explicitly asks for it.
+    _DEFAULT_DESC_ACT = False
 
     def __post_init__(self):
         self.method = _normalize_quant_method(self.method)
@@ -9390,14 +9381,9 @@ class ParoConfig(PreProcessorConfig):
     opt_channel_scale_clamp_min: float = field(default=PARO_OPT_SCALE_CLAMP_MIN_DEFAULT)
     opt_channel_scale_clamp_max: float = field(default=PARO_OPT_SCALE_CLAMP_MAX_DEFAULT)
 
-    _FACTORY_METHOD = METHOD.PARO
+    _METHOD = METHOD.PARO
+    _EXPORT_FORMATS = PARO_EXPORT_FORMATS
     _FACTORY_FORMATS = PARO_EXPORT_FORMATS
-
-    def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
-        return (METHOD.PARO,)
-
-    def supported_export_formats(self) -> Tuple[FORMAT, ...]:
-        return PARO_EXPORT_FORMATS
 
     @staticmethod
     def default_opt_gradient_checkpointing_for_scope(opt_scope: str) -> bool:
@@ -9633,26 +9619,19 @@ class QQQConfig(GPTQConfig):
     method: METHOD = field(default=METHOD.QQQ)
     format: FORMAT = field(default=FORMAT.QQQ)
 
-    _FACTORY_METHOD = METHOD.QQQ
+    _METHOD = METHOD.QQQ
+    _EXPORT_FORMATS = QQQ_EXPORT_FORMATS
     _FACTORY_FORMATS = QQQ_EXPORT_FORMATS
-
-    def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
-        return (METHOD.QQQ,)
-
-    def supported_export_formats(self) -> Tuple[FORMAT, ...]:
-        return QQQ_EXPORT_FORMATS
+    # QQQ's packed runtime has contiguous 128-column group scales and no
+    # g_idx buffer, so GPTQ-style activation reordering cannot be
+    # represented in the checkpoint.
+    _DEFAULT_DESC_ACT = False
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
         super()._update_output_payload(out)
         # vLLM's QQQ config loader reads the weight width from ``wbits``.
         # Keep ``bits`` as well for GPTQModel and other Hugging Face consumers.
         out["wbits"] = serialize_quant_bits(self.bits)
-
-    def default_desc_act(self) -> bool:
-        # QQQ's packed runtime has contiguous 128-column group scales and no
-        # g_idx buffer, so GPTQ-style activation reordering cannot be
-        # represented in the checkpoint.
-        return False
 
     def __post_init__(self):
         super().__post_init__()
@@ -9772,20 +9751,9 @@ class VPTQConfig(GPTQConfig):
     block_size: int = field(default=128)
     percdamp: float = field(default=0.01)
 
-    _FACTORY_METHOD = METHOD.VPTQ
+    _METHOD = METHOD.VPTQ
+    _EXPORT_FORMATS = VPTQ_EXPORT_FORMATS
     _FACTORY_FORMATS = VPTQ_EXPORT_FORMATS
-
-    def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
-        return (METHOD.VPTQ,)
-
-    def supported_export_formats(self) -> Tuple[FORMAT, ...]:
-        return VPTQ_EXPORT_FORMATS
-
-    def default_desc_act(self) -> bool:
-        return False
-
-    def uses_weight_only_lifecycle(self) -> bool:
-        return False
 
     def _derive_bits(self) -> int:
         import math
@@ -9971,7 +9939,6 @@ class MacaqConfig(PreProcessorConfig):
     group_size: int = field(default=32)
     block_size: int = field(default=32)
     desc_act: Optional[bool] = field(default=False)
-    sym: bool = field(default=True)
     # Block-Hadamard width. 32 matches the MXFP4 scale group and enables the
     # fused rotate+quantize Triton kernel; larger powers of two are supported.
     had_block: int = field(default=32)
@@ -10010,8 +9977,10 @@ class MacaqConfig(PreProcessorConfig):
         "activation_precision",
     })
 
+    _METHOD = METHOD.MACAQ
+    _EXPORT_FORMATS = MACAQ_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
     # `__post_init__` derives the exact format from `rotation`/`pre_mode`.
-    _FACTORY_METHOD = METHOD.MACAQ
     _FACTORY_FORMATS = MACAQ_EXPORT_FORMATS
 
     @property
@@ -10019,18 +9988,6 @@ class MacaqConfig(PreProcessorConfig):
         # `rotation` is MACaQ's own per-layer transform, applied by its
         # quantizer and kernels; nothing is rotated model-wide.
         return None
-
-    def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
-        return (METHOD.MACAQ,)
-
-    def supported_export_formats(self) -> Tuple[FORMAT, ...]:
-        return MACAQ_EXPORT_FORMATS
-
-    def default_desc_act(self) -> bool:
-        return False
-
-    def uses_weight_only_lifecycle(self) -> bool:
-        return False
 
     def calculate_bits_per_weight(self):
         bpw = 4.0 + 8.0 / self.block_size
@@ -10211,29 +10168,20 @@ class FP8Config(PreProcessorConfig):
     format: Optional[str] = field(default="float8_e4m3fn")
     group_size: int = field(default=-1)
     desc_act: Optional[bool] = field(default=False)
-    sym: bool = field(default=True)
     weight_scale_method: str = field(default="tensor")
     weight_block_size: Optional[Union[List[int], Tuple[int, int]]] = field(default=None)
     weight_scale_semantics: str = field(default="multiplier")
 
-    _FACTORY_METHOD = METHOD.FP8
+    _METHOD = METHOD.FP8
+    _EXPORT_FORMATS = FP8_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _WEIGHT_ONLY_LIFECYCLE = True
+    _LOAD_ONLY = True
     _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_fp8_kwargs)
 
     def _resolve_checkpoint_format(self) -> FORMAT:
         self.format = _normalize_fp8_fmt(self.format)
         return FORMAT.FP8
-
-    def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
-        return (METHOD.FP8,)
-
-    def is_load_only(self) -> bool:
-        return True
-
-    def supported_export_formats(self) -> Tuple[FORMAT, ...]:
-        return FP8_FORMATS
-
-    def default_desc_act(self) -> bool:
-        return False
 
     def __post_init__(self):
         self._normalize_preprocessor_state()
@@ -10341,9 +10289,6 @@ class FP8Config(PreProcessorConfig):
         out["weight_block_size"] = self.weight_block_size
         out["weight_scale_semantics"] = self.weight_scale_semantics
 
-    def uses_weight_only_lifecycle(self) -> bool:
-        return True
-
 
 @dataclass
 class CPTCConfig(PreProcessorConfig):
@@ -10354,23 +10299,15 @@ class CPTCConfig(PreProcessorConfig):
     format: FORMAT = field(default=FORMAT.CPTC)
     group_size: int = field(default=-1)
     desc_act: Optional[bool] = field(default=False)
-    sym: bool = field(default=True)
     trellis_depth: int = field(default=16)
     table_q: int = field(default=6)
     block_size: int = field(default=128)
     yaqa: bool = field(default=False)
     yaqa_seed: int = field(default=0)
 
-    _FACTORY_METHOD = METHOD.CPTC
-
-    def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
-        return (METHOD.CPTC,)
-
-    def default_desc_act(self) -> bool:
-        return False
-
-    def uses_weight_only_lifecycle(self) -> bool:
-        return True
+    _METHOD = METHOD.CPTC
+    _DEFAULT_DESC_ACT = False
+    _WEIGHT_ONLY_LIFECYCLE = True
 
     def requires_calibration_dataset(self) -> bool:
         return self.yaqa
@@ -10430,25 +10367,18 @@ class NF12Config(PreProcessorConfig):
     format: FORMAT = field(default=FORMAT.NF12)
     group_size: int = field(default=-1)
     desc_act: Optional[bool] = field(default=False)
-    sym: bool = field(default=True)
     # Force one exponent base for every module (0..120). None searches for the
     # base with the fewest escaped groups, as the format specifies.
     exp_base: Optional[int] = field(default=None)
 
-    _FACTORY_METHOD = METHOD.NF12
+    _METHOD = METHOD.NF12
+    _EXPORT_FORMATS = NF12_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _WEIGHT_ONLY_LIFECYCLE = True
     _FACTORY_FORMATS = NF12_EXPORT_FORMATS
 
     def _resolve_checkpoint_format(self) -> FORMAT:
         return FORMAT.NF12
-
-    def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
-        return (METHOD.NF12,)
-
-    def supported_export_formats(self) -> Tuple[FORMAT, ...]:
-        return NF12_EXPORT_FORMATS
-
-    def default_desc_act(self) -> bool:
-        return False
 
     def _normalize_dynamic_layer_config(
         self,
@@ -10491,9 +10421,6 @@ class NF12Config(PreProcessorConfig):
             if not isinstance(self.exp_base, int) or not 0 <= self.exp_base <= 120:
                 raise ValueError("NF12Config: `exp_base` must be None or an integer in [0, 120].")
 
-    def uses_weight_only_lifecycle(self) -> bool:
-        return True
-
 
 @dataclass
 class TTBlockfloatConfig(PreProcessorConfig):
@@ -10526,24 +10453,20 @@ class TTBlockfloatConfig(PreProcessorConfig):
     block: int = field(default=16, metadata={"choices": [16]})
     group_size: int = field(default=16)
     desc_act: Optional[bool] = field(default=False)
-    sym: bool = field(default=True)
     # Width of the tied embedding / output head payload.
     embed_bits: int = field(default=8, metadata={"choices": [4, 8]})
 
-    _FACTORY_METHOD = METHOD.TT_BLOCKFLOAT
+    _METHOD = METHOD.TT_BLOCKFLOAT
+    _EXPORT_FORMATS = TT_BLOCKFLOAT_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    # Describes the storage family (weights only, no activation quantization),
+    # not an admission to run a packing chain: the method is blacklisted from
+    # quantization, so no run plan is ever built for it.
+    _WEIGHT_ONLY_LIFECYCLE = True
     _FACTORY_FORMATS = TT_BLOCKFLOAT_EXPORT_FORMATS
 
     def _resolve_checkpoint_format(self) -> FORMAT:
         return FORMAT.TT_BLOCKFLOAT
-
-    def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
-        return (METHOD.TT_BLOCKFLOAT,)
-
-    def supported_export_formats(self) -> Tuple[FORMAT, ...]:
-        return TT_BLOCKFLOAT_EXPORT_FORMATS
-
-    def default_desc_act(self) -> bool:
-        return False
 
     def quant_linear_init_kwargs(self) -> Dict[str, Any]:
         return {"block": self.block, "kernel": resolve_kernel_config(self)}
@@ -10573,12 +10496,6 @@ class TTBlockfloatConfig(PreProcessorConfig):
         self.desc_act = False
         self.sym = True
 
-    def uses_weight_only_lifecycle(self) -> bool:
-        # Describes the storage family (weights only, no activation
-        # quantization), not an admission to run a packing chain: the method is
-        # blacklisted from quantization, so no run plan is ever built for it.
-        return True
-
 
 @dataclass
 class BitsAndBytesConfig(PreProcessorConfig):
@@ -10587,11 +10504,13 @@ class BitsAndBytesConfig(PreProcessorConfig):
     format: Optional[str] = field(default=None)
     group_size: int = field(default=-1)
     desc_act: Optional[bool] = field(default=False)
-    sym: bool = field(default=True)
     block_size: int = field(default=64)
     compress_statistics: bool = field(default=True)
 
-    _FACTORY_METHOD = METHOD.BITSANDBYTES
+    _METHOD = METHOD.BITSANDBYTES
+    _EXPORT_FORMATS = BITSANDBYTES_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _WEIGHT_ONLY_LIFECYCLE = True
     _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_bitsandbytes_kwargs)
 
     def _resolve_checkpoint_format(self) -> FORMAT:
@@ -10603,15 +10522,6 @@ class BitsAndBytesConfig(PreProcessorConfig):
         )
         self.format = _normalize_bitsandbytes_format(self.format, bits=bits)
         return FORMAT.BITSANDBYTES
-
-    def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
-        return (METHOD.BITSANDBYTES,)
-
-    def supported_export_formats(self) -> Tuple[FORMAT, ...]:
-        return BITSANDBYTES_EXPORT_FORMATS
-
-    def default_desc_act(self) -> bool:
-        return False
 
     def __post_init__(self):
         self._normalize_preprocessor_state()
@@ -10720,9 +10630,6 @@ class BitsAndBytesConfig(PreProcessorConfig):
         out["block_size"] = self.block_size
         out["compress_statistics"] = self.compress_statistics
 
-    def uses_weight_only_lifecycle(self) -> bool:
-        return True
-
     @property
     def bnb_quant_type(self) -> str:
         return self.format
@@ -10754,7 +10661,6 @@ class EXL3Config(PreProcessorConfig):
     format: FORMAT = field(default=FORMAT.EXL3)
     group_size: int = field(default=-1)
     desc_act: Optional[bool] = field(default=False)
-    sym: bool = field(default=True)
     head_bits: Optional[int | float] = field(default=None)
     # `None` means "not requested". `head_bits` then implies head
     # quantization for an untied head (#6224), while a tied head warns and
@@ -10784,7 +10690,9 @@ class EXL3Config(PreProcessorConfig):
     # the rest before validation and serialization (#6216).
     _UNUSED_DYNAMIC_KEYS: ClassVar[Tuple[str, ...]] = ("group_size", "sym", "desc_act", "mse")
 
-    _FACTORY_METHOD = METHOD.EXL3
+    _METHOD = METHOD.EXL3
+    _EXPORT_FORMATS = EXL3_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
     _FACTORY_FORMATS = EXL3_EXPORT_FORMATS
 
     @classmethod
@@ -10812,15 +10720,6 @@ class EXL3Config(PreProcessorConfig):
     @property
     def runtime_bits(self) -> int | float:
         return self.bits
-
-    def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
-        return (METHOD.EXL3,)
-
-    def supported_export_formats(self) -> Tuple[FORMAT, ...]:
-        return EXL3_EXPORT_FORMATS
-
-    def default_desc_act(self) -> bool:
-        return False
 
     def _normalize_bits_field(
         self,
@@ -11135,16 +11034,11 @@ class RTNConfig(PreProcessorConfig):
     format: FORMAT = field(default=FORMAT.GPTQ)
     gsq: Optional[GSQConfig] = field(default=None)
 
+    _METHOD = METHOD.GPTQ
+    _EXPORT_FORMATS = RTN_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _WEIGHT_ONLY_LIFECYCLE = True
     _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_rtn_kwargs)
-
-    def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
-        return (METHOD.GPTQ,)
-
-    def supported_export_formats(self) -> Tuple[FORMAT, ...]:
-        return RTN_EXPORT_FORMATS
-
-    def default_desc_act(self) -> bool:
-        return False
 
     def __post_init__(self):
         super().__post_init__()
@@ -11168,9 +11062,6 @@ class RTNConfig(PreProcessorConfig):
             "smooth": _serialize_smooth_method(self.smooth),
         }
 
-    def uses_weight_only_lifecycle(self) -> bool:
-        return True
-
 
 @dataclass
 class GGUFConfig(PreProcessorConfig):
@@ -11182,21 +11073,15 @@ class GGUFConfig(PreProcessorConfig):
     sym: bool = field(default=True, init=False, repr=False)
     _gguf_bits: GGUFBits = field(init=False, repr=False, compare=False)
 
-    _FACTORY_METHOD = METHOD.GGUF
+    _METHOD = METHOD.GGUF
+    _EXPORT_FORMATS = GGUF_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _WEIGHT_ONLY_LIFECYCLE = True
     _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_gguf_kwargs)
 
     @property
     def runtime_bits(self) -> GGUFBits:
         return self._gguf_bits
-
-    def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
-        return (METHOD.GGUF,)
-
-    def supported_export_formats(self) -> Tuple[FORMAT, ...]:
-        return (FORMAT.GGUF,)
-
-    def default_desc_act(self) -> bool:
-        return False
 
     def _resolve_checkpoint_format(self) -> FORMAT:
         self.bits, self.format, self._gguf_bits = _normalize_gguf_config(self.bits, self.format)
@@ -11307,9 +11192,6 @@ class GGUFConfig(PreProcessorConfig):
         log.info(
             f"Estimated Quantization BPW (bits per weight): {bpw} bpw, based on [bits: {self.bits}, format: {self.format}]"
         )
-
-    def uses_weight_only_lifecycle(self) -> bool:
-        return True
 
 def clone_weight_only_config_for_module(
     qcfg: Union[RTNConfig, GGUFConfig, FP8Config, BitsAndBytesConfig, CPTCConfig, NF12Config],
