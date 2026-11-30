@@ -23,6 +23,8 @@ from ._vlm_calibration import (
 
 
 class LFM2VLQModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     fusable = FusableConfig("lfm2_vl").merge(LlamaFusableConfig())
 
     loader = LocalModelLoader(

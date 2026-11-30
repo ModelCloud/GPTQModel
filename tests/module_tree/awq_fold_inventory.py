@@ -93,7 +93,10 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         "glm_4_9b_chat": _released("chatglm/checkpoint_contracts.json", "THUDM/glm-4-9b-chat", "config"),
     },
     "telechat": {"post_ln_residual": {"overrides": {"apply_residual_connection_post_layernorm": True}}},
-    "nanbeige": {"depth_attention": {"overrides": {"enable_depth_attention": True}}},
+    "nanbeige": {
+        "depth_attention": {"overrides": {"enable_depth_attention": True}},
+        "qk_layernorm": {"overrides": {"qk_layernorm": True}},
+    },
     "ricursive": {"ffn_clamp": {"overrides": {"ffn_clamp_threshold": 20.0}}},
     "dbrx_converted": {"clip_qkv": {"overrides": {"attn_config": {"clip_qkv": 8.0}}}},
     # rw.py selects the two-norm tree and drops ALiBi folds from the live config.
@@ -122,6 +125,9 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         "k2_horizon_375b_a23b": _released("k2_horizon/checkpoint_layouts.json", 2, "config"),
     },
     "deci": {"released": _released("decilm/checkpoint_contracts.json", "deci", "config")},
+    # Attention-head layouts the generic planner branches on (GQA v -> o width).
+    "exaone": {"gqa": {"overrides": {"num_key_value_heads": 16}}},
+    "minimax": {"mha": {"overrides": {"num_key_value_heads": 32}}},
     "hymba": {"released": _released("hymba/upstream_config.json")},
     "intern_s2_preview": {"released": _released("intern_s2_preview/upstream_config.json")},
     "lfm3_vl": {"released": _released("lfm3_vl/checkpoint_config.json")},
@@ -129,7 +135,17 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "nemotronh_nano_omni_reasoning_v3": {"released": _released("nemotron_omni/source_config.json")},
     "phi4mm": {"released": _released("phi4/released_config.json", "config")},
     "raon1_mini": {"released": _released("raon1_mini/released_config.json")},
-    "solar_open2": {"released": _released("solar_open2/released_config.json")},
+    "solar_open2": {
+        "released": _released("solar_open2/released_config.json"),
+        # tests/test_solar_open2_local_port.py::tiny_values with MHA attention: v_proj and o_proj widths match.
+        "tiny_mha": {"overrides": {
+            "vocab_size": 64, "hidden_size": 32, "intermediate_size": 48, "num_hidden_layers": 2,
+            "num_attention_heads": 4, "num_key_value_heads": 4, "head_dim": 8, "moe_intermediate_size": 16,
+            "n_routed_experts": 4, "n_shared_experts": 1, "num_experts_per_tok": 2, "gqa_layers": [0],
+            "max_position_embeddings": 128,
+            "linear_attn_config": {"head_dim": 8, "num_heads": 4, "num_kv_heads": 4, "short_conv_kernel_size": 2},
+        }},
+    },
     # Types whose config class defaults do not describe a buildable checkpoint.
     "cohere_compass": {"parity": _released("native_parity/cohere_compass.json", "config")},
     "deepseek_ocr2": {"parity": _released("native_parity/deepseek_ocr2.json", "config")},
@@ -413,18 +429,62 @@ def _outcome(layer, node, verdict, input_feat):
     return "ok"
 
 
+# Node keys ``AWQProcessor._quantize_layer`` reads; any other key reaches
+# ``_search_best_scale`` as a keyword argument and is recorded as ``keys``.
+_NODE_KEYS = {
+    "prev_op", "layers", "inp", "kwargs", "module2inspect", "_input_feature_name", "_scale_consumers",
+    "_awq_search_layers", "_awq_allow_outside_fold", "_awq_allow_partial_replay",
+}
+# Per-feature kwargs marker: a group's ``kwargs`` names the feature whose
+# captured kwargs it replays with.
+_FEATURE_KWARG = "_awq_inventory_feature"
+
+
+def _tensor_name(input_feat, tensor):
+    """The ``input_feat`` key holding ``tensor`` (by identity), else a shape summary."""
+
+    for name, feature in input_feat.items():
+        if feature is tensor:
+            return name
+    return None if tensor is None else f"<tensor {list(getattr(tensor, 'shape', ()))}>"
+
+
+def _kwargs_summary(node):
+    """Which feature's kwargs a group replays with, plus any key a definition added."""
+
+    if "kwargs" not in node:
+        return "<absent>"
+    kwargs = node["kwargs"]
+    if not isinstance(kwargs, dict):
+        return None if kwargs is None else f"<{type(kwargs).__name__}>"
+    extra = sorted(str(key) for key in kwargs if key != _FEATURE_KWARG)
+    feature = kwargs.get(_FEATURE_KWARG)
+    return {"feature": feature, "keys": extra} if extra else feature
+
+
 def layer_plan(wrapper, layer, input_feat):
-    """Normalized current fold plan of one decoder layer."""
+    """Normalized current fold plan of one decoder layer.
+
+    Every node field the processor consumes is recorded. Fields that hold
+    objects are recorded by identity: modules by layer-relative name, ``inp``
+    by the ``input_feat`` key it is, and ``kwargs`` by the feature whose
+    per-feature kwargs it carries (the planner receives one marker entry per
+    feature). ``inp`` and ``kwargs`` are written only when they are not the
+    group's ``feature``; ``keys`` lists node keys the processor does not
+    name, ``span_roots``/``partial_replay`` are written when set.
+    """
 
     from gptqmodel.quantization.awq.fold_rules import RAISE, check_layer
 
+    module_kwargs = {"_awq_feature_kwargs": {name: {_FEATURE_KWARG: name} for name in input_feat}}
     try:
-        nodes = wrapper.awq_get_modules_for_scaling(layer, input_feat, {})
+        nodes = wrapper.awq_get_modules_for_scaling(layer, input_feat, module_kwargs)
     except Exception as exc:  # noqa: BLE001 - the inventory records the abort
         return {"raise": f"{type(exc).__name__}: {exc}"[:240], "groups": []}
     groups = []
     for node in nodes:
         search = node.get("_awq_search_layers")
+        feature = node.get("_input_feature_name")
         group = {
             "source": _name(layer, node.get("prev_op")),
             "targets": [_name(layer, member) for member in node.get("layers") or []],
@@ -432,11 +492,22 @@ def layer_plan(wrapper, layer, input_feat):
         if node.get("_scale_consumers"):
             group["consumers"] = list(node["_scale_consumers"])
         group["boundary"] = _name(layer, node.get("module2inspect"))
-        group["feature"] = node.get("_input_feature_name")
+        group["feature"] = feature
         if search is not None:
             group["search"] = [_name(layer, member) for member in search]
         if node.get("_awq_allow_outside_fold"):
             group["span_roots"] = True
+        if node.get("_awq_allow_partial_replay"):
+            group["partial_replay"] = True
+        inp = _tensor_name(input_feat, node.get("inp"))
+        if inp != feature:
+            group["inp"] = inp
+        kwargs = _kwargs_summary(node)
+        if kwargs != feature:
+            group["kwargs"] = kwargs
+        extra = sorted(set(node) - _NODE_KEYS)
+        if extra:
+            group["keys"] = extra
         groups.append(group)
     plan = {"groups": groups}
     verdicts = check_layer(layer, nodes)

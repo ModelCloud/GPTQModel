@@ -18,6 +18,8 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class ApertusQModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
@@ -62,6 +64,8 @@ class Apertus1p5TextQModel(ApertusQModel):
 
 class Apertus1p5QModel(BaseQModel):
     """Apertus 1.5 multimodal wrapper with an Apertus language backbone."""
+
+    awq_groups_from_tree_order = True
 
     # The released checkpoint stores the vision tokenizer encoder with the
     # EMU3.5/U-ViT layout (`encoder.down.{stage}.block.{i}.resnet_child`,

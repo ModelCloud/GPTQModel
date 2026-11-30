@@ -19,6 +19,8 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class MiniMaxM3VLGPTQ(BaseQModel):
+    awq_groups_from_tree_order = True
+
     fusable = FusableConfig("minimax_m3_vl").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     loader = LocalModelLoader(

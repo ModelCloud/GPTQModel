@@ -14,6 +14,9 @@ class Qwen3_5QModel(LlamaQModel):
     ahead of the attention projections. We mark those helper modules as
     non-quantized so the layer walker captures the complete structure.
     """
+
+    awq_groups_from_tree_order = True
+
     fusable = FusableConfig("qwen3_5").merge(LlamaFusableConfig())
 
     loader = LocalModelLoader(

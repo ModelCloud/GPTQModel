@@ -52,6 +52,9 @@ class Exaone4QModel(BaseQModel):
 
 class Exaone4_5QModel(BaseQwen3VLGPTQ):
     """Quantization layout for the EXAONE 4.5 vision-language model."""
+
+    awq_groups_from_tree_order = True
+
     fusable = FusableConfig("exaone4_5").merge(Exaone4QModel.fusable)
 
 

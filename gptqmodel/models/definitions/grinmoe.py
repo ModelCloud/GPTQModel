@@ -9,6 +9,8 @@ from ..moe_lifecycle import W1W3W2MoELifecycleHooks
 
 
 class GrinMoeQModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.grinmoe.configuration_grinmoe.GRINMoEConfig",
         model_class="gptqmodel.models.ports.grinmoe.modeling_grinmoe.GRINMoEForCausalLM",

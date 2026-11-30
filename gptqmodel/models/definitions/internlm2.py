@@ -8,6 +8,8 @@ from ..local import LocalModelLoader
 
 
 class InternLM2QModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.internlm2.configuration_internlm2.InternLM2Config",

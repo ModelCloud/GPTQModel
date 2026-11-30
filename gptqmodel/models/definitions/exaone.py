@@ -8,6 +8,8 @@ from ..local import LocalModelLoader
 
 
 class ExaOneQModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.exaone.configuration_exaone.ExaoneConfig",
         model_class="gptqmodel.models.ports.exaone.modeling_exaone.ExaoneForCausalLM",

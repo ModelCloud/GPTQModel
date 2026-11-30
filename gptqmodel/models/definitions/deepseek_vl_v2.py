@@ -22,6 +22,8 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class DeepSeekVLV2QModel(BaseQModel):
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.deepseek_vl_v2.configuration_deepseek_vl_v2.DeepseekVLV2Config",
         model_class="gptqmodel.models.ports.deepseek_vl_v2.modeling_deepseek_vl_v2.DeepseekVLV2ForCausalLM",

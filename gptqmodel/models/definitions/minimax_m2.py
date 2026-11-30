@@ -15,6 +15,9 @@ class MiniMaxM2GPTQ(BaseQModel):
       - Standard attention with q/k normalization parameters
       - Sparse MoE block (MiniMaxM2SparseMoeBlock) with up to 256 experts
     """
+
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
@@ -68,6 +71,9 @@ class MiniMaxQModel(BaseQModel):
     ``mlp.experts`` with per-expert ``gate_proj``/``up_proj``/``down_proj``
     leaves after Defuser expansion.
     """
+
+    awq_groups_from_tree_order = True
+
     fusable = None
 
     loader = LocalModelLoader(
