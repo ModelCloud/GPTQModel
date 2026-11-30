@@ -136,49 +136,19 @@ class K2HorizonQModel(BaseQModel):
     moe_lifecycle_hooks = K2HorizonMoELifecycleHooks()
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        """Generic AWQ groups with the attention-input group pinned to its producer.
+        """Leave a MoVA layer's attention input on plain quantization.
 
-        * ``q_norm``/``k_norm`` normalize the q/k *outputs*; the tree declares
-          them before the projections, so the planner picked ``q_norm`` as the
-          source for q/k/v/gate. Every attention input projection reads
-          ``input_layernorm`` (a grouped RMSNorm with a per-channel gain).
-        * MoVA value experts and their router read that same tensor. The fold
-          would be exact with them as compensated consumers, but the router is
-          applied as ``F.linear(x, v_router.weight)`` and never executes as a
-          module, so the AWQ replay cannot validate the group. MoVA layers keep
-          q/k/gate on plain quantization; their MLP groups still scale.
-        * ``o_proj`` reads the gated attention output; no producer in the
-          layer can absorb its scale. Without an attention gate the planner
-          fell back to the stale ``input_layernorm`` for it.
+        MoVA value experts and their router read ``input_layernorm``'s output.
+        The fold would be exact with them as compensated consumers, but the
+        router is applied as ``F.linear(x, v_router.weight)`` and never executes
+        as a module, so the AWQ replay cannot validate the group. The MLP groups
+        still scale.
         """
 
         nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        attention = getattr(module, "self_attn", None)
-        norm = getattr(module, "input_layernorm", None)
-        if attention is None or norm is None:
+        if getattr(module.self_attn, "v_router", None) is None:
             return nodes
-        o_proj = getattr(attention, "o_proj", None)
-        inputs = [
-            getattr(attention, name, None) for name in ("q_proj", "k_proj", "v_proj", "gate_proj")
-        ]
-        inputs = [projection for projection in inputs if projection is not None]
-        mova = getattr(attention, "v_router", None) is not None
-        kept = []
-        for node in nodes:
-            layers = [layer for layer in node.get("layers") or [] if layer is not o_proj]
-            if not layers:
-                continue
-            if len(layers) != len(node.get("layers") or []):
-                node = dict(node, layers=layers)
-                search = node.get("_awq_search_layers")
-                if search is not None:
-                    node["_awq_search_layers"] = [layer for layer in search if layer is not o_proj]
-            if any(layer is projection for layer in layers for projection in inputs):
-                if mova:
-                    continue
-                node = dict(node, prev_op=norm)
-            kept.append(node)
-        return kept
+        return [node for node in nodes if node["prev_op"] is not module.input_layernorm]
 
     module_tree = [
         "model",
@@ -187,15 +157,18 @@ class K2HorizonQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": {
-                "q_norm": ("q_norm:!",),
-                "k_norm": ("k_norm:!",),
+                # q_norm/k_norm normalize the q/k outputs; the projections read
+                # input_layernorm, so neither is a fold source (`postnorm`).
+                "q_norm": ("q_norm:!:postnorm",),
+                "k_norm": ("k_norm:!:postnorm",),
                 # Dense layers own v_proj; MoVA layers own routed value experts.
                 # Strict=False allows both branches. The SiLU/softplus attention
-                # gate is not a valid linear source for scale folding.
+                # gate is not a valid linear source for scale folding, and
+                # o_proj reads the gated attention output, not v_proj's.
                 "": (
                     "q_proj:0",
                     "k_proj:0",
-                    "v_proj:0",
+                    "v_proj:0:nosrc",
                     "gate_proj:0:nosrc",
                     "o_proj:1",
                 ),

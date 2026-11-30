@@ -263,14 +263,11 @@ def retarget_kv_shared_attention_groups(nodes: List[Dict[str, Any]]) -> List[Dic
     """Score a KV-shared consumer's norm-fed projection on its own.
 
     A KV-shared consumer owns ``q_proj`` and ``o_proj``; only ``q_proj`` reads
-    the input norm. With no ``v_proj`` to anchor ``o_proj``, the tree tracker
-    falls back to the input norm and merges both into one group whose replay
-    boundary is the attention block. That boundary needs the producer's K/V
-    (cross-layer state) and folding the norm into ``o_proj`` changes the layer
-    output. Re-anchor the group on ``q_proj`` alone: the projection's own
-    reconstruction is the exact fold objective (the Hymba single-member
-    precedent, #5098), and ``o_proj`` stays quantized plainly because it has no
-    foldable source of its own.
+    the input norm, and its group's replay boundary is the attention block,
+    which needs the producer's K/V (cross-layer state). Re-anchor the group on
+    ``q_proj`` alone: the projection's own reconstruction is the exact fold
+    objective (the Hymba single-member precedent, #5098). Any other member, or
+    a group without ``q_proj``, is quantized plainly.
     """
 
     retargeted: List[Dict[str, Any]] = []

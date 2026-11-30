@@ -68,7 +68,9 @@ def test_raon_dropped_generic_folds_are_not_neutral(layer_index, target, dropped
     layer = model.model.layers[layer_index]
 
     def generic(wrapper, module, input_feat, module_kwargs):
-        nodes = BaseQModel.awq_get_modules_for_scaling(wrapper, module, input_feat, module_kwargs)
+        # The role-derived default folds, before Raon's declaration filter.
+        declarations = BaseQModel.awq_fold_declarations(wrapper, module)
+        nodes = wrapper._awq_nodes_from_declarations(module, input_feat, module_kwargs, declarations)
         up_projs = [m for name, m in module.named_modules() if name.endswith("up_proj")]
         return [node for node in nodes if any(node["prev_op"] is m for m in up_projs)]
 

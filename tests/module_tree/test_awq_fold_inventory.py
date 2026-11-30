@@ -74,10 +74,6 @@ _DELTANET = (
     "tracker-gap: the `linear_attn:!` container entry hides input_layernorm, so the DeltaNet input fold "
     "(in_proj_qkv + in_proj_z, consumers in_proj_a/b) is lost; canonical adds it (verified neutral on tiny qwen3_5)"
 )
-_RAON = (
-    "override:raon1_mini.py keeps only the two decoder norms as sources; canonical-unsafe: its SiTU-GLU bounds "
-    "up_proj with tanh and o_proj reads a gated o_norm/context, so up->down and v->o need `nosrc`"
-)
 _PHI4 = (
     "needs-data + override:phi4.py: the lora_A adapter consumers are data, but the override also sets "
     "`_awq_allow_partial_replay` (the adapters never run in replay; recorded as `partial_replay`), which "
@@ -108,16 +104,9 @@ AWQ_FOLD_DIFFERENCES: dict[tuple[str, str], str] = {
     ("gemma4_text", "kv_shared"): "override:gemma4.py: KV-shared layers score input_layernorm on self_attn.q_proj",
     ("gemma4_text", "parity_moe"): "override:gemma4.py: KV-shared layers score input_layernorm on self_attn.q_proj",
     ("k2_horizon", "mova_36b_a4b"): "override:k2_horizon.py: MoVA layers drop the input_layernorm fold",
-    ("lfm3", "default"): (
-        "override:lfm3.py: keeps only norm sources (drops feed_forward.w3 -> w2) and drops operator_norm on "
-        "attention layers; canonical folds both (verified neutral on tiny lfm3)"
-    ),
-    ("lfm3_omni", "default"): "override:lfm3.py: keeps only norm sources; drops operator_norm on attention layers",
     ("nemotron_h", "default"): "override:nemotron_h.py: MoE layers return no groups",
     ("phi4mm", "default"): _PHI4,
     ("phi4mm", "released"): _PHI4,
-    ("raon1_mini", "default"): _RAON,
-    ("raon1_mini", "released"): _RAON,
     ("deci", "default"): "override:decilm.py: appends v_proj -> o_proj after the MLP folds (fold order differs)",
     ("nemotron-nas", "nas_layouts"): "override:decilm.py: appends v_proj -> o_proj after the MLP folds",
     # The tracker misses folds the derivation finds.

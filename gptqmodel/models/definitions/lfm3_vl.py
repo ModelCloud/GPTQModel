@@ -103,6 +103,9 @@ class LFM3VLQModel(LFM3QModel):
             example = dict(example)
         super().begin_input_capture_example(example=example, batch_device=batch_device)
 
+    # VL keeps the role-derived folds that LFM3's text variant omits.
+    awq_fold_declarations = BaseQModel.awq_fold_declarations
+
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
         # The tree suppresses the generic o_proj fold through the input norm.
         # Preserve VL's explicit value-to-output fold for equal-width heads:

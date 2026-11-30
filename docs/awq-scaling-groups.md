@@ -76,7 +76,9 @@ fallback owns (#4675).
 
 PanGu and Inkling override the declarations. PanGu declares `ln_1 -> q/k/v` on
 an ordinary block and `ln_1 -> k/v` on the top-query block; Inkling declares
-only each expert's `up_proj -> down_proj`. The AWQ tests keep their retired
+only each expert's `up_proj -> down_proj`. LFM3 and Raon-1 mini keep only the
+default folds of their input norms (LFM3 drops `operator_norm` on attention
+layers, whose gate reads it). The AWQ tests keep their retired
 filters as comparison oracles plus the negative controls that apply the
 excluded attention folds and measure output drift.
 
@@ -528,6 +530,8 @@ the emitted block list (the compiler drops non-`!`/`?` flags from block names).
 | `gpt_oss` | expert `up_proj` | `(clamp(up) + 1) * glu` is not homogeneous in up |
 | `afmoe`, `muse_glimmer`, `hrm_text` | attention `gate_proj` | `o_proj` reads `attn * sigmoid(gate)` |
 | `gemma4_text` | `v_proj` | MHA configs pass v through a scale-free `v_norm` |
+| `deepseek_v2` | `kv_a_proj_with_mqa`, `kv_b_proj` | `o_proj` reads the MLA attention output, not a kv projection's, even when the widths coincide |
+| `k2_horizon` | attention `v_proj` | `o_proj` reads the gated attention output |
 | `minimax` (original) | both block norms | the normalized value is the residual |
 
 ## MoE-root capture
