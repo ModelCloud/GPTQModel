@@ -131,7 +131,7 @@ Names already chosen by those paths are not re-decided.
 
 ```mermaid
 flowchart TD
-    A["accelerate.load_checkpoint_in_model<br/>casts floating tensors to dtype"] --> B["_checkpoint_tensor_dtypes<br/>safetensors headers only"]
+    A["accelerate.load_checkpoint_in_model<br/>casts floating tensors to dtype"] --> B["_checkpoint_tensor_headers<br/>stored dtypes, read once"]
     B --> C["for each model.named_modules()"]
     C --> D{"module declares<br/>MODEL_DTYPE_BUFFERS?"}
     D -- "no, and not re-save shell" --> S["skip module"]
@@ -309,6 +309,32 @@ flowchart TD
   behavior for callers that build the tables on demand.
 - `tests/test_hf_post_init_unpack_shift_5843.py` covers the 2/4/8-bit and
   continuous 3-bit tables, packed-forward parity, and the meta transition.
+
+## 8. One checkpoint header read per load
+
+`load_checkpoint_in_model_then_tie_weights` reads the safetensors headers once
+with `_checkpoint_tensor_headers` (`{key: (shape, dtype name)}`; file,
+directory or index, malformed shards skipped) and shares them with the legacy
+`qzeros` sizing, the variable-buffer sizing and the section 4 dtype restore; a
+key-converted temporary copy is read once more. Kernels name data-dependent
+buffers in `VARIABLE_SHAPE_BUFFERS` (`NF12Linear`: `nf12_escapes`,
+`nf12_exp_base`; `BitsAndBytesLinear`: `weight_quant_state`), replacing the
+suffix list keyed by `QUANT_TYPE` (#6458).
+
+```mermaid
+flowchart TD
+    A["_checkpoint_tensor_headers(checkpoint)"] --> Q["_prepare_legacy_qzeros_buffers"]
+    A --> C{"converted copy?"}
+    C -- "yes" --> H["_checkpoint_tensor_headers(converted)"] --> L["load_headers"]
+    C -- "no" --> L
+    L --> V["_prepare_variable_quant_buffers"]
+    L --> D["checkpoint_dtypes for the dtype restore"]
+    V --> K{"name in the owning module's<br/>VARIABLE_SHAPE_BUFFERS?"}
+    K -- "yes" --> R["register_buffer at the stored shape"]
+    K -- "no" --> S["unchanged: Accelerate checks the shape"]
+    classDef error fill:#f9d5d5,stroke:#af3b3b,color:#222
+    class S error
+```
 
 ## Not in scope
 

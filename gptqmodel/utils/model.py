@@ -4929,12 +4929,15 @@ def _remap_safetensors_checkpoint_keys(
     return converted_path
 
 
-def _checkpoint_tensor_shapes(checkpoint) -> Dict[str, Tuple[int, ...]]:
-    """Read tensor shapes from a safetensors file, directory, or index.
+def _checkpoint_tensor_headers(checkpoint) -> Dict[str, Tuple[Tuple[int, ...], str]]:
+    """Read each tensor's stored shape and safetensors dtype name from its header.
 
-    NF12 stores a data-dependent escape table. The module cannot know its
-    row count from `in_features`/`out_features` alone, so the loader must size
-    that buffer before accelerate assigns checkpoint tensors.
+    Accepts a safetensors file, directory, or index and never materializes a
+    payload. The loader reads the headers once per load: data-dependent quant
+    buffers (``VARIABLE_SHAPE_BUFFERS``) and legacy ``qzeros`` are sized from
+    the shapes before Accelerate assigns them, and a re-save publishes the
+    dtype the checkpoint actually stores, not the dtype the export shell
+    happened to allocate.
     """
 
     if checkpoint is None:
@@ -4960,99 +4963,46 @@ def _checkpoint_tensor_shapes(checkpoint) -> Dict[str, Tuple[int, ...]]:
     elif path.endswith(".safetensors"):
         files = [path]
 
-    shapes: Dict[str, Tuple[int, ...]] = {}
+    headers: Dict[str, Tuple[Tuple[int, ...], str]] = {}
     for file in files:
         try:
             with safe_open(file, framework="pt", device="cpu") as handle:
                 for key in handle.keys():
-                    shapes[key] = tuple(handle.get_slice(key).get_shape())
+                    tensor = handle.get_slice(key)
+                    headers[key] = (tuple(tensor.get_shape()), tensor.get_dtype())
         except Exception:
             # A malformed or non-safetensors shard is accelerate's problem to
-            # report; shape discovery is best effort.
+            # report; header discovery is best effort.
             continue
-    return shapes
+    return headers
 
 
-def _checkpoint_tensor_dtypes(checkpoint) -> Dict[str, torch.dtype]:
-    """Read each safetensors tensor's stored dtype without loading its data.
+def _prepare_variable_quant_buffers(model, headers, key_converter=None) -> None:
+    """Resize each declared ``VARIABLE_SHAPE_BUFFERS`` buffer to its stored shape.
 
-    A re-save must publish the dtype the checkpoint actually stores, not the
-    dtype the export shell happened to allocate. Header reads are cheap and do
-    not materialize any payload.
+    Accelerate assigns these tensors directly (it does not call
+    `_load_from_state_dict`), so they must be sized before the load.
     """
 
-    if checkpoint is None:
-        return {}
-    path = os.fspath(checkpoint)
-    if isinstance(path, bytes):
-        path = path.decode()
-    files: List[str] = []
-    if os.path.isdir(path):
-        files = [
-            os.path.join(path, name)
-            for name in os.listdir(path)
-            if name.endswith(".safetensors")
-        ]
-    elif path.endswith(".index.json"):
-        try:
-            with open(path, encoding="utf-8") as handle:
-                weight_map = json.load(handle).get("weight_map", {})
-        except (OSError, ValueError):
-            return {}
-        base = os.path.dirname(path)
-        files = sorted({os.path.join(base, name) for name in weight_map.values()})
-    elif path.endswith(".safetensors"):
-        files = [path]
-
-    safe_name_to_dtype = {
-        safe_name: dtype for dtype, (safe_name, _size) in _DTYPE_SAFE_MAP.items()
+    declared = {
+        name
+        for module in model.modules()
+        for name in getattr(module, "VARIABLE_SHAPE_BUFFERS", ())
     }
-    dtypes: Dict[str, torch.dtype] = {}
-    for file in files:
-        try:
-            with safe_open(file, framework="pt", device="cpu") as handle:
-                for key in handle.keys():
-                    dtype = safe_name_to_dtype.get(handle.get_slice(key).get_dtype())
-                    if dtype is not None:
-                        dtypes[key] = dtype
-        except Exception:
-            # A malformed or non-safetensors shard is accelerate's problem to
-            # report; dtype discovery is best effort.
-            continue
-    return dtypes
-
-
-def _prepare_variable_quant_buffers(model, checkpoint, key_converter=None) -> None:
-    """Resize data-dependent quant buffers to the checkpoint's stored shapes."""
-
-    shapes = _checkpoint_tensor_shapes(checkpoint)
-    if not shapes:
+    if not declared:
         return
-    # Only data-dependent buffers are listed here. `nf12_packed`, `nf12_exp_base`,
-    # and `bias` shapes follow from the module geometry. BitsAndBytes stores its
-    # 4-bit QuantState as JSON bytes whose length depends on the serialized
-    # `nested_offset` float, so the module's template-sized buffer can be a few
-    # bytes short. Accelerate assigns these tensors directly (it does not call
-    # `_load_from_state_dict`), so they must be sized before the load.
-    nf12_suffixes = (".nf12_escapes", ".nf12_exp_base")
-    for key, shape in shapes.items():
-        if key.endswith(".weight_quant_state"):
-            suffix = ".weight_quant_state"
-            expected_quant_type = "bitsandbytes"
-        else:
-            suffix = next((item for item in nf12_suffixes if key.endswith(item)), None)
-            expected_quant_type = "nf12"
-        if suffix is None:
+    for key, (shape, _dtype) in headers.items():
+        _module_path, dot, buffer_name = key.rpartition(".")
+        if not dot or buffer_name not in declared:
             continue
         runtime_key = key_converter(key) if callable(key_converter) else key
-        module_name = runtime_key[: -len(suffix)]
+        module_name = runtime_key[: -len(dot + buffer_name)]
         try:
             module = model.get_submodule(module_name)
         except AttributeError:
             continue
-        if getattr(module, "QUANT_TYPE", None) != expected_quant_type:
+        if buffer_name not in getattr(module, "VARIABLE_SHAPE_BUFFERS", ()):
             continue
-        buffer_name = suffix[1:]
         current = getattr(module, buffer_name, None)
         if not isinstance(current, torch.Tensor) or tuple(current.shape) == shape:
             continue
@@ -5060,7 +5010,7 @@ def _prepare_variable_quant_buffers(model, checkpoint, key_converter=None) -> No
         module.register_buffer(buffer_name, torch.empty(shape, dtype=dtype, device=current.device))
 
 
-def _prepare_legacy_qzeros_buffers(model, checkpoint, key_converter=None) -> None:
+def _prepare_legacy_qzeros_buffers(model, headers, key_converter=None) -> None:
     """Size a legacy floor-width ``qzeros`` buffer for Accelerate's direct copy.
 
     Accelerate assigns buffers with ``set_module_tensor_to_device`` and never
@@ -5070,10 +5020,7 @@ def _prepare_legacy_qzeros_buffers(model, checkpoint, key_converter=None) -> Non
     truncated tail, so they are rejected here with an explicit error.
     """
 
-    shapes = _checkpoint_tensor_shapes(checkpoint)
-    if not shapes:
-        return
-    for key, shape in shapes.items():
+    for key, (shape, _dtype) in headers.items():
         if not key.endswith(".qzeros"):
             continue
         runtime_key = key_converter(key) if callable(key_converter) else key
@@ -5727,12 +5674,15 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
     restore_checkpoint = checkpoint
     restore_name_map = None
     lazy_loaded = False
+    # One header read serves the qzeros and variable-buffer sizing and the
+    # dtype restore below; a key-converted temporary copy is read once more.
+    headers = _checkpoint_tensor_headers(checkpoint)
     if checkpoint is not None:
         # Accelerate copies buffers directly, and the lazy key-converted path
         # also checks the model buffer's shape before placing a tensor. Size a
         # legacy floor-width qzeros buffer first, then restore the current
         # width after the copy.
-        _prepare_legacy_qzeros_buffers(model, checkpoint, key_converter=key_converter)
+        _prepare_legacy_qzeros_buffers(model, headers, key_converter=key_converter)
     if checkpoint is not None and (callable(key_converter) or fp8_weight_names):
         if len(args) <= 1 and not kwargs.get("broadcast_from_rank0", False):
             # Rename the header keys lazily instead of copying every shard
@@ -5786,16 +5736,15 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
                     restore_checkpoint = converted_checkpoint
     load_checkpoint = converted_checkpoint or checkpoint
     try:
-        if lazy_loaded:
-            # The source shards still use the legacy names, so the buffers are
-            # looked up through the same converter as the tensor placement.
-            _prepare_variable_quant_buffers(
-                model, checkpoint, key_converter=key_converter,
-            )
-        else:
-            _prepare_variable_quant_buffers(
-                model, load_checkpoint,
-            )
+        load_headers = (
+            headers if converted_checkpoint is None
+            else _checkpoint_tensor_headers(converted_checkpoint)
+        )
+        # Lazily loaded source shards still use the legacy names, so the
+        # buffers are looked up through the same converter as the placement.
+        _prepare_variable_quant_buffers(
+            model, load_headers, key_converter if lazy_loaded else None,
+        )
         if not lazy_loaded:
             accelerate.load_checkpoint_in_model(model, *args, **kwargs)
         _finalize_legacy_qzeros(model)
@@ -5814,7 +5763,14 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
         # buffers the module declares in `MODEL_DTYPE_BUFFERS`. The re-save
         # shell (`restore_checkpoint_buffer_dtypes`) republishes every
         # floating buffer at exactly its stored dtype instead (#4379).
-        checkpoint_dtypes = _checkpoint_tensor_dtypes(load_checkpoint)
+        safe_name_to_dtype = {
+            safe_name: dtype for dtype, (safe_name, _size) in _DTYPE_SAFE_MAP.items()
+        }
+        checkpoint_dtypes = {
+            key: safe_name_to_dtype[safe_name]
+            for key, (_shape, safe_name) in load_headers.items()
+            if safe_name in safe_name_to_dtype
+        }
         if lazy_loaded and restore_name_map:
             # The source shards still carry the legacy names; map the stored
             # dtypes onto the runtime names the model restores (#4959).
