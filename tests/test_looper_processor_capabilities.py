@@ -139,9 +139,14 @@ def test_gptq_never_inherits_previous_calibration():
     """
 
     assert G2PTQProcessor.verify_calibration_dataset is GPTQProcessor.verify_calibration_dataset
-    with pytest.raises(ValueError):
-        GPTQProcessor.verify_calibration_dataset(SimpleNamespace(calibration_dataset=None), 1)
-    assert GPTQProcessor.verify_calibration_dataset(SimpleNamespace(calibration_dataset=[]), 1) is True
+    owner = GPTQProcessor.calibration_dataset_owner
+    with pytest.raises(ValueError, match="GPTQProcessor's calibration_dataset must be provided"):
+        GPTQProcessor.verify_calibration_dataset(
+            SimpleNamespace(calibration_dataset=None, calibration_dataset_owner=owner), 1
+        )
+    assert GPTQProcessor.verify_calibration_dataset(
+        SimpleNamespace(calibration_dataset=[], calibration_dataset_owner=owner), 1
+    ) is True
     with pytest.raises(NotImplementedError):
         GPTQProcessor.set_calibration_dataset(None, [])
 
