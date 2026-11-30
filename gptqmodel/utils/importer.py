@@ -590,13 +590,13 @@ def infer_quant_methods(cls: Type[BaseQuantLinear]) -> List[METHOD]:
     ]
 
 
-def get_kernel_backends(cls: Type[BaseQuantLinear]) -> List[BACKEND]:
+def get_kernel_backends(cls: Type[BaseQuantLinear], quant_method: Optional[METHOD] = None) -> List[BACKEND]:
+    """Return declared backends, resolving legacy aliases for the requested method."""
     backends = []
     for backend in cls.SUPPORTS_BACKENDS:
-        if isinstance(backend, BACKEND):
-            backends.append(backend)
-        else:
-            backends.append(BACKEND(str(backend).lower()))
+        if not isinstance(backend, BACKEND):
+            backend = BACKEND(str(backend).lower())
+        backends.append(normalize_backend(backend, quant_method=quant_method))
     return backends
 
 
@@ -641,7 +641,7 @@ def get_kernel_for_backend(backend: BACKEND, quant_method: METHOD, fmt: FORMAT) 
     backend = normalize_backend(backend, quant_method=quant_method)
     matches = []
     for cls in _registry_kernel_classes():
-        if backend not in get_kernel_backends(cls):
+        if backend not in get_kernel_backends(cls, quant_method):
             continue
         if not _declares_method(cls, quant_method):
             continue
@@ -935,8 +935,8 @@ def _build_kernel_support_maps_cached():
         if not isinstance(supports_formats, dict):
             raise ValueError(f"{cls.__name__}.SUPPORTS_FORMATS must be a dict of FORMAT -> priority.")
 
-        for backend in get_kernel_backends(cls):
-            for method in infer_quant_methods(cls):
+        for method in infer_quant_methods(cls):
+            for backend in get_kernel_backends(cls, method):
                 for fmt, priority in supports_formats.items():
                     if not isinstance(fmt, FORMAT):
                         fmt = FORMAT(str(fmt).lower())
@@ -1127,8 +1127,8 @@ def _kernel_declaration_triples(
 
     triples = []
     seen = set()
-    for backend in get_kernel_backends(cls):
-        for method in infer_quant_methods(cls):
+    for method in infer_quant_methods(cls):
+        for backend in get_kernel_backends(cls, method):
             for fmt in normalized_formats:
                 triple = (backend, method, fmt)
                 if triple in seen:
@@ -1152,7 +1152,9 @@ def register_kernel(cls: Type[BaseQuantLinear]) -> Type[BaseQuantLinear]:
 
     Registration publishes membership and invalidates the derived AUTO maps
     under the registry lock. The backend/method/format triples the class
-    declares must be unclaimed: a class may not replace a shipped owner (or a
+    declares must be unclaimed after method-specific backend alias resolution.
+    Each class must satisfy the same capability declarations required by
+    kernel validation. A class may not replace a shipped owner (or a
     previously registered one) by reusing its triple. A conflict raises
     ``ValueError`` naming both owners and leaves the inventory unchanged.
 
@@ -1190,6 +1192,7 @@ def register_kernel(cls: Type[BaseQuantLinear]) -> Type[BaseQuantLinear]:
     # Validate the declarations before taking any lock so a malformed class
     # cannot publish a partially built inventory entry.
     triples = _kernel_declaration_triples(cls)
+    cls.verify_supports_params()
 
     # A kernel module must not mutate the registry while the map builder is
     # importing it: the build lock is not re-entrant. Registration from a
@@ -2453,7 +2456,7 @@ def select_quant_linear(
             layer_contracts = list(_iter_dynamic_contracts(dynamic, bits, group_size, desc_act, sym, pack_dtype, format))
         for k, cls in allow_quant_linears:
             if not allow_marlin and marlin_backends.intersection(
-                get_kernel_backends(cls) if getattr(cls, "SUPPORTS_BACKENDS", None) else ()
+                get_kernel_backends(cls, quant_method) if getattr(cls, "SUPPORTS_BACKENDS", None) else ()
             ):
                 if os.environ.get("DEBUG"):
                     log.info(f"skip {k} because Marlin selection is disabled")

@@ -63,20 +63,20 @@ def test_get_kernel_inventory_is_the_public_selectable_view(tmp_path):
     (tmp_path / "external_probe.py").write_text(
         textwrap.dedent(
             """
-            from gptqmodel.nn_modules.qlinear import BaseQuantLinear
             from gptqmodel.nn_modules.qlinear.torch import TorchLinear
             from gptqmodel.quantization import FORMAT, METHOD
             from gptqmodel.utils.backend import BACKEND
+            from tests.kernels.registration import external_torch_kernel
 
 
             class Probe(TorchLinear):
                 SUPPORTS_FORMATS = TorchLinear.SUPPORTS_FORMATS
 
 
-            class Registered(BaseQuantLinear):
-                SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH_ATEN]
-                SUPPORTS_METHODS = [METHOD.AWQ]
-                SUPPORTS_FORMATS = {FORMAT.LLM_AWQ: 5}
+            Registered = external_torch_kernel(
+                "Registered", SUPPORTS_BACKENDS=[BACKEND.GPTQ_TORCH_ATEN],
+                SUPPORTS_METHODS=[METHOD.AWQ], SUPPORTS_FORMATS={FORMAT.LLM_AWQ: 5},
+            )
             """
         )
     )
@@ -157,7 +157,6 @@ def test_register_kernel_validates_the_kernel_declaration():
     _assert_ok(
         _run(
             """
-            from gptqmodel.nn_modules.qlinear import BaseQuantLinear
             from gptqmodel.quantization import FORMAT, METHOD
             from gptqmodel.utils.backend import BACKEND
             from gptqmodel.utils.importer import (
@@ -165,45 +164,45 @@ def test_register_kernel_validates_the_kernel_declaration():
                 get_kernel_inventory,
                 register_kernel,
             )
+            from tests.kernels.registration import external_torch_kernel
 
             before = list(get_kernel_inventory())
-
-            def kernel(name, **declarations):
-                return type(name, (BaseQuantLinear,), declarations)
 
             base = dict(
                 SUPPORTS_BACKENDS=[BACKEND.GPTQ_TORCH_ATEN],
                 SUPPORTS_METHODS=[METHOD.AWQ],
             )
             bad = {
-                "NonIntPriority": kernel(
+                "NonIntPriority": external_torch_kernel(
                     "NonIntPriority",
                     SUPPORTS_FORMATS={FORMAT.LLM_AWQ: "high"},
                     **base,
                 ),
-                "NonePriority": kernel(
+                "NonePriority": external_torch_kernel(
                     "NonePriority",
                     SUPPORTS_FORMATS={FORMAT.LLM_AWQ: None},
                     **base,
                 ),
-                "NonFormatKey": kernel(
+                "NonFormatKey": external_torch_kernel(
                     "NonFormatKey",
                     SUPPORTS_FORMATS={"not-a-format": 5},
                     **base,
                 ),
-                "EmptyFormats": kernel("EmptyFormats", SUPPORTS_FORMATS={}, **base),
-                "NoBackends": kernel(
+                "EmptyFormats": external_torch_kernel("EmptyFormats", SUPPORTS_FORMATS={}, **base),
+                "NoBackends": external_torch_kernel(
                     "NoBackends",
+                    SUPPORTS_BACKENDS=[],
                     SUPPORTS_FORMATS={FORMAT.LLM_AWQ: 5},
                     SUPPORTS_METHODS=[METHOD.AWQ],
                 ),
-                "NoMethods": kernel(
+                "NoMethods": external_torch_kernel(
                     "NoMethods",
+                    SUPPORTS_METHODS=[],
                     SUPPORTS_FORMATS={FORMAT.LLM_AWQ: 5},
                     SUPPORTS_BACKENDS=[BACKEND.GPTQ_TORCH_ATEN],
                 ),
                 # A hard opt-out is not a default: registration may not undo it.
-                "OptedOut": kernel(
+                "OptedOut": external_torch_kernel(
                     "OptedOut",
                     SUPPORTS_FORMATS={FORMAT.LLM_AWQ: 5},
                     SUPPORTS_BACKEND_SELECTION=False,
@@ -226,7 +225,7 @@ def test_register_kernel_validates_the_kernel_declaration():
             build_kernel_support_maps()
 
             # A well-formed class still registers and joins the inventory.
-            good = kernel(
+            good = external_torch_kernel(
                 "GoodKernel", SUPPORTS_FORMATS={FORMAT.LLM_AWQ: 5}, **base
             )
             assert register_kernel(good) is good
@@ -242,7 +241,6 @@ def test_registration_survives_a_map_cache_reset():
     _assert_ok(
         _run(
             """
-            from gptqmodel.nn_modules.qlinear import BaseQuantLinear
             from gptqmodel.quantization import FORMAT, METHOD
             from gptqmodel.utils.backend import BACKEND
             from gptqmodel.utils.importer import (
@@ -251,11 +249,12 @@ def test_registration_survives_a_map_cache_reset():
                 get_kernel_inventory,
                 register_kernel,
             )
+            from tests.kernels.registration import external_torch_kernel
 
-            class KeepMe(BaseQuantLinear):
-                SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH_ATEN]
-                SUPPORTS_METHODS = [METHOD.AWQ]
-                SUPPORTS_FORMATS = {FORMAT.LLM_AWQ: 7}
+            KeepMe = external_torch_kernel(
+                "KeepMe", SUPPORTS_BACKENDS=[BACKEND.GPTQ_TORCH_ATEN],
+                SUPPORTS_METHODS=[METHOD.AWQ], SUPPORTS_FORMATS={FORMAT.LLM_AWQ: 7},
+            )
 
             key = BACKEND.GPTQ_TORCH_ATEN, METHOD.AWQ, FORMAT.LLM_AWQ
             register_kernel(KeepMe)
@@ -267,6 +266,94 @@ def test_registration_survives_a_map_cache_reset():
                 "cache_clear() unregistered an explicit declaration"
             )
             assert get_kernel_for_backend(*key) is KeepMe
+            """
+        )
+    )
+
+
+def test_incomplete_registration_preserves_cpu_auto_selection():
+    _assert_ok(
+        _run(
+            """
+            import pytest
+            import torch
+
+            from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+            from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+            from gptqmodel.quantization import FORMAT, METHOD
+            from gptqmodel.utils.backend import BACKEND
+            from gptqmodel.utils.importer import get_kernel_inventory, register_kernel, select_quant_linear
+
+            class Incomplete(BaseQuantLinear):
+                SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH_ATEN]
+                SUPPORTS_METHODS = [METHOD.GPTQ]
+                SUPPORTS_FORMATS = {FORMAT.GPTQ_P: 5}
+
+            def cpu_candidates():
+                return select_quant_linear(
+                    bits=4, group_size=128, desc_act=False, sym=True, device="cpu",
+                    format=FORMAT.GPTQ_P, dtype=torch.float16, pack_dtype=torch.int32,
+                    multi_select=True,
+                )
+
+            before = cpu_candidates()
+            assert TorchLinear in before
+            with pytest.raises(ValueError, match="SUPPORTS_DEVICES"):
+                register_kernel(Incomplete)
+            assert Incomplete not in get_kernel_inventory()
+            assert cpu_candidates() == before
+            """
+        )
+    )
+
+
+def test_registration_uses_the_lookup_backend_for_each_method():
+    _assert_ok(
+        _run(
+            """
+            import pytest
+            import torch
+
+            from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+            from gptqmodel.quantization import FORMAT, METHOD
+            from gptqmodel.utils.backend import BACKEND
+            from gptqmodel.utils.importer import (
+                build_kernel_support_maps, get_kernel_for_backend, get_kernel_inventory,
+                register_kernel, select_quant_linear,
+            )
+            from tests.kernels.registration import external_torch_kernel
+
+            conflict = external_torch_kernel(
+                "Conflict", SUPPORTS_BACKENDS=[BACKEND.TORCH], SUPPORTS_FORMATS={FORMAT.GPTQ: 10000},
+            )
+            warm, _ = build_kernel_support_maps()
+            with pytest.raises(ValueError, match="Conflict.*gptq_torch.*TorchLinear"):
+                register_kernel(conflict)
+            assert conflict not in get_kernel_inventory()
+            assert build_kernel_support_maps()[0] is warm
+            assert get_kernel_for_backend(BACKEND.TORCH, METHOD.GPTQ, FORMAT.GPTQ) is TorchLinear
+
+            # The same input alias resolves differently for each declared method.
+            plugin = external_torch_kernel(
+                "Plugin", SUPPORTS_BACKENDS=["torch_int8"], SUPPORTS_METHODS=[METHOD.AWQ, METHOD.GPTQ],
+                SUPPORTS_FORMATS={FORMAT.GPTQ_P: 10000, FORMAT.LLM_AWQ: 10000},
+            )
+            register_kernel(plugin)
+            auto, supported = build_kernel_support_maps()
+            for method, fmt, canonical in (
+                (METHOD.AWQ, FORMAT.LLM_AWQ, BACKEND.AWQ_TORCH_INT8),
+                (METHOD.GPTQ, FORMAT.GPTQ_P, BACKEND.GPTQ_TORCH_INT8),
+            ):
+                assert auto[method][fmt][canonical] is plugin
+                assert BACKEND.TORCH_INT8 not in auto[method][fmt]
+                assert canonical in supported[method][fmt]
+                assert BACKEND.TORCH_INT8 not in supported[method][fmt]
+                for backend in (BACKEND.TORCH_INT8, canonical, BACKEND.AUTO):
+                    assert select_quant_linear(
+                        bits=4, group_size=128, desc_act=False, sym=True, device="cpu",
+                        format=fmt, quant_method=method, backend=backend,
+                        dtype=torch.float16, pack_dtype=torch.int32,
+                    ) is plugin
             """
         )
     )
