@@ -59,6 +59,50 @@ stateDiagram-v2
     Packed --> [*]
 ```
 
+## End-to-end scores
+
+Two scripts score saved checkpoints: `scripts/benchmark_nvfp4_ppl.py` for
+WikiText-2 perplexity and `scripts/benchmark_nvfp4_arc_easy.py` for ARC-Easy
+accuracy. Both reload the checkpoint with `GPTQModel.load` before scoring, so
+the pack/save/load path is included.
+
+The perplexity protocol matches the INT4 comparison in #6063: 24 x 2048
+calibration windows from the WikiText-2 train split, 32768 evaluation tokens
+from the test split in 2048-token windows, and the same tokenizer for every
+row. GPTQ uses `group_size=128`; NVFP4 uses its fixed block of 16. Lower is
+better.
+
+| Model | dtype | FP16/BF16 | GPTQ g128 | NVFP4 max | NVFP4 Schur | Quant s (GPTQ / max / Schur) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| SmolLM2-135M | fp16 | 14.7108 | 18.8363 | 17.2553 | **16.4093** | 19.2 / 114.1 / 213.8 |
+| Qwen2.5-0.5B-Instruct | fp16 | 13.7697 | 14.9897 | 14.5192 | **14.1240** | 33.2 / 286.3 / 681.8 |
+| Llama-3.2-1B-Instruct | bf16 | 13.7819 | — | 14.9608 | **14.4576** | — / 277.4 / 375.2 |
+
+The dense and GPTQ rows reproduce the values reported in #6063
+(14.711 / 18.836 and 13.770 / 14.990), so the harness is directly comparable.
+Schur Replay lowers perplexity by 4.9% / 2.7% / 3.4% versus max-scaled NVFP4
+and by 12.9% / 5.8% versus GPTQ on the first two models. The Llama-3.2-1B
+GPTQ row is omitted because the INT4 baseline for that checkpoint is
+pathological in this build (39.2 in fp16, 45.4 in bf16, against 13.78 dense);
+it does not involve the NVFP4 path.
+
+ARC-Easy (Qwen2.5-0.5B-Instruct, 400 test questions, fixed prompt):
+
+| Config | acc | acc_norm |
+| --- | ---: | ---: |
+| dense | 0.6275 | 0.5950 |
+| GPTQ g128 | 0.5775 | 0.5500 |
+| NVFP4 max | 0.6525 | 0.6225 |
+| NVFP4 Schur | 0.6300 | 0.6000 |
+
+At 400 samples the one-sigma binomial noise is about 2.4 points, so both
+NVFP4 rows are within noise of dense and Schur is not distinguishable from
+max on this sample size. The perplexity gap is the stronger signal.
+
+Schur Replay costs about 1.4-2.4x the max-scaled solve in these single-process
+runs. That is the portable Torch path, not a tuned kernel, and the absolute
+times include calibration, packing and saving.
+
 ## Failure contracts
 
 * `desc_act=True` is rejected: the block scale covers 16 consecutive input

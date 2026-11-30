@@ -74,4 +74,6 @@ The gate above uses the solver directly. The same selector now ships as
 `FORMAT.NVFP4` under `METHOD.NVFP4`: `QuantizeConfig(method="nvfp4")` runs it
 per layer, packs the result into `NVFP4Linear`, and writes the ModelOpt
 checkpoint layout. See [NVFP4 weight-only quantization](nvfp4.md) for the
-quantization and load flows.
+quantization and load flows, and
+[end-to-end scores](nvfp4.md#end-to-end-scores) for the saved-checkpoint
+perplexity and ARC-Easy results.
