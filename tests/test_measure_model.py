@@ -28,7 +28,7 @@ from gptqmodel.measure import (
     RMSEConfig,
     TOPKConfig,
 )
-from gptqmodel.measure.runner import measure_models
+from gptqmodel.measure.runner import _plan, capture_reference, measure_against, measure_models
 from gptqmodel.models.base import BaseQModel
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -393,3 +393,95 @@ def test_batch_pools_positions_instead_of_averaging_batch_means():
     assert report.values["KLD"] == pytest.approx(2.0 * math.tanh(1.0) / 13.0, rel=1e-5)
     assert report.values["RMSE"] == pytest.approx(math.sqrt(8.0 / 26.0), rel=1e-5)
     assert report.values["TOP_K"][1] == pytest.approx(12.0 / 13.0, rel=1e-5)
+
+
+def test_capture_then_measure_matches_the_one_shot_api(tiny_model):
+    model, _source = tiny_model
+    reference = _perturbed(model.model)
+    rows = [torch.tensor(row).unsqueeze(0) for row in ROWS]
+    config = MeasureConfig(
+        metrics=(PPLConfig(window=8, stride=4), KLDConfig(positions=2)),
+        dataset=ROWS, reference=reference, batch=2, max_batches=2,
+    )
+
+    capture = capture_reference(reference, rows, config)
+    split = measure_against(model.model, capture, config)
+    one_shot = measure_models(model.model, reference, rows, config)
+
+    assert split.values == one_shot.values
+    assert split.reference == one_shot.reference
+    assert split.batches == one_shot.batches
+
+def test_measure_against_rejects_a_capture_missing_the_requested_metric(tiny_model):
+    model, _source = tiny_model
+    reference = _perturbed(model.model)
+    rows = [torch.tensor(row).unsqueeze(0) for row in ROWS]
+
+    ppl_only = MeasureConfig(
+        metrics=(PPLConfig(window=8, stride=4),),
+        dataset=ROWS, reference=reference, batch=2, max_batches=2,
+    )
+    ppl_capture = capture_reference(reference, rows, ppl_only)
+    with pytest.raises(ValueError, match="KLD"):
+        measure_against(model.model, ppl_capture, _config(reference=reference))
+
+    kld_only = MeasureConfig(
+        metrics=(KLDConfig(positions=2),),
+        dataset=ROWS, reference=reference, batch=2, max_batches=2,
+    )
+    kld_capture = capture_reference(reference, rows, kld_only)
+    with pytest.raises(ValueError, match="PPL"):
+        measure_against(
+            model.model,
+            kld_capture,
+            MeasureConfig(
+                metrics=(PPLConfig(window=8, stride=4),),
+                dataset=ROWS, reference=reference, batch=2, max_batches=2,
+            ),
+        )
+
+def test_measure_against_rejects_a_width_mismatch(tiny_model):
+    """The capture's sampling width is fixed; a different request cannot reuse it."""
+
+    model, _source = tiny_model
+    reference = _perturbed(model.model)
+    rows = [torch.tensor(row).unsqueeze(0) for row in ROWS]
+
+    def config(positions):
+        return MeasureConfig(
+            metrics=(KLDConfig(positions=positions),),
+            dataset=ROWS, reference=reference, batch=2, max_batches=2,
+        )
+
+    narrow = capture_reference(reference, rows, config(1))
+    with pytest.raises(ValueError, match="requested 4 sampled positions.*has 1"):
+        measure_against(model.model, narrow, config(4))
+
+    wide = capture_reference(reference, rows, config(8))
+    with pytest.raises(ValueError, match="requested 1 sampled positions.*has 8"):
+        measure_against(model.model, wide, config(1))
+
+
+def test_positions_budget_is_independent_of_kld(tiny_model):
+    model, _source = tiny_model
+    reference = _perturbed(model.model)
+    rows = [torch.tensor(row).unsqueeze(0) for row in ROWS]
+
+    for metrics in ((RMSEConfig(),), (TOPKConfig(k=(1,)),)):
+        config = MeasureConfig(
+            metrics=metrics, dataset=ROWS, reference=reference,
+            batch=2, max_batches=2, positions=1,
+        )
+        capture = capture_reference(reference, rows, config)
+        report = measure_against(model.model, capture, config)
+
+        assert _plan(config)[1] == 1
+        assert capture.positions_wanted == 1
+        # One sampled position per row: the per-row width is 1, not the total.
+        assert report.positions == len(ROWS)
+
+
+def test_positions_must_be_positive():
+    with pytest.raises(ValueError, match="MeasureConfig.positions"):
+        MeasureConfig(metrics=(RMSEConfig(),), positions=0)
+
