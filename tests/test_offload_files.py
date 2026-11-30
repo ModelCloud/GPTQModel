@@ -14,7 +14,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from accelerate import disk_offload
 from safetensors import safe_open
 from safetensors.torch import save_file
 from torch import nn
@@ -24,19 +23,21 @@ from transformers.models.llama.configuration_llama import LlamaConfig
 from transformers.models.llama.modeling_llama import LlamaRotaryEmbedding
 
 import gptqmodel.utils.model as model_utils
-import gptqmodel.utils.structure as structure_module
+import gptqmodel.weight_loader.source as source_module
 from gptqmodel.utils.logger import render_table
 from gptqmodel.utils.model import TensorSource, get_state_dict_for_save, move_to, streaming_state_dict_to_shards
 from gptqmodel.utils.offload import (
+    FILE_BACKED_NAME,
     offload_to_disk,
     offload_to_safetensors_reference,
-    undo_offload_to_disk,
 )
-
-
-LazyTurtle = structure_module.LazyTurtle
-alias_all_from_turtle_if_meta = structure_module.alias_all_from_turtle_if_meta
-alias_from_turtle_for_submodule = structure_module.alias_from_turtle_for_submodule
+from gptqmodel.weight_loader import disk_offload, plan
+from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
+from gptqmodel.weight_loader.source import (
+    CheckpointSource,
+    materialize_all_meta_from_source,
+    materialize_submodule_from_source,
+)
 
 
 class _LinearWithBuffers(nn.Module):
@@ -319,7 +320,7 @@ def _write_checkpoint_index(path: Path, shard_name: str, state_dict: dict[str, t
     (path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
 
 
-def _build_lazy_turtle_from_module(tmp_path: Path, model: nn.Module) -> LazyTurtle:
+def _build_lazy_turtle_from_module(tmp_path: Path, model: nn.Module) -> CheckpointSource:
     """Persist cloned checkpoint values and reopen them through the lazy turtle source."""
 
     state_dict = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
@@ -328,18 +329,18 @@ def _build_lazy_turtle_from_module(tmp_path: Path, model: nn.Module) -> LazyTurt
 
 def _build_lazy_turtle_from_checkpoint_tensors(
     tmp_path: Path, checkpoint_tensors: dict[str, torch.Tensor]
-) -> LazyTurtle:
-    """Persist an arbitrary safetensors checkpoint and reopen it through LazyTurtle."""
+) -> CheckpointSource:
+    """Persist an arbitrary safetensors checkpoint and reopen it through CheckpointSource."""
 
     model_dir = tmp_path / "source_model"
     model_dir.mkdir()
     shard_name = "model.safetensors"
     save_file(checkpoint_tensors, str(model_dir / shard_name))
     _write_checkpoint_index(model_dir, shard_name, checkpoint_tensors)
-    source = LazyTurtle.maybe_create(
+    source = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert source is not None
     return source
@@ -421,17 +422,13 @@ def test_offload_to_disk_writes_single_dat_file(tmp_path):
     rows = [(path.name, path.stat().st_size) for path in files]
     print(render_table(rows, headers=["file", "bytes"], tablefmt="github"))
 
-    safetensor_files = [path for path in files if path.suffix == ".safetensors"]
-    assert len(safetensor_files) == 1, "offload_to_disk should produce exactly one safetensors file per module"
-    assert safetensor_files[0].name == "module.safetensors"
-
-    with open(module_dir / "index.json", encoding="utf-8") as fp:
-        index = json.load(fp)
-
-    expected_keys = set(model.linear.state_dict().keys())
-    assert set(index.keys()) == expected_keys
-    assert all(Path(entry.get("safetensors_file")).name == "module.safetensors" for entry in index.values())
-    assert all(entry.get("data_offsets") is not None for entry in index.values())
+    # Exactly one file: the module's file-backed tensors. No index.json, no .dat.
+    assert [path.name for path in files] == [FILE_BACKED_NAME]
+    assert getattr(model.linear, FILE_BACKED_ATTR, None) == str(module_dir / FILE_BACKED_NAME)
+    assert not any(t.is_meta for t in model.linear.state_dict().values())
+    with safe_open(str(module_dir / FILE_BACKED_NAME), framework="pt", device="cpu") as handler:
+        for name, tensor in original_state.items():
+            torch.testing.assert_close(handler.get_tensor(name), tensor)
 
     save_dir = tmp_path / "saved"
     save_dir.mkdir()
@@ -452,28 +449,31 @@ def test_offload_to_disk_writes_single_dat_file(tmp_path):
             saved = handler.get_tensor(f"linear.{name}")
             torch.testing.assert_close(saved, tensor)
 
-    # Materialize the module back and ensure values match the snapshot captured before offload.
-    undo_offload_to_disk(model.linear, delete_offload_folders=False)
+    # The file-backed module itself still holds the pre-offload values.
     for name, tensor in model.linear.state_dict().items():
         torch.testing.assert_close(tensor, original_state[name])
 
 
-def test_reoffload_skips_buffer_only_meta_nf12_module(tmp_path):
+def test_reoffload_of_buffer_only_nf12_module_is_stable(tmp_path):
     from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
-    from gptqmodel.utils.offload import is_meta_module
 
     model = nn.Module()
     model.block = NF12Linear(bits=12, in_features=64, out_features=16)
+    expected = _clone_state_dict(model.block)
     offload_root = tmp_path / "offload"
     offload_to_disk(model.block, model, disk_path=str(offload_root), force=True)
-    index_path = offload_root / "block" / "index.json"
-    original_index = index_path.read_bytes()
-    assert model.block.nf12_packed.is_meta
+    backing = offload_root / "block" / FILE_BACKED_NAME
+    assert getattr(model.block, FILE_BACKED_ATTR, None) == str(backing)
+    assert not model.block.nf12_packed.is_meta
 
+    # Offloading the (now file-backed) module again keeps its values and
+    # leaves exactly one backing file and no temporary files behind.
     offload_to_disk(model.block, model, disk_path=str(offload_root), force=True)
-    assert is_meta_module(model.block)
-    assert index_path.read_bytes() == original_index
+    assert getattr(model.block, FILE_BACKED_ATTR, None) == str(backing)
+    assert sorted(path.name for path in (offload_root / "block").iterdir()) == [FILE_BACKED_NAME]
     assert not (offload_root / "block.tmp").exists()
+    for name, tensor in model.block.state_dict().items():
+        assert torch.equal(tensor, expected[name]), name
 
 
 def _offloaded_save_model(
@@ -488,7 +488,12 @@ def _offloaded_save_model(
     offload_root = tmp_path / "offload_root"
 
     if offload_format == "safetensors":
-        offload_to_disk(module=model.block, model=model, disk_path=str(offload_root), force=True)
+        # A safetensors-referencing offload index (the writer still resolves
+        # these); built with the reference API since offload_to_disk no longer
+        # leaves meta placeholders behind.
+        source = tmp_path / "block-source.safetensors"
+        save_file({name: value.clone() for name, value in model.block.state_dict().items()}, str(source))
+        offload_to_safetensors_reference(model.block, model, source, disk_path=str(offload_root))
     else:
         module_dir = offload_root / "block"
         disk_offload(
@@ -586,7 +591,7 @@ def test_alias_all_from_turtle_restores_direct_meta_tensors_with_offloaded_child
     source_model = _HybridWrapper(width=64)
     shell_model = _HybridWrapper(width=64)
     shell_model.load_state_dict(source_model.state_dict())
-    turtle_model = _build_lazy_turtle_from_module(tmp_path, source_model)
+    checkpoint_source = _build_lazy_turtle_from_module(tmp_path, source_model)
 
     original_state = _clone_state_dict(source_model)
     offload_root = tmp_path / "offload_root"
@@ -602,7 +607,7 @@ def test_alias_all_from_turtle_restores_direct_meta_tensors_with_offloaded_child
         persistent=True,
     )
 
-    alias_all_from_turtle_if_meta(shell_model=shell_model, turtle_model=turtle_model)
+    materialize_all_meta_from_source(shell_model=shell_model, checkpoint_source=checkpoint_source)
 
     state_dict = get_state_dict_for_save(shell_model, offload_root=str(offload_root))
     save_dir = tmp_path / "saved"
@@ -627,7 +632,7 @@ def test_alias_all_from_turtle_preserves_shell_dtype_for_direct_meta_tensors(tmp
     source_model = _HybridWrapper(width=64)
     shell_model = _HybridWrapper(width=64)
     shell_model.load_state_dict(source_model.state_dict())
-    turtle_model = _build_lazy_turtle_from_module(tmp_path, source_model)
+    checkpoint_source = _build_lazy_turtle_from_module(tmp_path, source_model)
 
     offload_root = tmp_path / "offload_root"
     offload_to_disk(module=shell_model.block.inner, model=shell_model, disk_path=str(offload_root))
@@ -642,7 +647,7 @@ def test_alias_all_from_turtle_preserves_shell_dtype_for_direct_meta_tensors(tmp
         persistent=True,
     )
 
-    alias_all_from_turtle_if_meta(shell_model=shell_model, turtle_model=turtle_model)
+    materialize_all_meta_from_source(shell_model=shell_model, checkpoint_source=checkpoint_source)
 
     assert shell_model.block.dt_bias.dtype == torch.float16
     assert shell_model.block.dt_scale.dtype == torch.float16
@@ -654,7 +659,7 @@ def test_alias_all_from_turtle_materializes_shared_value_tensors(tmp_path):
     source_model = _SharedDirectWrapper(width=64)
     shell_model = _SharedDirectWrapper(width=64)
     shell_model.load_state_dict(source_model.state_dict())
-    turtle_model = _build_lazy_turtle_from_module(tmp_path, source_model)
+    checkpoint_source = _build_lazy_turtle_from_module(tmp_path, source_model)
 
     offload_root = tmp_path / "offload_root"
     offload_to_disk(module=shell_model.left.inner, model=shell_model, disk_path=str(offload_root))
@@ -663,7 +668,7 @@ def test_alias_all_from_turtle_materializes_shared_value_tensors(tmp_path):
     shell_model.left.dt_bias = nn.Parameter(torch.empty_like(shell_model.left.dt_bias, device="meta"))
     shell_model.right.dt_bias = nn.Parameter(torch.empty_like(shell_model.right.dt_bias, device="meta"))
 
-    alias_all_from_turtle_if_meta(shell_model=shell_model, turtle_model=turtle_model)
+    materialize_all_meta_from_source(shell_model=shell_model, checkpoint_source=checkpoint_source)
 
     torch.testing.assert_close(shell_model.left.dt_bias, source_model.left.dt_bias)
     torch.testing.assert_close(shell_model.right.dt_bias, source_model.right.dt_bias)
@@ -673,11 +678,11 @@ def test_alias_all_from_turtle_materializes_custom_parameter_checkpoint_values(t
     source_model = _CustomParamWrapper(width=16)
     shell_model = _CustomParamWrapper(width=16)
     shell_model.load_state_dict(source_model.state_dict())
-    turtle_model = _build_lazy_turtle_from_module(tmp_path, source_model)
+    checkpoint_source = _build_lazy_turtle_from_module(tmp_path, source_model)
 
     shell_model.block.dt_bias = nn.Parameter(torch.empty_like(shell_model.block.dt_bias, device="meta"))
 
-    alias_all_from_turtle_if_meta(shell_model=shell_model, turtle_model=turtle_model)
+    materialize_all_meta_from_source(shell_model=shell_model, checkpoint_source=checkpoint_source)
 
     torch.testing.assert_close(shell_model.block.dt_bias, source_model.block.dt_bias)
 
@@ -707,17 +712,17 @@ def test_lazy_turtle_materializes_recursive_submodule(tmp_path):
         persistent=True,
     )
 
-    source = LazyTurtle.maybe_create(
+    source = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
 
     assert source is not None
 
-    alias_from_turtle_for_submodule(
+    materialize_submodule_from_source(
         target_model=shell_model,
-        turtle_model=source,
+        checkpoint_source=source,
         target_submodule=shell_model.block,
         device=torch.device("cpu"),
     )
@@ -754,17 +759,17 @@ def test_lazy_turtle_materializes_submodule_when_shell_has_extra_root_prefix(tmp
         persistent=True,
     )
 
-    source = LazyTurtle.maybe_create(
+    source = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
 
     assert source is not None
 
-    alias_from_turtle_for_submodule(
+    materialize_submodule_from_source(
         target_model=shell_model,
-        turtle_model=source,
+        checkpoint_source=source,
         target_submodule=shell_model.transformer.block,
         device=torch.device("cpu"),
     )
@@ -778,7 +783,7 @@ def test_alias_all_from_lazy_turtle_handles_shell_root_prefix_mismatch(tmp_path)
     """Direct meta tensors should resolve through the same prefix-stripping checkpoint aliases."""
 
     source_model = _HybridWrapper(width=16)
-    turtle_model = _build_lazy_turtle_from_module(tmp_path, source_model)
+    checkpoint_source = _build_lazy_turtle_from_module(tmp_path, source_model)
 
     shell_model = _TransformerPrefixedHybridWrapper(width=16)
     shell_model.transformer.load_state_dict(source_model.state_dict())
@@ -792,7 +797,7 @@ def test_alias_all_from_lazy_turtle_handles_shell_root_prefix_mismatch(tmp_path)
         persistent=True,
     )
 
-    alias_all_from_turtle_if_meta(shell_model=shell_model, turtle_model=turtle_model)
+    materialize_all_meta_from_source(shell_model=shell_model, checkpoint_source=checkpoint_source)
 
     torch.testing.assert_close(shell_model.transformer.block.dt_bias, source_model.block.dt_bias)
     torch.testing.assert_close(shell_model.transformer.block.dt_scale, source_model.block.dt_scale)
@@ -818,10 +823,10 @@ def test_lazy_turtle_hf_conversion_map_reversed_resolves_nested_language_model_p
     save_file(checkpoint_tensors, str(model_dir / shard_name))
     _write_checkpoint_index(model_dir, shard_name, checkpoint_tensors)
 
-    source = LazyTurtle.maybe_create(
+    source = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         hf_conversion_map_reversed=(
             SimpleNamespace(source_patterns=["model.language_model"], target_patterns=["model"]),
             SimpleNamespace(source_patterns=["language_model"], target_patterns=["model"]),
@@ -843,15 +848,15 @@ def test_lazy_turtle_hf_conversion_map_reversed_resolves_nested_language_model_p
     assert tuple(embed_tensors) == ("weight",)
     assert tuple(layer_tensors) == ("weight",)
 
-    alias_from_turtle_for_submodule(
+    materialize_submodule_from_source(
         target_model=shell_model,
-        turtle_model=source,
+        checkpoint_source=source,
         target_submodule=shell_model.model.language_model.embed_tokens,
         device=torch.device("cpu"),
     )
-    alias_from_turtle_for_submodule(
+    materialize_submodule_from_source(
         target_model=shell_model,
-        turtle_model=source,
+        checkpoint_source=source,
         target_submodule=shell_model.model.language_model.layers[0],
         device=torch.device("cpu"),
     )
@@ -889,9 +894,9 @@ def test_lazy_turtle_restores_nonpersistent_buffers_from_module_init(tmp_path):
 
     source = _build_lazy_turtle_from_module(tmp_path, source_model)
 
-    alias_from_turtle_for_submodule(
+    materialize_submodule_from_source(
         target_model=shell_model,
-        turtle_model=source,
+        checkpoint_source=source,
         target_submodule=shell_model.block,
         device=torch.device("cpu"),
     )
@@ -1061,9 +1066,9 @@ def test_lazy_turtle_restores_nonpersistent_buffers_from_attribute_ctor(tmp_path
 
     source = _build_lazy_turtle_from_module(tmp_path, source_model)
 
-    alias_from_turtle_for_submodule(
+    materialize_submodule_from_source(
         target_model=shell_model,
-        turtle_model=source,
+        checkpoint_source=source,
         target_submodule=shell_model.block,
         device=torch.device("cpu"),
     )
@@ -1094,9 +1099,9 @@ def test_lazy_turtle_restores_nonpersistent_buffers_from_scalar_shadow_attr(tmp_
 
     source = _build_lazy_turtle_from_module(tmp_path, source_model)
 
-    alias_from_turtle_for_submodule(
+    materialize_submodule_from_source(
         target_model=shell_model,
-        turtle_model=source,
+        checkpoint_source=source,
         target_submodule=shell_model.block,
         device=torch.device("cpu"),
     )
@@ -1143,16 +1148,16 @@ def test_lazy_turtle_materializes_split_gate_up_from_fused_checkpoint_tensor(tmp
         requires_grad=shell_model.block.down_proj.weight.requires_grad,
     )
 
-    source = LazyTurtle.maybe_create(
+    source = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert source is not None
 
-    alias_from_turtle_for_submodule(
+    materialize_submodule_from_source(
         target_model=shell_model,
-        turtle_model=source,
+        checkpoint_source=source,
         target_submodule=shell_model.block,
         device=torch.device("cpu"),
     )
@@ -1198,10 +1203,10 @@ def test_lazy_turtle_materializes_split_gate_up_when_aliases_resolve_to_fused_ch
         requires_grad=shell_model.block.down_proj.weight.requires_grad,
     )
 
-    source = LazyTurtle.maybe_create(
+    source = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         hf_conversion_map_reversed=(
             SimpleNamespace(source_patterns=["block.gate_proj.weight"], target_patterns=["block.gate_up_proj.weight"]),
             SimpleNamespace(source_patterns=["block.up_proj.weight"], target_patterns=["block.gate_up_proj.weight"]),
@@ -1209,9 +1214,9 @@ def test_lazy_turtle_materializes_split_gate_up_when_aliases_resolve_to_fused_ch
     )
     assert source is not None
 
-    alias_from_turtle_for_submodule(
+    materialize_submodule_from_source(
         target_model=shell_model,
-        turtle_model=source,
+        checkpoint_source=source,
         target_submodule=shell_model.block,
         device=torch.device("cpu"),
     )
@@ -1303,16 +1308,16 @@ def test_lazy_turtle_materializes_split_experts_from_fused_checkpoint_tensors(tm
             requires_grad=expert.down_proj.bias.requires_grad,
         )
 
-    source = LazyTurtle.maybe_create(
+    source = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert source is not None
 
-    alias_from_turtle_for_submodule(
+    materialize_submodule_from_source(
         target_model=shell_model,
-        turtle_model=source,
+        checkpoint_source=source,
         target_submodule=shell_model.block,
         device=torch.device("cpu"),
     )
@@ -1410,16 +1415,16 @@ def test_lazy_turtle_materializes_rectangular_qwen_style_experts_from_fused_chec
             requires_grad=expert.down_proj.bias.requires_grad,
         )
 
-    source = LazyTurtle.maybe_create(
+    source = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert source is not None
 
-    alias_from_turtle_for_submodule(
+    materialize_submodule_from_source(
         target_model=shell_model,
-        turtle_model=source,
+        checkpoint_source=source,
         target_submodule=shell_model.block,
         device=torch.device("cpu"),
     )
@@ -1482,16 +1487,16 @@ def test_lazy_turtle_materializes_leaf_qwen_style_expert_gate_proj_from_fused_ch
     )
     expert.bias = nn.Parameter(torch.empty_like(expert.bias, device="meta"), requires_grad=expert.bias.requires_grad)
 
-    source = LazyTurtle.maybe_create(
+    source = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert source is not None
 
-    alias_from_turtle_for_submodule(
+    materialize_submodule_from_source(
         target_model=shell_model,
-        turtle_model=source,
+        checkpoint_source=source,
         target_submodule=expert,
         device=torch.device("cpu"),
     )
@@ -1592,16 +1597,16 @@ def test_lazy_turtle_materializes_rectangular_transposed_experts_from_fused_chec
             requires_grad=expert.down_proj.bias.requires_grad,
         )
 
-    source = LazyTurtle.maybe_create(
+    source = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert source is not None
 
-    alias_from_turtle_for_submodule(
+    materialize_submodule_from_source(
         target_model=shell_model,
-        turtle_model=source,
+        checkpoint_source=source,
         target_submodule=shell_model.block,
         device=torch.device("cpu"),
     )
@@ -1670,16 +1675,16 @@ def test_lazy_turtle_materializes_leaf_transposed_expert_gate_proj_from_fused_ch
     )
     expert.bias = nn.Parameter(torch.empty_like(expert.bias, device="meta"), requires_grad=expert.bias.requires_grad)
 
-    source = LazyTurtle.maybe_create(
+    source = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert source is not None
 
-    alias_from_turtle_for_submodule(
+    materialize_submodule_from_source(
         target_model=shell_model,
-        turtle_model=source,
+        checkpoint_source=source,
         target_submodule=expert,
         device=torch.device("cpu"),
     )
@@ -1707,7 +1712,7 @@ def test_alias_all_from_turtle_materializes_leaf_qwen_style_expert_gate_proj_fro
         _build_rect_fused_expert_checkpoint_tensors(source_model, include_down_proj=False),
     )
 
-    alias_all_from_turtle_if_meta(shell_model=shell_model, turtle_model=source)
+    materialize_all_meta_from_source(shell_model=shell_model, checkpoint_source=source)
 
     expected = source_model.block.experts.get_submodule("1").gate_proj
     torch.testing.assert_close(expert.weight, expected.weight)
@@ -1732,7 +1737,7 @@ def test_alias_all_from_turtle_materializes_leaf_transposed_expert_gate_proj_fro
         _build_rect_fused_expert_checkpoint_tensors(source_model, include_down_proj=False),
     )
 
-    alias_all_from_turtle_if_meta(shell_model=shell_model, turtle_model=source)
+    materialize_all_meta_from_source(shell_model=shell_model, checkpoint_source=source)
 
     expected = source_model.block.experts.get_submodule("1").gate_proj
     torch.testing.assert_close(expert.weight, expected.weight)
@@ -1755,9 +1760,9 @@ def test_lazy_turtle_raises_when_submodule_materialization_cannot_match_target_s
         RuntimeError,
         match=r"submodule materialization param `dt_bias`.*could not be reshaped into the target layout.*target_shape=\(8,\)",
     ):
-        alias_from_turtle_for_submodule(
+        materialize_submodule_from_source(
             target_model=shell_model,
-            turtle_model=source,
+            checkpoint_source=source,
             target_submodule=shell_model.block,
             device=torch.device("cpu"),
         )
@@ -1776,7 +1781,7 @@ def test_alias_all_from_turtle_raises_when_direct_meta_shape_mismatch_slips_past
     )
     source = _build_lazy_turtle_from_module(tmp_path, source_model)
 
-    original_transform = LazyTurtle._transform_checkpoint_tensor
+    original_transform = plan.transform_checkpoint_tensor
 
     def _return_wrong_shape(tensor: torch.Tensor, **kwargs) -> torch.Tensor | None:
         transformed = original_transform(tensor, **kwargs)
@@ -1784,16 +1789,16 @@ def test_alias_all_from_turtle_raises_when_direct_meta_shape_mismatch_slips_past
             return None
         return transformed[:-1].contiguous()
 
-    # `_transform_checkpoint_tensor()` now guards most shape mismatches up front.
+    # `transform_checkpoint_tensor()` now guards most shape mismatches up front.
     # Monkeypatch it here so the regression test still exercises the downstream
     # hard-failure branch that protects against malformed custom transforms.
-    monkeypatch.setattr(LazyTurtle, "_transform_checkpoint_tensor", staticmethod(_return_wrong_shape))
+    monkeypatch.setattr(plan, "transform_checkpoint_tensor", _return_wrong_shape)
 
     with pytest.raises(
         RuntimeError,
         match=r"direct-meta sync param `dt_bias`.*shape does not match the transformed checkpoint tensor.*source_shape=\(15,\).*target_shape=\(16,\)",
     ):
-        alias_all_from_turtle_if_meta(shell_model=shell_model, turtle_model=source)
+        materialize_all_meta_from_source(shell_model=shell_model, checkpoint_source=source)
 
 
 def test_alias_all_from_lazy_turtle_restores_direct_meta_tensors(tmp_path):
@@ -1817,15 +1822,15 @@ def test_alias_all_from_lazy_turtle_restores_direct_meta_tensors(tmp_path):
         persistent=True,
     )
 
-    source = LazyTurtle.maybe_create(
+    source = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
 
     assert source is not None
 
-    alias_all_from_turtle_if_meta(shell_model=shell_model, turtle_model=source)
+    materialize_all_meta_from_source(shell_model=shell_model, checkpoint_source=source)
 
     torch.testing.assert_close(shell_model.block.dt_bias, source_model.block.dt_bias)
     torch.testing.assert_close(shell_model.block.dt_scale, source_model.block.dt_scale)
@@ -1875,7 +1880,7 @@ def test_sync_all_meta_reports_logbar_progress(monkeypatch):
             return None
 
     shell_model = _HybridWrapper(width=8)
-    turtle = LazyTurtle.__new__(LazyTurtle)
+    turtle = CheckpointSource.__new__(CheckpointSource)
     turtle._lock = threading.RLock()
     turtle._native_fp32_names = weakref.WeakKeyDictionary()
 
@@ -1887,8 +1892,8 @@ def test_sync_all_meta_reports_logbar_progress(monkeypatch):
         visited_modules.append(module_path)
         return 1
 
-    monkeypatch.setattr(structure_module, "log", fake_logger)
-    monkeypatch.setattr(LazyTurtle, "_materialize_direct_meta_tensors", _fake_materialize)
+    monkeypatch.setattr(source_module, "log", fake_logger)
+    monkeypatch.setattr(CheckpointSource, "_materialize_direct_meta_tensors", _fake_materialize)
 
     materialized = turtle.sync_all_meta(shell_model=shell_model, tie_after=False)
 
@@ -1944,7 +1949,7 @@ def test_sync_all_meta_throttles_progress_for_large_moe_shell(monkeypatch):
 
     shell_model = nn.Module()
     shell_model.experts = nn.ModuleList(nn.Identity() for _ in range(1000))
-    turtle = LazyTurtle.__new__(LazyTurtle)
+    turtle = CheckpointSource.__new__(CheckpointSource)
     turtle._lock = threading.RLock()
     turtle._native_fp32_names = weakref.WeakKeyDictionary()
     visited_modules = []
@@ -1955,9 +1960,9 @@ def test_sync_all_meta_throttles_progress_for_large_moe_shell(monkeypatch):
         return 0
 
     fake_logger = _FakeLogger()
-    monkeypatch.setattr(structure_module, "log", fake_logger)
+    monkeypatch.setattr(source_module, "log", fake_logger)
     monkeypatch.setattr(
-        LazyTurtle, "_materialize_direct_meta_tensors", _fake_materialize
+        CheckpointSource, "_materialize_direct_meta_tensors", _fake_materialize
     )
 
     materialized = turtle.sync_all_meta(
@@ -2017,7 +2022,7 @@ def test_copy_checkpoint_tensors_into_submodule_reports_load_progress(tmp_path, 
     source = _build_lazy_turtle_from_module(tmp_path, source_model)
     fake_logger = _FakeLogger()
 
-    monkeypatch.setattr(structure_module, "log", fake_logger)
+    monkeypatch.setattr(source_module, "log", fake_logger)
 
     source._copy_checkpoint_tensors_into_submodule(
         target_model=shell_model,
@@ -2226,7 +2231,14 @@ def test_streaming_state_dict_to_shards_rewrites_when_source_changes(tmp_path):
 def test_streaming_state_dict_to_shards_reuses_legacy_unhashed_offload(tmp_path, monkeypatch):
     model = _LinearWithBuffers(in_features=128, out_features=96)
     offload_root = tmp_path / "offload_root"
-    offload_to_disk(module=model.linear, model=model, disk_path=str(offload_root))
+    # An unhashed offload-store index (written by the store, not by a source
+    # reference): the writer must compare its content instead of rewriting.
+    disk_offload(
+        model.linear,
+        offload_dir=str(offload_root / "linear"),
+        offload_buffers=True,
+        execution_device=torch.device("cpu"),
+    )
     state_dict = get_state_dict_for_save(model, offload_root=str(offload_root))
     offload_refs = [
         entry.source
@@ -2323,7 +2335,7 @@ def test_safetensors_reference_offload_avoids_a_second_payload(tmp_path):
         )
 
 
-@pytest.mark.parametrize("offload_kind", ["reference", "bundle"])
+@pytest.mark.parametrize("offload_kind", ["reference", "file_backed"])
 def test_nested_offload_index_keeps_distinct_same_named_weights(tmp_path, offload_kind):
     class Block(nn.Module):
         def __init__(self):
@@ -2349,7 +2361,11 @@ def test_nested_offload_index_keeps_distinct_same_named_weights(tmp_path, offloa
 
     state_dict = get_state_dict_for_save(model, offload_root=str(offload_root))
     assert set(state_dict) == {"block.weight", "block.child.weight"}
-    assert state_dict["block.child.weight"].source.weight_name == "child.weight"
+    if offload_kind == "reference":
+        assert state_dict["block.child.weight"].source.weight_name == "child.weight"
+    else:
+        assert getattr(model.block, FILE_BACKED_ATTR, None) is not None
+        assert torch.equal(state_dict["block.child.weight"].source, expected["child.weight"])
 
     saved = tmp_path / "saved"
     saved.mkdir()

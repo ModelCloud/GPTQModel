@@ -203,7 +203,7 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
     prompts = _gsm_prompts(tokenizer, questions)
     answers = [Decimal(row["answer"].rsplit("####", 1)[1].strip().replace(",", "")) for row in questions]
 
-    dense = AutoModelForCausalLM.from_pretrained(source, device_map={"": device}, local_files_only=True, **options)
+    dense = AutoModelForCausalLM.from_pretrained(source, local_files_only=True, **options).to(device)
     base_ppl = _wikitext_perplexity(dense.eval(), wiki_tokens, device)
     base_score = _gsm_correct(dense, tokenizer, prompts, answers, eos_ids, device)
     del dense

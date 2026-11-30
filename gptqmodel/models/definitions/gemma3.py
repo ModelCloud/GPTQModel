@@ -6,7 +6,7 @@
 from types import SimpleNamespace
 
 from ...utils.model import MODALITY, move_to
-from ...utils.structure import LazyTurtle
+from ...weight_loader.translate import CheckpointTranslator
 from ..base import BaseQModel, outer_replay_key
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
@@ -90,12 +90,12 @@ class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
     @classmethod
     def checkpoint_key_for_save(cls, name: str) -> str:
         """Use the model's HF conversion map when writing checkpoint keys."""
-        return LazyTurtle.convert_hf_checkpoint_key(name, cls.HF_CONVERSION_MAP_REVERSED)
+        return CheckpointTranslator.convert_hf_checkpoint_key(name, cls.HF_CONVERSION_MAP_REVERSED)
 
     @classmethod
     def checkpoint_key_for_load(cls, name: str) -> str:
         """Reverse the model's HF conversion map when loading checkpoint keys."""
-        return LazyTurtle.convert_hf_checkpoint_key(
+        return CheckpointTranslator.convert_hf_checkpoint_key(
             name,
             cls.HF_CONVERSION_MAP_REVERSED,
             to_runtime=True,

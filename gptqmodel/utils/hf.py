@@ -17,7 +17,6 @@ from types import MappingProxyType
 from typing import Any, Mapping, Optional
 
 import torch
-from accelerate import init_empty_weights
 from transformers import (  # Auto*/CONFIG_MAPPING: unsupported-model config/support probes only
     CONFIG_MAPPING,
     AutoConfig,
@@ -31,6 +30,7 @@ from transformers.utils import cached_file
 
 from ..utils.logger import setup_logger
 from ..utils.security import RemoteCodeSecurityError, require_remote_code_permission, safety_checks_bypassed
+from ..weight_loader import init_empty_weights
 from .artifact_security import validate_chat_template, validate_template_files
 from .checkpoint_paths import assert_source_read_allowed, validate_relative_checkpoint_path
 
@@ -365,7 +365,7 @@ def assert_loaded_model_state(
 
     ``require_materialized`` and the dtype checks are skipped for the
     ``offload_to_disk`` meta shell, which is intentionally meta until its
-    ``LazyTurtle`` materializes each layer. Objects without
+    ``CheckpointSource`` materializes each layer. Objects without
     ``named_parameters`` (the MLX runtime model) only get the default-dtype
     check.
 
@@ -1788,7 +1788,7 @@ def pin_keep_in_fp32_shell_tensors(model, *, dtype: Optional[torch.dtype]) -> in
     ``from_config(dtype=...)`` runs the constructor under the requested dtype,
     so a module that registers a parameter or buffer without an explicit dtype
     (``DeepseekV3TopkRouter.e_score_correction_bias``) gets that half dtype.
-    ``LazyTurtle`` materializes each leaf from the shell slot's dtype, so the
+    ``CheckpointSource`` materializes each leaf from the shell slot's dtype, so the
     narrowed slot rounds the checkpoint value on the way in and the saved
     checkpoint then stores the half dtype -- which also stops the #5157 reload
     restore from firing (issue #5203). Pinning the shell slots to fp32 here
@@ -1855,8 +1855,7 @@ def build_shell_model(
     else:
         require_remote_code_permission(trust_remote_code)
 
-    del init_kwargs["device_map"]
-    del init_kwargs["_fast_init"]
+    init_kwargs.pop("_fast_init", None)
 
     # All nn.Parameters and buffers are created on 'meta' and initializers are skipped.
     pb = log.spinner(title="Model loading...", interval=0.1)

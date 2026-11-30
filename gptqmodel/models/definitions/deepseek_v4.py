@@ -202,7 +202,7 @@ class DeepSeekV4QModel(DeepSeekV3QModel):
     # The indexer has two overlapping conversion rules: the generic one swaps
     # `indexer.compressor` with `compressor.indexer`, the leaf one renames
     # `wq_b` to `q_b_proj`. Neither alone, nor both in either order, yields
-    # the checkpoint spelling `indexer.compressor.wq_b`, so LazyTurtle tries
+    # the checkpoint spelling `indexer.compressor.wq_b`, so CheckpointSource tries
     # the composed form too, as the eager Transformers loader does.
     lazy_checkpoint_aliases = ((r"\.compressor\.indexer\.q_b_proj\.", ".indexer.compressor.wq_b."),)
 

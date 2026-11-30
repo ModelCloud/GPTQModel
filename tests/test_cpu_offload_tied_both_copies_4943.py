@@ -126,10 +126,10 @@ def _split(first: str, second: str) -> dict:
 
 
 _MAPS = {
-    "head_cpu": {**_split("cuda:0", "cuda:0"), "lm_head": "cpu"},
-    "1_then_cpu": _split("cuda:0", "cpu"),
-    "cpu_then1": _split("cpu", "cuda:0"),
-    "rotary_cpu": {**_split("cuda:0", "cuda:0"), "model.rotary_emb": "cpu"},
+    "head_cpu": {**_split("cuda:0", "cuda:0"), "lm_head": "cpu>cuda:0"},
+    "1_then_cpu": _split("cuda:0", "cpu>cuda:0"),
+    "cpu_then1": _split("cpu>cuda:0", "cuda:0"),
+    "rotary_cpu": {**_split("cuda:0", "cuda:0"), "model.rotary_emb": "cpu>cuda:0"},
 }
 
 
@@ -137,7 +137,7 @@ def _load(checkpoint, device_map):
     return GPTQModel.load(
         str(checkpoint),
         backend=BACKEND.AUTO,
-        device_map=dict(device_map),
+        placement=dict(device_map),
         dtype=torch.float16,
     )
 

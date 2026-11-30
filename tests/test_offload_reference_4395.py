@@ -4,9 +4,10 @@
 """#4395: untouched base modules must not be re-serialized into the offload dir.
 
 Quantization offloaded ``embed_tokens``/the final norm by writing a byte
-identical copy of the source checkpoint tensor. The offload index now points
-at the already-authenticated source safetensors payload when every module
-tensor still matches it; anything else falls back to a serialized bundle.
+identical copy of the source checkpoint tensor. When every module tensor still
+matches the already-authenticated source safetensors payload, the module is now
+rebound to views of that payload and nothing is written; anything else falls
+back to a written, file-backed copy.
 """
 
 from __future__ import annotations
@@ -21,35 +22,45 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.utils.offload import (
+    FILE_BACKED_NAME,
     offload_to_disk,
     release_private_offload_root,
-    undo_offload_to_disk,
 )
+from gptqmodel.weight_loader import mapped_bytes
+from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
 
 
 class _Holder(torch.nn.Module):
-    def __init__(self) -> None:
+    def __init__(self, rows: int = 128) -> None:
         super().__init__()
         self.model = torch.nn.Module()
-        self.model.embed_tokens = torch.nn.Embedding(128, 64)
+        self.model.embed_tokens = torch.nn.Embedding(rows, 64)
         self.model.norm = torch.nn.LayerNorm(64)
 
     def tie_weights(self) -> None:  # pragma: no cover - interface match
         return None
 
 
-def _holder() -> _Holder:
+def _holder(rows: int = 128) -> _Holder:
     torch.manual_seed(4395)
-    return _Holder().eval()
+    return _Holder(rows).eval()
 
 
-def _index(path: str) -> dict:
-    with open(os.path.join(path, "index.json"), encoding="utf-8") as handle:
-        return json.load(handle)
+def _is_view_of(tensor: torch.Tensor, path) -> bool:
+    real = os.path.realpath(path)
+    with open("/proc/self/maps", encoding="utf-8") as handle:
+        for line in handle:
+            parts = line.split(None, 5)
+            if len(parts) == 6 and parts[5].strip() == real:
+                low, high = (int(v, 16) for v in parts[0].split("-"))
+                if low <= tensor.data_ptr() < high:
+                    return True
+    return False
 
 
-def test_reference_offload_writes_only_index_and_restores_bitwise(tmp_path):
-    model = _holder()
+def test_reference_offload_writes_nothing_and_stays_bitwise(tmp_path):
+    # 4096 x 64 fp32 = 1 MiB: large enough to be a zero-copy view of the source.
+    model = _holder(rows=4096)
     state = {name: value.detach().clone() for name, value in model.state_dict().items()}
     source = tmp_path / "model.safetensors"
     save_file(state, str(source))
@@ -63,16 +74,15 @@ def test_reference_offload_writes_only_index_and_restores_bitwise(tmp_path):
         source_checkpoint=str(source),
     )
 
-    module_dir = tmp_path / "model.embed_tokens"
-    assert sorted(os.listdir(module_dir)) == ["index.json"]
-    entry = _index(str(module_dir))["weight"]
-    assert entry["safetensors_file"] == str(source)
-    assert entry["weight_name"] == "model.embed_tokens.weight"
-    assert sum(os.path.getsize(module_dir / name) for name in os.listdir(module_dir)) < 4096
-    assert model.model.embed_tokens.weight.is_meta
-
-    undo_offload_to_disk(model.model.embed_tokens, device=torch.device("cpu"))
-    assert torch.equal(model.model.embed_tokens.weight, expected)
+    embed = model.model.embed_tokens
+    # Nothing written: no module directory, no backing file.
+    assert not (tmp_path / "model.embed_tokens").exists()
+    assert getattr(embed, FILE_BACKED_ATTR, None) == "source"
+    assert not embed.weight.is_meta
+    # The live weight is a view of the source checkpoint bytes.
+    assert mapped_bytes(str(source)) > 0
+    assert _is_view_of(embed.weight, source)
+    assert torch.equal(embed.weight, expected)
 
 
 def test_reference_offload_supports_sharded_sources(tmp_path):
@@ -103,11 +113,10 @@ def test_reference_offload_supports_sharded_sources(tmp_path):
         source_root=str(tmp_path),
     )
 
-    module_dir = tmp_path / "model.embed_tokens"
-    assert sorted(os.listdir(module_dir)) == ["index.json"]
-    assert _index(str(module_dir))["weight"]["safetensors_file"].endswith("shard-0.safetensors")
-    undo_offload_to_disk(model.model.embed_tokens, device=torch.device("cpu"))
-    assert torch.equal(model.model.embed_tokens.weight, expected)
+    embed = model.model.embed_tokens
+    assert not (tmp_path / "model.embed_tokens").exists()
+    assert getattr(embed, FILE_BACKED_ATTR, None) == "source"
+    assert torch.equal(embed.weight, expected)
 
 
 def test_reference_offload_falls_back_when_content_differs(tmp_path):
@@ -127,8 +136,9 @@ def test_reference_offload_falls_back_when_content_differs(tmp_path):
     )
 
     module_dir = tmp_path / "model.embed_tokens"
-    assert "module.safetensors" in os.listdir(module_dir)
-    undo_offload_to_disk(model.model.embed_tokens, device=torch.device("cpu"))
+    backing = module_dir / FILE_BACKED_NAME
+    assert os.listdir(module_dir) == [FILE_BACKED_NAME]
+    assert getattr(model.model.embed_tokens, FILE_BACKED_ATTR, None) == str(backing)
     assert torch.equal(model.model.embed_tokens.weight, expected)
 
 
@@ -194,10 +204,12 @@ def test_quantize_references_source_embedding_in_offload_dir(tmp_path):
     try:
         run_root = model._private_offload_run_root
         assert run_root is not None
-        module_dir = os.path.join(run_root, "model.embed_tokens")
-        assert sorted(os.listdir(module_dir)) == ["index.json"]
-        entry = _index(module_dir)["weight"]
-        assert entry["safetensors_file"] == str(source / "model.safetensors")
+        # The untouched embedding was rebound to the source checkpoint: no copy
+        # was written into the run directory.
+        assert not os.path.exists(os.path.join(run_root, "model.embed_tokens"))
+        embed = model.model.get_input_embeddings()
+        assert getattr(embed, FILE_BACKED_ATTR, None) == "source"
+        assert torch.equal(embed.weight, expected_embedding)
 
         model.save(str(saved))
         with safe_open(str(saved / "model.safetensors"), framework="pt", device="cpu") as handle:

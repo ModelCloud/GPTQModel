@@ -24,12 +24,12 @@ HRM-Text, glmasr) are described after the A-D sections below.
 
 ## A. Checkpoint conversion maps are class-keyed
 
-`LazyTurtle.infer_hf_conversion_map_reversed()` in
+`CheckpointSource.infer_hf_conversion_map_reversed()` in
 `gptqmodel/utils/structure.py:1725` resolves runtime names back to checkpoint
 names. Before this change it queried the Transformers registry with
 `config.model_type` only (`gptqmodel/utils/structure.py:1693` on `main`).
 GPT-NeoX registers its `^embed_out\.` -> `lm_head.` rename under
-`GPTNeoXForCausalLM`, so the lookup returned `None`, LazyTurtle kept looking
+`GPTNeoXForCausalLM`, so the lookup returned `None`, CheckpointSource kept looking
 for `lm_head.weight`, and every GPT-NeoX save ended in
 `FileNotFoundError: Offloaded tensor 'lm_head.weight' not found`
 (`gptqmodel/utils/model.py:2362`).
@@ -122,7 +122,7 @@ With the wrong root, layer resolution returned `None` and
 
 ## D. Non-persistent buffers are rebuilt after a lazy load
 
-`LazyTurtle` materializes decoder modules from checkpoint tensors. Buffers
+`CheckpointSource` materializes decoder modules from checkpoint tensors. Buffers
 created in `__init__` with `persistent=False` never reach the checkpoint, so
 they stay on META and `looper/module_looper.py:1354` reports
 `Lazy forward direct-state materialization left META tensors under ...`.
@@ -134,7 +134,7 @@ they stay on META and `looper/module_looper.py:1354` reports
 
 ```mermaid
 flowchart TD
-    A["LazyTurtle materializes decoder module"] --> B["checkpoint tensors only"]
+    A["CheckpointSource materializes decoder module"] --> B["checkpoint tensors only"]
     B --> C{"buffer persistent in checkpoint?"}
     C -- Yes --> D["materialized"]
     C -- No --> E["stays on META"]
@@ -167,7 +167,7 @@ non-persistent buffer the checkpoint does not own with `torch.empty_like`
 module exposes `original_inv_freq`. Every legacy remote-code family overrides
 `_init_weights`, so the default restore never runs and `inv_freq` (plus
 DeciLM's `cos_cached`/`sin_cached`) stays uninitialized. The quantize path was
-unaffected because LazyTurtle restores meta buffers while materializing a
+unaffected because CheckpointSource restores meta buffers while materializing a
 layer; the native eval branch (`gptqmodel/models/loader.py`, plain
 `from_pretrained`) had no equivalent step.
 
@@ -175,12 +175,12 @@ layer; the native eval branch (`gptqmodel/models/loader.py`, plain
 runs once in `BaseQModel.__init__` (`gptqmodel/models/base.py:745`) for every
 load path. It rebuilds each affected module's direct non-persistent buffers
 from a CPU constructor template (`_build_module_init_template`, the same
-builder LazyTurtle uses), so the value comes from the module's own constructor
+builder CheckpointSource uses), so the value comes from the module's own constructor
 arguments rather than from the code under test.
 
 ```mermaid
 flowchart TD
-    A["from_pretrained or LazyTurtle shell"] --> B["transformers 5 meta init"]
+    A["from_pretrained or CheckpointSource shell"] --> B["transformers 5 meta init"]
     B --> C["_move_missing_keys_from_meta_to_device<br/>torch.empty_like for non-persistent buffers"]
     C --> D{"model class overrides _init_weights?"}
     D -- No --> E["default _init_weights re-derives<br/>RotaryEmbedding inv_freq"]
@@ -286,7 +286,7 @@ flowchart TD
 
 ### J.4 `.bin` conversion normalizes legacy tied keys (item 8)
 
-`LazyTurtle._convert_checkpoint_source_to_safetensors` calls
+`CheckpointSource._convert_checkpoint_source_to_safetensors` calls
 `save_pretrained` for pickle-only checkpoints. A remote class with
 `_tied_weights_keys = ["lm_head.weight"]` made transformers 5 raise
 `AttributeError: 'list' object has no attribute 'keys'`, and `maybe_create`
@@ -299,7 +299,7 @@ chains the original exception (`gptqmodel/utils/structure.py:1215`).
 
 ```mermaid
 flowchart TD
-    A["LazyTurtle.maybe_create"] --> B{"safetensors weight map?"}
+    A["CheckpointSource.from_checkpoint"] --> B{"safetensors weight map?"}
     B -- Yes --> G["lazy checkpoint source"]
     B -- No --> C["_convert_checkpoint_source_to_safetensors"]
     C --> D["from_pretrained full CPU load"]
@@ -355,7 +355,7 @@ recorder into `generic` next to the existing `check_model_inputs` shim
 Limitations: ChatGLM generation runs without a KV cache, so decode is slower
 than a cache-backed loop. The native rotary restore rebuilds buffers from the
 module constructor; a remote rotary module whose constructor arguments are not
-stored as attributes is left untouched (LazyTurtle keeps its own
+stored as attributes is left untouched (CheckpointSource keeps its own
 materialization-time restore for the quantize path).
 
 ### J.7 Legacy cache-length shim follows the layer API (transformers 5.22)
@@ -701,7 +701,7 @@ DeepSeek-V4's remaining failure was `attn_hc`/`ffn_hc`/router-bias tensors plus
 every projection still on `meta` when the first subset rehomed the layer.
 `_keeps_packed_target_layer_lazy` restricts the lazy boundary to EXL3 and the
 auto-module decoder; GPTQ/AWQ/RTN now call `BaseQModel.pre_quantize`, which
-materializes the whole layer from LazyTurtle.
+materializes the whole layer from CheckpointSource.
 
 ## Validation
 

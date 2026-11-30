@@ -7,7 +7,7 @@
 matters to CPU offload. `torch.inference_mode()` turns the per-forward weight
 moves into inference tensors, and dynamo cannot read the version counter of an
 inference tensor. A model placed with a `cpu` `device_map` entry (or a
-`max_memory` CPU budget) gets an Accelerate hook that moves each layer on every
+`max_memory` CPU budget) gets an offload hook (`gptqmodel.weight_loader`) that moves each layer on every
 forward, so `generate()` now runs under `torch.no_grad()` for exactly those
 models. Every other model keeps `inference_mode` (#5099).
 
@@ -83,7 +83,7 @@ flowchart TD
 ## Extension points
 
 `has_cpu_offload_hooks()` is the single place that decides whether a hook moves
-tensors. A new Accelerate hook class that materializes weights on every forward
+tensors. A new hook class that materializes weights on every forward
 must be added there; otherwise the model keeps `inference_mode` and can lose a
 buffer's version counter again.
 

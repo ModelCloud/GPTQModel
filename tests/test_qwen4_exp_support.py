@@ -8,12 +8,13 @@ import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
 
+import gptqmodel.utils.model as model_utils
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.qwen4_exp import Qwen4ExpQModel, Qwen4ExpTextQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
-from gptqmodel.utils.model import apply_no_placement_to_device_map, simple_dispatch_model
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader import Placement, Target
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 @pytest.fixture(autouse=True)
@@ -66,12 +67,12 @@ def test_qwen4_exp_quantized_load_keeps_ple_embedding_on_cpu():
     layer_name = "model.language_model.layers.1"
     embedding_name = f"{layer_name}.ple.ple_embedding.ngram_embedding"
 
-    device_map = apply_no_placement_to_device_map(model, {layer_name: "cuda:1"})
+    device_map = model_utils.apply_no_placement(model, {layer_name: Target.parse("cuda:1")})
 
     assert layer_name not in device_map
-    assert device_map[f"{layer_name}.proj"] == "cuda:1"
-    assert device_map[f"{layer_name}.ple.key_proj"] == "cuda:1"
-    assert device_map[embedding_name] == "cpu"
+    assert device_map[f"{layer_name}.proj"] == Target.parse("cuda:1")
+    assert device_map[f"{layer_name}.ple.key_proj"] == Target.parse("cuda:1")
+    assert device_map[embedding_name] == Target.parse("cpu")
     assert not any(
         embedding_name.startswith(f"{name}.")
         for name in device_map
@@ -80,7 +81,6 @@ def test_qwen4_exp_quantized_load_keeps_ple_embedding_on_cpu():
 
 
 def test_qwen4_exp_dispatch_does_not_move_cpu_ple_under_gpu_parent(monkeypatch):
-    import accelerate
 
     model = _TinyNoPlacementModel()
     layer_name = "model.language_model.layers.1"
@@ -88,20 +88,20 @@ def test_qwen4_exp_dispatch_does_not_move_cpu_ple_under_gpu_parent(monkeypatch):
     device_map = {layer_name: "cuda:1", embedding_name: "cpu"}
     added_hooks = []
 
-    monkeypatch.setattr(accelerate.utils.modeling, "find_tied_parameters", lambda model: [])
-    monkeypatch.setattr(accelerate.utils.modeling, "retie_parameters", lambda model, tied: None)
+    monkeypatch.setattr(model_utils, "find_tied_parameters", lambda model: [])
+    monkeypatch.setattr(model_utils, "retie_parameters", lambda model, tied: None)
     monkeypatch.setattr(
-        accelerate,
+        model_utils,
         "cpu_offload_with_hook",
         lambda *args, **kwargs: pytest.fail("no-placement PLE must remain resident on CPU"),
     )
     monkeypatch.setattr(
-        accelerate.hooks,
+        model_utils,
         "add_hook_to_module",
         lambda module, hook: added_hooks.append((module, hook)),
     )
 
-    simple_dispatch_model(model, device_map)
+    model_utils.simple_dispatch_model(model, Placement(device_map))
 
     assert len(added_hooks) == 1
     assert added_hooks[0][0] is model.model.language_model.layers[1]
@@ -324,7 +324,7 @@ def test_qwen4_exp_outer_lazy_materialization_loads_ple_shards(tmp_path):
     with torch.device("meta"):
         shell = model_cls(config).eval()
     assert _convert_model_with_defuser(Qwen4ExpQModel, shell, cleanup_original=False)
-    # LazyTurtle zero-pads any concat source ending in a declared suffix, params
+    # CheckpointSource zero-pads any concat source ending in a declared suffix, params
     # and buffers alike; the suffix must name the n-gram table, a parameter.
     suffixes = Qwen4ExpQModel.lazy_zero_pad_row_suffixes
     assert Qwen4ExpTextQModel.lazy_zero_pad_row_suffixes == suffixes
@@ -332,10 +332,10 @@ def test_qwen4_exp_outer_lazy_materialization_loads_ple_shards(tmp_path):
         "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight"
     ]
     assert not [name for name, _ in shell.named_buffers() if name.endswith(suffixes)]
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(tmp_path),
         config=shell.config,
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         module_tree=Qwen4ExpQModel.module_tree,
         hf_conversion_map_reversed=Qwen4ExpQModel.resolve_hf_conversion_map_reversed(target_model=shell),
         target_model=shell,

@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Explicit CPU-offload ``device_map`` loads must survive their first forward (#4866).
+"""Explicit CPU-offload placements must survive their first forward (#4866).
 
-``simple_dispatch_model`` is the loader's own placement path for an explicit
-``device_map`` (``loader.py`` calls it instead of ``accelerate.dispatch_model``).
+``simple_dispatch_model`` is the loader's own dispatch path for an explicit
+placement. ``cpu>cuda:0`` entries are CPU offload executing on ``cuda:0``.
 Two of its steps only work when every mapped module has parameters on one
 device:
 
@@ -12,7 +12,7 @@ device:
   tie while the embedding kept an ``AlignDevicesHook`` that moved ``input_ids``
   to the accelerator: the first forward raised ``RuntimeError`` from
   ``index_select``.
-* ``accelerate.cpu_offload_with_hook`` reads ``next(module.parameters())`` in
+* ``cpu_offload_with_hook`` used to read ``next(module.parameters())`` in
   ``CpuOffload.pre_forward``, so a parameterless structural module mapped to
   ``cpu`` (``model.rotary_emb``) raised ``StopIteration``.
 
@@ -27,6 +27,7 @@ import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel.utils.model import simple_dispatch_model
+from gptqmodel.weight_loader import Placement
 
 
 _LAYERS = 2
@@ -64,7 +65,7 @@ def _dispatched(config: LlamaConfig, state_dict, device_map, *, distinct_head: b
     if distinct_head:
         # An untied checkpoint stores a real head; it must never be retied.
         model.lm_head.weight = torch.nn.Parameter(model.lm_head.weight.detach().clone() + 0.5)
-    return simple_dispatch_model(model, dict(device_map))
+    return simple_dispatch_model(model, Placement(device_map))
 
 
 def _split(first: str, second: str) -> dict:
@@ -100,13 +101,13 @@ def _forward(model, ids=None):
 
 _OFFLOAD_MAPS = {
     # `lm_head` (the tied partner of the embedding) offloaded to CPU.
-    "head_cpu": {**_split("cuda:0", "cuda:0"), "lm_head": "cpu"},
+    "head_cpu": {**_split("cuda:0", "cuda:0"), "lm_head": "cpu>cuda:0"},
     # The whole tail, including `lm_head`, on CPU.
-    "1_then_cpu": _split("cuda:0", "cpu"),
+    "1_then_cpu": _split("cuda:0", "cpu>cuda:0"),
     # A parameterless structural module mapped to CPU.
-    "rotary_cpu": {**_split("cuda:0", "cuda:0"), "model.rotary_emb": "cpu"},
+    "rotary_cpu": {**_split("cuda:0", "cuda:0"), "model.rotary_emb": "cpu>cuda:0"},
     # The head block on CPU, so the embedding's tied partner starts there.
-    "cpu_then1": _split("cpu", "cuda:0"),
+    "cpu_then1": _split("cpu>cuda:0", "cuda:0"),
 }
 
 
@@ -168,7 +169,7 @@ def test_untied_head_keeps_its_own_placement_and_tensor():
     model = _dispatched(
         config,
         _base_state_dict(config),
-        {**_split("cuda:0", "cuda:0"), "lm_head": "cpu"},
+        {**_split("cuda:0", "cuda:0"), "lm_head": "cpu>cuda:0"},
         distinct_head=True,
     )
 
@@ -192,13 +193,12 @@ def test_parameterless_module_gets_no_offload_hook():
     rotary = model.model.rotary_emb
     assert not any(True for _ in rotary.parameters())
     hook = getattr(rotary, "_hf_hook", None)
-    # The loader installs its own package-owned subclass, which keeps every
-    # placement tensor move from emptying the device cache. What matters here
-    # is that the parameterless module is placed by an alignment hook instead
-    # of ``cpu_offload_with_hook`` (which raised on its empty parameter list).
-    from gptqmodel.utils.offload_hooks import GPTQModelAlignDevicesHook
+    # What matters here is that the parameterless module is placed by an
+    # alignment hook instead of ``cpu_offload_with_hook`` (which raised on its
+    # empty parameter list).
+    from gptqmodel.weight_loader import AlignDevicesHook
 
-    assert isinstance(hook, GPTQModelAlignDevicesHook), (
-        f"expected a GPTQModelAlignDevicesHook on the parameterless module, got {type(hook).__name__}"
+    assert isinstance(hook, AlignDevicesHook), (
+        f"expected an AlignDevicesHook on the parameterless module, got {type(hook).__name__}"
     )
     assert torch.isfinite(_forward(model)).all()

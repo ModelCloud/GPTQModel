@@ -40,7 +40,7 @@ from gptqmodel.utils.device_telemetry import (
     device_telemetry_scope,
     get_device_telemetry_records,
 )
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 try:
@@ -563,10 +563,10 @@ def test_shell_materialize_forward_defers_fp8_quant_source_until_quantization(tm
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale_inv", "linear.bias"])
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -583,8 +583,8 @@ def test_shell_materialize_forward_defers_fp8_quant_source_until_quantization(tm
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = shell_model
-    harness.turtle_model = turtle
-    harness._turtle_lock = threading.RLock()
+    harness.checkpoint_source = turtle
+    harness._checkpoint_source_lock = threading.RLock()
     harness.auto_module_decoder_events = []
 
     named = NamedModule(shell_model.linear, name="linear", full_name="linear", layer_index=0)
@@ -671,7 +671,7 @@ def test_fp8_forward_and_quant_source_share_the_declared_scale_semantics(
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale_inv"])
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(
             _experts_implementation=None,
@@ -681,7 +681,7 @@ def test_fp8_forward_and_quant_source_share_the_declared_scale_semantics(
                 "weight_scale_semantics": semantics,
             },
         ),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -694,8 +694,8 @@ def test_fp8_forward_and_quant_source_share_the_declared_scale_semantics(
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = shell_model
-    harness.turtle_model = turtle
-    harness._turtle_lock = threading.RLock()
+    harness.checkpoint_source = turtle
+    harness._checkpoint_source_lock = threading.RLock()
     harness.auto_module_decoder_events = []
 
     checkpoint_tensors = turtle.checkpoint_tensors_for_submodule(
@@ -763,10 +763,10 @@ def test_shell_materialize_forward_decodes_when_passthrough_forward_policy_is_de
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale_inv", "linear.bias"])
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -783,8 +783,8 @@ def test_shell_materialize_forward_decodes_when_passthrough_forward_policy_is_de
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = shell_model
-    harness.turtle_model = turtle
-    harness._turtle_lock = threading.RLock()
+    harness.checkpoint_source = turtle
+    harness._checkpoint_source_lock = threading.RLock()
     harness.auto_module_decoder_events = []
 
     named = NamedModule(shell_model.linear, name="linear", full_name="linear", layer_index=0)
@@ -836,10 +836,10 @@ def test_shell_materialize_quant_source_swaps_back_to_dense_module(tmp_path, mon
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale_inv", "linear.bias"])
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -856,8 +856,8 @@ def test_shell_materialize_quant_source_swaps_back_to_dense_module(tmp_path, mon
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = shell_model
-    harness.turtle_model = turtle
-    harness._turtle_lock = threading.RLock()
+    harness.checkpoint_source = turtle
+    harness._checkpoint_source_lock = threading.RLock()
     harness.auto_module_decoder_events = []
 
     named = NamedModule(shell_model.linear, name="linear", full_name="linear", layer_index=0)
@@ -914,10 +914,10 @@ def test_shell_materialize_forward_builds_fp8_wrapper_from_weight_scale_metadata
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale", "linear.bias"])
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -934,8 +934,8 @@ def test_shell_materialize_forward_builds_fp8_wrapper_from_weight_scale_metadata
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = shell_model
-    harness.turtle_model = turtle
-    harness._turtle_lock = threading.RLock()
+    harness.checkpoint_source = turtle
+    harness._checkpoint_source_lock = threading.RLock()
     harness.auto_module_decoder_events = []
 
     named = NamedModule(shell_model.linear, name="linear", full_name="linear", layer_index=0)
@@ -1015,10 +1015,10 @@ def test_shell_materialize_forward_decodes_fp4_source_to_dense_module(tmp_path):
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale", "linear.bias"])
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -1035,8 +1035,8 @@ def test_shell_materialize_forward_decodes_fp4_source_to_dense_module(tmp_path):
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = shell_model
-    harness.turtle_model = turtle
-    harness._turtle_lock = threading.RLock()
+    harness.checkpoint_source = turtle
+    harness._checkpoint_source_lock = threading.RLock()
     harness.auto_module_decoder_events = []
 
     named = NamedModule(shell_model.linear, name="linear", full_name="linear", layer_index=0)
@@ -1085,10 +1085,10 @@ def test_shell_materialize_forward_decodes_signed_packed_fp4_with_direct_scale(t
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.scale"])
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -1105,8 +1105,8 @@ def test_shell_materialize_forward_decodes_signed_packed_fp4_with_direct_scale(t
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = shell_model
-    harness.turtle_model = turtle
-    harness._turtle_lock = threading.RLock()
+    harness.checkpoint_source = turtle
+    harness._checkpoint_source_lock = threading.RLock()
     harness.auto_module_decoder_events = []
 
     named = NamedModule(shell_model.linear, name="linear", full_name="linear", layer_index=0)
@@ -1164,13 +1164,13 @@ def test_shell_materialize_forward_builds_fp4_wrapper_when_native_supported(tmp_
     )
     _write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale", "linear.bias"])
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(
             _experts_implementation=None,
             quantization_config={"format": "nvfp4"},
         ),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -1188,8 +1188,8 @@ def test_shell_materialize_forward_builds_fp4_wrapper_when_native_supported(tmp_
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = shell_model
-    harness.turtle_model = turtle
-    harness._turtle_lock = threading.RLock()
+    harness.checkpoint_source = turtle
+    harness._checkpoint_source_lock = threading.RLock()
     harness.auto_module_decoder_events = []
 
     named = NamedModule(shell_model.linear, name="linear", full_name="linear", layer_index=0)
@@ -1236,7 +1236,7 @@ def test_configure_modelopt_runtime_rejects_modelopt_input_activation_quantizati
         ),
         state_dict=lambda: {},
     )
-    harness.turtle_model = None
+    harness.checkpoint_source = None
 
     with pytest.raises(ValueError, match="activation quantized|activation scales"):
         base_module.BaseQModel._configure_modelopt_runtime(harness)
@@ -1258,7 +1258,7 @@ def test_configure_modelopt_runtime_allows_native_source_requantization():
         ),
         state_dict=lambda: {},
     )
-    harness.turtle_model = None
+    harness.checkpoint_source = None
     harness.quantize_config = SimpleNamespace(preprocessors=[AutoModuleDecoderConfig()])
 
     base_module.BaseQModel._configure_modelopt_runtime(harness)
@@ -1271,8 +1271,8 @@ def test_configure_modelopt_runtime_rejects_checkpoint_activation_scale_metadata
         config=SimpleNamespace(quantization_config={"quant_method": "modelopt"}),
         state_dict=lambda: {},
     )
-    harness.turtle_model = base_module.LazyTurtle.__new__(base_module.LazyTurtle)
-    harness.turtle_model._weight_map = {"model.layers.0.self_attn.q_proj.input_scale": "model.safetensors"}
+    harness.checkpoint_source = base_module.CheckpointSource.__new__(base_module.CheckpointSource)
+    harness.checkpoint_source.session = SimpleNamespace(weight_map={"model.layers.0.self_attn.q_proj.input_scale": "model.safetensors"})
 
     with pytest.raises(ValueError, match="activation quantized|activation scales"):
         base_module.BaseQModel._configure_modelopt_runtime(harness)
@@ -1294,8 +1294,8 @@ def test_configure_modelopt_runtime_allows_weight_only_modelopt_metadata():
         ),
         state_dict=lambda: {},
     )
-    harness.turtle_model = base_module.LazyTurtle.__new__(base_module.LazyTurtle)
-    harness.turtle_model._weight_map = {"model.layers.0.self_attn.q_proj.weight_scale": "model.safetensors"}
+    harness.checkpoint_source = base_module.CheckpointSource.__new__(base_module.CheckpointSource)
+    harness.checkpoint_source.session = SimpleNamespace(weight_map={"model.layers.0.self_attn.q_proj.weight_scale": "model.safetensors"})
 
     base_module.BaseQModel._configure_modelopt_runtime(harness)
 
@@ -1487,10 +1487,10 @@ def test_mxfp4_fused_expert_checkpoint_tensors_resolve_blocks_scales_and_bias(tm
             ),
         )
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(tmp_path),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 

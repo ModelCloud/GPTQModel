@@ -496,7 +496,7 @@ def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, requ
     assert encoder_calls and set(encoder_calls) == {(pack_device, pack_on_gpu)}
     model.save(str(quantized))
 
-    load_options = {"device_map": "cpu", "dtype": torch.bfloat16, "local_files_only": True}
+    load_options = {"placement": "cpu", "dtype": torch.bfloat16, "local_files_only": True}
     reloaded = GPTQModel.load(str(quantized), **load_options)
     resaved = tmp_path / "resaved"
     reloaded.save(str(resaved))

@@ -1910,7 +1910,7 @@ def broadcast_module_to_device(module: torch.nn.Module, device: torch.device) ->
     """Move all CUDA leaves of ``module`` to ``device`` with runtime peer copies.
 
     Returns ``True`` when the peer-copy path handled the move. Callers must
-    still realign Accelerate hooks afterwards; this helper only replaces the
+    still realign dispatch hooks afterwards; this helper only replaces the
     many small ``tensor.to()`` calls that otherwise dominate cross-GPU module
     moves. Returns ``False`` for CPU/meta/offloaded/mixed-device modules or
     non-contiguous leaves so the caller can fall back to the regular move path.

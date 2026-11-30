@@ -22,10 +22,15 @@ from pathlib import Path
 
 import pytest
 import torch
-from accelerate.hooks import CpuOffload, SequentialHook, UserCpuOffloadHook, add_hook_to_module
 
 from gptqmodel import CalibrationConfig, GPTQModel, QuantizeEmbed
 from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.weight_loader import (
+    CpuOffload,
+    SequentialHook,
+    UserCpuOffloadHook,
+    add_hook_to_module,
+)
 
 
 _VOCAB = 128

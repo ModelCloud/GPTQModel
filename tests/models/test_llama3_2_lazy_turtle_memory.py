@@ -30,6 +30,7 @@ class LayerMemoryRecord:
     layer_idx: int
     rss_gib: float
     mmaps: int
+    mapped_bytes: int
     cuda_alloc_gib: float
     cuda_reserved_gib: float
 
@@ -55,6 +56,23 @@ class TestLlama3_2LazyTurtleMemory(ModelTest):
                 if line.startswith("VmRSS:"):
                     return int(line.split()[1]) / (1024 ** 2)
         raise RuntimeError("VmRSS entry missing from /proc/self/status")
+
+    @staticmethod
+    def _mapped_file_bytes(path: Path) -> int:
+        resolved = str(path.resolve())
+        total = 0
+        with Path("/proc/self/maps").open("r", encoding="utf-8") as handle:
+            for line in handle:
+                if line.rstrip().endswith(resolved):
+                    low, high = (int(value, 16) for value in line.split()[0].split("-"))
+                    total += high - low
+        return total
+
+    @staticmethod
+    def _largest_tensor_bytes(path: Path) -> int:
+        from gptqmodel.weight_loader import CheckpointIndex
+
+        return max(ref.nbytes for ref in CheckpointIndex([str(path)]).refs.values())
 
     @staticmethod
     def _count_file_mmaps(path: Path) -> int:
@@ -99,6 +117,7 @@ class TestLlama3_2LazyTurtleMemory(ModelTest):
                         layer_idx=layer_idx,
                         rss_gib=self_owner._read_rss_gib(),
                         mmaps=self_owner._count_file_mmaps(checkpoint_path),
+                        mapped_bytes=self_owner._mapped_file_bytes(checkpoint_path),
                         cuda_alloc_gib=torch.cuda.memory_allocated(0) / (1024 ** 3),
                         cuda_reserved_gib=torch.cuda.memory_reserved(0) / (1024 ** 3),
                     )
@@ -116,9 +135,15 @@ class TestLlama3_2LazyTurtleMemory(ModelTest):
             f"Expected finalized-layer records for layers {self._expected_layer_indices()}, got {records}.",
         )
         self.assertTrue(records, "Expected at least one finalized-layer memory record.")
+        # Never a whole-file mapping held across layers: weight_loader maps only
+        # the tensors in use (a module still byte-equal to the checkpoint, e.g.
+        # the tied embedding, may stay a targeted view of its own bytes).
+        checkpoint_path = Path(self.NATIVE_MODEL_ID) / MONOLITHIC_SAFETENSORS_FILE
+        limit = self._largest_tensor_bytes(checkpoint_path) + 2 * 4096
+        file_size = checkpoint_path.stat().st_size
         self.assertTrue(
-            all(record.mmaps == 0 for record in records),
-            f"Monolithic safetensors mmap should be released after each finalized layer, got {records}.",
+            all(record.mapped_bytes <= limit and record.mapped_bytes < file_size for record in records),
+            f"Only targeted checkpoint mappings (<= {limit} bytes, file {file_size}) may outlive a finalized layer, got {records}.",
         )
 
         baseline_rss = records[0].rss_gib

@@ -140,7 +140,7 @@ def _fake_smolvlm_qmodel():
     qmodel = object.__new__(SmolVLMQModel)
     nn.Module.__init__(qmodel)
     qmodel.model = model
-    qmodel.turtle_model = None
+    qmodel.checkpoint_source = None
     qmodel._direct_parameter_names = ()
     return qmodel, model
 

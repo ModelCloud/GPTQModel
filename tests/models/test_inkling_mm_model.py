@@ -18,7 +18,9 @@ from gptqmodel.models import auto
 from gptqmodel.models.definitions.inkling import InklingMMQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.local import LocalModelLoader
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader import plan
+from gptqmodel.weight_loader.session import CheckpointSession
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 MODEL_PATH = Path("/monster/data/model/Inkling-0.6B-A0.6B-BF16")
@@ -261,23 +263,23 @@ def test_inkling_lazy_turtle_applies_interleave_before_dense_and_expert_splits(t
         },
         tmp_path / "model.safetensors",
     )
-    turtle = LazyTurtle(
-        model_local_path=str(tmp_path),
+    turtle = CheckpointSource(
+        session=CheckpointSession(str(tmp_path)),
         config=model.config,
         module_tree=InklingMMQModel.module_tree,
         hf_conversion_map_reversed=InklingMMQModel.resolve_hf_conversion_map_reversed(target_model=model),
         target_model=model,
     )
 
-    dense_source = turtle._resolve_checkpoint_tensor_source(
+    dense_source = turtle.translator._resolve_checkpoint_tensor_source(
         "model.language_model.layers.0.mlp.gate_proj",
         "weight",
     )
-    routed_source = turtle._resolve_checkpoint_tensor_source(
+    routed_source = turtle.translator._resolve_checkpoint_tensor_source(
         "model.language_model.layers.1.mlp.experts.1.up_proj",
         "weight",
     )
-    shared_source = turtle._resolve_checkpoint_tensor_source(
+    shared_source = turtle.translator._resolve_checkpoint_tensor_source(
         "model.language_model.layers.1.mlp.shared_experts",
         "gate_proj",
     )
@@ -293,21 +295,21 @@ def test_inkling_lazy_turtle_applies_interleave_before_dense_and_expert_splits(t
     assert getattr(routed_source[3], "interleave_dim", None) == 1
     assert getattr(shared_source[3], "interleave_dim", None) == 1
 
-    dense_gate = turtle._transform_checkpoint_tensor(
+    dense_gate = plan.transform_checkpoint_tensor(
         dense_w13,
         expert_index=dense_source[1],
         split_index=dense_source[2],
         split_dim=dense_source[3],
         expected_shape=(12, 16),
     )
-    routed_up = turtle._transform_checkpoint_tensor(
+    routed_up = plan.transform_checkpoint_tensor(
         routed_w13,
         expert_index=routed_source[1],
         split_index=routed_source[2],
         split_dim=routed_source[3],
         expected_shape=(6, 16),
     )
-    shared_gate = turtle._transform_checkpoint_tensor(
+    shared_gate = plan.transform_checkpoint_tensor(
         shared_w13,
         expert_index=shared_source[1],
         split_index=shared_source[2],

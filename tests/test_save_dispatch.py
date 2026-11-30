@@ -146,7 +146,7 @@ def test_dense_save_and_save_pretrained_match_the_native_transformers_saver(
 ):
     """Both public names write the same dense layout as the wrapped model."""
 
-    wrapper = GPTQModel.load(str(tiny_dense), device="cpu", device_map={"": "cpu"})
+    wrapper = GPTQModel.load(str(tiny_dense), device="cpu", placement="cpu")
     assert wrapper.quantized is False
 
     native_dir = tmp_path / "native"

@@ -22,7 +22,7 @@ class TestBaiChuan(ModelTest):
     TRUST_REMOTE_CODE = False
     USE_FLASH_ATTN = False
     EVAL_BATCH_SIZE = 6
-    OFFLOAD_TO_DISK = False  # Local checkpoint is a monolithic .bin, so LazyTurtle offload is unavailable.
+    OFFLOAD_TO_DISK = False  # Local checkpoint is a monolithic .bin, so CheckpointSource offload is unavailable.
     ASSERT_INFERENCE = True
 
     def test_baichuan(self):

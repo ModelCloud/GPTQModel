@@ -1,15 +1,15 @@
-"""Marlin's packed weights must match its Accelerate CPU offload snapshot."""
+"""Marlin's packed weights must match its CPU offload snapshot."""
 
 import copy
 
-import accelerate
 import pytest
 import torch
-from accelerate.hooks import ModelHook, add_hook_to_module
 from torch import nn
 
 import gptqmodel.nn_modules.qlinear.marlin as marlin_module
 from gptqmodel.utils.model import gptqmodel_post_init
+from gptqmodel.weight_loader import ModelHook, Placement, WeightLoader, add_hook_to_module
+from tests.offload_test_utils import cpu_offload
 
 
 def _stub_cuda_runtime(monkeypatch):
@@ -79,7 +79,7 @@ def test_marlin_cpu_offload_refreshes_packed_weights(
     resident.post_init()
     expected = resident.state_dict()
 
-    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    cpu_offload(model, execution_device=torch.device("cpu"))
     layer = model[0]
     assert layer.qweight.is_meta
     if sequential_hook:
@@ -120,9 +120,9 @@ def test_marlin_cpu_offload_refreshes_packed_weights(
 def test_marlin_disk_offload_is_rejected_before_repacking(monkeypatch, tmp_path):
     _stub_cuda_runtime(monkeypatch)
     model = nn.Sequential(_layer(False), nn.LogSigmoid())
-    accelerate.dispatch_model(
-        model, device_map={"0": "disk", "1": "cpu"}, offload_dir=str(tmp_path)
-    )
+    WeightLoader(
+        Placement({"": "cpu", "0": "disk>cpu"}), offload_dir=str(tmp_path)
+    ).place(model)
     assert model[0].qweight.is_meta
     with pytest.raises(RuntimeError, match="writable in-memory weights map"):
         gptqmodel_post_init(model, use_act_order=False)

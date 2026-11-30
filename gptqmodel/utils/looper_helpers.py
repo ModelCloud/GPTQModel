@@ -12,7 +12,6 @@ from types import MethodType
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
 
 import torch
-from accelerate.hooks import AlignDevicesHook, CpuOffload, SequentialHook
 from torch.nn import parallel as torch_parallel
 
 from .. import DEBUG_ON, DEVICE_THREAD_POOL
@@ -34,6 +33,7 @@ from ..utils.p2p import (
 from ..utils.python import has_gil_disabled
 from ..utils.safe import ThreadSafe
 from ..utils.torch import CPU, HAS_NPU, accelerator_context_claimed, all_torch_devices, torch_sync
+from ..weight_loader import AlignDevicesHook, CpuOffload, SequentialHook
 
 
 _THREAD_SAFE_PARALLEL = ThreadSafe(torch_parallel)
@@ -185,7 +185,7 @@ def move_module_to_device(
         # a direct peer copy that can segfault on ROCm.
         safe_module_to(module, target, status=status)
 
-    # Realign Accelerate hooks and catch any leaves the peer-copy path skipped.
+    # Realign dispatch hooks and catch any leaves the peer-copy path skipped.
     rehome_module_to_device(
         module,
         target,

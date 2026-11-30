@@ -108,9 +108,9 @@ def test_exl3_checkpoint_passthrough_preserves_native_source_identity(tmp_path):
     model.original.register_buffer("hc_attn_base", native.clone())
     owner = SimpleNamespace(
         model=model,
-        turtle_model=SimpleNamespace(
-            model_local_path=str(snapshot),
-            _weight_map={
+        checkpoint_source=SimpleNamespace(
+            root=str(snapshot),
+            weight_map={
                 source_weight: source_path.name,
                 "expert.weight_scale_inv": source_path.name,
                 "original.hc_attn_base": source_path.name,
@@ -196,9 +196,9 @@ def test_exl3_checkpoint_passthrough_accepts_reshard_per_layer_shards(tmp_path):
     model.model.embed_tokens = torch.nn.Embedding(4, 2)
     owner = SimpleNamespace(
         model=model,
-        turtle_model=SimpleNamespace(
-            model_local_path=str(resharded),
-            _weight_map=weight_map,
+        checkpoint_source=SimpleNamespace(
+            root=str(resharded),
+            weight_map=weight_map,
         ),
     )
     storage = {
@@ -273,9 +273,9 @@ def test_exl3_checkpoint_passthrough_rejects_unsafe_shard_paths(
     model.native.norm = torch.nn.LayerNorm(2)
     owner = SimpleNamespace(
         model=model,
-        turtle_model=SimpleNamespace(
-            model_local_path=str(snapshot),
-            _weight_map={
+        checkpoint_source=SimpleNamespace(
+            root=str(snapshot),
+            weight_map={
                 "expert.weight": shard_name,
                 "native.norm.weight": shard_name,
             },
@@ -291,9 +291,9 @@ def test_exl3_checkpoint_passthrough_rejects_unsafe_shard_paths(
 
 def test_exl3_checkpoint_passthrough_requires_source_weight_identity(tmp_path):
     owner = SimpleNamespace(
-        turtle_model=SimpleNamespace(
-            model_local_path=str(tmp_path),
-            _weight_map={"converted.expert.weight": "source.safetensors"},
+        checkpoint_source=SimpleNamespace(
+            root=str(tmp_path),
+            weight_map={"converted.expert.weight": "source.safetensors"},
         )
     )
     storage = {
@@ -305,9 +305,9 @@ def test_exl3_checkpoint_passthrough_requires_source_weight_identity(tmp_path):
 
 def test_exl3_checkpoint_passthrough_resolves_converted_source_module(tmp_path):
     owner = SimpleNamespace(
-        turtle_model=SimpleNamespace(
-            model_local_path=str(tmp_path),
-            _weight_map={
+        checkpoint_source=SimpleNamespace(
+            root=str(tmp_path),
+            weight_map={
                 "layers.0.ffn.experts.0.w1.weight": "source.safetensors",
                 "layers.0.ffn.experts.0.w1.scale": "source.safetensors",
                 "native.attention.weight": "source.safetensors",

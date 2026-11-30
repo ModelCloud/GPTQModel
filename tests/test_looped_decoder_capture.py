@@ -88,9 +88,9 @@ class _SyntheticLoopedQModel(HrmTextQModel):
 def _wrapper(model, qmodel_cls):
     instance = object.__new__(qmodel_cls)
     nn.Module.__init__(instance)
-    instance._turtle_lock = threading.RLock()
+    instance._checkpoint_source_lock = threading.RLock()
     instance.model = model
-    instance.turtle_model = None
+    instance.checkpoint_source = None
     instance.quantize_config = SimpleNamespace(device=torch.device("cpu"))
     return instance
 

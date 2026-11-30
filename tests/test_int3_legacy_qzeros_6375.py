@@ -368,7 +368,6 @@ def test_plain_hf_bridge_restores_legacy_int3(checkpoints, reference_logits):
     def hf_logits(name):
         model = AutoModelForCausalLM.from_pretrained(
             str(checkpoints[name]),
-            device_map="cpu",
             torch_dtype=torch.float16,
             local_files_only=True,
         )
@@ -391,7 +390,6 @@ def test_plain_hf_resave_retags_the_converted_checkpoint(
 
     model = AutoModelForCausalLM.from_pretrained(
         str(checkpoints["legacy_603"]),
-        device_map="cpu",
         torch_dtype=torch.float16,
         local_files_only=True,
     )
@@ -405,7 +403,6 @@ def test_plain_hf_resave_retags_the_converted_checkpoint(
 
     reloaded = AutoModelForCausalLM.from_pretrained(
         str(target),
-        device_map="cpu",
         torch_dtype=torch.float16,
         local_files_only=True,
     )

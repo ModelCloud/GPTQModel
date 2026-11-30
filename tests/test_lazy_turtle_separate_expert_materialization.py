@@ -9,7 +9,8 @@ import torch
 from safetensors.torch import save_file
 from torch import nn
 
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.session import CheckpointSession
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 def shell_and_checkpoint(path, layout, dtype):
@@ -51,7 +52,7 @@ def shell_and_checkpoint(path, layout, dtype):
                     state[f"block.experts.up_proj{packed_suffix}"].fill_(-500)
                     state[f"block.experts.gate_proj{packed_suffix}"].fill_(500)
     save_file(state, path / "model.safetensors")
-    turtle = LazyTurtle(model_local_path=str(path), config=SimpleNamespace(),
+    turtle = CheckpointSource(session=CheckpointSession(str(path)), config=SimpleNamespace(),
                         model_init_kwargs={"dtype": dtype}, target_model=shell,
                         hf_conversion_map_reversed={})
     return shell, turtle, expected
@@ -130,7 +131,7 @@ def test_real_native_separate_and_gated_experts_retain_values_and_forward(tmp_pa
             expert.add_module(name, nn.Linear(6 if name == "down_proj" else 4,
                                                4 if name == "down_proj" else 6, bias=False, device="meta"))
         shell.block.experts.append(expert)
-    turtle = LazyTurtle(model_local_path=str(tmp_path), config=SimpleNamespace(),
+    turtle = CheckpointSource(session=CheckpointSession(str(tmp_path)), config=SimpleNamespace(),
                         target_model=shell, hf_conversion_map_reversed={})
     restore(turtle, shell, "recursive")
     for i, expert in enumerate(shell.block.experts):

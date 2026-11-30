@@ -158,7 +158,7 @@ mode that motivated the ERNIE 4.5 VL MoE fix.
 A release must also be *total*. Three states need different handling:
 
 - A module that never left the checkpoint is still entirely on `meta` with no
-  Accelerate offload hook to restore it, and `move_to()` deliberately raises for
+  offload hook to restore it, and `move_to()` deliberately raises for
   that state. Skipping it keeps an unrelated configuration from turning into a
   cleanup error.
 - A module can also be *partially* materialized: a start hook that raises

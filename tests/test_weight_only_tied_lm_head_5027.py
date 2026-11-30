@@ -61,7 +61,7 @@ def _fake_qmodel(model, *, checkpoint_has_head: bool):
         def has_checkpoint_tensor(self, *, target_model, target_submodule):
             return checkpoint_has_head
 
-    return SimpleNamespace(model=model, lm_head="lm_head", turtle_model=_Turtle())
+    return SimpleNamespace(model=model, lm_head="lm_head", checkpoint_source=_Turtle())
 
 
 def test_materialized_tied_pair_is_detected():

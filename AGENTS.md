@@ -18,7 +18,8 @@ CPU and accelerator backends. Under `gptqmodel/`, start in:
 | Input capture, per-layer processing and replay | `looper/` |
 | Quantizer math and configs | `quantization/` |
 | Kernel support declarations and packers | `nn_modules/qlinear/` |
-| LazyTurtle, loading, packing, devices, P2P, threading and writers | `utils/` |
+| Weight loading, placement, checkpoint-backed shell materialization (`CheckpointSource`) | `weight_loader/` |
+| Packing, devices, P2P, threading and writers | `utils/` |
 
 Native extensions: `gptqmodel_ext/`, `gptqmodel_nf12/`. Tests: `tests/`
 (model plans: `tests/module_tree/`). Benchmarks in `scripts/` are not unit
@@ -119,12 +120,25 @@ fix snippets where applicable. See the audit and review skill for the procedure.
   never patches, monkeypatches or registers into Transformers, the HF
   ecosystem (optimum, OpenVINO, safetensors, huggingface_hub) or any other
   library (Accelerate, Defuser, torch, Triton), and never assigns onto a model
-  class at load time, not even temporarily or scoped. The sole exception is
+  class at load time, not even temporarily or scoped. The exceptions are
   the pass-through model-global-state construction guard (#5304, #5421) around
-  Transformers' construction entry points. Behavior GPT-QModel needs
-  lives on package-owned subclasses (`GPTQModelAlignDevicesHook`,
+  Transformers' construction entry points, and the Accelerate isolation
+  (`gptqmodel/_accelerate_isolation.py`, `PATCHED_BINDINGS`): it makes
+  Transformers treat Accelerate as unavailable and binds the names it would
+  take from Accelerate to `gptqmodel.weight_loader`, so a GPT-QModel process
+  never imports or calls Accelerate. Extend it only by adding to
+  `PATCHED_BINDINGS`. Behavior GPT-QModel needs
+  lives in package-owned code (`gptqmodel.weight_loader`,
   `gptqmodel.utils.triton_jit.jit`) or on its own model instances; GPT-QModel
   checkpoints load through `GPTQModel.load`.
+- **Weights load through `gptqmodel.weight_loader` only.** GPT-QModel does not
+  depend on Accelerate and never passes `device_map` to Transformers'
+  `from_pretrained` (Transformers requires Accelerate for any `device_map`).
+  Placement is an explicit `Placement` (prefer backend-neutral `accel:N` /
+  `accel`); checkpoint tensors are read through `weight_loader.safe_open` /
+  `WeightLoader`, which validate the file and map only the bytes in use. Do
+  not add `from safetensors import safe_open` or whole-file mmaps in
+  `gptqmodel/`. See [docs/weight-loader.md](docs/weight-loader.md).
   `tests/test_model_port_policy.py` and `tests/test_transformers_unpatched.py`
   enforce this.
 - **Naming:** use **GPT-QModel** in prose, UI, docs and release notes;
@@ -151,6 +165,6 @@ for the procedure.
 | New models, definitions or AWQ grouping/search/replay/folding: state an explicit AWQ policy | [gptqmodel-awq-model-onboarding](.agents/skills/gptqmodel-awq-model-onboarding/SKILL.md) |
 | Writers, converters, exports or uploads: all published tensor payloads are safetensors unless the user explicitly requests otherwise. Pickle is legacy, read-only | [gptqmodel-checkpoint-serialization](.agents/skills/gptqmodel-checkpoint-serialization/SKILL.md) |
 | Tokenizers, templates, prompts or unexpectedly low scores: reusable normalization belongs upstream in [Tokenicer](https://github.com/ModelCloud/Tokenicer), not in GPT-QModel loaders | [gptqmodel-tokenizer-normalization](.agents/skills/gptqmodel-tokenizer-normalization/SKILL.md) |
-| LazyTurtle lazy loading or first-layer materialization | [gptqmodel-lazy-load-smoke-testing](.agents/skills/gptqmodel-lazy-load-smoke-testing/SKILL.md) |
+| CheckpointSource lazy loading or first-layer materialization | [gptqmodel-lazy-load-smoke-testing](.agents/skills/gptqmodel-lazy-load-smoke-testing/SKILL.md) |
 | Tenstorrent block-float CPU kernel performance (`bf8_b`, `bf4_b`, `bf2_b`) | [ttbfp-perf](.agents/skills/ttbfp-perf/SKILL.md) |
 | Control flow, selection order or tensor lifecycle changes: document old and new flows before the PR | [gptqmodel-logic-flow-diagrams](.agents/skills/gptqmodel-logic-flow-diagrams/SKILL.md) |

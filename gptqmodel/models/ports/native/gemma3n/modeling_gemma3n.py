@@ -44,7 +44,6 @@ from transformers.utils import (
     TransformersKwargs,
     auto_docstring,
     can_return_tuple,
-    is_accelerate_available,
     torch_compilable_check,
 )
 from transformers.utils.generic import merge_with_config_defaults
@@ -53,8 +52,7 @@ from ..auto import AutoModel
 from .configuration_gemma3n import Gemma3nAudioConfig, Gemma3nConfig, Gemma3nTextConfig, Gemma3nVisionConfig
 
 
-if is_accelerate_available():
-    from accelerate.hooks import add_hook_to_module
+from .....weight_loader import add_hook_to_module
 
 
 @auto_docstring

@@ -79,16 +79,16 @@ def _forward_dtype(model: torch.nn.Module) -> Optional[torch.dtype]:
 
 
 def _dispatch_execution_device(module: torch.nn.Module) -> Optional[torch.device]:
-    """Execution device of a resident accelerate dispatch hook on ``module``.
+    """Execution device of a resident dispatch hook on ``module``.
 
     Input capture runs through the loaded model, so a module owned by an
-    accelerate hook must stay on that hook's execution device. Moving its
+    dispatch hook must stay on that hook's execution device. Moving its
     weight to the capture device while the hook moves the inputs to the
     execution device splits the forward across two devices (#6132). Offload
     hooks are left alone: their weight map owns the placement.
     """
 
-    from accelerate.hooks import AlignDevicesHook, SequentialHook
+    from ..weight_loader import AlignDevicesHook, SequentialHook
 
     pending = [getattr(module, "_hf_hook", None)]
     while pending:
@@ -196,8 +196,8 @@ class StageInputsCapture:
         if not callable(active_decoder) or active_decoder() is None:
             return False
 
-        turtle_model = getattr(self.gptq_model, "turtle_model", None)
-        get_tensors = getattr(turtle_model, "checkpoint_tensors_for_submodule", None)
+        checkpoint_source = getattr(self.gptq_model, "checkpoint_source", None)
+        get_tensors = getattr(checkpoint_source, "checkpoint_tensors_for_submodule", None)
         decoder_format = getattr(self.gptq_model, "_decoder_weight_format", None)
         if not callable(get_tensors) or not callable(decoder_format):
             return False

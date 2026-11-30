@@ -14,7 +14,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from accelerate import init_empty_weights
 from torch import nn
 from transformers import (
     AutoConfig,
@@ -37,6 +36,7 @@ from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel
 from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel
 from gptqmodel.models.definitions.qwen3_vl import Qwen3_VL_MoeQModel, Qwen3_VLQModel
 from gptqmodel.models.definitions.voxtral import VoxtralGPTQ
+from gptqmodel.weight_loader import init_empty_weights
 
 
 def _bare(cls, model=None):

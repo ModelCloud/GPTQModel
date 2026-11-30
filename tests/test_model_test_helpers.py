@@ -497,7 +497,7 @@ def test_perform_post_quant_validation_retries_without_forced_cuda_map_after_oom
 
     def _fake_load_quant_model(*args, **kwargs):
         load_calls.append(kwargs.copy())
-        if kwargs.get("device_map") == {"": "cuda:0"}:
+        if kwargs.get("placement") == "cuda:0":
             raise torch.OutOfMemoryError("simulated OOM")
         return _LoadedModel()
 
@@ -511,7 +511,7 @@ def test_perform_post_quant_validation_retries_without_forced_cuda_map_after_oom
     reuse_candidates, eval_records = helper.perform_post_quant_validation("/tmp/model", trust_remote_code=False)
 
     assert load_calls == [
-        {"trust_remote_code": False, "backend": BACKEND.AUTO, "device_map": {"": "cuda:0"}},
+        {"trust_remote_code": False, "backend": BACKEND.AUTO, "placement": "cuda:0"},
         {"trust_remote_code": False, "backend": BACKEND.AUTO},
     ]
     assert reuse_candidates == {}

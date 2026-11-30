@@ -50,7 +50,7 @@ class TestStageInputsCapture(unittest.TestCase):
         gptq_model.prepare_input_capture_layer = None
         gptq_model.shell_direct_meta_materialize.return_value = None
         gptq_model._active_auto_module_decoder_config.return_value = None
-        gptq_model.turtle_model = None
+        gptq_model.checkpoint_source = None
         gptq_model.ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
         gptq_model.quant_region_timer = None
 
@@ -135,12 +135,12 @@ class TestStageInputsCapture(unittest.TestCase):
         layer = FakeLayer()
         capture, layers, _, gptq_model = self._make_capture(layer)
         gptq_model._active_auto_module_decoder_config.return_value = object()
-        turtle_model = MagicMock()
-        turtle_model.checkpoint_tensors_for_submodule.return_value = {
+        checkpoint_source = MagicMock()
+        checkpoint_source.checkpoint_tensors_for_submodule.return_value = {
             "weight": torch.empty((1,), dtype=torch.uint8),
             "weight_scale": torch.empty((1,), dtype=torch.float32),
         }
-        gptq_model.turtle_model = turtle_model
+        gptq_model.checkpoint_source = checkpoint_source
         gptq_model._decoder_weight_format.return_value = "fp4"
 
         capture.cache_inputs(layers=layers, calibration_data=[], use_cache=False)

@@ -1503,7 +1503,7 @@ def save_blockfloat_checkpoint(
 
 
 def _load_blockfloat_payload(checkpoint_dir: str) -> dict:
-    """Read the tensor payload, preferring safetensors over the legacy pickle."""
+    """Read the safetensors tensor payload. A legacy pickle payload is refused."""
 
     import os
 
@@ -1515,12 +1515,15 @@ def _load_blockfloat_payload(checkpoint_dir: str) -> dict:
 
     legacy_path = os.path.join(checkpoint_dir, BLOCKFLOAT_PAYLOAD_LEGACY)
     if os.path.isfile(legacy_path):
-        return torch.load(legacy_path, map_location="cpu", weights_only=True)
+        from ..weight_loader import UnsafeCheckpointError
 
-    raise FileNotFoundError(
-        f"no {BLOCKFLOAT_PAYLOAD} (or legacy {BLOCKFLOAT_PAYLOAD_LEGACY}) in "
-        f"{checkpoint_dir}"
-    )
+        # Pickle payloads are never loaded (unpickling can execute code).
+        raise UnsafeCheckpointError(
+            f"{legacy_path}: legacy pickle block-float payload. GPT-QModel does not load pickle "
+            f"payloads; re-save the checkpoint so it ships {BLOCKFLOAT_PAYLOAD}."
+        )
+
+    raise FileNotFoundError(f"no {BLOCKFLOAT_PAYLOAD} in {checkpoint_dir}")
 
 
 def load_blockfloat_into_model(model, checkpoint_dir: str) -> dict:
@@ -1772,7 +1775,7 @@ def read_hf_weight_map(checkpoint_dir: str) -> dict:
 
     single = os.path.join(checkpoint_dir, SINGLE_SHARD_FILE)
     if os.path.isfile(single):
-        from safetensors import safe_open
+        from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 
         with safe_open(single, framework="pt") as handle:
             return dict.fromkeys(handle.keys(), SINGLE_SHARD_FILE)

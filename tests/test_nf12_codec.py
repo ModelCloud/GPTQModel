@@ -158,10 +158,9 @@ def test_module_saves_nf12_packed_and_retains_no_dense_cache():
 
 def test_accelerate_buffer_replacement_refreshes_cached_exponent_base():
     """A pre-load repr must not pin the placeholder exponent for inference."""
-    from accelerate.utils.modeling import set_module_tensor_to_device
-
     from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
     from gptqmodel.quantization.nf12 import quantize_nf12_weight
+    from gptqmodel.weight_loader import set_module_tensor_to_device
 
     module = NF12Linear(bits=12, in_features=64, out_features=16)
     assert "exp_base=0" in repr(module)

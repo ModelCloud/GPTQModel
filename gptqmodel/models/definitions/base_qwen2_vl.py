@@ -11,7 +11,7 @@ from PIL import Image
 
 from ...utils.image import extract_vision_info, fetch_image
 from ...utils.model import MODALITY, get_module, move_to
-from ...utils.structure import LazyTurtle
+from ...weight_loader.translate import CheckpointTranslator
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ._vlm_calibration import prepare_text_template_batch
@@ -67,7 +67,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
     @classmethod
     def checkpoint_key_for_save(cls, name: str) -> str:
         """Write checkpoint keys in the source HF layout (issue #6360)."""
-        return LazyTurtle.convert_hf_checkpoint_key(name, cls.HF_CONVERSION_MAP_REVERSED)
+        return CheckpointTranslator.convert_hf_checkpoint_key(name, cls.HF_CONVERSION_MAP_REVERSED)
 
     @classmethod
     def checkpoint_key_for_load(cls, name: str) -> str:
@@ -77,7 +77,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
         # also match those names, so keep them verbatim.
         if name.startswith(("model.language_model.", "model.visual.")):
             return name
-        return LazyTurtle.convert_hf_checkpoint_key(
+        return CheckpointTranslator.convert_hf_checkpoint_key(
             name,
             cls.HF_CONVERSION_MAP_REVERSED,
             to_runtime=True,

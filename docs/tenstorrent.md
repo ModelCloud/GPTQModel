@@ -631,7 +631,8 @@ The current implementation removes that silent path.
 | No TT kernel backend | `BACKEND.GPTQ_TT_XLA` maps only to `XLALinear` | `gptqmodel/utils/backend.py:26`, `gptqmodel/nn_modules/qlinear/tt_xla.py:41` |
 
 `torch_xla` itself initializes PJRT on import, and an installed `accelerate`
-imports it by default during GPT-QModel startup. GPT-QModel does not cache an
+imports it by default when transformers loads it (GPT-QModel itself no
+longer depends on or imports Accelerate). GPT-QModel does not cache an
 import-time device list and does not make its own availability probe at module
 scope; callers that require hardware use the explicit XLA path. A host that
 must start the process before claiming cards can set `USE_TORCH_XLA=0`, which

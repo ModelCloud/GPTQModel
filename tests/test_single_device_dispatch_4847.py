@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-"""A layer-wise map that names one device must not install accelerate hooks.
+"""A placement that names one device must not install execution hooks.
 
 ``add_hook_to_module`` makes ``module.forward = partial(new_forward, module)`` and
 stores the old bound method on ``module._old_forward``, which turns the model into a
@@ -18,6 +18,7 @@ import pytest
 import torch
 
 from gptqmodel.utils.model import simple_dispatch_model
+from gptqmodel.weight_loader import Placement, PlacementError
 
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -40,19 +41,16 @@ def test_single_device_map_installs_no_hooks_and_keeps_forward():
     inputs = torch.randn(3, 4, device="cuda:0")
     expected = model(inputs)
 
-    simple_dispatch_model(model, {"0": "cuda:0", "2": "cuda:0"})
+    simple_dispatch_model(model, Placement({"0": "cuda:0", "2": "cuda:0"}))
 
     assert _hooked_modules(model) == []
     assert model.hf_device_map == {"0": "cuda:0", "2": "cuda:0"}
     torch.testing.assert_close(model(inputs), expected)
 
 
-def test_single_device_map_with_integer_device_installs_no_hooks():
-    model = _model()
-
-    simple_dispatch_model(model, {"0": 0, "2": 0})
-
-    assert _hooked_modules(model) == []
+def test_bare_integer_ordinals_are_not_a_placement():
+    with pytest.raises(PlacementError, match="bare ordinal"):
+        Placement({"0": 0, "2": 0})
 
 
 def test_single_device_map_is_not_a_reference_cycle():
@@ -61,7 +59,7 @@ def test_single_device_map_is_not_a_reference_cycle():
     try:
         def build() -> weakref.ref:
             model = _model()
-            simple_dispatch_model(model, {"0": "cuda:0", "2": "cuda:0"})
+            simple_dispatch_model(model, Placement({"0": "cuda:0", "2": "cuda:0"}))
             # Each hooked layer would be its own cycle; watch the first layer.
             return weakref.ref(model[0])
 
@@ -76,7 +74,7 @@ def test_single_device_map_is_not_a_reference_cycle():
 def test_accelerate_hook_is_a_reference_cycle():
     """Guard for the test above: the hook really is what pins the model."""
 
-    from accelerate.hooks import AlignDevicesHook, add_hook_to_module
+    from gptqmodel.weight_loader import AlignDevicesHook, add_hook_to_module
 
     gc.collect()
     gc.disable()
@@ -99,7 +97,7 @@ def test_multi_device_map_still_installs_hooks():
     inputs = torch.randn(3, 4, device="cuda:0")
     expected = model(inputs)
 
-    simple_dispatch_model(model, {"0": "cuda:0", "1": "cpu"})
+    simple_dispatch_model(model, Placement({"0": "cuda:0", "1": "cpu>cuda:0"}))
 
     assert _hooked_modules(model) != []
     torch.testing.assert_close(model(inputs).cpu(), expected.cpu())
@@ -111,14 +109,14 @@ def test_unmaterialised_tensor_keeps_hooks():
     from gptqmodel.utils.model import _single_resident_device
 
     model = torch.nn.Linear(4, 4).to("meta")
-    assert _single_resident_device(model, {"0": "cuda:0", "1": "cuda:0"}) is None
-    assert _single_resident_device(model, {"0": "cuda:0", "1": "cuda:1"}) is None
+    assert _single_resident_device(model, torch.device("cuda:0")) is None
+    assert _single_resident_device(model, torch.device("cuda:1")) is None
 
 
 def test_all_cpu_map_is_unchanged():
     model = _model("cpu")
 
-    simple_dispatch_model(model, {"0": "cpu", "2": "cpu"})
+    simple_dispatch_model(model, Placement({"0": "cpu", "2": "cpu"}))
 
     assert _hooked_modules(model) == []
     assert model.hf_device_map == {"0": "cpu", "2": "cpu"}
@@ -147,7 +145,7 @@ def test_single_device_map_places_non_persistent_buffers():
     model = torch.nn.Sequential(_RotaryLike())
     model[0].linear.to("cuda:0")
 
-    simple_dispatch_model(model, {"0": "cuda:0"})
+    simple_dispatch_model(model, Placement({"0": "cuda:0"}))
 
     assert model[0].inv_freq.device.type == "cuda"
     assert model[0].linear.weight.device.type == "cuda"
@@ -162,7 +160,7 @@ def test_single_device_map_keeps_a_shared_buffer_shared():
     second.linear.to("cuda:0")
     model = torch.nn.Sequential(first, second)
 
-    simple_dispatch_model(model, {"0": "cuda:0", "1": "cuda:0"})
+    simple_dispatch_model(model, Placement({"0": "cuda:0", "1": "cuda:0"}))
 
     assert model[0].inv_freq.data_ptr() == model[1].inv_freq.data_ptr()
 
@@ -174,7 +172,7 @@ def test_single_resident_shortcut_calls_buffer_placement(monkeypatch):
 
     calls = []
     monkeypatch.setattr(
-        model_utils, "_single_resident_device", lambda model, device_map: torch.device("cpu")
+        model_utils, "_single_resident_device", lambda model, device: torch.device("cpu")
     )
     monkeypatch.setattr(
         model_utils,
@@ -183,7 +181,7 @@ def test_single_resident_shortcut_calls_buffer_placement(monkeypatch):
     )
 
     # A non-root entry so the ``single_root`` fast path is not the one taken.
-    model_utils.simple_dispatch_model(torch.nn.Linear(2, 2), {"0": "cuda:0"})
+    model_utils.simple_dispatch_model(torch.nn.Linear(2, 2), Placement({"weight": "cuda:0", "bias": "cuda:0"}))
 
     assert calls == [torch.device("cpu")]
 
@@ -192,8 +190,7 @@ def test_single_resident_device_rejects_offload_and_spanning_maps():
     from gptqmodel.utils.model import _single_resident_device
 
     model = _model()
-    assert _single_resident_device(model, {"0": "cuda:0", "2": "cuda:0"}) == torch.device("cuda:0")
-    assert _single_resident_device(model, {"0": "cuda:0", "2": "cpu"}) is None
-    assert _single_resident_device(model, {"0": "cpu"}) is None
-    assert _single_resident_device(model, {"0": "disk"}) is None
-    assert _single_resident_device(model, {"0": "cuda:1"}) is None
+    assert _single_resident_device(model, torch.device("cuda:0")) == torch.device("cuda:0")
+    # CPU/MPS placements move the model instead of taking the shortcut.
+    assert _single_resident_device(model, torch.device("cpu")) is None
+    assert _single_resident_device(model, torch.device("cuda:1")) is None

@@ -232,8 +232,10 @@ def test_public_load_uses_the_kernel_policy_to_choose_the_gguf_parser(tmp_path, 
         def to_dict(self):
             return {"max_position_embeddings": 128}
 
-    class _Model:
+    class _Model(torch.nn.Module):
+        # A real (empty) module: the dense load places what the HF loader returns.
         def __init__(self, config):
+            super().__init__()
             self.config = config
             self.generation_config = GenerationConfig()
 

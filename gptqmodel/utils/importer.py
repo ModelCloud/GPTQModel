@@ -38,6 +38,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Mapping
 from functools import lru_cache
 from typing import Dict, List, Optional, Sequence, Tuple, Type, Union
 
@@ -71,9 +72,13 @@ from .torch import (
 )
 
 
-ACCELERATE_DEVICE_MAP_KEYWORDS = {"auto", "balanced", "sequential"}
-ACCELERATE_DEVICE_MAP_PREFIXES = ("balanced_low_",)
-ACCELERATE_OFFLOAD_TARGETS = {"disk", "meta"}
+# Transformers' own ``device_map`` vocabulary. GPT-QModel APIs never accept a
+# ``device_map``; these only interpret the map Transformers / Optimum hand the
+# HF bridge (``hf_select_quant_linear*``) when a user loads through plain
+# Transformers.
+_HF_DEVICE_MAP_KEYWORDS = {"auto", "balanced", "sequential"}
+_HF_DEVICE_MAP_PREFIXES = ("balanced_low_",)
+_HF_OFFLOAD_TARGETS = {"disk", "meta"}
 
 
 message_logged = False
@@ -174,7 +179,7 @@ def _as_selector_device(value) -> SelectorDevice:
     if isinstance(value, torch.device):
         return value
     if isinstance(value, int):
-        # Accelerate uses integer device-map values as ordinals in the active
+        # Integer device-map values are ordinals in the active
         # accelerator namespace (CUDA/ROCm, XPU, or NPU), not always CUDA.
         accelerator_type = _current_accelerator_type()
         if accelerator_type is None:
@@ -1298,15 +1303,15 @@ if env_flag("GPTQMODEL_DEBUG_KERNEL_MAPS", default="0"):
     debug_print_kernel_maps()
 
 
-def _is_accelerate_device_map_keyword(value: str) -> bool:
+def _is_hf_device_map_keyword(value: str) -> bool:
     lowered = value.strip().lower()
-    if lowered in ACCELERATE_DEVICE_MAP_KEYWORDS:
+    if lowered in _HF_DEVICE_MAP_KEYWORDS:
         return True
-    return any(lowered.startswith(prefix) for prefix in ACCELERATE_DEVICE_MAP_PREFIXES)
+    return any(lowered.startswith(prefix) for prefix in _HF_DEVICE_MAP_PREFIXES)
 
 
-def _is_accelerate_offload_target(value: str) -> bool:
-    return value.strip().lower() in ACCELERATE_OFFLOAD_TARGETS
+def _is_hf_offload_target(value: str) -> bool:
+    return value.strip().lower() in _HF_OFFLOAD_TARGETS
 
 
 def _validate_selector_device_families(
@@ -1342,7 +1347,7 @@ def _validate_selector_device_families(
         )
 
 
-def _accelerate_keyword_device(
+def _all_accelerators_device(
     accelerator, *, defer_placement: bool = False
 ) -> SelectorDevice | tuple[SelectorDevice, ...]:
     if accelerator is None:
@@ -1383,14 +1388,14 @@ def hf_normalize_device_device_map(
     """Normalize the placement a Transformers/Optimum quantizer hook receives.
 
     Transformers calls ``preprocess_model`` before it resolves the map from
-    ``max_memory``, so an accelerate keyword map (``"auto"``, ``"balanced"``,
+    ``max_memory``, so an Accelerate-style keyword map (``"auto"``, ``"balanced"``,
     ``"sequential"``) is not a placement yet. Expanding it to every visible GPU
     made kernel selection refuse budgets that never touch the other card
     (#5084). Keep the accelerator *family* instead: a family selector makes
     every kernel validate against all visible devices, rather than picking a
     kernel for a card the budget may exclude.
     """
-    return normalize_device_device_map(
+    return _normalize_device_selection(
         device=device,
         device_map=device_map,
         default=DEVICE.CPU,
@@ -1398,7 +1403,92 @@ def hf_normalize_device_device_map(
     )
 
 
-def normalize_device_device_map(
+def coerce_placement(placement):
+    """A :class:`~gptqmodel.weight_loader.Placement` from the public ``placement=`` forms.
+
+    ``None``; a ``Placement``; one target (``"accel"``, ``"accel:auto"``,
+    ``"accel:0"``, ``"cuda:1"``, ``"cpu>accel:0"``, ``torch.device``); or a
+    mapping of module path -> target in the Placement language.
+    """
+
+    from ..weight_loader import Placement
+
+    if placement is None or isinstance(placement, Placement):
+        return placement
+    if isinstance(placement, (str, torch.device)):
+        return Placement.single(placement)
+    if isinstance(placement, Mapping):
+        return Placement(placement)
+    raise TypeError(
+        "`placement` must be a gptqmodel.weight_loader.Placement, a target string "
+        f"('accel', 'accel:0', 'cpu>accel:0', ...) or a mapping of module path -> target; got {type(placement).__name__}."
+    )
+
+
+def placement_execution_devices(placement) -> Optional[List[torch.device]]:
+    """Concrete execution devices of a placement; ``None`` for ``accel:auto``.
+
+    A budget policy executes on its accelerator budgets (CPU when it names none).
+    """
+
+    from ..weight_loader import Target
+    from ..weight_loader.placement import DISK
+
+    devices: List[torch.device] = []
+    for target in placement.rules.values():
+        if target.is_auto:
+            return None
+        if target.is_budget:
+            for label, _size in target.budgets:
+                if label in ("cpu", DISK):
+                    continue
+                devices.append(Target.parse(label).execution)
+            if not devices:
+                devices.append(torch.device("cpu"))
+            continue
+        devices.append(target.execution)
+    unique: List[torch.device] = []
+    for device in devices:
+        if device not in unique:
+            unique.append(device)
+    return unique
+
+
+def normalize_device_placement(
+    device,
+    placement,
+    default: Optional[SelectorDevice] = None,
+    *,
+    validate_families: bool = True,
+    defer_policy: bool = False,
+) -> SelectorDevice | tuple[SelectorDevice, ...]:
+    """Normalize a public ``device`` / ``placement`` pair for kernel selection.
+
+    An explicit ``device`` wins. ``accel:auto`` may land on any visible
+    accelerator, so it selects like the full accelerator set (or, with
+    ``defer_policy``, the family) -- the kernel must be valid wherever the
+    policy binds (#5084). Offloaded targets select on their execution device.
+    """
+
+    if device is not None or placement is None:
+        return _normalize_device_selection(
+            device, None, default, validate_families=validate_families,
+        )
+    devices = placement_execution_devices(coerce_placement(placement))
+    if devices is None:
+        normalized = _all_accelerators_device(_current_accelerator(), defer_placement=defer_policy)
+        if normalized == DEVICE.CUDA and IS_ROCM:
+            normalized = DEVICE.ROCM
+        return normalized
+    return _normalize_device_selection(
+        None,
+        {str(index): str(target) for index, target in enumerate(devices)},
+        default,
+        validate_families=validate_families,
+    )
+
+
+def _normalize_device_selection(
     device: Optional[Union[str, int, torch.device, DEVICE]],
     device_map: Optional[Union[str, Dict]],
     default: Optional[SelectorDevice] = None,
@@ -1406,14 +1496,14 @@ def normalize_device_device_map(
     validate_families: bool = True,
     defer_keyword_placement: bool = False,
 ) -> SelectorDevice | tuple[SelectorDevice, ...]:
-    """Normalize a public ``device``/``device_map`` pair.
+    """Normalize a ``device`` / device-map pair (the HF bridge's and the shared core).
 
     ``validate_families`` enforces the single compute-capability group that the
     inference kernel selection requires (#4632/#4705/#4734). A quantization load
     selects no inference kernel for its device pool, so its entry points pass
     ``False`` and a pool may span generations (#4875).
 
-    ``defer_keyword_placement`` returns an accelerate keyword map
+    ``defer_keyword_placement`` returns an Accelerate-style keyword map
     (``"auto"``/``"balanced"``/``"sequential"``) as the accelerator family
     instead of expanding it to every visible GPU. Callers that receive the map
     before ``max_memory`` is applied cannot know the placement, so they must
@@ -1426,8 +1516,8 @@ def normalize_device_device_map(
     if device is None:
         if device_map is not None:
             if isinstance(device_map, str):
-                if _is_accelerate_device_map_keyword(device_map):
-                    return _accelerate_keyword_device(
+                if _is_hf_device_map_keyword(device_map):
+                    return _all_accelerators_device(
                         accelerator, defer_placement=defer_keyword_placement
                     )
                 devices = (device_map,)
@@ -1440,11 +1530,11 @@ def normalize_device_device_map(
                 if map_device is None:
                     continue
                 if isinstance(map_device, str):
-                    if _is_accelerate_device_map_keyword(map_device) or map_device == "auto":
-                        return _accelerate_keyword_device(
+                    if _is_hf_device_map_keyword(map_device) or map_device == "auto":
+                        return _all_accelerators_device(
                             accelerator, defer_placement=defer_keyword_placement
                         )
-                    if _is_accelerate_offload_target(map_device):
+                    if _is_hf_offload_target(map_device):
                         continue
                 candidate = _as_selector_device(map_device)
                 if candidate not in normalized_devices:
@@ -1529,7 +1619,7 @@ def device_map_uses_cpu(device_map) -> bool:
     some layers to CPU, and those kernels need CUDA during `post_init` (#5022).
 
     An integer is a device ordinal, not a CPU placement; `"disk"` and other
-    accelerate offload spellings are not CPU-resident either.
+    offload spellings are not CPU-resident either.
     """
 
     if not isinstance(device_map, dict):
@@ -1548,7 +1638,7 @@ def device_map_uses_cpu(device_map) -> bool:
 def is_offload_placement(value) -> bool:
     """Whether one resolved device-map entry offloads its layer to CPU or disk.
 
-    An integer is a device ordinal, not an offload. `"disk"` is accelerate's
+    An integer is a device ordinal, not an offload. `"disk"` is the
     disk-offload spelling and is not CPU-resident, but it still leaves the layer
     without tensors during `post_init` (#5194).
     """
@@ -2340,7 +2430,7 @@ def select_quant_linear(
         # the correct capability rather than the process's current device.
         if cpu_offload:
             # A device map with CPU entries runs `post_init` on the
-            # CPU-resident layers; Accelerate only moves them to the execution
+            # CPU-resident layers; the offload hook only moves them to the execution
             # device for `forward`. A kernel that needs CUDA during
             # `post_init` (Marlin, ExLlamaV2, ...) would load and then fail, so
             # reject it here. The declaration is separate from

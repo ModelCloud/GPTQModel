@@ -38,7 +38,7 @@ class TestMultiGPUInference(unittest.TestCase):
             self.MODEL_PATH,
             backend=BACKEND.TORCH,
             trust_remote_code=True,
-            device_map="auto"
+            placement="accel"
         )
 
         messages = [

@@ -3,7 +3,6 @@
 
 import json
 
-import accelerate
 import pytest
 import torch
 from safetensors.torch import save_file
@@ -17,6 +16,7 @@ from gptqmodel.utils.model import (
     convert_gptq_v2_to_v1_format,
     validate_checkpoint_qweights,
 )
+from gptqmodel.weight_loader import Placement, WeightLoader
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -150,7 +150,7 @@ def test_shared_quantized_module_loads_through_saved_alias(tmp_path):
     save_file(state, str(checkpoint), metadata={"format": "pt"})
 
     validate_checkpoint_qweights(model, checkpoint, FORMAT.GPTQ_V2)
-    accelerate.load_checkpoint_in_model(model, str(checkpoint), device_map={"": "cpu"})
+    WeightLoader(Placement.single("cpu")).load(model, str(checkpoint))
 
     assert model.first is model.second
     torch.testing.assert_close(model.first.qweight, state["second.qweight"])

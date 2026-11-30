@@ -7,7 +7,7 @@
 
 ModuleLooper is the high-level coordinator that fans calibration batches across
 the available accelerators, runs each processing stage, and keeps the shell and
-turtle model state coherent. The implementation mixes synchronous orchestration
+checkpoint source state coherent. The implementation mixes synchronous orchestration
 with asynchronous workers, so the helpers below focus on keeping device context
 consistent and ensuring data dependencies survive the roundtrips through the
 thread pool.
@@ -1416,7 +1416,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         Projection leaves are excluded because packed floatx weights must pass
         through decoder-aware NamedModule materialization. Norms, routers,
         hyper-connections, attention sinks, and other direct parameters/buffers
-        can be restored safely through LazyTurtle's direct-meta boundary.
+        can be restored safely through CheckpointSource's direct-meta boundary.
         """
 
         excluded_ids = set()
@@ -1520,7 +1520,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                     None,
                     prepared,
                 )
-            # Shell materialization may leave Accelerate hooks pointing at the
+            # Shell materialization may leave dispatch hooks pointing at the
             # previous placement, so realign them explicitly.
             rehome_module_to_device(
                 named_module.module,

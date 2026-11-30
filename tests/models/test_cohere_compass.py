@@ -320,7 +320,7 @@ def test_cohere_compass_layer_norm_supports_awq_scale_equivalence():
 
 
 def test_cohere_compass_native_shell_and_processor_match_definition():
-    from accelerate import init_empty_weights
+    from gptqmodel.weight_loader import init_empty_weights
 
     config = AutoConfig.from_pretrained(MODEL_ID, trust_remote_code=False)
     with init_empty_weights(include_buffers=True):

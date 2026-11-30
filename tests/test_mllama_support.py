@@ -12,7 +12,7 @@ from gptqmodel.models.definitions.mllama import MLlamaQModel, MLlamaTextQModel
 from gptqmodel.models.ports.native.mllama.configuration_mllama import MllamaTextConfig
 from gptqmodel.models.ports.native.mllama.modeling_mllama import MllamaForCausalLM
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.translate import CheckpointTranslator
 
 
 class _Attention(nn.Module):
@@ -212,8 +212,8 @@ def test_mllama_pre_quantize_hooks_materialize_text_input_modules():
         offload_to_disk=False,
         offload_to_disk_path="/tmp/unused",
     )
-    instance._turtle_lock = threading.RLock()
-    instance.turtle_model = None
+    instance._checkpoint_source_lock = threading.RLock()
+    instance.checkpoint_source = None
 
     instance.pre_quantize_generate_hook_start()
     instance.pre_quantize_generate_hook_end()
@@ -232,8 +232,8 @@ def test_mllama_run_input_capture_calls_first_decoder_layer_directly():
         offload_to_disk=False,
         offload_to_disk_path="/tmp/unused",
     )
-    instance._turtle_lock = threading.RLock()
-    instance.turtle_model = None
+    instance._checkpoint_source_lock = threading.RLock()
+    instance.checkpoint_source = None
 
     example = {
         "input_ids": torch.tensor([[1, 2, 3]], dtype=torch.long),
@@ -250,7 +250,7 @@ def test_mllama_run_input_capture_calls_first_decoder_layer_directly():
 
 
 def test_mllama_lazy_turtle_conversion_map_matches_checkpoint_prefixes():
-    renamings = LazyTurtle._normalize_runtime_to_checkpoint_renamings(
+    renamings = CheckpointTranslator._normalize_runtime_to_checkpoint_renamings(
         MLlamaQModel.resolve_hf_conversion_map_reversed(target_model=_CurrentMllamaWrapper())
     )
 

@@ -11,25 +11,27 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel.weight_loader import disk_offload
 from tests.accelerator_gates import requires_nvidia_cuda
+from tests.offload_test_utils import cpu_offload
 
 
 # A map that offloads the second decoder layer plus `lm_head`, and its mirror
 # that offloads the embeddings instead. Both are the shapes the issue reports.
 OFFLOAD_MAPS = {
     "late-layer": {
-        "model.embed_tokens": 0,
-        "model.layers.0": 0,
-        "model.layers.1": "cpu",
-        "model.norm": 0,
-        "lm_head": "cpu",
+        "model.embed_tokens": "cuda:0",
+        "model.layers.0": "cuda:0",
+        "model.layers.1": "cpu>cuda:0",
+        "model.norm": "cuda:0",
+        "lm_head": "cpu>cuda:0",
     },
     "embeddings": {
-        "model.embed_tokens": "cpu",
-        "model.layers.0": 0,
-        "model.layers.1": 0,
-        "model.norm": 0,
-        "lm_head": 0,
+        "model.embed_tokens": "cpu>cuda:0",
+        "model.layers.0": "cuda:0",
+        "model.layers.1": "cuda:0",
+        "model.norm": "cuda:0",
+        "lm_head": "cuda:0",
     },
 }
 
@@ -146,7 +148,7 @@ def test_native_load_uses_an_offload_safe_kernel(checkpoints, map_name):
         del reference
         model = GPTQModel.load(
             checkpoint,
-            device_map=OFFLOAD_MAPS[map_name],
+            placement=OFFLOAD_MAPS[map_name],
             dtype=torch.float16,
             attn_implementation="eager",
         )
@@ -190,10 +192,8 @@ def test_auto_cpu_offload_only_applies_to_auto():
 def test_prefixed_dataset_over_offloaded_weights_loader_is_writable():
     """The map Transformers actually attaches must be accepted (#5022)."""
 
-    from accelerate.hooks import AlignDevicesHook
-    from accelerate.utils import OffloadedWeightsLoader, PrefixedDataset
-
     from gptqmodel.utils.model import _cpu_offload_writable_storage
+    from gptqmodel.weight_loader import AlignDevicesHook, OffloadedWeightsLoader, PrefixedDataset
 
     state_dict = {"block.qweight": torch.zeros(1)}
     index = {"block.scales": {"safetensors_file": "x.safetensors"}}
@@ -286,10 +286,8 @@ def _marlin_layer_or_skip():
 def test_offloaded_weights_loader_map_is_repacked_in_place(monkeypatch, disk_backed):
     """A real `OffloadedWeightsLoader` map is refreshed, a disk entry is refused."""
 
-    import accelerate
-    from accelerate.utils import OffloadedWeightsLoader, PrefixedDataset
-
     from gptqmodel.utils.model import gptqmodel_post_init
+    from gptqmodel.weight_loader import OffloadedWeightsLoader, PrefixedDataset
 
     _stub_marlin_runtime(monkeypatch)
 
@@ -302,8 +300,8 @@ def test_offloaded_weights_loader_map_is_repacked_in_place(monkeypatch, disk_bac
     model = nn.Sequential(layer)
     # `cpu_offload` builds the same hook Transformers gets from
     # `dispatch_model`; swap its plain-dict map for the
-    # `PrefixedDataset(OffloadedWeightsLoader)` Accelerate actually attaches.
-    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    # `PrefixedDataset(OffloadedWeightsLoader)` a dispatched load attaches.
+    cpu_offload(model, execution_device=torch.device("cpu"))
     hook = layer._hf_hook
     assert layer.qweight.is_meta
     state_dict = {name: tensor.clone() for name, tensor in hook.weights_map.dataset.items()}
@@ -455,13 +453,11 @@ class _NonOffloadableLayer(_OffloadableLayer):
 def test_post_init_offloaded_materializes_a_disk_layer_and_restores_meta():
     """A disk-mapped layer must run `post_init` and go back to meta (#5194)."""
 
-    import accelerate
-
     from gptqmodel.utils.model import _post_init_offloaded
 
     layer = _OffloadableLayer()
     model = nn.Sequential(layer)
-    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    cpu_offload(model, execution_device=torch.device("cpu"))
     assert layer.qweight.is_meta
 
     _post_init_offloaded(layer)
@@ -480,13 +476,11 @@ def test_post_init_offloaded_materializes_a_disk_layer_and_restores_meta():
 def test_post_init_offloaded_rejects_a_kernel_without_the_declaration():
     """Fail closed instead of running a CUDA-only `post_init` on meta."""
 
-    import accelerate
-
     from gptqmodel.utils.model import _post_init_offloaded
 
     layer = _NonOffloadableLayer()
     model = nn.Sequential(layer)
-    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    cpu_offload(model, execution_device=torch.device("cpu"))
     assert layer.qweight.is_meta
 
     with pytest.raises(RuntimeError, match="SUPPORTS_CPU_OFFLOAD"):
@@ -600,14 +594,12 @@ def test_hf_post_init_disk_offloaded_marlin_reselects(monkeypatch, tmp_path, kin
     materializes it from the real disk map and returns it to meta.
     """
 
-    import accelerate
-
     from gptqmodel.utils.model import hf_gptqmodel_post_init
 
     _stub_marlin_import(monkeypatch)
     layer = _gptq_marlin_layer() if kind == "gptq" else _awq_marlin_layer()
     model = nn.Sequential(layer)
-    accelerate.disk_offload(
+    disk_offload(
         model,
         tmp_path / f"offload-{kind}",
         execution_device=torch.device("cpu"),
@@ -643,14 +635,12 @@ def test_hf_reselect_keeps_all_gpu_marlin(monkeypatch):
 def test_hf_reselect_keeps_writable_cpu_offload_snapshot(monkeypatch):
     """The #5022 in-memory repack path stays on Marlin."""
 
-    import accelerate
-
     from gptqmodel.utils import model as model_utils
 
     _stub_marlin_import(monkeypatch)
     layer = _gptq_marlin_layer()
     model = nn.Sequential(layer)
-    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    cpu_offload(model, execution_device=torch.device("cpu"))
     assert layer.qweight.is_meta
 
     assert model_utils._reselect_offloaded_marlin_kernels(model) == 0
@@ -792,8 +782,6 @@ def test_hf_post_init_disk_offload_converts_v1_qzeros(monkeypatch, tmp_path):
     zero point (stored as 7); v2 stores 0x88888888.
     """
 
-    import accelerate
-
     from gptqmodel.quantization import FORMAT
     from gptqmodel.utils.model import hf_gptqmodel_post_init
 
@@ -804,7 +792,7 @@ def test_hf_post_init_disk_offload_converts_v1_qzeros(monkeypatch, tmp_path):
     # before the meta no-op copy.
     layer._checkpoint_format_on_disk = FORMAT.GPTQ
     model = nn.Sequential(layer)
-    accelerate.disk_offload(
+    disk_offload(
         model,
         tmp_path / "offload-v1-qzeros",
         execution_device=torch.device("cpu"),
@@ -831,8 +819,6 @@ def test_hf_post_init_cpu_snapshot_converts_v1_qzeros_before_repack(monkeypatch)
     the snapshot before Marlin repacks it, or the repacked layout is wrong.
     """
 
-    import accelerate
-
     from gptqmodel.quantization import FORMAT
     from gptqmodel.utils.model import (
         convert_gptq_v1_to_v2_format_module,
@@ -854,7 +840,7 @@ def test_hf_post_init_cpu_snapshot_converts_v1_qzeros_before_repack(monkeypatch)
     }
 
     model = nn.Sequential(layer)
-    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    cpu_offload(model, execution_device=torch.device("cpu"))
     assert layer.qweight.is_meta
 
     hf_gptqmodel_post_init(model, use_act_order=False)
@@ -884,8 +870,6 @@ def test_post_init_refreshes_a_materialized_cpu_snapshot(monkeypatch):
     the stubbed CPU runtime this node checks the snapshot invariant directly.
     """
 
-    import accelerate
-
     from gptqmodel.utils.model import (
         _cpu_offload_writable_storage,
         _post_init_cpu_offloaded_marlin,
@@ -898,7 +882,7 @@ def test_post_init_refreshes_a_materialized_cpu_snapshot(monkeypatch):
     expected = _persistent_state(reference)
 
     model = nn.Sequential(layer)
-    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    cpu_offload(model, execution_device=torch.device("cpu"))
     hook = layer._hf_hook
     # Materialize the payload on the execution device and leave it resident:
     # the stale snapshot the bridge can observe after the loader touched it.
@@ -923,8 +907,6 @@ def test_post_init_refreshes_a_materialized_cpu_snapshot_on_cuda():
     CUDA and the map receives the packed layout.
     """
 
-    import accelerate
-
     from gptqmodel.utils.model import (
         _cpu_offload_writable_storage,
         _post_init_cpu_offloaded_marlin,
@@ -936,7 +918,7 @@ def test_post_init_refreshes_a_materialized_cpu_snapshot_on_cuda():
     expected = _persistent_state(reference)
 
     model = nn.Sequential(layer)
-    accelerate.cpu_offload(model, execution_device=torch.device("cuda:0"))
+    cpu_offload(model, execution_device=torch.device("cuda:0"))
     hook = layer._hf_hook
     hook.pre_forward(layer)
     layer.to("cpu")
@@ -970,8 +952,6 @@ class _PayloadProbe(nn.Module):
 def test_marlin_needs_offload_kernel_decides_from_placement_and_hook():
     """CPU-only coverage for the reselect decision that keeps #5022."""
 
-    import accelerate
-
     from gptqmodel.utils.model import _marlin_needs_offload_kernel
 
     model = nn.Sequential(_PayloadProbe(meta=True))
@@ -992,7 +972,7 @@ def test_marlin_needs_offload_kernel_decides_from_placement_and_hook():
     offloaded = _PayloadProbe(meta=False)
     model = nn.Sequential(offloaded)
     model.hf_device_map = {"0": "cpu"}
-    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    cpu_offload(model, execution_device=torch.device("cpu"))
     assert offloaded.qweight.is_meta
     assert _marlin_needs_offload_kernel(model, "0", offloaded) is False
 
@@ -1089,99 +1069,47 @@ def v1_offload_checkpoint(tmp_path_factory):
     return _build_v1_offload_checkpoint(tmp_path_factory.mktemp("v1-offload-6274"))
 
 
-@pytest.mark.skipif(not requires_nvidia_cuda(), reason="Marlin needs an NVIDIA CUDA build")
-def test_v1_grouped_checkpoint_loads_with_auto_cpu_offload(
-    v1_offload_checkpoint, tmp_path
-):
-    """The v1 + `device_map="auto"` + `max_memory` load must initialize.
+def test_v1_grouped_checkpoint_loads_with_a_cpu_offload_placement(v1_offload_checkpoint):
+    """A v1 grouped checkpoint must load and match the all-GPU result under CPU offload.
 
-    The tiny model's decoder block does not fit the 32KiB GPU budget, so
-    Accelerate offloads it while `model.embed_tokens` stays resident. AUTO
-    selects Marlin for the group-aligned layers; the bridge must repack the
-    offload snapshot instead of calling `post_init` on CPU tensors.
+    The decoder stack is stored on CPU and executes on the GPU
+    (``cpu>accel:0``) while the embedding and head stay resident. AUTO must pick
+    kernels that initialize for an offloaded layer, and the first forward must
+    agree with an all-GPU load of the same checkpoint. (Transformers'
+    ``device_map="auto"`` + ``max_memory`` variant cannot run in a GPT-QModel
+    process, #6471; GPT-QModel placement is ``placement=``.)
     """
 
-    from transformers import AutoModelForCausalLM
+    from gptqmodel import GPTQModel
 
-    from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
-    from gptqmodel.utils.model import (
-        _cpu_offload_writable_storage,
-        _layer_offload_hook,
-    )
-
-    model = AutoModelForCausalLM.from_pretrained(
+    offloaded = GPTQModel.load(
         str(v1_offload_checkpoint),
+        placement={"": "accel:0", "model.layers": "cpu>accel:0"},
         dtype=torch.float16,
-        device_map="auto",
-        max_memory={0: "32KiB", "cpu": "4GiB"},
-        offload_folder=str(tmp_path / "offload"),
         attn_implementation="eager",
+    ).model
+    # A rule on the layer ModuleList is published per layer (hooks live on the layers).
+    assert all(
+        offloaded.hf_device_map[f"model.layers.{index}"] == "cpu"
+        for index in range(len(offloaded.model.layers))
     )
-    placement = dict(getattr(model, "hf_device_map", None) or {})
-    assert 0 in placement.values(), placement
-    assert "cpu" in placement.values(), placement
+    assert offloaded.model.layers[0].self_attn.q_proj.qweight.device.type == "cpu"
 
-    marlin_layers = [
-        (name, module)
-        for name, module in model.named_modules()
-        if isinstance(module, MarlinLinear)
-    ]
+    # The all-GPU reference uses the portable kernel so it does not depend on a
+    # native kernel build; it is only the numeric oracle.
+    resident = GPTQModel.load(
+        str(v1_offload_checkpoint),
+        placement="accel:0",
+        backend="torch",
+        dtype=torch.float16,
+        attn_implementation="eager",
+    ).model
 
-    ids = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]], dtype=torch.long)
-    device = next(p.device for p in model.parameters() if p.device.type != "meta")
+    ids = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]], dtype=torch.long, device="cuda:0")
     with torch.inference_mode():
-        logits = model(input_ids=ids.to(device)).logits
-    assert torch.isfinite(logits.float()).all()
-
-    if not marlin_layers:
-        # #6253 alone keeps the shape-blind auto-padding fallback: every
-        # quantized layer is a portable Torch kernel. The Marlin snapshot
-        # invariant only applies once #6274's per-layer dispatcher builds
-        # Marlin for the group-aligned widths.
-        from gptqmodel.nn_modules.qlinear.torch import TorchLinear
-
-        assert all(
-            isinstance(module, TorchLinear)
-            for module in model.modules()
-            if hasattr(module, "qweight")
-        )
-        return
-    assert len(marlin_layers) == len(
-        [module for module in model.modules() if hasattr(module, "qweight")]
-    )
-
-    # The #5022 invariant: every packed tensor the hook replays is the layout
-    # a resident `post_init` produced, not the pre-repack checkpoint tensor.
-    # A second, all-GPU load is the reference; it runs the same `post_init`
-    # without an offload map.
-    reference = AutoModelForCausalLM.from_pretrained(
-        str(v1_offload_checkpoint),
-        dtype=torch.float16,
-        device_map={"": 0},
-        attn_implementation="eager",
-    )
-    expected = {
-        name: {
-            tensor_name: tensor.detach().to("cpu").clone()
-            for tensor_name, tensor in module.state_dict().items()
-            if tensor_name != "qzeros_format"
-        }
-        for name, module in reference.named_modules()
-        if isinstance(module, MarlinLinear)
-    }
-    del reference
-    torch.cuda.empty_cache()
-
-    checked = 0
-    for name, module in marlin_layers:
-        hook = _layer_offload_hook(module)
-        storage, prefix, _ = _cpu_offload_writable_storage(hook.weights_map)
-        for tensor_name, want in expected[name].items():
-            torch.testing.assert_close(
-                storage[f"{prefix}{tensor_name}"],
-                want,
-                rtol=0,
-                atol=0,
-            )
-            checked += 1
-    assert checked == 4 * len(marlin_layers)
+        got = offloaded(input_ids=ids).logits.float().cpu()
+        want = resident(input_ids=ids).logits.float().cpu()
+    assert torch.isfinite(got).all()
+    # Offload may select a different (offload-safe) kernel than the resident load.
+    torch.testing.assert_close(got, want, rtol=2e-2, atol=2e-2)
+    assert torch.equal(got.argmax(-1), want.argmax(-1))

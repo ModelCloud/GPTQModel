@@ -897,12 +897,14 @@ regression separately checks retained VMM allocations. The explicit nested-copy
 option cannot override allocator safety guards.
 
 Inference is **not** covered by this routing. Loading the quantized model with
-`device_map="auto"` installs accelerate's `AlignDevicesHook`, whose
+`device_map="auto"` installs `gptqmodel.weight_loader`'s `AlignDevicesHook`, whose
 `send_to_device` moves activations with a plain `Tensor.to`; on an asymmetric
 ROCm topology that still segfaults (exit 139) inside `hipMemcpyPeerAsync`.
 Measured on 2x R9700 (`gfx1201`, ROCm 7.16.26385): quantization completes, then
 `generate()` on the same two devices crashes from
-`accelerate.hooks.AlignDevicesHook.pre_forward -> send_to_device`. Until that
+`accelerate.hooks.AlignDevicesHook.pre_forward -> send_to_device` (measured
+before the move to `gptqmodel.weight_loader`, whose hook moves activations the
+same way). Until that
 move is routed through `safe_move_to`, run inference on a single device on such
 a topology.
 

@@ -1012,7 +1012,7 @@ def _launch(
         )
 
     # Triton launches into the current CUDA context. A layer placed on cuda:1
-    # by `device_map` must enter that device first or Triton raises
+    # by its placement must enter that device first or Triton raises
     # "Pointer argument cannot be accessed from Triton" while cuda:0 is current.
     with torch.cuda.device(x.device):
         kernel[grid](*args)

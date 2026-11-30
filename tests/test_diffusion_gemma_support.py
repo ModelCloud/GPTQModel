@@ -2,7 +2,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from accelerate import init_empty_weights
 from safetensors import safe_open
 from torch import nn
 from transformers import AutoModelForMultimodalLM, DiffusionGemmaConfig
@@ -22,7 +21,8 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.utils.hf import autofix_hf_model_config
 from gptqmodel.utils.model import MODALITY
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader import init_empty_weights
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 MODEL_PATH = "/monster/data/model/diffusiongemma-26B-A4B-it"
@@ -96,7 +96,7 @@ def test_diffusion_gemma_module_tree_covers_dense_and_packed_experts():
     flat_modules = {name for block in layer_modules for name in block}
 
     assert DiffusionGemmaQModel.loader.model_class == "gptqmodel.models.ports.native.auto.NativeForMultimodalLM"
-    assert DiffusionGemmaQModel.turtle_materialize_tie_weights is False
+    assert DiffusionGemmaQModel.checkpoint_source_tie_weights is False
     assert DiffusionGemmaQModel.modality == [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     assert DiffusionGemmaQModel.extract_layers_node() == ["model.encoder.language_model.layers"]
     assert "self_attn.q_proj" in flat_modules
@@ -187,7 +187,7 @@ def test_diffusion_gemma_capture_inputs_match_vision_dtype():
 def test_diffusion_gemma_lazy_source_maps_tied_encoder_and_fused_experts_to_decoder(diffusion_gemma_checkpoint):
     # The shell captures encoder layers, but the unquantized checkpoint owns the
     # tied text tensors under decoder.layers. Verify both the namespace remap
-    # and the packed-expert split that LazyTurtle performs on demand.
+    # and the packed-expert split that CheckpointSource performs on demand.
     checkpoint = str(diffusion_gemma_checkpoint)
     config = DiffusionGemmaQModel.loader.load_config(checkpoint)
     with init_empty_weights(include_buffers=True):
@@ -207,21 +207,21 @@ def test_diffusion_gemma_lazy_source_maps_tied_encoder_and_fused_experts_to_deco
         "encoder.language_model.embed_tokens.weight": "decoder.embed_tokens.weight",
     }
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=checkpoint,
         config=config,
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         module_tree=DiffusionGemmaQModel.module_tree,
         hf_conversion_map_reversed=DiffusionGemmaQModel.resolve_hf_conversion_map_reversed(shell),
         target_model=shell,
     )
 
     assert turtle is not None
-    assert turtle._resolve_checkpoint_tensor_name(
+    assert turtle.translator._resolve_checkpoint_tensor_name(
         "model.encoder.language_model.layers.0.self_attn.q_proj",
         "weight",
     ) == "model.decoder.layers.0.self_attn.q_proj.weight"
-    assert turtle._resolve_fused_checkpoint_tensor_source(
+    assert turtle.translator._resolve_fused_checkpoint_tensor_source(
         "model.encoder.language_model.layers.0",
         "experts.0.gate_proj.weight",
     ) == ("model.decoder.layers.0.experts.gate_up_proj", 0, 0, 1)
@@ -356,7 +356,7 @@ def test_diffusion_gemma_quantized_ties_save_only_encoder_state(tmp_path):
     original_state_dict = model.model.state_dict
 
     def reject_full_state_dict(*args, **kwargs):
-        raise AssertionError("tied-weight refresh must not materialize the full LazyTurtle model")
+        raise AssertionError("tied-weight refresh must not materialize the full CheckpointSource model")
 
     model.model.state_dict = reject_full_state_dict
     try:

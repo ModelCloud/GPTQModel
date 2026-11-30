@@ -29,7 +29,7 @@ class MixtralQModel(BaseQModel):
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     # The first alias in each token is the runtime shell name. Later aliases are
-    # checkpoint-side names that LazyTurtle may resolve directly from module_tree.
+    # checkpoint-side names that CheckpointSource may resolve directly from module_tree.
     module_tree = [
         "model",
         "layers",

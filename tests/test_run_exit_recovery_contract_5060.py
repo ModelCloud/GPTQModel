@@ -50,7 +50,7 @@ from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization import CalibrationConfig, GPTQConfig, RTNConfig
 from gptqmodel.quantization.config import AutoDtypeCast
 from gptqmodel.utils.offload import has_disk_offloaded_modules, is_meta_module
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.source import CheckpointSource
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -369,7 +369,7 @@ def _interrupt_first_materialization_copy(monkeypatch):
 
     state = {"armed": False, "materializing": False, "fired": False}
     original_copy = torch.Tensor.copy_
-    original_materialize = LazyTurtle._copy_checkpoint_tensors_into_submodule
+    original_materialize = CheckpointSource._copy_checkpoint_tensors_into_submodule
 
     def copy_(self, *args, **kwargs):
         if state["materializing"]:
@@ -389,7 +389,7 @@ def _interrupt_first_materialization_copy(monkeypatch):
 
     monkeypatch.setattr(torch.Tensor, "copy_", copy_)
     monkeypatch.setattr(
-        LazyTurtle, "_copy_checkpoint_tensors_into_submodule", materialize
+        CheckpointSource, "_copy_checkpoint_tensors_into_submodule", materialize
     )
     return state
 

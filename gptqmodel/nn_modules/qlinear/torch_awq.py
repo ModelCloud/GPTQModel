@@ -59,7 +59,7 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
 
     SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM, DEVICE.XPU, DEVICE.NPU, DEVICE.MPS]
     # `post_init` only refreshes derived decode metadata; the persistent packed
-    # tensors stay exactly as loaded, so Accelerate may keep them in an offload
+    # tensors stay exactly as loaded, so the offload hook may keep them in an offload
     # map while the layer is materialized for `post_init`.
     SUPPORTS_CPU_OFFLOAD = True
     SUPPORTS_PLATFORM = [PLATFORM.ALL]

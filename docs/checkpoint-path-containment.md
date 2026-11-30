@@ -47,12 +47,12 @@ flowchart TD
 ## Module replacement: `weight_map` shard names
 
 The shard name is validated when the checkpoint source is built
-(`_QuantizedCheckpointSource`, `LazyTurtle._load_weight_map`) and again at the
+(`_QuantizedCheckpointSource`, `CheckpointSource._load_weight_map`) and again at the
 writer sink, so a fake or stale `_weight_map` cannot bypass the check.
 
 ```mermaid
 flowchart TD
-    A["_QuantizedCheckpointSource or LazyTurtle._load_weight_map"] --> B["validate_relative_checkpoint_path(shard_name)"]
+    A["_QuantizedCheckpointSource or CheckpointSource._load_weight_map"] --> B["validate_relative_checkpoint_path(shard_name)"]
     B -- invalid --> X["CheckpointPathError before header probe"]
     B -- valid --> C["weight map"]
     C --> D["_save_module_replacement_safetensors"]
@@ -116,7 +116,7 @@ Line numbers are from audit revision `93d3ae7a`.
 | --- | --- | --- |
 | Reshard layer directory | `directory = os.path.join(staging_dir, group_name)` (`gptqmodel/reshard.py:882`) joined an unvalidated tensor-derived group | `_group_tensors` validates the group with `validate_relative_checkpoint_path` before `_write_group` |
 | Quantized checkpoint source | `_QuantizedCheckpointSource` only proved `safe_open` succeeded (`gptqmodel/models/base.py:304-312`) | every `weight_map` value is validated, then resolved lexically under `model_local_path` |
-| Lazy turtle weight map | `_load_weight_map` returned raw index values (`gptqmodel/utils/structure.py:1494-1499`) | values are validated before they enter `_weight_map` |
+| Checkpoint source weight map | `_load_weight_map` returned raw index values (`gptqmodel/utils/structure.py:1494-1499`) | values are validated before they enter `_weight_map` |
 | Writer shard target | `target_path = os.path.join(save_dir, shard_name)` (`gptqmodel/models/writer.py:506-524`) | `resolve_checkpoint_path` validates and realpath-checks both source and target |
 | Auxiliary copies | bare `shutil.copy2` (`gptqmodel/reshard.py:729-741`, `gptqmodel/models/writer.py:530-549`, `gptqmodel/utils/model.py:2110-2116`) | `assert_auxiliary_copy_allowed` rejects escaping symlinks; HF blob links still copy |
 | EXL3 passthrough | `_is_safe_relative_checkpoint_shard` had its own rule list (`gptqmodel/models/writer.py:1036`) | delegates to `validate_relative_checkpoint_path`, so one rule set covers every sink |

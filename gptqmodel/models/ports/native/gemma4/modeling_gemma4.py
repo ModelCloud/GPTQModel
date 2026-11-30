@@ -57,7 +57,6 @@ from transformers.utils import (
     TransformersKwargs,
     auto_docstring,
     can_return_tuple,
-    is_accelerate_available,
     torch_compilable_check,
 )
 from transformers.utils.generic import is_flash_attention_requested, merge_with_config_defaults
@@ -66,8 +65,7 @@ from ..auto import AutoModel
 from .configuration_gemma4 import Gemma4AudioConfig, Gemma4Config, Gemma4TextConfig, Gemma4VisionConfig
 
 
-if is_accelerate_available():
-    from accelerate.hooks import add_hook_to_module
+from .....weight_loader import add_hook_to_module
 
 
 @auto_docstring(

@@ -433,7 +433,7 @@ which raises `RuntimeError` when
   other.
 
 The `offload_to_disk` meta shell is exempt from the dtype and meta checks
-because it is intentionally meta until `LazyTurtle` fills each layer.
+because it is intentionally meta until `CheckpointSource` fills each layer.
 
 #### Declared float32 pins are exempt
 

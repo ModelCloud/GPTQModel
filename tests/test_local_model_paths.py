@@ -14,7 +14,26 @@ from gptqmodel.quantization import AutoModuleDecoderConfig, EXL3Config, Quantize
 from gptqmodel.utils import BACKEND, PROFILE
 from gptqmodel.utils import model as model_utils
 from gptqmodel.utils.hf import INTERNAL_HF_GGUF_FILE_KWARG
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.source import CheckpointSource
+
+
+def _record_dense_placement(monkeypatch):
+    """Stand-in for WeightLoader placement of a dense HF load.
+
+    GPT-QModel never forwards ``device_map`` to transformers (any non-None map
+    makes transformers require Accelerate). The HF call loads on CPU and
+    ``_place_hf_loaded_model`` applies the requested placement afterwards; the
+    fake models here are not ``nn.Module`` trees, so record the request.
+    """
+
+    placements = []
+
+    def record(model, placement, *, devices=None, offload_dir=None):
+        placements.append({"placement": placement, "devices": devices})
+        return model
+
+    monkeypatch.setattr(loader, "_place_hf_loaded_model", record)
+    return placements
 
 
 def _loaded_model_stub():
@@ -483,7 +502,7 @@ def test_gptqmodel_from_pretrained_routes_quantized_source_with_auto_decoder_to_
     assert captured["kwargs"]["trust_remote_code"] is False
     assert captured["kwargs"]["backend"] == BACKEND.AUTO
     assert captured["kwargs"]["device"] is None
-    assert captured["kwargs"]["device_map"] is None
+    assert captured["kwargs"]["placement"] is None
 
 
 def test_from_pretrained_redirect_preserves_explicit_load_options(monkeypatch):
@@ -512,7 +531,7 @@ def test_from_pretrained_redirect_preserves_explicit_load_options(monkeypatch):
         quantize_config=None,
         backend=BACKEND.TORCH,
         device="cpu",
-        device_map={"": "cpu"},
+        placement="cpu",
         dtype=torch.float32,
         fuse=True,
         revision="abc123",
@@ -524,7 +543,7 @@ def test_from_pretrained_redirect_preserves_explicit_load_options(monkeypatch):
     kwargs = captured["kwargs"]
     assert kwargs["backend"] == BACKEND.TORCH
     assert kwargs["device"] == "cpu"
-    assert kwargs["device_map"] == {"": "cpu"}
+    assert kwargs["placement"] == "cpu"
     assert kwargs["dtype"] == torch.float32
     assert kwargs["fuse"] is True
     assert kwargs["revision"] == "abc123"
@@ -716,7 +735,7 @@ def test_model_loader_requires_lazy_turtle_for_offload_to_disk(monkeypatch):
 
         def __init__(self, model, **kwargs):
             self.model = model
-            self.turtle_model = kwargs.get("turtle_model")
+            self.checkpoint_source = kwargs.get("checkpoint_source")
             self.config = model.config
 
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
@@ -728,7 +747,7 @@ def test_model_loader_requires_lazy_turtle_for_offload_to_disk(monkeypatch):
     monkeypatch.setattr(loader, "load_hf_tokenizer", lambda *_args, **_kwargs: object())
     monkeypatch.setattr("gptqmodel.utils.hf.build_shell_model", fake_build_shell_model)
     monkeypatch.setattr(loader.defuser, "convert_model", fake_convert_model)
-    monkeypatch.setattr(loader.LazyTurtle, "maybe_create", classmethod(lambda cls, **_kwargs: None))
+    monkeypatch.setattr(loader.CheckpointSource, "from_checkpoint", classmethod(lambda cls, **_kwargs: None))
 
     with pytest.raises(RuntimeError, match="can't open model path"):
         DummyQModel.from_pretrained(
@@ -817,7 +836,7 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
 
         def __init__(self, model, **kwargs):
             self.model = model
-            self.turtle_model = kwargs.get("turtle_model")
+            self.checkpoint_source = kwargs.get("checkpoint_source")
             self.config = model.config
 
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
@@ -838,16 +857,16 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
 
     assert shell_configs
     assert load_calls == []
-    assert isinstance(instance.turtle_model, LazyTurtle)
+    assert isinstance(instance.checkpoint_source, CheckpointSource)
     assert [
         (entry.source_patterns[0], entry.target_patterns[0])
-        for entry in instance.turtle_model._runtime_to_checkpoint_renamings
+        for entry in instance.checkpoint_source.translator._runtime_to_checkpoint_renamings
     ] == [
         (entry.source_patterns[0], entry.target_patterns[0])
         for entry in DummyQModel.HF_CONVERSION_MAP_REVERSED
     ]
-    assert instance.turtle_model.config._experts_implementation == "linear_loop"
-    assert instance.turtle_model.config is not instance.model.config
+    assert instance.checkpoint_source.config._experts_implementation == "linear_loop"
+    assert instance.checkpoint_source.config is not instance.model.config
 
 
 def test_model_loader_from_pretrained_forwards_dtype_kwarg(monkeypatch):
@@ -894,6 +913,7 @@ def test_model_loader_from_pretrained_forwards_dtype_kwarg(monkeypatch):
             self.config = model.config
             self.quantized = kwargs.get("quantized")
 
+    placements = _record_dense_placement(monkeypatch)
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
     monkeypatch.setattr(loader, "load_model_config", lambda *_args, **_kwargs: FakeConfig())
@@ -911,6 +931,12 @@ def test_model_loader_from_pretrained_forwards_dtype_kwarg(monkeypatch):
     assert len(load_calls) == 1
     assert load_calls[0]["dtype"] is torch.float16
     assert "torch_dtype" not in load_calls[0]
+    # Placement is GPT-QModel's job: transformers never receives a device_map.
+    assert "device_map" not in load_calls[0]
+    from gptqmodel.weight_loader import Placement
+
+    # No device and no placement: the dense load binds ``accel:auto``.
+    assert placements == [{"placement": Placement.single("accel:auto"), "devices": None}]
 
 
 def test_model_loader_from_pretrained_normalizes_direct_gguf_path(monkeypatch):
@@ -964,6 +990,7 @@ def test_model_loader_from_pretrained_normalizes_direct_gguf_path(monkeypatch):
             self.config = model.config
             self.quantized = kwargs.get("quantized")
 
+    _record_dense_placement(monkeypatch)
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "normalize_model_id_or_path_for_hf_gguf", fake_normalize)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
@@ -1057,6 +1084,7 @@ def test_model_loader_from_pretrained_native_bonsai_fast_profiles_use_dense_path
 
     DummyQModel.loader = FakeInnerLoader
 
+    _record_dense_placement(monkeypatch)
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "normalize_model_id_or_path_for_hf_gguf", fake_normalize)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
@@ -1169,6 +1197,7 @@ def test_model_loader_from_pretrained_native_bonsai_fast_auto_enables_fa2_on_cud
 
     DummyQModel.loader = FakeInnerLoader
 
+    _record_dense_placement(monkeypatch)
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "normalize_model_id_or_path_for_hf_gguf", fake_normalize)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
@@ -1270,6 +1299,7 @@ def test_model_loader_from_pretrained_native_bonsai_fast_keeps_explicit_attn_imp
 
     DummyQModel.loader = FakeInnerLoader
 
+    _record_dense_placement(monkeypatch)
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "normalize_model_id_or_path_for_hf_gguf", fake_normalize)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
@@ -1454,7 +1484,7 @@ def test_model_loader_falls_back_when_meta_shell_build_hits_meta_tensor_item(mon
 
         def __init__(self, model, **kwargs):
             self.model = model
-            self.turtle_model = kwargs.get("turtle_model")
+            self.checkpoint_source = kwargs.get("checkpoint_source")
             self.quantize_config = kwargs.get("quantize_config")
             self.config = model.config
 
@@ -1477,7 +1507,7 @@ def test_model_loader_falls_back_when_meta_shell_build_hits_meta_tensor_item(mon
     assert len(load_calls) == 1
     assert "device_map" not in load_calls[0]
     assert load_calls[0]["low_cpu_mem_usage"] is False
-    assert instance.turtle_model is None
+    assert instance.checkpoint_source is None
     assert instance.quantize_config.offload_to_disk is True
     assert instance.model.config._experts_implementation == "linear_loop"
     assert instance.model.config is not base_config

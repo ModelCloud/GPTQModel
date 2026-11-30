@@ -8,10 +8,10 @@ This page describes the shipped API and conditional calls carried from the worki
 flowchart TD
     S0["_uses_auto_module_decoder"]
     S1["_convert_model_with_defuser"]
-    S2["LazyTurtle"]
-    M2_0["LazyTurtle.__init__"]
-    M2_1["LazyTurtle.materialize_submodule"]
-    M2_2["LazyTurtle.materialize_direct_meta_tensors"]
+    S2["CheckpointSource"]
+    M2_0["CheckpointSource.__init__"]
+    M2_1["CheckpointSource.materialize_submodule"]
+    M2_2["CheckpointSource.materialize_direct_meta_tensors"]
     S3["BaseQModel"]
     M3_0["BaseQModel.__init__"]
     M3_1["BaseQModel.prepare_dataset"]
@@ -32,7 +32,7 @@ flowchart TD
 |---|---|
 | API absent in the previous stack layer (path/symbol checked) | `gptqmodel/models/auto.py:553`: `_uses_auto_module_decoder` |
 | Previous stack layer: `gptqmodel/models/loader.py:535` | `gptqmodel/models/loader.py:1080`: `_convert_model_with_defuser` |
-| Previous stack layer: `gptqmodel/utils/structure.py:845` | `gptqmodel/utils/structure.py:1129`: `LazyTurtle` |
+| Previous stack layer: `gptqmodel/utils/structure.py:845` | `gptqmodel/utils/structure.py:1129`: `CheckpointSource` |
 | Previous stack layer: `gptqmodel/models/base.py:312` | `gptqmodel/models/base.py:775`: `BaseQModel` |
 
 The previous stack layer supplies dependencies. Standalone store/policy APIs are connected by the later processor, looper and model layers rather than being enabled implicitly here.

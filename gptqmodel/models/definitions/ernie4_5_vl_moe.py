@@ -8,13 +8,13 @@ from __future__ import annotations
 from typing import Any, Optional
 
 import torch
-from accelerate.utils import has_offloaded_params
 from PIL import Image
 from transformers.masking_utils import create_causal_mask
 
 from ...utils.image import extract_vision_info, fetch_image
 from ...utils.model import MODALITY, get_module, move_to
 from ...utils.offload import is_meta_module, offload_to_disk
+from ...weight_loader import has_offloaded_params
 from .._const import CPU
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
@@ -126,7 +126,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
         module = getattr(parent, attr_name, None)
         if module is None:
             return
-        if "_turtle_lock" not in self.__dict__ and "shell_module_materialize" not in self.__dict__:
+        if "_checkpoint_source_lock" not in self.__dict__ and "shell_module_materialize" not in self.__dict__:
             setattr(parent, attr_name, move_to(module, device=self.quantize_config.device))
             return
         setattr(parent, attr_name, self.shell_module_materialize(module, self.quantize_config.device))
@@ -137,7 +137,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
             return
         if is_meta_module(module) and not has_offloaded_params(module):
             # Some or all leaves never left the checkpoint: they are still on
-            # `meta` and there is no Accelerate hook to restore them.
+            # `meta` and there is no dispatch hook to restore them.
             # `move_to()` deliberately raises for that state, so a whole-module
             # move is not available, and `offload_to_disk()` silently returns
             # for it (it cannot serialize leaves that have no storage). Release

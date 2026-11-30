@@ -128,7 +128,7 @@ def _loaded_layer(tmp_path):
     from transformers import AutoModelForCausalLM
 
     model = AutoModelForCausalLM.from_pretrained(
-        str(_build_legacy_checkpoint(tmp_path)), device_map={"": "cpu"}
+        str(_build_legacy_checkpoint(tmp_path))
     )
     layer = next(
         module

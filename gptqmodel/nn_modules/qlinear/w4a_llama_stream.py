@@ -317,7 +317,7 @@ def _bind_forward(module, function) -> None:
             return function(self, *args, **kwargs)
 
         bound = MethodType(forward_with_checkpointing, module)
-    # Accelerate's placement hook wraps `forward` and invokes `_old_forward`.
+    # The placement hook wraps `forward` and invokes `_old_forward`.
     # Replacing only `forward` would be bypassed by that wrapper.
     if hasattr(module, "_hf_hook") and hasattr(module, "_old_forward"):
         module._old_forward = bound

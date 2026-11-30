@@ -16,7 +16,7 @@ from transformers.models.lfm2.configuration_lfm2 import Lfm2Config
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.lfm2_vl import LFM2VLQModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 MODEL_PATH = Path("/monster/data/model/LFM2.5-VL-1.6B")
@@ -172,10 +172,10 @@ def test_lfm2_vl_lazy_turtle_resolves_siglip2_vision_model_prefix(tmp_path):
             self.model = _Core()
 
     shell = _Wrapper()
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         module_tree=LFM2VLQModel.module_tree,
         hf_conversion_map_reversed=LFM2VLQModel.resolve_hf_conversion_map_reversed(),
         target_model=shell,
@@ -183,7 +183,7 @@ def test_lfm2_vl_lazy_turtle_resolves_siglip2_vision_model_prefix(tmp_path):
 
     assert turtle is not None
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.vision_tower.embeddings.patch_embedding",
             "weight",
         )
@@ -200,7 +200,7 @@ def test_lfm2_vl_lazy_turtle_resolves_siglip2_vision_model_prefix(tmp_path):
 
 @pytest.mark.skipif(not MODEL_PATH.exists(), reason="LFM2.5-VL model not found")
 def test_lfm2_vl_native_shell_matches_definition_tree():
-    from accelerate import init_empty_weights
+    from gptqmodel.weight_loader import init_empty_weights
 
     config = AutoConfig.from_pretrained(MODEL_PATH, trust_remote_code=False)
     with init_empty_weights(include_buffers=True):

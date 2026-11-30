@@ -1908,7 +1908,7 @@ def release_pinned_host_cache() -> bool:
     """Return PyTorch's cached pinned-host blocks to the operating system.
 
     ``torch.empty(..., pin_memory=True)`` (used by layer offload) and
-    accelerate's checkpoint staging allocate non-swappable host memory. Deleting
+    checkpoint staging allocate non-swappable host memory. Deleting
     the tensor only returns the block to PyTorch's process-wide pinned cache, so
     ``RssShmem`` stays resident for the life of the process. Call this after the
     staging copies are dead; blocks still owned by live tensors are untouched.

@@ -189,13 +189,13 @@ def test_rotated_prepacked_input_is_reencoded_before_gemm(monkeypatch, mode, ker
 def test_activation_carrier_moves_as_a_single_operand():
     """Placement hooks must be able to re-home the carrier as one operand.
 
-    ``accelerate.utils.send_to_device`` only relocates arguments that expose
+    ``send_to_device`` only relocates arguments that expose
     ``to``. A checkpoint sharded over several devices hands this operand to the
     next device's layer, so the carrier has to follow the module placement the
     way a plain tensor does; otherwise the next RMSNorm multiplies a cuda:0
     activation by a cuda:1 weight.
     """
-    from accelerate.utils import send_to_device
+    from gptqmodel.weight_loader import send_to_device
 
     generator = torch.Generator(device="cuda").manual_seed(909)
     x = torch.randn((3, 128), device="cuda", dtype=torch.bfloat16, generator=generator)

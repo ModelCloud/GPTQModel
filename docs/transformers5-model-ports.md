@@ -46,7 +46,7 @@ in `requirements.txt`.
   concurrent constructions cannot observe another thread's process-global
   window. The wrappers are pass-through and installed once at import; they are
   the only entries allowed by `tests/test_transformers_unpatched.py`.
-  Accelerate offload uses GPT-QModel's own `GPTQModelAlignDevicesHook`,
+  Offload uses GPT-QModel's own hooks (`gptqmodel.weight_loader`, no Accelerate),
   and per-model fixes go on the loaded instance. GPT-QModel checkpoints load
   with `GPTQModel.load`; loading GPT-QModel-only features through plain
   Transformers is unsupported. `tests/test_transformers_unpatched.py` enforces

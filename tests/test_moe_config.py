@@ -151,7 +151,7 @@ class TestMoEConfig(ModelTest):
             del model
             torch.cuda.empty_cache()
 
-            quantized_model = GPTQModel.load(tmp_dir, device_map="auto")
+            quantized_model = GPTQModel.load(tmp_dir, placement="accel")
             if self.MOE_CONFIG is None:
                 target_cls = nn.Linear
             elif requires_nvidia_cuda():

@@ -17,7 +17,7 @@ class GPTNeoXQModel(BaseQModel):
     pre_lm_head_norm_module = "gpt_neox.final_layer_norm"
     # Transformers 5.22 renamed the runtime module to ``lm_head``; the
     # checkpoint still stores ``embed_out.weight`` and is bridged by the
-    # class-keyed conversion mapping handled in LazyTurtle.
+    # class-keyed conversion mapping handled in CheckpointSource.
     lm_head = "lm_head"
 
     module_tree= [

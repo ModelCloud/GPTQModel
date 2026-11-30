@@ -47,7 +47,7 @@ class W4AActivation:
     def to(self, device: torch.device | str | int, non_blocking: bool = False) -> "W4AActivation":
         """Move every device-resident field so placement hooks can re-home the carrier.
 
-        ``accelerate.utils.send_to_device`` only relocates arguments that expose
+        ``weight_loader.send_to_device`` only relocates arguments that expose
         ``to``. A checkpoint sharded across several devices hands this operand
         to the next device's layer, so the carrier has to follow the module
         placement exactly like a plain tensor. Codes, scales, and the optional

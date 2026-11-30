@@ -8,13 +8,13 @@ from typing import Dict, List, Optional, Set, Tuple, Union
 
 import torch
 import transformers
-from accelerate.utils import has_offloaded_params
 from torch import nn
 
 from ..quantization.rotation.hadamard_utils import apply_online_hadamard
 from ..utils.device_telemetry import emit_device_telemetry
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
+from ..weight_loader import has_offloaded_params
 
 
 log = setup_logger()

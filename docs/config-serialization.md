@@ -155,7 +155,7 @@ re-save raised `TypeError: asdict() should be called on dataclass instances`.
 flowchart TD
     A["from_quantized device and device_map"] --> B["_normalize_requested_device_map"]
     B -->|"device_map is cpu or cuda:N string"| C["map to empty-key device map"]
-    B -->|"accelerate keyword"| D["keep keyword string"]
+    B -->|"Accelerate-style keyword"| D["keep keyword string"]
     B --> E{"device also set?"}
     E -->|"yes"| F["_validate_device_and_device_map_agree"]
     F -->|"family mismatch"| G["ValueError"]

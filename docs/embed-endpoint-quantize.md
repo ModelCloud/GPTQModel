@@ -4,7 +4,7 @@
 the input embedding, the output head, or both. These endpoints are
 **requantize** targets: `requantize()` re-packs them from a loaded quantized
 checkpoint whose endpoint is already a real module. A fresh `quantize()` starts
-from a LazyTurtle shell, so the same flow cannot begin there. This page
+from a CheckpointSource shell, so the same flow cannot begin there. This page
 describes the fail-closed boundary introduced for #5111.
 
 ## New flow
@@ -33,7 +33,7 @@ call leaves `model.quantized` false and replaces no module.
 Before #5111, `StageInputsCapture.cache_inputs` skipped materializing the input
 embedding for `INPUT`/`BOTH` (`gptqmodel/looper/stage_inputs_capture.py:410-414`
 at `e2f9676c6`). That skip is correct for requantize, where the endpoint is
-already real. A fresh quantize is a LazyTurtle shell instead, so the capture
+already real. A fresh quantize is a CheckpointSource shell instead, so the capture
 forward executed the embedding on `meta` and transformers'
 `create_causal_mask` called `.item()` on a meta tensor:
 

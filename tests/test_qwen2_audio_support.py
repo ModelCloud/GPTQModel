@@ -34,6 +34,7 @@ from gptqmodel.models.ports.native.qwen2_audio.modeling_qwen2_audio import (
     Qwen2AudioForConditionalGeneration as NativeQwen2AudioForConditionalGeneration,
 )
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+from gptqmodel.weight_loader.translate import CheckpointTranslator
 
 
 AUDIO_TOKEN = "<|AUDIO|>"
@@ -132,7 +133,7 @@ def test_qwen2_audio_model_type_selects_definition(tmp_path):
 def test_lazy_turtle_maps_nested_qwen2_audio_model_keys_to_checkpoint():
     # Transformers also applies the `Qwen2AudioModel` class map inside the
     # nested `model.` submodule: the checkpoint stores the text decoder as
-    # `language_model.model.*`. Without that scoped rule LazyTurtle looked for
+    # `language_model.model.*`. Without that scoped rule CheckpointSource looked for
     # `language_model.embed_tokens.weight` and left embed_tokens on meta.
     from gptqmodel.models.ports.native.qwen2_audio.configuration_qwen2_audio import (
         Qwen2AudioConfig as NativeQwen2AudioConfig,
@@ -140,13 +141,12 @@ def test_lazy_turtle_maps_nested_qwen2_audio_model_keys_to_checkpoint():
     from gptqmodel.models.ports.native.qwen2_audio.modeling_qwen2_audio import (
         Qwen2AudioForConditionalGeneration as NativeQwen2AudioForConditionalGeneration,
     )
-    from gptqmodel.utils.structure import LazyTurtle
 
     config = NativeQwen2AudioConfig(**_tiny_qwen2_audio_config().to_diff_dict())
     with torch.device("meta"):
         model = NativeQwen2AudioForConditionalGeneration(config)
 
-    renamings = LazyTurtle.infer_hf_conversion_map_reversed(target_model=model)
+    renamings = CheckpointTranslator.infer_hf_conversion_map_reversed(target_model=model)
 
     def to_checkpoint(name):
         for renaming in renamings:
@@ -234,7 +234,7 @@ def _fake_qwen2_audio_qmodel():
     qmodel = object.__new__(Qwen2AudioGPTQ)
     nn.Module.__init__(qmodel)
     qmodel.model = model
-    qmodel.turtle_model = None
+    qmodel.checkpoint_source = None
     qmodel._direct_parameter_names = ()
     return qmodel, model
 

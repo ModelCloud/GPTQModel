@@ -6,7 +6,6 @@
 import sys
 from pathlib import Path
 
-from accelerate import init_empty_weights
 from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText, AutoModelForTextToWaveform
 
 from gptqmodel.models.definitions.dots1 import Dots1QModel
@@ -23,6 +22,7 @@ from gptqmodel.models.definitions.qwen3_next import Qwen3NextGPTQ
 from gptqmodel.models.definitions.qwen3_omni_moe import Qwen3OmniMoeGPTQ
 from gptqmodel.models.module_plan import split_spec
 from gptqmodel.utils.model import get_layers_with_prefixes, thinker_multimodal_model
+from gptqmodel.weight_loader import init_empty_weights
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "models"))

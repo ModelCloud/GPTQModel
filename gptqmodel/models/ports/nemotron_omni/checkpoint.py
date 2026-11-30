@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Flatten native scoped renames for LazyTurtle's per-leaf materialization."""
+"""Flatten native scoped renames for CheckpointSource's per-leaf materialization."""
 
 from types import SimpleNamespace
 

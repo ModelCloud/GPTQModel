@@ -17,7 +17,8 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.solar_open2 import SolarOpen2Config, SolarOpen2ForCausalLM
 from gptqmodel.quantization.config import VramStrategy
 from gptqmodel.utils.hf import build_shell_model
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.session import CheckpointSession
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 MODEL_PATH = Path("/monster/data/model/Solar-Open2-250B")
@@ -124,8 +125,8 @@ def test_solar_open2_lazy_turtle_materializes_released_expert_weights(tmp_path):
     )
     _convert_model_with_defuser(SolarOpen2QModel, shell, cleanup_original=False)
     assert isinstance(shell.model.layers[0].mlp.experts, torch.nn.ModuleList)
-    turtle = LazyTurtle(
-        model_local_path=str(tmp_path),
+    turtle = CheckpointSource(
+        session=CheckpointSession(str(tmp_path)),
         config=shell.config,
         model_init_kwargs={},
         module_tree=SolarOpen2QModel.module_tree,

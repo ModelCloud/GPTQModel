@@ -23,10 +23,12 @@ import torch
 
 from gptqmodel.models._const import DEVICE
 from gptqmodel.utils.importer import (
+    _normalize_device_selection as normalize_device_device_map,  # shared core
+)
+from gptqmodel.utils.importer import (
     _selector_devices,
     hf_normalize_device_device_map,
     hf_select_quant_linear,
-    normalize_device_device_map,
 )
 
 

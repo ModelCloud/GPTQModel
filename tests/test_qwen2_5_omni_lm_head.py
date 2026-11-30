@@ -23,7 +23,7 @@ from gptqmodel.utils.model import (
     thinker_text_model,
     thinker_text_prefix,
 )
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.translate import CheckpointTranslator
 
 
 def _tiny_omni():
@@ -129,7 +129,7 @@ def test_omni_conversion_map_resolves_thinker_runtime_paths():
     # renames live under `qwen2_5_omni_thinker`. Without an explicit map the
     # lazy disk loader cannot find the towers or `embed_tokens` and leaves them
     # on META.
-    renamings = LazyTurtle._normalize_runtime_to_checkpoint_renamings(
+    renamings = CheckpointTranslator._normalize_runtime_to_checkpoint_renamings(
         Qwen2_5_OmniGPTQ.resolve_hf_conversion_map_reversed()
     )
 

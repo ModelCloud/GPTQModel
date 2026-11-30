@@ -1,0 +1,741 @@
+# SPDX-FileCopyrightText: 2024-2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Unit tests for gptqmodel.weight_loader (Accelerate-free loading and placement)."""
+
+import json
+import os
+
+import pytest
+import torch
+from safetensors.torch import save_file
+from torch import nn
+
+from gptqmodel.weight_loader import (
+    AlignDevicesHook,
+    OffloadedWeightsLoader,
+    Placement,
+    PlacementError,
+    Target,
+    WeightLoader,
+    add_hook_to_module,
+    cpu_offload_with_hook,
+    find_tied_parameters,
+    init_empty_weights,
+    load_into_existing,
+    load_offloaded_weight,
+    offload_weight,
+    remove_hook_from_submodules,
+    send_to_device,
+)
+
+
+CUDA_COUNT = torch.cuda.device_count() if torch.cuda.is_available() else 0
+
+
+class Block(nn.Module):
+    def __init__(self, dim):
+        super().__init__()
+        self.proj = nn.Linear(dim, dim)
+        self.norm = nn.LayerNorm(dim)
+
+    def forward(self, x):
+        return self.norm(torch.relu(self.proj(x)) + x)
+
+
+class Tiny(nn.Module):
+    def __init__(self, vocab=32, dim=16, layers=4, tie=True):
+        super().__init__()
+        self.embed = nn.Embedding(vocab, dim)
+        self.layers = nn.ModuleList(Block(dim) for _ in range(layers))
+        self.head = nn.Linear(dim, vocab, bias=False)
+        self.register_buffer("scale", torch.tensor(2.0), persistent=False)
+        if tie:
+            self.head.weight = self.embed.weight
+
+    def forward(self, ids):
+        x = self.embed(ids) * self.scale
+        for layer in self.layers:
+            x = layer(x)
+        return self.head(x)
+
+
+def _save(model, path, *, sharded=False):
+    state = {k: v.contiguous() for k, v in model.state_dict().items()}
+    if find_tied_parameters(model):
+        state.pop("head.weight", None)
+    if not sharded:
+        save_file(state, os.path.join(path, "model.safetensors"), metadata={"format": "pt"})
+        return
+    keys = sorted(state)
+    half = len(keys) // 2
+    weight_map = {}
+    for shard_id, part in enumerate((keys[:half], keys[half:])):
+        name = f"model-{shard_id:05d}.safetensors"
+        save_file({k: state[k] for k in part}, os.path.join(path, name), metadata={"format": "pt"})
+        weight_map.update(dict.fromkeys(part, name))
+    with open(os.path.join(path, "model.safetensors.index.json"), "w") as handle:
+        json.dump({"weight_map": weight_map}, handle)
+
+
+def _meta_model(**kwargs):
+    with init_empty_weights():
+        model = Tiny(**kwargs)
+    if "head.weight" in dict(model.named_parameters()) and kwargs.get("tie", True):
+        model.head.weight = model.embed.weight
+    return model
+
+
+# ------------------------------------------------------------------ placement
+def test_target_parsing():
+    assert Target.parse("cpu") == Target(torch.device("cpu"), torch.device("cpu"))
+    t = Target.parse("cpu>cuda:1")
+    assert t.storage == torch.device("cpu") and t.execution == torch.device("cuda:1") and t.offloaded
+    d = Target.parse("disk>cuda:0")
+    assert d.on_disk and d.execution == torch.device("cuda:0")
+    for bad in ("auto", "balanced", "disk", "meta", 0, "cuda:0>cpu"):
+        with pytest.raises(PlacementError):
+            Target.parse(bad)
+
+
+def test_placement_resolution_and_ranges():
+    placement = Placement({"": "cpu", "layers.[0:2]": "cuda:0", "layers.[2:]": "cuda:1", "layers.3.norm": "cpu"})
+    assert placement.resolve("embed.weight").execution == torch.device("cpu")
+    assert placement.resolve("layers.1.proj.weight").execution == torch.device("cuda:0")
+    assert placement.resolve("layers.2.proj.weight").execution == torch.device("cuda:1")
+    assert placement.resolve("layers.3.norm.weight").execution == torch.device("cpu")
+    assert placement.resolve("layers.3.proj.bias").execution == torch.device("cuda:1")
+
+
+def test_placement_is_explicit():
+    with pytest.raises(PlacementError, match="No placement rule"):
+        Placement({"layers": "cpu"}).resolve("embed.weight")
+    with pytest.raises(PlacementError, match="equally specific"):
+        Placement({"layers.[0:3]": "cpu", "layers.[2:4]": "cuda:0"}).resolve("layers.2.proj.weight")
+    with pytest.raises(PlacementError, match="matches no module"):
+        Placement({"": "cpu", "layrs.0": "cpu"}).check(Tiny())
+    for keyword in ("auto", "balanced", "sequential"):
+        with pytest.raises(PlacementError):
+            Placement.single(keyword)
+    with pytest.raises(PlacementError, match="bare ordinal"):
+        Placement({"": 0})
+    assert not hasattr(Placement, "from_device_map")
+    with pytest.raises(PlacementError, match="empty range"):
+        Placement({"layers.[3:1]": "cpu"})
+
+
+def test_split_is_contiguous_and_even():
+    placement = Placement.split("layers", 10, ["cuda:0", "cuda:1", "cuda:2"], overrides={"head": "cuda:2"})
+    owners = [placement.resolve(f"layers.{i}.w").execution.index for i in range(10)]
+    assert owners == [0, 0, 0, 0, 1, 1, 1, 2, 2, 2]
+    assert owners == sorted(owners)
+    assert placement.resolve("embed.weight").execution == torch.device("cuda:0")
+    assert placement.resolve("head.weight").execution == torch.device("cuda:2")
+
+
+def test_module_targets_expand_ranges():
+    model = Tiny()
+    placement = Placement({"": "cpu", "layers.[1:3]": "cpu>cuda:0"})
+    targets = placement.module_targets(model)
+    assert set(targets) == {"", "layers.1", "layers.2"}
+    assert str(targets["layers.1"]) == "cpu>cuda:0"
+
+
+# ---------------------------------------------------------------------- store
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16, torch.int32, torch.float8_e4m3fn])
+def test_offload_store_roundtrip(tmp_path, dtype):
+    value = torch.randn(3, 5).to(dtype)
+    index = offload_weight(value, "a.b", str(tmp_path), index={})
+    restored = load_offloaded_weight(str(tmp_path / "a.b.dat"), index["a.b"])
+    assert restored.dtype == dtype
+    assert torch.equal(restored.view(torch.uint8), value.view(torch.uint8))
+
+
+def test_offload_store_scalar(tmp_path):
+    index = offload_weight(torch.tensor(3.5), "s", str(tmp_path), index={})
+    restored = load_offloaded_weight(str(tmp_path / "s.dat"), index["s"])
+    assert restored.shape == () and restored.item() == 3.5
+
+
+def test_offloaded_weights_loader_reads_safetensors_reference(tmp_path):
+    save_file({"x": torch.arange(4.0)}, str(tmp_path / "src.safetensors"))
+    loader = OffloadedWeightsLoader(index={"y": {"safetensors_file": str(tmp_path / "src.safetensors"), "weight_name": "x"}})
+    assert torch.equal(loader["y"], torch.arange(4.0))
+    assert "y" in loader and list(loader) == ["y"]
+
+
+# --------------------------------------------------------------------- load
+@pytest.mark.parametrize("sharded", [False, True])
+def test_load_cpu_matches_reference(tmp_path, sharded):
+    torch.manual_seed(0)
+    reference = Tiny()
+    _save(reference, str(tmp_path), sharded=sharded)
+    model = _meta_model()
+    report = WeightLoader(Placement.single("cpu"), strict=True).load(model, str(tmp_path))
+    assert not report.missing and not report.unexpected
+    assert model.head.weight is model.embed.weight
+    ids = torch.randint(0, 32, (2, 5))
+    torch.testing.assert_close(model(ids), reference(ids))
+
+
+def test_load_casts_dtype_and_keeps_fp32(tmp_path):
+    reference = Tiny(tie=False)
+    _save(reference, str(tmp_path))
+    model = _meta_model(tie=False)
+    WeightLoader(Placement.single("cpu"), dtype=torch.float16, keep_in_fp32=["layers.0.norm"]).load(model, str(tmp_path))
+    assert model.layers[1].proj.weight.dtype == torch.float16
+    assert model.layers[0].norm.weight.dtype == torch.float32
+
+
+def test_key_converter_and_unexpected(tmp_path):
+    reference = Tiny(tie=False)
+    state = {f"model.{k}": v for k, v in reference.state_dict().items()}
+    state["model.extra"] = torch.zeros(1)
+    save_file(state, str(tmp_path / "model.safetensors"), metadata={"format": "pt"})
+    model = _meta_model(tie=False)
+    report = WeightLoader(Placement.single("cpu"), key_converter=lambda k: k[len("model."):]).load(model, str(tmp_path))
+    assert report.unexpected == ["extra"]
+    assert not report.missing
+    with pytest.raises(RuntimeError, match="Strict"):
+        WeightLoader(Placement.single("cpu"), strict=True, key_converter=lambda k: k[6:]).load(_meta_model(tie=False), str(tmp_path))
+
+
+def test_disk_offload_dispatch_runs_on_cpu(tmp_path):
+    torch.manual_seed(0)
+    reference = Tiny()
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    _save(reference, str(ckpt))
+    model = _meta_model()
+    placement = Placement({"": "cpu", "layers.[1:3]": "disk>cpu"})
+    loader = WeightLoader(placement, offload_dir=str(tmp_path / "off"))
+    report = loader.load(model, str(ckpt))
+    assert any(name.startswith("layers.1.") for name in report.offloaded)
+    assert model.layers[1].proj.weight.device.type == "meta"
+    loader.dispatch(model)
+    ids = torch.randint(0, 32, (2, 5))
+    torch.testing.assert_close(model(ids), reference(ids))
+    assert model.layers[1].proj.weight.device.type == "meta"
+    remove_hook_from_submodules(model)
+
+
+def test_load_into_existing_keeps_slot_device_and_dtype(tmp_path):
+    reference = Tiny()
+    _save(reference, str(tmp_path))
+    model = Tiny().to(torch.bfloat16)
+    report = load_into_existing(model, str(tmp_path))
+    assert not report.unexpected
+    assert model.embed.weight.dtype == torch.bfloat16
+    torch.testing.assert_close(model.embed.weight.float(), reference.embed.weight.bfloat16().float())
+    assert model.head.weight is model.embed.weight
+
+
+def test_bind_co_locates_explicitly_split_ties():
+    model = Tiny()  # head tied to embed
+    split = Placement({"": "cpu", "head": "cpu>cpu", "layers": "cpu"})
+    bound = split.bind(model)
+    assert bound.resolve("head.weight") == bound.resolve("embed.weight")
+
+
+# ------------------------------------------------------------------- budgets
+def test_budget_policy_binds_by_packing_in_order():
+    from gptqmodel.weight_loader import Target
+
+    model = Tiny(vocab=32, dim=16, layers=4, tie=False)
+    per_layer = sum(t.numel() * t.element_size() for t in model.layers[0].state_dict().values())
+    placement = Placement.budget({"cpu": per_layer * 2 + 4096, "cuda:1": 1 << 30})  # binding never touches the device
+    assert not placement.is_bound
+    with pytest.raises(PlacementError, match="bind"):
+        placement.resolve("layers.0.proj.weight")
+    bound = placement.bind(model)
+    assert bound.is_bound
+    assert bound.resolve("layers.0.proj.weight") == Target.parse("cpu>cuda:1")  # cpu budget = offload
+    assert bound.resolve("layers.3.proj.weight").execution == torch.device("cuda:1")
+
+
+def test_budget_policy_validates_input():
+    with pytest.raises(PlacementError):
+        Placement.budget({})
+    with pytest.raises(PlacementError):
+        Placement.budget({0: "1GiB"})
+    with pytest.raises(ValueError):
+        Placement.budget({"cpu": "lots"})
+    assert "budget(" in str(Placement.budget({"cpu": "1GiB"}).rules[""])
+
+
+# -------------------------------------------------------------------- hooks
+def test_hook_install_remove_restores_forward():
+    layer = nn.Linear(4, 4)
+    original = layer.forward
+    add_hook_to_module(layer, AlignDevicesHook(execution_device="cpu", io_same_device=True))
+    assert layer._hf_hook.io_same_device
+    layer(torch.randn(1, 4))
+    remove_hook_from_submodules(layer)
+    assert not hasattr(layer, "_hf_hook") and layer.forward == original
+
+
+def test_send_to_device_preserves_containers():
+    from collections import namedtuple
+
+    Pair = namedtuple("Pair", "a b")
+    data = {"x": [torch.ones(1), (torch.zeros(1),)], "p": Pair(torch.ones(1), 3), "skip": torch.ones(1)}
+    moved = send_to_device(data, "cpu", skip_keys="skip")
+    assert isinstance(moved["p"], Pair) and moved["p"].b == 3
+    assert moved["skip"] is data["skip"]
+
+
+# ----------------------------------------------------------------- accelerator
+@pytest.mark.skipif(CUDA_COUNT < 2, reason="needs 2 CUDA devices")
+def test_split_across_two_gpus_matches_reference(tmp_path):
+    torch.manual_seed(0)
+    reference = Tiny(tie=False)
+    _save(reference, str(tmp_path))
+    model = _meta_model(tie=False)
+    placement = Placement.split("layers", 4, ["cuda:0", "cuda:1"], overrides={"head": "cuda:1"})
+    loader = WeightLoader(placement, strict=True)
+    loader.load(model, str(tmp_path))
+    assert model.layers[0].proj.weight.device == torch.device("cuda:0")
+    assert model.layers[3].proj.weight.device == torch.device("cuda:1")
+    assert model.head.weight.device == torch.device("cuda:1")
+    loader.dispatch(model)
+    ids = torch.randint(0, 32, (2, 5))
+    out = model(ids)
+    assert out.device == torch.device("cpu")  # io_same_device: returned where the input was
+    torch.testing.assert_close(out, reference(ids))
+
+
+@pytest.mark.skipif(CUDA_COUNT < 1, reason="needs CUDA")
+def test_cpu_offload_executes_on_gpu(tmp_path):
+    torch.manual_seed(0)
+    reference = Tiny()
+    _save(reference, str(tmp_path))
+    model = _meta_model()
+    placement = Placement({"": "cuda:0", "layers.[0:4]": "cpu>cuda:0"})
+    loader = WeightLoader(placement)
+    loader.load(model, str(tmp_path))
+    assert model.layers[2].proj.weight.device.type == "cpu"
+    loader.dispatch(model)
+    ids = torch.randint(0, 32, (2, 5))
+    torch.testing.assert_close(model(ids).cpu(), reference(ids))
+    assert model.layers[2].proj.weight.device.type == "meta"
+
+
+@pytest.mark.skipif(CUDA_COUNT < 1, reason="needs CUDA")
+def test_cpu_offload_chain():
+    a, b = nn.Linear(4, 4), nn.Linear(4, 4)
+    _, hook_a = cpu_offload_with_hook(a, execution_device="cuda:0")
+    _, hook_b = cpu_offload_with_hook(b, execution_device="cuda:0", prev_module_hook=hook_a)
+    y = b(a(torch.randn(2, 4)))
+    assert y.device.type == "cuda"
+    assert a.weight.device.type == "cpu" and b.weight.device.type == "cuda"
+    hook_b.offload()
+    assert b.weight.device.type == "cpu"
+
+
+# ------------------------------------------------------------------ safety
+import struct  # noqa: E402
+
+from gptqmodel.weight_loader import (  # noqa: E402
+    UnsafeCheckpointError,
+    ensure_safe_checkpoint,
+    validate_gguf,
+    validate_safetensors,
+)
+
+
+def _raw_safetensors(path, header: dict, data: bytes, pad: bytes = b""):
+    blob = json.dumps(header).encode() + pad
+    with open(path, "wb") as handle:
+        handle.write(struct.pack("<Q", len(blob)) + blob + data)
+
+
+def test_safetensors_written_by_safetensors_is_accepted(tmp_path):
+    save_file({"a": torch.ones(3), "b": torch.zeros(2, 2, dtype=torch.bfloat16)}, str(tmp_path / "ok.safetensors"))
+    validate_safetensors(str(tmp_path / "ok.safetensors"))
+
+
+@pytest.mark.parametrize(
+    "header,data,pad,match",
+    [
+        ({"a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}, b"\0" * 8, b"", "unused bytes after"),
+        ({"a": {"dtype": "F32", "shape": [1], "data_offsets": [4, 8]}}, b"\0" * 8, b"", "unused bytes before"),
+        (
+            {"a": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}, "b": {"dtype": "F32", "shape": [1], "data_offsets": [4, 8]}},
+            b"\0" * 8, b"", "overlaps",
+        ),
+        ({"a": {"dtype": "F32", "shape": [2], "data_offsets": [0, 4]}}, b"\0" * 4, b"", "needs"),
+        ({"a": {"dtype": "OBJ", "shape": [1], "data_offsets": [0, 4]}}, b"\0" * 4, b"", "unknown dtype"),
+        ({"a": "not a tensor"}, b"", b"", "not a tensor descriptor"),
+        ({"a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4], "x": 1}}, b"\0" * 4, b"", "not a tensor descriptor"),
+        ({"__metadata__": {"k": 1}}, b"", b"", "__metadata__"),
+        ({}, b"", b"\0\0", "single JSON object"),
+    ],
+)
+def test_safetensors_rejects_unaccounted_bytes_and_non_tensors(tmp_path, header, data, pad, match):
+    path = str(tmp_path / "bad.safetensors")
+    _raw_safetensors(path, header, data, pad)
+    with pytest.raises(UnsafeCheckpointError, match=match):
+        validate_safetensors(path)
+
+
+def test_safetensors_duplicate_keys_rejected(tmp_path):
+    entry = '{"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}'
+    blob = ('{"a": %s, "a": %s}' % (entry, entry)).encode()
+    path = tmp_path / "dup.safetensors"
+    path.write_bytes(struct.pack("<Q", len(blob)) + blob + b"\0" * 4)
+    with pytest.raises(UnsafeCheckpointError, match="duplicate"):
+        validate_safetensors(str(path))
+
+
+def test_pickle_checkpoints_are_refused(tmp_path):
+    torch.save(Tiny().state_dict(), tmp_path / "pytorch_model.bin")
+    with pytest.raises(UnsafeCheckpointError, match="pickle"):
+        WeightLoader(Placement.single("cpu")).load(_meta_model(), str(tmp_path))
+    with pytest.raises(UnsafeCheckpointError, match="pickle"):
+        ensure_safe_checkpoint([str(tmp_path / "pytorch_model.bin")])
+
+
+def test_weight_loader_refuses_padded_safetensors_before_touching_model(tmp_path):
+    save_file({"embed.weight": torch.ones(32, 16)}, str(tmp_path / "model.safetensors"))
+    with open(tmp_path / "model.safetensors", "ab") as handle:
+        handle.write(b"hidden payload")
+    model = _meta_model()
+    with pytest.raises(UnsafeCheckpointError, match="unused bytes"):
+        WeightLoader(Placement.single("cpu")).load(model, str(tmp_path))
+    assert model.embed.weight.device.type == "meta"
+
+
+def _write_gguf(path):
+    gguf = pytest.importorskip("gguf")
+    writer = gguf.GGUFWriter(str(path), "llama")
+    writer.add_tensor("a", torch.arange(7, dtype=torch.float32).numpy())
+    writer.add_tensor("b", torch.ones(5, dtype=torch.float32).numpy())
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+
+def test_gguf_valid_file_accepted(tmp_path):
+    path = tmp_path / "m.gguf"
+    _write_gguf(path)
+    validate_gguf(str(path))
+
+
+def test_gguf_rejects_trailing_bytes(tmp_path):
+    path = tmp_path / "m.gguf"
+    _write_gguf(path)
+    with open(path, "ab") as handle:
+        handle.write(b"\0" * 64)
+    with pytest.raises(UnsafeCheckpointError, match="unused bytes after|trailing data"):
+        validate_gguf(str(path))
+
+
+def test_gguf_rejects_nonzero_padding(tmp_path):
+    path = tmp_path / "m.gguf"
+    _write_gguf(path)
+    from gptqmodel.utils.internal_gguf import GGUFReader
+
+    reader = GGUFReader(str(path))
+    first = min(reader.tensors, key=lambda t: t.data_offset)
+    pad_at = int(first.data_offset + first.n_bytes)  # 7 floats = 28 bytes -> padding to 32
+    del reader
+    with open(path, "r+b") as handle:
+        handle.seek(pad_at)
+        handle.write(b"X")
+    with pytest.raises(UnsafeCheckpointError, match="non-zero|nonzero"):
+        validate_gguf(str(path))
+
+
+# ------------------------------------------------------------------- accel
+def test_accel_index_resolves_to_backend_family():
+    from gptqmodel.weight_loader import accelerator_type
+
+    kind = accelerator_type()
+    if kind is None:
+        with pytest.raises(PlacementError):
+            Target.parse("accel:0")
+        return
+    assert Target.parse("accel:0").execution == torch.device(kind, 0)
+    assert Target.parse("cpu>accel:0").execution == torch.device(kind, 0)
+    with pytest.raises(PlacementError, match="visible"):
+        Target.parse("accel:999")
+    with pytest.raises(PlacementError):
+        Target.parse("cpu>accel")
+
+
+def test_accel_auto_is_unbound_until_bind():
+    placement = Placement({"": "accel"})
+    assert not placement.is_bound
+    assert Placement({"": "accel:auto"}) == placement
+    with pytest.raises(PlacementError, match="bind"):
+        placement.resolve("embed.weight")
+
+
+@pytest.mark.skipif(CUDA_COUNT < 2, reason="needs 2 CUDA devices")
+def test_accel_auto_balances_and_keeps_explicit_rules(tmp_path, monkeypatch):
+    from gptqmodel.weight_loader import plan_auto, planner
+
+    # Equal free memory: the balanced split is then an even, two-device split
+    # regardless of what else shares the host's GPUs.
+    monkeypatch.setattr(planner, "accelerator_free_memory", lambda device: 1 << 34)
+    model = Tiny(layers=8)
+    rules = plan_auto(model, "", devices=["cuda:0", "cuda:1"])
+    owners = [rules[f"layers.{i}"].execution.index for i in range(8)]
+    assert owners == sorted(owners) and set(owners) == {0, 1}
+
+    explicit = Placement({"": "accel", "layers.[0:2]": "cpu"}).bind(model)
+    assert explicit.resolve("layers.1.proj.weight").execution == torch.device("cpu")
+    assert explicit.resolve("layers.7.proj.weight").execution.type == "cuda"
+    # Tied head follows the embedding.
+    assert explicit.resolve("head.weight") == explicit.resolve("embed.weight")
+
+
+@pytest.mark.skipif(CUDA_COUNT < 2, reason="needs 2 CUDA devices")
+def test_accel_auto_load_matches_reference(tmp_path):
+    torch.manual_seed(0)
+    reference = Tiny(layers=8)
+    _save(reference, str(tmp_path))
+    model = _meta_model(layers=8)
+    loader = WeightLoader(Placement({"": "accel"}))
+    loader.load(model, str(tmp_path))
+    loader.dispatch(model)
+    ids = torch.randint(0, 32, (2, 5))
+    torch.testing.assert_close(model(ids).cpu(), reference(ids))
+
+
+def test_accel_auto_refuses_when_nothing_fits(monkeypatch):
+    from gptqmodel.weight_loader import planner
+
+    monkeypatch.setattr(planner, "accelerator_free_memory", lambda device: 16)
+    with pytest.raises(PlacementError, match="exceed"):
+        planner.plan_auto(Tiny(), "", devices=["cpu"])
+
+
+# ------------------------------------------------------ targeted partial mmaps
+import gc  # noqa: E402
+import sys as _sys  # noqa: E402
+
+from gptqmodel.weight_loader import CheckpointIndex, mapped_bytes, read_tensors  # noqa: E402
+
+
+linux_only = pytest.mark.skipif(not _sys.platform.startswith("linux"), reason="reads /proc/self/maps")
+
+
+def _layer_shard(path, layers=8, rows=512):
+    save_file(
+        {f"layers.{i}.proj.weight": torch.randn(rows, 1024) for i in range(layers)},
+        str(path),
+        metadata={"format": "pt"},
+    )
+    return str(path)
+
+
+@linux_only
+def test_mapping_covers_only_requested_module_and_dies_with_it(tmp_path):
+    shard = _layer_shard(tmp_path / "s.safetensors")  # 8 x 2 MiB
+    layer = 2 * 2**20
+    index = CheckpointIndex([shard])
+    out = {ref.name: t for ref, t in read_tensors([index["layers.3.proj.weight"], index["layers.5.proj.weight"]])}
+    assert mapped_bytes(shard) <= 2 * layer + 2 * 4096 * 2  # two windows, never the whole 16 MiB file
+    del out["layers.3.proj.weight"]
+    gc.collect()
+    assert mapped_bytes(shard) <= layer + 2 * 4096
+    del out
+    gc.collect()
+    assert mapped_bytes(shard) == 0
+
+
+@linux_only
+def test_copies_release_window_immediately(tmp_path):
+    shard = _layer_shard(tmp_path / "s.safetensors")
+    index = CheckpointIndex([shard])
+    cast = [t for _, t in read_tensors(list(index.refs.values()), dtype=torch.bfloat16)]
+    assert mapped_bytes(shard) == 0 and cast[0].dtype == torch.bfloat16
+
+
+@linux_only
+def test_zero_copy_values_match_and_are_private(tmp_path):
+    shard = _layer_shard(tmp_path / "s.safetensors", layers=2)
+    index = CheckpointIndex([shard])
+    (ref, view), = read_tensors([index["layers.1.proj.weight"]])
+    from safetensors.torch import load_file
+
+    expected = load_file(shard)["layers.1.proj.weight"]
+    assert torch.equal(view, expected)
+    view.add_(1)  # copy-on-write: the file is untouched
+    assert torch.equal(load_file(shard)["layers.1.proj.weight"], expected)
+
+
+def test_oversized_copy_is_streamed_in_small_windows(tmp_path):
+    shard = _layer_shard(tmp_path / "s.safetensors", layers=1, rows=2048)  # 8 MiB tensor
+    index = CheckpointIndex([shard])
+    (_, value), = read_tensors(list(index.refs.values()), dtype=torch.float16, window_bytes=1 << 20)
+    from safetensors.torch import load_file
+
+    torch.testing.assert_close(value, load_file(shard)["layers.0.proj.weight"].half())
+
+
+def test_misaligned_tensor_offsets_are_read_correctly(tmp_path):
+    state = {"a.odd": torch.arange(3, dtype=torch.uint8), "b.weight": torch.randn(5, 3), "c.bias": torch.randn(7).double()}
+    save_file(state, str(tmp_path / "m.safetensors"))
+    index = CheckpointIndex([str(tmp_path / "m.safetensors")])
+    got = {ref.name: t for ref, t in read_tensors(list(index.refs.values()), granularity="tensor")}
+    for name, value in state.items():
+        assert torch.equal(got[name], value)
+
+
+@linux_only
+def test_module_scoped_load_maps_only_that_layer(tmp_path):
+    torch.manual_seed(0)
+    reference = Tiny(dim=512, layers=4, tie=False)  # ~1 MiB per layer
+    _save(reference, str(tmp_path))
+    shard = str(tmp_path / "model.safetensors")
+    model = _meta_model(dim=512, layers=4, tie=False)
+    report = WeightLoader(Placement.single("cpu")).load(model, str(tmp_path), modules=["layers.2"])
+    assert set(report.loaded) == {n for n in reference.state_dict() if n.startswith("layers.2.")}
+    assert not report.missing  # missing is scoped too
+    assert model.layers[1].proj.weight.device.type == "meta"
+    torch.testing.assert_close(model.layers[2].proj.weight, reference.layers[2].proj.weight)
+    layer_bytes = sum(t.numel() * t.element_size() for t in reference.layers[2].state_dict().values())
+    assert 0 < mapped_bytes(shard) <= layer_bytes + 4 * 4096  # this layer only, never the whole shard
+    model.layers[2].to_empty(device="cpu")  # layer replaced -> its mappings go away
+    gc.collect()
+    assert mapped_bytes(shard) == 0
+
+
+@linux_only
+@pytest.mark.skipif(CUDA_COUNT < 1, reason="needs CUDA")
+def test_gpu_load_holds_no_mapping(tmp_path):
+    reference = Tiny()
+    _save(reference, str(tmp_path))
+    model = _meta_model()
+    WeightLoader(Placement.single("cuda:0")).load(model, str(tmp_path))
+    assert mapped_bytes(str(tmp_path / "model.safetensors")) == 0
+
+
+def test_offload_store_accepts_pathlike(tmp_path):
+    index = offload_weight(torch.arange(4.0), "p", tmp_path, index={})
+    assert torch.equal(load_offloaded_weight(tmp_path / "p.dat", index["p"]), torch.arange(4.0))
+
+
+# ------------------------------------------------------- drop-in safe_open
+from safetensors import safe_open as upstream_safe_open  # noqa: E402
+
+from gptqmodel.weight_loader import safe_open as wl_safe_open  # noqa: E402
+
+
+def test_safe_open_matches_upstream(tmp_path):
+    tensors = {"big": torch.randn(1024, 512), "small": torch.arange(10), "h": torch.randn(3).half()}
+    path = str(tmp_path / "m.safetensors")
+    save_file(tensors, path, metadata={"format": "pt", "k": "v"})
+    with wl_safe_open(path, framework="pt", device="cpu") as ours, upstream_safe_open(path, framework="pt") as theirs:
+        assert sorted(ours.keys()) == sorted(theirs.keys())
+        assert ours.metadata() == theirs.metadata()
+        for name in theirs.keys():
+            assert torch.equal(ours.get_tensor(name), theirs.get_tensor(name))
+            assert ours.get_slice(name).get_shape() == theirs.get_slice(name).get_shape()
+            assert ours.get_slice(name).get_dtype() == theirs.get_slice(name).get_dtype()
+        assert torch.equal(ours.get_slice("big")[10:20], theirs.get_slice("big")[10:20])
+        assert torch.equal(ours.get_slice("big")[:, 3:7], theirs.get_slice("big")[:, 3:7])
+        assert torch.equal(ours.get_slice("big")[5], theirs.get_slice("big")[5])
+
+
+@linux_only
+def test_safe_open_maps_only_what_is_alive(tmp_path):
+    path = _layer_shard(tmp_path / "s.safetensors")  # 8 x 2 MiB
+    with wl_safe_open(path) as handle:
+        one = handle.get_tensor("layers.6.proj.weight")
+        rows = handle.get_slice("layers.2.proj.weight")[0:64]  # 64 rows = 256 KiB
+    assert mapped_bytes(path) <= 2 * 2**20 + 256 * 1024 + 4 * 4096
+    del one, rows
+    gc.collect()
+    assert mapped_bytes(path) == 0
+
+
+@linux_only
+def test_safe_open_small_tensors_are_copies(tmp_path):
+    save_file({"tiny": torch.randn(16)}, str(tmp_path / "t.safetensors"))
+    with wl_safe_open(str(tmp_path / "t.safetensors")) as handle:
+        tiny = handle.get_tensor("tiny")
+    assert mapped_bytes(str(tmp_path / "t.safetensors")) == 0 and tiny.numel() == 16
+
+
+def test_safe_open_falls_back_to_copy_when_mmap_fails(tmp_path, monkeypatch):
+    path = _layer_shard(tmp_path / "s.safetensors", layers=1)
+    from gptqmodel.weight_loader import reader
+
+    real = reader.mmap.mmap
+    calls = {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError(12, "Cannot allocate memory")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(reader.mmap, "mmap", flaky)
+    with wl_safe_open(path) as handle:
+        value = handle.get_tensor("layers.0.proj.weight")
+    with upstream_safe_open(path, framework="pt") as theirs:
+        assert torch.equal(value, theirs.get_tensor("layers.0.proj.weight"))
+
+
+def test_safe_open_refuses_unsafe_file(tmp_path):
+    save_file({"a": torch.ones(2)}, str(tmp_path / "a.safetensors"))
+    with open(tmp_path / "a.safetensors", "ab") as handle:
+        handle.write(b"junk")
+    with pytest.raises(UnsafeCheckpointError):
+        wl_safe_open(str(tmp_path / "a.safetensors"))
+
+
+@pytest.mark.skipif(CUDA_COUNT < 1, reason="needs CUDA")
+def test_safe_open_device(tmp_path):
+    save_file({"a": torch.randn(4, 4)}, str(tmp_path / "a.safetensors"))
+    with wl_safe_open(str(tmp_path / "a.safetensors"), device="cuda:0") as handle:
+        assert handle.get_tensor("a").device == torch.device("cuda:0")
+    with wl_safe_open(str(tmp_path / "a.safetensors"), device=0) as handle:
+        assert handle.get_tensor("a").device == torch.device("cuda:0")
+
+
+@pytest.mark.skipif(CUDA_COUNT < 1, reason="needs CUDA")
+def test_rules_on_a_module_list_dispatch_to_its_children(tmp_path):
+    """A ModuleList's forward never runs, so its hooks must live on the children."""
+
+    from gptqmodel.utils.model import simple_dispatch_model
+
+    torch.manual_seed(0)
+    reference = Tiny()
+    _save(reference, str(tmp_path))
+    ids = torch.randint(0, 32, (2, 5))
+    for placement in (
+        Placement({"": "cuda:0", "layers": "cpu>cuda:0"}),
+        Placement({"": "cpu", "layers": "cuda:0"}),
+    ):
+        model = _meta_model()
+        WeightLoader(placement).load(model, str(tmp_path))
+        WeightLoader(placement).dispatch(model)
+        torch.testing.assert_close(model(ids).cpu(), reference(ids))
+
+        # The quantized-load path: tensors loaded to their storage, then dispatched.
+        dispatched = _meta_model()
+        WeightLoader(placement).load(dispatched, str(tmp_path))
+        simple_dispatch_model(dispatched, placement)
+        # simple_dispatch_model has no root input hook: inputs go to the embedding device.
+        torch.testing.assert_close(dispatched(ids.to(dispatched.embed.weight.device)).cpu(), reference(ids))
+
+
+def test_accel_auto_without_a_visible_accelerator_binds_to_cpu(monkeypatch):
+    """#6165: a CPU-only host (or a CUDA wheel with no visible device) loads on CPU."""
+
+    from gptqmodel.weight_loader import device as wl_device
+    from gptqmodel.weight_loader import planner
+
+    monkeypatch.setattr(planner, "accelerator_count", lambda: 0)
+    bound = Placement({"": "accel"}).bind(Tiny())
+    assert bound.resolve("layers.0.proj.weight") == Target.parse("cpu")
+
+    monkeypatch.setattr(wl_device.torch.accelerator, "current_accelerator", lambda: torch.device("cuda"))
+    monkeypatch.setattr(wl_device.torch.accelerator, "device_count", lambda: 0)
+    assert wl_device.accelerator_type() is None
+    with pytest.raises(PlacementError, match="no accelerator"):
+        Target.parse("accel:0")  # an explicit ordinal still fails loudly

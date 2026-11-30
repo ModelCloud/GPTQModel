@@ -4,7 +4,7 @@
 """Disk-offload quantization must keep keep-in-fp32 router tensors at fp32 (#5203).
 
 ``offload_to_disk`` builds the shell through ``from_config(dtype=bf16)`` and
-``LazyTurtle`` materializes every leaf from that shell slot's dtype. A family
+``CheckpointSource`` materializes every leaf from that shell slot's dtype. A family
 whose router registers ``e_score_correction_bias`` without an explicit dtype
 therefore got a bf16 slot: the fp32 checkpoint value was rounded on the way in,
 the saved checkpoint stored BF16, and the #5157 reload restore (which only

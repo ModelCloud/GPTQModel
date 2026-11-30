@@ -99,18 +99,13 @@ def test_offline_hub_gguf_preflight_uses_selected_revision_and_subfolder(tmp_pat
                        subfolder="nested", local_files_only=True)
 
 
-def test_legacy_payload_explicitly_uses_restricted_deserialization(tmp_path, monkeypatch):
-    import pickle
-    from datetime import timedelta
-
+def test_legacy_pickle_payload_is_refused_without_unpickling(tmp_path, monkeypatch):
     from gptqmodel.utils.tt_blockfloat_quant import BLOCKFLOAT_PAYLOAD_LEGACY, _load_blockfloat_payload
+    from gptqmodel.weight_loader import UnsafeCheckpointError
 
-    path = tmp_path / BLOCKFLOAT_PAYLOAD_LEGACY
-    torch.save({"x": torch.arange(3)}, path)
-    monkeypatch.setenv("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
-    torch.testing.assert_close(_load_blockfloat_payload(str(tmp_path))["x"], torch.arange(3))
-    torch.save({"unexpected": timedelta(days=1)}, path)
-    with pytest.raises(pickle.UnpicklingError):
+    torch.save({"x": torch.arange(3)}, tmp_path / BLOCKFLOAT_PAYLOAD_LEGACY)
+    monkeypatch.setattr(torch, "load", lambda *a, **k: pytest.fail("pickle payload was unpickled"))
+    with pytest.raises(UnsafeCheckpointError, match="pickle"):
         _load_blockfloat_payload(str(tmp_path))
 
 

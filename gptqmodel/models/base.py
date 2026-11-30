@@ -9,7 +9,6 @@ import copy
 import difflib
 import functools
 import inspect
-import json
 import os
 import threading
 import time
@@ -125,7 +124,6 @@ from ..utils.calibration import (
     auto_batch_size,
     prepare_calibration_dataset,
 )
-from ..utils.checkpoint_paths import resolve_checkpoint_path
 from ..utils.device import get_device
 from ..utils.device_telemetry import emit_device_telemetry, with_quantization_device_telemetry
 from ..utils.hf import (
@@ -167,12 +165,9 @@ from ..utils.resource_budget import (
 )
 from ..utils.rocm import IS_ROCM, quant_blas_backend
 from ..utils.structure import (
-    LazyTurtle,
     _get_parent_and_leaf_by_path,
     _get_qualified_name,
     _resolve_qualified_name,
-    alias_direct_meta_from_turtle_for_submodule,
-    alias_from_turtle_for_submodule,
     restore_init_owned_rotary_buffers,
 )
 from ..utils.tied_weights import lm_head_quantization_is_tied
@@ -188,6 +183,13 @@ from ..utils.torch import (
     torch_compile,
     torch_empty_cache,
 )
+from ..weight_loader.session import CheckpointSession
+from ..weight_loader.source import (
+    CheckpointSource,
+    materialize_direct_meta_from_source,
+    materialize_submodule_from_source,
+)
+from ..weight_loader.translate import CheckpointTranslator
 from ._const import (
     CPU,
     DEFAULT_MAX_SHARD_SIZE,
@@ -1005,59 +1007,6 @@ class _CompiledModelForward:
         return f"<compiled model forward {self._compiled!r}>"
 
 
-class _QuantizedCheckpointSource:
-    """Expose an on-disk quantized checkpoint through the shard-map interface.
-
-    Module-replacement saves use this lightweight source when a model was loaded
-    through the regular quantized loader and therefore has no LazyTurtle.
-    """
-
-    def __init__(self, model_local_path: str, checkpoint_file_name: Optional[str] = None):
-        from safetensors import safe_open
-
-        # The loader has already selected the basename (including legacy GPTQ
-        # names) and whether it is sharded. Do not rediscover a different file.
-        if checkpoint_file_name is None:
-            checkpoint_file_name = os.path.join(model_local_path, "model.safetensors.index.json")
-            if not os.path.exists(checkpoint_file_name):
-                checkpoint_file_name = os.path.join(model_local_path, "model.safetensors")
-        checkpoint_file_name = os.path.abspath(checkpoint_file_name)
-        self.model_local_path = os.path.dirname(checkpoint_file_name)
-        self._index_filename = None
-        if checkpoint_file_name.endswith(".safetensors.index.json"):
-            with open(checkpoint_file_name, "r", encoding="utf-8") as handle:
-                index = json.load(handle)
-            weight_map = index.get("weight_map", {})
-            if not isinstance(weight_map, dict) or not weight_map:
-                raise ValueError(f"Checkpoint index at `{checkpoint_file_name}` has an empty or invalid `weight_map`.")
-            self._weight_map = {
-                str(tensor_name): str(shard_name)
-                for tensor_name, shard_name in weight_map.items()
-            }
-            # Validate shard headers before any tuning; this maps files but does
-            # not load checkpoint tensors into CPU/GPU memory.
-            for shard_name in set(self._weight_map.values()):
-                # A `weight_map` entry is untrusted: an absolute or `..` shard
-                # name would later be joined to the output directory. Validate
-                # it before the header probe so the source path is contained
-                # lexically; HF blob symlinks must keep resolving.
-                shard_path = resolve_checkpoint_path(
-                    self.model_local_path,
-                    shard_name,
-                    kind="checkpoint weight_map shard",
-                    follow_symlinks=False,
-                )
-                with safe_open(shard_path, framework="pt", device="cpu"):
-                    pass
-            self._index_filename = os.path.basename(checkpoint_file_name)
-            return
-
-        if not checkpoint_file_name.endswith(".safetensors"):
-            raise NotImplementedError("Module replacement save currently supports safetensors checkpoints only.")
-        with safe_open(checkpoint_file_name, framework="pt", device="cpu") as handler:
-            self._weight_map = dict.fromkeys(handler.keys(), os.path.basename(checkpoint_file_name))
-
-
 class _ClassPropertyDescriptor:
     def __init__(self, fget, fset=None):
         self.fget = fget
@@ -1335,7 +1284,7 @@ def _switch_quant_linear_class(module: BaseQuantLinear, target_cls, *, post_init
 
     ``post_init=False`` installs the target class and its runtime state but
     leaves initialization to the caller. The HF bridge uses it for a layer
-    whose persistent tensors are still in Accelerate's offload map, so the
+    whose persistent tensors are still in the offload hook's weights map, so the
     normal post-init loop can materialize and initialize it exactly once.
     """
 
@@ -1354,7 +1303,7 @@ def _switch_quant_linear_class(module: BaseQuantLinear, target_cls, *, post_init
     module.__class__ = target_cls
     for name in checkpoint_markers:
         setattr(module, name, True)
-    # An accelerate offload hook captures the previous class's bound ``forward``
+    # An offload hook captures the previous class's bound ``forward``
     # in ``_old_forward`` and calls it from its wrapper, so a class swap alone
     # would keep executing the accelerator-only kernel (#4947). Rebind the
     # captured forward to the target class.
@@ -1896,7 +1845,7 @@ class BaseQModel(nn.Module):
 
     server = None
 
-    # Optional runtime->checkpoint overrides for LazyTurtle. Prefer reversed
+    # Optional runtime->checkpoint overrides for CheckpointSource. Prefer reversed
     # `WeightRenaming` entries; legacy runtime->checkpoint dicts are still accepted.
     HF_CONVERSION_MAP_REVERSED: Optional[Any] = None
 
@@ -1920,17 +1869,17 @@ class BaseQModel(nn.Module):
 
     # Some encoder/decoder checkpoints tie toward the checkpoint-owned decoder.
     # Their encoder capture path must materialize without immediately re-tying.
-    turtle_materialize_tie_weights = True
+    checkpoint_source_tie_weights = True
 
     # Multimodal wrappers can reuse the checkpoint rules of their text model.
     hf_conversion_model_type_alias: Optional[str] = None
 
-    # Extra runtime->checkpoint key rewrites `(regex, replacement)` LazyTurtle
+    # Extra runtime->checkpoint key rewrites `(regex, replacement)` CheckpointSource
     # tries on every candidate name, for layouts the conversion map cannot express.
     lazy_checkpoint_aliases: Tuple[Tuple[str, str], ...] = ()
 
     # Tensor-name suffixes whose checkpoint table may have fewer rows than the
-    # shell's; LazyTurtle zero-fills the missing rows.
+    # shell's; CheckpointSource zero-fills the missing rows.
     lazy_zero_pad_row_suffixes: Tuple[str, ...] = ()
 
     def __init__(
@@ -1943,8 +1892,8 @@ class BaseQModel(nn.Module):
         load_quantized_model: bool = False,
         trust_remote_code: bool = False,
         model_local_path: str = None,
-        # Lazy turtle is the checkpoint-backed source used to materialize shell modules on demand.
-        turtle_model: Optional[LazyTurtle] = None,
+        # The checkpoint source is the checkpoint-backed source used to materialize shell modules on demand.
+        checkpoint_source: Optional[CheckpointSource] = None,
         effective_module_tree: Optional[Any] = None,
         fusion_enabled: bool = False,
         processor_load_kwargs: Optional[Dict[str, Any]] = None,
@@ -2043,12 +1992,6 @@ class BaseQModel(nn.Module):
             if dynamic_cache_prepared else dynamic_override_cache_stats(getattr(quantize_config, "dynamic", None))
         )
         self.model = self.after_model_load(model, load_quantized_model=load_quantized_model)
-        # Hooks Transformers' ``from_pretrained(device_map=...)`` attached are
-        # stock Accelerate hooks that flush the device cache on every offloaded
-        # forward. Rebind them on this model instance only.
-        from ..utils.offload_hooks import adopt_align_device_hooks
-
-        adopt_align_device_hooks(self.model)
         # transformers 5 materializes checkpoint-absent non-persistent buffers
         # with `torch.empty_like`, and only re-derives native rotary buffers in
         # the default `_init_weights`. Restore constructor-owned rotary buffers
@@ -2080,7 +2023,7 @@ class BaseQModel(nn.Module):
                 layer_modules=planning_layer_modules,
                 layer_prefixes=self.extract_layers_node(),
             )
-        self.turtle_model = turtle_model
+        self.checkpoint_source = checkpoint_source
         # Captures forward-role auto-decoder choices for regression tests and debug logs.
         self.auto_module_decoder_events: List[Dict[str, Any]] = []
         self.auto_dtype_cast_events: List[Dict[str, Any]] = []
@@ -2119,7 +2062,7 @@ class BaseQModel(nn.Module):
         # the floatx decoder stack can continue assuming dense activations.
         self._configure_modelopt_runtime()
 
-        self._turtle_lock = threading.RLock()
+        self._checkpoint_source_lock = threading.RLock()
 
         # compat: state to assist in checkpoint_format gptq(v1) to gptq_v2 conversion
         # stores all per-layer quant stats such as avg loss and processing time
@@ -2331,14 +2274,14 @@ class BaseQModel(nn.Module):
 
         model_type_alias = getattr(cls, "hf_conversion_model_type_alias", None)
         if model_type_alias:
-            inferred_map = LazyTurtle.infer_hf_conversion_map_reversed(
+            inferred_map = CheckpointTranslator.infer_hf_conversion_map_reversed(
                 target_model=target_model,
                 model_type=model_type_alias,
             )
             if inferred_map is not None:
                 return copy.deepcopy(inferred_map)
 
-        inferred_map = LazyTurtle.infer_hf_conversion_map_reversed(target_model=target_model)
+        inferred_map = CheckpointTranslator.infer_hf_conversion_map_reversed(target_model=target_model)
         return copy.deepcopy(inferred_map) if inferred_map is not None else None
 
     @classmethod
@@ -3844,11 +3787,11 @@ class BaseQModel(nn.Module):
                 "`backend=BACKEND.TORCH` and call `requantize(norm=...)`."
             )
 
-        if self.load_quantized_model and self.turtle_model is None:
+        if self.load_quantized_model and self.checkpoint_source is None:
             # Resolve persistence before embedding packing or norm updates can
             # mutate the loaded model. Revalidate on each requantize() call.
-            self._module_replacement_source = _QuantizedCheckpointSource(
-                str(self.model_local_path), checkpoint_file_name=getattr(self, "checkpoint_file_name", None)
+            self._module_replacement_source = CheckpointSession(
+                str(self.model_local_path), checkpoint_file=getattr(self, "checkpoint_file_name", None)
             )
 
         norm_names = None
@@ -3983,13 +3926,14 @@ class BaseQModel(nn.Module):
             teacher_config = load_model_config(teacher, trust_remote_code=teacher_trust)
             teacher_loader = local_model_loader_for_config(teacher_config.to_dict()) or AutoModelForCausalLM
             with model_load_lock():
+                # Loaded on CPU then moved: a ``device_map`` would make
+                # transformers require Accelerate.
                 teacher = teacher_loader.from_pretrained(
                     teacher,
                     config=teacher_config,
                     dtype=self.model.dtype,
-                    device_map={"": device},
                     trust_remote_code=teacher_trust,
-                )
+                ).to(device)
         try:
             stats = tune_norm_params(self.model, teacher, batches, names, norm)
         finally:
@@ -4240,7 +4184,7 @@ class BaseQModel(nn.Module):
                 "MoEQuant EBSS generates its own calibration data; do not pass "
                 "`CalibrationConfig.dataset` when `moequant.ebss` is enabled."
             )
-        if getattr(self, "turtle_model", None) is not None:
+        if getattr(self, "checkpoint_source", None) is not None:
             raise ValueError(
                 "MoEQuant EBSS requires materialized model weights; this model is still a "
                 "lazy checkpoint shell. Load it with "
@@ -4986,7 +4930,7 @@ class BaseQModel(nn.Module):
         # ``torch.inference_mode`` fails before model math on the TT PJRT path.
         # no_grad keeps autograd disabled without changing tensor semantics.
         #
-        # The same constraint applies to an Accelerate CPU-offload hook: its
+        # The same constraint applies to a ``CpuOffload`` hook: its
         # per-forward ``Module._apply`` materializes parameters and buffers, and
         # under ``torch.inference_mode`` those become inference tensors without
         # a version counter. Dynamo reads version counters when it traces the
@@ -5141,7 +5085,7 @@ class BaseQModel(nn.Module):
                 self.save_pretrained(save_dir=save_dir, **kwargs)
         finally:
             # The per-run offload bundles are *not* released here: the quantized
-            # modules stay on meta with an accelerate hook that reads them, so an
+            # modules stay on meta with an offload hook that reads them, so an
             # in-session forward after `save()` still needs them. Teardown, a
             # failed run, or rebinding releases the directory (#4368).
             if timer is not None and start_time is not None:
@@ -6255,7 +6199,7 @@ class BaseQModel(nn.Module):
                 # The module was disk-offloaded by this run (the pre-lm-head
                 # norm on a loaded checkpoint, for example). Restoring it from
                 # its bundle is the only source of real weights: a loaded
-                # model has no lazy turtle source for `shell_module_materialize`
+                # model has no checkpoint source for `shell_module_materialize`
                 # to read (#6231).
                 return module
             if self._materialize_floatx_layer_shell(
@@ -6281,7 +6225,7 @@ class BaseQModel(nn.Module):
         """Materialize one lazy layer without copying packed floatx storage into dense shells.
 
         Layer staging happens before its quantizable children have ``NamedModule``
-        plans.  A regular LazyTurtle materialization therefore attempts to copy
+        plans.  A regular CheckpointSource materialization therefore attempts to copy
         an NVFP4 packed tensor into the dense ``nn.Linear.weight`` parameter.
         Decode only those leaf shells long enough to construct the layer; the
         later module-local forward plan still reloads the original checkpoint
@@ -6289,7 +6233,7 @@ class BaseQModel(nn.Module):
         """
 
         decoder_cfg = self._active_auto_module_decoder_config()
-        if decoder_cfg is None or not isinstance(self.turtle_model, LazyTurtle):
+        if decoder_cfg is None or not isinstance(self.checkpoint_source, CheckpointSource):
             return False
 
         device = as_torch_device(device)
@@ -6313,7 +6257,7 @@ class BaseQModel(nn.Module):
             module_name = module_paths.get(id(submodule))
             if module_name is None:
                 module_name = _get_qualified_name(self.model, submodule)
-            checkpoint_tensors = self.turtle_model.checkpoint_tensors_for_submodule(
+            checkpoint_tensors = self.checkpoint_source.checkpoint_tensors_for_submodule(
                 target_model=self.model,
                 target_submodule=submodule,
                 recurse=False,
@@ -6357,11 +6301,11 @@ class BaseQModel(nn.Module):
     def forward_device_for_module(self, module: nn.Module, planned_device: torch.device) -> torch.device:
         """Apply model-declared placement exclusions to subset replay planning."""
 
-        turtle_model = self.turtle_model
-        if not isinstance(turtle_model, LazyTurtle):
+        checkpoint_source = self.checkpoint_source
+        if not isinstance(checkpoint_source, CheckpointSource):
             return planned_device
 
-        # LazyTurtle matches exclusions by dotted parameter path, not module type.
+        # CheckpointSource matches exclusions by dotted parameter path, not module type.
         module_paths = getattr(self, "_forward_module_paths_by_id", None)
         if module_paths is None or id(module) not in module_paths:
             module_paths = {id(candidate): name for name, candidate in self.model.named_modules() if name}
@@ -6371,16 +6315,16 @@ class BaseQModel(nn.Module):
             return planned_device
         # Check only tensors owned by this leaf; descendants receive their own plan entry.
         for rel_name, _ in module.named_parameters(recurse=False):
-            if turtle_model.is_no_placement_tensor(module_path, rel_name):
+            if checkpoint_source.is_no_placement_tensor(module_path, rel_name):
                 return torch.device(CPU)
         return planned_device
 
     def has_forward_device_overrides(self) -> bool:
         """Return whether replay must preserve model-declared tensor placement."""
 
-        turtle_model = self.turtle_model
-        return isinstance(turtle_model, LazyTurtle) and bool(
-            getattr(turtle_model, "_no_placement_params", ())
+        checkpoint_source = self.checkpoint_source
+        return isinstance(checkpoint_source, CheckpointSource) and bool(
+            getattr(checkpoint_source, "_no_placement_params", ())
         )
 
     def post_quantize(self, module: nn.Module) -> nn.Module:
@@ -6713,8 +6657,8 @@ class BaseQModel(nn.Module):
         if found is not None:
             return found
 
-        if isinstance(self.turtle_model, LazyTurtle):
-            keys = self.turtle_model._weight_map.keys()
+        if isinstance(self.checkpoint_source, CheckpointSource):
+            keys = self.checkpoint_source.weight_map.keys()
         else:
             keys = self.model.state_dict().keys()
         if any(str(name).endswith((".input_scale", ".k_scale", ".v_scale")) for name in keys):
@@ -6729,7 +6673,7 @@ class BaseQModel(nn.Module):
 
         # A ModelOpt FP8/NVFP4 checkpoint can be a *source* for a fresh
         # weight-only quantization.  In that path the loader has already
-        # installed the decoder and LazyTurtle supplies dense BF16 weights one
+        # installed the decoder and CheckpointSource supplies dense BF16 weights one
         # module at a time, so ModelOpt's original activation metadata is never
         # used for runtime execution.
         if self._active_auto_module_decoder_config() is not None:
@@ -6836,9 +6780,9 @@ class BaseQModel(nn.Module):
     def _decoder_source_config(self) -> Any:
         """Keep checkpoint encoding metadata after the output config changes."""
 
-        turtle_config = getattr(getattr(self, "turtle_model", None), "config", None)
-        if turtle_config is not None:
-            return turtle_config
+        checkpoint_source_config = getattr(getattr(self, "checkpoint_source", None), "config", None)
+        if checkpoint_source_config is not None:
+            return checkpoint_source_config
         return self.__dict__.get("_source_model_config", getattr(self.model, "config", None))
 
     def _decoder_weight_format(
@@ -7183,8 +7127,8 @@ class BaseQModel(nn.Module):
                     "target_dtype": decoder_config.target_dtype,
                 }
                 named_module.state["auto_module_decoder"] = decoder_plan
-        turtle_model = self.turtle_model
-        if not isinstance(decoder_plan, dict) or turtle_model is None:
+        checkpoint_source = self.checkpoint_source
+        if not isinstance(decoder_plan, dict) or checkpoint_source is None:
             return target_submodule
 
         # A subset may request the same module again before its quantization
@@ -7192,7 +7136,7 @@ class BaseQModel(nn.Module):
         if named_module.state.get("auto_module_decoder_forward_mode") in {"native", "decode"}:
             return target_submodule
 
-        checkpoint_tensors = turtle_model.checkpoint_tensors_for_submodule(
+        checkpoint_tensors = checkpoint_source.checkpoint_tensors_for_submodule(
             target_model=self.model,
             target_submodule=target_submodule,
             recurse=False,
@@ -8325,7 +8269,7 @@ class BaseQModel(nn.Module):
             kept.append(node)
         return kept
 
-    # Materialize the target shell module from the lazy turtle source on the requested device.
+    # Materialize the target shell module from the checkpoint source on the requested device.
     def shell_module_materialize(
             self,
             target_submodule: torch.nn.Module,
@@ -8338,7 +8282,7 @@ class BaseQModel(nn.Module):
         device = as_torch_device(device)
         if module_path is None and named_module is not None:
             module_path = named_module.full_name
-        with self._turtle_lock:
+        with self._checkpoint_source_lock:
             if role == "forward" and named_module is not None and named_module.state.get("auto_dtype_cast_source_spec") is not None:
                 return target_submodule
             if role == "quant_source" and named_module is not None:
@@ -8359,8 +8303,8 @@ class BaseQModel(nn.Module):
                     quant_source_template = named_module.state.get("decoder_quant_source_template")
                     if not isinstance(quant_source_template, nn.Module):
                         quant_source_template = target_submodule
-                    if not isinstance(checkpoint_tensors, dict) and isinstance(self.turtle_model, LazyTurtle):
-                        checkpoint_tensors = self.turtle_model.checkpoint_tensors_for_submodule(
+                    if not isinstance(checkpoint_tensors, dict) and isinstance(self.checkpoint_source, CheckpointSource):
+                        checkpoint_tensors = self.checkpoint_source.checkpoint_tensors_for_submodule(
                             target_model=self.model,
                             target_submodule=quant_source_template,
                             recurse=False,
@@ -8401,9 +8345,9 @@ class BaseQModel(nn.Module):
                     safe_module_to(module, device)
                 return module
 
-            turtle_model = self.turtle_model
-            if role == "forward" and named_module is not None and isinstance(turtle_model, LazyTurtle):
-                checkpoint_tensors = turtle_model.checkpoint_tensors_for_submodule(
+            checkpoint_source = self.checkpoint_source
+            if role == "forward" and named_module is not None and isinstance(checkpoint_source, CheckpointSource):
+                checkpoint_tensors = checkpoint_source.checkpoint_tensors_for_submodule(
                     target_model=self.model,
                     target_submodule=target_submodule,
                     recurse=False,
@@ -8426,18 +8370,18 @@ class BaseQModel(nn.Module):
                             named_module=named_module,
                         )
 
-            if turtle_model is None:
+            if checkpoint_source is None:
                 if get_device(target_submodule) != device:
                     safe_module_to(target_submodule, device)
                 module = target_submodule
             else:
-                module = alias_from_turtle_for_submodule(
+                module = materialize_submodule_from_source(
                     target_model=self.model,
-                    turtle_model=turtle_model,
+                    checkpoint_source=checkpoint_source,
                     target_submodule=target_submodule,
                     device=device,
                     module_path=module_path,
-                    tie_weights=self.turtle_materialize_tie_weights,
+                    tie_weights=self.checkpoint_source_tie_weights,
                 )
 
             if role == "forward" and named_module is not None:
@@ -8459,12 +8403,12 @@ class BaseQModel(nn.Module):
     ):
         if device is not None:
             device = as_torch_device(device)
-        with self._turtle_lock:
-            if self.turtle_model is None:
+        with self._checkpoint_source_lock:
+            if self.checkpoint_source is None:
                 return None
-            return alias_direct_meta_from_turtle_for_submodule(
+            return materialize_direct_meta_from_source(
                 target_model=self.model,
-                turtle_model=self.turtle_model,
+                checkpoint_source=self.checkpoint_source,
                 target_submodule=target_submodule,
                 device=device,
                 module_path=module_path,

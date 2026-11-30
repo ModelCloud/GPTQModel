@@ -103,7 +103,7 @@ class CPTCLinear(WeightOnlyQuantLinear):
             "cptc_packed": ((*shape, self.spec.block_bytes), torch.uint8),
             "cptc_table": ((self.spec.table_size,), torch.uint8),
             "cptc_coeffs": ((2,), torch.int32),
-            # IEEE FP32 scale bits survive Accelerate/model dtype conversion.
+            # IEEE FP32 scale bits survive loader/model dtype conversion.
             "cptc_scale_bits": (shape, torch.int32),
         }
         if self.yaqa:

@@ -783,7 +783,7 @@ def _quantize_warmup_devices(quantize_config, device) -> Optional[List[torch.dev
 
     The loopers narrow the quantization/forward pool with
     ``quantize_config.compute_device_filter``, but the eager linalg warmup and
-    the quantize/linear prewarms were resolved from the ``device=``/``device_map=``
+    the quantize/linear prewarms were resolved from the ``device=``/``placement=``
     load kwargs alone. A caller who excluded a GPU through the documented filter
     therefore still warmed that GPU, which created a full context there and
     reserved hundreds of MiB (issue #4653).
@@ -793,8 +793,8 @@ def _quantize_warmup_devices(quantize_config, device) -> Optional[List[torch.dev
     and no explicit device sequence), or when the filter rejects everything --
     the loopers keep the full pool in that case, so the warmup must match.
 
-    ``device_map`` is not consulted on purpose: a quantization load runs the
-    dense model on CPU and places layers through ``quantize_config``, so a map
+    ``placement`` is not consulted on purpose: a quantization load runs the
+    dense model on CPU and places layers through ``quantize_config``, so a placement
     describes inference placement rather than the quantization pool.
     """
 
@@ -839,18 +839,19 @@ def _quantize_warmup_devices(quantize_config, device) -> Optional[List[torch.dev
     return devices or None
 
 
-def _resolve_prewarm_device(device, device_map, quantize_config=None) -> Optional[torch.device]:
+def _resolve_prewarm_device(device, placement, quantize_config=None) -> Optional[torch.device]:
     warmup_pool = _quantize_warmup_devices(quantize_config, device)
     if warmup_pool:
         return warmup_pool[0]
 
+    from ..utils.importer import coerce_placement, placement_execution_devices
+    from .loader import resolve_accel_device
+
     candidates = []
     if device is not None:
-        candidates.append(device)
-    if isinstance(device_map, str):
-        candidates.append(device_map)
-    elif isinstance(device_map, dict):
-        candidates.extend(device_map.values())
+        candidates.append(resolve_accel_device(device))
+    if placement is not None:
+        candidates.extend(placement_execution_devices(coerce_placement(placement)) or [])
     if not candidates:
         # No explicit placement: the loader auto-selects the first accelerator.
         return torch.device("cuda")
@@ -866,7 +867,7 @@ def _resolve_prewarm_device(device, device_map, quantize_config=None) -> Optiona
     return None
 
 
-def _kick_quantize_prewarms(device, device_map, kwargs, model_cfg=None, quantize_config=None) -> None:
+def _kick_quantize_prewarms(device, placement, kwargs, model_cfg=None, quantize_config=None) -> None:
     """
     Hide the one-time accelerator library and kernel inits behind the model load.
 
@@ -881,7 +882,7 @@ def _kick_quantize_prewarms(device, device_map, kwargs, model_cfg=None, quantize
     decides the default dtype has not been read yet, and guessing a dtype would
     spend the init on a warmup the first forward cannot use.
     """
-    target = _resolve_prewarm_device(device, device_map, quantize_config)
+    target = _resolve_prewarm_device(device, placement, quantize_config)
     if target is None:
         return
     dtype = _explicit_prewarm_dtype(kwargs)
@@ -959,7 +960,7 @@ class GPTQModel:
             cls,
             model_id_or_path: Optional[str],
             quantize_config: Optional[QuantizeConfig | Dict] = None,
-            device_map: Optional[Union[str, Dict[str, Union[str, int]]]] = None,
+            placement=None,
             device: Optional[Union[str, torch.device]] = None,
             backend: Backend = BACKEND.AUTO,
             profile: Union[str, int, PROFILE] = PROFILE.AUTO,
@@ -978,6 +979,9 @@ class GPTQModel:
     ):
         if type(fuse) is not bool:
             raise TypeError("Fusion enabled must be bool")
+        from .loader import _reject_accelerate_placement_kwargs
+
+        _reject_accelerate_placement_kwargs("GPTQModel.load", kwargs)
         kwargs["fuse"] = fuse
         if isinstance(quantize_config, Dict):
             quantize_config = QuantizeConfig(**quantize_config)
@@ -988,7 +992,7 @@ class GPTQModel:
         backend, kernel = resolve_quantize_backend(backend, quantize_config, kernel, runtime)
         _install_kernel_policy(kernel)
         if quantize_config is not None:
-            _kick_quantize_prewarms(device, device_map, kwargs, quantize_config=quantize_config)
+            _kick_quantize_prewarms(device, placement, kwargs, quantize_config=quantize_config)
             _prebuild_device_thread_pool(device, quantize_config=quantize_config)
 
         model_id_or_path = normalize_model_id_or_path_for_hf_gguf(
@@ -1094,7 +1098,7 @@ class GPTQModel:
                 )
             m = cls.from_quantized(
                 model_id_or_path=model_id_or_path,
-                device_map=device_map,
+                placement=placement,
                 device=device,
                 p2p=p2p,
                 kernel=kernel,
@@ -1114,7 +1118,7 @@ class GPTQModel:
             m = cls.from_pretrained(
                 model_id_or_path=model_id_or_path,
                 quantize_config=quantize_config,
-                device_map=device_map,
+                placement=placement,
                 device=device,
                 backend=requested_backend,
                 profile=profile,
@@ -1159,6 +1163,9 @@ class GPTQModel:
         checkpoint_selection = model_init_kwargs.pop(
             INTERNAL_CHECKPOINT_SELECTION_KWARG, None
         )
+        from .loader import _reject_accelerate_placement_kwargs
+
+        _reject_accelerate_placement_kwargs("GPTQModel.from_pretrained", model_init_kwargs)
         if isinstance(quantize_config, dict):
             quantize_config = QuantizeConfig(**quantize_config)
         # The model definition re-resolves the caller's arguments against the
@@ -1183,7 +1190,7 @@ class GPTQModel:
         if quantize_config is not None:
             _kick_quantize_prewarms(
                 model_init_kwargs.get("device"),
-                model_init_kwargs.get("device_map"),
+                model_init_kwargs.get("placement"),
                 model_init_kwargs,
                 quantize_config=quantize_config,
             )
@@ -1257,7 +1264,7 @@ class GPTQModel:
             # source, so it is intentionally not forwarded.
             return cls.from_quantized(
                 model_id_or_path,
-                device_map=model_init_kwargs.pop("device_map", None),
+                placement=model_init_kwargs.pop("placement", None),
                 device=model_init_kwargs.pop("device", None),
                 backend=backend,
                 adapter=model_init_kwargs.pop("adapter", None),
@@ -1273,7 +1280,7 @@ class GPTQModel:
         if quantize_config is not None:
             _kick_quantize_prewarms(
                 model_init_kwargs.get("device"),
-                model_init_kwargs.get("device_map"),
+                model_init_kwargs.get("placement"),
                 model_init_kwargs,
                 config,
                 quantize_config,
@@ -1308,7 +1315,7 @@ class GPTQModel:
     def from_quantized(
             cls,
             model_id_or_path: Optional[str],
-            device_map: Optional[Union[str, Dict[str, Union[str, int]]]] = None,
+            placement=None,
             device: Optional[Union[str, int]] = None,
             backend: Backend = BACKEND.AUTO,
             adapter: Optional[Adapter | Dict] = None,
@@ -1322,6 +1329,9 @@ class GPTQModel:
             runtime: Optional[RuntimeConfig] = None,
             **kwargs,
     ) -> BaseQModel:
+        from .loader import _reject_accelerate_placement_kwargs
+
+        _reject_accelerate_placement_kwargs("GPTQModel.from_quantized", kwargs)
         checkpoint_selection = kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
         backend, kernel = resolve_backend_config(backend, kernel, runtime)
         _install_kernel_policy(kernel)
@@ -1369,7 +1379,7 @@ class GPTQModel:
 
         return model_definition.from_quantized(
             model_id_or_path=model_id_or_path,
-            device_map=device_map,
+            placement=placement,
             device=device,
             p2p=p2p,
             kernel=kernel,

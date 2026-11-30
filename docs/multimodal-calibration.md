@@ -88,14 +88,14 @@ flowchart TD
 
 Transformers 5.22 registers the Qwen2.5-Omni checkpoint renames under the nested
 `qwen2_5_omni_thinker` model type, not the top-level `qwen2_5_omni`.
-`LazyTurtle.infer_hf_conversion_map_reversed` looked up only the top-level type
+`CheckpointSource.infer_hf_conversion_map_reversed` looked up only the top-level type
 (`gptqmodel/utils/structure.py:1670`), so the runtime-to-checkpoint aliases were
 empty and the lazy loader could not find the towers or `embed_tokens`.
 
 ```mermaid
 flowchart LR
     subgraph OLD["BEFORE - top-level lookup only"]
-        A["LazyTurtle.__init__"] --> B["infer_hf_conversion_map_reversed<br/>model_type = qwen2_5_omni"]
+        A["CheckpointSource.__init__"] --> B["infer_hf_conversion_map_reversed<br/>model_type = qwen2_5_omni"]
         B --> C["get_checkpoint_conversion_mapping<br/>returns None"]
         C --> D["no runtime-to-checkpoint aliases"]
         D --> E["thinker.model.visual not found<br/>stays on META"]

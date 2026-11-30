@@ -132,7 +132,7 @@ def test_real_tied_embedding_alias_public_awq_default_and_explicit_reload(tmp_pa
         expected = wrapped.model(ids, use_cache=False).logits
     path = tmp_path / "packed"
     wrapped.save(str(path))
-    placement = {"device_map": {"": "cpu"}} if explicit else {"device": "cpu"}
+    placement = {"placement": "cpu"} if explicit else {"device": "cpu"}
     actual = GPTQModel.load(str(path), backend=BACKEND.TORCH, dtype=torch.float16, **placement)
     assert actual.model.model.embed_tokens.weight is actual.model.lm_head.weight
     if alias:

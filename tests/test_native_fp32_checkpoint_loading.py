@@ -6,7 +6,6 @@ import json
 
 import pytest
 import torch
-from accelerate.utils.offload import load_offloaded_weight
 from safetensors.torch import load_file, save_file
 from torch import nn
 
@@ -14,6 +13,7 @@ from gptqmodel import CalibrationConfig
 from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.weight_loader import Placement, load_offloaded_weight
 
 
 class PolicyModel(nn.Module):
@@ -89,9 +89,8 @@ def expected_dtype(name, value, dtype):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("sharded", [False, True])
 @pytest.mark.parametrize("prefix", ["", "upstream_"])
-@pytest.mark.parametrize("offload_state_dict", [False, True])
 def test_native_policy_restores_exact_dense_values_without_widening_packed_state(
-    tmp_path, dtype, sharded, prefix, offload_state_dict,
+    tmp_path, dtype, sharded, prefix,
 ):
     checkpoint, values = write_checkpoint(tmp_path, sharded=sharded, prefix=prefix)
     model = PolicyModel().to(dtype=dtype)
@@ -99,8 +98,7 @@ def test_native_policy_restores_exact_dense_values_without_widening_packed_state
     # policy's broad regex also matches the packed module.
     kwargs = {"key_converter": lambda name: name.removeprefix(prefix)} if prefix else {}
     load_checkpoint_in_model_then_tie_weights(
-        model, checkpoint=checkpoint, dtype=dtype, device_map={"": "cpu"},
-        offload_state_dict=offload_state_dict, **kwargs,
+        model, checkpoint=checkpoint, dtype=dtype, placement=Placement.single("cpu"), **kwargs,
     )
     assert model.state_dict().keys() == values.keys()
     for name, value in values.items():
@@ -119,8 +117,8 @@ def test_native_policy_disk_offload_keeps_payload_and_index_consistent(tmp_path,
     folder = tmp_path / "offloaded"
     load_checkpoint_in_model_then_tie_weights(
         model, checkpoint=checkpoint, dtype=dtype,
-        device_map={"block.gate": "disk", "block.moe_statics": "disk", "": "cpu"},
-        offload_folder=folder, offload_buffers=offload_buffers,
+        placement=Placement({"block.gate": "disk>cpu", "block.moe_statics": "disk>cpu", "": "cpu"}),
+        offload_dir=folder, offload_buffers=offload_buffers,
         key_converter=lambda name: name.removeprefix("upstream_"),
     )
     index = json.loads((folder / "index.json").read_text())
@@ -147,9 +145,9 @@ def test_native_policy_rejects_invalid_regex_then_retries_same_model(tmp_path, d
     model = PolicyModel().to(dtype=dtype)
     model._keep_in_fp32_modules_strict = ["["]
     with pytest.raises(ValueError, match="native FP32"):
-        load_checkpoint_in_model_then_tie_weights(model, checkpoint=checkpoint, dtype=dtype, device_map={"": "cpu"})
+        load_checkpoint_in_model_then_tie_weights(model, checkpoint=checkpoint, dtype=dtype, placement=Placement.single("cpu"))
     model._keep_in_fp32_modules_strict = PolicyModel._keep_in_fp32_modules_strict
-    load_checkpoint_in_model_then_tie_weights(model, checkpoint=checkpoint, dtype=dtype, device_map={"": "cpu"})
+    load_checkpoint_in_model_then_tie_weights(model, checkpoint=checkpoint, dtype=dtype, placement=Placement.single("cpu"))
     torch.testing.assert_close(model.block.gate.weight, values["block.gate.weight"], rtol=0, atol=0)
 
 
@@ -161,18 +159,18 @@ def test_native_policy_matches_transformers_unanchored_regex_semantics(tmp_path,
     # equality. Here an unanchored rule deliberately includes not_gate.weight.
     model._keep_in_fp32_modules_strict = ["gate.weight"]
     model._keep_in_fp32_modules = None
-    load_checkpoint_in_model_then_tie_weights(model, checkpoint=checkpoint, dtype=dtype, device_map={"": "cpu"})
+    load_checkpoint_in_model_then_tie_weights(model, checkpoint=checkpoint, dtype=dtype, placement=Placement.single("cpu"))
     for name in ("block.gate.weight", "block.not_gate.weight"):
         module_name, _, leaf = name.rpartition(".")
         torch.testing.assert_close(getattr(model.get_submodule(module_name), leaf), values[name], rtol=0, atol=0)
     assert model.block.gate_extra.weight.dtype == dtype
 
 
-def test_native_policy_handles_positional_load_and_existing_fp16_override(tmp_path):
+def test_native_policy_keeps_an_existing_fp16_override(tmp_path):
     checkpoint, values = write_checkpoint(tmp_path, prefix="upstream_")
     model = PolicyModel().half()
     load_checkpoint_in_model_then_tie_weights(
-        model, checkpoint, {"": "cpu"}, None, torch.float16,
+        model, checkpoint=checkpoint, placement=Placement.single("cpu"), dtype=torch.float16,
         keep_in_fp32_modules=["block.projection"], key_converter=lambda name: name.removeprefix("upstream_"),
     )
     torch.testing.assert_close(model.block.gate.weight, values["block.gate.weight"], rtol=0, atol=0)
@@ -187,7 +185,7 @@ def test_native_policy_missing_tensor_cleans_remap_then_retries_same_model(tmp_p
     del broken["upstream_block.moe_statics.correction"]
     save_file(broken, checkpoint, metadata={"format": "pt"})
     model = PolicyModel().to(dtype=dtype)
-    kwargs = {"dtype": dtype, "device_map": {"": "cpu"},
+    kwargs = {"dtype": dtype, "placement": Placement.single("cpu"),
               "key_converter": lambda name: name.removeprefix("upstream_")}
     with pytest.raises(RuntimeError, match="missing from checkpoint.*block.moe_statics.correction"):
         load_checkpoint_in_model_then_tie_weights(model, checkpoint=checkpoint, **kwargs)

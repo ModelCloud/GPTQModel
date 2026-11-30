@@ -209,7 +209,7 @@ flowchart TD
 `module_plan.py` owns the token grammar: `split_aliases()` (`name|alias:flag:...`),
 `split_spec()` (first alias plus flags), `join_path()` and `iter_variants()`.
 `ModulePlan`, `shared_input.collect_leaf_specs()`, `BaseQModel` and
-`LazyTurtle._build_moe_alias_specs()` all import it, so a token has one reading.
+`CheckpointSource._build_moe_alias_specs()` all import it, so a token has one reading.
 `BaseQModel`'s flag and MoE-root queries are answered from the compiled plan
 instead of separate tree walkers (#6398):
 
@@ -227,7 +227,7 @@ flowchart LR
 
 | Query | Before | Now |
 | --- | --- | --- |
-| token parse | four copies: `module_plan`, `shared_input`, `BaseQModel._parse_module_flags`/`_parse_module_aliases`, `LazyTurtle._parse_module_spec` | `split_spec()` / `split_aliases()` |
+| token parse | four copies: `module_plan`, `shared_input`, `BaseQModel._parse_module_flags`/`_parse_module_aliases`, `CheckpointSource._parse_module_spec` | `split_spec()` / `split_aliases()` |
 | `:norm` / `:postnorm` / `noconsumer` | `_collect_flagged_layer_modules()` tree walk | `ModulePlan.flagged()` |
 | MoE roots | first-layer-dict key scan in `get_moe_module_name()` | `ModulePlan.moe_roots()` |
 
