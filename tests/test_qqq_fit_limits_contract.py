@@ -7,8 +7,10 @@ A weight grid is fitted on an FP32 copy and narrowed back to the module dtype.
 The negative end of a symmetric grid reconstructs wider than ``amax`` - at
 ``amax = 61440`` the INT4 endpoint is ``-65536``, outside FP16 - so the selected
 codes have to stay inside the replay dtype (#6001, #6012, #6020). QQQ used to
-plumb a bare ``value_limit`` through its own quantizer; it now derives
-``FitLimits`` once and fits through ``fit_weight`` like RTN and GPTQ.
+plumb a bare ``value_limit`` through its own quantizer; its block loop, RTN
+fallback, and INT8 channel scale now derive ``FitLimits`` once and fit through
+``fit_weight``. The clipping and MSE fallbacks consume
+``FitLimits.max_abs_value`` directly.
 """
 
 import pytest
@@ -104,11 +106,12 @@ def test_qqq_quantize_keeps_the_fp16_endpoint_finite():
     task._materialized_samples = WIDTH
     task.nsamples = WIDTH
 
-    quantized, scale, zero, g_idx, *_rest = task.quantize(blocksize=WIDTH)
+    quantized, *_rest = task.quantize(blocksize=WIDTH)
 
     assert quantized.dtype == torch.float16
     assert torch.isfinite(quantized).all()
     assert quantized[0, 0].item() == -57344.0
+
 
 def test_static_groups_are_fitted_inside_the_limits():
     layer = nn.Linear(WIDTH, WIDTH, bias=False, dtype=torch.float16)
@@ -123,7 +126,7 @@ def test_static_groups_are_fitted_inside_the_limits():
     task._materialized_samples = WIDTH
     task.nsamples = WIDTH
 
-    quantized, scale, zero, g_idx, *_rest = task.quantize(blocksize=WIDTH)
+    quantized, scale, *_rest = task.quantize(blocksize=WIDTH)
 
     assert torch.isfinite(quantized).all()
     assert quantized[0, 0].item() == -57344.0
@@ -143,26 +146,30 @@ def test_the_fused_bounds_read_the_grid_the_fit_returned():
     assert torch.equal(lo, grid.code_lo.flatten())
     assert torch.equal(hi, grid.code_hi.flatten())
 
-def test_a_subnormal_scale_is_floored_to_the_storage_floor():
-    """A scale below the stored dtype's range would decode the group to zero."""
 
-    quantizer = _quantizer()
+def test_grouped_qqq_does_not_apply_the_raw_scale_floor():
+    """Grouped QQQ stores ``scale / s_channel``, so the raw scale is not floored."""
+
+    weight = torch.zeros(4, WIDTH)
+    weight[:, :8] = torch.linspace(1e-8, 2e-7, 8)
     limits = FitLimits.for_dtype(torch.float16)
-    weight = torch.full((4, WIDTH), 1e-8, dtype=torch.float16)
 
-    grid = quantizer.fit_weight(weight, limits)
+    scales = []
+    for mse in (False, True):
+        quantizer = _quantizer()
+        quantizer.configure(4, perchannel=True, sym=True, groupsize=WIDTH, mse=mse, norm=2.4)
+        scales.append(quantizer.fit_weight(weight, limits).scale.min().item())
 
-    assert torch.isfinite(grid.scale).all()
-    assert (grid.scale >= limits.scale_floor).all()
-    assert (grid.scale > 0).all()
+    assert scales[0] == pytest.approx(scales[1])
+    assert scales[0] < SCALE_STORAGE_FLOOR
 
-def test_the_smoothed_rtn_fallback_uses_lane_aligned_limits():
-    """The fallback's per-row factor must floor the restored scale, not broadcast."""
 
-    torch.manual_seed(4468)
-    layer = nn.Linear(WIDTH, 8, bias=False, dtype=torch.float32)
+def test_the_smoothed_rtn_fallback_uses_the_module_limits():
+    """The fallback's per-row factor reaches fit_weight without broadcasting."""
+
+    layer = nn.Linear(WIDTH, 8, bias=False, dtype=torch.float16)
     with torch.no_grad():
-        layer.weight.fill_(1e-8)
+        layer.weight.fill_(1e-4)
     qcfg = QQQConfig(
         bits=4,
         group_size=WIDTH,
@@ -172,11 +179,11 @@ def test_the_smoothed_rtn_fallback_uses_lane_aligned_limits():
     task.quantizer.configure(4, perchannel=True, sym=True, groupsize=WIDTH)
     assert task.nsamples == 0
 
-    quantized, scale, zero, *_rest = task.quantize(blocksize=WIDTH)
+    quantized, scale, *_rest = task.quantize(blocksize=WIDTH)
 
     assert torch.isfinite(quantized).all()
     assert torch.isfinite(scale).all()
-    assert scale.min().item() >= SCALE_STORAGE_FLOOR
+    assert (scale > 0).all()
 
 
 def test_the_int8_channel_scale_is_bounded():

@@ -51,6 +51,10 @@ together, normalizes per-row limits to the fitted lane axis, and refuses a
 caller that cannot name its replay dtype. Activation fits keep
 `find_params(weight=False)`.
 
+QQQ's local quantizer applies `max_abs_value` only. Grouped QQQ stores
+`scale / s_channel` in FP16 rather than the fitted group scale, so a floor on
+the raw fitted scale does not bound the stored value.
+
 The returned `WeightGrid` carries scale, zero and the inclusive code range of
 that one fit. The fused consumer reads exactly that range through
 `_fused_code_bounds`; the packers recover codes from the replay weight produced
@@ -64,16 +68,16 @@ with the same scale and zero.
 | `RTN` MSE branch | `mse_optimal_quant(value_limit=limits.max_abs_value)`, scored on the same cap |
 | `GPTQ._fit_weight_params` | `fit_weight(weight, FitLimits.for_module(module))`; GPTAQ and FOEM inherit it |
 | GPTQ's RTN fallback | `fit_weight(block, FitLimits.for_module(module, restore_factor=scale_factor))` |
-| `QQQ` block loop and fallback | `fit_weight(...)` for every weight fit; its local quantizer floors the scale and returns a `WeightGrid` |
+| `QQQ` block loop, RTN fallback, and INT8 channel scale | `fit_weight(...)`; the MIDPOINT/MEAN/MEDIAN/STDCLIP and MSE fallbacks pass `FitLimits.max_abs_value` directly |
 | GPTQ MIDPOINT/MEAN/MEDIAN/STDCLIP fallbacks | `_affine_quantize(..., FitLimits.for_module(module, restore_factor=scale_factor))` |
 
 A smoothing strategy returns a factor that the caller restores after
 quantization, so the fit and its finite code range must be expressed in the
 same normalized domain. Every smoothed fallback block derives one `FitLimits`
-from that block's factor and passes both `scale_floor` and `max_abs_value`
-from it. Deriving only the floor (the pre-#6020 split) lets code 0 reconstruct
-outside the module dtype once the factor is restored, even though the fitted
-grid was "bounded".
+from that block's factor; consumers whose stored scale is the fitted scale
+pass both `scale_floor` and `max_abs_value` from it. Deriving only the floor
+(the pre-#6020 split) lets code 0 reconstruct outside the module dtype once
+the factor is restored, even though the fitted grid was "bounded".
 
 ## Adding a new fit
 

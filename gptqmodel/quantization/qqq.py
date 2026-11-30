@@ -25,7 +25,6 @@ from ..quantization.quantizer import (
     WeightGrid,
     _affine_scale,
     _finite_code_bounds,
-    _floor_scale_for_storage,
     _lane_aligned,
     _mse_shrink_grid,
     _neutralize_dead_columns,
@@ -195,7 +194,7 @@ class Quantizer(nn.Module):
             self.maxq = torch.tensor(-1)
         self._maxq_value = int(self.maxq)
 
-    def find_params(self, x, weight=False, *, value_limit=None, scale_min=None):
+    def find_params(self, x, weight=False, *, value_limit=None):
         """Fit the grid; ``value_limit`` bounds codes to a finite dtype range.
 
         A symmetric INT4 group with ``scale = 2 * amax / 15`` reconstructs its
@@ -258,13 +257,6 @@ class Quantizer(nn.Module):
             else:
                 self.scale = xmax / self.maxq
                 self.zero = torch.zeros_like(self.scale)
-
-        if weight and scale_min is not None and self._maxq_value >= 0:
-            self.scale = _floor_scale_for_storage(self.scale, scale_min)
-            if not self.sym:
-                # The affine zero is defined against the scale, so it has to be
-                # recomputed after the floor moved the scale.
-                self.zero = torch.round(-xmin / self.scale)
 
         if self.mse:
             steps = int(self.maxshrink * self.grid)
@@ -367,8 +359,9 @@ class Quantizer(nn.Module):
 
         QQQ's grid carries the same replay-dtype constraint as the other
         solvers: a code whose reconstruction leaves the module's finite range
-        must not be selected, and a scale that underflows the stored dtype must
-        be floored. Activation fits keep ``find_params(weight=False)``.
+        must not be selected. Grouped QQQ stores ``scale / s_channel`` in FP16,
+        so the fitted scale is not the stored quantity and the raw-scale floor
+        does not apply. Activation fits keep ``find_params(weight=False)``.
         """
 
         if not isinstance(limits, FitLimits):
@@ -380,7 +373,6 @@ class Quantizer(nn.Module):
         self.find_params(
             x,
             weight=True,
-            scale_min=_lane_aligned(limits.scale_floor),
             value_limit=_lane_aligned(limits.max_abs_value),
         )
         grid = WeightGrid(
