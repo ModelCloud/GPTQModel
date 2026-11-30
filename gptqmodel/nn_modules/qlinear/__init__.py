@@ -679,6 +679,10 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     # omitted that key. Non-empty buffers stay required.
     CHECKPOINT_OPTIONAL_EMPTY_BUFFERS: Tuple[str, ...] = ()
 
+    # Buffers whose shape only the checkpoint knows. The loader resizes them to
+    # the stored header shape before Accelerate assigns them directly.
+    VARIABLE_SHAPE_BUFFERS: Tuple[str, ...] = ()
+
     SUPPORTS_AUTO_PADDING: bool = None
     SUPPORTS_IN_FEATURES_DIVISIBLE_BY: List[int] = None
     SUPPORTS_OUT_FEATURES_DIVISIBLE_BY: List[int] = None

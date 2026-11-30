@@ -594,6 +594,9 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
         "weight_quant_state",
         "weight_scb",
     )
+    # The 4-bit QuantState is JSON bytes whose length depends on the serialized
+    # `nested_offset` float, so the template-sized buffer can be a few bytes short.
+    VARIABLE_SHAPE_BUFFERS = ("weight_quant_state",)
 
     # Measured on RTX 4090 (sm_89), RTX 5090 (sm_120) and Radeon R9700
     # (gfx1201) with torch 2.15/2.16: dynamo, aot_eager, inductor and

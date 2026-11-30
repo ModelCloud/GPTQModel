@@ -272,7 +272,7 @@ def test_loader_resizes_data_dependent_escape_buffer(tmp_path):
 
     from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
     from gptqmodel.utils.backend import BACKEND
-    from gptqmodel.utils.model import _prepare_variable_quant_buffers
+    from gptqmodel.utils.model import _checkpoint_tensor_headers, _prepare_variable_quant_buffers
 
     module = NF12Linear(
         bits=12,
@@ -295,7 +295,7 @@ def test_loader_resizes_data_dependent_escape_buffer(tmp_path):
     )
     model = torch.nn.Module()
     model.add_module("blk", module)
-    _prepare_variable_quant_buffers(model, str(checkpoint))
+    _prepare_variable_quant_buffers(model, _checkpoint_tensor_headers(str(checkpoint)))
     assert module.nf12_escapes.shape == (3, 8)
 
 
