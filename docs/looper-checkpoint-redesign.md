@@ -84,6 +84,37 @@ flowchart LR
 | `ds4rt_error_ledger.run.projection_checkpoint_seed` | none: it was only compacted into the EXL3 error ledger, which was removed |
 | `ds4rt_inline_mixed`, `ds4rt_inline_mixed_by_namespace` | none: inline mixed-tier upgrades were removed; use per-module `dynamic` bits |
 
+### Retired `quantization_layer_boundary_checkpoint`
+
+Resume and durable commits go through `LoopExtensions` only. The model
+attribute `quantization_layer_boundary_checkpoint` was a second, layer-indexed
+protocol with no in-tree implementer. `ModuleLooper` now raises `TypeError`
+when a model sets it.
+
+```mermaid
+flowchart TD
+    A["ModuleLooper.__init__"] -->|"model sets quantization_layer_boundary_checkpoint"| X["TypeError: pass a LoopExtension"]
+    A --> B["_loop_impl builds LoopPlan"]
+    B --> C["LoopExtensions.start: on_start returns cursor"]
+    C --> D["run_layer_stage runs plan.steps from cursor"]
+    D --> E["layer finalizers submitted"]
+    E --> F["LoopExtensions.publish: on_boundary"]
+    F --> G["boundary.quiesce"]
+    G -->|"a finalizer failed"| Y["original error re-raised, step not committed"]
+    G --> H["extension commits the step"]
+    H --> D
+    style X fill:#fee,stroke:#b22
+    style Y fill:#fee,stroke:#b22
+```
+
+| Old attribute method | Extension equivalent |
+| --- | --- |
+| `restore(model, processors)` returned a layer index | `on_start(context)` returns a `LoopPlan` cursor |
+| `commit_layer(model, processor, layer_index, layer_name)` after successful finalizers | `on_boundary(boundary)`; `boundary.quiesce()` drains the step's finalizers and re-raises a failure |
+| attribute presence forced synchronous finalizers and a layer-output replay for the last processor | the extension quiesces at the boundary it commits; layer outputs are replayed only when a processor or the model needs them |
+| `materialize_deferred_prefix(model, processors)` after the last layer | install restored state in `on_start` or the final `on_boundary` |
+| `is_catchup_layer` / `prepare_catchup_layer` / `finalize_catchup_layer` packed replay | removed: `CheckpointExtension` stores the layer inputs with each boundary, so a resumed layer never needs a packed catch-up forward |
+
 ## Responsibilities
 
 | Component | Responsibility |

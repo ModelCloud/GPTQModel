@@ -4,13 +4,14 @@ import types
 import weakref
 from typing import Dict
 
+import pytest
 import torch
 from module_tree.looper_doubles import ProcessorDouble
 
 import gptqmodel.looper.stage_subset as stage_subset_module
 from gptqmodel import QuantizeEmbed, QuantizeEmbedConfig
 from gptqmodel.looper.awq_processor import AWQProcessor
-from gptqmodel.looper.extension import LoopExtensions, LoopPlan, LoopStep
+from gptqmodel.looper.extension import LoopContext, LoopExtensions, LoopPlan, LoopStep
 from gptqmodel.looper.forward_executor import ForwardExecutor
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.loop_processor import ForwardConfig
@@ -67,6 +68,16 @@ class _StageLooperDouble:
         pass
 
 
+def test_module_looper_rejects_removed_layer_boundary_checkpoint():
+    """The removed model attribute fails loudly instead of being ignored."""
+
+    model = _DummyQModel()
+    model.quantization_layer_boundary_checkpoint = object()
+
+    with pytest.raises(TypeError, match="LoopExtension"):
+        ModuleLooper(model=model, processors=[])
+
+
 def test_module_looper_preserves_embedding_only_setting():
     looper = ModuleLooper(
         model=_DummyQModel(),
@@ -107,21 +118,6 @@ def test_cache_inputs_delegates_to_stage_capture(monkeypatch):
     assert captured["looper"] is looper
     assert captured["kwargs"]["layers"] == layers
     assert captured["kwargs"]["calibration_data"] is data
-
-
-def test_deferred_boundary_prefix_materializes_once_before_publication():
-    looper = _make_looper()
-    model = looper.gptq_model
-    processors = looper.processors
-    calls = []
-
-    class Boundary:
-        def materialize_deferred_prefix(self, **kwargs):
-            calls.append(kwargs)
-
-    looper._materialize_deferred_boundary_prefix(Boundary())
-
-    assert calls == [{"model": model, "processors": processors}]
 
 
 def test_assign_quant_device_prefers_balanced_hint():
@@ -503,23 +499,6 @@ def test_stage_layer_keeps_async_finalizers_for_non_paro_when_unset():
     ) is False
 
 
-def test_stage_layer_forces_sync_finalizers_for_durable_boundary():
-    looper = types.SimpleNamespace(
-        gptq_model=types.SimpleNamespace(
-            quantize_config=QuantizeConfig(
-                bits=4,
-                group_size=128,
-                wait_for_submodule_finalizers=False,
-            ),
-            quantization_layer_boundary_checkpoint=object(),
-        ),
-        _quant_devices=[torch.device("cuda:0")],
-    )
-
-    assert _should_drain_finalize_futures_synchronously(
-        looper,
-        finalize_tasks=[(types.SimpleNamespace(), None, None, None, None)],
-    ) is True
 def test_stage_layer_forces_sync_finalizers_for_w4a():
     for activation in ("w4afp8", "w4a_nvfp4"):
         looper = types.SimpleNamespace(
@@ -3484,177 +3463,30 @@ def test_capture_pristine_group_context_replays_output_head_without_decoder_kwar
     )
 
 
-def test_run_layer_stage_catches_up_packed_layer_with_original_forward_topology(
-    monkeypatch,
+@pytest.mark.parametrize(
+    ("layer_count", "resume_cursor", "fail_finalize"),
+    [(3, 1, False), (1, 0, True)],
+)
+def test_run_layer_stage_commits_extension_boundaries_after_finalizers(
+    monkeypatch, layer_count, resume_cursor, fail_finalize
 ):
-    sentinel_inputs = [[torch.tensor([[[2.0]]])]]
-    sentinel_outputs = [[torch.tensor([[[7.0]]])]]
-    replay_calls = []
-    subset_calls = []
+    """Extensions own resume and commit: ``on_start`` selects the first step,
+    ``on_boundary`` sees each later step in plan order after its finalizers,
+    and a failed finalizer re-raises from ``quiesce`` so nothing is committed.
+    """
 
-    def fake_replay(*_args, **kwargs):
-        replay_calls.append(kwargs)
-        return sentinel_outputs
-
-    monkeypatch.setattr(
-        "gptqmodel.looper.stage_layer._replay_layer_outputs", fake_replay
-    )
-    monkeypatch.setattr(
-        "gptqmodel.looper.stage_layer.run_subset_stage",
-        lambda *args, **kwargs: subset_calls.append((args, kwargs)),
-    )
-
-    class DummyPB:
-        def __iter__(self):
-            return iter([0])
-
-        def __len__(self):
-            return 1
-
-        def title(self, *_args, **_kwargs):
-            return self
-
-        def subtitle(self, *_args, **_kwargs):
-            return self
-
-        def draw(self):
-            return self
-
-        def close(self):
-            return None
-
-    class DummyLogger:
-        def debug(self, *_args, **_kwargs):
-            return None
-
-        def info(self, *_args, **_kwargs):
-            return None
-
-        def isEnabledFor(self, *_args, **_kwargs):
-            return False
-
-    class DummyProcessor(ProcessorDouble):
-        def __init__(self):
-            self.inputs_cache = types.SimpleNamespace(
-                layer_inputs=sentinel_inputs,
-                layer_input_kwargs=[{}],
-                position_ids=[],
-                attention_masks=[],
-            )
-            self.log_call_count = 0
-
-        def collect_memory_info(self, _layer_index):
-            return None
-
-        def clear_cache_data(self):
-            self.inputs_cache.layer_inputs = []
-
-        def receive_layer_inputs(self, layer_inputs):
-            self.inputs_cache.layer_inputs = layer_inputs
-
-    class Boundary:
-        def __init__(self, processor):
-            self.processor = processor
-            self.prepared = []
-            self.finalized = []
-            self.committed = []
-
-        def is_catchup_layer(self, layer_index):
-            return layer_index == 0
-
-        def prepare_catchup_layer(self, **kwargs):
-            self.prepared.append(kwargs)
-            return self.processor
-
-        def finalize_catchup_layer(self, **kwargs):
-            self.finalized.append(kwargs)
-
-        def commit_layer(self, **kwargs):
-            self.committed.append(kwargs)
-
-    class DummyGptqModel:
-        def __init__(self, boundary):
-            self.model = torch.nn.Module()
-            self.model.config = types.SimpleNamespace(model_type="test")
-            self.quantize_config = QuantizeConfig(bits=4, group_size=128)
-            self.quantization_layer_boundary_checkpoint = boundary
-            self.lm_head = None
-
-        def should_quantize_layer(self, *_args):
-            return True
-
-        def pre_quantize(self, module, module_path=None):
-            return module
-
-        def post_quantize(self, module):
-            raise AssertionError("packed catch-up used generic post_quantize")
-
-    class DummyLooper(_StageLooperDouble):
-        def layer_modules_for_prefix(self, prefix, *, planning=False):
-            return None
-        def __init__(self):
-            self.processors = [DummyProcessor()]
-            self.boundary = Boundary(self.processors[0])
-            self.gptq_model = DummyGptqModel(self.boundary)
-            self.events = []
-            self.direct_state_calls = []
-            self.native_prepare_calls = []
-
-        def _check_loop_stop(self):
-            return False
-
-        def _emit_layer_complete(self, **kwargs):
-            self.events.append(kwargs)
-
-        def _prepare_layer_direct_state_for_forward(self, *args, **kwargs):
-            self.direct_state_calls.append((args, kwargs))
-
-        def _prepare_named_module_for_forward(self, **kwargs):
-            self.native_prepare_calls.append(kwargs)
-            return kwargs["named_module"].module
-
-    looper = DummyLooper()
-    layers = [torch.nn.Linear(1, 1, bias=False)]
-    run_layer_stage(
-        looper,
-        layers=layers,
-        layer_modules=[["weight"]],
-        planning_layer_modules=[["weight"]],
-        layer_names=["model.layers.0"],
-        fallback=True,
-        shared_kv_cache_dict={},
-        pb=DummyPB(),
-        layer_count=1,
-        region_timer=None,
-        finalize_progress_cls=FinalizeProgressInfo,
-        logger=DummyLogger(),
-    )
-
-    assert len(looper.boundary.prepared) == 1
-    assert len(replay_calls) == 1
-    assert replay_calls[0]["force_serial"] is False
-    assert not subset_calls
-    assert len(looper.direct_state_calls) == 1
-    assert len(looper.native_prepare_calls) == 1
-    assert looper.processors[0].inputs_cache.layer_inputs is sentinel_outputs
-    assert len(looper.boundary.finalized) == 1
-    assert len(looper.boundary.committed) == 1
-    assert looper.boundary.committed[0]["layer_index"] == 0
-    assert [event["submodule_finalized"] for event in looper.events] == [False, True]
-
-
-def test_run_layer_stage_skips_boundary_commit_when_finalize_fails(monkeypatch):
-    """A failed submodule finalizer must not publish a durable layer boundary."""
-
-    layer = torch.nn.Linear(4, 4, bias=False)
-    named = NamedModule(
-        layer,
-        name="self_attn.q_proj",
-        full_name="model.layers.0.self_attn.q_proj",
-        layer_index=0,
-    )
+    layers = [torch.nn.Linear(4, 4, bias=False) for _ in range(layer_count)]
+    subset_layers = []
 
     def fake_run_subset_stage(looper, **kwargs):
+        layer_index = kwargs["layer_index"]
+        subset_layers.append(layer_index)
+        named = NamedModule(
+            layers[layer_index],
+            name="self_attn.q_proj",
+            full_name=f"model.layers.{layer_index}.self_attn.q_proj",
+            layer_index=layer_index,
+        )
         return SubsetStageResult(
             processed_subset={"self_attn.q_proj": named},
             layer_inputs=kwargs["layer_inputs"],
@@ -3724,7 +3556,7 @@ def test_run_layer_stage_skips_boundary_commit_when_finalize_fails(monkeypatch):
         def exception(self, *_, **__):
             return None
 
-    class FailingFinalizeProcessor(ProcessorDouble):
+    class FinalizeProcessor(ProcessorDouble):
         def __init__(self):
             self.forward = ForwardConfig(
                 required=True,
@@ -3751,10 +3583,12 @@ def test_run_layer_stage_skips_boundary_commit_when_finalize_fails(monkeypatch):
             self.inputs_cache.layer_inputs = inputs
 
         def name(self):
-            return "failing"
+            return "finalize"
 
-        def submodule_finalize(self, *_):
-            raise RuntimeError("finalize failed")
+        def submodule_finalize(self, module, *_):
+            if fail_finalize:
+                raise RuntimeError("finalize failed")
+            finalized.append(module.full_name)
 
         def finalize(self, *_):
             return None
@@ -3762,23 +3596,33 @@ def test_run_layer_stage_skips_boundary_commit_when_finalize_fails(monkeypatch):
         def log_plotly(self):
             return None
 
-    class Boundary:
-        def __init__(self):
-            self.committed = []
+    finalized = []
 
-        def commit_layer(self, **kwargs):
-            self.committed.append(kwargs)
+    class Extension:
+        def __init__(self):
+            self.calls = []
+
+        def on_start(self, context):
+            self.calls.append(("start", context.plan))
+            return resume_cursor
+
+        def on_boundary(self, boundary):
+            self.calls.append(("boundary", boundary.step, tuple(finalized)))
+            boundary.quiesce()
+            self.calls.append(("commit", boundary.step))
 
     class DummyGptqModel:
-        def __init__(self, boundary):
+        def __init__(self):
             self.model = torch.nn.Module()
             self.model.config = types.SimpleNamespace(model_type="llama")
+            # The removed attribute forced synchronous finalizers; keep that
+            # drain mode so both trees exercise the same finalize path.
             self.quantize_config = QuantizeConfig(
                 bits=4,
                 group_size=128,
                 offload_to_disk=False,
+                wait_for_submodule_finalizers=True,
             )
-            self.quantization_layer_boundary_checkpoint = boundary
             self.lm_head = None
 
         def pre_quantize(self, module, module_path=None):
@@ -3792,9 +3636,10 @@ def test_run_layer_stage_skips_boundary_commit_when_finalize_fails(monkeypatch):
 
     class DummyLooper(_StageLooperDouble):
         def __init__(self):
-            self.processors = [FailingFinalizeProcessor()]
-            self.boundary = Boundary()
-            self.gptq_model = DummyGptqModel(self.boundary)
+            self.processors = [FinalizeProcessor()]
+            self.extension = Extension()
+            self.extensions = LoopExtensions([self.extension])
+            self.gptq_model = DummyGptqModel()
             self.input_embeddings_name = None
             self.output_embeddings_name = None
             self._quant_devices = [torch.device("cpu")]
@@ -3865,27 +3710,52 @@ def test_run_layer_stage_skips_boundary_commit_when_finalize_fails(monkeypatch):
             }
 
     looper = DummyLooper()
-    logger = DummyLogger()
-    pb = DummyPB(range(1))
-
-    run_layer_stage(
-        looper,
-        layers=[layer],
-        layer_modules=[["self_attn.q_proj"]],
-        planning_layer_modules=[["self_attn.q_proj"]],
-        layer_names=["model.layers.0"],
-        fallback=True,
-        shared_kv_cache_dict={},
-        pb=pb,
-        layer_count=1,
-        region_timer=None,
-        finalize_progress_cls=FinalizeProgressInfo,
-        logger=logger,
+    layer_names = [f"model.layers.{index}" for index in range(layer_count)]
+    plan = LoopPlan(tuple(
+        LoopStep("layer", index, name) for index, name in enumerate(layer_names)
+    ))
+    cursor = looper.extensions.start(
+        LoopContext(plan, looper.gptq_model, tuple(looper.processors), {})
     )
+    assert cursor == resume_cursor
 
-    assert isinstance(looper._stop_exc, RuntimeError)
-    assert looper.boundary.committed == []
-    assert logger.warnings
+    stage_kwargs = {
+        "layers": layers,
+        "layer_modules": [["self_attn.q_proj"]],
+        "planning_layer_modules": [["self_attn.q_proj"]],
+        "layer_names": layer_names,
+        "fallback": True,
+        "shared_kv_cache_dict": {},
+        "pb": DummyPB(range(layer_count)),
+        "layer_count": layer_count,
+        "region_timer": None,
+        "finalize_progress_cls": FinalizeProgressInfo,
+        "logger": DummyLogger(),
+        "plan": plan,
+        "cursor": cursor,
+    }
+    if fail_finalize:
+        with pytest.raises(RuntimeError, match="finalize failed"):
+            run_layer_stage(looper, **stage_kwargs)
+        assert isinstance(looper._stop_exc, RuntimeError)
+    else:
+        run_layer_stage(looper, **stage_kwargs)
+        assert looper._stop_exc is None
+
+    resumed = plan.steps[resume_cursor:]
+    # Steps before the cursor never run; every later step is published once,
+    # in plan order, after its own finalizers.
+    assert subset_layers == [step.index for step in resumed]
+    expected = [("start", plan)]
+    for position, step in enumerate(resumed):
+        done = tuple(
+            f"{name}.self_attn.q_proj"
+            for name in layer_names[resume_cursor : resume_cursor + position + 1]
+        )
+        expected.append(("boundary", step, () if fail_finalize else done))
+        if not fail_finalize:
+            expected.append(("commit", step))
+    assert looper.extension.calls == expected
 
 
 def test_runtime_dynamic_exclusion_records_pattern_under_dynamic_lock():
