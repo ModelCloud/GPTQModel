@@ -579,7 +579,11 @@ def _gptq_explicit_quantized_modules(
     checkpoints without exclusions.
     """
 
-    if getattr(quantize_config, "method", None) not in (METHOD.GPTQ, METHOD.ADMMQ):
+    if getattr(quantize_config, "method", None) not in (
+        METHOD.GPTQ,
+        METHOD.ADMMQ,
+        METHOD.OSTQUANT,
+    ):
         return None
     if (
         not quantize_config.has_dynamic_exclusions()
@@ -607,7 +611,11 @@ def _gptq_block_name_to_quantize(
     returned, and only when exactly one does.
     """
 
-    if getattr(quantize_config, "method", None) not in (METHOD.GPTQ, METHOD.ADMMQ):
+    if getattr(quantize_config, "method", None) not in (
+        METHOD.GPTQ,
+        METHOD.ADMMQ,
+        METHOD.OSTQUANT,
+    ):
         return None
     extract = getattr(owner, "extract_layers_node", None)
     if not callable(extract):

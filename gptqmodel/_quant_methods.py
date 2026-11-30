@@ -23,6 +23,7 @@ LEGACY_GGUF_QUANT_METHOD = "gguf"
 #: checkpoint as GPTQ; the internal method is preserved separately in ``meta``.
 EXPORTED_QUANT_METHOD_NAMES = {
     "admmq": "gptq",
+    "ostquant": "gptq",
 }
 
 # Checkpoints written by GPT-QModel's removed FP8 exporter (between #5181 and

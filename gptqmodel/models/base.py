@@ -314,6 +314,41 @@ def validate_rotation_model_support(model_def) -> None:
     )
 
 
+# Model types whose definition class declares `supports_ost`. The OSTQuant
+# transformation math assumes the plain Llama/Qwen2 decoder layout: an
+# `x * w` RMSNorm, a residual stream, and separate q/k/v/o + gate/up/down
+# projections. Like rotation, the opt-in is per model type and is never
+# inherited. tests/test_ostquant_config.py keeps this set in sync with the
+# declarations.
+OST_SUPPORTED_MODEL_TYPES = frozenset({"llama", "qwen2"})
+
+
+def ost_supported(model_def) -> bool:
+    """Whether this exact definition class opted into the OSTQuant stage."""
+
+    declared = type(model_def).__dict__.get("supports_ost", False)
+    if not isinstance(declared, frozenset):
+        return False
+    config = getattr(getattr(model_def, "model", None), "config", None)
+    return getattr(config, "model_type", None) in declared
+
+
+def validate_ost_model_support(model_def) -> None:
+    """Fail before any weight is touched when OSTQuant is not opted in."""
+
+    if ost_supported(model_def):
+        return
+
+    config = getattr(getattr(model_def, "model", None), "config", None)
+    model_type = getattr(config, "model_type", None)
+    supported = ", ".join(sorted(OST_SUPPORTED_MODEL_TYPES))
+    raise ValueError(
+        f"OSTQuant is not supported for model {type(model_def).__name__} "
+        f"(model_type={model_type!r}); supported model types: {supported}. "
+        "No weights were modified."
+    )
+
+
 def _torch_cuda_device(value: object) -> Optional[torch.device]:
     """Resolve one pool entry to a concrete CUDA device, or None."""
 
@@ -3512,13 +3547,13 @@ class BaseQModel(nn.Module):
         prepared_calibration_dataset = None
         prepared_adapter_dataset = None
         if rotation and not run_plan.weight_only:
-            prepared_calibration_dataset = self._prepare_calibration_before_rotation(
+            prepared_calibration_dataset = self._prepare_calibration_before_mutation(
                 calibration=calibration,
                 batch_size=batch_size,
                 field="dataset",
             )
             if calibration.adapter_dataset is not None:
-                prepared_adapter_dataset = self._prepare_calibration_before_rotation(
+                prepared_adapter_dataset = self._prepare_calibration_before_mutation(
                     calibration=calibration,
                     batch_size=batch_size,
                     field="adapter_dataset",
@@ -3554,6 +3589,33 @@ class BaseQModel(nn.Module):
                                             embedding_name=self.get_input_embeddings_name(),
                                             **module_name_args)
 
+        # OSTQuant learns its equivalent transformations and fuses them before
+        # the GPTQ loop. The fusion mutates the model in place, so validate
+        # every input and prepare the calibration batches first, exactly like
+        # rotation above.
+        is_ostquant = self.quantize_config.method == METHOD.OSTQUANT
+        if is_ostquant:
+            from ..quantization.ost import ostquant_ready
+
+            if embed_quant_config is not None:
+                raise NotImplementedError(
+                    "OSTQuant does not support `embed_quant_config`; the stage "
+                    "transforms the decoder projections only."
+                )
+            if self.quantize_config.adapter is not None:
+                raise NotImplementedError(
+                    "OSTQuant does not support EoRA adapter generation."
+                )
+            validate_ost_model_support(self)
+            ostquant_ready(self)
+            if run_plan.weight_only:
+                raise ValueError("OSTQuant requires calibrated quantization.")
+            prepared_calibration_dataset = self._prepare_calibration_before_mutation(
+                calibration=calibration,
+                batch_size=batch_size,
+                field="dataset",
+            )
+
         # Warn before the (possibly long) quantization run: inference engines
         # (vLLM, SGLang) fuse these modules and resolve `dynamic` from the fused
         # module name only, so a checkpoint saved with a partial rule fails to
@@ -3569,7 +3631,8 @@ class BaseQModel(nn.Module):
         # 332/795 differing tensors across processes. Paro accumulates no
         # Hessian, but hipBLASLt selects its rotation-optimization GEMM kernels
         # per process, so seeded runs diverged (issue #4460); rocBLAS is the
-        # documented speed-for-reproducibility trade-off. AWQ and RTN keep
+        # documented speed-for-reproducibility trade-off. OSTQuant shares the
+        # pin across transform training and GPTQ calibration. AWQ and RTN keep
         # hipBLASLt, which is 8-14x faster for their fp16/bf16 GEMMs on
         # gfx1201. Every run pins its backend for the whole run; a concurrent
         # run that needs the other one waits rather than flipping it mid-run
@@ -3579,6 +3642,10 @@ class BaseQModel(nn.Module):
             or (run_plan.method == METHOD.CPTC and self.quantize_config.requires_calibration_dataset())
         )
         with blas_context:
+            if is_ostquant:
+                from ..quantization.ost import apply_ostquant
+
+                self.ostquant_stats = apply_ostquant(self, prepared_calibration_dataset)
             if run_plan.weight_only:
                 if calibration.exclude_attention_sinks and not self.quantize_config.requires_calibration_dataset():
                     log.warn(
@@ -4196,20 +4263,21 @@ class BaseQModel(nn.Module):
         )
         return replace(calibration, dataset=tokens)
 
-    def _prepare_calibration_before_rotation(
+    def _prepare_calibration_before_mutation(
         self,
         *,
         calibration: CalibrationConfig,
         batch_size: int,
         field: str,
     ):
-        """Validate and prepare one calibration input before the model rotates.
+        """Validate and prepare one calibration input before the model mutates.
 
         Mirrors the checks ``LoopProcessor.__init__`` applies, but runs before
-        ``fuse_layer_norms``/``rotate_model`` so a calibration-data error cannot
-        leave the in-session model rotated (#4935). The returned batches are the
-        exact ones the processors would have prepared, so ``quantize()`` reuses
-        them instead of tokenizing the corpus twice.
+        ``fuse_layer_norms``/``rotate_model`` or the OSTQuant fusion so a
+        calibration-data error cannot leave the in-session model mutated
+        (#4935). The returned batches are the exact ones the processors would
+        have prepared, so ``quantize()`` reuses them instead of tokenizing the
+        corpus twice.
         """
 
         from ..looper.loop_processor import (
@@ -4471,7 +4539,7 @@ class BaseQModel(nn.Module):
         if self.quantize_config.method == METHOD.CPTC and self.quantize_config.requires_calibration_dataset():
             from ..quantization.cptc_hessian import collect_model_hessian_sketches
 
-            batches = self._prepare_calibration_before_rotation(
+            batches = self._prepare_calibration_before_mutation(
                 calibration=calibration, batch_size=run_plan.batch_size, field="dataset",
             )
             sketches = collect_model_hessian_sketches(
@@ -8928,6 +8996,7 @@ class BaseQModel(nn.Module):
         if quant_method not in {
             METHOD.GPTQ,
             METHOD.ADMMQ,
+            METHOD.OSTQUANT,
             METHOD.GGUF,
             METHOD.FP8,
             METHOD.BITSANDBYTES,
@@ -8940,7 +9009,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/MACAQ/NF12/CPTC"
+                "only support GPTQ/ADMMQ/OSTQUANT/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/MACAQ/NF12/CPTC"
             )
             return None
 

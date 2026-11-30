@@ -43,6 +43,7 @@ from .config import (
                      NF12Config,
                      NormConfig,
                      NormType,
+                     OstQuantConfig,
                      ParoConfig,
                      PreProcessorCode,
                      PreProcessorConfig,

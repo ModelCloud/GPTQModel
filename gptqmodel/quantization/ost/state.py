@@ -1,0 +1,945 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Model discovery, WOMI initialization, effective weights and fusion.
+
+The implementation follows the OSTQuant paper's equivalent transformation
+pairs for the plain Llama/Qwen2 decoder:
+
+* a global residual rotation ``R_res``;
+* a per-layer value/output rotation ``R_ov`` per KV head;
+* diagonal scalings ``S_norm_qkv``, ``S_norm_upgate``, ``S_qk``, ``S_ov`` and
+  ``S_up_down``.
+
+Every transform is fused into the source weights before the GPTQ solve, so the
+exported checkpoint contains ordinary GPTQ tensors.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, Iterable, List, Optional, Tuple
+
+import torch
+import torch.nn as nn
+from torch.utils.checkpoint import checkpoint
+
+from ..rotation.hadamard_utils import hadamard_supported, matmul_hadU
+from ..rotation.rotation import resolve_head_dim
+from .fake_quant import fake_quantize_weight
+
+
+def _expand_kv_vector(vector: torch.Tensor, kv_heads: int, groups: int, head_dim: int) -> torch.Tensor:
+    """Repeat each KV head's per-channel value across its query groups."""
+
+    return (
+        vector.reshape(kv_heads, 1, head_dim)
+        .expand(kv_heads, groups, head_dim)
+        .reshape(kv_heads * groups * head_dim)
+    )
+
+
+def _random_orthogonal(
+    size: int,
+    generator: torch.Generator,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    """Return a deterministic random orthogonal matrix.
+
+    A normalized Hadamard matrix is used when the width has an exact factor in
+    the rotation helpers; otherwise a QR of a Gaussian matrix provides the
+    same orthogonality property without pretending a Hadamard exists.
+    """
+
+    if hadamard_supported(size):
+        signs = torch.randint(
+            0, 2, (size,), generator=generator, dtype=torch.int64
+        ).to(torch.float64)
+        signs = signs * 2.0 - 1.0
+        matrix = matmul_hadU(torch.diag(signs))
+    else:
+        gaussian = torch.randn(size, size, generator=generator, dtype=torch.float64)
+        matrix, upper = torch.linalg.qr(gaussian)
+        diagonal = torch.diagonal(upper)
+        signs = torch.where(diagonal < 0, -torch.ones_like(diagonal), torch.ones_like(diagonal))
+        matrix = matrix * signs
+    return matrix.to(device=device, dtype=dtype)
+
+
+def _womi_matrix(
+    rows: Iterable[torch.Tensor],
+    *,
+    width: int,
+    generator: torch.Generator,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    """Weight Outlier Minimization Initialization.
+
+    The eigenvectors of the row covariance are multiplied by a random
+    orthogonal (Hadamard when available) matrix, which removes the weight's
+    dominant outlier directions while keeping the transform orthogonal.
+    """
+
+    # The residual fit spans every decoder layer. Keep only source references
+    # between the mean and covariance passes, widening one projection at a time.
+    rows = [row.detach() for row in rows]
+    total = sum(row.shape[0] for row in rows)
+    if total <= 1:
+        return _random_orthogonal(width, generator, device, dtype)
+    mean = torch.zeros(width, dtype=torch.float32, device=device)
+    for row in rows:
+        mean.add_(row.sum(dim=0, dtype=torch.float32).to(device))
+    mean.div_(total)
+    covariance = torch.zeros(width, width, dtype=torch.float32, device=device)
+    for row in rows:
+        centered = row.to(device=device, dtype=torch.float32) - mean
+        covariance.addmm_(centered.transpose(0, 1), centered)
+    covariance.div_(total - 1)
+    _, eigenvectors = torch.linalg.eigh(covariance)
+    orthogonal = _random_orthogonal(width, generator, device, torch.float32)
+    return (eigenvectors @ orthogonal).to(dtype=dtype)
+
+
+@dataclass
+class OstLayer:
+    """One decoder layer and its trainable OSTQuant parameters."""
+
+    index: int
+    path: str
+    module: nn.Module
+    q_proj: nn.Linear
+    k_proj: nn.Linear
+    v_proj: nn.Linear
+    o_proj: nn.Linear
+    gate_proj: nn.Linear
+    up_proj: nn.Linear
+    down_proj: nn.Linear
+    input_layernorm: nn.Module
+    post_attention_layernorm: nn.Module
+    w_in: torch.Tensor
+    w_post: torch.Tensor
+    hidden_size: int
+    intermediate_size: int
+    num_heads: int
+    num_kv_heads: int
+    num_kv_groups: int
+    head_dim: int
+    r_ov: torch.nn.Parameter
+    s_norm_qkv: torch.nn.Parameter
+    s_norm_upgate: torch.nn.Parameter
+    s_qk: torch.nn.Parameter
+    s_ov: torch.nn.Parameter
+    s_up_down: torch.nn.Parameter
+
+    @property
+    def q_weight_name(self) -> str:
+        return f"{self.path}.self_attn.q_proj.weight"
+
+    @property
+    def k_weight_name(self) -> str:
+        return f"{self.path}.self_attn.k_proj.weight"
+
+    @property
+    def v_weight_name(self) -> str:
+        return f"{self.path}.self_attn.v_proj.weight"
+
+    @property
+    def o_weight_name(self) -> str:
+        return f"{self.path}.self_attn.o_proj.weight"
+
+    @property
+    def gate_weight_name(self) -> str:
+        return f"{self.path}.mlp.gate_proj.weight"
+
+    @property
+    def up_weight_name(self) -> str:
+        return f"{self.path}.mlp.up_proj.weight"
+
+    @property
+    def down_weight_name(self) -> str:
+        return f"{self.path}.mlp.down_proj.weight"
+
+
+@dataclass
+class OstState:
+    """Whole-model state for one OSTQuant transformation stage."""
+
+    model: nn.Module
+    layers: List[OstLayer]
+    r_res: torch.nn.Parameter
+    hidden_size: int
+    intermediate_size: int
+    num_heads: int
+    num_kv_heads: int
+    num_kv_groups: int
+    head_dim: int
+    embedding_name: str
+    head_name: str
+    final_norm_name: str
+    embedding_weight_name: str
+    head_weight_name: str
+    final_norm_weight_name: str
+    w_final: torch.Tensor
+    dtype: torch.dtype
+    device: torch.device
+    bits: int
+    group_size: int
+    sym: bool
+    lm_head: bool = False
+
+    def parameters(self) -> List[Tuple[str, torch.nn.Parameter]]:
+        """Return every trainable parameter in a stable order."""
+
+        pairs: List[Tuple[str, torch.nn.Parameter]] = [("r_res", self.r_res)]
+        for layer in self.layers:
+            pairs.extend(
+                (
+                    (f"{layer.path}.r_ov", layer.r_ov),
+                    (f"{layer.path}.s_norm_qkv", layer.s_norm_qkv),
+                    (f"{layer.path}.s_norm_upgate", layer.s_norm_upgate),
+                    (f"{layer.path}.s_qk", layer.s_qk),
+                    (f"{layer.path}.s_ov", layer.s_ov),
+                    (f"{layer.path}.s_up_down", layer.s_up_down),
+                )
+            )
+        return pairs
+
+
+def _linear(module: nn.Module, name: str, owner: str) -> nn.Linear:
+    layer = getattr(module, name, None)
+    if not isinstance(layer, nn.Linear):
+        raise ValueError(
+            f"OSTQuant: {owner} has no `nn.Linear` `{name}`; only the plain "
+            "Llama/Qwen2 decoder layout is supported."
+        )
+    return layer
+
+
+def _norm(module: nn.Module, name: str, owner: str) -> nn.Module:
+    layer = getattr(module, name, None)
+    weight = getattr(layer, "weight", None)
+    if layer is None or not isinstance(weight, torch.Tensor) or weight.dim() != 1:
+        raise ValueError(
+            f"OSTQuant: {owner} has no 1-D weighted `{name}` norm; only the plain "
+            "Llama/Qwen2 decoder layout is supported."
+        )
+    return layer
+
+
+def _parameter_names(model: nn.Module) -> Dict[str, torch.Tensor]:
+    # `remove_duplicate=False` keeps the tied `lm_head.weight` entry so the
+    # student forward can replace it independently of the embedding.
+    return dict(model.named_parameters(remove_duplicate=False))
+
+
+def build_ost_state(
+    owner,
+    *,
+    device: torch.device,
+    dtype: torch.dtype,
+    seed: int,
+    womi: bool,
+    bits: int,
+    group_size: int,
+    sym: bool,
+    lm_head: bool,
+) -> OstState:
+    """Discover the supported decoder layout and build the trainable state."""
+
+    model = owner.model
+    if not isinstance(model, nn.Module):
+        raise TypeError("OSTQuant: the owner does not expose a torch model.")
+
+    layer_paths = owner.extract_layers_node()
+    if isinstance(layer_paths, str):
+        layer_paths = [layer_paths]
+    layer_paths = [path for path in layer_paths or () if isinstance(path, str) and path]
+    if len(layer_paths) != 1:
+        raise ValueError(
+            f"OSTQuant: expected exactly one decoder layer stack, got {layer_paths!r}."
+        )
+    layer_path = layer_paths[0]
+    layers = model.get_submodule(layer_path)
+    if not isinstance(layers, (nn.ModuleList, nn.Sequential)):
+        raise ValueError(f"OSTQuant: `{layer_path}` is not a layer list.")
+
+    embedding_name = owner.get_input_embeddings_name()
+    head_name = owner.get_output_embeddings_name() or owner.lm_head
+    final_norm_name = owner.pre_lm_head_norm_module
+    if isinstance(final_norm_name, (list, tuple)):
+        final_norm_name = final_norm_name[0] if final_norm_name else None
+    for label, name in (
+        ("input embedding", embedding_name),
+        ("output head", head_name),
+        ("pre-head norm", final_norm_name),
+    ):
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"OSTQuant: cannot resolve the {label} module.")
+        try:
+            model.get_submodule(name)
+        except AttributeError as exc:
+            raise ValueError(f"OSTQuant: cannot resolve the {label} module `{name}`.") from exc
+
+    param_names = _parameter_names(model)
+    embedding_weight_name = f"{embedding_name}.weight"
+    head_weight_name = f"{head_name}.weight"
+    final_norm_weight_name = f"{final_norm_name}.weight"
+    for name in (embedding_weight_name, head_weight_name, final_norm_weight_name):
+        if name not in param_names:
+            raise ValueError(f"OSTQuant: model has no parameter `{name}`.")
+
+    embedding_weight = param_names[embedding_weight_name]
+    if embedding_weight.dim() != 2:
+        raise ValueError("OSTQuant: the input embedding weight must be 2-D.")
+    hidden_size = int(embedding_weight.shape[1])
+
+    config = getattr(model, "config", None)
+    head_dim = resolve_head_dim(config)
+    if head_dim is None or head_dim <= 0 or head_dim % 2:
+        raise ValueError("OSTQuant: expected a positive even rotary head width.")
+    num_heads = int(getattr(config, "num_attention_heads", 0) or 0)
+    num_kv_heads = int(getattr(config, "num_key_value_heads", num_heads) or num_heads)
+    if num_heads <= 0 or num_kv_heads <= 0 or num_heads % num_kv_heads != 0:
+        raise ValueError(
+            "OSTQuant: invalid attention head counts "
+            f"(num_attention_heads={num_heads}, num_key_value_heads={num_kv_heads})."
+        )
+    num_kv_groups = num_heads // num_kv_heads
+    if num_heads * head_dim != hidden_size:
+        raise ValueError(
+            "OSTQuant: attention width does not match the embedding width "
+            f"({num_heads} x {head_dim} != {hidden_size})."
+        )
+
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(int(seed))
+
+    builder = _LayerBuilder(
+        owner=owner,
+        layer_path=layer_path,
+        hidden_size=hidden_size,
+        num_heads=num_heads,
+        num_kv_heads=num_kv_heads,
+        num_kv_groups=num_kv_groups,
+        head_dim=head_dim,
+        device=device,
+        dtype=dtype,
+        generator=generator,
+        womi=womi,
+    )
+    ost_layers: List[OstLayer] = []
+    for index, module in enumerate(layers):
+        ost_layers.append(builder.build(index, module))
+    if not ost_layers:
+        raise ValueError("OSTQuant: the decoder layer stack is empty.")
+    intermediate_size = ost_layers[0].intermediate_size
+    for layer in ost_layers[1:]:
+        if layer.intermediate_size != intermediate_size:
+            raise ValueError("OSTQuant: decoder layers disagree on the MLP width.")
+
+    if womi:
+        residual_rows: List[torch.Tensor] = []
+        for layer in ost_layers:
+            residual_rows.extend(
+                (
+                    layer.q_proj.weight,
+                    layer.k_proj.weight,
+                    layer.v_proj.weight,
+                    layer.up_proj.weight,
+                    layer.gate_proj.weight,
+                )
+            )
+        r_res = _womi_matrix(
+            residual_rows,
+            width=hidden_size,
+            generator=generator,
+            device=device,
+            # Transform parameters stay FP32 even when the model runs in
+            # BF16/FP16; the effective weights are cast at use time.
+            dtype=torch.float32,
+        )
+    else:
+        r_res = _random_orthogonal(hidden_size, generator, device, torch.float32)
+    r_res = torch.nn.Parameter(r_res.contiguous(), requires_grad=True)
+
+    final_norm = model.get_submodule(final_norm_name)
+    w_final = final_norm.weight.detach().to(device=device, dtype=torch.float32).clone()
+    if w_final.numel() != hidden_size:
+        raise ValueError(
+            f"OSTQuant: `{final_norm_name}.weight` has {w_final.numel()} values, "
+            f"expected {hidden_size}."
+        )
+
+    return OstState(
+        model=model,
+        layers=ost_layers,
+        r_res=r_res,
+        hidden_size=hidden_size,
+        intermediate_size=intermediate_size,
+        num_heads=num_heads,
+        num_kv_heads=num_kv_heads,
+        num_kv_groups=num_kv_groups,
+        head_dim=head_dim,
+        embedding_name=embedding_name,
+        head_name=head_name,
+        final_norm_name=final_norm_name,
+        embedding_weight_name=embedding_weight_name,
+        head_weight_name=head_weight_name,
+        final_norm_weight_name=final_norm_weight_name,
+        w_final=w_final,
+        dtype=dtype,
+        device=device,
+        bits=bits,
+        group_size=group_size,
+        sym=sym,
+        lm_head=lm_head,
+    )
+
+
+class _LayerBuilder:
+    """Construct one ``OstLayer`` without repeating the model-wide checks."""
+
+    def __init__(
+        self,
+        *,
+        owner,
+        layer_path: str,
+        hidden_size: int,
+        num_heads: int,
+        num_kv_heads: int,
+        num_kv_groups: int,
+        head_dim: int,
+        device: torch.device,
+        dtype: torch.dtype,
+        generator: torch.Generator,
+        womi: bool,
+    ) -> None:
+        self.owner = owner
+        self.layer_path = layer_path
+        self.hidden_size = hidden_size
+        self.num_heads = num_heads
+        self.num_kv_heads = num_kv_heads
+        self.num_kv_groups = num_kv_groups
+        self.head_dim = head_dim
+        self.device = device
+        self.dtype = dtype
+        self.generator = generator
+        self.womi = womi
+
+    def build(self, index: int, module: nn.Module) -> OstLayer:
+        path = f"{self.layer_path}.{index}"
+        attention = getattr(module, "self_attn", None)
+        mlp = getattr(module, "mlp", None)
+        if attention is None or mlp is None:
+            raise ValueError(f"OSTQuant: `{path}` has no `self_attn`/`mlp`.")
+        projections = {}
+        for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
+            projections[name] = _linear(attention, name, f"{path}.self_attn")
+        for name in ("gate_proj", "up_proj", "down_proj"):
+            projections[name] = _linear(mlp, name, f"{path}.mlp")
+
+        q_proj = projections["q_proj"]
+        k_proj = projections["k_proj"]
+        v_proj = projections["v_proj"]
+        o_proj = projections["o_proj"]
+        gate_proj = projections["gate_proj"]
+        up_proj = projections["up_proj"]
+        down_proj = projections["down_proj"]
+
+        if q_proj.in_features != self.hidden_size:
+            raise ValueError(f"OSTQuant: `{path}` q_proj input width is not hidden_size.")
+        if q_proj.out_features != self.num_heads * self.head_dim:
+            raise ValueError(f"OSTQuant: `{path}` q_proj output width is not num_heads * head_dim.")
+        for name, projection in (("k_proj", k_proj), ("v_proj", v_proj)):
+            if projection.out_features != self.num_kv_heads * self.head_dim:
+                raise ValueError(f"OSTQuant: `{path}` {name} output width is not kv_heads * head_dim.")
+        if o_proj.in_features != self.num_heads * self.head_dim:
+            raise ValueError(f"OSTQuant: `{path}` o_proj input width is not num_heads * head_dim.")
+        if up_proj.out_features != gate_proj.out_features:
+            raise ValueError(f"OSTQuant: `{path}` gate/up widths disagree.")
+        if down_proj.in_features != up_proj.out_features:
+            raise ValueError(f"OSTQuant: `{path}` down input width does not match up output.")
+
+        input_norm = _norm(module, "input_layernorm", path)
+        post_norm = _norm(module, "post_attention_layernorm", path)
+        w_in = input_norm.weight.detach().to(device=self.device, dtype=torch.float32).clone()
+        w_post = post_norm.weight.detach().to(device=self.device, dtype=torch.float32).clone()
+        if w_in.numel() != self.hidden_size or w_post.numel() != self.hidden_size:
+            raise ValueError(f"OSTQuant: `{path}` norm width is not hidden_size.")
+
+        intermediate_size = int(up_proj.out_features)
+        r_ov = self._init_r_ov(o_proj)
+        ones = lambda size: torch.ones(size, device=self.device, dtype=torch.float32)  # noqa: E731
+        layer = OstLayer(
+            index=index,
+            path=path,
+            module=module,
+            q_proj=q_proj,
+            k_proj=k_proj,
+            v_proj=v_proj,
+            o_proj=o_proj,
+            gate_proj=gate_proj,
+            up_proj=up_proj,
+            down_proj=down_proj,
+            input_layernorm=input_norm,
+            post_attention_layernorm=post_norm,
+            w_in=w_in,
+            w_post=w_post,
+            hidden_size=self.hidden_size,
+            intermediate_size=intermediate_size,
+            num_heads=self.num_heads,
+            num_kv_heads=self.num_kv_heads,
+            num_kv_groups=self.num_kv_groups,
+            head_dim=self.head_dim,
+            r_ov=torch.nn.Parameter(r_ov, requires_grad=True),
+            s_norm_qkv=torch.nn.Parameter(ones(self.hidden_size), requires_grad=True),
+            s_norm_upgate=torch.nn.Parameter(ones(self.hidden_size), requires_grad=True),
+            s_qk=torch.nn.Parameter(ones(self.num_kv_heads * (self.head_dim // 2)), requires_grad=True),
+            s_ov=torch.nn.Parameter(ones(self.num_kv_heads * self.head_dim), requires_grad=True),
+            s_up_down=torch.nn.Parameter(ones(intermediate_size), requires_grad=True),
+        )
+        return layer
+
+    def _init_r_ov(self, o_proj: nn.Linear) -> torch.Tensor:
+        if self.womi:
+            # `R_ov` lives in the value/o_proj *input* space, whose width is
+            # `num_heads * head_dim` and is grouped as
+            # [kv_head, query_group, head_dim]. Reshape the input dimension;
+            # the output dimension is the residual width and has no head
+            # structure.
+            columns = o_proj.weight.detach().reshape(
+                self.hidden_size, self.num_kv_heads, self.num_kv_groups, self.head_dim
+            )
+            matrices = []
+            for kv_head in range(self.num_kv_heads):
+                rows = columns[:, kv_head, :, :].reshape(-1, self.head_dim)
+                matrices.append(
+                    _womi_matrix(
+                        [rows],
+                        width=self.head_dim,
+                        generator=self.generator,
+                        device=self.device,
+                        dtype=torch.float32,
+                    )
+                )
+            return torch.stack(matrices, dim=0)
+        return torch.stack(
+            [
+                _random_orthogonal(self.head_dim, self.generator, self.device, torch.float32)
+                for _ in range(self.num_kv_heads)
+            ],
+            dim=0,
+        )
+
+
+def _expand_rotary_pair_scales(layer: OstLayer, scale: torch.Tensor) -> torch.Tensor:
+    """Share one scale across the two channels mixed by Llama/Qwen2 RoPE."""
+
+    half = scale.reshape(layer.num_kv_heads, layer.head_dim // 2)
+    return torch.cat((half, half), dim=-1).reshape(-1)
+
+
+def _layer_weight_tensors(
+    layer: OstLayer,
+    r_res: torch.Tensor,
+    s_norm_qkv: torch.Tensor,
+    s_norm_upgate: torch.Tensor,
+    s_qk: torch.Tensor,
+    s_ov: torch.Tensor,
+    s_up_down: torch.Tensor,
+    r_ov: torch.Tensor,
+    *,
+    fake_quant: bool,
+    bits: int,
+    group_size: int,
+    sym: bool,
+) -> Tuple[torch.Tensor, ...]:
+    """Return the fused (optionally fake-quantized) layer projections.
+
+    The operation order matches the fusion code: fold the norm gain into the
+    projection, apply the row/column scalings, rotate, then apply the remaining
+    column scaling. Keeping one implementation for training and fusion is what
+    makes the post-fusion equivalence check meaningful.
+    """
+
+    storage_dtype = layer.q_proj.weight.dtype
+    dtype = _work_dtype(storage_dtype)
+    r = r_res.to(dtype)
+    w_in = layer.w_in.to(dtype)
+    w_post = layer.w_post.to(dtype)
+    s_norm_qkv = s_norm_qkv.to(dtype)
+    s_norm_upgate = s_norm_upgate.to(dtype)
+    s_qk = _expand_rotary_pair_scales(layer, s_qk.to(dtype))
+    s_ov = s_ov.to(dtype)
+    s_up_down = s_up_down.to(dtype)
+    r_ov = r_ov.to(dtype)
+
+    s_qk_expanded = _expand_kv_vector(
+        s_qk, layer.num_kv_heads, layer.num_kv_groups, layer.head_dim
+    )
+    s_ov_expanded = _expand_kv_vector(
+        s_ov, layer.num_kv_heads, layer.num_kv_groups, layer.head_dim
+    )
+
+    q_weight = ((layer.q_proj.weight.to(dtype) * w_in) / s_qk_expanded.view(-1, 1)) @ r
+    q_weight = q_weight * s_norm_qkv
+    k_weight = ((layer.k_proj.weight.to(dtype) * w_in) * s_qk.view(-1, 1)) @ r
+    k_weight = k_weight * s_norm_qkv
+    v_weight = ((layer.v_proj.weight.to(dtype) * w_in) / s_ov.view(-1, 1)) @ r
+    v_weight = v_weight * s_norm_qkv
+    v_weight = v_weight.reshape(layer.num_kv_heads, layer.head_dim, layer.hidden_size)
+    v_weight = torch.matmul(r_ov.transpose(-1, -2), v_weight).reshape(-1, layer.hidden_size)
+
+    o_weight = layer.o_proj.weight.to(dtype) * s_ov_expanded.view(1, -1)
+    o_weight = o_weight.reshape(
+        layer.hidden_size, layer.num_kv_heads, layer.num_kv_groups, layer.head_dim
+    )
+    # Contract the head dimension in a batch over KV heads. Broadcasting a
+    # separate matmul over output rows copies the rotations once per row.
+    o_weight = torch.einsum("hkgi,kij->hkgj", o_weight, r_ov)
+    o_weight = o_weight.reshape(layer.hidden_size, -1)
+    o_weight = r.transpose(0, 1) @ o_weight
+
+    up_weight = ((layer.up_proj.weight.to(dtype) * w_post) / s_up_down.view(-1, 1)) @ r
+    up_weight = up_weight * s_norm_upgate
+    gate_weight = ((layer.gate_proj.weight.to(dtype) * w_post) @ r) * s_norm_upgate
+    down_weight = r.transpose(0, 1) @ (layer.down_proj.weight.to(dtype) * s_up_down.view(1, -1))
+
+    weights = (
+        q_weight.to(storage_dtype),
+        k_weight.to(storage_dtype),
+        v_weight.to(storage_dtype),
+        o_weight.to(storage_dtype),
+        gate_weight.to(storage_dtype),
+        up_weight.to(storage_dtype),
+        down_weight.to(storage_dtype),
+    )
+    if fake_quant:
+        weights = tuple(
+            fake_quantize_weight(weight, bits=bits, group_size=group_size, sym=sym)
+            for weight in weights
+        )
+    return weights
+
+
+def _layer_bias_tensors(
+    layer: OstLayer,
+    r_res: torch.Tensor,
+) -> Dict[str, Optional[torch.Tensor]]:
+    """Return the transformed projection biases for one layer."""
+
+    dtype = _work_dtype(layer.q_proj.weight.dtype)
+    r = r_res.to(dtype)
+    s_qk = _expand_rotary_pair_scales(layer, layer.s_qk.to(dtype))
+    s_ov = layer.s_ov.to(dtype)
+    s_up_down = layer.s_up_down.to(dtype)
+    r_ov = layer.r_ov.to(dtype)
+    s_qk_expanded = _expand_kv_vector(
+        s_qk, layer.num_kv_heads, layer.num_kv_groups, layer.head_dim
+    )
+
+    q_bias = _scale_rows(layer.q_proj.bias, 1.0 / s_qk_expanded, dtype)
+    k_bias = _scale_rows(layer.k_proj.bias, s_qk, dtype)
+    v_bias = _scale_rows(layer.v_proj.bias, 1.0 / s_ov, dtype)
+    if v_bias is not None:
+        v_bias = torch.matmul(
+            v_bias.to(dtype).reshape(layer.num_kv_heads, 1, layer.head_dim), r_ov
+        ).reshape(-1)
+    o_bias = (
+        None
+        if layer.o_proj.bias is None
+        else r.transpose(0, 1) @ layer.o_proj.bias.to(dtype)
+    )
+    up_bias = _scale_rows(layer.up_proj.bias, 1.0 / s_up_down, dtype)
+    gate_bias = (
+        None if layer.gate_proj.bias is None else layer.gate_proj.bias.to(dtype)
+    )
+    down_bias = (
+        None
+        if layer.down_proj.bias is None
+        else r.transpose(0, 1) @ layer.down_proj.bias.to(dtype)
+    )
+    return {
+        "q_bias": _to_bias_dtype(q_bias, layer.q_proj.bias),
+        "k_bias": _to_bias_dtype(k_bias, layer.k_proj.bias),
+        "v_bias": _to_bias_dtype(v_bias, layer.v_proj.bias),
+        "o_bias": _to_bias_dtype(o_bias, layer.o_proj.bias),
+        "up_bias": _to_bias_dtype(up_bias, layer.up_proj.bias),
+        "gate_bias": _to_bias_dtype(gate_bias, layer.gate_proj.bias),
+        "down_bias": _to_bias_dtype(down_bias, layer.down_proj.bias),
+    }
+
+
+def layer_effective_weights(
+    layer: OstLayer,
+    r_res: torch.Tensor,
+    *,
+    fake_quant: bool,
+    bits: int,
+    group_size: int,
+    sym: bool,
+) -> Dict[str, Optional[torch.Tensor]]:
+    """Return the fused projections and their biases for one layer."""
+
+    weights = _layer_weight_tensors(
+        layer,
+        r_res,
+        layer.s_norm_qkv,
+        layer.s_norm_upgate,
+        layer.s_qk,
+        layer.s_ov,
+        layer.s_up_down,
+        layer.r_ov,
+        fake_quant=fake_quant,
+        bits=bits,
+        group_size=group_size,
+        sym=sym,
+    )
+    return {
+        "q": weights[0],
+        "k": weights[1],
+        "v": weights[2],
+        "o": weights[3],
+        "gate": weights[4],
+        "up": weights[5],
+        "down": weights[6],
+        **_layer_bias_tensors(layer, r_res),
+    }
+
+
+def _scale_rows(
+    bias: Optional[torch.Tensor], scale: torch.Tensor, work_dtype: torch.dtype
+) -> Optional[torch.Tensor]:
+    if bias is None:
+        return None
+    return bias.to(work_dtype) * scale.to(work_dtype)
+
+
+def _to_bias_dtype(
+    value: Optional[torch.Tensor], bias: Optional[torch.Tensor]
+) -> Optional[torch.Tensor]:
+    if value is None or bias is None:
+        return None
+    return value.to(bias.dtype)
+
+
+def _work_dtype(dtype: torch.dtype) -> torch.dtype:
+    """Accumulate the fused transforms above the storage dtype.
+
+    The source weights are BF16/FP16, but a chain of three matrix products at
+    that precision compounds rounding and moves the fused logits away from the
+    unquantized teacher. The existing rotation stage computes in double for the
+    same reason; FP32 is the portable equivalent here (and the transform
+    parameters are already FP32).
+    """
+
+    return torch.float64 if dtype == torch.float64 else torch.float32
+
+
+def effective_parameters(
+    state: OstState,
+    *,
+    fake_quant: bool,
+    include_head: bool,
+) -> Dict[str, torch.Tensor]:
+    """Build the parameter overrides for ``torch.func.functional_call``."""
+
+    storage_dtype = state.dtype
+    dtype = _work_dtype(storage_dtype)
+    r = state.r_res.to(dtype)
+    params: Dict[str, torch.Tensor] = {}
+    embedding = state.model.get_submodule(state.embedding_name).weight
+    params[state.embedding_weight_name] = (embedding.to(dtype) @ r).to(storage_dtype)
+
+    # Recompute the FP32 transform chain during backward instead of retaining
+    # every intermediate. The chain is cheap relative to the model forward, and
+    # without checkpointing a 1B model holds tens of GiB of effective weights.
+    use_checkpoint = torch.is_grad_enabled() and state.r_res.requires_grad
+    for layer in state.layers:
+        if use_checkpoint:
+            weight_tensors = checkpoint(
+                _layer_weight_tensors,
+                layer,
+                state.r_res,
+                layer.s_norm_qkv,
+                layer.s_norm_upgate,
+                layer.s_qk,
+                layer.s_ov,
+                layer.s_up_down,
+                layer.r_ov,
+                fake_quant=fake_quant,
+                bits=state.bits,
+                group_size=state.group_size,
+                sym=state.sym,
+                use_reentrant=False,
+            )
+        else:
+            weight_tensors = _layer_weight_tensors(
+                layer,
+                state.r_res,
+                layer.s_norm_qkv,
+                layer.s_norm_upgate,
+                layer.s_qk,
+                layer.s_ov,
+                layer.s_up_down,
+                layer.r_ov,
+                fake_quant=fake_quant,
+                bits=state.bits,
+                group_size=state.group_size,
+                sym=state.sym,
+            )
+        params[layer.q_weight_name] = weight_tensors[0]
+        params[layer.k_weight_name] = weight_tensors[1]
+        params[layer.v_weight_name] = weight_tensors[2]
+        params[layer.o_weight_name] = weight_tensors[3]
+        params[layer.gate_weight_name] = weight_tensors[4]
+        params[layer.up_weight_name] = weight_tensors[5]
+        params[layer.down_weight_name] = weight_tensors[6]
+        biases = _layer_bias_tensors(layer, state.r_res)
+        for module_name, key in (
+            ("self_attn.q_proj", "q_bias"),
+            ("self_attn.k_proj", "k_bias"),
+            ("self_attn.v_proj", "v_bias"),
+            ("self_attn.o_proj", "o_bias"),
+            ("mlp.up_proj", "up_bias"),
+            ("mlp.gate_proj", "gate_bias"),
+            ("mlp.down_proj", "down_bias"),
+        ):
+            bias = biases[key]
+            if bias is not None:
+                params[f"{layer.path}.{module_name}.bias"] = bias
+
+        params[f"{layer.path}.input_layernorm.weight"] = (
+            1.0 / layer.s_norm_qkv.to(dtype)
+        ).to(storage_dtype)
+        params[f"{layer.path}.post_attention_layernorm.weight"] = (
+            1.0 / layer.s_norm_upgate.to(dtype)
+        ).to(storage_dtype)
+
+    params[state.final_norm_weight_name] = torch.ones(
+        state.hidden_size, dtype=storage_dtype, device=state.device
+    )
+    head = state.model.get_submodule(state.head_name).weight
+    head_weight = ((head.to(dtype) * state.w_final.to(dtype)) @ r).to(storage_dtype)
+    if fake_quant and include_head:
+        head_weight = fake_quantize_weight(
+            head_weight, bits=state.bits, group_size=state.group_size, sym=state.sym
+        )
+    params[state.head_weight_name] = head_weight
+    return params
+
+
+def fuse_state(state: OstState, model: nn.Module) -> callable:
+    """Fuse the transforms into ``model`` and return a rollback callable."""
+
+    backups: List[Tuple[torch.nn.Parameter, torch.Tensor]] = []
+    tied = bool(getattr(model.config, "tie_word_embeddings", False))
+    embedding = model.get_submodule(state.embedding_name)
+    head = model.get_submodule(state.head_name)
+    original_head_weight = head.weight
+    tied_parameter = tied and original_head_weight is embedding.weight
+
+    def backup(parameter: torch.nn.Parameter) -> None:
+        if not any(existing is parameter for existing, _ in backups):
+            backups.append((parameter, parameter.detach().clone()))
+
+    for layer in state.layers:
+        for module in (
+            layer.q_proj,
+            layer.k_proj,
+            layer.v_proj,
+            layer.o_proj,
+            layer.gate_proj,
+            layer.up_proj,
+            layer.down_proj,
+        ):
+            backup(module.weight)
+            if module.bias is not None:
+                backup(module.bias)
+        backup(layer.input_layernorm.weight)
+        backup(layer.post_attention_layernorm.weight)
+    backup(embedding.weight)
+    backup(head.weight)
+    final_norm = model.get_submodule(state.final_norm_name)
+    backup(final_norm.weight)
+
+    def rollback() -> None:
+        with torch.no_grad():
+            for parameter, value in backups:
+                parameter.copy_(value)
+            if tied_parameter:
+                head.weight = original_head_weight
+                model.config.tie_word_embeddings = True
+
+    if tied_parameter:
+        # Folding the final norm into the head requires an independent head
+        # weight; a tied head would otherwise corrupt the embedding.
+        head.weight = torch.nn.Parameter(
+            original_head_weight.detach().clone(), requires_grad=original_head_weight.requires_grad,
+        )
+        model.config.tie_word_embeddings = False
+
+    storage_dtype = state.dtype
+    dtype = _work_dtype(storage_dtype)
+    r = state.r_res.to(dtype)
+    try:
+        with torch.no_grad():
+            embedding.weight.copy_(
+                (embedding.weight.to(dtype) @ r).to(storage_dtype)
+            )
+            for layer in state.layers:
+                weights = layer_effective_weights(
+                    layer,
+                    state.r_res,
+                    fake_quant=False,
+                    bits=state.bits,
+                    group_size=state.group_size,
+                    sym=state.sym,
+                )
+                layer.q_proj.weight.copy_(weights["q"])
+                layer.k_proj.weight.copy_(weights["k"])
+                layer.v_proj.weight.copy_(weights["v"])
+                layer.o_proj.weight.copy_(weights["o"])
+                layer.gate_proj.weight.copy_(weights["gate"])
+                layer.up_proj.weight.copy_(weights["up"])
+                layer.down_proj.weight.copy_(weights["down"])
+                for projection, key in (
+                    ("q_proj", "q_bias"),
+                    ("k_proj", "k_bias"),
+                    ("v_proj", "v_bias"),
+                    ("o_proj", "o_bias"),
+                    ("up_proj", "up_bias"),
+                    ("gate_proj", "gate_bias"),
+                    ("down_proj", "down_bias"),
+                ):
+                    module = getattr(layer, projection)
+                    bias = weights[key]
+                    if module.bias is not None and bias is not None:
+                        module.bias.copy_(bias)
+                layer.input_layernorm.weight.copy_(
+                    (1.0 / layer.s_norm_qkv.to(dtype)).to(storage_dtype)
+                )
+                layer.post_attention_layernorm.weight.copy_(
+                    (1.0 / layer.s_norm_upgate.to(dtype)).to(storage_dtype)
+                )
+
+            head_weight = head.weight
+            head_weight.copy_(
+                ((head_weight.to(dtype) * state.w_final.to(dtype)) @ r).to(storage_dtype)
+            )
+            final_norm.weight.fill_(1.0)
+    except BaseException:
+        rollback()
+        raise
+    return rollback
+
+
+__all__ = [
+    "OstLayer",
+    "OstState",
+    "build_ost_state",
+    "effective_parameters",
+    "fuse_state",
+    "layer_effective_weights",
+]

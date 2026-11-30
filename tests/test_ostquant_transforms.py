@@ -1,0 +1,515 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""Numerical checks for the OSTQuant effective weights, fusion and fake grid."""
+
+
+import weakref
+
+import pytest
+import torch
+from torch.utils._python_dispatch import TorchDispatchMode
+
+from gptqmodel.quantization.config import GPTQConfig, OstQuantConfig
+from gptqmodel.quantization.ost import apply as ost_apply
+from gptqmodel.quantization.ost import state as ost_state
+from gptqmodel.quantization.ost.fake_quant import fake_quantize_weight
+from gptqmodel.quantization.ost.state import (
+    build_ost_state,
+    effective_parameters,
+    fuse_state,
+    layer_effective_weights,
+)
+from gptqmodel.quantization.quantizer import FitLimits, Quantizer
+
+
+class _Owner:
+    """The subset of ``BaseQModel`` the state builder reads."""
+
+    lm_head = "lm_head"
+    pre_lm_head_norm_module = "model.norm"
+
+    def __init__(self, model):
+        self.model = model
+
+    def extract_layers_node(self):
+        return ["model.layers"]
+
+    def get_input_embeddings_name(self):
+        return "model.embed_tokens"
+
+    def get_output_embeddings_name(self):
+        return "lm_head"
+
+    def _pre_quantize_device(self):
+        return torch.device("cpu")
+
+
+def _llama_model():
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    config = LlamaConfig(
+        hidden_size=32,
+        intermediate_size=64,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        num_hidden_layers=2,
+        vocab_size=64,
+        tie_word_embeddings=False,
+        attention_bias=True,
+        mlp_bias=True,
+    )
+    torch.manual_seed(0)
+    model = LlamaForCausalLM(config).float().eval()
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if name.endswith("norm.weight") or "layernorm.weight" in name:
+                parameter.normal_(0.5, 0.5)
+    return model
+
+
+def _qwen2_model():
+    from transformers import Qwen2Config, Qwen2ForCausalLM
+
+    config = Qwen2Config(
+        hidden_size=32,
+        intermediate_size=64,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        num_hidden_layers=2,
+        vocab_size=64,
+        tie_word_embeddings=True,
+    )
+    torch.manual_seed(1)
+    model = Qwen2ForCausalLM(config).float().eval()
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if name.endswith("norm.weight") or "layernorm.weight" in name:
+                parameter.normal_(0.5, 0.5)
+    return model
+
+
+def _state(model, *, seed=1, lm_head=False):
+    return build_ost_state(
+        _Owner(model),
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+        seed=seed,
+        womi=True,
+        bits=4,
+        group_size=16,
+        sym=True,
+        lm_head=lm_head,
+    )
+
+
+@pytest.mark.parametrize("factory", [_llama_model, _qwen2_model])
+def test_effective_weights_reproduce_the_original_forward(factory):
+    model = factory()
+    if model.config.tie_word_embeddings:
+        # The stage separates the tied pair before building the student graph.
+        model.lm_head.weight = torch.nn.Parameter(model.lm_head.weight.detach().clone())
+        model.config.tie_word_embeddings = False
+    state = _state(model)
+    tokens = torch.tensor([[1, 2, 3, 4, 5, 6]])
+    mask = torch.ones_like(tokens)
+    with torch.no_grad():
+        expected = model(input_ids=tokens, attention_mask=mask).logits
+        parameters = effective_parameters(state, fake_quant=False, include_head=True)
+        actual = torch.func.functional_call(
+            model,
+            parameters,
+            args=(),
+            kwargs={"input_ids": tokens, "attention_mask": mask},
+        ).logits
+    relative = (actual - expected).norm().item() / expected.norm().item()
+    assert relative < 1e-5
+
+
+@pytest.mark.parametrize("factory", [_llama_model, _qwen2_model])
+@pytest.mark.parametrize("learned_qk", [False, True], ids=["initial_qk", "learned_qk"])
+def test_fusion_is_neutral_and_rollback_restores_the_model(factory, learned_qk):
+    model = factory()
+    state = _state(model)
+    if learned_qk:
+        with torch.no_grad():
+            for layer in state.layers:
+                layer.q_proj.weight.mul_(20)
+                layer.k_proj.weight.mul_(20)
+                layer.s_qk.copy_(torch.linspace(0.5, 2.0, layer.s_qk.numel()))
+    tokens = torch.tensor([[1, 2, 3, 4]])
+    mask = torch.ones_like(tokens)
+    tied = model.config.tie_word_embeddings
+    with torch.no_grad():
+        expected = model(input_ids=tokens, attention_mask=mask).logits.clone()
+
+    rollback = fuse_state(state, model)
+    with torch.no_grad():
+        fused = model(input_ids=tokens, attention_mask=mask).logits
+    relative = (fused - expected).norm().item() / expected.norm().item()
+    assert relative < 1e-5
+    assert (fused.argmax(-1) == expected.argmax(-1)).float().mean().item() == 1.0
+
+    rollback()
+    with torch.no_grad():
+        restored = model(input_ids=tokens, attention_mask=mask).logits
+    assert torch.equal(restored, expected)
+    if tied:
+        assert model.lm_head.weight is model.model.embed_tokens.weight
+        assert model.config.tie_word_embeddings is True
+
+
+def test_neutrality_check_rolls_back_large_fp16_logits(monkeypatch):
+    model = _llama_model().half()
+    owner = _Owner(model)
+    owner.quantize_config = OstQuantConfig(group_size=-1, ost_steps=0, ost_womi=False)
+    batch = {"input_ids": torch.arange(1, 17).unsqueeze(0), "use_cache": False}
+    with torch.no_grad():
+        model.lm_head.weight.mul_(50_000)
+        reference = model(**batch).logits
+    assert torch.isfinite(reference).all()
+    assert torch.isinf(reference.norm())
+    before = {name: p.detach().clone() for name, p in model.named_parameters()}
+
+    original_fuse = ost_apply.fuse_state
+
+    def perturb_fused_head(state, model):
+        rollback = original_fuse(state, model)
+        with torch.no_grad():
+            model.lm_head.weight.mul_(1.25)
+            fused = model(**batch).logits
+        assert torch.isfinite(fused).all()
+        relative = (fused.double() - reference.double()).norm() / reference.double().norm()
+        assert relative > 0.2
+        return rollback
+
+    monkeypatch.setattr(ost_apply, "fuse_state", perturb_fused_head)
+    with pytest.raises(RuntimeError, match="changed the unquantized logits"):
+        ost_apply.apply_ostquant(owner, [batch])
+    for name, parameter in model.named_parameters():
+        torch.testing.assert_close(parameter, before[name], rtol=0, atol=0)
+    with torch.no_grad():
+        torch.testing.assert_close(model(**batch).logits, reference, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("factory", [_llama_model, _qwen2_model])
+def test_fusion_rolls_back_when_a_write_raises(factory, monkeypatch):
+    model = factory()
+    state = _state(model)
+    tokens = torch.tensor([[1, 2, 3, 4]])
+    mask = torch.ones_like(tokens)
+    with torch.no_grad():
+        expected = model(input_ids=tokens, attention_mask=mask).logits.clone()
+
+    original = ost_state.layer_effective_weights
+    calls = {"count": 0}
+
+    def failing(layer, *args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise RuntimeError("injected fusion failure")
+        return original(layer, *args, **kwargs)
+
+    monkeypatch.setattr(ost_state, "layer_effective_weights", failing)
+    with pytest.raises(RuntimeError, match="injected fusion failure"):
+        fuse_state(state, model)
+    monkeypatch.undo()
+
+    with torch.no_grad():
+        restored = model(input_ids=tokens, attention_mask=mask).logits
+    assert torch.equal(restored, expected)
+    if model.config.tie_word_embeddings:
+        assert model.lm_head.weight is model.model.embed_tokens.weight
+
+
+def test_failed_ostquant_preserves_teacher_state(monkeypatch):
+    model = _qwen2_model().train()
+    model.model.layers[0].eval()
+    model.model.norm.weight.requires_grad_(False)
+    owner = _Owner(model)
+    owner.quantize_config = OstQuantConfig(group_size=-1, ost_steps=1, ost_kl_top=8)
+    tied_weight = model.model.embed_tokens.weight
+    grad_flags = {name: p.requires_grad for name, p in model.named_parameters()}
+    training_modes = {name: module.training for name, module in model.named_modules()}
+
+    def fail_after_training(state, model):
+        assert any((layer.s_norm_qkv != 1).any() for layer in state.layers)
+        raise RuntimeError("injected post-training failure")
+
+    monkeypatch.setattr(ost_apply, "fuse_state", fail_after_training)
+    batch = {"input_ids": torch.arange(1, 9).unsqueeze(0)}
+    with pytest.raises(RuntimeError, match="injected post-training failure"):
+        ost_apply.apply_ostquant(owner, [batch])
+    assert {name: p.requires_grad for name, p in model.named_parameters()} == grad_flags
+    assert {name: module.training for name, module in model.named_modules()} == training_modes
+    assert all(p.grad is None for p in model.parameters())
+    assert model.model.embed_tokens.weight is model.lm_head.weight is tied_weight
+    assert model.config.tie_word_embeddings is True
+
+
+def test_fused_norms_are_the_inverse_scalings():
+    model = _llama_model()
+    state = _state(model)
+    rollback = fuse_state(state, model)
+    try:
+        for layer, state_layer in zip(model.model.layers, state.layers):
+            assert torch.allclose(
+                layer.input_layernorm.weight,
+                1.0 / state_layer.s_norm_qkv,
+                atol=1e-6,
+            )
+            assert torch.allclose(
+                layer.post_attention_layernorm.weight,
+                1.0 / state_layer.s_norm_upgate,
+                atol=1e-6,
+            )
+        assert torch.allclose(model.model.norm.weight, torch.ones_like(model.model.norm.weight))
+    finally:
+        rollback()
+
+
+def test_effective_parameter_names_exist_in_the_model():
+    model = _llama_model()
+    state = _state(model)
+    names = set(dict(model.named_parameters(remove_duplicate=False)))
+    parameters = effective_parameters(state, fake_quant=False, include_head=True)
+    missing = sorted(set(parameters) - names)
+    assert missing == []
+
+
+def test_effective_output_rotation_keeps_one_matrix_per_kv_head():
+    model = _llama_model()
+    state = _state(model)
+    layer = state.layers[0]
+    with torch.no_grad():
+        layer.s_ov.copy_(torch.linspace(0.5, 1.5, layer.s_ov.numel()))
+    chunks = layer.o_proj.weight.split(layer.head_dim, dim=1)
+    rotated = []
+    for head, chunk in enumerate(chunks):
+        kv = head // layer.num_kv_groups
+        scale = layer.s_ov.view(layer.num_kv_heads, -1)[kv]
+        rotated.append((chunk * scale) @ layer.r_ov[kv])
+    expected = state.r_res.T @ torch.cat(rotated, dim=1)
+
+    # During training a per-output-row expansion of R_ov can exceed the
+    # projection itself by a factor of head_dim, even with checkpointing.
+    saved_sizes = []
+
+    def record(tensor):
+        saved_sizes.append(tensor.numel())
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        actual = layer_effective_weights(
+            layer, state.r_res, fake_quant=False, bits=4, group_size=16, sym=True
+        )["o"]
+    torch.testing.assert_close(actual, expected)
+    upstream = torch.linspace(-1, 1, actual.numel()).reshape_as(actual)
+    params = (layer.r_ov, layer.s_ov, state.r_res)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual, params, upstream),
+        torch.autograd.grad(expected, params, upstream),
+    )
+    assert max(saved_sizes) <= max(p.weight.numel() for p in (layer.o_proj, layer.up_proj, layer.down_proj))
+
+
+def test_fake_quant_matches_the_gptq_grid():
+    torch.manual_seed(0)
+    weight = torch.randn(8, 32)
+    # GPTQ fits one grid per input group; the solver slices the weight before
+    # calling `find_params`, so mirror that here instead of fitting the whole
+    # row at once.
+    qcfg = GPTQConfig(bits=4, group_size=16, sym=True, mse=0)
+    quantizer = Quantizer(qcfg)
+    quantizer.configure(perchannel=True)
+    expected_groups = []
+    for slice_ in weight.split(16, dim=1):
+        quantizer.find_params(slice_, weight=True)
+        expected_groups.append(quantizer.quantize(slice_))
+    expected = torch.cat(expected_groups, dim=1)
+    actual = fake_quantize_weight(weight, bits=4, group_size=16, sym=True)
+    assert torch.equal(actual, expected)
+
+    qcfg = GPTQConfig(bits=4, group_size=-1, sym=True, mse=0)
+    quantizer = Quantizer(qcfg)
+    quantizer.configure(perchannel=True)
+    quantizer.find_params(weight, weight=True)
+    expected = quantizer.quantize(weight)
+    actual = fake_quantize_weight(weight, bits=4, group_size=-1, sym=True)
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("group_size", [-1, 16])
+def test_fake_quant_matches_the_gptq_grid_at_dtype_boundaries(dtype, group_size):
+    half = torch.tensor(0.5, dtype=dtype)
+    below = torch.nextafter(half, torch.zeros_like(half)).item()
+    above = torch.nextafter(half, torch.ones_like(half)).item()
+    maximum = torch.finfo(dtype).max
+    weight = torch.tensor([
+        [7.5, -7.5, below, 0.5, above, -below, -0.5, -above] + [0.0] * 8 + [1.5, -1.5, 0.0],
+        [maximum, -maximum, maximum / 2] + [0.0] * 16,
+        [0.0] * 19,
+    ], dtype=dtype)
+    qcfg = GPTQConfig(bits=4, group_size=group_size, sym=True, mse=0)
+    quantizer = Quantizer(qcfg)
+    quantizer.configure(perchannel=True)
+    width = weight.size(1) if group_size == -1 else group_size
+    expected_groups = []
+    for chunk in weight.split(width, dim=1):
+        work = chunk.float()
+        quantizer.fit_weight(work, FitLimits.for_dtype(dtype))
+        expected_groups.append(quantizer.quantize(work).to(dtype))
+    expected = torch.cat(expected_groups, dim=1)
+
+    # With a unit grid, rounding to even maps exactly 0.5 to 0 and the
+    # next representable input to 1. The positive endpoint clips at 7.
+    torch.testing.assert_close(
+        expected[0, :8], weight.new_tensor([7, -8, 0, 0, 1, 0, 0, -1]), rtol=0, atol=0,
+    )
+    assert torch.isfinite(expected).all()
+    actual = fake_quantize_weight(weight, bits=4, group_size=group_size, sym=True)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_fake_quant_uses_a_straight_through_gradient():
+    torch.manual_seed(0)
+    weight = torch.randn(8, 16, requires_grad=True)
+    quantized = fake_quantize_weight(weight, bits=4, group_size=8, sym=True)
+    assert not torch.equal(quantized.detach(), weight.detach())
+    quantized.sum().backward()
+    assert torch.equal(weight.grad, torch.ones_like(weight))
+
+
+def test_womi_transforms_are_orthogonal():
+    model = _llama_model()
+    state = _state(model)
+    for parameter in [state.r_res] + [layer.r_ov for layer in state.layers]:
+        value = parameter.float()
+        identity = torch.eye(value.shape[-1], dtype=value.dtype)
+        product = torch.matmul(value.transpose(-1, -2), value)
+        assert (product - identity).abs().max().item() < 1e-5
+
+
+def test_womi_does_not_retain_widened_source_projections():
+    generator = torch.Generator().manual_seed(12)
+    rows = [torch.randn(16, 8, generator=generator).bfloat16() for _ in range(12)]
+    device = torch.device("cpu")
+
+    def womi(inputs):
+        return ost_state._womi_matrix(
+            inputs, width=8, generator=generator.manual_seed(13), device=device, dtype=torch.float32,
+        )
+
+    expected = womi([row.float() for row in rows])
+    live = []
+    peak = 0
+
+    class TrackWidenedRows(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            nonlocal peak
+            result = func(*args, **(kwargs or {}))
+            if func == torch.ops.aten._to_copy.default and args[0].dtype == torch.bfloat16:
+                live[:] = [ref for ref in live if ref() is not None]
+                live.append(weakref.ref(result))
+                peak = max(peak, len(live))
+            return result
+
+    with TrackWidenedRows():
+        actual = womi(iter(rows))
+    torch.testing.assert_close(actual, expected)
+    assert peak <= 2
+
+
+def test_r_ov_womi_reads_the_o_proj_input_columns(monkeypatch):
+    model = _llama_model()
+    recorded = []
+    original = ost_state._womi_matrix
+
+    def spy(rows, *, width, generator, device, dtype):
+        rows = list(rows)
+        recorded.append((width, rows[0].clone()))
+        return original(rows, width=width, generator=generator, device=device, dtype=dtype)
+
+    monkeypatch.setattr(ost_state, "_womi_matrix", spy)
+    state = _state(model)
+    layer = state.layers[0]
+    head_dim = layer.head_dim
+    expected = (
+        layer.o_proj.weight.detach()
+        .reshape(
+            layer.hidden_size,
+            layer.num_kv_heads,
+            layer.num_kv_groups,
+            head_dim,
+        )[:, 0, :, :]
+        .reshape(-1, head_dim)
+        .to(torch.float32)
+    )
+    r_ov_calls = [rows for width, rows in recorded if width == head_dim]
+    assert len(r_ov_calls) == len(state.layers) * layer.num_kv_heads
+    assert torch.equal(r_ov_calls[0], expected)
+
+
+def test_layer_effective_weights_shapes_and_biases():
+    model = _llama_model()
+    state = _state(model)
+    layer = state.layers[0]
+    weights = layer_effective_weights(
+        layer,
+        state.r_res,
+        fake_quant=False,
+        bits=4,
+        group_size=16,
+        sym=True,
+    )
+    assert weights["q"].shape == layer.q_proj.weight.shape
+    assert weights["k"].shape == layer.k_proj.weight.shape
+    assert weights["v"].shape == layer.v_proj.weight.shape
+    assert weights["o"].shape == layer.o_proj.weight.shape
+    assert weights["up"].shape == layer.up_proj.weight.shape
+    assert weights["gate"].shape == layer.gate_proj.weight.shape
+    assert weights["down"].shape == layer.down_proj.weight.shape
+    assert weights["q_bias"].shape == layer.q_proj.bias.shape
+    assert weights["k_bias"].shape == layer.k_proj.bias.shape
+    assert weights["v_bias"].shape == layer.v_proj.bias.shape
+    assert weights["o_bias"].shape == layer.o_proj.bias.shape
+
+
+def test_checkpointed_effective_weights_match_direct_gradients(monkeypatch):
+    model = _llama_model()
+    state = _state(model)
+
+    def direct_loss():
+        parameters = effective_parameters(state, fake_quant=False, include_head=False)
+        return sum(value.float().sum() for value in parameters.values() if value is not None)
+
+    # Direct evaluation: replace the checkpoint helper with a plain call.
+    monkeypatch.setattr(
+        ost_state,
+        "checkpoint",
+        lambda function, *args, **kwargs: function(
+            *args, **{key: value for key, value in kwargs.items() if key != "use_reentrant"}
+        ),
+    )
+    direct_loss().backward()
+    direct = {
+        name: parameter.grad.detach().clone()
+        for name, parameter in state.parameters()
+        if parameter.grad is not None
+    }
+    for _, parameter in state.parameters():
+        parameter.grad = None
+
+    # Checkpointed evaluation recomputes the same chain during backward.
+    monkeypatch.undo()
+    direct_loss().backward()
+    checkpointed = {
+        name: parameter.grad.detach().clone()
+        for name, parameter in state.parameters()
+        if parameter.grad is not None
+    }
+
+    assert set(direct) == set(checkpointed)
+    for name, gradient in direct.items():
+        assert torch.allclose(gradient, checkpointed[name], atol=1e-6, rtol=1e-5), name

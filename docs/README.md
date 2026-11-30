@@ -24,6 +24,7 @@ pages below document specific features, compatibility boundaries, and implementa
 ### Quantization and calibration
 
 - [ADMM-Q weight quantization](admmq.md)
+- [OSTQuant weight quantization](ostquant.md)
 - [AWQ affine range and packed decode](awq-affine-range.md)
 - [Weight-grid fit limits](quantization-grid-bounds.md)
 - [AWQ calibration aggregation](awq-calibration-aggregation.md)

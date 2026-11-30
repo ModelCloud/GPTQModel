@@ -11,6 +11,7 @@ reference inventories, not a promise that every combination works on every devic
 |---------------------------|------------|---|---|---|---------------|
 | GPTQ                      | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [ADMM-Q](admmq.md)         | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [OSTQuant](ostquant.md)    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | AWQ                       | ✅          | ✅ | ✅ | ✅ | ✅             |
 | Paro                 | ✅          | x | x | x | ✅             |
 | GGUF                      | ✅          | x | x | x | x             |
@@ -41,6 +42,12 @@ ADMM-Q exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
 GPTQ. ADMM-Q accepts 3–8 bits; pure weight-only 2-bit is not supported. See
 [bit-width support](admmq.md#bit-width-support).
 See [ADMM-Q weight quantization](admmq.md).
+
+OSTQuant also exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
+`method: ostquant` and the transformation schedule recorded for provenance, so
+external runtimes consume it as GPTQ. It is a W4A16 calibration-time stage for
+Llama/Qwen2 and accepts 3–8 bits; pure weight-only 2-bit is not supported. See
+[OSTQuant weight quantization](ostquant.md).
 
 LeapQuant is not a checkpoint format: it quantizes the linear-attention
 recurrent state at inference time in supported GPT-QModel ports and leaves

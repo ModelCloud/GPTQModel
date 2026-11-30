@@ -503,6 +503,7 @@ def _unsupported_quantization_metadata(quantization_config: dict):
 _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.GPTQ,
     METHOD.ADMMQ,
+    METHOD.OSTQUANT,
     METHOD.GGUF,
     METHOD.FP8,
     METHOD.BITSANDBYTES,

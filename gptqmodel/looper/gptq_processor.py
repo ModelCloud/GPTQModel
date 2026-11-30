@@ -1175,7 +1175,9 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         # GPTQ checkpoints. ADMM-Q is its own method whose tensors still
         # use the GPTQ packing contract; keeping the method lets the
         # checkpoint restore the solver settings it recorded in `meta`.
-        if model.quantize_config.method != METHOD.ADMMQ:
+        # OSTQuant is also its own method that exports the GPTQ layout; keep
+        # it so the checkpoint records the fused transformation provenance.
+        if model.quantize_config.method not in (METHOD.ADMMQ, METHOD.OSTQUANT):
             model.quantize_config.method = METHOD.GPTQ
 
         super().finalize(model=model, **kwargs)
@@ -1221,6 +1223,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             return "foem"
         if qcfg.method == METHOD.ADMMQ:
             return "admmq"
+        if qcfg.method == METHOD.OSTQUANT:
+            return "ostquant"
         if qcfg.jointq is not None:
             return "jointq"
         return "gptq"

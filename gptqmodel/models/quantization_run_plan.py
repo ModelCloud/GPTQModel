@@ -40,6 +40,9 @@ _CALIBRATED_PRIMARY = {
     # ADMM-Q shares the GPTQ calibration processor and swaps only the
     # per-module weight solver.
     METHOD.ADMMQ: ProcessorStep.GPTQ,
+    # OSTQuant fuses its transformations before the GPTQ calibration loop and
+    # then shares the GPTQ processor unchanged.
+    METHOD.OSTQUANT: ProcessorStep.GPTQ,
     METHOD.QQQ: ProcessorStep.QQQ,
     METHOD.VPTQ: ProcessorStep.VPTQ,
     METHOD.MACAQ: ProcessorStep.MACAQ,
@@ -206,6 +209,10 @@ class QuantizationRunPlan:
             checkpoint_chain_supported,
         )
 
+        if self.method == METHOD.OSTQUANT:
+            # The GPTQ processor can resume its own state, but the preceding
+            # model-wide OST fusion is absent from layer checkpoints.
+            return False
         roles = tuple(
             CheckpointSupport(
                 _CHECKPOINT_ROLE_BY_STEP.get(step, CheckpointSupport.UNSUPPORTED.value)

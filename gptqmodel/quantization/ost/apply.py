@@ -1,0 +1,213 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Entry point that runs OSTQuant before the GPTQ calibration loop."""
+
+from __future__ import annotations
+
+import math
+from typing import Dict, Sequence
+
+import torch
+
+from ...utils.logger import setup_logger
+from ..config import METHOD
+from .state import build_ost_state, fuse_state
+from .train import train_ost_transforms
+
+
+log = setup_logger()
+
+
+def _model_device(model: torch.nn.Module) -> torch.device:
+    devices = {parameter.device for parameter in model.parameters()}
+    if not devices:
+        raise ValueError("OSTQuant: the model has no parameters.")
+    if len(devices) != 1:
+        rendered = ", ".join(sorted(str(device) for device in devices))
+        raise ValueError(
+            "OSTQuant requires a model on one device; found parameters on "
+            f"{rendered}. Load the model without a multi-device `device_map`."
+        )
+    return next(iter(devices))
+
+
+def ostquant_ready(owner) -> None:
+    """Validate everything that must fail before the model is mutated."""
+
+    config = getattr(owner, "quantize_config", None)
+    if config is None or getattr(config, "method", None) != METHOD.OSTQUANT:
+        return
+    if config.dynamic:
+        raise ValueError("OSTQuant: `dynamic` overrides cannot be used for transform training.")
+    if getattr(owner, "turtle_model", None) is not None:
+        raise ValueError(
+            "OSTQuant requires materialized model weights; this model is still a "
+            "lazy checkpoint shell. Load it with `QuantizeConfig(offload_to_disk=False)` "
+            "before calling quantize()."
+        )
+    model = getattr(owner, "model", None)
+    if not isinstance(model, torch.nn.Module):
+        raise TypeError("OSTQuant: the owner does not expose a torch model.")
+    if any(parameter.is_meta for parameter in model.parameters()):
+        raise ValueError(
+            "OSTQuant requires materialized model weights; the model still "
+            "contains meta parameters."
+        )
+    _model_device(model)
+    if getattr(config, "p2p", None) is not None:
+        raise ValueError("OSTQuant does not support `p2p` multi-device placement.")
+
+
+def _extract_logits(outputs) -> torch.Tensor:
+    logits = getattr(outputs, "logits", None)
+    if logits is None and isinstance(outputs, (tuple, list)):
+        logits = outputs[0]
+    if not isinstance(logits, torch.Tensor):
+        raise TypeError("OSTQuant: the model forward did not return logits.")
+    return logits
+
+
+def _relative_error(actual: torch.Tensor, expected: torch.Tensor) -> float:
+    dtype = torch.promote_types(expected.dtype, torch.float32)
+    squared_error = expected.new_zeros((), dtype=dtype)
+    squared_reference = expected.new_zeros((), dtype=dtype)
+    # Widen in chunks so a large vocabulary does not require full FP32 logits.
+    elements_per_chunk = 1 << 20
+    for actual_chunk, reference_chunk in zip(
+        actual.flatten().split(elements_per_chunk),
+        expected.flatten().split(elements_per_chunk),
+        strict=True,
+    ):
+        reference_chunk = reference_chunk.to(dtype)
+        difference = actual_chunk - reference_chunk
+        squared_error.add_(torch.dot(difference, difference))
+        squared_reference.add_(torch.dot(reference_chunk, reference_chunk))
+    error, reference = torch.stack((squared_error, squared_reference)).sqrt().tolist()
+    return error / max(reference, 1e-12) if math.isfinite(reference) else math.inf
+
+
+def _verification_batch(batches: Sequence[Dict[str, torch.Tensor]], device: torch.device):
+    for batch in batches:
+        moved = {
+            key: value.to(device) if isinstance(value, torch.Tensor) else value
+            for key, value in batch.items()
+        }
+        moved.setdefault("use_cache", False)
+        if moved.get("input_ids") is not None:
+            return moved
+    raise ValueError("OSTQuant: no calibration batch with `input_ids` is available.")
+
+
+@torch.inference_mode(False)
+def apply_ostquant(
+    owner,
+    batches: Sequence[Dict[str, torch.Tensor]],
+    *,
+    log_=None,
+) -> Dict[str, float]:
+    """Run the transformation optimization, fuse it, and verify neutrality."""
+
+    config = owner.quantize_config
+    logger = log_ or log
+    model = owner.model
+    target = owner._pre_quantize_device()
+    current = _model_device(model)
+    original_device = current
+    training_modes = [(module, module.training) for module in model.modules()]
+    if target.type == "cpu" and current.type != "cpu":
+        # `_pre_quantize_device` falls back to CPU when the config does not
+        # name a device. Keep an already-placed accelerator model there instead
+        # of copying it back to the host.
+        target = current
+    try:
+        if current != target:
+            logger.info("OSTQuant: moving the materialized model from %s to %s.", current, target)
+            model.to(target)
+            current = target
+        model.eval()
+        dtype = next(model.parameters()).dtype
+
+        state = build_ost_state(
+            owner,
+            device=current,
+            dtype=dtype,
+            seed=config.ost_seed,
+            womi=config.ost_womi,
+            bits=config.bits,
+            group_size=config.group_size,
+            sym=config.sym,
+            lm_head=bool(config.lm_head),
+        )
+
+        # The student replaces the embedding and head weights independently, so
+        # a tied pair must be separated before `functional_call` sees it. The
+        # fused checkpoint keeps them separate, matching the rotation stage.
+        embedding = model.get_submodule(state.embedding_name)
+        head = model.get_submodule(state.head_name)
+        tied = bool(getattr(model.config, "tie_word_embeddings", False)) and (
+            head.weight is embedding.weight
+        )
+        original_head_weight = head.weight
+        if tied:
+            head.weight = torch.nn.Parameter(
+                original_head_weight.detach().clone(), requires_grad=original_head_weight.requires_grad,
+            )
+            model.config.tie_word_embeddings = False
+
+        rollback = None
+        try:
+            stats = train_ost_transforms(
+                state,
+                model,
+                batches,
+                steps=config.ost_steps,
+                learning_rate=config.ost_learning_rate,
+                scaling_learning_rate=config.ost_scaling_learning_rate,
+                top_k=config.ost_kl_top,
+                seed=config.ost_seed,
+                device=current,
+            )
+
+            verification = _verification_batch(batches, current)
+            with torch.no_grad():
+                pre_fusion_logits = _extract_logits(model(**verification))
+
+            rollback = fuse_state(state, model)
+            with torch.no_grad():
+                fused_logits = _extract_logits(model(**verification))
+            if not bool(torch.isfinite(fused_logits).all()):
+                raise RuntimeError("OSTQuant: the fused model produced non-finite logits.")
+            relative = _relative_error(fused_logits, pre_fusion_logits)
+            if not math.isfinite(relative) or relative > float(config.ost_neutrality_tol):
+                raise RuntimeError(
+                    "OSTQuant: the fused transformations changed the unquantized "
+                    f"logits (relative error {relative:.3e}, tolerance "
+                    f"{config.ost_neutrality_tol:.3e}). No weights were changed."
+                )
+        except BaseException:
+            if rollback is not None:
+                rollback()
+            if tied:
+                head.weight = original_head_weight
+                model.config.tie_word_embeddings = True
+            raise
+
+        stats["neutrality_relative_error"] = relative
+        logger.info(
+            "OSTQuant: fused %d layers (neutrality error %.3e, final loss %.6f).",
+            len(state.layers),
+            relative,
+            stats.get("final_loss", 0.0),
+        )
+        return stats
+    finally:
+        for module, was_training in training_modes:
+            module.training = was_training
+        if current != original_device:
+            # The quantize loop expects to stage one layer at a time from the
+            # model's original placement; leaving the whole fused model on the
+            # accelerator would double its residency during the GPTQ pass.
+            model.to(original_device)
+
+
+__all__ = ["apply_ostquant", "ostquant_ready"]
