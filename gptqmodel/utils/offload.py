@@ -1503,7 +1503,6 @@ def _offload_disk_locked(
     if m_device.type == "cuda":
         torch.cuda.set_device(m_device)
 
-    # print(f"device_map base_modules: {device_map}")
 
     # Skip only a module whose recursive state is empty. The old check used
     # recurse=False, so a container that owns no direct tensors (a multimodal

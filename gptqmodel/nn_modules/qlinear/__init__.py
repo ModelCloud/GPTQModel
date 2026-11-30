@@ -2528,8 +2528,8 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
     def _incoming_qzeros_is_live(self, state_dict, prefix: str) -> bool:
         """Whether the incoming words are the module's own live buffer.
 
-        A sharded ``load_state_dict`` (Accelerate's old ``device_map=None``
-        path) loads a sharded checkpoint by handing the module a dict in which every key missing from the current
+        A sharded ``load_state_dict`` (Accelerate's former in-place
+        load path) loads a sharded checkpoint by handing the module a dict in which every key missing from the current
         shard has been refilled from the module's own state. Those entries are
         the live tensors (or a view sharing their storage), not checkpoint
         words, so converting them again would shift every zero point once per
