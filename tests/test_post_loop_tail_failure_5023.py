@@ -16,6 +16,7 @@ an interrupt delivered at that point does; later calls (the recovery) run the
 real helper.
 """
 
+import importlib
 from pathlib import Path
 
 import pytest
@@ -111,19 +112,17 @@ def _fail_first_call(monkeypatch, target, attribute, exception):
 
 
 @pytest.mark.parametrize(
-    "attribute",
+    ("owner", "attribute"),
     [
-        "restore_disk_offloaded_modules",
-        "replace_inference_parameters",
-        "materialize_remaining_meta_modules",
+        ("inflight_layer", "restore_disk_offloaded_modules"),
+        ("weight_only_looper", "replace_inference_parameters"),
+        ("inflight_layer", "materialize_remaining_meta_modules"),
     ],
 )
-def test_weight_only_tail_failure_leaves_a_runnable_model(tmp_path, monkeypatch, attribute):
-    import gptqmodel.looper.weight_only_looper as weight_only_looper
+def test_weight_only_tail_failure_leaves_a_runnable_model(tmp_path, monkeypatch, owner, attribute):
+    target = importlib.import_module(f"gptqmodel.looper.{owner}")
 
-    state = _fail_first_call(
-        monkeypatch, weight_only_looper, attribute, KeyboardInterrupt
-    )
+    state = _fail_first_call(monkeypatch, target, attribute, KeyboardInterrupt)
 
     qmodel = _load_qmodel(_build_source(tmp_path), weight_only=True)
     with pytest.raises(KeyboardInterrupt):
@@ -142,9 +141,9 @@ def test_weight_only_tail_failure_leaves_a_runnable_model(tmp_path, monkeypatch,
     ],
 )
 def test_gptq_tail_failure_leaves_a_runnable_model(tmp_path, monkeypatch, attribute, exception):
-    import gptqmodel.looper.module_looper as module_looper
+    import gptqmodel.looper.inflight_layer as inflight_layer
 
-    state = _fail_first_call(monkeypatch, module_looper, attribute, exception)
+    state = _fail_first_call(monkeypatch, inflight_layer, attribute, exception)
 
     qmodel = _load_qmodel(_build_source(tmp_path))
     with pytest.raises(exception):

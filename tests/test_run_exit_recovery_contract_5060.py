@@ -31,8 +31,10 @@ values into it must not publish ``torch.empty`` weights.
 from __future__ import annotations
 
 import importlib
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import List
 
 import pytest
@@ -40,7 +42,9 @@ import torch
 from safetensors.torch import load_file
 
 from gptqmodel import GPTQModel
+from gptqmodel.looper import execution_state, inflight_layer
 from gptqmodel.looper.module_looper import ModuleLooper, StopMainLoop
+from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.weight_only_looper import WeightOnlyLooper
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization import CalibrationConfig, GPTQConfig, RTNConfig
@@ -660,3 +664,48 @@ def test_pack_fault_leaves_no_half_built_kernel(
     _assert_grad_forward(model)
 
 
+
+
+
+@pytest.mark.parametrize(
+    ("looper_cls", "fence_waits", "fence_run", "kept_run", "prefix"),
+    [
+        (ModuleLooper, ["device thread pool", "finalizer watcher threads", "stream device pool"],
+         "quantization run", "run", ""),
+        (WeightOnlyLooper, ["device thread pool", "stream device pool"],
+         "weight-only run", "weight-only run", "weight_only_"),
+    ],
+)
+def test_shared_exit_steps_keep_each_loopers_wording(
+    looper_cls, fence_waits, fence_run, kept_run, prefix, monkeypatch
+):
+    """The shared exit steps still emit each looper's own log and telemetry text."""
+
+    def wedged():
+        raise RuntimeError("wedged")
+
+    logs, events = [], []
+    monkeypatch.setattr(inflight_layer, "DEVICE_THREAD_POOL", SimpleNamespace(wait=wedged))
+    monkeypatch.setattr("gptqmodel.utils.stream.STREAM_DEVICE_POOL", SimpleNamespace(wait=wedged))
+    monkeypatch.setattr(inflight_layer, "has_disk_offloaded_modules", lambda model: True)
+    monkeypatch.setattr(inflight_layer.log, "warning", lambda msg, *a, **kw: logs.append(msg % a))
+    monkeypatch.setattr(inflight_layer.log, "debug", lambda msg, *a, **kw: logs.append(msg))
+    monkeypatch.setattr(execution_state, "emit_device_telemetry", lambda event, **kw: events.append(event))
+
+    looper = object.__new__(looper_cls)
+    looper.gptq_model = SimpleNamespace(model=torch.nn.Linear(1, 1))
+    looper.wait_dangling_threads = wedged
+    looper._make_run_exit_recovery()._fence()
+    looper._release_or_keep_private_offload_root()
+    looper._quant_devices, looper._quant_device_rr, looper._module_device_map = [torch.device("cpu")], 0, {}
+    looper._quant_device_lock = threading.Lock()
+    named = NamedModule(torch.nn.Linear(1, 1), name="proj", full_name="layers.0.proj", layer_index=0)
+    named.state["preferred_quant_device"] = torch.device("cpu")
+    for _ in range(2):
+        looper._assign_quant_device_for_module(named, torch.device("cpu"))
+
+    assert logs == [
+        *(f"failed to drain the {label} while failing the {fence_run}" for label in fence_waits),
+        f"Offload: keeping the per-run directory for the disk-offloaded layers of a cancelled/failed {kept_run}.",
+    ]
+    assert events == [prefix + "quant_device_" + e for e in ("preferred_hint", "assign", "cache_hit")]
