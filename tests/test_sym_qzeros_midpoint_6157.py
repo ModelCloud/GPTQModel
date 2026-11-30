@@ -490,3 +490,65 @@ def test_the_kernel_table_shape_is_not_the_packed_shape():
     assert table != packed, (
         "the AVX512 zero-point table must be distinguishable from the packed qzeros shape"
     )
+
+
+def _padded_layer(bits, columns):
+    """A symmetric layer whose last qzeros word carries unused padding lanes."""
+
+    lanes = 32 // bits
+    layer = TorchLinear(
+        bits=bits,
+        group_size=GROUP,
+        desc_act=False,
+        sym=True,
+        in_features=HIDDEN,
+        out_features=(columns - 1) * lanes + lanes // 2,
+        bias=False,
+        register_buffers=True,
+    )
+    layer.qzero_format(format=2)
+    return layer
+
+
+def _fill_with_padding(layer, word, padding_word):
+    lanes = layer.pack_dtype_bits // layer.bits
+    real = (1 << (layer.bits * (layer.out_features % lanes))) - 1
+    words = torch.full(layer.qzeros.shape, word, dtype=torch.int64)
+    words[:, -1] = (word & real) | (padding_word & ~real & 0xFFFFFFFF)
+    signed = torch.where(words >= 2**31, words - 2**32, words)
+    layer.qzeros.data.copy_(signed.to(layer.qzeros.dtype))
+
+
+@pytest.mark.parametrize("columns", [1, 2])
+@pytest.mark.parametrize("bits", [4, 8])
+def test_padding_lanes_do_not_make_a_clean_word_look_corrupt(bits, columns, monkeypatch):
+    """A v1->v2 load leaves the unused lanes of the last word at 0 (``0x00008888``).
+
+    Only the lanes below ``out_features`` decode weights, so a word whose real
+    lanes all hold the midpoint is clean and must be neither rewritten nor
+    reported.
+    """
+
+    layer = _padded_layer(bits, columns)
+    clean = qzeros_symmetric_word(bits, layer.pack_dtype_bits, stored=False)
+    _fill_with_padding(layer, clean, 0)
+    before = layer.qzeros.clone()
+    recorder = _LogRecorder()
+    monkeypatch.setattr(model_utils, "log", recorder)
+
+    model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
+
+    assert torch.equal(layer.qzeros, before)
+    assert not [m for m in recorder.warn.messages if "#6157" in m]
+
+
+@pytest.mark.parametrize("columns", [1, 2])
+@pytest.mark.parametrize("bits", [4, 8])
+def test_a_corrupt_word_with_padding_lanes_is_still_repaired(bits, columns):
+    layer = _padded_layer(bits, columns)
+    _fill_with_padding(layer, CORRUPT_WORDS[bits], 0)
+
+    model_utils._normalize_sym_qzeros_to_midpoint(_Holder(layer))
+
+    words = {int(w) & 0xFFFFFFFF for w in layer.qzeros.reshape(-1).tolist()}
+    assert words == {qzeros_symmetric_word(bits, layer.pack_dtype_bits, stored=False)}
