@@ -18,14 +18,7 @@ description: Construct regression tests for GPT-QModel bug fixes and behavior-ch
 For each bug fix or behaviour-changing refactor, add a red/green regression
 to the existing test family. Exercise the risky transition and its **next
 consumer**, not just the helper or first successful call. Select the applicable
-cases below and record the evidence in the PR. For landed fixes and the tests
-to extend, see the audits from [Nov 17](references/2026-11-17-regressions.md),
-[Nov 18](references/2026-11-18-regressions.md), [Nov 19](references/2026-11-19-regressions.md),
-[Nov 20](references/2026-11-20-regressions.md), [Nov 21](references/2026-11-21-regressions.md),
-[Nov 23](references/2026-11-23-regressions.md), [Nov 24](references/2026-11-24-regressions.md),
-[Nov 25](references/2026-11-25-regressions.md), [Nov 26](references/2026-11-26-regressions.md),
-[Nov 27](references/2026-11-27-regressions.md), [Nov 28](references/2026-11-28-regressions.md),
-[Nov 29](references/2026-11-29-regressions.md) and [Nov 30](references/2026-11-30-regressions.md).
+cases below and record the evidence in the PR.
 
 ## 1. Write the invariant before the patch
 
@@ -102,7 +95,7 @@ or populated escape-table length). Restore into a fresh target and materialize
 through the offload hook. Compare every persistent key, shape, dtype and value
 with the pre-capture module. Pair the default-layout case with a bundle whose
 one changed field contradicts the saved metadata and assert rejection before
-module replacement. See the [CPU AWQ example](references/2026-11-29-regressions.md#packed-checkpoint-resume).
+module replacement.
 
 When a packer is split or its decorators move, run each affected public
 `pack_impl` inside an outer `torch.inference_mode()`. Construct the destination
@@ -119,7 +112,7 @@ the existing buffers reject an in-place copy.
   whether the on-disk width actually differs. Inspect expected keys before
   dispatch. Force a kernel replacement with resident weights and a deferred
   placeholder, then check the final kernel's registration, decoded values and
-  first forward. See the [legacy GPTQ fixture](references/2026-11-30-regressions.md#legacy-gptq-zero-points).
+  first forward.
 - Deliberately mismatch model compute dtype and stored tensor dtype. Include
   packed floating weights, scales, biases, other buffers, and dense Parameters
   where supported; a buffer-only fixture misses Parameter casts. Use values
@@ -321,8 +314,7 @@ A planning processor that performs no forward must leave the source dense.
 Check the temporary capture representation during the statistics forward and
 the restored dense source at quantizer preprocessing, followed by final packing.
 Use a fused expert fixture with distinct gate/up rows, scales and bias to check
-the checkpoint-to-defused-source handoff. See the
-[Nov 28 fixtures](references/2026-11-28-regressions.md).
+the checkpoint-to-defused-source handoff.
 
 ### Calibration representations and repeated replay
 
@@ -352,7 +344,7 @@ the architecture's complete head-input transform. Replay distinguishable batches
 in scheduler order (for example `0, 4, 1, 5, 2, 6, 3, 7`) and repeat subset replay.
 Require each batch's native head input and one final-state entry per batch.
 Use both unequal lengths and equal-shaped distinct values. Verify a new run
-releases old state. See the [invocation fixtures and ownership proposal](references/2026-11-28-regressions.md).
+releases old state.
 
 When splitting a float mask into rows, put a `1.0` in one row and only zeros
 in another: the second row is padding in that 0/1 column. As a control, an
@@ -427,8 +419,7 @@ processor actually packs it; a close replay tensor is not evidence.
   Prove both properties in the fixture. Check the returned replay tensor and
   recompute the reported objective from the actual packed codes and stored
   scales. Include an initializer that would change if regenerated from its
-  own code, and a legal move that must improve the export. See the
-  [GSQ and AWQ fixtures](references/2026-11-27-regressions.md).
+  own code, and a legal move that must improve the export.
 - **Grid refresh order.** When a refit reads weights with deferred updates,
   split a quantization group across two processing blocks. Compare grid parameters
   and discrete codes with a one-column-at-a-time solve. When convergence and
@@ -460,9 +451,6 @@ processor actually packs it; a close replay tensor is not evidence.
   exactly. Large finite candidates of opposite signs expose a delta that
   overflows before the selection.
 
-See the [endpoint, rescaling and selection fixtures](references/2026-11-24-regressions.md)
-for concrete values, controls and existing test families.
-
 When a memory budget is meant to change only chunk size, force the same
 unequal rows into one chunk and separate chunks. Check both the export and
 the reported objective against hand-computed oracles; two budgets can agree
@@ -471,8 +459,7 @@ on the same wrong answer.
 When refactoring a dtype lock or a wide fallback, keep the input dtype fixed
 and toggle **ambient autocast**, not the module dtype. Choose a wide operand
 that overflows when narrowed but gives a finite output. Compute the reference
-outside autocast; assert the public value and dtype in both contexts. See the
-[fixtures and controls](references/2026-11-21-regressions.md).
+outside autocast; assert the public value and dtype in both contexts.
 
 For layers supporting activation gradients, pack or load under
 `torch.inference_mode()`, leave that context and run the same layer with
@@ -496,7 +483,6 @@ advertised, execute the compiled forward with `fullgraph=True` too.
   output neutrality. For SmoothQuant fold verification, pair distributed
   rounding drift with an isolated logit error that preserves argmax and passes
   global RMS. Run the acceptance and rejection controls per supported dtype.
-  See the [fold fixtures](references/2026-11-30-regressions.md#scale-folds).
 - Test contiguous, row-strided, and column-strided inputs, batched prefill and
   single-token calls. Assert fixture strides before calling the public wrapper;
   `.reshape()` can preserve the bad stride, especially at batch size one.
