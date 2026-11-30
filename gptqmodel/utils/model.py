@@ -3268,10 +3268,33 @@ def _normalize_sym_qzeros_to_midpoint(model) -> None:
         runtime_format = module._load_target_qzeros_format()
         expected = qzeros_symmetric_word(bits, module.pack_dtype_bits, stored=runtime_format == 1)
         expected &= 0xFFFFFFFF
-        distinct = torch.unique(qzeros.detach().reshape(-1).to(torch.int64) & 0xFFFFFFFF)
-        if distinct.numel() != 1:
-            continue
-        stored_word = int(distinct[0])
+        words = qzeros.detach().to(torch.int64) & 0xFFFFFFFF
+        # When ``out_features`` is not a multiple of the lanes per word, the
+        # last word of each row carries padding lanes that no kernel reads; a
+        # v1->v2 load leaves them at a different value than the real lanes
+        # (``0xFFFF7777`` stored -> ``0x00008888`` at runtime for 4 real
+        # 4-bit lanes). Compare only the real lanes of that word.
+        tail_lanes = module.out_features % (module.pack_dtype_bits // bits)
+        if tail_lanes:
+            lane_mask = (1 << (bits * tail_lanes)) - 1
+            tail = torch.unique(words[:, -1] & lane_mask)
+            if tail.numel() != 1:
+                continue
+            if words.shape[1] > 1:
+                distinct = torch.unique(words[:, :-1])
+                if distinct.numel() != 1 or int(distinct[0]) & lane_mask != int(tail[0]):
+                    continue
+                stored_word = int(distinct[0])
+            else:
+                stored_word = int(tail[0])
+                expected_lanes = expected & lane_mask
+                if stored_word == expected_lanes:
+                    continue
+        else:
+            distinct = torch.unique(words.reshape(-1))
+            if distinct.numel() != 1:
+                continue
+            stored_word = int(distinct[0])
         if stored_word == expected:
             continue
 
