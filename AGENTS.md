@@ -122,9 +122,17 @@ fix snippets where applicable. See the audit and review skill for the procedure.
   class at load time, not even temporarily or scoped. The sole exception is
   the pass-through model-global-state construction guard (#5304, #5421) around
   Transformers' construction entry points. Behavior GPT-QModel needs
-  lives on package-owned subclasses (`GPTQModelAlignDevicesHook`,
+  lives in package-owned code (`gptqmodel.weight_loader`,
   `gptqmodel.utils.triton_jit.jit`) or on its own model instances; GPT-QModel
   checkpoints load through `GPTQModel.load`.
+- **Weights load through `gptqmodel.weight_loader` only.** GPT-QModel does not
+  depend on Accelerate and never passes `device_map` to Transformers'
+  `from_pretrained` (Transformers requires Accelerate for any `device_map`).
+  Placement is an explicit `Placement` (prefer backend-neutral `accel:N` /
+  `accel`); checkpoint tensors are read through `weight_loader.safe_open` /
+  `WeightLoader`, which validate the file and map only the bytes in use. Do
+  not add `from safetensors import safe_open` or whole-file mmaps in
+  `gptqmodel/`. See [docs/weight-loader.md](docs/weight-loader.md).
   `tests/test_model_port_policy.py` and `tests/test_transformers_unpatched.py`
   enforce this.
 - **Naming:** use **GPT-QModel** in prose, UI, docs and release notes;

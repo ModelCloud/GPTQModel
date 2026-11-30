@@ -18,7 +18,6 @@ from pathlib import Path
 
 import torch
 import transformers
-from safetensors import safe_open
 from safetensors.torch import save
 
 from ..adapter.adapter import Lora
@@ -31,6 +30,7 @@ from ..utils.checkpoint_paths import (
 from ..utils.device_telemetry import emit_device_telemetry
 from ..utils.offload import attach_disk_offload_hook, set_submodule
 from ..utils.tensor import tensor_bytes
+from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 from .checkpoint_devices import checkpoint_device_topology
 from .checkpoint_modules import (
     is_packed_module,

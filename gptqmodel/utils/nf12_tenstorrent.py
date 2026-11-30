@@ -77,7 +77,7 @@ def verify_nf12(descriptor: NF12Descriptor, weight: NF12Weight) -> None:
 
 def read_nf12(path, descriptor: NF12Descriptor) -> NF12Weight:
     """Read the canonical safetensors triplet bound to this descriptor."""
-    from safetensors import safe_open
+    from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 
     prefix = descriptor.tensor_name + "."
     with safe_open(path, framework="pt", device="cpu") as tensors:

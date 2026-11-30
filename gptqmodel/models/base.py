@@ -968,7 +968,7 @@ class _QuantizedCheckpointSource:
     """
 
     def __init__(self, model_local_path: str, checkpoint_file_name: Optional[str] = None):
-        from safetensors import safe_open
+        from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 
         # The loader has already selected the basename (including legacy GPTQ
         # names) and whether it is sharded. Do not rediscover a different file.

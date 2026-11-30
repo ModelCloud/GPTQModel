@@ -17,7 +17,6 @@ from typing import Any, Dict, List, Optional, Union
 
 import pcre
 import torch
-from safetensors import safe_open
 from transformers import PreTrainedTokenizerFast, ProcessorMixin
 from transformers.dynamic_module_utils import custom_object_save
 
@@ -104,6 +103,7 @@ from ..utils.tied_weights import (
 )
 from ..utils.torch import torch_empty_cache
 from ..version import __version__
+from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 from ._const import DEFAULT_MAX_SHARD_SIZE, DEVICE, EXPERT_INDEX_PLACEHOLDER
 from .ports.native.auto import get_tokenizer_config
 

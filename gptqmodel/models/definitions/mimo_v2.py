@@ -7,7 +7,6 @@ import json
 import os
 
 import torch
-from safetensors import safe_open
 from torch import nn
 
 from gptqmodel.models.moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -16,6 +15,7 @@ from ...utils.device import get_device
 from ...utils.mimo import is_mimo_mixed_source
 from ...utils.model import nested_move_to
 from ...utils.torch import CPU
+from ...weight_loader import safe_open  # targeted mmaps, never a whole shard
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 

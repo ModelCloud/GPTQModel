@@ -77,7 +77,7 @@ def test_file_backed_module_behaves_identically_and_is_mapped(tmp_path):
 def test_mappings_released_when_module_leaves_cpu_or_dies(tmp_path):
     layer = Layer()
     path = str(tmp_path / "layer.safetensors")
-    file_back_module(layer, path)
+    file_back_module(layer, path, granularity="module")  # one window per sub-module
     assert mapped_bytes(path) > 0
     layer.to(torch.float64)  # floating tensors replaced; the int32 qweight keeps only its own window
     gc.collect()
@@ -127,3 +127,53 @@ def test_meta_tensors_are_skipped(tmp_path):
         meta = nn.Linear(4, 4)
     assert file_back_module(meta, str(tmp_path / "m.safetensors")) == 0
     assert not os.path.exists(tmp_path / "m.safetensors")
+
+
+def test_root_rebinds_ties_outside_the_module(tmp_path):
+    model = nn.Sequential(nn.Embedding(16, 8), nn.Linear(8, 16, bias=False))
+    model[1].weight = model[0].weight
+    file_back_module(model[0], str(tmp_path / "embed.safetensors"), root=model)
+    assert model[1].weight is model[0].weight  # tie kept across the module boundary
+
+
+def test_dtypes_without_safetensors_name_round_trip(tmp_path):
+    fnuz = getattr(torch, "float8_e4m3fnuz", None)
+    if fnuz is None:
+        pytest.skip("no float8_e4m3fnuz in this torch")
+    layer = nn.Module()
+    layer.register_buffer("w", torch.randn(4, 6).to(fnuz))
+    before = layer.w.clone()
+    file_back_module(layer, str(tmp_path / "f.safetensors"))
+    assert layer.w.dtype == fnuz and layer.w.shape == (4, 6)
+    assert torch.equal(layer.w.view(torch.uint8), before.view(torch.uint8))
+
+
+def test_inference_mode_caller_gets_normal_tensors(tmp_path):
+    layer = Layer()
+    with torch.inference_mode():
+        file_back_module(layer, str(tmp_path / "i.safetensors"))
+    assert not layer.q.weight.is_inference()
+    layer.q.weight.data.mul_(1.0)  # version counter usable
+
+
+def test_buffer_attributes_survive(tmp_path):
+    layer = Layer()
+    layer.qweight.tag = "packed"
+    file_back_module(layer, str(tmp_path / "a.safetensors"))
+    assert getattr(layer.qweight, "tag", None) == "packed"
+
+
+@linux_only
+def test_default_granularity_is_one_mapping_per_file(tmp_path):
+    layer = Layer()
+    path = str(tmp_path / "l.safetensors")
+    file_back_module(layer, path)
+    with open("/proc/self/maps") as handle:
+        maps = [line for line in handle if line.rstrip().endswith(os.path.realpath(path))]
+    assert len(maps) == 1
+    layer.to(torch.float64)  # the remaining int32 tensor still holds the one window
+    gc.collect()
+    assert mapped_bytes(path) == os.path.getsize(path) + (-os.path.getsize(path) % 4096)
+    del layer
+    gc.collect()
+    assert mapped_bytes(path) == 0

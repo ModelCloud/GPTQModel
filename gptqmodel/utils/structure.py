@@ -45,11 +45,11 @@ from typing import Any, Dict, Iterable, Optional, Set, Tuple
 
 import pcre
 import torch
-from safetensors import safe_open
 from torch import nn
 
 from ..models.module_plan import iter_variants, split_aliases
 from ..utils.logger import setup_logger
+from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 from .checkpoint_paths import validate_relative_checkpoint_path
 from .p2p import safe_move_to
 from .tied_weights import (

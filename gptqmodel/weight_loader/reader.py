@@ -50,7 +50,9 @@ __all__ = [
     "CheckpointIndex",
     "TensorRef",
     "mapped_bytes",
+    "SafetensorsHandle",
     "read_tensors",
+    "safe_open",
 ]
 
 # Upper bound on bytes mapped at once by one reader.
@@ -295,7 +297,13 @@ def read_tensors(
                 start = min(ref.begin for ref, _, _ in mapped)
                 stop = max(ref.end for ref, _, _ in mapped)
                 aligned = start - start % _PAGE
-                window = mmap.mmap(fd, stop - aligned, offset=aligned, access=mmap.ACCESS_COPY)
+                try:
+                    window = mmap.mmap(fd, stop - aligned, offset=aligned, access=mmap.ACCESS_COPY)
+                except OSError:
+                    # e.g. vm.max_map_count exhausted: read these as copies.
+                    copied = [(ref, target, cast) for ref, target, cast in mapped] + copied
+                    mapped = []
+            if mapped:
                 _advise(window)
                 for ref, _target, _cast in mapped:
                     view = _view(window, ref, ref.begin - aligned)
@@ -344,3 +352,106 @@ def mapped_bytes(path: str) -> int:
     except OSError:
         return -1
     return total
+
+
+# ---------------------------------------------------------------------------
+# Drop-in ``safe_open`` over targeted mappings.
+# ---------------------------------------------------------------------------
+
+# Tensors below this size are copied instead of mapped: a mapping per tiny
+# tensor buys nothing and would only spend ``vm.max_map_count``.
+SMALL_TENSOR_BYTES = 1 << 20
+
+def _read_one(ref: TensorRef, device: torch.device, *, rows: Optional[Tuple[int, int]] = None) -> torch.Tensor:
+    """One tensor (or a leading-dim row range of it) through its own targeted window."""
+
+    if rows is not None:
+        start, stop = rows
+        shape = ref.torch_shape()
+        row_bytes = ref.nbytes // shape[0] if shape and shape[0] else 0
+        ref = TensorRef(
+            ref.name, ref.path, ref.dtype,
+            (stop - start, *ref.shape[1:]), ref.begin + start * row_bytes, ref.begin + stop * row_bytes,
+        )
+    zero_copy = ref.nbytes >= SMALL_TENSOR_BYTES
+    try:
+        for _ref, tensor in read_tensors([ref], device=device, granularity="tensor", zero_copy=zero_copy):
+            return tensor
+    except OSError:
+        if not zero_copy:
+            raise
+        # e.g. vm.max_map_count exhausted: an owning copy needs no lasting map.
+        for _ref, tensor in read_tensors([ref], device=device, granularity="tensor", zero_copy=False):
+            return tensor
+    raise AssertionError("unreachable")
+
+
+class _SafetensorsSlice:
+    """``safe_open(...).get_slice(name)`` equivalent."""
+
+    def __init__(self, ref: TensorRef, device: torch.device):
+        self._ref = ref
+        self._device = device
+
+    def get_shape(self) -> List[int]:
+        return list(self._ref.shape)
+
+    def get_dtype(self) -> str:
+        return self._ref.dtype
+
+    def __getitem__(self, index) -> torch.Tensor:
+        leading = index[0] if isinstance(index, tuple) and index else index
+        rest = index[1:] if isinstance(index, tuple) else ()
+        shape = self._ref.torch_shape()
+        if shape and isinstance(leading, slice) and leading.step in (None, 1) and all(
+            isinstance(part, slice) and part == slice(None) for part in rest
+        ):
+            start, stop, _ = leading.indices(shape[0])
+            stop = max(start, stop)
+            return _read_one(self._ref, self._device, rows=(start, stop))
+        return _read_one(self._ref, self._device)[index]
+
+
+class SafetensorsHandle:
+    """``safetensors.safe_open`` replacement: validated, targeted, lifetime-bound.
+
+    Every ``get_tensor`` maps only that tensor's bytes; a CPU tensor >= 1 MiB is
+    a zero-copy view whose mapping is released when the tensor is freed, smaller
+    tensors and non-CPU reads are owning copies. Closing the handle releases
+    nothing that is still in use, because nothing whole-file is held.
+    """
+
+    def __init__(self, path, framework: str = "pt", device="cpu"):
+        if framework not in ("pt", "torch", "pytorch"):
+            raise ValueError(f"weight_loader.safe_open supports framework='pt' only, got {framework!r}.")
+        if isinstance(device, int) and not isinstance(device, bool):
+            device = torch.device("cuda", device)
+        self._device = torch.device(device)
+        self._index = CheckpointIndex([os.fspath(path)])
+        from .safety import parse_safetensors
+
+        self._metadata = parse_safetensors(os.fspath(path)).metadata
+
+    def __enter__(self) -> "SafetensorsHandle":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        return None
+
+    def keys(self) -> List[str]:
+        return list(self._index.keys())
+
+    def metadata(self) -> Optional[Dict[str, str]]:
+        return None if self._metadata is None else dict(self._metadata)
+
+    def get_tensor(self, name: str) -> torch.Tensor:
+        return _read_one(self._index[name], self._device)
+
+    def get_slice(self, name: str) -> _SafetensorsSlice:
+        return _SafetensorsSlice(self._index[name], self._device)
+
+
+def safe_open(path, framework: str = "pt", device="cpu") -> SafetensorsHandle:
+    """Drop-in for ``safetensors.safe_open`` that never maps a whole file."""
+
+    return SafetensorsHandle(path, framework=framework, device=device)

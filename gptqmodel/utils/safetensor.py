@@ -6,10 +6,12 @@
 import os
 
 import torch
-from safetensors import safe_open
 
 from ..utils.model import recurse_getattr, recurse_setattr
-from ..weight_loader import find_tied_parameters
+from ..weight_loader import (
+    find_tied_parameters,
+    safe_open,  # targeted mmaps, never a whole shard
+)
 
 
 # debug print all safetensor files in a directory and print its properties

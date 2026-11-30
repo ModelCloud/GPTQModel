@@ -1772,7 +1772,7 @@ def read_hf_weight_map(checkpoint_dir: str) -> dict:
 
     single = os.path.join(checkpoint_dir, SINGLE_SHARD_FILE)
     if os.path.isfile(single):
-        from safetensors import safe_open
+        from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 
         with safe_open(single, framework="pt") as handle:
             return dict.fromkeys(handle.keys(), SINGLE_SHARD_FILE)

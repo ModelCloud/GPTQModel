@@ -66,6 +66,11 @@ for _attr, _name, _per in (
         _SAFETENSORS_NAMES[getattr(torch, _attr)] = (_name, _per)
 
 
+# Metadata key prefix recording the real dtype of tensors stored as raw U8 words
+# because safetensors has no name for them (e.g. the FNUZ float8 variants).
+RAW_DTYPE_META = "gptqmodel.raw_dtype."
+
+
 def _host_bytes(tensor: torch.Tensor) -> torch.Tensor:
     flat = tensor.detach().to("cpu").contiguous().reshape(-1)
     return flat.view(torch.uint8) if flat.numel() else torch.empty(0, dtype=torch.uint8)
@@ -75,15 +80,27 @@ def write_safetensors(path: str, tensors: Dict[str, torch.Tensor], *, metadata: 
     """Write an exact-tiling, naturally aligned safetensors file atomically (no NumPy)."""
 
     entries = []
+    raw_dtypes: Dict[str, str] = {}
     for name, tensor in tensors.items():
         spec = _SAFETENSORS_NAMES.get(tensor.dtype)
         if spec is None:
-            raise TypeError(f"Cannot store tensor {name!r} of dtype {tensor.dtype} in safetensors.")
+            # No safetensors name: store the words as U8 and record the dtype.
+            if tensor.dtype.is_complex or tensor.element_size() < 1:
+                raise TypeError(f"Cannot store tensor {name!r} of dtype {tensor.dtype} in safetensors.")
+            raw_dtypes[RAW_DTYPE_META + name] = str(tensor.dtype).split(".", 1)[1]
+            words = tensor.detach().contiguous()
+            words = words.reshape(-1).view(torch.uint8).reshape(*tensor.shape, tensor.element_size()) if words.numel() else torch.empty(
+                (*tensor.shape, tensor.element_size()), dtype=torch.uint8
+            )
+            entries.append((tensor.element_size(), name, "U8", list(words.shape), words))
+            continue
         st_dtype, per_element = spec
         shape = list(tensor.shape)
         if per_element != 1 and shape:
             shape[-1] *= per_element
         entries.append((tensor.element_size(), name, st_dtype, shape, tensor))
+    if raw_dtypes:
+        metadata = {**(metadata or {}), **raw_dtypes}
     # Largest element size first: every offset stays a multiple of its itemsize.
     entries.sort(key=lambda entry: (-entry[0], entry[1]))
 
@@ -92,7 +109,7 @@ def write_safetensors(path: str, tensors: Dict[str, torch.Tensor], *, metadata: 
         header["__metadata__"] = dict(metadata)
     offset = 0
     for itemsize, name, st_dtype, shape, tensor in entries:
-        nbytes = tensor.numel() * itemsize
+        nbytes = tensor.numel() * tensor.element_size()
         header[name] = {"dtype": st_dtype, "shape": shape, "data_offsets": [offset, offset + nbytes]}
         offset += nbytes
     blob = json.dumps(header, separators=(",", ":")).encode("utf-8")
@@ -103,16 +120,27 @@ def write_safetensors(path: str, tensors: Dict[str, torch.Tensor], *, metadata: 
     tmp = f"{path}.tmp-{os.getpid()}"
     fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        os.ftruncate(fd, total)
         if total:
+            # Reserve the blocks before writing through a mapping: a full disk
+            # must raise OSError here, not SIGBUS on a mapped page later.
+            fallocate = getattr(os, "posix_fallocate", None)
+            if fallocate is not None:
+                try:
+                    fallocate(fd, 0, total)
+                except OSError as exc:
+                    if exc.errno not in (95, 22):  # EOPNOTSUPP / EINVAL: fs cannot preallocate
+                        raise
+                    os.ftruncate(fd, total)
+            else:
+                os.ftruncate(fd, total)
             window = mmap.mmap(fd, total, access=mmap.ACCESS_WRITE)
             try:
                 window[:8] = struct.pack("<Q", len(blob))
                 window[8 : 8 + len(blob)] = blob
                 target = torch.frombuffer(window, dtype=torch.uint8)
                 cursor = 8 + len(blob)
-                for itemsize, _name, _dtype, _shape, tensor in entries:
-                    nbytes = tensor.numel() * itemsize
+                for _itemsize, _name, _dtype, _shape, tensor in entries:
+                    nbytes = tensor.numel() * tensor.element_size()
                     if nbytes:
                         target[cursor : cursor + nbytes].copy_(_host_bytes(tensor))
                     cursor += nbytes
@@ -148,8 +176,9 @@ def file_back_module(
     path: str,
     *,
     evict: bool = False,
-    granularity="module",
+    granularity="file",
     metadata: Optional[Dict[str, str]] = None,
+    root: Optional[nn.Module] = None,
 ) -> int:
     """Write ``module``'s tensors to ``path`` and rebind them as file-backed views.
 
@@ -157,6 +186,14 @@ def file_back_module(
     tied. Meta tensors are skipped (there is nothing to store). With
     ``evict=True`` the written pages are dropped from the page cache, so the
     module costs neither RSS nor page cache until a tensor is touched.
+
+    ``root`` (usually the whole model) rebinds aliases that live *outside*
+    ``module`` too, e.g. a tied ``lm_head`` of a file-backed embedding;
+    without it such a tie would keep the old tensor alive and break.
+    ``granularity="file"`` (default) uses one mapping for the file: the file
+    is one module, and one mapping keeps ``vm.max_map_count`` usage flat.
+
+    Tensors that were views of one another become independent tensors.
     """
 
     # Unique tensors by identity, remembering every alias name.
@@ -175,6 +212,18 @@ def file_back_module(
     if not values:
         return 0
 
+    if root is not None and root is not module:
+        # Names outside ``module`` that alias one of its tensors.
+        prefix = next((name for name, sub in root.named_modules() if sub is module), None)
+        for name, param in root.named_parameters(remove_duplicate=False):
+            if id(param) in values and not (prefix is not None and (name.startswith(f"{prefix}.") or prefix == "")):
+                aliases[id(param)].append((f"\0{name}", True))
+        for name, buffer in root.named_buffers(remove_duplicate=False):
+            if buffer is not None and id(buffer) in values and not (
+                prefix is not None and (name.startswith(f"{prefix}.") or prefix == "")
+            ):
+                aliases[id(buffer)].append((f"\0{name}", False))
+
     stored = {aliases[key][0][0]: value for key, value in values.items()}
     write_safetensors(path, stored, metadata=metadata)
     written = os.path.getsize(path)
@@ -182,26 +231,56 @@ def file_back_module(
         _evict(path)
 
     index = CheckpointIndex([path])
-    views = {ref.name: view for ref, view in read_tensors(list(index.refs.values()), granularity=granularity)}
-    for key, names in aliases.items():
-        original = values[key]
-        view = views[names[0][0]]
-        if names[0][1]:
-            replacement = type(original)(view, requires_grad=original.requires_grad) if isinstance(
-                original, nn.Parameter
-            ) else nn.Parameter(view, requires_grad=original.requires_grad)
-            for attr, attr_value in getattr(original, "__dict__", {}).items():
-                setattr(replacement, attr, attr_value)
-        else:
-            replacement = view
-        for name, is_param in names:
-            owner, leaf = _owner(module, name)
-            if is_param:
-                owner._parameters[leaf] = replacement
+    raw = {
+        key[len(RAW_DTYPE_META):]: getattr(torch, value)
+        for key, value in (index_metadata(path) or {}).items()
+        if key.startswith(RAW_DTYPE_META)
+    }
+    group = (lambda _ref: "") if granularity == "file" else granularity
+    # Views must be ordinary tensors even when the caller is inside
+    # ``torch.inference_mode`` (finalizer threads), or later autograd /
+    # version-counter users break (#4572).
+    with torch.inference_mode(False):
+        views = {ref.name: view for ref, view in read_tensors(list(index.refs.values()), granularity=group)}
+        for name, dtype in raw.items():
+            words = views[name]
+            views[name] = words.reshape(-1).view(dtype).reshape(words.shape[:-1])
+        for key, names in aliases.items():
+            original = values[key]
+            view = views[names[0][0]]
+            if names[0][1]:
+                try:
+                    replacement = (
+                        type(original)(view, requires_grad=original.requires_grad)
+                        if isinstance(original, nn.Parameter)
+                        else nn.Parameter(view, requires_grad=original.requires_grad)
+                    )
+                except TypeError:
+                    replacement = nn.Parameter(view, requires_grad=original.requires_grad)
             else:
-                owner._buffers[leaf] = replacement
+                replacement = view
+            for attr, attr_value in getattr(original, "__dict__", {}).items():
+                try:
+                    setattr(replacement, attr, attr_value)
+                except (AttributeError, TypeError):
+                    pass
+            for name, is_param in names:
+                if name.startswith("\0"):
+                    owner, leaf = _owner(root, name[1:])
+                else:
+                    owner, leaf = _owner(module, name)
+                if is_param:
+                    owner._parameters[leaf] = replacement
+                else:
+                    owner._buffers[leaf] = replacement
     setattr(module, FILE_BACKED_ATTR, path)
     return written
+
+
+def index_metadata(path: str) -> Optional[Dict[str, str]]:
+    from .safety import parse_safetensors
+
+    return parse_safetensors(path).metadata
 
 
 def is_file_backed(module: nn.Module) -> bool:

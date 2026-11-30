@@ -574,3 +574,82 @@ def test_gpu_load_holds_no_mapping(tmp_path):
 def test_offload_store_accepts_pathlike(tmp_path):
     index = offload_weight(torch.arange(4.0), "p", tmp_path, index={})
     assert torch.equal(load_offloaded_weight(tmp_path / "p.dat", index["p"]), torch.arange(4.0))
+
+
+# ------------------------------------------------------- drop-in safe_open
+from safetensors import safe_open as upstream_safe_open  # noqa: E402
+
+from gptqmodel.weight_loader import safe_open as wl_safe_open  # noqa: E402
+
+
+def test_safe_open_matches_upstream(tmp_path):
+    tensors = {"big": torch.randn(1024, 512), "small": torch.arange(10), "h": torch.randn(3).half()}
+    path = str(tmp_path / "m.safetensors")
+    save_file(tensors, path, metadata={"format": "pt", "k": "v"})
+    with wl_safe_open(path, framework="pt", device="cpu") as ours, upstream_safe_open(path, framework="pt") as theirs:
+        assert sorted(ours.keys()) == sorted(theirs.keys())
+        assert ours.metadata() == theirs.metadata()
+        for name in theirs.keys():
+            assert torch.equal(ours.get_tensor(name), theirs.get_tensor(name))
+            assert ours.get_slice(name).get_shape() == theirs.get_slice(name).get_shape()
+            assert ours.get_slice(name).get_dtype() == theirs.get_slice(name).get_dtype()
+        assert torch.equal(ours.get_slice("big")[10:20], theirs.get_slice("big")[10:20])
+        assert torch.equal(ours.get_slice("big")[:, 3:7], theirs.get_slice("big")[:, 3:7])
+        assert torch.equal(ours.get_slice("big")[5], theirs.get_slice("big")[5])
+
+
+@linux_only
+def test_safe_open_maps_only_what_is_alive(tmp_path):
+    path = _layer_shard(tmp_path / "s.safetensors")  # 8 x 2 MiB
+    with wl_safe_open(path) as handle:
+        one = handle.get_tensor("layers.6.proj.weight")
+        rows = handle.get_slice("layers.2.proj.weight")[0:64]  # 64 rows = 256 KiB
+    assert mapped_bytes(path) <= 2 * 2**20 + 256 * 1024 + 4 * 4096
+    del one, rows
+    gc.collect()
+    assert mapped_bytes(path) == 0
+
+
+@linux_only
+def test_safe_open_small_tensors_are_copies(tmp_path):
+    save_file({"tiny": torch.randn(16)}, str(tmp_path / "t.safetensors"))
+    with wl_safe_open(str(tmp_path / "t.safetensors")) as handle:
+        tiny = handle.get_tensor("tiny")
+    assert mapped_bytes(str(tmp_path / "t.safetensors")) == 0 and tiny.numel() == 16
+
+
+def test_safe_open_falls_back_to_copy_when_mmap_fails(tmp_path, monkeypatch):
+    path = _layer_shard(tmp_path / "s.safetensors", layers=1)
+    from gptqmodel.weight_loader import reader
+
+    real = reader.mmap.mmap
+    calls = {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError(12, "Cannot allocate memory")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(reader.mmap, "mmap", flaky)
+    with wl_safe_open(path) as handle:
+        value = handle.get_tensor("layers.0.proj.weight")
+    with upstream_safe_open(path, framework="pt") as theirs:
+        assert torch.equal(value, theirs.get_tensor("layers.0.proj.weight"))
+
+
+def test_safe_open_refuses_unsafe_file(tmp_path):
+    save_file({"a": torch.ones(2)}, str(tmp_path / "a.safetensors"))
+    with open(tmp_path / "a.safetensors", "ab") as handle:
+        handle.write(b"junk")
+    with pytest.raises(UnsafeCheckpointError):
+        wl_safe_open(str(tmp_path / "a.safetensors"))
+
+
+@pytest.mark.skipif(CUDA_COUNT < 1, reason="needs CUDA")
+def test_safe_open_device(tmp_path):
+    save_file({"a": torch.randn(4, 4)}, str(tmp_path / "a.safetensors"))
+    with wl_safe_open(str(tmp_path / "a.safetensors"), device="cuda:0") as handle:
+        assert handle.get_tensor("a").device == torch.device("cuda:0")
+    with wl_safe_open(str(tmp_path / "a.safetensors"), device=0) as handle:
+        assert handle.get_tensor("a").device == torch.device("cuda:0")

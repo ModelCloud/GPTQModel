@@ -32,7 +32,6 @@ import torch
 import torch.nn as nn
 import transformers
 from packaging import version
-from safetensors import safe_open
 from torch.nn.modules.conv import _ConvNd
 from transformers import PretrainedConfig
 from transformers.pytorch_utils import id_tensor_storage
@@ -88,6 +87,7 @@ from ..weight_loader import (
     has_offloaded_params,
     remove_hook_from_module,
     retie_parameters,
+    safe_open,  # targeted mmaps, never a whole shard
 )
 from ..weight_loader import load_checkpoint_in_model as _weight_loader_load_checkpoint
 from . import has_gil_disabled

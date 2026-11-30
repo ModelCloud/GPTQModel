@@ -57,7 +57,7 @@ from .loader import (
 )
 from .placement import Placement, PlacementError, Target
 from .planner import placement_units, plan_auto, plan_budget, plan_layers
-from .reader import CheckpointIndex, TensorRef, mapped_bytes, read_tensors
+from .reader import CheckpointIndex, SafetensorsHandle, TensorRef, mapped_bytes, read_tensors, safe_open
 from .safety import UnsafeCheckpointError, ensure_safe_checkpoint, validate_gguf, validate_safetensors
 from .store import (
     OffloadedWeightsLoader,
@@ -82,6 +82,8 @@ from .tensors import (
 
 __all__ = [
     "CheckpointIndex",
+    "SafetensorsHandle",
+    "safe_open",
     "TensorRef",
     "mapped_bytes",
     "read_checkpoint",

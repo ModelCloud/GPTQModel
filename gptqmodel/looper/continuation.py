@@ -8,10 +8,10 @@ import tempfile
 from pathlib import Path
 
 import torch
-from safetensors import safe_open
 from safetensors.torch import load, save, save_file
 
 from ..utils.device_telemetry import emit_device_telemetry
+from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 from .input_cache import InputCache
 
 

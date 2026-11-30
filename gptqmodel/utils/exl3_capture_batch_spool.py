@@ -17,8 +17,9 @@ from typing import Any
 
 import torch
 import xxhash
-from safetensors import safe_open
 from safetensors.torch import save as serialize_safetensors
+
+from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 
 
 CAPTURE_BATCH_SPOOL_SCHEMA = "ds4rt.exl3-capture-batch-spool"

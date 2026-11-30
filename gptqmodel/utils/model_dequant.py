@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Dict, Iterable, Optional, Sequence, Tuple
 
 import torch
-from safetensors import safe_open
 
 from ..quantization.awq.utils.packing_utils import reverse_awq_order, unpack_awq
 from ..quantization.config import (
@@ -44,6 +43,7 @@ from ..utils.planar_packing import (
     planar_unpack_rows,
 )
 from ..utils.safe import safetensors_save_file as save_file
+from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 
 
 LOG = logging.getLogger(__name__)
