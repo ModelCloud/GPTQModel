@@ -421,11 +421,18 @@ def test_quantized_tensors_equal_after_resume(tmp_path, monkeypatch, family, g2p
     def restore(adapter, state, artifacts):
         original_restore(adapter, state, artifacts)
         restored.extend(artifacts)
-        assert all(
-            tensor.is_meta
-            for name in artifacts
-            for tensor in adapter.model.model.get_submodule(name).state_dict().values()
-        )
+        # Restored packed modules are file-backed by their checkpoint artifact:
+        # real tensors (no meta placeholder, no offload hook) whose checkpoint
+        # view equals the artifact exactly -- read independently here.
+        for name, path in artifacts.items():
+            module = adapter.model.model.get_submodule(name)
+            assert getattr(module, "_hf_hook", None) is None
+            expected = load_file(str(path))
+            state = module.state_dict()
+            assert set(state) == set(expected)
+            for key, tensor in state.items():
+                assert not tensor.is_meta
+                assert tensor.dtype == expected[key].dtype and torch.equal(tensor, expected[key]), (name, key)
 
     monkeypatch.setattr(GPTQCheckpointAdapter, "restore", restore)
     resumed = run("resumed", checkpoint)
