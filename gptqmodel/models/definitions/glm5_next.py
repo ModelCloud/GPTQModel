@@ -259,6 +259,7 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
     layer_modules_strict = False
 
     dynamic_expert_index = "n_routed_experts"
+    zero_route_recovery = True
     pre_lm_head_norm_module = "model.language_model.norm"
     rotary_embedding = None
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
@@ -415,26 +416,6 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
                 root,
                 before_layer=layer_index,
             ),
-        )
-
-    def zero_route_recovery_context(
-        self,
-        *,
-        looper,
-        processor,
-        layer_module,
-        subset: dict[str, Any],
-        task_names: tuple[str, ...],
-    ):
-        from .deepseek_v4 import DeepSeekV4MTPQuantizationModel
-
-        return DeepSeekV4MTPQuantizationModel.zero_route_recovery_context(
-            self,
-            looper=looper,
-            processor=processor,
-            layer_module=layer_module,
-            subset=subset,
-            task_names=task_names,
         )
 
     def zero_route_recovery_block_identity(
