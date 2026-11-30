@@ -137,7 +137,7 @@ from ..utils.hf import (
     resolve_checkpoint_subfolder,
     resolve_trust_remote_code,
 )
-from ..utils.importer import _supports_pack_api, select_quant_linear
+from ..utils.importer import _dynamic_bits_supported, select_quant_linear
 from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
 from ..utils.logger import QuantizationRegionTimer, format_quantize_summary, setup_logger
 from ..utils.looper_helpers import normalize_device_like, select_forward_devices
@@ -1220,40 +1220,39 @@ def select_in_session_quant_linear(qcfg, device, backend=BACKEND.AUTO):
 
 
 def _backend_can_pack(backend, qcfg, format_code, quant_method) -> bool:
-    """Whether ``backend`` names a kernel with a pack API for this config.
+    """Whether the packing selector accepts an inherited backend for this config."""
 
-    Selection without ``pack=True`` returns the backend's kernel whatever its
-    capabilities; ``_supports_pack_api`` then answers the packing question
-    without the "cannot pack quantized weights" error the validated call
-    raises (#6154).
-    """
-
-    kernel = select_quant_linear(
-        bits=qcfg.runtime_bits,
-        dynamic=qcfg.dynamic,
-        group_size=qcfg.group_size,
-        desc_act=qcfg.desc_act,
-        sym=qcfg.sym,
-        backend=backend,
-        format=format_code,
-        quant_method=quant_method,
-        device=normalize_device(qcfg.device),
-        pack=False,
-        pack_dtype=qcfg.pack_dtype,
-    )
-    return _supports_pack_api(kernel)
+    device = normalize_device(qcfg.device)
+    try:
+        kernel = select_quant_linear(
+            bits=qcfg.runtime_bits,
+            dynamic=qcfg.dynamic,
+            group_size=qcfg.group_size,
+            desc_act=qcfg.desc_act,
+            sym=qcfg.sym,
+            backend=backend,
+            format=format_code,
+            quant_method=quant_method,
+            device=device,
+            pack=True,
+            pack_dtype=qcfg.pack_dtype,
+        )
+    except (ValueError, NotImplementedError, ImportError) as exc:
+        # AUTO_TRAINABLE can propagate a candidate's validation error directly.
+        log.debug("Quantize: retained backend `%s` failed pack validation (%s).", backend, exc)
+        return False
+    # Calibrated AWQ can switch packers for individual GEMM modules. The
+    # weight-only looper uses the selected kernel for every AWQ GEMM module.
+    if quant_method == METHOD.AWQ and format_code == FORMAT.GEMM and qcfg.uses_weight_only_lifecycle():
+        return _dynamic_bits_supported(kernel, qcfg.runtime_bits, qcfg.dynamic)
+    return True
 
 
 def resolve_pack_backend(retained_backend, backend, qcfg, format_code, quant_method):
-    """The backend ``quantize()`` packs with, given what the load retained.
+    """Keep a retained load backend when it passes packing validation.
 
-    An inference-only kernel (Marlin, ExLlamaV2, ...) selected for the dense
-    load has no pack API. Inheriting it as the packing backend made the
-    documented ``load(..., backend=MarlinConfig(...))`` + ``quantize()`` flow
-    fail before calibration (#6154). Pack with the method default instead,
-    exactly as an un-retained AUTO request does; an explicit
-    ``quantize(backend=...)`` is not inherited, so it still raises at the pack
-    validation.
+    A rejected inherited backend falls back to the method default (#6154).
+    Explicit quantize requests go directly to the normal pack validation.
     """
 
     if retained_backend is None or _backend_can_pack(backend, qcfg, format_code, quant_method):
