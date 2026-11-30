@@ -66,6 +66,7 @@ def _fake_vl_model(offload_to_disk):
     language_model.embed_tokens = nn.Embedding(4, 4)
     language_model.rotary_emb = nn.Identity()
     language_model.norm = nn.LayerNorm(4)
+    language_model.layers = nn.ModuleList()
 
     core_model = nn.Module()
     core_model.language_model = language_model

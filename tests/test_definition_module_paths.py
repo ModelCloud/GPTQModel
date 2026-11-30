@@ -66,6 +66,7 @@ class _ThinkerTextModel(nn.Module):
         super().__init__()
         self.embed_tokens = nn.Embedding(8, 8)
         self.rotary_emb = nn.Linear(8, 8, bias=False)
+        self.layers = nn.ModuleList()
 
 
 class _ThinkerMultimodalModel(nn.Module):

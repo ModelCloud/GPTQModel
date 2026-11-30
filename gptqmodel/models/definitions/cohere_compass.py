@@ -11,15 +11,15 @@ from transformers.masking_utils import create_causal_mask, create_sliding_window
 
 from ...utils.device import get_device
 from ...utils.model import MODALITY, get_module_by_name_prefix, move_to, nested_move_to
-from ..base import BaseQModel
+from ..base import BaseQModel, outer_replay_key
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 
 
-_RAW_ATTENTION_MASK = "__gptqmodel_cohere_compass_attention_mask"
-_POSITION_IDS_BATCH_FIRST = "__gptqmodel_cohere_compass_position_ids_batch_first"
-_DEEPSTACK_VISUAL_MASK = "__gptqmodel_cohere_compass_visual_pos_masks"
-_DEEPSTACK_VISUAL_EMBEDS = "__gptqmodel_cohere_compass_deepstack_visual_embeds"
+_RAW_ATTENTION_MASK = outer_replay_key("attention_mask")
+_POSITION_IDS_BATCH_FIRST = outer_replay_key("position_ids")
+_DEEPSTACK_VISUAL_MASK = outer_replay_key("visual_pos_masks")
+_DEEPSTACK_VISUAL_EMBEDS = outer_replay_key("deepstack_visual_embeds")
 _MISSING = object()
 
 
@@ -76,46 +76,9 @@ class CohereCompassQModel(BaseQModel):
         "model.visual",
     )
 
-    def _language_model(self):
-        core_model = getattr(self.model, "model", self.model)
-        return getattr(core_model, "language_model", core_model)
-
-    def _start_outer_input_capture(self) -> None:
-        """Capture state owned by the outer text loop before first-layer early stop."""
-
-        self._stop_outer_input_capture()
-        language_model = self._language_model()
-
-        def capture_outer_inputs(module, args, kwargs):
-            del args
-            setattr(module, _RAW_ATTENTION_MASK, kwargs.get("attention_mask"))
-            position_ids = kwargs.get("position_ids")
-            if torch.is_tensor(position_ids) and position_ids.ndim == 3:
-                position_ids = position_ids.transpose(0, 1)
-            setattr(module, _POSITION_IDS_BATCH_FIRST, position_ids)
-            setattr(module, _DEEPSTACK_VISUAL_MASK, kwargs.get("visual_pos_masks"))
-            setattr(module, _DEEPSTACK_VISUAL_EMBEDS, kwargs.get("deepstack_visual_embeds"))
-
-        self._cohere_compass_input_capture_handle = language_model.register_forward_pre_hook(
-            capture_outer_inputs,
-            with_kwargs=True,
-        )
-
-    def _stop_outer_input_capture(self) -> None:
-        handle = getattr(self, "_cohere_compass_input_capture_handle", None)
-        if handle is not None:
-            handle.remove()
-            delattr(self, "_cohere_compass_input_capture_handle")
-
-        language_model = self._language_model()
-        for name in (
-            _RAW_ATTENTION_MASK,
-            _POSITION_IDS_BATCH_FIRST,
-            _DEEPSTACK_VISUAL_MASK,
-            _DEEPSTACK_VISUAL_EMBEDS,
-        ):
-            if hasattr(language_model, name):
-                delattr(language_model, name)
+    # State owned by the outer text loop: the masks and positions replay
+    # rebuilds per layer type, and the DeepStack residual inputs.
+    replay_outer_kwargs = ("attention_mask", "position_ids", "visual_pos_masks", "deepstack_visual_embeds")
 
     @staticmethod
     def _layer_type(layer, text_config):
@@ -233,7 +196,7 @@ class CohereCompassQModel(BaseQModel):
         return self._prepare_layer_forward_kwargs(layer, layer_input, additional_inputs, target_device)
 
     def capture_first_layer_input_kwargs(self, args, kwargs, batch_device, layer_input_kwargs):
-        """Persist outer-loop masks, positions, and DeepStack inputs for isolated replay."""
+        """Cache the 3-D multimodal position ids batch-first, so cached batches concatenate on dim 0."""
 
         layer_input_kwargs = super().capture_first_layer_input_kwargs(
             args,
@@ -241,23 +204,9 @@ class CohereCompassQModel(BaseQModel):
             batch_device,
             layer_input_kwargs,
         )
-        language_model = self._language_model()
-        for name in (_RAW_ATTENTION_MASK, _POSITION_IDS_BATCH_FIRST):
-            value = getattr(language_model, name, None)
-            layer_input_kwargs[name] = nested_move_to(value, device=batch_device)
-
-        visual_pos_masks = getattr(language_model, _DEEPSTACK_VISUAL_MASK, None)
-        deepstack_visual_embeds = getattr(language_model, _DEEPSTACK_VISUAL_EMBEDS, None)
-        if visual_pos_masks is not None and deepstack_visual_embeds is not None:
-            layer_input_kwargs[_DEEPSTACK_VISUAL_MASK] = nested_move_to(
-                visual_pos_masks,
-                device=batch_device,
-            )
-            layer_input_kwargs[_DEEPSTACK_VISUAL_EMBEDS] = nested_move_to(
-                deepstack_visual_embeds,
-                device=batch_device,
-            )
-
+        position_ids = layer_input_kwargs[_POSITION_IDS_BATCH_FIRST]
+        if torch.is_tensor(position_ids) and position_ids.ndim == 3:
+            layer_input_kwargs[_POSITION_IDS_BATCH_FIRST] = position_ids.transpose(0, 1)
         return layer_input_kwargs
 
     def update_layer_replay_kwargs_from_output(self, layer, layer_output, layer_input_kwargs, target_device):
@@ -279,7 +228,7 @@ class CohereCompassQModel(BaseQModel):
         if not torch.is_tensor(primary_output):
             return layer_input_kwargs
 
-        updated_output = self._language_model()._deepstack_process(
+        updated_output = self._outer_replay_module()._deepstack_process(
             primary_output,
             visual_pos_masks,
             deepstack_visual_embeds[layer_index],
@@ -321,14 +270,6 @@ class CohereCompassQModel(BaseQModel):
                 )
             prepared_kwargs["_awq_feature_kwargs"] = prepared_feature_kwargs
         return super().awq_get_modules_for_scaling(module, input_feat, prepared_kwargs)
-
-    def pre_quantize_generate_hook_start(self):
-        super().pre_quantize_generate_hook_start()
-        self._start_outer_input_capture()
-
-    def pre_quantize_generate_hook_end(self):
-        self._stop_outer_input_capture()
-        super().pre_quantize_generate_hook_end()
 
     def load_processor(self) -> ProcessorMixin:
         return self.__dict__.get("processor") or type(self).loader.load_processor(self.model_local_path)
