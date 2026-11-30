@@ -2064,7 +2064,7 @@ def test_lazy_turtle_converts_non_safetensors_checkpoints_via_full_model_reload(
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None, model_type="dummy"),
-        model_init_kwargs={"device_map": {"": "cpu"}, "trust_remote_code": False},
+        model_init_kwargs={"trust_remote_code": False},
         hf_conversion_map_reversed={},
         target_model=_ConvertibleCheckpointModel(),
     )

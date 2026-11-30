@@ -5207,15 +5207,14 @@ def _restore_checkpoint_buffers(
 
     checkpoint = os.fspath(checkpoint)
     if os.path.isdir(checkpoint):
-        # Match the checkpoint loader's directory resolution so the second read comes
-        # from the same checkpoint that populated the rest of the model.
-        for filename in ("pytorch_model.bin", "model.safetensors"):
-            candidate = os.path.join(checkpoint, filename)
-            if os.path.isfile(candidate):
-                checkpoint = candidate
-                break
+        # Same resolution as ``WeightLoader`` (``weight_loader.checkpoint_files``),
+        # so the second read comes from the checkpoint that populated the rest of
+        # the model: safetensors only, never a pickle file.
+        candidate = os.path.join(checkpoint, "model.safetensors")
+        if os.path.isfile(candidate):
+            checkpoint = candidate
         else:
-            indexes = [name for name in os.listdir(checkpoint) if name.endswith(".index.json")]
+            indexes = [name for name in os.listdir(checkpoint) if name.endswith(".safetensors.index.json")]
             if len(indexes) != 1:
                 raise ValueError(f"Cannot resolve checkpoint for buffer restoration: {checkpoint}")
             checkpoint = os.path.join(checkpoint, indexes[0])
@@ -5277,21 +5276,15 @@ def _restore_checkpoint_buffers(
             module._buffers[tensor_name] = restored_value
         restored.add(name)
 
+    from ..weight_loader import UnsafeCheckpointError
+
     for path, selected in files.items():
-        if path.endswith(".safetensors"):
-            with safe_open(path, framework="pt", device="cpu") as handle:
-                available = set(handle.keys())
-                for source in sorted(set(selected) & available):
-                    restore_one(selected[source], handle.get_tensor(source))
-        else:
-            try:
-                state = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
-            except RuntimeError as error:
-                if "mmap" not in str(error):
-                    raise
-                state = torch.load(path, map_location="cpu", weights_only=True)
-            for source in sorted(set(selected) & set(state)):
-                restore_one(selected[source], state[source])
+        if not path.endswith(".safetensors"):
+            raise UnsafeCheckpointError(f"{path}: checkpoint restores read safetensors only.")
+        with safe_open(path, framework="pt", device="cpu") as handle:
+            available = set(handle.keys())
+            for source in sorted(set(selected) & available):
+                restore_one(selected[source], handle.get_tensor(source))
 
     missing = names - restored
     if missing:
