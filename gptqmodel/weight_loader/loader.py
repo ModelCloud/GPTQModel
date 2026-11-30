@@ -302,7 +302,10 @@ class WeightLoader:
                 for ref, value in read_tensors(
                     [entry[0] for entry in entries],
                     device=lambda r: torch.device("cpu") if by_source[r.name][2] == DISK else torch.device(by_source[r.name][2]),
-                    dtype=lambda r: by_source[r.name][3],
+                    # Disk entries keep the checkpoint's stored bytes and dtype
+                    # in the offload file; only the meta slot takes the final
+                    # dtype, and the onload hook casts (unchanged offload format).
+                    dtype=lambda r: None if by_source[r.name][2] == DISK else by_source[r.name][3],
                     granularity=granularity,
                 ):
                     _ref, runtime, storage, final = by_source[ref.name]

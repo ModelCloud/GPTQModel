@@ -59,6 +59,7 @@ def _storage_dtype(name: str) -> torch.dtype:
 def offload_weight(weight: torch.Tensor, weight_name: str, offload_folder: str, index: Optional[dict] = None):
     """Write ``weight`` to ``<offload_folder>/<weight_name>.dat``; record it in ``index``."""
 
+    offload_folder = os.fspath(offload_folder)
     name = _dtype_name(weight.dtype)
     words = weight.detach().to("cpu").contiguous()
     storage_dtype = _storage_dtype(name)
@@ -83,6 +84,7 @@ def offload_weight(weight: torch.Tensor, weight_name: str, offload_folder: str, 
 def load_offloaded_weight(weight_file: str, weight_info: Mapping) -> torch.Tensor:
     """Read one ``.dat`` tensor written by :func:`offload_weight`."""
 
+    weight_file = os.fspath(weight_file)
     shape = tuple(weight_info["shape"])
     name = weight_info["dtype"]
     storage_dtype = _storage_dtype(name)
@@ -105,7 +107,7 @@ def save_offload_index(index: Optional[dict], offload_folder: Optional[str]) -> 
 
     if not index:
         return
-    path = os.path.join(offload_folder, INDEX_FILE)
+    path = os.path.join(os.fspath(offload_folder), INDEX_FILE)
     current = {}
     if os.path.isfile(path):
         with open(path, encoding="utf-8") as handle:

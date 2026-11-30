@@ -569,3 +569,8 @@ def test_gpu_load_holds_no_mapping(tmp_path):
     model = _meta_model()
     WeightLoader(Placement.single("cuda:0")).load(model, str(tmp_path))
     assert mapped_bytes(str(tmp_path / "model.safetensors")) == 0
+
+
+def test_offload_store_accepts_pathlike(tmp_path):
+    index = offload_weight(torch.arange(4.0), "p", tmp_path, index={})
+    assert torch.equal(load_offloaded_weight(tmp_path / "p.dat", index["p"]), torch.arange(4.0))
