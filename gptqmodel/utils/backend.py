@@ -96,6 +96,9 @@ class BACKEND(str, Enum):
     MACAQ_TORCH = "macaq_torch"
     MACAQ_TRITON = "macaq_triton"
 
+    # NVFP4 weight-only kernels
+    NVFP4_TORCH = "nvfp4_torch"
+
     # GGUF kernels / engines
     GGUF_TORCH = "gguf_torch"
     GGUF_TRITON = "gguf_triton"
@@ -191,6 +194,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     "macaq": {
         BACKEND.TORCH: BACKEND.MACAQ_TORCH,
         BACKEND.TRITON: BACKEND.MACAQ_TRITON,
+    },
+    "nvfp4": {
+        BACKEND.TORCH: BACKEND.NVFP4_TORCH,
     },
     "qqq": {
         BACKEND.TORCH: BACKEND.QQQ_TORCH,

@@ -261,6 +261,46 @@ def macaq_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def nvfp4_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the NVFP4 weight-only module.
+
+    The layout stores two E2M1 codes per byte, one E4M3 code byte per
+    16-value block, and a scalar per-tensor multiplier.
+    """
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    block_size = 16
+    options = dict(module_config.get("options") or {})
+    if "block_size" in options and int(options["block_size"]) != block_size:
+        raise ValueError(
+            f"unsupported NVFP4 block size: {options['block_size']!r}; "
+            f"the format is fixed at {block_size}"
+        )
+    rules = {
+        "weight": TensorRule.fixed(
+            (out_features, in_features // 2),
+            (torch.uint8,),
+        ),
+        "weight_scale": TensorRule.fixed(
+            # E4M3 block scales are stored as raw code bytes.
+            (out_features, in_features // block_size),
+            (torch.uint8,),
+        ),
+        "weight_scale_2": TensorRule.fixed(
+            # The per-tensor multiplier stays FP32 in the checkpoint.
+            (),
+            (torch.float32,),
+        ),
+    }
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed(
+            (out_features,),
+            (torch.float16, torch.bfloat16, torch.float32),
+        )
+    return rules
+
+
 __all__ = [
     "DimensionRule",
     "TensorRule",
@@ -268,5 +308,6 @@ __all__ = [
     "gptq_tensor_rules",
     "macaq_tensor_rules",
     "nf12_tensor_rules",
+    "nvfp4_tensor_rules",
     "torch_dtype",
 ]

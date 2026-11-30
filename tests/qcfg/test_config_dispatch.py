@@ -468,6 +468,7 @@ _DECLARED_CONTRACT = {
     "QQQConfig": (METHOD.QQQ, (FORMAT.QQQ,), False, False, False),
     "VPTQConfig": (METHOD.VPTQ, (FORMAT.VPTQ,), False, False, False),
     "MacaqConfig": (METHOD.MACAQ, (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4), False, False, False),
+    "NVFP4Config": (METHOD.NVFP4, (FORMAT.NVFP4,), False, False, False),
     "FP8Config": (METHOD.FP8, (FORMAT.FP8,), False, True, True),
     "CPTCConfig": (METHOD.CPTC, (FORMAT.CPTC,), False, True, False),
     "NF12Config": (METHOD.NF12, (FORMAT.NF12,), False, True, False),

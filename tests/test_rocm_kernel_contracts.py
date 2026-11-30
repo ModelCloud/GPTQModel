@@ -33,6 +33,7 @@ ROCM_KERNELS = set("""
     TorchLinear TorchQuantEmbeddings AwqTorchLinear QQQTorchLinear
     GGUFTorchLinear ParoLinear ParoTritonLinear VPTQLinear NF12Linear CPTCLinear
     MacaqLinear MacaqTritonLinear
+    NVFP4Linear
     AwqGEMVFastTorchLinear LLMAwqTorchLinear
     TTBlockfloatLinear
 """.split())

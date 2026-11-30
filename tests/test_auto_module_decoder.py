@@ -994,6 +994,51 @@ def test_fp4_forward_module_keeps_stored_bias_width():
     assert float(prepared.bias[0].item()) == -65536.0
 
 
+@pytest.mark.parametrize("method", ["nvfp4", "modelopt"])
+def test_shell_materialize_nvfp4_weights_decodes_checkpoint_scale_storage(tmp_path, method):
+    config = SimpleNamespace(
+        _experts_implementation=None,
+        quantization_config={"quant_method": method, "quant_algo": "NVFP4"},
+    )
+    scales = torch.tensor([[0x38, 0x40]], dtype=torch.uint8)
+    if method == "modelopt":
+        scales = scales.view(torch.float8_e4m3fn)
+    payload = {
+        "linear.weight": torch.tensor([[0xE2] * 8 + [0x47] * 8], dtype=torch.uint8),
+        "linear.weight_scale": scales,
+        "linear.weight_scale_2": torch.tensor(0.25),
+    }
+    save_file(payload, tmp_path / "model.safetensors")
+    _write_index(tmp_path, "model.safetensors", list(payload))
+
+    shell = nn.Module()
+    shell.config = config
+    shell.linear = nn.Linear(32, 1, bias=False, device="meta")
+    harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
+    nn.Module.__init__(harness)
+    harness.model = shell
+    harness.checkpoint_source = CheckpointSource.from_checkpoint(
+        model_local_path=str(tmp_path), config=config, model_init_kwargs={}
+    )
+    assert harness.checkpoint_source is not None
+    harness._checkpoint_source_lock = threading.RLock()
+    harness.auto_module_decoder_events = []
+    named = NamedModule(shell.linear, name="linear", full_name="linear", layer_index=0)
+    named.state["auto_module_decoder"] = {"target_dtype": torch.bfloat16}
+
+    prepared = harness.shell_module_materialize(
+        target_submodule=shell.linear,
+        device=torch.device("cpu"),
+        role="forward",
+        named_module=named,
+    )
+
+    expected = torch.tensor([[0.25, -1.0] * 8 + [3.0, 1.0] * 8], dtype=torch.bfloat16)
+    assert named.state["auto_module_decoder_forward_mode"] == "decode"
+    torch.testing.assert_close(prepared.weight, expected, atol=0, rtol=0)
+    torch.testing.assert_close(named.state["quant_source_module"].weight, expected, atol=0, rtol=0)
+
+
 @pytest.mark.skipif(nvfp4_quantize is None, reason="torchao NVFP4 support required")
 @pytest.mark.skipif(not hasattr(torch, "float4_e2m1fn_x2"), reason="float4 packed dtype not available")
 def test_shell_materialize_forward_decodes_fp4_source_to_dense_module(tmp_path):

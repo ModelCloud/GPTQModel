@@ -1,0 +1,175 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from __future__ import annotations
+
+import weakref
+
+import pytest
+import torch
+
+from gptqmodel.quantization.nvfp4 import (
+    NVFP4_BLOCK,
+    NVFP4Task,
+    _damped_inverse_factor,
+    e4m3_positive_values,
+    gptq_nvfp4_quantize,
+    max_scale_per_block,
+    nvfp4_global_scale,
+    round_e2m1,
+    schur_replay_group,
+)
+
+
+def _spd_hessian(columns: int, seed: int = 0) -> torch.Tensor:
+    generator = torch.Generator().manual_seed(seed)
+    samples = torch.randn(columns, 4 * columns, generator=generator)
+    hessian = samples @ samples.T / samples.shape[1]
+    hessian.diagonal().add_(0.05)
+    return hessian
+
+
+def _manual_commit(
+    weight: torch.Tensor,
+    u: torch.Tensor,
+    scales: torch.Tensor,
+    block: int = NVFP4_BLOCK,
+) -> torch.Tensor:
+    work = weight.clone()
+    for group in range(weight.shape[1] // block):
+        start = group * block
+        for offset in range(block):
+            column = start + offset
+            q = round_e2m1(work[:, column] / scales[:, group]) * scales[:, group]
+            error = (work[:, column] - q) / u[column, column]
+            work[:, column:] -= error[:, None] * u[column, column:]
+    return work
+
+
+def _objective(quantized: torch.Tensor, weight: torch.Tensor, hessian: torch.Tensor) -> float:
+    delta = quantized - weight
+    return (torch.trace(delta @ hessian @ delta.T) / weight.shape[0]).item()
+
+
+def test_e4m3_grid_is_the_126_positive_finite_values():
+    grid = e4m3_positive_values()
+    assert grid.numel() == 126
+    assert torch.all(grid > 0)
+    assert torch.all(grid[1:] > grid[:-1])
+    assert torch.equal(grid.to(torch.float8_e4m3fn).to(torch.float32), grid)
+    assert float(grid[-1]) == 448.0
+
+
+def test_round_e2m1_midpoints_are_round_to_nearest_even():
+    values = torch.tensor(
+        [-0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5,
+         3.0, 3.5, 4.0, 5.0, 6.0, 7.0, -0.25, -0.75, -1.25, -5.0],
+        dtype=torch.float32,
+    )
+    expected = torch.tensor(
+        [-0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0,
+         3.0, 4.0, 4.0, 4.0, 6.0, 6.0, -0.0, -1.0, -1.0, -4.0],
+        dtype=torch.float32,
+    )
+    assert torch.equal(round_e2m1(values), expected)
+    assert torch.equal(round_e2m1(values).signbit(), expected.signbit())
+
+
+def test_global_scale_and_zero_tensor():
+    weight = torch.zeros(4, 32)
+    global_scale = nvfp4_global_scale(weight.abs().amax())
+    assert torch.isfinite(global_scale)
+    assert float(global_scale) == 1.0
+    result = gptq_nvfp4_quantize(weight, torch.eye(32), selector="schur_replay")
+    assert torch.equal(result.weight, weight)
+    assert torch.all(result.scales > 0)
+
+
+def test_commit_matches_manual_max_commit():
+    generator = torch.Generator().manual_seed(7)
+    weight = torch.randn(8, 32, generator=generator)
+    hessian = _spd_hessian(32, seed=7)
+    result = gptq_nvfp4_quantize(weight, hessian, selector="max")
+    u = _damped_inverse_factor(hessian, 0.01)
+    assert torch.allclose(
+        result.weight, _manual_commit(weight, u, result.scales), rtol=1e-5, atol=1e-7
+    )
+
+
+def test_schur_commit_matches_manual_commit_and_keeps_group_guarantee():
+    generator = torch.Generator().manual_seed(11)
+    weight = torch.randn(16, 64, generator=generator) * 0.1
+    hessian = _spd_hessian(64, seed=11)
+    result = gptq_nvfp4_quantize(weight, hessian, selector="schur_replay")
+    u = _damped_inverse_factor(hessian, 0.01)
+    assert torch.allclose(
+        result.weight, _manual_commit(weight, u, result.scales), rtol=1e-5, atol=1e-7
+    )
+    assert result.stats is not None
+    tolerance = 1e-5 * max(1.0, abs(result.stats.old_score))
+    assert result.stats.new_score <= result.stats.old_score + tolerance
+    hessian = hessian.double()
+    hessian.diagonal().add_(0.01 * hessian.diagonal().mean())
+    delta = result.weight.double() - weight.double()
+    assert result.stats.new_score == pytest.approx(
+        ((delta @ hessian) * delta).sum().item(), rel=1e-6, abs=1e-8
+    )
+
+
+def test_group_scores_use_the_upper_factor():
+    generator = torch.Generator().manual_seed(13)
+    weight = torch.randn(4, NVFP4_BLOCK, generator=generator)
+    u = torch.eye(NVFP4_BLOCK)
+    u.diagonal(offset=1).fill_(0.5)
+    scale_2 = nvfp4_global_scale(weight.abs().amax())
+    old_scale = max_scale_per_block(weight, scale_2).squeeze(1)
+
+    selected, old_score, new_score = schur_replay_group(weight, u, old_scale, scale_2)
+
+    # Replay's column errors solve U.T @ error = weight - reconstructed.
+    # The Schur objective is their squared L2 norm for each row.
+    curvature = torch.linalg.inv(u.double().T @ u.double())
+    assert curvature[0, 1].abs() > 0.25
+    for scales, scores in ((old_scale, old_score), (selected, new_score)):
+        reconstructed = _manual_commit(weight, u, scales[:, None])
+        residual = (reconstructed - weight).double()
+        oracle = ((residual @ curvature) * residual).sum(-1)
+        torch.testing.assert_close(scores.double(), oracle, rtol=1e-6, atol=1e-8)
+
+
+def test_task_releases_reconstructed_weight_after_solve():
+    layer = torch.nn.Linear(NVFP4_BLOCK, 4, bias=False)
+    task = NVFP4Task(layer)
+    task.add_batch(torch.eye(NVFP4_BLOCK))
+    result, _, _ = task.quantize()
+    reconstructed = weakref.ref(result.weight)
+    task.free()
+    del result
+
+    assert reconstructed() is None
+
+
+def test_schur_replay_does_not_regress_the_synthetic_gptq_objective():
+    generator = torch.Generator().manual_seed(23)
+    weight = torch.randn(32, 128, generator=generator) * 0.05
+    hessian = _spd_hessian(128, seed=23)
+    baseline = gptq_nvfp4_quantize(weight, hessian, selector="max")
+    replay = gptq_nvfp4_quantize(weight, hessian, selector="schur_replay")
+    baseline_objective = _objective(baseline.weight, weight, hessian)
+    replay_objective = _objective(replay.weight, weight, hessian)
+    assert replay_objective <= baseline_objective + 1e-6 * max(1.0, baseline_objective)
+    assert replay.stats is not None
+    assert replay.stats.new_score <= replay.stats.old_score + 1e-5 * max(
+        1.0, abs(replay.stats.old_score)
+    )
+
+
+def test_bad_shapes_and_selectors_are_rejected():
+    with pytest.raises(ValueError):
+        gptq_nvfp4_quantize(torch.zeros(4), torch.eye(4))
+    with pytest.raises(ValueError):
+        gptq_nvfp4_quantize(torch.zeros(4, 32), torch.eye(16))
+    with pytest.raises(ValueError):
+        gptq_nvfp4_quantize(torch.zeros(4, 30), torch.eye(30))
+    with pytest.raises(ValueError):
+        gptq_nvfp4_quantize(torch.zeros(4, 32), torch.eye(32), selector="unknown")
