@@ -472,9 +472,12 @@ def test_accel_auto_is_unbound_until_bind():
 
 
 @pytest.mark.skipif(CUDA_COUNT < 2, reason="needs 2 CUDA devices")
-def test_accel_auto_balances_and_keeps_explicit_rules(tmp_path):
-    from gptqmodel.weight_loader import plan_auto
+def test_accel_auto_balances_and_keeps_explicit_rules(tmp_path, monkeypatch):
+    from gptqmodel.weight_loader import plan_auto, planner
 
+    # Equal free memory: the balanced split is then an even, two-device split
+    # regardless of what else shares the host's GPUs.
+    monkeypatch.setattr(planner, "accelerator_free_memory", lambda device: 1 << 34)
     model = Tiny(layers=8)
     rules = plan_auto(model, "", devices=["cuda:0", "cuda:1"])
     owners = [rules[f"layers.{i}"].execution.index for i in range(8)]
@@ -719,3 +722,20 @@ def test_rules_on_a_module_list_dispatch_to_its_children(tmp_path):
         simple_dispatch_model(dispatched, placement)
         # simple_dispatch_model has no root input hook: inputs go to the embedding device.
         torch.testing.assert_close(dispatched(ids.to(dispatched.embed.weight.device)).cpu(), reference(ids))
+
+
+def test_accel_auto_without_a_visible_accelerator_binds_to_cpu(monkeypatch):
+    """#6165: a CPU-only host (or a CUDA wheel with no visible device) loads on CPU."""
+
+    from gptqmodel.weight_loader import device as wl_device
+    from gptqmodel.weight_loader import planner
+
+    monkeypatch.setattr(planner, "accelerator_count", lambda: 0)
+    bound = Placement({"": "accel"}).bind(Tiny())
+    assert bound.resolve("layers.0.proj.weight") == Target.parse("cpu")
+
+    monkeypatch.setattr(wl_device.torch.accelerator, "current_accelerator", lambda: torch.device("cuda"))
+    monkeypatch.setattr(wl_device.torch.accelerator, "device_count", lambda: 0)
+    assert wl_device.accelerator_type() is None
+    with pytest.raises(PlacementError, match="no accelerator"):
+        Target.parse("accel:0")  # an explicit ordinal still fails loudly

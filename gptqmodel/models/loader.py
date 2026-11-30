@@ -1063,6 +1063,7 @@ def _resolve_native_ttnn_placement(device, placement):
 
     from ..weight_loader import Placement
 
+    placement = coerce_placement(placement)
     requested, explicit = _normalize_placement_request(device, placement)
     ordinal = _native_ttnn_chip_ordinal(device, placement)
     if ordinal is not None:

@@ -38,8 +38,9 @@ Targets
     fit* (if a device cannot hold its run, units are re-packed first-fit in
     device order). It raises when the subtree does not fit at all; it never
     spills to CPU or disk on its own. Rules more specific than the auto rule
-    keep their explicit targets. An auto placement is bound to a concrete one
-    with :meth:`Placement.bind` (``WeightLoader`` does that itself).
+    keep their explicit targets. On a host without a visible accelerator the
+    policy binds the subtree to CPU. An auto placement is bound to a concrete
+    one with :meth:`Placement.bind` (``WeightLoader`` does that itself).
 
 Resolution
     A tensor uses the most specific matching rule (most path segments). Two

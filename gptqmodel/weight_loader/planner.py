@@ -274,7 +274,9 @@ def plan_auto(
     if devices is None:
         count = accelerator_count()
         if count == 0:
-            raise PlacementError("`accel:auto` requested but this host has no accelerator.")
+            # No visible accelerator: the auto policy runs on CPU (#6165). An
+            # explicit ``accel:N`` still fails loudly; only the policy falls back.
+            return {key: Target.parse("cpu")}
         devices = [accelerator_device(index) for index in range(count)]
     devices = [torch.device(device) for device in devices]
     prefix = f"{key}." if key else ""

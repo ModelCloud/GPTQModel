@@ -188,7 +188,12 @@ ACCEL = "accel"
 
 
 def accelerator_type() -> Optional[str]:
-    """torch device type of this process' accelerator, or ``None``."""
+    """torch device type of this process' accelerator, or ``None``.
+
+    ``None`` also when the build has an accelerator backend but no device is
+    visible: ``current_accelerator()`` reports the backend the wheel was built
+    for even with ``device_count() == 0`` (#6165).
+    """
 
     accelerator = getattr(torch, "accelerator", None)
     if accelerator is not None:
@@ -197,8 +202,13 @@ def accelerator_type() -> Optional[str]:
         except Exception:
             current = None
         if current is not None:
-            return current.type
-    if torch.cuda.is_available():
+            try:
+                visible = int(accelerator.device_count())
+            except Exception:
+                backend = getattr(torch, current.type, None)
+                visible = int(backend.device_count()) if hasattr(backend, "device_count") else 0
+            return current.type if visible > 0 else None
+    if torch.cuda.is_available() and torch.cuda.device_count() > 0:
         return "cuda"
     return None
 
