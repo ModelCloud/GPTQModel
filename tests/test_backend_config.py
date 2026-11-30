@@ -201,6 +201,10 @@ def test_an_explicit_quantize_backend_is_not_inherited():
     )
 
 
+@pytest.mark.skipif(
+    torch.version.hip is not None,
+    reason="TritonV2Linear is CUDA-only; on ROCm `cuda:0` resolves to DEVICE.ROCM",
+)
 def test_a_packable_retained_backend_is_kept():
     qcfg = _gptq_config()
     resolve_quantize_backend(BACKEND.TRITON, qcfg)
@@ -211,6 +215,28 @@ def test_a_packable_retained_backend_is_kept():
     assert (
         resolve_pack_backend(retained, selected, qcfg, FORMAT.GPTQ, METHOD.GPTQ)
         is BACKEND.TRITON
+    )
+
+
+def test_an_unselectable_retained_backend_is_not_the_pack_backend():
+    """A retained backend that cannot serve the quantize device is only a hint.
+
+    ``load(..., backend=BACKEND.TRITON)`` followed by ``quantize()`` with a CPU
+    ``QuantizeConfig`` used to raise the kernel's device error from backend
+    selection, before calibration. The inherited choice cannot pack here, so
+    the method default must pack instead (#6154).
+    """
+
+    qcfg = QuantizeConfig(bits=4, group_size=128, device="cpu")
+    resolve_quantize_backend(BACKEND.TRITON, qcfg)
+    retained = inherited_quantize_backend(qcfg, BACKEND.AUTO)
+    selected, _ = resolve_quantize_backend(BACKEND.AUTO, qcfg, inherit=True)
+
+    assert retained is BACKEND.TRITON
+    assert selected is BACKEND.TRITON
+    assert (
+        resolve_pack_backend(retained, selected, qcfg, FORMAT.GPTQ, METHOD.GPTQ)
+        is BACKEND.AUTO
     )
 
 

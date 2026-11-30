@@ -1189,22 +1189,33 @@ def _backend_can_pack(backend, qcfg, format_code, quant_method) -> bool:
     Selection without ``pack=True`` returns the backend's kernel whatever its
     capabilities; ``_supports_pack_api`` then answers the packing question
     without the "cannot pack quantized weights" error the validated call
-    raises (#6154).
+    raises (#6154). A backend that cannot be selected for this config or
+    device at all cannot pack it either, so the inherited choice falls back to
+    the method default instead of failing before calibration.
     """
 
-    kernel = select_quant_linear(
-        bits=qcfg.runtime_bits,
-        dynamic=qcfg.dynamic,
-        group_size=qcfg.group_size,
-        desc_act=qcfg.desc_act,
-        sym=qcfg.sym,
-        backend=backend,
-        format=format_code,
-        quant_method=quant_method,
-        device=normalize_device(qcfg.device),
-        pack=False,
-        pack_dtype=qcfg.pack_dtype,
-    )
+    try:
+        kernel = select_quant_linear(
+            bits=qcfg.runtime_bits,
+            dynamic=qcfg.dynamic,
+            group_size=qcfg.group_size,
+            desc_act=qcfg.desc_act,
+            sym=qcfg.sym,
+            backend=backend,
+            format=format_code,
+            quant_method=quant_method,
+            device=normalize_device(qcfg.device),
+            pack=False,
+            pack_dtype=qcfg.pack_dtype,
+        )
+    except ValueError as exc:
+        log.debug(
+            "Quantize: the retained load backend `%s` cannot be selected for "
+            "this config (%s); packing with the method default backend instead.",
+            backend,
+            exc,
+        )
+        return False
     return _supports_pack_api(kernel)
 
 
