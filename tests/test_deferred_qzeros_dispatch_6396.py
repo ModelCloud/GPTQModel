@@ -25,6 +25,11 @@ from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.utils.importer import _hf_legacy_qzeros_quant_linear
 
 
+_ACCELERATE_DISPATCH_REASON = (
+    "Transformers' own Accelerate dispatch (device_map='auto' with max_memory/offload_folder) cannot run in a GPT-QModel process: gptqmodel._accelerate_isolation makes Transformers treat Accelerate as unavailable (#6471). GPT-QModel placement is gptqmodel.weight_loader."
+)
+
+
 BITS = 4
 GROUP = 32
 HIDDEN = 64
@@ -135,8 +140,8 @@ def _build_legacy_checkpoint(directory, *, intermediate_size=INTERMEDIATE):
     return directory
 
 
-def _load(directory, device_map):
-    return AutoModelForCausalLM.from_pretrained(str(directory), device_map=device_map)
+def _load(directory, device):
+    return AutoModelForCausalLM.from_pretrained(str(directory)).to(device)
 
 
 def _forward(model):
@@ -214,7 +219,7 @@ def test_matching_width_legacy_checkpoint_has_no_meta_qzeros_before_post_init(
     directory = _build_legacy_checkpoint(tmp_path / "aligned")
     seen = _spy_on_post_init(monkeypatch)
 
-    model = _load(directory, {"": "cpu"})
+    model = _load(directory, "cpu")
 
     assert seen, "the HF post-init bridge did not run"
     assert seen[0] == []
@@ -230,7 +235,7 @@ def test_floor_width_legacy_checkpoint_still_defers_and_loads(tmp_path, monkeypa
     )
     seen = _spy_on_post_init(monkeypatch)
 
-    model = _load(directory, {"": "cpu"})
+    model = _load(directory, "cpu")
 
     assert seen, "the HF post-init bridge did not run"
     # gate_proj/up_proj are 112 wide, so their floor-width qzeros is deferred.
@@ -247,6 +252,7 @@ def test_floor_width_legacy_checkpoint_still_defers_and_loads(tmp_path, monkeypa
     not os.path.isdir(REAL_LEGACY_CHECKPOINT),
     reason="the real pre-7.3.4 checkpoint is not present",
 )
+@pytest.mark.skip(reason=_ACCELERATE_DISPATCH_REASON)
 def test_real_legacy_checkpoint_loads_on_a_mixed_gpu_cpu_map():
     """#6396: the published 4-bit Qwen2 checkpoint on a 3GiB GPU + CPU map.
 

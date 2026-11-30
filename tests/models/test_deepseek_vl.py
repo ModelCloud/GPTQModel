@@ -213,7 +213,7 @@ def test_deepseek_vl_lazy_turtle_resolves_siglip_vision_model_prefix(tmp_path):
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         module_tree=DeepSeekVLQModel.module_tree,
         hf_conversion_map_reversed=conversion_map,
         target_model=shell,

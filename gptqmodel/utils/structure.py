@@ -1420,7 +1420,6 @@ class LazyTurtle:
         else:
             config_payload = repr(config)
         load_kwargs = dict(getattr(self, "_model_init_kwargs", {}) or {})
-        load_kwargs.pop("device_map", None)
         source_stat = None
         try:
             stat = os.stat(resolved_archive_file)
@@ -1798,7 +1797,6 @@ class LazyTurtle:
             raise TypeError("LazyTurtle: transformers-based fallback requires a target model class with from_pretrained().")
 
         load_kwargs = dict(self._model_init_kwargs)
-        load_kwargs.pop("device_map", None)
         # The temporary safetensors export needs a full CPU materialization pass,
         # not the shell/offload settings used by the lazy runtime itself.
         load_kwargs["low_cpu_mem_usage"] = False

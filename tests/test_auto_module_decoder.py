@@ -566,7 +566,7 @@ def test_shell_materialize_forward_defers_fp8_quant_source_until_quantization(tm
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -681,7 +681,7 @@ def test_fp8_forward_and_quant_source_share_the_declared_scale_semantics(
                 "weight_scale_semantics": semantics,
             },
         ),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -766,7 +766,7 @@ def test_shell_materialize_forward_decodes_when_passthrough_forward_policy_is_de
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -839,7 +839,7 @@ def test_shell_materialize_quant_source_swaps_back_to_dense_module(tmp_path, mon
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -917,7 +917,7 @@ def test_shell_materialize_forward_builds_fp8_wrapper_from_weight_scale_metadata
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -1018,7 +1018,7 @@ def test_shell_materialize_forward_decodes_fp4_source_to_dense_module(tmp_path):
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -1088,7 +1088,7 @@ def test_shell_materialize_forward_decodes_signed_packed_fp4_with_direct_scale(t
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -1170,7 +1170,7 @@ def test_shell_materialize_forward_builds_fp4_wrapper_when_native_supported(tmp_
             _experts_implementation=None,
             quantization_config={"format": "nvfp4"},
         ),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -1490,7 +1490,7 @@ def test_mxfp4_fused_expert_checkpoint_tensors_resolve_blocks_scales_and_bias(tm
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(tmp_path),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 

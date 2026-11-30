@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Explicit CPU-offload ``device_map`` loads must survive their first forward (#4866).
+"""Explicit CPU-offload placements must survive their first forward (#4866).
 
-``simple_dispatch_model`` is the loader's own placement path for an explicit
-``device_map``.
+``simple_dispatch_model`` is the loader's own dispatch path for an explicit
+placement. ``cpu>cuda:0`` entries are CPU offload executing on ``cuda:0``.
 Two of its steps only work when every mapped module has parameters on one
 device:
 
@@ -27,6 +27,7 @@ import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel.utils.model import simple_dispatch_model
+from gptqmodel.weight_loader import Placement
 
 
 _LAYERS = 2
@@ -64,7 +65,7 @@ def _dispatched(config: LlamaConfig, state_dict, device_map, *, distinct_head: b
     if distinct_head:
         # An untied checkpoint stores a real head; it must never be retied.
         model.lm_head.weight = torch.nn.Parameter(model.lm_head.weight.detach().clone() + 0.5)
-    return simple_dispatch_model(model, dict(device_map))
+    return simple_dispatch_model(model, Placement(device_map))
 
 
 def _split(first: str, second: str) -> dict:
@@ -100,13 +101,13 @@ def _forward(model, ids=None):
 
 _OFFLOAD_MAPS = {
     # `lm_head` (the tied partner of the embedding) offloaded to CPU.
-    "head_cpu": {**_split("cuda:0", "cuda:0"), "lm_head": "cpu"},
+    "head_cpu": {**_split("cuda:0", "cuda:0"), "lm_head": "cpu>cuda:0"},
     # The whole tail, including `lm_head`, on CPU.
-    "1_then_cpu": _split("cuda:0", "cpu"),
+    "1_then_cpu": _split("cuda:0", "cpu>cuda:0"),
     # A parameterless structural module mapped to CPU.
-    "rotary_cpu": {**_split("cuda:0", "cuda:0"), "model.rotary_emb": "cpu"},
+    "rotary_cpu": {**_split("cuda:0", "cuda:0"), "model.rotary_emb": "cpu>cuda:0"},
     # The head block on CPU, so the embedding's tied partner starts there.
-    "cpu_then1": _split("cpu", "cuda:0"),
+    "cpu_then1": _split("cpu>cuda:0", "cuda:0"),
 }
 
 
@@ -168,7 +169,7 @@ def test_untied_head_keeps_its_own_placement_and_tensor():
     model = _dispatched(
         config,
         _base_state_dict(config),
-        {**_split("cuda:0", "cuda:0"), "lm_head": "cpu"},
+        {**_split("cuda:0", "cuda:0"), "lm_head": "cpu>cuda:0"},
         distinct_head=True,
     )
 

@@ -210,7 +210,7 @@ def test_diffusion_gemma_lazy_source_maps_tied_encoder_and_fused_experts_to_deco
     turtle = LazyTurtle.maybe_create(
         model_local_path=checkpoint,
         config=config,
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         module_tree=DiffusionGemmaQModel.module_tree,
         hf_conversion_map_reversed=DiffusionGemmaQModel.resolve_hf_conversion_map_reversed(shell),
         target_model=shell,

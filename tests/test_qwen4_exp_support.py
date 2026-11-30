@@ -12,8 +12,9 @@ from gptqmodel.models import auto
 from gptqmodel.models.definitions.qwen4_exp import Qwen4ExpQModel, Qwen4ExpTextQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
-from gptqmodel.utils.model import apply_no_placement_to_device_map, simple_dispatch_model
+from gptqmodel.utils.model import apply_no_placement, simple_dispatch_model
 from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader import Placement, Target
 
 
 @pytest.fixture(autouse=True)
@@ -66,12 +67,12 @@ def test_qwen4_exp_quantized_load_keeps_ple_embedding_on_cpu():
     layer_name = "model.language_model.layers.1"
     embedding_name = f"{layer_name}.ple.ple_embedding.ngram_embedding"
 
-    device_map = apply_no_placement_to_device_map(model, {layer_name: "cuda:1"})
+    device_map = apply_no_placement(model, {layer_name: Target.parse("cuda:1")})
 
     assert layer_name not in device_map
-    assert device_map[f"{layer_name}.proj"] == "cuda:1"
-    assert device_map[f"{layer_name}.ple.key_proj"] == "cuda:1"
-    assert device_map[embedding_name] == "cpu"
+    assert device_map[f"{layer_name}.proj"] == Target.parse("cuda:1")
+    assert device_map[f"{layer_name}.ple.key_proj"] == Target.parse("cuda:1")
+    assert device_map[embedding_name] == Target.parse("cpu")
     assert not any(
         embedding_name.startswith(f"{name}.")
         for name in device_map
@@ -101,7 +102,7 @@ def test_qwen4_exp_dispatch_does_not_move_cpu_ple_under_gpu_parent(monkeypatch):
         lambda module, hook: added_hooks.append((module, hook)),
     )
 
-    simple_dispatch_model(model, device_map)
+    simple_dispatch_model(model, Placement(device_map))
 
     assert len(added_hooks) == 1
     assert added_hooks[0][0] is model.model.language_model.layers[1]
@@ -335,7 +336,7 @@ def test_qwen4_exp_outer_lazy_materialization_loads_ple_shards(tmp_path):
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(tmp_path),
         config=shell.config,
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         module_tree=Qwen4ExpQModel.module_tree,
         hf_conversion_map_reversed=Qwen4ExpQModel.resolve_hf_conversion_map_reversed(target_model=shell),
         target_model=shell,

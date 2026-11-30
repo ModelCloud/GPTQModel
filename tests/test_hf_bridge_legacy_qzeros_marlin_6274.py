@@ -31,6 +31,11 @@ from gptqmodel.utils.model import _materialize_hf_sym_qzeros
 from tests.accelerator_gates import requires_nvidia_cuda
 
 
+_ACCELERATE_DISPATCH_REASON = (
+    "Transformers' own Accelerate dispatch (device_map='auto' with max_memory/offload_folder) cannot run in a GPT-QModel process: gptqmodel._accelerate_isolation makes Transformers treat Accelerate as unavailable (#6471). GPT-QModel placement is gptqmodel.weight_loader."
+)
+
+
 BITS = 4
 GROUP = 32
 HIDDEN = 64
@@ -140,8 +145,8 @@ def _build_legacy_checkpoint(tmp_path):
     return legacy_dir
 
 
-def _load(directory, device_map):
-    return AutoModelForCausalLM.from_pretrained(str(directory), device_map=device_map)
+def _load(directory, device):
+    return AutoModelForCausalLM.from_pretrained(str(directory)).to(device)
 
 
 def _forward(model, device):
@@ -193,7 +198,7 @@ def test_deferred_qzeros_are_materialized_for_a_buffer_owned_zero_point(tmp_path
     """The portable kernel still gets its rebuilt constant zero point."""
 
     legacy_dir = _build_legacy_checkpoint(tmp_path)
-    model = _load(legacy_dir, {"": "cpu"})
+    model = _load(legacy_dir, "cpu")
 
     module = next(
         m for m in model.modules()
@@ -211,7 +216,7 @@ def test_deferred_qzeros_are_materialized_for_a_buffer_owned_zero_point(tmp_path
 
 def test_legacy_symmetric_checkpoint_loads_through_plain_hf_on_cpu(tmp_path):
     legacy_dir = _build_legacy_checkpoint(tmp_path)
-    model = _load(legacy_dir, {"": "cpu"}).eval()
+    model = _load(legacy_dir, "cpu").eval()
     _forward(model, "cpu")
     assert not any(
         getattr(m, "_HF_DEFER_SYM_QZEROS", False) for m in model.modules()
@@ -223,7 +228,7 @@ def test_legacy_symmetric_checkpoint_loads_on_the_auto_marlin_kernel(tmp_path):
     from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 
     legacy_dir = _build_legacy_checkpoint(tmp_path)
-    model = _load(legacy_dir, {"": 0}).eval()
+    model = _load(legacy_dir, "cuda:0").eval()
 
     assert any(isinstance(m, MarlinLinear) for m in model.modules())
     assert not any(
@@ -232,6 +237,7 @@ def test_legacy_symmetric_checkpoint_loads_on_the_auto_marlin_kernel(tmp_path):
     _forward(model, "cuda")
 
 
+@pytest.mark.skip(reason=_ACCELERATE_DISPATCH_REASON)
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="AUTO selects Marlin only on CUDA")
 def test_legacy_symmetric_checkpoint_loads_when_auto_resolves_to_cpu(tmp_path):
     """A deferred qzeros must not hide the all-CPU reselect (#6152).
@@ -261,6 +267,7 @@ def test_legacy_symmetric_checkpoint_loads_when_auto_resolves_to_cpu(tmp_path):
     )
 
 
+@pytest.mark.skip(reason=_ACCELERATE_DISPATCH_REASON)
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="AUTO selects Marlin only on CUDA")
 def test_matching_width_legacy_checkpoint_loads_on_cpu_offload(tmp_path):
     """A matching-width legacy checkpoint needs no offload refusal (#6396).

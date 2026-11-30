@@ -1798,7 +1798,6 @@ def build_shell_model(
     else:
         require_remote_code_permission(trust_remote_code)
 
-    init_kwargs.pop("device_map", None)
     init_kwargs.pop("_fast_init", None)
 
     # All nn.Parameters and buffers are created on 'meta' and initializers are skipped.

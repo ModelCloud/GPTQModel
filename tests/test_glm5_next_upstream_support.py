@@ -202,7 +202,7 @@ def test_glm5_next_lazy_turtle_materializes_defused_experts(tmp_path):
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(tmp_path),
         config=shell.config,
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
         module_tree=Glm5NextQModel.module_tree,
         hf_conversion_map_reversed=Glm5NextQModel.resolve_hf_conversion_map_reversed(
             target_model=shell

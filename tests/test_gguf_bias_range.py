@@ -13,6 +13,7 @@ from gptqmodel.utils.model import (
     _restore_fp32_checkpoint_buffers,
     load_checkpoint_in_model_then_tie_weights,
 )
+from gptqmodel.weight_loader import Placement
 
 
 def test_gguf_packing_preserves_fp32_bias_range():
@@ -119,7 +120,7 @@ def test_gguf_bias_survives_checkpoint_reload(tmp_path, dtype, checkpoint_kind):
     load_checkpoint_in_model_then_tie_weights(
         restored,
         checkpoint=str(checkpoint),
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
         dtype=dtype,
         keep_in_fp32_modules=["proj.bias"],
         fp32_bf16_buffer_names=["proj.bias"],
@@ -146,7 +147,7 @@ def test_gguf_bias_survives_checkpoint_key_remap(tmp_path):
     load_checkpoint_in_model_then_tie_weights(
         restored,
         checkpoint=str(checkpoint),
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
         dtype=torch.bfloat16,
         keep_in_fp32_modules=["proj.bias"],
         fp32_bf16_buffer_names=["proj.bias"],

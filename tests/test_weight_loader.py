@@ -21,7 +21,7 @@ from gptqmodel.weight_loader import (
     cpu_offload_with_hook,
     find_tied_parameters,
     init_empty_weights,
-    load_checkpoint_in_model,
+    load_into_existing,
     load_offloaded_weight,
     offload_weight,
     remove_hook_from_submodules,
@@ -113,8 +113,12 @@ def test_placement_is_explicit():
         Placement({"layers.[0:3]": "cpu", "layers.[2:4]": "cuda:0"}).resolve("layers.2.proj.weight")
     with pytest.raises(PlacementError, match="matches no module"):
         Placement({"": "cpu", "layrs.0": "cpu"}).check(Tiny())
-    with pytest.raises(PlacementError):
-        Placement.from_device_map("auto")
+    for keyword in ("auto", "balanced", "sequential"):
+        with pytest.raises(PlacementError):
+            Placement.single(keyword)
+    with pytest.raises(PlacementError, match="bare ordinal"):
+        Placement({"": 0})
+    assert not hasattr(Placement, "from_device_map")
     with pytest.raises(PlacementError, match="empty range"):
         Placement({"layers.[3:1]": "cpu"})
 
@@ -214,13 +218,48 @@ def test_disk_offload_dispatch_runs_on_cpu(tmp_path):
     remove_hook_from_submodules(model)
 
 
-def test_compat_entry_point_device_map(tmp_path):
+def test_load_into_existing_keeps_slot_device_and_dtype(tmp_path):
     reference = Tiny()
     _save(reference, str(tmp_path))
-    model = _meta_model()
-    load_checkpoint_in_model(model, str(tmp_path), device_map={"": "cpu"}, dtype="torch.bfloat16")
+    model = Tiny().to(torch.bfloat16)
+    report = load_into_existing(model, str(tmp_path))
+    assert not report.unexpected
     assert model.embed.weight.dtype == torch.bfloat16
+    torch.testing.assert_close(model.embed.weight.float(), reference.embed.weight.bfloat16().float())
     assert model.head.weight is model.embed.weight
+
+
+def test_bind_co_locates_explicitly_split_ties():
+    model = Tiny()  # head tied to embed
+    split = Placement({"": "cpu", "head": "cpu>cpu", "layers": "cpu"})
+    bound = split.bind(model)
+    assert bound.resolve("head.weight") == bound.resolve("embed.weight")
+
+
+# ------------------------------------------------------------------- budgets
+def test_budget_policy_binds_by_packing_in_order():
+    from gptqmodel.weight_loader import Target
+
+    model = Tiny(vocab=32, dim=16, layers=4, tie=False)
+    per_layer = sum(t.numel() * t.element_size() for t in model.layers[0].state_dict().values())
+    placement = Placement.budget({"cpu": per_layer * 2 + 4096, "cuda:1": 1 << 30})  # binding never touches the device
+    assert not placement.is_bound
+    with pytest.raises(PlacementError, match="bind"):
+        placement.resolve("layers.0.proj.weight")
+    bound = placement.bind(model)
+    assert bound.is_bound
+    assert bound.resolve("layers.0.proj.weight") == Target.parse("cpu>cuda:1")  # cpu budget = offload
+    assert bound.resolve("layers.3.proj.weight").execution == torch.device("cuda:1")
+
+
+def test_budget_policy_validates_input():
+    with pytest.raises(PlacementError):
+        Placement.budget({})
+    with pytest.raises(PlacementError):
+        Placement.budget({0: "1GiB"})
+    with pytest.raises(ValueError):
+        Placement.budget({"cpu": "lots"})
+    assert "budget(" in str(Placement.budget({"cpu": "1GiB"}).rules[""])
 
 
 # -------------------------------------------------------------------- hooks

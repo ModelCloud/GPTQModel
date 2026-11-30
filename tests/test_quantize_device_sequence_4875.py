@@ -21,7 +21,7 @@ import torch
 
 from gptqmodel.models import auto, loader
 from gptqmodel.utils import importer
-from gptqmodel.utils.importer import normalize_device_device_map
+from gptqmodel.utils.importer import normalize_device_placement
 
 
 def _mixed_capabilities(monkeypatch):
@@ -40,7 +40,7 @@ def test_inference_sequence_still_requires_one_capability(monkeypatch):
     with pytest.raises(ValueError, match="different GPU compute capabilities"):
         loader._explicit_requested_devices(("cuda:0", "cuda:1"))
     with pytest.raises(ValueError, match="different GPU compute capabilities"):
-        normalize_device_device_map(("cuda:0", "cuda:1"), None)
+        normalize_device_placement(("cuda:0", "cuda:1"), None)
 
 
 def test_quantize_sequence_may_span_capabilities(monkeypatch):
@@ -49,7 +49,7 @@ def test_quantize_sequence_may_span_capabilities(monkeypatch):
     assert loader._explicit_requested_devices(
         ("cuda:0", "cuda:1"), validate_families=False
     ) == [torch.device("cuda:0"), torch.device("cuda:1")]
-    assert normalize_device_device_map(
+    assert normalize_device_placement(
         ("cuda:0", "cuda:1"), None, validate_families=False
     ) == (torch.device("cuda:0"), torch.device("cuda:1"))
 

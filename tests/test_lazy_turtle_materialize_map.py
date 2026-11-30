@@ -58,7 +58,7 @@ def test_materialize_submodule_recurse_true_uses_descendant_and_ancestor_map(tmp
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -107,7 +107,7 @@ def test_materialize_submodule_recurse_false_uses_ancestor_map_for_leaf(tmp_path
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -156,7 +156,7 @@ def test_materialize_submodule_descendant_map_respects_local_is_transposed(tmp_p
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
 
@@ -194,7 +194,7 @@ def test_active_source_staging_is_layer_scoped_and_pruned_after_boundary(tmp_pat
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
     staging = tmp_path / "active"
@@ -230,7 +230,7 @@ def test_active_source_staging_can_be_suspended_for_direct_checkpoint_reads(tmp_
     turtle = LazyTurtle.maybe_create(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={"device_map": {"": "cpu"}},
+        model_init_kwargs={},
     )
     assert turtle is not None
     staging = tmp_path / "active"

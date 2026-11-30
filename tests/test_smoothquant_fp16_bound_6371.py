@@ -295,8 +295,8 @@ def _real_fold(model_id: str, pattern: str) -> tuple[torch.Tensor, torch.Tensor]
         pytest.skip(f"wikitext-2 is not available offline: {exc}")
     tokenizer = AutoTokenizer.from_pretrained(model_id, local_files_only=True)
     model = AutoModelForCausalLM.from_pretrained(
-        model_id, dtype=torch.float16, device_map="cuda:0", local_files_only=True
-    ).eval()
+        model_id, dtype=torch.float16, local_files_only=True
+    ).to("cuda:0").eval()
     text = "".join(t for t in dataset["text"][:8000] if len(t) > 200)
     input_ids = tokenizer(text, return_tensors="pt", truncation=True, max_length=4 * 512).input_ids
     input_ids = input_ids.reshape(4, 512).to(model.device)

@@ -386,7 +386,7 @@ def test_concurrent_foreign_construction_does_not_break_quantized_loads(tmp_path
         while not stop.is_set():
             try:
                 loaded = AutoModelForCausalLM.from_pretrained(
-                    source, dtype=torch.bfloat16, device_map="cpu"
+                    source, dtype=torch.bfloat16
                 )
                 del loaded
                 foreign_loads[0] += 1

@@ -79,17 +79,21 @@ from ..quantization.module_config import resolve_module_constructor_config
 from ..weight_loader import (
     AlignDevicesHook,
     CpuOffload,
+    Placement,
+    PlacementError,
     SequentialHook,
+    Target,
     UserCpuOffloadHook,
+    WeightLoader,
     add_hook_to_module,
     cpu_offload_with_hook,
     find_tied_parameters,
     has_offloaded_params,
+    load_into_existing,
     remove_hook_from_module,
     retie_parameters,
     safe_open,  # targeted mmaps, never a whole shard
 )
-from ..weight_loader import load_checkpoint_in_model as _weight_loader_load_checkpoint
 from . import has_gil_disabled
 from .backend import BACKEND, normalize_backend
 from .checkpoint_paths import assert_auxiliary_copy_allowed
@@ -1934,24 +1938,24 @@ def no_placement_module_names(model: nn.Module) -> set[str]:
     return names
 
 
-def _remove_redundant_device_map_children(device_map: Dict[str, Union[str, int]]) -> None:
+def _remove_redundant_children(entries: Dict[str, Target]) -> None:
     """Remove child entries already covered by a same-device parent."""
 
-    for name in sorted(device_map, key=lambda item: item.count(".")):
-        if name not in device_map:
+    for name in sorted(entries, key=lambda item: item.count(".")):
+        if name not in entries:
             continue
         prefix = f"{name}." if name else ""
-        for child_name in list(device_map):
-            if child_name != name and child_name.startswith(prefix) and device_map[child_name] == device_map[name]:
-                device_map.pop(child_name)
+        for child_name in list(entries):
+            if child_name != name and child_name.startswith(prefix) and entries[child_name] == entries[name]:
+                entries.pop(child_name)
 
 
-def _split_device_map_around_module(
+def _split_entries_around_module(
     model: nn.Module,
-    device_map: Dict[str, Union[str, int]],
+    entries: Dict[str, Target],
     ancestor_name: str,
     target_name: str,
-    ancestor_device: Union[str, int],
+    ancestor_device: Target,
 ) -> None:
     """Replace one parent mapping with non-overlapping branches around a target."""
 
@@ -1965,22 +1969,22 @@ def _split_device_map_around_module(
         # descend only through the branch containing the excluded module.
         for param_name, _ in (*current_module.named_parameters(recurse=False), *current_module.named_buffers(recurse=False)):
             full_name = f"{current_name}.{param_name}" if current_name else param_name
-            device_map.setdefault(full_name, ancestor_device)
+            entries.setdefault(full_name, ancestor_device)
         for child_name, _ in current_module.named_children():
             full_name = f"{current_name}.{child_name}" if current_name else child_name
             if child_name != path_child:
-                device_map.setdefault(full_name, ancestor_device)
+                entries.setdefault(full_name, ancestor_device)
 
         current_name = f"{current_name}.{path_child}" if current_name else path_child
 
 
-def co_locate_shared_module_aliases(model: nn.Module, device_map: Dict[str, Union[str, int]]) -> Dict[str, Union[str, int]]:
+def co_locate_shared_module_aliases(model: nn.Module, entries: Dict[str, Target]) -> Dict[str, Target]:
     """Keep shared tensor owners on their first registered owner's placement.
 
     This completes a generated layer-wise map; explicit user maps are not
     rewritten. No tensors move here, and device families/ordinals stay intact.
     """
-    result = dict(device_map)
+    result = dict(entries)
     modules = list(model.named_modules(remove_duplicate=False))
     parents = {id(module): id(module) for _, module in modules}
 
@@ -2022,21 +2026,21 @@ def co_locate_shared_module_aliases(model: nn.Module, device_map: Dict[str, Unio
             if previous == selected:
                 continue
             if ancestor is not None and ancestor != name:
-                _split_device_map_around_module(model, result, ancestor, name, previous)
+                _split_entries_around_module(model, result, ancestor, name, previous)
                 result.pop(ancestor, None)
             result[name] = selected
             changed = True
             log.info(f'Loader: shared owner alias `{name}` follows `{names[0]}` on {selected}.')
     if changed:
-        _remove_redundant_device_map_children(result)
+        _remove_redundant_children(result)
     return result
 
 
-def apply_no_placement_to_device_map(model: nn.Module, device_map: Dict[str, Union[str, int]]) -> Dict[str, Union[str, int]]:
+def apply_no_placement(model: nn.Module, entries: Dict[str, Target]) -> Dict[str, Target]:
     """Build a non-overlapping load map with excluded leaf modules on CPU."""
 
-    result = dict(device_map)
-    _remove_redundant_device_map_children(result)
+    result = dict(entries)
+    _remove_redundant_children(result)
     for module_name in no_placement_module_names(model):
         ancestors = [
             name
@@ -2045,7 +2049,7 @@ def apply_no_placement_to_device_map(model: nn.Module, device_map: Dict[str, Uni
         ]
         for ancestor_name in sorted(ancestors, key=lambda item: item.count("."), reverse=True):
             ancestor_device = result.pop(ancestor_name)
-            _split_device_map_around_module(
+            _split_entries_around_module(
                 model,
                 result,
                 ancestor_name,
@@ -2054,32 +2058,34 @@ def apply_no_placement_to_device_map(model: nn.Module, device_map: Dict[str, Uni
             )
         # The checkpoint preloader expands parent and child entries independently;
         # keep this map non-overlapping so the same tensor is not read on both devices.
-        result[module_name] = "cpu"
-    _remove_redundant_device_map_children(result)
+        result[module_name] = Target.parse("cpu")
+    _remove_redundant_children(result)
     return result
 
 
-def _is_offload_device(device) -> bool:
-    """Whether a device-map value names an offload target rather than an accelerator."""
+def _is_offload_device(target) -> bool:
+    """Whether a placement target keeps its weights off an accelerator (CPU / disk)."""
 
-    if isinstance(device, str):
-        return device in ("cpu", "disk")
-    return getattr(device, "type", None) == "cpu"
+    if isinstance(target, Target):
+        return target.offloaded or target.execution.type == "cpu"
+    if isinstance(target, str):
+        return target in ("cpu", "disk")
+    return getattr(target, "type", None) == "cpu"
 
 
 def _module_has_parameters(module: nn.Module) -> bool:
     return any(True for _ in module.parameters())
 
 
-def _device_map_entry_for_parameter(device_map, parameter_name: str):
+def _entry_for_parameter(entries, parameter_name: str):
     """Return the device-map key that governs one parameter name."""
 
     name = parameter_name
     while True:
-        if name in device_map:
+        if name in entries:
             return name
         if "." not in name:
-            return "" if "" in device_map else None
+            return "" if "" in entries else None
         name = name.rsplit(".", 1)[0]
 
 
@@ -2112,21 +2118,21 @@ def _declared_tied_weights_keys(model) -> dict[str, str]:
     return dict(declared) if isinstance(declared, dict) else {}
 
 
-def _keep_tied_groups_on_one_device(device_map, tied_params) -> None:
-    """Give every really-tied parameter group a single placement.
+def _keep_tied_groups_on_one_device(mapping, tied_params) -> None:
+    """Give every really-tied parameter group a single placement (``mapping`` is mutated).
 
-    ``retie_parameters`` rebinds a whole tied group to one tensor, so a map that
-    splits the group across devices puts that shared tensor on whichever member
-    comes first and leaves the other member's hook moving inputs to a device
-    that no longer holds the weight (#4866). Tied groups therefore follow the
-    accelerator of their GPU member, like a multi-device dispatch.
+    ``retie_parameters`` rebinds a whole tied group to one tensor, so a placement
+    that splits the group across devices puts that shared tensor on whichever
+    member comes first and leaves the other member's hook moving inputs to a
+    device that no longer holds the weight (#4866). Tied groups therefore follow
+    the accelerator of their GPU member.
     """
 
     for group in tied_params:
         entries = {
             entry
             for name in group
-            if (entry := _device_map_entry_for_parameter(device_map, name)) is not None
+            if (entry := _entry_for_parameter(mapping, name)) is not None
         }
         # The root entry describes the whole model; never collapse it onto a member.
         entries.discard("")
@@ -2134,40 +2140,30 @@ def _keep_tied_groups_on_one_device(device_map, tied_params) -> None:
             continue
         target = next(
             (
-                device_map[entry]
+                mapping[entry]
                 for entry in sorted(entries)
-                if not _is_offload_device(device_map[entry])
+                if not _is_offload_device(mapping[entry])
             ),
             None,
         )
         if target is None:
             continue
         for entry in entries:
-            device_map[entry] = target
+            mapping[entry] = target
 
 
-def _single_resident_device(model: nn.Module, device_map: Dict[str, Union[str, int]]) -> Optional[torch.device]:
-    """Return the map's one device when every tensor is already resident there.
+def _single_resident_device(model: nn.Module, device: torch.device) -> Optional[torch.device]:
+    """Return ``device`` when every tensor of ``model`` is already resident there.
 
     ``add_hook_to_module`` rebinds ``module.forward`` to ``partial(new_forward, module)``
     and keeps the previous bound method on ``module._old_forward``.  Both point back
     at the module, so a hooked model is a reference cycle: a GPU model keeps its VRAM
     allocated after the last user reference is dropped, until a full ``gc.collect()``
-    (#4847).  A layer-wise map whose entries all name the same device does not need
-    the hooks at all -- a generic dispatcher only attaches them when
-    the map spans more than one device or offloads to disk -- so skip them whenever
-    nothing is left to materialise or offload.
+    (#4847).  A placement whose entries all name one resident device needs no hooks,
+    so skip them whenever nothing is left to materialise or offload.
     """
 
-    devices = {d for d in device_map.values() if d is not None}
-    if len(devices) != 1:
-        return None
-    raw_device = next(iter(devices))
-    if isinstance(raw_device, str) and raw_device in ("cpu", "mps", "disk"):
-        return None
-    try:
-        device = torch.device(raw_device)
-    except (TypeError, RuntimeError):
+    if device.type in ("cpu", "mps"):
         return None
     for parameter in model.parameters():
         if parameter.device.type != device.type:
@@ -2247,66 +2243,54 @@ def has_cpu_offload_hooks(model: nn.Module) -> bool:
     return False
 
 
-def _cpu_or_mps_placement(device) -> Optional[Tuple[str, int]]:
-    """Canonicalise one CPU/MPS device-map entry for the single-device shortcut.
+def placement_entries(model: nn.Module, placement: "Placement") -> Dict[str, "Target"]:
+    """Concrete ``path -> Target`` rules of a placement bound to ``model``."""
 
-    ``mps`` and ``mps:0`` name the same accelerator, and a map may hold strings,
-    integers or ``torch.device`` values. Entries that name another device (or a
-    non-device value such as ``"disk"``) return ``None``.
+    if not placement.is_bound:
+        placement = placement.bind(model)
+    return dict(placement.concrete_rules(model))
+
+
+def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None):
+    """Attach the execution hooks a concrete :class:`Placement` asks for.
+
+    * one resident target for the whole model: move (CPU/MPS) or keep the
+      tensors where the loader put them -- no hooks (#4847, #5713);
+    * ``cpu>dev`` entries: a ``CpuOffload`` chain executing on ``dev``;
+    * ``disk>dev`` entries: per-module offload hooks reading ``offload_dir``;
+    * resident entries: an ``AlignDevicesHook`` on their device;
+    * no-placement modules (their own CPU lookup) stay resident without hooks;
+    * a parameterless structural module never carries an offload hook (#4866).
     """
 
-    try:
-        resolved = torch.device(device)
-    except (TypeError, RuntimeError):
-        return None
-    if resolved.type not in ("cpu", "mps"):
-        return None
-    return resolved.type, resolved.index if resolved.index is not None else 0
+    from ..weight_loader import OffloadedWeightsLoader, attach_align_device_hook
 
+    entries = placement_entries(model, placement)
 
-def simple_dispatch_model(model, device_map):
-    device_map = dict(device_map)
-    single_root = "" in device_map and len(device_map) == 1
-    # The shortcut is only valid when every entry resolves to the same CPU/MPS
-    # device. A mixed cpu/mps map must reach the per-entry hook path below, or
-    # the first entry silently overrides every other placement (#5713).
-    placements = {_cpu_or_mps_placement(d) for d in device_map.values()}
-    all_single_cpu_or_mps = len(placements) == 1 and None not in placements
-    # CPU offload is unnecessary for all-CPU/MPS device maps and must be skipped.
-    if single_root or all_single_cpu_or_mps:
-        d = next(iter(device_map.values()))
-        model = model.to(torch.device(d))
-        model.hf_device_map = device_map
-        return model
+    def publish():
+        return {name: str(target.storage) for name, target in entries.items()}
 
-    # One device and nothing to materialise: the per-entry hooks would only pin the
-    # model in a reference cycle, so place nothing and keep the tensors where the
-    # checkpoint loader already put them.
-    resident_device = _single_resident_device(model, device_map)
-    if resident_device is not None:
-        # The hooks would have placed every module tensor, buffers included.
-        # Skipping them must not leave a shell-created rotary cache on the CPU.
-        _place_non_persistent_buffers(model, resident_device)
-        model.hf_device_map = device_map
-        return model
+    if entries and all(not target.offloaded for target in entries.values()):
+        devices = {target.execution for target in entries.values()}
+        if len(devices) == 1:
+            device = next(iter(devices))
+            if device.type in ("cpu", "mps") or set(entries) == {""}:
+                model = model.to(device)
+                model.hf_device_map = publish()
+                return model
+            resident = _single_resident_device(model, device)
+            if resident is not None:
+                # The hooks would have placed every module tensor, buffers included.
+                # Skipping them must not leave a shell-created rotary cache on the CPU.
+                _place_non_persistent_buffers(model, resident)
+                model.hf_device_map = publish()
+                return model
 
-    # Avoid eagerly materialising the full model on a single device when the map
-    # provides finer-grained placements; rely on execution hooks instead.
     tied_params = find_tied_parameters(model)
-    if set(device_map.values()) == {"cpu"} or set(device_map.values()) == {
-        "cpu",
-        "disk",
-    }:
-        main_device = "cpu"
-    else:
-        main_device = [d for d in device_map.values() if d not in ["cpu", "disk"]][0]
-
     # A tied group must not be split across devices: `retie_parameters` below
     # collapses it onto one member's tensor, and the other member's hook would
     # then move its inputs to a device that no longer holds the weight (#4866).
-    _keep_tied_groups_on_one_device(device_map, tied_params)
-    # ``tied_params_map`` reuses one materialized copy per device for a tied parameter.
-    # Without it each hooked module would move its own copy and break the tie.
+    _keep_tied_groups_on_one_device(entries, tied_params)
     tied_params_map = {}
     for group in tied_params:
         for name in group:
@@ -2315,59 +2299,72 @@ def simple_dispatch_model(model, device_map):
                 tied_params_map[parameter.data_ptr()] = {}
 
     # These modules perform their own CPU lookup and must remain resident;
-    # a normal CPU-offload hook would move their full weights back to the GPU.
+    # an offload hook would move their full weights back to the accelerator.
     resident_cpu_modules = no_placement_module_names(model)
     module_names = dict(model.named_modules())
-    # `CpuOffload.pre_forward` reads `next(module.parameters())`, so a
-    # parameterless structural module (rotary embeddings) cannot carry an
-    # offload hook; it stays on the accelerator instead (#4866).
+
+    disk_entries = [(name, target) for name, target in entries.items() if target.on_disk]
+    if disk_entries:
+        if offload_dir is None:
+            raise PlacementError("A `disk>` placement needs the `offload_dir` the checkpoint was offloaded to.")
+        weights_map = OffloadedWeightsLoader(save_folder=offload_dir)
+        for name, target in disk_entries:
+            module = module_names.get(name)
+            if module is not None:
+                attach_align_device_hook(
+                    module, execution_device=target.execution, offload=True,
+                    weights_map=weights_map, module_name=name,
+                )
+
+    # `CpuOffload` drives whole modules; a parameterless structural module
+    # (rotary embeddings) stays on the accelerator instead (#4866).
     cpu_offload_group = [
-        (n, d)
-        for n, d in device_map.items()
-        if d == "cpu"
-        and n not in resident_cpu_modules
-        and n in module_names
-        and _module_has_parameters(module_names[n])
+        (name, target)
+        for name, target in entries.items()
+        if target.offloaded
+        and not target.on_disk
+        and name not in resident_cpu_modules
+        and name in module_names
+        and _module_has_parameters(module_names[name])
     ]
     prev_hook = None
-    for idx, (n, d) in enumerate(cpu_offload_group):
-        m = get_module_by_name_suffix(model, n)
-        _, prev_hook = cpu_offload_with_hook(
-            m, execution_device=main_device, prev_module_hook=prev_hook
-        )
-    # set first cpu offload module's prev_module_hook to the last cpu offload module's hook
+    for name, target in cpu_offload_group:
+        module = get_module_by_name_suffix(model, name)
+        _, prev_hook = cpu_offload_with_hook(module, execution_device=target.execution, prev_module_hook=prev_hook)
+    # The first CPU-offloaded module offloads the last one before it runs.
     if len(cpu_offload_group) > 1:
         get_module_by_name_suffix(model, cpu_offload_group[0][0])._hf_hook.prev_module_hook = prev_hook
 
-    for n, d in device_map.items():
-        if n == "":
+    for name, target in entries.items():
+        if name == "" or target.on_disk:
             continue
-        m = module_names.get(n)
-        if m is None:
-            # Fine-grained maps can contain direct parameter entries.
+        module = module_names.get(name)
+        if module is None:
+            # Fine-grained placements can name tensors directly.
             continue
-        if d == "cpu" and n not in resident_cpu_modules and not _module_has_parameters(m):
-            # Parameterless structural modules follow the max_memory builder:
-            # keep them on an accelerator so they never need an offload hook.
-            d = main_device
-        if d != "cpu":
-            d = torch.device(d)
-            has_other_device_child = any(
-                child_name.startswith(f"{n}.") and child_device != device_map[n]
-                for child_name, child_device in device_map.items()
-            )
-            # A mixed-device child means the parent hook may move inputs, but not descendants.
-            hook = AlignDevicesHook(
-                d,
+        if target.offloaded and (_module_has_parameters(module) or name in resident_cpu_modules):
+            continue
+        # Resident entries run on their device; a parameterless structural
+        # module under an offload target runs where its layer executes.
+        device = target.execution
+        if device.type == "cpu" and name in resident_cpu_modules:
+            continue
+        has_other_device_child = any(
+            child_name.startswith(f"{name}.") and child_target != entries[name]
+            for child_name, child_target in entries.items()
+        )
+        # A mixed-device child means the parent hook may move inputs, but not descendants.
+        add_hook_to_module(
+            module,
+            AlignDevicesHook(
+                device,
                 io_same_device=True,
                 place_submodules=not has_other_device_child,
                 tied_params_map=tied_params_map or None,
-            )
-            add_hook_to_module(m, hook)
+            ),
+        )
     retie_parameters(model, tied_params)
-
-    model.hf_device_map = device_map
-
+    model.hf_device_map = publish()
     return model
 
 
@@ -5140,48 +5137,33 @@ def _checkpoint_runtime_to_source_keys(
     return mapping
 
 
-def _device_map_target(device_map, name: str, *, include_disk: bool = False):
-    """Resolve the device a ``device_map`` entry assigns to one tensor name.
+def _placement_target(placement, name: str, *, include_disk: bool = False):
+    """Storage device a placement assigns to one tensor name.
 
-    Returns ``None`` when the map says nothing about ``name`` or names an
-    offload target (``disk``/``meta``), so the caller keeps the slot's device.
-    ``include_disk=True`` returns the raw ``"disk"`` marker instead, which the
-    buffer-restore path needs to tell an intentional disk offload from a slot
-    that was never materialized.
-
-    The result is always a ``torch.device``, never the raw map value: #4915
-    spells ``cuda:0`` as the int ordinal ``0`` for the checkpoint loader, and ``0`` is
-    falsy, so a truthiness test at the call site silently fell back to the
-    CPU slot and left every packed FP8 weight on the host (#4964).
+    ``None`` when there is no placement or no rule covers ``name`` (the caller
+    keeps the slot's device), or when the tensor is disk-offloaded; with
+    ``include_disk=True`` a disk target returns the ``"disk"`` marker so the
+    buffer-restore path can tell an intentional disk offload from a slot that
+    was never materialized. Always a ``torch.device`` otherwise (#4964).
     """
 
-    if not isinstance(device_map, dict):
+    if placement is None:
         return None
-    module_name = name
-    while module_name and module_name not in device_map:
-        module_name = ".".join(module_name.split(".")[:-1])
-    if module_name == "" and "" not in device_map:
-        return None
-    target = device_map[module_name]
-    if include_disk and target == "disk":
-        return target
-    if isinstance(target, str) and target in ("disk", "meta"):
-        return None
-    if isinstance(target, int) and not isinstance(target, bool):
-        # Accelerate accepts a bare ordinal; it always means this accelerator.
-        return torch.device("cuda", target)
     try:
-        return torch.device(target)
-    except (TypeError, RuntimeError, ValueError):
+        target = placement.resolve(name)
+    except PlacementError:
         return None
+    if target.on_disk:
+        return "disk" if include_disk else None
+    return torch.device(target.storage)
 
 
 def _restore_checkpoint_buffers(
     model, checkpoint, dtypes: dict[str, torch.dtype | None],
     *, exact_source_names: set[str] | frozenset[str] = frozenset(),
     name_map: dict[str, str] | None = None,
-    device_map: dict | None = None,
-    offload_folder: str | os.PathLike | None = None,
+    placement: "Placement | None" = None,
+    offload_dir: str | os.PathLike | None = None,
 ) -> None:
     """Restore buffers and dense parameters after the checkpoint loader casts.
 
@@ -5194,8 +5176,8 @@ def _restore_checkpoint_buffers(
     checkpoint. It lets the restore read from the original checkpoint when
     the checkpoint loader was given a temporary, key-converted copy.
 
-    ``device_map`` places a tensor that the checkpoint loader never saw (packed FP8
-    weights removed from its checkpoint) on the device the map assigns.
+    ``placement`` places a tensor that the checkpoint loader never saw (packed FP8
+    weights removed from its checkpoint) on the device the placement assigns.
     Intentionally disk-offloaded slots stay meta; their payload and offload
     index are updated together instead of materializing them in the model.
     """
@@ -5204,7 +5186,7 @@ def _restore_checkpoint_buffers(
     source_name = (lambda name: name_map.get(name, name)) if name_map else (lambda name: name)
 
     def mapped_device(name: str, *, include_disk: bool = False):
-        return _device_map_target(device_map, name, include_disk=include_disk)
+        return _placement_target(placement, name, include_disk=include_disk)
 
     checkpoint = os.fspath(checkpoint)
     if os.path.isdir(checkpoint):
@@ -5248,7 +5230,7 @@ def _restore_checkpoint_buffers(
         if not isinstance(slot, torch.Tensor) or tuple(slot.shape) != tuple(value.shape):
             raise RuntimeError(f"Cannot restore checkpoint tensor {name!r}: missing or mismatched model slot")
         disk_offloaded = slot.device.type == "meta" and mapped_device(name, include_disk=True) == "disk"
-        if slot.device.type == "meta" and not (disk_offloaded and offload_folder is not None):
+        if slot.device.type == "meta" and not (disk_offloaded and offload_dir is not None):
             raise RuntimeError(f"Cannot restore checkpoint tensor {name!r} on a meta device")
         if name in exact_source_names and value.dtype != dtypes[name]:
             raise RuntimeError(
@@ -5259,7 +5241,7 @@ def _restore_checkpoint_buffers(
             from ..weight_loader import offload_weight, set_module_tensor_to_device
 
             restored_value = value.to(device="cpu", dtype=value.dtype if target_dtype is None else target_dtype)
-            offload_weight(restored_value, name, offload_folder, index=offload_index)
+            offload_weight(restored_value, name, offload_dir, index=offload_index)
             set_module_tensor_to_device(model, name, "meta", dtype=restored_value.dtype)
             restored.add(name)
             return
@@ -5304,7 +5286,7 @@ def _restore_checkpoint_buffers(
         from ..weight_loader import save_offload_index
 
         # The checkpoint loader merges these entries with unrelated offloaded tensors.
-        save_offload_index(offload_index, offload_folder)
+        save_offload_index(offload_index, offload_dir)
 
 
 def _load_narrowed(checkpoint_dtype: torch.dtype, loaded_dtype: torch.dtype) -> bool:
@@ -5372,29 +5354,6 @@ def _native_fp32_checkpoint_names(model, dtype) -> set[str]:
                 names.add(full_name)
     return names
 
-def _int_ordinal_device_map(device_map):
-    """Return a copy of a load map with ``"cuda:N"`` spelled as the int ``N``.
-
-    The checkpoint loader hands the map value to
-    ``safetensors.safe_open(device=...)``. With a *string* device,
-    safetensors initializes the primary context of the current CUDA device in
-    addition to the requested one, so loading onto ``cuda:1`` also claimed
-    ~500 MiB on ``cuda:0`` -- a GPU the caller never asked for (#4863). An int
-    ordinal only touches the device that was requested; ``WeightLoader`` reads
-    CUDA shards by ordinal for the same reason.
-    """
-
-    converted = {}
-    for name, device in device_map.items():
-        if isinstance(device, str):
-            prefix, _, ordinal = device.partition(":")
-            if prefix == "cuda" and ordinal.isdigit():
-                converted[name] = int(ordinal)
-                continue
-        converted[name] = device
-    return converted
-
-
 def _safetensors_shard_files(checkpoint) -> Optional[List[str]]:
     """Return the safetensors shards of ``checkpoint``, or ``None``.
 
@@ -5442,9 +5401,8 @@ def _load_key_converted_safetensors(
     key_converter,
     *,
     exclude_names=frozenset(),
-    device_map,
+    placement,
     dtype,
-    offload_state_dict: bool,
     keep_in_fp32_modules,
     strict: bool,
 ) -> bool:
@@ -5469,13 +5427,10 @@ def _load_key_converted_safetensors(
 
     if not callable(key_converter):
         return False
-    if not isinstance(device_map, dict) or not device_map:
-        # The loader's ``device_map=None`` branch has different semantics
-        # (`set_model_state_dict` / `model.load_state_dict`); keep the copy.
+    if placement is None:
+        # In-place loads (no placement) keep the copy path.
         return False
-    if offload_state_dict:
-        return False
-    if any(str(device) in ("disk", "meta") for device in device_map.values()):
+    if placement.needs_offload_dir:
         return False
     shards = _safetensors_shard_files(checkpoint)
     if not shards:
@@ -5537,12 +5492,10 @@ def _load_key_converted_safetensors(
         return False
 
     def _param_device(name: str):
-        module_name = name
-        while module_name and module_name not in device_map:
-            module_name = ".".join(module_name.split(".")[:-1])
-        if module_name == "" and "" not in device_map:
+        try:
+            return placement.resolve(name).storage
+        except PlacementError:
             return None
-        return device_map[module_name]
 
     placed: List[Tuple[str, str, str, object]] = []
     for shard, source_name, runtime_name in plan:
@@ -5600,35 +5553,74 @@ def _load_dtype_is_half(dtype) -> bool:
     }
 
 
-def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
-    checkpoint = kwargs.get("checkpoint")
-    if checkpoint is None and args:
-        checkpoint = args[0]
-    # Positional argument order is the positional ABI of ``weight_loader.load_checkpoint_in_model``.
-    dtype = kwargs.get("dtype", args[3] if len(args) > 3 else None)
-    device_map = kwargs.get("device_map", args[1] if len(args) > 1 else None)
-    offload_folder = kwargs.get("offload_folder", args[2] if len(args) > 2 else None)
+def _load_with_weight_loader(
+    model, checkpoint, *, placement, dtype, offload_dir, offload_buffers, keep_in_fp32_modules, strict,
+):
+    """One checkpoint load: placed by ``placement``, or into the existing slots without one."""
+
+    if placement is None:
+        report = load_into_existing(model, checkpoint, strict=strict)
+    else:
+        report = WeightLoader(
+            placement,
+            dtype=dtype,
+            keep_in_fp32=keep_in_fp32_modules or (),
+            offload_dir=os.fspath(offload_dir) if offload_dir is not None else None,
+            offload_buffers=offload_buffers,
+            strict=strict,
+        ).load(model, checkpoint)
+    if report.unexpected and not strict:
+        log.warn(
+            "Loader: %d checkpoint tensor(s) were not used by %s: %s",
+            len(report.unexpected),
+            model.__class__.__name__,
+            report.unexpected[:8],
+        )
+    return report
+
+
+def load_checkpoint_in_model_then_tie_weights(
+    model,
+    *,
+    checkpoint,
+    placement: "Placement | None" = None,
+    dtype=None,
+    offload_dir: str | os.PathLike | None = None,
+    offload_buffers: bool = False,
+    keep_in_fp32_modules=None,
+    strict: bool = False,
+    key_converter=None,
+    fp32_bf16_buffer_names=(),
+    keep_in_fp32_strict_modules=(),
+    packed_fp8_buffer_dtypes=None,
+    restore_checkpoint_buffer_dtypes: bool = False,
+):
+    """Load ``checkpoint`` into ``model`` with :class:`WeightLoader`, then tie weights.
+
+    ``placement`` is a :class:`Placement` (bound to ``model`` here if it is a
+    policy). Without one every tensor is copied onto the device and dtype its
+    model slot already has. ``offload_dir`` holds ``disk>`` tensors (buffers too
+    with ``offload_buffers``).
+    """
+
+    if placement is not None and not isinstance(placement, Placement):
+        raise TypeError(f"`placement` must be a Placement, got {type(placement).__name__}.")
+    if isinstance(dtype, str):
+        dtype = getattr(torch, dtype.replace("torch.", ""))
     native_fp32_names = _native_fp32_checkpoint_names(model, dtype)
-    key_converter = kwargs.pop("key_converter", None)
-    fp32_bf16_buffer_names = set(kwargs.pop("fp32_bf16_buffer_names", ()))
-    keep_in_fp32_strict_modules = list(
-        kwargs.pop("keep_in_fp32_strict_modules", ()) or ()
-    )
-    packed_fp8_buffer_dtypes = dict(kwargs.pop("packed_fp8_buffer_dtypes", {}))
-    restore_checkpoint_buffer_dtypes = bool(
-        kwargs.pop("restore_checkpoint_buffer_dtypes", False)
-    )
+    fp32_bf16_buffer_names = set(fp32_bf16_buffer_names or ())
+    keep_in_fp32_strict_modules = list(keep_in_fp32_strict_modules or ())
+    packed_fp8_buffer_dtypes = dict(packed_fp8_buffer_dtypes or {})
+    restore_checkpoint_buffer_dtypes = bool(restore_checkpoint_buffer_dtypes)
     fp8_weight_names = set(packed_fp8_buffer_dtypes)
-    if isinstance(device_map, dict):
-        # Read every shard with the int ordinal so the checkpoint read does not
-        # initialize a context on cuda:0 for a `cuda:N` placement (#4863).
-        device_map = _int_ordinal_device_map(device_map)
+    if placement is not None:
+        entries = placement_entries(model, placement.bind(model, dtype=dtype))
         # `_tie_weights_after_checkpoint_load` below delegates to
         # `tie_weights(missing_keys=...)`, which compares the two sides of a
         # tied pair with `torch.equal` when the checkpoint stores both copies
-        # (AutoAWQ, GPTQModel <= 1.x). A map that splits the pair across devices
-        # makes that comparison raise, so give each pair one placement before
-        # the load -- the same rule `simple_dispatch_model` applies to the
+        # (AutoAWQ, GPTQModel <= 1.x). A placement that splits the pair across
+        # devices makes that comparison raise, so give each pair one target
+        # before the load -- the same rule `simple_dispatch_model` applies to the
         # hooks (#4943, #4866). The model is not tied yet at this point, so the
         # pairs come from its declared mapping, which is also what
         # `tie_weights` iterates.
@@ -5637,11 +5629,8 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
             for target, source in _declared_tied_weights_keys(model).items()
         ]
         tied_groups.extend(find_tied_parameters(model))
-        _keep_tied_groups_on_one_device(device_map, tied_groups)
-        if len(args) > 1:
-            args = (args[0], device_map, *args[2:])
-        else:
-            kwargs["device_map"] = device_map
+        _keep_tied_groups_on_one_device(entries, tied_groups)
+        placement = Placement(entries)
     converted_checkpoint = None
     restore_checkpoint = checkpoint
     restore_name_map = None
@@ -5656,26 +5645,24 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
         # width after the copy.
         _prepare_legacy_qzeros_buffers(model, headers, key_converter=key_converter)
     if checkpoint is not None and (callable(key_converter) or fp8_weight_names):
-        if len(args) <= 1 and not kwargs.get("broadcast_from_rank0", False):
-            # Rename the header keys lazily instead of copying every shard
-            # (issues #4959, #5584). A legacy-layout VL checkpoint can be many
-            # GiB, and the copy was ~80% of its load time. A block-FP8
-            # checkpoint entered the copy path only to hide its packed weights
-            # from the checkpoint loader, so skip those keys here and let the packed-FP8
-            # restore read them from the source checkpoint. A checkpoint whose
-            # layout already matches needs no converter; exclusions still make
-            # the header differ, so use the identity converter for them.
-            lazy_loaded = _load_key_converted_safetensors(
-                model,
-                checkpoint,
-                key_converter or (lambda name: name),
-                exclude_names=fp8_weight_names,
-                device_map=kwargs.get("device_map"),
-                dtype=kwargs.get("dtype"),
-                offload_state_dict=bool(kwargs.get("offload_state_dict", False)),
-                keep_in_fp32_modules=kwargs.get("keep_in_fp32_modules"),
-                strict=bool(kwargs.get("strict", False)),
-            )
+        # Rename the header keys lazily instead of copying every shard
+        # (issues #4959, #5584). A legacy-layout VL checkpoint can be many
+        # GiB, and the copy was ~80% of its load time. A block-FP8
+        # checkpoint entered the copy path only to hide its packed weights
+        # from the checkpoint loader, so skip those keys here and let the packed-FP8
+        # restore read them from the source checkpoint. A checkpoint whose
+        # layout already matches needs no converter; exclusions still make
+        # the header differ, so use the identity converter for them.
+        lazy_loaded = _load_key_converted_safetensors(
+            model,
+            checkpoint,
+            key_converter or (lambda name: name),
+            exclude_names=fp8_weight_names,
+            placement=placement,
+            dtype=dtype,
+            keep_in_fp32_modules=keep_in_fp32_modules,
+            strict=strict,
+        )
         if lazy_loaded:
             # The source checkpoint keeps the legacy names, so the dtype and
             # buffer restore passes read it through this runtime -> source map.
@@ -5688,10 +5675,6 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
                 checkpoint, key_converter, fp8_weight_names,
             )
             if converted_checkpoint is not None:
-                if args:
-                    args = (converted_checkpoint, *args[1:])
-                else:
-                    kwargs["checkpoint"] = converted_checkpoint
                 if fp8_weight_names:
                     # Packed FP8 weights are absent from the temporary checkpoint:
                     # The checkpoint loader would cast them to the model dtype
@@ -5717,7 +5700,16 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
             model, load_headers, key_converter if lazy_loaded else None,
         )
         if not lazy_loaded:
-            _weight_loader_load_checkpoint(model, *args, **kwargs)
+            _load_with_weight_loader(
+                model,
+                load_checkpoint,
+                placement=placement,
+                dtype=dtype,
+                offload_dir=offload_dir,
+                offload_buffers=offload_buffers,
+                keep_in_fp32_modules=keep_in_fp32_modules,
+                strict=strict,
+            )
         _finalize_legacy_qzeros(model)
         restore_dtypes = dict(packed_fp8_buffer_dtypes)
         if str(dtype) in {"torch.bfloat16", "bfloat16"}:
@@ -5756,7 +5748,7 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
         # DeepSeek-V3 / GLM-4.x router bias and the ERNIE router weight,
         # silently re-routing 11-36% of tokens per layer (#5151). Restore them
         # from the checkpoint at their stored dtype.
-        if keep_in_fp32_strict_modules and _load_dtype_is_half(kwargs.get("dtype")):
+        if keep_in_fp32_strict_modules and _load_dtype_is_half(dtype):
             for name in keep_in_fp32_strict_modules:
                 if checkpoint_dtypes.get(name) == torch.float32:
                     restore_dtypes[name] = torch.float32
@@ -5848,8 +5840,8 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
                 model, restore_checkpoint, restore_dtypes,
                 exact_source_names=set(packed_fp8_buffer_dtypes),
                 name_map=restore_name_map,
-                device_map=device_map,
-                offload_folder=offload_folder,
+                placement=placement,
+                offload_dir=offload_dir,
             )
         _tie_weights_after_checkpoint_load(
             model,

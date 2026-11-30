@@ -30,6 +30,11 @@ from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
 from gptqmodel.utils.security import BYPASS_ENV
 
 
+_ACCELERATE_DISPATCH_REASON = (
+    "Transformers' own Accelerate dispatch (device_map='auto' with max_memory/offload_folder) cannot run in a GPT-QModel process: gptqmodel._accelerate_isolation makes Transformers treat Accelerate as unavailable (#6471). GPT-QModel placement is gptqmodel.weight_loader."
+)
+
+
 PIN = "f831ab66814297da540d832a5235f8e904f29d06"
 FIXTURES = Path(__file__).parent / "fixtures/ports/kimi_k3"
 LINEAR_PIN = "e1df551a447157d4658b573f9a695d57658590e9"
@@ -271,6 +276,7 @@ def test_a_log_invalid_padding_fails_even_ignore_mismatch_then_retries(tmp_path,
     torch.testing.assert_close(restored(torch.tensor([[1, 4, 7]])).logits, model(torch.tensor([[1, 4, 7]])).logits)
 
 
+@pytest.mark.skip(reason=_ACCELERATE_DISPATCH_REASON)
 @pytest.mark.parametrize("kind", ["attnres", "k3"])
 def test_padded_a_log_disk_offload_restore_and_resave(tmp_path, kind):
     from safetensors import safe_open

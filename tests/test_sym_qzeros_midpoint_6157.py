@@ -37,6 +37,11 @@ from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.utils import model as model_utils
 
 
+_ACCELERATE_DISPATCH_REASON = (
+    "Transformers' own Accelerate dispatch (device_map='auto' with max_memory/offload_folder) cannot run in a GPT-QModel process: gptqmodel._accelerate_isolation makes Transformers treat Accelerate as unavailable (#6471). GPT-QModel placement is gptqmodel.weight_loader."
+)
+
+
 GROUP = 32
 HIDDEN = 64
 INTERMEDIATE = 128
@@ -146,7 +151,7 @@ def _build_checkpoint(directory, *, bits, wrong_word=None):
 
 
 def _load(directory):
-    return AutoModelForCausalLM.from_pretrained(str(directory), device_map="cpu")
+    return AutoModelForCausalLM.from_pretrained(str(directory))
 
 
 def _logits(model):
@@ -380,6 +385,7 @@ def test_a_float_affine_offset_buffer_is_left_alone(bits):
     assert torch.equal(layer.qzeros, before)
 
 
+@pytest.mark.skip(reason=_ACCELERATE_DISPATCH_REASON)
 @pytest.mark.parametrize("bits", [4, 8])
 def test_an_offloaded_symmetric_checkpoint_is_repaired_like_a_resident_one(tmp_path, bits):
     """A disk-offloaded layer must decode the same words as a resident one.

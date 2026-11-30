@@ -103,7 +103,7 @@ from ..utils.tied_weights import (
 )
 from ..utils.torch import torch_empty_cache
 from ..version import __version__
-from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
+from ..weight_loader import Placement, safe_open  # targeted mmaps, never a whole shard
 from ._const import DEFAULT_MAX_SHARD_SIZE, DEVICE, EXPERT_INDEX_PLACEHOLDER
 from .ports.native.auto import get_tokenizer_config
 
@@ -3390,13 +3390,10 @@ def ModelWriter(cls):
                 # checkpoint value instead of republishing the narrowed shell
                 # slot (issue #4379).
                 restore_checkpoint_buffer_dtypes=True,
-                # Load each tensor exactly once through an explicit map.
-                # Accelerate's old ``device_map=None`` path ran the whole
-                # module ``load_state_dict`` once per shard and completed a
-                # partial shard from the module's own buffers.
-                device_map={"": "cpu"},
-                # offload_state_dict=True,
-                # offload_buffers=True,
+                # Load each tensor exactly once through an explicit placement
+                # (an in-place load would run the whole module
+                # ``load_state_dict`` path once per shard).
+                placement=Placement.single("cpu"),
             )
             _validate_export_shell_quantized_slots(
                 model, self.checkpoint_file_name, key_converter=shell_key_converter,

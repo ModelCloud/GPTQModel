@@ -44,9 +44,12 @@ from gptqmodel.utils.importer import (
     clear_validation_cache,
     expand_selector_device_family,
     iter_quant_linear_kernels,
-    normalize_device_device_map,
+    normalize_device_placement,
     select_quant_linear,
     validate_quant_linear,
+)
+from gptqmodel.utils.importer import (
+    _normalize_device_selection as normalize_device_device_map,  # shared core; HF bridge vocabulary
 )
 from gptqmodel.utils.rocm import IS_ROCM
 from gptqmodel.utils.threadx import _coerce_device
@@ -2501,3 +2504,28 @@ def test_cuda_auto_select_keeps_vptq_torch_when_the_native_probe_fails(monkeypat
         clear_validation_cache()
 
     assert selected is VPTQLinear
+
+
+
+def test_gptqmodel_placement_normalization_uses_execution_devices(monkeypatch, nvidia_runtime):
+    """GPT-QModel paths normalize a Placement: offloaded targets select on their execution device."""
+
+    from gptqmodel.weight_loader import Placement
+
+    monkeypatch.setattr(importer.torch.cuda, "get_device_capability", lambda device=None: (8, 0))
+    assert normalize_device_placement(None, Placement({"": "cuda:0", "lm_head": "cpu>cuda:0"})) == torch.device("cuda:0")
+    assert normalize_device_placement(None, {"a": "cuda:0", "b": "cuda:1"}) == (
+        torch.device("cuda:0"),
+        torch.device("cuda:1"),
+    )
+    assert normalize_device_placement(None, "cpu") == torch.device("cpu")
+    assert normalize_device_placement(None, Placement.budget({"cpu": "1GiB"})) == torch.device("cpu")
+
+
+def test_auto_placement_without_a_visible_device_falls_back_to_cpu(monkeypatch, nvidia_runtime):
+    """#6165 for the ``accel:auto`` policy: no visible accelerator means CPU kernels."""
+
+    monkeypatch.setattr(importer.torch.accelerator, "current_accelerator", lambda: torch.device("cuda"))
+    monkeypatch.setattr(importer.torch.cuda, "device_count", lambda: 0)
+
+    assert normalize_device_placement(None, "accel") is DEVICE.CPU

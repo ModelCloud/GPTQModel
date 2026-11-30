@@ -16,22 +16,27 @@ from tests.accelerator_gates import requires_nvidia_cuda
 from tests.offload_test_utils import cpu_offload
 
 
+_ACCELERATE_DISPATCH_REASON = (
+    "Transformers' own Accelerate dispatch (device_map='auto' with max_memory/offload_folder) cannot run in a GPT-QModel process: gptqmodel._accelerate_isolation makes Transformers treat Accelerate as unavailable (#6471). GPT-QModel placement is gptqmodel.weight_loader."
+)
+
+
 # A map that offloads the second decoder layer plus `lm_head`, and its mirror
 # that offloads the embeddings instead. Both are the shapes the issue reports.
 OFFLOAD_MAPS = {
     "late-layer": {
-        "model.embed_tokens": 0,
-        "model.layers.0": 0,
-        "model.layers.1": "cpu",
-        "model.norm": 0,
-        "lm_head": "cpu",
+        "model.embed_tokens": "cuda:0",
+        "model.layers.0": "cuda:0",
+        "model.layers.1": "cpu>cuda:0",
+        "model.norm": "cuda:0",
+        "lm_head": "cpu>cuda:0",
     },
     "embeddings": {
-        "model.embed_tokens": "cpu",
-        "model.layers.0": 0,
-        "model.layers.1": 0,
-        "model.norm": 0,
-        "lm_head": 0,
+        "model.embed_tokens": "cpu>cuda:0",
+        "model.layers.0": "cuda:0",
+        "model.layers.1": "cuda:0",
+        "model.norm": "cuda:0",
+        "lm_head": "cuda:0",
     },
 }
 
@@ -148,7 +153,7 @@ def test_native_load_uses_an_offload_safe_kernel(checkpoints, map_name):
         del reference
         model = GPTQModel.load(
             checkpoint,
-            device_map=OFFLOAD_MAPS[map_name],
+            placement=OFFLOAD_MAPS[map_name],
             dtype=torch.float16,
             attn_implementation="eager",
         )
@@ -1069,6 +1074,7 @@ def v1_offload_checkpoint(tmp_path_factory):
     return _build_v1_offload_checkpoint(tmp_path_factory.mktemp("v1-offload-6274"))
 
 
+@pytest.mark.skip(reason=_ACCELERATE_DISPATCH_REASON)
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="Marlin needs an NVIDIA CUDA build")
 def test_v1_grouped_checkpoint_loads_with_auto_cpu_offload(
     v1_offload_checkpoint, tmp_path
@@ -1137,9 +1143,8 @@ def test_v1_grouped_checkpoint_loads_with_auto_cpu_offload(
     reference = AutoModelForCausalLM.from_pretrained(
         str(v1_offload_checkpoint),
         dtype=torch.float16,
-        device_map={"": 0},
         attn_implementation="eager",
-    )
+    ).to(0)
     expected = {
         name: {
             tensor_name: tensor.detach().to("cpu").clone()

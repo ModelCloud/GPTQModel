@@ -150,11 +150,17 @@ def _co_locate_ties(model: nn.Module, rules: "OrderedDict[str, object]") -> None
     order = {name: index for index, (name, _) in enumerate(model.named_parameters(remove_duplicate=False))}
     placement = Placement(rules)
     for group in find_tied_parameters(model):
-        # Anchor on the member registered first (the input embedding of a
-        # tied LM head), so a tie never drags the embedding to the last device.
+        # Anchor on the first registered member that runs resident on an
+        # accelerator (#4866: a tie follows its GPU member), else the first
+        # registered one -- the input embedding of a tied LM head, so a tie
+        # never drags the embedding to the last device.
         group = sorted(group, key=lambda name: order.get(name, len(order)))
-        anchor = placement.resolve(group[0])
-        for name in group[1:]:
+        targets = [placement.resolve(name) for name in group]
+        anchor = next(
+            (target for target in targets if not target.offloaded and target.execution.type != "cpu"),
+            targets[0],
+        )
+        for name in group:
             if placement.resolve(name) != anchor:
                 module_name = name.rsplit(".", 1)[0] if "." in name else name
                 rules[module_name] = anchor
@@ -194,9 +200,14 @@ def plan_budget(model: nn.Module, budgets: Mapping[DeviceLike, Union[int, str]])
     devices: List[Union[torch.device, str]] = []
     limits: List[int] = []
     for key, budget in budgets.items():
-        if isinstance(key, int) and not isinstance(key, bool):
-            key = torch.device("cuda", key)
-        device = DISK if key == DISK else torch.device(key)
+        if key == DISK:
+            device = DISK
+        elif isinstance(key, torch.device):
+            device = key
+        elif isinstance(key, str):
+            device = Target.parse(key).execution  # "accel:N", "cuda:N", "cpu", ...
+        else:
+            raise PlacementError(f"Budget keys are device strings ('accel:0', 'cpu', 'disk'), got {key!r}.")
         devices.append(device)
         limits.append(convert_file_size_to_int(budget))
     accelerators = [d for d in devices if d != DISK and d.type != "cpu"]

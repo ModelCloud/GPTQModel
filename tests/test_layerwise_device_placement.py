@@ -15,17 +15,17 @@ import torch
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.loader import (
     _assign_greedy_device_ids,
-    _device_map_uses_cpu,
+    _budget_entries,
     _explicit_layerwise_devices,
     _explicit_requested_devices,
     _indexed_device_request,
     _layerwise_device_count,
     _layerwise_device_strings,
     _module_tensor_bytes,
-    _normalize_explicit_placement,
-    _normalize_max_memory,
+    _normalize_placement_request,
+    _placement_offloads_to_cpu,
+    _resolve_budget_device,
     _resolve_default_layerwise_device,
-    _resolve_max_memory_device,
 )
 from gptqmodel.utils import importer
 from gptqmodel.utils.backend import BACKEND
@@ -147,56 +147,61 @@ def test_mixed_concrete_and_abstract_devices_fail_before_broadening(monkeypatch,
         _resolve_default_layerwise_device(requested, BACKEND.AUTO)
 
 
-def test_normalize_max_memory_maps_ordinals_and_cpu():
+def _budget(budgets):
+    from gptqmodel.weight_loader import Placement
+
+    return Placement.budget(budgets).rules[""]
+
+
+def test_budget_entries_keep_order_and_cpu():
     from gptqmodel.weight_loader import convert_file_size_to_int
 
-    budgets = _normalize_max_memory(
-        {1: "4GiB", "cpu": "8GiB"}, DEVICE.CUDA
-    )
-
-    assert budgets == [
+    assert _budget_entries(_budget({"cuda:1": "4GiB", "cpu": "8GiB"})) == [
         ("cuda:1", convert_file_size_to_int("4GiB")),
         ("cpu", convert_file_size_to_int("8GiB")),
     ]
+    assert _budget_entries(_budget({"cuda:0": 1024})) == [("cuda:0", 1024)]
 
 
-def test_normalize_max_memory_accepts_concrete_device_strings():
-    assert _normalize_max_memory({"cuda:0": 1024}, DEVICE.CUDA) == [("cuda:0", 1024)]
+def test_budget_rejects_an_unknown_device_key():
+    from gptqmodel.weight_loader import PlacementError
+
+    with pytest.raises(PlacementError):
+        _budget({"tpu-ish": "1GiB"})
 
 
-def test_normalize_max_memory_rejects_an_unknown_device_key():
-    with pytest.raises(ValueError, match="unsupported device key"):
-        _normalize_max_memory({"tpu": "1GiB"}, DEVICE.CUDA)
-
-
-def test_normalize_max_memory_rejects_non_positive_budgets():
+def test_budget_rejects_non_positive_budgets():
     with pytest.raises(ValueError, match="greater than zero"):
-        _normalize_max_memory({0: "0GiB"}, DEVICE.CUDA)
+        _budget_entries(_budget({"cuda:0": "0GiB"}))
 
 
 @pytest.mark.parametrize("device", ["cuda:0", torch.device("cuda:0")])
-def test_indexed_device_is_a_full_model_map_without_a_memory_budget(device):
-    assert _indexed_device_request(device) == "cuda:0"
-    requested, explicit = _normalize_explicit_placement(device, None, None)
+def test_indexed_device_is_a_whole_model_placement_without_a_budget(device):
+    from gptqmodel.weight_loader import Placement
 
-    assert requested == {"": "cuda:0"}
-    assert explicit == {"": "cuda:0"}
+    assert _indexed_device_request(device) == "cuda:0"
+    requested, explicit = _normalize_placement_request(device, None)
+
+    assert requested == Placement.single("cuda:0")
+    assert explicit == Placement.single("cuda:0")
 
 
 @pytest.mark.parametrize("ordinal", [0, 1])
-def test_bare_integer_device_is_a_full_model_map_pinned_to_that_ordinal(
+def test_bare_integer_device_is_a_whole_model_placement_pinned_to_that_ordinal(
     monkeypatch, ordinal
 ):
     """#4384: `device=N` is the active accelerator's ordinal, not its family."""
+
+    from gptqmodel.weight_loader import Placement
 
     _fake_visible(monkeypatch, 4)
     monkeypatch.setattr(importer, "_current_accelerator_type", lambda: "cuda")
 
     assert _indexed_device_request(ordinal) == f"cuda:{ordinal}"
-    requested, explicit = _normalize_explicit_placement(ordinal, None, None)
+    requested, explicit = _normalize_placement_request(ordinal, None)
 
-    assert requested == {"": f"cuda:{ordinal}"}
-    assert explicit == {"": f"cuda:{ordinal}"}
+    assert requested == Placement.single(f"cuda:{ordinal}")
+    assert explicit == Placement.single(f"cuda:{ordinal}")
 
 
 @pytest.mark.parametrize("visible,ordinal,message", [
@@ -215,7 +220,7 @@ def test_bare_integer_device_beyond_the_visible_devices_is_a_value_error(
     with pytest.raises(ValueError, match=message):
         _indexed_device_request(ordinal)
     with pytest.raises(ValueError, match=message):
-        _normalize_explicit_placement(ordinal, None, None)
+        _normalize_placement_request(ordinal, None)
 
 
 def test_bare_integer_device_without_an_accelerator_is_rejected(monkeypatch):
@@ -226,7 +231,7 @@ def test_bare_integer_device_without_an_accelerator_is_rejected(monkeypatch):
     with pytest.raises(ValueError, match="require an active accelerator"):
         _indexed_device_request(1)
     with pytest.raises(ValueError, match="require an active accelerator"):
-        _normalize_explicit_placement(1, None, None)
+        _normalize_placement_request(1, None)
 
 
 def test_unset_device_still_expands_to_the_layerwise_map(monkeypatch):
@@ -236,20 +241,22 @@ def test_unset_device_still_expands_to_the_layerwise_map(monkeypatch):
     monkeypatch.setattr(importer, "HAS_CUDA", True)
     monkeypatch.setattr(importer, "IS_ROCM", False)
 
-    assert _normalize_explicit_placement(None, None, None) == (None, None)
+    assert _normalize_placement_request(None, None) == (None, None)
     assert _resolve_default_layerwise_device(None, BACKEND.AUTO) == tuple(
         torch.device(f"cuda:{index}") for index in range(4)
     )
 
 
-def test_keyword_map_without_a_visible_accelerator_places_the_model_on_cpu(monkeypatch):
+def test_auto_policy_without_a_visible_accelerator_places_the_model_on_cpu(monkeypatch):
     """#6165: the native layer-wise builder must see one CPU device, not zero GPUs."""
 
     monkeypatch.setattr(torch.accelerator, "current_accelerator", lambda: torch.device("cuda"))
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 0)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
 
-    resolved = importer.normalize_device_device_map(None, "auto")
+    from gptqmodel.weight_loader import Placement
+
+    resolved = importer.normalize_device_placement(None, Placement.single("accel"))
 
     assert resolved is DEVICE.CPU
     assert _layerwise_device_count(resolved) == 1
@@ -257,57 +264,42 @@ def test_keyword_map_without_a_visible_accelerator_places_the_model_on_cpu(monke
 
 
 @pytest.mark.parametrize("device", ["cuda:0", torch.device("cuda:0")])
-def test_max_memory_keeps_the_indexed_device_for_the_budgeted_map(device):
+def test_budget_keeps_the_indexed_device_for_the_budgeted_map(device):
     """#4068: the cap must survive when the caller also passes device="cuda:0"."""
 
-    requested, explicit = _normalize_explicit_placement(
-        device, None, {0: "300MiB", "cpu": "20GiB"}
-    )
+    from gptqmodel.weight_loader import Placement
 
-    assert requested is None
+    budget = Placement.budget({"cuda:0": "300MiB", "cpu": "20GiB"})
+    requested, explicit = _normalize_placement_request(device, budget)
+
+    assert requested is budget
     assert explicit is None
 
 
-def test_max_memory_and_an_explicit_device_map_still_conflict():
-    with pytest.raises(ValueError, match="not both"):
-        _normalize_explicit_placement(
-            "cuda:0", {"": "cuda:0"}, {0: "300MiB", "cpu": "20GiB"}
-        )
-
-
-def test_accelerate_map_string_still_pairs_with_max_memory():
-    requested, explicit = _normalize_explicit_placement(
-        None, "auto", {0: "300MiB", "cpu": "20GiB"}
-    )
-
-    assert requested == "auto"
-    assert explicit is None
-
-
-def test_cpu_only_max_memory_selects_cpu_kernels_without_a_device():
+def test_cpu_only_budget_selects_cpu_kernels_without_a_device():
     """#4091 item 7: a CPU-only budget must not keep a CUDA kernel."""
 
-    assert _resolve_max_memory_device({"cpu": "10GiB"}, None) is DEVICE.CPU
-    assert _resolve_max_memory_device({"cpu": "10GiB"}, "cpu") is DEVICE.CPU
+    assert _resolve_budget_device(_budget({"cpu": "10GiB"}), None) is DEVICE.CPU
+    assert _resolve_budget_device(_budget({"cpu": "10GiB"}), "cpu") is DEVICE.CPU
 
 
-def test_cpu_only_max_memory_rejects_an_explicit_accelerator_device():
+def test_cpu_only_budget_rejects_an_explicit_accelerator_device():
     """A CPU-only budget and `device="cuda:0"` are contradictory; say so."""
 
     with pytest.raises(ValueError, match="has no accelerator entry"):
-        _resolve_max_memory_device({"cpu": "10GiB"}, "cuda:0")
+        _resolve_budget_device(_budget({"cpu": "10GiB"}), "cuda:0")
     with pytest.raises(ValueError, match="has no accelerator entry"):
-        _resolve_max_memory_device({"cpu": "10GiB"}, torch.device("cuda:0"))
+        _resolve_budget_device(_budget({"cpu": "10GiB"}), torch.device("cuda:0"))
 
 
-def test_max_memory_with_an_accelerator_resolves_to_the_budget_devices():
-    """#4632: kernel selection sees exactly the accelarators the budget names."""
+def test_budget_with_an_accelerator_resolves_to_the_budget_devices():
+    """#4632: kernel selection sees exactly the accelerators the budget names."""
 
-    assert _resolve_max_memory_device({"cuda:0": "1GiB", "cpu": "1GiB"}, "cuda:0") == (
+    assert _resolve_budget_device(_budget({"cuda:0": "1GiB", "cpu": "1GiB"}), "cuda:0") == (
         torch.device("cuda:0"),
     )
-    assert _resolve_max_memory_device({0: "1GiB"}, DEVICE.CUDA) == (torch.device("cuda:0"),)
-    assert _resolve_max_memory_device(None, "cuda:0") is None
+    assert _resolve_budget_device(_budget({"cuda:0": "1GiB"}), DEVICE.CUDA) == (torch.device("cuda:0"),)
+    assert _resolve_budget_device(None, "cuda:0") is None
 
 
 def test_loader_rejects_a_cpu_only_budget_with_an_accelerator_device(tmp_path):
@@ -316,6 +308,7 @@ def test_loader_rejects_a_cpu_only_budget_with_an_accelerator_device(tmp_path):
     from transformers import LlamaConfig
 
     from gptqmodel import GPTQModel
+    from gptqmodel.weight_loader import Placement
 
     config = LlamaConfig(
         vocab_size=32, hidden_size=32, intermediate_size=64,
@@ -328,7 +321,7 @@ def test_loader_rejects_a_cpu_only_budget_with_an_accelerator_device(tmp_path):
     config.save_pretrained(tmp_path)
 
     with pytest.raises(ValueError, match="has no accelerator entry"):
-        GPTQModel.load(str(tmp_path), device="cuda:0", max_memory={"cpu": "10GiB"})
+        GPTQModel.load(str(tmp_path), device="cuda:0", placement=Placement.budget({"cpu": "10GiB"}))
 
 
 def test_assign_greedy_device_ids_fills_devices_in_order():
@@ -343,12 +336,15 @@ def test_assign_greedy_device_ids_reports_a_unit_that_does_not_fit():
         _assign_greedy_device_ids([11], [10], ["model.layers.0"])
 
 
-def test_device_map_uses_cpu_detects_only_real_cpu_entries():
-    assert _device_map_uses_cpu({"a": "cuda:0", "b": "cpu"})
-    assert _device_map_uses_cpu({"a": torch.device("cpu")})
-    assert not _device_map_uses_cpu({"a": "cuda:0", "b": 1})
-    assert not _device_map_uses_cpu({"a": "disk"})
-    assert not _device_map_uses_cpu(None)
+def test_cpu_offload_detection_uses_explicit_targets():
+    from gptqmodel.weight_loader import Placement
+
+    assert _placement_offloads_to_cpu(Placement({"a": "cuda:0", "b": "cpu>cuda:0"}))
+    assert _placement_offloads_to_cpu(Placement.budget({"cuda:0": "1GiB", "cpu": "1GiB"}))
+    # Resident CPU execution and disk offload are not CPU-resident offload.
+    assert not _placement_offloads_to_cpu(Placement({"": "cpu"}))
+    assert not _placement_offloads_to_cpu(Placement({"": "cuda:0", "b": "disk>cuda:0"}))
+    assert not _placement_offloads_to_cpu(None)
 
 
 def test_module_tensor_bytes_counts_parameters_and_buffers():

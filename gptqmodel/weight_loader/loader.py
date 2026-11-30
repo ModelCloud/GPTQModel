@@ -37,7 +37,7 @@ import os
 import shutil
 import tempfile
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 import torch
 from torch import nn
@@ -54,10 +54,10 @@ from .tensors import find_tied_parameters, recursive_getattr, set_module_tensor_
 
 __all__ = [
     "LoadReport",
+    "load_into_existing",
     "read_checkpoint",
     "WeightLoader",
     "checkpoint_files",
-    "load_checkpoint_in_model",
     "load_state_dict",
 ]
 
@@ -200,7 +200,7 @@ class WeightLoader:
         self.skip = frozenset(skip)
         self.granularity = granularity
         # The concrete placement (``accel:auto`` rules bound to this model).
-        self._active: Optional[Placement] = placement if placement.is_bound else None
+        self._active: Optional[Placement] = None
 
     # ------------------------------------------------------------------ load
     def _final_dtype(self, name: str, ref: TensorRef, current: torch.Tensor) -> torch.dtype:
@@ -222,6 +222,8 @@ class WeightLoader:
         # memory and could disagree with where the tensors already are.
         if self._active is None:
             self._active = self.placement.bind(model, dtype=dtype)
+            if self._active.needs_offload_dir and self.offload_dir is None:
+                raise PlacementError("The bound placement stores tensors on disk; pass `offload_dir`.")
         return self._active
 
     def load(
@@ -515,69 +517,13 @@ def _subtree_targets(model: nn.Module, placement: Placement) -> Dict[str, Target
     return result
 
 
-def load_checkpoint_in_model(
-    model: nn.Module,
-    checkpoint: Union[str, os.PathLike],
-    device_map: Optional[Mapping[str, Union[int, str, torch.device]]] = None,
-    offload_folder: Optional[str] = None,
-    dtype: Optional[Union[str, torch.dtype]] = None,
-    offload_state_dict: bool = False,
-    offload_buffers: bool = False,
-    keep_in_fp32_modules: Optional[Sequence[str]] = None,
-    *,
-    strict: bool = False,
-    key_converter: Optional[KeyConverter] = None,
-    skip: Iterable[str] = (),
-) -> LoadReport:
-    """Device-map flavoured entry point used by GPT-QModel's checkpoint loaders.
+def load_into_existing(model, checkpoint, *, strict: bool = False, key_converter=None, skip=()) -> LoadReport:
+    """Copy each checkpoint tensor onto the device and dtype its model tensor already has.
 
-    ``device_map`` is an explicit dict (module path -> device / ``"disk"``).
-    With ``device_map=None`` each tensor is copied onto the device and dtype
-    its model tensor already has.
+    For models whose tensors are already materialized where they belong (no
+    placement to apply); a meta tensor is filled on CPU.
     """
 
-    if isinstance(dtype, str):
-        dtype = getattr(torch, dtype.replace("torch.", ""))
-    if device_map is None:
-        return _load_in_place(model, checkpoint, strict=strict, key_converter=key_converter, skip=skip)
-    if isinstance(device_map, str):
-        raise PlacementError(f"device_map={device_map!r} is a policy; pass an explicit dict.")
-    rules = {}
-    for key, value in device_map.items():
-        if isinstance(value, int) and not isinstance(value, bool):
-            value = torch.device("cuda", value) if torch.cuda.is_available() else torch.device(value)
-        if isinstance(value, str) and value == DISK:
-            # Storage only: execution is attached later by the dispatcher.
-            value = Target(DISK, torch.device("cpu"))
-        rules[key] = value
-    placement = Placement(rules)
-    if offload_folder is None and placement.needs_offload_dir:
-        raise ValueError("At least one submodule is placed on disk; pass `offload_folder`.")
-    loader = WeightLoader(
-        placement,
-        dtype=dtype,
-        keep_in_fp32=keep_in_fp32_modules or (),
-        offload_dir=offload_folder,
-        offload_buffers=offload_buffers,
-        stage_cpu_on_disk=offload_state_dict,
-        strict=strict,
-        key_converter=key_converter,
-        skip=skip,
-    )
-    report = loader.load(model, checkpoint)
-    if report.unexpected and not strict:
-        from ..utils.logger import setup_logger
-
-        setup_logger().warn(
-            "WeightLoader: %d checkpoint tensor(s) were not used by %s: %s",
-            len(report.unexpected),
-            model.__class__.__name__,
-            report.unexpected[:8],
-        )
-    return report
-
-
-def _load_in_place(model, checkpoint, *, strict, key_converter, skip) -> LoadReport:
     report = LoadReport()
     tied = find_tied_parameters(model)
     state = model.state_dict()

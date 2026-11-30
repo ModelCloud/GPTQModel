@@ -350,7 +350,7 @@ def test_gptq_save_declares_definition_excluded_gate_for_plain_hf(tmp_path):
     pytest.importorskip("optimum")
     from transformers import AutoModelForCausalLM
 
-    plain = AutoModelForCausalLM.from_pretrained(str(saved), device_map="cpu", dtype=torch.float16)
+    plain = AutoModelForCausalLM.from_pretrained(str(saved), dtype=torch.float16)
     for gate in gates:
         module = plain.get_submodule(gate)
         assert type(module) is nn.Linear, f"plain HF quantized the excluded gate: {gate}"

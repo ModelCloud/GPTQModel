@@ -51,7 +51,7 @@ from .loader import (
     LoadReport,
     WeightLoader,
     checkpoint_files,
-    load_checkpoint_in_model,
+    load_into_existing,
     load_state_dict,
     read_checkpoint,
 )
@@ -125,7 +125,7 @@ __all__ = [
     "init_empty_weights",
     "init_on_device",
     "iter_hooks",
-    "load_checkpoint_in_model",
+    "load_into_existing",
     "load_offloaded_weight",
     "load_state_dict",
     "module_hook",

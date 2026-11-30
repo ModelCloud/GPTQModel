@@ -12,6 +12,7 @@ import pytest
 import torch
 
 from gptqmodel.utils.rocm import IS_ROCM
+from gptqmodel.weight_loader import Placement
 
 
 pytestmark = pytest.mark.skipif(
@@ -435,7 +436,7 @@ def test_bias_survives_checkpoint_reload_at_fp32_width(tmp_path, dtype):
     load_checkpoint_in_model_then_tie_weights(
         restored,
         checkpoint=str(checkpoint),
-        device_map={"": "cpu"},
+        placement=Placement.single("cpu"),
         dtype=dtype,
         keep_in_fp32_modules=["proj.bias"],
         fp32_bf16_buffer_names=["proj.bias"],

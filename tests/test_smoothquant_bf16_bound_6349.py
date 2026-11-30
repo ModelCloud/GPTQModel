@@ -426,8 +426,8 @@ def test_real_qwen15b_bf16_fold_is_accepted():
 
     tokenizer = AutoTokenizer.from_pretrained(model_id, local_files_only=True)
     model = AutoModelForCausalLM.from_pretrained(
-        model_id, dtype=torch.bfloat16, device_map="cuda:0", local_files_only=True
-    ).eval()
+        model_id, dtype=torch.bfloat16, local_files_only=True
+    ).to("cuda:0").eval()
     text = "The quick brown fox jumps over the lazy dog. " * 400
     input_ids = tokenizer(text, return_tensors="pt").input_ids[:, : 4 * 512].reshape(4, 512).to(model.device)
 

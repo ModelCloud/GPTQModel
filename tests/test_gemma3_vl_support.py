@@ -27,6 +27,7 @@ from gptqmodel.utils.model import (
     _remap_safetensors_checkpoint_keys,
     load_checkpoint_in_model_then_tie_weights,
 )
+from gptqmodel.weight_loader import Placement
 
 
 class _FakeProcessor:
@@ -274,7 +275,7 @@ def test_gemma3_sharded_checkpoint_load_restores_vision_weights(tmp_path):
         load_checkpoint_in_model_then_tie_weights(
             model,
             checkpoint=str(checkpoint),
-            device_map={"": "cpu"},
+            placement=Placement.single("cpu"),
             key_converter=Gemma3ForConditionalGenerationGPTQ.checkpoint_key_for_load,
         )
         assert torch.equal(model.model.vision_tower.encoder.weight, torch.ones((2, 2)))
@@ -343,7 +344,7 @@ def test_gemma3_tiny_checkpoint_roundtrip_restores_language_and_vision(tmp_path)
         load_checkpoint_in_model_then_tie_weights(
             target,
             checkpoint=str(checkpoint),
-            device_map={"": "cpu"},
+            placement=Placement.single("cpu"),
             key_converter=Gemma3ForConditionalGenerationGPTQ.checkpoint_key_for_load,
         )
         assert target.model.language_model.norm.weight.sum().item() == 8.0

@@ -460,7 +460,7 @@ def test_requantize_restores_the_endpoint_device():
     """The requantized endpoint runs on the device the loaded model occupies."""
 
     checkpoint = _quantized_checkpoint()
-    model = GPTQModel.load(checkpoint, device_map={"": "cuda:0"}, dtype=torch.bfloat16)
+    model = GPTQModel.load(checkpoint, placement="cuda:0", dtype=torch.bfloat16)
     ids = _requantize_input(model, device="cuda:0")
 
     embedding = model.get_input_embeddings()
