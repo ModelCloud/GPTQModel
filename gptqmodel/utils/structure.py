@@ -50,7 +50,8 @@ from torch import nn
 
 from ..models.module_plan import iter_variants, split_aliases
 from ..utils.logger import setup_logger
-from .checkpoint_paths import validate_relative_checkpoint_path
+from .artifact_security import require_weights_only
+from .checkpoint_paths import assert_source_read_allowed, validate_relative_checkpoint_path
 from .p2p import safe_move_to
 from .tied_weights import (
     retie_tied_weights,
@@ -1798,6 +1799,8 @@ class LazyTurtle:
             raise TypeError("LazyTurtle: transformers-based fallback requires a target model class with from_pretrained().")
 
         load_kwargs = dict(self._model_init_kwargs)
+        require_weights_only(load_kwargs)
+        load_kwargs["weights_only"] = True
         load_kwargs.pop("device_map", None)
         # The temporary safetensors export needs a full CPU materialization pass,
         # not the shell/offload settings used by the lazy runtime itself.
@@ -2285,8 +2288,9 @@ class LazyTurtle:
             # Shard names are later joined to an output directory. Reject an
             # absolute or `..` entry here so every consumer sees a contained
             # relative name; HF blob symlinks are resolved by the reader.
-            for filename in weight_map.values():
+            for filename in set(weight_map.values()):
                 validate_relative_checkpoint_path(filename, kind="checkpoint weight_map shard")
+                assert_source_read_allowed(model_local_path, os.path.join(model_local_path, filename), kind="checkpoint shard")
             return {str(name): str(filename) for name, filename in weight_map.items()}
 
         shard_name = os.path.basename(resolved_archive_file)

@@ -404,3 +404,13 @@ def test_copy_py_files_rejects_symlink_escape(tmp_path):
         copy_py_files(str(save_dir), model_id_or_path=str(source))
 
     assert not (save_dir / "custom.py").exists()
+
+
+def test_shared_blob_store_requires_contained_physical_target(tmp_path):
+    snapshot, path = _shared_blob_snapshot(tmp_path)
+    prefix = tmp_path / "hub" / "blobs" / "bb"
+    outside = tmp_path / "other-store"
+    prefix.rename(outside)
+    prefix.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(CheckpointPathError):
+        assert_source_read_allowed(str(snapshot), str(path))
