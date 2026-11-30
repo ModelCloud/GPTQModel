@@ -193,6 +193,17 @@ the other GPT-QModel-only layouts. The per-format table also appears in
 
 ## 6. Keyword `device_map` and `max_memory`
 
+Accelerate dispatch is refused (strict, #6471). Once `gptqmodel` is imported,
+Transformers sees Accelerate as unavailable and `from_pretrained(device_map=...,
+max_memory=..., offload_folder=...)` raises before the quantizer runs. A script
+that imports `gptqmodel` late (Optimum imports it only inside the GPTQ
+quantizer) still reaches the selectors below with Transformers' map, but
+`hf_gptqmodel_post_init` then refuses the Accelerate-dispatched model with a
+`ValueError` pointing to `GPTQModel.load(path, placement=...)`. The keyword
+handling below only decides kernel selection; it never makes such a load
+succeed. Place a GPT-QModel checkpoint with `GPTQModel.load(...,
+placement=...)` or `device=` ([weight-loader.md](weight-loader.md)).
+
 Transformers calls the quantizer's layer replacement *before* it resolves
 `device_map="auto"` from `max_memory`, and it never forwards `max_memory` to
 the quantizer. `hf_select_quant_linear{,_v2}` therefore receive an unresolved
@@ -229,21 +240,25 @@ flowchart TD
 | Homogeneous host, any keyword | One kernel for all visible GPUs |
 | Explicit `device_map={"": "cuda:0", "model.layers.1": "cuda:1"}` on a mixed host | `ValueError`, refused up front |
 
-GPT-QModel no longer hooks the Transformers load after dispatch, so a
-*resolved* mixed-capability `hf_device_map` is not refused on that path.
+An Accelerate-dispatched model never gets past `hf_gptqmodel_post_init`, so a
+*resolved* mixed-capability Accelerate `hf_device_map` is never served.
 
-### Post-dispatch reselection for CPU/disk offload
+### Post-init reselection for CPU/disk offload
 
-Transformers dispatches before it calls `hf_gptqmodel_post_init`, so AUTO can
-still hold `MarlinLinear` / `AwqMarlinLinear` on layers that Accelerate then
-offloads to CPU or disk. Marlin's `post_init` needs resident CUDA tensors and
-a writable in-memory snapshot, so the bridge reinterprets only the layers that
-cannot initialize; all-GPU layers and the writable CPU snapshot path (#5022)
-stay on Marlin (#6152).
+`hf_gptqmodel_post_init` first refuses any module carrying an Accelerate hook.
+The reselection that follows serves GPT-QModel's own placement: CPU/disk
+offload expressed as `cpu>accel:N` / `disk>accel:N` targets and executed by
+`gptqmodel.weight_loader` hooks, whose storage tiers `WeightLoader.place()`
+publishes in `hf_device_map`, plus an all-CPU resident model with no hook.
+Kernel selection can still hold `MarlinLinear` / `AwqMarlinLinear` on such a
+layer. Marlin's `post_init` needs resident CUDA tensors and a writable
+in-memory snapshot, so the bridge reinterprets only the layers that cannot
+initialize; all-GPU layers and the writable CPU snapshot path (#5022) stay on
+Marlin (#6152).
 
 ```mermaid
 flowchart TD
-    A["hf_gptqmodel_post_init after dispatch"] --> B{"kernel declares<br/>OFFLOAD_REPLACEMENT?"}
+    A["hf_gptqmodel_post_init (Accelerate hooks refused first)"] --> B{"kernel declares<br/>OFFLOAD_REPLACEMENT?"}
     B -->|"no"| C["shared gptqmodel_post_init"]
     B -->|"yes"| D{"resolved placement cpu or disk?"}
     D -->|"no"| C
@@ -262,6 +277,7 @@ flowchart TD
 
 | Situation | Behaviour |
 | --- | --- |
+| Any module carrying an Accelerate hook | `ValueError`: load with `GPTQModel.load(path, placement=...)` |
 | All-GPU resolved map | Marlin kept |
 | CPU-mapped layer with a writable in-memory snapshot | Marlin kept; #5022 repacks the snapshot |
 | Disk-backed layer | v1 qzeros converted into the map; layer swapped to `TritonV2Linear` / `AwqGEMMTritonLinear` |

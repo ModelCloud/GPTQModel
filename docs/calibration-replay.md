@@ -279,7 +279,7 @@ Before-lines are from `origin/main`; after-lines are this change.
 
 | Mechanism | Before | After |
 | --- | --- | --- |
-| Final norm | `move_to(norm, device=...)` on a meta offloaded module (`pangu_alpha.py:101`) raised `NotImplementedError` | `_materialize_replay_module` restores through the offload or turtle helper (`pangu_alpha.py:95`, `:132`) |
+| Final norm | `move_to(norm, device=...)` on a meta offloaded module (`pangu_alpha.py:101`) raised `NotImplementedError` | `_materialize_replay_module` restores through the offload hook or the checkpoint source (`pangu_alpha.py:95`, `:132`) |
 | Lazy shell | no materialization path; a meta shell has no hook to restore from | `shell_module_materialize` from `checkpoint_source` (`pangu_alpha.py:153`) |
 | Query embedding | `wqe(position_ids.to(target_device))` indexed a CPU/meta weight (`pangu_alpha.py:121`) | `wqe` is materialized and placed on `replay_device` first (`pangu_alpha.py:128`) |
 | Target resolution | norm used the hidden device, `wqe` used `target_device` implicitly | `replay_device = target_device` or the hidden/position device when it is `None` (`pangu_alpha.py:117`) |
@@ -291,7 +291,7 @@ Before-lines are from `origin/main`; after-lines are this change.
 | Default offload, `ln_f`/`wqe` meta behind a `SequentialHook` | restored from the offload bundle, hook detached |
 | CheckpointSource shell, meta with no offload hook | materialized from the checkpoint via `shell_module_materialize` |
 | Modules already resident on the target device | `move_to` is a no-op; replay values are unchanged |
-| Meta module with neither an offload hook nor a turtle source | `move_to` raises the existing clear `NotImplementedError` |
+| Meta module with neither an offload hook nor a checkpoint source | `move_to` raises the existing clear `NotImplementedError` |
 | `target_device` is `None` | falls back to the hidden-state or position-id device |
 
 The replay math is unchanged. On the resident CPU fixture the `ln_f` output and

@@ -20,7 +20,6 @@ from torch import nn
 from ..looper.named_module import NamedModule
 from ..weight_loader import (
     AlignDevicesHook,
-    add_hook_to_module,
     align_module_device,
     has_offloaded_params,
     remove_hook_from_module,
@@ -328,33 +327,6 @@ def _owns_offload_hook(module: nn.Module) -> bool:
         elif getattr(hook, "offload", False):
             return True
     return False
-
-
-_PREEXISTING_HOOKS_ATTR = "_gptqmodel_preexisting_hooks"
-
-
-
-def _take_preexisting_hooks(unit: nn.Module) -> dict:
-    """Pop the snapshots stored on ``unit`` and its descendants."""
-
-    snapshot = {}
-    for sub in unit.modules():
-        hooks = sub.__dict__.pop(_PREEXISTING_HOOKS_ATTR, None)
-        if hooks:
-            snapshot.update(hooks)
-    return snapshot
-
-
-def _restore_preexisting_hooks(unit: nn.Module, snapshot: dict) -> None:
-    """Reattach loader hooks removed by the disk-offload cleanup."""
-
-    if not snapshot:
-        return
-    live = {id(sub) for sub in unit.modules()}
-    for sub, hook in snapshot.items():
-        if id(sub) not in live or sub.__dict__.get("_hf_hook", None) is not None:
-            continue
-        add_hook_to_module(sub, hook, append=True)
 
 
 def has_disk_offloaded_modules(model: nn.Module) -> bool:
@@ -1367,7 +1339,6 @@ def undo_offload_to_disk(
     # to remove. `disk_offload` wraps them into a SequentialHook together with
     # its temporary offload hook, so removing the whole hook would strip the
     # dispatch placement as well (issue #6156).
-    preexisting_hooks = _take_preexisting_hooks(module)
     # ``AlignDevicesHook.detach_hook`` reloads offloaded leaves from weights_map onto
     # their original device and dtype, even after we materialize them below.
     # Remember meta leaves so we can honor the caller's requested target after
@@ -1386,7 +1357,6 @@ def undo_offload_to_disk(
     # already released it to CPU (#6180), so there is nothing to undo and its
     # loader hooks are not ours to remove (#6156). Keep them attached.
     if not offloaded_leaves and not has_offload_hook:
-        _restore_preexisting_hooks(module, preexisting_hooks)
         return module
 
     # Non-persistent buffers are excluded from the offload index, so the hook
@@ -1472,8 +1442,6 @@ def undo_offload_to_disk(
                 # when the config declares untied embeddings, and re-applies the
                 # resolved pairs otherwise (#4799).
                 retie_tied_weights(module)  # makes a tied lm_head point to embed_tokens.weight again
-
-            _restore_preexisting_hooks(module, preexisting_hooks)
 
         # 4) Optionally delete offload folders.
         if delete_offload_folders:

@@ -26,7 +26,7 @@ def _model_device(model: torch.nn.Module) -> torch.device:
         rendered = ", ".join(sorted(str(device) for device in devices))
         raise ValueError(
             "OSTQuant requires a model on one device; found parameters on "
-            f"{rendered}. Load the model without a multi-device `device_map`."
+            f"{rendered}. Load the model with a single-device `device=` (no multi-device `placement=`)."
         )
     return next(iter(devices))
 
@@ -39,7 +39,7 @@ def ostquant_ready(owner) -> None:
         return
     if config.dynamic:
         raise ValueError("OSTQuant: `dynamic` overrides cannot be used for transform training.")
-    if getattr(owner, "turtle_model", None) is not None:
+    if getattr(owner, "checkpoint_source", None) is not None:
         raise ValueError(
             "OSTQuant requires materialized model weights; this model is still a "
             "lazy checkpoint shell. Load it with `QuantizeConfig(offload_to_disk=False)` "

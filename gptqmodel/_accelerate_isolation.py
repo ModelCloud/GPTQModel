@@ -26,10 +26,22 @@ the first thing ``gptqmodel/__init__`` does after the environment setup). It:
 3. in ``modeling_utils`` only, reports those helpers as bound, which keeps its
    two runtime decisions working: the GGUF guard and ``unwrap_model``.
 
-Consequence: in a process that imports GPT-QModel, Transformers behaves as if
+Consequence: once GPT-QModel is imported, Transformers behaves as if
 Accelerate were not installed. ``from_pretrained(device_map=...)`` therefore
 raises Transformers' own "requires accelerate" error; GPT-QModel never passes a
-``device_map``, placement is ``gptqmodel.weight_loader.Placement``.
+``device_map``, placement is ``gptqmodel.weight_loader.Placement``. A
+plain-Transformers load that imports GPT-QModel late (Optimum imports it only
+inside the GPTQ quantizer, after Transformers accepted the ``device_map``) is
+dispatched by Accelerate; the HF bridge post-init
+(``hf_gptqmodel_post_init``) refuses that model instead.
+
+Training is not a loading path. ``transformers.trainer`` and
+``transformers.training_args`` require Accelerate (``Trainer`` builds an
+``accelerate.Accelerator``), so they are executed with the real
+``is_accelerate_available``: fine-tuning a GPT-QModel model with the
+Transformers ``Trainer`` / PEFT keeps working when Accelerate is installed.
+Only those two modules see it; weight loading, placement, generation and
+``load_adapter`` stay isolated.
 
 This is a deliberate, maintainer-sanctioned exception to the "never patch
 Transformers" rule (AGENTS.md); ``tests/test_transformers_unpatched.py`` pins
@@ -38,6 +50,9 @@ that it is the only one.
 
 from __future__ import annotations
 
+import contextlib
+import importlib.abc
+import importlib.machinery
 import sys
 from typing import Dict
 
@@ -53,6 +68,13 @@ PATCHED_BINDINGS: Dict[str, tuple] = {
     "transformers.modeling_utils": ("is_accelerate_available", "add_hook_to_module", "extract_model_from_parallel"),
     "transformers.generation.utils": ("is_accelerate_available", "AlignDevicesHook", "add_hook_to_module"),
 }
+
+
+# Transformers modules that may see the real ``is_accelerate_available``: the
+# training stack, which needs Accelerate and is not a weight-loading path.
+TRAINING_MODULES = frozenset({"transformers.trainer", "transformers.training_args"})
+
+_ORIGINAL_IS_ACCELERATE_AVAILABLE = None
 
 
 def _accelerate_unavailable(min_version: str = "") -> bool:
@@ -82,6 +104,50 @@ def _extract_model_from_parallel(model, recursive: bool = False, **_unused):
         return model
 
 
+@contextlib.contextmanager
+def _real_accelerate_flag():
+    import transformers.utils as tf_utils
+    import transformers.utils.import_utils as import_utils
+
+    modules = (import_utils, tf_utils)
+    saved = [module.is_accelerate_available for module in modules]
+    for module in modules:
+        module.is_accelerate_available = _ORIGINAL_IS_ACCELERATE_AVAILABLE
+    try:
+        yield
+    finally:
+        for module, value in zip(modules, saved):
+            module.is_accelerate_available = value
+
+
+class _RealAccelerateLoader(importlib.abc.Loader):
+    """Execute a training module with the real ``is_accelerate_available``."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def create_module(self, spec):
+        return self._inner.create_module(spec)
+
+    def exec_module(self, module):
+        with _real_accelerate_flag():
+            self._inner.exec_module(module)
+
+    def __getattr__(self, name):  # get_source, get_filename, ... for inspect/linecache
+        return getattr(self._inner, name)
+
+
+class _TrainingModuleFinder(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        if fullname not in TRAINING_MODULES:
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
+        if spec is None or spec.loader is None:
+            return spec
+        spec.loader = _RealAccelerateLoader(spec.loader)
+        return spec
+
+
 def is_installed() -> bool:
     return _INSTALLED
 
@@ -104,6 +170,9 @@ def install() -> None:
     import transformers.utils as tf_utils
     import transformers.utils.import_utils as import_utils
 
+    global _ORIGINAL_IS_ACCELERATE_AVAILABLE
+    _require(import_utils, "is_accelerate_available")
+    _ORIGINAL_IS_ACCELERATE_AVAILABLE = import_utils.is_accelerate_available
     for module in (import_utils, tf_utils):
         _require(module, "is_accelerate_available")
         module.is_accelerate_available = _accelerate_unavailable
@@ -111,6 +180,8 @@ def install() -> None:
     # Modules imported before GPT-QModel captured the original function.
     for name, module in list(sys.modules.items()):
         if module is None or not (name == "transformers" or name.startswith("transformers.")):
+            continue
+        if name in TRAINING_MODULES:  # already imported with the real flag; keep it
             continue
         if "is_accelerate_available" in getattr(module, "__dict__", {}):
             module.is_accelerate_available = _accelerate_unavailable
@@ -131,5 +202,8 @@ def install() -> None:
     generation_utils.is_accelerate_available = _accelerate_unavailable
     generation_utils.AlignDevicesHook = AlignDevicesHook
     generation_utils.add_hook_to_module = add_hook_to_module
+
+    if not any(isinstance(finder, _TrainingModuleFinder) for finder in sys.meta_path):
+        sys.meta_path.insert(0, _TrainingModuleFinder())
 
     _INSTALLED = True

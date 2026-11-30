@@ -6,6 +6,7 @@
 from types import SimpleNamespace
 
 import pytest
+import torch
 
 from gptqmodel._quant_methods import EXPORTED_QUANT_METHOD_NAMES
 from gptqmodel.looper.gptq_checkpoint import validate_checkpoint_support
@@ -196,3 +197,16 @@ def test_ostquant_support_gate_is_per_model_type():
     assert ost_supported(_fake_definition(_InheritedOnly, "llama")) is False
     with pytest.raises(ValueError, match="OSTQuant is not supported"):
         validate_ost_model_support(_fake_definition(_InheritedOnly, "llama"))
+
+
+def test_ostquant_refuses_a_lazy_checkpoint_shell():
+    # LazyTurtle was replaced by `checkpoint_source` (#6473); the guard must
+    # follow the rename or it never fires and the user gets the generic
+    # meta-parameter error instead of the actionable one.
+    owner = SimpleNamespace(
+        quantize_config=OstQuantConfig(bits=4),
+        checkpoint_source=object(),
+        model=torch.nn.Linear(2, 2),
+    )
+    with pytest.raises(ValueError, match="lazy checkpoint shell"):
+        ostquant_ready(owner)

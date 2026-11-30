@@ -205,3 +205,56 @@ def test_plain_transformers_device_map_on_a_gptqmodel_checkpoint_raises(tmp_path
     )
     assert "requires `accelerate`" in result["message"], result["message"]
     assert result["accelerate_imported"] is False
+
+
+_TRAIN_TWO_STEPS = """
+from transformers import Trainer, TrainingArguments
+data = [{"input_ids": torch.tensor([1, 2, 3, 4]), "labels": torch.tensor([1, 2, 3, 4])}] * 4
+args = TrainingArguments(output_dir=OUT, per_device_train_batch_size=2, max_steps=2, report_to=[], use_cpu=True)
+loss = Trainer(model=model, args=args, train_dataset=data).train().training_loss
+"""
+
+
+@pytest.mark.skipif(not ACCELERATE_INSTALLED, reason="the Trainer requires Accelerate")
+@pytest.mark.parametrize("order", ["gptqmodel_first", "trainer_first"])
+def test_transformers_trainer_still_trains_in_a_gptqmodel_process(tmp_path, order):
+    """Training is not a loading path: the Trainer needs Accelerate and gets it.
+
+    Importing GPT-QModel used to hide Accelerate from the whole of Transformers,
+    so ``TrainingArguments`` raised "requires accelerate" and PEFT fine-tuning
+    of a GPT-QModel model failed. The loading path must stay isolated.
+    """
+
+    first = "import gptqmodel" if order == "gptqmodel_first" else "import transformers.trainer"
+    result = _run(
+        f"""
+        {first}
+        import gptqmodel
+        OUT = {str(tmp_path / "out")!r}
+        """,
+        _TINY_LLAMA,
+        _TRAIN_TWO_STEPS,
+        f"""
+        from transformers import modeling_utils
+        from transformers.utils import is_accelerate_available
+        from gptqmodel.weight_loader import add_hook_to_module
+        model.save_pretrained({str(tmp_path / "ckpt")!r})
+        try:
+            transformers.LlamaForCausalLM.from_pretrained({str(tmp_path / "ckpt")!r}, device_map="cpu")
+            refused = ""
+        except ValueError as exc:
+            refused = str(exc)
+        result = {{
+            "trained": loss > 0,
+            "loading_path_sees_accelerate": is_accelerate_available(),
+            "modeling_hook": modeling_utils.add_hook_to_module is add_hook_to_module,
+            "device_map_refused": "requires `accelerate`" in refused,
+        }}
+        """,
+    )
+    assert result == {
+        "trained": True,
+        "loading_path_sees_accelerate": False,
+        "modeling_hook": True,
+        "device_map_refused": True,
+    }

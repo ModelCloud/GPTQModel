@@ -2534,11 +2534,11 @@ def _materialize_hf_sym_qzeros(model) -> None:
 
             if not isinstance(module, (MarlinLinear, AwqMarlinLinear)):
                 if qweight.device.type == "meta":
-                    # Do not recommend ``offload_state_dict=False`` here: it
-                    # only controls whether the state dict is staged to disk
-                    # during the load, never where a layer is placed. Placement
-                    # comes from the resolved device map, so the only remedy is
-                    # a resident map.
+                    # The only remedy is a resident placement: where a layer
+                    # lives comes from the GPT-QModel ``Placement`` (a
+                    # ``cpu>`` / ``disk>`` target offloads it through the
+                    # weight_loader hooks), not from any load-time staging
+                    # option.
                     raise RuntimeError(
                         f"{type(module).__name__}: a legacy floor-width symmetric GPTQ "
                         "checkpoint cannot be materialized on a CPU/disk-offloaded layer. "
@@ -2657,12 +2657,40 @@ def _materialize_hf_sym_qzeros(model) -> None:
         module._HF_DEFER_SYM_QZEROS = False
 
 
+def _refuse_accelerate_dispatch(model) -> None:
+    """Fail a bridge load that Accelerate dispatched (#6471: strict everywhere).
+
+    GPT-QModel hides Accelerate from Transformers once it is imported, so
+    ``from_pretrained(device_map=...)`` raises. A script that does not import
+    GPT-QModel first gets past that check: Optimum imports GPT-QModel only
+    inside the quantizer, after Transformers accepted the ``device_map``. Then
+    Accelerate dispatches the model and its hooks reach this bridge, which only
+    understands :mod:`gptqmodel.weight_loader` hooks. Refuse instead of
+    half-initializing offloaded layers.
+    """
+
+    for name, module in model.named_modules():
+        hook = getattr(module, "_hf_hook", None)
+        if hook is None:
+            continue
+        owner = type(hook).__module__ or ""
+        if owner == "accelerate" or owner.startswith("accelerate."):
+            raise ValueError(
+                f"Module `{name or '<root>'}` was dispatched by Accelerate (`{type(hook).__name__}`). "
+                "GPT-QModel does not consume Accelerate's `device_map` / `max_memory` / `offload_folder` "
+                "(#6471). Load with `GPTQModel.load(path, placement=...)` (e.g. `placement=\"accel\"`) "
+                "or `device=`, or import `gptqmodel` before Transformers and drop `device_map`."
+            )
+
+
 def hf_gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeConfig = None,
                         max_input_length: Optional[int] = None):
-    # Transformers resolves `device_map="auto"` from `max_memory` only after
-    # the kernel was selected from the unresolved keyword, so AUTO can still
-    # hold a Marlin layer that the dispatcher then offloads. Reinterpret those
-    # layers before the shared post-init loop initializes them.
+    _refuse_accelerate_dispatch(model)
+    # Kernel selection runs before placement is applied, so AUTO can still
+    # hold a Marlin layer that GPT-QModel's placement offloads (a `cpu>` /
+    # `disk>` target executed by weight_loader hooks) or leaves resident on
+    # CPU. Reinterpret those layers before the shared post-init loop
+    # initializes them.
     _reselect_offloaded_marlin_kernels(model)
     # Rebuild the canonical `g_idx` after any class swap above, so the repair
     # reads the `desc_act` the final module was actually built with.
@@ -2979,10 +3007,10 @@ def _marlin_needs_offload_kernel(model, name: str, module) -> bool:
     # A deferred symmetric `qzeros` placeholder is meta on an otherwise
     # resident layer, so `checkpoint_payload_is_meta()` alone does not mean the
     # payload lives in an offload map. `runtime_device()` follows the primary
-    # packed weight: meta for an offloaded layer, CPU for the all-CPU
-    # `device_map="auto"` result. Transformers skips `dispatch_model` for a
-    # single-device map, so the latter has no hook and `post_init` would reach
-    # Marlin's CUDA-tensor check.
+    # packed weight: meta for an offloaded layer, CPU for an all-CPU resident
+    # model. A single-device placement attaches no weight_loader hook, so the
+    # latter has no hook and `post_init` would reach Marlin's CUDA-tensor
+    # check.
     device = module.runtime_device()
     return device is not None and device.type == "cpu"
 
@@ -3070,12 +3098,14 @@ def _offload_replacement_class(module, execution_device):
 def _reselect_offloaded_marlin_kernels(model) -> int:
     """Reinterpret CPU/disk-offloaded Marlin layers with offload-safe kernels.
 
-    Transformers resolves ``device_map="auto"`` from ``max_memory`` after the
-    kernel was selected from the unresolved keyword, so AUTO keeps
-    ``MarlinLinear`` / ``AwqMarlinLinear`` even when the offload hook offloads a
-    layer (#5194/#5262/#5395/#5579). Marlin needs resident CUDA tensors and a
-    writable in-memory snapshot in ``post_init``, so such a load failed again
-    once the Transformers bridge replaced the old reselection hook (#4620).
+    Kernel selection runs before placement is applied, so AUTO keeps
+    ``MarlinLinear`` / ``AwqMarlinLinear`` even when GPT-QModel's placement
+    offloads a layer to a ``cpu>`` / ``disk>`` target through the
+    :mod:`gptqmodel.weight_loader` offload hooks (#5194/#5262/#5395/#5579).
+    Accelerate-dispatched models never reach this point (the bridge post-init
+    refuses them first). Marlin needs resident CUDA tensors and a writable
+    in-memory snapshot in ``post_init``, so such a load failed again once the
+    Transformers bridge replaced the old reselection hook (#4620).
 
     Only layers that cannot initialize are swapped: an all-GPU load and the
     writable CPU-offload snapshot path (#5022) stay on Marlin. The class swap

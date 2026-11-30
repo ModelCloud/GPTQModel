@@ -22,9 +22,14 @@ depends only on `torch` and `safetensors`. The guiding rule is that placement is
   installed.** `import gptqmodel` installs `gptqmodel._accelerate_isolation`, so
   Transformers' own `from_pretrained(..., device_map=..., max_memory=...,
   offload_folder=...)` raises Transformers' "requires `accelerate`" error, even
-  when Accelerate is installed. Loading a GPT-QModel checkpoint through plain
-  Transformers with a device map is no longer supported: load it with
-  `GPTQModel.load(..., placement=...)`.
+  when Accelerate is installed. This refusal holds once `gptqmodel` is
+  imported. A plain-Transformers script that does not import `gptqmodel` first
+  (Optimum imports it only inside the GPTQ quantizer, after Transformers has
+  accepted the `device_map`) gets an Accelerate-dispatched model instead; the HF
+  bridge post-init (`hf_gptqmodel_post_init`) then refuses it with a
+  `ValueError` ("dispatched by Accelerate"). Loading a GPT-QModel checkpoint
+  through plain Transformers with a device map is not supported either way:
+  load it with `GPTQModel.load(..., placement=...)`.
 
 ## Placement
 
@@ -139,9 +144,14 @@ applies the placement. With no `device` and no `placement` a dense load binds
 explicit placement to the meta model) and execute it through the same loader
 and hooks.
 
-The only place a `device_map` is still read is the HF bridge
-(`hf_select_quant_linear*`), which Transformers and Optimum call with their own
-map when a user loads a GPT-QModel checkpoint through plain Transformers.
+The HF bridge (`hf_select_quant_linear*`, `hf_gptqmodel_post_init`), which
+Transformers and Optimum call when a user loads a GPT-QModel checkpoint through
+plain Transformers, does not consume an Accelerate `device_map` either: once
+`gptqmodel` is imported Transformers refuses `device_map=` itself, and a model
+that Accelerate already dispatched (gptqmodel imported late) is refused by
+`hf_gptqmodel_post_init` with a `ValueError` pointing to
+`GPTQModel.load(path, placement=...)`. The only `hf_device_map` the bridge
+reads is the one `WeightLoader` publishes for GPT-QModel's own placement.
 
 ## WeightLoader
 

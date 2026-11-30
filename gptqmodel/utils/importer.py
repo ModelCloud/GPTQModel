@@ -424,8 +424,8 @@ def expand_selector_device_family(
     ``single_capability_group`` keeps the expansion inside the first device's
     compute-capability group. The default placement uses it: without a
     placement argument a mixed-generation host must still load, and the caller
-    can always ask for the full span with ``device``/``device_map``/
-    ``max_memory`` (#4705).
+    can always ask for the full span with ``device=`` / ``placement=``
+    (including ``Placement.budget(...)``) (#4705).
     """
     targets = _selector_devices(device)
     assert targets is not None

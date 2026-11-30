@@ -23,8 +23,8 @@ flowchart TD
     G -- No --> H[Normal source-model load]
     G -- Yes --> I{"profile == PROFILE.AUTO?"}
     I -- No --> J["raise ValueError: profile cannot apply to from_quantized"]
-    I -- Yes --> K[Pop device and device_map and adapter from model_init_kwargs]
-    K --> L["from_quantized(model, device_map, device, backend, adapter, trust_remote_code, tokenizer_trust_remote_code, p2p, **remaining kwargs)"]
+    I -- Yes --> K[Pop placement and device and adapter from model_init_kwargs]
+    K --> L["from_quantized(model, placement, device, backend, adapter, trust_remote_code, tokenizer_trust_remote_code, p2p, **remaining kwargs)"]
     L --> M[BaseQModel.from_quantized]
     style J fill:#fee,stroke:#c00
 ```
@@ -50,8 +50,8 @@ flowchart TD
 | --- | --- | --- |
 | Redirect call site (`gptqmodel/models/auto.py:936` before this change) | `from_quantized(model_id_or_path, trust_remote_code=trust_remote_code)` | Forwards every applicable explicit option |
 | Backend | Silently reset to `BACKEND.AUTO` | Forwarded from the caller |
-| Device and device map | Silently recomputed by automatic placement | Forwarded |
-| dtype, fuse, revision, adapter, p2p | Dropped | Forwarded (adapter/device/device_map extracted, the rest pass through) |
+| Device and placement | Silently recomputed by automatic placement | Forwarded (`device_map=` / `max_memory=` are rejected with `TypeError` before the redirect, see [weight-loader.md](weight-loader.md)) |
+| dtype, fuse, revision, adapter, p2p | Dropped | Forwarded (adapter/device/placement extracted, the rest pass through) |
 | Tokenizer trust | Dropped | Forwarded as `tokenizer_trust_remote_code` |
 | `profile` | Dropped | Rejected with `ValueError`; `from_quantized` has no profile stage |
 | `quantize_config` | Dropped | Still dropped: it describes a new quantization, not a load option |
@@ -76,6 +76,6 @@ The redirect stays fail-closed for options that have no meaning on
 | `pytest tests/test_local_model_paths.py -k redirect -q` before the fix | 2 failed (the new redirect tests) |
 | `pytest tests/test_local_model_paths.py -k redirect -q` after the fix | 4 passed |
 
-The redirect regression asserts that `backend`, `device`, `device_map`, `dtype`,
+The redirect regression asserts that `backend`, `device`, `placement`, `dtype`,
 `fuse`, `revision`, and `tokenizer_trust_remote_code` all arrive at
 `from_quantized`, and that a non-`AUTO` profile raises.
