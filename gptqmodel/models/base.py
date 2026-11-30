@@ -1271,6 +1271,8 @@ def default_pack_backend(qcfg, format_code, export_quant_method) -> BACKEND:
         if device_type in ("cuda", "rocm") and triton_mxfp4_available(qcfg.device):
             return BACKEND.MACAQ_TRITON
         return BACKEND.MACAQ_TORCH
+    if qcfg.method == METHOD.NVFP4:
+        return BACKEND.NVFP4_TORCH
     return _METHOD_PACK_BACKEND.get(qcfg.method, BACKEND.GPTQ_TORCH)
 
 

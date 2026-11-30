@@ -23,6 +23,7 @@ reference inventories, not a promise that every combination works on every devic
 | QQQ                       | ✅          | x | x | x | x             |
 | VPTQ                      | ✅          | x | x | x | x             |
 | MACaQ (MXFP4 W4A4)        | ✅          | x | x | x | x             |
+| NVFP4 (W4A16)             | ✅          | x | x | x | x             |
 | NF12                      | ✅          | x | x | x | x             |
 | BitsAndBytes              | ✅          | x | x | x | x             |
 | Rotation                  | ✅          | x | x | x | x             |
@@ -102,6 +103,7 @@ which can mix precisions inside a merged module.
 | `METHOD.QQQ` | `FORMAT.QQQ` | `BACKEND.QQQ`, `BACKEND.QQQ_TORCH` |
 | `METHOD.VPTQ` | `FORMAT.VPTQ` | `BACKEND.VPTQ_CUDA`, `BACKEND.VPTQ_TORCH` |
 | `METHOD.MACAQ` | `FORMAT.MXFP4_MACAQ` | `BACKEND.MACAQ_TRITON`, `BACKEND.MACAQ_TORCH` |
+| `METHOD.NVFP4` | `FORMAT.NVFP4` | `BACKEND.NVFP4_TORCH` |
 | `METHOD.NF12` (`nf12`) | `FORMAT.NF12` (`nf12`) | `BACKEND.NF12` (`nf12`) |
 | `METHOD.CPTC` (`cptc`) | `FORMAT.CPTC` (`cptc`) | `BACKEND.CPTC` (`cptc`) with SM80+ CUDA, gfx1200/gfx1201 ROCm, and Torch fallback |
 | `METHOD.GGUF` | `FORMAT.GGUF` | `BACKEND.GGUF_TRITON`, `BACKEND.GGUF_CPP_CUDA`, `BACKEND.GGUF_CPP_CPU`, `BACKEND.GGUF_TORCH` |

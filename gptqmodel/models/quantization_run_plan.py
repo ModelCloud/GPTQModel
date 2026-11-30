@@ -28,6 +28,7 @@ class ProcessorStep(str, Enum):
     QQQ = "qqq"
     VPTQ = "vptq"
     MACAQ = "macaq"
+    NVFP4 = "nvfp4"
     AWQ = "awq"
     PARO = "paro"
     EXL3 = "exl3"
@@ -46,6 +47,7 @@ _CALIBRATED_PRIMARY = {
     METHOD.QQQ: ProcessorStep.QQQ,
     METHOD.VPTQ: ProcessorStep.VPTQ,
     METHOD.MACAQ: ProcessorStep.MACAQ,
+    METHOD.NVFP4: ProcessorStep.NVFP4,
     METHOD.AWQ: ProcessorStep.AWQ,
     METHOD.PARO: ProcessorStep.PARO,
     METHOD.EXL3: ProcessorStep.EXL3,
@@ -61,6 +63,7 @@ _CHECKPOINT_ROLE_BY_STEP = {
     ProcessorStep.AWQ: "primary",
     ProcessorStep.PARO: "primary",
     ProcessorStep.MACAQ: "primary",
+    ProcessorStep.NVFP4: "primary",
     ProcessorStep.EXL3: "primary",
     ProcessorStep.WEIGHT_ONLY: "primary",
     ProcessorStep.EORA: "secondary",
@@ -73,6 +76,7 @@ _PROCESSOR_TYPES = {
     ProcessorStep.QQQ: ("qqq_processor", "QQQProcessor"),
     ProcessorStep.VPTQ: ("vptq_processor", "VPTQProcessor"),
     ProcessorStep.MACAQ: ("macaq_processor", "MacaqProcessor"),
+    ProcessorStep.NVFP4: ("nvfp4_processor", "NVFP4Processor"),
     ProcessorStep.AWQ: ("awq_processor", "AWQProcessor"),
     ProcessorStep.PARO: ("paro_processor", "ParoProcessor"),
     ProcessorStep.EXL3: ("exllamav3_processor", "EXL3Processor"),

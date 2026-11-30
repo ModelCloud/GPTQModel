@@ -1,0 +1,133 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""End-to-end NVFP4 quantize / save / reload lifecycle on a tiny model."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+import torch
+from tokenizers import Tokenizer, models, pre_tokenizers
+from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+
+from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel.nn_modules.qlinear.nvfp4 import NVFP4Linear
+from gptqmodel.quantization.config import QuantizeConfig
+
+
+def _tokenizer():
+    words = (
+        "[UNK]", "[PAD]", "<s>", "</s>", "A", "short", "calibration", "sentence",
+        "about", "fox", "Another", "moon", ".", "runs",
+    )
+    inner = Tokenizer(
+        models.WordLevel(vocab={word: i for i, word in enumerate(words)}, unk_token="[UNK]")
+    )
+    inner.pre_tokenizer = pre_tokenizers.Whitespace()
+    return PreTrainedTokenizerFast(
+        tokenizer_object=inner,
+        unk_token="[UNK]",
+        pad_token="[PAD]",
+        bos_token="<s>",
+        eos_token="</s>",
+    )
+
+
+def _tiny_source(path):
+    torch.manual_seed(41)
+    path.mkdir()
+    config = LlamaConfig(
+        vocab_size=32,
+        hidden_size=128,
+        intermediate_size=256,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        max_position_embeddings=256,
+        bos_token_id=2,
+        eos_token_id=3,
+        pad_token_id=1,
+    )
+    LlamaForCausalLM(config).save_pretrained(path)
+    _tokenizer().save_pretrained(path)
+
+
+def test_nvfp4_quantize_save_reload(tmp_path):
+    source = tmp_path / "source"
+    saved = tmp_path / "quantized"
+    _tiny_source(source)
+
+    qcfg = QuantizeConfig(
+        method="nvfp4",
+        bits=4,
+        group_size=16,
+        desc_act=False,
+        offload_to_disk=False,
+    )
+    model = GPTQModel.load(str(source), qcfg, device="cuda", dtype=torch.bfloat16)
+    calibration = [
+        "A short calibration sentence about a fox. A short calibration sentence about a fox.",
+        "Another sentence about the moon. Another sentence about the moon.",
+    ]
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
+
+    selected = [
+        (name, module)
+        for name, module in model.model.named_modules()
+        if isinstance(module, NVFP4Linear)
+    ]
+    assert len(selected) == 14
+    assert not isinstance(model.model.lm_head, NVFP4Linear)
+    for _, module in selected:
+        assert module.weight.dtype == torch.uint8
+        assert tuple(module.weight.shape) == (module.out_features, module.in_features // 2)
+        assert tuple(module.weight_scale.shape) == (
+            module.out_features,
+            module.in_features // 16,
+        )
+        assert module.weight_scale_2.numel() == 1
+        assert bool((module.weight_scale >= 1).all())
+        assert bool((module.weight_scale <= 126).all())
+
+    # Quantization may leave the packed modules on the host; the in-session
+    # model is only guaranteed to run after an explicit move back.
+    model.model.to("cuda")
+    ids = torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]], device="cuda")
+    with torch.no_grad():
+        expected = model.model(ids).logits.float()
+
+    model.save(str(saved))
+    payload = json.loads((saved / "config.json").read_text())
+    quantization = payload["quantization_config"]
+    assert quantization["quant_method"] == "nvfp4"
+    assert quantization["bits"] == 4
+    assert quantization["group_size"] == 16
+    assert quantization["block_size"] == 16
+
+    loaded = GPTQModel.load(str(saved), device="cuda", dtype=torch.bfloat16)
+    restored = [
+        (name, module)
+        for name, module in loaded.model.named_modules()
+        if isinstance(module, NVFP4Linear)
+    ]
+    assert [name for name, _ in restored] == [name for name, _ in selected]
+    for (name, original), (_, reloaded) in zip(selected, restored):
+        # AUTO placement may pick a different ordinal for the reloaded model,
+        # so compare the checkpoint payloads on the host.
+        assert torch.equal(original.weight.cpu(), reloaded.weight.cpu()), name
+        assert torch.equal(original.weight_scale.cpu(), reloaded.weight_scale.cpu()), name
+        assert torch.equal(
+            original.weight_scale_2.cpu(), reloaded.weight_scale_2.cpu()
+        ), name
+
+    with torch.no_grad():
+        loaded_device = next(loaded.model.parameters()).device
+        actual = loaded.model(ids.to(loaded_device)).logits.float().cpu()
+    expected = expected.cpu()
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+def test_nvfp4_rejects_desc_act():
+    with pytest.raises(ValueError, match="desc_act"):
+        QuantizeConfig(method="nvfp4", bits=4, group_size=16, desc_act=True)

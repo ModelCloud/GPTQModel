@@ -179,6 +179,11 @@ class FORMAT(str, Enum):
     # Plain OCP MXFP4: nibble-packed E2M1 and E8M0 scales only. MACaQ writes
     # it for `rotation="none"` with `pre_mode="none"`.
     MXFP4 = "mxfp4"
+    # NVIDIA NVFP4 weight-only layout: nibble-packed E2M1, one E4M3 code per
+    # 16-value block, and a per-tensor FP32 multiplier. Matches the
+    # NVIDIA/ModelOpt checkpoint contract (`weight`, `weight_scale`,
+    # `weight_scale_2`).
+    NVFP4 = "nvfp4"
 
 
 class AutoDtypeCast(str, Enum):
@@ -208,6 +213,9 @@ class METHOD(str, Enum):
     PARO = "paro"
     VPTQ = "vptq"
     MACAQ = "macaq"
+    # NVFP4 weight-only: GPTQ's sequential error-feedback solve with
+    # Schur-Replay block-scale selection (arXiv:2609.36654).
+    NVFP4 = "nvfp4"
     NF12 = "nf12"
     CPTC = "cptc"
     # Tenstorrent native block-float weights (`bf4_b` / `bf8_b`).
@@ -279,6 +287,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.VPTQ: (1, 2, 3, 4, 5, 6, 7, 8),
     # MACaQ packs OCP MXFP4: E2M1 values plus one E8M0 scale per 32 values.
     METHOD.MACAQ: (4,),
+    # NVFP4 packs E2M1 values plus one E4M3 scale per 16 values.
+    METHOD.NVFP4: (4,),
     # NF12 is a lossless 12-bit encoding of BF16. The width is fixed by the
     # format, so 12 is the only valid request.
     METHOD.NF12: (12,),
@@ -1322,6 +1332,8 @@ def resolve_quant_format(
         if isinstance(format_value, (str, FORMAT)) and str(getattr(format_value, "value", format_value)).strip().lower() == FORMAT.MXFP4.value:
             return FORMAT.MXFP4
         return FORMAT.MXFP4_MACAQ
+    if method == METHOD.NVFP4:
+        return FORMAT.NVFP4
     if method == METHOD.NF12:
         return FORMAT.NF12
     if method == METHOD.CPTC:
@@ -3186,6 +3198,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
         FORMAT.MXFP4_MACAQ,
         FORMAT.MXFP4,
     },
+    METHOD.NVFP4: {
+        FORMAT.NVFP4,
+    },
     METHOD.NF12: {
         FORMAT.NF12,
     },
@@ -3252,6 +3267,9 @@ MACAQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.MXFP4_MACAQ,
     FORMAT.MXFP4,
 )
+NVFP4_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.NVFP4,
+)
 NF12_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.NF12,
 )
@@ -3277,6 +3295,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.VPTQ: METHOD.VPTQ,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
     FORMAT.MXFP4: METHOD.MACAQ,
+    FORMAT.NVFP4: METHOD.NVFP4,
     FORMAT.NF12: METHOD.NF12,
     FORMAT.CPTC: METHOD.CPTC,
     FORMAT.TT_BLOCKFLOAT: METHOD.TT_BLOCKFLOAT,
@@ -10149,6 +10168,138 @@ class MacaqConfig(PreProcessorConfig):
         super().__post_init__()
 
 
+NVFP4_SCALE_SELECTORS: Tuple[str, ...] = ("schur_replay", "max")
+
+
+@dataclass
+class NVFP4Config(PreProcessorConfig):
+    """Configuration for NVFP4 weight-only quantization (W4A16).
+
+    NVFP4 stores E2M1 weights with one E4M3 block scale per 16 values and a
+    per-tensor FP32 multiplier. The solve is GPTQ's sequential
+    error-feedback recursion; the block scale of every 16-column group is
+    chosen by Schur Replay (arXiv:2609.36654) or by the max-scaled baseline.
+
+    ``scale_selector="schur_replay"`` scores a proposal-centered window of
+    the 126-point E4M3 grid by replaying the group under each candidate and
+    keeping the old scale whenever it ties or wins, so a group can never be
+    worse than the max-scaled baseline in the calibration metric.
+
+    Activation-order (`desc_act`) and static groups are rejected: the NVFP4
+    block scale is bound to 16 consecutive input columns, and a global
+    permutation would break that layout.
+    """
+
+    bits: int = field(default=4, metadata={"choices": [4]})
+    method: METHOD = field(default=METHOD.NVFP4)
+    format: FORMAT = field(default=FORMAT.NVFP4)
+    # NVFP4 fixes the block width at 16, so the group size follows it.
+    group_size: int = field(default=16)
+    block_size: int = field(default=16)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=True)
+    # Schur Replay selector: `schur_replay` (paper) or `max` (baseline).
+    scale_selector: str = field(default="schur_replay", metadata={"choices": list(NVFP4_SCALE_SELECTORS)})
+    # Half-width of the E4M3 candidate window around the proposal.
+    half_window: int = field(default=4)
+    # Fixed-code proposal iterations.
+    iterations: int = field(default=3)
+    # Hessian damping, relative to the mean diagonal.
+    damp_percent: float = field(default=0.01)
+
+    _DYNAMIC_FIELDS = frozenset({
+        "scale_selector", "half_window", "iterations", "damp_percent",
+    })
+
+    _FACTORY_METHOD = METHOD.NVFP4
+    _METHOD = METHOD.NVFP4
+    _FACTORY_FORMATS = NVFP4_EXPORT_FORMATS
+
+    @property
+    def model_rotation(self) -> Optional[str]:
+        # NVFP4 stores no activation transform; nothing is rotated model-wide.
+        return None
+
+    def allowed_quant_methods(self) -> Tuple[METHOD, ...]:
+        return (METHOD.NVFP4,)
+
+    def supported_export_formats(self) -> Tuple[FORMAT, ...]:
+        return NVFP4_EXPORT_FORMATS
+
+    def default_desc_act(self) -> bool:
+        return False
+
+    def uses_weight_only_lifecycle(self) -> bool:
+        return False
+
+    def calculate_bits_per_weight(self):
+        bpw = 4.0 + 8.0 / self.block_size
+        log.info(
+            f"Estimated Quantization BPW (bits per weight): {bpw:.4f} bpw, "
+            f"based on [NVFP4 E2M1: 4 bits, E4M3 scale: 8 bits / {self.block_size}]"
+        )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "block_size": self.block_size,
+        }
+
+    def checkpoint_format_for_settings(self) -> FORMAT:
+        return FORMAT.NVFP4
+
+    def _update_output_payload(self, out: Dict[str, Any]) -> None:
+        out["sym"] = self.sym
+        out["block_size"] = self.block_size
+        out["scale_selector"] = self.scale_selector
+        out["half_window"] = self.half_window
+        out["iterations"] = self.iterations
+        out["damp_percent"] = self.damp_percent
+
+    def __post_init__(self):
+        self._validate_bool_fields()
+        self.scale_selector = str(self.scale_selector).strip().lower()
+        if self.scale_selector not in NVFP4_SCALE_SELECTORS:
+            raise ValueError(
+                f"NVFP4Config: `scale_selector` must be one of "
+                f"{list(NVFP4_SCALE_SELECTORS)}, got {self.scale_selector!r}."
+            )
+        self.block_size = int(self.block_size)
+        self.half_window = int(self.half_window)
+        self.iterations = int(self.iterations)
+        if self.block_size != 16:
+            raise ValueError("NVFP4Config: the format fixes `block_size=16`.")
+        if not 0 <= self.half_window <= 32:
+            raise ValueError("NVFP4Config: `half_window` must be between 0 and 32.")
+        if self.iterations < 1:
+            raise ValueError("NVFP4Config: `iterations` must be at least 1.")
+        self.damp_percent = _validate_finite_float(
+            "NVFP4Config", "damp_percent", self.damp_percent, minimum=0.0
+        )
+        if self.lm_head:
+            raise ValueError("NVFP4Config: NVFP4 does not quantize the LM head.")
+        self.group_size = _validate_group_size("NVFP4Config", self.group_size)
+        if self.group_size not in (-1, self.block_size):
+            raise ValueError(
+                f"NVFP4Config: NVFP4 requires `group_size={self.block_size}` "
+                f"(the E4M3 block width), got {self.group_size}."
+            )
+        if self.bits != 4:
+            raise ValueError(f"NVFP4Config: NVFP4 requires `bits=4`, got {self.bits!r}.")
+        if self.desc_act:
+            raise ValueError(
+                "NVFP4Config: `desc_act=True` is not supported. The NVFP4 block "
+                "scale covers 16 consecutive input columns, so a global "
+                "activation-order permutation would break the checkpoint layout."
+            )
+        self.group_size = self.block_size
+        self.bits = 4
+        self.desc_act = False
+        self.sym = True
+        self.format = self.checkpoint_format_for_settings()
+        super().__post_init__()
+
+
 @dataclass
 class FP8Config(PreProcessorConfig):
     """Load-only descriptor for a production FP8 checkpoint.
@@ -11215,6 +11366,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.PARO, FORMAT.PARO, ParoConfig),
     (METHOD.VPTQ, FORMAT.VPTQ, VPTQConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
+    (METHOD.NVFP4, FORMAT.NVFP4, NVFP4Config),
     (METHOD.NF12, FORMAT.NF12, NF12Config),
     (METHOD.CPTC, FORMAT.CPTC, CPTCConfig),
     (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT, TTBlockfloatConfig),
@@ -11273,6 +11425,8 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
     # plain `mxfp4` format, while a bare `mxfp4` stays GGUF.
     if method == METHOD.MACAQ:
         return MacaqConfig
+    if method == METHOD.NVFP4:
+        return NVFP4Config
     if (
         format_value == FORMAT.GGUF
         or method == METHOD.GGUF
@@ -11309,8 +11463,8 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, VPTQConfig,
-    MacaqConfig, CPTCConfig, NF12Config, TTBlockfloatConfig, FP8Config, BitsAndBytesConfig,
-    EXL3Config, RTNConfig, GGUFConfig,
+    MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig, FP8Config,
+    BitsAndBytesConfig, EXL3Config, RTNConfig, GGUFConfig,
 )
 
 

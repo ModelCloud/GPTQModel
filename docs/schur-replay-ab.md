@@ -67,3 +67,11 @@ The numbers are not a reproduction of the paper's 70B/397B results. The
 models and calibration sets are small, the weights are evaluated through a
 dequantized path rather than a packed kernel, and activation quantization
 (W4A4) is out of scope for this gate.
+
+## Shipped path
+
+The gate above uses the solver directly. The same selector now ships as
+`FORMAT.NVFP4` under `METHOD.NVFP4`: `QuantizeConfig(method="nvfp4")` runs it
+per layer, packs the result into `NVFP4Linear`, and writes the ModelOpt
+checkpoint layout. See [NVFP4 weight-only quantization](nvfp4.md) for the
+quantization and load flows.

@@ -15,11 +15,18 @@ model lifecycle live outside this file.
 
 from __future__ import annotations
 
+import threading
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Optional
 
 import torch
+
+from ..utils.logger import setup_logger
+
+
+log = setup_logger()
 
 
 NVFP4_BLOCK = 16
@@ -52,12 +59,26 @@ class SchurReplayStats:
 
 @dataclass(frozen=True)
 class NVFP4QuantResult:
-    """One layer's NVFP4 solve result."""
+    """One layer's NVFP4 solve result.
+
+    ``weight`` is the dequantized reconstruction used for calibration replay.
+    ``packed`` and ``scale_codes`` are the checkpoint payload: E2M1 nibbles
+    (low nibble first) and E4M3 scale codes 1..126. ``global_scale`` is the
+    ModelOpt ``weight_scale_2`` multiplier, so a block's effective scale is
+    ``e4m3_value(scale_code) * global_scale``.
+    """
 
     weight: torch.Tensor
-    scales: torch.Tensor
+    packed: torch.Tensor
+    scale_codes: torch.Tensor
     global_scale: torch.Tensor
     stats: Optional[SchurReplayStats]
+
+    @property
+    def scales(self) -> torch.Tensor:
+        """Effective block scales (``e4m3_value * global_scale``)."""
+
+        return decode_e4m3_codes(self.scale_codes) * self.global_scale
 
 
 @lru_cache(maxsize=1)
@@ -148,6 +169,105 @@ def nvfp4_global_scale(amax: torch.Tensor | float) -> torch.Tensor:
     if float(amax) <= 0.0:
         return torch.ones((), dtype=torch.float32, device=amax.device)
     return amax / NVFP4_GLOBAL_DIVISOR
+
+
+def decode_e4m3_codes(codes: torch.Tensor) -> torch.Tensor:
+    """Map E4M3 code bytes 1..126 to their positive finite value.
+
+    Code 0 is the format's zero and is clamped to the smallest positive
+    scale: a stored zero block scale would erase the block.
+    """
+
+    table = e4m3_positive_values(device=codes.device, dtype=torch.float32)
+    index = codes.to(torch.int64).clamp(1, table.numel()) - 1
+    return table[index]
+
+
+def encode_e4m3_codes(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.Tensor:
+    """Map effective scales onto the E4M3 code grid (1..126).
+
+    ``scale`` must already be a member of the grid times ``global_scale``;
+    callers that start from a continuous estimate use
+    :func:`project_e4m3_scale` first.
+    """
+
+    grid = e4m3_positive_values(device=scale.device, dtype=torch.float32)
+    global_scale = global_scale.to(device=scale.device, dtype=torch.float32)
+    codes = scale.to(torch.float32) / global_scale.clamp_min(torch.finfo(torch.float32).tiny)
+    return (_nearest_grid_index(codes, grid) + 1).to(torch.uint8)
+
+
+def e2m1_codes(values: torch.Tensor) -> torch.Tensor:
+    """E2M1 encoding of ``values`` already divided by their block scale."""
+
+    levels = values.new_tensor(_E2M1_LEVELS)
+    magnitude = values.abs().clamp(max=E2M1_MAX)
+    index = torch.searchsorted(levels, round_e2m1(values).abs().clamp(max=E2M1_MAX))
+    index = index.clamp(0, len(_E2M1_LEVELS) - 1)
+    # ``round_e2m1`` saturates at six; guard a magnitude that rounded up.
+    index = torch.where(magnitude >= E2M1_MAX, torch.full_like(index, 7), index)
+    sign = torch.signbit(values).to(torch.uint8) << 3
+    return (index.to(torch.uint8) | sign).to(torch.uint8)
+
+
+def pack_e2m1_codes(codes: torch.Tensor) -> torch.Tensor:
+    """Pack ``[rows, columns]`` E2M1 codes into ``[rows, columns / 2]`` bytes.
+
+    The low nibble holds the even column and the high nibble the odd column,
+    which is the layout NVIDIA FP4 checkpoints and ``torchao`` use.
+    """
+
+    if codes.shape[-1] % 2:
+        raise ValueError("E2M1 packing requires an even column count")
+    pairs = codes.to(torch.uint8).reshape(*codes.shape[:-1], codes.shape[-1] // 2, 2)
+    return pairs[..., 0] | (pairs[..., 1] << 4)
+
+
+def unpack_e2m1_codes(packed: torch.Tensor) -> torch.Tensor:
+    """Unpack ``[rows, columns / 2]`` bytes back into E2M1 codes."""
+
+    low = (packed & 0x0F).to(torch.uint8)
+    high = ((packed >> 4) & 0x0F).to(torch.uint8)
+    return torch.stack((low, high), dim=-1).reshape(*packed.shape[:-1], packed.shape[-1] * 2)
+
+
+def dequantize_nvfp4(
+    packed: torch.Tensor,
+    scale_codes: torch.Tensor,
+    global_scale: torch.Tensor,
+    *,
+    block_size: int = NVFP4_BLOCK,
+    target_dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    """Decode packed NVFP4 weights into a dense matrix.
+
+    Used by the Torch oracle and by the portable kernel; it returns a new
+    tensor and never caches a decoded copy.
+    """
+
+    if packed.ndim != 2 or scale_codes.ndim != 2:
+        raise ValueError("NVFP4 decode expects 2-D packed weights and scale codes")
+    rows = packed.shape[0]
+    columns = packed.shape[-1] * 2
+    if columns % block_size:
+        raise ValueError(
+            f"NVFP4 decode requires the input width to be divisible by {block_size}"
+        )
+    if tuple(scale_codes.shape) != (rows, columns // block_size):
+        raise ValueError(
+            f"NVFP4 scale grid {tuple(scale_codes.shape)} does not match "
+            f"packed weight {tuple(packed.shape)}"
+        )
+    codes = unpack_e2m1_codes(packed)
+    values = torch.tensor(_E2M1_LEVELS, dtype=torch.float32, device=packed.device)[
+        (codes & 0x07).to(torch.int64)
+    ]
+    values = torch.where(
+        (codes & 0x08) != 0, -values, values
+    )
+    scale = (decode_e4m3_codes(scale_codes) * global_scale.to(torch.float32)).to(torch.float32)
+    blocks = values.view(rows, columns // block_size, block_size)
+    return (blocks * scale.unsqueeze(-1)).reshape(rows, columns).to(target_dtype)
 
 
 def _nearest_grid_index(values: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
@@ -376,6 +496,7 @@ def gptq_nvfp4_quantize(
 
     scales = torch.empty((rows, groups), dtype=torch.float32, device=work.device)
     quantized = torch.empty_like(work)
+    codes = torch.empty((rows, columns), dtype=torch.uint8, device=work.device)
     changed = 0
     old_score_total = 0.0
     new_score_total = 0.0
@@ -405,7 +526,12 @@ def gptq_nvfp4_quantize(
         for offset in range(NVFP4_BLOCK):
             column = start + offset
             current = work[:, column]
-            q = round_e2m1(current / selected) * selected
+            column_codes = e2m1_codes(current / selected)
+            codes[:, column] = column_codes
+            q = torch.tensor(
+                _E2M1_LEVELS, dtype=torch.float32, device=work.device
+            )[(column_codes & 0x07).to(torch.int64)]
+            q = torch.where((column_codes & 0x08) != 0, -q, q) * selected
             quantized[:, column] = q
             error = (current - q) / u[column, column].clamp_min(_SCORE_FLOOR)
             work[:, column:] -= error[:, None] * u[column, column:]
@@ -420,21 +546,226 @@ def gptq_nvfp4_quantize(
         )
     return NVFP4QuantResult(
         weight=quantized,
-        scales=scales,
+        packed=pack_e2m1_codes(codes),
+        scale_codes=encode_e4m3_codes(scales, global_scale),
         global_scale=global_scale.detach(),
         stats=stats,
     )
 
 
+class NVFP4Task:
+    """Hessian capture and NVFP4 solve for one ``nn.Linear`` module.
+
+    The capture half mirrors the MACaQ task: per-device ``X^T X`` partials
+    merged on demand, so a multi-device run never moves calibration batches
+    back to the owner device. The solve half reuses the same GPTQ recursion
+    as ``gptq_nvfp4_quantize``.
+    """
+
+    def __init__(self, module, qcfg=None):
+        from .config import NVFP4Config
+
+        self.qcfg = qcfg if qcfg is not None else NVFP4Config()
+
+        from ..looper.named_module import NamedModule
+
+        if isinstance(module, NamedModule):
+            self._named_module = module
+            self.layer = module.module
+            self.name = module.name
+        else:
+            self._named_module = None
+            self.layer = module
+            self.name = getattr(module, "name", module.__class__.__name__)
+
+        import transformers
+
+        if not isinstance(self.layer, (torch.nn.Linear, transformers.Conv1D)):
+            raise ValueError(
+                "NVFP4 supports only `nn.Linear` and `transformers.Conv1D` layers, "
+                f"got `{self.layer.__class__.__name__}`."
+            )
+
+        weight = self.layer.weight
+        if isinstance(self.layer, transformers.Conv1D):
+            rows, columns = weight.shape[1], weight.shape[0]
+        else:
+            rows, columns = weight.shape[0], weight.shape[1]
+        self.rows = int(rows)
+        self.columns = int(columns)
+        if self.columns % NVFP4_BLOCK:
+            raise ValueError(
+                f"NVFP4 requires `in_features` divisible by {NVFP4_BLOCK}, "
+                f"got {self.columns} for `{self.name}`."
+            )
+
+        self.dev = weight.device
+        self.nsamples = 0
+        self.fwd_counter = 0
+        self.fallback = getattr(self.qcfg, "fallback", None)
+        self.expected_nsamples: Optional[float] = None
+        self.lock = threading.Lock()
+        self.hessian: Optional[torch.Tensor] = None
+        self._device_partials: dict = {}
+        self._device_counts: dict = {}
+        self.quant_result: Optional[NVFP4QuantResult] = None
+
+    def free(self) -> None:
+        self.hessian = None
+        self._device_partials.clear()
+        self._device_counts.clear()
+
+    @torch.no_grad()
+    def add_batch(self, inp: torch.Tensor, out: Optional[torch.Tensor] = None) -> None:
+        """Accumulate ``H = sum(x^T x)`` for one calibration batch."""
+
+        del out
+        if inp.dim() == 0:
+            raise ValueError("NVFP4Task.add_batch expects an input with at least one dimension.")
+        if inp.shape[-1] != self.columns:
+            raise ValueError(
+                f"NVFP4Task.add_batch expected {self.columns} input features, "
+                f"got {inp.shape[-1]}."
+            )
+        flat = inp.reshape(-1, self.columns).t()
+        device = flat.device
+        tokens = flat.shape[1]
+        flat = flat.to(dtype=torch.float32)
+
+        with self.lock:
+            self.fwd_counter += 1
+            partial = self._device_partials.get(device)
+            if partial is None:
+                partial = torch.zeros(
+                    (self.columns, self.columns), dtype=torch.float32, device=device
+                )
+                self._device_partials[device] = partial
+            partial.addmm_(flat, flat.t(), beta=1.0, alpha=1.0)
+            self._device_counts[device] = self._device_counts.get(device, 0) + tokens
+            self.nsamples += tokens
+
+    def materialize_hessian(self, target_device: Optional[torch.device] = None) -> torch.Tensor:
+        """Merge per-device partials into the summed Hessian on ``target_device``."""
+
+        if target_device is None:
+            target_device = self.dev
+        target_device = torch.device(target_device)
+        if not self._device_partials:
+            if self.hessian is not None:
+                return self.hessian.to(target_device, dtype=torch.float32)
+            self.hessian = torch.zeros(
+                (self.columns, self.columns), dtype=torch.float32, device=target_device
+            )
+            return self.hessian
+
+        merged = torch.zeros(
+            (self.columns, self.columns), dtype=torch.float32, device=target_device
+        )
+        while self._device_partials:
+            device, partial = self._device_partials.popitem()
+            merged.add_(partial.to(target_device) if partial.device != target_device else partial)
+            del partial
+        self.hessian = merged
+        return self.hessian
+
+    def adopt_hessian_from(self, leader: "NVFP4Task") -> None:
+        """Replace this task's Hessian with a private copy of ``leader``'s."""
+
+        if leader is self:
+            return
+        if leader.columns != self.columns:
+            raise ValueError(
+                f"NVFP4: cannot share Hessian from `{leader.name}` ({leader.columns} columns) "
+                f"with `{self.name}` ({self.columns} columns)."
+            )
+        source = leader.materialize_hessian(self.dev)
+        with leader.lock:
+            nsamples = leader.nsamples
+            fwd_counter = leader.fwd_counter
+            copy = source.detach().to(self.dev, dtype=torch.float32, copy=True)
+        with self.lock:
+            self.hessian = copy
+            self.nsamples = nsamples
+            self.fwd_counter = fwd_counter
+            self._device_partials.clear()
+            self._device_counts.clear()
+
+    def _layer_weight(self) -> torch.Tensor:
+        import transformers
+
+        weight = self.layer.weight.data
+        if isinstance(self.layer, transformers.Conv1D):
+            weight = weight.t()
+        return weight.float()
+
+    @torch.no_grad()
+    def quantize(self) -> tuple[NVFP4QuantResult, float, float]:
+        """Solve one layer and return ``(result, duration_seconds, loss)``."""
+
+        from ..utils.fallback import resolve_fallback_strategy, should_use_fallback
+
+        started = time.time()
+        weight = self._layer_weight().to(self.dev)
+        hessian = self.materialize_hessian(self.dev)
+
+        usable = bool(torch.isfinite(hessian).all()) and bool(
+            hessian.diagonal().abs().sum() != 0
+        )
+        fallback_requested = should_use_fallback(
+            self.fallback, float(self.nsamples), self.expected_nsamples
+        )
+        if not usable and not fallback_requested:
+            raise ValueError(
+                f"NVFP4: Hessian for `{self.name}` has no usable calibration signal; "
+                "increase calibration data or set a `fallback` threshold."
+            )
+        fallback_used = fallback_requested or not usable
+        if fallback_used:
+            strategy = resolve_fallback_strategy(self.fallback)
+            log.warning(
+                "NVFP4: Module `%s` -> using `%s` fallback quantization "
+                "(observed %s calibration tokens); max-scaled RTN.",
+                self.name,
+                strategy.value,
+                self.nsamples,
+            )
+            hessian = torch.eye(self.columns, dtype=torch.float32, device=self.dev)
+
+        result = gptq_nvfp4_quantize(
+            weight,
+            hessian,
+            selector="max" if fallback_used else str(self.qcfg.scale_selector),
+            half_window=int(self.qcfg.half_window),
+            iterations=int(self.qcfg.iterations),
+            damp_percent=float(self.qcfg.damp_percent),
+        )
+
+        delta = (result.weight - weight).to(torch.float64)
+        metric = hessian.to(torch.float64)
+        error = float((delta @ metric * delta).sum().item())
+        energy = float((weight.to(torch.float64) @ metric * weight.to(torch.float64)).sum().item())
+        loss = error / energy if energy > 0.0 else error
+        duration = time.time() - started
+        self.quant_result = result
+        return result, duration, loss
+
+
 __all__ = [
     "NVFP4_BLOCK",
     "NVFP4QuantResult",
+    "NVFP4Task",
     "SchurReplayStats",
+    "decode_e4m3_codes",
+    "dequantize_nvfp4",
+    "e2m1_codes",
+    "encode_e4m3_codes",
     "e4m3_positive_values",
     "gptq_nvfp4_quantize",
     "max_scale_per_block",
     "nvfp4_global_scale",
+    "pack_e2m1_codes",
     "project_e4m3_scale",
     "round_e2m1",
     "schur_replay_group",
+    "unpack_e2m1_codes",
 ]
