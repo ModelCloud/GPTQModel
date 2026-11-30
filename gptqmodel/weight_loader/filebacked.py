@@ -182,7 +182,7 @@ def file_back_module(
         _evict(path)
 
     index = CheckpointIndex([path])
-    views = dict((ref.name, view) for ref, view in read_tensors(list(index.refs.values()), granularity=granularity))
+    views = {ref.name: view for ref, view in read_tensors(list(index.refs.values()), granularity=granularity)}
     for key, names in aliases.items():
         original = values[key]
         view = views[names[0][0]]
