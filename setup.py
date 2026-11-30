@@ -28,5 +28,6 @@ for package_name in find_namespace_packages(
 setup(
     version=_package_version(),
     packages=packages,
+    py_modules=["gptqmodel_cli"],
     include_package_data=True,
 )
