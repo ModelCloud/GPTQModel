@@ -497,7 +497,7 @@ logits by `0.251` (v2 words into a v1-labelled target) and `0.130` (v1 words
 into a v2 target); both directions are now exact because the words describe
 their own layout.
 
-## 10. HF `quant_method` for RTN AWQ exports, packed GGUF and FP8
+## 10. HF `quant_method` for RTN AWQ exports, packed GGUF, SINQ and FP8
 
 `BaseQuantizeConfig.to_dict()` publishes `export_quant_method()`, not the
 internal quantizer `method`. An RTN config with `format="gemm"` therefore
@@ -511,6 +511,11 @@ Packed GGUF is different: `transformers` owns the `gguf` name and routes it to
 `GgufHfQuantizer`, which expects a `.gguf` file. GPT-QModel publishes
 `gptqmodel_gguf` instead, so plain Transformers only warns
 `Unknown quantization type` for it; load it with `GPTQModel.load`.
+SINQ has the same naming collision with a different layout: Transformers
+5.23 owns the plain `sinq` name with `SinqHfQuantizer`, which expects the
+official `W_q` / `meta` tensors. GPT-QModel's native SINQ checkpoint is
+GPTQ-shaped plus `sinq_scale`, so it publishes `gptqmodel_sinq` and accepts
+both spellings on load.
 FP8 is load-only. GPT-QModel no longer quantizes or exports FP8 weights and no
 longer publishes a `gptqmodel_fp8` alias, so `to_dict()` returns the plain
 `fp8` value and transformers' `FineGrainedFP8` remains the loader for the
@@ -532,8 +537,8 @@ the standard `fp8` name when the config declares `weight_scale_semantics:
 raise the same actionable "load with `GPTQModel.load`" error.
 
 Every other GPT-QModel-only layout (`bitsandbytes`, `exl3`, `qqq`, `paro`,
-`macaq`, `nf12`, `tt-blockfloat`) is listed in `REFUSED_HF_QUANT_METHODS` in
-`gptqmodel/_quant_methods.py`.
+`macaq`, `nf12`, `tt-blockfloat`, and the `gptqmodel_sinq` alias) is listed in
+`REFUSED_HF_QUANT_METHODS` in `gptqmodel/_quant_methods.py`.
 
 GPT-QModel never registers into Transformers, so nothing refuses these names
 there: Transformers logs
@@ -546,16 +551,20 @@ flowchart TD
     A["BaseQuantizeConfig.to_dict"] --> B["export_quant_method()"]
     B --> C["_serialize_export_quant_method"]
     C -- "METHOD.GGUF" --> D["quant_method: gptqmodel_gguf"]
+    C -- "METHOD.SINQ" --> D2["quant_method: gptqmodel_sinq"]
     C -- "METHOD.AWQ" --> E["quant_method: awq"]
     C -- "METHOD.GPTQ" --> F["quant_method: gptq"]
     C -- "METHOD.EXL3 / QQQ / PARO / MACAQ / NF12 / TT_BLOCKFLOAT" --> L["quant_method: exl3, qqq, ..."]
     D --> G["transformers get_hf_quantizer"]
+    D2 --> G
     L --> G
     G -- "gptqmodel_gguf" --> H["Unknown quantization type<br/>random weights"]
+    G -- "gptqmodel_sinq" --> H2["Unknown quantization type<br/>random weights"]
     G -- "REFUSED_HF_QUANT_METHODS entry" --> K["Unknown quantization type<br/>random weights"]
     E --> I["AwqHfQuantizer"]
     F --> J["GptqHfQuantizer"]
     style H fill:#f8d7da,stroke:#b02a37
+    style H2 fill:#f8d7da,stroke:#b02a37
     style K fill:#f8d7da,stroke:#b02a37
     style I fill:#d9f2d9,stroke:#2e7d32
     style J fill:#d9f2d9,stroke:#2e7d32
@@ -565,9 +574,11 @@ Already-published GGUF checkpoints keep `quant_method: "gguf"` (plus
 `method: "gguf"`) and still load through `GPTQModel.load`; `gguf` remains
 accepted by `_normalize_quant_method`. An FP8 checkpoint that carries
 `quant_method: "fp8"` resolves to `METHOD.FP8`; the legacy `gptqmodel_fp8`
-spelling is accepted on load and normalized to `METHOD.FP8`. `hf_compat_warnings` warns at save time that a packed
-GGUF checkpoint is not loadable by plain Transformers, and emits the same
-save-time warning for every method in `REFUSED_HF_QUANT_METHODS`.
+spelling is accepted on load and normalized to `METHOD.FP8`. SINQ checkpoints
+publish `gptqmodel_sinq`; `GPTQModel.load` accepts both that alias and the
+plain `sinq` spelling. `hf_compat_warnings` warns at save time that a packed
+GGUF or SINQ checkpoint is not loadable by plain Transformers, and emits the
+same save-time warning for every method in `REFUSED_HF_QUANT_METHODS`.
 
 ## 11. `torch.save(model)` after `optimize()`
 
@@ -774,6 +785,7 @@ Notes for extension:
 | `PeftModel.from_pretrained()` on a Marlin base | `RuntimeError` from `state_dict()` | adapter loads; only checkpoint writes refuse |
 | RTN `format="gemm"` config | `quant_method: gptq` with `format: gemm` | `quant_method: awq` |
 | New packed GGUF checkpoint in plain HF | `gguf` routed to `GgufHfQuantizer`, random weights | `gptqmodel_gguf` no longer collides with `gguf`; HF only warns, save-time warning names `GPTQModel.load` |
+| New SINQ checkpoint in plain HF | `sinq` routed to `SinqHfQuantizer`, which expects `W_q`/`meta`, random weights | `gptqmodel_sinq` no longer collides with `sinq`; HF only warns, save-time warning names `GPTQModel.load` |
 | `exl3` / `qqq` / `paro` / `macaq` / `nf12` / `tt-blockfloat` checkpoint in plain HF | `Unknown quantization type ... skip the quantization`, random weights | unchanged in HF (GPT-QModel registers no refusal); save-time warning names `GPTQModel.load` |
 | `torch.save(model)` after `optimize()` | `PicklingError` on the compiled bound method (FP8, EXL3 Torch, VPTQ) | round-trips; unpickled module runs eager |
 
@@ -809,7 +821,8 @@ tests live beside their modules (`tests/test_q4_marlin.py`,
 `tests/test_model_dequant_dynamic_bits.py`, `tests/test_model_dequant_dense.py`, and the
 Marlin `g_idx` regressions). `tests/qcfg/test_config_serialization.py` pins the
 RTN export method, and `tests/test_checkpoint_compat.py` pins the GGUF
-`quant_method` alias and save-time warning.
+`quant_method` alias and save-time warning. `tests/test_sinq.py` pins the SINQ
+alias, required `sinq_scale`, checkpoint round trip, and save-time warning.
 
 Item 13 is pinned by
 `tests/test_deepseek_v4_support.py::test_rtn_round_trip_keeps_the_deepseek_v4_final_norm`

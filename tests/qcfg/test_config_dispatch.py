@@ -480,6 +480,7 @@ _DECLARED_CONTRACT = {
         (FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P, FORMAT.GEMM, FORMAT.GEMV, FORMAT.GEMV_FAST, FORMAT.LLM_AWQ),
         False, True, False,
     ),
+    "SINQConfig": (METHOD.SINQ, (FORMAT.SINQ,), False, True, False),
     "GGUFConfig": (METHOD.GGUF, (FORMAT.GGUF,), False, True, False),
 }
 

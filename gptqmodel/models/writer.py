@@ -21,6 +21,7 @@ from transformers.dynamic_module_utils import custom_object_save
 
 from .._quant_methods import (
     REFUSED_HF_QUANT_METHODS,
+    SINQ_EXPORT_QUANT_METHOD,
     refused_hf_load_remedy,
 )
 from ..adapter.adapter import HF_ADAPTER_FILE_NAME, HF_ADAPTER_WEIGHT_KEY_PREFIX, Lora
@@ -421,6 +422,15 @@ def hf_compat_warnings(
             "`.gguf` file. This checkpoint publishes "
             f"`quant_method: \"{GGUF_EXPORT_QUANT_METHOD}\"` so it never "
             "collides with that name. Load it with `GPTQModel.load`."
+        )
+    if getattr(quantize_config, "method", None) == METHOD.SINQ:
+        warnings.append(
+            "SINQ checkpoints use GPT-QModel's native GPTQ-shaped layout plus a "
+            f"`sinq_scale` tensor and publish `quant_method: \"{SINQ_EXPORT_QUANT_METHOD}\"`. "
+            "Transformers 5.23's `SinqHfQuantizer` owns the plain `sinq` name "
+            "and expects the official `W_q`/`meta` layout, so plain Transformers "
+            "cannot read this checkpoint and random-initializes every linear "
+            "layer. Load it with `GPTQModel.load`."
         )
     method = getattr(quantize_config, "method", None)
     method_name = getattr(method, "value", method)

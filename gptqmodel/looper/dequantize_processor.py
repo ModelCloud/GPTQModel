@@ -123,7 +123,7 @@ class DequantizeProcessor(LoopProcessor):
         if isinstance(tp_info, dict):
             pad_cols = int(tp_info.get("pad_cols", 0) or 0)
 
-        wq = m.dequantize_weight().T.to(device=device)
+        wq = m.effective_weight().T.to(device=device)
         if pad_cols:
             pad = wq.new_zeros((wq.shape[0], pad_cols))
             wq = torch.cat((wq, pad), dim=1)

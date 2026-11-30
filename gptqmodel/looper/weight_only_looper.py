@@ -44,6 +44,7 @@ from ..quantization.config import (
     QuantizeEmbed,
     QuantizeEmbedConfig,
     RTNConfig,
+    SINQConfig,
     VramStrategy,
     encoder_stages_on_host,
 )
@@ -931,17 +932,19 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         quant_config = self.gptq_model.quantize_config
         if not isinstance(
             quant_config,
-            (RTNConfig, GGUFConfig, BitsAndBytesConfig, NF12Config, CPTCConfig),
+            (RTNConfig, SINQConfig, GGUFConfig, BitsAndBytesConfig, NF12Config, CPTCConfig),
         ):
             raise NotImplementedError(
-                "Weight-only looper only supports `RTNConfig`, `GGUFConfig`, "
+                "Weight-only looper only supports `RTNConfig`, `SINQConfig`, `GGUFConfig`, "
                 "`BitsAndBytesConfig`, `NF12Config`, and `CPTCConfig`."
             )
 
         embedding_targets = self._embedding_quant_targets()
         if self.extensions and embedding_targets:
             raise NotImplementedError("weight-only boundary extensions do not yet support embeddings")
-        if embedding_targets and not isinstance(quant_config, RTNConfig):
+        if embedding_targets and (
+            not isinstance(quant_config, RTNConfig) or isinstance(quant_config, SINQConfig)
+        ):
             raise NotImplementedError(
                 "Weight-only input/output embeddings fast quantization currently supports RTNConfig only."
             )

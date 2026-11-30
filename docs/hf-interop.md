@@ -152,7 +152,10 @@ unknown name, `supports_quant_method` only warns
 `from_pretrained` then random-initializes every linear layer. GPT-QModel
 publishes several layouts Transformers does not implement (`bitsandbytes`,
 `exl3`, `qqq`, `paro`, `macaq`, `nf12`, `tt-blockfloat`) plus the
-deliberate `gptqmodel_gguf` alias. FP8 has no alias: a loaded production FP8
+deliberate `gptqmodel_gguf` and `gptqmodel_sinq` aliases. The plain `sinq`
+name is owned by Transformers 5.23's `SinqHfQuantizer`, which expects the
+official `W_q` / `meta` layout, so GPT-QModel publishes the non-colliding
+`gptqmodel_sinq` alias instead. FP8 has no alias: a loaded production FP8
 checkpoint keeps its own `quant_method: "fp8"`, which Transformers implements.
 
 GPT-QModel registers no refusing quantizer for these names: plain Transformers
@@ -178,7 +181,7 @@ flowchart TD
 GPT-QModel no longer writes FP8 checkpoints: FP8 is load-only, and the
 checkpoints it loads are production FP8 (`FineGrainedFP8`, DeepSeek/Qwen block
 scales, NVIDIA ModelOpt, MXFP8, NVFP8) that publish the standard `fp8` name.
-`_serialize_export_quant_method` therefore only has to special-case GGUF.
+`_serialize_export_quant_method` therefore has to special-case GGUF and SINQ.
 Transformers 5 registers `bitsandbytes_4bit` and `bitsandbytes_8bit`, not the
 plain `bitsandbytes` that GPT-QModel writes, so that name is in the table like
 the other GPT-QModel-only layouts. The per-format table also appears in
@@ -187,6 +190,8 @@ the other GPT-QModel-only layouts. The per-format table also appears in
 | Situation | Behaviour |
 | --- | --- |
 | Checkpoint with `quant_method: exl3` in plain Transformers | warning + random Linear weights (Transformers' own behaviour) |
+| Checkpoint with `quant_method: gptqmodel_sinq` in plain Transformers | warning + random Linear weights; `SinqHfQuantizer` is not selected |
+| Checkpoint with `quant_method: sinq` in plain Transformers | `SinqHfQuantizer`, which expects the official `W_q` / `meta` layout |
 | Same checkpoint through `GPTQModel.load` | loads |
 | `quant_method` Transformers already implements | its own quantizer |
 | save of a GPT-QModel-only layout | `hf_compat_warnings` entry naming `GPTQModel.load` |

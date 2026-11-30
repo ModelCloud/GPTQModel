@@ -303,6 +303,8 @@ NOT_EXECUTED_BLOCKS = {
             "continuation snippet: `extensions`, `model`, `processors`, and `looper` are defined in the prose; `run_layer_stage(...)` is a literal placeholder"),
     ("docs/rocm-rdna4.md", 0): (
             "6886c23788fe", "downloads placeholder Hub id (`org/model`); `calibration_dataset` comes from the prose"),
+    ("docs/sinq.md", 0): (
+            "e9af4ef40dda", "downloads `Qwen/Qwen3-0.6B` and needs CUDA"),
     ("docs/tenstorrent.md", 1): (
             "c8803cfe9ce5", "continuation snippet: `chain`, `hidden`, and `mesh` are defined in the prose"),
 }

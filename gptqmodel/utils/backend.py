@@ -191,6 +191,13 @@ _LEGACY_BACKEND_BY_METHOD = {
     "cptc": {
         BACKEND.TORCH: BACKEND.CPTC,
     },
+    # SINQ reuses the GPTQ-shaped packed layout and the portable Torch
+    # decoder. The generic ``torch`` alias must resolve to the GPTQ kernel
+    # family so explicit backend requests cannot fall through to another
+    # method's Torch kernel.
+    "sinq": {
+        BACKEND.TORCH: BACKEND.GPTQ_TORCH,
+    },
     "macaq": {
         BACKEND.TORCH: BACKEND.MACAQ_TORCH,
         BACKEND.TRITON: BACKEND.MACAQ_TRITON,

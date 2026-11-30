@@ -30,6 +30,7 @@ from .._quant_methods import (
     GGUF_EXPORT_QUANT_METHOD,
     LEGACY_FP8_QUANT_METHOD,
     LEGACY_PARO_QUANT_METHOD,
+    SINQ_EXPORT_QUANT_METHOD,
 )
 from ..adapter.adapter import Lora, normalize_adapter
 from ..exllamav3.trellis import EXL3_CODEBOOK_MARKERS, HALF_RATES, Q4NX_RATES, R4NX_RATES
@@ -164,6 +165,10 @@ class FORMAT(str, Enum):
     VPTQ = "vptq"
     NF12 = "nf12"
     CPTC = "cptc"
+    # SINQ's native GPT-QModel layout: GPTQ-style qweight/qzeros/scales plus
+    # a per-input-channel `sinq_scale` buffer. Distinct from the official
+    # Transformers SINQ layout (`W_q` + `meta`).
+    SINQ = "sinq"
     # Tenstorrent native block-float: one shared exponent per 16-value block
     # plus packed mantissa codes. Not a GPTQ layout, so it gets its own code.
     TT_BLOCKFLOAT = "tt_blockfloat"
@@ -217,6 +222,9 @@ class METHOD(str, Enum):
     NVFP4 = "nvfp4"
     NF12 = "nf12"
     CPTC = "cptc"
+    # Sinkhorn-normalized, calibration-free weight-only quantization. The
+    # native checkpoint reuses GPTQ packing and adds `sinq_scale`.
+    SINQ = "sinq"
     # Tenstorrent native block-float weights (`bf4_b` / `bf8_b`).
     TT_BLOCKFLOAT = "tt-blockfloat"
 
@@ -292,6 +300,10 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     # format, so 12 is the only valid request.
     METHOD.NF12: (12,),
     METHOD.CPTC: (1, 2, 3, 4, 5, 6),
+    # SINQ is bit-width agnostic; the native kernel reuses the GPTQ packer
+    # and Torch decoder. 5/6-bit use the planar layout and are not exposed
+    # by this first version.
+    METHOD.SINQ: (2, 3, 4, 8),
     # TT block-float stores a fixed mantissa width per element: `bf4_b`
     # keeps 2 mantissa bits, `bf8_b` keeps 6. Those are the only two
     # widths the hardware has a storage format for.
@@ -559,6 +571,7 @@ class WeightOnlyMethod(str, Enum):
     """Weight-only quantization backends available to fallback flows."""
 
     RTN = "rtn"
+    SINQ = "sinq"
     GGUF = "gguf"
     FP8 = "fp8"
     BITSANDBYTES = "bitsandbytes"
@@ -1337,6 +1350,8 @@ def resolve_quant_format(
         return FORMAT.NF12
     if method == METHOD.CPTC:
         return FORMAT.CPTC
+    if method == METHOD.SINQ:
+        return FORMAT.SINQ
 
     if isinstance(format_value, FORMAT):
         return format_value
@@ -3204,6 +3219,7 @@ QUANT_METHOD_FORMAT_MAPPING = {
         FORMAT.NF12,
     },
     METHOD.CPTC: {FORMAT.CPTC},
+    METHOD.SINQ: {FORMAT.SINQ},
 }
 
 GPTQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
@@ -3275,6 +3291,23 @@ NF12_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 TT_BLOCKFLOAT_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.TT_BLOCKFLOAT,
 )
+SINQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.SINQ,
+)
+#: Group sizes the native SINQ kernel advertises. The algorithm can normalize
+#: any 1D tile, but this first version keeps the same grouped layout as the
+#: GPTQ-shaped packer and rejects unadvertised sizes at config time.
+SINQ_SUPPORTED_GROUP_SIZES: Tuple[int, ...] = (
+    -1,
+    8,
+    16,
+    32,
+    64,
+    128,
+    256,
+    512,
+    1024,
+)
 
 _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.GPTQ: METHOD.GPTQ,
@@ -3298,6 +3331,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.NF12: METHOD.NF12,
     FORMAT.CPTC: METHOD.CPTC,
     FORMAT.TT_BLOCKFLOAT: METHOD.TT_BLOCKFLOAT,
+    FORMAT.SINQ: METHOD.SINQ,
 }
 
 # inference only methods should go here
@@ -4848,6 +4882,11 @@ def _normalize_quant_method(value: Union[str, METHOD]) -> METHOD:
             return METHOD.EXL3
         if value == GGUF_EXPORT_QUANT_METHOD:
             return METHOD.GGUF
+        if value == SINQ_EXPORT_QUANT_METHOD:
+            # Transformers owns the plain `sinq` name with a different layout;
+            # GPT-QModel publishes this non-colliding alias for its native
+            # SINQ checkpoint and accepts both spellings on load.
+            return METHOD.SINQ
         if value == FORMAT.PARO:
             return METHOD.PARO
         try:
@@ -6048,6 +6087,11 @@ def _serialize_export_quant_method(
 
     if method == METHOD.GGUF:
         return GGUF_EXPORT_QUANT_METHOD
+    if method == METHOD.SINQ:
+        # Transformers 5.23 maps `sinq` to `SinqHfQuantizer`, which expects the
+        # official `W_q` / `meta` layout. Publish a non-colliding alias so the
+        # native GPT-QModel layout is never mistaken for that format.
+        return SINQ_EXPORT_QUANT_METHOD
     return method.value if isinstance(method, METHOD) else str(method)
 
 
@@ -6440,7 +6484,7 @@ _FALLBACK_SMOOTHER_METHODS = frozenset(
 #: block-float and FP8 packers have no smoothing step at all. Rejecting here
 #: fails at construction instead of after a model load (#5401).
 _SMOOTHERLESS_WEIGHT_ONLY_METHODS = frozenset(
-    {METHOD.CPTC, METHOD.NF12, METHOD.TT_BLOCKFLOAT, METHOD.FP8}
+    {METHOD.CPTC, METHOD.NF12, METHOD.TT_BLOCKFLOAT, METHOD.FP8, METHOD.SINQ}
 )
 
 #: Methods whose weight-only lifecycle reads `smooth` in its own packing path.
@@ -6454,6 +6498,7 @@ _WEIGHT_ONLY_METHODS = frozenset(
         METHOD.CPTC,
         METHOD.FP8,
         METHOD.TT_BLOCKFLOAT,
+        METHOD.SINQ,
     }
 )
 
@@ -11169,6 +11214,163 @@ class RTNConfig(PreProcessorConfig):
         }
 
 
+def _normalize_sinq_kwargs(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize a SINQ payload, including legacy ``weight_only`` knobs."""
+
+    normalized = _normalize_rtn_kwargs(payload)
+    weight_only = payload.get("weight_only")
+    if isinstance(weight_only, dict):
+        for key in ("sinkhorn_iters", "kurtosis_threshold", "tiling_mode"):
+            if key in weight_only and key not in normalized:
+                normalized[key] = weight_only[key]
+    return normalized
+
+
+@dataclass
+class SINQConfig(RTNConfig):
+    """Calibration-free SINQ weight-only quantization.
+
+    SINQ normalizes each weight tile with a Sinkhorn-Knopp-style row/column
+    standard-deviation pass, then quantizes the normalized tile with the
+    ordinary affine RTN grid. The input-side column scale is stored as the
+    ``sinq_scale`` checkpoint tensor and applied to activations by
+    :class:`~gptqmodel.nn_modules.qlinear.sinq.SinqLinear`.
+
+    The native checkpoint reuses GPT-QModel's GPTQ-shaped packing
+    (``qweight`` / ``qzeros`` / ``scales`` / ``g_idx``) plus ``sinq_scale``.
+    It is not the official Transformers SINQ layout (``W_q`` / ``meta``), so
+    the published ``quant_method`` is ``gptqmodel_sinq``.
+    """
+
+    bits: int = field(default=4, metadata={"choices": [2, 3, 4, 8]})
+    group_size: int = field(default=64)
+    method: METHOD = field(default=METHOD.SINQ)
+    format: FORMAT = field(default=FORMAT.SINQ)
+    sym: bool = field(default=False)
+    desc_act: Optional[bool] = field(default=False)
+    sinkhorn_iters: int = field(default=16)
+    kurtosis_threshold: Optional[float] = field(default=5.0)
+    tiling_mode: str = field(default="1d")
+
+    _METHOD = METHOD.SINQ
+    _EXPORT_FORMATS = SINQ_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _WEIGHT_ONLY_LIFECYCLE = True
+    _FACTORY_FORMATS = (FORMAT.SINQ,)
+    _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_sinq_kwargs)
+
+    def __post_init__(self):
+        # SINQ owns the normalization and consumes the affine RTN grid
+        # directly. The RTN smoother, GSQ and MSE shrink search would either
+        # double-transform the weights or change the grid, so force them off
+        # before the shared validation runs.
+        self.gsq = None
+        self.smooth = None
+        self.smoother = None
+        self.sym = False
+        self.desc_act = False
+        self.mse = MSEConfig(norm=0.0)
+        super().__post_init__()
+
+        if self.method != METHOD.SINQ:
+            raise ValueError(
+                f"SINQConfig: `method` must be `{METHOD.SINQ.value}`, got `{self.method}`."
+            )
+        if self.format != FORMAT.SINQ:
+            raise ValueError(
+                f"SINQConfig: `format` must be `{FORMAT.SINQ.value}`, got `{self.format}`."
+            )
+        if self.bits not in METHOD_SUPPORTED_BITS[METHOD.SINQ]:
+            raise ValueError(
+                f"SINQConfig: `bits` must be one of {METHOD_SUPPORTED_BITS[METHOD.SINQ]}, "
+                f"got {self.bits}."
+            )
+        if self.group_size not in SINQ_SUPPORTED_GROUP_SIZES:
+            raise ValueError(
+                "SINQConfig: `group_size` must be one of "
+                f"{SINQ_SUPPORTED_GROUP_SIZES}, got {self.group_size}."
+            )
+        if self.pack_dtype != torch.int32:
+            raise ValueError("SINQConfig: `pack_dtype` must be `torch.int32`.")
+        if self.rotation is not None:
+            raise ValueError("SINQConfig: `rotation` is not supported by SINQ.")
+        if self.activation is not None:
+            raise ValueError("SINQConfig: activation quantization is not supported by SINQ.")
+        if type(self.sinkhorn_iters) is not int or self.sinkhorn_iters <= 0:
+            raise ValueError(
+                f"SINQConfig: `sinkhorn_iters` must be a positive integer, got {self.sinkhorn_iters!r}."
+            )
+        if self.kurtosis_threshold is not None:
+            if isinstance(self.kurtosis_threshold, bool) or not isinstance(
+                self.kurtosis_threshold, (int, float)
+            ):
+                raise TypeError(
+                    "SINQConfig: `kurtosis_threshold` must be a number or None, "
+                    f"got {type(self.kurtosis_threshold).__name__}."
+                )
+            self.kurtosis_threshold = float(self.kurtosis_threshold)
+            if not math.isfinite(self.kurtosis_threshold) or self.kurtosis_threshold <= 0:
+                raise ValueError(
+                    "SINQConfig: `kurtosis_threshold` must be finite and positive, "
+                    f"got {self.kurtosis_threshold!r}."
+                )
+        self.tiling_mode = str(self.tiling_mode).strip().lower()
+        if self.tiling_mode != "1d":
+            raise ValueError(
+                f"SINQConfig: `tiling_mode` must be '1d' in this version, got {self.tiling_mode!r}."
+            )
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        super()._normalize_dynamic_layer_config(
+            layer_name,
+            layer_dict,
+            valid_bit_widths=valid_bit_widths,
+            checkpoint_format=checkpoint_format,
+        )
+        for key, value in layer_dict.items():
+            if key in (
+                "sym",
+                "desc_act",
+                "smooth",
+                "smoother",
+                "mse",
+                "gsq",
+                "sinkhorn_iters",
+                "kurtosis_threshold",
+                "tiling_mode",
+            ):
+                raise ValueError(
+                    f"SINQConfig: dynamic override `{key}` is not supported for layer `{layer_name}`."
+                )
+            if key in (FORMAT_FIELD_CODE, FORMAT_FIELD_CHECKPOINT) and value != FORMAT.SINQ:
+                raise ValueError(
+                    f"SINQConfig: dynamic override `{key}` must stay `{FORMAT.SINQ.value}` "
+                    f"for layer `{layer_name}`."
+                )
+
+    def _update_output_payload(self, out: Dict[str, Any]) -> None:
+        super()._update_output_payload(out)
+        out["sinkhorn_iters"] = self.sinkhorn_iters
+        out["kurtosis_threshold"] = self.kurtosis_threshold
+        out["tiling_mode"] = self.tiling_mode
+
+    def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
+        super()._update_meta_payload(meta_payload)
+        meta_payload["weight_only"] = {
+            "method": "sinq",
+            "sinkhorn_iters": self.sinkhorn_iters,
+            "kurtosis_threshold": self.kurtosis_threshold,
+            "tiling_mode": self.tiling_mode,
+        }
+
+
 @dataclass
 class GGUFConfig(PreProcessorConfig):
     bits: Union[int, str, GGUFBits] = field(default=4, metadata={"choices": [1, 2, 3, 4, 5, 6, 8]})
@@ -11274,11 +11476,11 @@ class GGUFConfig(PreProcessorConfig):
         )
 
 def clone_weight_only_config_for_module(
-    qcfg: Union[RTNConfig, GGUFConfig, FP8Config, BitsAndBytesConfig, CPTCConfig, NF12Config],
+    qcfg: Union[RTNConfig, SINQConfig, GGUFConfig, FP8Config, BitsAndBytesConfig, CPTCConfig, NF12Config],
     module_full_name: str,
     *,
     resolved_cfg: Optional[ResolvedModuleConfig] = None,
-) -> Optional[Union[RTNConfig, GGUFConfig, FP8Config, BitsAndBytesConfig, CPTCConfig, NF12Config]]:
+) -> Optional[Union[RTNConfig, SINQConfig, GGUFConfig, FP8Config, BitsAndBytesConfig, CPTCConfig, NF12Config]]:
     resolved_cfg = resolved_cfg or qcfg.resolve_module_config(module_full_name)
     if resolved_cfg.excluded:
         return None
@@ -11351,6 +11553,21 @@ def clone_weight_only_config_for_module(
             if desc_act_override is not None:
                 qcfg_clone.desc_act = desc_act_override
 
+            if isinstance(qcfg_clone, SINQConfig):
+                # The clone bypasses `SINQConfig.__post_init__`; keep the
+                # fixed grid and normalization policy even when a dynamic
+                # rule tries to override them.
+                if qcfg_clone.sym or qcfg_clone.desc_act:
+                    raise ValueError(
+                        f"SINQConfig: dynamic overrides for `{module_full_name}` must keep "
+                        "`sym=False` and `desc_act=False`."
+                    )
+                if qcfg_clone.smooth is not None:
+                    raise ValueError(
+                        f"SINQConfig: dynamic smoother override is not supported for `{module_full_name}`."
+                    )
+                qcfg_clone.mse = MSEConfig(norm=0.0)
+
     return qcfg_clone
 
 
@@ -11368,6 +11585,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.NVFP4, FORMAT.NVFP4, NVFP4Config),
     (METHOD.NF12, FORMAT.NF12, NF12Config),
     (METHOD.CPTC, FORMAT.CPTC, CPTCConfig),
+    (METHOD.SINQ, FORMAT.SINQ, SINQConfig),
     (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT, TTBlockfloatConfig),
     (METHOD.QQQ, FORMAT.QQQ, QQQConfig),
     (METHOD.ADMMQ, None, ADMMQConfig),
@@ -11415,10 +11633,11 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
         WeightOnlyMethod.GGUF,
         WeightOnlyMethod.FP8,
         WeightOnlyMethod.BITSANDBYTES,
+        WeightOnlyMethod.SINQ,
     }:
         raise ValueError(
             "QuantizeConfig: unsupported weight-only config. Weight-only export currently supports "
-            "`rtn`, `gguf`, `fp8`, and `bitsandbytes`."
+            "`rtn`, `sinq`, `gguf`, `fp8`, and `bitsandbytes`."
         )
     # GGUF also has an `mxfp4` subtype; an explicit MACaQ method owns the
     # plain `mxfp4` format, while a bare `mxfp4` stays GGUF.
@@ -11442,6 +11661,8 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
         )
     if weight_only_method == WeightOnlyMethod.BITSANDBYTES:
         return BitsAndBytesConfig
+    if weight_only_method == WeightOnlyMethod.SINQ:
+        return SINQConfig
     if weight_only_method == WeightOnlyMethod.RTN:
         return RTNConfig
     if weight_only is not None:
@@ -11463,7 +11684,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, VPTQConfig,
     MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig, FP8Config,
-    BitsAndBytesConfig, EXL3Config, RTNConfig, GGUFConfig,
+    BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )
 
 

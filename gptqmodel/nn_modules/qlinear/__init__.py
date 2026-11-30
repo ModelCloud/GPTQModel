@@ -852,6 +852,18 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
 
         return None
 
+    def effective_weight(self, *args, **kwargs):
+        """Return the dense weight this module actually multiplies by.
+
+        Most kernels have no inference-side scaling outside their packed
+        operands, so the raw decode is already the effective weight. Kernels
+        that apply an activation or column transform (SINQ) override this.
+        Export and dequantization paths use this method instead of
+        ``dequantize_weight`` so they cannot silently drop that transform.
+        """
+
+        return self.dequantize_weight(*args, **kwargs)
+
     def list_buffers(self) -> List:
         tensors = []
         seen = set()
@@ -1475,6 +1487,11 @@ class GroupedQuantLinear(BaseQuantLinear):
     SUPPORTS_GROUP_SIZE: List[int] = None
     SUPPORTS_DESC_ACT: List[bool] = None
     SUPPORTS_SYM: List[bool] = None
+    # A kernel that stores one group row per ``ceil(in_features / group_size)``
+    # may accept a partial final group. GPTQ-style layouts already allocate
+    # that row and ``g_idx`` addresses it; kernels that cannot decode the tail
+    # leave this False.
+    SUPPORTS_PARTIAL_GROUPS: bool = False
 
     def __init__(self,
                  bits: int,
@@ -1570,7 +1587,11 @@ class GroupedQuantLinear(BaseQuantLinear):
                         return False, NotImplementedError(err)
 
         if in_features is not None:
-            validate = in_features % group_size == 0 or cls.SUPPORTS_AUTO_PADDING
+            validate = (
+                in_features % group_size == 0
+                or cls.SUPPORTS_AUTO_PADDING
+                or cls.SUPPORTS_PARTIAL_GROUPS
+            )
             if not validate:
                 err = f"{cls}: `in_features`: {in_features} must be divisible by `group_size: {group_size}`."
                 return False, NotImplementedError(err)
