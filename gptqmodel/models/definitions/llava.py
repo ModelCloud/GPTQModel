@@ -2,9 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from types import SimpleNamespace
-from typing import Any, Dict
 
-import torch
 from transformers import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
@@ -33,6 +31,7 @@ class LlavaQModel(BaseQModel):
     )
     require_load_processor = True
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
+    calibration_vision_module = "model.vision_tower"
 
     pre_lm_head_norm_module = "model.language_model.norm"
     rotary_embedding = "model.language_model.rotary_emb"
@@ -117,19 +116,3 @@ class LlavaQModel(BaseQModel):
         return finalize_conversation_batches(
             calibration, sort=sort, min_length=min_length, label=label
         )
-
-    def move_input_capture_example(self, example: Dict[str, Any], data_device: torch.device) -> Dict[str, Any]:
-        example = super().move_input_capture_example(example, data_device)
-        pixel_values = example.get("pixel_values")
-        if torch.is_tensor(pixel_values):
-            vision_tower = self.model.model.vision_tower
-            first_parameter = next(vision_tower.parameters(), None)
-            vision_device = getattr(first_parameter, "device", pixel_values.device)
-            vision_dtype = getattr(vision_tower, "dtype", None)
-            if not isinstance(vision_dtype, torch.dtype):
-                vision_dtype = getattr(first_parameter, "dtype", None)
-            if isinstance(vision_dtype, torch.dtype):
-                example["pixel_values"] = pixel_values.to(device=vision_device, dtype=vision_dtype)
-            else:
-                example["pixel_values"] = pixel_values.to(device=vision_device)
-        return example

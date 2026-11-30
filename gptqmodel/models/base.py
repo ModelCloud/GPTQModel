@@ -1732,6 +1732,13 @@ class BaseQModel(nn.Module):
     #                     `states`/`actions`/`returns_to_go`/`timesteps`).
     calibration_inputs: str = "token_ids"
 
+    # Dotted attribute path under `self.model` of the vision tower. When set,
+    # `move_input_capture_example` casts the tensors under
+    # `calibration_vision_input_keys` to the tower's dtype and first-parameter
+    # device after the generic move.
+    calibration_vision_module: Optional[str] = None
+    calibration_vision_input_keys: Tuple[str, ...] = ("pixel_values",)
+
     # TODO: use a better name and what if the value is not at the config root?
     # allow dynamic expert n-count layer extraction
     # so moe model defs do not need to write out 64 layers if expert size is 64 (Qwen2Moe)
@@ -4585,7 +4592,25 @@ class BaseQModel(nn.Module):
                 example, _module_weight_dtype(getattr(self, "model", None))
             )
 
-        return self.finalize_input_capture_example(example)
+        example = self.finalize_input_capture_example(example)
+
+        vision_path = getattr(self, "calibration_vision_module", None)
+        if vision_path is not None:
+            for key in self.calibration_vision_input_keys:
+                value = example.get(key)
+                if not torch.is_tensor(value):
+                    continue
+                tower = functools.reduce(getattr, vision_path.split("."), self.model)
+                first_parameter = next(tower.parameters(), None)
+                vision_dtype = getattr(tower, "dtype", None)
+                if not isinstance(vision_dtype, torch.dtype):
+                    vision_dtype = getattr(first_parameter, "dtype", None)
+                if vision_dtype is not None:
+                    example[key] = value.to(
+                        device=getattr(first_parameter, "device", value.device),
+                        dtype=vision_dtype,
+                    )
+        return example
 
     def finalize_input_capture_example(
         self,

@@ -1834,7 +1834,8 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 continue
             if override is not base:
                 return False
-        return True
+        # A declared vision tower drives the base input cast like an override.
+        return getattr(model_cls, "calibration_vision_module", None) is None
 
     def _reusable_initial_capture(
         self,

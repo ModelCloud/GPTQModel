@@ -211,3 +211,14 @@ def test_declared_calibration_side_modules_disable_reuse(tmp_path, monkeypatch, 
     assert forwards == 2 * ROW_COUNT, (
         "a model that declares calibration side modules must keep its own second capture"
     )
+
+
+def test_declared_vision_tower_disables_reuse(tmp_path, monkeypatch):
+    # A declared vision tower drives the inherited base input cast.
+    model_dir = _tiny_model(tmp_path / "tiny")
+    monkeypatch.setattr(Qwen2QModel, "calibration_vision_module", "model.embed_tokens")
+    assert "move_input_capture_example" not in vars(Qwen2QModel)
+
+    _model, forwards = _quantize(model_dir, _rows(), {"gptaq": CONFIGS["gptaq"]})
+
+    assert forwards == 2 * ROW_COUNT, "a model that declares a vision tower must keep its own second capture"

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Any, Dict, Optional
+from typing import Dict, Optional
 
 import torch
 from PIL import Image
@@ -33,6 +33,8 @@ class DeepSeekVLV2QModel(BaseQModel):
     require_pkgs = ["timm>=1.0.22", "einops>=0.8.1"]
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
+    calibration_vision_module = "vision"
+    calibration_vision_input_keys = ("images",)
 
     dynamic_expert_index = "n_routed_experts"
     pre_lm_head_norm_module = "language.model.norm"
@@ -200,19 +202,6 @@ class DeepSeekVLV2QModel(BaseQModel):
             options=kwargs,
             prepare_conversations=self._prepare_calibration_batches,
         )
-
-    def move_input_capture_example(self, example: Dict[str, Any], data_device: torch.device) -> Dict[str, Any]:
-        example = super().move_input_capture_example(example, data_device)
-        images = example.get("images")
-        if torch.is_tensor(images):
-            first_parameter = next(self.model.vision.parameters(), None)
-            vision_device = getattr(first_parameter, "device", images.device)
-            vision_dtype = getattr(self.model.vision, "dtype", None)
-            if not isinstance(vision_dtype, torch.dtype):
-                vision_dtype = getattr(first_parameter, "dtype", None)
-            if isinstance(vision_dtype, torch.dtype):
-                example["images"] = images.to(device=vision_device, dtype=vision_dtype)
-        return example
 
 
 __all__ = ["DeepSeekVLV2QModel"]
