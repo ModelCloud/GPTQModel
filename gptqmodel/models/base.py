@@ -1732,6 +1732,15 @@ class BaseQModel(nn.Module):
     # some models require Processor? For example, Qwen2VLImageProcessor.
     require_load_processor = False
 
+    # Conversation calibration (VLM/omni): chat rows go through the processor
+    # (`prepare_inputs_for_conversations`) under the shared #4228 contract in
+    # `definitions/_vlm_calibration.py`; token rows keep the text path.
+    conversation_calibration: bool = False
+
+    # Extra keyword arguments for the base `prepare_inputs_for_conversations`
+    # call to `processor.apply_chat_template`; entries override its defaults.
+    chat_template_kwargs: Mapping[str, Any] = types.MappingProxyType({})
+
     # Some checkpoints ship no tokenizer at all (Decision Transformer offline-RL
     # models). A definition that sets this to False is loaded without one; the
     # text models keep the default so a missing tokenizer still fails loudly.
@@ -2844,18 +2853,61 @@ class BaseQModel(nn.Module):
         calibration_dataset_concat_size: Optional[int] = None,
         calibration_dataset_sort: Optional[str] = None,
         batch_size: int = 1,
-        calibration_data_min_length: int = 10,
+        calibration_data_min_length: Optional[int] = None,
         calibration_concat_separator: Optional[str] = None,
     ):
+        options = {
+            "calibration_dataset_concat_size": calibration_dataset_concat_size,
+            "calibration_dataset_sort": calibration_dataset_sort,
+            "calibration_concat_separator": calibration_concat_separator,
+        }
+        # Unset keeps each path's default: 10 tokens for token rows, and no
+        # length filter for processor-prepared conversation batches.
+        if calibration_data_min_length is not None:
+            options["calibration_data_min_length"] = calibration_data_min_length
+        if self.conversation_calibration:
+            from .definitions._vlm_calibration import prepare_vlm_calibration_dataset
+
+            return prepare_vlm_calibration_dataset(
+                self,
+                calibration_dataset,
+                batch_size=batch_size,
+                options=options,
+                preprocess_func=self.preprocess_dataset,
+            )
         return prepare_calibration_dataset(
-            self,
-            calibration_dataset=calibration_dataset,
-            calibration_dataset_concat_size=calibration_dataset_concat_size,
-            calibration_dataset_sort=calibration_dataset_sort,
-            batch_size=batch_size,
-            calibration_data_min_length=calibration_data_min_length,
-            calibration_concat_separator=calibration_concat_separator,
-            logger=log,
+            self, calibration_dataset=calibration_dataset, batch_size=batch_size, logger=log, **options
+        )
+
+    def preprocess_dataset(self, sample):
+        """Per-row hook applied to each conversation before batching."""
+        return sample
+
+    def load_processor(self):
+        """Return the processor BaseQModel loaded, or load it through the definition's loader."""
+        processor = self.__dict__.get("processor")
+        if processor is not None:
+            return processor
+        return type(self).loader.load_processor(
+            self.model_local_path,
+            config=self.model.config,
+            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
+        )
+
+    @classmethod
+    def prepare_inputs_for_conversations(cls, processor, conversations):
+        """Build one calibration batch with the processor's chat template."""
+        # Copy per call: `apply_chat_template` fills nested dicts such as
+        # `processor_kwargs` in place, which must not leak into the class attribute.
+        return processor.apply_chat_template(
+            conversations,
+            **{
+                "tokenize": True,
+                "add_generation_prompt": True,
+                "return_dict": True,
+                "return_tensors": "pt",
+                **copy.deepcopy(dict(cls.chat_template_kwargs)),
+            },
         )
 
     def calibrate_activations(self, samples: List[torch.Tensor], *, progress=None) -> Dict[str, Any]:

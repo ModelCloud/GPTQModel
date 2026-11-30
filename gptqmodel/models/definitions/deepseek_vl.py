@@ -3,15 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Dict
-
-from transformers import ProcessorMixin
-
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..fusable import FusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 from .llama import LlamaQModel
 
 
@@ -26,6 +21,7 @@ class DeepSeekVLQModel(BaseQModel):
     )
 
     require_load_processor = True
+    conversation_calibration = True
     support_batch_quantize = False
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
@@ -54,36 +50,6 @@ class DeepSeekVLQModel(BaseQModel):
         "model.vision_model",
         "model.aligner",
     )
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        # BaseQModel already loaded the vendored processor through the loader.
-        return self.processor
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            add_generation_prompt=True,
-            tokenize=True,
-            return_dict=True,
-            return_tensors="pt",
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        return prepare_vlm_calibration_dataset(
-            self,
-            calibration_dataset,
-            batch_size=batch_size,
-            options=kwargs,
-            preprocess_func=self.preprocess_dataset,
-        )
 
 
 __all__ = ["DeepSeekVLQModel"]

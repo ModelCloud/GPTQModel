@@ -4,7 +4,6 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 from copy import deepcopy
-from typing import Dict
 
 from PIL import Image
 from transformers import ProcessorMixin
@@ -71,9 +70,6 @@ class MiniCPMVQModel(BaseQModel):
         "vpm",
         "resampler",
     )
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
 
     def load_processor(self) -> ProcessorMixin:
         return type(self).loader.load_processor(

@@ -34,7 +34,7 @@ class Qwen2_5_VLTextQModel(Qwen2_5_VLQModel):
     # No vision tower to stage, and text calibration rows carry no pixels, so
     # the inherited `run_input_capture` always takes its plain-text path.
     calibration_device_module_paths = BaseQModel.calibration_device_module_paths
-    prepare_dataset = BaseQModel.prepare_dataset
+    conversation_calibration = False
 
     @classmethod
     def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):

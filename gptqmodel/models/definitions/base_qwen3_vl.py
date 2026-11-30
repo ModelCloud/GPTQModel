@@ -332,9 +332,6 @@ class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
             return image_inputs
         return image_inputs, video_inputs
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
     @staticmethod
     def _processor_image_patch_size(processor: ProcessorMixin) -> Optional[int]:
         """Return the patch size qwen-vl-utils must use for this processor.

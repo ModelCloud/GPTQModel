@@ -21,10 +21,6 @@ class Qwen3_VLQModel(BaseQwen3VLGPTQ):
 
     fusable = FusableConfig("qwen3_vl").merge(LlamaFusableConfig())
 
-    def load_processor(self):
-        # BaseQModel already loaded the vendored processor through the loader.
-        return self.processor
-
 
 class Qwen3_VL_MoeQModel(BaseQwen3VLGPTQ):
     """Qwen3-VL MoE decoder with defused per-expert linear projections."""
@@ -39,9 +35,6 @@ class Qwen3_VL_MoeQModel(BaseQwen3VLGPTQ):
     )
 
     fusable = FusableConfig("qwen3_vl_moe").merge(LlamaFusableConfig(), profiles=("qkv",))
-
-    def load_processor(self):
-        return self.processor
 
     layer_modules_strict = False
     dynamic_expert_index = "num_experts"

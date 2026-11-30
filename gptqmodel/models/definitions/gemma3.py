@@ -4,22 +4,13 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 from types import SimpleNamespace
-from typing import Dict
 
-from transformers import ProcessorMixin
-
-from ...utils.calibration import batched_conversations
 from ...utils.model import MODALITY, move_to, nested_move_to
 from ...utils.structure import LazyTurtle
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from . import LlamaQModel
-from ._vlm_calibration import (
-    finalize_conversation_batches,
-    pop_conversation_calibration_options,
-    split_calibration_dataset,
-)
 
 
 _GEMMA3_REPLAY_MASK_MAPPING = "__gptqmodel_gemma3_replay_mask_mapping"
@@ -75,6 +66,7 @@ class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     require_load_processor = True
+    conversation_calibration = True
     # Keep the standalone processor/tokenizer files required by Transformers 4.x
     # and vLLM releases that predate the consolidated Transformers 5 format.
     checkpoint_auxiliary_files = ("preprocessor_config.json", "processor_config.json", "tokenizer_config.json")
@@ -248,41 +240,3 @@ class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
     def pre_quantize_generate_hook_end(self):
         self._stop_replay_mask_capture()
         super().pre_quantize_generate_hook_end()
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        # BaseQModel already loaded the vendored processor with the normalized
-        # tokenizer through this definition's loader.
-        return self.processor
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            add_generation_prompt=True,
-            return_tensors="pt",
-            return_dict=True,
-            tokenize=True,
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        label = type(self).__name__
-        pretokenized, conversations = split_calibration_dataset(calibration_dataset, label=label)
-        if pretokenized is not None:
-            return super().prepare_dataset(pretokenized, batch_size=batch_size, **kwargs)
-
-        sort, min_length = pop_conversation_calibration_options(kwargs, label=label)
-        processor = self.load_processor()
-        calib_data = []
-        for batch in batched_conversations(conversations, batch_size, process_func=self.preprocess_dataset):
-            calib_data.append(self.prepare_inputs_for_conversations(processor, batch))
-        del processor
-        return finalize_conversation_batches(
-            calib_data, sort=sort, min_length=min_length, label=label
-        )

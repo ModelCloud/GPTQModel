@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Any, Dict
+from typing import Dict
 
 import torch
 from transformers import ProcessorMixin
@@ -14,7 +14,6 @@ from ...utils.model import MODALITY, get_module_by_name_prefix, move_to, nested_
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 _RAW_ATTENTION_MASK = "__gptqmodel_cohere_compass_attention_mask"
@@ -41,6 +40,8 @@ class CohereCompassQModel(BaseQModel):
     )
 
     require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"padding": True}
     require_trust_remote_code = False
     require_pkgs = ["transformers>=5.16.0.dev0"]
 
@@ -329,35 +330,8 @@ class CohereCompassQModel(BaseQModel):
         self._stop_outer_input_capture()
         super().pre_quantize_generate_hook_end()
 
-    def preprocess_dataset(self, sample: Dict[str, Any]) -> Dict[str, Any]:
-        return sample
-
     def load_processor(self) -> ProcessorMixin:
         return self.__dict__.get("processor") or type(self).loader.load_processor(self.model_local_path)
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            tokenize=True,
-            add_generation_prompt=True,
-            return_tensors="pt",
-            return_dict=True,
-            padding=True,
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        return prepare_vlm_calibration_dataset(
-            self,
-            calibration_dataset,
-            batch_size=batch_size,
-            options=kwargs,
-            preprocess_func=self.preprocess_dataset,
-        )
 
 
 __all__ = ["CohereCompassQModel"]

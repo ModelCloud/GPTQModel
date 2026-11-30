@@ -16,7 +16,10 @@ The parametrization discovers every exported definition that overrides
 cannot skip the contract again.
 """
 
+import copy
+import importlib
 import inspect
+import pkgutil
 
 import pytest
 import torch
@@ -26,13 +29,15 @@ import gptqmodel.models.definitions as definitions
 from gptqmodel.models.base import BaseQModel
 
 
-# Every exported definition with its own ``prepare_dataset``. Inherited
+# Every exported definition with its own ``prepare_dataset`` or its own
+# ``conversation_calibration`` choice for the base path. Inherited
 # implementations are already covered by the definitions that own them.
 VLM_PREPARE_DATASET_DEFINITIONS = sorted(
     (
         cls
         for _, cls in inspect.getmembers(definitions, inspect.isclass)
-        if issubclass(cls, BaseQModel) and "prepare_dataset" in cls.__dict__
+        if issubclass(cls, BaseQModel)
+        and ("prepare_dataset" in cls.__dict__ or "conversation_calibration" in cls.__dict__)
     ),
     key=lambda cls: (cls.__module__, cls.__name__),
 )
@@ -285,3 +290,115 @@ def test_qwen_drive_rejects_chat_conversations_clearly():
 
     with pytest.raises(ValueError, match="chat conversations are not supported"):
         model.prepare_dataset([_conversation("hello")], batch_size=1)
+
+
+def _all_definitions():
+    classes = set()
+    for module_info in pkgutil.iter_modules(definitions.__path__):
+        module = importlib.import_module(f"{definitions.__name__}.{module_info.name}")
+        for _, cls in inspect.getmembers(module, inspect.isclass):
+            if issubclass(cls, BaseQModel) and cls.__module__ == module.__name__:
+                classes.add(cls)
+    return classes
+
+
+def _definition(name):
+    return next(cls for cls in _all_definitions() if cls.__name__ == name)
+
+
+# What each definition passed to `processor.apply_chat_template` when it still
+# owned a `prepare_inputs_for_conversations` copy, written out independently of
+# the `chat_template_kwargs` data that replaced those copies.
+_TEMPLATE = {"tokenize": True, "add_generation_prompt": True, "return_dict": True, "return_tensors": "pt"}
+_PADDING = {**_TEMPLATE, "padding": True}
+_PROCESSOR_PADDING = {**_TEMPLATE, "processor_kwargs": {"padding": True}}
+REPLACED_CHAT_TEMPLATE_CALLS = {
+    "Apertus1p5QModel": {**_TEMPLATE, "add_generation_prompt": False, "processor_kwargs": {"padding": True}},
+    "CohereCompassQModel": _PADDING,
+    "DeepSeekVLQModel": _TEMPLATE,
+    "DiffusionGemmaQModel": _TEMPLATE,
+    "Gemma3ForConditionalGenerationGPTQ": _TEMPLATE,
+    "HunYuanVLQModel": _PROCESSOR_PADDING,
+    "InklingMMQModel": {**_PADDING, "reasoning_effort": "medium"},
+    "Inkling2LoopQModel": _PADDING,
+    "InternS2PreviewQModel": _PROCESSOR_PADDING,
+    "InternVLQModel": _TEMPLATE,
+    "LFM2VLQModel": _PADDING,
+    "LFM3OmniQModel": _PADDING,
+    "LFM3VLQModel": _PADDING,
+    "LlavaQModel": _PADDING,
+    "LlavaQwen2QModel": _PADDING,
+    "MuseGlimmerQModel": _TEMPLATE,
+    "SmolVLMQModel": _PADDING,
+}
+
+
+class _MutatingChatProcessor(_PaddingProcessor):
+    """Records each call, then fills ``processor_kwargs`` in place like Transformers does."""
+
+    def apply_chat_template(self, conversations, **kwargs):
+        self.calls.append(copy.deepcopy(kwargs))
+        if isinstance(kwargs.get("processor_kwargs"), dict):
+            kwargs["processor_kwargs"].setdefault("return_tensors", "pt")
+            kwargs["processor_kwargs"]["add_special_tokens"] = False
+        recorded = self.calls[:]
+        result = super().apply_chat_template(conversations, **kwargs)
+        self.calls = recorded
+        return result
+
+
+def test_every_base_chat_template_definition_is_pinned():
+    """A definition on the shared chat-template path must be listed above."""
+
+    base_template = BaseQModel.prepare_inputs_for_conversations.__func__
+    on_base_path = {
+        cls.__name__
+        for cls in _all_definitions()
+        if cls.conversation_calibration and cls.prepare_inputs_for_conversations.__func__ is base_template
+    }
+
+    assert on_base_path == set(REPLACED_CHAT_TEMPLATE_CALLS)
+
+
+@pytest.mark.parametrize("name", sorted(REPLACED_CHAT_TEMPLATE_CALLS))
+def test_chat_template_kwargs_reproduce_the_replaced_calls(name, monkeypatch):
+    cls = _definition(name)
+    declared = copy.deepcopy(dict(cls.chat_template_kwargs))
+    processor = _MutatingChatProcessor()
+    monkeypatch.setattr(cls, "load_processor", lambda self: processor, raising=False)
+    model = _make_model(cls)
+    conversations = [_conversation("same width"), _conversation("same width")]
+
+    # Two runs: a processor that fills nested kwargs in place must not leak
+    # into the class-level declaration and change the second run.
+    for _ in range(2):
+        batches = model.prepare_dataset(conversations, batch_size=2)
+        assert len(batches) == 1
+
+    assert processor.calls == [REPLACED_CHAT_TEMPLATE_CALLS[name]] * 2
+    assert dict(cls.chat_template_kwargs) == declared
+
+
+class _ShortBatchProcessor:
+    """Returns one 4-token batch per call, below the text path's default minimum."""
+
+    def apply_chat_template(self, conversations, **kwargs):
+        return {
+            "input_ids": torch.ones((len(conversations), 4), dtype=torch.long),
+            "attention_mask": torch.ones((len(conversations), 4), dtype=torch.long),
+        }
+
+
+@pytest.mark.parametrize("name", sorted(REPLACED_CHAT_TEMPLATE_CALLS))
+def test_conversation_min_length_applies_only_when_requested(name, monkeypatch):
+    """Unset `min_length` keeps short conversation batches, as the per-model overrides did."""
+
+    cls = _definition(name)
+    processor = _ShortBatchProcessor()
+    monkeypatch.setattr(cls, "load_processor", lambda self: processor, raising=False)
+    model = _make_model(cls)
+    rows = [_conversation("short")]
+
+    assert len(model.prepare_dataset(rows, batch_size=1)) == 1
+    assert len(model.prepare_dataset(rows, batch_size=1, calibration_data_min_length=10)) == 0
+    assert len(model.prepare_dataset(rows, batch_size=1, calibration_data_min_length=3)) == 1
