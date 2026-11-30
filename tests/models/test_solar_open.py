@@ -161,7 +161,6 @@ def test_solar_open_lazy_turtle_materializes_defused_expert_weights(tmp_path):
         SolarOpenQModel.loader,
         config=copy.deepcopy(source.config),
         trust_remote_code=False,
-        device_map={"": "cpu"},
         _fast_init=True,
     )
     assert _convert_model_with_defuser(SolarOpenQModel, shell, cleanup_original=False) is True

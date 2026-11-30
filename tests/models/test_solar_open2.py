@@ -120,7 +120,6 @@ def test_solar_open2_lazy_turtle_materializes_released_expert_weights(tmp_path):
         SolarOpen2QModel.loader,
         config=copy.deepcopy(source.config),
         trust_remote_code=False,
-        device_map={"": "cpu"},
         _fast_init=True,
     )
     _convert_model_with_defuser(SolarOpen2QModel, shell, cleanup_original=False)
