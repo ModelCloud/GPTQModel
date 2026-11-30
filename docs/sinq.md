@@ -4,7 +4,7 @@ SINQ is a calibration-free weight-only method. It first reduces the
 row/column standard-deviation imbalance of each weight tile with a
 Sinkhorn-Knopp-style scaling walk, then fits the ordinary uniform affine
 integer grid on the normalized tile. The input-side column scale is kept as a
-separate checkpoint tensor and applied to activations at inference time.
+separate checkpoint tensor that scales the decoded weight during inference.
 
 This implementation is clean-room from the published algorithm. The reference
 repository was read only to compare behavior; no reference code was copied.
@@ -36,15 +36,17 @@ FP32 and walks multiplicative row/column scales toward a common target:
 
 - the target is the smaller of the minimum row and column standard deviation,
   plus `1e-6`;
-- standard deviations are clamped to `[1e-3, 1e3]`;
+- the target and step calculation clamp standard deviations to `[1e-3, 1e3]`.
+  The imbalance uses the unclamped standard deviations at every iteration,
+  including the unscaled tile.
 - each update is limited to `[0.7, 2.0]` and the log multipliers are clamped to
   `[-0.3, 10.0]`;
 - the best imbalance seen during the walk is retained, and a tile whose
   imbalance rises is frozen so later updates cannot make it worse.
 
 The stored output-row scale is folded into `scales`; the input-column scale is
-stored separately as `sinq_scale`. At inference time the column scale is
-applied to the activation, so the reconstructed effective weight is:
+stored separately as `sinq_scale`. Inference uses the reconstructed weight
+in the linear reduction.
 
 ```text
 W_effective = (qweight - qzeros) * scales * sinq_scale
@@ -57,25 +59,28 @@ fitted with the shared affine grid bounds and replayed in the source dtype.
 
 The published algorithm falls back to plain affine RTN when the global
 standard (non-Fisher) kurtosis is above `kurtosis_threshold` (default `5.0`).
-This version implements the same gate. Set `kurtosis_threshold=None` to always
-run the Sinkhorn walk.
+The gate computes the moments after dividing by the largest weight magnitude
+so uniform rescaling leaves the decision unchanged. Set
+`kurtosis_threshold=None` to always run the Sinkhorn walk.
 
 ## Checkpoint layout
 
 | Tensor | Shape | Purpose |
 | --- | --- | --- |
-| `qweight` | GPTQ packed `[in_features / word, out_features]` | Integer codes |
-| `qzeros` | GPTQ packed group rows | Integer zero points |
-| `scales` | `[out_features, num_groups]` | Affine step including the output-row scale |
+| `qweight` | GPTQ packed `[ceil(in_features * bits / 32), out_features]` | Integer codes |
+| `qzeros` | `[num_groups, ceil(out_features * bits / 32)]` | Packed logical zero points |
+| `scales` | `[num_groups, out_features]` | Affine step including the output-row scale |
 | `g_idx` | `[in_features]` | Input-channel group index |
-| `sinq_scale` | `[in_features]` | Input-column scale |
+| `sinq_scale` | `[in_features]` | FP32 input-column scale |
 
-`sinq_scale` is persistent and required. A checkpoint without it is rejected
-by the shared checkpoint validator instead of loading a partially scaled
-layer. `SinqLinear.forward` applies `x * sinq_scale` and then calls the shared
-GPTQ Torch decode. `SinqLinear.effective_weight` returns the decoded weight
-with the same input-column scale, and export/dequantization paths use that
-method instead of the raw decode.
+`sinq_scale` is required. Loading preserves its stored dtype, including FP16
+and BF16 tensors from earlier checkpoints. `SinqLinear.forward` uses the shared
+GPTQ decode and folds the column scale into the temporary FP32 weight. It adds
+bias in the wide reduction and rounds the output to the input dtype.
+`SinqLinear.effective_weight` returns the same reconstruction for in-memory
+dequantization. `gptqmodel.utils.model_dequant.dequantize_model` also reconstructs
+SINQ checkpoints from files, including when the column scale lives in another
+shard.
 
 ## Loading and Transformers interoperability
 
@@ -124,8 +129,15 @@ flowchart TD
     H --> I["scales, zeros, g_idx, sinq_scale"]
     I --> J["SinqLinear.pack"]
     J --> K["qweight, qzeros, scales, g_idx, sinq_scale"]
-    K --> L["forward: x * sinq_scale"]
-    L --> M["shared GPTQ Torch decode"]
+    K --> L["SinqLinear.effective_weight"]
+    L --> M["FP32 GPTQ decode × sinq_scale"]
+    M --> N["Wide reduction and bias"]
+    N --> O["Round output to input dtype"]
+    K --> X["dequantize_model: SINQ format"]
+    X --> Y{"All packed fields present?"}
+    Y -- yes --> Z["(Codes − logical zeros) × affine and column scales"]
+    Y -- no --> F1["Reject incomplete checkpoint"]
+    style F1 fill:#f8d7da,stroke:#b02a37
 ```
 
 ### Before and after
@@ -135,9 +147,9 @@ flowchart TD
 | Method selection | No SINQ config or kernel | `METHOD.SINQ`, `FORMAT.SINQ`, `SINQConfig` |
 | Quantizer | RTN per-group affine only | Sinkhorn-normalized affine fit with exact RTN fallback |
 | Checkpoint | GPTQ tensors only | GPTQ tensors plus required `sinq_scale` |
-| Runtime | Raw GPTQ decode | Input-column scale followed by GPTQ decode |
+| Runtime | Raw GPTQ decode | FP32 decode with column scaling, wide GEMM and bias |
 | HF name | No SINQ layout | `gptqmodel_sinq` alias; plain `sinq` remains owned by Transformers |
-| Dequantization | Raw `dequantize_weight` | `effective_weight` includes the input-column scale |
+| Dequantization | Raw `dequantize_weight` | In-memory reconstruction and file export include the column scale |
 
 ## Example
 
@@ -172,12 +184,15 @@ Three-bit packing requires both matrix axes to be divisible by 32. The
 2/4/8-bit packers handle a partial final input word through the original
 packer when a shape is not 32-aligned.
 
-## Measured impact
+## Initial benchmark results
+
+The results below were recorded before the imbalance and wide-reduction fixes
+in this PR. The benchmark command can be used to measure the updated code.
 
 WikiText-2 perplexity, weight-only, `group_size=128`. GPTQ sees 128
-calibration windows of 512 tokens; every row is scored on the same 32768
-evaluation tokens (16 x 2048) and every checkpoint is reloaded before
-scoring. RTN uses the asymmetric affine grid SINQ also uses, so the RTN/SINQ
+calibration windows of 512 tokens. Each score uses the same 32,768 input
+tokens (16 windows of 2,048), with 32,752 next-token targets. Every quantized
+checkpoint is reloaded before scoring. RTN uses the asymmetric affine grid SINQ also uses, so the RTN/SINQ
 pair differs only in the Sinkhorn normalization; GPTQ is the calibrated,
 symmetric reference.
 

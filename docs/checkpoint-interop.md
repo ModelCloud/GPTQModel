@@ -320,7 +320,7 @@ flowchart TD
 
 `gptqmodel.utils.model_dequant.dequantize_model()` writes a dense Transformers
 directory from a quantized checkpoint. It handles AWQ GEMM/GEMV layouts, GPTQ,
-quantized embeddings, and checkpoints that only ship `quantize_config.json`.
+SINQ, quantized embeddings, and checkpoints that only ship `quantize_config.json`.
 The output reloads with `AutoModelForCausalLM.from_pretrained()`.
 
 ```mermaid

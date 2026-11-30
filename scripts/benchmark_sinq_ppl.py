@@ -117,7 +117,7 @@ def quantize(name, args, calibration, output_dir):
 
 
 def evaluate(checkpoint, args, eval_chunks):
-    model = GPTQModel.load(str(checkpoint), dtype=torch.float16)
+    model = GPTQModel.load(str(checkpoint), dtype=torch.float16, device=args.device)
     score = perplexity(model.model, eval_chunks, args.device)
     del model
     gc.collect()

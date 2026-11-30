@@ -11233,7 +11233,7 @@ class SINQConfig(RTNConfig):
     SINQ normalizes each weight tile with a Sinkhorn-Knopp-style row/column
     standard-deviation pass, then quantizes the normalized tile with the
     ordinary affine RTN grid. The input-side column scale is stored as the
-    ``sinq_scale`` checkpoint tensor and applied to activations by
+    ``sinq_scale`` checkpoint tensor and folded into the decoded weight by
     :class:`~gptqmodel.nn_modules.qlinear.sinq.SinqLinear`.
 
     The native checkpoint reuses GPT-QModel's GPTQ-shaped packing
@@ -11335,6 +11335,11 @@ class SINQConfig(RTNConfig):
             checkpoint_format=checkpoint_format,
         )
         for key, value in layer_dict.items():
+            if key == "group_size" and value not in SINQ_SUPPORTED_GROUP_SIZES:
+                raise ValueError(
+                    f"SINQConfig: dynamic group_size for layer {layer_name!r} must be "
+                    f"one of {SINQ_SUPPORTED_GROUP_SIZES}, got {value}."
+                )
             if key in (
                 "sym",
                 "desc_act",

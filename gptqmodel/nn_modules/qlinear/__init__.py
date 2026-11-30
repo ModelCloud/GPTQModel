@@ -3594,6 +3594,9 @@ class PackableQuantLinear(GPTQQuantLinear):
             scales = scales.T.to(t.float32).contiguous()
             zeros = zeros.T.to(t.float32).contiguous()
             scale_zeros = zeros * scales
+            # The caller may have staged the affine tables on CPU while the
+            # source layer is still on its quantization device.
+            W = W.to(device=scales.device)
 
             # TODO why clone?
             # self.scales = scales.clone().to(dtype=t.float16)
@@ -3602,7 +3605,7 @@ class PackableQuantLinear(GPTQQuantLinear):
             if hasattr(linear, "bias") and linear.bias is not None:
                 # TODO why clone?
                 # self.bias = linear.bias.clone().to(dtype=t.float16)
-                self.register_buffer("bias", linear.bias.detach())
+                self.register_buffer("bias", linear.bias.detach().to(device=scales.device))
             elif not hasattr(self, "bias"):
                 self.bias = None
 

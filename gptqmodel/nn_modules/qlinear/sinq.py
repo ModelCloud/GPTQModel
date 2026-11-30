@@ -4,9 +4,8 @@
 
 The checkpoint stores ordinary GPTQ-shaped ``qweight`` / ``qzeros`` /
 ``scales`` / ``g_idx`` tensors plus one input-channel ``sinq_scale``.  The
-stored packed weight already contains SINQ's output-row scale, so the forward
-applies only the input-column scale to activations before the shared GPTQ
-Torch decode.
+stored affine scale already includes SINQ's output-row scale. The forward
+folds the input-column scale into the Torch decode for the wide reduction.
 """
 
 from __future__ import annotations
@@ -18,6 +17,7 @@ from ...quantization import FORMAT, METHOD, SINQ_SUPPORTED_GROUP_SIZES
 from ...utils.backend import BACKEND
 from ._checkpoint_layout import TensorRule, gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
+from ._numerics import linear_wide_bias
 from .torch import TorchLinear
 
 
@@ -50,7 +50,7 @@ class SinqLinear(TorchLinear):
 
     PACK_ARGS = ("scales", "zeros", "g_idx", "s_extra")
     CHECKPOINT_REQUIRED_BUFFERS = ("qweight", "scales", "qzeros", "sinq_scale")
-    MODEL_DTYPE_BUFFERS = ("bias", "sinq_scale")
+    CHECKPOINT_EXACT_DTYPE_BUFFERS = ("bias", "sinq_scale")
 
     SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
     SUPPORTS_GRAPH_CAPTURE = False
@@ -84,7 +84,8 @@ class SinqLinear(TorchLinear):
         format=None,
         **kwargs,
     ):
-        requested_dtype = kwargs.get("dtype")
+        if format not in (None, FORMAT.SINQ):
+            raise ValueError(f"SinqLinear requires the SINQ checkpoint format, got {format!r}.")
         super().__init__(
             bits=bits,
             group_size=group_size,
@@ -96,15 +97,12 @@ class SinqLinear(TorchLinear):
             pack_dtype=pack_dtype,
             adapter=adapter,
             register_buffers=register_buffers,
-            format=format,
+            format=FORMAT.SINQ,
             **kwargs,
         )
-        scale_dtype = requested_dtype or self.bias_dtype
-        if scale_dtype not in (torch.float16, torch.bfloat16, torch.float32):
-            scale_dtype = torch.float16
         self.register_buffer(
             "sinq_scale",
-            torch.ones(self.in_features, dtype=scale_dtype),
+            torch.ones(self.in_features, dtype=torch.float32),
             persistent=True,
         )
 
@@ -115,7 +113,7 @@ class SinqLinear(TorchLinear):
         linear,
         scales: torch.Tensor,
         zeros: torch.Tensor,
-        g_idx: torch.Tensor,
+        g_idx: torch.Tensor | None = None,
         block_in: int = 8192,
         workers: int = 1,
         s_extra: torch.Tensor | None = None,
@@ -142,13 +140,15 @@ class SinqLinear(TorchLinear):
         # every operand before either packer allocates its CPU intermediates.
         scales = scales.detach().to(device="cpu")
         zeros = zeros.detach().to(device="cpu")
-        g_idx = g_idx.detach().to(device="cpu")
+        if g_idx is None:
+            g_idx = torch.arange(self.in_features, dtype=torch.int32, device="cpu") // self.group_size
+        else:
+            g_idx = g_idx.detach().to(device="cpu")
 
         # The shared block packer is the fastest path, but it requires both
-        # matrix axes to be 32-aligned. SINQ's GPTQ-shaped layout itself only
-        # needs the input axis for 2/4/8-bit words, and the original packer
-        # handles a partial final word. Keep the fast path for common model
-        # shapes and fall back for a non-32-aligned output width.
+        # matrix axes to be 32-aligned. SINQ's GPTQ-shaped layout can store
+        # partial final words on either axis for 2/4/8-bit weights. Use the
+        # original packer for those widths.
         if self.in_features % 32 == 0 and self.out_features % 32 == 0:
             super().pack(
                 linear=linear,
@@ -166,38 +166,34 @@ class SinqLinear(TorchLinear):
                 g_idx=g_idx,
             )
 
-        target_dtype = getattr(getattr(linear, "weight", None), "dtype", None)
-        if target_dtype not in (torch.float16, torch.bfloat16, torch.float32):
-            target_dtype = self.bias_dtype
-        self.register_buffer(
-            "sinq_scale",
-            scale.to(dtype=target_dtype),
-            persistent=True,
-        )
+        self.register_buffer("sinq_scale", scale.clone(), persistent=True)
 
     def forward(self, x: torch.Tensor):
-        """Apply the input-column scale before the packed GPTQ GEMM."""
+        """Reduce with the fully reconstructed weight and round once."""
 
+        if x.ndim == 0 or x.shape[-1] != self.in_features:
+            raise ValueError(
+                f"SinqLinear expected {self.in_features} input features, got shape {tuple(x.shape)}."
+            )
         scale = self.sinq_scale
         if scale is None or scale.numel() != self.in_features:
             raise RuntimeError(
                 f"{type(self).__name__}: `sinq_scale` is missing or has the wrong "
                 "length; reload the checkpoint or repack the layer."
             )
-        if scale.dtype != x.dtype:
-            scale = scale.to(dtype=x.dtype)
-        return super().forward(x * scale)
+        # A scaled activation can overflow even when the final dot product
+        # fits. Fold the column scale into the temporary decoded weight and
+        # add bias in the wide reduction.
+        return linear_wide_bias(x, self.effective_weight().T.to(device=x.device), self.bias)
 
     def effective_weight(self, num_itr: int = 1, dtype: torch.dtype | None = None):
-        """Reconstruct the full weight, including the input-column scale."""
+        """Reconstruct the weight and fold the column scale before any cast."""
 
-        if dtype is None:
-            dtype = self.sinq_scale.dtype
-        weight = super().dequantize_weight(num_itr=num_itr, dtype=dtype)
-        scale = self.sinq_scale
-        if scale.dtype != weight.dtype:
-            scale = scale.to(dtype=weight.dtype)
-        return weight * scale.unsqueeze(-1)
+        decode_dtype = torch.float64 if dtype == torch.float64 else torch.float32
+        weight = self.dequantize_weight(num_itr=num_itr, dtype=decode_dtype)
+        scale = self.sinq_scale.to(device=weight.device, dtype=weight.dtype)
+        weight.mul_(scale.unsqueeze(-1))
+        return weight if dtype is None else weight.to(dtype=dtype)
 
 
 __all__ = ["SinqLinear"]

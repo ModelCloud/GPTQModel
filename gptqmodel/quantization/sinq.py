@@ -5,8 +5,8 @@
 SINQ normalizes each input-channel tile with a Sinkhorn-Knopp style
 row/column standard-deviation pass before fitting the ordinary affine RTN
 grid.  The input-side column scale is kept separate: the native checkpoint
-stores it as ``sinq_scale`` and the runtime applies it to activations before
-the packed GPTQ-shaped GEMM.
+stores it as ``sinq_scale`` and folds it into the decoded weight for
+the wide reduction.
 
 This module is a clean-room implementation from the published algorithm.  It
 does not import or copy the reference package.
@@ -74,13 +74,15 @@ def _sinkhorn_scales(
     dtype = m.dtype
     device = m.device
 
-    row_std = _std_or_zero(m, dim=2).clamp(clip_min, clip_max)
-    col_std = _std_or_zero(m, dim=1).clamp(clip_min, clip_max)
+    row_std = _std_or_zero(m, dim=2)
+    col_std = _std_or_zero(m, dim=1)
     target = torch.minimum(
         row_std.amin(dim=1),
         col_std.amin(dim=1),
-    ) + eps
+    ).clamp(clip_min, clip_max) + eps
 
+    # Compare every candidate with the same objective, including the
+    # unscaled tile. The clamp only bounds the target and update steps.
     best = _imbalance(row_std, col_std)
     best_mu_col = torch.ones((tiles, columns), dtype=dtype, device=device)
     best_mu_row = torch.ones((tiles, rows, 1), dtype=dtype, device=device)
@@ -103,9 +105,7 @@ def _sinkhorn_scales(
         best_mu_col = torch.where(better.unsqueeze(1), mu_col, best_mu_col)
         best_mu_row = torch.where(better.unsqueeze(1).unsqueeze(2), mu_row, best_mu_row)
 
-        # Once a tile's imbalance rises, its multipliers stop moving.  The
-        # comparison is against the best value after this iteration's update,
-        # so a new best keeps running and a tie freezes.
+        # A tile stops updating once its imbalance exceeds the best seen.
         gate = torch.clamp(gate + (~better).to(dtype), max=1.0)
         running = 1.0 - gate
 
@@ -127,10 +127,15 @@ def _kurtosis(weight: torch.Tensor) -> float:
     flat = weight.detach().to(dtype=torch.float32).reshape(-1)
     if flat.numel() == 0:
         return 0.0
-    centered = flat - flat.mean()
-    variance = (centered * centered).mean().clamp_min(1e-6)
-    fourth = centered.pow(4).mean()
-    return float((fourth / (variance * variance)).item())
+    # Kurtosis is scale-invariant. Work in units of the largest magnitude
+    # so both moments are representable even for very small or large weights.
+    tiny = torch.finfo(flat.dtype).tiny
+    scaled = flat / flat.abs().amax().clamp_min(tiny)
+    scaled.sub_(scaled.mean())
+    squared = scaled.pow_(2)
+    variance = squared.mean()
+    fourth = squared.pow_(2).mean()
+    return float((fourth / variance.pow(2).clamp_min(tiny)).item())
 
 
 class SINQ(RTN):
@@ -284,19 +289,20 @@ class SINQ(RTN):
             "group_size": int(group_size),
         }
 
+        weight_dtype = self.module.weight.dtype
+        replay = quantized.to(weight_dtype)
+        # Both operands are in [out, in] order here. The column transform is
+        # part of the reconstructed weight but stays separate during packing.
+        mean_abs_err = weights.sub_(replay * sinq_scale).abs_().mean().item()
+
         if isinstance(self.module, transformers.Conv1D):
             quantized = quantized.t()
+            replay = replay.t()
 
-        if quantized.shape != self.module.weight.shape:
-            quantized = quantized.reshape(self.module.weight.shape)
+        if narrowing_loses_codes(weight_dtype, self.qcfg.bits, self.qcfg.sym):
+            self.pack_weight = quantized.reshape(self.module.weight.shape).detach()
 
-        if narrowing_loses_codes(self.module.weight.dtype, self.qcfg.bits, self.qcfg.sym):
-            self.pack_weight = quantized.detach()
-
-        quantized = quantized.to(self.module.weight.dtype).to(
-            device=self.module.weight.data.device, non_blocking=False
-        )
-        mean_abs_err = (quantized - self.module.weight.data).abs().mean().item()
+        quantized = replay.reshape(self.module.weight.shape)
         duration = time.time() - start_time
         avg_loss = f"sinq: {mean_abs_err:.7f}"
         return quantized, scale, zero, g_idx, duration, avg_loss, 0.0, self.nsamples

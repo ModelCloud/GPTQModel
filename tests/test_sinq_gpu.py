@@ -15,6 +15,7 @@ from gptqmodel.quantization import FORMAT, METHOD, SINQConfig
 from gptqmodel.quantization.sinq import SINQ
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import select_quant_linear
+from gptqmodel.utils.packing import hf_pack_layer
 
 
 pytestmark = [pytest.mark.gpu]
@@ -77,8 +78,8 @@ def test_sinq_device_quantize_pack_and_forward(dtype):
     assert (task.sinq_scale > 0).all()
 
     x = torch.randn(3, 64, dtype=dtype, device=_device())
-    raw_weight = module.dequantize_weight(dtype=dtype)
-    expected = F.linear(x * module.sinq_scale, raw_weight.T)
+    raw_weight = module.dequantize_weight(dtype=torch.float32)
+    expected = F.linear(x.double() * module.sinq_scale.double(), raw_weight.T.double()).to(dtype)
     actual = module(x)
 
     assert actual.dtype == dtype
@@ -87,7 +88,7 @@ def test_sinq_device_quantize_pack_and_forward(dtype):
 
     state = module.state_dict()
     assert "weight" not in state
-    assert state["sinq_scale"].dtype == dtype
+    assert state["sinq_scale"].dtype == torch.float32
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
@@ -135,6 +136,44 @@ def test_sinq_device_quantizer_matches_cpu(dtype):
         rtol=2e-3,
         atol=2e-3,
     )
+
+
+def test_sinq_device_hf_pack_stages_partial_words_and_bias_on_cpu():
+    device = _device()
+    source = nn.Linear(33, 9, bias=True, dtype=torch.float16, device=device)
+    with torch.no_grad():
+        source.weight.zero_()
+        source.weight[:, -1] = 0.5
+        source.bias.fill_(-0.5)
+    scales = torch.full((9, 2), 0.125, device=device)
+    zeros = torch.full_like(scales, 8)
+    g_idx = torch.arange(33, dtype=torch.int32, device=device) // 32
+    column_scale = torch.ones(33, device=device)
+    column_scale[-1] = 2.0
+    module = SinqLinear(
+        bits=4,
+        group_size=32,
+        desc_act=False,
+        sym=False,
+        in_features=33,
+        out_features=9,
+        bias=True,
+        register_buffers=False,
+        dtype=torch.float16,
+        compile=False,
+    )
+    hf_pack_layer(
+        module, source, scales=scales, zeros=zeros, g_idx=g_idx, scales_extra=column_scale,
+    )
+    assert all(value.device.type == "cpu" for value in module.state_dict().values())
+    assert source.weight.device == source.bias.device == scales.device
+
+    module.to(device).eval()
+    module.post_init()
+    x = torch.zeros(2, 33, dtype=torch.float16, device=device)
+    x[:, -1] = 2
+    expected = torch.full((2, 9), 1.5, dtype=torch.float16, device=device)
+    torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
 
 
 def test_sinq_device_forward_dtype_contract():

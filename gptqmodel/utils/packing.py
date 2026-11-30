@@ -705,6 +705,8 @@ def hf_pack_layer(
     if quant_type == "qqq":
         module.pack(linear=linear, scales=scales, s_extra=scales_extra)
     elif quant_type == "sinq":
+        if checkpoint_format is not None and _normalize_format(checkpoint_format) != FORMAT.SINQ:
+            raise ValueError("hf_pack_layer: SINQ requires the SINQ checkpoint format.")
         module.pack(
             linear=linear,
             scales=scales,

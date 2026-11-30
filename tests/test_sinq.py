@@ -22,6 +22,7 @@ from gptqmodel._quant_methods import (
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.writer import hf_compat_warnings
 from gptqmodel.nn_modules.qlinear.sinq import SinqLinear
+from gptqmodel.nn_modules.qlinear.torch import dequantize_model
 from gptqmodel.quantization import (
     FORMAT,
     METHOD,
@@ -34,6 +35,8 @@ from gptqmodel.quantization.rtn import RTN
 from gptqmodel.quantization.sinq import SINQ, _sinkhorn_scales
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import select_quant_linear
+from gptqmodel.utils.model_dequant import dequantize_model as dequantize_checkpoint
+from gptqmodel.utils.packing import hf_pack_layer
 
 
 pytestmark = [pytest.mark.cpu]
@@ -209,6 +212,25 @@ def test_sinkhorn_matches_scalar_fp32_oracle():
     )
 
 
+def test_sinkhorn_walk_uses_unclipped_initial_imbalance():
+    tile = 1e-4 * torch.tensor(
+        [[1, -1, 2, -2], [5, -3, -4, -6], [25, -20, 20, -15], [10, 1, -10, -2]],
+        dtype=torch.float32,
+    )
+    initial_std = torch.cat((tile.std(dim=1), tile.std(dim=0)))
+    assert initial_std.min() < 1e-3 < initial_std.max()
+
+    result = _sinkhorn_scales(tile.unsqueeze(0), 16)
+    normalized, _, col_scale = result
+    normalized_std = torch.cat((normalized[0].std(dim=1), normalized[0].std(dim=0)))
+    assert normalized_std.max() / normalized_std.min() < initial_std.max() / initial_std.min()
+    assert not torch.equal(col_scale, torch.ones_like(col_scale))
+
+    expected = _oracle_sinkhorn_batched(tile.unsqueeze(0), dtype=torch.float32)
+    for actual, reference in zip(result, expected):
+        torch.testing.assert_close(actual, reference, rtol=1e-6, atol=1e-8)
+
+
 def test_sinkhorn_degenerate_tiles_are_finite():
     blocks = torch.zeros(3, 8, 16, dtype=torch.float32)
     blocks[0, :, :] = 3.0
@@ -297,6 +319,30 @@ def test_kurtosis_gate_falls_back_to_rtn_exactly():
     assert torch.equal(task.sinq_scale, torch.ones_like(task.sinq_scale))
 
 
+def test_kurtosis_gate_is_invariant_to_weight_magnitude():
+    linear = nn.Linear(8, 4, bias=False)
+    with torch.no_grad():
+        linear.weight.copy_(torch.linspace(-0.08, 0.08, 32).reshape(4, 8))
+        linear.weight[0, 0] = 1.0
+    qcfg = SINQConfig(bits=4, group_size=8, offload_to_disk=False)
+    rtn_config = RTNConfig(bits=4, group_size=8, sym=False, offload_to_disk=False)
+    centered = linear.weight.detach().double() - linear.weight.detach().double().mean()
+    expected_kurtosis = (centered.pow(4).mean() / centered.square().mean().square()).item()
+    assert expected_kurtosis > qcfg.kurtosis_threshold
+
+    for factor in (1.0, 2.0**-12):
+        source = nn.Linear(8, 4, bias=False)
+        with torch.no_grad():
+            source.weight.copy_(linear.weight * factor)
+        task = SINQ(source, qcfg)
+        actual = task.quantize()
+        assert task.sinkhorn_stats["applied"] is False
+        assert task.sinkhorn_stats["kurtosis"] == pytest.approx(expected_kurtosis, rel=1e-6)
+        expected = RTN(source, rtn_config).quantize()
+        for actual_tensor, expected_tensor in zip(actual[:4], expected[:4]):
+            torch.testing.assert_close(actual_tensor, expected_tensor, rtol=0, atol=0)
+
+
 def test_sinq_quantizer_returns_gptq_shaped_tensors():
     linear = _make_linear(64, 32, dtype=torch.bfloat16)
     task = SINQ(linear, SINQConfig(bits=4, group_size=32))
@@ -319,9 +365,10 @@ def test_sinq_quantizer_returns_gptq_shaped_tensors():
     assert torch.isfinite(zeros).all()
     assert torch.all(task.sinq_scale > 0)
 
-    effective = replay * task.sinq_scale.unsqueeze(0)
-    error = (effective - linear.weight).abs().mean()
+    effective = replay.double() * task.sinq_scale.double().unsqueeze(0)
+    error = (effective - linear.weight.detach().double()).abs().mean().item()
     assert error < 0.02
+    assert float(loss.removeprefix("sinq: ")) == pytest.approx(error, abs=5e-8)
 
 
 def test_sinq_pack_and_forward_match_effective_weight():
@@ -339,17 +386,13 @@ def test_sinq_pack_and_forward_match_effective_weight():
     assert {"qweight", "qzeros", "scales", "g_idx", "sinq_scale"} <= set(state)
 
     x = torch.randn(3, 64, dtype=torch.bfloat16)
-    expected = F.linear(x, module.effective_weight().T)
+    raw_weight = module.dequantize_weight(dtype=torch.float32)
+    expected = F.linear(x.double() * module.sinq_scale.double(), raw_weight.T.double()).to(x.dtype)
     actual = module(x)
     torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
     assert actual.dtype == x.dtype
 
-    scaled_input = x * module.sinq_scale
-    raw_weight = module.dequantize_weight(dtype=x.dtype)
-    scaled_expected = F.linear(scaled_input, raw_weight.T)
-    torch.testing.assert_close(actual, scaled_expected, rtol=2e-3, atol=2e-3)
-
-    # The effective weight is the packed decode with the input-column scale.
+    # The effective weight folds the scales into the decoded weight in FP32.
     torch.testing.assert_close(
         module.effective_weight(),
         raw_weight * module.sinq_scale.unsqueeze(-1),
@@ -363,7 +406,8 @@ def test_sinq_all_advertised_bits_pack_and_forward(bits):
     _, _, module = _quantize_and_pack(bits=bits)
     x = torch.randn(3, 64, dtype=torch.bfloat16)
 
-    expected = F.linear(x * module.sinq_scale, module.dequantize_weight(dtype=x.dtype).T)
+    raw_weight = module.dequantize_weight(dtype=torch.float32)
+    expected = F.linear(x.double() * module.sinq_scale.double(), raw_weight.T.double()).to(x.dtype)
     actual = module(x)
 
     torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
@@ -390,7 +434,8 @@ def test_sinq_pack_handles_non_32_aligned_widths(
     )
     x = torch.randn(3, in_features, dtype=torch.bfloat16)
 
-    expected = F.linear(x * module.sinq_scale, module.dequantize_weight(dtype=x.dtype).T)
+    raw_weight = module.dequantize_weight(dtype=torch.float32)
+    expected = F.linear(x.double() * module.sinq_scale.double(), raw_weight.T.double()).to(x.dtype)
     actual = module(x)
 
     torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
@@ -424,6 +469,100 @@ def test_sinq_pack_rejects_missing_or_invalid_scale():
             g_idx,
             s_extra=torch.zeros(64),
         )
+
+
+def _pack_known_sinq_weight(weight, bias, column_scale, *, dtype=torch.float16, hf_pack=False):
+    out_features, in_features = weight.shape
+    source = nn.Linear(in_features, out_features, bias=bias is not None, dtype=weight.dtype)
+    with torch.no_grad():
+        source.weight.copy_(weight)
+        if bias is not None:
+            source.bias.copy_(bias)
+    module = SinqLinear(
+        bits=4,
+        group_size=8,
+        desc_act=False,
+        sym=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=bias is not None,
+        register_buffers=False,
+        dtype=dtype,
+        compile=False,
+    )
+    row_step = weight.abs().max().float() / 4
+    scales = row_step.expand(out_features, 1)
+    zeros = torch.full((out_features, 1), 8.0)
+    g_idx = torch.zeros(in_features, dtype=torch.int32)
+    if hf_pack:
+        kwargs = {"scales": scales, "zeros": zeros, "scales_extra": column_scale}
+        with pytest.raises(ValueError, match="SINQ checkpoint format"):
+            hf_pack_layer(module, source, checkpoint_format=FORMAT.GPTQ, **kwargs)
+        hf_pack_layer(module, source, **kwargs)
+    else:
+        module.pack(source, scales, zeros, g_idx, s_extra=column_scale)
+    module.eval()
+    module.post_init()
+    return module
+
+
+@pytest.mark.parametrize(
+    ("dtype", "value", "raw_weight", "bias"),
+    [
+        (torch.float16, 40000.0, 0.5, -32000.0),
+        (torch.bfloat16, torch.finfo(torch.bfloat16).max, 2.0**-12, 0.0),
+    ],
+)
+def test_sinq_forward_widens_column_scaling_and_bias(dtype, value, raw_weight, bias):
+    weight = torch.zeros(3, 8, dtype=torch.float32)
+    weight[:, 0] = raw_weight
+    bias = torch.full((3,), bias, dtype=torch.float32)
+    column_scale = torch.ones(8)
+    column_scale[0] = 2.0
+    module = _pack_known_sinq_weight(weight, bias, column_scale, dtype=dtype)
+    x = torch.zeros(2, 8, dtype=dtype)
+    x[:, 0] = value
+    x[1, 0] /= 2
+    expected = F.linear(x.double(), weight.double() * column_scale.double(), bias.double()).to(dtype)
+    assert torch.isinf((x * column_scale.to(dtype))[0, 0])
+    assert torch.isfinite(expected).all()
+
+    for autocast in (False, True):
+        with torch.autocast(device_type="cpu", dtype=torch.bfloat16, enabled=autocast):
+            actual = module(x)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(module.bias, bias, rtol=0, atol=0)
+    assert not any(tensor.shape == weight.T.shape for tensor in module.list_buffers())
+
+
+def test_sinq_fp32_export_preserves_checkpoint_column_scale():
+    weight = torch.full((3, 8), 0.5, dtype=torch.float16)
+    column_scale = torch.tensor([1e-12, 1e6, 1 + 2.0**-12, 1.0, 1.0, 1.0, 1.0, 1.0])
+    expected = weight.float() * column_scale
+    packed = _pack_known_sinq_weight(weight, None, column_scale)
+
+    column_scale.fill_(2)
+    model = nn.Sequential(packed)
+    model.config = SimpleNamespace(quantization_config={})
+    dequantize_model(model, dtype=torch.float32)
+    torch.testing.assert_close(model[0].weight, expected, rtol=0, atol=0)
+
+
+def test_sinq_hf_pack_keeps_logical_zero_points():
+    weight = torch.full((3, 8), 0.5, dtype=torch.float32)
+    module = _pack_known_sinq_weight(weight, None, torch.ones(8), hf_pack=True)
+
+    x = torch.ones(1, 8, dtype=torch.float16)
+    expected = F.linear(x.float(), weight).to(x.dtype)
+    torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
+    assert module.qzero_format() == 2
+    assert module.qzeros.item() == 0x888
+
+
+def test_sinq_forward_rejects_broadcast_input():
+    _, _, module = _quantize_and_pack()
+    with pytest.raises(ValueError, match="input features"):
+        module(torch.randn(3, 1, dtype=torch.bfloat16))
 
 
 def test_sinq_forward_dtype_contract():
@@ -485,6 +624,8 @@ def test_sinq_config_rejects_unsupported_options():
         SINQConfig(bits=5)
     with pytest.raises(ValueError):
         SINQConfig(group_size=7)
+    with pytest.raises(ValueError, match="group_size"):
+        SINQConfig(dynamic={"+:proj": {"group_size": 24}})
     with pytest.raises(ValueError):
         SINQConfig(pack_dtype=torch.int16)
     with pytest.raises(ValueError):
@@ -646,7 +787,9 @@ def test_baseqmodel_weight_only_sinq_pipeline():
     assert error < 0.02
 
 
-def test_sinq_quantize_save_reload_round_trip(tmp_path):
+@pytest.mark.parametrize("bits", [4, 8])
+def test_sinq_quantize_save_reload_round_trip(tmp_path, bits):
+    from safetensors import safe_open
     from transformers import Qwen2Config, Qwen2ForCausalLM
 
     from tests.tiny_remote_models import build_wordlevel_tokenizer
@@ -670,7 +813,9 @@ def test_sinq_quantize_save_reload_round_trip(tmp_path):
     Qwen2ForCausalLM(config).save_pretrained(source_dir)
     build_wordlevel_tokenizer().save_pretrained(source_dir)
 
-    qcfg = SINQConfig(bits=4, group_size=32, offload_to_disk=False, device="cpu")
+    qcfg = SINQConfig(
+        bits=bits, group_size=32, kurtosis_threshold=None, offload_to_disk=False, device="cpu"
+    )
     model = GPTQModel.load(str(source_dir), qcfg, dtype=torch.bfloat16)
     model.quantize(None)
 
@@ -688,14 +833,122 @@ def test_sinq_quantize_save_reload_round_trip(tmp_path):
     assert quantization["sinkhorn_iters"] == 16
 
     reloaded = GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device="cpu")
-    reloaded_modules = [
-        module
-        for _, module in reloaded.model.named_modules()
+    reloaded_modules = {
+        name: module
+        for name, module in reloaded.model.named_modules()
         if isinstance(module, SinqLinear)
-    ]
+    }
     assert reloaded_modules
-    assert all(module.sinq_scale.dtype is torch.bfloat16 for module in reloaded_modules)
+    with safe_open(output_dir / "model.safetensors", framework="pt") as checkpoint:
+        for name, module in reloaded_modules.items():
+            for key in ("qweight", "qzeros", "scales", "g_idx", "sinq_scale"):
+                torch.testing.assert_close(
+                    getattr(module, key), checkpoint.get_tensor(f"{name}.{key}"), rtol=0, atol=0,
+                )
+    assert all(module.sinq_scale.dtype is torch.float32 for module in reloaded_modules.values())
+    assert any(
+        not torch.equal(module.sinq_scale, module.sinq_scale.bfloat16().float())
+        for module in reloaded_modules.values()
+    )
 
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("sharded", [False, True])
+def test_sinq_dense_checkpoint_export_folds_column_scale(tmp_path, sharded):
+    from safetensors.torch import load_file, save_file
+
+    source = tmp_path / "source"
+    source.mkdir()
+    config = {
+        "model_type": "qwen2",
+        "quantization_config": {"quant_method": SINQ_EXPORT_QUANT_METHOD, "bits": 4, "group_size": 8},
+    }
+    (source / "config.json").write_text(json.dumps(config))
+    # Each 4-bit field is LSB-first. 8 represents zero; the ninth input
+    # uses a different group and fills only the first lane of the final word.
+    packed = {
+        "proj.qweight": torch.tensor(
+            [[0x8888888C, 0x88888888, 0x88888884], [4, 12, 8]], dtype=torch.int64,
+        ).to(torch.int32),
+        "proj.qzeros": torch.full((2, 1), 0x888, dtype=torch.int32),
+        "proj.qzeros_format": torch.tensor(2),
+        "proj.scales": torch.tensor([[0.125] * 3, [0.25] * 3], dtype=torch.float16),
+        "proj.g_idx": torch.tensor([0] * 8 + [1], dtype=torch.int32),
+        "proj.sinq_scale": torch.tensor([2.0] + [1.0] * 7 + [1.25]),
+    }
+
+    if sharded:
+        column_key = "proj.sinq_scale"
+        column_shard = "model-00001-of-00002.safetensors"
+        packed_shard = "model-00002-of-00002.safetensors"
+        save_file({column_key: packed[column_key]}, source / column_shard)
+        save_file({key: value for key, value in packed.items() if key != column_key}, source / packed_shard)
+        index = {
+            "weight_map": {key: column_shard if key == column_key else packed_shard for key in packed},
+        }
+        (source / "model.safetensors.index.json").write_text(json.dumps(index))
+    else:
+        save_file(packed, source / "model.safetensors")
+
+    output = tmp_path / "dense"
+    dequantize_checkpoint(source, output, target_dtype=torch.float32)
+    weights = {}
+    for shard in output.glob("*.safetensors"):
+        weights.update(load_file(shard))
+    assert set(weights) == {"proj.weight"}
+    expected = torch.zeros(3, 9)
+    expected[:, 0] = torch.tensor([1.0, 0.0, -1.0])
+    expected[:, -1] = torch.tensor([-1.25, 1.25, 0.0])
+    torch.testing.assert_close(weights["proj.weight"], expected, rtol=0, atol=0)
+
+    # Emulate an older resume manifest and an export that omitted the scale.
+    manifest_path = output / "gptqmodel_dequant_resume.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest.pop("format", None)
+    weight_file = output / (packed_shard if sharded else "model.safetensors")
+    save_file({"proj.weight": torch.zeros_like(expected)}, weight_file)
+    if sharded:
+        save_file({column_key: packed[column_key]}, output / column_shard)
+        manifest["completed"].append(column_shard)
+    manifest_path.write_text(json.dumps(manifest))
+    dequantize_checkpoint(source, output, target_dtype=torch.float32, resume=True)
+    torch.testing.assert_close(load_file(weight_file)["proj.weight"], expected, rtol=0, atol=0)
+    if sharded:
+        assert not (output / column_shard).exists()
+
+    # Without the column payload the packed shard is still recognizably SINQ.
+    # A missing scale must raise instead of producing a GPTQ reconstruction.
+    if sharded:
+        del index["weight_map"][column_key]
+        (source / "model.safetensors.index.json").write_text(json.dumps(index))
+    else:
+        del packed["proj.sinq_scale"]
+        save_file(packed, source / "model.safetensors")
+    with pytest.raises(KeyError, match="sinq_scale"):
+        dequantize_checkpoint(source, tmp_path / "incomplete", target_dtype=torch.float32)
+
+
+def test_sinq_benchmark_loads_checkpoint_on_evaluation_device(monkeypatch, tmp_path):
+    from scripts import benchmark_sinq_ppl
+
+    device = torch.device("cuda:1")
+    model = SimpleNamespace(model=object())
+    observed = {}
+
+    def load(path, **kwargs):
+        observed["load"] = (path, kwargs)
+        return model
+
+    def perplexity(evaluated_model, chunks, evaluation_device):
+        assert evaluated_model is model.model
+        assert evaluation_device == device
+        return 7.0
+
+    monkeypatch.setattr(benchmark_sinq_ppl.GPTQModel, "load", load)
+    monkeypatch.setattr(benchmark_sinq_ppl, "perplexity", perplexity)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    assert benchmark_sinq_ppl.evaluate(tmp_path, SimpleNamespace(device=device), []) == 7.0
+    assert observed["load"] == (str(tmp_path), {"dtype": torch.float16, "device": device})
