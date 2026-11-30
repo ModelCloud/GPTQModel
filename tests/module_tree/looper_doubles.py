@@ -73,7 +73,14 @@ class NoAutoDtypeCastForward:
 
 
 class ProcessorDouble(LoopProcessor):
-    """``LoopProcessor`` with only the given attributes and the base hook defaults."""
+    """``LoopProcessor`` with only the given attributes and the base hook defaults.
+
+    ``LoopProcessor.__init__`` is deliberately not called: it needs a tokenizer
+    and a ``QuantizeConfig`` and builds the real calibration, lifecycle, lock and
+    result state. These doubles replace ``SimpleNamespace`` processors, so a test
+    sees exactly the attributes it passes plus the class-level hook defaults, and
+    an attribute it does not pass stays missing as before.
+    """
 
     # Plain attribute instead of the lifecycle property, so a double may assign
     # ``forward`` and an unset one reads as missing (None), as before.
