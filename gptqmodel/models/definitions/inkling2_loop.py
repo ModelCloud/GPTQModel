@@ -6,7 +6,6 @@
 from typing import Any, Dict, List, Optional
 
 import torch
-from transformers import ProcessorMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 
 from ...utils.model import MODALITY, move_to
@@ -20,7 +19,6 @@ from ..ports.inkling2_loop.experts import (
     Inkling2LoopPackedExperts,
     defuse_packed_experts,
 )
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 # Every decoder layer takes the attention-residual bank as its second
@@ -126,6 +124,8 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
     )
 
     require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"padding": True}
     require_trust_remote_code = False
     layer_modules_strict = False
 
@@ -320,21 +320,6 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
         self._inkling2_loop_final_block_banks = {}
         super().pre_quantize_generate_hook_start()
 
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            tokenize=True,
-            add_generation_prompt=True,
-            return_dict=True,
-            return_tensors="pt",
-            padding=True,
-        )
-
     def lm_head_pre_quantize_generate_hook(
         self, inputs: List[List[torch.Tensor]]
     ) -> List[List[torch.Tensor]]:
@@ -385,15 +370,6 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
             self.post_quantize(final_input)
             self.post_quantize(norm)
         return inputs
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        # Route through the shared #4228/#4308 contract: pre-tokenized rows and
-        # columnar mappings keep the base text path, and `concat_size` is
-        # rejected for conversations. The local conversation loop bypassed it
-        # and handed `[{"input_ids": ...}]` rows to `apply_chat_template`.
-        return prepare_vlm_calibration_dataset(
-            self, calibration_dataset, batch_size=batch_size, options=kwargs
-        )
 
     def move_input_capture_example(
         self,

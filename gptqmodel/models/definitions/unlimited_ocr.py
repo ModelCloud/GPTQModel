@@ -109,9 +109,6 @@ class UnlimitedOCRQModel(BaseQModel):
         self._move_direct_parameters(CPU)
         super().pre_quantize_generate_hook_end()
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
     def _prepare_image_sample(self, sample: Dict[str, Any]) -> Dict[str, Any]:
         image = fetch_image({"image": sample["image"]}).convert("RGB")
         prompt = sample.get("text") or "<image>\nFree OCR."

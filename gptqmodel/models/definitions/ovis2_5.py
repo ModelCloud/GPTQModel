@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: 2024-2025 qubitium@modelcloud.ai
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
-from typing import Dict
 
 import torch
 
@@ -94,9 +93,6 @@ class Ovis2_5QModel(BaseQModel):
         self.model.llm.model.rotary_emb = move_to(self.model.llm.model.rotary_emb, device=CPU)
         self.model.visual_tokenizer = move_to(self.model.visual_tokenizer, device=CPU)
         self.model.vte = move_to(self.model.vte, device=CPU)
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
 
     @staticmethod
     def replace_image_with_pil(sample):

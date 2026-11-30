@@ -6,7 +6,6 @@
 from typing import Any, Dict
 
 import torch
-from transformers import ProcessorMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 
 from ...utils.model import MODALITY
@@ -14,7 +13,6 @@ from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class InklingMMQModel(BaseQModel):
@@ -28,6 +26,8 @@ class InklingMMQModel(BaseQModel):
     )
 
     require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"reasoning_effort": "medium", "padding": True}
     require_trust_remote_code = False
     layer_modules_strict = False
 
@@ -81,37 +81,6 @@ class InklingMMQModel(BaseQModel):
         "model.vision_tower",
         "model.audio_tower",
     )
-
-    def load_processor(self) -> ProcessorMixin:
-        processor = getattr(self, "processor", None)
-        if processor is not None:
-            return processor
-        return self.loader.load_processor(
-            self.model_local_path,
-            config=self.model.config,
-            tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
-        )
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            tokenize=True,
-            add_generation_prompt=True,
-            reasoning_effort="medium",
-            return_dict=True,
-            return_tensors="pt",
-            padding=True,
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        return prepare_vlm_calibration_dataset(
-            self, calibration_dataset, batch_size=batch_size, options=kwargs
-        )
 
     def move_input_capture_example(
         self,

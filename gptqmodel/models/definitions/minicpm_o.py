@@ -4,22 +4,15 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 from copy import deepcopy
-from typing import Dict
 
 from transformers import ProcessorMixin
 
 from ...utils.audio import process_audio_info
-from ...utils.calibration import batched_conversations
 from ...utils.image import fetch_image
 from ...utils.model import MODALITY, move_to, nested_move_to
 from .._const import CPU
 from ..base import BaseQModel
 from ..local import LocalModelLoader
-from ._vlm_calibration import (
-    finalize_conversation_batches,
-    pop_conversation_calibration_options,
-    split_calibration_dataset,
-)
 
 
 class MiniCPMOQModel(BaseQModel):
@@ -65,6 +58,7 @@ class MiniCPMOQModel(BaseQModel):
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     require_load_processor = True
+    conversation_calibration = True
 
     calibration_device_modules = (
         "llm.model.embed_tokens",
@@ -94,9 +88,6 @@ class MiniCPMOQModel(BaseQModel):
         # `tts` is never staged by the start hook; the CPU release still moves it.
         if not self.quantize_config.offload_to_disk and hasattr(self.model, "tts"):
             self.model.tts = move_to(self.model.tts, device=CPU)
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
 
     def load_processor(self) -> ProcessorMixin:
         return self.loader.load_processor(
@@ -180,24 +171,6 @@ class MiniCPMOQModel(BaseQModel):
         )
         inputs.pop("image_sizes")
         return inputs
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        label = type(self).__name__
-        pretokenized, conversations = split_calibration_dataset(calibration_dataset, label=label)
-        if pretokenized is not None:
-            return super().prepare_dataset(pretokenized, batch_size=batch_size, **kwargs)
-
-        sort, min_length = pop_conversation_calibration_options(kwargs, label=label)
-        processor = self.processor or self.load_processor()
-        calib_data = []
-        for batch in batched_conversations(conversations, batch_size, process_func=self.preprocess_dataset):
-            calib_data.append(
-                self.prepare_inputs_for_conversations(
-                    processor,
-                    batch,
-                )
-            )
-        return finalize_conversation_batches(calib_data, sort=sort, min_length=min_length, label=label)
 
     def move_input_capture_example(self, example, data_device):
         for key, value in example.items():

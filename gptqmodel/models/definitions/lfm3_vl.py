@@ -4,14 +4,12 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 from collections.abc import Mapping
-from typing import Dict
 
 from transformers import BatchFeature, ProcessorMixin
 
 from ...utils.model import MODALITY
 from ..base import BaseQModel, generate_node_for_awq_scaling
 from ..local import LocalModelLoader
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 from .lfm3 import LFM3QModel
 
 
@@ -67,6 +65,8 @@ class LFM3VLQModel(LFM3QModel):
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"padding": True}
     require_trust_remote_code = False
     layer_modules_strict = False
 
@@ -130,32 +130,8 @@ class LFM3VLQModel(LFM3QModel):
         nodes.append(node)
         return nodes
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            add_generation_prompt=True,
-            return_tensors="pt",
-            return_dict=True,
-            tokenize=True,
-            padding=True,
-        )
-
     def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        calib_data = prepare_vlm_calibration_dataset(
-            self,
-            calibration_dataset,
-            batch_size=batch_size,
-            options=kwargs,
-            preprocess_func=self.preprocess_dataset,
-        )
+        calib_data = super().prepare_dataset(calibration_dataset, batch_size=batch_size, **kwargs)
         for batch in calib_data:
             if isinstance(batch, BatchFeature):
                 # Native patch embeddings consume the model dtype. BatchFeature

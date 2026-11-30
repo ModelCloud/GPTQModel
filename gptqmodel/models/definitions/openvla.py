@@ -10,7 +10,6 @@ from __future__ import annotations
 from typing import Any, Dict
 
 import torch
-from transformers import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
 from ...utils.image import fetch_image
@@ -139,19 +138,6 @@ class OpenVLAQModel(BaseQModel):
         if not prompt.endswith(" "):
             prompt += " "
         return prompt, image
-
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
-    def load_processor(self) -> ProcessorMixin:
-        if getattr(self, "processor", None) is not None:
-            return self.processor
-        tokenizer = getattr(self.tokenizer, "tokenizer", self.tokenizer)
-        return self.loader.load_processor(
-            self.model_local_path,
-            config=self.model.config,
-            tokenizer=tokenizer,
-        )
 
     def _prepare_calibration_batches(self, conversations, batch_size):
         processor = self.load_processor()

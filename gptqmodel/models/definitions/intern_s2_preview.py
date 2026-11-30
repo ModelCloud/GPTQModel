@@ -3,15 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Dict
-
-from transformers import ProcessorMixin
-
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
-from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class InternS2PreviewQModel(BaseQModel):
@@ -25,6 +20,8 @@ class InternS2PreviewQModel(BaseQModel):
     )
 
     require_load_processor = True
+    conversation_calibration = True
+    chat_template_kwargs = {"processor_kwargs": {"padding": True}}
     layer_modules_strict = False
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
@@ -89,9 +86,6 @@ class InternS2PreviewQModel(BaseQModel):
         "model.visual",
     )
 
-    def preprocess_dataset(self, sample: Dict) -> Dict:
-        return sample
-
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
         nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
         if getattr(module, "block_type", None) != "linear_attention":
@@ -138,30 +132,6 @@ class InternS2PreviewQModel(BaseQModel):
         if any(kwargs.get(key) is not None for key in ("cache_params", "past_key_values")):
             raise NotImplementedError("Intern-S2 AWQ requires uncached calibration context")
         return x, kwargs
-
-    @classmethod
-    def prepare_inputs_for_conversations(
-        cls,
-        processor: ProcessorMixin,
-        conversations: list[dict] | list[list[dict]],
-    ):
-        return processor.apply_chat_template(
-            conversations,
-            tokenize=True,
-            add_generation_prompt=True,
-            processor_kwargs={"padding": True},
-            return_dict=True,
-            return_tensors="pt",
-        )
-
-    def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
-        return prepare_vlm_calibration_dataset(
-            self,
-            calibration_dataset,
-            batch_size=batch_size,
-            options=kwargs,
-            preprocess_func=self.preprocess_dataset,
-        )
 
 
 __all__ = ["InternS2PreviewQModel"]
