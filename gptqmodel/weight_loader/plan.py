@@ -62,17 +62,6 @@ class _SplitDimWithInterleave(int):
         return value
 
 
-def _split_dim_cache_key(split_dim: Optional[int]) -> tuple[Optional[int], Optional[int], Optional[bool]]:
-    """Keep Interleave metadata distinct when a split dimension is used as a cache key."""
-    if split_dim is None:
-        return None, None, None
-    return (
-        int(split_dim),
-        getattr(split_dim, "interleave_dim", None),
-        getattr(split_dim, "interleave_inverse", None),
-    )
-
-
 @dataclass(frozen=True)
 class _LazyCheckpointAssembly:
     """Describe how per-expert checkpoint tensors become one runtime tensor."""

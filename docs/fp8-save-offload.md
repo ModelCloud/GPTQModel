@@ -47,9 +47,9 @@ flowchart TD
     A["Model.save()"] --> B{"load_quantized_model or<br/>EXL3 passthrough?"}
     B -- yes --> C["skip shell materialization"]
     B -- no --> D["_quantized_module_types(model)<br/>classes with QUANT_TYPE"]
-    D --> E["alias_all_from_turtle_if_meta<br/>skip_module_types=..."]
-    E --> F["_materialize_meta_layers_from_turtle<br/>skip_module_types=..."]
-    F --> G["_materialize_remaining_meta_params_from_turtle<br/>skip_module_types=..."]
+    D --> E["materialize_all_meta_from_source<br/>skip_module_types=..."]
+    E --> F["_materialize_meta_layers_from_source<br/>skip_module_types=..."]
+    F --> G["_materialize_remaining_meta_params_from_source<br/>skip_module_types=..."]
     G --> H["get_state_dict_for_save<br/>offload_root"]
     H --> I{"tensor still META?"}
     I -- yes --> J["_resolve_offload_entry<br/>packed codes from bundle"]
@@ -65,11 +65,11 @@ flowchart TD
 than a hardcoded list, so a plugin quantizer that declares `QUANT_TYPE` is
 covered without another edit. The skip list flows through:
 
-- `alias_all_from_turtle_if_meta` -> `CheckpointSource.sync_all_meta`
-- `_materialize_meta_layers_from_turtle` -> `alias_from_turtle_for_submodule`
+- `materialize_all_meta_from_source` -> `CheckpointSource.sync_all_meta`
+- `_materialize_meta_layers_from_source` -> `materialize_submodule_from_source`
   -> `CheckpointSource.materialize_submodule` ->
   `_copy_checkpoint_tensors_into_submodule`
-- `_materialize_remaining_meta_params_from_turtle` (its parameter fallback)
+- `_materialize_remaining_meta_params_from_source` (its parameter fallback)
 
 `_copy_checkpoint_tensors_into_submodule` filters by *owner module path*, so a
 skipped module's `weight`, `weight_scale_inv`, and `bias` are all left to the
@@ -79,7 +79,7 @@ offload restore while its dense neighbours still materialize normally.
 
 ```mermaid
 flowchart TD
-    A["Model.save()"] --> B["alias_all_from_turtle_if_meta<br/>no skip list"]
+    A["Model.save()"] --> B["materialize_all_meta_from_source<br/>no skip list"]
     B --> C["FP8 META weight<br/>filled from dense source"]
     C --> D["get_state_dict_for_save"]
     D --> E{"tensor still META?"}
@@ -93,8 +93,8 @@ flowchart TD
 | Area | Before | After |
 | --- | --- | --- |
 | Save materialization (`gptqmodel/models/writer.py:2088-2107` on the base commit) | every META tensor aliased from the dense source | `skip_module_types=_quantized_module_types(self.model)` on all three helpers |
-| Lazy sync (`gptqmodel/utils/structure.py`) | `sync_all_meta` and `_copy_checkpoint_tensors_into_submodule` wrote every leaf by checkpoint name | skipped module classes are filtered by owner path |
-| `_materialize_remaining_meta_params_from_turtle` | parameter fallback also read the source | skips params owned by a skipped class |
+| Checkpoint source sync (`gptqmodel/weight_loader/source.py`) | `sync_all_meta` and `_copy_checkpoint_tensors_into_submodule` wrote every leaf by checkpoint name | skipped module classes are filtered by owner path |
+| `_materialize_remaining_meta_params_from_source` | parameter fallback also read the source | skips params owned by a skipped class |
 
 ### Failure contract
 

@@ -1415,7 +1415,7 @@ def materialize_submodule_from_source(
     tie_weights: bool = True,
     skip_module_types: tuple[type, ...] = (),
 ) -> torch.nn.Module:
-    # Lazy turtle supports materialization from checkpoint storage into CPU or accelerator devices.
+    # The checkpoint source supports materialization from checkpoint storage into CPU or accelerator devices.
     # A model may intentionally defer tie_weights() until both a capture branch
     # and its checkpoint-owner branch have been materialized.
     assert device not in [None, torch.device("meta")]
@@ -1468,7 +1468,7 @@ def materialize_all_meta_from_source(
     skip_module_types: tuple[type, ...] = (),
 ) -> int:
     """
-    Materialize any remaining direct meta tensors in `shell_model` from the lazy turtle source.
+    Materialize any remaining direct meta tensors in `shell_model` from the checkpoint source.
     """
     if checkpoint_source is None:
         return 0

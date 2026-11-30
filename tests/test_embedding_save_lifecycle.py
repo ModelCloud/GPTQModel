@@ -32,8 +32,8 @@ def test_embedding_replacement_rewrites_only_affected_shard(tmp_path):
     model.embed_tokens = nn.Module()
     model.embed_tokens.register_buffer("qweight", torch.ones(2, 2, dtype=torch.int32))
     turtle = SimpleNamespace(
-        model_local_path=str(source),
-        _weight_map={
+        root=str(source),
+        weight_map={
             "embed_tokens.weight": "model-00001-of-00002.safetensors",
             "final_norm.weight": "model-00001-of-00002.safetensors",
             "layers.0.linear.weight": "model-00002-of-00002.safetensors",
@@ -73,8 +73,8 @@ def test_embedding_replacement_write_failure_keeps_existing_shard(tmp_path, monk
     model.embed_tokens = nn.Module()
     model.embed_tokens.register_buffer("qweight", torch.ones(2, 2, dtype=torch.int32))
     turtle = SimpleNamespace(
-        model_local_path=str(source),
-        _weight_map={"embed_tokens.weight": shard_name, "final_norm.weight": shard_name},
+        root=str(source),
+        weight_map={"embed_tokens.weight": shard_name, "final_norm.weight": shard_name},
     )
 
     def fail_after_open(_tensors, path, metadata):
@@ -117,8 +117,8 @@ def test_embedding_replacement_removes_old_keys_from_another_indexed_shard(tmp_p
     model.embed_tokens = nn.Module()
     model.embed_tokens.register_buffer("qweight", torch.zeros(2, 2, dtype=torch.int32))
     turtle = SimpleNamespace(
-        model_local_path=str(source),
-        _weight_map={"embed_tokens.weight": first, "final_norm.weight": second},
+        root=str(source),
+        weight_map={"embed_tokens.weight": first, "final_norm.weight": second},
         _index_filename=index_name,
     )
 
@@ -198,8 +198,8 @@ def test_embedding_replacement_saves_tied_lm_head_omitted_from_checkpoint(
 
     model = TiedModel()
     turtle = SimpleNamespace(
-        model_local_path=str(source),
-        _weight_map={"embed_tokens.weight": shard_name},
+        root=str(source),
+        weight_map={"embed_tokens.weight": shard_name},
     )
 
     rewritten, weight_map, _size, removed = _save_module_replacement_safetensors(

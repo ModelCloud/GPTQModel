@@ -630,14 +630,18 @@ The current implementation removes that silent path.
 | `ALL_DEVICES` captured at import time | `all_torch_devices()` performs discovery only on request | `gptqmodel/utils/torch.py:673` |
 | No TT kernel backend | `BACKEND.GPTQ_TT_XLA` maps only to `XLALinear` | `gptqmodel/utils/backend.py:26`, `gptqmodel/nn_modules/qlinear/tt_xla.py:41` |
 
-`torch_xla` itself initializes PJRT on import, and an installed `accelerate`
-imports it by default when transformers loads it (GPT-QModel itself no
-longer depends on or imports Accelerate). GPT-QModel does not cache an
-import-time device list and does not make its own availability probe at module
-scope; callers that require hardware use the explicit XLA path. A host that
-must start the process before claiming cards can set `USE_TORCH_XLA=0`, which
-disables Accelerate's probe; GPT-QModel then claims devices only when an
-explicit XLA operation needs `require_xla_runtime()`.
+`torch_xla` itself initializes PJRT on import. GPT-QModel does not depend on
+or import Accelerate, and once `gptqmodel` is imported Transformers treats
+Accelerate as unavailable (`gptqmodel/_accelerate_isolation.py`), so
+Accelerate's import-time `torch_xla` probe no longer runs in a GPT-QModel
+process. GPT-QModel does not cache an import-time device list and does not make
+its own availability probe at module scope; callers that require hardware use
+the explicit XLA path. Transformers' own `is_torch_xla_available(...)` probe
+still imports `torch_xla` when a caller (e.g. the Trainer) asks for it. A host
+that must start the process before claiming cards can set `USE_TORCH_XLA=0`,
+which Transformers reads to disable that probe (GPT-QModel does not read it);
+GPT-QModel then claims devices only when an explicit XLA operation needs
+`require_xla_runtime()`.
 
 ## Gotchas: `DEVICE.XLA`, placement, and context ownership
 
@@ -671,12 +675,14 @@ which now take `backend` and count over PCIe for the native path.
 ### 2. Placement is not the same as residency
 
 The native kernel uploads a layer's packed weights on demand in `forward`, so
-its parameters belong on the **host**. A layer-wise `xla:N` device map would
+its parameters belong on the **host**. A layer-wise `xla:N` placement would
 send them through PJRT instead, which claims every chip and then collides with
 the mesh `post_init` opens. For every backend in `NATIVE_TTNN_BACKENDS` the
-loader therefore pins `device_map = {"": "cpu"}`.
+loader therefore stages the checkpoint with a CPU placement (`{"": "cpu"}`,
+i.e. `Placement.single("cpu")`; see `_resolve_native_ttnn_placement` and the
+layer-wise builder in `gptqmodel/models/loader.py`).
 
-This is also why `{"": "xla"}` is **not** a substitute: `simple_dispatch_model`
+This is also why a `{"": "xla"}` placement is **not** a substitute: placing it
 would call `.to("xla")` and initialize PJRT anyway.
 
 An indexed request is therefore read as the **chip**, not as checkpoint
