@@ -245,7 +245,11 @@ class DeepSeekV4QModel(DeepSeekV3QModel):
                 # q_b_proj reads q_a, and o_b_proj reads the attention output;
                 # neither is the direct input of the next scaling consumer.
                 "q_b_proj:1:q:in=q_a:nosrc",
-                "o_a_proj:!",
+                # o_a_proj reads the attention output, not the normed input,
+                # but its per-group input width can equal hidden_size
+                # (V4-Flash: 64 * 512 / 8 == 4096), so it must not receive
+                # the input_layernorm scale.
+                "o_a_proj:!:noconsumer",
                 "o_b_proj:2:o:nosrc",
                 "kv_norm:!",
                 "kv_proj:0:k:v",
@@ -256,7 +260,8 @@ class DeepSeekV4QModel(DeepSeekV3QModel):
                 "compressor.indexer:!",
                 "compressor.indexer.kv_norm:!",
                 "compressor.indexer.kv_proj:!",
-                "compressor.indexer.q_b_proj:!",
+                # Reads the q latent; q_lora_rank may equal hidden_size too.
+                "compressor.indexer.q_b_proj:!:noconsumer",
                 "compressor.indexer.gate_proj:!",
                 "compressor.indexer.scorer.weights_proj:!",
             ),
