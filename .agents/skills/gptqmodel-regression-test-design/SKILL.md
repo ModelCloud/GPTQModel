@@ -24,8 +24,8 @@ to extend, see the audits from [Nov 17](references/2026-11-17-regressions.md),
 [Nov 20](references/2026-11-20-regressions.md), [Nov 21](references/2026-11-21-regressions.md),
 [Nov 23](references/2026-11-23-regressions.md), [Nov 24](references/2026-11-24-regressions.md),
 [Nov 25](references/2026-11-25-regressions.md), [Nov 26](references/2026-11-26-regressions.md),
-[Nov 27](references/2026-11-27-regressions.md), [Nov 28](references/2026-11-28-regressions.md)
-and [Nov 29](references/2026-11-29-regressions.md).
+[Nov 27](references/2026-11-27-regressions.md), [Nov 28](references/2026-11-28-regressions.md),
+[Nov 29](references/2026-11-29-regressions.md) and [Nov 30](references/2026-11-30-regressions.md).
 
 ## 1. Write the invariant before the patch
 
@@ -115,6 +115,11 @@ the existing buffers reject an in-place copy.
   layout markers, plus forward parity. A matching marker alone cannot prove
   the words were converted; a finite output cannot prove the right weights
   were loaded. Repeated loads/saves must not double-convert qzeros.
+- For a deferred checkpoint tensor, hold producer metadata fixed and vary
+  whether the on-disk width actually differs. Inspect expected keys before
+  dispatch. Force a kernel replacement with resident weights and a deferred
+  placeholder, then check the final kernel's registration, decoded values and
+  first forward. See the [legacy GPTQ fixture](references/2026-11-30-regressions.md#legacy-gptq-zero-points).
 - Deliberately mismatch model compute dtype and stored tensor dtype. Include
   packed floating weights, scales, biases, other buffers, and dense Parameters
   where supported; a buffer-only fixture misses Parameter casts. Use values
@@ -162,6 +167,11 @@ tokenizer declarations and architecture-owned FP32 parameters. Pair inherited
 hints with explicit caller overrides and supported text variants with rejected
 vision variants. Check config-only and quantized re-save metadata against the
 files actually published, then exercise the supported reload entry point.
+
+When a sidecar and a tokenizer both supply a generation setting, make their
+values disagree. Test an explicit null, a pinned value and a missing sidecar
+on ordinary and quantization-config loads. Supply a different explicit
+tokenizer as the override control and inspect the saved generation policy.
 
 Follow [checkpoint serialization](../gptqmodel-checkpoint-serialization/SKILL.md),
 [model plans](../gptqmodel-model-plan-tests/SKILL.md), and
@@ -480,6 +490,13 @@ advertised, execute the compiled forward with `fullgraph=True` too.
   Choose a fold that fits on disk but overflows or rounds a nonzero to zero
   on the compute cast. Compare the first forward to an independently scaled
   product, and check an in-range fold still takes the fast path exactly once.
+- For an AWQ fold, exercise an optional reader and a same-width projection
+  that reads a different tensor. Compare the planned consumers with inputs
+  observed during a native forward, then apply a nonuniform scale and check
+  output neutrality. For SmoothQuant fold verification, pair distributed
+  rounding drift with an isolated logit error that preserves argmax and passes
+  global RMS. Run the acceptance and rejection controls per supported dtype.
+  See the [fold fixtures](references/2026-11-30-regressions.md#scale-folds).
 - Test contiguous, row-strided, and column-strided inputs, batched prefill and
   single-token calls. Assert fixture strides before calling the public wrapper;
   `.reshape()` can preserve the bad stride, especially at batch size one.
