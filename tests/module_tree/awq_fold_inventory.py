@@ -289,7 +289,7 @@ def build_wrapper(model_type: str, spec: dict):
         Path(tmp, "config.json").write_text(json.dumps(_payload(model_type, spec)), encoding="utf-8")
         config = definition.loader.load_config(tmp)
         _call_before_model_load(definition, model_local_path=tmp, load_quantized_model=False)
-    model = build_shell_model(definition.loader, config=config, device_map=None, _fast_init=True)
+    model = build_shell_model(definition.loader, config=config, _fast_init=True)
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     tree = definition._resolve_effective_module_tree(model, SimpleNamespace(method=METHOD.AWQ))
     wrapper = definition.__new__(definition)

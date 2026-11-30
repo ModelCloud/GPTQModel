@@ -61,7 +61,6 @@ def test_package_selection_ignores_checkpoint_python(tmp_path, monkeypatch, trus
         SolarOpen2QModel.loader,
         config=config,
         trust_remote_code=trust,
-        device_map={"": "cpu"},
         _fast_init=True,
     )
     model = SolarOpen2QModel.loader.from_config(config, trust_remote_code=trust)
