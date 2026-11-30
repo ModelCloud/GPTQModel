@@ -21,6 +21,13 @@ from ._numerics import linear_wide_bias
 from .torch import TorchLinear
 
 
+def validate_sinq_scale(scale: torch.Tensor, in_features: int, name: str) -> None:
+    if scale.shape != (in_features,) or scale.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+        raise ValueError(f"{name} must be an FP16, BF16 or FP32 vector of length {in_features}.")
+    if not bool((torch.isfinite(scale) & (scale > 0)).all()):
+        raise ValueError(f"{name} values must be finite and positive.")
+
+
 class SinqLinear(TorchLinear):
     """SINQ weight-only linear backed by the portable GPTQ Torch decoder."""
 
@@ -127,13 +134,7 @@ class SinqLinear(TorchLinear):
                 "`scales_extra` through `hf_pack_layer`."
             )
         scale = torch.as_tensor(s_extra, dtype=torch.float32, device="cpu").reshape(-1)
-        if scale.numel() != self.in_features:
-            raise ValueError(
-                "SinqLinear.pack: `s_extra` must have one value per input "
-                f"feature ({self.in_features}), got {scale.numel()}."
-            )
-        if not bool(torch.isfinite(scale).all()) or bool((scale <= 0).any()):
-            raise ValueError("SinqLinear.pack: `s_extra` must be finite and positive.")
+        validate_sinq_scale(scale, self.in_features, "SinqLinear.pack s_extra")
 
         # Packing runs on CPU. Callers such as a direct quantizer handoff may
         # still hold the affine tensors on the quantization device, so move
@@ -167,6 +168,10 @@ class SinqLinear(TorchLinear):
             )
 
         self.register_buffer("sinq_scale", scale.clone(), persistent=True)
+
+    def post_init(self):
+        validate_sinq_scale(self.sinq_scale, self.in_features, f"{self.name}.sinq_scale")
+        super().post_init()
 
     def forward(self, x: torch.Tensor):
         """Reduce with the fully reconstructed weight and round once."""

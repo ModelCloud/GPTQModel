@@ -535,6 +535,48 @@ def test_sinq_forward_widens_column_scaling_and_bias(dtype, value, raw_weight, b
     assert not any(tensor.shape == weight.T.shape for tensor in module.list_buffers())
 
 
+def test_sinq_markerless_load_then_state_dict_copy_preserves_logical_zeros():
+    weight = torch.tensor([[0.5, -0.25] * 4], dtype=torch.float16)
+    column_scale = torch.tensor([1.0, 2.0] * 4)
+    packed = _pack_known_sinq_weight(weight, None, column_scale)
+    checkpoint = {key: value for key, value in packed.state_dict().items() if key != "qzeros_format"}
+
+    def fresh():
+        return SinqLinear(
+            bits=4, group_size=8, desc_act=False, sym=False, in_features=8, out_features=1,
+            dtype=torch.float16, compile=False,
+        ).eval()
+
+    first = fresh()
+    first.load_state_dict(checkpoint)
+    first.post_init()
+    x = torch.eye(8, dtype=torch.float16)
+    expected = (weight * column_scale).T.to(x.dtype)
+    torch.testing.assert_close(first(x), expected, rtol=0, atol=0)
+
+    second = fresh()
+    second.load_state_dict(first.state_dict())
+    second.post_init()
+    torch.testing.assert_close(second(x), expected, rtol=0, atol=0)
+    assert torch.equal(second.qzeros, packed.qzeros)
+    assert int(first.state_dict()["qzeros_format"]) == 2
+
+
+@pytest.mark.parametrize("bad_scale", [0.0, -1.0, float("nan"), float("inf")])
+def test_sinq_checkpoint_rejects_invalid_column_scale(bad_scale):
+    packed = _pack_known_sinq_weight(torch.ones(1, 8), None, torch.ones(8))
+    state = packed.state_dict()
+    state["sinq_scale"] = torch.ones(8)
+    state["sinq_scale"][3] = bad_scale
+    fresh = SinqLinear(
+        bits=4, group_size=8, desc_act=False, sym=False, in_features=8, out_features=1,
+        dtype=torch.float16, compile=False,
+    )
+    with pytest.raises(ValueError, match="sinq_scale"):
+        fresh.load_state_dict(state)
+        fresh.post_init()
+
+
 def test_sinq_fp32_export_preserves_checkpoint_column_scale():
     weight = torch.full((3, 8), 0.5, dtype=torch.float16)
     column_scale = torch.tensor([1e-12, 1e6, 1 + 2.0**-12, 1.0, 1.0, 1.0, 1.0, 1.0])
@@ -790,6 +832,7 @@ def test_baseqmodel_weight_only_sinq_pipeline():
 @pytest.mark.parametrize("bits", [4, 8])
 def test_sinq_quantize_save_reload_round_trip(tmp_path, bits):
     from safetensors import safe_open
+    from safetensors.torch import load_file, save_file
     from transformers import Qwen2Config, Qwen2ForCausalLM
 
     from tests.tiny_remote_models import build_wordlevel_tokenizer
@@ -840,11 +883,13 @@ def test_sinq_quantize_save_reload_round_trip(tmp_path, bits):
     }
     assert reloaded_modules
     with safe_open(output_dir / "model.safetensors", framework="pt") as checkpoint:
+        metadata = checkpoint.metadata()
         for name, module in reloaded_modules.items():
             for key in ("qweight", "qzeros", "scales", "g_idx", "sinq_scale"):
                 torch.testing.assert_close(
                     getattr(module, key), checkpoint.get_tensor(f"{name}.{key}"), rtol=0, atol=0,
                 )
+    assert all(module.qzero_format() == 2 for module in reloaded_modules.values())
     assert all(module.sinq_scale.dtype is torch.float32 for module in reloaded_modules.values())
     assert any(
         not torch.equal(module.sinq_scale, module.sinq_scale.bfloat16().float())
@@ -854,6 +899,17 @@ def test_sinq_quantize_save_reload_round_trip(tmp_path, bits):
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
+
+    checkpoint_path = output_dir / "model.safetensors"
+    tensors = load_file(checkpoint_path)
+    scale_key = f"{next(iter(reloaded_modules))}.sinq_scale"
+    tensors[scale_key] = tensors[scale_key].clone()
+    tensors[scale_key][0] = float("nan")
+    malformed_path = tmp_path / "malformed.safetensors"
+    save_file(tensors, malformed_path, metadata=metadata)
+    malformed_path.replace(checkpoint_path)
+    with pytest.raises(ValueError, match="sinq_scale"):
+        GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device="cpu")
 
 
 @pytest.mark.parametrize("sharded", [False, True])

@@ -448,14 +448,14 @@ def checkpoint_qzeros_layout(format_code) -> int | None:
     """Checkpoint qzero word layout for a GPTQ-family checkpoint format.
 
     ``gptq`` (and its ``gemm`` alias) store the v1 ``zero_point - 1``
-    convention. ``gptq_v2`` and the planar ``gptq_p`` layout store logical
+    convention. ``gptq_v2``, planar ``gptq_p``, and native ``sinq`` store logical
     zero points on disk. Other formats have no GPTQ qzero layout, so callers
     keep their runtime or unknown-layout behavior.
     """
 
     if format_code in (FORMAT.GPTQ, "gptq", FORMAT.GEMM, "gemm"):
         return 1
-    if format_code in (FORMAT.GPTQ_V2, "gptq_v2", FORMAT.GPTQ_P, "gptq_p"):
+    if format_code in (FORMAT.GPTQ_V2, FORMAT.GPTQ_P, FORMAT.SINQ):
         return 2
     return None
 

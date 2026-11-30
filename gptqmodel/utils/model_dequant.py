@@ -2137,13 +2137,10 @@ def convert_gptq_file(
         zeros_full = zeros.to(torch.float32)[g_idx]
         weight = (weight_int.to(torch.float32) - zeros_full) * scales_full
         if sinq:
+            from ..nn_modules.qlinear.sinq import validate_sinq_scale
+
             column_scale = buf["sinq_scale"]
-            if (
-                column_scale.shape != g_idx.shape
-                or column_scale.dtype not in (torch.float16, torch.bfloat16, torch.float32)
-                or not bool((torch.isfinite(column_scale) & (column_scale > 0)).all())
-            ):
-                raise ValueError(f"{prefix}.sinq_scale must contain one finite positive scale per input.")
+            validate_sinq_scale(column_scale, g_idx.numel(), f"{prefix}.sinq_scale")
             weight.mul_(column_scale.float().unsqueeze(1))
         tensors[prefix + ".weight"] = finalize_for_save(
             weight.to(target_dtype).t().contiguous(),
