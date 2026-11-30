@@ -1,6 +1,10 @@
 # SPDX-FileCopyrightText: 2024-2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""In a GPT-QModel process Transformers neither imports nor calls Accelerate.
+"""GPT-QModel's calls into Transformers never reach Accelerate; everything else does.
+
+The isolation is scoped (``gptqmodel._accelerate_isolation.isolated``): inside a
+GPT-QModel entry point Transformers sees no Accelerate, outside it Transformers,
+Optimum, PEFT and the ``Trainer`` behave exactly as upstream (#6471, #6499).
 
 Each case runs in a fresh interpreter, because the isolation is installed by
 ``import gptqmodel`` and the point is what happens to Transformers afterwards.
@@ -19,6 +23,7 @@ import pytest
 
 _REPO = Path(__file__).resolve().parents[1]
 ACCELERATE_INSTALLED = importlib.util.find_spec("accelerate") is not None
+OPTIMUM_INSTALLED = importlib.util.find_spec("optimum") is not None
 
 
 def _run(*parts: str) -> dict:
@@ -41,38 +46,78 @@ model = transformers.LlamaForCausalLM(cfg)
 """
 
 
+
 @pytest.mark.skipif(not ACCELERATE_INSTALLED, reason="only meaningful when Accelerate is installed")
-def test_transformers_never_imports_accelerate_in_a_gptqmodel_process():
+def test_accelerate_is_hidden_only_inside_gptqmodel_calls():
     result = _run(
         """
         import gptqmodel
-        import transformers
+        from gptqmodel._accelerate_isolation import isolated, is_isolated
         from transformers import modeling_utils
-        from transformers.generation import utils as generation_utils
+        from transformers.integrations import accelerate as hf_accelerate
         from transformers.utils import is_accelerate_available
-        from gptqmodel.weight_loader import AlignDevicesHook, add_hook_to_module
-        """,
-        _TINY_LLAMA,
-        """
+        outside = is_accelerate_available()
+        with isolated():
+            inside = is_accelerate_available()
+            nested = is_isolated()
+            modeling_inside = modeling_utils.is_accelerate_available()
         result = {
-            "accelerate_imported": "accelerate" in sys.modules,
-            "available": is_accelerate_available(),
-            "modeling_hook": modeling_utils.add_hook_to_module is add_hook_to_module,
-            "generation_hook_cls": generation_utils.AlignDevicesHook is AlignDevicesHook,
-            "generation_add": generation_utils.add_hook_to_module is add_hook_to_module,
+            "outside": outside,
+            "inside": inside,
+            "nested": nested,
+            "after": is_accelerate_available(),
+            "modeling_inside": modeling_inside,
+            "hf_accelerate_dispatch_bound": hasattr(hf_accelerate, "dispatch_model"),
         }
         """
     )
     assert result == {
-        "accelerate_imported": False,
-        "available": False,
-        "modeling_hook": True,
-        "generation_hook_cls": True,
-        "generation_add": True,
+        "outside": True,
+        "inside": False,
+        "nested": True,
+        "after": True,
+        "modeling_inside": True,
+        "hf_accelerate_dispatch_bound": True,
     }
 
 
-def test_resize_token_embeddings_keeps_gptqmodel_hook_without_accelerate():
+@pytest.mark.skipif(not ACCELERATE_INSTALLED, reason="only meaningful when Accelerate is installed")
+def test_add_hook_to_module_dispatches_by_hook_type():
+    result = _run(
+        """
+        import torch
+        import gptqmodel
+        import accelerate.hooks as acc_hooks
+        from transformers import modeling_utils
+        from transformers.generation import utils as generation_utils
+        from gptqmodel._accelerate_isolation import isolated
+        from gptqmodel.weight_loader import AlignDevicesHook
+        ours, theirs = torch.nn.Linear(2, 2), torch.nn.Linear(2, 2)
+        modeling_utils.add_hook_to_module(ours, AlignDevicesHook(execution_device="cpu", io_same_device=True))
+        modeling_utils.add_hook_to_module(theirs, acc_hooks.AlignDevicesHook(execution_device="cpu", io_same_device=True))
+        with isolated():
+            built_inside = type(generation_utils.AlignDevicesHook(io_same_device=True)).__module__
+        built_outside = type(generation_utils.AlignDevicesHook(io_same_device=True)).__module__
+        x = torch.ones(1, 2)
+        result = {
+            "ours": type(ours._hf_hook).__module__,
+            "theirs": type(theirs._hf_hook).__module__,
+            "forward": bool(torch.isfinite(ours(x)).all() and torch.isfinite(theirs(x)).all()),
+            "built_inside": built_inside,
+            "built_outside": built_outside,
+        }
+        """
+    )
+    assert result == {
+        "ours": "gptqmodel.weight_loader.hooks",
+        "theirs": "accelerate.hooks",
+        "forward": True,
+        "built_inside": "gptqmodel.weight_loader.hooks",
+        "built_outside": "accelerate.hooks",
+    }
+
+
+def test_resize_token_embeddings_keeps_gptqmodel_hook():
     result = _run(
         """
         import gptqmodel
@@ -87,23 +132,24 @@ def test_resize_token_embeddings_keeps_gptqmodel_hook_without_accelerate():
         out = model(torch.tensor([[1, 2, 39]])).logits
         result = {
             "rows": new.weight.shape[0],
-            "hook": type(getattr(new, "_hf_hook", None)).__name__,
+            "hook": type(getattr(new, "_hf_hook", None)).__module__,
             "logits": list(out.shape),
-            "accelerate_imported": "accelerate" in sys.modules,
         }
         """
     )
-    assert result == {"rows": 40, "hook": "AlignDevicesHook", "logits": [1, 3, 40], "accelerate_imported": False}
+    assert result == {"rows": 40, "hook": "gptqmodel.weight_loader.hooks", "logits": [1, 3, 40]}
 
 
-def test_gguf_load_is_not_refused_for_missing_accelerate(tmp_path):
+def test_gguf_load_inside_gptqmodel_calls_is_not_refused_for_missing_accelerate(tmp_path):
     missing = tmp_path / "absent"
     result = _run(
         f"""
         sys.modules["accelerate"] = None  # the shipped case: Accelerate not installed
         import gptqmodel, transformers
+        from gptqmodel._accelerate_isolation import isolated
         try:
-            transformers.LlamaForCausalLM.from_pretrained({str(missing)!r}, gguf_file="model.gguf")
+            with isolated():
+                transformers.LlamaForCausalLM.from_pretrained({str(missing)!r}, gguf_file="model.gguf")
             message = ""
         except Exception as exc:
             message = str(exc)
@@ -114,37 +160,64 @@ def test_gguf_load_is_not_refused_for_missing_accelerate(tmp_path):
     assert "accelerate" not in result["message"].lower(), result["message"]
 
 
-def test_unwrap_model_uses_gptqmodel_unwrapping():
+def test_unwrap_model_inside_gptqmodel_calls_uses_gptqmodel_unwrapping():
     result = _run(
         """
         import torch, gptqmodel
+        from gptqmodel._accelerate_isolation import isolated
         from transformers.modeling_utils import unwrap_model
         inner = torch.nn.Linear(2, 2)
         wrapped = torch.nn.DataParallel(torch.nn.DataParallel(inner))
-        result = {"same": unwrap_model(wrapped) is inner, "compiled": unwrap_model(torch.compile(inner)) is inner}
+        with isolated():
+            result = {"same": unwrap_model(wrapped) is inner, "compiled": unwrap_model(torch.compile(inner)) is inner}
         """
     )
     assert result == {"same": True, "compiled": True}
 
 
-def test_device_map_is_rejected_by_transformers_in_a_gptqmodel_process(tmp_path):
+@pytest.mark.skipif(not ACCELERATE_INSTALLED, reason="device_map needs Accelerate")
+def test_device_map_is_upstream_outside_and_refused_inside_gptqmodel_calls(tmp_path):
     result = _run(
         """
         import gptqmodel
+        from gptqmodel._accelerate_isolation import isolated
         """,
         _TINY_LLAMA,
         f"""
         model.save_pretrained({str(tmp_path)!r})
+        plain = transformers.LlamaForCausalLM.from_pretrained({str(tmp_path)!r}, device_map="cpu")
         try:
-            transformers.LlamaForCausalLM.from_pretrained({str(tmp_path)!r}, device_map="cpu")
+            with isolated():
+                transformers.LlamaForCausalLM.from_pretrained({str(tmp_path)!r}, device_map="cpu")
             message = ""
         except ValueError as exc:
             message = str(exc)
-        result = {{"message": message, "accelerate_imported": "accelerate" in sys.modules}}
+        result = {{"plain_loaded": plain.device.type, "inside": message}}
         """
     )
-    assert "requires `accelerate`" in result["message"]
-    assert result["accelerate_imported"] is False
+    assert result["plain_loaded"] == "cpu"
+    assert "requires `accelerate`" in result["inside"]
+
+
+@pytest.mark.skipif(not ACCELERATE_INSTALLED, reason="only meaningful when Accelerate is installed")
+def test_transformers_module_first_imported_inside_the_scope_keeps_its_accelerate_bindings():
+    """A lazily imported module must bind what an unscoped import binds.
+
+    Otherwise a GPT-QModel call that happens to import, say, a model file would
+    leave that module without ``add_hook_to_module`` for later plain use.
+    """
+
+    result = _run(
+        """
+        import gptqmodel
+        from gptqmodel._accelerate_isolation import isolated
+        assert "transformers.models.gemma4.modeling_gemma4" not in sys.modules
+        with isolated():
+            import transformers.models.gemma4.modeling_gemma4 as gemma4
+        result = {"bound": hasattr(gemma4, "add_hook_to_module")}
+        """
+    )
+    assert result == {"bound": True}
 
 
 @pytest.mark.skipif(not ACCELERATE_INSTALLED, reason="only meaningful when Accelerate is installed")
@@ -154,57 +227,51 @@ def test_isolation_rebinds_when_transformers_was_imported_first():
         import transformers.modeling_utils as modeling_utils  # imports Accelerate (installed)
         before = "accelerate" in sys.modules
         import gptqmodel
-        from gptqmodel.weight_loader import add_hook_to_module
+        from gptqmodel._accelerate_isolation import isolated
         from transformers.utils import is_accelerate_available
+        with isolated():
+            inside = is_accelerate_available()
         result = {
             "imported_before": before,
-            "available": is_accelerate_available(),
-            "modeling_hook": modeling_utils.add_hook_to_module is add_hook_to_module,
+            "outside": is_accelerate_available(),
+            "inside": inside,
+            "modeling_inside": None,
         }
+        with isolated():
+            result["modeling_inside"] = modeling_utils.is_accelerate_available()
         """
     )
-    assert result == {"imported_before": True, "available": False, "modeling_hook": True}
+    assert result == {"imported_before": True, "outside": True, "inside": False, "modeling_inside": True}
 
 
-@pytest.mark.parametrize(
-    "placement_kwargs",
-    [
-        {"device_map": "cpu"},
-        {"device_map": "auto", "max_memory": {"cpu": "4GiB"}},
-        {"device_map": {"": "cpu"}, "offload_folder": "offload"},
-    ],
-    ids=["device_map", "max_memory", "offload_folder"],
-)
-def test_plain_transformers_device_map_on_a_gptqmodel_checkpoint_raises(tmp_path, placement_kwargs):
-    """Documented breaking behavior (#6471): strict everywhere.
+@pytest.mark.skipif(not (ACCELERATE_INSTALLED and OPTIMUM_INSTALLED), reason="the HF GPTQ path needs Optimum and Accelerate")
+@pytest.mark.parametrize("order", ["gptqmodel_first", "transformers_only"])
+def test_plain_transformers_device_map_loads_a_gptqmodel_checkpoint(tmp_path, order):
+    """Plain Transformers + Optimum keep upstream ``device_map`` dispatch (#6499).
 
-    In a process that imported GPT-QModel, Transformers behaves as if
-    Accelerate were not installed, so loading a GPT-QModel checkpoint through
-    plain Transformers with ``device_map`` / ``max_memory`` / ``offload_folder``
-    raises Transformers' own "requires `accelerate`" error. The supported path
-    is ``GPTQModel.load(..., placement=...)``.
+    Optimum and PEFT drive GPT-QModel kernels through the HF bridge with
+    Accelerate placing the model; that must keep working whether or not the
+    user imported GPT-QModel first.
     """
 
     from tests.test_checkpoint_interop_4053 import _build_gptq_v1_checkpoint
 
     checkpoint = tmp_path / "gptq"
     _build_gptq_v1_checkpoint(str(checkpoint))
-    kwargs = dict(placement_kwargs)
-    if "offload_folder" in kwargs:
-        kwargs["offload_folder"] = str(tmp_path / kwargs["offload_folder"])
+    config = json.loads((checkpoint / "config.json").read_text())
+    config["quantization_config"] = json.loads((checkpoint / "quantize_config.json").read_text())
+    (checkpoint / "config.json").write_text(json.dumps(config))
+    first = "import gptqmodel" if order == "gptqmodel_first" else ""
     result = _run(
         f"""
-        import gptqmodel, transformers
-        try:
-            transformers.AutoModelForCausalLM.from_pretrained({str(checkpoint)!r}, **{kwargs!r})
-            message = ""
-        except ValueError as exc:
-            message = str(exc)
-        result = {{"message": message, "accelerate_imported": "accelerate" in sys.modules}}
+        {first}
+        import transformers
+        model = transformers.AutoModelForCausalLM.from_pretrained({str(checkpoint)!r}, device_map="cpu")
+        qlinear = sorted({{type(m).__name__ for m in model.modules() if hasattr(m, "qweight")}})
+        result = {{"device": model.device.type, "quantized_layers": bool(qlinear)}}
         """
     )
-    assert "requires `accelerate`" in result["message"], result["message"]
-    assert result["accelerate_imported"] is False
+    assert result == {"device": "cpu", "quantized_layers": True}
 
 
 _TRAIN_TWO_STEPS = """
@@ -222,7 +289,7 @@ def test_transformers_trainer_still_trains_in_a_gptqmodel_process(tmp_path, orde
 
     Importing GPT-QModel used to hide Accelerate from the whole of Transformers,
     so ``TrainingArguments`` raised "requires accelerate" and PEFT fine-tuning
-    of a GPT-QModel model failed. The loading path must stay isolated.
+    of a GPT-QModel model failed. GPT-QModel's own calls stay isolated.
     """
 
     first = "import gptqmodel" if order == "gptqmodel_first" else "import transformers.trainer"
@@ -234,27 +301,15 @@ def test_transformers_trainer_still_trains_in_a_gptqmodel_process(tmp_path, orde
         """,
         _TINY_LLAMA,
         _TRAIN_TWO_STEPS,
-        f"""
-        from transformers import modeling_utils
+        """
         from transformers.utils import is_accelerate_available
-        from gptqmodel.weight_loader import add_hook_to_module
-        model.save_pretrained({str(tmp_path / "ckpt")!r})
-        try:
-            transformers.LlamaForCausalLM.from_pretrained({str(tmp_path / "ckpt")!r}, device_map="cpu")
-            refused = ""
-        except ValueError as exc:
-            refused = str(exc)
-        result = {{
+        from gptqmodel._accelerate_isolation import isolated
+        with isolated():
+            gptqmodel_calls_see_accelerate = is_accelerate_available()
+        result = {
             "trained": loss > 0,
-            "loading_path_sees_accelerate": is_accelerate_available(),
-            "modeling_hook": modeling_utils.add_hook_to_module is add_hook_to_module,
-            "device_map_refused": "requires `accelerate`" in refused,
-        }}
+            "gptqmodel_calls_see_accelerate": gptqmodel_calls_see_accelerate,
+        }
         """,
     )
-    assert result == {
-        "trained": True,
-        "loading_path_sees_accelerate": False,
-        "modeling_hook": True,
-        "device_map_refused": True,
-    }
+    assert result == {"trained": True, "gptqmodel_calls_see_accelerate": False}

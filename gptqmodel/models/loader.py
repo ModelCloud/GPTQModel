@@ -135,6 +135,7 @@ from ..utils.model import (
     get_module_by_name_prefix,
     get_module_name,
     gptqmodel_post_init,
+    has_cpu_offload_hooks,
     is_embeddings_module_quantized,
     load_checkpoint_in_model_then_tie_weights,
     make_quant,
@@ -3271,12 +3272,15 @@ def ModelLoader(cls):
 
             _align_override_generation_pad_token(instance, tokenizer, tokenizer_override)
 
+            # A ``cpu>`` / ``disk>`` placement keeps offloaded weights in its
+            # hook's weights map with meta placeholders by design.
             assert_loaded_model_state(
                 model,
                 api_name=f"{cls.__name__}.from_pretrained",
                 default_dtype_before=default_dtype_before,
                 expected_dtype=requested_dtype,
                 require_uniform_dtype=True,
+                require_materialized=not has_cpu_offload_hooks(model),
             )
             return instance
 
@@ -3444,7 +3448,9 @@ def ModelLoader(cls):
             timer.record("model_load", time.perf_counter() - load_start, source=source_label)
 
         # ``offload_to_disk`` builds a meta shell that ``CheckpointSource`` fills in
-        # later, so only the default-dtype invariant applies to it.
+        # later, so only the default-dtype invariant applies to it. A ``cpu>`` /
+        # ``disk>`` placement keeps offloaded weights in its hook's weights map
+        # with meta placeholders by design, like ``from_quantized`` below.
         materialized = checkpoint_source is None
         _align_override_generation_pad_token(instance, tokenizer, tokenizer_override)
         assert_loaded_model_state(
@@ -3453,7 +3459,7 @@ def ModelLoader(cls):
             default_dtype_before=default_dtype_before,
             expected_dtype=requested_dtype if materialized else None,
             require_uniform_dtype=materialized,
-            require_materialized=materialized,
+            require_materialized=materialized and not has_cpu_offload_hooks(model),
         )
         return instance
 

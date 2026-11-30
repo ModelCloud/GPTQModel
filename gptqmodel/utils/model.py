@@ -18,6 +18,7 @@ import secrets
 import shutil
 import stat
 import struct
+import sys
 import tempfile
 import threading
 import time
@@ -318,6 +319,30 @@ def recurse_setattr(module, name, value):
         recurse_setattr(getattr(module, name), rest, value)
 
 
+_ACCELERATE_HOOK_MODULES = {
+    "AlignDevicesHook": "accelerate.hooks",
+    "SequentialHook": "accelerate.hooks",
+    "CpuOffload": "accelerate.hooks",
+    "UserCpuOffloadHook": "accelerate.hooks",
+    "PrefixedDataset": "accelerate.utils.offload",
+    "OffloadedWeightsLoader": "accelerate.utils.offload",
+}
+
+
+def _hook_types(ours: type) -> tuple:
+    """``ours`` plus Accelerate's class of the same name, if Accelerate is loaded.
+
+    GPT-QModel's own loads carry :mod:`gptqmodel.weight_loader` hooks; a plain
+    Transformers ``device_map`` load (HF bridge) carries Accelerate's, which
+    implement the same protocol. Accelerate is never imported here: a model
+    can only carry its hooks once it was imported.
+    """
+
+    module = sys.modules.get(_ACCELERATE_HOOK_MODULES.get(ours.__name__, ""))
+    theirs = getattr(module, ours.__name__, None) if module is not None else None
+    return (ours,) if theirs is None or theirs is ours else (ours, theirs)
+
+
 def _iter_cpu_offload_hooks(model: nn.Module):
     """Yield every ``CpuOffload`` hook on ``model``, including nested ones."""
 
@@ -327,9 +352,9 @@ def _iter_cpu_offload_hooks(model: nn.Module):
             hook = pending.pop()
             if hook is None:
                 continue
-            if isinstance(hook, SequentialHook):
+            if isinstance(hook, _hook_types(SequentialHook)):
                 pending.extend(hook.hooks)
-            elif isinstance(hook, CpuOffload):
+            elif isinstance(hook, _hook_types(CpuOffload)):
                 yield hook
 
 
@@ -341,9 +366,9 @@ def _cpu_offload_hook_of(module: nn.Module):
         hook = pending.pop()
         if hook is None:
             continue
-        if isinstance(hook, SequentialHook):
+        if isinstance(hook, _hook_types(SequentialHook)):
             pending.extend(hook.hooks)
-        elif isinstance(hook, CpuOffload):
+        elif isinstance(hook, _hook_types(CpuOffload)):
             return hook
     return None
 
@@ -384,7 +409,7 @@ def _transfer_cpu_offload_hook(
     new_user_hook = UserCpuOffloadHook(new_module, new_hook)
     for hook in _iter_cpu_offload_hooks(model):
         prev = hook.prev_module_hook
-        if isinstance(prev, UserCpuOffloadHook) and prev.model is old_module:
+        if isinstance(prev, _hook_types(UserCpuOffloadHook)) and prev.model is old_module:
             hook.prev_module_hook = new_user_hook
 
 
@@ -2234,11 +2259,11 @@ def has_cpu_offload_hooks(model: nn.Module) -> bool:
             hook = pending.pop()
             if hook is None:
                 continue
-            if isinstance(hook, SequentialHook):
+            if isinstance(hook, _hook_types(SequentialHook)):
                 pending.extend(hook.hooks)
-            elif isinstance(hook, CpuOffload):
+            elif isinstance(hook, _hook_types(CpuOffload)):
                 return True
-            elif isinstance(hook, AlignDevicesHook) and hook.offload:
+            elif isinstance(hook, _hook_types(AlignDevicesHook)) and hook.offload:
                 return True
     return False
 
@@ -2657,35 +2682,8 @@ def _materialize_hf_sym_qzeros(model) -> None:
         module._HF_DEFER_SYM_QZEROS = False
 
 
-def _refuse_accelerate_dispatch(model) -> None:
-    """Fail a bridge load that Accelerate dispatched (#6471: strict everywhere).
-
-    GPT-QModel hides Accelerate from Transformers once it is imported, so
-    ``from_pretrained(device_map=...)`` raises. A script that does not import
-    GPT-QModel first gets past that check: Optimum imports GPT-QModel only
-    inside the quantizer, after Transformers accepted the ``device_map``. Then
-    Accelerate dispatches the model and its hooks reach this bridge, which only
-    understands :mod:`gptqmodel.weight_loader` hooks. Refuse instead of
-    half-initializing offloaded layers.
-    """
-
-    for name, module in model.named_modules():
-        hook = getattr(module, "_hf_hook", None)
-        if hook is None:
-            continue
-        owner = type(hook).__module__ or ""
-        if owner == "accelerate" or owner.startswith("accelerate."):
-            raise ValueError(
-                f"Module `{name or '<root>'}` was dispatched by Accelerate (`{type(hook).__name__}`). "
-                "GPT-QModel does not consume Accelerate's `device_map` / `max_memory` / `offload_folder` "
-                "(#6471). Load with `GPTQModel.load(path, placement=...)` (e.g. `placement=\"accel\"`) "
-                "or `device=`, or import `gptqmodel` before Transformers and drop `device_map`."
-            )
-
-
 def hf_gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeConfig = None,
                         max_input_length: Optional[int] = None):
-    _refuse_accelerate_dispatch(model)
     # Kernel selection runs before placement is applied, so AUTO can still
     # hold a Marlin layer that GPT-QModel's placement offloads (a `cpu>` /
     # `disk>` target executed by weight_loader hooks) or leaves resident on
@@ -2719,12 +2717,12 @@ def _cpu_offload_writable_storage(weights_map):
 
     prefix = ""
     dataset = weights_map
-    if isinstance(dataset, PrefixedDataset):
+    if isinstance(dataset, _hook_types(PrefixedDataset)):
         prefix = dataset.prefix
         dataset = dataset.dataset
     if isinstance(dataset, dict):
         return dataset, prefix, None
-    if isinstance(dataset, OffloadedWeightsLoader):
+    if isinstance(dataset, _hook_types(OffloadedWeightsLoader)):
         return dataset.state_dict, prefix, dataset.index
     raise RuntimeError(
         "CPU-offloaded Marlin requires a writable in-memory weights map."
@@ -2736,9 +2734,9 @@ def _layer_offload_hook(module):
 
     # An offload hook may be wrapped by other hooks, but it must own this layer.
     attached = getattr(module, "_hf_hook", None)
-    hooks = attached.hooks if isinstance(attached, SequentialHook) else (attached,)
+    hooks = attached.hooks if isinstance(attached, _hook_types(SequentialHook)) else (attached,)
     offload_hooks = [
-        hook for hook in hooks if isinstance(hook, AlignDevicesHook) and hook.offload
+        hook for hook in hooks if isinstance(hook, _hook_types(AlignDevicesHook)) and hook.offload
     ]
     if len(offload_hooks) != 1 or offload_hooks[0].place_submodules:
         raise RuntimeError(
