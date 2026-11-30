@@ -16,6 +16,7 @@
 * QQQ: Meituan, main-author Ying Zhang, arXiv:2406.09904
 * VPTQ: Microsoft, main-authors Yifei Liu et al., arXiv:2409.17066. [Official implementation](https://github.com/microsoft/VPTQ)
 * MACaQ: Huawei CSL, main-authors Lorenz K. Muller, Philippe Bich, Chiara Boretti, Hyun-Min Chang, Jiawei Zhuang, and Lukas Cavigelli. [Official implementation](https://github.com/huawei-csl/MACaQ), [Paper](https://arxiv.org/abs/2611.10649)
+* **SINQ** by Lorenz K. Muller, Philippe Bich, Jiawei Zhuang, Ahmet Celik, Luca Benfenati, and Lukas Cavigelli introduced the Sinkhorn-normalized calibration-free weight quantization used by GPT-QModel's `gptqmodel/quantization/sinq.py`. The implementation is clean-room from the paper; no code was copied from the authors' Apache-2.0 reference repository. [Paper](https://arxiv.org/abs/2509.22944) · [Reference implementation](https://github.com/huawei-csl/SINQ) · [SINQ guide](sinq.md)
 * **QTIP** by Albert Tseng, Qingyao Sun, David Hou, and Christopher De Sa introduced the bitshift trellis that underlies EXL3. CPTC uses QTIP's tail-biting construction. [Paper](https://arxiv.org/abs/2406.11235) · [Reference implementation](https://github.com/Cornell-RelaxML/qtip) · [ExLlamaV3 quantization](https://github.com/turboderp-org/exllamav3#exl3-quantization)
 * **CPTC** by Muhammed Fatih Balın introduced the computed permutation decoder and small codebook used by GPT-QModel's CPTC implementation. [Paper](https://arxiv.org/abs/2611.22019) · [CPTC guide](cptc.md)
 * **YAQA** by Albert Tseng, Zhaofeng Sun, and Christopher De Sa introduced the Hessian sketches and two-sided adaptive rounding used in GPT-QModel's calibrated CPTC path. [Paper](https://arxiv.org/abs/2505.22988) · [Reference implementation](https://github.com/Cornell-RelaxML/yaqa-quantization) · [CPTC calibration](cptc.md#yaqa-calibration)
@@ -60,6 +61,17 @@
   archivePrefix = {arXiv},
   primaryClass  = {cs.LG},
   url           = {https://arxiv.org/abs/2611.10649}
+}
+
+# SINQ
+@misc{muller2025sinq,
+  title         = {{SINQ}: Sinkhorn-Normalized Quantization for Calibration-Free Low-Precision LLM Weights},
+  author        = {Muller, Lorenz K. and Bich, Philippe and Zhuang, Jiawei and Celik, Ahmet and Benfenati, Luca and Cavigelli, Lukas},
+  year          = {2025},
+  eprint        = {2509.22944},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2509.22944}
 }
 
 # GSQ

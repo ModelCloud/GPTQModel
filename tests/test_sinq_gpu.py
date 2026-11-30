@@ -1,0 +1,202 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""Device coverage for the portable SINQ kernel and quantizer."""
+
+from __future__ import annotations
+
+import pytest
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from gptqmodel.nn_modules.qlinear.sinq import SinqLinear
+from gptqmodel.quantization import FORMAT, METHOD, SINQConfig
+from gptqmodel.quantization.sinq import SINQ
+from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.importer import select_quant_linear
+from gptqmodel.utils.packing import hf_pack_layer
+
+
+pytestmark = [pytest.mark.gpu]
+
+if not torch.cuda.is_available():
+    pytest.skip("SINQ device tests require an accelerator", allow_module_level=True)
+
+
+def _device() -> torch.device:
+    return torch.device("cuda")
+
+
+def _make_linear(dtype: torch.dtype) -> nn.Linear:
+    torch.manual_seed(1234)
+    linear = nn.Linear(64, 32, bias=False, dtype=dtype, device=_device())
+    with torch.no_grad():
+        linear.weight.copy_(
+            torch.randn(32, 64, dtype=dtype, device=_device()) * 0.02
+        )
+    return linear
+
+
+def _quantize_and_pack(dtype: torch.dtype):
+    source = _make_linear(dtype)
+    task = SINQ(
+        source,
+        SINQConfig(bits=4, group_size=32, offload_to_disk=False),
+    )
+    replay, scales, zeros, g_idx, *_ = task.quantize()
+
+    pack_source = nn.Linear(64, 32, bias=False, dtype=dtype, device=_device())
+    with torch.no_grad():
+        pack_source.weight.copy_(replay)
+
+    module = SinqLinear(
+        bits=4,
+        group_size=32,
+        desc_act=False,
+        sym=False,
+        in_features=64,
+        out_features=32,
+        bias=False,
+        register_buffers=False,
+        dtype=dtype,
+        compile=False,
+    )
+    module.pack(pack_source, scales, zeros, g_idx, s_extra=task.sinq_scale)
+    module.to(_device())
+    module.post_init()
+    return source, task, module
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_sinq_device_quantize_pack_and_forward(dtype):
+    source, task, module = _quantize_and_pack(dtype)
+
+    assert source.weight.device.type == "cuda"
+    assert task.sinq_scale.device.type == "cuda"
+    assert torch.isfinite(task.sinq_scale).all()
+    assert (task.sinq_scale > 0).all()
+
+    x = torch.randn(3, 64, dtype=dtype, device=_device())
+    raw_weight = module.dequantize_weight(dtype=torch.float32)
+    expected = F.linear(x.double() * module.sinq_scale.double(), raw_weight.T.double()).to(dtype)
+    actual = module(x)
+
+    assert actual.dtype == dtype
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    torch.testing.assert_close(module(x), actual, rtol=0, atol=0)
+
+    state = module.state_dict()
+    assert "weight" not in state
+    assert state["sinq_scale"].dtype == torch.float32
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_sinq_device_quantizer_matches_cpu(dtype):
+    torch.manual_seed(1234)
+    weight = torch.randn(32, 64, dtype=dtype) * 0.02
+    cpu_source = nn.Linear(64, 32, bias=False, dtype=dtype)
+    device_source = nn.Linear(64, 32, bias=False, dtype=dtype, device=_device())
+    with torch.no_grad():
+        cpu_source.weight.copy_(weight)
+        device_source.weight.copy_(weight.to(_device()))
+
+    cpu_task = SINQ(
+        cpu_source,
+        SINQConfig(bits=4, group_size=32, offload_to_disk=False),
+    )
+    cpu_replay, cpu_scales, cpu_zeros, *_ = cpu_task.quantize()
+    device_task = SINQ(
+        device_source,
+        SINQConfig(bits=4, group_size=32, offload_to_disk=False),
+    )
+    device_replay, device_scales, device_zeros, *_ = device_task.quantize()
+
+    torch.testing.assert_close(
+        device_task.sinq_scale.cpu().float(),
+        cpu_task.sinq_scale.float(),
+        rtol=1e-5,
+        atol=1e-6,
+    )
+    torch.testing.assert_close(
+        device_scales.cpu().float(),
+        cpu_scales.float(),
+        rtol=1e-5,
+        atol=1e-6,
+    )
+    torch.testing.assert_close(
+        device_zeros.cpu().float(),
+        cpu_zeros.float(),
+        rtol=0,
+        atol=0,
+    )
+    torch.testing.assert_close(
+        device_replay.cpu().float(),
+        cpu_replay.float(),
+        rtol=2e-3,
+        atol=2e-3,
+    )
+
+
+def test_sinq_device_hf_pack_stages_partial_words_and_bias_on_cpu():
+    device = _device()
+    source = nn.Linear(33, 9, bias=True, dtype=torch.float16, device=device)
+    with torch.no_grad():
+        source.weight.zero_()
+        source.weight[:, -1] = 0.5
+        source.bias.fill_(-0.5)
+    scales = torch.full((9, 2), 0.125, device=device)
+    zeros = torch.full_like(scales, 8)
+    g_idx = torch.arange(33, dtype=torch.int32, device=device) // 32
+    column_scale = torch.ones(33, device=device)
+    column_scale[-1] = 2.0
+    module = SinqLinear(
+        bits=4,
+        group_size=32,
+        desc_act=False,
+        sym=False,
+        in_features=33,
+        out_features=9,
+        bias=True,
+        register_buffers=False,
+        dtype=torch.float16,
+        compile=False,
+    )
+    hf_pack_layer(
+        module, source, scales=scales, zeros=zeros, g_idx=g_idx, scales_extra=column_scale,
+    )
+    assert all(value.device.type == "cpu" for value in module.state_dict().values())
+    assert source.weight.device == source.bias.device == scales.device
+
+    module.to(device).eval()
+    module.post_init()
+    x = torch.zeros(2, 33, dtype=torch.float16, device=device)
+    x[:, -1] = 2
+    expected = torch.full((2, 9), 1.5, dtype=torch.float16, device=device)
+    torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
+
+
+def test_sinq_device_forward_dtype_contract():
+    _, _, module = _quantize_and_pack(torch.bfloat16)
+    x = torch.randn(2, 64, dtype=torch.bfloat16, device=_device())
+
+    module(x)
+    with pytest.raises(RuntimeError, match="forward received"):
+        module(x.to(torch.float16))
+
+
+def test_sinq_device_kernel_selection():
+    kernel = select_quant_linear(
+        bits=4,
+        group_size=32,
+        desc_act=False,
+        sym=False,
+        device="cuda",
+        backend=BACKEND.GPTQ_TORCH,
+        format=FORMAT.SINQ,
+        quant_method=METHOD.SINQ,
+        pack=True,
+        pack_dtype=torch.int32,
+    )
+
+    assert kernel is SinqLinear

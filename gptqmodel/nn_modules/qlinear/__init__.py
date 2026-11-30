@@ -448,14 +448,14 @@ def checkpoint_qzeros_layout(format_code) -> int | None:
     """Checkpoint qzero word layout for a GPTQ-family checkpoint format.
 
     ``gptq`` (and its ``gemm`` alias) store the v1 ``zero_point - 1``
-    convention. ``gptq_v2`` and the planar ``gptq_p`` layout store logical
+    convention. ``gptq_v2``, planar ``gptq_p``, and native ``sinq`` store logical
     zero points on disk. Other formats have no GPTQ qzero layout, so callers
     keep their runtime or unknown-layout behavior.
     """
 
     if format_code in (FORMAT.GPTQ, "gptq", FORMAT.GEMM, "gemm"):
         return 1
-    if format_code in (FORMAT.GPTQ_V2, "gptq_v2", FORMAT.GPTQ_P, "gptq_p"):
+    if format_code in (FORMAT.GPTQ_V2, FORMAT.GPTQ_P, FORMAT.SINQ):
         return 2
     return None
 
@@ -851,6 +851,18 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
         """
 
         return None
+
+    def effective_weight(self, *args, **kwargs):
+        """Return the dense weight this module actually multiplies by.
+
+        Most kernels have no inference-side scaling outside their packed
+        operands, so the raw decode is already the effective weight. Kernels
+        that apply an activation or column transform (SINQ) override this.
+        Export and dequantization paths use this method instead of
+        ``dequantize_weight`` so they cannot silently drop that transform.
+        """
+
+        return self.dequantize_weight(*args, **kwargs)
 
     def list_buffers(self) -> List:
         tensors = []
@@ -1475,6 +1487,11 @@ class GroupedQuantLinear(BaseQuantLinear):
     SUPPORTS_GROUP_SIZE: List[int] = None
     SUPPORTS_DESC_ACT: List[bool] = None
     SUPPORTS_SYM: List[bool] = None
+    # A kernel that stores one group row per ``ceil(in_features / group_size)``
+    # may accept a partial final group. GPTQ-style layouts already allocate
+    # that row and ``g_idx`` addresses it; kernels that cannot decode the tail
+    # leave this False.
+    SUPPORTS_PARTIAL_GROUPS: bool = False
 
     def __init__(self,
                  bits: int,
@@ -1570,7 +1587,11 @@ class GroupedQuantLinear(BaseQuantLinear):
                         return False, NotImplementedError(err)
 
         if in_features is not None:
-            validate = in_features % group_size == 0 or cls.SUPPORTS_AUTO_PADDING
+            validate = (
+                in_features % group_size == 0
+                or cls.SUPPORTS_AUTO_PADDING
+                or cls.SUPPORTS_PARTIAL_GROUPS
+            )
             if not validate:
                 err = f"{cls}: `in_features`: {in_features} must be divisible by `group_size: {group_size}`."
                 return False, NotImplementedError(err)
@@ -3573,6 +3594,9 @@ class PackableQuantLinear(GPTQQuantLinear):
             scales = scales.T.to(t.float32).contiguous()
             zeros = zeros.T.to(t.float32).contiguous()
             scale_zeros = zeros * scales
+            # The caller may have staged the affine tables on CPU while the
+            # source layer is still on its quantization device.
+            W = W.to(device=scales.device)
 
             # TODO why clone?
             # self.scales = scales.clone().to(dtype=t.float16)
@@ -3581,7 +3605,7 @@ class PackableQuantLinear(GPTQQuantLinear):
             if hasattr(linear, "bias") and linear.bias is not None:
                 # TODO why clone?
                 # self.bias = linear.bias.clone().to(dtype=t.float16)
-                self.register_buffer("bias", linear.bias.detach())
+                self.register_buffer("bias", linear.bias.detach().to(device=scales.device))
             elif not hasattr(self, "bias"):
                 self.bias = None
 

@@ -53,6 +53,8 @@ from .config import (
                      QuantizeEmbed,
                      QuantizeEmbedConfig,
                      RTNConfig,
+                     SINQConfig,
+                     SINQ_SUPPORTED_GROUP_SIZES,
                      SmootherConfig,
                      SmoothLog,
                      SmoothMAD,
@@ -107,3 +109,4 @@ from .protocol import (
 )
 from .quantizer import Quantizer, quantize
 from .rtn import RTN
+from .sinq import SINQ

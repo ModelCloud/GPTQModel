@@ -486,6 +486,7 @@ from .quantization import (
     QuantizeEmbed,
     QuantizeEmbedConfig,
     RTNConfig,
+    SINQConfig,
     TelemetryConfig,
     WeightOnlyConfig,
 )

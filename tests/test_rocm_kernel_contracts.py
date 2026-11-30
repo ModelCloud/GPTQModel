@@ -30,7 +30,7 @@ from gptqmodel.utils.backend import BACKEND
 ROCM_KERNELS = set("""
     AllSparkLinear AllSparkAwqLinear AwqGEMMTritonLinear AwqGEMVTritonLinear
     GGUFTritonKernel TorchFP8Linear BitsAndBytesLinear
-    TorchLinear TorchQuantEmbeddings AwqTorchLinear QQQTorchLinear
+    TorchLinear TorchQuantEmbeddings AwqTorchLinear QQQTorchLinear SinqLinear
     GGUFTorchLinear ParoLinear ParoTritonLinear VPTQLinear NF12Linear CPTCLinear
     MacaqLinear MacaqTritonLinear
     NVFP4Linear

@@ -17,6 +17,13 @@ GGUF_EXPORT_QUANT_METHOD = "gptqmodel_gguf"
 #: ``quant_method`` for the same packed GGUF layout.
 LEGACY_GGUF_QUANT_METHOD = "gguf"
 
+#: Transformers 5.23 owns the ``sinq`` name with its own
+#: ``SinqHfQuantizer``, which expects the official ``W_q`` / ``meta`` layout
+#: and the ``sinq`` package. GPT-QModel's native SINQ layout is GPTQ-shaped
+#: plus ``sinq_scale``, so it publishes this non-colliding alias instead.
+#: The internal ``method`` / ``format`` values stay ``sinq``.
+SINQ_EXPORT_QUANT_METHOD = "gptqmodel_sinq"
+
 #: Methods that reuse another method's checkpoint layout publish that layout's
 #: ``quant_method`` name instead of their own. ADMM-Q writes ordinary
 #: GPTQ-packed tensors, so plain transformers, vLLM and SGLang read the
@@ -24,6 +31,7 @@ LEGACY_GGUF_QUANT_METHOD = "gguf"
 EXPORTED_QUANT_METHOD_NAMES = {
     "admmq": "gptq",
     "ostquant": "gptq",
+    "sinq": SINQ_EXPORT_QUANT_METHOD,
 }
 
 # Checkpoints written by GPT-QModel's removed FP8 exporter (between #5181 and
@@ -71,6 +79,7 @@ REFUSED_HF_QUANT_METHODS = {
     "qqq": "QQQ",
     "nf12": "NF12",
     "tt-blockfloat": "Tenstorrent block-float",
+    SINQ_EXPORT_QUANT_METHOD: "SINQ",
 }
 
 #: How to load a checkpoint whose ``quant_method`` is in
@@ -92,6 +101,7 @@ REFUSED_HF_QUANT_METHOD_REMEDIES = {
     "qqq": "`GPTQModel.load`",
     "nf12": "`GPTQModel.load`",
     "tt-blockfloat": "`GPTQModel.load`",
+    SINQ_EXPORT_QUANT_METHOD: "`GPTQModel.load`",
     GGUF_EXPORT_QUANT_METHOD: "`GPTQModel.load`",
 }
 
@@ -108,6 +118,7 @@ REFUSED_HF_QUANT_METHOD_SUPPORT_ROWS = {
     LEGACY_PARO_QUANT_METHOD: "Paro",
     "qqq": "QQQ",
     "nf12": "NF12",
+    SINQ_EXPORT_QUANT_METHOD: "SINQ",
 }
 
 

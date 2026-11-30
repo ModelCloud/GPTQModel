@@ -1,0 +1,311 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Calibration-free SINQ weight quantization.
+
+SINQ normalizes each input-channel tile with a Sinkhorn-Knopp style
+row/column standard-deviation pass before fitting the ordinary affine RTN
+grid.  The input-side column scale is kept separate: the native checkpoint
+stores it as ``sinq_scale`` and folds it into the decoded weight for
+the wide reduction.
+
+This module is a clean-room implementation from the published algorithm.  It
+does not import or copy the reference package.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+
+import torch
+import transformers
+
+from .config import SINQConfig
+from .quantizer import FitLimits, narrowing_loses_codes
+from .rtn import RTN
+
+
+#: Bound one Sinkhorn chunk by the number of tile elements it materializes.
+#: The tile axis is independent, so chunking changes no result.
+_SINKHORN_CHUNK_ELEMENTS = 4 << 20
+
+
+def _std_or_zero(value: torch.Tensor, dim: int) -> torch.Tensor:
+    """Sample standard deviation (``torch.std``) with finite degenerate lanes.
+
+    ``torch.std`` uses the unbiased estimator by default.  A lane with fewer
+    than two elements (or a non-finite input) has no usable spread; treating
+    it as zero lets the caller's clamp choose the neutral scale.
+    """
+
+    if value.shape[dim] < 2:
+        return value.new_zeros(value.shape[:dim] + value.shape[dim + 1:])
+    std = torch.std(value, dim=dim)
+    return torch.nan_to_num(std, nan=0.0, posinf=1e3, neginf=0.0)
+
+
+def _imbalance(row_std: torch.Tensor, col_std: torch.Tensor) -> torch.Tensor:
+    """Per-tile max/min standard-deviation ratio used by the Sinkhorn search."""
+
+    smallest = torch.minimum(row_std.amin(dim=1), col_std.amin(dim=1)).clamp_min(1e-12)
+    largest = torch.maximum(row_std.amax(dim=1), col_std.amax(dim=1))
+    return largest / smallest
+
+
+def _sinkhorn_scales(
+    blocks: torch.Tensor,
+    iters: int,
+    *,
+    clip_min: float = 1e-3,
+    clip_max: float = 1e3,
+    eps: float = 1e-6,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Normalize ``[tiles, out, in]`` blocks with Sinkhorn row/column scales.
+
+    Each iteration nudges the row and column multipliers toward equal
+    standard deviation.  The best imbalance seen during the walk is kept, and
+    an early gate freezes a tile once an update makes it worse.  The return
+    values are ``(normalized, row_scale, col_scale)`` with row scale shaped
+    ``[tiles, out, 1]`` and column scale shaped ``[tiles, 1, in]``.
+    """
+
+    m = blocks.to(dtype=torch.float32)
+    tiles, rows, columns = m.shape
+    dtype = m.dtype
+    device = m.device
+
+    row_std = _std_or_zero(m, dim=2)
+    col_std = _std_or_zero(m, dim=1)
+    target = torch.minimum(
+        row_std.amin(dim=1),
+        col_std.amin(dim=1),
+    ).clamp(clip_min, clip_max) + eps
+
+    # Compare every candidate with the same objective, including the
+    # unscaled tile. The clamp only bounds the target and update steps.
+    best = _imbalance(row_std, col_std)
+    best_mu_col = torch.ones((tiles, columns), dtype=dtype, device=device)
+    best_mu_row = torch.ones((tiles, rows, 1), dtype=dtype, device=device)
+    gate = torch.zeros((tiles,), dtype=dtype, device=device)
+
+    log_mu_col = torch.zeros((tiles, columns), dtype=dtype, device=device)
+    log_mu_row = torch.zeros((tiles, rows, 1), dtype=dtype, device=device)
+
+    for _ in range(max(int(iters), 0)):
+        mu_col = log_mu_col.exp()
+        mu_row = log_mu_row.exp()
+        current = m / mu_col.unsqueeze(1) / mu_row
+
+        cur_row_std = _std_or_zero(current, dim=2)
+        cur_col_std = _std_or_zero(current, dim=1)
+        imbalance = _imbalance(cur_row_std, cur_col_std)
+        better = imbalance <= best
+
+        best = torch.minimum(best, imbalance)
+        best_mu_col = torch.where(better.unsqueeze(1), mu_col, best_mu_col)
+        best_mu_row = torch.where(better.unsqueeze(1).unsqueeze(2), mu_row, best_mu_row)
+
+        # A tile stops updating once its imbalance exceeds the best seen.
+        gate = torch.clamp(gate + (~better).to(dtype), max=1.0)
+        running = 1.0 - gate
+
+        std_row = cur_row_std.clamp(clip_min, clip_max)
+        std_col = cur_col_std.clamp(clip_min, clip_max)
+        sal_col = (std_col / target.unsqueeze(1)).clamp(0.7, 2.0).log()
+        sal_row = (std_row.unsqueeze(2) / target.unsqueeze(1).unsqueeze(2)).clamp(0.7, 2.0).log()
+
+        log_mu_col = (log_mu_col + sal_col * running.unsqueeze(1)).clamp(-0.3, 10.0)
+        log_mu_row = (log_mu_row + sal_row * running.unsqueeze(1).unsqueeze(2)).clamp(-0.3, 10.0)
+
+    normalized = m / best_mu_col.unsqueeze(1) / best_mu_row
+    return normalized, best_mu_row, best_mu_col.unsqueeze(1)
+
+
+def _kurtosis(weight: torch.Tensor) -> float:
+    """Standard (non-Fisher) kurtosis of every weight element."""
+
+    flat = weight.detach().to(dtype=torch.float32).reshape(-1)
+    if flat.numel() == 0:
+        return 0.0
+    # Kurtosis is scale-invariant. Work in units of the largest magnitude
+    # so both moments are representable even for very small or large weights.
+    tiny = torch.finfo(flat.dtype).tiny
+    scaled = flat / flat.abs().amax().clamp_min(tiny)
+    scaled.sub_(scaled.mean())
+    squared = scaled.pow_(2)
+    variance = squared.mean()
+    fourth = squared.pow_(2).mean()
+    return float((fourth / variance.pow(2).clamp_min(tiny)).item())
+
+
+class SINQ(RTN):
+    """Weight-only SINQ quantizer.
+
+    The class reuses RTN's module normalization, device handling and
+    ``narrowing_loses_codes`` recovery, but replaces the per-block fit with a
+    Sinkhorn-normalized affine fit.  The returned tensors use the GPTQ packing
+    convention: ``scales``/``zeros`` are ``[out_features, num_groups]`` and
+    ``g_idx`` is the input-channel group index.
+    """
+
+    def __init__(self, module, qcfg: SINQConfig):
+        super().__init__(module=module, qcfg=qcfg)
+        self.sinkhorn_stats: dict[str, object] | None = None
+        self.sinq_scale: torch.Tensor | None = None
+
+    def _sinkhorn_or_identity(
+        self,
+        blocks: torch.Tensor,
+        *,
+        apply: bool,
+        iters: int,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        if not apply:
+            tiles, rows, columns = blocks.shape
+            row_scale = torch.ones((tiles, rows, 1), dtype=torch.float32, device=blocks.device)
+            col_scale = torch.ones((tiles, 1, columns), dtype=torch.float32, device=blocks.device)
+            return blocks, row_scale, col_scale
+        return _sinkhorn_scales(blocks, iters)
+
+    def _fit_tiles(
+        self,
+        blocks: torch.Tensor,
+        *,
+        apply: bool,
+        iters: int,
+        weight_dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Fit one batch of equal-width tiles.
+
+        Returns replay weights without the column scale, stored row scales,
+        zero points, and the per-tile column scales.
+        """
+
+        tiles, rows, width = blocks.shape
+        normalized, row_scale, col_scale = self._sinkhorn_or_identity(
+            blocks, apply=apply, iters=iters
+        )
+
+        flat = normalized.reshape(tiles * rows, width)
+        limits = FitLimits.for_dtype(
+            weight_dtype,
+            restore_factor=row_scale.reshape(tiles * rows),
+            bound_fp32=True,
+        )
+        self.quantizer.fit_weight(flat, limits)
+        dequant = self.quantizer.quantize(flat).reshape(tiles, rows, width) * row_scale
+        stored_scale = self.quantizer.scale.reshape(tiles, rows, 1) * row_scale
+        zero = self.quantizer.zero.reshape(tiles, rows, 1)
+        return dequant, stored_scale, zero, col_scale
+
+    @torch.inference_mode()
+    def quantize(self):
+        start_time = time.time()
+        target_device = self.module.weight.device
+        weights = self.clone_module(device=target_device)
+        valid_cols = self._original_columns
+        if valid_cols <= 0:
+            raise ValueError("SINQ requires at least one input channel.")
+        weights = weights[:, :valid_cols]
+        out_features = weights.shape[0]
+
+        group_size = self.qcfg.group_size
+        if group_size == -1:
+            group_size = valid_cols
+        if group_size <= 0:
+            raise ValueError(f"SINQ group_size must be positive or -1, got {group_size}.")
+
+        threshold = self.qcfg.kurtosis_threshold
+        kurtosis = _kurtosis(weights)
+        apply_sinkhorn = threshold is None or (
+            math.isfinite(kurtosis) and kurtosis <= float(threshold)
+        )
+
+        full_groups, remainder = divmod(valid_cols, group_size)
+        num_groups = full_groups + (1 if remainder else 0)
+        quantized = torch.empty(
+            (out_features, valid_cols), dtype=torch.float32, device=weights.device
+        )
+        scale_chunks: list[torch.Tensor] = []
+        zero_chunks: list[torch.Tensor] = []
+        col_chunks: list[torch.Tensor] = []
+
+        tiles_per_chunk = max(
+            1,
+            _SINKHORN_CHUNK_ELEMENTS // max(out_features * group_size, 1),
+        )
+        for group_start in range(0, full_groups, tiles_per_chunk):
+            group_stop = min(group_start + tiles_per_chunk, full_groups)
+            tiles = group_stop - group_start
+            col_start = group_start * group_size
+            col_stop = group_stop * group_size
+            blocks = (
+                weights[:, col_start:col_stop]
+                .reshape(out_features, tiles, group_size)
+                .permute(1, 0, 2)
+                .contiguous()
+            )
+            dequant, stored_scale, zero, col_scale = self._fit_tiles(
+                blocks,
+                apply=apply_sinkhorn,
+                iters=self.qcfg.sinkhorn_iters,
+                weight_dtype=self.module.weight.dtype,
+            )
+            quantized[:, col_start:col_stop] = (
+                dequant.permute(1, 0, 2).reshape(out_features, tiles * group_size)
+            )
+            scale_chunks.append(stored_scale.squeeze(-1).transpose(0, 1))
+            zero_chunks.append(zero.squeeze(-1).transpose(0, 1))
+            col_chunks.append(col_scale.reshape(-1))
+
+        if remainder:
+            col_start = full_groups * group_size
+            block = weights[:, col_start:col_start + remainder]
+            dequant, stored_scale, zero, col_scale = self._fit_tiles(
+                block.unsqueeze(0),
+                apply=apply_sinkhorn,
+                iters=self.qcfg.sinkhorn_iters,
+                weight_dtype=self.module.weight.dtype,
+            )
+            quantized[:, col_start:col_start + remainder] = dequant.squeeze(0)
+            scale_chunks.append(stored_scale.squeeze(0))
+            zero_chunks.append(zero.squeeze(0))
+            col_chunks.append(col_scale.reshape(-1))
+
+        scale = torch.cat(scale_chunks, dim=1)
+        zero = torch.cat(zero_chunks, dim=1)
+        sinq_scale = torch.cat(col_chunks, dim=0).reshape(-1)
+        g_idx = (
+            torch.arange(valid_cols, device=quantized.device, dtype=torch.int32)
+            // group_size
+        )
+
+        self.sinq_scale = sinq_scale
+        self.sinkhorn_stats = {
+            "kurtosis": kurtosis,
+            "applied": bool(apply_sinkhorn),
+            "iters": int(self.qcfg.sinkhorn_iters),
+            "groups": int(num_groups),
+            "group_size": int(group_size),
+        }
+
+        weight_dtype = self.module.weight.dtype
+        replay = quantized.to(weight_dtype)
+        # Both operands are in [out, in] order here. The column transform is
+        # part of the reconstructed weight but stays separate during packing.
+        mean_abs_err = weights.sub_(replay * sinq_scale).abs_().mean().item()
+
+        if isinstance(self.module, transformers.Conv1D):
+            quantized = quantized.t()
+            replay = replay.t()
+
+        if narrowing_loses_codes(weight_dtype, self.qcfg.bits, self.qcfg.sym):
+            self.pack_weight = quantized.reshape(self.module.weight.shape).detach()
+
+        quantized = replay.reshape(self.module.weight.shape)
+        duration = time.time() - start_time
+        avg_loss = f"sinq: {mean_abs_err:.7f}"
+        return quantized, scale, zero, g_idx, duration, avg_loss, 0.0, self.nsamples
+
+
+__all__ = ["SINQ", "_kurtosis", "_sinkhorn_scales"]

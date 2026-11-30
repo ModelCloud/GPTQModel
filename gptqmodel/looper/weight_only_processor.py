@@ -44,10 +44,12 @@ from ..quantization.config import (
     GGUFConfig,
     NF12Config,
     RTNConfig,
+    SINQConfig,
     clone_weight_only_config_for_module,
     resolve_quant_format,
 )
 from ..quantization.rtn import RTN
+from ..quantization.sinq import SINQ
 from ..utils.backend import BACKEND
 from ..utils.importer import select_quant_linear
 from ..utils.logger import log_time_block, setup_logger
@@ -57,7 +59,9 @@ from ..utils.module_locks import parent_module_lock
 
 log = setup_logger()
 
-WeightOnlyProcessorConfig = RTNConfig | GGUFConfig | BitsAndBytesConfig | NF12Config | CPTCConfig
+WeightOnlyProcessorConfig = (
+    RTNConfig | SINQConfig | GGUFConfig | BitsAndBytesConfig | NF12Config | CPTCConfig
+)
 
 
 def _mean_abs_error(reference: torch.Tensor, dequantized: torch.Tensor) -> float:
@@ -158,7 +162,11 @@ class WeightOnlyProcessor(LoopProcessor):
             damp_percent = 0.0
             nsamples = 0
         else:
-            task = RTN(module=module, qcfg=qcfg_clone)
+            task = (
+                SINQ(module=module, qcfg=qcfg_clone)
+                if isinstance(qcfg_clone, SINQConfig)
+                else RTN(module=module, qcfg=qcfg_clone)
+            )
             wq, q_scales, q_zeros, q_g_idx, duration, avg_loss, damp_percent, nsamples = task.quantize()
             if getattr(task, "gsq_diagnostics", None) is not None:
                 module.state["gsq_diagnostics"] = task.gsq_diagnostics
@@ -171,6 +179,14 @@ class WeightOnlyProcessor(LoopProcessor):
                 },
             )
             del q_scales, q_zeros, q_g_idx
+            if isinstance(qcfg_clone, SINQConfig):
+                sinq_scale = getattr(task, "sinq_scale", None)
+                if sinq_scale is None:
+                    raise RuntimeError(
+                        f"SINQ quantizer produced no `sinq_scale` for `{module.full_name}`."
+                    )
+                module.stream_state_payload_to_cpu({"sinq_scale": sinq_scale})
+                del sinq_scale
 
         stat = {
             PROCESS_LOG_NAME: self.name(),
@@ -253,10 +269,17 @@ class WeightOnlyProcessor(LoopProcessor):
                 q_zeros = module.state.pop("q_zeros").clone()
                 q_scales = module.state.pop("q_scales").clone()
                 q_g_idx = module.state.pop("q_g_idx").clone()
+                sinq_scale = (
+                    module.state.pop("sinq_scale", None)
+                    if isinstance(active_qcfg, SINQConfig)
+                    else None
+                )
 
             assert q_zeros.device == CPU
             assert q_scales.device == CPU
             assert q_g_idx.device == CPU
+            if sinq_scale is not None:
+                assert sinq_scale.device == CPU
 
         layers = {module.full_name: model.model.get_submodule(module.full_name)}
         # Exact FP32 reconstruction kept by the quantizer when the replay copy
@@ -338,7 +361,7 @@ class WeightOnlyProcessor(LoopProcessor):
             if self.measure_weight_error:
                 diagnostic_start = time.perf_counter()
                 reference_weight = qmodule._weight_to_matrix(original_layer).detach()
-                dequant_weight = qmodule.dequantize_weight()
+                dequant_weight = qmodule.effective_weight()
                 # GGUF exposes [in, out]. The other direct packers use [out, in].
                 if active_qcfg.method == METHOD.GGUF:
                     dequant_weight = dequant_weight.T
@@ -374,6 +397,7 @@ class WeightOnlyProcessor(LoopProcessor):
                     lock=self.lock,
                     quantize_config=active_qcfg,
                     device=module.state.get("quant_device"),
+                    q_scales_extra=sinq_scale,
                 )
         if timer is not None and pack_start is not None:
             timer.record(
@@ -404,6 +428,8 @@ class WeightOnlyProcessor(LoopProcessor):
             return "weight_only_nf12"
         if self.qcfg.method == METHOD.CPTC:
             return "weight_only_cptc"
+        if self.qcfg.method == METHOD.SINQ:
+            return "weight_only_sinq"
         return "weight_only_rtn"
 
 __all__ = ["WeightOnlyProcessor"]

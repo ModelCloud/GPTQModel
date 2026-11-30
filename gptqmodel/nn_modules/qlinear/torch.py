@@ -1548,7 +1548,7 @@ def dequantize_model(model: PreTrainedModel, dtype: Optional[torch.dtype] = None
                 bias=module.bias is not None,
                 device="meta",
             )
-            new_module.weight = nn.Parameter(module.dequantize_weight().T.detach().to(device, target_dtype))
+            new_module.weight = nn.Parameter(module.effective_weight().T.detach().to(device, target_dtype))
             new_module.bias = (
                 nn.Parameter(module.bias.detach().to(device, target_dtype))
                 if module.bias is not None else None

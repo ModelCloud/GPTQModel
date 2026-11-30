@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Dict, Iterable, Optional, Sequence, Tuple
 
 import torch
 
+from .._quant_methods import SINQ_EXPORT_QUANT_METHOD
 from ..quantization.awq.utils.packing_utils import reverse_awq_order, unpack_awq
 from ..quantization.config import (
     FORMAT,
@@ -207,6 +208,8 @@ def _reusable_resume_shards(output_path: Path, identity: dict) -> set:
     if not isinstance(payload, dict) or not payload:
         return set()
     if payload.get("version") != identity["version"]:
+        return set()
+    if payload.get("format") != identity.get("format"):
         return set()
     if payload.get("layout") != identity["layout"]:
         LOG.warning(
@@ -625,6 +628,7 @@ def _is_quant_auxiliary_tensor_key(key: str) -> bool:
             ".qzeros",
             ".scales",
             ".g_idx",
+            ".sinq_scale",
             ".weight_packed",
             ".weight_zero_point",
             ".weight_g_idx",
@@ -822,6 +826,16 @@ def detect_format(model_path: Path, config: dict) -> str:
     ):
         # Preserved FP8 predictors do not describe the base model's encoding.
         return "gptq"
+
+    if method in (FORMAT.SINQ.value, SINQ_EXPORT_QUANT_METHOD) or format_name == FORMAT.SINQ.value:
+        if index is not None:
+            keys = index.get("weight_map", {})
+        else:
+            with safe_open(model_path / files[0], framework="pt", device="cpu") as reader:
+                keys = reader.keys()
+        if not any(key.endswith(".qweight") for key in keys):
+            raise ValueError("SINQ dense export requires a GPT-QModel SINQ checkpoint with qweight tensors.")
+        return FORMAT.SINQ.value
 
     if method in _UNDECODABLE_METHODS:
         # A GPT-QModel method owns its packed layout, and its `format` is a
@@ -2058,7 +2072,11 @@ def convert_gptq_file(
     ignored_layers: Iterable[str] = (),
     preserved_prefixes: tuple[str, ...] = (),
     tensor_lookup: Optional["_ShardTensorLookup"] = None,
+    sinq: bool = False,
 ) -> Dict[str, torch.Tensor]:
+    required = ("qweight", "qzeros", "scales", "g_idx")
+    if sinq:
+        required += ("sinq_scale",)
     tensors: Dict[str, torch.Tensor] = {}
     module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
     with safe_open(path, framework="pt", device=device) as reader:
@@ -2074,33 +2092,19 @@ def convert_gptq_file(
             if _tensor_key_matches_ignored_layer(key, ignored_layers):
                 continue
 
-            if key.endswith(".qweight"):
-                prefix = key[:-len(".qweight")]
-                module_buffers[prefix]["qweight"] = tensor
-                LOG.debug("Collected GPTQ qweight tensor '%s'", key)
-            elif key.endswith(".qzeros"):
-                prefix = key[:-len(".qzeros")]
-                module_buffers[prefix]["qzeros"] = tensor
-                LOG.debug("Collected GPTQ qzeros tensor '%s'", key)
-            elif key.endswith(".scales"):
-                prefix = key[:-len(".scales")]
-                module_buffers[prefix]["scales"] = tensor
-                LOG.debug("Collected GPTQ scale tensor '%s'", key)
-            elif key.endswith(".g_idx"):
-                prefix = key[:-len(".g_idx")]
-                module_buffers[prefix]["g_idx"] = tensor
-                LOG.debug("Collected GPTQ g_idx tensor '%s'", key)
-            else:
+            prefix, separator, field = key.rpartition(".")
+            if separator and field in required:
+                module_buffers[prefix][field] = tensor
+                LOG.debug("Collected packed linear %s tensor '%s'", field, key)
+            elif not (sinq and field == "qzeros_format"):
                 tensors[key] = finalize_for_save(tensor, target_dtype)
 
     for prefix, buf in module_buffers.items():
         # The shard that carries the packed payload emits the one dense weight;
         # a shard holding only a companion buffer must not duplicate it.
         owns_module = "qweight" in buf
-        buf = _complete_module_buffers(
-            prefix, buf, ("qweight", "qzeros", "scales", "g_idx"), tensor_lookup
-        )
-        missing = {k for k in ("qweight", "qzeros", "scales", "g_idx") if k not in buf}
+        buf = _complete_module_buffers(prefix, buf, required, tensor_lookup)
+        missing = set(required).difference(buf)
         if missing:
             raise KeyError(f"Incomplete GPTQ buffers for module {prefix}: missing {missing}")
         if not owns_module:
@@ -2119,14 +2123,25 @@ def convert_gptq_file(
         # 5/6/7-bit only exists planar with v2 zero semantics, so the format
         # label is not trusted for those widths (it may be missing entirely).
         planar = format_value == "gptq_p" or bits in PLANAR_BITS
-        if _uses_gptq_v1_qzeros(config) and not planar:
+        if not sinq and _uses_gptq_v1_qzeros(config) and not planar:
             qzeros = _correct_gptq_v1_qzeros(qzeros, bits, planar=planar)
         weight_int = unpack_rows(qweight, bits, planar=planar)
         zeros = unpack_cols(qzeros, bits, planar=planar)
+        if sinq:
+            # Group indices and affine scales describe the logical dimensions.
+            # Unpacking the last word can expose padding on both matrix axes.
+            weight_int = weight_int[:g_idx.numel()]
+            zeros = zeros[:, :scales.shape[1]]
 
         scales_full = scales.to(torch.float32)[g_idx]
         zeros_full = zeros.to(torch.float32)[g_idx]
         weight = (weight_int.to(torch.float32) - zeros_full) * scales_full
+        if sinq:
+            from ..nn_modules.qlinear.sinq import validate_sinq_scale
+
+            column_scale = buf["sinq_scale"]
+            validate_sinq_scale(column_scale, g_idx.numel(), f"{prefix}.sinq_scale")
+            weight.mul_(column_scale.float().unsqueeze(1))
         tensors[prefix + ".weight"] = finalize_for_save(
             weight.to(target_dtype).t().contiguous(),
             target_dtype,
@@ -2427,7 +2442,7 @@ def dequantize_model(
             device=open_device,
             weight_map=index.get("weight_map", {}) if isinstance(index, dict) else None,
         )
-        if fmt in {"fp8", "nvfp8", "nvfp4", "mxfp4", "mxfp8", "mixed-mx", "gptq", "awq"}
+        if fmt in {"fp8", "nvfp8", "nvfp4", "mxfp4", "mxfp8", "mixed-mx", "gptq", "awq", "sinq"}
         else None
     )
 
@@ -2439,6 +2454,10 @@ def dequantize_model(
     if raw_e4m3_scales:
         # Older exports could decode the same source shards as MXFP4.
         resume_identity["source"]["nvfp4_scale_encoding"] = "e4m3"
+    if fmt == "sinq":
+        # Older exports could decode SINQ as GPTQ and publish weights without
+        # the column scale. Their manifests have no SINQ format marker.
+        resume_identity["format"] = fmt
     resume_shards = (
         _reusable_resume_shards(output_path, resume_identity) if resume else set()
     )
@@ -2446,9 +2465,7 @@ def dequantize_model(
     # index names only the new files, but `from_pretrained` prefers a bare
     # `model.safetensors` over an index, so a stale single-file export would
     # win over the new sharded one (#5502).
-    stale_resume_files = (
-        _previous_resume_files(output_path) - set(files) if resume else set()
-    )
+    previous_resume_files = _previous_resume_files(output_path) if resume else set()
     completed_shards: list = []
 
     try:
@@ -2535,7 +2552,7 @@ def dequantize_model(
                     ignored_layers=ignored_layers,
                     tensor_lookup=tensor_lookup,
                 )
-            elif fmt == "gptq":
+            elif fmt in {"gptq", "sinq"}:
                 tensors = convert_gptq_file(
                     path,
                     target_dtype,
@@ -2543,6 +2560,7 @@ def dequantize_model(
                     open_device,
                     ignored_layers=ignored_layers,
                     tensor_lookup=tensor_lookup,
+                    sinq=fmt == "sinq",
                     preserved_prefixes=("model.mtp.",) if (
                         config.get("model_type") == "mimo_v2"
                         and config.get("mimo_mtp_source_quantization_config")
@@ -2593,9 +2611,10 @@ def dequantize_model(
     # Publish the new layout first, then drop the files only the previous one
     # used. Deleting after the index exists means an interrupted rebuild keeps
     # the old files instead of losing them before the new export is complete.
-    for stale_name in sorted(stale_resume_files):
-        stale_path = output_path / stale_name
-        if stale_path.is_file():
+    output_root = output_path.resolve()
+    for stale_name in sorted(previous_resume_files - set(completed_shards)):
+        stale_path = output_root / stale_name
+        if stale_path.resolve().is_relative_to(output_root) and stale_path.is_file():
             stale_path.unlink()
             LOG.info(
                 "Removed stale export shard `%s` left by the previous layout", stale_name
