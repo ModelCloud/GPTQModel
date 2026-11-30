@@ -1195,7 +1195,10 @@ class AWQProcessor(LoopProcessor):
         # Entries are keyed by (batch, id(source), source._version) and validated by
         # a weakref so a recycled id can never alias a different tensor.
         self._capture_host_cache: Dict[Tuple[Any, int, int], Tuple[Any, torch.Tensor]] = {}
-        self._capture_sampled_cache: Dict[Any, torch.Tensor] = {}
+        # The plan-sampled rows of each host copy, validated the same way: a
+        # host copy can be freed mid-batch and its address handed to the next
+        # module's copy, so the pointer key alone is not an identity.
+        self._capture_sampled_cache: Dict[Any, Tuple[Tuple[Any, ...], torch.Tensor]] = {}
         self._token_row_plans: Dict[Tuple[int, Optional[int]], _TokenRowPlan] = {}
         self._reservoir_locks: Dict[str, threading.Lock] = {}
         self._token_row_owners: Dict[str, _AWQTokenRowOwner] = {}
@@ -2013,11 +2016,19 @@ class AWQProcessor(LoopProcessor):
                 sampled_cache = {}
                 self._capture_sampled_cache = sampled_cache
 
-            sampled_key = (share_key, quota) if share_key is not None else None
+            # The host pointer in ``share_key`` is only an identity while that
+            # host copy lives. A routed expert's host copy dies as soon as the
+            # next expert's capture replaces it in the host cache, and the
+            # allocator can give the following expert's copy the same address,
+            # so a bare key hit replayed another expert's rows. Require the
+            # entry to name this live host tensor, as the sibling caches do.
+            sampled_key = None
             sampled = None
-            if sampled_key is not None:
+            if share_key is not None:
                 with self.lock:
-                    sampled = sampled_cache.get(sampled_key)
+                    sampled_key, sampled = self._sibling_capture_get(
+                        sampled_cache, [feature], extra=(share_key, quota)
+                    )
 
             if sampled is None:
                 if quota <= 0 or local_idx is None or len(local_idx) == 0:
@@ -2028,7 +2039,9 @@ class AWQProcessor(LoopProcessor):
                     sampled = feature.reshape(-1, hidden).index_select(0, local_idx).unsqueeze(0)
                 if sampled_key is not None and sampled is not None:
                     with self.lock:
-                        sampled_cache[sampled_key] = sampled
+                        self._sibling_capture_put(
+                            sampled_cache, sampled_key, [feature], sampled
+                        )
 
             if quota > 0 and local_idx is not None and len(local_idx) > 0:
                 row_indices = (
