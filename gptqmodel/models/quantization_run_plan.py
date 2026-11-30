@@ -209,6 +209,10 @@ class QuantizationRunPlan:
             checkpoint_chain_supported,
         )
 
+        if self.method == METHOD.OSTQUANT:
+            # The GPTQ processor can resume its own state, but the preceding
+            # model-wide OST fusion is absent from layer checkpoints.
+            return False
         roles = tuple(
             CheckpointSupport(
                 _CHECKPOINT_ROLE_BY_STEP.get(step, CheckpointSupport.UNSUPPORTED.value)

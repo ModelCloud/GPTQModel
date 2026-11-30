@@ -37,6 +37,8 @@ def ostquant_ready(owner) -> None:
     config = getattr(owner, "quantize_config", None)
     if config is None or getattr(config, "method", None) != METHOD.OSTQUANT:
         return
+    if config.dynamic:
+        raise ValueError("OSTQuant: `dynamic` overrides cannot be used for transform training.")
     if getattr(owner, "turtle_model", None) is not None:
         raise ValueError(
             "OSTQuant requires materialized model weights; this model is still a "

@@ -3528,11 +3528,6 @@ class BaseQModel(nn.Module):
                     "OSTQuant does not support `embed_quant_config`; the stage "
                     "transforms the decoder projections only."
                 )
-            if checkpoint is not None:
-                raise NotImplementedError(
-                    "OSTQuant does not support `checkpoint` resume; the transform "
-                    "stage runs on the full model before the first layer is packed."
-                )
             if self.quantize_config.adapter is not None:
                 raise NotImplementedError(
                     "OSTQuant does not support EoRA adapter generation."

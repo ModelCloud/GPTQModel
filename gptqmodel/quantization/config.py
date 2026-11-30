@@ -9029,7 +9029,10 @@ class OstQuantConfig(GPTQConfig):
             raise ValueError(
                 f"{owner}: OSTQuant requires symmetric weight quantization (`sym=True`)."
             )
-        if self.dynamic:
+        # The first OSTQuant writer emitted a dynamic lm_head rule. A loader
+        # needs that layout to decode its packed head. ostquant_ready rejects
+        # all overrides before a fresh transformation run.
+        if self.dynamic and not (self.lm_head and set(self.dynamic) == {"lm_head"}):
             raise ValueError(
                 f"{owner}: per-module `dynamic` rules are not supported; the "
                 "transformation optimization assumes one weight grid for every "

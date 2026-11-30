@@ -4,8 +4,11 @@
 """Numerical checks for the OSTQuant effective weights, fusion and fake grid."""
 
 
+import weakref
+
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.quantization.config import GPTQConfig, OstQuantConfig
 from gptqmodel.quantization.ost import apply as ost_apply
@@ -112,7 +115,7 @@ def test_effective_weights_reproduce_the_original_forward(factory):
     mask = torch.ones_like(tokens)
     with torch.no_grad():
         expected = model(input_ids=tokens, attention_mask=mask).logits
-        parameters = effective_parameters(state, fake_quant=False, include_head=False)
+        parameters = effective_parameters(state, fake_quant=False, include_head=True)
         actual = torch.func.functional_call(
             model,
             parameters,
@@ -274,6 +277,42 @@ def test_effective_parameter_names_exist_in_the_model():
     assert missing == []
 
 
+def test_effective_output_rotation_keeps_one_matrix_per_kv_head():
+    model = _llama_model()
+    state = _state(model)
+    layer = state.layers[0]
+    with torch.no_grad():
+        layer.s_ov.copy_(torch.linspace(0.5, 1.5, layer.s_ov.numel()))
+    chunks = layer.o_proj.weight.split(layer.head_dim, dim=1)
+    rotated = []
+    for head, chunk in enumerate(chunks):
+        kv = head // layer.num_kv_groups
+        scale = layer.s_ov.view(layer.num_kv_heads, -1)[kv]
+        rotated.append((chunk * scale) @ layer.r_ov[kv])
+    expected = state.r_res.T @ torch.cat(rotated, dim=1)
+
+    # During training a per-output-row expansion of R_ov can exceed the
+    # projection itself by a factor of head_dim, even with checkpointing.
+    saved_sizes = []
+
+    def record(tensor):
+        saved_sizes.append(tensor.numel())
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        actual = layer_effective_weights(
+            layer, state.r_res, fake_quant=False, bits=4, group_size=16, sym=True
+        )["o"]
+    torch.testing.assert_close(actual, expected)
+    upstream = torch.linspace(-1, 1, actual.numel()).reshape_as(actual)
+    params = (layer.r_ov, layer.s_ov, state.r_res)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual, params, upstream),
+        torch.autograd.grad(expected, params, upstream),
+    )
+    assert max(saved_sizes) <= max(p.weight.numel() for p in (layer.o_proj, layer.up_proj, layer.down_proj))
+
+
 def test_fake_quant_matches_the_gptq_grid():
     torch.manual_seed(0)
     weight = torch.randn(8, 32)
@@ -350,6 +389,36 @@ def test_womi_transforms_are_orthogonal():
         identity = torch.eye(value.shape[-1], dtype=value.dtype)
         product = torch.matmul(value.transpose(-1, -2), value)
         assert (product - identity).abs().max().item() < 1e-5
+
+
+def test_womi_does_not_retain_widened_source_projections():
+    generator = torch.Generator().manual_seed(12)
+    rows = [torch.randn(16, 8, generator=generator).bfloat16() for _ in range(12)]
+    device = torch.device("cpu")
+
+    def womi(inputs):
+        return ost_state._womi_matrix(
+            inputs, width=8, generator=generator.manual_seed(13), device=device, dtype=torch.float32,
+        )
+
+    expected = womi([row.float() for row in rows])
+    live = []
+    peak = 0
+
+    class TrackWidenedRows(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            nonlocal peak
+            result = func(*args, **(kwargs or {}))
+            if func == torch.ops.aten._to_copy.default and args[0].dtype == torch.bfloat16:
+                live[:] = [ref for ref in live if ref() is not None]
+                live.append(weakref.ref(result))
+                peak = max(peak, len(live))
+            return result
+
+    with TrackWidenedRows():
+        actual = womi(iter(rows))
+    torch.testing.assert_close(actual, expected)
+    assert peak <= 2
 
 
 def test_r_ov_womi_reads_the_o_proj_input_columns(monkeypatch):

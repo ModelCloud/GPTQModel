@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from gptqmodel._quant_methods import EXPORTED_QUANT_METHOD_NAMES
+from gptqmodel.looper.gptq_checkpoint import validate_checkpoint_support
 from gptqmodel.models.base import (
     OST_SUPPORTED_MODEL_TYPES,
     ost_supported,
@@ -29,6 +30,7 @@ from gptqmodel.quantization.config import (
     QuantizeConfig,
     SmootherConfig,
 )
+from gptqmodel.quantization.ost import ostquant_ready
 from gptqmodel.utils.packing import _normalize_method
 
 
@@ -102,7 +104,26 @@ def test_ostquant_run_plan_uses_the_gptq_processor():
     assert plan.method == METHOD.OSTQUANT
     assert plan.export_method == METHOD.GPTQ
     assert plan.processors == (ProcessorStep.GPTQ,)
-    assert plan.checkpoint_supported is True
+    assert plan.describe()["checkpoint_supported"] is False
+
+
+def test_ostquant_checkpoint_preflight_explains_unsupported_resume():
+    owner = SimpleNamespace(
+        model=SimpleNamespace(config=SimpleNamespace(model_type="llama")),
+        quantize_config=OstQuantConfig(),
+    )
+    with pytest.raises(NotImplementedError, match="OSTQuant.*checkpoint"):
+        validate_checkpoint_support(owner)
+
+
+def test_ostquant_loads_existing_head_override_but_rejects_it_for_training():
+    payload = OstQuantConfig(bits=4, group_size=16, lm_head=True).to_dict()
+    payload["dynamic"] = {"lm_head": {"bits": 8, "group_size": 32, "sym": True, "desc_act": False, "mse": 2.4}}
+    config = QuantizeConfig.from_quant_config(payload)
+    assert config.dynamic_get("lm_head", "bits") == 8
+    assert config.dynamic_get("lm_head", "group_size") == 32
+    with pytest.raises(ValueError, match="dynamic"):
+        ostquant_ready(SimpleNamespace(quantize_config=config))
 
 
 def test_ostquant_5_6_7_bit_selects_the_planar_layout():

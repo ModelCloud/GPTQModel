@@ -96,8 +96,8 @@ W4A16. The remaining transforms are checkpoint-compatible.
 Orthogonal parameters start from Weight Outlier Minimization Initialization
 (WOMI):
 
-1. Stack the rows of `q_proj`, `k_proj`, `v_proj`, `up_proj` and `gate_proj`.
-2. Compute their row covariance and its eigendecomposition.
+1. Compute the mean across the rows of `q_proj`, `k_proj`, `v_proj`, `up_proj` and `gate_proj`.
+2. Accumulate their centered row covariance one projection at a time in FP32, then compute its eigendecomposition.
 3. Multiply the eigenvector matrix by a random orthogonal matrix — a normalized
    Hadamard matrix when the width has an exact factor, otherwise a signed QR of
    a Gaussian matrix. The random factor prevents the transform from aligning
@@ -224,10 +224,11 @@ def quantize_ostquant(source, calibration, output_dir, *, device):
 ```
 
 The stage reuses the calibration batches that the GPTQ processor would have
-built, so the corpus is tokenized once. `ost_steps=0` fuses the WOMI
-initialization without training. Grouped weights are supported, but the group
-scale already absorbs much of the outlier structure the transforms target, so
-the per-channel setting is where the measured gain is largest.
+built, so the corpus is tokenized once. With `lm_head=True`, OSTQuant trains
+and packs the output head with the configured `bits` and `group_size`.
+`ost_steps=0` fuses the WOMI initialization without training. Grouped weights
+are supported, but the group scale already absorbs much of the outlier structure
+the transforms target, so the per-channel setting is where the measured gain is largest.
 
 ## Measured results
 

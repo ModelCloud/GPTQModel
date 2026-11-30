@@ -81,17 +81,19 @@ def _womi_matrix(
     dominant outlier directions while keeping the transform orthogonal.
     """
 
-    rows = [row.detach().to(device=device, dtype=torch.float32) for row in rows]
+    # The residual fit spans every decoder layer. Keep only source references
+    # between the mean and covariance passes, widening one projection at a time.
+    rows = [row.detach() for row in rows]
     total = sum(row.shape[0] for row in rows)
     if total <= 1:
         return _random_orthogonal(width, generator, device, dtype)
     mean = torch.zeros(width, dtype=torch.float32, device=device)
     for row in rows:
-        mean.add_(row.sum(dim=0))
+        mean.add_(row.sum(dim=0, dtype=torch.float32).to(device))
     mean.div_(total)
     covariance = torch.zeros(width, width, dtype=torch.float32, device=device)
     for row in rows:
-        centered = row - mean
+        centered = row.to(device=device, dtype=torch.float32) - mean
         covariance.addmm_(centered.transpose(0, 1), centered)
     covariance.div_(total - 1)
     _, eigenvectors = torch.linalg.eigh(covariance)
@@ -593,7 +595,9 @@ def _layer_weight_tensors(
     o_weight = o_weight.reshape(
         layer.hidden_size, layer.num_kv_heads, layer.num_kv_groups, layer.head_dim
     )
-    o_weight = torch.matmul(o_weight.unsqueeze(-2), r_ov[:, None, :, :]).squeeze(-2)
+    # Contract the head dimension in a batch over KV heads. Broadcasting a
+    # separate matmul over output rows copies the rotations once per row.
+    o_weight = torch.einsum("hkgi,kij->hkgj", o_weight, r_ov)
     o_weight = o_weight.reshape(layer.hidden_size, -1)
     o_weight = r.transpose(0, 1) @ o_weight
 
@@ -818,7 +822,7 @@ def effective_parameters(
     )
     head = state.model.get_submodule(state.head_name).weight
     head_weight = ((head.to(dtype) * state.w_final.to(dtype)) @ r).to(storage_dtype)
-    if include_head:
+    if fake_quant and include_head:
         head_weight = fake_quantize_weight(
             head_weight, bits=state.bits, group_size=state.group_size, sym=state.sym
         )

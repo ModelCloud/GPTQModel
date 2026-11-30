@@ -1394,10 +1394,11 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         module from the global `bits`/`group_size` and ignore `dynamic`. An
         implicit 8-bit/g32 head therefore produces a checkpoint those loaders
         cannot read (#6195), so AWQ leaves the head at the base contract.
-        GPTQ loaders honor `dynamic`, so they keep the 8-bit default.
+        OSTQuant trains the head against the global grid and must pack it
+        with the same settings. Ordinary GPTQ keeps its 8-bit default.
         """
 
-        if self.gptq_model.quantize_config.method == METHOD.AWQ:
+        if self.gptq_model.quantize_config.method in (METHOD.AWQ, METHOD.OSTQUANT):
             return None
 
         return {"bits": 8, "group_size": 32, "sym": True, "desc_act": False, "mse": 2.4}

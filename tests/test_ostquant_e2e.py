@@ -57,15 +57,16 @@ def _build_tiny_fixture(model_dir: Path, model_type: str):
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    ("model_type", "grad_context"),
+    ("model_type", "grad_context", "quantize_head"),
     [
-        pytest.param("llama", nullcontext, id="grad"),
-        pytest.param("llama", torch.no_grad, id="no_grad"),
-        pytest.param("llama", torch.inference_mode, id="inference_mode"),
-        pytest.param("qwen2", nullcontext, id="tied_qwen2"),
+        pytest.param("llama", nullcontext, False, id="grad"),
+        pytest.param("llama", torch.no_grad, False, id="no_grad"),
+        pytest.param("llama", torch.inference_mode, False, id="inference_mode"),
+        pytest.param("qwen2", nullcontext, False, id="tied_qwen2"),
+        pytest.param("qwen2", nullcontext, True, id="quantized_head"),
     ],
 )
-def test_ostquant_quantize_save_and_metadata(tmp_path: Path, monkeypatch, model_type, grad_context):
+def test_ostquant_quantize_save_and_metadata(tmp_path: Path, monkeypatch, model_type, grad_context, quantize_head):
     model_dir = tmp_path / "native"
     quantized_dir = tmp_path / "quantized"
     model_dir.mkdir()
@@ -82,6 +83,7 @@ def test_ostquant_quantize_save_and_metadata(tmp_path: Path, monkeypatch, model_
         bits=4,
         group_size=16,
         desc_act=False,
+        lm_head=quantize_head,
         device="cpu",
         ost_steps=1,
         ost_kl_top=8,
@@ -124,6 +126,10 @@ def test_ostquant_quantize_save_and_metadata(tmp_path: Path, monkeypatch, model_
     assert stats["steps"] == 1
     assert stats["neutrality_relative_error"] < quantize_config.ost_neutrality_tol
 
+    if quantize_head:
+        assert model.model.lm_head.bits == quantize_config.bits
+        assert model.model.lm_head.group_size == quantize_config.group_size
+
     model.save(quantized_dir)
     with open(quantized_dir / "config.json") as handle:
         saved = json.load(handle)
@@ -145,6 +151,11 @@ def test_ostquant_quantize_save_and_metadata(tmp_path: Path, monkeypatch, model_
     reloaded = GPTQModel.load(str(quantized_dir), device="cpu", backend=BACKEND.TORCH)
     if model_type == "qwen2":
         assert reloaded.model.config.tie_word_embeddings is False
+    if quantize_head:
+        assert reloaded.model.lm_head.bits == quantize_config.bits
+        assert reloaded.model.lm_head.group_size == quantize_config.group_size
+        assert torch.equal(reloaded.model.lm_head.qweight, model.model.lm_head.qweight)
+    elif model_type == "qwen2":
         reloaded_head = reloaded.model.get_output_embeddings().weight
         assert reloaded_head is not reloaded.model.get_input_embeddings().weight
         torch.testing.assert_close(reloaded_head, model.model.get_output_embeddings().weight, rtol=0, atol=0)
