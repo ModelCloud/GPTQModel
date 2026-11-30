@@ -145,6 +145,7 @@ from ..utils.model import (
     warn_fused_unit_dynamic_conflicts,
 )
 from ..utils.model_dequant import infer_block_shape
+from ..utils.offload import offload_to_disk
 from ..utils.p2p import safe_module_to
 from ..utils.quant_metadata import UnsupportedMetadata, describe_unsupported_metadata, find_unsupported_metadata
 from ..utils.resource_budget import (
@@ -1788,6 +1789,14 @@ class BaseQModel(nn.Module):
     # `warn_missing_checkpoint_auxiliary_files` is False (optional assets).
     checkpoint_auxiliary_files: Tuple[str, ...] = ()
     warn_missing_checkpoint_auxiliary_files: bool = True
+
+    # Non-decoder modules the calibration forward runs on the quantize device
+    # (embeddings, final norms, rotary, vision/audio towers, projectors), as
+    # dotted paths under `self.model` in materialize/release order. The base
+    # `pre_quantize_generate_hook_start` materializes them and
+    # `pre_quantize_generate_hook_end` releases them; override
+    # `calibration_device_module_paths()` only when a path depends on layout.
+    calibration_device_modules: Tuple[str, ...] = ()
 
     # Module paths that own meta params/buffers directly, not under child modules.
     modules_with_direct_meta_tensors: List[str] = []
@@ -5309,11 +5318,32 @@ class BaseQModel(nn.Module):
                 released = bool(release()) or released
         return released
 
+    def calibration_device_module_paths(self) -> Tuple[str, ...]:
+        return self.calibration_device_modules
+
     def pre_quantize_generate_hook_start(self):
-        pass
+        for path in self.calibration_device_module_paths():
+            parent, name = _get_parent_and_leaf_by_path(self.model, path)
+            module = self.shell_module_materialize(
+                getattr(parent, name),
+                self.quantize_config.device,
+                module_path=path,
+            )
+            setattr(parent, name, module)
 
     def pre_quantize_generate_hook_end(self):
-        pass
+        for path in self.calibration_device_module_paths():
+            parent, name = _get_parent_and_leaf_by_path(self.model, path)
+            module = getattr(parent, name)
+            if self.quantize_config.offload_to_disk:
+                # The offload directory is named relative to the immediate parent.
+                offload_to_disk(
+                    model=parent,
+                    module=module,
+                    disk_path=self.quantize_config.offload_to_disk_path,
+                )
+            else:
+                setattr(parent, name, move_to(module, device=CPU))
 
     def prepare_input_capture_layer(
         self,

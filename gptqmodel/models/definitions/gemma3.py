@@ -10,9 +10,7 @@ from transformers import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
 from ...utils.model import MODALITY, move_to, nested_move_to
-from ...utils.offload import offload_to_disk
 from ...utils.structure import LazyTurtle
-from .._const import CPU
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
@@ -81,6 +79,14 @@ class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
     # and vLLM releases that predate the consolidated Transformers 5 format.
     checkpoint_auxiliary_files = ("preprocessor_config.json", "processor_config.json", "tokenizer_config.json")
     warn_missing_checkpoint_auxiliary_files = False
+
+    calibration_device_modules = (
+        "model.language_model.embed_tokens",
+        "model.language_model.rotary_emb",
+        "model.language_model.norm",
+        "model.vision_tower",
+        "model.multi_modal_projector",
+    )
 
     @classmethod
     def checkpoint_key_for_save(cls, name: str) -> str:
@@ -236,50 +242,12 @@ class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
         return additional_inputs
 
     def pre_quantize_generate_hook_start(self):
-        language_model = self.model.model.language_model
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(language_model.norm, self.quantize_config.device)
-        self.shell_module_materialize(self.model.model.vision_tower, self.quantize_config.device)
-        self.shell_module_materialize(self.model.model.multi_modal_projector, self.quantize_config.device)
+        super().pre_quantize_generate_hook_start()
         self._start_replay_mask_capture()
 
     def pre_quantize_generate_hook_end(self):
         self._stop_replay_mask_capture()
-        language_model = self.model.model.language_model
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=language_model,
-                module=language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.rotary_emb,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.norm,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=self.model.model,
-                module=self.model.model.vision_tower,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=self.model.model,
-                module=self.model.model.multi_modal_projector,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.rotary_emb = move_to(language_model.rotary_emb, device=CPU)
-        language_model.norm = move_to(language_model.norm, device=CPU)
-        self.model.model.vision_tower = move_to(self.model.model.vision_tower, device=CPU)
-        self.model.model.multi_modal_projector = move_to(self.model.model.multi_modal_projector, device=CPU)
+        super().pre_quantize_generate_hook_end()
 
     def preprocess_dataset(self, sample: Dict) -> Dict:
         return sample

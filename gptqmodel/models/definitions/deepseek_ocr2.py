@@ -9,9 +9,7 @@ import torch
 from transformers import ProcessorMixin
 
 from ...utils.calibration import batched
-from ...utils.model import MODALITY, get_module, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY, get_module
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
@@ -62,6 +60,14 @@ class DeepSeekOCR2QModel(BaseQModel):
         },
     ]
 
+    calibration_device_modules = (
+        "model.language_model.embed_tokens",
+        "model.language_model.norm",
+        "model.language_model.rotary_emb",
+        "model.vision_tower",
+        "model.multi_modal_projector",
+    )
+
     @classmethod
     def get_base_modules(cls, model):
         base_modules = []
@@ -75,52 +81,6 @@ class DeepSeekOCR2QModel(BaseQModel):
             if get_module(model, module_name) is not None:
                 base_modules.append(module_name)
         return base_modules
-
-    def pre_quantize_generate_hook_start(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.norm, self.quantize_config.device)
-        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(core_model.vision_tower, self.quantize_config.device)
-        self.shell_module_materialize(core_model.multi_modal_projector, self.quantize_config.device)
-
-    def pre_quantize_generate_hook_end(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=language_model,
-                module=language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.norm,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.rotary_emb,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=core_model,
-                module=core_model.vision_tower,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=core_model,
-                module=core_model.multi_modal_projector,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.norm = move_to(language_model.norm, device=CPU)
-        language_model.rotary_emb = move_to(language_model.rotary_emb, device=CPU)
-        core_model.vision_tower = move_to(core_model.vision_tower, device=CPU)
-        core_model.multi_modal_projector = move_to(core_model.multi_modal_projector, device=CPU)
 
     def preprocess_dataset(self, sample: Dict) -> Dict:
         return sample

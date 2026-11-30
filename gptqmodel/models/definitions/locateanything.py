@@ -10,9 +10,7 @@ from typing import Any, Dict
 import torch
 
 from ...utils.calibration import batched_conversations
-from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ._vlm_calibration import prepare_vlm_calibration_dataset
@@ -58,6 +56,12 @@ class LocateAnythingQModel(BaseQModel):
         },
     ]
 
+    calibration_device_modules = (
+        "language_model.model.embed_tokens",
+        "vision_model",
+        "mlp1",
+    )
+
     @classmethod
     def get_base_modules(cls, model):
         base_modules = super().get_base_modules(model)
@@ -82,30 +86,10 @@ class LocateAnythingQModel(BaseQModel):
         return tree
 
     def pre_quantize_generate_hook_start(self):
-        text_model = self.model.language_model.model
-        text_model.embed_tokens = self.pre_quantize(text_model.embed_tokens)
-        self.model.vision_model = self.pre_quantize(self.model.vision_model)
-        self.model.mlp1 = self.pre_quantize(self.model.mlp1)
-
-    def pre_quantize_generate_hook_end(self):
-        text_model = self.model.language_model.model
-        modules = (
-            (text_model, text_model.embed_tokens),
-            (self.model, self.model.vision_model),
-            (self.model, self.model.mlp1),
-        )
-        if self.quantize_config.offload_to_disk:
-            for parent, module in modules:
-                offload_to_disk(
-                    model=parent,
-                    module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            return
-
-        text_model.embed_tokens = move_to(text_model.embed_tokens, device=CPU)
-        self.model.vision_model = move_to(self.model.vision_model, device=CPU)
-        self.model.mlp1 = move_to(self.model.mlp1, device=CPU)
+        # `pre_quantize` restores disk-offloaded modules and stages host-only
+        # encoders; the base end hook releases the same declared modules.
+        for path in self.calibration_device_modules:
+            self.model.set_submodule(path, self.pre_quantize(self.model.get_submodule(path)))
 
     def _prepare_calibration_batches(self, conversations):
         processor = self.load_processor()

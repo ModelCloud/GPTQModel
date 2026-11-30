@@ -11,9 +11,7 @@ from transformers import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
 from ...utils.image import extract_vision_info, fetch_image
-from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ._vlm_calibration import prepare_vlm_calibration_dataset
 from .nemotron_h import NEMOTRON_H_LAYER_MODULES, NemotronHQModel
@@ -81,50 +79,15 @@ class NemotronOmniQModel(NemotronHQModel):
             for name in ("pixel_values", "pixel_values_videos", "input_features", "input_features_mask")
         )
 
-    def _materialize_top_level_module(self, attr_name: str):
-        module = getattr(self.model, attr_name, None)
-        if module is None:
-            return
-        if "_turtle_lock" not in self.__dict__ and "shell_module_materialize" not in self.__dict__:
-            setattr(self.model, attr_name, move_to(module, device=self.quantize_config.device))
-            return
-        setattr(
-            self.model,
-            attr_name,
-            self.shell_module_materialize(module, self.quantize_config.device),
+    def calibration_device_module_paths(self):
+        return (
+            *(
+                name
+                for name in ("vision_model", "multi_modal_projector", "audio_tower", "embed_audio")
+                if getattr(self.model, name, None) is not None
+            ),
+            "language_model.model.norm_f",
         )
-
-    def pre_quantize_generate_hook_start(self):
-        for attr_name in ("vision_model", "multi_modal_projector", "audio_tower", "embed_audio"):
-            if hasattr(self.model, attr_name):
-                self._materialize_top_level_module(attr_name)
-
-        self.shell_module_materialize(self.model.language_model.model.norm_f, self.quantize_config.device)
-
-    def pre_quantize_generate_hook_end(self):
-        if self.quantize_config.offload_to_disk:
-            for attr_name in ("vision_model", "multi_modal_projector", "audio_tower", "embed_audio"):
-                module = getattr(self.model, attr_name, None)
-                if module is not None:
-                    offload_to_disk(
-                        model=self.model,
-                        module=module,
-                        disk_path=self.quantize_config.offload_to_disk_path,
-                    )
-
-            offload_to_disk(
-                model=self.model.language_model.model,
-                module=self.model.language_model.model.norm_f,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        for attr_name in ("vision_model", "multi_modal_projector", "audio_tower", "embed_audio"):
-            module = getattr(self.model, attr_name, None)
-            if module is not None:
-                setattr(self.model, attr_name, move_to(module, device=CPU))
-
-        self.model.language_model.model.norm_f = move_to(self.model.language_model.model.norm_f, device=CPU)
 
     def forward(self, *args, **kwargs):
         return self.model(*args, **kwargs)

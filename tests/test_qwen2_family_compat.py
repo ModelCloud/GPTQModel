@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+import threading
 import types
 import warnings
 
@@ -62,10 +63,19 @@ def test_qwen2_vl_resolves_hf_conversion_map_reversed_for_language_model_shell(m
     ]
 
 
+def _module(**children):
+    """An nn.Module tree: the declared side-module paths resolve through registered children."""
+    module = nn.Module()
+    for name, child in children.items():
+        setattr(module, name, child)
+    return module
+
+
 def test_qwen2_vl_pre_quantize_hooks_use_inner_model_layout():
     instance = object.__new__(base_qwen2_vl.BaseQwen2VLGPTQ)
-    instance.model = types.SimpleNamespace(
-        language_model=types.SimpleNamespace(
+    nn.Module.__init__(instance)
+    instance.model = _module(
+        language_model=_module(
             embed_tokens=nn.Embedding(4, 4),
             rotary_emb=nn.Identity(),
         ),
@@ -76,6 +86,8 @@ def test_qwen2_vl_pre_quantize_hooks_use_inner_model_layout():
         offload_to_disk=False,
         offload_to_disk_path="/tmp/unused",
     )
+    instance._turtle_lock = threading.RLock()
+    instance.turtle_model = None
 
     instance.pre_quantize_generate_hook_start()
     instance.pre_quantize_generate_hook_end()
@@ -108,8 +120,9 @@ def test_qwen2_vl_layout_resolution_supports_nested_wrapper():
 
 def test_qwen2_vl_pre_quantize_hooks_materialize_meta_modules():
     instance = object.__new__(base_qwen2_vl.BaseQwen2VLGPTQ)
-    instance.model = types.SimpleNamespace(
-        language_model=types.SimpleNamespace(
+    nn.Module.__init__(instance)
+    instance.model = _module(
+        language_model=_module(
             embed_tokens=nn.Embedding(4, 4, device="meta"),
             rotary_emb=nn.Linear(4, 4, device="meta"),
         ),
@@ -123,7 +136,7 @@ def test_qwen2_vl_pre_quantize_hooks_materialize_meta_modules():
 
     materialized = {}
 
-    def fake_materialize(module, device):
+    def fake_materialize(module, device, module_path=None):
         replacement = nn.Linear(4, 4) if isinstance(module, nn.Linear) else nn.Embedding(4, 4)
         materialized[id(module)] = (replacement, device)
         return replacement

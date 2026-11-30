@@ -8,9 +8,6 @@ from typing import Dict
 from transformers import ProcessorMixin
 
 from ...utils.audio import process_audio_info
-from ...utils.model import move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
 from ..base import BaseQModel
 from ..fusable import FusableConfig
 from ..local import LocalModelLoader
@@ -47,36 +44,12 @@ class Qwen2AudioGPTQ(BaseQModel):
 
     require_load_processor = True
 
-    def pre_quantize_generate_hook_start(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        self.shell_module_materialize(core_model.audio_tower, self.quantize_config.device)
-        self.shell_module_materialize(core_model.multi_modal_projector, self.quantize_config.device)
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
-
-    def pre_quantize_generate_hook_end(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        if self.quantize_config.offload_to_disk:
-            for module in (core_model.audio_tower, core_model.multi_modal_projector):
-                offload_to_disk(
-                    model=core_model,
-                    module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            for module in (language_model.embed_tokens, language_model.rotary_emb):
-                offload_to_disk(
-                    model=language_model,
-                    module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            return
-
-        core_model.audio_tower = move_to(core_model.audio_tower, device=CPU)
-        core_model.multi_modal_projector = move_to(core_model.multi_modal_projector, device=CPU)
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.rotary_emb = move_to(language_model.rotary_emb, device=CPU)
+    calibration_device_modules = (
+        "model.audio_tower",
+        "model.multi_modal_projector",
+        "model.language_model.embed_tokens",
+        "model.language_model.rotary_emb",
+    )
 
     def preprocess_dataset(self, sample: Dict) -> Dict:
         return sample

@@ -8,9 +8,7 @@ from typing import Dict
 
 from transformers import BatchFeature, ProcessorMixin
 
-from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY
 from ..base import BaseQModel, generate_node_for_awq_scaling
 from ..local import LocalModelLoader
 from ._vlm_calibration import prepare_vlm_calibration_dataset
@@ -72,6 +70,14 @@ class LFM3VLQModel(LFM3QModel):
     require_trust_remote_code = False
     layer_modules_strict = False
 
+    calibration_device_modules = (
+        "model.language_model.embed_tokens",
+        "model.language_model.rotary_emb",
+        "model.language_model.embedding_norm",
+        "model.vision_tower",
+        "model.multi_modal_projector",
+    )
+
     def _language_model(self):
         return self.model.model.language_model
 
@@ -79,57 +85,12 @@ class LFM3VLQModel(LFM3QModel):
         return self.model.model.language_model.config
 
     def pre_quantize_generate_hook_start(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        self.shell_module_materialize(
-            language_model.embed_tokens,
-            self.quantize_config.device,
-            module_path="model.language_model.embed_tokens",
-        )
-        self.shell_module_materialize(
-            language_model.rotary_emb,
-            self.quantize_config.device,
-            module_path="model.language_model.rotary_emb",
-        )
-        self.shell_module_materialize(
-            language_model.embedding_norm,
-            self.quantize_config.device,
-            module_path="model.language_model.embedding_norm",
-        )
-        self.shell_module_materialize(
-            core_model.vision_tower,
-            self.quantize_config.device,
-            module_path="model.vision_tower",
-        )
-        self.shell_module_materialize(
-            core_model.multi_modal_projector,
-            self.quantize_config.device,
-            module_path="model.multi_modal_projector",
-        )
+        BaseQModel.pre_quantize_generate_hook_start(self)
         self._start_outer_input_capture()
 
     def pre_quantize_generate_hook_end(self):
         self._stop_outer_input_capture()
-        core_model = self.model.model
-        language_model = core_model.language_model
-        modules = (
-            (language_model, "embed_tokens"),
-            (language_model, "rotary_emb"),
-            (language_model, "embedding_norm"),
-            (core_model, "vision_tower"),
-            (core_model, "multi_modal_projector"),
-        )
-        if self.quantize_config.offload_to_disk:
-            for parent, name in modules:
-                offload_to_disk(
-                    model=parent,
-                    module=getattr(parent, name),
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            return
-
-        for parent, name in modules:
-            setattr(parent, name, move_to(getattr(parent, name), device=CPU))
+        BaseQModel.pre_quantize_generate_hook_end(self)
 
     def load_processor(self) -> ProcessorMixin:
         return self.loader.load_processor(

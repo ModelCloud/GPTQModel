@@ -2016,6 +2016,13 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         """
 
         model_cls = type(self.gptq_model)
+        # Declared side modules drive the base capture hooks, so a model that
+        # declares them stages modules like an override does.
+        base_paths = BaseQModel.calibration_device_module_paths
+        if getattr(model_cls, "calibration_device_modules", ()) or (
+            getattr(model_cls, "calibration_device_module_paths", base_paths) is not base_paths
+        ):
+            return False
         for name in _CAPTURE_REUSE_GUARDED_HOOKS:
             base = getattr(BaseQModel, name, None)
             override = getattr(model_cls, name, None)

@@ -10,7 +10,7 @@ from torch import nn
 from transformers import AutoConfig, SmolVLMConfig, SmolVLMForConditionalGeneration
 
 from gptqmodel.models import auto
-from gptqmodel.models.definitions import smolvlm as smolvlm_definition
+from gptqmodel.models import base as base_module
 from gptqmodel.models.definitions.smolvlm import SmolVLMQModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
@@ -150,7 +150,7 @@ def test_smolvlm_pre_quantize_hook_materializes_base_modules():
     qmodel.quantize_config = SimpleNamespace(device=torch.device("cpu"))
     materialized = []
 
-    def shell_module_materialize(module, device):
+    def shell_module_materialize(module, device, module_path=None):
         materialized.append((module, device))
         return module
 
@@ -179,7 +179,7 @@ def test_smolvlm_pre_quantize_hook_end_offloads_base_modules(monkeypatch):
     def offload_to_disk(model, module, disk_path):
         offloaded.append((model, module, disk_path))
 
-    monkeypatch.setattr(smolvlm_definition, "offload_to_disk", offload_to_disk)
+    monkeypatch.setattr(base_module, "offload_to_disk", offload_to_disk)
 
     qmodel.pre_quantize_generate_hook_end()
 

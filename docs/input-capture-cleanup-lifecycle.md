@@ -101,6 +101,51 @@ failed and silently swallow a real release error.
 | `offload_to_disk=False` capture | `TypeError: attribute name must be string` at hook end | unchanged (modules moved to CPU by name) |
 | Partially materialized module (start hook raised mid-move) | not reachable: the start error escaped before hook end ran | materialized leaves moved to CPU, `meta` leaves left as-is, start error propagates (both `offload_to_disk` configurations) |
 
+## Declared side modules
+
+Most definitions do not override the two hooks. They declare which non-decoder
+modules the capture forward needs, as dotted paths under `self.model` in
+release order, and the base hooks stage and release them:
+
+```python
+class SmolVLMQModel(BaseQModel):
+    calibration_device_modules = (
+        "model.text_model.embed_tokens",
+        "model.text_model.norm",
+        "model.text_model.rotary_emb",
+        "model.vision_model",
+        "model.connector",
+    )
+```
+
+A definition whose paths depend on the loaded layout (a `model.` prefix, an
+optional tower, a renamed norm) overrides `calibration_device_module_paths()`
+instead. Extra per-model work (deepstack capture, direct parameters) wraps
+`super()` in a short hook override.
+
+```mermaid
+flowchart TD
+    A["cache_inputs()"] --> B["pre_quantize_generate_hook_start()"]
+    B --> C["calibration_device_module_paths()"]
+    C --> D["shell_module_materialize(model.get_submodule(path),<br/>quantize_config.device, module_path=path)"]
+    D --> E["capture forward"]
+    E --> F["pre_quantize_generate_hook_end()"]
+    F --> G{"offload_to_disk?"}
+    G -- yes --> H["offload_to_disk(model=parent, module)<br/>directory named relative to the parent"]
+    G -- no --> I["setattr(parent, name, move_to(module, CPU))"]
+```
+
+A declared path or an overridden `calibration_device_module_paths()` makes the
+model non-generic for GPTAQ/FOEM first-capture reuse, exactly like a hook
+override (`ModuleLooper._model_initial_capture_is_generic`).
+
+Definitions that stage modules differently keep their own hooks: ones that
+stage through `pre_quantize()`, release relative to a non-parent root, never
+release, or use ERNIE's total release below. The base release keeps the
+semantics the converted definitions had: it does not yet implement the total
+release described below: a partially materialized module makes `move_to()`
+raise (stopping the remaining releases) or is skipped by `offload_to_disk()`.
+
 ## Model-side contract
 
 A definition that overrides `pre_quantize_generate_hook_start()` must register

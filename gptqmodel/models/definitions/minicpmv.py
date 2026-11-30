@@ -11,9 +11,7 @@ from transformers import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
 from ...utils.image import fetch_image
-from ...utils.model import MODALITY, move_to, nested_move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY, nested_move_to
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ._vlm_calibration import (
@@ -65,40 +63,12 @@ class MiniCPMVQModel(BaseQModel):
     require_load_processor = True
     require_trust_remote_code = False
 
-    def pre_quantize_generate_hook_start(self):
-        self.shell_module_materialize(self.model.llm.model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(self.model.llm.model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(self.model.vpm, self.quantize_config.device)
-        self.shell_module_materialize(self.model.resampler, self.quantize_config.device)
-
-    def pre_quantize_generate_hook_end(self):
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=self.model.llm.model,
-                module=self.model.llm.model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=self.model.llm.model,
-                module=self.model.llm.model.rotary_emb,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=self.model,
-                module=self.model.vpm,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=self.model,
-                module=self.model.resampler,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        self.model.llm.model.embed_tokens = move_to(self.model.llm.model.embed_tokens, device=CPU)
-        self.model.llm.model.rotary_emb = move_to(self.model.llm.model.rotary_emb, device=CPU)
-        self.model.vpm = move_to(self.model.vpm, device=CPU)
-        self.model.resampler = move_to(self.model.resampler, device=CPU)
+    calibration_device_modules = (
+        "llm.model.embed_tokens",
+        "llm.model.rotary_emb",
+        "vpm",
+        "resampler",
+    )
 
     def preprocess_dataset(self, sample: Dict) -> Dict:
         return sample

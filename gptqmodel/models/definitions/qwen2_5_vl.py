@@ -31,8 +31,7 @@ class Qwen2_5_VLTextQModel(Qwen2_5_VLQModel):
 
     # No vision tower to stage, and text calibration rows carry no pixels, so
     # the inherited `run_input_capture` always takes its plain-text path.
-    pre_quantize_generate_hook_start = BaseQModel.pre_quantize_generate_hook_start
-    pre_quantize_generate_hook_end = BaseQModel.pre_quantize_generate_hook_end
+    calibration_device_module_paths = BaseQModel.calibration_device_module_paths
     prepare_dataset = BaseQModel.prepare_dataset
 
     @classmethod
