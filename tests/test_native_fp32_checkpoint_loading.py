@@ -6,7 +6,6 @@ import json
 
 import pytest
 import torch
-from accelerate.utils.offload import load_offloaded_weight
 from safetensors.torch import load_file, save_file
 from torch import nn
 
@@ -14,6 +13,7 @@ from gptqmodel import CalibrationConfig
 from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.weight_loader import load_offloaded_weight
 
 
 class PolicyModel(nn.Module):

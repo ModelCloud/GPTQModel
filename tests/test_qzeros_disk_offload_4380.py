@@ -3,7 +3,7 @@
 """Issue #4380: a disk-offloaded GPTQ layer must decode as v2 in-session.
 
 ``module.state_dict()`` writes checkpoint-layout (v1) ``qzeros`` plus a
-``qzeros_format=1`` marker, and ``accelerate.disk_offload`` copies those
+``qzeros_format=1`` marker, and ``disk_offload`` copies those
 tensors straight back into the live module.  It never runs
 ``_load_from_state_dict``, so the v1 -> v2 conversion was skipped and every
 zero point decoded one too low (NLL 14.06 vs 1.65 on the report's model).

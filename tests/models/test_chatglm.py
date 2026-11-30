@@ -7,12 +7,12 @@ import json
 from pathlib import Path
 
 import torch
-from accelerate import init_empty_weights
 from model_test import ModelTest
 
 from gptqmodel import GPTQModel
 from gptqmodel.models.definitions.chatglm import ChatGLMQModel
 from gptqmodel.models.ports.chatglm.configuration_chatglm import ChatGLMConfig
+from gptqmodel.weight_loader import init_empty_weights
 
 
 # Corrective tokenizer compatibility belongs to ModelCloud/Tokenicer.

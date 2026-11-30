@@ -8,7 +8,7 @@ expected-key set, which is needed only when the checkpoint uses the pre-#2983
 floor width (``out_features // 32 * bits``). For a 32-aligned projection the
 legacy and current widths are identical, but the buffer was still hidden and
 stayed on the meta device until ``hf_gptqmodel_post_init``. Optimum runs that
-after ``accelerate.dispatch_model``, so a mixed GPU/CPU map failed with
+after the dispatcher, so a mixed GPU/CPU map failed with
 ``ValueError: qzeros is on the meta device`` (#6396).
 """
 
@@ -170,7 +170,7 @@ def _meta_qzeros(model):
 def _spy_on_post_init(monkeypatch):
     """Record the meta ``qzeros`` set the bridge sees before materializing.
 
-    This is the model state ``accelerate.dispatch_model`` would have received.
+    This is the model state the dispatcher would have received.
     """
 
     from gptqmodel.utils import model as model_utils

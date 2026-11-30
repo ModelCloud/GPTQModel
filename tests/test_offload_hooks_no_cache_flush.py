@@ -1,45 +1,55 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""GPT-QModel's offload hooks never flush the device cache, without patching Accelerate.
+"""GPT-QModel's offload hooks never flush the device cache.
 
-Accelerate's ``AlignDevicesHook`` moves tensors with ``clear_cache=True``, which
-empties the accelerator cache on every offloaded forward; that is unsafe and
-slow while GPT-QModel drives offloaded modules from several threads. GPT-QModel
-used to replace ``accelerate.utils.modeling.clear_device_cache`` for the whole
-process. Its hooks are now ``GPTQModelAlignDevicesHook`` and Accelerate stays as
-shipped.
+Accelerate's ``AlignDevicesHook`` moved tensors with ``clear_cache=True``,
+which emptied the accelerator cache on every offloaded forward; that is unsafe
+and slow while GPT-QModel drives offloaded modules from several threads.
+GPT-QModel no longer uses Accelerate: its own ``gptqmodel.weight_loader`` hooks
+move tensors without ever calling ``clear_device_cache``.
 """
 
-import accelerate.utils.modeling as accelerate_modeling
 import torch
-from accelerate.hooks import (
-    AlignDevicesHook,
-    SequentialHook,
-    add_hook_to_module,
-    attach_align_device_hook,
-    remove_hook_from_module,
-    remove_hook_from_submodules,
-)
-from accelerate.utils.memory import clear_device_cache
 from torch import nn
 
-from gptqmodel.utils import offload_hooks
-from gptqmodel.utils.offload_hooks import (
-    GPTQModelAlignDevicesHook,
-    adopt_align_device_hooks,
+import gptqmodel.weight_loader as weight_loader
+import gptqmodel.weight_loader.device as wl_device
+import gptqmodel.weight_loader.hooks as wl_hooks
+from gptqmodel.weight_loader import (
+    AlignDevicesHook,
+    SequentialHook,
+    attach_align_device_hook,
+    cpu_offload_with_hook,
     disk_offload,
+    remove_hook_from_submodules,
 )
+
+
+def _forbid_cache_flush(monkeypatch):
+    calls = []
+
+    def recorder(*args, **kwargs):
+        calls.append((args, kwargs))
+
+    # Every name the package could reach the flush through.
+    monkeypatch.setattr(wl_device, "clear_device_cache", recorder)
+    monkeypatch.setattr(weight_loader, "clear_device_cache", recorder)
+    for backend_name in ("cuda", "xpu", "mps", "npu"):
+        backend = getattr(torch, backend_name, None)
+        if backend is not None and hasattr(backend, "empty_cache"):
+            monkeypatch.setattr(backend, "empty_cache", recorder)
+    return calls
 
 
 def _record_moves(monkeypatch):
     calls = []
-    original = offload_hooks.set_module_tensor_to_device
+    original = wl_hooks.set_module_tensor_to_device
 
     def recorder(module, name, device, *args, **kwargs):
-        calls.append(kwargs.get("clear_cache", True))
+        calls.append(name)
         return original(module, name, device, *args, **kwargs)
 
-    monkeypatch.setattr(offload_hooks, "set_module_tensor_to_device", recorder)
+    monkeypatch.setattr(wl_hooks, "set_module_tensor_to_device", recorder)
     return calls
 
 
@@ -48,35 +58,34 @@ def _tiny():
     return nn.Sequential(nn.Linear(4, 6), nn.ReLU(), nn.Linear(6, 3)).eval()
 
 
-def test_importing_gptqmodel_leaves_accelerate_clear_device_cache_alone():
-    import gptqmodel  # noqa: F401
-    import gptqmodel.utils.offload  # noqa: F401
+def test_set_module_tensor_to_device_has_no_cache_flush_switch():
+    import inspect
 
-    assert accelerate_modeling.clear_device_cache is clear_device_cache
-    assert not hasattr(gptqmodel.utils.offload, "ACCELERATE_CLEAR_DEVICE_CACHE")
+    assert "clear_cache" not in inspect.signature(weight_loader.set_module_tensor_to_device).parameters
 
 
-def test_gptqmodel_hook_moves_every_tensor_without_clearing_the_cache(monkeypatch):
-    calls = _record_moves(monkeypatch)
+def test_offload_hook_moves_every_tensor_without_clearing_the_cache(monkeypatch):
+    flushes = _forbid_cache_flush(monkeypatch)
+    moves = _record_moves(monkeypatch)
     model = _tiny()
     x = torch.randn(2, 4)
     reference = model(x)
 
-    offload_hooks.attach_align_device_hook(model, execution_device=torch.device("cpu"), offload=True)
+    attach_align_device_hook(model, execution_device=torch.device("cpu"), offload=True)
     assert model[0].weight.device.type == "meta"
     assert torch.equal(model(x), reference)
     remove_hook_from_submodules(model)
     assert model[0].weight.device.type == "cpu"
     assert torch.equal(model(x), reference)
 
-    # init (to meta), pre_forward (onload), detach (restore) all went through
-    # GPT-QModel's hook, and none asked Accelerate to flush the device cache.
-    assert len(calls) >= 3 * 4
-    assert not any(calls)
+    # init (to meta), pre_forward (onload), post_forward (to meta) and detach
+    # (restore) all moved tensors, and none flushed the device cache.
+    assert len(moves) >= 4 * 4
+    assert not flushes
 
 
-def test_disk_offload_uses_the_gptqmodel_hook(tmp_path, monkeypatch):
-    calls = _record_moves(monkeypatch)
+def test_disk_offload_uses_the_weight_loader_hook(tmp_path, monkeypatch):
+    flushes = _forbid_cache_flush(monkeypatch)
     model = _tiny()
     x = torch.randn(2, 4)
     reference = model(x)
@@ -84,37 +93,16 @@ def test_disk_offload_uses_the_gptqmodel_hook(tmp_path, monkeypatch):
     disk_offload(model, str(tmp_path), execution_device=torch.device("cpu"), offload_buffers=True)
     hooks = [m._hf_hook for m in model.modules() if hasattr(m, "_hf_hook")]
     flat = [inner for hook in hooks for inner in (hook.hooks if isinstance(hook, SequentialHook) else (hook,))]
-    assert flat and all(type(hook) is GPTQModelAlignDevicesHook for hook in flat)
+    assert flat and all(type(hook) is AlignDevicesHook for hook in flat)
     assert torch.equal(model(x), reference)
-    assert calls and not any(calls)
+    assert not flushes
 
 
-def test_adopt_replaces_stock_hooks_on_this_model_only(monkeypatch):
-    model = _tiny()
-    other = _tiny()
-    x = torch.randn(2, 4)
-    reference = model(x)
-
-    # What Transformers' `from_pretrained(device_map=...)` dispatch attaches.
-    add_hook_to_module(model, AlignDevicesHook(io_same_device=True), append=True)
-    attach_align_device_hook(model, execution_device=torch.device("cpu"), offload=True)
-    attach_align_device_hook(other, execution_device=torch.device("cpu"), offload=True)
-
-    adopted = adopt_align_device_hooks(model)
-    assert adopted == 3  # root io hook + the two Linear leaves (ReLU has no tensors)
-    flat = [
-        inner for m in model.modules() if hasattr(m, "_hf_hook")
-        for inner in (m._hf_hook.hooks if isinstance(m._hf_hook, SequentialHook) else (m._hf_hook,))
-    ]
-    assert all(type(hook) is GPTQModelAlignDevicesHook for hook in flat)
-    # Another model's hooks and Accelerate's class are untouched.
-    assert type(other[0]._hf_hook) is AlignDevicesHook
-    assert AlignDevicesHook.pre_forward.__module__ == "accelerate.hooks"
-
-    calls = _record_moves(monkeypatch)
-    assert torch.equal(model(x), reference)
-    assert calls and not any(calls)
-    remove_hook_from_module(model, recurse=True)
-    assert model[0].weight.device.type == "cpu"
-    assert torch.equal(model(x), reference)
-    assert adopt_align_device_hooks(model) == 0
+def test_cpu_offload_chain_never_flushes(monkeypatch):
+    flushes = _forbid_cache_flush(monkeypatch)
+    first, second = nn.Linear(4, 4), nn.Linear(4, 4)
+    _, hook_first = cpu_offload_with_hook(first, execution_device="cpu")
+    _, hook_second = cpu_offload_with_hook(second, execution_device="cpu", prev_module_hook=hook_first)
+    second(first(torch.randn(1, 4)))
+    hook_second.offload()
+    assert not flushes

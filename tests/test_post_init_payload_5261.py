@@ -33,6 +33,8 @@ import pytest
 import torch
 from torch import nn
 
+from tests.offload_test_utils import cpu_offload
+
 
 CALIBRATION_TEXTS = [
     "the quick brown fox jumps over the lazy dog and keeps running through the field",
@@ -480,13 +482,11 @@ class _PayloadOnlyLayer(nn.Module):
 def test_post_init_offloaded_materializes_a_layer_without_qweight():
     """A meta layer without `qweight` must be materialized, not AttributeError."""
 
-    import accelerate
-
     from gptqmodel.utils.model import _post_init_offloaded
 
     layer = _PayloadOnlyLayer()
     assert not hasattr(layer, "qweight")
-    accelerate.cpu_offload(
+    cpu_offload(
         nn.Sequential(layer),
         execution_device=torch.device("cpu"),
         offload_buffers=True,
@@ -515,15 +515,13 @@ def test_post_init_offloaded_keeps_resident_layers_plain():
 def test_post_init_offloaded_fails_closed_without_the_declaration():
     """A CUDA-only `post_init` on a meta layer still raises (#5247 contract)."""
 
-    import accelerate
-
     from gptqmodel.utils.model import _post_init_offloaded
 
     class _Undeclared(_PayloadOnlyLayer):
         SUPPORTS_CPU_OFFLOAD = False
 
     layer = _Undeclared()
-    accelerate.cpu_offload(
+    cpu_offload(
         nn.Sequential(layer),
         execution_device=torch.device("cpu"),
         offload_buffers=True,
@@ -556,14 +554,12 @@ def _nf12_layer(seed: int):
 def test_gptqmodel_post_init_materializes_a_meta_nf12_layer(monkeypatch):
     """The generic branch must reach a real kernel that has no `qweight`."""
 
-    import accelerate
-
     from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
     from gptqmodel.utils.model import gptqmodel_post_init
 
     layer = _nf12_layer(seed=5261)
     assert not hasattr(layer, "qweight")
-    accelerate.cpu_offload(
+    cpu_offload(
         nn.Sequential(layer),
         execution_device=torch.device("cpu"),
         offload_buffers=True,

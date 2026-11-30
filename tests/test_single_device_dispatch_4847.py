@@ -76,7 +76,7 @@ def test_single_device_map_is_not_a_reference_cycle():
 def test_accelerate_hook_is_a_reference_cycle():
     """Guard for the test above: the hook really is what pins the model."""
 
-    from accelerate.hooks import AlignDevicesHook, add_hook_to_module
+    from gptqmodel.weight_loader import AlignDevicesHook, add_hook_to_module
 
     gc.collect()
     gc.disable()

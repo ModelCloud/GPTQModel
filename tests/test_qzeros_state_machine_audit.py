@@ -19,7 +19,7 @@ The state machine has three markers and two encodings:
     hide the checkpoint tensor from the loader's expected-key set and rebuild
     it in ``hf_gptqmodel_post_init``. Only a real floor-width mismatch needs
     this (``#6409``): deferring a 32-aligned projection leaves the buffer on
-    ``meta`` through ``accelerate.dispatch_model`` and raises ``qzeros is on
+    ``meta`` through the dispatcher and raises ``qzeros is on
     the meta device`` (``#6396``).
 ``qzero_format()`` / ``_load_target_qzeros_format()``
     the v1 (``zero - 1``) and v2 (logical) word encodings. ``_qzeros_format``

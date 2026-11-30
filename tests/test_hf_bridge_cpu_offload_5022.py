@@ -11,7 +11,9 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel.weight_loader import disk_offload
 from tests.accelerator_gates import requires_nvidia_cuda
+from tests.offload_test_utils import cpu_offload
 
 
 # A map that offloads the second decoder layer plus `lm_head`, and its mirror
@@ -190,10 +192,8 @@ def test_auto_cpu_offload_only_applies_to_auto():
 def test_prefixed_dataset_over_offloaded_weights_loader_is_writable():
     """The map Transformers actually attaches must be accepted (#5022)."""
 
-    from accelerate.hooks import AlignDevicesHook
-    from accelerate.utils import OffloadedWeightsLoader, PrefixedDataset
-
     from gptqmodel.utils.model import _cpu_offload_writable_storage
+    from gptqmodel.weight_loader import AlignDevicesHook, OffloadedWeightsLoader, PrefixedDataset
 
     state_dict = {"block.qweight": torch.zeros(1)}
     index = {"block.scales": {"safetensors_file": "x.safetensors"}}
@@ -286,10 +286,8 @@ def _marlin_layer_or_skip():
 def test_offloaded_weights_loader_map_is_repacked_in_place(monkeypatch, disk_backed):
     """A real `OffloadedWeightsLoader` map is refreshed, a disk entry is refused."""
 
-    import accelerate
-    from accelerate.utils import OffloadedWeightsLoader, PrefixedDataset
-
     from gptqmodel.utils.model import gptqmodel_post_init
+    from gptqmodel.weight_loader import OffloadedWeightsLoader, PrefixedDataset
 
     _stub_marlin_runtime(monkeypatch)
 
@@ -302,8 +300,8 @@ def test_offloaded_weights_loader_map_is_repacked_in_place(monkeypatch, disk_bac
     model = nn.Sequential(layer)
     # `cpu_offload` builds the same hook Transformers gets from
     # `dispatch_model`; swap its plain-dict map for the
-    # `PrefixedDataset(OffloadedWeightsLoader)` Accelerate actually attaches.
-    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    # `PrefixedDataset(OffloadedWeightsLoader)` a dispatched load attaches.
+    cpu_offload(model, execution_device=torch.device("cpu"))
     hook = layer._hf_hook
     assert layer.qweight.is_meta
     state_dict = {name: tensor.clone() for name, tensor in hook.weights_map.dataset.items()}
@@ -455,13 +453,11 @@ class _NonOffloadableLayer(_OffloadableLayer):
 def test_post_init_offloaded_materializes_a_disk_layer_and_restores_meta():
     """A disk-mapped layer must run `post_init` and go back to meta (#5194)."""
 
-    import accelerate
-
     from gptqmodel.utils.model import _post_init_offloaded
 
     layer = _OffloadableLayer()
     model = nn.Sequential(layer)
-    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    cpu_offload(model, execution_device=torch.device("cpu"))
     assert layer.qweight.is_meta
 
     _post_init_offloaded(layer)
@@ -480,13 +476,11 @@ def test_post_init_offloaded_materializes_a_disk_layer_and_restores_meta():
 def test_post_init_offloaded_rejects_a_kernel_without_the_declaration():
     """Fail closed instead of running a CUDA-only `post_init` on meta."""
 
-    import accelerate
-
     from gptqmodel.utils.model import _post_init_offloaded
 
     layer = _NonOffloadableLayer()
     model = nn.Sequential(layer)
-    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    cpu_offload(model, execution_device=torch.device("cpu"))
     assert layer.qweight.is_meta
 
     with pytest.raises(RuntimeError, match="SUPPORTS_CPU_OFFLOAD"):
@@ -600,14 +594,12 @@ def test_hf_post_init_disk_offloaded_marlin_reselects(monkeypatch, tmp_path, kin
     materializes it from the real disk map and returns it to meta.
     """
 
-    import accelerate
-
     from gptqmodel.utils.model import hf_gptqmodel_post_init
 
     _stub_marlin_import(monkeypatch)
     layer = _gptq_marlin_layer() if kind == "gptq" else _awq_marlin_layer()
     model = nn.Sequential(layer)
-    accelerate.disk_offload(
+    disk_offload(
         model,
         tmp_path / f"offload-{kind}",
         execution_device=torch.device("cpu"),
@@ -643,14 +635,12 @@ def test_hf_reselect_keeps_all_gpu_marlin(monkeypatch):
 def test_hf_reselect_keeps_writable_cpu_offload_snapshot(monkeypatch):
     """The #5022 in-memory repack path stays on Marlin."""
 
-    import accelerate
-
     from gptqmodel.utils import model as model_utils
 
     _stub_marlin_import(monkeypatch)
     layer = _gptq_marlin_layer()
     model = nn.Sequential(layer)
-    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    cpu_offload(model, execution_device=torch.device("cpu"))
     assert layer.qweight.is_meta
 
     assert model_utils._reselect_offloaded_marlin_kernels(model) == 0
@@ -792,8 +782,6 @@ def test_hf_post_init_disk_offload_converts_v1_qzeros(monkeypatch, tmp_path):
     zero point (stored as 7); v2 stores 0x88888888.
     """
 
-    import accelerate
-
     from gptqmodel.quantization import FORMAT
     from gptqmodel.utils.model import hf_gptqmodel_post_init
 
@@ -804,7 +792,7 @@ def test_hf_post_init_disk_offload_converts_v1_qzeros(monkeypatch, tmp_path):
     # before the meta no-op copy.
     layer._checkpoint_format_on_disk = FORMAT.GPTQ
     model = nn.Sequential(layer)
-    accelerate.disk_offload(
+    disk_offload(
         model,
         tmp_path / "offload-v1-qzeros",
         execution_device=torch.device("cpu"),
@@ -831,8 +819,6 @@ def test_hf_post_init_cpu_snapshot_converts_v1_qzeros_before_repack(monkeypatch)
     the snapshot before Marlin repacks it, or the repacked layout is wrong.
     """
 
-    import accelerate
-
     from gptqmodel.quantization import FORMAT
     from gptqmodel.utils.model import (
         convert_gptq_v1_to_v2_format_module,
@@ -854,7 +840,7 @@ def test_hf_post_init_cpu_snapshot_converts_v1_qzeros_before_repack(monkeypatch)
     }
 
     model = nn.Sequential(layer)
-    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    cpu_offload(model, execution_device=torch.device("cpu"))
     assert layer.qweight.is_meta
 
     hf_gptqmodel_post_init(model, use_act_order=False)
@@ -884,8 +870,6 @@ def test_post_init_refreshes_a_materialized_cpu_snapshot(monkeypatch):
     the stubbed CPU runtime this node checks the snapshot invariant directly.
     """
 
-    import accelerate
-
     from gptqmodel.utils.model import (
         _cpu_offload_writable_storage,
         _post_init_cpu_offloaded_marlin,
@@ -898,7 +882,7 @@ def test_post_init_refreshes_a_materialized_cpu_snapshot(monkeypatch):
     expected = _persistent_state(reference)
 
     model = nn.Sequential(layer)
-    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    cpu_offload(model, execution_device=torch.device("cpu"))
     hook = layer._hf_hook
     # Materialize the payload on the execution device and leave it resident:
     # the stale snapshot the bridge can observe after the loader touched it.
@@ -923,8 +907,6 @@ def test_post_init_refreshes_a_materialized_cpu_snapshot_on_cuda():
     CUDA and the map receives the packed layout.
     """
 
-    import accelerate
-
     from gptqmodel.utils.model import (
         _cpu_offload_writable_storage,
         _post_init_cpu_offloaded_marlin,
@@ -936,7 +918,7 @@ def test_post_init_refreshes_a_materialized_cpu_snapshot_on_cuda():
     expected = _persistent_state(reference)
 
     model = nn.Sequential(layer)
-    accelerate.cpu_offload(model, execution_device=torch.device("cuda:0"))
+    cpu_offload(model, execution_device=torch.device("cuda:0"))
     hook = layer._hf_hook
     hook.pre_forward(layer)
     layer.to("cpu")
@@ -970,8 +952,6 @@ class _PayloadProbe(nn.Module):
 def test_marlin_needs_offload_kernel_decides_from_placement_and_hook():
     """CPU-only coverage for the reselect decision that keeps #5022."""
 
-    import accelerate
-
     from gptqmodel.utils.model import _marlin_needs_offload_kernel
 
     model = nn.Sequential(_PayloadProbe(meta=True))
@@ -992,7 +972,7 @@ def test_marlin_needs_offload_kernel_decides_from_placement_and_hook():
     offloaded = _PayloadProbe(meta=False)
     model = nn.Sequential(offloaded)
     model.hf_device_map = {"0": "cpu"}
-    accelerate.cpu_offload(model, execution_device=torch.device("cpu"))
+    cpu_offload(model, execution_device=torch.device("cpu"))
     assert offloaded.qweight.is_meta
     assert _marlin_needs_offload_kernel(model, "0", offloaded) is False
 

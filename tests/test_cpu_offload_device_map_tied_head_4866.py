@@ -3,7 +3,7 @@
 """Explicit CPU-offload ``device_map`` loads must survive their first forward (#4866).
 
 ``simple_dispatch_model`` is the loader's own placement path for an explicit
-``device_map`` (``loader.py`` calls it instead of ``accelerate.dispatch_model``).
+``device_map``.
 Two of its steps only work when every mapped module has parameters on one
 device:
 
@@ -12,7 +12,7 @@ device:
   tie while the embedding kept an ``AlignDevicesHook`` that moved ``input_ids``
   to the accelerator: the first forward raised ``RuntimeError`` from
   ``index_select``.
-* ``accelerate.cpu_offload_with_hook`` reads ``next(module.parameters())`` in
+* ``cpu_offload_with_hook`` used to read ``next(module.parameters())`` in
   ``CpuOffload.pre_forward``, so a parameterless structural module mapped to
   ``cpu`` (``model.rotary_emb``) raised ``StopIteration``.
 
@@ -192,13 +192,12 @@ def test_parameterless_module_gets_no_offload_hook():
     rotary = model.model.rotary_emb
     assert not any(True for _ in rotary.parameters())
     hook = getattr(rotary, "_hf_hook", None)
-    # The loader installs its own package-owned subclass, which keeps every
-    # placement tensor move from emptying the device cache. What matters here
-    # is that the parameterless module is placed by an alignment hook instead
-    # of ``cpu_offload_with_hook`` (which raised on its empty parameter list).
-    from gptqmodel.utils.offload_hooks import GPTQModelAlignDevicesHook
+    # What matters here is that the parameterless module is placed by an
+    # alignment hook instead of ``cpu_offload_with_hook`` (which raised on its
+    # empty parameter list).
+    from gptqmodel.weight_loader import AlignDevicesHook
 
-    assert isinstance(hook, GPTQModelAlignDevicesHook), (
-        f"expected a GPTQModelAlignDevicesHook on the parameterless module, got {type(hook).__name__}"
+    assert isinstance(hook, AlignDevicesHook), (
+        f"expected an AlignDevicesHook on the parameterless module, got {type(hook).__name__}"
     )
     assert torch.isfinite(_forward(model)).all()

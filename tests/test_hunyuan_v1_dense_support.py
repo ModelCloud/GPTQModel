@@ -4,7 +4,6 @@
 from types import SimpleNamespace
 
 import defuser
-from accelerate import init_empty_weights
 from transformers import AutoModelForCausalLM
 from transformers.models.hunyuan_v1_moe.configuration_hunyuan_v1_moe import HunYuanMoEV1Config
 
@@ -12,6 +11,7 @@ from gptqmodel.models import auto
 from gptqmodel.models.definitions.hunyuan_v1_dense import HunYuanDenseV1QModel
 from gptqmodel.models.definitions.hunyuan_v1_moe import HunYuanMoEV1QModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
+from gptqmodel.weight_loader import init_empty_weights
 
 
 def test_hunyuan_v1_dense_model_type_selects_definition(tmp_path):

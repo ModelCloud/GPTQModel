@@ -5,20 +5,21 @@ from pathlib import Path
 
 import pytest
 import torch
-from accelerate import cpu_offload_with_hook, disk_offload
-from accelerate.hooks import (
-    AlignDevicesHook,
-    CpuOffload,
-    ModelHook,
-    SequentialHook,
-    add_hook_to_module,
-)
 
 from gptqmodel.utils.looper_helpers import (
     clone_module_for_devices,
     rehome_module_to_device,
 )
 from gptqmodel.utils.model import simple_dispatch_model
+from gptqmodel.weight_loader import (
+    AlignDevicesHook,
+    CpuOffload,
+    ModelHook,
+    SequentialHook,
+    add_hook_to_module,
+    cpu_offload_with_hook,
+    disk_offload,
+)
 
 
 @pytest.mark.parametrize("nested", [False, True])
@@ -290,7 +291,8 @@ def test_offloaded_sibling_does_not_block_resident_realign() -> None:
         root_module=root,
     )
     assert hook.execution_device == torch.device("cpu")
-    assert root[1]._hf_hook.execution_device == "cuda:0"
+    # CpuOffload normalizes its device; rehoming must leave it untouched.
+    assert root[1]._hf_hook.execution_device == torch.device("cuda:0")
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")

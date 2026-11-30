@@ -13,7 +13,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from accelerate.hooks import add_hook_to_module
 from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel.looper.module_looper import ModuleLooper
@@ -23,7 +22,7 @@ from gptqmodel.utils.offload import (
     offload_to_disk,
     restore_offloaded_modules,
 )
-from gptqmodel.utils.offload_hooks import GPTQModelAlignDevicesHook
+from gptqmodel.weight_loader import AlignDevicesHook, add_hook_to_module
 
 
 BASE_MODULES = ("model.embed_tokens", "model.rotary_emb", "lm_head")
@@ -121,7 +120,7 @@ def _attach_loader_dispatch_hooks(model):
 
     hooks = {}
     for name in DISPATCH_MODULES:
-        hook = GPTQModelAlignDevicesHook(
+        hook = AlignDevicesHook(
             torch.device("cpu"),
             io_same_device=True,
             place_submodules=False,
@@ -134,7 +133,7 @@ def _attach_loader_dispatch_hooks(model):
 def test_restore_offloaded_modules_preserves_loader_dispatch_hooks(tmp_path):
     """#6156: undo_offload_to_disk must remove only its own offload hooks.
 
-    A dispatched load installs a resident ``GPTQModelAlignDevicesHook`` on
+    A dispatched load installs a resident ``AlignDevicesHook`` on
     ``model.norm``/``rotary_emb``/``lm_head`` that moves their inputs to the
     module's execution device. ``offload_to_disk`` appends its temporary
     offload hook to the same modules; restoring the base modules removed the

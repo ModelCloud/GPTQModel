@@ -7,10 +7,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 import torch.nn as nn
-from accelerate import load_checkpoint_in_model
 
 from gptqmodel.models.writer import ModelWriter
 from gptqmodel.quantization.config import FORMAT, METHOD
+from gptqmodel.weight_loader import load_checkpoint_in_model
 
 
 class _DummyKernel:

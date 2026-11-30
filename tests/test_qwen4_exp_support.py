@@ -80,7 +80,7 @@ def test_qwen4_exp_quantized_load_keeps_ple_embedding_on_cpu():
 
 
 def test_qwen4_exp_dispatch_does_not_move_cpu_ple_under_gpu_parent(monkeypatch):
-    import accelerate
+    import gptqmodel.utils.model as model_utils
 
     model = _TinyNoPlacementModel()
     layer_name = "model.language_model.layers.1"
@@ -88,15 +88,15 @@ def test_qwen4_exp_dispatch_does_not_move_cpu_ple_under_gpu_parent(monkeypatch):
     device_map = {layer_name: "cuda:1", embedding_name: "cpu"}
     added_hooks = []
 
-    monkeypatch.setattr(accelerate.utils.modeling, "find_tied_parameters", lambda model: [])
-    monkeypatch.setattr(accelerate.utils.modeling, "retie_parameters", lambda model, tied: None)
+    monkeypatch.setattr(model_utils, "find_tied_parameters", lambda model: [])
+    monkeypatch.setattr(model_utils, "retie_parameters", lambda model, tied: None)
     monkeypatch.setattr(
-        accelerate,
+        model_utils,
         "cpu_offload_with_hook",
         lambda *args, **kwargs: pytest.fail("no-placement PLE must remain resident on CPU"),
     )
     monkeypatch.setattr(
-        accelerate.hooks,
+        model_utils,
         "add_hook_to_module",
         lambda module, hook: added_hooks.append((module, hook)),
     )

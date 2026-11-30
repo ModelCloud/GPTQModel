@@ -14,7 +14,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from accelerate import disk_offload
 from safetensors import safe_open
 from safetensors.torch import save_file
 from torch import nn
@@ -32,6 +31,7 @@ from gptqmodel.utils.offload import (
     offload_to_safetensors_reference,
     undo_offload_to_disk,
 )
+from gptqmodel.weight_loader import disk_offload
 
 
 LazyTurtle = structure_module.LazyTurtle

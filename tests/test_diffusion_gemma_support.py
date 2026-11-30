@@ -2,7 +2,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from accelerate import init_empty_weights
 from safetensors import safe_open
 from torch import nn
 from transformers import AutoModelForMultimodalLM, DiffusionGemmaConfig
@@ -23,6 +22,7 @@ from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.utils.hf import autofix_hf_model_config
 from gptqmodel.utils.model import MODALITY
 from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader import init_empty_weights
 
 
 MODEL_PATH = "/monster/data/model/diffusiongemma-26B-A4B-it"

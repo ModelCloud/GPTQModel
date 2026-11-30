@@ -200,7 +200,7 @@ def test_lfm2_vl_lazy_turtle_resolves_siglip2_vision_model_prefix(tmp_path):
 
 @pytest.mark.skipif(not MODEL_PATH.exists(), reason="LFM2.5-VL model not found")
 def test_lfm2_vl_native_shell_matches_definition_tree():
-    from accelerate import init_empty_weights
+    from gptqmodel.weight_loader import init_empty_weights
 
     config = AutoConfig.from_pretrained(MODEL_PATH, trust_remote_code=False)
     with init_empty_weights(include_buffers=True):

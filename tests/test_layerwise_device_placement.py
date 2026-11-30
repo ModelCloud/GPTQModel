@@ -148,7 +148,7 @@ def test_mixed_concrete_and_abstract_devices_fail_before_broadening(monkeypatch,
 
 
 def test_normalize_max_memory_maps_ordinals_and_cpu():
-    from accelerate.utils import convert_file_size_to_int
+    from gptqmodel.weight_loader import convert_file_size_to_int
 
     budgets = _normalize_max_memory(
         {1: "4GiB", "cpu": "8GiB"}, DEVICE.CUDA

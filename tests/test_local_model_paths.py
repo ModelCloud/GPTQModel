@@ -17,6 +17,25 @@ from gptqmodel.utils.hf import INTERNAL_HF_GGUF_FILE_KWARG
 from gptqmodel.utils.structure import LazyTurtle
 
 
+def _record_dense_placement(monkeypatch):
+    """Stand-in for WeightLoader placement of a dense HF load.
+
+    GPT-QModel never forwards ``device_map`` to transformers (any non-None map
+    makes transformers require Accelerate). The HF call loads on CPU and
+    ``_place_hf_loaded_model`` applies the requested placement afterwards; the
+    fake models here are not ``nn.Module`` trees, so record the request.
+    """
+
+    placements = []
+
+    def record(model, placement_kwargs, *, devices=None):
+        placements.append({"placement_kwargs": dict(placement_kwargs), "devices": devices})
+        return model
+
+    monkeypatch.setattr(loader, "_place_hf_loaded_model", record)
+    return placements
+
+
 def _loaded_model_stub():
     """A loaded-model double: ``GPTQModel.load`` logs the KV-cache estimate."""
 
@@ -894,6 +913,7 @@ def test_model_loader_from_pretrained_forwards_dtype_kwarg(monkeypatch):
             self.config = model.config
             self.quantized = kwargs.get("quantized")
 
+    placements = _record_dense_placement(monkeypatch)
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
     monkeypatch.setattr(loader, "load_model_config", lambda *_args, **_kwargs: FakeConfig())
@@ -911,6 +931,9 @@ def test_model_loader_from_pretrained_forwards_dtype_kwarg(monkeypatch):
     assert len(load_calls) == 1
     assert load_calls[0]["dtype"] is torch.float16
     assert "torch_dtype" not in load_calls[0]
+    # Placement is GPT-QModel's job: transformers never receives a device_map.
+    assert "device_map" not in load_calls[0]
+    assert placements == [{"placement_kwargs": {"device_map": "auto"}, "devices": None}]
 
 
 def test_model_loader_from_pretrained_normalizes_direct_gguf_path(monkeypatch):
@@ -964,6 +987,7 @@ def test_model_loader_from_pretrained_normalizes_direct_gguf_path(monkeypatch):
             self.config = model.config
             self.quantized = kwargs.get("quantized")
 
+    _record_dense_placement(monkeypatch)
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "normalize_model_id_or_path_for_hf_gguf", fake_normalize)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
@@ -1057,6 +1081,7 @@ def test_model_loader_from_pretrained_native_bonsai_fast_profiles_use_dense_path
 
     DummyQModel.loader = FakeInnerLoader
 
+    _record_dense_placement(monkeypatch)
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "normalize_model_id_or_path_for_hf_gguf", fake_normalize)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
@@ -1169,6 +1194,7 @@ def test_model_loader_from_pretrained_native_bonsai_fast_auto_enables_fa2_on_cud
 
     DummyQModel.loader = FakeInnerLoader
 
+    _record_dense_placement(monkeypatch)
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "normalize_model_id_or_path_for_hf_gguf", fake_normalize)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
@@ -1270,6 +1296,7 @@ def test_model_loader_from_pretrained_native_bonsai_fast_keeps_explicit_attn_imp
 
     DummyQModel.loader = FakeInnerLoader
 
+    _record_dense_placement(monkeypatch)
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "normalize_model_id_or_path_for_hf_gguf", fake_normalize)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
