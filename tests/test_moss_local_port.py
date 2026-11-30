@@ -364,7 +364,7 @@ def test_moss_public_awq_all_linears_two_roundtrips(tmp_path, rotary, offload):
     with torch.no_grad():
         logits = wrapper.model(ids, use_cache=False).logits
     assert torch.isfinite(logits).all()
-    # Independently retained dense owners must survive LazyTurtle and packing.
+    # Independently retained dense owners must survive CheckpointSource and packing.
     # `ln_1` absorbs the AWQ input scale of its parallel attention/MLP readers.
     folded = {f"transformer.h.{i}.ln_1" for i in range(2)}
     for key, tensor in wrapper.model.state_dict().items():

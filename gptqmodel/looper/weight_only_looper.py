@@ -866,7 +866,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         ``embed_tokens``/``norm``/``rotary_emb`` are already on meta before the
         offload step, so ``capture_offloaded_base_modules`` records nothing for
         them and the restore path cannot bring them back. Materialize those
-        modules from the turtle source after the loop, or fail with the
+        modules from the checkpoint source after the loop, or fail with the
         reload-the-checkpoint guidance instead of returning an unusable model.
         """
 

@@ -16,7 +16,7 @@ from transformers.models.lfm2.configuration_lfm2 import Lfm2Config
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.lfm2_vl import LFM2VLQModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 MODEL_PATH = Path("/monster/data/model/LFM2.5-VL-1.6B")
@@ -172,7 +172,7 @@ def test_lfm2_vl_lazy_turtle_resolves_siglip2_vision_model_prefix(tmp_path):
             self.model = _Core()
 
     shell = _Wrapper()
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
         model_init_kwargs={},
@@ -183,7 +183,7 @@ def test_lfm2_vl_lazy_turtle_resolves_siglip2_vision_model_prefix(tmp_path):
 
     assert turtle is not None
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.vision_tower.embeddings.patch_embedding",
             "weight",
         )

@@ -256,7 +256,7 @@ an empty sample.
 ## Not in this version
 
 - `quantize(measure=...)`. It is not implementable as designed: a model loaded for
-  quantization is a `LazyTurtle` shell (every parameter is `meta` until the looper
+  quantization is a `CheckpointSource` shell (every parameter is `meta` until the looper
   materialises it layer by layer), so there are no dense weights to capture at the
   start - and materialising the whole model first would cost the copy the feature
   was meant to avoid. Measure after quantizing against a reference checkpoint, or

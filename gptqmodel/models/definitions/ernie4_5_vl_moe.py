@@ -124,7 +124,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
         module = getattr(parent, attr_name, None)
         if module is None:
             return
-        if "_turtle_lock" not in self.__dict__ and "shell_module_materialize" not in self.__dict__:
+        if "_checkpoint_source_lock" not in self.__dict__ and "shell_module_materialize" not in self.__dict__:
             setattr(parent, attr_name, move_to(module, device=self.quantize_config.device))
             return
         setattr(parent, attr_name, self.shell_module_materialize(module, self.quantize_config.device))

@@ -1958,7 +1958,7 @@ def materialize_disk_offloaded_module(
     ``pre_quantize`` can be handed a base module that the current run
     disk-offloaded (the pre-lm-head norm, for example) while the module still
     carries its dispatch hook. A loaded quantized checkpoint has no lazy
-    turtle source, so the generic shell materializer falls through to
+    checkpoint source, so the generic shell materializer falls through to
     ``Module.to()`` on meta tensors and raises ``Cannot copy out of meta
     tensor`` (#6231). Restore this module from its own bundle instead: it is
     about to be used and re-placed, so its payload should not stay offloaded.

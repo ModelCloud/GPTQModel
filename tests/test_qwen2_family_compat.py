@@ -17,8 +17,8 @@ from torch import nn
 from transformers import PreTrainedTokenizerFast
 
 from gptqmodel.models.definitions import base_qwen2_5_omni, base_qwen2_vl
-from gptqmodel.utils import structure as structure_module
 from gptqmodel.utils.hf import load_hf_tokenizer, load_tokenizer
+from gptqmodel.weight_loader import translate as translate_module
 
 
 def test_qwen2_vl_image_only_process_vision_info_returns_image_list():
@@ -50,7 +50,7 @@ def test_qwen2_vl_resolves_hf_conversion_map_reversed_for_language_model_shell(m
         if model_type == "qwen2_vl"
         else None
     )
-    monkeypatch.setattr(structure_module, "import_module", lambda name: conversion_mapping_module)
+    monkeypatch.setattr(translate_module, "import_module", lambda name: conversion_mapping_module)
     # The definition now pins an explicit save/load map (#6360); clear it so
     # this test still exercises the transformers conversion-mapping fallback.
     monkeypatch.setattr(base_qwen2_vl.BaseQwen2VLGPTQ, "HF_CONVERSION_MAP_REVERSED", None)
@@ -86,8 +86,8 @@ def test_qwen2_vl_pre_quantize_hooks_use_inner_model_layout():
         offload_to_disk=False,
         offload_to_disk_path="/tmp/unused",
     )
-    instance._turtle_lock = threading.RLock()
-    instance.turtle_model = None
+    instance._checkpoint_source_lock = threading.RLock()
+    instance.checkpoint_source = None
 
     instance.pre_quantize_generate_hook_start()
     instance.pre_quantize_generate_hook_end()

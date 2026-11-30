@@ -70,7 +70,7 @@ class Apertus1p5QModel(BaseQModel):
     # `...layers.{i}.attention` and `...stages.{stage}.downsample` modules. The
     # extra `resnet` hop and the `stages`/`layers` <-> `down`/`block` renames
     # cannot be inferred, so every encoder stage tensor resolved to no
-    # checkpoint source and LazyTurtle silently left it on `meta`; the first
+    # checkpoint source and CheckpointSource silently left it on `meta`; the first
     # `resnet.norm1` then failed with "Tensor on device meta is not on the
     # expected device" during input capture. Declare the 1:1 map explicitly.
     HF_CONVERSION_MAP_REVERSED = (

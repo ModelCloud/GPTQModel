@@ -18,7 +18,8 @@ CPU and accelerator backends. Under `gptqmodel/`, start in:
 | Input capture, per-layer processing and replay | `looper/` |
 | Quantizer math and configs | `quantization/` |
 | Kernel support declarations and packers | `nn_modules/qlinear/` |
-| LazyTurtle, loading, packing, devices, P2P, threading and writers | `utils/` |
+| Weight loading, placement, checkpoint-backed shell materialization (`CheckpointSource`) | `weight_loader/` |
+| Packing, devices, P2P, threading and writers | `utils/` |
 
 Native extensions: `gptqmodel_ext/`, `gptqmodel_nf12/`. Tests: `tests/`
 (model plans: `tests/module_tree/`). Benchmarks in `scripts/` are not unit
@@ -164,6 +165,6 @@ for the procedure.
 | New models, definitions or AWQ grouping/search/replay/folding: state an explicit AWQ policy | [gptqmodel-awq-model-onboarding](.agents/skills/gptqmodel-awq-model-onboarding/SKILL.md) |
 | Writers, converters, exports or uploads: all published tensor payloads are safetensors unless the user explicitly requests otherwise. Pickle is legacy, read-only | [gptqmodel-checkpoint-serialization](.agents/skills/gptqmodel-checkpoint-serialization/SKILL.md) |
 | Tokenizers, templates, prompts or unexpectedly low scores: reusable normalization belongs upstream in [Tokenicer](https://github.com/ModelCloud/Tokenicer), not in GPT-QModel loaders | [gptqmodel-tokenizer-normalization](.agents/skills/gptqmodel-tokenizer-normalization/SKILL.md) |
-| LazyTurtle lazy loading or first-layer materialization | [gptqmodel-lazy-load-smoke-testing](.agents/skills/gptqmodel-lazy-load-smoke-testing/SKILL.md) |
+| CheckpointSource lazy loading or first-layer materialization | [gptqmodel-lazy-load-smoke-testing](.agents/skills/gptqmodel-lazy-load-smoke-testing/SKILL.md) |
 | Tenstorrent block-float CPU kernel performance (`bf8_b`, `bf4_b`, `bf2_b`) | [ttbfp-perf](.agents/skills/ttbfp-perf/SKILL.md) |
 | Control flow, selection order or tensor lifecycle changes: document old and new flows before the PR | [gptqmodel-logic-flow-diagrams](.agents/skills/gptqmodel-logic-flow-diagrams/SKILL.md) |

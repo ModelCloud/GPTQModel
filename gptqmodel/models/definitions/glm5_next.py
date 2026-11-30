@@ -118,7 +118,7 @@ class Glm5NextMTPDecoderLayer(nn.Module):
         self.mlp = Glm5NextTextMoE(self.config)
         self.shared_head = _Glm5NextSharedHead(config)
 
-        # Avoid registering aliases of native target modules. LazyTurtle must
+        # Avoid registering aliases of native target modules. CheckpointSource must
         # see exactly the checkpoint namespace and no duplicate embedding/norm
         # tensors under layer 45.
         object.__setattr__(self, "_language_model_ref", weakref.ref(language_model))
@@ -236,7 +236,7 @@ def _prune_glm5_next_replay_frontier(
 
 
 class Glm5NextQuantizationLoader(LocalModelLoader):
-    """Vendored-class loader that exposes checkpoint-only MTP layer 45 to LazyTurtle."""
+    """Vendored-class loader that exposes checkpoint-only MTP layer 45 to CheckpointSource."""
 
     def from_config(self, config, **kwargs):
         return _attach_glm5_next_mtp(super().from_config(config, **kwargs))

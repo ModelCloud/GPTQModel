@@ -1,0 +1,133 @@
+# SPDX-FileCopyrightText: 2024-2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""``CheckpointSession``: one selected checkpoint, opened once.
+
+A session is built once per selected checkpoint directory (or explicit
+``*.safetensors`` / ``*.safetensors.index.json`` file). It owns the
+``tensor name -> shard`` map, validates every shard name against the checkpoint
+root (no absolute or ``..`` entry, no read outside the source), and reads
+tensors through :mod:`.reader`'s targeted mmaps. Shard headers are parsed once
+per file version (:func:`.safety.parse_safetensors` caches them) and every read
+maps only the requested tensor's bytes.
+
+It replaces the private ``_weight_map`` / ``model_local_path`` /
+``_index_filename`` attributes that LazyTurtle and the module-replacement saver
+exposed.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Dict, Iterable, Optional
+
+import torch
+
+from .reader import CheckpointIndex, TensorRef, _read_one, read_tensors
+from .safety import UnsafeCheckpointError, parse_safetensors
+
+
+__all__ = ["CheckpointSession"]
+
+INDEX_NAME = "model.safetensors.index.json"
+SINGLE_NAME = "model.safetensors"
+
+
+class CheckpointSession:
+    """Shard map and targeted reads for one safetensors checkpoint."""
+
+    def __init__(self, root: str, *, checkpoint_file: Optional[str] = None):
+        from ..utils.checkpoint_paths import assert_source_read_allowed, validate_relative_checkpoint_path
+
+        if checkpoint_file is None:
+            checkpoint_file = self._discover(root)
+        checkpoint_file = os.path.abspath(checkpoint_file)
+        # The selected file's directory is the root every shard name is joined to.
+        self.root: str = os.path.dirname(checkpoint_file)
+        self.index_filename: Optional[str] = None
+        if checkpoint_file.endswith(".safetensors.index.json"):
+            with open(checkpoint_file, encoding="utf-8") as handle:
+                index = json.load(handle)
+            weight_map = index.get("weight_map", {}) if isinstance(index, dict) else {}
+            if not isinstance(weight_map, dict) or not weight_map:
+                raise ValueError(f"Invalid safetensors index: {checkpoint_file}")
+            # Shard names are later joined to an output directory. Reject an
+            # absolute or `..` entry here so every consumer sees a contained
+            # relative name; HF blob symlinks are resolved by the reader.
+            for filename in set(weight_map.values()):
+                validate_relative_checkpoint_path(filename, kind="checkpoint weight_map shard")
+                assert_source_read_allowed(self.root, os.path.join(self.root, filename), kind="checkpoint shard")
+            self.weight_map: Dict[str, str] = {str(name): str(filename) for name, filename in weight_map.items()}
+            self.index_filename = os.path.basename(checkpoint_file)
+            # Validate every shard header up front (no tensor bytes are read).
+            for filename in set(self.weight_map.values()):
+                parse_safetensors(self.shard_path(filename))
+        elif checkpoint_file.endswith(".safetensors"):
+            keys = list(parse_safetensors(checkpoint_file).tensors)
+            if not keys:
+                raise ValueError(f"No tensors found in safetensors file: {checkpoint_file}")
+            self.weight_map = dict.fromkeys(keys, os.path.basename(checkpoint_file))
+        else:
+            raise UnsafeCheckpointError(f"{checkpoint_file}: not a safetensors checkpoint.")
+        self._indexes: Dict[str, CheckpointIndex] = {}
+
+    @staticmethod
+    def _discover(root: str):
+        from ..utils.model import get_checkpoints
+
+        try:
+            _is_sharded, resolved, _ = get_checkpoints(
+                root,
+                extensions=[".safetensors"],
+                possible_model_basenames=["model", "pytorch_model"],
+            )
+        except FileNotFoundError:
+            raise UnsafeCheckpointError(
+                f"{root}: no safetensors weights. GPT-QModel does not load pickle "
+                "checkpoints (.bin/.pt/.pth/.ckpt); convert the checkpoint to safetensors first."
+            ) from None
+        return resolved
+
+    # ------------------------------------------------------------------ lookup
+    def has(self, name: str) -> bool:
+        return name in self.weight_map
+
+    def shard_of(self, name: str) -> Optional[str]:
+        return self.weight_map.get(name)
+
+    def shard_path(self, shard: str) -> str:
+        return os.path.join(self.root, shard)
+
+    def _index(self, shard: str) -> CheckpointIndex:
+        index = self._indexes.get(shard)
+        if index is None:
+            index = CheckpointIndex([self.shard_path(shard)])
+            self._indexes[shard] = index
+        return index
+
+    def ref(self, name: str) -> TensorRef:
+        shard = self.weight_map.get(name)
+        if shard is None:
+            raise KeyError(name)
+        return self._index(shard)[name]
+
+    def metadata(self, shard: Optional[str] = None) -> Optional[Dict[str, str]]:
+        if shard is None:
+            shard = next(iter(self.weight_map.values()))
+        return parse_safetensors(self.shard_path(shard)).metadata
+
+    # -------------------------------------------------------------------- read
+    def read_one(self, name: str, *, device="cpu") -> torch.Tensor:
+        """One tensor through its own targeted window (zero-copy CPU view when >= 1 MiB)."""
+
+        return _read_one(self.ref(name), torch.device(device))
+
+    def read(
+        self,
+        names: Iterable[str],
+        *,
+        device="cpu",
+        dtype: Optional[torch.dtype] = None,
+    ) -> Dict[str, torch.Tensor]:
+        refs = [self.ref(name) for name in names]
+        return {ref.name: tensor for ref, tensor in read_tensors(refs, device=torch.device(device), dtype=dtype)}

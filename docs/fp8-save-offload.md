@@ -6,7 +6,7 @@
 A quantized module owns its packed payload. `TorchFP8Linear` keeps FP8 codes in
 a buffer named `weight` — the same leaf name as the dense source tensor it was
 packed from — and `TorchFP4Linear` keeps its NVFP4 codes there too. The lazy
-checkpoint loader (`LazyTurtle`) materializes META tensors **by checkpoint
+checkpoint loader (`CheckpointSource`) materializes META tensors **by checkpoint
 name**, so any save-time pass that runs before the disk-offload restore will
 happily replace packed codes with the original dense weight.
 
@@ -65,9 +65,9 @@ flowchart TD
 than a hardcoded list, so a plugin quantizer that declares `QUANT_TYPE` is
 covered without another edit. The skip list flows through:
 
-- `alias_all_from_turtle_if_meta` -> `LazyTurtle.sync_all_meta`
+- `alias_all_from_turtle_if_meta` -> `CheckpointSource.sync_all_meta`
 - `_materialize_meta_layers_from_turtle` -> `alias_from_turtle_for_submodule`
-  -> `LazyTurtle.materialize_submodule` ->
+  -> `CheckpointSource.materialize_submodule` ->
   `_copy_checkpoint_tensors_into_submodule`
 - `_materialize_remaining_meta_params_from_turtle` (its parameter fallback)
 

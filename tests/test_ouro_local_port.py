@@ -489,7 +489,7 @@ def test_public_awq_all_reused_linears_two_exact_reloads(tmp_path, kv_heads, off
         offload_to_disk_path=str(tmp_path / "offload") if offload else None,
     )
     loaded = GPTQModel.load(str(source_dir), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
-    assert (loaded.turtle_model is not None) is offload
+    assert (loaded.checkpoint_source is not None) is offload
     assert any(parameter.is_meta for parameter in loaded.model.parameters()) is offload
     calibration = [
         {"input_ids": torch.tensor([[4, 5, 6, 7, 6, 5, 4, 7]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)}

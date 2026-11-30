@@ -12,7 +12,6 @@ from safetensors.torch import save_file
 
 from gptqmodel.looper.checkpoint_store import CheckpointError
 from gptqmodel.looper.gptq_checkpoint import _source_identity
-from gptqmodel.models.base import _QuantizedCheckpointSource
 from gptqmodel.models.writer import (
     _copy_declared_checkpoint_auxiliary_files,
     _save_module_replacement_safetensors,
@@ -25,7 +24,7 @@ from gptqmodel.utils.checkpoint_paths import (
     validate_relative_checkpoint_path,
 )
 from gptqmodel.utils.model import copy_py_files
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.session import CheckpointSession
 
 
 @pytest.mark.parametrize(
@@ -73,7 +72,7 @@ def test_quantized_checkpoint_source_rejects_unsafe_weight_map(tmp_path, shard_n
     _write_index(source, {"model.layers.0.weight": shard_name})
 
     with pytest.raises(CheckpointPathError):
-        _QuantizedCheckpointSource(str(source))
+        CheckpointSession(str(source))
 
 
 @pytest.mark.parametrize(
@@ -85,7 +84,7 @@ def test_lazy_turtle_weight_map_rejects_unsafe_shard(tmp_path, shard_name):
     _write_index(source, {"model.layers.0.weight": shard_name})
 
     with pytest.raises(CheckpointPathError):
-        LazyTurtle.__new__(LazyTurtle)._load_weight_map(str(source))
+        CheckpointSession(str(source))
 
 
 @pytest.mark.parametrize(
@@ -104,10 +103,10 @@ def test_module_replacement_rejects_unsafe_weight_map(tmp_path, shard_name):
     model.model = torch.nn.Module()
     model.model.layers = torch.nn.ModuleList([torch.nn.Linear(2, 2, bias=False)])
     model.config = types.SimpleNamespace(tie_word_embeddings=False)
-    turtle_model = types.SimpleNamespace(
-        _weight_map={"model.layers.0.weight": shard_name},
-        model_local_path=str(source),
-        _index_filename="model.safetensors.index.json",
+    checkpoint_source = types.SimpleNamespace(
+        weight_map={"model.layers.0.weight": shard_name},
+        root=str(source),
+        index_filename="model.safetensors.index.json",
     )
     save_dir = tmp_path / "out"
     save_dir.mkdir()
@@ -115,7 +114,7 @@ def test_module_replacement_rejects_unsafe_weight_map(tmp_path, shard_name):
     with pytest.raises(CheckpointPathError):
         _save_module_replacement_safetensors(
             model,
-            turtle_model,
+            checkpoint_source,
             ["model.layers.0"],
             save_dir=str(save_dir),
             metadata={"format": "pt"},

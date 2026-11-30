@@ -75,7 +75,7 @@ class TestFlagParsing:
         assert parse_shared_input_tag(["0", "k", "v"]) is None
 
     def test_module_tree_grammar_keeps_in_tag_as_plain_flag(self):
-        # One grammar serves ModulePlan, shared_input, BaseQModel and LazyTurtle.
+        # One grammar serves ModulePlan, shared_input, BaseQModel and CheckpointSource.
         assert split_aliases("q_b_proj:1:q:in=q_a") == (["q_b_proj"], ["1", "q", "in=q_a"])
         assert split_spec("q_b_proj|q_b:1:q:in=q_a") == ("q_b_proj", ["1", "q", "in=q_a"])
 

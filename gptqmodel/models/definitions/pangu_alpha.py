@@ -208,7 +208,7 @@ class PanguAlphaQModel(BaseQModel):
                 module = undo_offload_to_disk(module, device=device)
             else:
                 materialize = getattr(self, "shell_module_materialize", None)
-                if getattr(self, "turtle_model", None) is not None and callable(
+                if getattr(self, "checkpoint_source", None) is not None and callable(
                     materialize
                 ):
                     module = materialize(module, device=device)

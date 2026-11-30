@@ -105,7 +105,7 @@ def test_quantize_save_reload_without_activation_policy(tmp_path, monkeypatch, l
             assert not any("w4a" in candidate.value for candidate in candidates)
 
     wrapper = GPTQModel.load(str(source), qcfg, dtype=dtype)
-    assert (wrapper.turtle_model is not None) == lazy
+    assert (wrapper.checkpoint_source is not None) == lazy
     materialized = []
     materialize = wrapper.shell_module_materialize
 

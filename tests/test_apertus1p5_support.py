@@ -25,7 +25,7 @@ from gptqmodel.models.ports.apertus.modeling_apertus1p5 import (
     Apertus1p5VisionTokenizerModel,
 )
 from gptqmodel.utils.offload import materialize_remaining_meta_modules
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.translate import CheckpointTranslator
 
 
 class _FakeApertus1p5LanguageModel(nn.Module):
@@ -192,7 +192,7 @@ def test_apertus_v15_vision_encoder_keys_map_to_the_checkpoint_layout():
     The port exposes the EMU3.5 encoder as
     `encoder.stages.{s}.layers.{b}.resnet.*` while the checkpoint stores
     `encoder.down.{s}.block.{b}.*` (and `attn.{b}` for the attention block).
-    Without this map LazyTurtle resolves no stage tensor at all.
+    Without this map CheckpointSource resolves no stage tensor at all.
     """
 
     vision_tokenizer = Apertus1p5VisionTokenizerModel(_tiny_vision_tokenizer_config())
@@ -205,20 +205,20 @@ def test_apertus_v15_vision_encoder_keys_map_to_the_checkpoint_layout():
 
     mapping = Apertus1p5QModel.HF_CONVERSION_MAP_REVERSED
     for runtime_key in runtime_keys:
-        checkpoint_key = LazyTurtle.convert_hf_checkpoint_key(runtime_key, mapping)
+        checkpoint_key = CheckpointTranslator.convert_hf_checkpoint_key(runtime_key, mapping)
         assert checkpoint_key != runtime_key
         assert ".stages." not in checkpoint_key
-        assert LazyTurtle.convert_hf_checkpoint_key(
+        assert CheckpointTranslator.convert_hf_checkpoint_key(
             checkpoint_key, mapping, to_runtime=True
         ) == runtime_key
 
-    assert LazyTurtle.convert_hf_checkpoint_key(
+    assert CheckpointTranslator.convert_hf_checkpoint_key(
         "model.vision_tokenizer.encoder.stages.1.layers.0.resnet.norm1.weight", mapping
     ) == "model.vision_tokenizer.encoder.down.1.block.0.norm1.weight"
-    assert LazyTurtle.convert_hf_checkpoint_key(
+    assert CheckpointTranslator.convert_hf_checkpoint_key(
         "model.vision_tokenizer.encoder.stages.1.layers.0.attention.q.weight", mapping
     ) == "model.vision_tokenizer.encoder.down.1.attn.0.q.weight"
-    assert LazyTurtle.convert_hf_checkpoint_key(
+    assert CheckpointTranslator.convert_hf_checkpoint_key(
         "model.vision_tokenizer.encoder.stages.0.downsample.conv.weight", mapping
     ) == "model.vision_tokenizer.encoder.down.0.downsample.conv.weight"
 

@@ -122,7 +122,7 @@ def _build_dummy_model_writer():
     instance.trust_remote_code = False
     instance.tokenizer = None
     instance.processor = None
-    instance.turtle_model = SimpleNamespace()
+    instance.checkpoint_source = SimpleNamespace()
     instance.lm_head = "lm_head"
     return instance
 

@@ -18,7 +18,7 @@ from transformers import AutoConfig, AutoModelForImageTextToText
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.deepseek_vl import DeepSeekVLQModel
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 MODEL_PATH = Path("/monster/data/model/deepseek-vl-1.3b-chat")
@@ -210,7 +210,7 @@ def test_deepseek_vl_lazy_turtle_resolves_siglip_vision_model_prefix(tmp_path):
     conversion_map = DeepSeekVLQModel.resolve_hf_conversion_map_reversed(target_model=reference_shell)
     assert conversion_map is not None
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
         model_init_kwargs={},
@@ -221,7 +221,7 @@ def test_deepseek_vl_lazy_turtle_resolves_siglip_vision_model_prefix(tmp_path):
 
     assert turtle is not None
     assert (
-        turtle._resolve_checkpoint_tensor_name(
+        turtle.translator._resolve_checkpoint_tensor_name(
             "model.vision_model.embeddings.patch_embedding",
             "weight",
         )

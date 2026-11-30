@@ -68,7 +68,7 @@ multimodal families store language weights under `model.layers.*` and vision
 weights under `visual.*`. Transformers 5 exposes them as
 `model.language_model.layers.*` and `model.visual.*`.
 
-The LazyTurtle quantization path already applied the model's checkpoint
+The CheckpointSource quantization path already applied the model's checkpoint
 conversion map. The quantized load path did not, so `GPTQModel.load` rejected
 the checkpoint as missing every `qweight`.
 

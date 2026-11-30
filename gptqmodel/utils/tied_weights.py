@@ -355,7 +355,7 @@ def lm_head_quantization_is_tied(gptq_model, lm_head_name: Optional[str] = None)
         # A materialized head either has its own storage or shares it; the
         # identity check above already covered the shared case.
         return False
-    checker = getattr(getattr(gptq_model, "turtle_model", None), "has_checkpoint_tensor", None)
+    checker = getattr(getattr(gptq_model, "checkpoint_source", None), "has_checkpoint_tensor", None)
     if not callable(checker):
         return False
     if not checker(target_model=model, target_submodule=lm_head_module):

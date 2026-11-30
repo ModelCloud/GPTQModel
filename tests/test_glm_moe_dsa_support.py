@@ -16,7 +16,7 @@ from gptqmodel.models.definitions.deepseek_v4 import DeepSeekV4MTPQuantizationMo
 from gptqmodel.models.definitions.glm_moe_dsa import GlmMoeDsaQModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 from gptqmodel.utils.exl3_router_candidates import learned_router_ranked_choices
-from gptqmodel.utils.structure import LazyTurtle, alias_from_turtle_for_submodule
+from gptqmodel.weight_loader.source import CheckpointSource, materialize_submodule_from_source
 
 
 _UPSTREAM_GLM5_MODELING_SIGNATURE = {
@@ -98,7 +98,7 @@ def _tiny_glm_moe_dsa_config(num_hidden_layers: int = 4) -> GlmMoeDsaConfig:
     )
 
 
-def _build_lazy_turtle(tmp_path: Path, model: GlmMoeDsaForCausalLM) -> LazyTurtle:
+def _build_lazy_turtle(tmp_path: Path, model: GlmMoeDsaForCausalLM) -> CheckpointSource:
     # Persist a tiny real GLM checkpoint so the test exercises the checkpoint-backed lazy path.
     model_dir = tmp_path / "glm_source_model"
     model_dir.mkdir()
@@ -109,7 +109,7 @@ def _build_lazy_turtle(tmp_path: Path, model: GlmMoeDsaForCausalLM) -> LazyTurtl
         json.dumps({"weight_map": dict.fromkeys(state_dict, shard_name)}),
         encoding="utf-8",
     )
-    source = LazyTurtle.maybe_create(
+    source = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
         model_init_kwargs={},
@@ -288,9 +288,9 @@ def test_glm_moe_dsa_lazy_turtle_restores_rotary_buffers_from_module_init(tmp_pa
     )
 
     turtle = _build_lazy_turtle(tmp_path, source_model)
-    alias_from_turtle_for_submodule(
+    materialize_submodule_from_source(
         target_model=shell_model,
-        turtle_model=turtle,
+        checkpoint_source=turtle,
         target_submodule=shell_model.model.rotary_emb,
         device=torch.device("cpu"),
     )

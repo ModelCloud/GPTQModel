@@ -3,7 +3,7 @@
 
 """Fresh `quantize()` must not start embedding-endpoint work it cannot finish.
 
-Issue #5111: on an unquantized (LazyTurtle) model, `QuantizeEmbed.INPUT/BOTH`
+Issue #5111: on an unquantized (CheckpointSource) model, `QuantizeEmbed.INPUT/BOTH`
 raised ``RuntimeError: Tensor.item() cannot be called on meta tensors`` inside
 input capture, and ``OUTPUT`` on a tied model quantized every decoder layer
 before failing to re-tie ``lm_head``, leaving ``model.quantized=True`` on an

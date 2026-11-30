@@ -54,7 +54,7 @@ flowchart TD
 
 ## Materialization publishes one tensor atomically
 
-A lazy shell owns meta parameters. `LazyTurtle._copy_checkpoint_tensors_into_submodule`
+A lazy shell owns meta parameters. `CheckpointSource._copy_checkpoint_tensors_into_submodule`
 used to allocate replacement storage, install it on the module with `setattr`,
 and copy the checkpoint values in a second step. A Ctrl-C between the two left
 `torch.empty` weights that are no longer meta, so run-exit recovery (whose only

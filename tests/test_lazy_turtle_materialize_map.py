@@ -1,4 +1,4 @@
-"""Regression tests for the targeted module-map optimization in LazyTurtle.materialize_submodule."""
+"""Regression tests for the targeted module-map optimization in CheckpointSource.materialize_submodule."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import torch
 import torch.nn as nn
 from safetensors.torch import save_file
 
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 class _TransposedCheckpointInner(nn.Module):
@@ -55,7 +55,7 @@ def test_materialize_submodule_recurse_true_uses_descendant_and_ancestor_map(tmp
     # must be able to walk from the descendant up to this ancestor.
     shell.inner.is_transposed = True
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
         model_init_kwargs={},
@@ -104,7 +104,7 @@ def test_materialize_submodule_recurse_false_uses_ancestor_map_for_leaf(tmp_path
 
     shell.inner.is_transposed = True
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
         model_init_kwargs={},
@@ -153,7 +153,7 @@ def test_materialize_submodule_descendant_map_respects_local_is_transposed(tmp_p
     # Set the hint on the leaf module itself, not on the parent.
     shell.inner.layer.is_transposed = True
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
         model_init_kwargs={},
@@ -182,75 +182,3 @@ def test_materialize_submodule_descendant_map_respects_local_is_transposed(tmp_p
     assert loaded.shape == expected.shape
     assert loaded.dtype == expected.dtype
     assert torch.equal(loaded, expected)
-
-
-def test_active_source_staging_is_layer_scoped_and_pruned_after_boundary(tmp_path):
-    model_dir = tmp_path / "source"
-    model_dir.mkdir()
-    source = {"model.layers.0.weight": torch.randn(4, 4)}
-    shard_name = "model.safetensors"
-    save_file(source, str(model_dir / shard_name))
-    _write_index(model_dir, shard_name, source)
-    turtle = LazyTurtle.maybe_create(
-        model_local_path=str(model_dir),
-        config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
-    )
-    assert turtle is not None
-    staging = tmp_path / "active"
-    turtle.configure_active_source_staging(
-        str(staging), provenance={"plan_sha256": "a" * 64}
-    )
-
-    first = Path(
-        turtle._checkpoint_shard_path(
-            shard_name, module_path="model.layers.0"
-        )
-    )
-    second = Path(
-        turtle._checkpoint_shard_path(
-            shard_name, module_path="model.layers.0.mlp.experts.0"
-        )
-    )
-
-    assert first == second
-    assert first.parent == staging / "base-000000"
-    assert first.read_bytes() == (model_dir / shard_name).read_bytes()
-    turtle.prune_active_source_through(0)
-    assert not first.parent.exists()
-
-
-def test_active_source_staging_can_be_suspended_for_direct_checkpoint_reads(tmp_path):
-    model_dir = tmp_path / "source"
-    model_dir.mkdir()
-    source = {"model.layers.0.weight": torch.randn(4, 4)}
-    shard_name = "model.safetensors"
-    save_file(source, str(model_dir / shard_name))
-    _write_index(model_dir, shard_name, source)
-    turtle = LazyTurtle.maybe_create(
-        model_local_path=str(model_dir),
-        config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
-    )
-    assert turtle is not None
-    staging = tmp_path / "active"
-    turtle.configure_active_source_staging(
-        str(staging), provenance={"plan_sha256": "a" * 64}
-    )
-
-    with turtle.suspend_active_source_staging():
-        direct = Path(
-            turtle._checkpoint_shard_path(
-                shard_name, module_path="model.layers.0"
-            )
-        )
-        assert direct == model_dir / shard_name
-        assert not (staging / "base-000000").exists()
-
-    staged = Path(
-        turtle._checkpoint_shard_path(
-            shard_name, module_path="model.layers.0"
-        )
-    )
-    assert staged == staging / "base-000000" / shard_name
-    assert staged.is_file()

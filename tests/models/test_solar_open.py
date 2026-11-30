@@ -26,7 +26,8 @@ from gptqmodel.models.ports.native.solar_open.modeling_solar_open import SolarOp
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig, VramStrategy
 from gptqmodel.utils.hf import build_shell_model
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.session import CheckpointSession
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 MODEL_PATH = Path("/monster/data/model/Solar-Open-100B")
@@ -164,8 +165,8 @@ def test_solar_open_lazy_turtle_materializes_defused_expert_weights(tmp_path):
         _fast_init=True,
     )
     assert _convert_model_with_defuser(SolarOpenQModel, shell, cleanup_original=False) is True
-    turtle = LazyTurtle(
-        model_local_path=str(tmp_path),
+    turtle = CheckpointSource(
+        session=CheckpointSession(str(tmp_path)),
         config=shell.config,
         model_init_kwargs={},
         module_tree=SolarOpenQModel.module_tree,

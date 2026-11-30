@@ -137,7 +137,7 @@ class DeepSeekVLV2QModel(BaseQModel):
         ]
 
     def pre_quantize_generate_hook_start(self):
-        if self.turtle_model is not None:
+        if self.checkpoint_source is not None:
             self.shell_direct_meta_materialize(target_submodule=self.model, device=self.quantize_config.device)
         super().pre_quantize_generate_hook_start()
         self._move_direct_parameters(as_torch_device(self.quantize_config.device))

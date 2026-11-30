@@ -250,7 +250,7 @@ def test_auto_decoder_materializes_unquantized_linear_subclass_with_its_forward(
         preprocessors=[AutoModuleDecoderConfig(target_dtype=torch.bfloat16)]
     )
     harness.auto_module_decoder_events = []
-    harness.turtle_model = SimpleNamespace(
+    harness.checkpoint_source = SimpleNamespace(
         checkpoint_tensors_for_submodule=lambda **_kwargs: {
             "weight": torch.zeros((4, 2), dtype=torch.float8_e4m3fn),
             "weight_scale": torch.ones((), dtype=torch.float32),

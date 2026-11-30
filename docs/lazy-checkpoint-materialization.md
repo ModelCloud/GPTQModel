@@ -1,6 +1,55 @@
-# Lazy checkpoint materialization
+# Checkpoint-backed (lazy) materialization
 
-`GPTQModel.shell_direct_meta_materialize()` asks `LazyTurtle` to fill a module's
+A quantization run with `offload_to_disk=True` builds the model as a meta
+shell and fills each module from the checkpoint only when the looper reaches
+it. `gptqmodel.weight_loader.source.CheckpointSource` owns that job
+(`BaseQModel.checkpoint_source`). It replaces `LazyTurtle` (#6471, PR #6473).
+
+## Components
+
+| Piece | Module | Owns |
+| --- | --- | --- |
+| `CheckpointSession` | `weight_loader/session.py` | the selected checkpoint: shard map, shard-path containment, header validation, targeted reads |
+| `CheckpointTranslator` | `weight_loader/translate.py` | runtime name -> checkpoint source: HF v5 reverse conversion maps, scoped renamings, module_tree MoE aliases, definition aliases, fused experts, Chunk/Interleave, ERNIE, concat/MergeModulelist, zero-pad rows, tie-partner fallback |
+| `TensorPlan` / `execute` | `weight_loader/plan.py` | the ordered ops that build one runtime tensor (select, split, interleave, chunk, transpose, assemble, zero-pad, MiMo decode, shape check) |
+| `CheckpointSource` | `weight_loader/source.py` | materialize a submodule / direct meta tensors / the whole shell, raw tensors for the floatx/MX decoder, tie snapshot, native-fp32 slots, init-only buffers, no-placement params |
+
+## New flow
+
+```mermaid
+flowchart TD
+    L["loader: offload_to_disk meta shell"] --> F["CheckpointSource.from_checkpoint"]
+    F --> S["CheckpointSession: validate + parse shard headers once"]
+    F --> T["CheckpointTranslator: conversion maps, aliases"]
+    F --> TS["tie snapshot (lock first, #4799/#4973)"]
+    Q["looper reaches a layer"] --> M["shell_module_materialize -> CheckpointSource.materialize_submodule"]
+    M --> P["translator.plan_tensor / resolve: TensorPlan per tensor"]
+    P --> X["plan.execute: targeted mmap read -> decode -> transform/assemble -> shape check"]
+    X --> PUB["publish-before-swap (#5088), dtype follows the shell slot"]
+    PUB --> R["window unmapped when the source tensor is freed"]
+    S -. "pickle-only / unsafe shard / bad header" .-> E1["UnsafeCheckpointError / CheckpointPathError"]
+    X -. "missing shard / shape mismatch" .-> E2["RuntimeError: CheckpointSource: phase kind name ..."]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class E1,E2 failure;
+```
+
+## Old vs new
+
+| Concern | Before (`LazyTurtle`, `utils/structure.py`) | After |
+| --- | --- | --- |
+| Shard reads | `safe_open` handle per module and shard, whole-shard mapping | `CheckpointSession` targeted reads; a window maps only one tensor's bytes and is released with it |
+| Memory release between layers | staging copies of shards per layer scope + prune bookkeeping | nothing to release: mappings die with the tensors |
+| Pickle sources | converted to safetensors in a refcounted cache | refused (convert to safetensors first) |
+| Shard layout | warned when shards were not layer-wise | irrelevant (targeted reads); warning removed |
+| Name resolution | private `LazyTurtle._resolve_*` methods | `CheckpointTranslator` (moved unchanged: same rules, same precedence) |
+| Tensor transforms | inline in the read loops | `TensorPlan` + `plan.execute` |
+| Owner attribute | `BaseQModel.turtle_model` | `BaseQModel.checkpoint_source` |
+| Writer / module-replacement source | private `_weight_map`, `model_local_path`, `_index_filename` | `weight_map`, `root`, `index_filename`, `resolve_tensor_source`, `resolve_module_path` |
+| Error prefix | `LazyTurtle:` | `CheckpointSource:` |
+
+## Direct-meta materialization
+
+`GPTQModel.shell_direct_meta_materialize()` asks `CheckpointSource` to fill a module's
 direct meta tensors from its checkpoint. Constructor-owned nonpersistent
 buffers, such as rotary frequencies, have no checkpoint entry and must be
 restored separately. An explicit `device` controls their destination. When the
@@ -9,7 +58,7 @@ module's device; an existing direct buffer is the next choice, followed by CPU.
 
 ```mermaid
 flowchart TD
-    A["GPTQModel.shell_direct_meta_materialize"] --> B["LazyTurtle.materialize_direct_meta_tensors"]
+    A["GPTQModel.shell_direct_meta_materialize"] --> B["CheckpointSource.materialize_direct_meta_tensors"]
     B --> C{"Target device is meta?"}
     C -- Yes --> X["ValueError: meta target is unsupported"]
     C -- No --> D["_materialize_direct_meta_tensors loads checkpoint entries"]
@@ -34,11 +83,11 @@ flowchart TD
     class X,Y failure;
 ```
 
-The earlier default-device branch at `gptqmodel/utils/structure.py:1179-1189`
+The earlier default-device branch at `gptqmodel/weight_loader/source.py:1179-1189`
 looked only at direct buffers and chose CPU when they were all meta. The
-current branch at `gptqmodel/utils/structure.py:1179-1200` checks materialized
+current branch at `gptqmodel/weight_loader/source.py:1179-1200` checks materialized
 direct parameters first. The restored-buffer selection and call remain at
-`gptqmodel/utils/structure.py:1201-1214`.
+`gptqmodel/weight_loader/source.py:1201-1214`.
 
 | `device=None` module state | Earlier restored-buffer device | Current device |
 | --- | --- | --- |
@@ -58,7 +107,7 @@ CUDA reproducer and change rationale.
 ## Definition-declared checkpoint aliases and zero-padded rows
 
 Layouts a reversed HF conversion map cannot express are declared as data on
-the definition and passed by the loader; LazyTurtle has no model-type checks.
+the definition and passed by the loader; CheckpointSource has no model-type checks.
 `lazy_checkpoint_aliases` holds `(regex, replacement)` rewrites tried once on
 every runtime->checkpoint candidate (DeepSeek-V4 indexer, Qwen4Exp root PLE
 tables). `lazy_zero_pad_row_suffixes` names tensors whose concatenated
@@ -66,7 +115,7 @@ checkpoint table may be shorter than the shell's (Qwen4Exp n-gram embedding).
 
 ```mermaid
 flowchart TD
-    A["BaseQModel.lazy_checkpoint_aliases<br/>lazy_zero_pad_row_suffixes"] --> B["LazyTurtle.maybe_create"]
+    A["BaseQModel.lazy_checkpoint_aliases<br/>lazy_zero_pad_row_suffixes"] --> B["CheckpointSource.from_checkpoint"]
     B --> C["_runtime_to_checkpoint_alias_candidates:<br/>renamings, then declared rewrites"]
     B --> D["_read_concat_checkpoint_source"]
     D --> E{"dim 0, declared suffix,<br/>fewer rows than shell?"}

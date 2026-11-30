@@ -257,14 +257,14 @@ def test_hook_start_uses_shell_materialize_when_lazy_loading():
     """The lazy/turtle path must materialize by name through the shell helper.
 
     `_materialize_module` only takes the plain `move_to` shortcut when the
-    instance has no `_turtle_lock`. A loaded wrapper always has it, so the
+    instance has no `_checkpoint_source_lock`. A loaded wrapper always has it, so the
     hook start has to route through `shell_module_materialize` and register the
     returned module under the same attribute name.
     """
 
     definition = _definition(offload_to_disk=False)
-    # `_turtle_lock` is what selects the shell-materialize branch.
-    definition._turtle_lock = object()
+    # `_checkpoint_source_lock` is what selects the shell-materialize branch.
+    definition._checkpoint_source_lock = object()
 
     calls = []
 
@@ -292,7 +292,7 @@ def test_hook_end_releases_by_name_when_lazy_loading():
     """Cleanup stays a CPU release on the lazy path; it must not re-register."""
 
     definition = _definition(offload_to_disk=False)
-    definition._turtle_lock = object()
+    definition._checkpoint_source_lock = object()
 
     def _fail_shell_materialize(*args, **kwargs):  # pragma: no cover - guard
         raise AssertionError("hook end must not materialize; it releases")

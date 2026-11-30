@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 name: gptqmodel-lazy-load-smoke-testing
-description: End-to-end smoke test for GPT-QModel's lazy checkpoint load (LazyTurtle) and first-layer materialization through StageInputsCapture.cache_inputs. Use when verifying lazy-load behavior, first-layer input capture, shell_module_materialize module_path propagation, or CPU-only GPTQ quantization from a tiny fixture.
+description: End-to-end smoke test for GPT-QModel's lazy checkpoint load (CheckpointSource) and first-layer materialization through StageInputsCapture.cache_inputs. Use when verifying lazy-load behavior, first-layer input capture, shell_module_materialize module_path propagation, or CPU-only GPTQ quantization from a tiny fixture.
 ---
 
 # GPT-QModel lazy-load smoke testing
@@ -10,7 +10,7 @@ description: End-to-end smoke test for GPT-QModel's lazy checkpoint load (LazyTu
 ## At a glance
 
 For changes to `gptqmodel/looper/{module_looper,stage_inputs_capture}.py`,
-`gptqmodel/models/base.py` or `gptqmodel/utils/structure.py`, run the snippets
+`gptqmodel/models/base.py` or `gptqmodel/weight_loader/{source,translate,plan,session}.py`, run the snippets
 below in order from the repository root (no committed smoke script). The tiny
 CPU Llama must lazy-load, pass the dotted `model.layers.0` path to
 `shell_module_materialize`, materialize real parameters/buffers rather than
@@ -96,7 +96,7 @@ model = GPTQModel.load(
     quantize_config=qcfg,
     backend=BACKEND.TORCH,
 )
-assert model.turtle_model is not None
+assert model.checkpoint_source is not None
 ```
 
 ## Capture the materialization path
@@ -157,7 +157,7 @@ assert not torch.isnan(out).any()
 
 ## Expected log signals
 
-- `Loader: using checkpoint-backed lazy turtle source for /tmp/...`
+- `Loader: using checkpoint-backed source for /tmp/...`
 - `ModuleLooper: capturing layer inputs from N calibration batches`
 
 The assertions above, not log lines, are the pass criteria.

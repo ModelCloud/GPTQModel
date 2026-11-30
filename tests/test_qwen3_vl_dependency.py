@@ -90,8 +90,8 @@ def test_qwen3_vl_pre_quantize_hooks_use_inner_model_layout():
         offload_to_disk=False,
         offload_to_disk_path="/tmp/unused",
     )
-    instance._turtle_lock = threading.RLock()
-    instance.turtle_model = None
+    instance._checkpoint_source_lock = threading.RLock()
+    instance.checkpoint_source = None
 
     instance.pre_quantize_generate_hook_start()
     instance.pre_quantize_generate_hook_end()
@@ -111,8 +111,8 @@ def test_qwen3_vl_pre_quantize_hooks_support_direct_layout():
         offload_to_disk=False,
         offload_to_disk_path="/tmp/unused",
     )
-    instance._turtle_lock = threading.RLock()
-    instance.turtle_model = None
+    instance._checkpoint_source_lock = threading.RLock()
+    instance.checkpoint_source = None
 
     instance.pre_quantize_generate_hook_start()
     instance.pre_quantize_generate_hook_end()

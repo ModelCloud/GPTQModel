@@ -11,7 +11,6 @@ import json
 import os
 import re
 import shutil
-from contextlib import nullcontext
 from os.path import isfile, join
 from typing import Any, Dict, List, Optional, Union
 
@@ -93,7 +92,6 @@ from ..utils.model_dequant import (
     _revert_gptq_v1_qzeros_correction,
 )
 from ..utils.safe import safetensors_save_file as save_file
-from ..utils.structure import alias_all_from_turtle_if_meta, alias_from_turtle_for_submodule
 from ..utils.tied_weights import (
     lm_head_is_tied,
     retie_tied_weights,
@@ -102,6 +100,7 @@ from ..utils.tied_weights import (
 from ..utils.torch import torch_empty_cache
 from ..version import __version__
 from ..weight_loader import Placement, safe_open  # targeted mmaps, never a whole shard
+from ..weight_loader.source import materialize_all_meta_from_source, materialize_submodule_from_source
 from ._const import DEFAULT_MAX_SHARD_SIZE, DEVICE
 from .ports.native.auto import get_tokenizer_config
 
@@ -899,7 +898,7 @@ def _save_generation_config(generation_config, save_dir: str) -> None:
 def _quantized_module_types(model: torch.nn.Module) -> tuple[type, ...]:
     """Return the module classes in `model` that own a packed quantization payload.
 
-    LazyTurtle's save-time materialization resolves tensors by checkpoint name.
+    CheckpointSource's save-time materialization resolves tensors by checkpoint name.
     A quantized module stores its packed codes in a buffer whose leaf name can
     match the source checkpoint tensor (`weight`), so aliasing it from the
     source would replace the packed payload with the original dense weight.
@@ -920,19 +919,19 @@ def _quantized_module_types(model: torch.nn.Module) -> tuple[type, ...]:
     )
 
 
-def _materialize_remaining_meta_params_from_turtle(
+def _materialize_remaining_meta_params_from_source(
     model: torch.nn.Module,
-    turtle_model,
+    checkpoint_source,
     *,
     skip_module_types: tuple[type, ...] = (),
 ) -> int:
-    """Best-effort fallback for meta params that survive normal turtle sync."""
+    """Best-effort fallback for meta params that survive normal checkpoint-source sync."""
 
     if (
-            turtle_model is None
-            or not hasattr(turtle_model, "_resolve_checkpoint_tensor_source")
-            or not hasattr(turtle_model, "_weight_map")
-            or not hasattr(turtle_model, "model_local_path")
+            checkpoint_source is None
+            or not hasattr(checkpoint_source, "resolve_tensor_source")
+            or not hasattr(checkpoint_source, "weight_map")
+            or not hasattr(checkpoint_source, "root")
     ):
         return 0
 
@@ -946,10 +945,10 @@ def _materialize_remaining_meta_params_from_turtle(
         module_path, leaf = full_name.rsplit(".", 1)
         if skip_module_types and isinstance(model.get_submodule(module_path), skip_module_types):
             continue
-        resolved_name, expert_index, split_index, split_dim = turtle_model._resolve_checkpoint_tensor_source(module_path, leaf)
+        resolved_name, expert_index, split_index, split_dim = checkpoint_source.resolve_tensor_source(module_path, leaf)
         if resolved_name is None:
             continue
-        shard = turtle_model._weight_map.get(resolved_name)
+        shard = checkpoint_source.weight_map.get(resolved_name)
         if shard is None:
             continue
         pending_by_shard.setdefault(shard, []).append(
@@ -957,7 +956,7 @@ def _materialize_remaining_meta_params_from_turtle(
         )
 
     for shard, entries in pending_by_shard.items():
-        shard_path = os.path.join(turtle_model.model_local_path, shard)
+        shard_path = os.path.join(checkpoint_source.root, shard)
         unique_names = {name for name, _module_path, _leaf, _param, _expert_index, _split_index, _split_dim in entries}
 
         try:
@@ -993,13 +992,13 @@ def _materialize_remaining_meta_params_from_turtle(
     return restored
 
 
-def _materialize_meta_layers_from_turtle(
+def _materialize_meta_layers_from_source(
     model: torch.nn.Module,
-    turtle_model,
+    checkpoint_source,
     *,
     skip_module_types: tuple[type, ...] = (),
 ) -> int:
-    if turtle_model is None or not hasattr(turtle_model, "materialize_submodule"):
+    if checkpoint_source is None or not hasattr(checkpoint_source, "materialize_submodule"):
         return 0
 
     layer_paths = set()
@@ -1016,9 +1015,9 @@ def _materialize_meta_layers_from_turtle(
     for path in sorted(layer_paths):
         try:
             submodule = model.get_submodule(path)
-            alias_from_turtle_for_submodule(
+            materialize_submodule_from_source(
                 target_model=model,
-                turtle_model=turtle_model,
+                checkpoint_source=checkpoint_source,
                 target_submodule=submodule,
                 device=torch.device("cpu"),
                 non_blocking=False,
@@ -1026,19 +1025,19 @@ def _materialize_meta_layers_from_turtle(
             )
             materialized += 1
         except Exception as exc:
-            log.warn("Model save: failed to materialize meta layer `%s` from turtle: %s", path, exc)
+            log.warn("Model save: failed to materialize meta layer `%s` from the checkpoint source: %s", path, exc)
 
     return materialized
 
 
-def _checkpoint_prefixes_for_replacement(prefix: str, turtle_model) -> set[str]:
+def _checkpoint_prefixes_for_replacement(prefix: str, checkpoint_source) -> set[str]:
     prefixes = {prefix}
-    resolver = getattr(turtle_model, "_resolve_checkpoint_module_path", None)
+    resolver = getattr(checkpoint_source, "resolve_module_path", None)
     if callable(resolver):
         resolved = resolver(prefix)
         if resolved:
             prefixes.add(resolved)
-    tensor_resolver = getattr(turtle_model, "_resolve_checkpoint_tensor_source", None)
+    tensor_resolver = getattr(checkpoint_source, "resolve_tensor_source", None)
     if callable(tensor_resolver):
         for leaf in ("weight", "bias"):
             try:
@@ -1132,15 +1131,15 @@ def _module_name(model, target_module) -> Optional[str]:
 
 def _save_module_replacement_safetensors(
     model,
-    turtle_model,
+    checkpoint_source,
     replacement_prefixes: List[str],
     *,
     save_dir: str,
     metadata: Dict[str, str],
 ) -> tuple[List[str], Dict[str, str], int, List[str]]:
     """Rewrite only checkpoint shards containing replaced modules."""
-    if turtle_model is None or not hasattr(turtle_model, "_weight_map") or not hasattr(turtle_model, "model_local_path"):
-        raise ValueError("Module replacement save requires a LazyTurtle checkpoint source.")
+    if checkpoint_source is None or not hasattr(checkpoint_source, "weight_map") or not hasattr(checkpoint_source, "root"):
+        raise ValueError("Module replacement save requires a checkpoint source.")
     prefixes = sorted({prefix for prefix in replacement_prefixes if isinstance(prefix, str) and prefix})
     if not prefixes:
         raise ValueError("Module replacement save requires at least one module prefix.")
@@ -1153,7 +1152,7 @@ def _save_module_replacement_safetensors(
     if resolved_tie is not None:
         tie_word_embeddings = resolved_tie
     elif not tie_word_embeddings:
-        source_config_path = os.path.join(turtle_model.model_local_path, "config.json")
+        source_config_path = os.path.join(checkpoint_source.root, "config.json")
         if os.path.exists(source_config_path):
             try:
                 with open(source_config_path, "r", encoding="utf-8") as handle:
@@ -1175,7 +1174,7 @@ def _save_module_replacement_safetensors(
     ):
         prefixes = sorted({*prefixes, output_prefix})
 
-    index_name = getattr(turtle_model, "_index_filename", "model.safetensors.index.json")
+    index_name = (getattr(checkpoint_source, "index_filename", None) or "model.safetensors.index.json")
     index_path = os.path.join(save_dir, index_name) if index_name else None
     existing_weight_map = {}
     if index_path and os.path.exists(index_path):
@@ -1187,10 +1186,10 @@ def _save_module_replacement_safetensors(
     removed_tensor_names: List[str] = []
     matched_shards_by_prefix: Dict[str, List[str]] = {}
     for prefix in prefixes:
-        checkpoint_prefixes = _checkpoint_prefixes_for_replacement(prefix, turtle_model)
+        checkpoint_prefixes = _checkpoint_prefixes_for_replacement(prefix, checkpoint_source)
         runtime_prefix = {prefix}
         matched_shards = []
-        for tensor_name, shard_name in turtle_model._weight_map.items():
+        for tensor_name, shard_name in checkpoint_source.weight_map.items():
             if _tensor_matches_prefixes(tensor_name, checkpoint_prefixes):
                 drop_by_shard.setdefault(shard_name, set()).add(tensor_name)
                 if tensor_name not in removed_tensor_names:
@@ -1209,8 +1208,8 @@ def _save_module_replacement_safetensors(
 
     tied_input_shards = list(matched_shards_by_prefix.get(input_prefix, [])) if input_prefix else []
     if tie_word_embeddings and input_prefix and not tied_input_shards:
-        input_checkpoint_prefixes = _checkpoint_prefixes_for_replacement(input_prefix, turtle_model)
-        for tensor_name, shard_name in turtle_model._weight_map.items():
+        input_checkpoint_prefixes = _checkpoint_prefixes_for_replacement(input_prefix, checkpoint_source)
+        for tensor_name, shard_name in checkpoint_source.weight_map.items():
             if _tensor_matches_prefixes(tensor_name, input_checkpoint_prefixes) and shard_name not in tied_input_shards:
                 tied_input_shards.append(shard_name)
 
@@ -1246,7 +1245,7 @@ def _save_module_replacement_safetensors(
         # absolute or `..` entry before it is joined to the source or output
         # directory: the write must never leave `save_dir`.
         source_path = resolve_checkpoint_path(
-            turtle_model.model_local_path,
+            checkpoint_source.root,
             shard_name,
             kind="checkpoint weight_map shard",
             follow_symlinks=False,
@@ -1694,9 +1693,9 @@ def _exllamav3_checkpoint_passthrough_plan(owner, tensor_storage):
     retain all other source entries byte-for-byte under their original names.
     """
 
-    checkpoint_source = getattr(owner, "turtle_model", None)
-    weight_map = getattr(checkpoint_source, "_weight_map", None)
-    source_root = getattr(checkpoint_source, "model_local_path", None)
+    checkpoint_source = getattr(owner, "checkpoint_source", None)
+    weight_map = getattr(checkpoint_source, "weight_map", None)
+    source_root = getattr(checkpoint_source, "root", None)
     if not isinstance(weight_map, dict) or not weight_map:
         return None
     if not isinstance(source_root, str) or not source_root:
@@ -1928,8 +1927,8 @@ def _build_exllamav3_checkpoint_passthrough_state_dict(
         )
 
     checkpoint_source = plan["checkpoint_source"]
-    source_root = os.path.realpath(checkpoint_source.model_local_path)
-    weight_map = checkpoint_source._weight_map
+    source_root = os.path.realpath(checkpoint_source.root)
+    weight_map = checkpoint_source.weight_map
     replaced = set(plan["replaced_source_names"])
     native_names = set(weight_map) - replaced
     owned_native_names = _exllamav3_owned_native_source_names(
@@ -2511,11 +2510,11 @@ def ModelWriter(cls):
         if not prefixes:
             raise ValueError("Module replacement save requires quantized module replacement prefixes.")
         _validate_nf12_payload_ownership(self, prefixes=prefixes)
-        checkpoint_source = self.turtle_model or getattr(self, "_module_replacement_source", None)
-        if checkpoint_source is None or not hasattr(checkpoint_source, "_weight_map") or not hasattr(checkpoint_source, "model_local_path"):
-            raise ValueError("Module replacement save requires a LazyTurtle checkpoint source.")
+        checkpoint_source = self.checkpoint_source or getattr(self, "_module_replacement_source", None)
+        if checkpoint_source is None or not hasattr(checkpoint_source, "weight_map") or not hasattr(checkpoint_source, "root"):
+            raise ValueError("Module replacement save requires a checkpoint source.")
 
-        source_config = _read_source_config(getattr(checkpoint_source, "model_local_path", None))
+        source_config = _read_source_config(getattr(checkpoint_source, "root", None))
         preserve_remote_code = _remote_code_export_preserved(
             source_config,
             trust_remote_code=bool(getattr(self, "trust_remote_code", False)),
@@ -2523,7 +2522,7 @@ def ModelWriter(cls):
 
         os.makedirs(save_dir, exist_ok=True)
         _copy_missing_checkpoint_files(
-            checkpoint_source.model_local_path,
+            checkpoint_source.root,
             save_dir,
             include_python=preserve_remote_code,
         )
@@ -2539,7 +2538,7 @@ def ModelWriter(cls):
             save_dir=save_dir,
             metadata=metadata,
         )
-        index_name = getattr(checkpoint_source, "_index_filename", "model.safetensors.index.json")
+        index_name = (getattr(checkpoint_source, "index_filename", None) or "model.safetensors.index.json")
         index_path = join(save_dir, index_name) if index_name else None
         if index_path and os.path.exists(index_path):
             with open(index_path, "r", encoding="utf-8") as handle:
@@ -2966,38 +2965,31 @@ def ModelWriter(cls):
             # every module with a `QUANT_TYPE` to `get_state_dict_for_save`,
             # which restores it from the offload bundle the quantizer wrote.
             quantized_module_types = _quantized_module_types(model_for_save)
-            suspend_staging = getattr(
-                self.turtle_model, "suspend_active_source_staging", None
+            materialize_all_meta_from_source(
+                shell_model=model_for_save,
+                checkpoint_source=self.checkpoint_source,
+                skip_module_types=quantized_module_types,
             )
-            direct_source_scope = (
-                suspend_staging() if callable(suspend_staging) else nullcontext()
+            materialized_layers = _materialize_meta_layers_from_source(
+                model_for_save,
+                self.checkpoint_source,
+                skip_module_types=quantized_module_types,
             )
-            with direct_source_scope:
-                alias_all_from_turtle_if_meta(
-                    shell_model=model_for_save,
-                    turtle_model=self.turtle_model,
-                    skip_module_types=quantized_module_types,
+            if materialized_layers:
+                log.info(
+                    "Model save: materialized %s meta layer modules from checkpoint source.",
+                    materialized_layers,
                 )
-                materialized_layers = _materialize_meta_layers_from_turtle(
-                    model_for_save,
-                    self.turtle_model,
-                    skip_module_types=quantized_module_types,
+            restored_meta = _materialize_remaining_meta_params_from_source(
+                model_for_save,
+                self.checkpoint_source,
+                skip_module_types=quantized_module_types,
+            )
+            if restored_meta:
+                log.info(
+                    "Model save: materialized %s remaining meta params from checkpoint source.",
+                    restored_meta,
                 )
-                if materialized_layers:
-                    log.info(
-                        "Model save: materialized %s meta layer modules from turtle source.",
-                        materialized_layers,
-                    )
-                restored_meta = _materialize_remaining_meta_params_from_turtle(
-                    model_for_save,
-                    self.turtle_model,
-                    skip_module_types=quantized_module_types,
-                )
-                if restored_meta:
-                    log.info(
-                        "Model save: materialized %s remaining meta params from turtle source.",
-                        restored_meta,
-                    )
         elif checkpoint_passthrough_plan is not None:
             log.info(
                 "Model save: exact native checkpoint passthrough enabled; "

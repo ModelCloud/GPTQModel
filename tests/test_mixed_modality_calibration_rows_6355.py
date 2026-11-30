@@ -108,7 +108,7 @@ class _CaptureQModel:
             offload_to_disk=False,
             compute_device_filter=None,
         )
-        self.turtle_model = None
+        self.checkpoint_source = None
         self.ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
         self.quant_region_timer = None
         self.write_shared_kv_cache = False

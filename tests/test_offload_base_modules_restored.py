@@ -57,7 +57,7 @@ def _offload_tied_base_modules(model, tmp_path):
     # was rebound with it (one tensor, not two copies).
     assert is_file_backed(model.get_input_embeddings())
     assert model.get_output_embeddings().weight is model.get_input_embeddings().weight
-    # Mirrors ``LazyTurtle.materialize_submodule``: every layer materialization
+    # Mirrors ``CheckpointSource.materialize_submodule``: every layer materialization
     # re-ties the output head to the input embedding parameter.
     model.tie_weights()
     assert not is_meta_module(model.get_input_embeddings())

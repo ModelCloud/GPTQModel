@@ -10,6 +10,9 @@ on ``torch`` and ``safetensors``.
 * :class:`WeightLoader`: streams a checkpoint onto those devices and attaches
   execution hooks
 * :mod:`.hooks`: ``AlignDevicesHook`` / ``CpuOffload`` execution hooks
+* :mod:`.session` / :mod:`.plan` / :mod:`.translate` / :mod:`.source`: checkpoint-backed
+  shell materialization (``CheckpointSource``; import ``.source`` / ``.translate``
+  directly, they depend on GPT-QModel model code)
 * :mod:`.reader`: targeted, lifetime-bound partial mmaps (never a whole-shard map)
 * :mod:`.safety`: strict safetensors / GGUF validation (no pickle)
 * :mod:`.store`: on-disk offload store
@@ -56,9 +59,11 @@ from .loader import (
     read_checkpoint,
 )
 from .placement import Placement, PlacementError, Target
+from .plan import TensorPlan, execute
 from .planner import placement_units, plan_auto, plan_budget, plan_layers
 from .reader import CheckpointIndex, SafetensorsHandle, TensorRef, mapped_bytes, read_tensors, safe_open
 from .safety import UnsafeCheckpointError, ensure_safe_checkpoint, validate_gguf, validate_safetensors
+from .session import CheckpointSession
 from .store import (
     OffloadedWeightsLoader,
     PrefixedDataset,
@@ -81,6 +86,9 @@ from .tensors import (
 
 
 __all__ = [
+    "CheckpointSession",
+    "TensorPlan",
+    "execute",
     "CheckpointIndex",
     "SafetensorsHandle",
     "safe_open",

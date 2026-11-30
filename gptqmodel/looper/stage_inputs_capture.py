@@ -196,8 +196,8 @@ class StageInputsCapture:
         if not callable(active_decoder) or active_decoder() is None:
             return False
 
-        turtle_model = getattr(self.gptq_model, "turtle_model", None)
-        get_tensors = getattr(turtle_model, "checkpoint_tensors_for_submodule", None)
+        checkpoint_source = getattr(self.gptq_model, "checkpoint_source", None)
+        get_tensors = getattr(checkpoint_source, "checkpoint_tensors_for_submodule", None)
         decoder_format = getattr(self.gptq_model, "_decoder_weight_format", None)
         if not callable(get_tensors) or not callable(decoder_format):
             return False

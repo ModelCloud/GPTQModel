@@ -9,8 +9,8 @@ depends only on `torch` and `safetensors`. The guiding rule is that placement is
 
 - **Pickle checkpoints are not loaded.** A checkpoint whose weights are only
   `.bin` / `.pt` / `.pth` / `.ckpt` files (or a pickle shard index) is refused
-  with "convert the checkpoint to safetensors first"; LazyTurtle no longer
-  converts such sources. A pickle file next to safetensors weights is ignored and
+  with "convert the checkpoint to safetensors first"; the checkpoint source does
+  not convert such sources. A pickle file next to safetensors weights is ignored and
   never unpickled. The legacy Tenstorrent `blockfloat.pt` payload is refused too.
 - **`device_map` and `max_memory` are removed from GPT-QModel APIs.**
   `GPTQModel.load` / `from_pretrained` / `from_quantized` raise `TypeError` for
@@ -227,3 +227,12 @@ holds the raw bytes: `bfloat16` is stored as `int16` words and `float8_*` as
   - Any other unused byte is rejected.
 
 Validation results are cached per path, size and modification time.
+
+## Checkpoint-backed shell materialization
+
+Quantization with `offload_to_disk=True` materializes a meta shell layer by layer
+through `gptqmodel.weight_loader.source.CheckpointSource` (it replaced
+`LazyTurtle`): a `CheckpointSession` (shard map, validation, targeted reads), a
+`CheckpointTranslator` (runtime name -> checkpoint source, HF v5 conversion
+maps, aliases, fused experts) and `TensorPlan` / `plan.execute` (the tensor ops).
+See [checkpoint-backed materialization](lazy-checkpoint-materialization.md).

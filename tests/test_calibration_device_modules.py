@@ -127,8 +127,8 @@ def _definition(model_type, offload_to_disk):
         offload_to_disk=offload_to_disk,
         offload_to_disk_path="/offload",
     )
-    definition._turtle_lock = threading.RLock()
-    definition.turtle_model = None
+    definition._checkpoint_source_lock = threading.RLock()
+    definition.checkpoint_source = None
     for name in _EXTRAS:
         if hasattr(definition, name):
             setattr(definition, name, lambda *args, **kwargs: None)
@@ -168,7 +168,7 @@ def test_declared_side_modules_stage_and_release_the_replaced_hook_modules(
 
     assert [path for _, path, _, _ in started] == list(expected)
     for _, path, module, device in started:
-        # The path handed to LazyTurtle is the module's own qualified name, so
+        # The path handed to CheckpointSource is the module's own qualified name, so
         # checkpoint resolution matches the removed path-less calls.
         assert module is root.get_submodule(path)
         assert _get_qualified_name(root, module) == path

@@ -474,7 +474,7 @@ def test_awq_quantizes_and_packs_every_supported_linear(tmp_path, hidden_size, f
     # gate is compensated for the input-norm fold; the per-head norms stay dense.
     folded_names = ["input_layernorm", "post_attention_layernorm", "self_attn.g_proj"]
     dense_names = [*folded_names, "self_attn.q_norm", "self_attn.k_norm"]
-    # GPT-QModel loads a meta shell backed by LazyTurtle; compare dense tensors
+    # GPT-QModel loads a meta shell backed by CheckpointSource; compare dense tensors
     # against the actual saved checkpoint, not unmaterialized shell storage.
     dense_before = {
         name: {

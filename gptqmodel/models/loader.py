@@ -32,12 +32,14 @@ from ..utils.kernel import KernelConfig, configure_kernel
 from ..utils.modelscope import ensure_modelscope_available
 from ..utils.p2p import P2PConfig, configure_p2p
 from ..utils.rocm import IS_ROCM, warn_unsupported_rocm
-from ..utils.structure import LazyTurtle, print_module_tree
+from ..utils.structure import print_module_tree
 from ..utils.tied_weights import (
     lm_head_is_tied,
     retie_tied_weights,
     word_embeddings_tied,
 )
+from ..weight_loader.source import CheckpointSource
+from ..weight_loader.translate import CheckpointTranslator
 
 
 if ensure_modelscope_available():
@@ -261,7 +263,7 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
     runtime_names = _runtime_checkpoint_names(model) if to_runtime else frozenset()
 
     def rename_once(name: str) -> str:
-        return LazyTurtle.convert_hf_checkpoint_key(name, mapping, to_runtime=to_runtime)
+        return CheckpointTranslator.convert_hf_checkpoint_key(name, mapping, to_runtime=to_runtime)
 
     def convert(name: str) -> str:
         renamed = rename_once(name)
@@ -614,7 +616,7 @@ def configure_native_floatx_source_quantization(
         quantize_config.preprocessors = preprocessors
 
     # Direct HF loading coerces packed floatx weights into the shell dtype and
-    # loses their scale metadata. LazyTurtle preserves the original storage and
+    # loses their scale metadata. CheckpointSource preserves the original storage and
     # is what makes module-local decoding possible.
     if not quantize_config.offload_to_disk:
         log.info(
@@ -3250,11 +3252,11 @@ def ModelLoader(cls):
                 cls, model, module_tree, quantize_config, allow_auto=False
             )
 
-            turtle_model = None
+            checkpoint_source = None
 
             instance = cls(
                 model,
-                turtle_model=turtle_model,
+                checkpoint_source=checkpoint_source,
                 quantized=False,
                 fusion_enabled=fuse,
                 quantize_config=quantize_config,
@@ -3358,11 +3360,11 @@ def ModelLoader(cls):
                         ) from exc
 
                     log.warn(
-                        "Loader: meta-device shell build failed for `%s`; falling back to direct CPU load without turtle_model: %s",
+                        "Loader: meta-device shell build failed for `%s`; falling back to direct CPU load without checkpoint_source: %s",
                         model_local_path,
                         exc,
                     )
-                    log.info("Loader: loading model directly to CPU (meta shell unsupported; turtle_model disabled)")
+                    log.info("Loader: loading model directly to CPU (meta shell unsupported; checkpoint_source disabled)")
                     fallback_init_kwargs = model_init_kwargs_without_internal.copy()
                     fallback_init_kwargs["low_cpu_mem_usage"] = False
                     # Records the kwargs without the GGUF selection, unlike the
@@ -3371,14 +3373,14 @@ def ModelLoader(cls):
                         cls, model_local_path, checkpoint_dir, config, fallback_init_kwargs,
                         hf_gguf_load_kwargs, stored_kwargs=fallback_init_kwargs,
                     )
-                    turtle_model = None
+                    checkpoint_source = None
                 else:
                     _convert_model_with_defuser(cls, model, cleanup_original=False)
                     shell_model_init_kwargs = dict(model_init_kwargs_without_internal)
                     shell_model_init_kwargs.update(hf_gguf_load_kwargs)
                     model._model_init_kwargs = shell_model_init_kwargs
                     _maybe_print_module_tree(model=model)
-                    turtle_model = LazyTurtle.maybe_create(
+                    checkpoint_source = CheckpointSource.from_checkpoint(
                         model_local_path=model_local_path,
                         config=config if mimo_source else model.config,
                         model_init_kwargs=shell_model_init_kwargs,
@@ -3391,26 +3393,22 @@ def ModelLoader(cls):
                         zero_pad_row_suffixes=getattr(cls, "lazy_zero_pad_row_suffixes", ()),
                     )
 
-                    if turtle_model is None:
+                    if checkpoint_source is None:
                         raise RuntimeError(
                             f"Loader: can't open model path `{model_local_path}` for offload_to_disk."
                         )
 
                     log.info(
-                        "Loader: using checkpoint-backed lazy turtle source for `%s`",
+                        "Loader: using checkpoint-backed source for `%s`",
                         model_local_path,
                     )
-                    # LazyTurtle is only created by this quantization offload path,
-                    # so a shard shared by several layers forces repeated shard I/O
-                    # worth surfacing once.
-                    turtle_model.warn_if_checkpoint_shards_are_not_layerwise()
             else:
-                log.info("Loader: loading model directly to CPU (not using meta device or turtle_model)")
+                log.info("Loader: loading model directly to CPU (not using meta device or checkpoint_source)")
                 model = _direct_cpu_build(
                     cls, model_local_path, checkpoint_dir, config, model_init_kwargs_without_internal,
                     hf_gguf_load_kwargs, stored_kwargs={**model_init_kwargs_without_internal, **hf_gguf_load_kwargs},
                 )
-                turtle_model = None
+                checkpoint_source = None
 
         _apply_requested_module_tree(
             cls, model, module_tree, quantize_config, allow_auto=True
@@ -3419,11 +3417,10 @@ def ModelLoader(cls):
         _set_model_seqlen(model)
 
         model.eval()
-        turtle_model.eval() if turtle_model is not None else None
 
         instance = cls(
             model,
-            turtle_model=turtle_model,
+            checkpoint_source=checkpoint_source,
             quantized=False,
             fusion_enabled=fuse,
             quantize_config=quantize_config,
@@ -3446,9 +3443,9 @@ def ModelLoader(cls):
             source_label = getattr(instance, "model_local_path", None) or str(pretrained_model_id_or_path)
             timer.record("model_load", time.perf_counter() - load_start, source=source_label)
 
-        # ``offload_to_disk`` builds a meta shell that ``LazyTurtle`` fills in
+        # ``offload_to_disk`` builds a meta shell that ``CheckpointSource`` fills in
         # later, so only the default-dtype invariant applies to it.
-        materialized = turtle_model is None
+        materialized = checkpoint_source is None
         _align_override_generation_pad_token(instance, tokenizer, tokenizer_override)
         assert_loaded_model_state(
             model,

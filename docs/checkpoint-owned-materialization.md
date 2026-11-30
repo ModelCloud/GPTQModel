@@ -43,7 +43,7 @@ using meta tensors; they do not qualify execution on those accelerators.
 
 ## Preparing native FP32 destinations
 
-`LazyTurtle._prepare_native_fp32_slots` resolves
+`CheckpointSource._prepare_native_fp32_slots` resolves
 `_native_fp32_checkpoint_names(root, dtype)` and caches immutable name sets with
 weak model keys. Production materialization calls hold the existing `RLock`
 across preparation and checkpoint reads. Current owners are checked on every
@@ -54,7 +54,7 @@ ordinary dense tensors still follow the requested model dtype.
 
 ```mermaid
 flowchart TD
-    A["Recursive, direct-leaf or sync_all_meta materialization"] --> B["Acquire LazyTurtle RLock"]
+    A["Recursive, direct-leaf or sync_all_meta materialization"] --> B["Acquire CheckpointSource RLock"]
     B --> C["_prepare_native_fp32_slots: resolve root native policy names"]
     C --> D{"Current slot matches policy?"}
     D -->|No| E["Keep requested destination dtype"]
@@ -87,7 +87,7 @@ not a policy to retain every FP32 checkpoint tensor.
 
 Runtime indexed experts can come from a checkpoint storing three-dimensional
 `experts.gate_up_proj`, or separate `experts.gate_proj` and `experts.up_proj`.
-`LazyTurtle._fused_checkpoint_requests` keeps the existing gated-pair candidate
+`CheckpointSource._fused_checkpoint_requests` keeps the existing gated-pair candidate
 first, then offers the separate projection with expert-index slicing only.
 Biases follow the same ordering. An indexed checkpoint remains a direct read.
 This prevents native Nemotron-H's separate-up checkpoint from leaving defused

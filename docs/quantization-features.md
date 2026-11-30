@@ -78,7 +78,7 @@ subset passes. The second read is what keeps the replay from forwarding the
 released AUTO_NF12 wrapper, whose packed buffers are empty by then.
 
 The endpoint flow is requantize-only: a fresh `quantize()` starts from a
-LazyTurtle shell, not a loaded quantized endpoint. `INPUT`/`BOTH` and a tied
+CheckpointSource shell, not a loaded quantized endpoint. `INPUT`/`BOTH` and a tied
 `OUTPUT`/`BOTH` are refused before calibration; `OUTPUT` on an untied head and
 `requantize()` on a loaded checkpoint keep their existing behavior. The
 before/after flow and failure paths are in

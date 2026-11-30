@@ -6,7 +6,7 @@
 Issue #4037: ``TorchFP8Linear`` keeps its packed codes in a buffer named
 ``weight``, the same leaf name as the source checkpoint tensor. With the
 default ``offload_to_disk=True`` the packed buffer is META, and the writer's
-``alias_all_from_turtle_if_meta`` pass used to fill it from the dense source
+``materialize_all_meta_from_source`` pass used to fill it from the dense source
 checkpoint before ``get_state_dict_for_save`` could restore the offload bundle.
 The saved checkpoint then carried the original weights next to the packed
 scale, which reloads as garbage (PPL 1e38).
@@ -28,7 +28,7 @@ from safetensors.torch import save_file
 from torch import nn
 
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
-from gptqmodel.utils.structure import LazyTurtle, alias_all_from_turtle_if_meta
+from gptqmodel.weight_loader.source import CheckpointSource, materialize_all_meta_from_source
 
 
 QWEN_MODEL_ID = "/monster/data/model/Qwen2.5-0.5B-Instruct"
@@ -81,13 +81,13 @@ def _write_checkpoint_index(model_dir: Path, shard_name: str, keys) -> None:
     )
 
 
-def _build_lazy_turtle(tmp_path: Path, tensors: dict[str, torch.Tensor]) -> LazyTurtle:
+def _build_lazy_turtle(tmp_path: Path, tensors: dict[str, torch.Tensor]) -> CheckpointSource:
     model_dir = tmp_path / "source_model"
     model_dir.mkdir()
     shard_name = "model.safetensors"
     save_file(tensors, str(model_dir / shard_name))
     _write_checkpoint_index(model_dir, shard_name, tensors)
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
         model_init_kwargs={},
@@ -128,9 +128,9 @@ def test_save_materialization_skips_packed_fp8_payload(tmp_path):
     )
 
     fixed = _meta_shell()
-    alias_all_from_turtle_if_meta(
+    materialize_all_meta_from_source(
         shell_model=fixed,
-        turtle_model=turtle,
+        checkpoint_source=turtle,
         skip_module_types=_quantized_module_types(fixed),
     )
     # The packed payload stays META for get_state_dict_for_save() to restore
@@ -141,7 +141,7 @@ def test_save_materialization_skips_packed_fp8_payload(tmp_path):
 
     # Control: without the skip the dense source replaces the packed codes.
     control = _meta_shell()
-    alias_all_from_turtle_if_meta(shell_model=control, turtle_model=turtle)
+    materialize_all_meta_from_source(shell_model=control, checkpoint_source=turtle)
     assert not control.q_proj.weight.is_meta
     expected = source_weight.to(torch.float8_e4m3fn)
     assert torch.equal(control.q_proj.weight.view(torch.uint8), expected.view(torch.uint8))

@@ -11,7 +11,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.moe_lifecycle import GateUpDownMoELifecycleHooks
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 from gptqmodel.utils.model import find_modules
-from gptqmodel.utils.structure import LazyTurtle
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 def _vendored_glm5_next():
@@ -199,7 +199,7 @@ def test_glm5_next_lazy_turtle_materializes_defused_experts(tmp_path):
         shell = Glm5NextQModel.loader.from_config(config).eval()
     assert _convert_model_with_defuser(Glm5NextQModel, shell, cleanup_original=False) is True
 
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(tmp_path),
         config=shell.config,
         model_init_kwargs={},

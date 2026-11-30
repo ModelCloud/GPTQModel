@@ -30,7 +30,7 @@ def test_deepseek_vl_v2_pre_quantize_hook_materializes_base_modules():
     qmodel = object.__new__(DeepSeekVLV2QModel)
     nn.Module.__init__(qmodel)
     qmodel.model = model
-    qmodel.turtle_model = None
+    qmodel.checkpoint_source = None
     qmodel.quantize_config = SimpleNamespace(device=torch.device("cpu"))
     qmodel._direct_parameter_names = ()
     materialized = []

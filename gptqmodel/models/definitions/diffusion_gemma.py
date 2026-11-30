@@ -206,7 +206,7 @@ class DiffusionGemmaQModel(BaseQModel):
     require_load_processor = True
     support_batch_quantize = False
     layer_modules_strict = False
-    turtle_materialize_tie_weights = False
+    checkpoint_source_tie_weights = False
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
@@ -215,7 +215,7 @@ class DiffusionGemmaQModel(BaseQModel):
     rotary_embedding = "model.encoder.language_model.rotary_emb"
 
     # Released checkpoints store tied text weights only under the decoder. The
-    # quantization shell captures the encoder, so LazyTurtle must source those
+    # quantization shell captures the encoder, so CheckpointSource must source those
     # tensors from the decoder namespace while materializing one layer at a time.
     HF_CONVERSION_MAP_REVERSED = (
         SimpleNamespace(

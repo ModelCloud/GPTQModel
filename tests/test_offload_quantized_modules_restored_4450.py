@@ -249,7 +249,7 @@ def test_restored_module_dispatches_forward_through_its_class(tmp_path):
 class _InferenceModeShellQModel:
     """Weight-only stand-in whose base modules come back as inference tensors.
 
-    ``LazyTurtle`` materializes checkpoint tensors under
+    ``CheckpointSource`` materializes checkpoint tensors under
     ``torch.inference_mode``; an inference parameter makes ``model.to()``
     raise "Inference tensors do not track version counter".
     """
@@ -597,8 +597,8 @@ def test_llava_offload_hook_round_trip_leaves_no_accelerator_tensors(tmp_path):
     definition = object.__new__(LlavaQModel)
     nn.Module.__init__(definition)
     definition.model = model
-    definition.turtle_model = None
-    definition._turtle_lock = threading.RLock()
+    definition.checkpoint_source = None
+    definition._checkpoint_source_lock = threading.RLock()
     definition.quantize_config = SimpleNamespace(
         device=torch.device("cuda:0"),
         offload_to_disk=True,

@@ -6,7 +6,7 @@
 tensor it hands out keeps that one giant mapping alive. A shard that spans
 many decoder layers then stays mapped while one module loads and is carried
 into every later load; the only way GPT-QModel could release it was the
-``LazyTurtle`` machinery.
+``LazyTurtle`` machinery (now replaced by ``CheckpointSource``).
 
 This reader never maps a whole file. Mappings are *targeted* and their
 lifetime is the lifetime of the tensors that use them:

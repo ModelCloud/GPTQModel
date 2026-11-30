@@ -99,10 +99,10 @@ def _qmodel(definition, model):
     nn.Module.__init__(qmodel)
     qmodel.model = model
     qmodel.quantize_config = QuantizeConfig(device="cpu")
-    qmodel.turtle_model = None
+    qmodel.checkpoint_source = None
     qmodel.quant_region_timer = None
     # `cache_inputs` materializes the first layer through this lock.
-    qmodel._turtle_lock = threading.RLock()
+    qmodel._checkpoint_source_lock = threading.RLock()
     return qmodel
 
 

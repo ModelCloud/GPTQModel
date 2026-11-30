@@ -391,7 +391,7 @@ def _build_writer_with_out_of_model_file(model_local_path, out_of_model_tensor_f
     instance.trust_remote_code = False
     instance.tokenizer = None
     instance.processor = None
-    instance.turtle_model = SimpleNamespace()
+    instance.checkpoint_source = SimpleNamespace()
     instance.model = _DummyModel()
     return instance
 
@@ -446,7 +446,7 @@ def _build_writer_from_real_model_config(model_local_path, expected_out_of_model
         load_quantized_model=False,
         trust_remote_code=False,
         model_local_path=model_local_path,
-        turtle_model=SimpleNamespace(),
+        checkpoint_source=SimpleNamespace(),
     )
     return instance
 
@@ -497,7 +497,7 @@ def _patch_streaming(monkeypatch, shard_count=1):
 
 def _patch_basic_env(monkeypatch, state_dict_tensor):
     monkeypatch.setattr("gptqmodel.models.writer.get_model_files_size", lambda _: 1)
-    monkeypatch.setattr("gptqmodel.models.writer.alias_all_from_turtle_if_meta", lambda *args, **kwargs: None)
+    monkeypatch.setattr("gptqmodel.models.writer.materialize_all_meta_from_source", lambda *args, **kwargs: None)
     monkeypatch.setattr("gptqmodel.models.writer.sanitize_generation_config_file", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(
         "gptqmodel.models.writer.get_state_dict_for_save",
@@ -768,7 +768,7 @@ def test_save_quantized_preserves_checkpoint_when_declared_tensor_is_unavailable
             num_key_value_heads=1,
         )
     )
-    writer.turtle_model = None
+    writer.checkpoint_source = None
 
     # The first save shards the model and cleans up obsolete shard names on
     # every later save through the real Hugging Face save_pretrained() call.
@@ -819,7 +819,7 @@ def test_save_quantized_retains_auxiliary_tensors_when_overwriting_source(tmp_pa
             num_key_value_heads=1,
         )
     )
-    writer.turtle_model = None
+    writer.checkpoint_source = None
     writer.save_quantized(str(save_dir), max_shard_size=512)
     assert len(list(save_dir.glob("model-*.safetensors"))) > 1
 

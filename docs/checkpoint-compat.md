@@ -95,7 +95,7 @@ flowchart TD
     C -->|"no"| N["untied"]
     C -->|"yes"| D{"head weight is META?"}
     D -->|"no"| N
-    D -->|"yes"| E["LazyTurtle.has_checkpoint_tensor<br/>utils/structure.py"]
+    D -->|"yes"| E["CheckpointSource.has_checkpoint_tensor<br/>utils/structure.py"]
     E --> F{"checkpoint owns lm_head.weight?"}
     F -->|"no"| R
     F -->|"yes"| N

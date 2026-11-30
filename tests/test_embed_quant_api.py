@@ -10,9 +10,10 @@ from safetensors.torch import save_file
 from torch import nn
 
 from gptqmodel import CalibrationConfig, NormConfig, QuantizeConfig, QuantizeEmbed, QuantizeEmbedConfig
-from gptqmodel.models.base import BaseQModel, _QuantizedCheckpointSource
+from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization import QuantizeEmbedConfig as QuantizationEmbedConfig
+from gptqmodel.weight_loader.session import CheckpointSession
 
 
 def _bare_model(*, quantized: bool):
@@ -221,10 +222,10 @@ def test_quantized_checkpoint_source_reads_single_safetensors_weight_map(tmp_pat
         str(tmp_path / "model.safetensors"),
     )
 
-    source = _QuantizedCheckpointSource(str(tmp_path))
+    source = CheckpointSession(str(tmp_path))
 
-    assert source.model_local_path == str(tmp_path)
-    assert source._weight_map == {
+    assert source.root == str(tmp_path)
+    assert source.weight_map == {
         "model.embed_tokens.qweight": "model.safetensors",
         "model.layers.0.qweight": "model.safetensors",
     }
@@ -238,7 +239,7 @@ def test_requantize_loaded_checkpoint_configures_embedding_only_save_source(tmp_
     model = _bare_model(quantized=True)
     model.load_quantized_model = True
     model.model_local_path = str(tmp_path)
-    model.turtle_model = None
+    model.checkpoint_source = None
     model.quantize = lambda **_kwargs: {"ok": []}
 
     result = model.requantize(
@@ -251,8 +252,8 @@ def test_requantize_loaded_checkpoint_configures_embedding_only_save_source(tmp_
     assert result == {"ok": []}
     assert model._module_replacement_prefixes == {"lm_head"}
     assert model._model_free_weight_only_replacements_only is True
-    assert isinstance(model._module_replacement_source, _QuantizedCheckpointSource)
-    assert model._module_replacement_source._weight_map == {
+    assert isinstance(model._module_replacement_source, CheckpointSession)
+    assert model._module_replacement_source.weight_map == {
         "lm_head.qweight": "model.safetensors"
     }
 
@@ -268,9 +269,9 @@ def test_checkpoint_source_uses_loader_selection_over_canonical_files(tmp_path, 
     if sharded:
         selected = tmp_path / f"{legacy}.index.json"
         selected.write_text(json.dumps({"weight_map": {"norm.weight": legacy}}))
-    source = _QuantizedCheckpointSource(str(tmp_path), checkpoint_file_name=str(selected))
-    assert source._weight_map == {"norm.weight": legacy}
-    assert source._index_filename == (selected.name if sharded else None)
+    source = CheckpointSession(str(tmp_path), checkpoint_file=str(selected))
+    assert source.weight_map == {"norm.weight": legacy}
+    assert source.index_filename == (selected.name if sharded else None)
 
 
 @pytest.mark.parametrize("operation", ["norm", "embedding", "combined"])
@@ -280,7 +281,7 @@ def test_requantize_checks_persistence_before_dispatch(tmp_path, operation, brok
     model.load_quantized_model = True
     model.model_local_path = str(tmp_path)
     model.model = nn.Module()
-    model.turtle_model = None
+    model.checkpoint_source = None
     model.quantize_config = QuantizeConfig(format=FORMAT.GPTQ_V2, offload_to_disk=False)
     selected = tmp_path / "gptq_model-4bit-16g.safetensors.index.json"
     model.model.checkpoint_file_name = str(selected)
@@ -290,7 +291,7 @@ def test_requantize_checks_persistence_before_dispatch(tmp_path, operation, brok
         selected.write_text('{"weight_map": {}}')
     # A different valid checkpoint must not hide a missing selected source.
     save_file({"norm.weight": nn.Parameter().new_ones(2)}, str(tmp_path / "model.safetensors"))
-    model._module_replacement_source = _QuantizedCheckpointSource(str(tmp_path))
+    model._module_replacement_source = CheckpointSession(str(tmp_path))
     model._requantize_norm = lambda **kwargs: pytest.fail("must fail before tuning")
     model._requantize_embeddings = lambda **kwargs: pytest.fail("must fail before embedding packing")
     kwargs = {}

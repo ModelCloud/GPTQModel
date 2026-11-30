@@ -13,8 +13,8 @@ from gptqmodel.models import auto
 from gptqmodel.models.definitions.qwen4_exp import Qwen4ExpQModel, Qwen4ExpTextQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
-from gptqmodel.utils.structure import LazyTurtle
 from gptqmodel.weight_loader import Placement, Target
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 @pytest.fixture(autouse=True)
@@ -324,7 +324,7 @@ def test_qwen4_exp_outer_lazy_materialization_loads_ple_shards(tmp_path):
     with torch.device("meta"):
         shell = model_cls(config).eval()
     assert _convert_model_with_defuser(Qwen4ExpQModel, shell, cleanup_original=False)
-    # LazyTurtle zero-pads any concat source ending in a declared suffix, params
+    # CheckpointSource zero-pads any concat source ending in a declared suffix, params
     # and buffers alike; the suffix must name the n-gram table, a parameter.
     suffixes = Qwen4ExpQModel.lazy_zero_pad_row_suffixes
     assert Qwen4ExpTextQModel.lazy_zero_pad_row_suffixes == suffixes
@@ -332,7 +332,7 @@ def test_qwen4_exp_outer_lazy_materialization_loads_ple_shards(tmp_path):
         "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight"
     ]
     assert not [name for name, _ in shell.named_buffers() if name.endswith(suffixes)]
-    turtle = LazyTurtle.maybe_create(
+    turtle = CheckpointSource.from_checkpoint(
         model_local_path=str(tmp_path),
         config=shell.config,
         model_init_kwargs={},

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from ...utils.structure import LazyTurtle
+from ...weight_loader.translate import CheckpointTranslator
 
 
 class OmniThinkerCheckpointLayoutMixin:
@@ -61,12 +61,12 @@ class OmniThinkerCheckpointLayoutMixin:
         in-memory names writes a checkpoint the loader cannot map back, so the
         towers and embeddings reload as ``torch.empty`` garbage.
         """
-        return LazyTurtle.convert_hf_checkpoint_key(name, cls.HF_CONVERSION_MAP_REVERSED)
+        return CheckpointTranslator.convert_hf_checkpoint_key(name, cls.HF_CONVERSION_MAP_REVERSED)
 
     @classmethod
     def checkpoint_key_for_load(cls, name: str) -> str:
         """Map a source-layout checkpoint key back onto the runtime module."""
-        return LazyTurtle.convert_hf_checkpoint_key(
+        return CheckpointTranslator.convert_hf_checkpoint_key(
             name,
             cls.HF_CONVERSION_MAP_REVERSED,
             to_runtime=True,

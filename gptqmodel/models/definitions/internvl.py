@@ -30,7 +30,7 @@ class InternVLQModel(BaseQModel):
     # InternVL checkpoints keep the text model under ``language_model.model``
     # while the Transformers runtime exposes it as ``model.language_model``.
     # The generic conversion registry only removes the outer prefix, leaving
-    # the extra ``model`` segment unresolved for LazyTurtle materialization.
+    # the extra ``model`` segment unresolved for CheckpointSource materialization.
     HF_CONVERSION_MAP_REVERSED = (
         SimpleNamespace(
             source_patterns=[r"^lm_head"],
