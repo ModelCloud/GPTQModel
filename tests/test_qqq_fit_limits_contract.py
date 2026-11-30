@@ -147,6 +147,27 @@ def test_the_fused_bounds_read_the_grid_the_fit_returned():
     assert torch.equal(hi, grid.code_hi.flatten())
 
 
+def test_fused_bounds_follow_a_refit():
+    from gptqmodel.quantization.gptq import _fused_code_bounds
+
+    quantizer = _quantizer()
+    weight = _symmetric_weight(61440.0, torch.float16).float()
+    limits = FitLimits.for_dtype(torch.float16)
+    grid = quantizer.fit_weight(weight, limits)
+    assert grid.code_lo is not None
+    assert (grid.code_lo == 1).all()
+
+    # Both fitting entry points update the registered buffers used by eager
+    # quantization. The fused consumer must see the updated range too.
+    quantizer.find_params(weight, weight=True)
+    assert _fused_code_bounds(quantizer, weight.device) == (None, None)
+
+    quantizer.fit_weight(weight, limits)
+    lo, hi = _fused_code_bounds(quantizer, weight.device)
+    torch.testing.assert_close(lo, torch.ones_like(lo), rtol=0, atol=0)
+    torch.testing.assert_close(hi, torch.full_like(hi, 15), rtol=0, atol=0)
+
+
 def test_grouped_qqq_does_not_apply_the_raw_scale_floor():
     """Grouped QQQ stores ``scale / s_channel``, so the raw scale is not floored."""
 

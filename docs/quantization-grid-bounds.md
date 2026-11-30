@@ -56,9 +56,10 @@ QQQ's local quantizer applies `max_abs_value` only. Grouped QQQ stores
 the raw fitted scale does not bound the stored value.
 
 The returned `WeightGrid` carries scale, zero and the inclusive code range of
-that one fit. The fused consumer reads exactly that range through
-`_fused_code_bounds`; the packers recover codes from the replay weight produced
-with the same scale and zero.
+that one fit. QQQ's eager and fused consumers read the current grid from the
+quantizer's registered buffers. Those buffers are updated together during a refit
+and follow the quantizer during a device move. The packers recover codes from
+the replay weight produced with the same scale and zero.
 
 ## Consumers
 

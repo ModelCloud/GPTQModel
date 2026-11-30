@@ -375,14 +375,14 @@ class Quantizer(nn.Module):
             weight=True,
             value_limit=_lane_aligned(limits.max_abs_value),
         )
-        grid = WeightGrid(
+        # Keep the registered buffers authoritative for eager and fused callers.
+        # The returned grid describes this fit even after a refit or device move.
+        return WeightGrid(
             scale=self.scale,
             zero=self.zero,
             code_lo=self.code_lo,
             code_hi=self.code_hi,
         )
-        self._last_grid = grid
-        return grid
 
     def quantize(self, x):
         if self.ready():
