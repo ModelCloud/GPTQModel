@@ -64,10 +64,7 @@ still works for it.
 `save_quantized()` resolves every remaining meta module through
 `get_state_dict_for_save(model, offload_root=...)`. After [#4450] the loop
 restores every hooked module into memory, so for ordinary runs nothing is meta
-and nothing is read from the run directory. EXL3 reference offloads
-(`offload_to_safetensors_reference`) are the exception: they stay meta by
-design and their index lives in the run directory, so a second `save()` still
-needs it. The directory is released at teardown. Because the in-session model
+and nothing is meta. File-backed modules map files inside the run directory, so it is kept until the model is released. The directory is released at teardown. Because the in-session model
 no longer reads it, the teardown finalizer can delete it while a caller keeps
 using `model.model` (`tests/test_offload_quantized_modules_restored_4450.py`).
 
