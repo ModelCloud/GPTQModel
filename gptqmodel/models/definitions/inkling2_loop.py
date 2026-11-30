@@ -10,7 +10,6 @@ from transformers import ProcessorMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 
 from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
 from .._const import CPU
 from ..base import AWQFoldDeclaration, BaseQModel
 from ..local import LocalModelLoader
@@ -136,6 +135,13 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     pre_lm_head_norm_module = "model.language_model.norm"
+
+    calibration_device_modules = (
+        "model.language_model.embed_tokens",
+        "model.language_model.final_input",
+        "model.language_model.message_input",
+        "model.vision_tower",
+    )
 
     def awq_fold_declarations(self, layer):
         """Declare the per-expert ``up_proj -> down_proj`` fold.
@@ -312,43 +318,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
         # drop the previous run's final banks.
         self._inkling2_loop_capture_index = 0
         self._inkling2_loop_final_block_banks = {}
-        core_model = self.model.model
-        language_model = core_model.language_model
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.final_input, self.quantize_config.device)
-        self.shell_module_materialize(language_model.message_input, self.quantize_config.device)
-        self.shell_module_materialize(core_model.vision_tower, self.quantize_config.device)
-
-    def pre_quantize_generate_hook_end(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=language_model,
-                module=language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.final_input,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.message_input,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=core_model,
-                module=core_model.vision_tower,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.final_input = move_to(language_model.final_input, device=CPU)
-        language_model.message_input = move_to(language_model.message_input, device=CPU)
-        core_model.vision_tower = move_to(core_model.vision_tower, device=CPU)
+        super().pre_quantize_generate_hook_start()
 
     @classmethod
     def prepare_inputs_for_conversations(

@@ -10,9 +10,7 @@ import torch
 from transformers import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
-from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..fusable import FusableConfig
 from ..local import LocalModelLoader
@@ -84,42 +82,13 @@ class InternVLQModel(BaseQModel):
         },
     ]
 
-    def pre_quantize_generate_hook_start(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.norm, self.quantize_config.device)
-        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(core_model.vision_tower, self.quantize_config.device)
-        self.shell_module_materialize(core_model.multi_modal_projector, self.quantize_config.device)
-
-    def pre_quantize_generate_hook_end(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        if self.quantize_config.offload_to_disk:
-            for module in (
-                language_model.embed_tokens,
-                language_model.norm,
-                language_model.rotary_emb,
-            ):
-                offload_to_disk(
-                    model=language_model,
-                    module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            for module in (core_model.vision_tower, core_model.multi_modal_projector):
-                offload_to_disk(
-                    model=core_model,
-                    module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            return
-
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.norm = move_to(language_model.norm, device=CPU)
-        language_model.rotary_emb = move_to(language_model.rotary_emb, device=CPU)
-        core_model.vision_tower = move_to(core_model.vision_tower, device=CPU)
-        core_model.multi_modal_projector = move_to(core_model.multi_modal_projector, device=CPU)
+    calibration_device_modules = (
+        "model.language_model.embed_tokens",
+        "model.language_model.norm",
+        "model.language_model.rotary_emb",
+        "model.vision_tower",
+        "model.multi_modal_projector",
+    )
 
     def preprocess_dataset(self, sample: Dict) -> Dict:
         return sample

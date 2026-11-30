@@ -15,8 +15,6 @@ from transformers import ProcessorMixin
 from ...utils.attn_mask import normalize_seq_mask
 from ...utils.calibration import batched_conversations
 from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
 from ..local import LocalModelLoader
 from ._vlm_calibration import prepare_vlm_calibration_dataset
 from .qwen3_5_text import Qwen3_5TextQModel
@@ -60,6 +58,13 @@ class ZDTaichu5QModel(Qwen3_5TextQModel):
     module_tree = deepcopy(Qwen3_5TextQModel.module_tree)
     module_tree.insert(0, "language_model")
 
+    calibration_device_modules = (
+        "language_model.model.embed_tokens",
+        "language_model.model.rotary_emb",
+        "vision_model",
+        "mlp1",
+    )
+
     @classmethod
     def extract_layers_node(cls):
         return ["language_model.model.layers"]
@@ -75,50 +80,6 @@ class ZDTaichu5QModel(Qwen3_5TextQModel):
                 base_modules.append(name)
                 seen.add(name)
         return base_modules
-
-    def _materialize_module(self, parent, name: str, module_path: str) -> None:
-        module = getattr(parent, name)
-        setattr(
-            parent,
-            name,
-            self.shell_module_materialize(
-                module,
-                self.quantize_config.device,
-                module_path=module_path,
-            ),
-        )
-
-    def pre_quantize_generate_hook_start(self):
-        language_model = self.model.language_model.model
-        self._materialize_module(
-            language_model, "embed_tokens", "language_model.model.embed_tokens"
-        )
-        self._materialize_module(
-            language_model, "rotary_emb", "language_model.model.rotary_emb"
-        )
-        self._materialize_module(self.model, "vision_model", "vision_model")
-        self._materialize_module(self.model, "mlp1", "mlp1")
-
-    def pre_quantize_generate_hook_end(self):
-        language_model = self.model.language_model.model
-        modules = (
-            (language_model, "embed_tokens"),
-            (language_model, "rotary_emb"),
-            (self.model, "vision_model"),
-            (self.model, "mlp1"),
-        )
-
-        if self.quantize_config.offload_to_disk:
-            for parent, name in modules:
-                offload_to_disk(
-                    model=parent,
-                    module=getattr(parent, name),
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            return
-
-        for parent, name in modules:
-            setattr(parent, name, move_to(getattr(parent, name), device=CPU))
 
     def load_processor(self) -> ProcessorMixin:
         return self.loader.load_processor(

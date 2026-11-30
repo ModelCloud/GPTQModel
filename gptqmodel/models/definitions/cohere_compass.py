@@ -11,8 +11,6 @@ from transformers.masking_utils import create_causal_mask, create_sliding_window
 
 from ...utils.device import get_device
 from ...utils.model import MODALITY, get_module_by_name_prefix, move_to, nested_move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
@@ -69,6 +67,13 @@ class CohereCompassQModel(BaseQModel):
             "mlp": ("gate_proj:0:gate:in=normalized", "up_proj:0:up:in=normalized", "down_proj:1:down"),
         },
     ]
+
+    calibration_device_modules = (
+        "model.language_model.embed_tokens",
+        "model.language_model.norm",
+        "model.language_model.rotary_emb",
+        "model.visual",
+    )
 
     def _language_model(self):
         core_model = getattr(self.model, "model", self.model)
@@ -317,45 +322,12 @@ class CohereCompassQModel(BaseQModel):
         return super().awq_get_modules_for_scaling(module, input_feat, prepared_kwargs)
 
     def pre_quantize_generate_hook_start(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.norm, self.quantize_config.device)
-        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(core_model.visual, self.quantize_config.device)
+        super().pre_quantize_generate_hook_start()
         self._start_outer_input_capture()
 
     def pre_quantize_generate_hook_end(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
         self._stop_outer_input_capture()
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=language_model,
-                module=language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.norm,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.rotary_emb,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=core_model,
-                module=core_model.visual,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.norm = move_to(language_model.norm, device=CPU)
-        language_model.rotary_emb = move_to(language_model.rotary_emb, device=CPU)
-        core_model.visual = move_to(core_model.visual, device=CPU)
+        super().pre_quantize_generate_hook_end()
 
     def preprocess_dataset(self, sample: Dict[str, Any]) -> Dict[str, Any]:
         return sample

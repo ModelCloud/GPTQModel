@@ -13,9 +13,7 @@ from transformers import ProcessorMixin
 
 from ...utils.calibration import _frame_columns, batched_conversations
 from ...utils.image import extract_vision_info, fetch_image
-from ...utils.model import MODALITY, get_module, move_to, nested_move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY, get_module, nested_move_to
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ._vlm_calibration import (
@@ -237,57 +235,20 @@ class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
     def _deepstack_language_model(self):
         return self._core_multimodal_model().language_model
 
-    def _materialize_core_module(self, parent, attr_name: str):
-        module = getattr(parent, attr_name)
-        if (
-            "_turtle_lock" not in self.__dict__
-            and "shell_module_materialize" not in self.__dict__
-        ):
-            setattr(
-                parent, attr_name, move_to(module, device=self.quantize_config.device)
-            )
-            return
-        setattr(
-            parent,
-            attr_name,
-            self.shell_module_materialize(module, self.quantize_config.device),
+    def calibration_device_module_paths(self):
+        prefix, _ = self._resolve_multimodal_layout(self.model)
+        prefix = f"{prefix}." if prefix else ""
+        return tuple(
+            f"{prefix}{path}" for path in ("language_model.embed_tokens", "language_model.rotary_emb", "visual")
         )
 
     def pre_quantize_generate_hook_start(self):
-        core_model = self._core_multimodal_model()
-        self._materialize_core_module(core_model.language_model, "embed_tokens")
-        self._materialize_core_module(core_model.language_model, "rotary_emb")
-        self._materialize_core_module(core_model, "visual")
+        super().pre_quantize_generate_hook_start()
         self._start_deepstack_input_capture()
 
     def pre_quantize_generate_hook_end(self):
         self._stop_deepstack_input_capture()
-        core_model = self._core_multimodal_model()
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=core_model.language_model,
-                module=core_model.language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=core_model.language_model,
-                module=core_model.language_model.rotary_emb,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=core_model,
-                module=core_model.visual,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        core_model.language_model.embed_tokens = move_to(
-            core_model.language_model.embed_tokens, device=CPU
-        )
-        core_model.language_model.rotary_emb = move_to(
-            core_model.language_model.rotary_emb, device=CPU
-        )
-        core_model.visual = move_to(core_model.visual, device=CPU)
+        super().pre_quantize_generate_hook_end()
 
     @staticmethod
     def process_vision_info(

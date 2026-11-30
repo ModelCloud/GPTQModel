@@ -7,9 +7,8 @@ from typing import Dict
 
 from transformers import ProcessorMixin
 
-from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY
+from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ._vlm_calibration import prepare_vlm_calibration_dataset
 from .lfm3 import LFM3QModel
@@ -85,46 +84,22 @@ class LFM3OmniQModel(LFM3QModel):
     def _text_config(self):
         return self.model.model.language_model.config
 
-    def pre_quantize_generate_hook_start(self):
+    def calibration_device_module_paths(self):
         core_model = self.model.model
-        language_model = core_model.language_model
-        for name, module in (
-            ("embed_tokens", language_model.embed_tokens),
-            ("rotary_emb", language_model.rotary_emb),
-            ("embedding_norm", language_model.embedding_norm),
-        ):
-            self.shell_module_materialize(
-                module,
-                self.quantize_config.device,
-                module_path=f"model.language_model.{name}",
-            )
-        for name in self._NON_TEXT_MODULES:
-            module = getattr(core_model, name, None)
-            if module is not None:
-                self.shell_module_materialize(
-                    module,
-                    self.quantize_config.device,
-                    module_path=f"model.{name}",
-                )
+        return (
+            "model.language_model.embed_tokens",
+            "model.language_model.rotary_emb",
+            "model.language_model.embedding_norm",
+            *(f"model.{name}" for name in self._NON_TEXT_MODULES if getattr(core_model, name, None) is not None),
+        )
+
+    def pre_quantize_generate_hook_start(self):
+        BaseQModel.pre_quantize_generate_hook_start(self)
         self._start_outer_input_capture()
 
     def pre_quantize_generate_hook_end(self):
         self._stop_outer_input_capture()
-        core_model = self.model.model
-        language_model = core_model.language_model
-        targets = [(language_model, name) for name in ("embed_tokens", "rotary_emb", "embedding_norm")]
-        targets.extend((core_model, name) for name in self._NON_TEXT_MODULES if getattr(core_model, name, None) is not None)
-        if self.quantize_config.offload_to_disk:
-            for parent, name in targets:
-                offload_to_disk(
-                    model=parent,
-                    module=getattr(parent, name),
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            return
-
-        for parent, name in targets:
-            setattr(parent, name, move_to(getattr(parent, name), device=CPU))
+        BaseQModel.pre_quantize_generate_hook_end(self)
 
     def load_processor(self) -> ProcessorMixin:
         return self.loader.load_processor(

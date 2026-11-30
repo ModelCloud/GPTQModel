@@ -28,7 +28,7 @@ from transformers import (
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models import auto
-from gptqmodel.models.definitions import qwen2_audio as qwen2_audio_definition
+from gptqmodel.models import base as base_module
 from gptqmodel.models.definitions.qwen2_audio import Qwen2AudioGPTQ
 from gptqmodel.models.ports.native.qwen2_audio.modeling_qwen2_audio import (
     Qwen2AudioForConditionalGeneration as NativeQwen2AudioForConditionalGeneration,
@@ -244,7 +244,7 @@ def test_qwen2_audio_pre_quantize_hook_materializes_audio_stack():
     qmodel.quantize_config = SimpleNamespace(device=torch.device("cpu"))
     materialized = []
 
-    def shell_module_materialize(module, device):
+    def shell_module_materialize(module, device, module_path=None):
         materialized.append((module, device))
         return module
 
@@ -273,7 +273,7 @@ def test_qwen2_audio_pre_quantize_hook_end_offloads_audio_stack(monkeypatch):
     def offload_to_disk(model, module, disk_path):
         offloaded.append((model, module, disk_path))
 
-    monkeypatch.setattr(qwen2_audio_definition, "offload_to_disk", offload_to_disk)
+    monkeypatch.setattr(base_module, "offload_to_disk", offload_to_disk)
 
     qmodel.pre_quantize_generate_hook_end()
 

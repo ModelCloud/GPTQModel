@@ -35,19 +35,20 @@ def test_deepseek_vl_v2_pre_quantize_hook_materializes_base_modules():
     qmodel._direct_parameter_names = ()
     materialized = []
 
-    def shell_module_materialize(module, device):
-        materialized.append((module, device))
+    def shell_module_materialize(module, device, module_path=None):
+        materialized.append((module, device, module_path))
         return module
 
     qmodel.shell_module_materialize = shell_module_materialize
 
     qmodel.pre_quantize_generate_hook_start()
 
+    cpu = torch.device("cpu")
     assert materialized == [
-        (model.language.model.embed_tokens, torch.device("cpu")),
-        (model.language.model.norm, torch.device("cpu")),
-        (model.vision, torch.device("cpu")),
-        (model.projector, torch.device("cpu")),
+        (model.language.model.embed_tokens, cpu, "language.model.embed_tokens"),
+        (model.language.model.norm, cpu, "language.model.norm"),
+        (model.vision, cpu, "vision"),
+        (model.projector, cpu, "projector"),
     ]
 
 

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+import threading
 from types import SimpleNamespace
 
 import torch
@@ -211,6 +212,8 @@ def test_mllama_pre_quantize_hooks_materialize_text_input_modules():
         offload_to_disk=False,
         offload_to_disk_path="/tmp/unused",
     )
+    instance._turtle_lock = threading.RLock()
+    instance.turtle_model = None
 
     instance.pre_quantize_generate_hook_start()
     instance.pre_quantize_generate_hook_end()
@@ -229,6 +232,8 @@ def test_mllama_run_input_capture_calls_first_decoder_layer_directly():
         offload_to_disk=False,
         offload_to_disk_path="/tmp/unused",
     )
+    instance._turtle_lock = threading.RLock()
+    instance.turtle_model = None
 
     example = {
         "input_ids": torch.tensor([[1, 2, 3]], dtype=torch.long),

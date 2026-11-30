@@ -8,9 +8,7 @@ import torch
 from transformers import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
-from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..fusable import FusableConfig
 from ..local import LocalModelLoader
@@ -78,6 +76,14 @@ class LlavaQModel(BaseQModel):
         ),
     )
 
+    calibration_device_modules = (
+        "model.language_model.embed_tokens",
+        "model.language_model.norm",
+        "model.language_model.rotary_emb",
+        "model.vision_tower",
+        "model.multi_modal_projector",
+    )
+
     def load_processor(self) -> ProcessorMixin:
         processor = getattr(self, "processor", None)
         if processor is not None:
@@ -87,45 +93,6 @@ class LlavaQModel(BaseQModel):
             config=self.model.config,
             tokenizer=getattr(self.tokenizer, "tokenizer", self.tokenizer),
         )
-
-    def pre_quantize_generate_hook_start(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        modules = (
-            (language_model.embed_tokens, "model.language_model.embed_tokens"),
-            (language_model.norm, "model.language_model.norm"),
-            (language_model.rotary_emb, "model.language_model.rotary_emb"),
-            (core_model.vision_tower, "model.vision_tower"),
-            (core_model.multi_modal_projector, "model.multi_modal_projector"),
-        )
-        for module, module_path in modules:
-            self.shell_module_materialize(
-                target_submodule=module,
-                device=self.quantize_config.device,
-                module_path=module_path,
-            )
-
-    def pre_quantize_generate_hook_end(self):
-        core_model = self.model.model
-        language_model = core_model.language_model
-        modules = (
-            (language_model, language_model.embed_tokens),
-            (language_model, language_model.norm),
-            (language_model, language_model.rotary_emb),
-            (core_model, core_model.vision_tower),
-            (core_model, core_model.multi_modal_projector),
-        )
-        if self.quantize_config.offload_to_disk:
-            for parent, module in modules:
-                offload_to_disk(
-                    model=parent,
-                    module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-        else:
-            for parent, module in modules:
-                name = next(name for name, child in parent.named_children() if child is module)
-                setattr(parent, name, move_to(module, device=CPU))
 
     def prepare_dataset(self, calibration_dataset, batch_size: int = 1, **kwargs):
         label = type(self).__name__

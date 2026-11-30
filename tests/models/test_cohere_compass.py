@@ -97,18 +97,19 @@ def test_cohere_compass_pre_quantize_hook_materializes_multimodal_roots():
     qmodel.quantize_config = SimpleNamespace(device=torch.device("cpu"))
     materialized = []
 
-    def shell_module_materialize(module, device):
-        materialized.append((module, device))
+    def shell_module_materialize(module, device, module_path=None):
+        materialized.append((module, device, module_path))
         return module
 
     qmodel.shell_module_materialize = shell_module_materialize
     qmodel.pre_quantize_generate_hook_start()
 
+    cpu = torch.device("cpu")
     assert materialized == [
-        (model.model.language_model.embed_tokens, torch.device("cpu")),
-        (model.model.language_model.norm, torch.device("cpu")),
-        (model.model.language_model.rotary_emb, torch.device("cpu")),
-        (model.model.visual, torch.device("cpu")),
+        (model.model.language_model.embed_tokens, cpu, "model.language_model.embed_tokens"),
+        (model.model.language_model.norm, cpu, "model.language_model.norm"),
+        (model.model.language_model.rotary_emb, cpu, "model.language_model.rotary_emb"),
+        (model.model.visual, cpu, "model.visual"),
     ]
     qmodel._stop_outer_input_capture()
 

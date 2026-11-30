@@ -12,8 +12,6 @@ import torch
 from ...utils.calibration import batched
 from ...utils.image import fetch_image
 from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ._vlm_calibration import prepare_vlm_calibration_dataset
@@ -53,6 +51,13 @@ class OvisQModel(BaseQModel):
 
     IGNORE_ID = -100
 
+    calibration_device_modules = (
+        "llm.model.embed_tokens",
+        "llm.model.rotary_emb",
+        "visual_tokenizer",
+        "vte",
+    )
+
     @classmethod
     def get_base_modules(cls, model):
         return [*super().get_base_modules(model), "visual_tokenizer", "vte"]
@@ -80,37 +85,6 @@ class OvisQModel(BaseQModel):
         self.model.text_tokenizer = getattr(self.tokenizer, "tokenizer", self.tokenizer)
         self.model.processor = self.processor
         self.model.visual_tokenizer.image_processor = self.processor.image_processor
-
-    def pre_quantize_generate_hook_start(self):
-        self.shell_module_materialize(self.model.llm.model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(self.model.llm.model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(self.model.visual_tokenizer, self.quantize_config.device)
-        self.shell_module_materialize(self.model.vte, self.quantize_config.device)
-
-    def pre_quantize_generate_hook_end(self):
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(model=self.model.llm.model,
-                            module=self.model.llm.model.embed_tokens,
-                            disk_path=self.quantize_config.offload_to_disk_path,
-                            )
-            offload_to_disk(model=self.model.llm.model,
-                            module=self.model.llm.model.rotary_emb,
-                            disk_path=self.quantize_config.offload_to_disk_path,
-                            )
-            offload_to_disk(model=self.model,
-                            module=self.model.visual_tokenizer,
-                            disk_path=self.quantize_config.offload_to_disk_path,
-                            )
-            offload_to_disk(model=self.model,
-                            module=self.model.vte,
-                            disk_path=self.quantize_config.offload_to_disk_path,
-                            )
-            return
-
-        self.model.llm.model.embed_tokens = move_to(self.model.llm.model.embed_tokens, device=CPU)
-        self.model.llm.model.rotary_emb = move_to(self.model.llm.model.rotary_emb, device=CPU)
-        self.model.visual_tokenizer = move_to(self.model.visual_tokenizer, device=CPU)
-        self.model.vte = move_to(self.model.vte, device=CPU)
 
     def preprocess_dataset(self, sample: Dict) -> Dict:
         text_max_length = 2048

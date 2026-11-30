@@ -8,9 +8,7 @@ from typing import Dict
 from transformers import ProcessorMixin
 
 from ...utils.image import load_image_from_url
-from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -62,6 +60,13 @@ class InternS1QModel(BaseQModel):
 
     require_load_processor = True
 
+    calibration_device_modules = (
+        "model.language_model.embed_tokens",
+        "model.language_model.rotary_emb",
+        "model.vision_tower",
+        "model.multi_modal_projector",
+    )
+
     @classmethod
     def get_num_experts(cls, model_config):
         return getattr(model_config.get_text_config(), "num_experts", 0)
@@ -89,43 +94,6 @@ class InternS1QModel(BaseQModel):
             blocks["mlp:moe:?"] = moe
             blocks.pop("mlp", None)
         return tree
-
-    def pre_quantize_generate_hook_start(self):
-        language_model = self.model.model.language_model
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(self.model.model.vision_tower, self.quantize_config.device)
-        self.shell_module_materialize(self.model.model.multi_modal_projector, self.quantize_config.device)
-
-    def pre_quantize_generate_hook_end(self):
-        language_model = self.model.model.language_model
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=language_model,
-                module=language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.rotary_emb,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=self.model.model,
-                module=self.model.model.vision_tower,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=self.model.model,
-                module=self.model.model.multi_modal_projector,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.rotary_emb = move_to(language_model.rotary_emb, device=CPU)
-        self.model.model.vision_tower = move_to(self.model.model.vision_tower, device=CPU)
-        self.model.model.multi_modal_projector = move_to(self.model.model.multi_modal_projector, device=CPU)
 
     def preprocess_dataset(self, sample: Dict) -> Dict:
         return sample

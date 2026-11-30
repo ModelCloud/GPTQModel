@@ -7,9 +7,7 @@ from typing import Dict
 
 from transformers import ProcessorMixin
 
-from ...utils.model import MODALITY, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -85,6 +83,12 @@ class InternS2PreviewQModel(BaseQModel):
         },
     ]
 
+    calibration_device_modules = (
+        "model.language_model.embed_tokens",
+        "model.language_model.rotary_emb",
+        "model.visual",
+    )
+
     def preprocess_dataset(self, sample: Dict) -> Dict:
         return sample
 
@@ -134,40 +138,6 @@ class InternS2PreviewQModel(BaseQModel):
         if any(kwargs.get(key) is not None for key in ("cache_params", "past_key_values")):
             raise NotImplementedError("Intern-S2 AWQ requires uncached calibration context")
         return x, kwargs
-
-    def _materialize_core_module(self, parent, attr_name: str):
-        module = getattr(parent, attr_name)
-        setattr(
-            parent,
-            attr_name,
-            self.shell_module_materialize(module, self.quantize_config.device),
-        )
-
-    def pre_quantize_generate_hook_start(self):
-        core_model = self.model.model
-        self._materialize_core_module(core_model.language_model, "embed_tokens")
-        self._materialize_core_module(core_model.language_model, "rotary_emb")
-        self._materialize_core_module(core_model, "visual")
-
-    def pre_quantize_generate_hook_end(self):
-        core_model = self.model.model
-        core_modules = (
-            (core_model.language_model, "embed_tokens"),
-            (core_model.language_model, "rotary_emb"),
-            (core_model, "visual"),
-        )
-
-        if self.quantize_config.offload_to_disk:
-            for parent, attr_name in core_modules:
-                offload_to_disk(
-                    model=parent,
-                    module=getattr(parent, attr_name),
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            return
-
-        for parent, attr_name in core_modules:
-            setattr(parent, attr_name, move_to(getattr(parent, attr_name), device=CPU))
 
     @classmethod
     def prepare_inputs_for_conversations(

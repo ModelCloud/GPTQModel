@@ -235,7 +235,7 @@ def test_zdtaichu5_hooks_propagate_lazy_paths_and_keep_pixel_dtype(monkeypatch):
 
 
 def test_zdtaichu5_offload_hook_covers_vision_and_projector(monkeypatch):
-    from gptqmodel.models.definitions import zdtaichu5
+    from gptqmodel.models import base as base_module
 
     model = _TinyZDTaichuWrapper()
     instance = _definition_instance(model)
@@ -246,7 +246,7 @@ def test_zdtaichu5_offload_hook_covers_vision_and_projector(monkeypatch):
     )
     calls = []
     monkeypatch.setattr(
-        zdtaichu5,
+        base_module,
         "offload_to_disk",
         lambda **kwargs: calls.append(kwargs),
     )

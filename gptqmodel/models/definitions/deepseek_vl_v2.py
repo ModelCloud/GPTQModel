@@ -12,8 +12,7 @@ from transformers import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
 from ...utils.image import fetch_image
-from ...utils.model import MODALITY, get_module, move_to
-from ...utils.offload import offload_to_disk
+from ...utils.model import MODALITY, get_module
 from ...utils.torch import as_torch_device
 from .._const import CPU
 from ..base import BaseQModel
@@ -80,6 +79,13 @@ class DeepSeekVLV2QModel(BaseQModel):
 
     _direct_parameter_names = ("image_newline", "view_seperator", "view_separator", "tile_indicators")
 
+    calibration_device_modules = (
+        "language.model.embed_tokens",
+        "language.model.norm",
+        "vision",
+        "projector",
+    )
+
     @classmethod
     def extract_layers_node(cls):
         return ["language.model.layers"]
@@ -131,43 +137,12 @@ class DeepSeekVLV2QModel(BaseQModel):
     def pre_quantize_generate_hook_start(self):
         if self.turtle_model is not None:
             self.shell_direct_meta_materialize(target_submodule=self.model, device=self.quantize_config.device)
-        language_model = self.model.language.model
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(language_model.norm, self.quantize_config.device)
-        self.shell_module_materialize(self.model.vision, self.quantize_config.device)
-        self.shell_module_materialize(self.model.projector, self.quantize_config.device)
+        super().pre_quantize_generate_hook_start()
         self._move_direct_parameters(as_torch_device(self.quantize_config.device))
 
     def pre_quantize_generate_hook_end(self):
-        language_model = self.model.language.model
         self._move_direct_parameters(CPU)
-        if self.quantize_config.offload_to_disk:
-            offload_to_disk(
-                model=language_model,
-                module=language_model.embed_tokens,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=language_model,
-                module=language_model.norm,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=self.model,
-                module=self.model.vision,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            offload_to_disk(
-                model=self.model,
-                module=self.model.projector,
-                disk_path=self.quantize_config.offload_to_disk_path,
-            )
-            return
-
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
-        language_model.norm = move_to(language_model.norm, device=CPU)
-        self.model.vision = move_to(self.model.vision, device=CPU)
-        self.model.projector = move_to(self.model.projector, device=CPU)
+        super().pre_quantize_generate_hook_end()
 
     @staticmethod
     def process_vision_info(conversation: list[dict]) -> Optional[list[Image.Image]]:

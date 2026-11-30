@@ -7,9 +7,7 @@ from types import SimpleNamespace
 
 import torch
 
-from ...utils.model import get_module, move_to
-from ...utils.offload import offload_to_disk
-from .._const import CPU
+from ...utils.model import get_module, get_module_name, move_to
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
@@ -139,42 +137,14 @@ class MLlamaQModel(BaseQModel):
     def _core_language_model(self):
         return self._resolve_language_model(self.model)
 
-    def _materialize_language_module(self, language_model, attr_name: str):
-        module = getattr(language_model, attr_name, None)
-        if module is None:
-            return
-
-        if "_turtle_lock" not in self.__dict__ and "shell_module_materialize" not in self.__dict__:
-            setattr(language_model, attr_name, move_to(module, device=self.quantize_config.device))
-            return
-
-        setattr(
-            language_model,
-            attr_name,
-            self.shell_module_materialize(module, self.quantize_config.device),
+    def calibration_device_module_paths(self):
+        language_model = self._core_language_model()
+        prefix = get_module_name(self.model, language_model)
+        return tuple(
+            f"{prefix}.{name}"
+            for name in ("embed_tokens", "rotary_emb")
+            if getattr(language_model, name, None) is not None
         )
-
-    def pre_quantize_generate_hook_start(self):
-        language_model = self._core_language_model()
-        self._materialize_language_module(language_model, "embed_tokens")
-        self._materialize_language_module(language_model, "rotary_emb")
-
-    def pre_quantize_generate_hook_end(self):
-        language_model = self._core_language_model()
-
-        for attr_name in ("embed_tokens", "rotary_emb"):
-            module = getattr(language_model, attr_name, None)
-            if module is None:
-                continue
-
-            if self.quantize_config.offload_to_disk:
-                offload_to_disk(
-                    model=language_model,
-                    module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            else:
-                setattr(language_model, attr_name, move_to(module, device=CPU))
 
     @staticmethod
     def _prepare_first_layer_attention_mask(

@@ -13,7 +13,7 @@ from torch import nn
 from transformers import BatchEncoding
 
 from gptqmodel.models import auto
-from gptqmodel.models.definitions import gemma3 as gemma3_def
+from gptqmodel.models import base as base_module
 from gptqmodel.models.definitions.gemma3 import Gemma3ForConditionalGenerationGPTQ, Gemma3QModel
 from gptqmodel.models.writer import (
     _convert_checkpoint_state_dict_keys,
@@ -461,7 +461,8 @@ def test_gemma3_vl_hooks_materialize_multimodal_modules(monkeypatch):
     monkeypatch.setattr(
         Gemma3ForConditionalGenerationGPTQ,
         "shell_module_materialize",
-        lambda self, target_submodule, device: materialized.append((target_submodule, device)),
+        lambda self, target_submodule, device, module_path=None: materialized.append((target_submodule, device))
+        or target_submodule,
     )
     model = _fake_vl_model(offload_to_disk=False)
     core_model = model.model.model
@@ -482,7 +483,7 @@ def test_gemma3_vl_hooks_materialize_multimodal_modules(monkeypatch):
 def test_gemma3_vl_hooks_offload_multimodal_modules(monkeypatch):
     offloaded = []
     monkeypatch.setattr(
-        gemma3_def,
+        base_module,
         "offload_to_disk",
         lambda module, model, disk_path: offloaded.append((module, model, disk_path)),
     )
@@ -504,7 +505,7 @@ def test_gemma3_vl_hooks_offload_multimodal_modules(monkeypatch):
 def test_gemma3_vl_hooks_release_multimodal_modules_to_cpu(monkeypatch):
     moved = []
     monkeypatch.setattr(
-        gemma3_def,
+        base_module,
         "move_to",
         lambda module, device: moved.append((module, device)) or module,
     )
@@ -521,4 +522,4 @@ def test_gemma3_vl_hooks_release_multimodal_modules_to_cpu(monkeypatch):
         core_model.vision_tower,
         core_model.multi_modal_projector,
     ]
-    assert [device for _, device in moved] == [gemma3_def.CPU] * 5
+    assert [device for _, device in moved] == [base_module.CPU] * 5

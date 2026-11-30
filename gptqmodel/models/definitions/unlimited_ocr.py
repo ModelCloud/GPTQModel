@@ -9,8 +9,7 @@ import torch
 
 from ...utils.calibration import batched
 from ...utils.image import fetch_image
-from ...utils.model import MODALITY, get_module, move_to
-from ...utils.offload import offload_to_disk
+from ...utils.model import MODALITY, get_module
 from ...utils.torch import as_torch_device
 from .._const import CPU
 from ..base import BaseQModel
@@ -81,11 +80,11 @@ class UnlimitedOCRQModel(BaseQModel):
     def get_base_modules(cls, model):
         return [name for name in cls._base_module_names if get_module(model, name) is not None]
 
+    def calibration_device_module_paths(self):
+        return tuple(self.get_base_modules(self.model))
+
     def pre_quantize_generate_hook_start(self):
-        for name in self.get_base_modules(self.model):
-            self.shell_module_materialize(
-                get_module(self.model, name), self.quantize_config.device, module_path=name,
-            )
+        super().pre_quantize_generate_hook_start()
         self._move_direct_parameters(self.quantize_config.device)
         self._restore_vision_position_ids(self.model.model)
 
@@ -108,16 +107,7 @@ class UnlimitedOCRQModel(BaseQModel):
 
     def pre_quantize_generate_hook_end(self):
         self._move_direct_parameters(CPU)
-        for name in self.get_base_modules(self.model):
-            parent_name, _, child_name = name.rpartition(".")
-            parent = get_module(self.model, parent_name)
-            if self.quantize_config.offload_to_disk:
-                offload_to_disk(
-                    model=parent, module=getattr(parent, child_name),
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            else:
-                setattr(parent, child_name, move_to(getattr(parent, child_name), device=CPU))
+        super().pre_quantize_generate_hook_end()
 
     def preprocess_dataset(self, sample: Dict) -> Dict:
         return sample

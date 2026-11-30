@@ -12,7 +12,6 @@ from ...utils.audio import process_audio_info
 from ...utils.calibration import batched_conversations
 from ...utils.image import fetch_image
 from ...utils.model import MODALITY, move_to, nested_move_to
-from ...utils.offload import offload_to_disk
 from .._const import CPU
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -67,6 +66,16 @@ class MiniCPMOQModel(BaseQModel):
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     require_load_processor = True
 
+    calibration_device_modules = (
+        "llm.model.embed_tokens",
+        "llm.model.rotary_emb",
+        "vpm",
+        "resampler",
+        "apm",
+        "audio_avg_pooler",
+        "audio_projection_layer",
+    )
+
     def awq_module_replay_inputs(self, module, x, module_kwargs):
         x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
         # Input capture runs the omni `generate` prefill, so the captured decoder
@@ -80,49 +89,10 @@ class MiniCPMOQModel(BaseQModel):
                 module_kwargs["use_cache"] = False
         return x, module_kwargs
 
-    def pre_quantize_generate_hook_start(self):
-        self.shell_module_materialize(self.model.llm.model.embed_tokens, self.quantize_config.device)
-        self.shell_module_materialize(self.model.llm.model.rotary_emb, self.quantize_config.device)
-        self.shell_module_materialize(self.model.vpm, self.quantize_config.device)
-        self.shell_module_materialize(self.model.resampler, self.quantize_config.device)
-        self.shell_module_materialize(self.model.apm, self.quantize_config.device)
-        self.shell_module_materialize(self.model.audio_avg_pooler, self.quantize_config.device)
-        self.shell_module_materialize(self.model.audio_projection_layer, self.quantize_config.device)
-
     def pre_quantize_generate_hook_end(self):
-        if self.quantize_config.offload_to_disk:
-            for module in (
-                self.model.llm.model.embed_tokens,
-                self.model.llm.model.rotary_emb,
-            ):
-                offload_to_disk(
-                    model=self.model.llm.model,
-                    module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-
-            for module in (
-                self.model.vpm,
-                self.model.resampler,
-                self.model.apm,
-                self.model.audio_avg_pooler,
-                self.model.audio_projection_layer,
-            ):
-                offload_to_disk(
-                    model=self.model,
-                    module=module,
-                    disk_path=self.quantize_config.offload_to_disk_path,
-                )
-            return
-
-        self.model.llm.model.embed_tokens = move_to(self.model.llm.model.embed_tokens, device=CPU)
-        self.model.llm.model.rotary_emb = move_to(self.model.llm.model.rotary_emb, device=CPU)
-        self.model.vpm = move_to(self.model.vpm, device=CPU)
-        self.model.resampler = move_to(self.model.resampler, device=CPU)
-        self.model.apm = move_to(self.model.apm, device=CPU)
-        self.model.audio_avg_pooler = move_to(self.model.audio_avg_pooler, device=CPU)
-        self.model.audio_projection_layer = move_to(self.model.audio_projection_layer, device=CPU)
-        if hasattr(self.model, "tts"):
+        super().pre_quantize_generate_hook_end()
+        # `tts` is never staged by the start hook; the CPU release still moves it.
+        if not self.quantize_config.offload_to_disk and hasattr(self.model, "tts"):
             self.model.tts = move_to(self.model.tts, device=CPU)
 
     def preprocess_dataset(self, sample: Dict) -> Dict:

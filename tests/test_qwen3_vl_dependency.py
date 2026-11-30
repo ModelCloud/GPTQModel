@@ -4,6 +4,7 @@
 
 import builtins
 import sys
+import threading
 import types
 
 import pytest
@@ -59,6 +60,14 @@ def test_qwen3_vl_image_only_process_vision_info_returns_image_list():
     assert image_inputs == [image]
 
 
+def _module(**children):
+    """An nn.Module tree: the declared side-module paths resolve through registered children."""
+    module = nn.Module()
+    for name, child in children.items():
+        setattr(module, name, child)
+    return module
+
+
 class _LanguageModel(nn.Module):
     """Minimal module layout the deepstack hook can register on."""
 
@@ -71,16 +80,18 @@ class _LanguageModel(nn.Module):
 def test_qwen3_vl_pre_quantize_hooks_use_inner_model_layout():
     instance = object.__new__(base_qwen3_vl.BaseQwen3VLGPTQ)
     nn.Module.__init__(instance)
-    inner_model = types.SimpleNamespace(
+    inner_model = _module(
         language_model=_LanguageModel(nn.Embedding(4, 4), nn.Identity()),
         visual=nn.Identity(),
     )
-    instance.model = types.SimpleNamespace(model=inner_model)
+    instance.model = _module(model=inner_model)
     instance.quantize_config = types.SimpleNamespace(
         device="cpu",
         offload_to_disk=False,
         offload_to_disk_path="/tmp/unused",
     )
+    instance._turtle_lock = threading.RLock()
+    instance.turtle_model = None
 
     instance.pre_quantize_generate_hook_start()
     instance.pre_quantize_generate_hook_end()
@@ -91,7 +102,7 @@ def test_qwen3_vl_pre_quantize_hooks_use_inner_model_layout():
 def test_qwen3_vl_pre_quantize_hooks_support_direct_layout():
     instance = object.__new__(base_qwen3_vl.BaseQwen3VLGPTQ)
     nn.Module.__init__(instance)
-    instance.model = types.SimpleNamespace(
+    instance.model = _module(
         language_model=_LanguageModel(nn.Embedding(4, 4), nn.Identity()),
         visual=nn.Identity(),
     )
@@ -100,6 +111,8 @@ def test_qwen3_vl_pre_quantize_hooks_support_direct_layout():
         offload_to_disk=False,
         offload_to_disk_path="/tmp/unused",
     )
+    instance._turtle_lock = threading.RLock()
+    instance.turtle_model = None
 
     instance.pre_quantize_generate_hook_start()
     instance.pre_quantize_generate_hook_end()
@@ -133,8 +146,8 @@ def test_qwen3_vl_layout_resolution_supports_nested_wrapper():
 def test_qwen3_vl_pre_quantize_hooks_materialize_meta_modules_with_nested_layout():
     instance = object.__new__(base_qwen3_vl.BaseQwen3VLGPTQ)
     nn.Module.__init__(instance)
-    instance.model = types.SimpleNamespace(
-        model=types.SimpleNamespace(
+    instance.model = _module(
+        model=_module(
             language_model=_LanguageModel(
                 nn.Embedding(4, 4, device="meta"),
                 nn.Linear(4, 4, device="meta"),
@@ -150,7 +163,7 @@ def test_qwen3_vl_pre_quantize_hooks_materialize_meta_modules_with_nested_layout
 
     materialized = {}
 
-    def fake_materialize(module, device):
+    def fake_materialize(module, device, module_path=None):
         replacement = nn.Linear(4, 4) if isinstance(module, nn.Linear) else nn.Embedding(4, 4)
         materialized[id(module)] = (replacement, device)
         return replacement
