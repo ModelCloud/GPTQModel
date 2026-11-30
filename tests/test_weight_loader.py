@@ -1,0 +1,292 @@
+# SPDX-FileCopyrightText: 2024-2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Unit tests for gptqmodel.weight_loader (Accelerate-free loading and placement)."""
+
+import json
+import os
+
+import pytest
+import torch
+from safetensors.torch import save_file
+from torch import nn
+
+from gptqmodel.weight_loader import (
+    AlignDevicesHook,
+    OffloadedWeightsLoader,
+    Placement,
+    PlacementError,
+    Target,
+    WeightLoader,
+    add_hook_to_module,
+    cpu_offload_with_hook,
+    find_tied_parameters,
+    init_empty_weights,
+    load_checkpoint_in_model,
+    load_offloaded_weight,
+    offload_weight,
+    remove_hook_from_submodules,
+    send_to_device,
+)
+
+
+CUDA_COUNT = torch.cuda.device_count() if torch.cuda.is_available() else 0
+
+
+class Block(nn.Module):
+    def __init__(self, dim):
+        super().__init__()
+        self.proj = nn.Linear(dim, dim)
+        self.norm = nn.LayerNorm(dim)
+
+    def forward(self, x):
+        return self.norm(torch.relu(self.proj(x)) + x)
+
+
+class Tiny(nn.Module):
+    def __init__(self, vocab=32, dim=16, layers=4, tie=True):
+        super().__init__()
+        self.embed = nn.Embedding(vocab, dim)
+        self.layers = nn.ModuleList(Block(dim) for _ in range(layers))
+        self.head = nn.Linear(dim, vocab, bias=False)
+        self.register_buffer("scale", torch.tensor(2.0), persistent=False)
+        if tie:
+            self.head.weight = self.embed.weight
+
+    def forward(self, ids):
+        x = self.embed(ids) * self.scale
+        for layer in self.layers:
+            x = layer(x)
+        return self.head(x)
+
+
+def _save(model, path, *, sharded=False):
+    state = {k: v.contiguous() for k, v in model.state_dict().items()}
+    if find_tied_parameters(model):
+        state.pop("head.weight", None)
+    if not sharded:
+        save_file(state, os.path.join(path, "model.safetensors"), metadata={"format": "pt"})
+        return
+    keys = sorted(state)
+    half = len(keys) // 2
+    weight_map = {}
+    for shard_id, part in enumerate((keys[:half], keys[half:])):
+        name = f"model-{shard_id:05d}.safetensors"
+        save_file({k: state[k] for k in part}, os.path.join(path, name), metadata={"format": "pt"})
+        weight_map.update(dict.fromkeys(part, name))
+    with open(os.path.join(path, "model.safetensors.index.json"), "w") as handle:
+        json.dump({"weight_map": weight_map}, handle)
+
+
+def _meta_model(**kwargs):
+    with init_empty_weights():
+        model = Tiny(**kwargs)
+    if "head.weight" in dict(model.named_parameters()) and kwargs.get("tie", True):
+        model.head.weight = model.embed.weight
+    return model
+
+
+# ------------------------------------------------------------------ placement
+def test_target_parsing():
+    assert Target.parse("cpu") == Target(torch.device("cpu"), torch.device("cpu"))
+    t = Target.parse("cpu>cuda:1")
+    assert t.storage == torch.device("cpu") and t.execution == torch.device("cuda:1") and t.offloaded
+    d = Target.parse("disk>cuda:0")
+    assert d.on_disk and d.execution == torch.device("cuda:0")
+    for bad in ("auto", "balanced", "disk", "meta", 0, "cuda:0>cpu"):
+        with pytest.raises(PlacementError):
+            Target.parse(bad)
+
+
+def test_placement_resolution_and_ranges():
+    placement = Placement({"": "cpu", "layers.[0:2]": "cuda:0", "layers.[2:]": "cuda:1", "layers.3.norm": "cpu"})
+    assert placement.resolve("embed.weight").execution == torch.device("cpu")
+    assert placement.resolve("layers.1.proj.weight").execution == torch.device("cuda:0")
+    assert placement.resolve("layers.2.proj.weight").execution == torch.device("cuda:1")
+    assert placement.resolve("layers.3.norm.weight").execution == torch.device("cpu")
+    assert placement.resolve("layers.3.proj.bias").execution == torch.device("cuda:1")
+
+
+def test_placement_is_explicit():
+    with pytest.raises(PlacementError, match="No placement rule"):
+        Placement({"layers": "cpu"}).resolve("embed.weight")
+    with pytest.raises(PlacementError, match="equally specific"):
+        Placement({"layers.[0:3]": "cpu", "layers.[2:4]": "cuda:0"}).resolve("layers.2.proj.weight")
+    with pytest.raises(PlacementError, match="matches no module"):
+        Placement({"": "cpu", "layrs.0": "cpu"}).check(Tiny())
+    with pytest.raises(PlacementError):
+        Placement.from_device_map("auto")
+    with pytest.raises(PlacementError, match="empty range"):
+        Placement({"layers.[3:1]": "cpu"})
+
+
+def test_split_is_contiguous_and_even():
+    placement = Placement.split("layers", 10, ["cuda:0", "cuda:1", "cuda:2"], overrides={"head": "cuda:2"})
+    owners = [placement.resolve(f"layers.{i}.w").execution.index for i in range(10)]
+    assert owners == [0, 0, 0, 0, 1, 1, 1, 2, 2, 2]
+    assert owners == sorted(owners)
+    assert placement.resolve("embed.weight").execution == torch.device("cuda:0")
+    assert placement.resolve("head.weight").execution == torch.device("cuda:2")
+
+
+def test_module_targets_expand_ranges():
+    model = Tiny()
+    placement = Placement({"": "cpu", "layers.[1:3]": "cpu>cuda:0"})
+    targets = placement.module_targets(model)
+    assert set(targets) == {"", "layers.1", "layers.2"}
+    assert str(targets["layers.1"]) == "cpu>cuda:0"
+
+
+# ---------------------------------------------------------------------- store
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16, torch.int32, torch.float8_e4m3fn])
+def test_offload_store_roundtrip(tmp_path, dtype):
+    value = torch.randn(3, 5).to(dtype)
+    index = offload_weight(value, "a.b", str(tmp_path), index={})
+    restored = load_offloaded_weight(str(tmp_path / "a.b.dat"), index["a.b"])
+    assert restored.dtype == dtype
+    assert torch.equal(restored.view(torch.uint8), value.view(torch.uint8))
+
+
+def test_offload_store_scalar(tmp_path):
+    index = offload_weight(torch.tensor(3.5), "s", str(tmp_path), index={})
+    restored = load_offloaded_weight(str(tmp_path / "s.dat"), index["s"])
+    assert restored.shape == () and restored.item() == 3.5
+
+
+def test_offloaded_weights_loader_reads_safetensors_reference(tmp_path):
+    save_file({"x": torch.arange(4.0)}, str(tmp_path / "src.safetensors"))
+    loader = OffloadedWeightsLoader(index={"y": {"safetensors_file": str(tmp_path / "src.safetensors"), "weight_name": "x"}})
+    assert torch.equal(loader["y"], torch.arange(4.0))
+    assert "y" in loader and list(loader) == ["y"]
+
+
+# --------------------------------------------------------------------- load
+@pytest.mark.parametrize("sharded", [False, True])
+def test_load_cpu_matches_reference(tmp_path, sharded):
+    torch.manual_seed(0)
+    reference = Tiny()
+    _save(reference, str(tmp_path), sharded=sharded)
+    model = _meta_model()
+    report = WeightLoader(Placement.single("cpu"), strict=True).load(model, str(tmp_path))
+    assert not report.missing and not report.unexpected
+    assert model.head.weight is model.embed.weight
+    ids = torch.randint(0, 32, (2, 5))
+    torch.testing.assert_close(model(ids), reference(ids))
+
+
+def test_load_casts_dtype_and_keeps_fp32(tmp_path):
+    reference = Tiny(tie=False)
+    _save(reference, str(tmp_path))
+    model = _meta_model(tie=False)
+    WeightLoader(Placement.single("cpu"), dtype=torch.float16, keep_in_fp32=["layers.0.norm"]).load(model, str(tmp_path))
+    assert model.layers[1].proj.weight.dtype == torch.float16
+    assert model.layers[0].norm.weight.dtype == torch.float32
+
+
+def test_key_converter_and_unexpected(tmp_path):
+    reference = Tiny(tie=False)
+    state = {f"model.{k}": v for k, v in reference.state_dict().items()}
+    state["model.extra"] = torch.zeros(1)
+    save_file(state, str(tmp_path / "model.safetensors"), metadata={"format": "pt"})
+    model = _meta_model(tie=False)
+    report = WeightLoader(Placement.single("cpu"), key_converter=lambda k: k[len("model."):]).load(model, str(tmp_path))
+    assert report.unexpected == ["extra"]
+    assert not report.missing
+    with pytest.raises(RuntimeError, match="Strict"):
+        WeightLoader(Placement.single("cpu"), strict=True, key_converter=lambda k: k[6:]).load(_meta_model(tie=False), str(tmp_path))
+
+
+def test_disk_offload_dispatch_runs_on_cpu(tmp_path):
+    torch.manual_seed(0)
+    reference = Tiny()
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    _save(reference, str(ckpt))
+    model = _meta_model()
+    placement = Placement({"": "cpu", "layers.[1:3]": "disk>cpu"})
+    loader = WeightLoader(placement, offload_dir=str(tmp_path / "off"))
+    report = loader.load(model, str(ckpt))
+    assert any(name.startswith("layers.1.") for name in report.offloaded)
+    assert model.layers[1].proj.weight.device.type == "meta"
+    loader.dispatch(model)
+    ids = torch.randint(0, 32, (2, 5))
+    torch.testing.assert_close(model(ids), reference(ids))
+    assert model.layers[1].proj.weight.device.type == "meta"
+    remove_hook_from_submodules(model)
+
+
+def test_compat_entry_point_device_map(tmp_path):
+    reference = Tiny()
+    _save(reference, str(tmp_path))
+    model = _meta_model()
+    load_checkpoint_in_model(model, str(tmp_path), device_map={"": "cpu"}, dtype="torch.bfloat16")
+    assert model.embed.weight.dtype == torch.bfloat16
+    assert model.head.weight is model.embed.weight
+
+
+# -------------------------------------------------------------------- hooks
+def test_hook_install_remove_restores_forward():
+    layer = nn.Linear(4, 4)
+    original = layer.forward
+    add_hook_to_module(layer, AlignDevicesHook(execution_device="cpu", io_same_device=True))
+    assert layer._hf_hook.io_same_device
+    layer(torch.randn(1, 4))
+    remove_hook_from_submodules(layer)
+    assert not hasattr(layer, "_hf_hook") and layer.forward == original
+
+
+def test_send_to_device_preserves_containers():
+    from collections import namedtuple
+
+    Pair = namedtuple("Pair", "a b")
+    data = {"x": [torch.ones(1), (torch.zeros(1),)], "p": Pair(torch.ones(1), 3), "skip": torch.ones(1)}
+    moved = send_to_device(data, "cpu", skip_keys="skip")
+    assert isinstance(moved["p"], Pair) and moved["p"].b == 3
+    assert moved["skip"] is data["skip"]
+
+
+# ----------------------------------------------------------------- accelerator
+@pytest.mark.skipif(CUDA_COUNT < 2, reason="needs 2 CUDA devices")
+def test_split_across_two_gpus_matches_reference(tmp_path):
+    torch.manual_seed(0)
+    reference = Tiny(tie=False)
+    _save(reference, str(tmp_path))
+    model = _meta_model(tie=False)
+    placement = Placement.split("layers", 4, ["cuda:0", "cuda:1"], overrides={"head": "cuda:1"})
+    loader = WeightLoader(placement, strict=True)
+    loader.load(model, str(tmp_path))
+    assert model.layers[0].proj.weight.device == torch.device("cuda:0")
+    assert model.layers[3].proj.weight.device == torch.device("cuda:1")
+    assert model.head.weight.device == torch.device("cuda:1")
+    loader.dispatch(model)
+    ids = torch.randint(0, 32, (2, 5))
+    out = model(ids)
+    assert out.device == torch.device("cpu")  # io_same_device: returned where the input was
+    torch.testing.assert_close(out, reference(ids))
+
+
+@pytest.mark.skipif(CUDA_COUNT < 1, reason="needs CUDA")
+def test_cpu_offload_executes_on_gpu(tmp_path):
+    torch.manual_seed(0)
+    reference = Tiny()
+    _save(reference, str(tmp_path))
+    model = _meta_model()
+    placement = Placement({"": "cuda:0", "layers.[0:4]": "cpu>cuda:0"})
+    loader = WeightLoader(placement)
+    loader.load(model, str(tmp_path))
+    assert model.layers[2].proj.weight.device.type == "cpu"
+    loader.dispatch(model)
+    ids = torch.randint(0, 32, (2, 5))
+    torch.testing.assert_close(model(ids).cpu(), reference(ids))
+    assert model.layers[2].proj.weight.device.type == "meta"
+
+
+@pytest.mark.skipif(CUDA_COUNT < 1, reason="needs CUDA")
+def test_cpu_offload_chain():
+    a, b = nn.Linear(4, 4), nn.Linear(4, 4)
+    _, hook_a = cpu_offload_with_hook(a, execution_device="cuda:0")
+    _, hook_b = cpu_offload_with_hook(b, execution_device="cuda:0", prev_module_hook=hook_a)
+    y = b(a(torch.randn(2, 4)))
+    assert y.device.type == "cuda"
+    assert a.weight.device.type == "cpu" and b.weight.device.type == "cuda"
+    hook_b.offload()
+    assert b.weight.device.type == "cpu"

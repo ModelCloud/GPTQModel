@@ -1,0 +1,111 @@
+# SPDX-FileCopyrightText: 2024-2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""GPT-QModel's explicit weight loading, placement and offload.
+
+This package replaces every use of Accelerate in GPT-QModel. It depends only
+on ``torch`` and ``safetensors``.
+
+* :class:`Placement`: explicit module path -> device rules (see ``placement.py``)
+* :class:`WeightLoader`: streams a checkpoint onto those devices and attaches
+  execution hooks
+* :mod:`.hooks`: ``AlignDevicesHook`` / ``CpuOffload`` execution hooks
+* :mod:`.store`: on-disk offload store
+* :mod:`.tensors`: tensor placement, tie and meta-init primitives
+"""
+
+from .device import (
+    clear_device_cache,
+    convert_bytes,
+    convert_file_size_to_int,
+    find_device,
+    normalize_device,
+    send_to_device,
+)
+from .hooks import (
+    AlignDevicesHook,
+    CpuOffload,
+    ModelHook,
+    ModuleHook,
+    SequentialHook,
+    UserCpuOffloadHook,
+    add_hook_to_module,
+    align_module_device,
+    attach_align_device_hook,
+    cpu_offload_with_hook,
+    disk_offload,
+    has_offloaded_params,
+    iter_hooks,
+    module_hook,
+    remove_hook_from_module,
+    remove_hook_from_submodules,
+)
+from .loader import LoadReport, WeightLoader, checkpoint_files, load_checkpoint_in_model, load_state_dict
+from .placement import Placement, PlacementError, Target
+from .store import (
+    OffloadedWeightsLoader,
+    PrefixedDataset,
+    load_offloaded_weight,
+    offload_state_dict,
+    offload_weight,
+    save_offload_index,
+)
+from .tensors import (
+    find_tied_parameters,
+    get_max_layer_size,
+    get_non_persistent_buffers,
+    init_empty_weights,
+    init_on_device,
+    named_module_tensors,
+    recursive_getattr,
+    retie_parameters,
+    set_module_tensor_to_device,
+)
+
+
+__all__ = [
+    "AlignDevicesHook",
+    "CpuOffload",
+    "LoadReport",
+    "ModelHook",
+    "ModuleHook",
+    "OffloadedWeightsLoader",
+    "Placement",
+    "PlacementError",
+    "PrefixedDataset",
+    "SequentialHook",
+    "Target",
+    "UserCpuOffloadHook",
+    "WeightLoader",
+    "add_hook_to_module",
+    "align_module_device",
+    "attach_align_device_hook",
+    "checkpoint_files",
+    "clear_device_cache",
+    "convert_bytes",
+    "convert_file_size_to_int",
+    "cpu_offload_with_hook",
+    "disk_offload",
+    "find_device",
+    "find_tied_parameters",
+    "get_max_layer_size",
+    "get_non_persistent_buffers",
+    "has_offloaded_params",
+    "init_empty_weights",
+    "init_on_device",
+    "iter_hooks",
+    "load_checkpoint_in_model",
+    "load_offloaded_weight",
+    "load_state_dict",
+    "module_hook",
+    "named_module_tensors",
+    "normalize_device",
+    "offload_state_dict",
+    "offload_weight",
+    "recursive_getattr",
+    "remove_hook_from_module",
+    "remove_hook_from_submodules",
+    "retie_parameters",
+    "save_offload_index",
+    "send_to_device",
+    "set_module_tensor_to_device",
+]
