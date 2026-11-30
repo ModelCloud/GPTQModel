@@ -20,7 +20,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import inspect
-import math
 import threading
 import time
 from contextlib import nullcontext
@@ -66,7 +65,6 @@ from ..quantization.config import (
 )
 from ..quantization.paro.optimization import (
     _activate_stage_params,
-    _backward_scalar_loss,
     _fold_epoch_loss,
     _normalize_group_size,
     _normalize_opt_impl,
@@ -77,6 +75,7 @@ from ..quantization.paro.optimization import (
     _resolve_best_state_snapshot_dtype,
     _result_from_model,
     _sample_activation_rows,
+    _scaled_train_step,
     build_paro_optimizer,
     build_random_rotation_buffers,
     build_random_rotation_buffers_reference,
@@ -2212,7 +2211,6 @@ class ParoProcessor(LoopProcessor):
             base_lrs = [float(group["lr"]) for group in optimizer.param_groups]
             scaler = torch.amp.GradScaler(enabled=use_amp)
             active_prefixes = tuple(optim_modules.keys())
-            any(optim_module.theta.requires_grad for optim_module in optim_modules.values())
             best_state_dtype = _resolve_best_state_snapshot_dtype(
                 best_state_dtype=getattr(self.qcfg, "opt_best_state_dtype", "fp32"),
                 device=opt_device,
@@ -2249,18 +2247,12 @@ class ParoProcessor(LoopProcessor):
                         target = self._prepare_group_target(target_batch, device=preds.device, dtype=preds.dtype)
                         loss = F.smooth_l1_loss(preds, target)
 
-                    _backward_scalar_loss(scaler.scale(loss))
-                    scaler.step(optimizer)
-                    scaler.update()
-                    optimizer.zero_grad(set_to_none=True)
-
                     global_step += 1
-                    cosine_ratio = 0.5 * (1.0 + math.cos(math.pi * min(global_step, total_steps) / total_steps))
-                    for group, base_lr in zip(optimizer.param_groups, base_lrs):
-                        group["lr"] = (base_lr / 20.0) + ((base_lr - (base_lr / 20.0)) * cosine_ratio)
-
-                    self._reset_group_angles(optim_modules)
-                    epoch_loss = _fold_epoch_loss(epoch_loss, loss)
+                    epoch_loss = _scaled_train_step(
+                        optimizer, scaler, loss, epoch_loss,
+                        base_lrs=base_lrs, step=global_step, total_steps=total_steps,
+                        angle_modules=optim_modules.values(),
+                    )
                     batch_count += 1
 
                 last_train_loss = 0.0 if epoch_loss is None else float(epoch_loss.item()) / max(1, batch_count)
@@ -2420,19 +2412,12 @@ class ParoProcessor(LoopProcessor):
                             )
                             loss = F.smooth_l1_loss(preds, target)
 
-                            _backward_scalar_loss(scaler.scale(loss))
-                            scaler.step(optimizer)
-                            scaler.update()
-                            optimizer.zero_grad(set_to_none=True)
-
                             global_step += 1
-                            cosine_ratio = 0.5 * (1.0 + math.cos(math.pi * min(global_step, total_steps) / total_steps))
-                            for group, base_lr in zip(optimizer.param_groups, base_lrs):
-                                group["lr"] = (base_lr / 20.0) + ((base_lr - (base_lr / 20.0)) * cosine_ratio)
-
-                            if needs_angle_reset:
-                                self._reset_group_angles(optim_modules)
-                            epoch_loss = _fold_epoch_loss(epoch_loss, loss)
+                            epoch_loss = _scaled_train_step(
+                                optimizer, scaler, loss, epoch_loss,
+                                base_lrs=base_lrs, step=global_step, total_steps=total_steps,
+                                angle_modules=optim_modules.values() if needs_angle_reset else (),
+                            )
                             batch_count += 1
 
                 last_train_loss = 0.0 if epoch_loss is None else float(epoch_loss.item()) / max(1, batch_count)

@@ -1778,6 +1778,38 @@ def _set_optimizer_group_lr(param_group: dict[str, object], value: float) -> Non
     param_group["lr"] = float(value)
 
 
+def _cosine_decay_lr(optimizer: torch.optim.Optimizer, base_lrs: Sequence[float], step: int, total_steps: int) -> None:
+    """Decay every group's LR on a cosine from its base LR to 1/20 of it over ``total_steps``."""
+    cosine_ratio = 0.5 * (1.0 + math.cos(math.pi * min(step, total_steps) / total_steps))
+    for group, base_lr in zip(optimizer.param_groups, base_lrs):
+        _set_optimizer_group_lr(group, (base_lr / 20.0) + ((base_lr - (base_lr / 20.0)) * cosine_ratio))
+
+
+def _scaled_train_step(
+    optimizer: torch.optim.Optimizer,
+    scaler: torch.amp.GradScaler,
+    loss: torch.Tensor,
+    epoch_loss: Optional[torch.Tensor],
+    *,
+    base_lrs: Sequence[float],
+    step: int,
+    total_steps: int,
+    angle_modules: Iterable[nn.Module],
+) -> torch.Tensor:
+    """Run one GradScaler optimizer step, decay the LR, reset masked angles, and fold ``loss`` into ``epoch_loss``.
+
+    Opens no autocast scope: each stage loop keeps its own around the forward.
+    """
+    _backward_scalar_loss(scaler.scale(loss))
+    scaler.step(optimizer)
+    scaler.update()
+    optimizer.zero_grad(set_to_none=True)
+    _cosine_decay_lr(optimizer, base_lrs, step, total_steps)
+    for module in angle_modules:
+        module.reset_masked_angles()
+    return _fold_epoch_loss(epoch_loss, loss)
+
+
 def build_paro_optimizer(
     normalized_groups: Sequence[dict[str, object]],
     *,
@@ -1918,12 +1950,7 @@ def _run_stage_gptqmodel_impl(
             scaler.step(optimizer)
             scaler.update()
             global_step += 1
-            cosine_ratio = 0.5 * (1.0 + math.cos(math.pi * min(global_step, total_steps) / total_steps))
-            for group, base_lr in zip(optimizer.param_groups, base_lrs):
-                _set_optimizer_group_lr(
-                    group,
-                    (base_lr / 20.0) + ((base_lr - (base_lr / 20.0)) * cosine_ratio),
-                )
+            _cosine_decay_lr(optimizer, base_lrs, global_step, total_steps)
 
             model.reset_masked_angles()
             epoch_loss = _fold_epoch_loss(epoch_loss, loss)
@@ -2056,12 +2083,7 @@ def _run_stage_gptqmodel_cudagraph(
 
         for input_batch, target_batch in zip(_chunk_rows(inputs_train, batch_size), _chunk_rows(targets_train, batch_size)):
             global_step += 1
-            cosine_ratio = 0.5 * (1.0 + math.cos(math.pi * min(global_step, total_steps) / total_steps))
-            for group, base_lr in zip(optimizer.param_groups, base_lrs):
-                _set_optimizer_group_lr(
-                    group,
-                    (base_lr / 20.0) + ((base_lr - (base_lr / 20.0)) * cosine_ratio),
-                )
+            _cosine_decay_lr(optimizer, base_lrs, global_step, total_steps)
 
             if input_batch.shape[0] == batch_size:
                 static_input.copy_(input_batch)
@@ -2219,21 +2241,11 @@ def _run_stage_reference(
             with autocast_ctx:
                 preds = _checkpointed_forward(model, input_batch, enabled=gradient_checkpointing)
                 loss = F.smooth_l1_loss(preds, target_batch)
-            _backward_scalar_loss(scaler.scale(loss))
-            scaler.step(optimizer)
-            scaler.update()
-            optimizer.zero_grad(set_to_none=True)
-
             global_step += 1
-            cosine_ratio = 0.5 * (1.0 + math.cos(math.pi * min(global_step, total_steps) / total_steps))
-            for group, base_lr in zip(optimizer.param_groups, base_lrs):
-                _set_optimizer_group_lr(
-                    group,
-                    (base_lr / 20.0) + ((base_lr - (base_lr / 20.0)) * cosine_ratio),
-                )
-
-            model.reset_masked_angles()
-            epoch_loss = _fold_epoch_loss(epoch_loss, loss)
+            epoch_loss = _scaled_train_step(
+                optimizer, scaler, loss, epoch_loss, base_lrs=base_lrs, step=global_step, total_steps=total_steps,
+                angle_modules=(model,),
+            )
             batch_count += 1
 
         last_train_loss = 0.0 if epoch_loss is None else float(epoch_loss.item()) / max(1, batch_count)
