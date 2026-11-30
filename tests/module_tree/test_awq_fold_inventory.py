@@ -76,8 +76,8 @@ _RAON = (
 )
 _PHI4 = (
     "needs-data + override:phi4.py: the lora_A adapter consumers are data, but the override also sets "
-    "`_awq_allow_partial_replay` (the adapters never run in replay), which AWQFoldDeclaration cannot express "
-    "and the inventory does not record"
+    "`_awq_allow_partial_replay` (the adapters never run in replay; recorded as `partial_replay`), which "
+    "AWQFoldDeclaration cannot express"
 )
 AWQ_FOLD_DIFFERENCES: dict[tuple[str, str], str] = {
     # Definition post-filters and declarations.
