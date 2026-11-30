@@ -30,7 +30,7 @@ from ..models import BaseQModel
 from ..models._const import CPU
 from ..nn_modules.qlinear.nvfp4 import NVFP4Linear
 from ..quantization.config import METHOD
-from ..quantization.nvfp4 import NVFP4Task
+from ..quantization.nvfp4 import NVFP4PackedWeights, NVFP4Task
 from ..utils.backend import BACKEND
 from ..utils.fallback import normalize_fallback
 from ..utils.logger import log_time_block, setup_logger
@@ -149,9 +149,13 @@ class NVFP4Processor(SharedInputCaptureProcessor):
         else:
             w_wq_diff = None
 
-        result = self._result_to_cpu(result)
+        packed = NVFP4PackedWeights(
+            packed=move_to(result.packed, device=CPU),
+            scale_codes=move_to(result.scale_codes, device=CPU),
+            global_scale=move_to(result.global_scale, device=CPU),
+        )
         with self.lock:
-            module.state["nvfp4_result"] = result
+            module.state["nvfp4_result"] = packed
             if self.calculate_w_wq_diff:
                 module.state["w_wq_diff"] = w_wq_diff
                 module.state["wq"] = replay_weight.detach().to(device=CPU, copy=True)
@@ -164,16 +168,6 @@ class NVFP4Processor(SharedInputCaptureProcessor):
             duration=duration,
         )
         module.weight.data = replay_weight
-
-    @staticmethod
-    def _result_to_cpu(result):
-        return type(result)(
-            weight=move_to(result.weight, device=CPU),
-            packed=move_to(result.packed, device=CPU),
-            scale_codes=move_to(result.scale_codes, device=CPU),
-            global_scale=move_to(result.global_scale, device=CPU),
-            stats=result.stats,
-        )
 
     def submodule_finalize(self, module: NamedModule, model: BaseQModel, **kwargs):
         del kwargs

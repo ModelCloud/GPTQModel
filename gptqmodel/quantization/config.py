@@ -180,9 +180,8 @@ class FORMAT(str, Enum):
     # it for `rotation="none"` with `pre_mode="none"`.
     MXFP4 = "mxfp4"
     # NVIDIA NVFP4 weight-only layout: nibble-packed E2M1, one E4M3 code per
-    # 16-value block, and a per-tensor FP32 multiplier. Matches the
-    # NVIDIA/ModelOpt checkpoint contract (`weight`, `weight_scale`,
-    # `weight_scale_2`).
+    # 16-value block, and a per-tensor FP32 multiplier. GPT-QModel stores
+    # the E4M3 codes as unsigned bytes in `weight_scale`.
     NVFP4 = "nvfp4"
 
 
@@ -10182,8 +10181,8 @@ class NVFP4Config(PreProcessorConfig):
 
     ``scale_selector="schur_replay"`` scores a proposal-centered window of
     the 126-point E4M3 grid by replaying the group under each candidate and
-    keeping the old scale whenever it ties or wins, so a group can never be
-    worse than the max-scaled baseline in the calibration metric.
+    keeping the old scale whenever it ties or wins from the same group-entry
+    weights.
 
     Activation-order (`desc_act`) and static groups are rejected: the NVFP4
     block scale is bound to 16 consecutive input columns, and a global

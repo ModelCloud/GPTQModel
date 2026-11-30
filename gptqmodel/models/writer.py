@@ -3040,7 +3040,13 @@ def ModelWriter(cls):
         max_shard_size_bytes = _parse_max_shard_size(max_shard_size)
         metadata_dict = _normalize_metadata(safetensors_metadata)
         metadata_dict["format"] = "pt"
-        if quant_method == METHOD.CPTC:
+        if quant_method == METHOD.NVFP4:
+            metadata_dict.update(
+                quant_method=METHOD.NVFP4.value,
+                nvfp4_bits=str(quantize_config.bits),
+                nvfp4_block_size=str(quantize_config.block_size),
+            )
+        elif quant_method == METHOD.CPTC:
             metadata_dict.update(
                 quant_method=METHOD.CPTC.value,
                 cptc_bits=str(quantize_config.bits),

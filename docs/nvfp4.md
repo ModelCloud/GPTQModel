@@ -8,7 +8,7 @@ NVFP4 stores each weight as a 4-bit E2M1 code, with one E4M3 block scale per
 layout from a dense model with GPTQ's sequential error-feedback solve; the
 block scale of every 16-column group is chosen by **Schur Replay**
 ([arXiv:2609.36654](https://arxiv.org/abs/2609.36654)) or by the max-scaled
-baseline. Activations stay BF16, so this is a W4A16 format.
+baseline. Activations keep the model's dtype.
 
 ## What changed
 
@@ -20,7 +20,7 @@ weight. Neither path could produce NVFP4 **weights**.
 | --- | --- | --- |
 | Weight format | INT4 affine (GPTQ) or MXFP4 (MACaQ); NVFP4 only loadable | `FORMAT.NVFP4` with E2M1 nibbles, E4M3 block scales, FP32 multiplier |
 | Solver | — | GPTQ recursion with a per-group scale selector (`schur_replay` or `max`) |
-| Checkpoint | — | ModelOpt-compatible `weight` / `weight_scale` / `weight_scale_2` |
+| Checkpoint | — | GPT-QModel NVFP4 `weight` / `weight_scale` / `weight_scale_2` |
 | Kernel | `TorchFP4Linear` (load-only) | `NVFP4Linear` packs, runs, and re-saves |
 | Config | — | `QuantizeConfig(method="nvfp4")` → `NVFP4Config` |
 
@@ -35,16 +35,20 @@ flowchart TD
     E --> F["NVFP4Task.quantize"]
     F --> G["_damped_inverse_factor gives U = chol of inverse H"]
     G --> H["Per 16-column group: schur_replay_group"]
-    H --> I["Proposal, replay window, commit with old-scale retention"]
+    H --> I["Compute conditional curvature from the upper factor and score replay candidates"]
     I --> J["GPTQ error feedback into the remaining columns"]
-    J --> K["NVFP4QuantResult: packed bytes, E4M3 codes, global scale"]
-    K --> L["NVFP4Linear.pack"]
+    J --> K["NVFP4QuantResult"]
+    K --> N["Reconstructed weights for calibration replay"]
+    K --> P["NVFP4PackedWeights"]
+    P --> L["NVFP4Linear.pack"]
     L --> M["Checkpoint: weight, weight_scale, weight_scale_2"]
 ```
 
 The selector never needs a second Hessian inverse: `U` is the same factor the
 GPTQ recursion already uses, and each group's conditional curvature
-`S_G = (U_GG^T U_GG)^-1` is computed once per group.
+`S_G = (U_GG^T U_GG)^-1` is computed from the upper-triangular `U_GG` once
+per group. The `max` selector uses the same GPTQ recursion and skips the
+conditional curvature calculation.
 
 ## Load and save lifecycle
 
@@ -54,12 +58,21 @@ stateDiagram-v2
     Dense --> Calibrating: quantize starts
     Calibrating --> Packed: NVFP4Linear.pack
     Packed --> Packed: forward decodes tiles in FP32
-    Packed --> Saved: save writes ModelOpt tensors
+    Packed --> Saved: save writes packed NVFP4 tensors
     Saved --> Packed: GPTQModel.load rebuilds the kernel
     Packed --> [*]
 ```
 
+The saved method is `nvfp4`. GPT-QModel reads `weight_scale` as raw E4M3
+bytes during inference, source materialization for requantization, and dense
+export. ModelOpt exports typed FP8 scales and uses its own checkpoint
+configuration. [ModelOpt exporter](https://github.com/NVIDIA/Model-Optimizer/blob/main/modelopt/torch/export/unified_export_hf.py)
+
 ## End-to-end scores
+
+The tables and timings below are from the initial implementation, whose
+Schur Replay scores used diagonal curvature. The current solver uses the
+full conditional curvature. The corrected end-to-end measurements are pending.
 
 Two scripts score saved checkpoints: `scripts/benchmark_nvfp4_ppl.py` for
 WikiText-2 perplexity and `scripts/benchmark_nvfp4_arc_easy.py` for ARC-Easy
@@ -108,15 +121,14 @@ times include calibration, packing and saving.
 * `desc_act=True` is rejected: the block scale covers 16 consecutive input
   columns, and a global activation-order permutation would break the
   checkpoint layout. `static_groups` is not offered for the same reason.
-* `group_size` other than 16 and `bits` other than 4 are rejected; the format
-  fixes both.
+* The format fixes `group_size=16` and `bits=4`. A group size of `-1` selects
+  the format's fixed block width.
 * `in_features` must be divisible by 16.
 * The LM head is not quantized.
-* Plain `transformers` cannot read the checkpoint. `quant_method: nvfp4` is in
-  the refused-HF list and the remedy points at `GPTQModel.load`, so a
-  transformers load fails instead of returning randomly initialized weights.
-* A layer whose Hessian has no calibration signal falls back to max-scaled
-  RTN under an identity metric, matching the GPTQ/MACaQ fallback contract.
+* Load the checkpoint through `GPTQModel.load`. The writer warns about
+  unsupported loading through plain Transformers.
+* With fallback enabled and triggered, a layer uses max-scaled RTN under an
+  identity metric.
 
 ## Storage contract
 

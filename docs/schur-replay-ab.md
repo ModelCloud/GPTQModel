@@ -32,6 +32,11 @@ This is a quality gate, not a packed-kernel or checkpoint benchmark.
 
 ## Results
 
+These measurements describe the initial implementation, whose selector used
+diagonal curvature. The current Schur Replay solver uses the full
+conditional curvature from the upper Cholesky factor. Its corresponding A/B
+measurements are pending.
+
 | Model | Calibration / held-out | Selector | Weight rel. MSE | Held-out loss | Perplexity | Changed row-groups |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | Qwen3-0.6B | 32 x 512 / 16 x 512 | `max` | 1.5151e-2 | 3.042014 | 20.9474 | 0.00% |
@@ -57,11 +62,8 @@ packed kernel before performance is representative.
 
 ## Interpretation
 
-The gate is positive: on both model families and two calibration sizes,
-Schur Replay reduced weight reconstruction error by about 25% and improved
-held-out loss/perplexity, with no layer regressions. This supports proceeding
-with the full NVFP4 weight format, checkpoint writer/loader, and inference
-kernel.
+In these runs, the initial selector reduced weight reconstruction error by
+about 25% and improved held-out loss/perplexity across the measured layers.
 
 The numbers are not a reproduction of the paper's 70B/397B results. The
 models and calibration sets are small, the weights are evaluated through a
@@ -70,10 +72,7 @@ dequantized path rather than a packed kernel, and activation quantization
 
 ## Shipped path
 
-The gate above uses the solver directly. The same selector now ships as
-`FORMAT.NVFP4` under `METHOD.NVFP4`: `QuantizeConfig(method="nvfp4")` runs it
-per layer, packs the result into `NVFP4Linear`, and writes the ModelOpt
-checkpoint layout. See [NVFP4 weight-only quantization](nvfp4.md) for the
-quantization and load flows, and
-[end-to-end scores](nvfp4.md#end-to-end-scores) for the saved-checkpoint
-perplexity and ARC-Easy results.
+`QuantizeConfig(method="nvfp4")` uses the current solver per layer, packs its
+result into `NVFP4Linear`, and writes a GPT-QModel NVFP4 checkpoint. See the
+quantization and load flows and the historical end-to-end measurements.
+[NVFP4 weight-only quantization](nvfp4.md)

@@ -32,9 +32,12 @@ log = setup_logger()
 NVFP4_BLOCK = 16
 E2M1_MAX = 6.0
 E4M3_MAX = 448.0
-# The paper's tensor-wide scale: gamma = 448 * 6 / amax.  The stored
-# multiplier used by NVFP4 runtimes is its inverse, amax / 2688.
+# The paper's tensor-wide scale is gamma = 448 * 6 / amax. NVFP4 stores
+# its inverse, amax / 2688.
 NVFP4_GLOBAL_DIVISOR = E4M3_MAX * E2M1_MAX
+# Smallest multiplier whose minimum E4M3 scale (2**-9) is still nonzero
+# in FP32 (2**-149).
+_MIN_GLOBAL_SCALE = 2.0**-140
 
 _E2M1_LEVELS = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
 _DEFAULT_HALF_WINDOW = 4
@@ -55,6 +58,15 @@ class SchurReplayStats:
     @property
     def score_improvement(self) -> float:
         return self.old_score - self.new_score
+
+
+@dataclass(frozen=True)
+class NVFP4PackedWeights:
+    """The tensors required to pack an NVFP4 kernel."""
+
+    packed: torch.Tensor
+    scale_codes: torch.Tensor
+    global_scale: torch.Tensor
 
 
 @dataclass(frozen=True)
@@ -149,16 +161,15 @@ def round_e2m1(x: torch.Tensor) -> torch.Tensor:
     result = torch.where(magnitude >= 1.0, normal, result)
     result = torch.where(magnitude >= E2M1_MAX, torch.full_like(magnitude, E2M1_MAX), result)
 
-    # ``sign`` keeps signed zero, matching the hardware encoding.
-    return torch.sign(x) * result
+    return torch.where(torch.signbit(x), -result, result)
 
 
 def nvfp4_global_scale(amax: torch.Tensor | float) -> torch.Tensor:
     """Return the per-tensor multiplier applied to E4M3 block scales.
 
     ``amax`` is the largest absolute weight in the tensor.  The returned
-    value is ``amax / (448 * 6)``; a zero tensor uses one so every block
-    scale remains finite.
+    value is ``amax / (448 * 6)``, floored so the smallest block scale
+    stays positive in FP32. A zero tensor uses one.
     """
 
     if not torch.is_tensor(amax):
@@ -168,7 +179,7 @@ def nvfp4_global_scale(amax: torch.Tensor | float) -> torch.Tensor:
         raise ValueError("NVFP4 global scale requires a finite weight maximum")
     if float(amax) <= 0.0:
         return torch.ones((), dtype=torch.float32, device=amax.device)
-    return amax / NVFP4_GLOBAL_DIVISOR
+    return (amax / NVFP4_GLOBAL_DIVISOR).clamp_min(_MIN_GLOBAL_SCALE)
 
 
 def decode_e4m3_codes(codes: torch.Tensor) -> torch.Tensor:
@@ -191,10 +202,9 @@ def encode_e4m3_codes(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.
     :func:`project_e4m3_scale` first.
     """
 
-    grid = e4m3_positive_values(device=scale.device, dtype=torch.float32)
     global_scale = global_scale.to(device=scale.device, dtype=torch.float32)
-    codes = scale.to(torch.float32) / global_scale.clamp_min(torch.finfo(torch.float32).tiny)
-    return (_nearest_grid_index(codes, grid) + 1).to(torch.uint8)
+    grid = e4m3_positive_values(device=scale.device) * global_scale
+    return (_nearest_grid_index(scale.to(torch.float32), grid) + 1).to(torch.uint8)
 
 
 def e2m1_codes(values: torch.Tensor) -> torch.Tensor:
@@ -273,7 +283,7 @@ def dequantize_nvfp4(
 def _nearest_grid_index(values: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
     """Nearest index in ``grid`` for every element of ``values``."""
 
-    upper = torch.searchsorted(grid, values).clamp(0, grid.numel() - 1)
+    upper = torch.searchsorted(grid, values.contiguous()).clamp(0, grid.numel() - 1)
     lower = (upper - 1).clamp(0, grid.numel() - 1)
     lower_distance = (values - grid[lower]).abs()
     upper_distance = (grid[upper] - values).abs()
@@ -284,11 +294,9 @@ def _nearest_grid_index(values: torch.Tensor, grid: torch.Tensor) -> torch.Tenso
 def project_e4m3_scale(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.Tensor:
     """Project effective scales onto the exportable E4M3 grid."""
 
-    grid = e4m3_positive_values(device=scale.device, dtype=torch.float32)
     global_scale = global_scale.to(device=scale.device, dtype=torch.float32)
-    codes = scale.to(torch.float32) / global_scale.clamp_min(torch.finfo(torch.float32).tiny)
-    index = _nearest_grid_index(codes, grid)
-    return grid[index] * global_scale
+    grid = e4m3_positive_values(device=scale.device) * global_scale
+    return grid[_nearest_grid_index(scale.to(torch.float32), grid)]
 
 
 def max_scale_per_block(
@@ -313,7 +321,7 @@ def max_scale_per_block(
 def _candidate_indices(
     scale: torch.Tensor,
     old_scale: torch.Tensor,
-    global_scale: torch.Tensor,
+    grid: torch.Tensor,
     half_window: int,
 ) -> torch.Tensor:
     """The paper's proposal-centered window plus the projected old scale.
@@ -323,10 +331,8 @@ def _candidate_indices(
     "prefer the old scale, then the smaller scale" tie break.
     """
 
-    grid = e4m3_positive_values(device=scale.device, dtype=torch.float32)
-    global_scale = global_scale.to(device=scale.device, dtype=torch.float32)
-    center = torch.searchsorted(grid, scale / global_scale).clamp(0, grid.numel() - 1)
-    old_index = _nearest_grid_index(old_scale / global_scale, grid)
+    center = torch.searchsorted(grid, scale).clamp(0, grid.numel() - 1)
+    old_index = _nearest_grid_index(old_scale, grid)
 
     indices = [old_index]
     for offset in range(-half_window, half_window + 1):
@@ -369,9 +375,9 @@ def schur_replay_group(
     global_scale = global_scale.to(device=device, dtype=torch.float32)
 
     # S_G = (U_GG^T U_GG)^-1, the conditional curvature after the future is
-    # eliminated.  ``cholesky_inverse`` accepts the upper triangular factor.
+    # eliminated. U_GG is upper triangular.
     if s_g is None:
-        s_g = torch.cholesky_inverse(u_gg)
+        s_g = torch.cholesky_inverse(u_gg, upper=True)
         s_g = (s_g + s_g.transpose(-1, -2)) * 0.5
     else:
         s_g = s_g.to(device=device, dtype=torch.float32)
@@ -388,8 +394,8 @@ def schur_replay_group(
         updated = torch.where(torch.isfinite(updated) & (updated > 0.0), updated, scale)
         scale = torch.where(valid, updated, scale)
 
-    indices = _candidate_indices(scale, old_scale, global_scale, int(half_window))
-    grid = e4m3_positive_values(device=device, dtype=torch.float32) * global_scale
+    grid = e4m3_positive_values(device=device) * global_scale
+    indices = _candidate_indices(scale, old_scale, grid, int(half_window))
     candidate_scales = grid[indices]
 
     rows, candidates = candidate_scales.shape
@@ -483,17 +489,6 @@ def gptq_nvfp4_quantize(
     initial_scales = max_scale_per_block(work, global_scale)
     u = _damped_inverse_factor(hessian.to(work.device), damp_percent)
 
-    s_blocks = torch.empty(
-        (groups, NVFP4_BLOCK, NVFP4_BLOCK), dtype=torch.float32, device=work.device
-    )
-    for group in range(groups):
-        start = group * NVFP4_BLOCK
-        u_block = u[start : start + NVFP4_BLOCK, start : start + NVFP4_BLOCK].contiguous()
-        s_blocks[group] = torch.cholesky_inverse(
-            u_block
-        )
-        s_blocks[group] = (s_blocks[group] + s_blocks[group].transpose(-1, -2)) * 0.5
-
     scales = torch.empty((rows, groups), dtype=torch.float32, device=work.device)
     quantized = torch.empty_like(work)
     codes = torch.empty((rows, columns), dtype=torch.uint8, device=work.device)
@@ -512,7 +507,6 @@ def gptq_nvfp4_quantize(
                 u[start:stop, start:stop],
                 old_scale,
                 global_scale,
-                s_g=s_blocks[group],
                 half_window=half_window,
                 iterations=iterations,
             )
@@ -608,7 +602,6 @@ class NVFP4Task:
         self.hessian: Optional[torch.Tensor] = None
         self._device_partials: dict = {}
         self._device_counts: dict = {}
-        self.quant_result: Optional[NVFP4QuantResult] = None
 
     def free(self) -> None:
         self.hessian = None
@@ -746,12 +739,12 @@ class NVFP4Task:
         energy = float((weight.to(torch.float64) @ metric * weight.to(torch.float64)).sum().item())
         loss = error / energy if energy > 0.0 else error
         duration = time.time() - started
-        self.quant_result = result
         return result, duration, loss
 
 
 __all__ = [
     "NVFP4_BLOCK",
+    "NVFP4PackedWeights",
     "NVFP4QuantResult",
     "NVFP4Task",
     "SchurReplayStats",

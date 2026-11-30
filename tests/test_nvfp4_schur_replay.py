@@ -3,16 +3,21 @@
 
 from __future__ import annotations
 
+import weakref
+
 import pytest
 import torch
 
 from gptqmodel.quantization.nvfp4 import (
     NVFP4_BLOCK,
+    NVFP4Task,
     _damped_inverse_factor,
     e4m3_positive_values,
     gptq_nvfp4_quantize,
+    max_scale_per_block,
     nvfp4_global_scale,
     round_e2m1,
+    schur_replay_group,
 )
 
 
@@ -57,16 +62,17 @@ def test_e4m3_grid_is_the_126_positive_finite_values():
 
 def test_round_e2m1_midpoints_are_round_to_nearest_even():
     values = torch.tensor(
-        [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5,
+        [-0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5,
          3.0, 3.5, 4.0, 5.0, 6.0, 7.0, -0.25, -0.75, -1.25, -5.0],
         dtype=torch.float32,
     )
     expected = torch.tensor(
-        [0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0,
+        [-0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0,
          3.0, 4.0, 4.0, 4.0, 6.0, 6.0, -0.0, -1.0, -1.0, -4.0],
         dtype=torch.float32,
     )
     assert torch.equal(round_e2m1(values), expected)
+    assert torch.equal(round_e2m1(values).signbit(), expected.signbit())
 
 
 def test_global_scale_and_zero_tensor():
@@ -102,6 +108,45 @@ def test_schur_commit_matches_manual_commit_and_keeps_group_guarantee():
     assert result.stats is not None
     tolerance = 1e-5 * max(1.0, abs(result.stats.old_score))
     assert result.stats.new_score <= result.stats.old_score + tolerance
+    hessian = hessian.double()
+    hessian.diagonal().add_(0.01 * hessian.diagonal().mean())
+    delta = result.weight.double() - weight.double()
+    assert result.stats.new_score == pytest.approx(
+        ((delta @ hessian) * delta).sum().item(), rel=1e-6, abs=1e-8
+    )
+
+
+def test_group_scores_use_the_upper_factor():
+    generator = torch.Generator().manual_seed(13)
+    weight = torch.randn(4, NVFP4_BLOCK, generator=generator)
+    u = torch.eye(NVFP4_BLOCK)
+    u.diagonal(offset=1).fill_(0.5)
+    scale_2 = nvfp4_global_scale(weight.abs().amax())
+    old_scale = max_scale_per_block(weight, scale_2).squeeze(1)
+
+    selected, old_score, new_score = schur_replay_group(weight, u, old_scale, scale_2)
+
+    # Replay's column errors solve U.T @ error = weight - reconstructed.
+    # The Schur objective is their squared L2 norm for each row.
+    curvature = torch.linalg.inv(u.double().T @ u.double())
+    assert curvature[0, 1].abs() > 0.25
+    for scales, scores in ((old_scale, old_score), (selected, new_score)):
+        reconstructed = _manual_commit(weight, u, scales[:, None])
+        residual = (reconstructed - weight).double()
+        oracle = ((residual @ curvature) * residual).sum(-1)
+        torch.testing.assert_close(scores.double(), oracle, rtol=1e-6, atol=1e-8)
+
+
+def test_task_releases_reconstructed_weight_after_solve():
+    layer = torch.nn.Linear(NVFP4_BLOCK, 4, bias=False)
+    task = NVFP4Task(layer)
+    task.add_batch(torch.eye(NVFP4_BLOCK))
+    result, _, _ = task.quantize()
+    reconstructed = weakref.ref(result.weight)
+    task.free()
+    del result
+
+    assert reconstructed() is None
 
 
 def test_schur_replay_does_not_regress_the_synthetic_gptq_objective():

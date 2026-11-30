@@ -22,6 +22,7 @@ import torch
 from ..quantization.awq.utils.packing_utils import reverse_awq_order, unpack_awq
 from ..quantization.config import (
     FORMAT,
+    METHOD,
     QUANT_CONFIG_FILENAME_COMPAT,
     dynamic_get,
     quant_bits_width,
@@ -35,6 +36,7 @@ from ..quantization.dtype import (
     dequantize_fp8,
     quark_floatx_formats,
 )
+from ..quantization.nvfp4 import decode_e4m3_codes
 from ..utils.logger import setup_logger
 from ..utils.planar_packing import (
     PLANAR_BITS,
@@ -829,6 +831,11 @@ def detect_format(model_path: Path, config: dict) -> str:
         # than guessing a decoder from the tensor names (#4786).
         return method
 
+    if method == METHOD.NVFP4.value:
+        # GPT-QModel stores E4M3 code bytes. The unsigned scale dtype alone
+        # would send its checkpoint to the MXFP4 E8M0 decoder.
+        return method
+
     # MXFP4 and MXFP8 use the same value dtypes as NVFP4 and plain FP8.
     # Inspect declared scale semantics before guessing from a weight dtype.
     declared = " ".join((method, format_name, variant_name, quant_algo))
@@ -1524,6 +1531,7 @@ def convert_nvfp4_shard(
     *,
     tensor_lookup: Optional[_ShardTensorLookup] = None,
     ignored_layers: Iterable[str] = (),
+    raw_e4m3_scales: bool = False,
 ) -> Dict[str, torch.Tensor]:
     tensors: Dict[str, torch.Tensor] = {}
     reader_keys = set(reader.keys())
@@ -1557,6 +1565,8 @@ def convert_nvfp4_shard(
                     local_reader=reader,
                     local_keys=reader_keys,
                 )
+            if raw_e4m3_scales and scale.dtype == torch.uint8:
+                scale = decode_e4m3_codes(scale)
 
             scale_2_key = key + "_scale_2"
             # ModelOpt stores an optional global scale in weight_scale_2.
@@ -2344,6 +2354,10 @@ def dequantize_model(
             quant_cfg = {**legacy_quant_cfg, **quant_cfg}
         config["quantization_config"] = quant_cfg
     fmt = detect_format(model_path, config)
+    raw_e4m3_scales = (
+        str(quant_cfg.get("method") or quant_cfg.get("quant_method") or "").lower()
+        == METHOD.NVFP4.value
+    )
     if fmt in _UNDECODABLE_METHODS:
         raise NotImplementedError(
             f"export(..., 'hf') does not support `{fmt}` checkpoints: they have no "
@@ -2422,6 +2436,9 @@ def dequantize_model(
     # target dtype; without one, an output file whose name matches a source
     # shard may belong to a different model or dtype (#5396).
     resume_identity = _resume_identity(model_path, files, target_dtype)
+    if raw_e4m3_scales:
+        # Older exports could decode the same source shards as MXFP4.
+        resume_identity["source"]["nvfp4_scale_encoding"] = "e4m3"
     resume_shards = (
         _reusable_resume_shards(output_path, resume_identity) if resume else set()
     )
@@ -2499,6 +2516,7 @@ def dequantize_model(
                         target_dtype,
                         tensor_lookup=tensor_lookup,
                         ignored_layers=ignored_layers,
+                        raw_e4m3_scales=raw_e4m3_scales,
                     )
             elif fmt in {"mxfp4", "mxfp8", "mixed-mx"}:
                 with safe_open(path, framework="pt", device=open_device) as reader:

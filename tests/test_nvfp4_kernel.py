@@ -33,7 +33,13 @@ def _quantized(rows: int = 32, columns: int = 64, seed: int = 0, selector: str =
 def _oracle(result, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
     """Independent dense oracle: decode, multiply in FP32, add bias, cast once."""
 
-    dense = dequantize_nvfp4(result.packed, result.scale_codes, result.global_scale)
+    codes = torch.stack((result.packed % 16, result.packed // 16), dim=-1).flatten(-2)
+    levels = torch.tensor([
+        0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
+        -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0,
+    ])
+    scales = result.scale_codes.view(torch.float8_e4m3fn).float() * result.global_scale
+    dense = levels[codes.long()] * scales.repeat_interleave(NVFP4_BLOCK, dim=-1)
     output = x.reshape(-1, dense.shape[1]).float() @ dense.t()
     if bias is not None:
         output = output + bias.float()
@@ -99,6 +105,23 @@ def test_decode_reproduces_the_solver_reconstruction():
     assert decoded.shape == (32, 64)
 
 
+@pytest.mark.parametrize("selector", ["max", "schur_replay"])
+@pytest.mark.parametrize("magnitude", [2688.0 * 2.0**-132, 6.0 * 2.0**-149])
+def test_subnormal_global_scale_keeps_the_packed_reconstruction(selector, magnitude):
+    weight = torch.zeros(2, NVFP4_BLOCK)
+    weight[0, :2] = torch.tensor([magnitude, -magnitude])
+    result = gptq_nvfp4_quantize(weight, torch.eye(NVFP4_BLOCK), selector=selector)
+
+    assert 0 < result.global_scale < torch.finfo(torch.float32).tiny
+    assert result.packed[0, 0].item() == 0xF7
+    assert result.packed[1].count_nonzero().item() == 0
+    scales = result.scale_codes.view(torch.float8_e4m3fn).double() * result.global_scale.double()
+    decoded_magnitude = (scales.float() * 6.0)[0, 0]
+    torch.testing.assert_close(decoded_magnitude, weight[0, 0], rtol=1e-6, atol=0)
+    decoded = dequantize_nvfp4(result.packed, result.scale_codes, result.global_scale)
+    torch.testing.assert_close(decoded, result.weight, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
 def test_kernel_forward_matches_dense_oracle(dtype):
     _, result = _quantized()
@@ -134,6 +157,21 @@ def test_forward_is_stable_and_keeps_packed_storage():
     assert not any(shape == (32, 64) for shape in dense_shapes.values())
 
 
+def test_load_quant_result_cannot_repack_a_used_kernel():
+    _, first = _quantized(seed=1, selector="max")
+    _, replacement = _quantized(seed=2, selector="max")
+    module = NVFP4Linear(bits=4, in_features=64, out_features=32)
+    module.load_quant_result(first)
+    x = torch.randn(2, 64, dtype=torch.float32)
+    expected = module(x)
+
+    with pytest.raises(RuntimeError, match="after the module's first forward"):
+        module.load_quant_result(replacement)
+
+    assert torch.equal(module.weight, first.packed)
+    torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
+
+
 def test_bias_is_added_once_after_the_fp32_reduction():
     _, result = _quantized()
     module = NVFP4Linear(bits=4, in_features=64, out_features=32, bias=True, dtype=torch.bfloat16)
@@ -148,6 +186,39 @@ def test_bias_is_added_once_after_the_fp32_reduction():
     assert torch.equal(module.bias, bias)
 
 
+def test_checkpoint_loader_preserves_wide_bias_for_bf16_forward(tmp_path):
+    from safetensors.torch import save_file
+
+    from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+
+    weight = torch.zeros(1, NVFP4_BLOCK)
+    weight[0, 0] = 6.0
+    result = gptq_nvfp4_quantize(weight, torch.eye(NVFP4_BLOCK), selector="max")
+    source = NVFP4Linear(bits=4, in_features=NVFP4_BLOCK, out_features=1, bias=True)
+    linear = torch.nn.Linear(NVFP4_BLOCK, 1)
+    linear.bias.data.fill_(-1537.0)
+    source.pack(linear=linear, nvfp4_result=result)
+
+    class CheckpointModel(torch.nn.Sequential):
+        def tie_weights(self, *, missing_keys):
+            assert not missing_keys
+
+    checkpoint = tmp_path / "model.safetensors"
+    save_file(CheckpointModel(source).state_dict(), checkpoint, metadata={"format": "pt"})
+    target = NVFP4Linear(bits=4, in_features=NVFP4_BLOCK, out_features=1, bias=True)
+    load_checkpoint_in_model_then_tie_weights(
+        CheckpointModel(target), checkpoint=str(checkpoint), device_map={"": "cpu"}, dtype=torch.bfloat16
+    )
+    target.post_init()
+    x = torch.zeros(1, NVFP4_BLOCK, dtype=torch.bfloat16)
+    x[0, 0] = 256.0
+
+    assert target.bias.dtype == torch.float32
+    assert torch.equal(target.bias, linear.bias)
+    assert torch.equal(target.weight_scale_2, result.global_scale)
+    torch.testing.assert_close(target(x), torch.tensor([[-1.0]], dtype=x.dtype), rtol=0, atol=0)
+
+
 def test_state_dict_roundtrip_reproduces_the_forward():
     _, result = _quantized()
     source = NVFP4Linear(bits=4, in_features=64, out_features=32, dtype=torch.bfloat16)
@@ -159,7 +230,7 @@ def test_state_dict_roundtrip_reproduces_the_forward():
     target.load_state_dict(source.state_dict())
     target.post_init()
     assert torch.equal(target(x), expected)
-    # The checkpoint payload is the ModelOpt layout, unchanged by the reload.
+    # Reload preserves the packed payload.
     assert torch.equal(target.weight, source.weight)
     assert torch.equal(target.weight_scale, source.weight_scale)
     assert torch.equal(target.weight_scale_2, source.weight_scale_2)

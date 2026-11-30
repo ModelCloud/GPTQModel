@@ -787,6 +787,38 @@ def test_detect_format_modelopt_nvfp4_uses_quant_algo_config(tmp_path):
     assert detect_format(model_dir, config) == "nvfp4"
 
 
+def test_dequantize_model_reads_gptqmodel_nvfp4_e4m3_code_bytes(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    output = tmp_path / "dense"
+    config = {"quantization_config": {"quant_method": "nvfp4", "format": "nvfp4"}}
+    (source / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    save_file(
+        {
+            "linear.weight": torch.tensor([[0xE2] * 8 + [0x47] * 8], dtype=torch.uint8),
+            "linear.weight_scale": torch.tensor([[0x38, 0x40]], dtype=torch.uint8),
+            "linear.weight_scale_2": torch.tensor(0.25),
+        },
+        source / "model.safetensors",
+    )
+
+    dequantize_model(source, output, target_dtype=torch.float32, device="cpu")
+
+    # An export made before the E4M3 decoding fix could have the same source
+    # and dtype in its manifest. Resume must rebuild that shard.
+    manifest_path = output / "gptqmodel_dequant_resume.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["source"].pop("nvfp4_scale_encoding", None)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    save_file({"linear.weight": torch.zeros(1, 32)}, output / "model.safetensors")
+    dequantize_model(source, output, target_dtype=torch.float32, device="cpu", resume=True)
+
+    with safe_open(output / "model.safetensors", framework="pt", device="cpu") as reader:
+        assert set(reader.keys()) == {"linear.weight"}
+        expected = torch.tensor([[0.25, -1.0] * 8 + [3.0, 1.0] * 8])
+        torch.testing.assert_close(reader.get_tensor("linear.weight"), expected, atol=0, rtol=0)
+
+
 @pytest.mark.skipif(nvfp4_quantize is None, reason="torchao NVFP4 support required")
 def test_dequantize_model_modelopt_nvfp4_resolves_scales_from_other_shard(tmp_path):
     model_dir = tmp_path / "modelopt_nvfp4_cross_shard"

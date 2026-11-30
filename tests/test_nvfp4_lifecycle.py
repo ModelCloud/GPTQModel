@@ -8,10 +8,13 @@ import json
 
 import pytest
 import torch
+from safetensors import safe_open
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 from gptqmodel.nn_modules.qlinear.nvfp4 import NVFP4Linear
 from gptqmodel.quantization.config import QuantizeConfig
 
@@ -53,7 +56,13 @@ def _tiny_source(path):
     _tokenizer().save_pretrained(path)
 
 
-def test_nvfp4_quantize_save_reload(tmp_path):
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="requires an accelerator runtime"
+    ))],
+)
+def test_nvfp4_quantize_save_reload(tmp_path, device):
     source = tmp_path / "source"
     saved = tmp_path / "quantized"
     _tiny_source(source)
@@ -65,7 +74,7 @@ def test_nvfp4_quantize_save_reload(tmp_path):
         desc_act=False,
         offload_to_disk=False,
     )
-    model = GPTQModel.load(str(source), qcfg, device="cuda", dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), qcfg, device=device, dtype=torch.bfloat16)
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
@@ -92,8 +101,8 @@ def test_nvfp4_quantize_save_reload(tmp_path):
 
     # Quantization may leave the packed modules on the host; the in-session
     # model is only guaranteed to run after an explicit move back.
-    model.model.to("cuda")
-    ids = torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]], device="cuda")
+    model.model.to(device)
+    ids = torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]], device=device)
     with torch.no_grad():
         expected = model.model(ids).logits.float()
 
@@ -104,8 +113,13 @@ def test_nvfp4_quantize_save_reload(tmp_path):
     assert quantization["bits"] == 4
     assert quantization["group_size"] == 16
     assert quantization["block_size"] == 16
+    with safe_open(saved / "model.safetensors", framework="pt", device="cpu") as exported:
+        metadata = exported.metadata()
+        assert metadata["quant_method"] == "nvfp4"
+        assert metadata["nvfp4_bits"] == "4"
+        assert metadata["nvfp4_block_size"] == "16"
 
-    loaded = GPTQModel.load(str(saved), device="cuda", dtype=torch.bfloat16)
+    loaded = GPTQModel.load(str(saved), device=device, dtype=torch.bfloat16)
     restored = [
         (name, module)
         for name, module in loaded.model.named_modules()

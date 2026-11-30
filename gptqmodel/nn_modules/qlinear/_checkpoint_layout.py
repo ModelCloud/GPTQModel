@@ -264,8 +264,8 @@ def macaq_tensor_rules(module_config) -> dict[str, TensorRule]:
 def nvfp4_tensor_rules(module_config) -> dict[str, TensorRule]:
     """Layout declared by the NVFP4 weight-only module.
 
-    Matches the NVIDIA/ModelOpt checkpoint contract: two E2M1 codes per byte,
-    one E4M3 code per 16-value block, and a scalar per-tensor multiplier.
+    The layout stores two E2M1 codes per byte, one E4M3 code byte per
+    16-value block, and a scalar per-tensor multiplier.
     """
 
     in_features = int(module_config["in_features"])

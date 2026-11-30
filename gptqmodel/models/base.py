@@ -238,7 +238,7 @@ PROCESSOR_METADATA_FILES = (
 # Processor steps whose quantization GEMMs must run on rocBLAS to be
 # reproducible across processes (issues #4075, #4092, #4123, #4460).
 #
-# GPTQ, QQQ, VPTQ, MACaQ and EoRA accumulate an input
+# GPTQ, QQQ, VPTQ, MACaQ, NVFP4 and EoRA accumulate an input
 # Hessian/Gram from the calibration activations; EXL3 reuses GPTQ's capture.
 # EoRA runs after the primary, so an AWQ + EoRA plan would otherwise keep its
 # adapter Gram on hipBLASLt and produce a different adapter per process (#4614).
@@ -253,6 +253,7 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.QQQ,
     ProcessorStep.VPTQ,
     ProcessorStep.MACAQ,
+    ProcessorStep.NVFP4,
     ProcessorStep.PARO,
     ProcessorStep.EXL3,
     ProcessorStep.EORA,
@@ -6768,6 +6769,10 @@ class BaseQModel(nn.Module):
                 format_name="MXFP4",
             )
         else:
+            if direct_scale.dtype == torch.uint8 and self._decoder_quant_method_name() == METHOD.NVFP4.value:
+                from ..quantization.nvfp4 import decode_e4m3_codes
+
+                direct_scale = decode_e4m3_codes(direct_scale)
             scale = self._decoder_scale_tensor(
                 scale_tensor=direct_scale,
                 result_shape=result_shape,

@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Portable NVFP4 weight-only kernel.
 
-Storage is the NVIDIA/ModelOpt checkpoint layout: ``weight`` holds two E2M1
-codes per byte (low nibble first), ``weight_scale`` holds one E4M3 code per
-16-value block, and ``weight_scale_2`` is the per-tensor multiplier. A block's
-effective scale is ``e4m3_value(weight_scale) * weight_scale_2``.
+``weight`` holds two E2M1 codes per byte (low nibble first), ``weight_scale``
+holds one E4M3 code byte per 16-value block, and ``weight_scale_2`` is the
+per-tensor multiplier. A block's effective scale is
+``e4m3_value(weight_scale) * weight_scale_2``.
 
 The forward decodes output-channel tiles to FP32, multiplies them, and adds the
 bias before the single cast to the activation dtype. Decoded weights are
@@ -28,6 +28,7 @@ from ...quantization.nvfp4 import (
     unpack_e2m1_codes,
 )
 from ...utils.backend import BACKEND
+from ..forward_dtype_lock import require_no_forward
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import nvfp4_tensor_rules
 
@@ -60,9 +61,9 @@ class NVFP4Linear(WeightOnlyQuantLinear):
 
     REQUIRES_FORMAT_V2 = False
     QUANT_TYPE = "nvfp4"
-    # The bias keeps its checkpoint width; it is added after the FP32
-    # reduction, so a BF16 load must not round an FP32 bias first.
-    MODEL_DTYPE_BUFFERS = ("bias",)
+    # The FP32 reduction uses the stored values even for half-precision activations.
+    MODEL_DTYPE_BUFFERS = ()
+    CHECKPOINT_EXACT_DTYPE_BUFFERS = ("weight_scale_2", "bias")
 
     @classmethod
     def checkpoint_tensor_rules(cls, module_config):
@@ -198,6 +199,7 @@ class NVFP4Linear(WeightOnlyQuantLinear):
     def load_quant_result(self, result, bias: Optional[torch.Tensor] = None) -> None:
         """Copy one solve result into the packed buffers."""
 
+        require_no_forward(self, "load quantization results")
         device = self.weight.device
         self.weight.data.copy_(result.packed.to(device=device, dtype=torch.uint8))
         self.weight_scale.data.copy_(result.scale_codes.to(device=device, dtype=torch.uint8))
