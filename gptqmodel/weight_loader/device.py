@@ -18,7 +18,12 @@ import torch
 DeviceLike = Union[int, str, torch.device]
 
 __all__ = [
+    "ACCEL",
     "DeviceLike",
+    "accelerator_count",
+    "accelerator_device",
+    "accelerator_free_memory",
+    "accelerator_type",
     "clear_device_cache",
     "convert_bytes",
     "convert_file_size_to_int",
@@ -174,3 +179,70 @@ def convert_bytes(size: float) -> str:
             return f"{round(size, 2)} {unit}"
         size /= 1024.0
     return f"{round(size, 2)} PB"
+
+
+# ``accel`` is the backend-neutral accelerator family in placement configs:
+# ``accel:1`` is ``cuda:1`` on CUDA/ROCm, ``xpu:1`` on Intel, ``npu:1`` on
+# Ascend and so on, so one placement works on every accelerator backend.
+ACCEL = "accel"
+
+
+def accelerator_type() -> Optional[str]:
+    """torch device type of this process' accelerator, or ``None``."""
+
+    accelerator = getattr(torch, "accelerator", None)
+    if accelerator is not None:
+        try:
+            current = accelerator.current_accelerator()
+        except Exception:
+            current = None
+        if current is not None:
+            return current.type
+    if torch.cuda.is_available():
+        return "cuda"
+    return None
+
+
+def accelerator_count() -> int:
+    kind = accelerator_type()
+    if kind is None:
+        return 0
+    accelerator = getattr(torch, "accelerator", None)
+    if accelerator is not None and hasattr(accelerator, "device_count"):
+        return int(accelerator.device_count())
+    backend = getattr(torch, kind, None)
+    return int(backend.device_count()) if backend is not None and hasattr(backend, "device_count") else 0
+
+
+def accelerator_device(index: int) -> torch.device:
+    """``accel:<index>`` as a concrete torch device; raises when it does not exist."""
+
+    kind = accelerator_type()
+    if kind is None:
+        raise ValueError(f"`{ACCEL}:{index}` requested but this host has no accelerator.")
+    count = accelerator_count()
+    if not 0 <= index < count:
+        raise ValueError(f"`{ACCEL}:{index}` requested but only {count} {kind} device(s) are visible.")
+    return torch.device(kind, index)
+
+
+def accelerator_free_memory(device: torch.device) -> int:
+    """Free bytes on ``device`` (used only by the ``accel:auto`` policy)."""
+
+    accelerator = getattr(torch, "accelerator", None)
+    getter = getattr(accelerator, "get_memory_info", None) if accelerator is not None else None
+    if getter is not None:
+        try:
+            free, _total = getter(device)
+            return int(free)
+        except Exception:
+            pass
+    backend = getattr(torch, device.type, None)
+    getter = getattr(backend, "mem_get_info", None)
+    if getter is not None:
+        free, _total = getter(device.index or 0)
+        return int(free)
+    properties = getattr(backend, "get_device_properties", None)
+    if properties is not None:
+        return int(properties(device.index or 0).total_memory)
+    raise ValueError(f"Cannot read free memory of {device}.")

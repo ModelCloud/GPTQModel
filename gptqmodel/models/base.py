@@ -1309,7 +1309,7 @@ def _switch_quant_linear_class(module: BaseQuantLinear, target_cls, *, post_init
     module.__class__ = target_cls
     for name in checkpoint_markers:
         setattr(module, name, True)
-    # An accelerate offload hook captures the previous class's bound ``forward``
+    # An offload hook captures the previous class's bound ``forward``
     # in ``_old_forward`` and calls it from its wrapper, so a class swap alone
     # would keep executing the accelerator-only kernel (#4947). Rebind the
     # captured forward to the target class.
@@ -1951,12 +1951,6 @@ class BaseQModel(nn.Module):
             if dynamic_cache_prepared else dynamic_override_cache_stats(getattr(quantize_config, "dynamic", None))
         )
         self.model = self.after_model_load(model, load_quantized_model=load_quantized_model)
-        # Hooks Transformers' ``from_pretrained(device_map=...)`` attached are
-        # stock Accelerate hooks that flush the device cache on every offloaded
-        # forward. Rebind them on this model instance only.
-        from ..utils.offload_hooks import adopt_align_device_hooks
-
-        adopt_align_device_hooks(self.model)
         # transformers 5 materializes checkpoint-absent non-persistent buffers
         # with `torch.empty_like`, and only re-derives native rotary buffers in
         # the default `_init_weights`. Restore constructor-owned rotary buffers
@@ -3804,13 +3798,14 @@ class BaseQModel(nn.Module):
             teacher_config = load_model_config(teacher, trust_remote_code=teacher_trust)
             teacher_loader = local_model_loader_for_config(teacher_config.to_dict()) or AutoModelForCausalLM
             with model_load_lock():
+                # Loaded on CPU then moved: a ``device_map`` would make
+                # transformers require Accelerate.
                 teacher = teacher_loader.from_pretrained(
                     teacher,
                     config=teacher_config,
                     dtype=self.model.dtype,
-                    device_map={"": device},
                     trust_remote_code=teacher_trust,
-                )
+                ).to(device)
         try:
             stats = tune_norm_params(self.model, teacher, batches, names, norm)
         finally:
@@ -4943,7 +4938,7 @@ class BaseQModel(nn.Module):
                 self.save_pretrained(save_dir=save_dir, **kwargs)
         finally:
             # The per-run offload bundles are *not* released here: the quantized
-            # modules stay on meta with an accelerate hook that reads them, so an
+            # modules stay on meta with an offload hook that reads them, so an
             # in-session forward after `save()` still needs them. Teardown, a
             # failed run, or rebinding releases the directory (#4368).
             if timer is not None and start_time is not None:

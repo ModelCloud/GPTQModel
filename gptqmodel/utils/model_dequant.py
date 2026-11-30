@@ -444,13 +444,7 @@ def _get_compressed_tensors_dependencies() -> dict:
             "'compressed-tensors' package. Install it with 'pip install compressed-tensors'."
         ) from exc
 
-    try:
-        from accelerate import init_empty_weights
-    except ImportError as exc:  # pragma: no cover - exercised when dependency missing
-        raise RuntimeError(
-            "Support for compressed-tensors quantized models requires the "
-            "'accelerate' package. Install it with 'pip install accelerate'."
-        ) from exc
+    from ..weight_loader import init_empty_weights
 
     try:
         # Policy exception: Auto* build only unsupported (no MODEL_MAP definition)

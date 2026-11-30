@@ -6,14 +6,21 @@ This package replaces every use of Accelerate in GPT-QModel. It depends only
 on ``torch`` and ``safetensors``.
 
 * :class:`Placement`: explicit module path -> device rules (see ``placement.py``)
+* :mod:`.planner`: ``plan_layers`` / ``plan_budget`` explicit placement policies
 * :class:`WeightLoader`: streams a checkpoint onto those devices and attaches
   execution hooks
 * :mod:`.hooks`: ``AlignDevicesHook`` / ``CpuOffload`` execution hooks
+* :mod:`.safety`: strict safetensors / GGUF validation (no pickle)
 * :mod:`.store`: on-disk offload store
 * :mod:`.tensors`: tensor placement, tie and meta-init primitives
 """
 
 from .device import (
+    ACCEL,
+    accelerator_count,
+    accelerator_device,
+    accelerator_free_memory,
+    accelerator_type,
     clear_device_cache,
     convert_bytes,
     convert_file_size_to_int,
@@ -41,6 +48,8 @@ from .hooks import (
 )
 from .loader import LoadReport, WeightLoader, checkpoint_files, load_checkpoint_in_model, load_state_dict
 from .placement import Placement, PlacementError, Target
+from .planner import placement_units, plan_auto, plan_budget, plan_layers
+from .safety import UnsafeCheckpointError, ensure_safe_checkpoint, validate_gguf, validate_safetensors
 from .store import (
     OffloadedWeightsLoader,
     PrefixedDataset,
@@ -63,6 +72,11 @@ from .tensors import (
 
 
 __all__ = [
+    "ACCEL",
+    "accelerator_count",
+    "accelerator_device",
+    "accelerator_free_memory",
+    "accelerator_type",
     "AlignDevicesHook",
     "CpuOffload",
     "LoadReport",
@@ -74,6 +88,7 @@ __all__ = [
     "PrefixedDataset",
     "SequentialHook",
     "Target",
+    "UnsafeCheckpointError",
     "UserCpuOffloadHook",
     "WeightLoader",
     "add_hook_to_module",
@@ -85,6 +100,7 @@ __all__ = [
     "convert_file_size_to_int",
     "cpu_offload_with_hook",
     "disk_offload",
+    "ensure_safe_checkpoint",
     "find_device",
     "find_tied_parameters",
     "get_max_layer_size",
@@ -101,6 +117,10 @@ __all__ = [
     "normalize_device",
     "offload_state_dict",
     "offload_weight",
+    "placement_units",
+    "plan_auto",
+    "plan_budget",
+    "plan_layers",
     "recursive_getattr",
     "remove_hook_from_module",
     "remove_hook_from_submodules",
@@ -108,4 +128,6 @@ __all__ = [
     "save_offload_index",
     "send_to_device",
     "set_module_tensor_to_device",
+    "validate_gguf",
+    "validate_safetensors",
 ]

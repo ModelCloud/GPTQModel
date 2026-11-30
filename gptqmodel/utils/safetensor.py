@@ -6,10 +6,10 @@
 import os
 
 import torch
-from accelerate.utils import find_tied_parameters
 from safetensors import safe_open
 
 from ..utils.model import recurse_getattr, recurse_setattr
+from ..weight_loader import find_tied_parameters
 
 
 # debug print all safetensor files in a directory and print its properties

@@ -1,0 +1,312 @@
+# SPDX-FileCopyrightText: 2024-2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Build a :class:`Placement` for a concrete model with a named, explicit policy.
+
+Two policies never read device memory; they are deterministic and logged by
+the caller. The third, ``accel:auto``, is the only one that looks at free
+memory, and only when a placement asks for it:
+
+``plan_layers(model, devices)``
+    Decoder blocks are split into contiguous, near-equal runs over
+    ``devices``. Modules before the first block (embeddings, vision towers)
+    go to the first device; modules after the last block (final norm, head)
+    go to the last device.
+
+``plan_budget(model, budgets)``
+    Units (decoder blocks and every other top-level tensor owner) are packed
+    in module order onto ``budgets`` (``{device: bytes or "10GiB"}``, in the
+    given order), never splitting a unit and never exceeding a budget. A
+    ``"cpu"`` budget becomes ``cpu><first accelerator>`` offload and
+    ``"disk"`` becomes ``disk><first accelerator>``. A model that does not fit
+    raises.
+
+``plan_auto(model, key, ...)`` (the ``accel`` / ``accel:auto`` target)
+    Balanced, then best fit, over every visible accelerator. Units are
+    assigned in module order to contiguous runs whose sizes are proportional
+    to each device's free memory (times ``headroom``); when a run does not fit
+    its device, the units are re-packed first-fit in device order. Raises when
+    nothing fits.
+
+All keep every tied-weight group on one device (the device of the group's
+first member), because a tie can only hold one tensor.
+"""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from typing import Dict, List, Mapping, Sequence, Tuple, Union
+
+import torch
+from torch import nn
+
+from .device import accelerator_count, accelerator_device, accelerator_free_memory, convert_file_size_to_int
+from .placement import DISK, Placement, PlacementError, Target
+from .tensors import find_tied_parameters
+
+
+__all__ = ["placement_units", "plan_auto", "plan_budget", "plan_layers"]
+
+# Fraction of free accelerator memory ``accel:auto`` may fill with weights; the
+# rest is left for activations, KV cache and kernel workspaces.
+AUTO_HEADROOM = 0.9
+
+DeviceLike = Union[str, torch.device]
+
+
+def _block_classes(model: nn.Module) -> set:
+    names = getattr(model, "_no_split_modules", None) or ()
+    return {str(name) for name in names}
+
+
+def _owns_tensors(module: nn.Module) -> bool:
+    return next(iter(module.parameters(recurse=False)), None) is not None or next(
+        iter(module.buffers(recurse=False)), None
+    ) is not None
+
+
+def _tensor_bytes(tensor: torch.Tensor, dtype=None) -> int:
+    if dtype is not None and tensor.is_floating_point():
+        return tensor.numel() * torch.empty((), dtype=dtype).element_size()
+    return tensor.numel() * tensor.element_size()
+
+
+def _subtree_bytes(module: nn.Module, dtype=None) -> int:
+    total = 0
+    seen = set()
+    for tensor in list(module.parameters()) + list(module.buffers()):
+        if id(tensor) in seen:
+            continue
+        seen.add(id(tensor))
+        total += _tensor_bytes(tensor, dtype)
+    return total
+
+
+def _unit_bytes(model: nn.Module, name: str, dtype=None) -> int:
+    obj = model
+    try:
+        for part in name.split("."):
+            obj = getattr(obj, part)
+    except AttributeError:
+        return 0
+    if isinstance(obj, nn.Module):
+        return _subtree_bytes(obj, dtype)
+    if isinstance(obj, torch.Tensor):
+        return _tensor_bytes(obj, dtype)
+    return 0
+
+
+def _largest_module_list(model: nn.Module) -> str:
+    best, best_size = None, -1
+    for name, module in model.named_modules():
+        if isinstance(module, nn.ModuleList) and len(module) > 1:
+            size = _subtree_bytes(module)
+            if size > best_size:
+                best, best_size = name, size
+    return best
+
+
+def placement_units(model: nn.Module) -> List[Tuple[str, bool]]:
+    """Ordered ``(module name, is_block)`` units that cover every tensor once.
+
+    A *block* is a module whose class is in ``model._no_split_modules`` or,
+    when the model declares none, a child of its largest ``ModuleList``.
+    Every other unit is the smallest subtree that holds no block.
+    """
+
+    block_classes = _block_classes(model)
+    stack = None if block_classes else _largest_module_list(model)
+    units: List[Tuple[str, bool]] = []
+
+    def is_block(name: str, module: nn.Module) -> bool:
+        if module.__class__.__name__ in block_classes:
+            return True
+        return stack is not None and name.rsplit(".", 1)[0] == stack and name != stack
+
+    def contains_block(name: str, module: nn.Module) -> bool:
+        return any(
+            is_block(f"{name}.{sub}" if name else sub, child)
+            for sub, child in module.named_modules()
+            if sub
+        )
+
+    def visit(name: str, module: nn.Module) -> None:
+        if name and is_block(name, module):
+            units.append((name, True))
+            return
+        if name and not contains_block(name, module):
+            if _subtree_bytes(module) or _owns_tensors(module):
+                units.append((name, False))
+            return
+        for tensor_name, _ in list(module.named_parameters(recurse=False)) + list(module.named_buffers(recurse=False)):
+            units.append((f"{name}.{tensor_name}" if name else tensor_name, False))
+        for child_name, child in module.named_children():
+            visit(f"{name}.{child_name}" if name else child_name, child)
+
+    visit("", model)
+    return units
+
+
+def _co_locate_ties(model: nn.Module, rules: "OrderedDict[str, object]") -> None:
+    order = {name: index for index, (name, _) in enumerate(model.named_parameters(remove_duplicate=False))}
+    placement = Placement(rules)
+    for group in find_tied_parameters(model):
+        # Anchor on the member registered first (the input embedding of a
+        # tied LM head), so a tie never drags the embedding to the last device.
+        group = sorted(group, key=lambda name: order.get(name, len(order)))
+        anchor = placement.resolve(group[0])
+        for name in group[1:]:
+            if placement.resolve(name) != anchor:
+                module_name = name.rsplit(".", 1)[0] if "." in name else name
+                rules[module_name] = anchor
+        placement = Placement(rules)
+
+
+def plan_layers(model: nn.Module, devices: Sequence[DeviceLike]) -> Placement:
+    """Contiguous even split of decoder blocks over ``devices`` (see module docs)."""
+
+    if not devices:
+        raise PlacementError("plan_layers needs at least one device.")
+    targets = [Target.parse(device) for device in devices]
+    units = placement_units(model)
+    blocks = [name for name, is_block in units if is_block]
+    rules: "OrderedDict[str, object]" = OrderedDict({"": targets[0]})
+    if len(targets) == 1 or not blocks:
+        return Placement(rules)
+    slots = len(targets)
+    for position, name in enumerate(blocks):
+        rules[name] = targets[position * slots // len(blocks)]
+    first_block = next(i for i, (_, is_block) in enumerate(units) if is_block)
+    last_block = max(i for i, (_, is_block) in enumerate(units) if is_block)
+    for index, (name, is_block) in enumerate(units):
+        if not is_block and index > last_block:
+            rules[name] = targets[-1]
+        elif not is_block and index < first_block:
+            rules[name] = targets[0]
+    _co_locate_ties(model, rules)
+    return Placement(rules)
+
+
+def plan_budget(model: nn.Module, budgets: Mapping[DeviceLike, Union[int, str]]) -> Placement:
+    """Pack units in module order into explicit per-device byte budgets (see module docs)."""
+
+    if not budgets:
+        raise PlacementError("plan_budget needs at least one device budget.")
+    devices: List[Union[torch.device, str]] = []
+    limits: List[int] = []
+    for key, budget in budgets.items():
+        if isinstance(key, int) and not isinstance(key, bool):
+            key = torch.device("cuda", key)
+        device = DISK if key == DISK else torch.device(key)
+        devices.append(device)
+        limits.append(convert_file_size_to_int(budget))
+    accelerators = [d for d in devices if d != DISK and d.type != "cpu"]
+    execution = accelerators[0] if accelerators else torch.device("cpu")
+
+    def target_for(device) -> Target:
+        if device == DISK:
+            return Target(DISK, execution)
+        if device.type == "cpu":
+            return Target(device, execution)
+        return Target(device, device)
+
+    units = placement_units(model)
+    sizes: Dict[str, int] = {}
+    for name, _ in units:
+        module = model
+        try:
+            for part in name.split("."):
+                module = getattr(module, part)
+        except AttributeError:
+            module = None
+        if isinstance(module, nn.Module):
+            sizes[name] = _subtree_bytes(module)
+        elif isinstance(module, torch.Tensor):
+            sizes[name] = module.numel() * module.element_size()
+        else:
+            sizes[name] = 0
+
+    rules: "OrderedDict[str, object]" = OrderedDict({"": target_for(devices[0])})
+    slot, used = 0, 0
+    for name, _ in units:
+        size = sizes[name]
+        while slot < len(devices) and used + size > limits[slot]:
+            slot, used = slot + 1, 0
+        if slot == len(devices):
+            raise PlacementError(
+                f"Model does not fit the budgets {dict(budgets)}: `{name}` ({size} bytes) has no device left."
+            )
+        rules[name] = target_for(devices[slot])
+        used += size
+    _co_locate_ties(model, rules)
+    return Placement(rules)
+
+
+def _gib(value: int) -> str:
+    return f"{value / 2**30:.2f} GiB"
+
+
+def plan_auto(
+    model: nn.Module,
+    key: str,
+    owned=None,
+    *,
+    dtype=None,
+    devices: Sequence[DeviceLike] = None,
+    headroom: float = AUTO_HEADROOM,
+) -> Dict[str, Target]:
+    """Concrete rules for one ``accel:auto`` rule (see module docs).
+
+    ``owned(name)`` tells whether the auto rule (and not a more specific
+    explicit rule) decides ``name``; only those units are planned.
+    """
+
+    if devices is None:
+        count = accelerator_count()
+        if count == 0:
+            raise PlacementError("`accel:auto` requested but this host has no accelerator.")
+        devices = [accelerator_device(index) for index in range(count)]
+    devices = [torch.device(device) for device in devices]
+    prefix = f"{key}." if key else ""
+    units = [
+        name for name, _ in placement_units(model)
+        if (not key or name == key or name.startswith(prefix)) and (owned is None or owned(name))
+    ]
+    sizes = [_unit_bytes(model, name, dtype) for name in units]
+    capacity = [int(accelerator_free_memory(device) * headroom) for device in devices]
+    total = sum(sizes)
+    if total > sum(capacity):
+        raise PlacementError(
+            f"`accel:auto` for {key or '<root>'!r}: {_gib(total)} of weights exceed the usable free memory "
+            f"{_gib(sum(capacity))} of {[str(d) for d in devices]}. Add 'cpu>accel:N' / 'disk>accel:N' rules."
+        )
+
+    # Balanced: contiguous runs proportional to capacity.
+    bounds, running = [], 0
+    for cap in capacity:
+        running += cap
+        bounds.append(total * running / sum(capacity))
+    assignment, load, cumulative = [], [0] * len(devices), 0
+    for size in sizes:
+        midpoint = cumulative + size / 2
+        slot = next((i for i, bound in enumerate(bounds) if midpoint <= bound), len(devices) - 1)
+        assignment.append(slot)
+        load[slot] += size
+        cumulative += size
+
+    if any(used > cap for used, cap in zip(load, capacity)):
+        # Best fit: first-fit in device order, still contiguous.
+        assignment, load, slot = [], [0] * len(devices), 0
+        for name, size in zip(units, sizes):
+            while slot < len(devices) and load[slot] + size > capacity[slot]:
+                slot += 1
+            if slot == len(devices):
+                raise PlacementError(
+                    f"`accel:auto` for {key or '<root>'!r}: `{name}` ({_gib(size)}) fits no remaining device."
+                )
+            assignment.append(slot)
+            load[slot] += size
+
+    rules: Dict[str, Target] = {key: Target.parse(devices[assignment[0]] if assignment else devices[0])}
+    for name, slot in zip(units, assignment):
+        rules[name] = Target.parse(devices[slot])
+    return rules

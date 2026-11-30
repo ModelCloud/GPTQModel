@@ -537,6 +537,9 @@ class GGUFReader:
             if self.alignment == 0 or (self.alignment & (self.alignment - 1)) != 0:
                 raise ValueError("Invalid alignment: expected a non-zero power of two")
 
+        # End of the tensor-info header, before alignment padding; the
+        # checkpoint safety check requires the padding bytes to be zero.
+        self.header_end = offset
         padding = offset % self.alignment
         if padding:
             offset += self.alignment - padding

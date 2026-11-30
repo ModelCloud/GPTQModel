@@ -16,8 +16,6 @@ from collections.abc import Mapping
 from typing import Iterable, List, Optional, Set, Tuple
 
 import torch
-from accelerate.hooks import add_hook_to_module, remove_hook_from_module, remove_hook_from_submodules
-from accelerate.utils import align_module_device, has_offloaded_params
 from torch import nn
 
 from ..looper.named_module import NamedModule
@@ -25,14 +23,19 @@ from .checkpoint_paths import resolve_checkpoint_path
 from .device import get_device
 from .logger import setup_logger
 from .module_locks import parent_module_lock
-
-# GPT-QModel-owned disk offload: its hooks never empty the device cache per
-# forward, without replacing Accelerate's ``clear_device_cache``.
-from .offload_hooks import GPTQModelAlignDevicesHook, disk_offload
 from .safe import safetensors_save_file
 from .tensor import tensor_buffer
 from .tied_weights import retie_tied_weights, tied_weights_keys, word_embeddings_tied
 from .torch import CPU, META
+from ..weight_loader import (
+    AlignDevicesHook,
+    add_hook_to_module,
+    align_module_device,
+    disk_offload,
+    has_offloaded_params,
+    remove_hook_from_module,
+    remove_hook_from_submodules,
+)
 
 
 _SMALL_MODULE_OFFLOAD_BYTES = 4 * 1024  # Skip disk writes for <4KB payloads
@@ -435,7 +438,7 @@ def restore_disk_offloaded_modules(
         for name, module in model.named_modules():
             hook = module.__dict__.get("_hf_hook")
             if (
-                isinstance(hook, GPTQModelAlignDevicesHook)
+                isinstance(hook, AlignDevicesHook)
                 and not getattr(hook, "offload", False)
                 and getattr(hook, "execution_device", None) is None
                 and not any(_owns_offload_hook(child) for child in module.modules())

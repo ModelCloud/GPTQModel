@@ -79,16 +79,16 @@ def _forward_dtype(model: torch.nn.Module) -> Optional[torch.dtype]:
 
 
 def _dispatch_execution_device(module: torch.nn.Module) -> Optional[torch.device]:
-    """Execution device of a resident accelerate dispatch hook on ``module``.
+    """Execution device of a resident dispatch hook on ``module``.
 
     Input capture runs through the loaded model, so a module owned by an
-    accelerate hook must stay on that hook's execution device. Moving its
+    dispatch hook must stay on that hook's execution device. Moving its
     weight to the capture device while the hook moves the inputs to the
     execution device splits the forward across two devices (#6132). Offload
     hooks are left alone: their weight map owns the placement.
     """
 
-    from accelerate.hooks import AlignDevicesHook, SequentialHook
+    from ..weight_loader import AlignDevicesHook, SequentialHook
 
     pending = [getattr(module, "_hf_hook", None)]
     while pending:

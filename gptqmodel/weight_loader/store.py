@@ -174,6 +174,9 @@ class OffloadedWeightsLoader(Mapping):
         info = self.index[key]
         source = info.get("safetensors_file")
         if source is not None:
+            from .safety import ensure_safe_checkpoint
+
+            ensure_safe_checkpoint([source])
             device = "cpu" if self.device is None else self.device
             try:
                 with safe_open(source, framework="pt", device=str(device)) as handle:

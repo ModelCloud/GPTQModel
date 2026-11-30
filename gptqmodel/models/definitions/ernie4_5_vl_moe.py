@@ -8,7 +8,6 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 
 import torch
-from accelerate.utils import has_offloaded_params
 from PIL import Image
 from transformers import ProcessorMixin
 from transformers.masking_utils import create_causal_mask
@@ -16,6 +15,7 @@ from transformers.masking_utils import create_causal_mask
 from ...utils.image import extract_vision_info, fetch_image
 from ...utils.model import MODALITY, get_module, move_to
 from ...utils.offload import is_meta_module, offload_to_disk
+from ...weight_loader import has_offloaded_params
 from .._const import CPU
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig

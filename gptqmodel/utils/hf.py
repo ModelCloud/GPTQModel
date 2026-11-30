@@ -18,7 +18,6 @@ from types import MappingProxyType
 from typing import Any, Mapping, Optional
 
 import torch
-from accelerate import init_empty_weights
 from transformers import (  # Auto*/CONFIG_MAPPING: unsupported-model config/support probes only
     CONFIG_MAPPING,
     AutoConfig,
@@ -32,6 +31,7 @@ from transformers.utils import cached_file
 
 from ..utils.logger import setup_logger
 from ..utils.security import RemoteCodeSecurityError, require_remote_code_permission, safety_checks_bypassed
+from ..weight_loader import init_empty_weights
 
 
 __all__ = [
@@ -1798,8 +1798,8 @@ def build_shell_model(
     else:
         require_remote_code_permission(trust_remote_code)
 
-    del init_kwargs["device_map"]
-    del init_kwargs["_fast_init"]
+    init_kwargs.pop("device_map", None)
+    init_kwargs.pop("_fast_init", None)
 
     # All nn.Parameters and buffers are created on 'meta' and initializers are skipped.
     pb = log.spinner(title="Model loading...", interval=0.1)

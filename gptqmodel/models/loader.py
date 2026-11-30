@@ -827,7 +827,7 @@ def _normalize_max_memory(max_memory, device) -> List[tuple[str, int]]:
     if not isinstance(max_memory, dict) or not max_memory:
         raise TypeError("`max_memory` must be a non-empty dict of device -> size.")
 
-    from accelerate.utils import convert_file_size_to_int
+    from ..weight_loader import convert_file_size_to_int
 
     family = selector_device_family(device) or _default_accelerator_family()
     budgets: List[tuple[str, int]] = []
@@ -1143,12 +1143,12 @@ def _normalize_explicit_placement(device, device_map, max_memory):
 def _dense_placement_device_map(device, device_map, resolved_device):
     """Return the placement map for the dense (non-quantized) Transformers load.
 
-    Transformers' ``"auto"`` policy fills the first visible accelerator, so an
-    explicit ``device="cpu"`` on a CUDA host silently loaded a CUDA model: the
-    requested device only selected the dtype and was then replaced by ``auto``
-    (#5373). An explicit ``device_map`` still wins; otherwise the requested
-    device becomes a full-model root mapping. A device pool is a layer-wise
-    request with no single root target, so it keeps the auto policy.
+    An explicit ``device="cpu"`` on a CUDA host must stay a CPU load: the
+    requested device does not only select the dtype (#5373). An explicit
+    ``device_map`` still wins; otherwise the requested device becomes a
+    full-model root mapping. No device, or a device pool, returns ``"auto"``,
+    which ``_resolve_dense_placement`` turns into ``accel:auto`` (balanced,
+    then best fit) or a layer split over the pool -- never Accelerate.
     """
 
     if device_map:
@@ -2257,8 +2257,104 @@ def _is_broken_transformers_dynamic_module_error(exc: Exception) -> bool:
     return "transformers_modules" in missing_path and missing_path.endswith(".py")
 
 
+_HF_PLACEMENT_KWARGS = ("device_map", "max_memory", "offload_folder", "offload_buffers", "offload_state_dict")
+
+
+def _resolve_dense_placement(model, device_map, *, devices=None, max_memory=None):
+    """Translate a public ``device_map`` request into an explicit :class:`Placement`.
+
+    * a :class:`Placement` or a rules dict -> used as is. Values may be
+      ``"accel:N"`` / ``"accel"`` (backend neutral, recommended), torch device
+      strings, ``torch.device`` or bare ints (read as ``accel:N``). In a map that
+      also names an accelerator, ``"cpu"`` entries are CPU offload executing on
+      the first named accelerator and ``"disk"`` entries are disk offload.
+    * one device (``"cuda:1"``, ``"accel:0"``, ``torch.device``, int) -> the whole model there.
+    * ``"accel"`` / ``"accel:auto"`` / Accelerate's ``"auto"``, ``"balanced"``,
+      ``"balanced_low_0"``, ``"sequential"`` -> ``accel:auto`` (balanced, then
+      best fit). An explicit device pool turns it into :func:`plan_layers` over
+      the pool, and ``max_memory`` into :func:`plan_budget`.
+    """
+
+    from ..weight_loader import ACCEL, Placement, Target, plan_budget, plan_layers
+
+    if isinstance(device_map, Placement):
+        return device_map
+    if isinstance(device_map, bool):
+        raise ValueError(f"Invalid device_map {device_map!r}.")
+    if isinstance(device_map, int):
+        device_map = f"{ACCEL}:{device_map}"
+    if isinstance(device_map, torch.device):
+        device_map = str(device_map)
+    if isinstance(device_map, str):
+        keyword = device_map.strip().lower()
+        if keyword in ("auto", "balanced", "balanced_low_0", "sequential", ACCEL, f"{ACCEL}:auto"):
+            if max_memory:
+                placement = plan_budget(model, max_memory)
+                log.info("Loader: device_map=%r with max_memory -> budget plan.\n%s", device_map, placement.describe())
+                return placement
+            if devices:
+                targets = [str(d) for d in devices]
+                placement = plan_layers(model, targets)
+                log.info("Loader: device_map=%r over pool %s -> layer split.\n%s", device_map, targets, placement.describe())
+                return placement
+            placement = Placement({"": f"{ACCEL}:auto"}).bind(model)
+            log.info("Loader: device_map=%r -> accel:auto.\n%s", device_map, placement.describe())
+            return placement
+        device_map = {"": device_map}
+
+    entries = {}
+    for name, value in dict(device_map).items():
+        if isinstance(value, int) and not isinstance(value, bool):
+            value = f"{ACCEL}:{value}"
+        entries[name] = str(value) if isinstance(value, torch.device) else value
+    storage_only = ("cpu", "disk")
+    accelerators = [
+        Target.parse(value).execution for value in entries.values()
+        if value not in storage_only and not str(value).startswith(("cpu", "disk>", f"{ACCEL}:auto"))
+        and value != ACCEL
+    ]
+    if accelerators and len(entries) > 1:
+        placement = Placement.from_device_map(entries, offload_execution=accelerators[0], cpu_offload=True)
+    elif "disk" in entries.values():
+        placement = Placement.from_device_map(entries, offload_execution="cpu")
+    else:
+        placement = Placement(entries)
+    return placement.bind(model)
+
+
+def _placement_pool(resolved_device):
+    """Concrete devices of a resolved device pool (``None`` for a single target)."""
+
+    if not isinstance(resolved_device, tuple):
+        return None
+    pool = []
+    for entry in resolved_device:
+        to_torch = getattr(entry, "to_torch_device", None)
+        pool.append(to_torch() if callable(to_torch) else torch.device(entry))
+    return pool
+
+
+def _place_hf_loaded_model(model, placement_kwargs, *, devices=None):
+    """Apply the placement transformers is no longer allowed to perform."""
+
+    from ..weight_loader import WeightLoader
+
+    device_map = placement_kwargs.get("device_map")
+    if device_map is None:
+        return model
+    placement = _resolve_dense_placement(
+        model, device_map, devices=devices, max_memory=placement_kwargs.get("max_memory"),
+    )
+    loader = WeightLoader(
+        placement,
+        offload_dir=placement_kwargs.get("offload_folder"),
+        offload_buffers=bool(placement_kwargs.get("offload_buffers", False)),
+    )
+    return loader.place(model)
+
+
 def _hf_loader_from_pretrained_with_dynamic_module_retry(
-    loader, model_local_path: str, *, source_dir: Optional[str] = None, **kwargs
+    loader, model_local_path: str, *, source_dir: Optional[str] = None, placement_devices=None, **kwargs
 ):
     """Build a model through ``loader.from_pretrained``.
 
@@ -2275,10 +2371,18 @@ def _hf_loader_from_pretrained_with_dynamic_module_retry(
     post-init). Taking it here stalled every optimized forward for the full
     load duration. The window-level guard also covers each call site and the
     quantize path automatically, so a new site cannot be added unguarded.
+
+    Placement never goes through transformers: any ``device_map`` (and its
+    ``max_memory`` / offload companions) is removed from the HF call, the
+    model loads on CPU, and :class:`~gptqmodel.weight_loader.WeightLoader`
+    places it explicitly. transformers requires Accelerate for every non-None
+    ``device_map``; GPT-QModel does not depend on Accelerate.
     """
 
+    placement_kwargs = {key: kwargs.pop(key) for key in _HF_PLACEMENT_KWARGS if key in kwargs}
     try:
-        return loader.from_pretrained(model_local_path, **kwargs)
+        model = loader.from_pretrained(model_local_path, **kwargs)
+        return _place_hf_loaded_model(model, placement_kwargs, devices=placement_devices)
     except Exception as exc:
         if not _is_broken_transformers_dynamic_module_error(exc):
             raise
@@ -2305,7 +2409,8 @@ def _hf_loader_from_pretrained_with_dynamic_module_retry(
             model_local_path,
             exc,
         )
-        return loader.from_pretrained(model_local_path, **retry_kwargs)
+        model = loader.from_pretrained(model_local_path, **retry_kwargs)
+        return _place_hf_loaded_model(model, placement_kwargs, devices=placement_devices)
 
 
 def _direct_cpu_build(cls, model_local_path, checkpoint_dir, config, init_kwargs, gguf_kwargs, *, stored_kwargs):
@@ -2640,7 +2745,16 @@ def _resolve_local_gguf_checkpoint_path(model_local_path: str, hf_gguf_load_kwar
     checkpoint_path = os.path.join(str(model_local_path), gguf_file)
     if not os.path.isfile(checkpoint_path):
         return None
+    _ensure_safe_gguf(checkpoint_path)
     return checkpoint_path
+
+
+def _ensure_safe_gguf(checkpoint_path: str) -> None:
+    """Refuse a GGUF file whose bytes are not fully accounted for (padding, holes, overlaps)."""
+
+    from ..weight_loader import ensure_safe_checkpoint
+
+    ensure_safe_checkpoint([checkpoint_path])
 
 
 def _resolve_native_quantized_gguf_checkpoint(
@@ -2942,6 +3056,9 @@ def ModelLoader(cls):
         tokenizer_trust_remote_code = model_init_kwargs_without_internal.pop("tokenizer_trust_remote_code", trust_remote_code)
         config_load_kwargs = {**get_config_selection_kwargs(model_init_kwargs_without_internal), **hf_gguf_load_kwargs}
         model_local_path = get_model_local_path(pretrained_model_id_or_path, **model_init_kwargs_without_internal)
+        # Every GGUF source (dense import or native quantized) is validated
+        # before transformers or GPT-QModel reads a tensor from it.
+        _resolve_local_gguf_checkpoint_path(model_local_path, hf_gguf_load_kwargs)
         # One selection for this load: Hub/Transformers calls keep the original
         # source plus selection kwargs; filesystem-only consumers receive the
         # materialized selected directory without a second `subfolder`.
@@ -3118,6 +3235,7 @@ def ModelLoader(cls):
                 cls.loader,
                 model_local_path,
                 source_dir=checkpoint_dir,
+                placement_devices=_placement_pool(resolved_device),
                 config=config,
                 **hf_model_init_kwargs,
             )
@@ -3156,9 +3274,6 @@ def ModelLoader(cls):
             return instance
 
         load_start = time.perf_counter()
-
-        # non-quantized models are always loaded into cpu
-        cpu_device_map = {"": "cpu"}
 
         if quantize_config is None or not isinstance(quantize_config, BaseQuantizeConfig):
             raise AttributeError("`quantize_config` must be passed and be an instance of BaseQuantizeConfig.")
@@ -3206,9 +3321,10 @@ def ModelLoader(cls):
             else:
                 quantize_config.device = normalize_device(quantize_config.device)
 
-            # enforce some values despite user specified
-            # non-quantized models are always loaded into cpu
-            model_init_kwargs_without_internal["device_map"] = cpu_device_map
+            # enforce some values despite user specified. The non-quantized
+            # source always loads on CPU: transformers' default without a
+            # device_map (a device_map would require Accelerate).
+            model_init_kwargs_without_internal.pop("device_map", None)
             model_init_kwargs_without_internal["dtype"] = dtype
             model_init_kwargs_without_internal["_fast_init"] = cls.require_fast_init
             #model_init_kwargs["low_cpu_mem_usage"] = True
@@ -3466,6 +3582,9 @@ def ModelLoader(cls):
 
         config_load_kwargs = {**get_config_selection_kwargs(kwargs_without_internal), **hf_gguf_load_kwargs}
         model_local_path = get_model_local_path(model_id_or_path, **kwargs_without_internal)
+        # Every GGUF source (dense import or native quantized) is validated
+        # before transformers or GPT-QModel reads a tensor from it.
+        _resolve_local_gguf_checkpoint_path(model_local_path, hf_gguf_load_kwargs)
         if checkpoint_selection is None:
             checkpoint_selection = CheckpointSelection.from_selection_kwargs(
                 model_id_or_path, config_load_kwargs

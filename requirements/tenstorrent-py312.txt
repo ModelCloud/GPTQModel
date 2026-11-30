@@ -14,7 +14,6 @@
 # override is required in every shell that imports GPT-QModel here; see
 # docs/torch-runtime-safety-gate.md.
 
-accelerate==1.15.0
 click==8.3.1
 datasets==5.2.0
 defuser==0.0.33

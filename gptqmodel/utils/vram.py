@@ -13,8 +13,7 @@ import torch.nn as nn
 def _convert_bytes(size):
     """Convert ``size`` in bytes to the largest possible unit.
 
-    Inlined from ``accelerate.utils.convert_bytes`` so that importing
-    ``gptqmodel`` does not pull in ``accelerate`` (and, through it, NumPy).
+    Kept local so importing ``gptqmodel`` stays light (no NumPy).
     """
     for unit in ("bytes", "KB", "MB", "GB", "TB"):
         if size < 1024.0:
@@ -172,7 +171,7 @@ def get_all_layer_size(
     modules: List[Tuple[str, torch.nn.Module]], module_sizes: Dict[str, int], no_split_module_classes: List[str]
 ):
     """
-    from accelerate.utils get_max_layer_size
+    Mirrors ``gptqmodel.weight_loader.get_max_layer_size``.
     Utility function that will scan a list of named modules and return the maximum size used by one full layer. The
     definition of a layer being:
     - a module with no direct children (just parameters and buffers)

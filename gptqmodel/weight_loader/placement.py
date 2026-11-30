@@ -20,35 +20,54 @@ Paths
     stack is written once instead of once per layer.
 
 Targets
+    ``"accel"`` / ``"accel:auto"``  the ``accel:auto`` policy (below)
     ``"<device>"``            weights live on and execute on ``<device>``
     ``"cpu>" + "<device>"``   weights live on CPU, execute on ``<device>``
     ``"disk>" + "<device>"``  weights live in the offload dir, execute on ``<device>``
 
-    Devices are torch device strings (``"cuda:1"``, ``"xpu:0"``, ``"mps"``,
-    ``"cpu"``) or :class:`torch.device`. A bare ``int`` is rejected: write the
-    accelerator family out.
+    Devices are ``"accel:N"`` (recommended), torch device strings
+    (``"cuda:1"``, ``"xpu:0"``, ``"mps"``, ``"cpu"``) or :class:`torch.device`.
+    ``accel:N`` is the N-th device of whatever accelerator backend this host
+    runs (CUDA, ROCm, XPU, NPU, MPS, ...), so prefer it: the same placement
+    config then works on every backend. A bare ``int`` is rejected.
+
+``accel:auto``
+    The subtree of the rule is placed over every visible accelerator:
+    *balanced* first (contiguous runs sized in proportion to each device's
+    free memory, which is an even split on identical devices), then *best
+    fit* (if a device cannot hold its run, units are re-packed first-fit in
+    device order). It raises when the subtree does not fit at all; it never
+    spills to CPU or disk on its own. Rules more specific than the auto rule
+    keep their explicit targets. An auto placement is bound to a concrete one
+    with :meth:`Placement.bind` (``WeightLoader`` does that itself).
 
 Resolution
     A tensor uses the most specific matching rule (most path segments). Two
     equally specific matches are an error, a tensor that matches no rule is an
-    error, and a rule that matches no module of the model is an error. There
-    is no ``"auto"``, no memory probing and no silent default device.
+    error, and a rule that matches no module of the model is an error. Apart
+    from the opt-in ``accel:auto`` policy there is no memory probing and no
+    silent default device; Accelerate's ``"auto"`` / ``"balanced"`` keywords
+    are rejected.
 """
 
 from __future__ import annotations
 
 import re
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import torch
 from torch import nn
 
+from .device import ACCEL, accelerator_device
+
 
 __all__ = ["Placement", "PlacementError", "Target"]
 
 DISK = "disk"
 _RANGE = re.compile(r"^\[(\d*):(\d*)\]$")
+AUTO = "auto"
 _DEVICE_MAP_KEYWORDS = frozenset({"auto", "balanced", "balanced_low_0", "sequential"})
 
 TargetLike = Union[str, torch.device, "Target"]
@@ -73,7 +92,17 @@ def _device(value: Union[str, torch.device], *, where: str) -> torch.device:
             f"{where}: {text!r} is not a device. Placement is explicit: name a device per module path."
         )
     if text == DISK or text == "meta":
-        raise PlacementError(f"{where}: {text!r} cannot execute; use 'disk>cuda:0' style targets.")
+        raise PlacementError(f"{where}: {text!r} cannot execute; use 'disk>accel:0' style targets.")
+    family, _, index = text.partition(":")
+    if family == ACCEL:
+        if index == AUTO or not index:
+            raise PlacementError(f"{where}: {text!r} is a policy; it cannot be an offload execution device.")
+        if not index.isdigit():
+            raise PlacementError(f"{where}: invalid accelerator {text!r}; use 'accel:N' or 'accel:auto'.")
+        try:
+            return accelerator_device(int(index))
+        except ValueError as exc:
+            raise PlacementError(f"{where}: {exc}") from None
     try:
         return torch.device(text)
     except (RuntimeError, ValueError) as exc:
@@ -82,10 +111,14 @@ def _device(value: Union[str, torch.device], *, where: str) -> torch.device:
 
 @dataclass(frozen=True)
 class Target:
-    """Where a tensor is stored and where its module executes."""
+    """Where a tensor is stored and where its module executes.
 
-    storage: Union[torch.device, str]  # torch.device or "disk"
-    execution: torch.device
+    ``Target.AUTO`` (``"accel"`` / ``"accel:auto"``) is unresolved until the
+    placement is bound to a model.
+    """
+
+    storage: Union[torch.device, str]  # torch.device, "disk", or "auto"
+    execution: Optional[torch.device]
 
     @classmethod
     def parse(cls, value: TargetLike, *, where: str = "placement") -> "Target":
@@ -93,6 +126,8 @@ class Target:
             return value
         if isinstance(value, torch.device):
             return cls(value, value)
+        if isinstance(value, str) and value.strip() in (ACCEL, f"{ACCEL}:{AUTO}"):
+            return AUTO_TARGET
         if isinstance(value, str) and ">" in value:
             storage_text, execution_text = (part.strip() for part in value.split(">", 1))
             execution = _device(execution_text, where=where)
@@ -108,7 +143,13 @@ class Target:
         return cls(device, device)
 
     @property
+    def is_auto(self) -> bool:
+        return self.storage == AUTO
+
+    @property
     def offloaded(self) -> bool:
+        if self.is_auto:
+            return False
         return self.storage == DISK or self.storage != self.execution
 
     @property
@@ -116,9 +157,14 @@ class Target:
         return self.storage == DISK
 
     def __str__(self) -> str:
+        if self.is_auto:
+            return f"{ACCEL}:{AUTO}"
         if not self.offloaded:
             return str(self.execution)
         return f"{self.storage}>{self.execution}"
+
+
+AUTO_TARGET = Target(AUTO, None)
 
 
 @dataclass(frozen=True)
@@ -288,7 +334,41 @@ class Placement:
         rule = self._match(name)
         if rule is None:
             raise PlacementError(f"No placement rule covers `{name}` (add a rule or a '' root rule).")
+        if rule.target.is_auto:
+            raise PlacementError(
+                f"`{name}` uses {ACCEL}:{AUTO} (rule {rule.key!r}); bind the placement to a model first."
+            )
         return rule.target
+
+    @property
+    def is_bound(self) -> bool:
+        """``False`` while any rule is ``accel:auto``."""
+
+        return not any(rule.target.is_auto for rule in self._rules)
+
+    def bind(self, model: nn.Module, *, dtype: Optional[torch.dtype] = None) -> "Placement":
+        """Resolve every ``accel:auto`` rule against ``model``; returns a concrete placement.
+
+        ``dtype`` is the floating dtype the tensors will have after loading
+        (sizes of a meta-built model are measured at that width).
+        """
+
+        if self.is_bound:
+            return self
+        from .planner import plan_auto
+
+        rules: Dict[str, TargetLike] = {rule.key: rule.target for rule in self._rules}
+        for rule in self._rules:
+            if not rule.target.is_auto:
+                continue
+            owned = lambda name, _rule=rule: self._match(name) is _rule  # noqa: E731
+            for key, target in plan_auto(model, rule.key, owned, dtype=dtype).items():
+                rules[key] = target
+        from .planner import _co_locate_ties
+
+        ordered = OrderedDict(rules)
+        _co_locate_ties(model, ordered)
+        return Placement(ordered)
 
     def check(self, model: nn.Module) -> None:
         """Every rule must name a module of ``model``; every tensor must resolve."""
@@ -335,9 +415,16 @@ class Placement:
 
         seen: List[torch.device] = []
         for rule in self._rules:
+            if rule.target.is_auto:
+                continue
             if rule.target.execution not in seen:
                 seen.append(rule.target.execution)
         return seen
+
+    def rule_for(self, name: str):
+        """The rule that decides ``name`` (internal; may be an auto rule)."""
+
+        return self._match(name)
 
     @property
     def needs_offload_dir(self) -> bool:

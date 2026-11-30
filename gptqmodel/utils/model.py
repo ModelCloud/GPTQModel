@@ -27,7 +27,6 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple, Type, Union
 
-import accelerate
 import pcre
 import torch
 import torch.nn as nn
@@ -104,6 +103,19 @@ from .packing import (
 from .tensor import tensor_buffer
 from .tied_weights import tied_weights_keys
 from .torch import HAS_CUDA, as_torch_device, release_pinned_host_cache, torch_empty_cache
+from ..weight_loader import (
+    AlignDevicesHook,
+    CpuOffload,
+    SequentialHook,
+    UserCpuOffloadHook,
+    add_hook_to_module,
+    cpu_offload_with_hook,
+    find_tied_parameters,
+    has_offloaded_params,
+    remove_hook_from_module,
+    retie_parameters,
+)
+from ..weight_loader import load_checkpoint_in_model as _weight_loader_load_checkpoint
 
 
 log = setup_logger()
@@ -305,8 +317,6 @@ def recurse_setattr(module, name, value):
 def _iter_cpu_offload_hooks(model: nn.Module):
     """Yield every ``CpuOffload`` hook on ``model``, including nested ones."""
 
-    from accelerate.hooks import CpuOffload, SequentialHook
-
     for module in model.modules():
         pending = [module.__dict__.get("_hf_hook")]
         while pending:
@@ -322,8 +332,6 @@ def _iter_cpu_offload_hooks(model: nn.Module):
 def _cpu_offload_hook_of(module: nn.Module):
     """Return the ``CpuOffload`` hook attached to ``module``, if any."""
 
-    from accelerate.hooks import CpuOffload, SequentialHook
-
     pending = [module.__dict__.get("_hf_hook")]
     while pending:
         hook = pending.pop()
@@ -334,27 +342,6 @@ def _cpu_offload_hook_of(module: nn.Module):
         elif isinstance(hook, CpuOffload):
             return hook
     return None
-
-
-def _adopt_cpu_offload_hooks(model: nn.Module) -> None:
-    """Upgrade stock ``CpuOffload`` hooks to the packed-module-safe variant."""
-
-    from accelerate.hooks import CpuOffload, SequentialHook
-
-    from .offload_hooks import GPTQModelCpuOffload
-
-    def adopt(hook):
-        if isinstance(hook, SequentialHook):
-            hook.hooks = type(hook.hooks)(adopt(inner) for inner in hook.hooks)
-            return hook
-        if type(hook) is CpuOffload:
-            hook.__class__ = GPTQModelCpuOffload
-        return hook
-
-    for module in model.modules():
-        hook = module.__dict__.get("_hf_hook")
-        if hook is not None:
-            adopt(hook)
 
 
 def _transfer_cpu_offload_hook(
@@ -373,25 +360,19 @@ def _transfer_cpu_offload_hook(
     repointed at the replacement.
     """
 
-    from accelerate.hooks import UserCpuOffloadHook, add_hook_to_module, remove_hook_from_module
-
-    from .offload_hooks import GPTQModelCpuOffload
-
     old_hook = _cpu_offload_hook_of(old_module)
     if old_hook is None:
         return
 
     execution_device = old_hook.execution_device
     prev_module_hook = old_hook.prev_module_hook
-    # A packed replacement owns buffers instead of parameters. Every remaining
-    # hook that may read it through ``prev_module_hook`` needs the variant that
-    # can resolve a buffer-backed device.
-    _adopt_cpu_offload_hooks(model)
+    # ``CpuOffload`` resolves a packed (buffer-only) module's device itself,
+    # so the remaining chain links need no conversion.
     # Detach the old stack before publishing the replacement; the detached
     # module must not keep a hook whose chain still points into the live model.
     remove_hook_from_module(old_module)
 
-    new_hook = GPTQModelCpuOffload(
+    new_hook = CpuOffload(
         execution_device=execution_device,
         prev_module_hook=prev_module_hook,
     )
@@ -439,13 +420,13 @@ def _module_has_meta_tensors(module: nn.Module) -> bool:
 def move_to(obj: torch.Tensor | nn.Module, device: torch.device, dtype: torch.dtype = None):
     device = as_torch_device(device)
     if isinstance(obj, nn.Module) and _module_has_meta_tensors(obj):
-        if not accelerate.utils.has_offloaded_params(obj):
+        if not has_offloaded_params(obj):
             raise NotImplementedError(
                 "Cannot move a module that still contains meta tensors without offload hooks. "
                 "Materialize it first before calling move_to()."
             )
 
-        # Accelerate disk-offloaded modules keep meta placeholders until they are
+        # Disk-offloaded modules keep meta placeholders until they are
         # explicitly restored, so materialize those leaves before the device move.
         from .offload import undo_offload_to_disk
 
@@ -2251,8 +2232,6 @@ def has_cpu_offload_hooks(model: nn.Module) -> bool:
     if not isinstance(model, nn.Module):
         return False
 
-    from accelerate.hooks import AlignDevicesHook, CpuOffload, SequentialHook
-
     for module in model.modules():
         pending = [getattr(module, "_hf_hook", None)]
         while pending:
@@ -2286,10 +2265,6 @@ def _cpu_or_mps_placement(device) -> Optional[Tuple[str, int]]:
 
 
 def simple_dispatch_model(model, device_map):
-    from accelerate.hooks import add_hook_to_module
-
-    from .offload_hooks import GPTQModelAlignDevicesHook, cpu_offload_with_hook
-
     device_map = dict(device_map)
     single_root = "" in device_map and len(device_map) == 1
     # The shortcut is only valid when every entry resolves to the same CPU/MPS
@@ -2316,8 +2291,8 @@ def simple_dispatch_model(model, device_map):
         return model
 
     # Avoid eagerly materialising the full model on a single device when the map
-    # provides finer-grained placements; rely on accelerate hooks instead.
-    tied_params = accelerate.utils.modeling.find_tied_parameters(model)
+    # provides finer-grained placements; rely on execution hooks instead.
+    tied_params = find_tied_parameters(model)
     if set(device_map.values()) == {"cpu"} or set(device_map.values()) == {
         "cpu",
         "disk",
@@ -2382,14 +2357,14 @@ def simple_dispatch_model(model, device_map):
                 for child_name, child_device in device_map.items()
             )
             # A mixed-device child means the parent hook may move inputs, but not descendants.
-            hook = GPTQModelAlignDevicesHook(
+            hook = AlignDevicesHook(
                 d,
                 io_same_device=True,
                 place_submodules=not has_other_device_child,
                 tied_params_map=tied_params_map or None,
             )
             add_hook_to_module(m, hook)
-    accelerate.utils.modeling.retie_parameters(model, tied_params)
+    retie_parameters(model, tied_params)
 
     model.hf_device_map = device_map
 
@@ -2698,7 +2673,7 @@ def _cpu_offload_writable_storage(weights_map):
     writable storage and its ``index`` names the entries that are not.
     """
 
-    from accelerate.utils import OffloadedWeightsLoader, PrefixedDataset
+    from ..weight_loader import OffloadedWeightsLoader, PrefixedDataset
 
     prefix = ""
     dataset = weights_map
@@ -2716,8 +2691,6 @@ def _cpu_offload_writable_storage(weights_map):
 
 def _layer_offload_hook(module):
     """Return the single layer-level Accelerate offload hook that owns `module`."""
-
-    from accelerate.hooks import AlignDevicesHook, SequentialHook
 
     # An offload hook may be wrapped by other hooks, but it must own this layer.
     attached = getattr(module, "_hf_hook", None)
@@ -4355,7 +4328,7 @@ def get_state_dict_for_save(
 def _checkpoint_tensor_keys(
     checkpoint: str | os.PathLike, *, verify_shards: bool = False,
 ) -> Optional[set[str]]:
-    # accelerate.load_checkpoint_in_model() does not return the checkpoint key
+    # The checkpoint loader does not return the checkpoint key
     # set. Read only metadata/index keys here so tie_weights() can distinguish
     # tensors that were truly absent from tensors that were loaded separately.
     checkpoint = os.fspath(checkpoint)
@@ -4971,8 +4944,8 @@ def _checkpoint_tensor_headers(checkpoint) -> Dict[str, Tuple[Tuple[int, ...], s
                     tensor = handle.get_slice(key)
                     headers[key] = (tuple(tensor.get_shape()), tensor.get_dtype())
         except Exception:
-            # A malformed or non-safetensors shard is accelerate's problem to
-            # report; header discovery is best effort.
+            # A malformed or non-safetensors shard is the checkpoint loader's
+            # to report; header discovery is best effort.
             continue
     return headers
 
@@ -5283,7 +5256,7 @@ def _restore_checkpoint_buffers(
             )
         target_dtype = dtypes[name]
         if disk_offloaded:
-            from accelerate.utils import offload_weight, set_module_tensor_to_device
+            from ..weight_loader import offload_weight, set_module_tensor_to_device
 
             restored_value = value.to(device="cpu", dtype=value.dtype if target_dtype is None else target_dtype)
             offload_weight(restored_value, name, offload_folder, index=offload_index)
@@ -5328,7 +5301,7 @@ def _restore_checkpoint_buffers(
             + ", ".join(sorted(missing))
         )
     if offload_index:
-        from accelerate.utils import save_offload_index
+        from ..weight_loader import save_offload_index
 
         # Accelerate merges these entries with unrelated offloaded tensors.
         save_offload_index(offload_index, offload_folder)
@@ -5402,13 +5375,13 @@ def _native_fp32_checkpoint_names(model, dtype) -> set[str]:
 def _int_ordinal_device_map(device_map):
     """Return a copy of a load map with ``"cuda:N"`` spelled as the int ``N``.
 
-    ``accelerate.utils.modeling.load_state_dict`` hands the map value straight
-    to ``safetensors.safe_open(device=...)``. With a *string* device,
+    The checkpoint loader hands the map value to
+    ``safetensors.safe_open(device=...)``. With a *string* device,
     safetensors initializes the primary context of the current CUDA device in
     addition to the requested one, so loading onto ``cuda:1`` also claimed
     ~500 MiB on ``cuda:0`` -- a GPU the caller never asked for (#4863). An int
-    ordinal only touches the device that was requested, and Accelerate accepts
-    int ordinals everywhere it accepts a device map entry.
+    ordinal only touches the device that was requested; ``WeightLoader`` reads
+    CUDA shards by ordinal for the same reason.
     """
 
     converted = {}
@@ -5581,7 +5554,7 @@ def _load_key_converted_safetensors(
     # Accelerate's loader does not retie: `_tie_weights_after_checkpoint_load`
     # runs right after this call and ties with `missing_keys`, which keeps a
     # checkpoint that stores a deliberately distinct `lm_head` untied.
-    from accelerate.utils.modeling import set_module_tensor_to_device
+    from ..weight_loader import set_module_tensor_to_device
 
     by_shard: Dict[str, List[Tuple[str, str, object]]] = {}
     for shard, source_name, runtime_name, param_device in placed:
@@ -5606,7 +5579,6 @@ def _load_key_converted_safetensors(
                     param_device,
                     value=value,
                     dtype=new_dtype,
-                    clear_cache=False,
                 )
     if unexpected:
         log.warn(
@@ -5664,7 +5636,7 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
             [target, source]
             for target, source in _declared_tied_weights_keys(model).items()
         ]
-        tied_groups.extend(accelerate.utils.modeling.find_tied_parameters(model))
+        tied_groups.extend(find_tied_parameters(model))
         _keep_tied_groups_on_one_device(device_map, tied_groups)
         if len(args) > 1:
             args = (args[0], device_map, *args[2:])
@@ -5746,7 +5718,7 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
             model, load_headers, key_converter if lazy_loaded else None,
         )
         if not lazy_loaded:
-            accelerate.load_checkpoint_in_model(model, *args, **kwargs)
+            _weight_loader_load_checkpoint(model, *args, **kwargs)
         _finalize_legacy_qzeros(model)
         restore_dtypes = dict(packed_fp8_buffer_dtypes)
         if str(dtype) in {"torch.bfloat16", "bfloat16"}:

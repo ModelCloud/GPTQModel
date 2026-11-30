@@ -11,7 +11,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import torch
-from accelerate import infer_auto_device_map
 from safetensors import safe_open
 from transformers.utils.hub import cached_file, cached_files, extract_commit_hash
 
@@ -23,6 +22,8 @@ from ....utils.macaq_triton import TRITON_AVAILABLE
 from ....utils.marlin import marlin_runtime_available, marlin_runtime_error
 from ....utils.offload import _read_safetensors_header
 from ....utils.torch import as_torch_device
+from ....utils.vram import compute_module_sizes
+from ....weight_loader import convert_file_size_to_int
 from ..._const import DEVICE, normalize_device
 from ...writer import _torch_dtype_from_safetensors_name
 from .layers import V41MarlinLinear, V41NativeMXLinear, V41PackedLinear
@@ -64,19 +65,94 @@ def _device_projection_backend(device, backend):
     return BACKEND.MARLIN if capability >= (8, 0) else BACKEND.TORCH
 
 
+_HEAD_UNITS = ("norm", "head")
+
+
+def _placement_units(model):
+    """Placement units in module order: ``layers.N`` / ``mtp.N`` each, else top-level children and root tensors."""
+
+    units = []
+    for name, _ in model.named_parameters(recurse=False):
+        units.append(name)
+    for name, child in model.named_children():
+        if child is None:
+            continue
+        if name in ("layers", "mtp"):
+            units.extend(f"{name}.{index}" for index in range(len(child)))
+        else:
+            units.append(name)
+    return units
+
+
+def _placement_devices(max_memory):
+    if max_memory is None:
+        count = torch.cuda.device_count() if torch.cuda.is_available() else 0
+        return [torch.device("cuda", index) for index in range(count)] or [torch.device("cpu")], None
+    devices, budgets = [], []
+    for key, budget in max_memory.items():
+        if isinstance(key, int) and not isinstance(key, bool):
+            key = torch.device("cuda", key)
+        key = torch.device(key) if key != "disk" else key
+        if key == "disk":
+            raise ValueError("DeepSeek V4.1 requires memory for its packed weights. Disk offload is unavailable.")
+        devices.append(key)
+        budgets.append(convert_file_size_to_int(budget))
+    if not devices:
+        raise ValueError("DeepSeek V4.1 max_memory names no device.")
+    return devices, budgets
+
+
 def _infer_placements(model, max_memory, backend):
+    """GPT-QModel's explicit V4.1 placement (no memory probing).
+
+    * Without ``max_memory`` the decoder layers are split into contiguous,
+      near-equal runs over every visible CUDA device; embeddings, vision and
+      root tensors go to the first device, MTP layers, norm and head to the last.
+    * With ``max_memory`` the units are packed in module order onto the listed
+      devices (in the listed order), never splitting a unit and never exceeding
+      a budget. A model that does not fit raises instead of spilling.
+    """
+
     source_scales = []
     try:
-        # Budget for the per-row Marlin scales wherever an inferred layer could
-        # land on a compatible GPU. This only changes the meta size estimate.
+        # Budget for the per-row Marlin scales wherever a layer could land on a
+        # compatible GPU. This only changes the meta size estimate.
         if any(_device_projection_backend(i, backend) == BACKEND.MARLIN for i in range(torch.cuda.device_count())):
             for module in model.modules():
                 if isinstance(module, V41PackedLinear) and not module.fp4 and module.marlin_aligned:
                     source_scales.append((module, module.scale))
                     module.scale = module.scale.new_empty((module.out_features, module.scale.size(1)))
-        return infer_auto_device_map(
-            model, max_memory=max_memory, no_split_module_classes=model._no_split_modules,
-        )
+        units = _placement_units(model)
+        devices, budgets = _placement_devices(max_memory)
+        device_map = {}
+        if budgets is None:
+            layers = [unit for unit in units if unit.startswith("layers.")]
+            first, last = devices[0], devices[-1]
+            slots = len(devices)
+            for position, unit in enumerate(layers):
+                device_map[unit] = devices[position * slots // len(layers)]
+            for unit in units:
+                if unit in device_map:
+                    continue
+                tail = unit.startswith("mtp.") or unit in _HEAD_UNITS
+                device_map[unit] = last if tail else first
+            return {unit: str(device) for unit, device in device_map.items()}
+
+        sizes = compute_module_sizes(model)
+        slot = 0
+        used = 0
+        for unit in units:
+            size = sizes.get(unit, 0)
+            while slot < len(devices) and used + size > budgets[slot]:
+                slot, used = slot + 1, 0
+            if slot == len(devices):
+                raise ValueError(
+                    f"DeepSeek V4.1 does not fit max_memory={max_memory}: `{unit}` "
+                    f"({size} bytes) has no device left. Raise a budget or pass an explicit device_map."
+                )
+            device_map[unit] = str(devices[slot])
+            used += size
+        return device_map
     finally:
         for module, scale in source_scales:
             module.scale = scale

@@ -439,13 +439,13 @@ def _layerwise_model_execution(
 ):
     """Run forwards with one decoder layer resident at a time.
 
-    Accelerate's ``CpuOffload`` hook moves a layer to the execution device for
+    The ``CpuOffload`` hook moves a layer to the execution device for
     its forward and the chain offloads the previous layer before loading the
     next one. Everything outside the decoder layers (embeddings, rotary
     buffers, final norm and head) is small enough to stay resident.
     """
 
-    from accelerate import cpu_offload_with_hook
+    from ..weight_loader import cpu_offload_with_hook
 
     layers = _resolve_decoder_layers(model, layer_prefixes)
     if not layers:

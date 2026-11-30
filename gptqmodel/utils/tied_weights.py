@@ -303,7 +303,7 @@ def lm_head_quantization_is_tied(gptq_model, lm_head_name: Optional[str] = None)
 
     # Deferred: `utils/model.py` imports this module, so a module-level import
     # here would be circular.
-    from accelerate.utils import find_tied_parameters
+    from ..weight_loader import find_tied_parameters
 
     from .model import get_module
 
