@@ -44,6 +44,7 @@ import torch
 from torch import nn
 from transformers.pytorch_utils import Conv1D
 
+from ..quantization.awq.fold_rules import gain_width
 from ..quantization.awq.quantize.scale import is_foldable_source
 from ..quantization.norm_tuning import norm_type_of
 from .module_plan import ModulePlan, ModuleSpec
@@ -159,10 +160,7 @@ def _reads(module: Optional[nn.Module], width: int) -> bool:
 def _norm_width(module: nn.Module) -> Optional[int]:
     """Width of a per-channel norm, else ``None`` (not a norm, or no 1-D gain)."""
 
-    weight = getattr(module, "weight", None)
-    if norm_type_of(module) is None or not isinstance(weight, nn.Parameter) or weight.ndim != 1:
-        return None
-    return int(weight.numel())
+    return gain_width(module) if norm_type_of(module) is not None else None
 
 
 def _block_entries(plan: ModulePlan, modules: Dict[str, nn.Module], block: Sequence[str]):
