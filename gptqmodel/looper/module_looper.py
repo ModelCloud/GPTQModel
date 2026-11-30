@@ -31,8 +31,6 @@ from ..looper.input_cache import InputCache
 from ..looper.loop_processor import (
     LoopProcessor,
     record_quant_log,
-    rehome_failed_run_kernels,
-    release_failed_run_processors,
 )
 from ..looper.module_coverage import LayerModuleCoverageMixin, LayerModuleCoverageTracker
 from ..looper.named_module import NamedModule
@@ -73,15 +71,8 @@ from ..utils.model import (
     untie_word_embeddings,
 )
 from ..utils.offload import (
-    bind_private_offload_root,
     capture_offloaded_base_modules,
-    ensure_version_counters,
-    has_disk_offloaded_modules,
-    materialize_remaining_meta_modules,
     offload_to_disk,
-    release_private_offload_root,
-    restore_disk_offloaded_modules,
-    restore_offloaded_modules,
 )
 from ..utils.p2p import (
     configure_p2p,
@@ -498,17 +489,6 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 if self.output_embeddings_module is not None and callable(get_output_name)
                 else None
             )
-
-    def _cross_device_pool(self) -> List[torch.device]:
-        """Return the de-duplicated union of all pools that move tensors."""
-
-        pool: List[torch.device] = []
-        for device in (*self._quant_devices, *self._dense_quant_devices, *self._moe_quant_devices):
-            if device.type != "cuda":
-                continue
-            if device not in pool:
-                pool.append(device)
-        return pool
 
     def _emit_moe_parallel_quant_runtime(self) -> None:
         """Log the runtime knobs that decide whether MoE quant can fan out efficiently."""
@@ -1128,50 +1108,6 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             "moe": [str(device) for device in self._moe_quant_devices],
             "forward": [str(device) for device in forward_devices],
         }
-
-    def _assign_quant_device_for_module(
-        self,
-        named_module: NamedModule,
-        fallback_device: torch.device,
-    ) -> torch.device:
-        """Pick and memoize the quantization device for one named module."""
-
-        key = getattr(named_module, "full_name", None) or named_module.name
-        with self._quant_device_lock:
-            cached = self._module_device_map.get(key)
-            if cached is not None:
-                emit_device_telemetry(
-                    "quant_device_cache_hit",
-                    module=key,
-                    target_device=cached,
-                )
-                return cached
-            device: Optional[torch.device]
-            preferred_device = normalize_device_like(named_module.state.get("preferred_quant_device"))
-            if preferred_device is not None and any(dev == preferred_device for dev in self._quant_devices if dev is not None):
-                device = preferred_device
-                emit_device_telemetry(
-                    "quant_device_preferred_hint",
-                    module=key,
-                    target_device=device,
-                )
-            elif len(self._quant_devices) <= 1:
-                device = self._quant_devices[0]
-            else:
-                device = self._quant_devices[self._quant_device_rr % len(self._quant_devices)]
-                self._quant_device_rr += 1
-
-            if device is None:
-                device = fallback_device
-
-            self._module_device_map[key] = device
-            emit_device_telemetry(
-                "quant_device_assign",
-                module=key,
-                target_device=device,
-                fallback_device=fallback_device,
-            )
-            return device
 
     def _apply_forward_device_overrides(
         self,
@@ -1813,23 +1749,6 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             layer_names=layer_names,
         )
 
-    def _bind_private_offload_namespace(self) -> None:
-        """Give this run a private offload root under the configured path."""
-
-        config = getattr(self.gptq_model, "quantize_config", None)
-        if config is None:
-            return
-        run_root = bind_private_offload_root(self.gptq_model)
-        if run_root is None:
-            return
-        private_config = self.gptq_model.quantize_config
-        # Processors are built before the looper and may hold the shared config
-        # object; point them at the private copy so every offload write during
-        # this run lands in the same namespace the model saves from.
-        for processor in self.processors:
-            if getattr(processor, "qcfg", None) is config:
-                processor.qcfg = private_config
-
     def _finalize_deferred_runtime_weights(self) -> None:
         """Let each processor publish packed state a stopped run never replayed.
 
@@ -1849,128 +1768,18 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 continue
             finalize(self.gptq_model)
 
-    def _restore_offloaded_base_modules(self, *, strict: bool) -> None:
-        entries = getattr(self, "_offloaded_base_modules", None)
-        if not entries:
-            return
-        self._offloaded_base_modules = []
-        restore_offloaded_modules(self.gptq_model.model, entries, strict=strict)
-
-    def _restore_disk_offloaded_modules(self) -> None:
-        """Bring the disk-offloaded quantized modules back into memory.
-
-        Offload bounds host memory while the loop runs. Once it returns, the
-        in-session model must not depend on the run's bundles (issue #4450).
-        """
-
-        restore_disk_offloaded_modules(self.gptq_model.model, device=CPU, strict=True)
-
-    def _materialize_remaining_meta_modules(self) -> None:
-        """Load modules the lazy shell left on meta (e.g. an untied lm_head)."""
-
-        materialize_remaining_meta_modules(self.gptq_model, device=CPU)
-
-    def _materialize_unreached_meta_modules(self) -> None:
-        """Best-effort fill of the layers a cancelled/failed run never reached.
-
-        With the default ``offload_to_disk=True`` the model is a lazy meta
-        shell: the loop materializes each layer on demand, so every layer after
-        the cancel point still owns meta tensors and has no offload hook. The
-        success path fills those modules in ``_materialize_remaining_meta_
-        modules``; the failure path must do the same or the next forward fails
-        on the first unreached layer (#4860). Cleanup must never mask the
-        cancellation that got us here, so a materialization failure is logged
-        and ignored.
-        """
-
-        try:
-            self._materialize_remaining_meta_modules()
-        except Exception:
-            log.warning(
-                "failed to materialize the layers the cancelled/failed run never reached",
-                exc_info=True,
-            )
-
-    def _release_run_workspace(self) -> None:
-        """Release processor-owned scratch shared across the whole run."""
-
-        for processor in getattr(self, "processors", ()) or ():
-            processor.release_run_workspace()
-
-    def _release_failed_run_processors(self) -> None:
-        """Close the per-run resources a successful loop releases in ``finalize``.
-
-        A cancelled or failed run never reaches ``finalize()``, which is the only
-        other place a processor closes its Device-SMI handles. Without this every
-        attempt leaves one daemon sampler thread per device (and CPU) polling for
-        the life of the process (#4813). Each release is independent and must
-        never mask the failure that got us here.
-        """
-
-        release_failed_run_processors(getattr(self, "processors", ()))
-
-    def _fence_run_work(self) -> None:
-        """Wait for work this run already submitted before tearing its state down.
-
-        ``loop()`` drains the device pool and the watcher threads only on the
-        success path. The failure path used to restore the model and delete the
-        per-run offload directory while already-submitted submodule finalizers
-        were still executing: those finalizers re-created the run directory
-        that ``release_private_offload_root`` had just removed (leaking one
-        layer's bundles per failed run) and kept packing/replacing modules
-        after ``quantize()`` had already raised (issue #4595).
-
-        Each wait is independent. A pool that fails to drain must not skip the
-        remaining waits, and nothing here may mask the original exception.
-        """
-
-        from ..utils.stream import STREAM_DEVICE_POOL
-
-        waits = (
-            ("device thread pool", DEVICE_THREAD_POOL.wait),
-            ("finalizer watcher threads", self.wait_dangling_threads),
-            ("stream device pool", STREAM_DEVICE_POOL.wait),
-        )
-        for label, wait in waits:
-            try:
-                wait()
-            except Exception:
-                log.warning(
-                    "failed to drain the %s while failing the quantization run",
-                    label,
-                    exc_info=True,
-                )
+    def _run_processors(self):
+        return getattr(self, "processors", ()) or ()
 
     def _make_run_exit_recovery(self) -> RunExitRecovery:
-        """Build the one run-scoped owner of this run's exit obligations."""
+        """Build the run's exit owner; only this looper has watchers and deferred weights."""
 
-        return RunExitRecovery(
-            fence=self._fence_run_work,
-            release_processors=self._release_failed_run_processors,
+        return super()._make_run_exit_recovery(
+            fence=lambda: self._fence_run_work(
+                ("finalizer watcher threads", self.wait_dangling_threads)
+            ),
             restore_deferred=self._finalize_deferred_runtime_weights,
-            restore_inflight=self._restore_inflight_layer,
-            unwrap_hooked=self._unwrap_failed_run_hooked_linears,
-            restore_offloaded=self._restore_offloaded_base_modules,
-            materialize_unreached=self._materialize_unreached_meta_modules,
-            rehome_kernels=lambda: rehome_failed_run_kernels(self.gptq_model),
-            repair_counters=lambda: ensure_version_counters(self.gptq_model.model),
-            release_private_root=self._release_or_keep_private_offload_root,
-            restore_disk=self._restore_disk_offloaded_modules,
-            materialize_success=self._materialize_remaining_meta_modules,
-            release_workspace=self._release_run_workspace,
         )
-
-    def _release_or_keep_private_offload_root(self) -> None:
-        """Keep the per-run root while a disk-offloaded shell still reads it."""
-
-        model = getattr(self.gptq_model, "model", None)
-        if model is not None and has_disk_offloaded_modules(model):
-            log.debug(
-                "Offload: keeping the per-run directory for the disk-offloaded "
-                "layers of a cancelled/failed run."
-            )
-        else:
-            release_private_offload_root(self.gptq_model)
 
     def loop(self, fallback=None, **kwargs):
         """Run the quantization loop under the TF32 guard."""

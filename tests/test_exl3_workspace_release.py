@@ -10,7 +10,7 @@ import pytest
 import torch
 
 from gptqmodel.exllamav3.modules.quant.exl3_lib import quantize as implementation
-from gptqmodel.looper import module_looper
+from gptqmodel.looper import inflight_layer
 from gptqmodel.looper.exllamav3_processor import EXL3Processor
 from gptqmodel.looper.module_looper import ModuleLooper
 
@@ -62,7 +62,7 @@ def test_looper_releases_tile_workspace_when_run_ends(monkeypatch, raises):
     looper._dangling_threads_lock = threading.Lock()
     looper._dangling_threads = []
     looper._restore_offloaded_base_modules = lambda **kwargs: None
-    monkeypatch.setattr(module_looper, "release_private_offload_root", lambda model: None)
+    monkeypatch.setattr(inflight_layer, "release_private_offload_root", lambda model: None)
 
     if raises:
         def fail(**kwargs):

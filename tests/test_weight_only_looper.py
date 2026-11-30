@@ -206,6 +206,9 @@ class _FakeProcessor:
     def submodule_finalize(self, module, _model, *, qcfg=None):
         self.finalized.append((module.full_name, getattr(qcfg, "device", None)))
 
+    def release_run_workspace(self):
+        pass
+
     def finalize(self, *, model):
         del model
         self.finalize_called = True

@@ -11,18 +11,35 @@ cleanup needs to know which layer is mid-stage and where it came from. Without
 it the in-flight layer keeps accelerator tensors while the rest of the model is
 back on CPU, and every later forward raises a device-mismatch error (#4546,
 #5011).
+
+The tracker also owns the looper-side exit steps both loopers hand to
+``RunExitRecovery`` (fence, restore, materialize, release). Each looper
+supplies ``_run_processors()`` and overrides the class attributes below for
+its log wording and release order.
 """
 
 from __future__ import annotations
 
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 import torch
 
+from .. import DEVICE_THREAD_POOL
 from ..models._const import CPU
 from ..utils.device import get_device
 from ..utils.logger import setup_logger
 from ..utils.looper_helpers import rehome_module_to_device
+from ..utils.offload import (
+    bind_private_offload_root,
+    ensure_version_counters,
+    has_disk_offloaded_modules,
+    materialize_remaining_meta_modules,
+    release_private_offload_root,
+    restore_disk_offloaded_modules,
+    restore_offloaded_modules,
+)
+from .loop_processor import rehome_failed_run_kernels, release_failed_run_processors
+from .run_exit_recovery import RunExitRecovery
 
 
 log = setup_logger()
@@ -34,6 +51,12 @@ class InflightLayerTracker:
     # Class-level default so a looper that never stages a layer needs no
     # initialization hook and cleanup stays a no-op.
     _inflight_layer: Optional[Tuple[torch.nn.Module, torch.device]] = None
+    #: Run name in the fence's drain warning.
+    _fence_run_label = "quantization run"
+    #: Run name in the debug line that keeps a disk-offloaded run's root.
+    _kept_root_run_label = "run"
+    #: Release processor handles before restoring the model (``RunExitRecovery``).
+    _release_processors_before_restore = True
 
     def _track_inflight_layer(
         self,
@@ -150,6 +173,159 @@ class InflightLayerTracker:
                 submodule.forward_hook = None
             if getattr(submodule, "forward_hook_last", False):
                 submodule.forward_hook_last = False
+
+    def _bind_private_offload_namespace(self) -> None:
+        """Give this run a private offload root under the configured path."""
+
+        config = getattr(self.gptq_model, "quantize_config", None)
+        if config is None:
+            return
+        run_root = bind_private_offload_root(self.gptq_model)
+        if run_root is None:
+            return
+        private_config = self.gptq_model.quantize_config
+        # Processors are built before the looper and may hold the shared config
+        # object; point them at the private copy so every offload write during
+        # this run lands in the same namespace the model saves from.
+        for processor in self._run_processors():
+            if getattr(processor, "qcfg", None) is config:
+                processor.qcfg = private_config
+
+    def _restore_offloaded_base_modules(self, *, strict: bool) -> None:
+        entries = getattr(self, "_offloaded_base_modules", None)
+        if not entries:
+            return
+        self._offloaded_base_modules = []
+        restore_offloaded_modules(self.gptq_model.model, entries, strict=strict)
+
+    def _restore_disk_offloaded_modules(self) -> None:
+        """Bring the disk-offloaded quantized modules back into memory.
+
+        Offload bounds host memory while the loop runs. Once it returns, the
+        in-session model must not depend on the run's bundles (issue #4450).
+        """
+
+        restore_disk_offloaded_modules(self.gptq_model.model, device=CPU, strict=True)
+
+    def _materialize_remaining_meta_modules(self) -> None:
+        """Load modules the lazy shell left on meta (e.g. an untied lm_head)."""
+
+        materialize_remaining_meta_modules(self.gptq_model, device=CPU)
+
+    def _materialize_meta_modules(self, *, strict: bool) -> None:
+        """Fill every module the lazy shell still holds on meta; ``strict`` is for overrides."""
+
+        self._materialize_remaining_meta_modules()
+
+    def _materialize_unreached_meta_modules(self) -> None:
+        """Best-effort fill of the layers a cancelled/failed run never reached.
+
+        With the default ``offload_to_disk=True`` the model is a lazy meta
+        shell: the loop materializes each layer on demand, so every layer after
+        the cancel point still owns meta tensors and has no offload hook. The
+        success path fills those modules in ``_materialize_remaining_meta_
+        modules``; the failure path must do the same or the next forward fails
+        on the first unreached layer (#4860). Cleanup must never mask the
+        cancellation that got us here, so a materialization failure is logged
+        and ignored.
+        """
+
+        try:
+            self._materialize_meta_modules(strict=False)
+        except Exception:
+            log.warning(
+                "failed to materialize the layers the cancelled/failed run never reached",
+                exc_info=True,
+            )
+
+    def _release_run_workspace(self) -> None:
+        """Release processor-owned scratch shared across the whole run."""
+
+        for processor in self._run_processors():
+            processor.release_run_workspace()
+
+    def _release_failed_run_processors(self) -> None:
+        """Close the per-run resources a successful loop releases in ``finalize``.
+
+        A cancelled or failed run never reaches ``finalize()``, which is the only
+        other place a processor closes its Device-SMI handles. Without this every
+        attempt leaves one daemon sampler thread per device (and CPU) polling for
+        the life of the process (#4813). Each release is independent and must
+        never mask the failure that got us here.
+        """
+
+        release_failed_run_processors(self._run_processors())
+
+    def _fence_run_work(self, *extra_waits: Tuple[str, Callable[[], None]]) -> None:
+        """Wait for work this run already submitted before tearing its state down.
+
+        ``loop()`` drains the device pool and the watcher threads only on the
+        success path. The failure path used to restore the model and delete the
+        per-run offload directory while already-submitted submodule finalizers
+        were still executing: those finalizers re-created the run directory
+        that ``release_private_offload_root`` had just removed (leaking one
+        layer's bundles per failed run) and kept packing/replacing modules
+        after ``quantize()`` had already raised (issue #4595).
+
+        ``extra_waits`` run between the device and stream pools. Each wait is
+        independent. A pool that fails to drain must not skip the remaining
+        waits, and nothing here may mask the original exception.
+        """
+
+        from ..utils.stream import STREAM_DEVICE_POOL
+
+        waits = (
+            ("device thread pool", DEVICE_THREAD_POOL.wait),
+            *extra_waits,
+            ("stream device pool", STREAM_DEVICE_POOL.wait),
+        )
+        for label, wait in waits:
+            try:
+                wait()
+            except Exception:
+                log.warning(
+                    f"failed to drain the %s while failing the {self._fence_run_label}",
+                    label,
+                    exc_info=True,
+                )
+
+    def _release_or_keep_private_offload_root(self) -> None:
+        """Keep the per-run root while a disk-offloaded shell still reads it."""
+
+        model = getattr(self.gptq_model, "model", None)
+        if model is not None and has_disk_offloaded_modules(model):
+            log.debug(
+                "Offload: keeping the per-run directory for the disk-offloaded "
+                f"layers of a cancelled/failed {self._kept_root_run_label}."
+            )
+        else:
+            release_private_offload_root(self.gptq_model)
+
+    def _make_run_exit_recovery(self, **steps) -> RunExitRecovery:
+        """Build the one run-scoped owner of this run's exit obligations.
+
+        ``steps`` adds or replaces the looper-specific ``RunExitRecovery``
+        arguments on top of the steps both loopers share.
+        """
+
+        return RunExitRecovery(
+            **{
+                "fence": self._fence_run_work,
+                "release_processors": self._release_failed_run_processors,
+                "restore_inflight": self._restore_inflight_layer,
+                "unwrap_hooked": self._unwrap_failed_run_hooked_linears,
+                "restore_offloaded": self._restore_offloaded_base_modules,
+                "materialize_unreached": self._materialize_unreached_meta_modules,
+                "rehome_kernels": lambda: rehome_failed_run_kernels(self.gptq_model),
+                "repair_counters": lambda: ensure_version_counters(self.gptq_model.model),
+                "release_private_root": self._release_or_keep_private_offload_root,
+                "restore_disk": self._restore_disk_offloaded_modules,
+                "materialize_success": lambda: self._materialize_meta_modules(strict=True),
+                "release_workspace": self._release_run_workspace,
+                "release_processors_before_restore": self._release_processors_before_restore,
+                **steps,
+            }
+        )
 
 
 __all__ = ["InflightLayerTracker"]
