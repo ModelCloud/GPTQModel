@@ -612,36 +612,6 @@ def _normalize_indices(devices: Iterable | None) -> tuple[int, ...]:
     return tuple(indices)
 
 
-def accelerator_devices_from_device_map(device_map: dict | None) -> list[torch.device]:
-    """Return the distinct accelerator devices referenced by a device map.
-
-    Accelerate accepts strings (``"cuda:1"``), integers (bare accelerator
-    ordinals) and ``torch.device`` values; all three must be normalized, or an
-    integer map silently yields no devices at all.
-    """
-
-    devices: list[torch.device] = []
-    for target in (device_map or {}).values():
-        if target is None or isinstance(target, bool):
-            continue
-        try:
-            if isinstance(target, int):
-                device = torch.device(f"cuda:{target}")
-            elif isinstance(target, torch.device):
-                device = target
-            elif isinstance(target, str):
-                device = torch.device(target)
-            else:
-                continue
-        except (TypeError, RuntimeError, ValueError):
-            continue
-        if device.type != "cuda":
-            continue
-        if device not in devices:
-            devices.append(device)
-    return devices
-
-
 def peer_matrix(devices: Iterable | None = None) -> list[list[bool]]:
     """Return the directed peer matrix; ``matrix[i][j]`` is ``i -> j``.
 
