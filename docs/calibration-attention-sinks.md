@@ -6,8 +6,44 @@ GPTAQ/FOEM `H` and `dXXT`, QQQ, MACaQ, the EXL3 capture), AWQ activation
 features (token-row sample, `x_mean`, scale-search loss),
 and the token totals used for averaging and the zero-sample fallback threshold.
 The tokens still run through every forward, so later tokens keep attending to
-them. The default is `False`, and with it every method writes the same
-checkpoint as before.
+them.
+
+## Default: per model, off unless measured (#6498)
+
+`exclude_attention_sinks` defaults to `None`, which defers to the model
+definition. A definition opts in by listing quantization methods in
+`attention_sink_exclusion_methods` in its **own** class body (subclasses do not
+inherit it) and may narrow it with an `attention_sink_exclusion_applies(config)`
+predicate. Every other model resolves to `False` and writes the same checkpoint
+as before (digest-identical: Qwen2.5-0.5B-Instruct GPTQ). An explicit `True` /
+`False` always wins; weight-only runs and staged GSQ resolve to `False`.
+
+Llama opts in for GPTQ on Llama 3 checkpoints only (`rope_type == "llama3"`).
+4-bit g128 GPTQ, 128 wikitext2 train rows, wikitext2 test perplexity:
+
+| checkpoint | sinks kept | sinks excluded |
+| --- | --- | --- |
+| Llama-3.2-1B-Instruct (`desc_act=True`) | 53.85 | **15.05** |
+| Llama-3.2-1B (`desc_act=True`) | 130.05 | **12.51** |
+| Llama-3.1-8B-Instruct (`desc_act=True`) | 14.01 | **7.46** |
+| TinyLlama-1.1B-Chat (Llama 2 architecture, not opted in) | **9.02** | 9.14 |
+
+The Llama 3 BOS row dominates the GPTQ Hessian of layer 0 `down_proj` (its
+diagonal is ~40,000x the median), and the error GPTQ propagates from it
+saturates that module. A row-norm rule cannot replace the BOS-id rule: Qwen's
+large first-token rows carry useful signal, and dropping them costs Qwen2.5-0.5B
+about 0.4-0.5 perplexity.
+
+```mermaid
+flowchart TD
+    A["CalibrationConfig.exclude_attention_sinks"] --> B{"value"}
+    B -- "True / False" --> Z["use it"]
+    B -- "None (default)" --> C{"definition's own<br/>attention_sink_exclusion_methods<br/>has the run's method?"}
+    C -- no --> F["False: unchanged quantization"]
+    C -- yes --> D{"calibrated run, not staged GSQ,<br/>attention_sink_exclusion_applies(config)?"}
+    D -- no --> F
+    D -- yes --> T["True: drop every attended BOS<br/>(logged; meta records it)"]
+```
 
 ## Which tokens are sinks
 
@@ -86,8 +122,8 @@ flowchart LR
 `GPTQConfig(exclude_attention_sinks=...)` is no longer accepted (`TypeError`),
 and neither is a `dynamic` override of it: the option describes the calibration
 rows, not a module. When the option is on, the saved `quantize_config.json`
-records `meta.calibration_exclude_attention_sinks: true`; a default run writes
-nothing.
+records `meta.calibration_exclude_attention_sinks: true` (including when the
+model default turned it on); a run that resolves to off writes nothing.
 
 ## Failure and ambiguity paths
 

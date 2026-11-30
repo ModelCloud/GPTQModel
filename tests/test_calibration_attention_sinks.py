@@ -703,7 +703,7 @@ def test_calibration_config_carries_the_sink_option():
     parameters = inspect.signature(BaseQModel.quantize).parameters
     assert "calibration_exclude_attention_sinks" not in parameters
     assert "CalibrationConfig" in str(parameters["calibration"].annotation)
-    assert CalibrationConfig().exclude_attention_sinks is False
+    assert CalibrationConfig().exclude_attention_sinks is None  # model default (#6498)
     config = CalibrationConfig(exclude_attention_sinks=True).bind(_identity_prepare, batch_size=2)
     assert config.exclude_attention_sinks is True
     assert config.batch_size == 2

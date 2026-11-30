@@ -3,6 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from collections.abc import Mapping
+
+from ...quantization import METHOD
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
@@ -22,6 +25,24 @@ class LlamaQModel(BaseQModel):
         # were released only as checkpoint Python.
         remote_tokenizer_model_types=("yi", "stablelm_epoch"),
     )
+
+    # Llama 3's BOS token is a massive-activation attention sink; left in the
+    # GPTQ Hessian it dominates layer 0 `down_proj` and wrecks the whole model
+    # (issue #6498: Llama-3.2-1B wikitext2 PPL 53.9 -> 15.0 with it excluded).
+    # Only Llama 3 checkpoints: TinyLlama (Llama 2 architecture, same
+    # definition) gets slightly worse with it (9.02 -> 9.14). Not inherited:
+    # each definition opts in only where it was measured.
+    attention_sink_exclusion_methods = (METHOD.GPTQ,)
+
+    @staticmethod
+    def attention_sink_exclusion_applies(config) -> bool:
+        """Llama 3.x checkpoints, identified by their ``llama3`` RoPE scaling."""
+
+        for name in ("rope_parameters", "rope_scaling"):
+            rope = getattr(config, name, None)
+            if isinstance(rope, Mapping) and rope.get("rope_type") == "llama3":
+                return True
+        return False
 
     @classmethod
     def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
