@@ -135,6 +135,35 @@ padding-equivalent for a causal and for a sliding-window causal mask, because
 Memory cost is one extra mask per additional layer type per calibration batch
 (two types is the common case: one sliding mask plus one causal mask).
 
+## Raw example inputs in definitions
+
+The capture stage hands the same moved example to `begin_input_capture_example`
+and `run_input_capture`. `BaseQModel.begin_input_capture_example` keeps it as
+`self._layer_type_replay_source` until `end_input_capture_example` clears it,
+so a definition that needs a raw input (the 2-D padding mask, the token ids)
+reads that source from its `capture_first_layer_input_kwargs`. It does not
+stash its own copy around `run_input_capture`.
+
+```mermaid
+flowchart TD
+    A["StageInputsCapture.cache_inputs<br/>move_input_capture_example"] --> B["begin_input_capture_example<br/>_layer_type_replay_source = example"]
+    B --> C["run_input_capture(example)"]
+    C --> D["decoder layer 0 pre-hook"]
+    D --> E["capture_first_layer_input_kwargs<br/>mimo_v2: raw attention_mask<br/>glm5_next: input_ids for MTP layer 45"]
+    D --> F["capture_layer_type_replay_kwargs<br/>solar_open2, zdtaichu5: one mask per layer type"]
+    E --> G["end_input_capture_example<br/>_layer_type_replay_source = None"]
+    F --> G
+    E -. "glm5_next: no source or non rank-2 input_ids" .-> X["RuntimeError / ValueError"]
+    style X fill:#ffccc7,stroke:#cf1322
+```
+
+| Definition | Before (`origin/main` before this section) | Now |
+| --- | --- | --- |
+| solar_open2 | `run_input_capture` stash (`solar_open2.py:147`), padding-mask key at capture (`:162`), per-layer `create_causal_mask`/`create_recurrent_attention_mask` in `prepare_layer_replay_kwargs` (`:183`) | base per-layer-type replay; the masks are `torch.equal` to the removed code's |
+| zdtaichu5 | same three pieces (`zdtaichu5.py:122`, `:137`, `:177`); its config's `text_config` already resolves to `llm_config` | base per-layer-type replay |
+| mimo_v2 | `run_input_capture` stash (`mimo_v2.py:178`) | capture reads the source mask |
+| glm5_next | `begin`/`end_input_capture_example` copy of `input_ids` (`glm5_next.py:444`, `:457`) | capture reads and validates the source `input_ids` |
+
 ## Measured effect
 
 Tiny random `gemma3_text` and `gpt_oss`, 2 decoder layers,

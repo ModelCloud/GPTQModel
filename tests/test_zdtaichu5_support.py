@@ -62,6 +62,8 @@ class _TinyZDTaichuWrapper(nn.Module):
         self.language_model = Qwen3_5ForCausalLM(_tiny_qwen35_config())
         self.vision_model = nn.Linear(3, 8, bias=False)
         self.mlp1 = nn.Sequential(nn.Linear(8, 16), nn.GELU(), nn.Linear(16, 32))
+        # Like `ZDTaichu5_0_Config.text_config`, expose the hybrid decoder config.
+        self.config = SimpleNamespace(text_config=self.language_model.config)
 
     def forward(self, **kwargs):
         return self.language_model(**kwargs)
@@ -274,11 +276,16 @@ def test_zdtaichu5_hybrid_replay_masks_match_dense_layers(padding):
 
     def capture_first(module, args, kwargs):
         captured["hidden"] = args[0].detach().clone()
-        captured["kwargs"] = instance.capture_first_layer_input_kwargs(
-            args,
-            kwargs,
-            torch.device("cpu"),
-            {key: value for key, value in kwargs.items() if key != "attention_mask"},
+        captured["kwargs"] = instance.capture_layer_type_replay_kwargs(
+            args=args,
+            kwargs=kwargs,
+            batch_device=torch.device("cpu"),
+            layer_input_kwargs=instance.capture_first_layer_input_kwargs(
+                args,
+                kwargs,
+                torch.device("cpu"),
+                {key: value for key, value in kwargs.items() if key != "attention_mask"},
+            ),
         )
 
     def capture_output(module, args, output):
@@ -289,21 +296,24 @@ def test_zdtaichu5_hybrid_replay_masks_match_dense_layers(padding):
     # Keep text positions separate from the three visual RoPE channels.
     positions = torch.arange(5).view(1, -1)
     position_ids = torch.stack([positions, positions.flip(-1), positions * 2, positions * 0])
+    example = {
+        "input_ids": torch.tensor([[1, 2, 3, 4, 5]]),
+        "attention_mask": padding,
+        "position_ids": position_ids,
+    }
+    # The capture stage brackets every forward with begin/end, which expose the raw example.
+    instance.begin_input_capture_example(example, torch.device("cpu"))
     try:
         with torch.inference_mode():
             native = instance.run_input_capture(
-                {
-                    "input_ids": torch.tensor([[1, 2, 3, 4, 5]]),
-                    "attention_mask": padding,
-                    "position_ids": position_ids,
-                },
+                example,
                 use_cache=False,
                 data_device=torch.device("cpu"),
             )
     finally:
+        instance.end_input_capture_example()
         for handle in handles:
             handle.remove()
-    assert instance.__dict__["_zdtaichu5_capture_padding_mask"] is None
 
     hidden = captured["hidden"]
     for layer, expected in zip(layers, expected_outputs):
@@ -317,7 +327,7 @@ def test_zdtaichu5_hybrid_replay_masks_match_dense_layers(padding):
             replay_kwargs,
             torch.device("cpu"),
         )
-        assert "_zdtaichu5_padding_mask" not in actual_kwargs
+        assert "_gptqmodel_layer_type_replay_kwargs" not in actual_kwargs
         with torch.inference_mode():
             hidden = layer(hidden, **actual_kwargs)
         torch.testing.assert_close(hidden, expected, rtol=1e-4, atol=1e-5)
@@ -329,17 +339,24 @@ def test_zdtaichu5_hybrid_replay_masks_match_dense_layers(padding):
 @pytest.mark.parametrize(
     "mask", [torch.ones((1, 4), dtype=torch.bool), torch.tensor([[0, 1, 1, 1]], dtype=torch.bool)]
 )
-def test_zdtaichu5_capture_preserves_raw_padding_mask(mask):
+def test_zdtaichu5_capture_rebuilds_masks_from_raw_padding_mask(mask):
     instance = _definition_instance()
-    instance.__dict__["_zdtaichu5_capture_padding_mask"] = mask
-    hidden = torch.zeros((1, 4, 32))
-    captured = instance.capture_first_layer_input_kwargs(
-        args=(hidden,),
+    instance.begin_input_capture_example({"attention_mask": mask}, torch.device("cpu"))
+    captured = instance.capture_layer_type_replay_kwargs(
+        args=(torch.zeros((1, 4, 32)),),
         kwargs={"attention_mask": torch.ones((1, 1, 4, 4))},
         batch_device=torch.device("cpu"),
         layer_input_kwargs={},
     )
-    assert torch.equal(captured["_zdtaichu5_padding_mask"], mask)
+    instance.end_input_capture_example()
+    replay = captured["_gptqmodel_layer_type_replay_kwargs"]
+    assert replay["layer_types"] == ("linear_attention", "full_attention", "linear_attention")
+    # DeltaNet layers get the raw planar padding mask; an unpadded row needs none.
+    linear_mask = replay["by_type"]["linear_attention"]["attention_mask"]
+    if bool(mask.all()):
+        assert linear_mask is None
+    else:
+        assert torch.equal(linear_mask, mask)
 
 
 image_server = test_image_fetch.image_server
