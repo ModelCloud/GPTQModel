@@ -39,6 +39,7 @@ class LocateAnythingQModel(BaseQModel):
     }
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
+    calibration_vision_module = "vision_model"
 
     lm_head = "language_model.lm_head"
     pre_lm_head_norm_module = "language_model.model.norm"
@@ -133,25 +134,12 @@ class LocateAnythingQModel(BaseQModel):
     ) -> Dict[str, Any]:
         example = super().move_input_capture_example(example, data_device)
         pixel_values = example.get("pixel_values")
-        if not torch.is_tensor(pixel_values):
-            return example
-
-        vision_model = self.model.vision_model
-        first_parameter = next(vision_model.parameters(), None)
-        vision_device = getattr(first_parameter, "device", pixel_values.device)
-        vision_dtype = getattr(vision_model, "dtype", None)
-        if not isinstance(vision_dtype, torch.dtype):
-            vision_dtype = getattr(first_parameter, "dtype", None)
-        if isinstance(vision_dtype, torch.dtype):
-            example["pixel_values"] = pixel_values.to(
-                device=vision_device,
-                dtype=vision_dtype,
-            )
         image_grid_hws = example.get("image_grid_hws")
-        if image_grid_hws is not None:
+        if torch.is_tensor(pixel_values) and image_grid_hws is not None:
+            # The base vision cast already put pixel_values on the tower device.
             example["image_grid_hws"] = torch.as_tensor(
                 image_grid_hws,
-                device=vision_device,
+                device=pixel_values.device,
                 dtype=torch.int32,
             )
         return example

@@ -1515,7 +1515,7 @@ def _load_blockfloat_payload(checkpoint_dir: str) -> dict:
 
     legacy_path = os.path.join(checkpoint_dir, BLOCKFLOAT_PAYLOAD_LEGACY)
     if os.path.isfile(legacy_path):
-        return torch.load(legacy_path, map_location="cpu")
+        return torch.load(legacy_path, map_location="cpu", weights_only=True)
 
     raise FileNotFoundError(
         f"no {BLOCKFLOAT_PAYLOAD} (or legacy {BLOCKFLOAT_PAYLOAD_LEGACY}) in "

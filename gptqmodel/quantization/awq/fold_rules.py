@@ -45,6 +45,27 @@ def source_width(module) -> Optional[int]:
     return None
 
 
+def gain_width(module) -> Optional[int]:
+    """A 1-D ``nn.Parameter`` gain's length, else ``None`` (unlike ``source_width``: no plain tensor or Linear)."""
+
+    weight = getattr(module, "weight", None)
+    return int(weight.numel()) if isinstance(weight, nn.Parameter) and weight.ndim == 1 else None
+
+
+def weight_reads(module, width: int) -> bool:
+    """Whether ``module`` owns a 2-D ``nn.Parameter`` weight with ``width`` input
+    columns (a router's ``[experts, hidden]`` applied as a linear map)."""
+
+    weight = getattr(module, "weight", None)
+    return isinstance(weight, nn.Parameter) and weight.ndim == 2 and weight.shape[1] == width
+
+
+def reads_width(module, width: int) -> bool:
+    """``weight_reads``, except that an ``nn.Linear`` is judged by ``in_features``."""
+
+    return module.in_features == width if isinstance(module, nn.Linear) else weight_reads(module, width)
+
+
 def source_problem(module, spec, *, foldable: bool = False) -> Optional[str]:
     """Why the module plan forbids ``module`` as a fold source, else ``None``.
 

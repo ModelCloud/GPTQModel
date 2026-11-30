@@ -244,6 +244,14 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
 
         self.processors = processors
         self.extensions = LoopExtensions(extensions)
+        if getattr(model, "quantization_layer_boundary_checkpoint", None) is not None:
+            # Fail before any work instead of quantizing without the caller's
+            # resume and commit callbacks.
+            raise TypeError(
+                "`quantization_layer_boundary_checkpoint` was removed; pass a LoopExtension "
+                "(`on_start` returns the resume cursor, `on_boundary` commits) through "
+                "`ModuleLooper(extensions=...)`"
+            )
         self.gptq_model = model
         # `quantized` is already true when `requantize()` drives this looper on
         # a loaded checkpoint. Only a fresh run needs its save metadata
@@ -1791,21 +1799,6 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             self._run_exit_recovery = recovery
             return recovery.run(lambda: self._loop_impl(fallback=fallback, **kwargs))
 
-    def _materialize_deferred_boundary_prefix(self, checkpoint) -> None:
-        """Install a recovered packed prefix only when publication needs it."""
-
-        if checkpoint is None:
-            return
-        materialize_prefix = getattr(
-            checkpoint, "materialize_deferred_prefix", None
-        )
-        if callable(materialize_prefix):
-            materialize_prefix(
-                model=self.gptq_model,
-                processors=self.processors,
-            )
-            self._check_loop_stop()
-
     def _model_initial_capture_is_generic(self) -> bool:
         """Whether the model keeps every initial-capture hook at its base form.
 
@@ -1834,7 +1827,8 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 continue
             if override is not base:
                 return False
-        return True
+        # A declared vision tower drives the base input cast like an override.
+        return getattr(model_cls, "calibration_vision_module", None) is None
 
     def _reusable_initial_capture(
         self,
@@ -2031,28 +2025,6 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
 
         shared_kv_cache_dict = {}
 
-        layer_boundary_checkpoint = getattr(
-            self.gptq_model, "quantization_layer_boundary_checkpoint", None
-        )
-        start_layer_index = 0
-        if layer_boundary_checkpoint is not None:
-            restore_boundary = getattr(layer_boundary_checkpoint, "restore", None)
-            if not callable(restore_boundary):
-                raise TypeError(
-                    "quantization layer-boundary checkpoint has no restore() method"
-                )
-            start_layer_index = restore_boundary(
-                model=self.gptq_model,
-                processors=self.processors,
-            )
-            if (
-                isinstance(start_layer_index, bool)
-                or not isinstance(start_layer_index, int)
-                or not 0 <= start_layer_index <= layer_count
-            ):
-                raise ValueError(
-                    "quantization layer-boundary restore returned an invalid layer"
-                )
         # An extension may restore a complete continuation and select the next
         # execution step. Persistence and model-specific schemas live outside
         # the looper. Non-checkpoint observers may omit on_start entirely.
@@ -2111,7 +2083,6 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             layer_count=layer_count,
             region_timer=region_timer,
             finalize_progress_cls=FinalizeProgressInfo,
-            start_layer_index=start_layer_index,
             embed_quant_mode=self.embed_quant_mode,
             embed_only=self.embed_only,
             plan=plan,
@@ -2129,8 +2100,6 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         from ..utils.stream import STREAM_DEVICE_POOL
         STREAM_DEVICE_POOL.wait()
         self._check_loop_stop()
-
-        self._materialize_deferred_boundary_prefix(layer_boundary_checkpoint)
 
         # paranoid safety check
         # torch_sync()

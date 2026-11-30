@@ -309,7 +309,7 @@ flowchart TD
 
 ## Execution plan authority
 
-`ModuleLooper` builds one `LoopPlan` and passes it, with the extension cursor, into `run_layer_stage()`. The stage iterates the planned steps, maps each step to its display index, and publishes that exact step object to extensions. The plan therefore decides which layers run and where observers see boundaries; the stage no longer recomputes its own stopping condition. The resume cursor is a plan position, distinct from the model-layer index used by layer-boundary recovery.
+`ModuleLooper` builds one `LoopPlan` and passes it, with the extension cursor, into `run_layer_stage()`. The stage iterates the planned steps, maps each step to its display index, and publishes that exact step object to extensions. The plan therefore decides which layers run and where observers see boundaries; the stage no longer recomputes its own stopping condition. The resume cursor is a plan position, not a model-layer index.
 
 ```python
 from gptqmodel.looper.extension import LoopContext, LoopPlan, LoopStep

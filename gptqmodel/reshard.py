@@ -26,9 +26,11 @@ from enum import Enum
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 from .models._const import DEFAULT_MAX_SHARD_SIZE
+from .utils.artifact_security import validate_safetensors_file
 from .utils.checkpoint_paths import (
     CheckpointPathError,
     assert_auxiliary_copy_allowed,
+    assert_source_read_allowed,
     validate_relative_checkpoint_path,
 )
 from .utils.logger import setup_logger
@@ -374,6 +376,7 @@ def _merge_metadata(metadata: Dict[str, str], shard_metadata: object, source_pat
 
 
 def _scan_indexed_checkpoint(source_dir: str, index_path: str) -> Tuple[Dict[str, _TensorRef], Dict[str, str]]:
+    assert_source_read_allowed(source_dir, index_path, kind="checkpoint index")
     with open(index_path, encoding="utf-8") as handle:
         index = json.load(handle)
     weight_map = index.get("weight_map")
@@ -389,6 +392,7 @@ def _scan_indexed_checkpoint(source_dir: str, index_path: str) -> Tuple[Dict[str
     for source_path in sorted(shard_to_names):
         if not os.path.isfile(source_path):
             raise FileNotFoundError(f"Checkpoint shard listed in the index is missing: {source_path}")
+        validate_safetensors_file(source_dir, source_path)
         header, data_start = _read_safetensors_header(source_path)
         shard_metadata = header.pop("__metadata__", None)
         header_tensors = header
@@ -431,6 +435,7 @@ def _scan_unindexed_checkpoint(
     refs: Dict[str, _TensorRef] = {}
     metadata: Dict[str, str] = {}
     for source_path in paths:
+        validate_safetensors_file(source_dir, source_path)
         header, data_start = _read_safetensors_header(source_path)
         for name, info in header.items():
             if name == "__metadata__":

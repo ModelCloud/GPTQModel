@@ -95,6 +95,41 @@ These stay methods because they compute from instance fields:
 (it returns `yaqa`), plus the normalizing `_resolve_checkpoint_format` of FP8,
 BnB and GGUF. NF12 and TT block-float return a constant format from it.
 
+## Declared `to_dict()` fields
+
+`quantize_config.json` is `json.dumps(to_dict(), indent=2)` without
+`sort_keys`, so key order is part of the format. `BaseQuantizeConfig.to_dict()`
+writes the shared keys, then appends the attributes a class names in
+`_META_FIELDS` and `_OUTPUT_FIELDS`, in tuple order, through
+`_write_declared_fields`. Names in `_LIST_SERIALIZED_FIELDS` are written as a
+fresh list. The hooks keep only computed, constant or conditional keys.
+
+```mermaid
+flowchart TD
+    A["to_dict"] --> B["shared meta keys"]
+    B --> C["_update_meta_payload"]
+    C --> D["_META_FIELDS"]
+    D --> E["shared top-level keys + meta"]
+    E --> F["_OUTPUT_FIELDS"]
+    F --> G["_update_output_payload"]
+    G --> H["dynamic overrides"]
+    H -->|"key no config owns"| X["ValueError"]
+    H --> I["drop None and empty values"]
+    I --> J["dict_scale_dtype_to_str"]
+    J --> K["pop _STRIP_META_KEYS<br/>drop meta if empty"]
+    classDef fail fill:#ffd6d6,stroke:#c00000,color:#000
+    class X fail
+```
+
+VPTQ, MACaQ, FP8, BnB and EXL3 declare `_OUTPUT_FIELDS`; Paro and ADMM-Q
+declare `_META_FIELDS`; EXL3 and GGUF declare `_STRIP_META_KEYS`
+(`_EXECUTION_ONLY_META_KEYS`, plus `fallback` for GGUF).
+
+`_lift_serialized_meta_fields` reads `_SERIALIZED_META_FIELD_NAMES`, which
+includes `_PARO_OPT_FIELDS` and `_ADMMQ_SOLVER_FIELDS`. A name added to either
+tuple is therefore written to `meta` and lifted back by both
+`from_quant_config` and `QuantizeConfig(**config.to_dict())`.
+
 ## EXL3 normalisation
 
 ```mermaid

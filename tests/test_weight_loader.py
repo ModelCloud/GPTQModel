@@ -387,7 +387,7 @@ def test_gguf_rejects_trailing_bytes(tmp_path):
     _write_gguf(path)
     with open(path, "ab") as handle:
         handle.write(b"\0" * 64)
-    with pytest.raises(UnsafeCheckpointError, match="unused bytes after"):
+    with pytest.raises(UnsafeCheckpointError, match="unused bytes after|trailing data"):
         validate_gguf(str(path))
 
 
@@ -403,7 +403,7 @@ def test_gguf_rejects_nonzero_padding(tmp_path):
     with open(path, "r+b") as handle:
         handle.seek(pad_at)
         handle.write(b"X")
-    with pytest.raises(UnsafeCheckpointError, match="non-zero"):
+    with pytest.raises(UnsafeCheckpointError, match="non-zero|nonzero"):
         validate_gguf(str(path))
 
 

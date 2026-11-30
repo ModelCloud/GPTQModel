@@ -5,7 +5,7 @@
 
 import re
 
-from ..base import BaseQModel
+from ..base import AWQFoldDeclaration, BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -111,3 +111,5 @@ class LFM2MoeQModel(BaseQModel):
             },
         }
     ]
+    # Attention layers: `out_proj` carries no o role (an o role would also name the conv `out_proj`).
+    awq_folds = (AWQFoldDeclaration("self_attn.v_proj", "self_attn.out_proj"),)

@@ -81,9 +81,7 @@ from ..utils.model import (
     get_model_files_size,
     get_module,
     get_module_by_name,
-    get_module_name,
     get_state_dict_for_save,
-    is_embeddings_module_quantized,
     load_checkpoint_in_model_then_tie_weights,
     make_quant,
     resolve_resave_format_conversion,
@@ -104,7 +102,7 @@ from ..utils.tied_weights import (
 from ..utils.torch import torch_empty_cache
 from ..version import __version__
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
-from ._const import DEFAULT_MAX_SHARD_SIZE, DEVICE, EXPERT_INDEX_PLACEHOLDER
+from ._const import DEFAULT_MAX_SHARD_SIZE, DEVICE
 from .ports.native.auto import get_tokenizer_config
 
 
@@ -3207,100 +3205,16 @@ def ModelWriter(cls):
                 config, dtype=model_dtype, trust_remote_code=trust_remote_code
             )
 
-            # Re-saving a loaded quantized MoE must rebuild the same per-expert
-            # module tree the loader builds. ``from_config`` produces the fused
-            # 3-D expert parameters (OLMoE, PhiMoE, ...), and ``make_quant`` can
-            # only replace ``nn.Linear``, so without defusing here the
-            # checkpoint's per-expert quantized tensors have no destination and
-            # ``save()`` writes the fused zero shell (issue #4589). Mirror the
-            # load path: park the fused tensors on meta, let Defuser build the
-            # per-expert linears, then give those shells empty host storage.
-            from .loader import (
-                _convert_model_with_defuser,
-                _materialize_meta_expert_linears,
-                _meta_fused_expert_params,
+            # Re-saving a loaded quantized checkpoint must rebuild the shell the
+            # loader built: the same per-expert MoE linears (issue #4589) and the
+            # same quantized slots, including `dynamic`-quantized embedding
+            # endpoints (#5207).
+            from .loader import _defuse_export_shell, _select_export_shell_modules
+
+            _defuse_export_shell(type(self), model)
+            modules = _select_export_shell_modules(
+                self, model, qcfg, config, checkpoint_dir=model_id_or_path,
             )
-
-            _meta_fused_expert_params(model)
-            _convert_model_with_defuser(type(self), model, cleanup_original=True)
-            _materialize_meta_expert_linears(model)
-
-            modules = find_modules(model)
-            ignore_modules = [self.lm_head] + self.get_base_modules(model)
-            external_inclusions = qcfg.external_module_inclusions()
-
-            # A checkpoint may quantize the input embedding and/or the output
-            # head through `dynamic` (requantize / quantize embed endpoints).
-            # The loader keeps those modules and `make_quant` swaps in a
-            # `TorchQuantEmbeddings`, but this shell only kept `lm_head` when
-            # `qcfg.lm_head` was set, so the re-saved checkpoint had no
-            # `embed_tokens.weight` / `lm_head.weight` for the dense endpoint
-            # and the reload raised (#5207). Detect them exactly like the
-            # loader does so both paths cannot drift.
-            try:
-                input_embeddings = model.get_input_embeddings()
-            except NotImplementedError:
-                input_embeddings = None
-            try:
-                output_embeddings = model.get_output_embeddings()
-            except NotImplementedError:
-                output_embeddings = None
-            input_embed_name = get_module_name(model, input_embeddings) if input_embeddings is not None else None
-            output_embed_name = get_module_name(model, output_embeddings) if output_embeddings is not None else None
-            input_embed_quantized, output_embed_quantized = is_embeddings_module_quantized(
-                model_dir=model_id_or_path,
-                input_embed_name=input_embed_name,
-                output_embed_name=output_embed_name,
-            )
-
-            for name in list(modules.keys()):
-                if input_embed_quantized and name == input_embed_name:
-                    continue
-                if output_embed_quantized and name == output_embed_name:
-                    continue
-
-                # allow loading of quantized lm_head
-                if qcfg.lm_head and name == self.lm_head:
-                    continue
-
-                declared = {
-                    item.split(":", 1)[0]
-                    for sublist in self.simple_layer_modules(config, qcfg)
-                    for item in sublist
-                }
-                layer_prefix = next(
-                    (f"{prefix}." for prefix in self.extract_layers_node() if name.startswith(f"{prefix}.")),
-                    None,
-                )
-                relative = name[len(layer_prefix):] if layer_prefix is not None else None
-                if relative is not None:
-                    layer_index, separator, remainder = relative.partition(".")
-                    relative = remainder if separator and layer_index.isdigit() else relative
-                relative_match = relative is not None and any(
-                    relative == leaf or (relative.startswith(f"{leaf}.") and EXPERT_INDEX_PLACEHOLDER in leaf)
-                    for leaf in declared
-                )
-                inclusion_match = (
-                    external_inclusions is None
-                    or relative is None
-                    or any(
-                        relative.endswith(entry) or name.endswith(entry)
-                        for entry in external_inclusions
-                    )
-                )
-                if any(
-                        name == ignore_module or name.startswith(f"{ignore_module}.")
-                        for ignore_module in ignore_modules
-                ) or not relative_match or not inclusion_match:
-                    # log non-lm-head quantizerd modules only
-                    if name is not self.lm_head:
-                        log.info(f"The layer {name} is not quantized.")
-                    del modules[name]
-                    continue
-
-                if not self.should_quantize_module(model, name, modules[name], qcfg):
-                    log.info(f"The layer {name} is not quantized.")
-                    del modules[name]
 
             make_quant(
                 model,
@@ -3324,22 +3238,25 @@ def ModelWriter(cls):
         # (#5514, #5716).
         model = type(self).after_make_quant(model)
 
+        # The export shell starts with zero-filled buffers, so its live qzeros
+        # layout must be declared before the checkpoint words land. accelerate
+        # refills every key a shard omits from these buffers; without the
+        # declaration a stale v1 placeholder would relabel the shard's v2 words
+        # and convert them again (issue #4166). The native W4A load assigns the
+        # raw words directly and needs the same declaration: otherwise the shell
+        # labels them with its own (target) format and a re-save shifts every
+        # zero point by one (issue #4323).
+        source_format = getattr(qcfg, "_checkpoint_format_on_disk", None)
+        if source_format is None:
+            source_format = resolve_quant_format(qcfg.format, qcfg.method)
+        if source_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2):
+            for module in model.modules():
+                if isinstance(module, GPTQQuantLinear):
+                    module._checkpoint_format_on_disk = source_format
+                    module.qzero_format(
+                        format=1 if source_format == FORMAT.GPTQ else 2
+                    )
         if qcfg.activation_mode in {"w4afp8", "w4a_nvfp4"}:
-            # The native W4A load assigns the raw checkpoint words directly.
-            # Declare the source layout first, exactly as the non-W4A branch
-            # does: otherwise the export shell labels the source words with its
-            # own (target) format and a re-save shifts every zero point by one
-            # (issue #4323).
-            source_format = getattr(qcfg, "_checkpoint_format_on_disk", None)
-            if source_format is None:
-                source_format = resolve_quant_format(qcfg.format, qcfg.method)
-            if source_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2):
-                for module in model.modules():
-                    if isinstance(module, GPTQQuantLinear):
-                        module._checkpoint_format_on_disk = source_format
-                        module.qzero_format(
-                            format=1 if source_format == FORMAT.GPTQ else 2
-                        )
             _load_native_w4a_for_save(model, self.checkpoint_file_name, activation_mode=qcfg.activation_mode)
             # Validate a requested layout change, but do not apply the v1/v2
             # shift here: ``_load_from_state_dict`` already normalized the live
@@ -3348,26 +3265,7 @@ def ModelWriter(cls):
             # ``convert_loaded_qzeros_for_format_change`` would shift a second
             # time.
             resolve_resave_format_conversion(qcfg)
-            target_format = resolve_quant_format(qcfg.format, qcfg.method)
-            for module in model.modules():
-                if isinstance(module, GPTQQuantLinear):
-                    module._checkpoint_format_on_disk = target_format
         else:
-            # The export shell starts with zero-filled buffers, so its live
-            # qzeros layout must be declared before the checkpoint words land.
-            # A sharded refill (Accelerate's old loader) took every omitted key from these buffers;
-            # without the declaration a stale v1 placeholder would relabel the
-            # shard's v2 words and convert them again (issue #4166).
-            source_format = getattr(qcfg, "_checkpoint_format_on_disk", None)
-            if source_format is None:
-                source_format = resolve_quant_format(qcfg.format, qcfg.method)
-            if source_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2):
-                for module in model.modules():
-                    if isinstance(module, GPTQQuantLinear):
-                        module._checkpoint_format_on_disk = source_format
-                        module.qzero_format(
-                            format=1 if source_format == FORMAT.GPTQ else 2
-                        )
             shell_key_converter = _export_shell_key_converter(self, model)
             load_checkpoint_in_model_then_tie_weights(
                 model,
@@ -3423,12 +3321,12 @@ def ModelWriter(cls):
                     target_format,
                     converted,
                 )
-            # The rebuilt shell now carries the target layout; do not convert
-            # again if its state dict is serialized directly.
-            target_format = resolve_quant_format(qcfg.format, qcfg.method)
-            for module in model.modules():
-                if isinstance(module, GPTQQuantLinear):
-                    module._checkpoint_format_on_disk = target_format
+        # The rebuilt shell now carries the target layout; do not convert again
+        # if its state dict is serialized directly.
+        target_format = resolve_quant_format(qcfg.format, qcfg.method)
+        for module in model.modules():
+            if isinstance(module, GPTQQuantLinear):
+                module._checkpoint_format_on_disk = target_format
         torch_empty_cache()
         return model
 

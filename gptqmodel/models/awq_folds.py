@@ -21,6 +21,10 @@ definition's declared blocks, without a "previous module" fallback:
    earlier block with the same ``:in=<tag>``; both merge into one group.
 4. **v -> o and up -> down** between quantized siblings of one parent, gated
    by width and by the legacy GQA shape gate.
+5. **Declared data.** A definition's ``awq_folds`` adds the folds these rules
+   cannot name (a projection without a v/o/up/down role, or a norm the block
+   walk does not reach). A declared fold applies to the layers that own its
+   source and is emitted after the block holding its first target.
 
 Folds are emitted in block order and merged by source, so one source has one
 group.
@@ -33,13 +37,14 @@ that planner's effective output for every ``MODEL_MAP`` type.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
 from torch import nn
 from transformers.pytorch_utils import Conv1D
 
+from ..quantization.awq.fold_rules import gain_width
 from ..quantization.awq.quantize.scale import is_foldable_source
 from ..quantization.norm_tuning import norm_type_of
 from .module_plan import ModulePlan, ModuleSpec
@@ -60,12 +65,12 @@ class AWQFoldDeclaration:
     that output and receive the scale, and ``consumers`` are additional
     non-quantized modules that read the same output and must be compensated.
 
-    ``boundary`` is the module whose forward scores a candidate scale
-    (``None``: the single target itself) and ``span_roots`` marks a group whose
-    targets live in sibling branches the boundary cannot replay; those are
-    folded but not scored. ``canonical_awq_folds`` fills both. The declaration
-    resolver does not read them yet: today the generic planner still owns the
-    replay boundary of declared folds.
+    ``boundary`` is the module whose forward scores a candidate scale and
+    ``span_roots`` marks a group whose targets live in sibling branches the
+    boundary cannot replay; those are folded but not scored. ``merge_by_source``
+    fills both: ``None`` becomes ``_default_boundary`` (``None`` there means the
+    single target itself). The declaration resolver does not read them yet:
+    today the generic planner still owns the replay boundary of declared folds.
     """
 
     source: str
@@ -110,6 +115,22 @@ def _awq_common_parent(paths: Sequence[str]) -> str:
     return ".".join(common)
 
 
+def _default_boundary(source: str, targets: Sequence[str]) -> Optional[str]:
+    """Replay module of a fold that declares none.
+
+    A source outside the first target's top-level block (a norm feeding
+    ``attn.*``) replays that block; several targets replay their deepest common
+    parent; a single sibling target (``v -> o``) replays itself (``None``).
+    """
+
+    first = targets[0]
+    if _top(source) != _top(first) and "." in first:
+        return _top(first)
+    if len(targets) > 1:
+        return _awq_common_parent(targets) or None
+    return None
+
+
 def _in_tags(spec: Optional[ModuleSpec]) -> Tuple[str, ...]:
     return () if spec is None else tuple(flag[3:] for flag in spec.flags if flag.startswith("in="))
 
@@ -139,10 +160,7 @@ def _reads(module: Optional[nn.Module], width: int) -> bool:
 def _norm_width(module: nn.Module) -> Optional[int]:
     """Width of a per-channel norm, else ``None`` (not a norm, or no 1-D gain)."""
 
-    weight = getattr(module, "weight", None)
-    if norm_type_of(module) is None or not isinstance(weight, nn.Parameter) or weight.ndim != 1:
-        return None
-    return int(weight.numel())
+    return gain_width(module) if norm_type_of(module) is not None else None
 
 
 def _block_entries(plan: ModulePlan, modules: Dict[str, nn.Module], block: Sequence[str]):
@@ -231,6 +249,7 @@ def canonical_awq_folds(
     blocks: Sequence[Sequence[str]],
     *,
     gqa_shape_gate: Sequence[str] = (),
+    declared: Sequence[AWQFoldDeclaration] = (),
 ) -> List[AWQFoldDeclaration]:
     """Derive the default AWQ folds of ``layer`` from module-plan roles.
 
@@ -239,10 +258,17 @@ def canonical_awq_folds(
     they fix stage order and the routed-expert expansion. ``gqa_shape_gate``
     lists ``o`` templates whose ``v -> o`` fold also needs equal weight shapes
     (``awq_scale_optimize_shape_dependent_modules``, the llm-awq GQA gate).
+    ``declared`` is the definition's ``awq_folds``: a fold whose source this
+    layer does not own is skipped, and every other declared path must resolve.
     The result is merged by source, in block order.
     """
 
     modules = dict(layer.named_modules())
+    declared = [fold for fold in declared if fold.source in modules]
+    for fold in declared:
+        missing = [path for path in fold.targets + fold.consumers if path not in modules]
+        if missing:
+            raise ValueError(f"awq_folds `{fold.source}`: {missing} do not resolve on {type(layer).__name__}")
     gqa_shape_gate = set(gqa_shape_gate or ())
     layer_entries = [entry for block in blocks for entry in _block_entries(plan, modules, block)]
     norm_by_tag: Dict[str, Tuple[str, int]] = {}
@@ -292,30 +318,31 @@ def canonical_awq_folds(
                         if (child_spec is None or not child_spec.quantize) and child_path not in consumers and _reads(child, width):
                             consumers.append(child_path)
                 if targets:
-                    first = targets[0]
-                    if _top(source) != _top(first) and "." in first:
-                        boundary = _top(first)
-                    elif len(targets) > 1:
-                        boundary = _awq_common_parent(targets) or None
-                    else:
-                        boundary = None
-                    folds.append(AWQFoldDeclaration(source, targets, tuple(consumers), boundary=boundary))
+                    folds.append(AWQFoldDeclaration(source, targets, tuple(consumers)))
         folds.extend(_linear_edges(entries, layer_entries, modules, gqa_shape_gate))
+        placed = [fold for fold in declared if fold.targets[0] in members]
+        folds.extend(placed)
+        declared = [fold for fold in declared if fold not in placed]
         history.append(entries)
+    if declared:
+        raise ValueError(f"awq_folds {[fold.source for fold in declared]}: first target is not a quantized block member")
     return merge_by_source(folds)
 
 
 def merge_by_source(folds: Sequence[AWQFoldDeclaration]) -> List[AWQFoldDeclaration]:
     """Merge folds that share a source into one group, keeping first-seen order.
 
-    One source is divided once, so it has one group. The first fold keeps its
-    boundary; when the merged targets leave it (parallel branches of one norm),
-    the group spans roots: the boundary's members are scored and the rest are
-    folded with the same scale.
+    One source is divided once, so it has one group. A fold without a boundary
+    gets ``_default_boundary``. The first fold keeps its boundary; when the
+    merged targets leave it (parallel branches of one norm), the group spans
+    roots: the boundary's members are scored and the rest are folded with the
+    same scale.
     """
 
     merged: Dict[str, AWQFoldDeclaration] = {}
     for fold in folds:
+        if fold.boundary is None:
+            fold = replace(fold, boundary=_default_boundary(fold.source, fold.targets))
         base = merged.get(fold.source)
         if base is None:
             merged[fold.source] = fold

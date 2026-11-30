@@ -5043,25 +5043,7 @@ def apply_scalar_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: Re
     # ADMM-Q owns its solver controls. They are validated by
     # `_validate_dynamic_numeric_overrides` at construction, so copying the
     # resolved value here cannot introduce an unchecked setting.
-    for field_name in (
-        "max_iter",
-        "rho",
-        "rho_update",
-        "update_iter",
-        "switch_iter",
-        "early_stop_tol",
-        "adaptive_penalty",
-        "stagnation_window",
-        "stagnation_tol",
-        "refresh_on_stagnation",
-        "refresh_accept_rel",
-        "pairswap_mode",
-        "pairswap_rounds",
-        "pairswap_pairs",
-        "pairswap_batch",
-        "pairswap_seed",
-        "pairswap_condition_threshold",
-    ):
+    for field_name in _ADMMQ_SOLVER_FIELDS:
         value = resolved_cfg.get(field_name, None)
         if value is not None and hasattr(config, field_name):
             setattr(config, field_name, value)
@@ -5621,48 +5603,14 @@ def _validate_dynamic_smoothers(owner, layer_name: str, layer_dict: Mapping) -> 
 
     # A per-module rule is merged when the module is first matched, so a
     # smoother the quantizer never applies would be recorded and ignored just
-    # like the top-level field (#5302). Reject the keys whose only consumer is
-    # the weight-only packing path.
+    # like the top-level field (#5302, #5401).
     method = getattr(owner, "method", None)
     if not isinstance(method, METHOD):
         return
-    if _is_weight_only_lifecycle(owner):
-        # The weight-only packing path reads only the top-level `smooth`, so a
-        # per-module `fallback.smooth` is recorded and ignored, and a
-        # lossless/load-only format has no smoothing step at all (#5401).
-        fallback = layer_dict.get("fallback")
-        if isinstance(fallback, Mapping) and _has_smoother(fallback.get("smooth")):
-            raise _weight_only_fallback_smoother_error(
-                owner.__class__.__name__,
-                method,
-                f"dynamic['{layer_name}'].fallback.smooth",
-            )
-        if method in _SMOOTHERLESS_WEIGHT_ONLY_METHODS:
-            for key in ("smoother", "smooth"):
-                if _has_smoother(layer_dict.get(key)):
-                    raise _smootherless_weight_only_error(
-                        owner.__class__.__name__,
-                        method,
-                        f"dynamic['{layer_name}'].{key}",
-                    )
-        return
-    if method not in _CALIBRATED_METHODS:
-        return
-    for key in ("smoother", "smooth"):
-        if _has_smoother(layer_dict.get(key)):
-            raise _unapplied_smoother_error(
-                owner.__class__.__name__,
-                method,
-                f"dynamic['{layer_name}'].{key}",
-            )
-    if method not in _FALLBACK_SMOOTHER_METHODS:
-        fallback = layer_dict.get("fallback")
-        if isinstance(fallback, Mapping) and _has_smoother(fallback.get("smooth")):
-            raise _unapplied_smoother_error(
-                owner.__class__.__name__,
-                method,
-                f"dynamic['{layer_name}'].fallback.smooth",
-            )
+    for key, error in _unapplied_smoothers(
+        method, _is_weight_only_lifecycle(owner), _smoother_payload_values(layer_dict)
+    ):
+        raise error(owner.__class__.__name__, method, f"dynamic['{layer_name}'].{key}")
 
 
 # Numeric per-module overrides that the owning config's ``__post_init__``
@@ -6129,6 +6077,40 @@ _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS = frozenset({"weight_only"})
 # working; the field they derive from is authoritative when both are present.
 _QUANTIZE_CONFIG_LEGACY_SERIALIZED_KEYS = frozenset({"backend"})
 
+# Paro optimizer settings, written to `meta` in this order (`_META_FIELDS`).
+_PARO_OPT_FIELDS = (
+    "opt_rotation_epochs", "opt_finetune_epochs", "opt_train_samples", "opt_validation_samples", "opt_batch_size",
+    "opt_rotation_lr", "opt_weight_lr", "opt_quantizer_lr", "opt_pair_ratio", "opt_seed", "opt_optimizer",
+    "opt_weight_decay", "opt_betas", "opt_eps", "opt_amsgrad", "opt_sgd_momentum", "opt_sgd_dampening",
+    "opt_sgd_nesterov", "opt_fused_rotation", "opt_gradient_checkpointing", "opt_stage_cudagraph", "opt_amp",
+    "opt_best_state_dtype", "opt_train_on_noisy_inputs", "opt_scope", "opt_stage_impl", "opt_pair_impl",
+    "opt_quantizer_impl", "opt_channel_scale_clamp_min", "opt_channel_scale_clamp_max",
+)
+# ADMM-Q solver schedule and local-search controls. They are calibration
+# settings, so they live in `meta` like the other method-specific knobs.
+_ADMMQ_SOLVER_FIELDS = (
+    "max_iter", "rho", "rho_update", "update_iter", "switch_iter", "early_stop_tol", "adaptive_penalty",
+    "stagnation_window", "stagnation_tol", "refresh_on_stagnation", "refresh_accept_rel", "pairswap_mode",
+    "pairswap_rounds", "pairswap_pairs", "pairswap_batch", "pairswap_seed", "pairswap_condition_threshold",
+)
+# Declared `to_dict()` fields that serialize as a fresh JSON list.
+_LIST_SERIALIZED_FIELDS = frozenset({"opt_betas", "vector_lens", "num_centroids", "num_res_centroids", "exp_offsets"})
+# Quantization-time offload paths, placement policy and worker-lifecycle
+# controls describe the machine that produced a checkpoint. They are neither
+# needed nor safe to replay elsewhere, so EXL3 and GGUF drop them from `meta`.
+_EXECUTION_ONLY_META_KEYS = (
+    "offload_to_disk", "offload_to_disk_path", "pack_impl", "gc_mode", "wait_for_submodule_finalizers",
+    "auto_forward_data_parallel", "dense_vram_strategy", "dense_vram_strategy_devices", "moe_vram_strategy",
+    "moe_vram_strategy_devices", "weight_only",
+)
+
+
+def _write_declared_fields(config, payload: Dict[str, Any], names: Tuple[str, ...]) -> None:
+    for name in names:
+        value = getattr(config, name)
+        payload[name] = list(value) if name in _LIST_SERIALIZED_FIELDS else value
+
+
 # `to_dict()` stores settings that do not take part in inference inside
 # `meta`. They are real config fields, so both reload paths (`from_quant_config`
 # and `QuantizeConfig(**config.to_dict())`) must lift them back to the top
@@ -6163,56 +6145,9 @@ _SERIALIZED_META_FIELD_NAMES = (
     "static_groups",
     "damp_percent",
     "damp_auto_increment",
-    "opt_rotation_epochs",
-    "opt_finetune_epochs",
-    "opt_train_samples",
-    "opt_validation_samples",
-    "opt_batch_size",
-    "opt_rotation_lr",
-    "opt_weight_lr",
-    "opt_quantizer_lr",
-    "opt_pair_ratio",
-    "opt_seed",
-    "opt_optimizer",
-    "opt_weight_decay",
-    "opt_betas",
-    "opt_eps",
-    "opt_amsgrad",
-    "opt_sgd_momentum",
-    "opt_sgd_dampening",
-    "opt_sgd_nesterov",
-    "opt_fused_rotation",
-    "opt_gradient_checkpointing",
-    "opt_stage_cudagraph",
-    "opt_amp",
-    "opt_best_state_dtype",
-    "opt_train_on_noisy_inputs",
-    "opt_scope",
-    "opt_stage_impl",
-    "opt_pair_impl",
-    "opt_quantizer_impl",
-    "opt_channel_scale_clamp_min",
-    "opt_channel_scale_clamp_max",
+    *_PARO_OPT_FIELDS,
     "scale_search_chunked_activations",
-    # ADMM-Q solver schedule and local-search controls. They are calibration
-    # settings, so they live in `meta` like the other method-specific knobs.
-    "max_iter",
-    "rho",
-    "rho_update",
-    "update_iter",
-    "switch_iter",
-    "early_stop_tol",
-    "adaptive_penalty",
-    "stagnation_window",
-    "stagnation_tol",
-    "refresh_on_stagnation",
-    "refresh_accept_rel",
-    "pairswap_mode",
-    "pairswap_rounds",
-    "pairswap_pairs",
-    "pairswap_batch",
-    "pairswap_seed",
-    "pairswap_condition_threshold",
+    *_ADMMQ_SOLVER_FIELDS,
 )
 
 
@@ -6543,6 +6478,54 @@ def _smootherless_weight_only_error(owner: Any, method: METHOD, field: str) -> V
     )
 
 
+#: ``(weight_only, methods, keys, error)``: smoother keys a quantizer records
+#: but never applies, in raise order. A weight-only packing path reads only the
+#: top-level smoother, so its ``fallback.smooth`` is ignored (#5401) and the
+#: lossless/load-only formats ignore every smoother. A calibrated solve has no
+#: smoothing step; only the GPTQ/ADMM-Q/QQQ fallback reads ``fallback.smooth``
+#: (#5302). Read by construction, ``dynamic`` validation and checkpoint loading.
+_UNAPPLIED_SMOOTHER_RULES = (
+    (True, frozenset(METHOD), ("fallback.smooth",), _weight_only_fallback_smoother_error),
+    (True, _SMOOTHERLESS_WEIGHT_ONLY_METHODS, ("smoother", "smooth"), _smootherless_weight_only_error),
+    (False, _CALIBRATED_METHODS, ("smoother", "smooth"), _unapplied_smoother_error),
+    (
+        False,
+        _CALIBRATED_METHODS - _FALLBACK_SMOOTHER_METHODS,
+        ("fallback.smooth",),
+        _unapplied_smoother_error,
+    ),
+)
+
+
+def _unapplied_smoothers(
+    method: METHOD, weight_only: bool, values: Mapping[str, Any]
+) -> List[Tuple[str, Callable[[Any, METHOD, str], ValueError]]]:
+    """Return ``(key, error builder)`` for every smoother in ``values`` the quantizer ignores.
+
+    ``values`` maps ``smoother``, ``smooth`` and ``fallback.smooth`` to the
+    configured payloads. Hits are listed in raise order.
+    """
+
+    return [
+        (key, error)
+        for rule_weight_only, methods, keys, error in _UNAPPLIED_SMOOTHER_RULES
+        if rule_weight_only == weight_only and method in methods
+        for key in keys
+        if _has_smoother(values.get(key))
+    ]
+
+
+def _smoother_payload_values(payload: Mapping) -> Dict[str, Any]:
+    """Read the ``_unapplied_smoothers`` keys from a payload or ``dynamic`` rule."""
+
+    fallback = payload.get("fallback")
+    return {
+        "smoother": payload.get("smoother"),
+        "smooth": payload.get("smooth"),
+        "fallback.smooth": fallback.get("smooth") if isinstance(fallback, Mapping) else None,
+    }
+
+
 def validate_smoother_support(qcfg: Any) -> None:
     """Reject a configured smoother on a calibrated method that ignores it (#5302).
 
@@ -6571,32 +6554,15 @@ def validate_smoother_support(qcfg: Any) -> None:
     if not isinstance(method, METHOD):
         return
 
-    owner = type(qcfg).__name__
-    if _is_weight_only_lifecycle(qcfg):
-        # The weight-only packing path reads the top-level `smooth` only. The
-        # GPTQ/QQQ fallback branch is the sole consumer of `fallback.smooth`, so
-        # a weight-only config that records one persists a claim its weights do
-        # not honour (#5401, the same class as #5302).
-        fallback = getattr(qcfg, "fallback", None)
-        if _has_smoother(getattr(fallback, "smooth", None)):
-            raise _weight_only_fallback_smoother_error(owner, method, "fallback.smooth")
-        if method in _SMOOTHERLESS_WEIGHT_ONLY_METHODS and (
-            _has_smoother(getattr(qcfg, "smoother", None))
-            or _has_smoother(getattr(qcfg, "smooth", None))
-        ):
-            raise _smootherless_weight_only_error(owner, method, "smoother")
-        return
-
-    if method not in _CALIBRATED_METHODS:
-        return
-
-    if _has_smoother(getattr(qcfg, "smoother", None)):
-        raise _unapplied_smoother_error(owner, method, "smoother")
-    fallback = getattr(qcfg, "fallback", None)
-    if method not in _FALLBACK_SMOOTHER_METHODS and _has_smoother(
-        getattr(fallback, "smooth", None)
-    ):
-        raise _unapplied_smoother_error(owner, method, "fallback.smooth")
+    # `_normalize_preprocessor_state` sets `smooth` to `smoother.smooth`, so the
+    # two keys are both set or both unset here and `smoother` is reported.
+    values = {
+        "smoother": getattr(qcfg, "smoother", None),
+        "smooth": getattr(qcfg, "smooth", None),
+        "fallback.smooth": getattr(getattr(qcfg, "fallback", None), "smooth", None),
+    }
+    for key, error in _unapplied_smoothers(method, _is_weight_only_lifecycle(qcfg), values):
+        raise error(type(qcfg).__name__, method, key)
 
 
 #: MSE components each method's quantizer actually reads. GPTQ, QQQ and RTN
@@ -6690,6 +6656,49 @@ def _ignored_mse_components(method: METHOD, mse: Any) -> Tuple[str, ...]:
     )
 
 
+#: ``(method, key, requested, remedy)``: shared options ``method``'s quantizer
+#: never reads (#5583), in raise order. ``mse`` is checked per component by
+#: ``_ignored_mse_components``. Read by construction, ``dynamic`` validation and
+#: checkpoint loading.
+_UNAPPLIED_OPTION_RULES = (
+    (
+        METHOD.AWQ,
+        "desc_act",
+        lambda value: value is True,
+        "AWQ does not reorder activation columns; leave `desc_act=False` (the default), or use a GPTQ config.",
+    ),
+    (
+        METHOD.ADMMQ,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "ADMM-Q damps the Hessian once with `damp_percent` and runs no incremental damp-recovery grid; "
+        "leave `damp_auto_increment=0` (the default).",
+    ),
+    (
+        METHOD.QQQ,
+        "gptaq",
+        lambda value: value is not None,
+        "QQQ does not run the GPTAQ calibration; remove `gptaq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.QQQ,
+        "act_group_aware",
+        lambda value: value is True,
+        "QQQ has no activation-group-aware calibration; leave `act_group_aware=False` (the default).",
+    ),
+)
+
+
+def _unapplied_options(method: METHOD, get: Callable[[str], Any]) -> List[Tuple[str, str]]:
+    """Return ``(key, remedy)`` for every option ``get`` reports that ``method`` ignores."""
+
+    return [
+        (key, remedy)
+        for rule_method, key, requested, remedy in _UNAPPLIED_OPTION_RULES
+        if method is rule_method and requested(get(key))
+    ]
+
+
 def validate_applied_options(qcfg: Any) -> None:
     """Reject shared options the method's quantizer never reads (#5583).
 
@@ -6712,49 +6721,16 @@ def validate_applied_options(qcfg: Any) -> None:
         return
 
     owner = type(qcfg).__name__
-
-    if method is METHOD.AWQ and bool(getattr(qcfg, "desc_act", False)):
-        raise _unapplied_option_error(
-            owner,
-            method,
-            "desc_act",
-            "AWQ does not reorder activation columns; leave `desc_act=False` "
-            "(the default), or use a GPTQ config.",
-        )
-
-    if method is METHOD.ADMMQ and _damp_auto_increment_requested(
-        getattr(qcfg, "damp_auto_increment", None)
-    ):
-        raise _unapplied_option_error(
-            owner,
-            method,
-            "damp_auto_increment",
-            "ADMM-Q damps the Hessian once with `damp_percent` and runs no "
-            "incremental damp-recovery grid; leave `damp_auto_increment=0` "
-            "(the default).",
-        )
-
+    # `_validate_bool_fields` already rejected non-bool `desc_act`/`act_group_aware`.
+    rules = _unapplied_options(method, lambda key: getattr(qcfg, key, None))
+    # Raise order: the AWQ/ADMM-Q rules, `mse`, then the QQQ rules.
+    if rules and method is not METHOD.QQQ:
+        raise _unapplied_option_error(owner, method, *rules[0])
     ignored_mse = _ignored_mse_components(method, getattr(qcfg, "mse", None))
     if ignored_mse:
         raise _unapplied_mse_error(owner, method, ignored_mse)
-
-    if method is METHOD.QQQ:
-        if getattr(qcfg, "gptaq", None) is not None:
-            raise _unapplied_option_error(
-                owner,
-                method,
-                "gptaq",
-                "QQQ does not run the GPTAQ calibration; remove `gptaq` or use a "
-                "GPTQ config.",
-            )
-        if bool(getattr(qcfg, "act_group_aware", False)):
-            raise _unapplied_option_error(
-                owner,
-                method,
-                "act_group_aware",
-                "QQQ has no activation-group-aware calibration; leave "
-                "`act_group_aware=False` (the default).",
-            )
+    if rules:
+        raise _unapplied_option_error(owner, method, *rules[0])
 
 
 def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mapping) -> None:
@@ -6776,14 +6752,11 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
         if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
             raise ValueError(f"{owner_name}: `{label}.jointq` requires method `gptq` with calibration.")
 
-    if method is METHOD.AWQ and layer_dict.get("desc_act") is True:
-        raise _unapplied_option_error(
-            owner_name,
-            method,
-            f"{label}.desc_act",
-            "AWQ does not reorder activation columns; leave `desc_act=False` "
-            "(the default), or use a GPTQ config.",
-        )
+    rules = [(f"{label}.{key}", remedy) for key, remedy in _unapplied_options(method, layer_dict.get)]
+    # Raise order: the AWQ rule, `mse`, the ADMM-Q incompatibility list, then
+    # the ADMM-Q/QQQ rules.
+    if rules and method is METHOD.AWQ:
+        raise _unapplied_option_error(owner_name, method, *rules[0])
 
     if layer_dict.get("mse") is not None:
         ignored_mse = _ignored_mse_components(method, _mse_config(layer_dict.get("mse")))
@@ -6815,34 +6788,9 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
         if incompatible:
             options = ", ".join(f"`{label}.{key}`" for key in incompatible)
             raise ValueError(f"{owner_name}: ADMM-Q does not support {options}.")
-        if _damp_auto_increment_requested(layer_dict.get("damp_auto_increment")):
-            raise _unapplied_option_error(
-                owner_name,
-                method,
-                f"{label}.damp_auto_increment",
-                "ADMM-Q damps the Hessian once with `damp_percent` and runs no "
-                "incremental damp-recovery grid; leave `damp_auto_increment=0` "
-                "(the default).",
-            )
-        return
 
-    if method is METHOD.QQQ:
-        if layer_dict.get("gptaq") is not None:
-            raise _unapplied_option_error(
-                owner_name,
-                method,
-                f"{label}.gptaq",
-                "QQQ does not run the GPTAQ calibration; remove `gptaq` or use a "
-                "GPTQ config.",
-            )
-        if layer_dict.get("act_group_aware") is True:
-            raise _unapplied_option_error(
-                owner_name,
-                method,
-                f"{label}.act_group_aware",
-                "QQQ has no activation-group-aware calibration; leave "
-                "`act_group_aware=False` (the default).",
-            )
+    if rules:
+        raise _unapplied_option_error(owner_name, method, *rules[0])
 
 
 def _warn_dropped_options(target_cls: type, dropped: list) -> None:
@@ -6931,16 +6879,9 @@ def _drop_unapplied_options(payload: Dict[str, Any], target_cls: type) -> Dict[s
         return payload
 
     dropped = []
-
-    if method is METHOD.AWQ and payload.get("desc_act") is True:
-        payload = _drop_option_key(payload, "desc_act")
-        dropped.append("desc_act")
-
-    if method is METHOD.ADMMQ and _damp_auto_increment_requested(
-        payload.get("damp_auto_increment")
-    ):
-        payload = _drop_option_key(payload, "damp_auto_increment")
-        dropped.append("damp_auto_increment")
+    for key, _ in _unapplied_options(method, payload.get):
+        payload = _drop_option_key(payload, key)
+        dropped.append(key)
 
     if "mse" in payload:
         ignored_mse = _ignored_mse_components(method, _mse_config(payload.get("mse")))
@@ -6952,23 +6893,13 @@ def _drop_unapplied_options(payload: Dict[str, Any], target_cls: type) -> Dict[s
                 payload = _set_option_value(payload, "mse", pruned_mse)
             dropped.extend(f"mse.{component}" for component in ignored_mse)
 
-    if method is METHOD.QQQ:
-        if payload.get("gptaq") is not None:
-            payload = _drop_option_key(payload, "gptaq")
-            dropped.append("gptaq")
-        if payload.get("act_group_aware") is True:
-            payload = _drop_option_key(payload, "act_group_aware")
-            dropped.append("act_group_aware")
-
     dynamic = payload.get("dynamic")
     if isinstance(dynamic, Mapping):
         cleaned = {}
         changed = False
         for pattern, override in dynamic.items():
             if isinstance(override, Mapping):
-                blocked = []
-                if method is METHOD.AWQ and override.get("desc_act") is True:
-                    blocked.append("desc_act")
+                blocked = [key for key, _ in _unapplied_options(method, override.get)]
                 if override.get("mse") is not None:
                     ignored_mse = _ignored_mse_components(
                         method, _mse_config(override.get("mse"))
@@ -6984,15 +6915,6 @@ def _drop_unapplied_options(payload: Dict[str, Any], target_cls: type) -> Dict[s
                             f"dynamic[{pattern}].mse.{component}"
                             for component in ignored_mse
                         )
-                if method is METHOD.ADMMQ and _damp_auto_increment_requested(
-                    override.get("damp_auto_increment")
-                ):
-                    blocked.append("damp_auto_increment")
-                if method is METHOD.QQQ:
-                    if override.get("gptaq") is not None:
-                        blocked.append("gptaq")
-                    if override.get("act_group_aware") is True:
-                        blocked.append("act_group_aware")
                 if blocked:
                     override = {
                         key: value for key, value in override.items() if key not in blocked
@@ -7037,98 +6959,56 @@ def _drop_unapplied_smoothers(payload: Dict[str, Any], target_cls: type) -> Dict
     except (TypeError, ValueError):
         return payload
     # A `weight_only`/GGUF/FP8/BnB/NF12 payload is a weight-only recipe, whose
-    # packing path reads only the top-level `smooth`. `fallback.smooth` belongs
-    # to the GPTQ/QQQ fallback branch, so a weight-only payload that records one
-    # describes smoothing its weights never got (#5401). Lossless/load-only
-    # formats have no smoothing step at all, so their top-level smoother is
-    # dropped too. The classes are resolved by name so this helper can stay
-    # above their definitions.
-    weight_only_classes = tuple(
-        cls
-        for cls in (
-            globals().get("RTNConfig"),
-            globals().get("GGUFConfig"),
-            globals().get("BitsAndBytesConfig"),
-            globals().get("FP8Config"),
-            globals().get("NF12Config"),
-            globals().get("TTBlockfloatConfig"),
-        )
-        if isinstance(cls, type)
+    # packing path reads only the top-level `smooth` (#5401). The classes are
+    # defined below; the names resolve when a checkpoint is loaded.
+    weight_only = _peek_weight_only_method(payload.get("weight_only")) is not None or issubclass(
+        target_cls, (RTNConfig, GGUFConfig, BitsAndBytesConfig, FP8Config, NF12Config, TTBlockfloatConfig)
     )
-    if _peek_weight_only_method(payload.get("weight_only")) is not None or (
-        weight_only_classes and issubclass(target_cls, weight_only_classes)
-    ):
-        weight_only_dropped = []
-        fallback = payload.get("fallback")
-        if isinstance(fallback, Mapping) and _has_smoother(fallback.get("smooth")):
-            payload = dict(payload)
-            payload["fallback"] = {
-                key: value for key, value in fallback.items() if key != "smooth"
-            }
-            weight_only_dropped.append("fallback.smooth")
-        if method in _SMOOTHERLESS_WEIGHT_ONLY_METHODS:
-            for key in ("smoother", "smooth"):
-                if _has_smoother(payload.get(key)):
-                    payload = {
-                        name: value for name, value in payload.items() if name != key
-                    }
-                    weight_only_dropped.append(key)
-        dynamic = payload.get("dynamic")
-        if isinstance(dynamic, Mapping):
-            cleaned = {}
-            changed = False
-            for pattern, override in dynamic.items():
-                if isinstance(override, Mapping):
-                    blocked = set()
-                    if isinstance(override.get("fallback"), Mapping) and _has_smoother(
-                        override["fallback"].get("smooth")
-                    ):
-                        blocked.add("fallback")
-                    if method in _SMOOTHERLESS_WEIGHT_ONLY_METHODS:
-                        blocked.update(
-                            key
-                            for key in ("smoother", "smooth")
-                            if _has_smoother(override.get(key))
-                        )
-                    if blocked:
-                        override = {
-                            key: value
-                            for key, value in override.items()
-                            if key not in blocked
-                        }
-                        changed = True
-                        weight_only_dropped.extend(
-                            f"dynamic[{pattern}].{key}" for key in sorted(blocked)
-                        )
-                cleaned[pattern] = override
-            if changed:
-                payload = dict(payload)
-                payload["dynamic"] = cleaned
-        _warn_dropped_smoothers(target_cls, weight_only_dropped)
-        return payload
-
-    if method not in _CALIBRATED_METHODS:
-        return payload
 
     dropped = []
+    for key, _ in _unapplied_smoothers(method, weight_only, _smoother_payload_values(payload)):
+        if key == "fallback.smooth":
+            payload = {
+                **payload,
+                "fallback": {name: value for name, value in payload["fallback"].items() if name != "smooth"},
+            }
+        else:
+            payload = {name: value for name, value in payload.items() if name != key}
+        dropped.append(key)
 
-    if _has_smoother(payload.get("smoother")):
-        payload = {key: value for key, value in payload.items() if key != "smoother"}
-        dropped.append("smoother")
-    if _has_smoother(payload.get("smooth")):
-        payload = {key: value for key, value in payload.items() if key != "smooth"}
-        dropped.append("smooth")
-    fallback = payload.get("fallback")
-    if (
-        method not in _FALLBACK_SMOOTHER_METHODS
-        and isinstance(fallback, Mapping)
-        and _has_smoother(fallback.get("smooth"))
-    ):
-        payload = dict(payload)
-        payload["fallback"] = {
-            key: value for key, value in fallback.items() if key not in ("smooth",)
-        }
-        dropped.append("fallback.smooth")
+    if not weight_only and method in _CALIBRATED_METHODS:
+        payload = _drop_preprocessor_smoothers(payload, dropped)
+
+    dynamic = payload.get("dynamic")
+    if isinstance(dynamic, Mapping):
+        cleaned = {}
+        changed = False
+        for pattern, override in dynamic.items():
+            if isinstance(override, Mapping):
+                # A `dynamic` rule loses the whole `fallback`, not only its `smooth`.
+                blocked = {
+                    key.partition(".")[0]
+                    for key, _ in _unapplied_smoothers(
+                        method, weight_only, _smoother_payload_values(override)
+                    )
+                }
+                if blocked:
+                    override = {
+                        key: value for key, value in override.items() if key not in blocked
+                    }
+                    changed = True
+                    dropped.extend(f"dynamic[{pattern}].{key}" for key in sorted(blocked))
+            cleaned[pattern] = override
+        if changed:
+            payload = dict(payload)
+            payload["dynamic"] = cleaned
+
+    _warn_dropped_smoothers(target_cls, dropped)
+    return payload
+
+
+def _drop_preprocessor_smoothers(payload: Dict[str, Any], dropped: list) -> Dict[str, Any]:
+    """Remove smoother entries from ``preprocessors`` and ``meta.preprocessors``."""
 
     preprocessors = payload.get("preprocessors")
     if isinstance(preprocessors, list):
@@ -7184,33 +7064,6 @@ def _drop_unapplied_smoothers(payload: Dict[str, Any], target_cls: type) -> Dict
                 payload[META_FIELD] = updated_meta
                 dropped.append("meta.preprocessors[smoother]")
 
-    dynamic = payload.get("dynamic")
-    if isinstance(dynamic, Mapping):
-        cleaned = {}
-        changed = False
-        for pattern, override in dynamic.items():
-            if isinstance(override, Mapping):
-                blocked = {
-                    key
-                    for key in ("smoother", "smooth")
-                    if _has_smoother(override.get(key))
-                }
-                if method not in _FALLBACK_SMOOTHER_METHODS and isinstance(
-                    override.get("fallback"), Mapping
-                ) and _has_smoother(override["fallback"].get("smooth")):
-                    blocked.add("fallback")
-                if blocked:
-                    override = {
-                        key: value for key, value in override.items() if key not in blocked
-                    }
-                    changed = True
-                    dropped.extend(f"dynamic[{pattern}].{key}" for key in sorted(blocked))
-            cleaned[pattern] = override
-        if changed:
-            payload = dict(payload)
-            payload["dynamic"] = cleaned
-
-    _warn_dropped_smoothers(target_cls, dropped)
     return payload
 
 
@@ -7296,6 +7149,14 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
     # class's `_FACTORY_KWARGS_NORMALIZER` runs.
     _FACTORY_FORMATS: ClassVar[Tuple[FORMAT, ...]] = ()
     _FACTORY_KWARGS_NORMALIZER: ClassVar[Optional[Callable[[Dict[str, Any]], Dict[str, Any]]]] = None
+
+    # `to_dict()` appends these attributes, in order, to `meta`
+    # (`_META_FIELDS`, after `_update_meta_payload`) and to the top level
+    # (`_OUTPUT_FIELDS`, before `_update_output_payload`; `None` values are
+    # dropped). `_STRIP_META_KEYS` are removed from the saved `meta`.
+    _META_FIELDS: ClassVar[Tuple[str, ...]] = ()
+    _OUTPUT_FIELDS: ClassVar[Tuple[str, ...]] = ()
+    _STRIP_META_KEYS: ClassVar[Tuple[str, ...]] = ()
 
     bits: Union[int, str, GGUFBits] = field(default=4, metadata={"choices": [2, 3, 4, 5, 6, 7, 8]})
 
@@ -8403,6 +8264,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         )
         meta_payload["moe_vram_strategy_devices"] = self.moe_vram_strategy_devices
         self._update_meta_payload(meta_payload)
+        _write_declared_fields(self, meta_payload, self._META_FIELDS)
 
         out = {
             "bits": serialize_quant_bits(self.bits),
@@ -8426,6 +8288,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             "rotation": resolve_model_rotation(self),
             META_FIELD: meta_payload,
         }
+        _write_declared_fields(self, out, self._OUTPUT_FIELDS)
         self._update_output_payload(out)
 
         dynamic = out["dynamic"]
@@ -8450,6 +8313,12 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
 
         out = {k: v for k, v in out.items() if v is not None and (v not in [None, {}])}
         dict_scale_dtype_to_str(out)
+        meta_payload = out.get(META_FIELD)
+        if self._STRIP_META_KEYS and isinstance(meta_payload, dict):
+            for key in self._STRIP_META_KEYS:
+                meta_payload.pop(key, None)
+            if not meta_payload:
+                out.pop(META_FIELD, None)
         return out
 
     def calculate_bits_per_weight(self):
@@ -8864,11 +8733,8 @@ class GPTQConfig(PreProcessorConfig):
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
         out["sym"] = self.sym
-        out[FORMAT_FIELD_CODE] = self.format
-        if self.gsq is not None:
-            out["gsq"] = asdict(self.gsq)
-        if self.gsq_training is not None:
-            out["gsq_training"] = self.gsq_training.to_dict()
+        out["gsq"] = asdict(self.gsq) if self.gsq is not None else None
+        out["gsq_training"] = self.gsq_training.to_dict() if self.gsq_training is not None else None
 
 
 def _admmq_default_mse(bits: Union[int, str, GGUFBits]) -> MSEConfig:
@@ -8947,6 +8813,7 @@ class ADMMQConfig(GPTQConfig):
     pairswap_condition_threshold: float = field(default=5e4)
 
     _METHOD = METHOD.ADMMQ
+    _META_FIELDS = _ADMMQ_SOLVER_FIELDS
 
     def export_quant_method(self) -> METHOD:
         # Every exported tensor uses the GPTQ packing contract, including
@@ -9029,26 +8896,6 @@ class ADMMQConfig(GPTQConfig):
             "grid_budget": self.mse.grid_budget,
             "clip_grid_budget": self.mse.clip_grid_budget,
         }
-        for name in (
-            "max_iter",
-            "rho",
-            "rho_update",
-            "update_iter",
-            "switch_iter",
-            "early_stop_tol",
-            "adaptive_penalty",
-            "stagnation_window",
-            "stagnation_tol",
-            "refresh_on_stagnation",
-            "refresh_accept_rel",
-            "pairswap_mode",
-            "pairswap_rounds",
-            "pairswap_pairs",
-            "pairswap_batch",
-            "pairswap_seed",
-            "pairswap_condition_threshold",
-        ):
-            meta_payload[name] = getattr(self, name)
 
 
 @dataclass
@@ -9181,14 +9028,11 @@ class AWQConfig(PreProcessorConfig):
         # symmetry so GPT-QModel round-trips a symmetric checkpoint.
         out["sym"] = self.sym
         out["version"] = self.format
-        out[FORMAT_FIELD_CODE] = self.format
         excluded = self.excluded_module_patterns()
         if excluded:
             out["modules_to_not_convert"] = excluded
-        if self.gsq is not None:
-            out["gsq"] = asdict(self.gsq)
-        if self.gsq_training is not None:
-            out["gsq_training"] = self.gsq_training.to_dict()
+        out["gsq"] = asdict(self.gsq) if self.gsq is not None else None
+        out["gsq_training"] = self.gsq_training.to_dict() if self.gsq_training is not None else None
 
     def excluded_module_patterns(self) -> List[str]:
         """Return every module HF/vLLM must leave unquantized.
@@ -9384,6 +9228,7 @@ class ParoConfig(PreProcessorConfig):
     _METHOD = METHOD.PARO
     _EXPORT_FORMATS = PARO_EXPORT_FORMATS
     _FACTORY_FORMATS = PARO_EXPORT_FORMATS
+    _META_FIELDS = _PARO_OPT_FIELDS
 
     @staticmethod
     def default_opt_gradient_checkpointing_for_scope(opt_scope: str) -> bool:
@@ -9571,47 +9416,11 @@ class ParoConfig(PreProcessorConfig):
             "krot": self.krot,
         }
 
-    def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
-        # PreProcessorConfig records the smoothing preprocessors here.
-        super()._update_meta_payload(meta_payload)
-        meta_payload["opt_rotation_epochs"] = self.opt_rotation_epochs
-        meta_payload["opt_finetune_epochs"] = self.opt_finetune_epochs
-        meta_payload["opt_train_samples"] = self.opt_train_samples
-        meta_payload["opt_validation_samples"] = self.opt_validation_samples
-        meta_payload["opt_batch_size"] = self.opt_batch_size
-        meta_payload["opt_rotation_lr"] = self.opt_rotation_lr
-        meta_payload["opt_weight_lr"] = self.opt_weight_lr
-        meta_payload["opt_quantizer_lr"] = self.opt_quantizer_lr
-        meta_payload["opt_pair_ratio"] = self.opt_pair_ratio
-        meta_payload["opt_seed"] = self.opt_seed
-        meta_payload["opt_optimizer"] = self.opt_optimizer
-        meta_payload["opt_weight_decay"] = self.opt_weight_decay
-        meta_payload["opt_betas"] = list(self.opt_betas)
-        meta_payload["opt_eps"] = self.opt_eps
-        meta_payload["opt_amsgrad"] = self.opt_amsgrad
-        meta_payload["opt_sgd_momentum"] = self.opt_sgd_momentum
-        meta_payload["opt_sgd_dampening"] = self.opt_sgd_dampening
-        meta_payload["opt_sgd_nesterov"] = self.opt_sgd_nesterov
-        meta_payload["opt_fused_rotation"] = self.opt_fused_rotation
-        meta_payload["opt_gradient_checkpointing"] = self.opt_gradient_checkpointing
-        meta_payload["opt_stage_cudagraph"] = self.opt_stage_cudagraph
-        meta_payload["opt_amp"] = self.opt_amp
-        meta_payload["opt_best_state_dtype"] = self.opt_best_state_dtype
-        meta_payload["opt_train_on_noisy_inputs"] = self.opt_train_on_noisy_inputs
-        meta_payload["opt_scope"] = self.opt_scope
-        meta_payload["opt_stage_impl"] = self.opt_stage_impl
-        meta_payload["opt_pair_impl"] = self.opt_pair_impl
-        meta_payload["opt_quantizer_impl"] = self.opt_quantizer_impl
-        meta_payload["opt_channel_scale_clamp_min"] = self.opt_channel_scale_clamp_min
-        meta_payload["opt_channel_scale_clamp_max"] = self.opt_channel_scale_clamp_max
-
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
         out["zero_point"] = not self.sym
         out["sym"] = self.sym
         out["krot"] = self.krot
-        out[FORMAT_FIELD_CODE] = self.format
-        if self.gsq is not None:
-            out["gsq"] = asdict(self.gsq)
+        out["gsq"] = asdict(self.gsq) if self.gsq is not None else None
 
 
 @dataclass
@@ -9754,6 +9563,11 @@ class VPTQConfig(GPTQConfig):
     _METHOD = METHOD.VPTQ
     _EXPORT_FORMATS = VPTQ_EXPORT_FORMATS
     _FACTORY_FORMATS = VPTQ_EXPORT_FORMATS
+    _OUTPUT_FIELDS = (
+        "sym", "vector_lens", "num_centroids", "num_res_centroids", "npercent", "group_num", "kmeans_mode",
+        "kmeans_iters", "kmeans_tol", "kmeans_seed", "enable_norm", "norm_dim", "enable_perm", "block_size",
+        "percdamp",
+    )
 
     def _derive_bits(self) -> int:
         import math
@@ -9826,22 +9640,8 @@ class VPTQConfig(GPTQConfig):
         }
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
-        out["sym"] = self.sym
-        out["vector_lens"] = list(self.vector_lens)
-        out["num_centroids"] = list(self.num_centroids)
-        out["num_res_centroids"] = list(self.num_res_centroids)
-        out["npercent"] = self.npercent
-        out["group_size"] = self.group_size
-        out["group_num"] = self.group_num
-        out["kmeans_mode"] = self.kmeans_mode
-        out["kmeans_iters"] = self.kmeans_iters
-        out["kmeans_tol"] = self.kmeans_tol
-        out["kmeans_seed"] = self.kmeans_seed
-        out["enable_norm"] = self.enable_norm
-        out["norm_dim"] = self.norm_dim
-        out["enable_perm"] = self.enable_perm
-        out["block_size"] = self.block_size
-        out["percdamp"] = self.percdamp
+        # `_OUTPUT_FIELDS` holds every VPTQ key; VPTQ writes none of GPTQ's GSQ keys.
+        return None
 
     def __post_init__(self):
         self.vector_lens = _normalize_vptq_vector_lens(self.vector_lens)
@@ -9982,6 +9782,10 @@ class MacaqConfig(PreProcessorConfig):
     _DEFAULT_DESC_ACT = False
     # `__post_init__` derives the exact format from `rotation`/`pre_mode`.
     _FACTORY_FORMATS = MACAQ_EXPORT_FORMATS
+    _OUTPUT_FIELDS = (
+        "sym", "block_size", "had_block", "do_flip", "n_flip_iters", "fast_flip", "compile_flip", "ridge",
+        "pre_mode", "pre_alpha", "exp_screen", "exp_offsets", "activation_precision",
+    )
 
     @property
     def model_rotation(self) -> Optional[str]:
@@ -10031,19 +9835,6 @@ class MacaqConfig(PreProcessorConfig):
         return FORMAT.MXFP4
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
-        out["sym"] = self.sym
-        out["block_size"] = self.block_size
-        out["had_block"] = self.had_block
-        out["do_flip"] = self.do_flip
-        out["n_flip_iters"] = self.n_flip_iters
-        out["fast_flip"] = self.fast_flip
-        out["compile_flip"] = self.compile_flip
-        out["ridge"] = self.ridge
-        out["pre_mode"] = self.pre_mode
-        out["pre_alpha"] = self.pre_alpha
-        out["exp_screen"] = self.exp_screen
-        out["exp_offsets"] = list(self.exp_offsets)
-        out["activation_precision"] = self.activation_precision
         # MACaQ's `rotation` is its own per-layer transform, not the
         # model-wide one. Keep the shared `rotation` key null so earlier
         # releases (which treat it as model-wide) keep loading new
@@ -10178,6 +9969,7 @@ class FP8Config(PreProcessorConfig):
     _WEIGHT_ONLY_LIFECYCLE = True
     _LOAD_ONLY = True
     _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_fp8_kwargs)
+    _OUTPUT_FIELDS = ("weight_scale_method", "weight_block_size", "weight_scale_semantics")
 
     def _resolve_checkpoint_format(self) -> FORMAT:
         self.format = _normalize_fp8_fmt(self.format)
@@ -10282,12 +10074,6 @@ class FP8Config(PreProcessorConfig):
             "weight_block_size": self.weight_block_size,
             "weight_scale_semantics": self.weight_scale_semantics,
         }
-
-    def _update_output_payload(self, out: Dict[str, Any]) -> None:
-        out[FORMAT_FIELD_CODE] = self.format
-        out["weight_scale_method"] = self.weight_scale_method
-        out["weight_block_size"] = self.weight_block_size
-        out["weight_scale_semantics"] = self.weight_scale_semantics
 
 
 @dataclass
@@ -10512,6 +10298,7 @@ class BitsAndBytesConfig(PreProcessorConfig):
     _DEFAULT_DESC_ACT = False
     _WEIGHT_ONLY_LIFECYCLE = True
     _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_bitsandbytes_kwargs)
+    _OUTPUT_FIELDS = ("block_size", "compress_statistics")
 
     def _resolve_checkpoint_format(self) -> FORMAT:
         bits = _normalize_quant_bits(
@@ -10625,11 +10412,6 @@ class BitsAndBytesConfig(PreProcessorConfig):
             "compress_statistics": self.compress_statistics,
         }
 
-    def _update_output_payload(self, out: Dict[str, Any]) -> None:
-        out[FORMAT_FIELD_CODE] = self.format
-        out["block_size"] = self.block_size
-        out["compress_statistics"] = self.compress_statistics
-
     @property
     def bnb_quant_type(self) -> str:
         return self.format
@@ -10694,6 +10476,10 @@ class EXL3Config(PreProcessorConfig):
     _EXPORT_FORMATS = EXL3_EXPORT_FORMATS
     _DEFAULT_DESC_ACT = False
     _FACTORY_FORMATS = EXL3_EXPORT_FORMATS
+    # `bits` replaces the shared serialized width in place: integer rates keep the
+    # JSON integer type used by existing readers, half rates the exact mul1 tile width.
+    _OUTPUT_FIELDS = ("bits", "head_bits", "out_scales", "codebook", "tensor_storage", "calibration", "module_include")
+    _STRIP_META_KEYS = _EXECUTION_ONLY_META_KEYS
 
     @classmethod
     def _drop_unused_dynamic_keys(cls, layer_dict: Any) -> None:
@@ -10916,26 +10702,8 @@ class EXL3Config(PreProcessorConfig):
         self.kernel = _normalize_kernel_config(self.kernel)
         self._normalize_runtime_config()
 
-    def _update_output_payload(self, out: Dict[str, Any]) -> None:
-        # Integer rates keep the JSON integer type used by existing readers.
-        # Half rates retain the exact width of the packed mul1 tiles.
-        out["bits"] = self.bits
-        out["head_bits"] = self.head_bits
-        out["out_scales"] = self.out_scales
-        out["codebook"] = self.codebook
-        out["tensor_storage"] = self.tensor_storage
-        out["calibration"] = self.calibration
-        out["module_include"] = self.module_include
-
     def to_dict(self):
-        """Serialize portable EXL3 checkpoint metadata.
-
-        Quantization-time offload paths, placement policy, and worker-lifecycle
-        controls describe the machine that produced the checkpoint; they are
-        neither needed nor safe to replay when the checkpoint is loaded
-        elsewhere.  Keep method and calibration provenance in ``meta`` while
-        removing those execution-only values from the saved artifact.
-        """
+        """Serialize portable EXL3 checkpoint metadata (see `_EXECUTION_ONLY_META_KEYS`)."""
 
         # ModuleLooper injects the GPTQ-style implicit `lm_head` rule after
         # construction. Strip the EXL3-unused keys here as well so the saved
@@ -10943,28 +10711,7 @@ class EXL3Config(PreProcessorConfig):
         if self.dynamic is not None:
             for rule in self.dynamic.values():
                 self._drop_unused_dynamic_keys(rule)
-
-        out = super().to_dict()
-        meta_payload = out.get(META_FIELD)
-        if isinstance(meta_payload, dict):
-            for key in (
-                "offload_to_disk",
-                "offload_to_disk_path",
-                "pack_impl",
-                "gc_mode",
-                "wait_for_submodule_finalizers",
-                "auto_forward_data_parallel",
-                "dense_vram_strategy",
-                "dense_vram_strategy_devices",
-                "moe_vram_strategy",
-                "moe_vram_strategy_devices",
-                "weight_only",
-            ):
-                meta_payload.pop(key, None)
-            if not meta_payload:
-                out.pop(META_FIELD, None)
-
-        return out
+        return super().to_dict()
 
     def module_is_included(self, module_name: str) -> bool:
         """Return whether a module passes the positive EXL3 allowlist."""
@@ -11052,9 +10799,7 @@ class RTNConfig(PreProcessorConfig):
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
         out["sym"] = self.sym
-        out[FORMAT_FIELD_CODE] = self.format
-        if self.gsq is not None:
-            out["gsq"] = asdict(self.gsq)
+        out["gsq"] = asdict(self.gsq) if self.gsq is not None else None
 
     def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
         super()._update_meta_payload(meta_payload)
@@ -11078,6 +10823,7 @@ class GGUFConfig(PreProcessorConfig):
     _DEFAULT_DESC_ACT = False
     _WEIGHT_ONLY_LIFECYCLE = True
     _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_gguf_kwargs)
+    _STRIP_META_KEYS = ("fallback", *_EXECUTION_ONLY_META_KEYS)
 
     @property
     def runtime_bits(self) -> GGUFBits:
@@ -11152,38 +10898,11 @@ class GGUFConfig(PreProcessorConfig):
         self._gguf_bits = _gguf_bits_from_components(self.bits, self.format)
         _warn_gguf_quality_alias(self._gguf_bits)
 
-    def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
-        super()._update_meta_payload(meta_payload)
-
-    def _update_output_payload(self, out: Dict[str, Any]) -> None:
-        out[FORMAT_FIELD_CODE] = self.format
-
     def to_dict(self):
         out = super().to_dict()
         out.pop(GROUP_SIZE_FIELD_CODE, None)
         out.pop("desc_act", None)
         out.pop(PACK_DTYPE_FIELD, None)
-
-        meta_payload = out.get(META_FIELD)
-        if isinstance(meta_payload, dict):
-            for key in (
-                "fallback",
-                "offload_to_disk",
-                "offload_to_disk_path",
-                "pack_impl",
-                "gc_mode",
-                "wait_for_submodule_finalizers",
-                "auto_forward_data_parallel",
-                "dense_vram_strategy",
-                "dense_vram_strategy_devices",
-                "moe_vram_strategy",
-                "moe_vram_strategy_devices",
-                "weight_only",
-            ):
-                meta_payload.pop(key, None)
-            if not meta_payload:
-                out.pop(META_FIELD, None)
-
         return out
 
     def calculate_bits_per_weight(self):

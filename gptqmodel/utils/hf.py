@@ -13,7 +13,6 @@ import warnings
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from functools import lru_cache
 from types import MappingProxyType
 from typing import Any, Mapping, Optional
 
@@ -32,6 +31,8 @@ from transformers.utils import cached_file
 from ..utils.logger import setup_logger
 from ..utils.security import RemoteCodeSecurityError, require_remote_code_permission, safety_checks_bypassed
 from ..weight_loader import init_empty_weights
+from .artifact_security import validate_chat_template, validate_template_files
+from .checkpoint_paths import assert_source_read_allowed, validate_relative_checkpoint_path
 
 
 __all__ = [
@@ -755,32 +756,52 @@ def _iter_local_repo_files(root_dir: str) -> list[str]:
     return repo_files
 
 
-@lru_cache(maxsize=None)
-def _resolve_hf_gguf_artifact(model_id_or_path: str) -> Optional[tuple[str, str]]:
+def _resolve_hf_gguf_artifact(model_id_or_path: str, selection: dict) -> Optional[tuple[str, str]]:
     if os.path.isfile(model_id_or_path) and model_id_or_path.lower().endswith(".gguf"):
-        model_root = os.path.dirname(os.path.abspath(model_id_or_path)) or "."
+        model_root = os.path.dirname(os.path.abspath(model_id_or_path))
         return model_root, os.path.basename(model_id_or_path)
 
+    if os.path.isabs(model_id_or_path) and not os.path.isdir(model_id_or_path):
+        return None
+    subfolder = selection.get("subfolder", "")
     if os.path.isdir(model_id_or_path):
-        inferred_gguf_file = _infer_single_gguf_file(_iter_local_repo_files(model_id_or_path))
-        if inferred_gguf_file is not None:
-            return os.path.normpath(model_id_or_path), inferred_gguf_file
-        return None
+        root = resolve_checkpoint_subfolder(model_id_or_path, subfolder)
+        if os.path.isfile(os.path.join(root, "model.safetensors")):
+            return None
+        files = _iter_local_repo_files(root)
+    else:
+        from huggingface_hub import constants as hub_constants
 
-    try:
-        from .hub import list_repo_files
-    except Exception:
-        return None
+        from . import hub
 
-    try:
-        repo_files = list_repo_files(repo_id=model_id_or_path)
-    except Exception:
-        return None
+        revision = selection.get("_commit_hash") or selection.get("revision")
+        token = selection.get("token", selection.get("use_auth_token"))
+        try:
+            if hub_constants.HF_HUB_OFFLINE or selection.get("local_files_only"):
+                from huggingface_hub.errors import IncompleteSnapshotError
 
-    inferred_gguf_file = _infer_single_gguf_file(repo_files)
-    if inferred_gguf_file is None:
+                try:
+                    snapshot = hub.snapshot_download(
+                        model_id_or_path, revision=revision, token=token, cache_dir=selection.get("cache_dir"),
+                        local_files_only=True,
+                    )
+                except IncompleteSnapshotError as exc:
+                    snapshot = exc.snapshot_path
+                files = _iter_local_repo_files(resolve_checkpoint_subfolder(snapshot, subfolder))
+            else:
+                files = hub.list_repo_files(repo_id=model_id_or_path, revision=revision, token=token)
+                if subfolder:
+                    prefix = subfolder + "/"
+                    files = [name[len(prefix):] for name in files if name.startswith(prefix)]
+        except (OSError, ValueError):
+            # Repo discovery is optional. The actual config/file resolution
+            # reports missing, inaccessible and offline checkpoints.
+            return None
+
+    filename = _infer_single_gguf_file(files)
+    if filename is None:
         return None
-    return model_id_or_path, inferred_gguf_file
+    return os.path.normpath(model_id_or_path), filename
 
 
 def normalize_model_id_or_path_for_hf_gguf(
@@ -798,7 +819,7 @@ def normalize_model_id_or_path_for_hf_gguf(
     if model_id_or_path is None:
         return None
 
-    resolved = _resolve_hf_gguf_artifact(str(model_id_or_path))
+    resolved = _resolve_hf_gguf_artifact(str(model_id_or_path), get_config_selection_kwargs(kwargs))
     if resolved is None:
         return model_id_or_path
 
@@ -820,12 +841,13 @@ def _detect_native_transformers_causallm_support(model_id_or_path: str, **config
         config_load_kwargs,
         api_name="_detect_native_transformers_causallm_support",
     )
+    selected = {**get_config_selection_kwargs(config_selection_kwargs), **get_hf_gguf_load_kwargs(config_load_kwargs)}
+    _validate_selected_gguf(normalized_model_id_or_path, selected)
     try:
         config = AutoConfig.from_pretrained(
             normalized_model_id_or_path,
             trust_remote_code=False,
-            **get_config_selection_kwargs(config_selection_kwargs),
-            **get_hf_gguf_load_kwargs(config_load_kwargs),
+            **selected,
         )
     except Exception as exc:
         log.debug("HF: native transformers support check failed for `%s`: %s", normalized_model_id_or_path, exc)
@@ -846,6 +868,31 @@ def _detect_native_transformers_causallm_support(model_id_or_path: str, **config
     return True, model_type, getattr(model_cls, "__name__", str(model_cls))
 
 
+def _validate_selected_gguf(model_id_or_path, kwargs):
+    filename = kwargs.get("gguf_file")
+    if filename is None:
+        return
+    from .internal_gguf import validate_gguf_file
+
+    validate_relative_checkpoint_path(filename, kind="GGUF filename")
+    selection = get_config_selection_kwargs(kwargs)
+    if os.path.isdir(model_id_or_path):
+        root = resolve_checkpoint_subfolder(model_id_or_path, selection.get("subfolder"))
+        path = os.path.join(root, filename)
+        assert_source_read_allowed(root, path, kind="GGUF checkpoint")
+    else:
+        if "use_auth_token" in selection:
+            selection.setdefault("token", selection.pop("use_auth_token"))
+        path = cached_file(model_id_or_path, filename, **selection)
+        # All later reads from this Hub source must see the inspected revision.
+        from transformers.utils.hub import extract_commit_hash
+
+        commit = extract_commit_hash(path, None)
+        if commit:
+            kwargs["revision"] = commit
+    validate_gguf_file(path)
+
+
 def load_model_config(model_id_or_path, *, trust_remote_code: bool = False, **kwargs):
     """Read config data first, then select package-owned or native config code.
 
@@ -854,6 +901,7 @@ def load_model_config(model_id_or_path, *, trust_remote_code: bool = False, **kw
     """
     from ..models.local import local_model_loader_for_config
 
+    _validate_selected_gguf(model_id_or_path, kwargs)
     payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **kwargs)
     loader = local_model_loader_for_config(payload)
     if loader is not None:
@@ -879,6 +927,7 @@ def resolve_trust_remote_code(model_id_or_path: Optional[str], *, trust_remote_c
     from ..models.local import local_model_loader_for_config
 
     if model_id_or_path:
+        _validate_selected_gguf(model_id_or_path, config_load_kwargs)
         payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **config_load_kwargs)
         if local_model_loader_for_config(payload) is not None:
             return False
@@ -955,14 +1004,12 @@ def is_transformers_native_config_type(model_type: Optional[str]) -> bool:
 
 
 def load_tokenizer(tokenizer_or_path, *, model_config: Any = None, **kwargs):
-    from tokenicer import Tokenicer
-
     warnings.warn(
         "gptqmodel.utils.hf.load_tokenizer() is deprecated; use Tokenicer.load(..., model_config=...) instead.",
         DeprecationWarning,
         stacklevel=2,
     )
-    return Tokenicer.load(tokenizer_or_path, model_config=model_config, **kwargs)
+    return load_hf_tokenizer(tokenizer_or_path, model_config=model_config, return_tokenicer=True, **kwargs)
 
 
 _REMOTE_ONLY_TOKENIZER_WARNED: set[tuple[str, str]] = set()
@@ -1354,6 +1401,7 @@ def load_explicit_tokenizer(
             "Unsupported `tokenizer` type: Expected `PreTrainedTokenizerBase`, "
             f"actual = `{type(tokenizer)}`."
         )
+    validate_chat_template(getattr(tokenizer, "chat_template", None), "explicit tokenizer")
     if model_config is not None and not tokenizer_is_usable(tokenizer, model_config):
         raise ValueError(_missing_tokenizer_message(tokenizer, model_config, tokenizer=tokenizer))
 
@@ -1371,6 +1419,7 @@ def load_explicit_tokenizer(
             pad_tokens=pad_tokens,
             **kwargs,
         )
+        validate_chat_template(getattr(tokenicer.tokenizer, "chat_template", None), "normalized tokenizer")
     except Exception:
         _restore_config_special_tokens(snapshot)
         raise
@@ -1414,6 +1463,9 @@ def load_hf_tokenizer(
             tokenicer_option_names.add(key)
     if checkpoint_path:
         tokenizer_or_path = os.fspath(tokenizer_or_path)
+        _validate_selected_gguf(tokenizer_or_path, kwargs)
+        if os.path.isdir(tokenizer_or_path):
+            validate_template_files(resolve_checkpoint_subfolder(tokenizer_or_path, kwargs.get("subfolder")))
         # Class selection belongs to the package for every definition, including
         # when two checkpoints declare the same tokenizer class name. Tokenicer
         # receives the owned instance and remains the normalization owner.
@@ -1466,6 +1518,11 @@ def load_hf_tokenizer(
             require_remote_code_permission(requested_remote_code)
         if remote_tokenizer and not trust_remote_code and "trust_remote_code" in str(exc):
             raise RemoteCodeSecurityError(_remote_only_tokenizer_message(model_type)) from exc
+        raise
+    try:
+        validate_chat_template(getattr(tokenicer.tokenizer, "chat_template", None), "loaded tokenizer")
+    except ValueError:
+        _restore_config_special_tokens(config_snapshot)
         raise
     if model_config is not None and not tokenizer_is_usable(tokenicer.tokenizer, model_config):
         # Tokenicer aligns the config pad token while loading. An unusable

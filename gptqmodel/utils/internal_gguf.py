@@ -4,9 +4,13 @@
 
 from __future__ import annotations
 
+import math
 import os
+import stat
+import struct
 from collections import OrderedDict
 from enum import IntEnum
+from functools import lru_cache
 from typing import Any, Literal, NamedTuple, TypeVar, Union
 
 import numpy as np
@@ -20,6 +24,7 @@ from ..nn_modules.qlinear.gguf import (
     _dequantize_sign_only_torch,
     _quantize_gguf_tensor_numpy,
 )
+from .artifact_security import MAX_TEMPLATE_BYTES, UnsafeModelArtifactError, validate_chat_template
 from .kernel import KernelConfig, resolve_kernel_config
 
 
@@ -501,8 +506,12 @@ class GGUFReader:
 
     _DT = TypeVar("_DT", bound=npt.DTypeLike)
 
-    def __init__(self, path: os.PathLike[str] | str, mode: Literal["r", "r+", "c"] = "r"):
+    def __init__(self, path: os.PathLike[str] | str, mode: Literal["r", "r+", "c"] = "r", *, _inspect_only=False):
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise UnsafeModelArtifactError("Unsafe GGUF: expected a regular file")
         self.data = np.memmap(path, mode=mode)
+        self._inspect_only = _inspect_only
+        self._array_items = 0
         self.fields: OrderedDict[str, ReaderField] = OrderedDict()
         self.tensors: list[ReaderTensor] = []
 
@@ -526,6 +535,8 @@ class GGUFReader:
         offset += self._push_field(ReaderField(offset, "GGUF.kv_count", [counts[1:]], [0], [GGUFValueType.UINT64]))
         tensor_count, kv_count = (int(counts[0]), int(counts[1]))
 
+        if tensor_count > 100_000 or kv_count > 100_000:
+            raise UnsafeModelArtifactError("Unsafe GGUF: excessive tensor or metadata count")
         offset = self._read_metadata_fields(offset, kv_count)
         offset, tensor_fields = self._read_tensor_fields(offset, tensor_count)
 
@@ -536,15 +547,29 @@ class GGUFReader:
             self.alignment = int(alignment_field.parts[-1][0])
             if self.alignment == 0 or (self.alignment & (self.alignment - 1)) != 0:
                 raise ValueError("Invalid alignment: expected a non-zero power of two")
+            if self.alignment > 1024 * 1024:
+                raise UnsafeModelArtifactError("Unsafe GGUF: alignment exceeds the inspection limit")
 
-        # End of the tensor-info header, before alignment padding; the
-        # checkpoint safety check requires the padding bytes to be zero.
-        self.header_end = offset
-        padding = offset % self.alignment
-        if padding:
-            offset += self.alignment - padding
-        self.data_offset = offset
-        self._read_tensors(offset, tensor_fields)
+        data_start = offset + (-offset % self.alignment)
+        if tensor_fields or offset != len(self.data):
+            self._check_padding(offset, data_start)
+        else:
+            data_start = offset  # An unpadded, metadata-only file.
+        self.data_offset = data_start
+        self._read_tensors(data_start, tensor_fields)
+
+        end = data_start
+        for tensor in sorted(self.tensors, key=lambda t: (t.data_offset, t.n_bytes)):
+            self._check_padding(end, tensor.data_offset)
+            end = tensor.data_offset + tensor.n_bytes
+        if end != len(self.data):
+            self._check_padding(end, len(self.data))
+
+    def _check_padding(self, end: int, next_offset: int) -> None:
+        if next_offset != end + (-end % self.alignment) or next_offset > len(self.data):
+            raise UnsafeModelArtifactError("Unsafe GGUF: unexpected gap, overlap or trailing data")
+        if self.data[end:next_offset].any():
+            raise UnsafeModelArtifactError("Unsafe GGUF: nonzero alignment padding")
 
     def get_field(self, key: str) -> Union[ReaderField, None]:
         return self.fields.get(key)
@@ -562,6 +587,8 @@ class GGUFReader:
         count = int(count)
         itemsize = int(np.empty([], dtype=dtype).itemsize)
         end_offset = offset + itemsize * count
+        if end_offset > len(self.data):
+            raise UnsafeModelArtifactError("Unsafe GGUF: declared data extends beyond end of file")
         array = self.data[offset:end_offset].view(dtype=dtype)[:count]
         return array.view(array.dtype.newbyteorder(self.byte_order if override_order is None else override_order))
 
@@ -593,12 +620,31 @@ class GGUFReader:
         if value_type == GGUFValueType.ARRAY:
             inner_type = self._get(offset, np.uint32)
             inner_count = self._get(offset + int(inner_type.nbytes), np.uint64)
+            count = int(inner_count[0])
+            self._array_items += count
+            if self._array_items > 4_000_000 or inner_type[0] == GGUFValueType.ARRAY:
+                raise UnsafeModelArtifactError("Unsafe GGUF: excessive or nested metadata array")
             parts: list[npt.NDArray[Any]] = [inner_type, inner_count]
             data_indices: list[int] = []
             types = [value_type]
             cursor = offset + int(inner_type.nbytes + inner_count.nbytes)
 
-            for index in range(int(inner_count[0])):
+            if self._inspect_only:
+                element = GGUFValueType(int(inner_type[0]))
+                if element == GGUFValueType.STRING:
+                    length_format = ">Q" if self.endianess == GGUFEndian.BIG else "<Q"
+                    for _ in range(count):
+                        if cursor + 8 > len(self.data):
+                            raise UnsafeModelArtifactError("Unsafe GGUF: truncated string array")
+                        length, = struct.unpack_from(length_format, self.data, cursor)
+                        cursor += 8 + length
+                else:
+                    cursor += count * np.dtype(_GGUF_SCALAR_TO_NP[element]).itemsize
+                if cursor > len(self.data):
+                    raise UnsafeModelArtifactError("Unsafe GGUF: truncated metadata array")
+                return cursor - offset, parts, [], [value_type, element]
+
+            for index in range(count):
                 size, child_parts, child_data_indices, child_types = self._parse_value(cursor, int(inner_type[0]))
                 if index == 0:
                     types.extend(child_types)
@@ -618,13 +664,25 @@ class GGUFReader:
             offset += int(key_length.nbytes + key_data.nbytes)
             raw_type = self._get(offset, np.uint32)
             offset += int(raw_type.nbytes)
+            if key_data.nbytes > 65535:
+                raise UnsafeModelArtifactError("Unsafe GGUF: oversized metadata key")
+            key = key_data.tobytes().decode("utf-8")
+            is_template = key == "tokenizer.chat_template" or key.startswith("tokenizer.chat_template.")
+            if is_template and raw_type[0] != GGUFValueType.STRING:
+                raise UnsafeModelArtifactError("Unsafe GGUF: expected a string chat template")
             size, parts, data_indices, types = self._parse_value(offset, int(raw_type[0]))
+            if offset + size > 256 * 1024 * 1024:
+                raise UnsafeModelArtifactError("Unsafe GGUF: metadata exceeds the inspection limit")
+            if is_template:
+                if parts[-1].nbytes > MAX_TEMPLATE_BYTES:
+                    raise UnsafeModelArtifactError("Unsafe GGUF: oversized chat template")
+                validate_chat_template(parts[-1].tobytes().decode("utf-8"), key)
             field_parts = [key_length, key_data, raw_type, *parts]
             shifted_indices = [3 + index for index in data_indices]
             self._push_field(
                 ReaderField(
                     field_offset,
-                    key_data.tobytes().decode("utf-8"),
+                    key,
                     field_parts,
                     shifted_indices,
                     types,
@@ -640,6 +698,8 @@ class GGUFReader:
         offset += int(name_length.nbytes + name_data.nbytes)
         n_dims = self._get(offset, np.uint32)
         offset += int(n_dims.nbytes)
+        if not 1 <= n_dims[0] <= 4 or name_data.nbytes > 65535:
+            raise UnsafeModelArtifactError("Unsafe GGUF: invalid tensor rank or name length")
         dims = self._get(offset, np.uint64, n_dims[0])
         offset += int(dims.nbytes)
         raw_dtype = self._get(offset, np.uint32)
@@ -673,11 +733,11 @@ class GGUFReader:
             seen_names.add(tensor_name)
 
             tensor_type = GGMLQuantizationType(int(raw_dtype[0]))
-            n_elements = int(np.prod(dims))
             logical_shape = tuple(reversed(dims.tolist()))
+            n_elements = math.prod(logical_shape)
             block_size, type_size = GGML_QUANT_SIZES[tensor_type]
             n_bytes = n_elements * type_size // block_size
-            absolute_offset = int(data_start + tensor_offset[0])
+            absolute_offset = data_start + int(tensor_offset[0])
 
             if tensor_type in {
                 GGMLQuantizationType.F16,
@@ -720,6 +780,23 @@ class GGUFReader:
             )
 
         self.tensors = tensors
+
+
+def validate_gguf_file(path):
+    """Memoize successful preflights of the same file across config/weight probes."""
+    identity = os.stat(path)
+    _validate_gguf_file(os.fspath(path), identity.st_dev, identity.st_ino, identity.st_size,
+                        identity.st_mtime_ns, identity.st_ctime_ns)
+
+
+@lru_cache(maxsize=32)
+def _validate_gguf_file(path, *identity):
+    try:
+        GGUFReader(path, _inspect_only=True)
+    except (ValueError, KeyError, IndexError, OverflowError) as exc:
+        if isinstance(exc, UnsafeModelArtifactError):
+            raise UnsafeModelArtifactError(f"{exc} in {path!r}") from None
+        raise UnsafeModelArtifactError(f"Unsafe GGUF in {path!r}: invalid or unsupported metadata or tensor layout") from None
 
 
 __all__ = [

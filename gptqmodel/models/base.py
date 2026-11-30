@@ -47,7 +47,15 @@ from ..nn_modules.qlinear.fp4 import TorchFP4Linear
 from ..nn_modules.qlinear.fp8 import TorchFP8Linear
 from ..nn_modules.qlinear.lookahead import configure_default_lookahead
 from ..nn_modules.qlinear.torch import TorchLinear
-from ..quantization.awq.fold_rules import DROP, RAISE, declared_fold, planned_group
+from ..quantization.awq.fold_rules import (
+    DROP,
+    RAISE,
+    declared_fold,
+    gain_width,
+    planned_group,
+    reads_width,
+    weight_reads,
+)
 from ..quantization.awq.quantize.scale import is_foldable_source
 from ..quantization.awq.utils.module import get_op_name
 from ..quantization.config import (
@@ -90,6 +98,7 @@ from ..quantization.rotation.rotation import (
     rotate_model,
     validate_rotation_dimensions,
 )
+from ..utils.artifact_security import UnsafeModelArtifactError, validate_chat_template
 from ..utils.attn_mask import normalize_seq_mask
 from ..utils.backend import (
     BACKEND,
@@ -1702,6 +1711,12 @@ class BaseQModel(nn.Module):
     # Preserve adapter-supplied position_embeddings during AWQ replay instead of rebuilding them from the root rotary.
     awq_preserve_explicit_position_embeddings = False
 
+    # AWQ folds the role-derived default (`awq_folds.canonical_awq_folds`) cannot name, as layer-relative data:
+    # a projection without a v/o/up/down role, or a norm the block walk does not reach. They are added to the
+    # derived folds and merged by source. Not consumed yet: the AWQ planner is still the tree tracker;
+    # tests/module_tree/test_awq_fold_inventory.py pins the declarations against its effective plan.
+    awq_folds: Tuple[AWQFoldDeclaration, ...] = ()
+
     # Some definitions require an explicit request to execute checkpoint Python.
     require_trust_remote_code = None
 
@@ -1725,6 +1740,13 @@ class BaseQModel(nn.Module):
     #                     through as keyword arguments (Decision Transformer's
     #                     `states`/`actions`/`returns_to_go`/`timesteps`).
     calibration_inputs: str = "token_ids"
+
+    # Dotted attribute path under `self.model` of the vision tower. When set,
+    # `move_input_capture_example` casts the tensors under
+    # `calibration_vision_input_keys` to the tower's dtype and first-parameter
+    # device after the generic move.
+    calibration_vision_module: Optional[str] = None
+    calibration_vision_input_keys: Tuple[str, ...] = ("pixel_values",)
 
     # TODO: use a better name and what if the value is not at the config root?
     # allow dynamic expert n-count layer extraction
@@ -4574,7 +4596,25 @@ class BaseQModel(nn.Module):
                 example, _module_weight_dtype(getattr(self, "model", None))
             )
 
-        return self.finalize_input_capture_example(example)
+        example = self.finalize_input_capture_example(example)
+
+        vision_path = getattr(self, "calibration_vision_module", None)
+        if vision_path is not None:
+            for key in self.calibration_vision_input_keys:
+                value = example.get(key)
+                if not torch.is_tensor(value):
+                    continue
+                tower = functools.reduce(getattr, vision_path.split("."), self.model)
+                first_parameter = next(tower.parameters(), None)
+                vision_dtype = getattr(tower, "dtype", None)
+                if not isinstance(vision_dtype, torch.dtype):
+                    vision_dtype = getattr(first_parameter, "dtype", None)
+                if vision_dtype is not None:
+                    example[key] = value.to(
+                        device=getattr(first_parameter, "device", value.device),
+                        dtype=vision_dtype,
+                    )
+        return example
 
     def finalize_input_capture_example(
         self,
@@ -5169,7 +5209,9 @@ class BaseQModel(nn.Module):
         if not self.require_load_processor:
             return None
         try:
-            return self._load_required_processor(model_local_path)
+            processor = self._load_required_processor(model_local_path)
+        except UnsafeModelArtifactError:
+            raise
         except (OSError, ValueError) as exc:
             if self._checkpoint_declares_processor(model_local_path):
                 raise
@@ -5185,6 +5227,11 @@ class BaseQModel(nn.Module):
                 f"Multimodal image/audio input is unavailable for this checkpoint. ({exc})"
             )
             return None
+
+        validate_chat_template(getattr(processor, "chat_template", None), "loaded processor")
+        tokenizer = getattr(processor, "tokenizer", None)
+        validate_chat_template(getattr(tokenizer, "chat_template", None), "processor tokenizer")
+        return processor
 
     def _load_required_processor(self, model_local_path: str):
         """Load the processor this definition declares as required."""
@@ -7182,22 +7229,18 @@ class BaseQModel(nn.Module):
 
     @staticmethod
     def _awq_module_kwargs_for_feature(module_kwargs, feature_name):
+        """A group's forward kwargs: the layer kwargs updated with the
+        ``_awq_feature_kwargs`` entry captured for ``feature_name``."""
+
         if module_kwargs is None:
             return None
-        if isinstance(module_kwargs, Mapping):
-            per_feature = module_kwargs.get("_awq_feature_kwargs", {})
-            kwargs = {
-                key: value
-                for key, value in module_kwargs.items()
-                if key != "_awq_feature_kwargs"
-            }
-        else:
-            per_feature = {}
-            kwargs = {}
-        if feature_name and isinstance(per_feature, Mapping):
-            specific = per_feature.get(feature_name)
-            if isinstance(specific, Mapping):
-                kwargs.update(specific)
+        if not isinstance(module_kwargs, Mapping):
+            return {}
+        per_feature = module_kwargs.get("_awq_feature_kwargs", {})
+        kwargs = {key: value for key, value in module_kwargs.items() if key != "_awq_feature_kwargs"}
+        specific = per_feature.get(feature_name) if feature_name and isinstance(per_feature, Mapping) else None
+        if isinstance(specific, Mapping):
+            kwargs.update(specific)
         return kwargs
 
     def _awq_nodes_from_declarations(
@@ -7339,16 +7382,6 @@ class BaseQModel(nn.Module):
         last_module = None  # most recent norm obj (from a '!...' block)
         last_module_name = None
         last_module_root = None  # self_attn.* has root == self_attn, mlp.* has root == mlp
-        if isinstance(module_kwargs, dict):
-            per_feature_kwargs = module_kwargs.get("_awq_feature_kwargs", {})
-            base_module_kwargs = {
-                key: value
-                for key, value in module_kwargs.items()
-                if key != "_awq_feature_kwargs"
-            }
-        else:
-            per_feature_kwargs = {}
-            base_module_kwargs = module_kwargs
 
         if self.model.config is not None and self.dynamic_expert_index is not None:
             self.get_num_experts(self.model.config)
@@ -7409,10 +7442,8 @@ class BaseQModel(nn.Module):
                 return False
             if norm_type_of(candidate_module) is None:
                 return False
-            weight = getattr(candidate_module, "weight", None)
-            if not isinstance(weight, nn.Parameter) or weight.ndim != 1:
-                return False
-            return input_width is None or weight.numel() == input_width
+            width = gain_width(candidate_module)
+            return width is not None and (input_width is None or width == input_width)
 
         last_gain_norm = None
         # The last norm-like module, even when it cannot absorb a fold (a
@@ -7482,7 +7513,7 @@ class BaseQModel(nn.Module):
                 return last_gain_norm
             if allow_block_norm and last_norm_candidate is not None:
                 return last_norm_candidate
-            if shared_source is not None and _norm_width(shared_source) == input_width:
+            if shared_source is not None and gain_width(shared_source) == input_width:
                 return shared_source
             if refuse_last_module_fallback:
                 # Nothing in this run produces the consumer's input and the
@@ -7495,17 +7526,9 @@ class BaseQModel(nn.Module):
             # case - `o_proj` reads the attention output, not the input norm, so
             # the last-module fallback would fold a wrong-width scale into
             # `input_layernorm`. Refuse the fold and leave that group unscaled.
-            if last_module is not None and _norm_width(last_module) is not None:
-                return last_module if _norm_width(last_module) == input_width else None
+            if last_module is not None and gain_width(last_module) is not None:
+                return last_module if gain_width(last_module) == input_width else None
             return last_module
-
-        def _norm_width(candidate_module) -> int | None:
-            """Return the gain width of a norm-like module, else ``None``."""
-
-            weight = getattr(candidate_module, "weight", None)
-            if isinstance(weight, nn.Parameter) and weight.ndim == 1:
-                return int(weight.numel())
-            return None
 
         def _norm_scale_consumers(prev_op_module, input_width: int | None, extra_names=(), block=()):
             """Non-quantized modules in this run that read ``prev_op``'s output.
@@ -7524,7 +7547,7 @@ class BaseQModel(nn.Module):
             they are collected from ``block`` as well.
             """
 
-            width = _norm_width(prev_op_module)
+            width = gain_width(prev_op_module)
             if width is None or input_width is None or width != input_width:
                 return []
             consumers = []
@@ -7536,12 +7559,7 @@ class BaseQModel(nn.Module):
                     or candidate_name in no_scale_consumers
                 ):
                     continue
-                if isinstance(candidate_module, nn.Linear):
-                    if candidate_module.in_features == width:
-                        consumers.append(candidate_name)
-                    continue
-                weight = getattr(candidate_module, "weight", None)
-                if isinstance(weight, nn.Parameter) and weight.ndim == 2 and weight.shape[1] == width:
+                if reads_width(candidate_module, width):
                     consumers.append(candidate_name)
             for raw_name in block:
                 if all(flag not in raw_name for flag in NON_QUANTIZE_FLAGS):
@@ -7552,12 +7570,7 @@ class BaseQModel(nn.Module):
                 candidate_module, _ = get_module_by_name_prefix(module, candidate_name)
                 if candidate_module is None or candidate_module is prev_op_module:
                     continue
-                if isinstance(candidate_module, nn.Linear):
-                    if candidate_module.in_features == width:
-                        consumers.append(candidate_name)
-                    continue
-                weight = getattr(candidate_module, "weight", None)
-                if isinstance(weight, nn.Parameter) and weight.ndim == 2 and weight.shape[1] == width:
+                if reads_width(candidate_module, width):
                     consumers.append(candidate_name)
             for extra_name in extra_names:
                 if extra_name not in consumers:
@@ -7624,18 +7637,9 @@ class BaseQModel(nn.Module):
                 spec = plan.find(child_path)
                 if spec is not None and spec.quantize:
                     continue
-                weight = getattr(child, "weight", None)
-                if isinstance(weight, nn.Parameter) and weight.ndim == 2 and weight.shape[1] == width:
+                if weight_reads(child, width):
                     consumers.append(child_path)
             return consumers
-
-        def _module_kwargs_for_feature(feature_name: str | None):
-            kwargs_for_feature = dict(base_module_kwargs)
-            if feature_name and isinstance(per_feature_kwargs, dict):
-                feature_specific_kwargs = per_feature_kwargs.get(feature_name)
-                if isinstance(feature_specific_kwargs, dict):
-                    kwargs_for_feature.update(feature_specific_kwargs)
-            return kwargs_for_feature
 
         full_layer_modules = self.full_layer_modules(
             self.model.config,
@@ -7763,7 +7767,7 @@ class BaseQModel(nn.Module):
                     subset = [m]
                     feature_name = name
                     n, root = generate_node_for_awq_scaling(inp=input_feat[name], prev_op=prev_op,
-                                                            module_kwargs=_module_kwargs_for_feature(feature_name), nodes_size=len(nodes),
+                                                            module_kwargs=self._awq_module_kwargs_for_feature(module_kwargs, feature_name), nodes_size=len(nodes),
                                                             subset=subset, module2inspect=None)
                     n["_input_feature_name"] = feature_name
                     if root is not None and last_module_root != root:
@@ -7978,7 +7982,7 @@ class BaseQModel(nn.Module):
 
                 if not skip_block:
                     n, root = generate_node_for_awq_scaling(inp=inp, prev_op=prev_op,
-                                                            module_kwargs=_module_kwargs_for_feature(feature_name), nodes_size=len(nodes),
+                                                            module_kwargs=self._awq_module_kwargs_for_feature(module_kwargs, feature_name), nodes_size=len(nodes),
                                                             subset=subset, module2inspect=module2inspect)
                     n["_input_feature_name"] = feature_name
                     if scale_consumers:

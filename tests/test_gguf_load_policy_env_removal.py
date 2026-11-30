@@ -60,16 +60,19 @@ def _write_qwen3_gguf(path, *, tensor_type=8, block_size=32, type_size=34):
     payload.extend(_encode_string("general.architecture"))
     payload.extend(struct.pack("<I", int(internal_gguf.GGUFValueType.STRING)))
     payload.extend(_encode_string("qwen3"))
-    for name in ("blk.0.attn_q.weight", "output.weight"):
+    stride = type_size + (-type_size % internal_gguf.GGUF_DEFAULT_ALIGNMENT)
+    for offset, name in ((0, "blk.0.attn_q.weight"), (stride, "output.weight")):
         payload.extend(_encode_string(name))
         payload.extend(struct.pack("<I", 1))
         payload.extend(struct.pack("<Q", block_size))
         payload.extend(struct.pack("<I", tensor_type))
-        payload.extend(struct.pack("<Q", 0))
+        payload.extend(struct.pack("<Q", offset))
     payload.extend(b"\x00" * ((-len(payload)) % internal_gguf.GGUF_DEFAULT_ALIGNMENT))
     block = bytearray(type_size * 1)
     block[0:2] = np.array([0.5], dtype=np.float16).view(np.uint8).tobytes()
-    payload.extend(bytes(block) * 2)
+    payload.extend(block)
+    payload.extend(bytes(stride - type_size))
+    payload.extend(block)
     path.write_bytes(bytes(payload))
     return str(path)
 
@@ -229,8 +232,10 @@ def test_public_load_uses_the_kernel_policy_to_choose_the_gguf_parser(tmp_path, 
         def to_dict(self):
             return {"max_position_embeddings": 128}
 
-    class _Model:
+    class _Model(torch.nn.Module):
+        # A real (empty) module: the dense load places what the HF loader returns.
         def __init__(self, config):
+            super().__init__()
             self.config = config
             self.generation_config = GenerationConfig()
 

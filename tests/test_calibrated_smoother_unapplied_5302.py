@@ -19,6 +19,7 @@ the fix. The end-to-end assertions use the model weights rather than the config
 so a future regression cannot pass by only rejecting or only accepting.
 """
 
+import re
 from functools import partial
 
 import pytest
@@ -297,3 +298,65 @@ def test_calibration_config_is_untouched():
 
     calibration = CalibrationConfig(dataset=["a b c d"])
     assert calibration.dataset == ["a b c d"]
+
+
+# --- construction, `dynamic` rules and checkpoint load share one rule set ----
+
+
+#: Class -> (rejects a top-level `smoother`, rejects `fallback.smooth`), listed
+#: by hand from #5302 and #5401 so a drifted rule fails here.
+SMOOTHER_MATRIX = {
+    "GPTQConfig": (True, False),
+    "ADMMQConfig": (True, False),
+    "QQQConfig": (True, False),
+    "AWQConfig": (True, True),
+    "ParoConfig": (True, True),
+    "VPTQConfig": (True, True),
+    "MacaqConfig": (True, True),
+    "EXL3Config": (True, True),
+    "RTNConfig": (False, True),
+    "GGUFConfig": (False, True),
+    "BitsAndBytesConfig": (False, True),
+    "FP8Config": (True, True),
+    "NF12Config": (True, True),
+    "TTBlockfloatConfig": (True, True),
+    "CPTCConfig": (True, True),
+}
+
+
+@pytest.mark.parametrize("name", sorted(SMOOTHER_MATRIX))
+@pytest.mark.parametrize("key", ["smoother", "fallback"])
+def test_construction_dynamic_rule_and_checkpoint_load_agree(name, key):
+    cls = getattr(C, name)
+    rejected = SMOOTHER_MATRIX[name][key == "fallback"]
+    field = "smoother" if key == "smoother" else "fallback.smooth"
+
+    def value():
+        return "mad" if key == "smoother" else {"strategy": "rtn", "smooth": "mad"}
+
+    builds = [(lambda: cls(**{key: value()}), field)]
+    if name != "MacaqConfig":  # MACaQ refuses both keys in `dynamic` before this check
+        builds.append((lambda: cls(dynamic={"r": {key: value()}}), f"dynamic['r'].{field}"))
+    for build, label in builds:
+        if rejected:
+            with pytest.raises(ValueError, match=re.escape(f"`{label}` is not ") + "(applied|supported) by the"):
+                build()
+        else:
+            build()
+
+    if name == "CPTCConfig":
+        # The checkpoint drop resolves weight-only classes from an explicit
+        # list that does not name CPTC, so its load path is not covered here.
+        return
+    payload = cls().to_dict()
+    payload[key] = value()
+    if key in payload.get("meta", {}):
+        payload["meta"][key] = value()
+    payload["dynamic"] = {"r": {key: value()}}
+
+    restored = QuantizeConfig.from_quant_config(payload)
+
+    assert type(restored) is cls
+    smoother = restored.smoother if key == "smoother" else restored.fallback.smooth
+    assert (smoother is None) is rejected
+    assert (key in restored.dynamic["r"]) is not rejected

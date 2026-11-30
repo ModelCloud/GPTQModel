@@ -14,6 +14,7 @@ resolved path stays under the directory the caller intends to use.
 
 from __future__ import annotations
 
+import ntpath
 import os
 from typing import Optional
 
@@ -35,7 +36,7 @@ def validate_relative_checkpoint_path(name: object, *, kind: str = "checkpoint p
         raise CheckpointPathError(f"Invalid {kind}: expected a non-empty string, got {name!r}")
     if "\x00" in name or "\\" in name:
         raise CheckpointPathError(f"Unsafe {kind}: NUL bytes and backslashes are not allowed: {name!r}")
-    if os.path.isabs(name) or os.path.splitdrive(name)[0]:
+    if os.path.isabs(name) or ntpath.splitdrive(name)[0]:
         raise CheckpointPathError(f"Unsafe {kind}: absolute paths are not allowed: {name!r}")
     if any(part in ("", ".", "..") for part in name.split("/")):
         raise CheckpointPathError(f"Unsafe {kind}: empty, `.` or `..` path components: {name!r}")
@@ -129,7 +130,7 @@ def _is_hf_shared_blob_chain(source_root: str, source_path: str) -> bool:
 
     blob_root = _hf_blob_root(source_root)
     shared_root = _hf_shared_blob_root(source_root)
-    if blob_root is None or shared_root is None:
+    if blob_root is None or shared_root is None or os.path.islink(blob_root) or os.path.islink(shared_root):
         return False
     first = _one_symlink_hop(source_path)
     if first is None or not _is_under(os.path.abspath(blob_root), first):
@@ -137,7 +138,8 @@ def _is_hf_shared_blob_chain(source_root: str, source_path: str) -> bool:
     second = _one_symlink_hop(first)
     if second is None or os.path.islink(second):
         return False
-    return _is_under(os.path.abspath(shared_root), second)
+    return (_is_under(os.path.abspath(shared_root), second)
+            and _is_under(os.path.realpath(shared_root), os.path.realpath(second)))
 
 
 def _assert_real_target_allowed(source_root: str, source_path: str, *, kind: str) -> None:
@@ -145,7 +147,7 @@ def _assert_real_target_allowed(source_root: str, source_path: str, *, kind: str
     if _is_under(os.path.realpath(source_root), real_target):
         return
     blob_root = _hf_blob_root(source_root)
-    if blob_root is not None and _is_under(os.path.realpath(blob_root), real_target):
+    if blob_root is not None and not os.path.islink(blob_root) and _is_under(os.path.realpath(blob_root), real_target):
         return
     if _is_hf_shared_blob_chain(source_root, source_path):
         return

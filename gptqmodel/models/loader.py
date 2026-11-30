@@ -16,6 +16,7 @@ import shutil
 import threading
 import time
 import weakref
+from contextlib import nullcontext
 from functools import lru_cache, partial, wraps
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
@@ -25,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
 
 import torch
 
+from ..utils.artifact_security import UnsafeModelArtifactError, validate_checkpoint_artifacts
 from ..utils.hf import _compile_keep_in_fp32_matcher
 from ..utils.kernel import KernelConfig, configure_kernel
 from ..utils.modelscope import ensure_modelscope_available
@@ -1787,6 +1789,109 @@ def _materialize_meta_expert_linears(model) -> int:
     return moved
 
 
+def _defuse_export_shell(cls, model) -> None:
+    """Give a quantized shell the per-expert linears its checkpoint fills.
+
+    ``from_config`` builds fused 3-D expert parameters that ``make_quant``
+    cannot replace (issue #4589). The quantized load and the quantized re-save
+    therefore both park them on meta (issue #4400), let Defuser build the
+    per-expert linears, then give those meta shells uninitialized host storage.
+    """
+
+    _meta_fused_expert_params(model)
+    _convert_model_with_defuser(cls, model, cleanup_original=True)
+    _materialize_meta_expert_linears(model)
+
+
+def _select_export_shell_modules(owner, model, qcfg, config, *, checkpoint_dir, module_tree_context=None):
+    """Return the modules ``make_quant`` turns into quantized slots for a checkpoint.
+
+    Shared by ``from_quantized`` and ``get_model_with_quantize`` so the load
+    and the re-save shells cannot drift. ``owner`` is the definition class
+    (loader) or instance (writer). The tree planners run inside
+    ``module_tree_context``; an instance already binds its effective tree to
+    them. ``should_quantize_module`` runs outside that context.
+    """
+
+    with module_tree_context or nullcontext():
+        modules = find_modules(model)
+        ignore_modules = [owner.lm_head] + owner.get_base_modules(model)
+        layer_prefixes = owner.extract_layers_node()
+        # Some supported models (Decision Transformer) are not causal LMs and
+        # do not implement the embedding accessors; Transformers raises
+        # NotImplementedError for them. They have no tied input/output
+        # embedding to preserve, so treat them as absent.
+        try:
+            input_embeddings = model.get_input_embeddings()
+        except NotImplementedError:
+            input_embeddings = None
+        try:
+            output_embeddings = model.get_output_embeddings()
+        except NotImplementedError:
+            output_embeddings = None
+        input_embed_name = get_module_name(model, input_embeddings) if input_embeddings is not None else None
+        output_embed_name = get_module_name(model, output_embeddings) if output_embeddings is not None else None
+        # A checkpoint may quantize the input embedding and/or the output head
+        # through `dynamic`; keep those so `make_quant` builds their slots (#5207).
+        input_embed_quantized, output_embed_quantized = is_embeddings_module_quantized(
+            model_dir=checkpoint_dir,
+            input_embed_name=input_embed_name,
+            output_embed_name=output_embed_name,
+        )
+        declared = {
+            item.split(":", 1)[0]
+            for sublist in owner.simple_layer_modules(config, qcfg)
+            for item in sublist
+        }
+    external_inclusions = qcfg.external_module_inclusions()
+    for name in list(modules.keys()):
+        if input_embed_quantized and name == input_embed_name:
+            continue
+        if output_embed_quantized and name == output_embed_name:
+            continue
+
+        # allow loading of quantized lm_head
+        if qcfg.lm_head and name == owner.lm_head:
+            continue
+
+        layer_prefix = next(
+            (f"{prefix}." for prefix in layer_prefixes if name.startswith(f"{prefix}.")),
+            None,
+        )
+        # A module outside every layer list has no relative name and is never
+        # declared, so it is dropped below.
+        relative = name[len(layer_prefix):] if layer_prefix is not None else None
+        if relative is not None:
+            layer_index, separator, remainder = relative.partition(".")
+            relative = remainder if separator and layer_index.isdigit() else relative
+        relative_match = relative is not None and any(
+            relative == leaf or (relative.startswith(f"{leaf}.") and EXPERT_INDEX_PLACEHOLDER in leaf)
+            for leaf in declared
+        )
+        inclusion_match = (
+            external_inclusions is None
+            or relative is None
+            or any(
+                relative.endswith(entry) or name.endswith(entry)
+                for entry in external_inclusions
+            )
+        )
+        if any(
+                name == ignore_module or name.startswith(f"{ignore_module}.")
+                for ignore_module in ignore_modules
+        ) or not relative_match or not inclusion_match:
+            # log non-lm-head quantized modules only
+            if name is not owner.lm_head:
+                log.info(f"The layer {name} is not quantized.")
+            del modules[name]
+            continue
+
+        if not owner.should_quantize_module(model, name, modules[name], qcfg):
+            log.info(f"The layer {name} is not quantized.")
+            del modules[name]
+    return modules
+
+
 def _definition_model_class(definition, config: PretrainedConfig):
     """Return the model class ``definition`` builds for ``config``, or None.
 
@@ -2635,7 +2740,16 @@ def _partial_snapshot_has_load_inputs(
     return False
 
 
-def get_model_local_path(pretrained_model_id_or_path, **kwargs):
+def get_model_local_path(pretrained_model_id_or_path, *, checkpoint_selection=None, **kwargs):
+    if checkpoint_selection is None:
+        return _resolve_model_local_path(pretrained_model_id_or_path, **kwargs)
+    kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = checkpoint_selection.selection_kwargs.get("gguf_file")
+    root = _resolve_model_local_path(pretrained_model_id_or_path, **kwargs)
+    validate_checkpoint_artifacts(resolve_checkpoint_subfolder(root, checkpoint_selection.subfolder), kwargs)
+    return root
+
+
+def _resolve_model_local_path(pretrained_model_id_or_path, **kwargs):
     is_local = os.path.isdir(pretrained_model_id_or_path)
     if is_local or os.path.isabs(pretrained_model_id_or_path):
         return os.path.normpath(pretrained_model_id_or_path)
@@ -2774,6 +2888,8 @@ def _resolve_native_quantized_gguf_checkpoint(
 
     try:
         spec = internal_gguf.inspect_quantized_checkpoint(gguf_checkpoint_path)
+    except UnsafeModelArtifactError:
+        raise
     except Exception as exc:
         log.debug("Loader: failed to inspect GGUF checkpoint `%s`: %s", gguf_checkpoint_path, exc)
         return None, None
@@ -3055,10 +3171,6 @@ def ModelLoader(cls):
 
         tokenizer_trust_remote_code = model_init_kwargs_without_internal.pop("tokenizer_trust_remote_code", trust_remote_code)
         config_load_kwargs = {**get_config_selection_kwargs(model_init_kwargs_without_internal), **hf_gguf_load_kwargs}
-        model_local_path = get_model_local_path(pretrained_model_id_or_path, **model_init_kwargs_without_internal)
-        # Every GGUF source (dense import or native quantized) is validated
-        # before transformers or GPT-QModel reads a tensor from it.
-        _resolve_local_gguf_checkpoint_path(model_local_path, hf_gguf_load_kwargs)
         # One selection for this load: Hub/Transformers calls keep the original
         # source plus selection kwargs; filesystem-only consumers receive the
         # materialized selected directory without a second `subfolder`.
@@ -3066,6 +3178,12 @@ def ModelLoader(cls):
             checkpoint_selection = CheckpointSelection.from_selection_kwargs(
                 pretrained_model_id_or_path, config_load_kwargs
             )
+        model_local_path = get_model_local_path(
+            pretrained_model_id_or_path, checkpoint_selection=checkpoint_selection, **model_init_kwargs_without_internal
+        )
+        # Every GGUF source (dense import or native quantized) is validated
+        # before transformers or GPT-QModel reads a tensor from it.
+        _resolve_local_gguf_checkpoint_path(model_local_path, hf_gguf_load_kwargs)
         checkpoint_selection = checkpoint_selection.materialize(model_local_path)
         config_load_kwargs = checkpoint_selection.hub_kwargs
         checkpoint_dir = checkpoint_selection.require_local_path()
@@ -3581,14 +3699,16 @@ def ModelLoader(cls):
             device = auto_select_device(normalize_device_device_map(None, requested_device_map), backend)
 
         config_load_kwargs = {**get_config_selection_kwargs(kwargs_without_internal), **hf_gguf_load_kwargs}
-        model_local_path = get_model_local_path(model_id_or_path, **kwargs_without_internal)
-        # Every GGUF source (dense import or native quantized) is validated
-        # before transformers or GPT-QModel reads a tensor from it.
-        _resolve_local_gguf_checkpoint_path(model_local_path, hf_gguf_load_kwargs)
         if checkpoint_selection is None:
             checkpoint_selection = CheckpointSelection.from_selection_kwargs(
                 model_id_or_path, config_load_kwargs
             )
+        model_local_path = get_model_local_path(
+            model_id_or_path, checkpoint_selection=checkpoint_selection, **kwargs_without_internal
+        )
+        # Every GGUF source (dense import or native quantized) is validated
+        # before transformers or GPT-QModel reads a tensor from it.
+        _resolve_local_gguf_checkpoint_path(model_local_path, hf_gguf_load_kwargs)
         checkpoint_selection = checkpoint_selection.materialize(model_local_path)
         config_load_kwargs = checkpoint_selection.hub_kwargs
         trust_remote_code = resolve_trust_remote_code(
@@ -4014,12 +4134,7 @@ def ModelLoader(cls):
             # This path replaces the fused experts with quantized kernels and
             # fills them from the checkpoint, so keep Defuser's per-expert
             # copies off the host (issue #4400).
-            _meta_fused_expert_params(model)
-            _convert_model_with_defuser(cls, model, cleanup_original=True)
-            # Defuser built the split experts on meta; give them real (but
-            # uninitialized) host storage so the quantized kernels start on a
-            # materialized device.
-            _materialize_meta_expert_linears(model)
+            _defuse_export_shell(cls, model)
             model.checkpoint_file_name = model_save_name
             if native_gguf_qspec is not None:
                 gguf_tensor_key_mapping = _build_gguf_tensor_key_mapping(model, config)
@@ -4053,82 +4168,14 @@ def ModelLoader(cls):
                 # Get the first layer to determine layer type
                 layers, _ = get_layers_with_prefixes(model, extract_layers_node)
 
-                modules = find_modules(model)
+                # `build_layerwise_device_map` below places these base modules.
                 ignore_modules = [cls.lm_head] + cls.get_base_modules(model)
-                # Some supported models (Decision Transformer) are not causal
-                # LMs and do not implement the embedding accessors; Transformers
-                # raises NotImplementedError for them. They have no tied
-                # input/output embedding to preserve, so treat them as absent.
-                try:
-                    input_embeddings = model.get_input_embeddings()
-                except NotImplementedError:
-                    input_embeddings = None
-                try:
-                    output_embeddings = model.get_output_embeddings()
-                except NotImplementedError:
-                    output_embeddings = None
-                input_embed_name = get_module_name(model, input_embeddings) if input_embeddings is not None else None
-                output_embed_name = get_module_name(model, output_embeddings) if output_embeddings is not None else None
-                input_embed_quantized, output_embed_quantized = is_embeddings_module_quantized(
-                    model_dir=checkpoint_dir,
-                    input_embed_name=input_embed_name,
-                    output_embed_name=output_embed_name,
-                )
 
-                simple_layer_modules = cls.simple_layer_modules(config, qcfg)
-            external_inclusions = qcfg.external_module_inclusions()
-            for name in list(modules.keys()):
-                if input_embed_quantized and name == input_embed_name:
-                    continue
-                if output_embed_quantized and name == output_embed_name:
-                    continue
-
-                # allow loading of quantized lm_head
-                if qcfg.lm_head and name == cls.lm_head:
-                    continue
-
-                layer_prefix = next(
-                    (f"{prefix}." for prefix in extract_layers_node if name.startswith(f"{prefix}.")),
-                    None,
-                )
-                relative = name[len(layer_prefix):] if layer_prefix is not None else None
-                if relative is not None:
-                    layer_index, separator, remainder = relative.partition(".")
-                    relative = remainder if separator and layer_index.isdigit() else relative
-                declared = {
-                    item.split(":", 1)[0]
-                    for sublist in simple_layer_modules
-                    for item in sublist
-                }
-                relative_match = (
-                    relative is not None
-                    and any(
-                        relative == leaf
-                        or (relative.startswith(f"{leaf}.") and EXPERT_INDEX_PLACEHOLDER in leaf)
-                        for leaf in declared
-                    )
-                )
-                inclusion_match = (
-                    external_inclusions is None
-                    or relative is None
-                    or any(
-                        relative.endswith(entry) or name.endswith(entry)
-                        for entry in external_inclusions
-                    )
-                )
-                if layer_prefix is None or any(
-                        name == ignore_module or name.startswith(f"{ignore_module}.")
-                        for ignore_module in ignore_modules
-                ) or not relative_match or not inclusion_match:
-                    # log non-lm-head quantized modules only
-                    if name is not cls.lm_head:
-                        log.info(f"The layer {name} is not quantized.")
-                    del modules[name]
-                    continue
-
-                if not cls.should_quantize_module(model, name, modules[name], qcfg):
-                    log.info(f"The layer {name} is not quantized.")
-                    del modules[name]
+            modules = _select_export_shell_modules(
+                cls, model, qcfg, config,
+                checkpoint_dir=checkpoint_dir,
+                module_tree_context=cls._module_tree_context(effective_module_tree),
+            )
 
             if resolve_model_rotation(qcfg):
                 if format_code not in (FORMAT.GPTQ, FORMAT.GPTQ_V2):

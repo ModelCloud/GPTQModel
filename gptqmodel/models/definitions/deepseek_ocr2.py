@@ -3,9 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Any, Dict
+from typing import Dict
 
-import torch
 from transformers import ProcessorMixin
 
 from ...utils.calibration import batched
@@ -32,6 +31,7 @@ class DeepSeekOCR2QModel(BaseQModel):
     support_batch_quantize = False
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
+    calibration_vision_module = "model.vision_tower"
 
     layer_modules_strict = False
     dynamic_expert_index = "n_routed_experts"
@@ -116,20 +116,6 @@ class DeepSeekOCR2QModel(BaseQModel):
             options=kwargs,
             prepare_conversations=lambda rows: self._prepare_calibration_batches(rows, batch_size),
         )
-
-    def move_input_capture_example(self, example: Dict[str, Any], data_device: torch.device) -> Dict[str, Any]:
-        example = super().move_input_capture_example(example, data_device)
-        pixel_values = example.get("pixel_values")
-        if torch.is_tensor(pixel_values):
-            vision_tower = self.model.model.vision_tower
-            first_parameter = next(vision_tower.parameters(), None)
-            vision_device = getattr(first_parameter, "device", pixel_values.device)
-            vision_dtype = getattr(vision_tower, "dtype", None)
-            if not isinstance(vision_dtype, torch.dtype):
-                vision_dtype = getattr(first_parameter, "dtype", None)
-            if isinstance(vision_dtype, torch.dtype):
-                example["pixel_values"] = pixel_values.to(device=vision_device, dtype=vision_dtype)
-        return example
 
 
 __all__ = ["DeepSeekOCR2QModel"]

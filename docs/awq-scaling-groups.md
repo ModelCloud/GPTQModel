@@ -82,6 +82,17 @@ pins every `MODEL_MAP` type's current effective plan in
 `python -P tests/module_tree/awq_fold_inventory.py --write`) and compares the
 derivation with it; `AWQ_FOLD_DIFFERENCES` lists every reviewed exception.
 
+A fold the role rules cannot name is data on the definition, not a method:
+`awq_folds = (AWQFoldDeclaration("self_attn.v_proj", "self_attn.dense"),)`
+(a projection without a v/o/up/down role, or a norm declared after its
+consumer). `canonical_awq_folds(..., declared=awq_folds)` applies a declared
+fold to the layers that own its source, emits it after the block holding its
+first target, and merges it by source; an unresolved target fails loudly. A
+fold without a `boundary` gets the derivation's default replay module. The
+inventory test compares `awq_fold_declarations(layer)` when a definition
+overrides it, else the derivation plus `awq_folds`, so it pins exactly what a
+declaration-driven planner would consume.
+
 ## Fold legality rules
 
 `gptqmodel/quantization/awq/fold_rules.py` holds every structural rule for

@@ -17,7 +17,9 @@ from transformers.utils.hub import cached_file, cached_files, extract_commit_has
 from ....exllamav3.q4nx import Q4NX_MULTIPLIER
 from ....quantization.config import METHOD
 from ....quantization.dtype import is_fp4_packed_dtype
+from ....utils.artifact_security import validate_safetensors_file, validate_template_files
 from ....utils.backend import BACKEND
+from ....utils.checkpoint_paths import assert_source_read_allowed
 from ....utils.macaq_triton import TRITON_AVAILABLE
 from ....utils.marlin import marlin_runtime_available, marlin_runtime_error
 from ....utils.offload import _read_safetensors_header
@@ -261,6 +263,8 @@ def _configure_projection_backends(model, placements, backend):
 def load_checkpoint(checkpoint, *, selection, dtype, device, device_map, max_memory, backend, loader, kernel=None):
     index_name = "model.safetensors.index.json"
     index_path = Path(cached_file(checkpoint, index_name, **selection))
+    assert_source_read_allowed(str(index_path.parent), str(index_path), kind="checkpoint index")
+    validate_template_files(index_path.parent)
     revision = extract_commit_hash(str(index_path), None)
     if revision is not None:
         selection = {**selection, "revision": revision}
@@ -327,6 +331,8 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, device_map, max_mem
                 raise ValueError(f"DeepSeek V4.1 Q4NX projection {path} requires NVIDIA CUDA SM80+")
     projection_classes = _configure_projection_backends(model, placements, source_backend)
     files = {Path(path).name: path for path in cached_files(checkpoint, list(shards), **selection)}
+    for filename in files.values():
+        validate_safetensors_file(index_path.parent, filename)
     if packed_exl3:
         expected_markers = {path + ".q4nx" for path in specs}
         actual_markers = {

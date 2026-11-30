@@ -5,7 +5,7 @@
 
 from types import MethodType
 
-from ..base import BaseQModel
+from ..base import AWQFoldDeclaration, BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 
@@ -72,6 +72,8 @@ class GraniteMoeHybridQModel(BaseQModel):
             "shared_mlp": ("input_linear:0", "output_linear:1"),
         },
     ]
+    # Mamba layers: the gated output `norm` feeds `out_proj` but is declared after it, so the block walk cannot reach it.
+    awq_folds = (AWQFoldDeclaration("mamba.norm", "mamba.out_proj"),)
 
     def monkey_patch(self):
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
