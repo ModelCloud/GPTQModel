@@ -83,53 +83,6 @@ def _gemma4_module_tree():
     return ["model", "layers", "#", _gemma4_decoder_block()]
 
 
-def _retarget_attention_output_folds(layer, nodes):
-    """Keep an attention fold on the projections that read the input norm.
-
-    A KV-shared consumer owns only ``q_proj`` and ``o_proj``; an
-    ``attention_k_eq_v`` full-attention layer owns ``q_proj``/``k_proj`` but no
-    ``v_proj``. In both layouts the tree tracker has no ``v_proj`` to anchor
-    ``o_proj``, so it falls back to the input norm and
-    ``_merge_shared_source_nodes`` merges ``o_proj`` into the norm-fed group.
-    ``o_proj`` reads the attention output, not the norm, so folding that scale
-    is not output-preserving (measured ~1e-1 relative change). Retarget the
-    group to the norm-fed projections only; ``o_proj`` is left on plain
-    quantization because it has no foldable source of its own.
-
-    A single surviving member is scored on itself: a KV-shared consumer's
-    attention replay needs cross-layer ``shared_kv_states``, and the Hymba
-    single-member precedent (#5098) makes the projection its own boundary.
-    """
-
-    from ...quantization.awq.utils.module import get_op_name
-
-    retargeted = []
-    for node in nodes:
-        members = list(node.get("layers") or [])
-        kept = []
-        removed = False
-        for member in members:
-            name = get_op_name(layer, member)
-            parent_name, _, leaf = name.rpartition(".")
-            parent = layer.get_submodule(parent_name) if parent_name else layer
-            if leaf == "o_proj" and getattr(parent, "q_proj", None) is not None:
-                removed = True
-                continue
-            kept.append(member)
-        if not removed:
-            retargeted.append(node)
-            continue
-        if not kept:
-            # The layer owns no norm-fed projection; quantize it plainly.
-            continue
-        retargeted_node = dict(node)
-        retargeted_node["layers"] = kept
-        if len(kept) == 1:
-            retargeted_node["module2inspect"] = kept[0]
-        retargeted.append(retargeted_node)
-    return retargeted
-
-
 def _capture_gemma4_positional_inputs(model_def, args, kwargs, batch_device):
     """Preserve Gemma 4 per-layer adapter inputs that flow through decoder layers positionally."""
 
@@ -358,11 +311,7 @@ class Gemma4TextQModel(LlamaQModel):
         """Keep a KV-shared consumer's fold on the projection that reads the norm."""
 
         nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        # Main's KV-shared retarget covers shared consumers; the extra pass
-        # also covers `attention_k_eq_v` layers that own q_proj but no v_proj.
-        return _retarget_attention_output_folds(
-            module, retarget_kv_shared_attention_groups(nodes)
-        )
+        return retarget_kv_shared_attention_groups(nodes)
 
     @classmethod
     def get_num_experts(cls, model_config):
@@ -451,11 +400,7 @@ class Gemma4ForConditionalGenerationGPTQ(BaseQModel):
         """Keep a KV-shared consumer's fold on the projection that reads the norm."""
 
         nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        # Main's KV-shared retarget covers shared consumers; the extra pass
-        # also covers `attention_k_eq_v` layers that own q_proj but no v_proj.
-        return _retarget_attention_output_folds(
-            module, retarget_kv_shared_attention_groups(nodes)
-        )
+        return retarget_kv_shared_attention_groups(nodes)
 
     def capture_first_layer_positional_inputs(self, args, kwargs, batch_device):
         """Keep Gemma 4 per-layer adapter inputs when decoder layers are replayed in isolation."""

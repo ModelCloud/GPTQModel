@@ -85,18 +85,13 @@ class LFM3QModel(BaseQModel):
         },
     ]
 
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        # A conv layer has no attention gate, so folding both of its input
-        # norms is neutral. An attention layer's ``operator_norm`` feeds the
-        # gated q/k/v projections; compensating that fold rewrites the
-        # non-quantized ``gate_proj``, so only ``ffn_norm`` is folded there.
-        sources = (module.ffn_norm,)
-        if not module.is_attention_layer:
-            sources = (module.ffn_norm, module.operator_norm)
-        return [
-            node for node in super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-            if node["prev_op"] in sources
-        ]
+    def awq_fold_declarations(self, layer):
+        # Only the input norms are fold sources (no ``w3 -> w2``). An attention
+        # layer's ``operator_norm`` also feeds the non-quantized gate
+        # projection; compensating that fold rewrites the gate, so only
+        # ``ffn_norm`` is folded there.
+        sources = ("ffn_norm",) if layer.is_attention_layer else ("ffn_norm", "operator_norm")
+        return [fold for fold in super().awq_fold_declarations(layer) if fold.source in sources]
 
     def _language_model(self):
         return self.model.model
