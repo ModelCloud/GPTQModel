@@ -5043,25 +5043,7 @@ def apply_scalar_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: Re
     # ADMM-Q owns its solver controls. They are validated by
     # `_validate_dynamic_numeric_overrides` at construction, so copying the
     # resolved value here cannot introduce an unchecked setting.
-    for field_name in (
-        "max_iter",
-        "rho",
-        "rho_update",
-        "update_iter",
-        "switch_iter",
-        "early_stop_tol",
-        "adaptive_penalty",
-        "stagnation_window",
-        "stagnation_tol",
-        "refresh_on_stagnation",
-        "refresh_accept_rel",
-        "pairswap_mode",
-        "pairswap_rounds",
-        "pairswap_pairs",
-        "pairswap_batch",
-        "pairswap_seed",
-        "pairswap_condition_threshold",
-    ):
+    for field_name in _ADMMQ_SOLVER_FIELDS:
         value = resolved_cfg.get(field_name, None)
         if value is not None and hasattr(config, field_name):
             setattr(config, field_name, value)
@@ -6095,6 +6077,40 @@ _QUANTIZE_CONFIG_CONSTRUCTOR_ONLY_KEYS = frozenset({"weight_only"})
 # working; the field they derive from is authoritative when both are present.
 _QUANTIZE_CONFIG_LEGACY_SERIALIZED_KEYS = frozenset({"backend"})
 
+# Paro optimizer settings, written to `meta` in this order (`_META_FIELDS`).
+_PARO_OPT_FIELDS = (
+    "opt_rotation_epochs", "opt_finetune_epochs", "opt_train_samples", "opt_validation_samples", "opt_batch_size",
+    "opt_rotation_lr", "opt_weight_lr", "opt_quantizer_lr", "opt_pair_ratio", "opt_seed", "opt_optimizer",
+    "opt_weight_decay", "opt_betas", "opt_eps", "opt_amsgrad", "opt_sgd_momentum", "opt_sgd_dampening",
+    "opt_sgd_nesterov", "opt_fused_rotation", "opt_gradient_checkpointing", "opt_stage_cudagraph", "opt_amp",
+    "opt_best_state_dtype", "opt_train_on_noisy_inputs", "opt_scope", "opt_stage_impl", "opt_pair_impl",
+    "opt_quantizer_impl", "opt_channel_scale_clamp_min", "opt_channel_scale_clamp_max",
+)
+# ADMM-Q solver schedule and local-search controls. They are calibration
+# settings, so they live in `meta` like the other method-specific knobs.
+_ADMMQ_SOLVER_FIELDS = (
+    "max_iter", "rho", "rho_update", "update_iter", "switch_iter", "early_stop_tol", "adaptive_penalty",
+    "stagnation_window", "stagnation_tol", "refresh_on_stagnation", "refresh_accept_rel", "pairswap_mode",
+    "pairswap_rounds", "pairswap_pairs", "pairswap_batch", "pairswap_seed", "pairswap_condition_threshold",
+)
+# Declared `to_dict()` fields that serialize as a fresh JSON list.
+_LIST_SERIALIZED_FIELDS = frozenset({"opt_betas", "vector_lens", "num_centroids", "num_res_centroids", "exp_offsets"})
+# Quantization-time offload paths, placement policy and worker-lifecycle
+# controls describe the machine that produced a checkpoint. They are neither
+# needed nor safe to replay elsewhere, so EXL3 and GGUF drop them from `meta`.
+_EXECUTION_ONLY_META_KEYS = (
+    "offload_to_disk", "offload_to_disk_path", "pack_impl", "gc_mode", "wait_for_submodule_finalizers",
+    "auto_forward_data_parallel", "dense_vram_strategy", "dense_vram_strategy_devices", "moe_vram_strategy",
+    "moe_vram_strategy_devices", "weight_only",
+)
+
+
+def _write_declared_fields(config, payload: Dict[str, Any], names: Tuple[str, ...]) -> None:
+    for name in names:
+        value = getattr(config, name)
+        payload[name] = list(value) if name in _LIST_SERIALIZED_FIELDS else value
+
+
 # `to_dict()` stores settings that do not take part in inference inside
 # `meta`. They are real config fields, so both reload paths (`from_quant_config`
 # and `QuantizeConfig(**config.to_dict())`) must lift them back to the top
@@ -6129,56 +6145,9 @@ _SERIALIZED_META_FIELD_NAMES = (
     "static_groups",
     "damp_percent",
     "damp_auto_increment",
-    "opt_rotation_epochs",
-    "opt_finetune_epochs",
-    "opt_train_samples",
-    "opt_validation_samples",
-    "opt_batch_size",
-    "opt_rotation_lr",
-    "opt_weight_lr",
-    "opt_quantizer_lr",
-    "opt_pair_ratio",
-    "opt_seed",
-    "opt_optimizer",
-    "opt_weight_decay",
-    "opt_betas",
-    "opt_eps",
-    "opt_amsgrad",
-    "opt_sgd_momentum",
-    "opt_sgd_dampening",
-    "opt_sgd_nesterov",
-    "opt_fused_rotation",
-    "opt_gradient_checkpointing",
-    "opt_stage_cudagraph",
-    "opt_amp",
-    "opt_best_state_dtype",
-    "opt_train_on_noisy_inputs",
-    "opt_scope",
-    "opt_stage_impl",
-    "opt_pair_impl",
-    "opt_quantizer_impl",
-    "opt_channel_scale_clamp_min",
-    "opt_channel_scale_clamp_max",
+    *_PARO_OPT_FIELDS,
     "scale_search_chunked_activations",
-    # ADMM-Q solver schedule and local-search controls. They are calibration
-    # settings, so they live in `meta` like the other method-specific knobs.
-    "max_iter",
-    "rho",
-    "rho_update",
-    "update_iter",
-    "switch_iter",
-    "early_stop_tol",
-    "adaptive_penalty",
-    "stagnation_window",
-    "stagnation_tol",
-    "refresh_on_stagnation",
-    "refresh_accept_rel",
-    "pairswap_mode",
-    "pairswap_rounds",
-    "pairswap_pairs",
-    "pairswap_batch",
-    "pairswap_seed",
-    "pairswap_condition_threshold",
+    *_ADMMQ_SOLVER_FIELDS,
 )
 
 
@@ -7180,6 +7149,14 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
     # class's `_FACTORY_KWARGS_NORMALIZER` runs.
     _FACTORY_FORMATS: ClassVar[Tuple[FORMAT, ...]] = ()
     _FACTORY_KWARGS_NORMALIZER: ClassVar[Optional[Callable[[Dict[str, Any]], Dict[str, Any]]]] = None
+
+    # `to_dict()` appends these attributes, in order, to `meta`
+    # (`_META_FIELDS`, after `_update_meta_payload`) and to the top level
+    # (`_OUTPUT_FIELDS`, before `_update_output_payload`; `None` values are
+    # dropped). `_STRIP_META_KEYS` are removed from the saved `meta`.
+    _META_FIELDS: ClassVar[Tuple[str, ...]] = ()
+    _OUTPUT_FIELDS: ClassVar[Tuple[str, ...]] = ()
+    _STRIP_META_KEYS: ClassVar[Tuple[str, ...]] = ()
 
     bits: Union[int, str, GGUFBits] = field(default=4, metadata={"choices": [2, 3, 4, 5, 6, 7, 8]})
 
@@ -8287,6 +8264,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         )
         meta_payload["moe_vram_strategy_devices"] = self.moe_vram_strategy_devices
         self._update_meta_payload(meta_payload)
+        _write_declared_fields(self, meta_payload, self._META_FIELDS)
 
         out = {
             "bits": serialize_quant_bits(self.bits),
@@ -8310,6 +8288,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             "rotation": resolve_model_rotation(self),
             META_FIELD: meta_payload,
         }
+        _write_declared_fields(self, out, self._OUTPUT_FIELDS)
         self._update_output_payload(out)
 
         dynamic = out["dynamic"]
@@ -8334,6 +8313,12 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
 
         out = {k: v for k, v in out.items() if v is not None and (v not in [None, {}])}
         dict_scale_dtype_to_str(out)
+        meta_payload = out.get(META_FIELD)
+        if self._STRIP_META_KEYS and isinstance(meta_payload, dict):
+            for key in self._STRIP_META_KEYS:
+                meta_payload.pop(key, None)
+            if not meta_payload:
+                out.pop(META_FIELD, None)
         return out
 
     def calculate_bits_per_weight(self):
@@ -8748,11 +8733,8 @@ class GPTQConfig(PreProcessorConfig):
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
         out["sym"] = self.sym
-        out[FORMAT_FIELD_CODE] = self.format
-        if self.gsq is not None:
-            out["gsq"] = asdict(self.gsq)
-        if self.gsq_training is not None:
-            out["gsq_training"] = self.gsq_training.to_dict()
+        out["gsq"] = asdict(self.gsq) if self.gsq is not None else None
+        out["gsq_training"] = self.gsq_training.to_dict() if self.gsq_training is not None else None
 
 
 def _admmq_default_mse(bits: Union[int, str, GGUFBits]) -> MSEConfig:
@@ -8831,6 +8813,7 @@ class ADMMQConfig(GPTQConfig):
     pairswap_condition_threshold: float = field(default=5e4)
 
     _METHOD = METHOD.ADMMQ
+    _META_FIELDS = _ADMMQ_SOLVER_FIELDS
 
     def export_quant_method(self) -> METHOD:
         # Every exported tensor uses the GPTQ packing contract, including
@@ -8913,26 +8896,6 @@ class ADMMQConfig(GPTQConfig):
             "grid_budget": self.mse.grid_budget,
             "clip_grid_budget": self.mse.clip_grid_budget,
         }
-        for name in (
-            "max_iter",
-            "rho",
-            "rho_update",
-            "update_iter",
-            "switch_iter",
-            "early_stop_tol",
-            "adaptive_penalty",
-            "stagnation_window",
-            "stagnation_tol",
-            "refresh_on_stagnation",
-            "refresh_accept_rel",
-            "pairswap_mode",
-            "pairswap_rounds",
-            "pairswap_pairs",
-            "pairswap_batch",
-            "pairswap_seed",
-            "pairswap_condition_threshold",
-        ):
-            meta_payload[name] = getattr(self, name)
 
 
 @dataclass
@@ -9065,14 +9028,11 @@ class AWQConfig(PreProcessorConfig):
         # symmetry so GPT-QModel round-trips a symmetric checkpoint.
         out["sym"] = self.sym
         out["version"] = self.format
-        out[FORMAT_FIELD_CODE] = self.format
         excluded = self.excluded_module_patterns()
         if excluded:
             out["modules_to_not_convert"] = excluded
-        if self.gsq is not None:
-            out["gsq"] = asdict(self.gsq)
-        if self.gsq_training is not None:
-            out["gsq_training"] = self.gsq_training.to_dict()
+        out["gsq"] = asdict(self.gsq) if self.gsq is not None else None
+        out["gsq_training"] = self.gsq_training.to_dict() if self.gsq_training is not None else None
 
     def excluded_module_patterns(self) -> List[str]:
         """Return every module HF/vLLM must leave unquantized.
@@ -9268,6 +9228,7 @@ class ParoConfig(PreProcessorConfig):
     _METHOD = METHOD.PARO
     _EXPORT_FORMATS = PARO_EXPORT_FORMATS
     _FACTORY_FORMATS = PARO_EXPORT_FORMATS
+    _META_FIELDS = _PARO_OPT_FIELDS
 
     @staticmethod
     def default_opt_gradient_checkpointing_for_scope(opt_scope: str) -> bool:
@@ -9455,47 +9416,11 @@ class ParoConfig(PreProcessorConfig):
             "krot": self.krot,
         }
 
-    def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
-        # PreProcessorConfig records the smoothing preprocessors here.
-        super()._update_meta_payload(meta_payload)
-        meta_payload["opt_rotation_epochs"] = self.opt_rotation_epochs
-        meta_payload["opt_finetune_epochs"] = self.opt_finetune_epochs
-        meta_payload["opt_train_samples"] = self.opt_train_samples
-        meta_payload["opt_validation_samples"] = self.opt_validation_samples
-        meta_payload["opt_batch_size"] = self.opt_batch_size
-        meta_payload["opt_rotation_lr"] = self.opt_rotation_lr
-        meta_payload["opt_weight_lr"] = self.opt_weight_lr
-        meta_payload["opt_quantizer_lr"] = self.opt_quantizer_lr
-        meta_payload["opt_pair_ratio"] = self.opt_pair_ratio
-        meta_payload["opt_seed"] = self.opt_seed
-        meta_payload["opt_optimizer"] = self.opt_optimizer
-        meta_payload["opt_weight_decay"] = self.opt_weight_decay
-        meta_payload["opt_betas"] = list(self.opt_betas)
-        meta_payload["opt_eps"] = self.opt_eps
-        meta_payload["opt_amsgrad"] = self.opt_amsgrad
-        meta_payload["opt_sgd_momentum"] = self.opt_sgd_momentum
-        meta_payload["opt_sgd_dampening"] = self.opt_sgd_dampening
-        meta_payload["opt_sgd_nesterov"] = self.opt_sgd_nesterov
-        meta_payload["opt_fused_rotation"] = self.opt_fused_rotation
-        meta_payload["opt_gradient_checkpointing"] = self.opt_gradient_checkpointing
-        meta_payload["opt_stage_cudagraph"] = self.opt_stage_cudagraph
-        meta_payload["opt_amp"] = self.opt_amp
-        meta_payload["opt_best_state_dtype"] = self.opt_best_state_dtype
-        meta_payload["opt_train_on_noisy_inputs"] = self.opt_train_on_noisy_inputs
-        meta_payload["opt_scope"] = self.opt_scope
-        meta_payload["opt_stage_impl"] = self.opt_stage_impl
-        meta_payload["opt_pair_impl"] = self.opt_pair_impl
-        meta_payload["opt_quantizer_impl"] = self.opt_quantizer_impl
-        meta_payload["opt_channel_scale_clamp_min"] = self.opt_channel_scale_clamp_min
-        meta_payload["opt_channel_scale_clamp_max"] = self.opt_channel_scale_clamp_max
-
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
         out["zero_point"] = not self.sym
         out["sym"] = self.sym
         out["krot"] = self.krot
-        out[FORMAT_FIELD_CODE] = self.format
-        if self.gsq is not None:
-            out["gsq"] = asdict(self.gsq)
+        out["gsq"] = asdict(self.gsq) if self.gsq is not None else None
 
 
 @dataclass
@@ -9638,6 +9563,11 @@ class VPTQConfig(GPTQConfig):
     _METHOD = METHOD.VPTQ
     _EXPORT_FORMATS = VPTQ_EXPORT_FORMATS
     _FACTORY_FORMATS = VPTQ_EXPORT_FORMATS
+    _OUTPUT_FIELDS = (
+        "sym", "vector_lens", "num_centroids", "num_res_centroids", "npercent", "group_num", "kmeans_mode",
+        "kmeans_iters", "kmeans_tol", "kmeans_seed", "enable_norm", "norm_dim", "enable_perm", "block_size",
+        "percdamp",
+    )
 
     def _derive_bits(self) -> int:
         import math
@@ -9710,22 +9640,8 @@ class VPTQConfig(GPTQConfig):
         }
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
-        out["sym"] = self.sym
-        out["vector_lens"] = list(self.vector_lens)
-        out["num_centroids"] = list(self.num_centroids)
-        out["num_res_centroids"] = list(self.num_res_centroids)
-        out["npercent"] = self.npercent
-        out["group_size"] = self.group_size
-        out["group_num"] = self.group_num
-        out["kmeans_mode"] = self.kmeans_mode
-        out["kmeans_iters"] = self.kmeans_iters
-        out["kmeans_tol"] = self.kmeans_tol
-        out["kmeans_seed"] = self.kmeans_seed
-        out["enable_norm"] = self.enable_norm
-        out["norm_dim"] = self.norm_dim
-        out["enable_perm"] = self.enable_perm
-        out["block_size"] = self.block_size
-        out["percdamp"] = self.percdamp
+        # `_OUTPUT_FIELDS` holds every VPTQ key; VPTQ writes none of GPTQ's GSQ keys.
+        return None
 
     def __post_init__(self):
         self.vector_lens = _normalize_vptq_vector_lens(self.vector_lens)
@@ -9866,6 +9782,10 @@ class MacaqConfig(PreProcessorConfig):
     _DEFAULT_DESC_ACT = False
     # `__post_init__` derives the exact format from `rotation`/`pre_mode`.
     _FACTORY_FORMATS = MACAQ_EXPORT_FORMATS
+    _OUTPUT_FIELDS = (
+        "sym", "block_size", "had_block", "do_flip", "n_flip_iters", "fast_flip", "compile_flip", "ridge",
+        "pre_mode", "pre_alpha", "exp_screen", "exp_offsets", "activation_precision",
+    )
 
     @property
     def model_rotation(self) -> Optional[str]:
@@ -9915,19 +9835,6 @@ class MacaqConfig(PreProcessorConfig):
         return FORMAT.MXFP4
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
-        out["sym"] = self.sym
-        out["block_size"] = self.block_size
-        out["had_block"] = self.had_block
-        out["do_flip"] = self.do_flip
-        out["n_flip_iters"] = self.n_flip_iters
-        out["fast_flip"] = self.fast_flip
-        out["compile_flip"] = self.compile_flip
-        out["ridge"] = self.ridge
-        out["pre_mode"] = self.pre_mode
-        out["pre_alpha"] = self.pre_alpha
-        out["exp_screen"] = self.exp_screen
-        out["exp_offsets"] = list(self.exp_offsets)
-        out["activation_precision"] = self.activation_precision
         # MACaQ's `rotation` is its own per-layer transform, not the
         # model-wide one. Keep the shared `rotation` key null so earlier
         # releases (which treat it as model-wide) keep loading new
@@ -10062,6 +9969,7 @@ class FP8Config(PreProcessorConfig):
     _WEIGHT_ONLY_LIFECYCLE = True
     _LOAD_ONLY = True
     _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_fp8_kwargs)
+    _OUTPUT_FIELDS = ("weight_scale_method", "weight_block_size", "weight_scale_semantics")
 
     def _resolve_checkpoint_format(self) -> FORMAT:
         self.format = _normalize_fp8_fmt(self.format)
@@ -10166,12 +10074,6 @@ class FP8Config(PreProcessorConfig):
             "weight_block_size": self.weight_block_size,
             "weight_scale_semantics": self.weight_scale_semantics,
         }
-
-    def _update_output_payload(self, out: Dict[str, Any]) -> None:
-        out[FORMAT_FIELD_CODE] = self.format
-        out["weight_scale_method"] = self.weight_scale_method
-        out["weight_block_size"] = self.weight_block_size
-        out["weight_scale_semantics"] = self.weight_scale_semantics
 
 
 @dataclass
@@ -10396,6 +10298,7 @@ class BitsAndBytesConfig(PreProcessorConfig):
     _DEFAULT_DESC_ACT = False
     _WEIGHT_ONLY_LIFECYCLE = True
     _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_bitsandbytes_kwargs)
+    _OUTPUT_FIELDS = ("block_size", "compress_statistics")
 
     def _resolve_checkpoint_format(self) -> FORMAT:
         bits = _normalize_quant_bits(
@@ -10509,11 +10412,6 @@ class BitsAndBytesConfig(PreProcessorConfig):
             "compress_statistics": self.compress_statistics,
         }
 
-    def _update_output_payload(self, out: Dict[str, Any]) -> None:
-        out[FORMAT_FIELD_CODE] = self.format
-        out["block_size"] = self.block_size
-        out["compress_statistics"] = self.compress_statistics
-
     @property
     def bnb_quant_type(self) -> str:
         return self.format
@@ -10578,6 +10476,10 @@ class EXL3Config(PreProcessorConfig):
     _EXPORT_FORMATS = EXL3_EXPORT_FORMATS
     _DEFAULT_DESC_ACT = False
     _FACTORY_FORMATS = EXL3_EXPORT_FORMATS
+    # `bits` replaces the shared serialized width in place: integer rates keep the
+    # JSON integer type used by existing readers, half rates the exact mul1 tile width.
+    _OUTPUT_FIELDS = ("bits", "head_bits", "out_scales", "codebook", "tensor_storage", "calibration", "module_include")
+    _STRIP_META_KEYS = _EXECUTION_ONLY_META_KEYS
 
     @classmethod
     def _drop_unused_dynamic_keys(cls, layer_dict: Any) -> None:
@@ -10800,26 +10702,8 @@ class EXL3Config(PreProcessorConfig):
         self.kernel = _normalize_kernel_config(self.kernel)
         self._normalize_runtime_config()
 
-    def _update_output_payload(self, out: Dict[str, Any]) -> None:
-        # Integer rates keep the JSON integer type used by existing readers.
-        # Half rates retain the exact width of the packed mul1 tiles.
-        out["bits"] = self.bits
-        out["head_bits"] = self.head_bits
-        out["out_scales"] = self.out_scales
-        out["codebook"] = self.codebook
-        out["tensor_storage"] = self.tensor_storage
-        out["calibration"] = self.calibration
-        out["module_include"] = self.module_include
-
     def to_dict(self):
-        """Serialize portable EXL3 checkpoint metadata.
-
-        Quantization-time offload paths, placement policy, and worker-lifecycle
-        controls describe the machine that produced the checkpoint; they are
-        neither needed nor safe to replay when the checkpoint is loaded
-        elsewhere.  Keep method and calibration provenance in ``meta`` while
-        removing those execution-only values from the saved artifact.
-        """
+        """Serialize portable EXL3 checkpoint metadata (see `_EXECUTION_ONLY_META_KEYS`)."""
 
         # ModuleLooper injects the GPTQ-style implicit `lm_head` rule after
         # construction. Strip the EXL3-unused keys here as well so the saved
@@ -10827,28 +10711,7 @@ class EXL3Config(PreProcessorConfig):
         if self.dynamic is not None:
             for rule in self.dynamic.values():
                 self._drop_unused_dynamic_keys(rule)
-
-        out = super().to_dict()
-        meta_payload = out.get(META_FIELD)
-        if isinstance(meta_payload, dict):
-            for key in (
-                "offload_to_disk",
-                "offload_to_disk_path",
-                "pack_impl",
-                "gc_mode",
-                "wait_for_submodule_finalizers",
-                "auto_forward_data_parallel",
-                "dense_vram_strategy",
-                "dense_vram_strategy_devices",
-                "moe_vram_strategy",
-                "moe_vram_strategy_devices",
-                "weight_only",
-            ):
-                meta_payload.pop(key, None)
-            if not meta_payload:
-                out.pop(META_FIELD, None)
-
-        return out
+        return super().to_dict()
 
     def module_is_included(self, module_name: str) -> bool:
         """Return whether a module passes the positive EXL3 allowlist."""
@@ -10936,9 +10799,7 @@ class RTNConfig(PreProcessorConfig):
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
         out["sym"] = self.sym
-        out[FORMAT_FIELD_CODE] = self.format
-        if self.gsq is not None:
-            out["gsq"] = asdict(self.gsq)
+        out["gsq"] = asdict(self.gsq) if self.gsq is not None else None
 
     def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
         super()._update_meta_payload(meta_payload)
@@ -10962,6 +10823,7 @@ class GGUFConfig(PreProcessorConfig):
     _DEFAULT_DESC_ACT = False
     _WEIGHT_ONLY_LIFECYCLE = True
     _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_gguf_kwargs)
+    _STRIP_META_KEYS = ("fallback", *_EXECUTION_ONLY_META_KEYS)
 
     @property
     def runtime_bits(self) -> GGUFBits:
@@ -11036,38 +10898,11 @@ class GGUFConfig(PreProcessorConfig):
         self._gguf_bits = _gguf_bits_from_components(self.bits, self.format)
         _warn_gguf_quality_alias(self._gguf_bits)
 
-    def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
-        super()._update_meta_payload(meta_payload)
-
-    def _update_output_payload(self, out: Dict[str, Any]) -> None:
-        out[FORMAT_FIELD_CODE] = self.format
-
     def to_dict(self):
         out = super().to_dict()
         out.pop(GROUP_SIZE_FIELD_CODE, None)
         out.pop("desc_act", None)
         out.pop(PACK_DTYPE_FIELD, None)
-
-        meta_payload = out.get(META_FIELD)
-        if isinstance(meta_payload, dict):
-            for key in (
-                "fallback",
-                "offload_to_disk",
-                "offload_to_disk_path",
-                "pack_impl",
-                "gc_mode",
-                "wait_for_submodule_finalizers",
-                "auto_forward_data_parallel",
-                "dense_vram_strategy",
-                "dense_vram_strategy_devices",
-                "moe_vram_strategy",
-                "moe_vram_strategy_devices",
-                "weight_only",
-            ):
-                meta_payload.pop(key, None)
-            if not meta_payload:
-                out.pop(META_FIELD, None)
-
         return out
 
     def calculate_bits_per_weight(self):
