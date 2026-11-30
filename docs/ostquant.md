@@ -240,6 +240,37 @@ group scale to absorb outlier structure:
 The 0.5B per-channel result also reproduced on ROCm (`17.807 -> 16.612`,
 −6.7%), so the portable PyTorch path is not NVIDIA-specific.
 
+Nine-task zero-shot average (`arc_challenge`, `arc_easy`, `boolq`, `hellaswag`,
+`lambada_openai`, `openbookqa`, `piqa`, `social_iqa`, `winogrande`; `acc_norm`
+where the task defines it, otherwise `acc`), 4-bit per-channel, same calibration
+rows, every checkpoint reloaded before scoring:
+
+| Model | FP | GPTQ | OSTQuant | OSTQuant vs GPTQ |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen2.5-0.5B-Instruct | 52.20 | 44.30 | **47.43** | +3.13 (+7.1%) |
+| Llama-3.2-1B-Instruct | 56.88 | 50.07 | **51.43** | +1.36 (+2.7%) |
+
+OSTQuant recovers 40% of the FP-to-GPTQ gap on Qwen2.5-0.5B and 20% on
+Llama-3.2-1B. The per-task table shows where the recovery comes from:
+
+| Task | Qwen FP | Qwen GPTQ | Qwen OST | Llama FP | Llama GPTQ | Llama OST |
+| --- | ---: | ---: | ---: | ---: | ---: | ----: |
+| arc_challenge | 33.53 | 30.63 | 32.25 | 37.71 | 32.85 | 35.24 |
+| arc_easy | 59.18 | 48.70 | 58.25 | 63.89 | 55.72 | 57.87 |
+| boolq | 67.58 | 47.09 | 51.68 | 71.13 | 60.18 | 67.37 |
+| hellaswag | 52.37 | 47.37 | 48.59 | 61.75 | 53.39 | 55.77 |
+| lambada_openai | 49.64 | 30.51 | 38.07 | 59.46 | 44.65 | 43.84 |
+| openbookqa | 34.20 | 32.40 | 33.00 | 37.80 | 34.40 | 34.20 |
+| piqa | 70.40 | 66.38 | 68.72 | 74.81 | 70.02 | 69.86 |
+| social_iqa | 46.52 | 40.48 | 40.94 | 43.55 | 40.84 | 41.15 |
+| winogrande | 56.35 | 55.17 | 55.33 | 61.80 | 58.56 | 57.54 |
+| **Average** | **52.20** | **44.30** | **47.43** | **56.88** | **50.07** | **51.43** |
+
+The gain is consistent in aggregate but per-task: on Llama-3.2-1B the largest
+recoveries are `boolq` (+7.2), `arc_challenge` (+2.4) and `hellaswag` (+2.4),
+while `winogrande` and `lambada_openai` are slightly below GPTQ. That variance
+is why the aggregate and the perplexity both matter.
+
 Grouped weights (`group_size=128`) already absorb much of that structure, so
 the gain shrinks and can be within run-to-run variance:
 
