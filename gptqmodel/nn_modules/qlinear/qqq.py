@@ -198,7 +198,7 @@ def mul(
     @sms: number of SMs to use for the kernel (can usually be left as auto -1)
     @max_par: maximum number of batch 64 problems to solve in parallel for large input sizes
     @bias: optional `torch.float32` per-column bias of shape `(n,)`. The kernel adds it to the
-        complete FP32 reduction before the single FP16 output cast, so a pre-bias partial sum
+        complete FP32 reduction before the single cast to the output dtype, so a pre-bias partial sum
         above 65504 no longer becomes `inf` and the result is not rounded twice (#5725).
     """
     if not qqq_runtime_available():
@@ -494,12 +494,6 @@ class QQQLinear(GroupedQuantLinear):
         """Pack a fake-quantized linear layer into the Marlin representation."""
         if self.group_size != self.in_features:
             assert s_extra is not None, "s_extra is needed"
-        if linear.weight.dtype not in (torch.float16, torch.bfloat16):
-            log.warn.once(
-                f"""The dtype of weights is {linear.weight.dtype}, while the QQQ W4A8 GEMM
-                supports torch.float16 and torch.bfloat16 weights. Convert the checkpoint
-                to one of those dtypes before packing."""
-            )
 
         raw_scales = scales.t()
         if self.group_size != self.in_features:
@@ -758,8 +752,8 @@ class QQQLinear(GroupedQuantLinear):
         # range before dynamic_quant.
         if A_dtype not in (torch.float16, torch.bfloat16):
             raise NotImplementedError(
-                f"{type(self).__name__} supports FP16 and BF16 activations; "
-                f"got {A_dtype}."
+                f"{type(self).__name__} supports FP16 and BF16 activations, got {A_dtype}. "
+                "For FP32 activations, use BACKEND.QQQ_TORCH."
             )
 
         out_shape = A.shape[:-1] + (self.out_features,)
@@ -827,7 +821,7 @@ class QQQTorchLinear(QQQLinear):
     SUPPORTS_PLATFORM = [PLATFORM.ALL]
     SUPPORTS_PACK_DTYPES = [torch.int32]
     SUPPORTS_ADAPTERS = [Lora]
-    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16]
+    SUPPORTS_DTYPES = list(QQQ_ACTIVATION_DTYPES)
 
     REQUIRES_FORMAT_V2 = False
     QUANT_TYPE = "qqq"

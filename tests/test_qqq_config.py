@@ -45,9 +45,17 @@ def test_qqq_processor_kernel_selection_follows_supports_dtypes(monkeypatch):
     from gptqmodel.looper import qqq_processor
     from gptqmodel.utils.backend import BACKEND
 
+    target = torch.device("cuda", 1)
+
+    def validate_target(cls, device):
+        assert device == target
+
+    monkeypatch.setattr(qqq_processor.sys, "platform", "linux")
     monkeypatch.setattr(qqq_processor, "IS_ROCM", False)
+    monkeypatch.setattr(QQQLinear, "cached_validate_once", classmethod(lambda cls: (True, None)))
+    monkeypatch.setattr(QQQLinear, "validate_device", classmethod(validate_target))
     processor = object.__new__(qqq_processor.QQQProcessor)
-    processor.qcfg = QQQConfig(bits=4, group_size=128, offload_to_disk=False, device="cuda:0")
+    processor.qcfg = QQQConfig(bits=4, group_size=128, offload_to_disk=False, device=target)
     processor.requested_backend = BACKEND.AUTO
 
     assert processor._quant_linear_kernel(dtype=torch.bfloat16) == (
@@ -59,6 +67,14 @@ def test_qqq_processor_kernel_selection_follows_supports_dtypes(monkeypatch):
         BACKEND.QQQ,
     )
     assert processor._quant_linear_kernel(dtype=torch.float32) == (
+        QQQTorchLinear,
+        BACKEND.QQQ_TORCH,
+    )
+
+    monkeypatch.setattr(QQQLinear, "cached_validate_once", classmethod(
+        lambda cls: (False, ImportError("native QQQ runtime unavailable"))
+    ))
+    assert processor._quant_linear_kernel(dtype=torch.bfloat16) == (
         QQQTorchLinear,
         BACKEND.QQQ_TORCH,
     )

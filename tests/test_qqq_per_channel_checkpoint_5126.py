@@ -177,10 +177,12 @@ def test_per_channel_qqq_cuda_roundtrip(tmp_path):
     assert len(_s_group_keys(checkpoint)) == 14
 
     model = _generate(checkpoint, "cuda:0")
-    # AUTO selects the Marlin-derived QQQLinear on NVIDIA. On HIP that kernel
-    # cannot be built (CUDA-only inline PTX), so AUTO loads the portable
-    # QQQTorchLinear instead; both must round-trip the checkpoint (#5325 B4).
-    expected = QQQTorchLinear if IS_ROCM else QQQLinear
+    native_available = (
+        not IS_ROCM
+        and torch.cuda.get_device_capability("cuda:0")[0] >= 8
+        and QQQLinear.validate_once()[0]
+    )
+    expected = QQQLinear if native_available else QQQTorchLinear
     assert any(type(module) is expected for module in model.model.modules())
 
 
@@ -193,12 +195,13 @@ def test_hip_selects_the_portable_qqq_kernel(monkeypatch):
 
     from types import SimpleNamespace
 
+    from gptqmodel import QQQConfig
     from gptqmodel.looper import qqq_processor
     from gptqmodel.utils.backend import BACKEND
 
     stub = SimpleNamespace(
         requested_backend=BACKEND.AUTO,
-        qcfg=SimpleNamespace(device="cuda:0"),
+        qcfg=QQQConfig(device="cuda:0", offload_to_disk=False),
     )
     # The selector short-circuits to the portable kernel on macOS.
     monkeypatch.setattr(qqq_processor.sys, "platform", "linux")
@@ -211,6 +214,8 @@ def test_hip_selects_the_portable_qqq_kernel(monkeypatch):
     assert backend == BACKEND.QQQ_TORCH
 
     monkeypatch.setattr(qqq_processor, "IS_ROCM", False)
+    monkeypatch.setattr(QQQLinear, "cached_validate_once", classmethod(lambda cls: (True, None)))
+    monkeypatch.setattr(QQQLinear, "validate_device", classmethod(lambda cls, device: None))
     kernel, backend = qqq_processor.QQQProcessor._quant_linear_kernel(
         stub, torch.float16
     )

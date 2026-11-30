@@ -31,6 +31,7 @@ from ..quantization.config import (
 from ..quantization.qqq import QQQ
 from ..utils.backend import BACKEND
 from ..utils.fallback import normalize_fallback
+from ..utils.importer import validate_quant_linear
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import move_to, pack_module
 from ..utils.rocm import IS_ROCM
@@ -79,10 +80,8 @@ class QQQProcessor(SharedInputCaptureProcessor):
     def _quant_linear_kernel(self, dtype: Optional[torch.dtype] = None):
         """Select the in-memory QQQ kernel for ``dtype`` activations.
 
-        ``QQQLinear`` serves FP16 and BF16 activations; the reload path checks
-        the same ``SUPPORTS_DTYPES`` declaration. The in-memory module must
-        follow it or ``quantize()`` leaves a model whose first forward raises
-        ``NotImplementedError``.
+        The in-memory path checks the same dtype and native runtime
+        requirements as checkpoint reload.
         """
         requested_backend = getattr(self, "requested_backend", BACKEND.AUTO)
         if requested_backend == BACKEND.QQQ_TORCH or sys.platform == "darwin":
@@ -110,9 +109,23 @@ class QQQProcessor(SharedInputCaptureProcessor):
                 raise NotImplementedError(
                     f"QQQ (BACKEND.QQQ) only supports `{QQQLinear.SUPPORTS_DTYPES}` "
                     f"activations; the model dtype is `{dtype}`. Use "
-                    "BACKEND.QQQ_TORCH, which AUTO selects for other dtypes."
+                    "BACKEND.QQQ_TORCH for FP32 activations."
                 )
             return QQQTorchLinear, BACKEND.QQQ_TORCH
+        if requested_backend in (None, BACKEND.AUTO):
+            qcfg = self.qcfg
+            native_ok, _ = validate_quant_linear(
+                QQQLinear,
+                bits=qcfg.runtime_bits,
+                group_size=qcfg.group_size,
+                desc_act=qcfg.desc_act,
+                sym=qcfg.sym,
+                pack_dtype=qcfg.pack_dtype,
+                dtype=dtype,
+                device=device,
+            )
+            if not native_ok:
+                return QQQTorchLinear, BACKEND.QQQ_TORCH
         return QQQLinear, BACKEND.QQQ
 
     def set_calibration_dataset(self, calibration_dataset):

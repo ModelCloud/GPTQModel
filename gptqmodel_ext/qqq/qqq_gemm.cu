@@ -25,7 +25,6 @@
 #include <torch/extension.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <cuda.h>
-#include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <iostream>
@@ -141,18 +140,28 @@ inline __device__ half2 float2_to_half2(float2 f) {
   return reinterpret_cast<half2&>(res);
 }
 
-// Pack two fp32 values into one bf16x2 register with a single round-to-nearest
-// conversion per lane. BF16 shares FP32's exponent range, so no finite FP32
-// accumulator narrows to inf (unlike the fp16 epilogue).
+// Round once per lane and put f.x in the low 16 bits.
 inline __device__ uint32_t float2_to_bf16x2(float2 f) {
-  __nv_bfloat162 packed = __floats2bfloat162_rn(f.x, f.y);
-  return *reinterpret_cast<uint32_t*>(&packed);
+  uint32_t packed;
+  asm("cvt.rn.bf16x2.f32 %0, %2, %1;\n" : "=r"(packed) : "f"(f.x), "f"(f.y));
+  return packed;
 }
 
 inline __device__ float int32_to_float(int h) {
   float res;
   asm volatile("cvt.rn.f32.s32 %0, %1;\n" : "=f"(res) : "r"(h));
   return res;
+}
+
+inline __device__ float scale_accumulator(int accumulator, float channel_scale, float activation_scale) {
+  const float acc = int32_to_float(accumulator);
+  const float scaled = acc * channel_scale;
+  // A finite BF16 result can survive an overflowing FP32 intermediate when
+  // the activation scale is small. Keep channel-first rounding in range.
+  if (isinf(scaled) && isfinite(channel_scale)) {
+    return (acc * activation_scale) * channel_scale;
+  }
+  return scaled * activation_scale;
 }
 
 // Efficiently dequantize an int32 value into a full B-fragment of 4 int8 values for weight per channel dequant.
@@ -743,8 +752,8 @@ __global__ void Marlin(
     // We first reorder in shared memory to guarantee the most efficient final global write patterns
     auto write = [&] (int idx, int c0, int c1, float a_s, FragS_CHANNEL& w_s) {
       float2 deq_res;
-      deq_res.x = int32_to_float(c0) * w_s[0] * a_s;
-      deq_res.y = int32_to_float(c1) * w_s[1] * a_s;
+      deq_res.x = scale_accumulator(c0, w_s[0], a_s);
+      deq_res.y = scale_accumulator(c1, w_s[1], a_s);
       if (with_bias) {
         ((float2*) sh)[idx] = deq_res;
       } else if (out_bf16) {
@@ -1029,7 +1038,7 @@ int qqq_cuda(
   const void* A,
   const void* B,
         void* C, // int32 reduce buffer
-        void* D, // half
+        void* D, // 16-bit output
   const void* s1,
   const void* s2,
   const void* s3,

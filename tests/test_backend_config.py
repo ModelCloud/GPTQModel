@@ -228,7 +228,7 @@ _DEFAULT_PACK_BACKEND_CASES = [
     (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV_FAST, device=d), "cuda:0", False, False, BACKEND.AWQ_GEMV_FAST),
     (lambda d: qconfig.AWQConfig(format=FORMAT.LLM_AWQ, device=d), "cuda:0", True, False, BACKEND.AWQ_TORCH),
     (lambda d: qconfig.AWQConfig(format=FORMAT.LLM_AWQ, device=d), "cpu", False, False, BACKEND.AWQ_TORCH),
-    (lambda d: qconfig.QQQConfig(device=d), torch.device("cuda", 0), False, False, BACKEND.QQQ),
+    (lambda d: qconfig.QQQConfig(device=d), torch.device("cuda", 0), False, False, BACKEND.AUTO),
     (lambda d: qconfig.QQQConfig(device=d), "cuda:0", True, False, BACKEND.QQQ_TORCH),
     (lambda d: qconfig.QQQConfig(device=d), "npu:0", False, False, BACKEND.QQQ_TORCH),
     (lambda d: qconfig.MacaqConfig(device=d), "cuda:0", False, True, BACKEND.MACAQ_TRITON),
@@ -299,6 +299,7 @@ def test_quantize_packs_with_the_default_backend(monkeypatch, make_config, devic
     monkeypatch.setattr(base, "select_quant_linear", capture)
     model = SimpleNamespace(
         quantize_config=make_config(device),
+        model=SimpleNamespace(dtype=torch.bfloat16),
         quantized=False,
         _normalize_embed_quant_config=lambda **kwargs: None,
         support_batch_quantize=True,

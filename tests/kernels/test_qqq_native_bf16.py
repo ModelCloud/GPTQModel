@@ -112,8 +112,8 @@ def test_native_bias_joins_the_wide_epilogue(dtype, group_size):
     assert torch.isfinite(actual).all()
 
 
-def _build_constant(dtype, weight, scale, bias):
-    in_features = out_features = 128
+def _build_constant(dtype, weight, scale, bias, *, in_features=128, group_size=-1):
+    out_features = 128
     linear = torch.nn.Linear(
         in_features, out_features, bias=bias is not None, dtype=dtype
     )
@@ -123,14 +123,18 @@ def _build_constant(dtype, weight, scale, bias):
             linear.bias.fill_(bias)
     module = QQQLinear(
         bits=4,
-        group_size=in_features,
+        group_size=group_size,
         sym=True,
         desc_act=False,
         in_features=in_features,
         out_features=out_features,
         bias=bias is not None,
     )
-    module.pack(linear, torch.full((out_features, 1), scale, dtype=torch.float32))
+    scales = torch.full((out_features, in_features // module.group_size), scale, dtype=torch.float32)
+    channels = None
+    if module.group_size != in_features:
+        channels = torch.full((out_features,), scale / 16, dtype=torch.float32)
+    module.pack(linear, scales, channels)
     module.post_init()
     return module.cuda().eval()
 
@@ -145,7 +149,7 @@ def _constant_oracle(x, weight, bias):
     return acc.to(x.dtype)
 
 
-@pytest.mark.parametrize("bias", [None, -20000.0])
+@pytest.mark.parametrize("bias", [None, -20480.0])
 def test_native_bf16_wide_epilogue_stays_finite(bias):
     """71680 is outside the FP16 range but a finite BF16 value.
 
@@ -166,6 +170,32 @@ def test_native_bf16_wide_epilogue_stays_finite(bias):
     if bias is None:
         assert out[0, 0].item() == 71680.0
         assert out[0, 0].item() > torch.finfo(torch.float16).max
+
+
+@pytest.mark.parametrize("group_size", [-1, 128])
+@pytest.mark.parametrize("bias", [None, -(2.0**125)])
+def test_native_bf16_recovers_finite_scaled_accumulation(group_size, bias):
+    _require_qqq()
+    in_features = 256
+    weight = 2.0**119
+    module = _build_constant(
+        torch.bfloat16, weight, weight, bias, in_features=in_features, group_size=group_size
+    )
+    x = torch.full((2, in_features), 0.5, dtype=torch.bfloat16, device="cuda")
+    x[1].neg_()
+
+    # Each weight decodes to INT8 code 16 with a channel scale of 2**115.
+    # The 256 products with activation code 127 overflow when scaled by the
+    # channel scale first. The exact dot products are finite: +/-2**126.
+    dot = in_features * 0.5 * weight
+    expected = torch.tensor(
+        [dot + (bias or 0), -dot + (bias or 0)], dtype=x.dtype, device=x.device
+    ).unsqueeze(1).expand(-1, module.out_features)
+
+    with torch.inference_mode():
+        actual = module(x)
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("dtype", DTYPES)

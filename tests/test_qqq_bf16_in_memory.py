@@ -20,9 +20,9 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import CalibrationConfig, GPTQModel, QQQConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
+from gptqmodel.utils.backend import BACKEND
+from tests.accelerator_gates import requires_nvidia_cuda
 
-
-pytestmark = [pytest.mark.gpu]
 
 VOCAB = 256
 HIDDEN = 128
@@ -87,13 +87,18 @@ def _assert_kernel_runs_dtype(model, dtype):
         assert dtype in type(module).SUPPORTS_DTYPES
 
 
-def _assert_reload_uses_the_runtime_kernel(model):
+def _assert_reload_uses_the_runtime_kernel(model, device):
     native, portable = _kernels(model)
-    if QQQLinear.validate_once()[0]:
+    if (
+        requires_nvidia_cuda()
+        and torch.cuda.get_device_capability(device)[0] >= 8
+        and QQQLinear.validate_once()[0]
+    ):
         assert native, "BF16 QQQ must use the native CUDA kernel when it is available"
         assert portable == []
     else:
         assert portable, "without the native runtime BF16 must use BACKEND.QQQ_TORCH"
+        assert native == []
 
 
 def _assert_forward(model, input_ids):
@@ -102,6 +107,7 @@ def _assert_forward(model, input_ids):
     assert torch.isfinite(out.logits).all()
 
 
+@pytest.mark.gpu
 def test_qqq_bf16_in_memory_model_uses_a_kernel_that_runs_the_model_dtype(tmp_path):
     if not torch.cuda.is_available():
         pytest.skip("CUDA is required: CPU and NPU already select QQQTorchLinear")
@@ -135,5 +141,65 @@ def test_qqq_bf16_in_memory_model_uses_a_kernel_that_runs_the_model_dtype(tmp_pa
     torch.cuda.empty_cache()
 
     reloaded = GPTQModel.load(str(save_dir), device="cuda:0", dtype=torch.bfloat16)
-    _assert_reload_uses_the_runtime_kernel(reloaded.model)
+    _assert_reload_uses_the_runtime_kernel(reloaded.model, input_ids.device)
     _assert_forward(reloaded, input_ids)
+
+
+def test_qqq_auto_quantize_can_pack_without_native_runtime(tmp_path, monkeypatch):
+    from gptqmodel.models import _const, base
+    from gptqmodel.utils import importer
+
+    model = GPTQModel.load(
+        str(_tiny_llama(tmp_path / "source")),
+        quantize_config=QQQConfig(bits=4, group_size=128, offload_to_disk=False, device="cpu"),
+        dtype=torch.bfloat16,
+    )
+    model.quantize_config.device = torch.device("cuda", 0)
+    def validate_runtime(cls):
+        if cls is QQQLinear:
+            return False, ImportError("native QQQ runtime unavailable")
+        return cls.validate_once()
+
+    monkeypatch.setattr(_const, "IS_ROCM", False)
+    monkeypatch.setattr(base, "IS_ROCM", False)
+    monkeypatch.setattr(importer, "IS_ROCM", False)
+    monkeypatch.setattr(QQQLinear, "cached_validate_once", classmethod(validate_runtime))
+
+    class CalibrationReached(Exception):
+        pass
+
+    def stop_before_calibration(calibration):
+        assert model.qlinear_kernel is QQQTorchLinear
+        assert model.quantization_run_plan.pack_backend is BACKEND.QQQ_TORCH
+        raise CalibrationReached
+
+    monkeypatch.setattr(model, "_maybe_generate_ebss_calibration", stop_before_calibration)
+    with pytest.raises(ValueError, match="native QQQ runtime unavailable"):
+        model.quantize(CalibrationConfig(dataset=_calibration()), backend=BACKEND.QQQ)
+    with pytest.raises(CalibrationReached):
+        model.quantize(CalibrationConfig(dataset=_calibration()))
+
+
+def test_qqq_fp32_auto_cpu_checkpoint_reload(tmp_path):
+    model = GPTQModel.load(
+        str(_tiny_llama(tmp_path / "source")),
+        quantize_config=QQQConfig(bits=4, group_size=128, offload_to_disk=False, device="cpu"),
+        dtype=torch.float32,
+    )
+    model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1))
+    assert model.qlinear_kernel is QQQTorchLinear
+
+    input_ids = torch.randint(0, VOCAB, (1, 16))
+    with torch.inference_mode():
+        expected = model.model(input_ids=input_ids, use_cache=False).logits
+    assert expected.dtype == torch.float32
+
+    save_dir = tmp_path / "quantized"
+    model.save(str(save_dir))
+    reloaded = GPTQModel.load(str(save_dir), device="cpu", dtype=torch.float32)
+    assert reloaded.qlinear_kernel is QQQTorchLinear
+
+    with torch.inference_mode():
+        actual = reloaded.model(input_ids=input_ids, use_cache=False).logits
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
