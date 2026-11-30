@@ -477,9 +477,9 @@ def test_gptqmodel_leaves_third_party_libraries_unpatched(tmp_path):
     )
     assert report["classes"] == {}, f"loading mutated model classes: {report['classes']}"
     assert report["unwatched_classes"] == [], report["unwatched_classes"]
-    # GPT-QModel's offload uses its own weight_loader hook class.
+    # GPT-QModel's disk offload is file-backed: no hooks at all, on any class.
     assert report["offload"] == {
-        "hook_types": ["AlignDevicesHook"],
+        "hook_types": [],
         "equal": True,
         "omni_instance_getters": True,
     }, report["offload"]

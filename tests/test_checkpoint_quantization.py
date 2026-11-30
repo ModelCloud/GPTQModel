@@ -300,7 +300,9 @@ def test_subprocess_recovery(
             for record in telemetry
             if record["event"] == "checkpoint_adapter_restored"
         )
-        assert adapter["packed_tensor_devices"] == ["meta"]
+        # Restored packed modules are file-backed by their checkpoint
+        # artifact: real CPU tensors whose storage is the file on disk.
+        assert adapter["packed_tensor_devices"] == ["cpu"]
         assert adapter["packed_storage"] == "disk"
         assert adapter["cuda_rng_indices"] == list(range(required_gpus))
     if audit:

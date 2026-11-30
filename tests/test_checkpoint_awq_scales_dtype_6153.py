@@ -114,8 +114,9 @@ def test_restore_preserves_a_bf16_awq_scale_dtype(tmp_path):
 
     assert state["modules"]["proj"]["scales_dtype"] == "torch.bfloat16"
     assert model.proj.scales.dtype is torch.bfloat16
-    index = (tmp_path / "proj" / "index.json").read_text()
-    assert '"dtype": "bfloat16"' in index
+    # File-backed by the artifact: the restored scales are the artifact's bf16 scales.
+    stored = load_file(str(artifacts["proj"]))["scales"]
+    assert stored.dtype is torch.bfloat16 and torch.equal(model.proj.scales, stored)
 
 
 def test_fp16_awq_scales_need_no_schema_entry(tmp_path):
