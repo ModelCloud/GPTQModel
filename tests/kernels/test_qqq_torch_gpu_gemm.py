@@ -17,6 +17,7 @@ import torch
 from torch import nn
 
 import gptqmodel.nn_modules.qlinear.qqq as qqq_module
+from gptqmodel.nn_modules.qlinear.qqq_gemm_tiles import _TILES
 from gptqmodel.quantization.qqq_activation import qqq_activation_quantize
 from gptqmodel.utils.arch import tuning_family
 
@@ -29,12 +30,14 @@ GROUP_SIZE = 128
 FUSED_FAMILIES = ("ada", "blackwell", "rdna4")
 
 
-def _require_fused_family() -> None:
+def _require_fused_family(*, require_triton: bool = True) -> None:
     if not torch.cuda.is_available():
-        pytest.skip("CUDA is unavailable")
+        pytest.skip("GPU runtime is unavailable")
     family = tuning_family(torch.device("cuda"))
     if family not in FUSED_FAMILIES:
         pytest.skip(f"fused QQQ GEMM is not enabled on the {family!r} family")
+    if require_triton and qqq_module._qqq_gpu_gemm() is None:
+        pytest.skip("fused QQQ GEMM requires Triton")
 
 
 def _pack_codes(codes: torch.Tensor) -> torch.Tensor:
@@ -287,7 +290,7 @@ def test_fused_forward_keeps_a_wide_bias_once():
 
 
 def test_portable_torch_path_remains_the_control(monkeypatch):
-    _require_fused_family()
+    _require_fused_family(require_triton=False)
     module, codes, raw_scales, s_extra = _build(GROUP_SIZE, torch.float16)
     x = torch.randn(5, IN_FEATURES, device="cuda", dtype=torch.float16)
     monkeypatch.setattr(qqq_module, "_qqq_gpu_gemm", lambda: None)
@@ -299,3 +302,26 @@ def test_portable_torch_path_remains_the_control(monkeypatch):
     assert module._torch_gpu_packed_cache is None
     assert actual.dtype is torch.float16
     torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize(("group_size", "rows"), [(GROUP_SIZE, 33), (-1, 9)])
+def test_tile_shape_is_a_performance_knob_only(monkeypatch, group_size, rows):
+    """The launch tiles must produce bitwise-equal outputs across partial tiles."""
+
+    _require_fused_family()
+    from gptqmodel.nn_modules.qlinear import qqq_gemm_triton
+
+    # A width of 192 also exercises the column mask on the 128-wide tile.
+    dtype = torch.float16
+    module, codes, raw_scales, s_extra = _build(group_size, dtype, out_features=192)
+    x = torch.randn(rows, IN_FEATURES, device="cuda", dtype=dtype)
+    oracle = _oracle(module, codes, raw_scales, s_extra, x, dtype)
+    tiles = {tile for _, small, large in _TILES.values() for tile in (small, large)}
+
+    with torch.inference_mode():
+        expected = module(x)
+        assert module._torch_gpu_packed_cache is not None
+        torch.testing.assert_close(expected, oracle, rtol=2e-3, atol=2e-3)
+        for tile in sorted(tiles):
+            monkeypatch.setattr(qqq_gemm_triton, "qqq_gemm_tile", lambda *_args, tile=tile: tile)
+            assert torch.equal(module(x), expected), tile

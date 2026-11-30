@@ -25,17 +25,15 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+from gptqmodel.utils.arch import tuning_family
 from gptqmodel.utils.triton_jit import jit as triton_jit
 
+from .qqq_gemm_tiles import qqq_gemm_tile
 
-#: Block sizes measured on the two families this path ships for.  ``BLOCK_K``
-#: is capped at the group size so one K tile never spans two quantisation
-#: groups.
-_BLOCK_M_SMALL = 16
-_BLOCK_M_LARGE = 32
-_BLOCK_N = 64
+
+#: ``BLOCK_K`` is capped at the group size so one K tile never spans two
+#: quantisation groups.
 _BLOCK_K = 128
-
 
 @triton_jit(do_not_specialize=["M"])
 def _qqq_w4a8_gemm_kernel(
@@ -231,11 +229,13 @@ def qqq_gemm(
     if rows == 0:
         return out
 
-    block_m = _BLOCK_M_SMALL if rows <= _BLOCK_M_SMALL else _BLOCK_M_LARGE
+    block_m, block_n, num_warps, num_stages = qqq_gemm_tile(
+        rows, group_size, tuning_family(quant_a.device)
+    )
     block_k = _BLOCK_K if group_size else min(_BLOCK_K, in_features)
     grid = (
         triton.cdiv(rows, block_m),
-        triton.cdiv(out_features, _BLOCK_N),
+        triton.cdiv(out_features, block_n),
     )
     with torch.cuda.device(quant_a.device):
         _qqq_w4a8_gemm_kernel[grid](
@@ -252,10 +252,10 @@ def qqq_gemm(
             group_size,
             bias is not None,
             block_m,
-            _BLOCK_N,
+            block_n,
             block_k,
-            num_warps=4,
-            num_stages=2,
+            num_warps=num_warps,
+            num_stages=num_stages,
             enable_fp_fusion=False,
         )
     return out
