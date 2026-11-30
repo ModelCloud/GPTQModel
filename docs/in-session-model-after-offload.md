@@ -1,34 +1,62 @@
 # In-session model after disk-offloaded quantization
 
 `QuantizeConfig.offload_to_disk=True` (the default) bounds host memory while
-quantization runs: every finalized packed module is written to the run's
-[offload directory](offload-run-directories.md) and replaced by meta tensors
-behind a `gptqmodel.weight_loader` `AlignDevicesHook`. That is a property of the *loop*. When
-`quantize()` returns, the model must be the same model `offload_to_disk=False`
-produces: packed layers in memory on CPU, no offload hooks, no meta tensors,
-movable with `model.to(...)`, and independent of the run directory ([#4450]).
+quantization runs. Every finalized module is written to the run's
+[offload directory](offload-run-directories.md) and its tensors are rebound as
+**file-backed tensors**: zero-copy CPU views of targeted mmaps of that file
+(`gptqmodel.weight_loader.filebacked`, see [weight loader](weight-loader.md)).
+The module stays an ordinary module, so there are no meta placeholders, no
+offload hooks and no restore step. When `quantize()` returns, the model is the
+same model `offload_to_disk=False` produces: CPU tensors, no hooks, no meta,
+movable with `model.to(...)` ([#4450]).
+
+## Offloading a finalized module
+
+```mermaid
+flowchart TD
+    S["stage_layer / weight_only_looper finalize<br/>offload_to_disk(module, model, force=...)"] --> L["parent_module_lock(name)"]
+    L --> M{"module on meta or empty?"}
+    M -- yes --> X["skip"]
+    M -- no --> SM{"not forced and < 4 KiB?"}
+    SM -- yes --> C["move_to(CPU) (#6180)"]
+    SM -- no --> SRC{"source_root given and every live tensor<br/>byte-equal to the source checkpoint? (#4395, #4463)"}
+    SRC -- yes --> B1["back_module_with_source<br/>views of the source shard, nothing written"]
+    SRC -- no --> W["write_safetensors offload/NAME/filebacked.safetensors<br/>posix_fallocate, atomic rename"]
+    W --> B2["file_back_module(root=model)<br/>rebind every alias model-wide, inference_mode(False)"]
+    B1 --> D["ordinary CPU module<br/>clean page cache, released with its tensors"]
+    B2 --> D
+    W -. "disk full" .-> F["OSError (not SIGBUS)"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class F failure;
+```
+
+| Situation | Before (meta + hook) | After (file-backed) |
+| --- | --- | --- |
+| Finalized module in RAM | meta tensors; `AlignDevicesHook(offload=True)` reloads the bundle on every forward | zero-copy views of `filebacked.safetensors`; kernel evicts and re-reads clean pages |
+| Bundle layout | `state_dict()` layout (GPTQ v1 qzeros) plus `_LiveQzeroWeightsMap` to undo it in session (#4380) | live tensors stored as they are; no layout round trip |
+| Loop exit | `restore_disk_offloaded_modules` / `undo_offload_to_disk` rebuild every module on CPU | nothing to restore |
+| Tied `lm_head` of an offloaded embedding | retied after restore (#4597) | rebound with the embedding (`root=model`) |
+| Unchanged base module | index points at source bytes; hook reads them | tensors are views of the source shard directly |
+| Checkpoint capture | could reuse `module.safetensors` | backing file is named `filebacked.safetensors`, never reused as a checkpoint |
+| Run directory | kept while hooks read it | kept while file-backed modules map it; released with the model |
+| Disk full while writing | partial bundle | `OSError` before any page is mapped |
 
 ## Loop exit
 
 ```mermaid
 flowchart TD
-    L["ModuleLooper.loop / WeightOnlyLooper.loop: _loop_impl() returns"] --> B["_restore_offloaded_base_modules(strict=True)<br/>embed_tokens / norm / lm_head bundles -> original device"]
-    B --> Q["_restore_disk_offloaded_modules()<br/>restore_disk_offloaded_modules(model, device=CPU, strict=True)"]
-    Q --> Q1["for every module whose own _hf_hook is an offload hook:<br/>undo_offload_to_disk(module, CPU)"]
-    Q1 --> Q2["weights map = _LiveQzeroWeightsMap: GPTQ qzeros come back in the live v2 layout (#4380)"]
-    Q2 --> Q3["remove hooks; _drop_restored_class_forward: forward dispatches through the class again"]
-    Q3 --> W{"WeightOnlyLooper?"}
+    L["ModuleLooper.loop / WeightOnlyLooper.loop: _loop_impl() returns"] --> Q["restore_* steps find no hooks and no meta: no-ops"]
+    Q --> W{"WeightOnlyLooper?"}
     W -- yes --> M["_materialize_meta_base_modules(strict=True)<br/>shell_module_materialize + replace_inference_parameters"]
     W -- no --> R
     M --> R["_materialize_remaining_meta_modules()<br/>shell_direct_meta_materialize for non-quantized modules still on meta"]
-    R --> T["_retie_shared_embeddings: tied lm_head aliases embed_tokens again (#4597)"]
-    T --> V["ensure_version_counters(model)<br/>rebind parameters that lost their counter (#4572)"]
-    V --> K["BaseQModel.quantize: rehome_quantized_kernel(self)<br/>qweight is on CPU, so AWQ GEMM / QQQ / GGUF Triton / GPTQ TRITON switch to a CPU kernel"]
-    K --> D["in-session model: plain CPU tensors, no hooks"]
-    Q1 -. "module keeps meta tensors or its hook" .-> F1["RuntimeError: reload the saved checkpoint"]
+    R --> T["_retie_shared_embeddings (#4597)"]
+    T --> V["ensure_version_counters(model) (#4572)"]
+    V --> K["BaseQModel.quantize: rehome_quantized_kernel(self)"]
+    K --> D["in-session model: CPU (file-backed) tensors, no hooks"]
     R -. "module still owns meta tensors" .-> F2["RuntimeError: reload the saved checkpoint"]
     classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
-    class F1,F2 failure;
+    class F2 failure;
 ```
 
 During the loop the weight-only looper now always runs `post_quantize()` on a

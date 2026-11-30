@@ -34,7 +34,7 @@ from torch import nn
 from .reader import CheckpointIndex, read_tensors
 
 
-__all__ = ["FILE_BACKED_ATTR", "file_back_module", "is_file_backed", "write_safetensors"]
+__all__ = ["FILE_BACKED_ATTR", "back_module_with_source", "file_back_module", "is_file_backed", "write_safetensors"]
 
 # Set on a module after ``file_back_module``: path of the file backing it.
 FILE_BACKED_ATTR = "_gptqmodel_file_backed"
@@ -76,8 +76,20 @@ def _host_bytes(tensor: torch.Tensor) -> torch.Tensor:
     return flat.view(torch.uint8) if flat.numel() else torch.empty(0, dtype=torch.uint8)
 
 
-def write_safetensors(path: str, tensors: Dict[str, torch.Tensor], *, metadata: Optional[Dict[str, str]] = None) -> None:
-    """Write an exact-tiling, naturally aligned safetensors file atomically (no NumPy)."""
+def write_safetensors(
+    path: str,
+    tensors: Dict[str, torch.Tensor],
+    *,
+    metadata: Optional[Dict[str, str]] = None,
+    durable: bool = False,
+) -> None:
+    """Write an exact-tiling, naturally aligned safetensors file atomically (no NumPy).
+
+    The rename makes a partial file invisible. ``durable=True`` also fsyncs
+    before the rename (for files that must survive a crash); in-session
+    backing files do not need it, and a sync per module costs seconds per
+    layer on a busy disk.
+    """
 
     entries = []
     raw_dtypes: Dict[str, str] = {}
@@ -148,7 +160,8 @@ def write_safetensors(path: str, tensors: Dict[str, torch.Tensor], *, metadata: 
                 window.flush()
             finally:
                 window.close()
-        os.fsync(fd)
+        if durable:
+            os.fsync(fd)
     finally:
         os.close(fd)
     os.replace(tmp, path)
@@ -169,6 +182,74 @@ def _evict(path: str) -> None:
 def _owner(module: nn.Module, name: str) -> Tuple[nn.Module, str]:
     owner_name, _, leaf = name.rpartition(".")
     return (module.get_submodule(owner_name) if owner_name else module), leaf
+
+
+def _collect_aliases(module: nn.Module, root: Optional[nn.Module]):
+    """Unique non-meta tensors of ``module`` by identity, with every alias name.
+
+    Alias names outside ``module`` (found through ``root``) are prefixed with
+    ``"\\0"`` and resolved against ``root``.
+    """
+
+    aliases: Dict[int, List[Tuple[str, bool]]] = {}
+    values: Dict[int, torch.Tensor] = {}
+    for name, param in module.named_parameters(remove_duplicate=False):
+        if param.device.type == "meta":
+            continue
+        aliases.setdefault(id(param), []).append((name, True))
+        values[id(param)] = param
+    for name, buffer in module.named_buffers(remove_duplicate=False):
+        if buffer is None or buffer.device.type == "meta":
+            continue
+        aliases.setdefault(id(buffer), []).append((name, False))
+        values[id(buffer)] = buffer
+    if root is not None and root is not module and values:
+        prefix = next((name for name, sub in root.named_modules() if sub is module), None)
+
+        def inside(name: str) -> bool:
+            return prefix is not None and (prefix == "" or name.startswith(f"{prefix}."))
+
+        for name, param in root.named_parameters(remove_duplicate=False):
+            if id(param) in values and not inside(name):
+                aliases[id(param)].append((f"\0{name}", True))
+        for name, buffer in root.named_buffers(remove_duplicate=False):
+            if buffer is not None and id(buffer) in values and not inside(name):
+                aliases[id(buffer)].append((f"\0{name}", False))
+    return aliases, values
+
+
+def _rebind(module: nn.Module, root: Optional[nn.Module], aliases, values, views: Dict[int, torch.Tensor]) -> None:
+    """Replace every alias of each tensor in ``views`` (keyed by ``id(original)``)."""
+
+    with torch.inference_mode(False):
+        for key, view in views.items():
+            original = values[key]
+            names = aliases[key]
+            if names[0][1]:
+                try:
+                    replacement = (
+                        type(original)(view, requires_grad=original.requires_grad)
+                        if isinstance(original, nn.Parameter)
+                        else nn.Parameter(view, requires_grad=original.requires_grad)
+                    )
+                except TypeError:
+                    replacement = nn.Parameter(view, requires_grad=original.requires_grad)
+            else:
+                replacement = view
+            for attr, attr_value in getattr(original, "__dict__", {}).items():
+                try:
+                    setattr(replacement, attr, attr_value)
+                except (AttributeError, TypeError):
+                    pass
+            for name, is_param in names:
+                if name.startswith("\0"):
+                    owner, leaf = _owner(root, name[1:])
+                else:
+                    owner, leaf = _owner(module, name)
+                if is_param:
+                    owner._parameters[leaf] = replacement
+                else:
+                    owner._buffers[leaf] = replacement
 
 
 def file_back_module(
@@ -196,36 +277,11 @@ def file_back_module(
     Tensors that were views of one another become independent tensors.
     """
 
-    # Unique tensors by identity, remembering every alias name.
-    aliases: Dict[int, List[Tuple[str, bool]]] = {}
-    values: Dict[int, torch.Tensor] = {}
-    for name, param in module.named_parameters(remove_duplicate=False):
-        if param.device.type == "meta":
-            continue
-        aliases.setdefault(id(param), []).append((name, True))
-        values[id(param)] = param
-    for name, buffer in module.named_buffers(remove_duplicate=False):
-        if buffer is None or buffer.device.type == "meta":
-            continue
-        aliases.setdefault(id(buffer), []).append((name, False))
-        values[id(buffer)] = buffer
+    aliases, values = _collect_aliases(module, root)
     if not values:
         return 0
-
-    if root is not None and root is not module:
-        # Names outside ``module`` that alias one of its tensors.
-        prefix = next((name for name, sub in root.named_modules() if sub is module), None)
-        for name, param in root.named_parameters(remove_duplicate=False):
-            if id(param) in values and not (prefix is not None and (name.startswith(f"{prefix}.") or prefix == "")):
-                aliases[id(param)].append((f"\0{name}", True))
-        for name, buffer in root.named_buffers(remove_duplicate=False):
-            if buffer is not None and id(buffer) in values and not (
-                prefix is not None and (name.startswith(f"{prefix}.") or prefix == "")
-            ):
-                aliases[id(buffer)].append((f"\0{name}", False))
-
     stored = {aliases[key][0][0]: value for key, value in values.items()}
-    write_safetensors(path, stored, metadata=metadata)
+    write_safetensors(path, stored, metadata=metadata, durable=evict)
     written = os.path.getsize(path)
     if evict:
         _evict(path)
@@ -241,40 +297,54 @@ def file_back_module(
     # ``torch.inference_mode`` (finalizer threads), or later autograd /
     # version-counter users break (#4572).
     with torch.inference_mode(False):
-        views = {ref.name: view for ref, view in read_tensors(list(index.refs.values()), granularity=group)}
-        for name, dtype in raw.items():
-            words = views[name]
-            views[name] = words.reshape(-1).view(dtype).reshape(words.shape[:-1])
-        for key, names in aliases.items():
-            original = values[key]
-            view = views[names[0][0]]
-            if names[0][1]:
-                try:
-                    replacement = (
-                        type(original)(view, requires_grad=original.requires_grad)
-                        if isinstance(original, nn.Parameter)
-                        else nn.Parameter(view, requires_grad=original.requires_grad)
-                    )
-                except TypeError:
-                    replacement = nn.Parameter(view, requires_grad=original.requires_grad)
-            else:
-                replacement = view
-            for attr, attr_value in getattr(original, "__dict__", {}).items():
-                try:
-                    setattr(replacement, attr, attr_value)
-                except (AttributeError, TypeError):
-                    pass
-            for name, is_param in names:
-                if name.startswith("\0"):
-                    owner, leaf = _owner(root, name[1:])
-                else:
-                    owner, leaf = _owner(module, name)
-                if is_param:
-                    owner._parameters[leaf] = replacement
-                else:
-                    owner._buffers[leaf] = replacement
+        by_name = {ref.name: view for ref, view in read_tensors(list(index.refs.values()), granularity=group)}
+    for name, dtype in raw.items():
+        words = by_name[name]
+        by_name[name] = words.reshape(-1).view(dtype).reshape(words.shape[:-1])
+    _rebind(module, root, aliases, values, {key: by_name[aliases[key][0][0]] for key in values})
     setattr(module, FILE_BACKED_ATTR, path)
     return written
+
+
+def back_module_with_source(
+    module: nn.Module,
+    references: Dict[str, Tuple[str, str]],
+    *,
+    root: Optional[nn.Module] = None,
+) -> bool:
+    """Rebind ``module``'s tensors to views of an existing source checkpoint (no write).
+
+    ``references`` maps each ``state_dict`` key of ``module`` to
+    ``(safetensors file, tensor name)`` whose bytes the caller has proven equal
+    to the live tensor. Applied only when *every* non-meta live tensor is such
+    a ``state_dict`` entry (a module whose ``state_dict`` re-encodes its live
+    tensors, e.g. a qzeros layout conversion, never qualifies). Returns whether
+    the module was rebound.
+    """
+
+    from .reader import safe_open
+
+    aliases, values = _collect_aliases(module, root)
+    if not values:
+        return False
+    state = module.state_dict(keep_vars=True)
+    by_identity: Dict[int, str] = {}
+    for key, tensor in state.items():
+        if id(tensor) in values:
+            by_identity.setdefault(id(tensor), key)
+    if set(by_identity) != set(values) or any(by_identity[key] not in references for key in values):
+        return False
+    views: Dict[int, torch.Tensor] = {}
+    with torch.inference_mode(False):
+        for key, original in values.items():
+            path, tensor_name = references[by_identity[key]]
+            view = safe_open(path).get_tensor(tensor_name)
+            if view.dtype != original.dtype or tuple(view.shape) != tuple(original.shape):
+                return False
+            views[key] = view
+    _rebind(module, root, aliases, values, views)
+    setattr(module, FILE_BACKED_ATTR, "source")
+    return True
 
 
 def index_metadata(path: str) -> Optional[Dict[str, str]]:

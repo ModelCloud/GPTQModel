@@ -39,6 +39,10 @@ from .torch import CPU, META
 
 
 _SMALL_MODULE_OFFLOAD_BYTES = 4 * 1024  # Skip disk writes for <4KB payloads
+# File a file-backed module's tensors live in, under ``<disk_path>/<module name>/``.
+# Deliberately not ``module.safetensors``: checkpoint capture must never mistake
+# the live-layout backing file for a checkpoint-layout bundle.
+FILE_BACKED_NAME = "filebacked.safetensors"
 # Bound on host bytes held while proving a live tensor equals its source payload.
 _SOURCE_COMPARE_CHUNK_BYTES = 16 * 1024 * 1024
 
@@ -378,16 +382,21 @@ def _restore_preexisting_hooks(unit: nn.Module, snapshot: dict) -> None:
 
 
 def has_disk_offloaded_modules(model: nn.Module) -> bool:
-    """Whether any module still reads its weights from a disk-offload bundle.
+    """Whether any module still reads its weights from the run's offload directory.
 
-    Such a module owns a disk-offload hook and points at a
-    ``module.safetensors`` inside the run's private offload directory. That
-    directory must outlive every module in this state: deleting it leaves the
-    module on meta with a dangling hook, so the next forward raises
-    ``FileNotFoundError`` (issue #4807).
+    A file-backed module's tensors are views of ``filebacked.safetensors``
+    inside the run's private offload directory, which must therefore outlive
+    the module (issue #4807): it is released with the model instead.
     """
 
-    return any(_owns_offload_hook(module) for module in model.modules())
+    from ..weight_loader.filebacked import FILE_BACKED_ATTR
+
+    # File-backed modules map ``filebacked.safetensors`` inside the run root;
+    # source-backed ones ("source") map the original checkpoint instead.
+    return any(
+        _owns_offload_hook(module) or getattr(module, FILE_BACKED_ATTR, None) not in (None, "source")
+        for module in model.modules()
+    )
 
 
 def restore_disk_offloaded_modules(
@@ -1426,6 +1435,7 @@ def _offload_to_disk_impl(
                 force=force,
                 source_root=source_root,
                 source_checkpoint=source_checkpoint,
+                root=model,
             )
     else:
         source_module = module
@@ -1447,6 +1457,7 @@ def _offload_to_disk_impl(
             force=force,
             source_root=source_root,
             source_checkpoint=source_checkpoint,
+            root=model,
         )
 
     if hasattr(module, "config") and hasattr(module, "tie_weights"):
@@ -1471,6 +1482,7 @@ def _offload_disk(
     *,
     source_root: Optional[str] = None,
     source_checkpoint: Optional[str] = None,
+    root: Optional[nn.Module] = None,
 ):
     with parent_module_lock(name):
         _offload_disk_locked(
@@ -1480,6 +1492,7 @@ def _offload_disk(
             force=force,
             source_root=source_root,
             source_checkpoint=source_checkpoint,
+            root=root,
         )
 
 
@@ -1491,6 +1504,7 @@ def _offload_disk_locked(
     *,
     source_root: Optional[str] = None,
     source_checkpoint: Optional[str] = None,
+    root: Optional[nn.Module] = None,
 ):
     # Finalizers are threads, protected by the parent-module lock above.
     # Checkpoint runs additionally hold a run lease and use private attempt
@@ -1498,12 +1512,6 @@ def _offload_disk_locked(
     if is_meta_module(module):
         # print(f"[skip] '{name}' is on meta; leaving as-is")
         return
-
-    m_device = get_device(module)
-    if m_device.type == "cuda":
-        torch.cuda.set_device(m_device)
-
-    # print(f"device_map base_modules: {device_map}")
 
     # Skip only a module whose recursive state is empty. The old check used
     # recurse=False, so a container that owns no direct tensors (a multimodal
@@ -1537,19 +1545,18 @@ def _offload_disk_locked(
             move_to(module, device=CPU)
             return
 
-    # Write the new bundle into a sibling temp dir and swap it in with two
-    # renames. The previous scheme (rmtree the live dir, then serialize into
-    # it) had a wide crash window during which the only durable copy of the
-    # module was destroyed -- fatal when that copy is a finalized quant
-    # module a resumed run needs to restore. The index.json inside the
-    # bundle must reference the final path, not the temp path (index_dir=).
-    tmp_dir = f"{module_offload_dir}.tmp"
-    old_dir = f"{module_offload_dir}.old"
-    _prepare_offload_directory(tmp_dir)
-    if os.path.isdir(old_dir):
-        shutil.rmtree(old_dir)
-    reference_index = None
+    # File-backed tensors, no meta placeholders and no offload hooks: the
+    # module's tensors become zero-copy views of a file (weight_loader
+    # targeted mmaps). The module stays an ordinary CPU module -- forward,
+    # state_dict(), save and .to() work unchanged -- and its memory is clean
+    # page cache the kernel can evict. Live tensors are stored as they are, so
+    # no qzeros layout round trip exists any more (#4380).
+    from ..weight_loader.filebacked import back_module_with_source, file_back_module
+
+    module_offload_dir = os.path.join(disk_path, name)
     if source_root or source_checkpoint:
+        # Unchanged since load: point at the source checkpoint instead of
+        # writing a second copy (#4395); bytes are proven equal first (#4463).
         try:
             reference_index = _module_source_reference_index(
                 module,
@@ -1560,37 +1567,16 @@ def _offload_disk_locked(
             )
         except Exception as exc:  # pragma: no cover - defensive
             log.debug("Offload: source reference unavailable for `%s`: %s", name, exc)
-    _bundle_module_state_dict(
-        module,
-        tmp_dir,
-        index_dir=module_offload_dir,
-        reference_index=reference_index,
-    )
+            reference_index = None
+        if reference_index:
+            references = {
+                key: (entry["safetensors_file"], entry["weight_name"]) for key, entry in reference_index.items()
+            }
+            if back_module_with_source(module, references, root=root):
+                return
 
-    if os.path.isdir(module_offload_dir):
-        os.rename(module_offload_dir, old_dir)
-    os.rename(tmp_dir, module_offload_dir)
-    if os.path.isdir(old_dir):
-        shutil.rmtree(old_dir)
-
-    # The loader's dispatch hooks live on the same modules as the temporary
-    # disk-offload hooks. Snapshot them before `disk_offload` wraps/removes
-    # them, so `undo_offload_to_disk` can put them back (issue #6156).
-    _snapshot_preexisting_hooks(module)
-    _ = disk_offload(
-        module,
-        offload_dir=module_offload_dir,
-        offload_buffers=True,
-        execution_device=m_device,
-    )
-    # The bundle is checkpoint layout (v1 words for a GPTQ checkpoint), but the
-    # dispatch hook loads it without the module's load hook. Hand the hook
-    # live-layout qzeros so a v2 kernel does not decode every zero point off by
-    # one in-session (issue #4380).
-    _install_live_qzero_restore(module)
-
-    # print("offload_disk: list item tree")
-    # print_module_tree(module)
+    os.makedirs(module_offload_dir, exist_ok=True)
+    file_back_module(module, os.path.join(module_offload_dir, FILE_BACKED_NAME), root=root)
 
 
 def _materialize_meta_nonpersistent_buffers(module: nn.Module) -> List[str]:

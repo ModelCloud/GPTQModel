@@ -28,7 +28,7 @@ from ..utils.checkpoint_paths import (
     resolve_checkpoint_path,
 )
 from ..utils.device_telemetry import emit_device_telemetry
-from ..utils.offload import attach_disk_offload_hook, set_submodule
+from ..utils.offload import _materialize_meta_nonpersistent_buffers, set_submodule
 from ..utils.tensor import tensor_bytes
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 from .checkpoint_devices import checkpoint_device_topology
@@ -641,43 +641,22 @@ class QuantizationCheckpointAdapter:
                 }
                 if bundle_tensor_schema(artifacts[name]) != expected:
                     raise CheckpointError(f"checkpoint tensor schema differs: {name}")
-            if module_config.get("kind") == "exl3":
-                # EXL3's writer reads scalar codebook metadata from its
-                # buffers. Its normal boundary state is materialized CPU,
-                # unlike the disk-offloaded BaseQuantLinear lifecycle.
-                with safe_open(artifacts[name], framework="pt", device="cpu") as tensors:
-                    module.load_state_dict(
-                        {key: tensors.get_tensor(key) for key in tensors.keys()},  # noqa: SIM118 -- safe_open is not iterable
-                        assign=True,
-                    )
             restored[name] = module
-        # These files are disposable per-attempt indexes, never checkpoint
-        # generations. Packed modules remain meta until the normal save path
-        # resolves their offload references; no original-weight replay occurs.
+        # Restored modules are file-backed by their checkpoint artifact: the
+        # module's own ``_load_from_state_dict`` converts the checkpoint layout
+        # (e.g. GPTQ v1 qzeros) into its live layout, large tensors stay
+        # zero-copy views of the artifact (weight_loader targeted mmaps), and no
+        # meta placeholder or offload hook is left behind (#4562, #4380).
         for name, module in restored.items():
-            directory = self.offload / name
-            directory.mkdir(parents=True, exist_ok=True)
-            bundle = artifacts[name]
-            with bundle.open("rb") as stream:
-                header_size = int.from_bytes(stream.read(8), "little")
-                header = json.loads(stream.read(header_size))
-            index = {}
-            for key, tensor in module.state_dict().items():
-                start, end = header[key]["data_offsets"]
-                index[key] = {
-                    "dtype": str(tensor.dtype).removeprefix("torch."),
-                    "shape": list(tensor.shape),
-                    "safetensors_file": str(bundle.absolute()),
-                    "weight_name": key,
-                    "data_offsets": [8 + header_size + start, 8 + header_size + end],
-                }
-            (directory / "index.json").write_text(json.dumps(index))
+            with safe_open(artifacts[name], framework="pt", device="cpu") as tensors:
+                module.load_state_dict(
+                    {key: tensors.get_tensor(key) for key in tensors.keys()},  # noqa: SIM118 -- not iterable
+                    assign=True,
+                )
+            # state_dict() omits non-persistent buffers, so a template built on
+            # meta still holds them there (#4777).
+            _materialize_meta_nonpersistent_buffers(module)
             set_submodule(self.model.model, name, module)
-            # The #4498 contract materializes disk-offloaded modules at loop
-            # exit. A resumed module is meta with no hook, so register it with
-            # the same hook the loop installs; otherwise it stays meta and the
-            # in-session forward fails silently (issue #4562).
-            attach_disk_offload_hook(module, str(directory))
         for module, key, value, parameter, requires_grad in dense_targets:
             setattr(
                 module,
