@@ -7,7 +7,7 @@ import inspect
 
 import torch
 
-from ..base import BaseQModel, generate_node_for_awq_scaling
+from ..base import AWQFoldDeclaration, BaseQModel, generate_node_for_awq_scaling
 from ..local import LocalModelLoader
 
 
@@ -119,3 +119,5 @@ class QwenQModel(BaseQModel):
             "mlp": ("w1:0", "w2:0:nosrc", "c_proj:1"),
         },
     ]
+    # `c_proj(w1(x) * silu(w2(x)))` is linear in `w1`, but `w1` carries the gate role by name, not up.
+    awq_folds = (AWQFoldDeclaration("mlp.w1", "mlp.c_proj"),)
