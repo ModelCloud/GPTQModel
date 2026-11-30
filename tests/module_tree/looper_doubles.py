@@ -1,7 +1,14 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""Shared ``gptq_model`` doubles for ``ModuleLooper.create_named_modules``.
+"""Shared looper doubles.
+
+``ProcessorDouble`` is a ``LoopProcessor`` that skips ``__init__`` and takes
+its state as keyword attributes, like the ``SimpleNamespace`` doubles it
+replaces. The looper stages call the optional processor hooks directly, so a
+double must inherit their ``LoopProcessor`` defaults instead of lacking them.
+
+The ``gptq_model`` doubles serve ``ModuleLooper.create_named_modules``.
 
 ``ModuleLooper`` asks the owning model which module the calibration forward
 should run on::
@@ -25,6 +32,8 @@ cast-and-swap path is covered with a full harness in
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+
+from gptqmodel.looper.loop_processor import LoopProcessor
 
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -61,3 +70,14 @@ class NoAutoDtypeCastForward:
         return no_auto_dtype_cast_forward(
             module, device=device, named_module=named_module
         )
+
+
+class ProcessorDouble(LoopProcessor):
+    """``LoopProcessor`` with only the given attributes and the base hook defaults."""
+
+    # Plain attribute instead of the lifecycle property, so a double may assign
+    # ``forward`` and an unset one reads as missing (None), as before.
+    forward = None
+
+    def __init__(self, **attrs):
+        self.__dict__.update(attrs)

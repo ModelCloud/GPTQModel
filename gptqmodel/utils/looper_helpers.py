@@ -867,10 +867,7 @@ def forward_batch_worker(
             target_device=module_device,
         )
 
-    from ..looper.loop_processor import resolve_calibration_keep_mask
-
-    calibration_keep_mask = resolve_calibration_keep_mask(
-        processor,
+    calibration_keep_mask = processor.calibration_keep_mask(
         keep_mask,
         batch_index=batch_index,
         layer_input=inputs,

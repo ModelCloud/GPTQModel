@@ -199,6 +199,32 @@ flowchart TD
     style X fill:#fde2e1
 ```
 
+### Optional stage hooks
+
+`stage_subset.py`, `stage_layer.py`, `forward_executor.py` and `module_looper.py` call these hooks directly. Each `LoopProcessor` default returns the value the stage used when a processor lacked the hook, so a processor overrides only the hooks it needs.
+
+| Hooks | Default | Overridden by |
+| --- | --- | --- |
+| `restore_subset_capture_frontier`, `restore_subset_capture_batches`, `commit_subset_capture_frontier`, `validate_subset_capture_readiness` | `False` (forward runs), otherwise no-op | EXL3 |
+| `subset_forward_capture_context` | `nullcontext()` | EXL3 |
+| `plan_subset_zero_route_recovery`, `finish_subset_zero_route_recovery` | `()` (no recovery). `finish` raises, because it only runs after a plan | EXL3 |
+| `forward_committed_batch_indices`, `forward_batch_completed` | `frozenset()` (no batch skipped), no-op | EXL3 |
+| `bind_moe_quant_devices`, `prepare_runtime_weight_for_forward` | no-op, `None` (module unchanged) | EXL3 |
+| `uses_grouped_optimization`, `needs_pristine_layer_clone` | `False`, `uses_grouped_optimization()` | Paro, G2PTQ |
+| `clean_group_layer_inputs`, `receive_clean_layer_inputs`, `receive_pristine_layer_module` | the given `layer_inputs`, no-op, no-op | Paro, G2PTQ |
+| `capture_layer_forward_context_during_subset` | `True` | Paro |
+| `begin_activation_scale_probe`, `end_activation_scale_probe` | `False` (no NVFP4 probe forward), no-op | GPTQ (and G2PTQ) |
+
+`install_moe_affinity_hooks`, `prepare_layer_post_quantize` and `calibration_keep_mask` already had `LoopProcessor` defaults and are called the same way.
+
+```mermaid
+flowchart LR
+    S["stage call site"] --> H["processor.hook(...)"]
+    H --> O{"overridden?"}
+    O -- "EXL3 / Paro / G2PTQ / GPTQ" --> I["processor implementation"]
+    O -- "no" --> D["LoopProcessor default<br/>old absent-hook value"]
+```
+
 ## Per-module settings API
 
 Resolve a module once when inspecting or integrating a processor:
@@ -308,6 +334,7 @@ run_layer_stage(..., plan=plan, cursor=cursor)
 | Missing calibration dataset | Eight processors each copied a `verify_calibration_dataset` body (`gptq_processor.py:1416`, `native_processor.py:308`, `qqq_processor.py:462`, `exllamav3_processor.py:3239`, `macaq_processor.py:386`, `awq_processor.py:7591`, `vptq_processor.py:324`, `paro_processor.py:3112` in the parent revision). | `LoopProcessor.verify_calibration_dataset` reads the declared `calibration_dataset_owner`. |
 | Checkpoint admission | `gptq_checkpoint.py:249-265` matched a hard-coded processor-type set. | `gptq_checkpoint.py:244` validates declared `checkpointing` values. |
 | Shared-stage processor branches | 12 `isinstance` checks over six processor classes in `module_looper.py` and `stage_layer.py`. | [Processor capabilities](#processor-capabilities) declared on `LoopProcessor`. |
+| Optional stage hooks | 19 hooks probed with `getattr(processor, name, None)` plus `callable(...)` in the stages (for example `stage_subset.py:932-961` and `stage_layer.py:226-232` in the parent revision). | [Optional stage hooks](#optional-stage-hooks) are `LoopProcessor` methods with the old absent-hook value as default. |
 | Per-module settings | GPTQ repeated `dynamic_get` for each field (`gptq_processor.py:129-164` in the parent revision). | `resolve_module_config` caches the first ordered match and returns one immutable snapshot (`config.py:3238`). |
 | Pack settings | Packing called `create_quant_module` with the base dynamic mapping and re-resolved rules. | `create_quant_module(..., resolved_module_config=snapshot)` uses the quantization snapshot (`utils/model.py:609`). |
 

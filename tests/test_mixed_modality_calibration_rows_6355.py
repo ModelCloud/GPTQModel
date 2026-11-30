@@ -27,6 +27,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import torch
+from module_tree.looper_doubles import ProcessorDouble
 from torch import nn
 
 from gptqmodel.looper.forward_executor import ForwardExecutor
@@ -243,7 +244,7 @@ class _ReplayLooper:
         del processor, mask, padding_mask
 
 
-class _Processor:
+class _Processor(ProcessorDouble):
     def __init__(self, num_batches: int) -> None:
         self.num_batches = num_batches
 

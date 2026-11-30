@@ -5,6 +5,7 @@
 import json
 import os
 import threading
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
@@ -226,12 +227,7 @@ def prepare_layer_runtime_weights_for_forward(
         if not isinstance(named_module, NamedModule):
             continue
         for processor in processors:
-            prepare_runtime = getattr(
-                processor, "prepare_runtime_weight_for_forward", None
-            )
-            if not callable(prepare_runtime):
-                continue
-            materialized = prepare_runtime(
+            materialized = processor.prepare_runtime_weight_for_forward(
                 module=named_module,
                 target_device=fallback_device,
             )
@@ -516,20 +512,6 @@ def install_moe_padding_zero_hook(processor, moe_block: Module, handles: List[An
 
     handles.append(moe_block.register_forward_pre_hook(zero_masked_rows, with_kwargs=True))
     return True
-
-
-def resolve_calibration_keep_mask(processor, keep_mask, *, batch_index, layer_input):
-    """Return ``processor``'s calibration row mask for one replayed batch.
-
-    Processors without ``calibration_keep_mask`` (test doubles, adapters) keep
-    the padding mask, which is also what every processor gets with
-    ``CalibrationConfig.exclude_attention_sinks`` off.
-    """
-
-    resolver = getattr(processor, "calibration_keep_mask", None)
-    if not callable(resolver):
-        return keep_mask
-    return resolver(keep_mask, batch_index=batch_index, layer_input=layer_input)
 
 
 def bind_resolved_module_config(module, resolved_cfg) -> None:
@@ -1749,6 +1731,80 @@ class LoopProcessor:
 
         del layer_module, subset, handles, model
         return None
+
+    # Optional stage hooks. Each default does what the stages did when a processor
+    # lacked the hook. EXL3 overrides the capture/replay hooks, Paro and G2PTQ the
+    # grouped-optimization hooks, and GPTQ the NVFP4 activation-scale probe.
+    def bind_moe_quant_devices(self, devices) -> None:
+        """Receive the looper's resolved routed-expert quantization devices."""
+
+    def restore_subset_capture_frontier(self, *, layer_index, subset_index, subset_total, subset) -> bool:
+        """Restore a durable subset capture. True skips the subset forward."""
+        return False
+
+    def restore_subset_capture_batches(
+        self, *, layer_index, subset_index, subset_total, expected_batches, subset
+    ) -> frozenset[int]:
+        """Rebuild live capture state from durable batches before the subset forward."""
+        return frozenset()
+
+    def commit_subset_capture_frontier(self, *, layer_index, subset_index, subset_total, subset) -> None:
+        """Durably commit the subset capture before quantization starts."""
+
+    def validate_subset_capture_readiness(self, *, subset, layer_module) -> None:
+        """Fail before quantization fan-out when a subset capture is incomplete."""
+
+    def subset_forward_capture_context(self, *, layer_module, subset):
+        """Return the context wrapped around the subset forward."""
+        return nullcontext()
+
+    def capture_layer_forward_context_during_subset(self) -> bool:
+        """Whether a ``capture_layer_context`` processor captures layer IO in subset forwards."""
+        return True
+
+    def begin_activation_scale_probe(self, subset, layer=None) -> bool:
+        """Prepare a W4A NVFP4 activation-scale probe forward. False skips the probe."""
+        return False
+
+    def end_activation_scale_probe(self, subset, layer=None) -> None:
+        """Finish the probe forward that ``begin_activation_scale_probe`` started."""
+
+    def plan_subset_zero_route_recovery(self, *, subset, layer_module) -> tuple[str, ...]:
+        """Name the subset tasks that need a zero-route recovery forward."""
+        return ()
+
+    def finish_subset_zero_route_recovery(self, *, subset, task_names) -> None:
+        """Bind a completed recovery forward to the tasks ``plan_subset_zero_route_recovery`` named."""
+        raise RuntimeError("EXL3 route-coverage top-up lost its completion validator")
+
+    def forward_committed_batch_indices(self, *, layer_index) -> frozenset[int]:
+        """Batches of ``layer_index`` already committed, which the forward skips."""
+        return frozenset()
+
+    def forward_batch_completed(self, *, layer_index, batch_index) -> None:
+        """Called after every forward batch of a layer."""
+
+    def prepare_runtime_weight_for_forward(self, *, module, target_device) -> Optional[Module]:
+        """Materialize a deferred dense replay weight. None leaves the module unchanged."""
+        return None
+
+    def uses_grouped_optimization(self) -> bool:
+        """Whether the processor optimizes grouped scopes against a float layer reference."""
+        return False
+
+    def needs_pristine_layer_clone(self) -> bool:
+        """Whether grouped optimization needs a separate pristine copy of the layer."""
+        return self.uses_grouped_optimization()
+
+    def clean_group_layer_inputs(self, *, layer_index, layer_inputs):
+        """Return the clean input stream for the grouped float reference replay."""
+        return layer_inputs
+
+    def receive_pristine_layer_module(self, *, layer_index, layer_module) -> None:
+        """Receive the float layer before the stage quantizes it."""
+
+    def receive_clean_layer_inputs(self, *, layer_index, layer_inputs) -> None:
+        """Receive the float reference output of a grouped layer."""
 
     def prune_uncovered_module(self, module: NamedModule) -> None:
         """Forget a module the calibration-coverage policy removed from quantization.

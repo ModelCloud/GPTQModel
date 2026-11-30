@@ -418,11 +418,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         # owner from the bare `qcfg.device` family let every data-parallel
         # worker resolve "cuda" to its own current GPU (#5093).
         for processor in self.processors:
-            bind_moe_quant_devices = getattr(
-                processor, "bind_moe_quant_devices", None
-            )
-            if callable(bind_moe_quant_devices):
-                bind_moe_quant_devices(self._moe_quant_devices)
+            processor.bind_moe_quant_devices(self._moe_quant_devices)
 
         # Best-effort peer enablement once the dense/MoE pools are known.  The
         # pools can span devices that ``quant_devices`` does not contain (for
@@ -1380,12 +1376,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         # directly on the final forward device, after capture/Hessian state has
         # been released.
         for processor in getattr(self, "processors", ()):
-            prepare_runtime = getattr(
-                processor, "prepare_runtime_weight_for_forward", None
-            )
-            if not callable(prepare_runtime):
-                continue
-            prepared_runtime = prepare_runtime(
+            prepared_runtime = processor.prepare_runtime_weight_for_forward(
                 module=named_module,
                 target_device=fallback_device,
             )

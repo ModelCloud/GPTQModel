@@ -3,6 +3,7 @@ import types
 from types import SimpleNamespace
 
 import torch
+from module_tree.looper_doubles import ProcessorDouble
 
 from gptqmodel.looper.forward_executor import ForwardExecutor
 from gptqmodel.looper.module_looper import ModuleLooper
@@ -56,7 +57,7 @@ def test_compute_device_filter_applies_to_forward_devices(monkeypatch):
 
     looper = ModuleLooper(model=_DummyModel(compute_device_filter), processors=[])
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         num_batches = 2
 
         def _set_current_batch_index(self, _index):
@@ -155,7 +156,7 @@ def test_serial_fallback_stages_on_sole_surviving_filtered_device():
 
     executor.run(
         module=torch.nn.Linear(1, 1),
-        processor=SimpleNamespace(num_batches=1),
+        processor=ProcessorDouble(num_batches=1),
         layer_inputs=[[torch.zeros(1, 1)]],
         layer_input_kwargs=[{}],
         position_ids=[],
@@ -179,7 +180,7 @@ def test_parallel_forward_writes_shared_kv_cache_when_model_requests_it(monkeypa
         processors=[],
     )
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         num_batches = 1
 
         def _set_current_batch_index(self, _index):

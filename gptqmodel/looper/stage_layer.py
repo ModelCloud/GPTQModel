@@ -223,15 +223,6 @@ def _trim_host_heap_after_layer() -> None:
     trim_host_heap()
 
 
-def _processor_needs_pristine_group_clone(processor) -> bool:
-    """Whether grouped capture needs a dedicated pristine layer clone for this processor."""
-    needs_clone = getattr(processor, "needs_pristine_layer_clone", None)
-    if callable(needs_clone):
-        return bool(needs_clone())
-    uses_grouped_optimization = getattr(processor, "uses_grouped_optimization", None)
-    return callable(uses_grouped_optimization) and bool(uses_grouped_optimization())
-
-
 def _is_token_embedding_module(monitor: torch.nn.Module) -> bool:
     """Whether an endpoint gathers rows by token id instead of projecting floats.
 
@@ -504,8 +495,7 @@ def _capture_pristine_group_context(
     replay has to follow the same convention or an ``AutoNF12Embedding`` raises
     ``TypeError`` before it can produce the clean target.
     """
-    uses_grouped_optimization = getattr(processor, "uses_grouped_optimization", None)
-    if not callable(uses_grouped_optimization) or not uses_grouped_optimization():
+    if not processor.uses_grouped_optimization():
         return
     # A token-id embedding has no float activation block to differentiate, so
     # a grouped clean-target replay cannot produce statistics for it. The
@@ -520,9 +510,8 @@ def _capture_pristine_group_context(
     ):
         return
     clean_layer_inputs = layer_inputs
-    resolve_clean_inputs = getattr(processor, "clean_group_layer_inputs", None)
-    if callable(resolve_clean_inputs) and not starts_branch:
-        clean_layer_inputs = resolve_clean_inputs(
+    if not starts_branch:
+        clean_layer_inputs = processor.clean_group_layer_inputs(
             layer_index=layer_index,
             layer_inputs=layer_inputs,
         )
@@ -533,9 +522,8 @@ def _capture_pristine_group_context(
         clean_layer_inputs = looper.gptq_model.lm_head_pre_quantize_generate_hook(
             [list(batch) for batch in clean_layer_inputs]
         )
-    capture_pristine_layer_module = getattr(processor, "receive_pristine_layer_module", None)
-    if subset_plans and callable(capture_pristine_layer_module):
-        capture_pristine_layer_module(
+    if subset_plans:
+        processor.receive_pristine_layer_module(
             layer_index=layer_index,
             layer_module=pristine_module if pristine_module is not None else module,
         )
@@ -562,12 +550,10 @@ def _capture_pristine_group_context(
         replay_plan=None,
         consume_inputs=False,
     )
-    receive_clean_layer_inputs = getattr(processor, "receive_clean_layer_inputs", None)
-    if callable(receive_clean_layer_inputs):
-        receive_clean_layer_inputs(
-            layer_index=layer_index,
-            layer_inputs=pristine_outputs,
-        )
+    processor.receive_clean_layer_inputs(
+        layer_index=layer_index,
+        layer_inputs=pristine_outputs,
+    )
     if subset_plans:
         processor.receive_layer_forward_context(
             layer_index=layer_index,
@@ -810,14 +796,8 @@ def run_layer_stage(
         elif is_lm_head_module:
             layer_descriptor = looper.gptq_model.lm_head
         else:
-            needs_group_pristine = any(
-                callable(getattr(processor, "uses_grouped_optimization", None)) and processor.uses_grouped_optimization()
-                for processor in looper.processors
-            )
-            needs_pristine_group_clone = any(
-                _processor_needs_pristine_group_clone(processor)
-                for processor in looper.processors
-            )
+            needs_group_pristine = any(processor.uses_grouped_optimization() for processor in looper.processors)
+            needs_pristine_group_clone = any(processor.needs_pristine_layer_clone() for processor in looper.processors)
             if needs_group_pristine:
                 pristine_group_module = copy.deepcopy(module) if needs_pristine_group_clone else None
 
@@ -1396,17 +1376,13 @@ def run_layer_stage(
             if p_index == len(looper.processors) - 1:
                 torch_sync()
 
-                prepare_layer_post_quantize = getattr(
-                    processor, "prepare_layer_post_quantize", None
+                processor.prepare_layer_post_quantize(
+                    model=looper.gptq_model,
+                    layer_module=module,
+                    layer_index=layer_index,
+                    processed_modules=processed_subset,
+                    is_lm_head_module=is_embeddings_module,
                 )
-                if callable(prepare_layer_post_quantize):
-                    prepare_layer_post_quantize(
-                        model=looper.gptq_model,
-                        layer_module=module,
-                        layer_index=layer_index,
-                        processed_modules=processed_subset,
-                        is_lm_head_module=is_embeddings_module,
-                    )
 
                 if is_embeddings_module:
                     looper.gptq_model.post_quantize(module)
