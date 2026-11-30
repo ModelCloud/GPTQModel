@@ -28,7 +28,7 @@ flowchart TD
     F -->|No| H["Leave unassigned; downstream placement validation applies"]
     G --> I["Return completed generated map"]
     H --> I
-    E --> J["Accelerate validates placement and tied parameters"]
+    E --> J["WeightLoader resolves placement and reties parameters"]
     I --> J
     J -->|Invalid map| X["Raise placement error"]
     classDef failure fill:#ffcdd2,stroke:#b71c1c

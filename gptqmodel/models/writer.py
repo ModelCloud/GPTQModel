@@ -152,7 +152,7 @@ def _export_shell_key_converter(qmodel, model):
     The shell is built from config, so it carries the runtime (Transformers)
     module names while the checkpoint may use a legacy layout (for example the
     Transformers 4.x ``language_model.model.layers.*`` keys of a Gemma-3 VL
-    checkpoint). Accelerate matches tensor names verbatim, so the fill has to
+    checkpoint). The checkpoint loader matches tensor names verbatim, so the fill has to
     convert them the same way the native loader does (issue #4802).
     """
 
@@ -167,7 +167,7 @@ def _validate_export_shell_quantized_slots(model, checkpoint, key_converter=None
     The shell is rebuilt from config and filled from the checkpoint. A
     quantized checkpoint tensor without a destination module means the
     shell's module tree does not match the checkpoint (the fused-expert MoE
-    case before #4589). Accelerate would ignore it and ``save()`` would
+    case before #4589). The checkpoint loader would ignore it and ``save()`` would
     publish a checkpoint missing that payload, so raise instead of writing.
 
     ``key_converter`` maps checkpoint names to the shell's runtime names. It is
@@ -3355,7 +3355,7 @@ def ModelWriter(cls):
         else:
             # The export shell starts with zero-filled buffers, so its live
             # qzeros layout must be declared before the checkpoint words land.
-            # accelerate refills every key a shard omits from these buffers;
+            # A sharded refill (Accelerate's old loader) took every omitted key from these buffers;
             # without the declaration a stale v1 placeholder would relabel the
             # shard's v2 words and convert them again (issue #4166).
             source_format = getattr(qcfg, "_checkpoint_format_on_disk", None)
@@ -3377,7 +3377,7 @@ def ModelWriter(cls):
                 # Do not cast the export shell. Each quantized module
                 # allocates its buffers in the checkpoint's storage dtype
                 # (packed FP8 weight, FP16 GPTQ scales, FP32 QQQ
-                # ``s_channel``), and accelerate's ``dtype=None`` path copies a
+                # ``s_channel``), and the loader's ``dtype=None`` path copies a
                 # checkpoint tensor into that existing dtype. Passing the model
                 # dtype narrowed every packed/scale buffer to bf16/fp16, so an
                 # FP8 re-save was no longer loadable and GPTQ/QQQ re-saves were
@@ -3390,11 +3390,10 @@ def ModelWriter(cls):
                 # checkpoint value instead of republishing the narrowed shell
                 # slot (issue #4379).
                 restore_checkpoint_buffer_dtypes=True,
-                # Load each tensor exactly once. With ``device_map=None``
-                # accelerate 1.15 calls ``set_model_state_dict`` once per
-                # checkpoint file, so the whole module ``load_state_dict``
-                # runs for every shard and a partial shard is completed from
-                # the module's own buffers.
+                # Load each tensor exactly once through an explicit map.
+                # Accelerate's old ``device_map=None`` path ran the whole
+                # module ``load_state_dict`` once per shard and completed a
+                # partial shard from the module's own buffers.
                 device_map={"": "cpu"},
                 # offload_state_dict=True,
                 # offload_buffers=True,

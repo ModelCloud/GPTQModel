@@ -41,7 +41,7 @@ class TritonV2Linear(TorchLinear):
     # TODO: ROCM also has Triton support. Need to validate ROCM for triton
     SUPPORTS_DEVICES = [DEVICE.CUDA]  # Intel XPU can use Triton but this has not been validated yet
     # `post_init` only validates g_idx bounds with CPU Torch ops; the Triton
-    # kernel runs after Accelerate materializes the layer on the execution
+    # kernel runs after the offload hook materializes the layer on the execution
     # device, so a CPU-mapped layer loads correctly.
     SUPPORTS_CPU_OFFLOAD = True
     SUPPORTS_PLATFORM = [PLATFORM.LINUX, PLATFORM.WIN32]

@@ -1,0 +1,189 @@
+# WeightLoader and the placement language
+
+GPT-QModel does not depend on Accelerate. Weight loading, device placement,
+execution hooks and offload are handled by `gptqmodel.weight_loader`, which
+depends only on `torch` and `safetensors`. The guiding rule is that placement is
+**explicit**: every tensor resolves to exactly one rule, or the load fails.
+
+## Placement
+
+A `Placement` is a set of rules mapping a module path to a target:
+
+```python
+from gptqmodel.weight_loader import Placement
+
+placement = Placement({
+    "":                     "accel:0",      # everything not named below
+    "model.layers.[0:16]":  "accel:0",      # layers 0..15
+    "model.layers.[16:32]": "accel:1",      # layers 16..31
+    "model.norm":           "accel:1",
+    "lm_head":              "accel:1",
+    "model.vision_tower":   "cpu>accel:0",  # stored on CPU, runs on accel:0
+    "model.audio_tower":    "disk>accel:1", # stored in the offload dir, runs on accel:1
+})
+```
+
+### Paths
+
+- Dotted module paths; `""` is the root.
+- A segment `[a:b]` matches the integer child names `a <= i < b`; `[a:]` is
+  open ended. A layer stack is written once instead of once per layer. An
+  empty range (`[3:1]`) is rejected.
+
+### Targets
+
+| Target | Meaning |
+| --- | --- |
+| `"accel:N"` | Device `N` of this host's accelerator backend (CUDA, ROCm, XPU, NPU, MPS, ...). **Recommended**: the same config works on every backend. |
+| `"accel"` / `"accel:auto"` | The `accel:auto` policy (below). |
+| `"cuda:1"`, `"xpu:0"`, `"mps"`, `"cpu"`, `torch.device` | A concrete torch device: weights live and execute there. |
+| `"cpu>accel:N"` | Weights stay on CPU; the module executes on `accel:N`. |
+| `"disk>accel:N"` | Weights live in the offload directory; the module executes on `accel:N`. |
+
+The following are rejected: bare `int` ordinals (write `accel:N`),
+Accelerate's `"auto"` / `"balanced"` / `"balanced_low_0"` / `"sequential"`
+keywords inside a `Placement`, `"disk"` or `"meta"` as an execution device,
+offload storage other than `cpu>` / `disk>`, `cpu>accel` (an offload needs a
+concrete execution device), and `accel:N` beyond the visible device count.
+
+### Resolution
+
+- A tensor uses the most specific matching rule (the one with the most path
+  segments).
+- Two equally specific matches with different targets are an error.
+- A tensor that matches no rule is an error; add a rule or a `""` root rule.
+- `Placement.check(model)` also fails when a rule matches no module or tensor,
+  so typos fail loudly.
+- An `accel:auto` placement is unbound until `Placement.bind(model)` resolves
+  it. `WeightLoader` binds once per load, so loading and dispatch agree on the
+  devices.
+
+### Builders
+
+- `Placement.single(target)` places the whole model on one target.
+- `Placement.split(stack, count, devices, rest=..., overrides=...)` splits
+  `stack.[0:count]` into contiguous, near-equal runs (layer `i` goes to
+  `devices[i * len(devices) // count]`). Everything else goes to `rest`
+  (default: the first device), and `overrides` adds more rules.
+- `Placement.from_device_map(dict, offload_execution=..., cpu_offload=...)`
+  converts an explicit legacy dict. Integer values become ordinals,
+  `"disk"` becomes `disk><offload_execution>`, and with `cpu_offload=True`
+  `"cpu"` becomes `cpu><offload_execution>`. Keyword strings are rejected.
+
+## Placement policies
+
+`gptqmodel.weight_loader.planner` builds a `Placement` for a concrete model.
+A unit is a decoder block (a class in `model._no_split_modules`, or a child of
+the largest `ModuleList` when the model declares none) or the smallest subtree
+that holds no block. Every policy keeps each tied-weight group on one device:
+the device of the member registered first, so a tied LM head follows the input
+embedding.
+
+| Policy | Behaviour |
+| --- | --- |
+| `plan_layers(model, devices)` | Blocks are split into contiguous, near-equal runs over `devices`. Units before the first block go to the first device, units after the last block go to the last device. No memory is read. |
+| `plan_budget(model, budgets)` | Units are packed in module order onto `{device: bytes or "10GiB"}` in the given order. A unit is never split and a budget is never exceeded. A `"cpu"` budget becomes `cpu><first accelerator>` and `"disk"` becomes `disk><first accelerator>`. Raises if the model does not fit. No memory is read. |
+| `accel:auto` (`plan_auto`) | **Balanced, then best fit** over every visible accelerator. Units get contiguous runs sized in proportion to each device's free memory (times a 0.9 headroom), which is an even split on identical devices. If a run does not fit its device, the units are re-packed first-fit in device order. Raises instead of spilling to CPU or disk. Rules more specific than the auto rule keep their explicit targets. |
+
+## How `device_map` maps onto placements
+
+`GPTQModel.load` never passes `device_map` to transformers (transformers needs
+Accelerate for any non-`None` map). The model loads on CPU and
+`WeightLoader.place()` applies the placement:
+
+| `device_map` request | Placement |
+| --- | --- |
+| a `Placement` | used as is |
+| one device: `"cuda:1"`, `"accel:0"`, `torch.device`, `int` (read as `accel:N`) | the whole model there |
+| an explicit dict | its rules; in a map that also names an accelerator, `"cpu"` entries become CPU offload and `"disk"` entries disk offload, executing on the first named accelerator |
+| `"accel"`, `"accel:auto"`, `"auto"`, `"balanced"`, `"balanced_low_0"`, `"sequential"` | `accel:auto`; with a device pool (`device=("cuda:0", "cuda:1")`) `plan_layers` over the pool; with `max_memory`, `plan_budget` |
+
+A dense load with no `device` and no `device_map` uses the `"auto"` request
+(that is, `accel:auto`). Quantized loads (`from_quantized`) build GPT-QModel's
+own layer-wise map and execute it through the same `weight_loader` loader and
+hooks.
+
+## WeightLoader
+
+```python
+import torch
+from gptqmodel.weight_loader import Placement, WeightLoader
+
+loader = WeightLoader(
+    Placement({"": "accel"}),
+    dtype=torch.bfloat16,
+    keep_in_fp32=["router.bias"],   # applied to fp16 loads unless keep_in_fp32_only_for_fp16=False
+    offload_dir="/tmp/offload",     # required when any rule is disk>...
+    key_converter=None,             # source name -> runtime name, or None to skip a tensor
+    strict=False,                   # True raises on missing or unexpected keys
+)
+report = loader.load(model, "/path/to/checkpoint")  # model built on meta
+loader.dispatch(model)
+```
+
+- `load(model, checkpoint)` validates every shard (below) before the model is
+  touched. It opens each safetensors shard once per storage device, so
+  accelerator tensors are read straight onto their device. It then casts
+  floating tensors to `dtype` (except `keep_in_fp32` matches), writes `disk>`
+  tensors to `offload_dir` and leaves `meta` behind, and re-ties tied
+  weights. It returns a `LoadReport(loaded, missing, unexpected, offloaded)`.
+  `stage_cpu_on_disk=True` stages CPU-bound tensors through a temporary
+  directory to bound host memory.
+- `place(model)` places an already-materialized model: each tensor moves to
+  its storage target, tied weights stay tied, then `dispatch` runs.
+- `dispatch(model)` attaches the execution hooks. A model on one resident
+  device gets none. A subtree whose tensors share one resident target gets a
+  single hook, and offloaded subtrees get per-module offload hooks. The root
+  hook returns outputs on the input device. `model.hf_device_map` publishes
+  storage tiers (`"cpu"`, `"disk"` or the device), the form transformers reads.
+- `load_checkpoint_in_model(model, checkpoint, device_map, ...)` is the
+  device-map flavoured entry point used by GPT-QModel's checkpoint loaders.
+
+### Hooks and offload store
+
+`AlignDevicesHook`, `CpuOffload`, `SequentialHook`, `add_hook_to_module`,
+`remove_hook_from_module`, `cpu_offload_with_hook`, `disk_offload` and
+`align_module_device` live in `gptqmodel.weight_loader.hooks`.
+
+- No hook ever empties a device cache.
+- An execution device is always given explicitly.
+- `CpuOffload` and `AlignDevicesHook` drive packed modules that own only
+  buffers.
+- Hooks are installed as `module._hf_hook` / `module._old_forward`, because
+  transformers reads those attribute names (for example, `generate` sets
+  `encoder._hf_hook.io_same_device`).
+
+The offload store (`gptqmodel.weight_loader.store`) keeps the existing on-disk
+layout. `index.json` maps a name to `{"dtype", "shape"}` and `<name>.dat`
+holds the raw bytes: `bfloat16` is stored as `int16` words and `float8_*` as
+`int8` words. An entry may instead reference a tensor inside a safetensors file
+(`safetensors_file`, `weight_name`). No NumPy is used.
+
+## Checkpoint safety
+
+`WeightLoader` reads a file only when every byte is accounted for
+(`gptqmodel.weight_loader.safety`). A violation raises `UnsafeCheckpointError`.
+
+- **Pickle is refused.** `.bin`, `.pt`, `.pth`, `.ckpt`, `.pkl` and `.pickle`
+  files are never loaded, because unpickling can execute code. Convert the
+  checkpoint to safetensors.
+- **safetensors** rules:
+  - Header: a valid header length (at most 100 MB), a UTF-8 header holding one
+    JSON object with no duplicate keys and only trailing space padding.
+  - Metadata: an optional `__metadata__` that maps strings to strings.
+  - Entries: every other entry has exactly `dtype` / `shape` / `data_offsets`,
+    a known dtype, a non-negative integer shape, and a byte span equal to
+    `numel * itemsize`.
+  - Layout: sorted by offset, the tensors start at 0, each begins where the
+    previous one ends (no gaps, no overlaps), and the last one ends at
+    end-of-file (no trailing bytes).
+- **GGUF** rules (also checked before transformers or GPT-QModel reads a GGUF
+  source):
+  - Tensors start at the data section, sit on `general.alignment` boundaries
+    and never overlap.
+  - Only the alignment padding needed to reach the next boundary may appear:
+    after the header, between tensors and at end-of-file. Every padding byte
+    must be zero.
+  - Any other unused byte is rejected.
+
+Validation results are cached per path, size and modification time.

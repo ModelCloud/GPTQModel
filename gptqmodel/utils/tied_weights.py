@@ -341,7 +341,7 @@ def lm_head_quantization_is_tied(gptq_model, lm_head_name: Optional[str] = None)
             if same_storage:
                 return True
 
-    # 2. Accelerate's tied-parameter report (materialized parameters only).
+    # 2. ``find_tied_parameters`` (materialized parameters only).
     if any(
         f"{lm_head_name}.weight" in names
         for names in find_tied_parameters(model)

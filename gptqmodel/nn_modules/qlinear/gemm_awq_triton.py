@@ -197,7 +197,7 @@ class AwqGEMMTritonLinear(AWQuantLinear):
 
     SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM]
     # `post_init` only narrows the scale buffer with Torch ops; the Triton
-    # kernel runs after Accelerate materializes the layer on the execution
+    # kernel runs after the offload hook materializes the layer on the execution
     # device, so a CPU-mapped layer loads correctly.
     SUPPORTS_CPU_OFFLOAD = True
     SUPPORTS_PLATFORM = [PLATFORM.LINUX, PLATFORM.WIN32]

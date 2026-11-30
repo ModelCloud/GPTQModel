@@ -58,7 +58,7 @@ flowchart TD
     Q -- "Yes" --> R["register the bias at its stored width, no dtype cast"]
     Q -- "No" --> S["bias=None"]
     R --> I
-    D["Accelerate narrows an unlisted buffer to the requested dtype"] --> J["Failure path: VPTQ bias -65537 becomes FP16 -inf or BF16 -65536"]
+    D["The checkpoint loader narrows an unlisted buffer to the requested dtype"] --> J["Failure path: VPTQ bias -65537 becomes FP16 -inf or BF16 -65536"]
     classDef failure fill:#fce8e6,stroke:#a33,color:#111
     class D,J failure
 ```
@@ -112,7 +112,7 @@ PR #3753.
 | VPTQ CUDA fused path, `nn_modules/qlinear/vptq_cuda.py:119-127` | Sent a wide bias to a kernel that requires the output dtype | The fused kernel is used unless a stored value is not representable in the activation dtype |
 | VPTQ bias buffer, `nn_modules/qlinear/vptq_torch.py:264-276` | Allocated at `codebook_dtype` | Allocated FP32 so the checkpoint range survives |
 | VPTQ packed bias copy, `nn_modules/qlinear/vptq_torch.py:463-474` | `.to(dtype=self.bias.dtype)` | FP32 copy with an exactness check |
-| VPTQ checkpoint reload, `models/loader.py` | Requested FP16/BF16 dtype could narrow the saved FP32 bias | Keep the bias FP32 during load and restore it from the checkpoint if Accelerate narrows BF16 buffers |
+| VPTQ checkpoint reload, `models/loader.py` | Requested FP16/BF16 dtype could narrow the saved FP32 bias | Keep the bias FP32 during load and restore it from the checkpoint if the checkpoint loader narrows BF16 buffers |
 | FP4 checkpoint decoder (`_build_fp4_forward_module`), `models/base.py:3871` | `bias.to(device=device, dtype=target_dtype)` before PR #3753 | Bias kept at its stored width, so the forward can still go wide |
 | Portable GPTQ fallback, `nn_modules/qlinear/torch.py:444-458` | `bias.to(device=x.device, dtype=x.dtype)` before `matmul_fp32_reduce` | Device move only; a bias `linear_needs_wide_bias` marks as wide is passed at its stored dtype |
 | Portable GPTQ streaming, `nn_modules/qlinear/torch.py:603-682` | Same narrowing cast before the per-tile `addmm` | Wide-bias calls take the per-tile FP32 epilogue; every other bias keeps the cast |

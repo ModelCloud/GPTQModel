@@ -3,7 +3,7 @@
 `QuantizeConfig.offload_to_disk=True` (the default) bounds host memory while
 quantization runs: every finalized packed module is written to the run's
 [offload directory](offload-run-directories.md) and replaced by meta tensors
-behind an accelerate `AlignDevicesHook`. That is a property of the *loop*. When
+behind a `gptqmodel.weight_loader` `AlignDevicesHook`. That is a property of the *loop*. When
 `quantize()` returns, the model must be the same model `offload_to_disk=False`
 produces: packed layers in memory on CPU, no offload hooks, no meta tensors,
 movable with `model.to(...)`, and independent of the run directory ([#4450]).
@@ -76,7 +76,7 @@ flowchart TD
 | `model.to("cuda")` | `NotImplementedError: Cannot copy out of meta tensor` | Works |
 | Wrapper teardown (`del model; gc.collect()`) | The run-directory finalizer deleted bundles the HF model still read: `FileNotFoundError .../module.safetensors` | Nothing reads the bundles; the finalizer still deletes them ([#4368]) |
 | Kernel rehome (AWQ/QQQ/GGUF/GPTQ TRITON) | `rehome_quantized_kernel` found every `qweight` on meta and returned early (`gptqmodel/models/base.py:628`); AWQ ran `gemm_forward_fp32_reduce` on CPU | `qweight` is on CPU, so the module switches to `AwqTorchLinear` / `QQQTorchLinear` / `GGUFTorchLinear` / `TorchLinear` |
-| Hook removal | accelerate restores `module.forward = module._old_forward`, pinning the pre-switch class's bound forward (`gptqmodel/utils/offload.py:1242` at `f12b66f68`) | `_drop_restored_class_forward` removes that instance attribute |
+| Hook removal | hook removal restores `module.forward = module._old_forward`, pinning the pre-switch class's bound forward (`gptqmodel/utils/offload.py:1242` at `f12b66f68`) | `_drop_restored_class_forward` removes that instance attribute |
 | Weight-only layer norms | `post_quantize()` skipped when offload was on (`gptqmodel/looper/weight_only_looper.py:1223` at `f12b66f68`): norms stayed on `cuda:0`, embeddings on CPU | `post_quantize()` always runs |
 | Base modules from the lazy source | Materialized as inference tensors; `model.to()` raised `Inference tensors do not track version counter` | `replace_inference_parameters` rebinds them as ordinary parameters |
 | Untied `lm_head` with the lazy shell | Stayed on meta until `save()` | `materialize_remaining_meta_modules` loads it from the source checkpoint |

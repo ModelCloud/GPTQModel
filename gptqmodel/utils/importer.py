@@ -174,7 +174,7 @@ def _as_selector_device(value) -> SelectorDevice:
     if isinstance(value, torch.device):
         return value
     if isinstance(value, int):
-        # Accelerate uses integer device-map values as ordinals in the active
+        # Integer device-map values are ordinals in the active
         # accelerator namespace (CUDA/ROCm, XPU, or NPU), not always CUDA.
         accelerator_type = _current_accelerator_type()
         if accelerator_type is None:
@@ -1383,7 +1383,7 @@ def hf_normalize_device_device_map(
     """Normalize the placement a Transformers/Optimum quantizer hook receives.
 
     Transformers calls ``preprocess_model`` before it resolves the map from
-    ``max_memory``, so an accelerate keyword map (``"auto"``, ``"balanced"``,
+    ``max_memory``, so an Accelerate-style keyword map (``"auto"``, ``"balanced"``,
     ``"sequential"``) is not a placement yet. Expanding it to every visible GPU
     made kernel selection refuse budgets that never touch the other card
     (#5084). Keep the accelerator *family* instead: a family selector makes
@@ -1413,7 +1413,7 @@ def normalize_device_device_map(
     selects no inference kernel for its device pool, so its entry points pass
     ``False`` and a pool may span generations (#4875).
 
-    ``defer_keyword_placement`` returns an accelerate keyword map
+    ``defer_keyword_placement`` returns an Accelerate-style keyword map
     (``"auto"``/``"balanced"``/``"sequential"``) as the accelerator family
     instead of expanding it to every visible GPU. Callers that receive the map
     before ``max_memory`` is applied cannot know the placement, so they must
@@ -1529,7 +1529,7 @@ def device_map_uses_cpu(device_map) -> bool:
     some layers to CPU, and those kernels need CUDA during `post_init` (#5022).
 
     An integer is a device ordinal, not a CPU placement; `"disk"` and other
-    accelerate offload spellings are not CPU-resident either.
+    offload spellings are not CPU-resident either.
     """
 
     if not isinstance(device_map, dict):
@@ -1548,7 +1548,7 @@ def device_map_uses_cpu(device_map) -> bool:
 def is_offload_placement(value) -> bool:
     """Whether one resolved device-map entry offloads its layer to CPU or disk.
 
-    An integer is a device ordinal, not an offload. `"disk"` is accelerate's
+    An integer is a device ordinal, not an offload. `"disk"` is the
     disk-offload spelling and is not CPU-resident, but it still leaves the layer
     without tensors during `post_init` (#5194).
     """
@@ -2340,7 +2340,7 @@ def select_quant_linear(
         # the correct capability rather than the process's current device.
         if cpu_offload:
             # A device map with CPU entries runs `post_init` on the
-            # CPU-resident layers; Accelerate only moves them to the execution
+            # CPU-resident layers; the offload hook only moves them to the execution
             # device for `forward`. A kernel that needs CUDA during
             # `post_init` (Marlin, ExLlamaV2, ...) would load and then fail, so
             # reject it here. The declaration is separate from

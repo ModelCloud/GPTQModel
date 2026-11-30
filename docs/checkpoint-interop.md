@@ -133,9 +133,9 @@ dict to live (`_load_from_state_dict`) and live to emitted
 The incoming layout is taken from the marker that belongs to the same state
 dict, never from the module's default buffer. When the words and their marker
 already match the live layout, the load is a no-op. That matters because
-`accelerate` with `device_map=None` loads a sharded checkpoint by calling
-`set_model_state_dict` once per shard and refilling every missing key from the
-module's own buffers. Converting those refilled words again shifted every zero
+Accelerate's former `device_map=None` path loaded a sharded checkpoint by
+calling `set_model_state_dict` once per shard and refilling every missing key
+from the module's own buffers. Converting those refilled words again shifted every zero
 point once per shard (issue #4166). The export shell used by `save()` also
 declares the source layout before loading and passes `device_map={"": "cpu"}`
 so each tensor is loaded exactly once.
@@ -731,7 +731,7 @@ flowchart LR
     B -- no --> D["source rename"]
     C --> E{"checkpoint tensor present?"}
     D --> E
-    E -- yes --> F["Accelerate loads it"]
+    E -- yes --> F["WeightLoader loads it"]
     E -- no --> G["fail closed:<br/>unmaterialized parameter error"]
     style G fill:#f8d7da,stroke:#b02a37
 ```

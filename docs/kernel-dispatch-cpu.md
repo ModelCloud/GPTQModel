@@ -134,7 +134,7 @@ flowchart TD
 
 `normalize_device_device_map` deliberately ignores CPU map entries when it picks
 the accelerator family for kernel validation. The loader then runs
-`gptqmodel_post_init` while the CPU-mapped layers are still on CPU; Accelerate
+`gptqmodel_post_init` while the CPU-mapped layers are still on CPU; the `CpuOffload` hook
 moves them to the execution device only for `forward`
 (`simple_dispatch_model` -> `cpu_offload_with_hook`).
 
@@ -145,7 +145,7 @@ Two placement rules keep that path runnable (#4866):
   `model.embed_tokens` on the accelerator would put the shared weight on CPU
   while the embedding's `AlignDevicesHook` kept moving `input_ids` to the
   accelerator. The group follows the accelerator of its GPU member, and the
-  hooks share one materialized copy per device through Accelerate's
+  hooks share one materialized copy per device through the hooks'
   `tied_params_map`.
 * A module with no parameters (rotary embeddings) cannot carry
   `CpuOffload.pre_forward`, which reads `next(module.parameters())`. Such a
@@ -396,8 +396,8 @@ Rules that the implementation pins:
 * A unit that does not fit any budget raises; a memory cap is never exceeded
   silently.
 * Parameterless structural modules (rotary embeddings) stay on an accelerator
-  when one is budgeted, because Accelerate's offload hook reads
-  `next(module.parameters())` and cannot attach to them.
+  when one is budgeted, because a CPU-offload hook has no parameter to
+  move on them.
 
 Measured with Qwen2.5-0.5B-Instruct-GPTQ-Int4 on one RTX 4090:
 

@@ -199,6 +199,7 @@ pages below document specific features, compatibility boundaries, and implementa
 
 ### Devices, memory, and concurrency
 
+- [WeightLoader and the placement language](weight-loader.md)
 - [AWQ scale-search replay sizing and fallback thresholds](awq-scale-search-memory.md)
 - [Concurrency guards](concurrency.md)
 - [CPU pool lock scopes](cpu-pool-lock-scopes.md)
@@ -242,6 +243,7 @@ pages below document specific features, compatibility boundaries, and implementa
 
 ### Safety and validation
 
+- [Checkpoint file safety (WeightLoader)](weight-loader.md#checkpoint-safety)
 - [Accelerator test gates](accelerator-test-gates.md)
 - [Benchmark methodology](benchmark-methodology.md)
 - [OpenAI server exposure and media fetch bounds](openai-server-exposure.md)

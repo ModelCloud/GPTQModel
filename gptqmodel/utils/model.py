@@ -2119,7 +2119,7 @@ def _keep_tied_groups_on_one_device(device_map, tied_params) -> None:
     splits the group across devices puts that shared tensor on whichever member
     comes first and leaves the other member's hook moving inputs to a device
     that no longer holds the weight (#4866). Tied groups therefore follow the
-    accelerator of their GPU member, like ``accelerate.dispatch_model``.
+    accelerator of their GPU member, like a multi-device dispatch.
     """
 
     for group in tied_params:
@@ -2154,7 +2154,7 @@ def _single_resident_device(model: nn.Module, device_map: Dict[str, Union[str, i
     at the module, so a hooked model is a reference cycle: a GPU model keeps its VRAM
     allocated after the last user reference is dropped, until a full ``gc.collect()``
     (#4847).  A layer-wise map whose entries all name the same device does not need
-    the hooks at all -- accelerate's own ``dispatch_model`` only attaches them when
+    the hooks at all -- a generic dispatcher only attaches them when
     the map spans more than one device or offloads to disk -- so skip them whenever
     nothing is left to materialise or offload.
     """
@@ -2214,7 +2214,7 @@ def _place_non_persistent_buffers(model: nn.Module, device: torch.device) -> int
 
 
 def has_cpu_offload_hooks(model: nn.Module) -> bool:
-    """Whether ``model`` carries an Accelerate hook that moves tensors per forward.
+    """Whether ``model`` carries a dispatch hook that moves tensors per forward.
 
     ``simple_dispatch_model`` attaches ``CpuOffload`` to every ``cpu`` map entry;
     transformers' own dispatch attaches ``AlignDevicesHook(offload=True)``. Both
@@ -2305,7 +2305,7 @@ def simple_dispatch_model(model, device_map):
     # collapses it onto one member's tensor, and the other member's hook would
     # then move its inputs to a device that no longer holds the weight (#4866).
     _keep_tied_groups_on_one_device(device_map, tied_params)
-    # Accelerate reuses one materialized copy per device for a tied parameter.
+    # ``tied_params_map`` reuses one materialized copy per device for a tied parameter.
     # Without it each hooked module would move its own copy and break the tie.
     tied_params_map = {}
     for group in tied_params:
@@ -2569,8 +2569,8 @@ def _materialize_hf_sym_qzeros(model) -> None:
             # own runtime state would install.
             if qweight.device.type == "meta":
                 # The legacy width is only repairable while the layer is
-                # resident: an offloaded layer's buffers live in Accelerate's
-                # map, and this kernel owns its zero point in a parameter that
+                # resident: an offloaded layer's buffers live in the offload
+                # hook's weights map, and this kernel owns its zero point in a parameter that
                 # is never rewritten. Say so instead of letting the kernel fail
                 # later with a device error.
                 raise RuntimeError(
@@ -2647,7 +2647,7 @@ def hf_gptqmodel_post_init(model, use_act_order: bool, quantize_config: Quantize
                         max_input_length: Optional[int] = None):
     # Transformers resolves `device_map="auto"` from `max_memory` only after
     # the kernel was selected from the unresolved keyword, so AUTO can still
-    # hold a Marlin layer that Accelerate then offloads. Reinterpret those
+    # hold a Marlin layer that the dispatcher then offloads. Reinterpret those
     # layers before the shared post-init loop initializes them.
     _reselect_offloaded_marlin_kernels(model)
     # Rebuild the canonical `g_idx` after any class swap above, so the repair
@@ -2666,7 +2666,7 @@ def hf_gptqmodel_post_init(model, use_act_order: bool, quantize_config: Quantize
 def _cpu_offload_writable_storage(weights_map):
     """Return ``(storage, prefix, disk_index)`` for a CPU-offloaded weights map.
 
-    Accelerate keeps offloaded tensors in a plain dict, in an
+    The offload hook keeps offloaded tensors in a plain dict, in an
     ``OffloadedWeightsLoader`` (in-memory ``state_dict`` plus an optional
     disk-backed ``index``), or in a ``PrefixedDataset`` wrapping either. Only an
     in-memory entry can be rewritten, so the loader's ``state_dict`` is the
@@ -2690,7 +2690,7 @@ def _cpu_offload_writable_storage(weights_map):
 
 
 def _layer_offload_hook(module):
-    """Return the single layer-level Accelerate offload hook that owns `module`."""
+    """Return the single layer-level offload hook that owns `module`."""
 
     # An offload hook may be wrapped by other hooks, but it must own this layer.
     attached = getattr(module, "_hf_hook", None)
@@ -2746,10 +2746,10 @@ def _post_init_cpu_offloaded_marlin(module) -> None:
 
     Shared by the GPTQ (`MarlinLinear`) and AWQ (`AwqMarlinLinear`) kernels: both
     repack their checkpoint tensors into the Marlin layout during `post_init`,
-    so the CPU-offload snapshot Accelerate will replay must be rewritten with the
+    so the CPU-offload snapshot the offload hook will replay must be rewritten with the
     packed tensors (#5022).
 
-    The layer-level Accelerate hook, not `checkpoint_payload_is_meta()`, decides
+    The layer-level hook, not `checkpoint_payload_is_meta()`, decides
     whether a snapshot exists. The loader can leave an offloaded layer with its
     payload already materialized on the execution device (a stale snapshot)
     while the hook still owns the map. The meta probe is false then, and the
@@ -2760,7 +2760,7 @@ def _post_init_cpu_offloaded_marlin(module) -> None:
     try:
         hook = _layer_offload_hook(module)
     except RuntimeError:
-        # Resident weights have no Accelerate snapshot to refresh. A meta
+        # Resident weights have no offload snapshot to refresh. A meta
         # payload without a layer-level hook cannot be initialized here, so let
         # `_layer_offload_hook` report why instead of running `post_init` on
         # placeholders.
@@ -2825,7 +2825,7 @@ def _post_init_cpu_offloaded_marlin(module) -> None:
 def _resolved_device_map_placement(device_map, module_name: str):
     """Return the placement a resolved ``hf_device_map`` gives a module.
 
-    Accelerate maps whole blocks, so a quantized projection inherits the
+    Device maps place whole blocks, so a quantized projection inherits the
     entry of its nearest named ancestor.
     """
 
@@ -2839,7 +2839,7 @@ def _resolved_device_map_placement(device_map, module_name: str):
 
 
 def _offloaded_module_tensor_names(module) -> List[str]:
-    """Persistent tensors an Accelerate offload map must replay for `module`."""
+    """Persistent tensors an offload weights map must replay for `module`."""
 
     names = [
         name
@@ -2885,7 +2885,7 @@ def _marlin_offload_needs_reselection(module) -> bool:
     """Whether an offloaded Marlin layer cannot refresh its CPU snapshot.
 
     ``_post_init_cpu_offloaded_marlin`` repacks a CPU-offloaded layer from the
-    writable in-memory map Accelerate attaches (#5022). A disk-backed entry
+    writable in-memory map the offload hook attaches (#5022). A disk-backed entry
     cannot be rewritten, and a layer without a layer-level hook cannot be
     materialized, so those layers need an offload-safe kernel instead.
     """
@@ -2985,7 +2985,7 @@ def _is_cpu_execution_device(device) -> bool:
 
 
 def _offload_execution_device(module, device_map):
-    """The device Accelerate will materialize `module` on for a forward."""
+    """The device the offload hook will materialize `module` on for a forward."""
 
     try:
         hook = _layer_offload_hook(module)
@@ -3058,14 +3058,14 @@ def _reselect_offloaded_marlin_kernels(model) -> int:
 
     Transformers resolves ``device_map="auto"`` from ``max_memory`` after the
     kernel was selected from the unresolved keyword, so AUTO keeps
-    ``MarlinLinear`` / ``AwqMarlinLinear`` even when Accelerate offloads a
+    ``MarlinLinear`` / ``AwqMarlinLinear`` even when the offload hook offloads a
     layer (#5194/#5262/#5395/#5579). Marlin needs resident CUDA tensors and a
     writable in-memory snapshot in ``post_init``, so such a load failed again
     once the Transformers bridge replaced the old reselection hook (#4620).
 
     Only layers that cannot initialize are swapped: an all-GPU load and the
     writable CPU-offload snapshot path (#5022) stay on Marlin. The class swap
-    keeps the packed checkpoint layout, metadata and Accelerate hooks; the
+    keeps the packed checkpoint layout, metadata and dispatch hooks; the
     shared post-init loop initializes the replacement exactly once.
     """
 
@@ -4515,7 +4515,7 @@ def _unmaterialized_checkpoint_parameters(
     checkpoint_keys = _checkpoint_tensor_keys(checkpoint, verify_shards=True)
     if checkpoint_keys is None:
         # Pickle checkpoints cannot be inspected without loading them; leave
-        # that path to Accelerate's own reporting.
+        # that path to the checkpoint loader's own reporting.
         return []
     if callable(key_converter):
         checkpoint_keys = {name for key in checkpoint_keys for name in _converted_safetensors_names(key, key_converter)}
@@ -4594,7 +4594,7 @@ def _tie_weights_after_checkpoint_load(
             if callable(key_converter):
                 checkpoint_keys = {name for key in checkpoint_keys for name in _converted_safetensors_names(key, key_converter)}
             if extra_keys:
-                # Accelerate may have received a temporary checkpoint without
+                # The checkpoint loader may have received a temporary checkpoint without
                 # some tensors the loader restored itself; they were present
                 # in the source checkpoint, so do not treat them as missing.
                 checkpoint_keys |= set(extra_keys)
@@ -4780,7 +4780,7 @@ def _remap_safetensors_index(
         used_shards = set(converted_weight_map.values())
         for shard_name in shard_names:
             if shard_name not in used_shards:
-                # Every tensor in this shard was excluded. Accelerate reads
+                # Every tensor in this shard was excluded. The checkpoint loader reads
                 # the shard set from the rewritten index, so skip the copy.
                 continue
             # Keep relative subdirectories, but never let a malformed index
@@ -4854,7 +4854,7 @@ def _remap_safetensors_checkpoint_keys(
     if os.path.isdir(checkpoint):
         if not exclude_names:
             return None
-        # Mirror Accelerate's file resolution. A pickle checkpoint cannot be
+        # Mirror the checkpoint loader's file resolution. A pickle checkpoint cannot be
         # rewritten here, so leave it to the previous load path.
         if os.path.isfile(os.path.join(checkpoint, "pytorch_model.bin")):
             return None
@@ -4908,7 +4908,7 @@ def _checkpoint_tensor_headers(checkpoint) -> Dict[str, Tuple[Tuple[int, ...], s
     Accepts a safetensors file, directory, or index and never materializes a
     payload. The loader reads the headers once per load: data-dependent quant
     buffers (``VARIABLE_SHAPE_BUFFERS``) and legacy ``qzeros`` are sized from
-    the shapes before Accelerate assigns them, and a re-save publishes the
+    the shapes before the checkpoint loader assigns them, and a re-save publishes the
     dtype the checkpoint actually stores, not the dtype the export shell
     happened to allocate.
     """
@@ -4953,7 +4953,7 @@ def _checkpoint_tensor_headers(checkpoint) -> Dict[str, Tuple[Tuple[int, ...], s
 def _prepare_variable_quant_buffers(model, headers, key_converter=None) -> None:
     """Resize each declared ``VARIABLE_SHAPE_BUFFERS`` buffer to its stored shape.
 
-    Accelerate assigns these tensors directly (it does not call
+    The checkpoint loader assigns these tensors directly (it does not call
     `_load_from_state_dict`), so they must be sized before the load.
     """
 
@@ -4984,9 +4984,9 @@ def _prepare_variable_quant_buffers(model, headers, key_converter=None) -> None:
 
 
 def _prepare_legacy_qzeros_buffers(model, headers, key_converter=None) -> None:
-    """Size a legacy floor-width ``qzeros`` buffer for Accelerate's direct copy.
+    """Size a legacy floor-width ``qzeros`` buffer for the loader's direct copy.
 
-    Accelerate assigns buffers with ``set_module_tensor_to_device`` and never
+    The checkpoint loader assigns buffers with ``set_module_tensor_to_device`` and never
     calls ``_load_from_state_dict``, so the module buffer must match the
     checkpoint shape before the load. :func:`_finalize_legacy_qzeros` restores
     the current width after the copy. Asymmetric checkpoints never stored the
@@ -5029,7 +5029,7 @@ def _prepare_legacy_qzeros_buffers(model, headers, key_converter=None) -> None:
             # 32-aligned projection: the legacy and current widths agree.
             continue
         if tuple(shape) != (expected_shape[0], legacy_cols):
-            # Not the legacy layout. Leave the generic shape error to Accelerate.
+            # Not the legacy layout. Leave the generic shape error to the checkpoint loader.
             continue
         if not getattr(module, "sym", False):
             raise ValueError(
@@ -5114,7 +5114,7 @@ def _checkpoint_runtime_to_source_keys(
 ) -> Optional[dict[str, str]]:
     """Map runtime tensor names to the names stored in the source checkpoint.
 
-    The loader may hand Accelerate a temporary checkpoint whose keys were
+    The caller may hand the checkpoint loader a temporary checkpoint whose keys were
     converted. Buffers restored from the source checkpoint still need the
     original names, so read the header keys and apply the converter once.
     """
@@ -5150,7 +5150,7 @@ def _device_map_target(device_map, name: str, *, include_disk: bool = False):
     that was never materialized.
 
     The result is always a ``torch.device``, never the raw map value: #4915
-    spells ``cuda:0`` as the int ordinal ``0`` for Accelerate, and ``0`` is
+    spells ``cuda:0`` as the int ordinal ``0`` for the checkpoint loader, and ``0`` is
     falsy, so a truthiness test at the call site silently fell back to the
     CPU slot and left every packed FP8 weight on the host (#4964).
     """
@@ -5183,7 +5183,7 @@ def _restore_checkpoint_buffers(
     device_map: dict | None = None,
     offload_folder: str | os.PathLike | None = None,
 ) -> None:
-    """Restore buffers and dense parameters after Accelerate casts.
+    """Restore buffers and dense parameters after the checkpoint loader casts.
 
     ``None`` keeps the source dtype. Dense parameters are restored by the
     export shell, an explicit native FP32 policy, or their module's
@@ -5192,9 +5192,9 @@ def _restore_checkpoint_buffers(
 
     ``name_map`` maps a runtime tensor name to the name stored in the
     checkpoint. It lets the restore read from the original checkpoint when
-    Accelerate was given a temporary, key-converted copy.
+    the checkpoint loader was given a temporary, key-converted copy.
 
-    ``device_map`` places a tensor that Accelerate never saw (packed FP8
+    ``device_map`` places a tensor that the checkpoint loader never saw (packed FP8
     weights removed from its checkpoint) on the device the map assigns.
     Intentionally disk-offloaded slots stay meta; their payload and offload
     index are updated together instead of materializing them in the model.
@@ -5208,7 +5208,7 @@ def _restore_checkpoint_buffers(
 
     checkpoint = os.fspath(checkpoint)
     if os.path.isdir(checkpoint):
-        # Match Accelerate's directory resolution so the second read comes
+        # Match the checkpoint loader's directory resolution so the second read comes
         # from the same checkpoint that populated the rest of the model.
         for filename in ("pytorch_model.bin", "model.safetensors"):
             candidate = os.path.join(checkpoint, filename)
@@ -5303,7 +5303,7 @@ def _restore_checkpoint_buffers(
     if offload_index:
         from ..weight_loader import save_offload_index
 
-        # Accelerate merges these entries with unrelated offloaded tensors.
+        # The checkpoint loader merges these entries with unrelated offloaded tensors.
         save_offload_index(offload_index, offload_folder)
 
 
@@ -5325,7 +5325,7 @@ def _load_narrowed(checkpoint_dtype: torch.dtype, loaded_dtype: torch.dtype) -> 
 
 
 def _restore_fp32_checkpoint_buffers(model, checkpoint, names: set[str]) -> None:
-    """Restore FP32 buffers narrowed by Accelerate's BF16 load path."""
+    """Restore FP32 buffers narrowed by the loader's BF16 cast."""
     _restore_checkpoint_buffers(model, checkpoint, dict.fromkeys(names, torch.float32))
 
 
@@ -5398,7 +5398,7 @@ def _int_ordinal_device_map(device_map):
 def _safetensors_shard_files(checkpoint) -> Optional[List[str]]:
     """Return the safetensors shards of ``checkpoint``, or ``None``.
 
-    The resolution mirrors Accelerate's ``load_checkpoint_in_model``: a pickle
+    The resolution mirrors ``weight_loader.load_checkpoint_in_model``: a pickle
     checkpoint or an ambiguous index is left to the copy path. The returned
     paths are the source shards, whose headers still use the checkpoint's
     (possibly legacy) key layout.
@@ -5452,14 +5452,14 @@ def _load_key_converted_safetensors(
 
     A legacy-layout checkpoint only differs in its header keys. Instead of
     rewriting every shard into a temporary file (a full checkpoint copy), read
-    each tensor with ``safe_open`` and place it with Accelerate's
-    ``set_module_tensor_to_device``, so device placement and dtype casting stay
+    each tensor with ``safe_open`` and place it with
+    ``weight_loader.set_module_tensor_to_device``, so device placement and dtype casting stay
     the same. The caller ties weights afterwards, as it does for the copy path.
 
     ``exclude_names`` are runtime names the caller loads itself (for example
     packed FP8 weights restored from the source checkpoint). They are neither
     read nor placed here, and their absence still counts as a header change:
-    the copy path used to be entered only to hide them from Accelerate.
+    the copy path used to be entered only to hide them from the checkpoint loader.
 
     Returns ``False`` when the checkpoint needs the copy path (pickle, disk
     offload, bitsandbytes SCB metadata, a shape/name mismatch, ...). The caller
@@ -5470,7 +5470,7 @@ def _load_key_converted_safetensors(
     if not callable(key_converter):
         return False
     if not isinstance(device_map, dict) or not device_map:
-        # Accelerate's no-device-map branch has different semantics
+        # The loader's ``device_map=None`` branch has different semantics
         # (`set_model_state_dict` / `model.load_state_dict`); keep the copy.
         return False
     if offload_state_dict:
@@ -5499,8 +5499,8 @@ def _load_key_converted_safetensors(
                 if metadata is not None and metadata.get("format") not in (None, "pt"):
                     return False
                 keys = list(handle.keys())
-                # BitsAndBytes stores `weight`/`SCB` pairs; Accelerate has a
-                # dedicated fp16-statistics path for them.
+                # BitsAndBytes stores `weight`/`SCB` pairs; keep them on the
+                # generic copy path.
                 if any("SCB" in key for key in keys):
                     return False
                 for source_name in keys:
@@ -5532,7 +5532,7 @@ def _load_key_converted_safetensors(
         except (OSError, ValueError):
             return False
     if not changed or not plan:
-        # No header key changes: let Accelerate load the source checkpoint
+        # No header key changes: let the checkpoint loader load the source checkpoint
         # exactly as before.
         return False
 
@@ -5551,7 +5551,7 @@ def _load_key_converted_safetensors(
             return False
         placed.append((shard, source_name, runtime_name, param_device))
 
-    # Accelerate's loader does not retie: `_tie_weights_after_checkpoint_load`
+    # This loader does not retie: `_tie_weights_after_checkpoint_load`
     # runs right after this call and ties with `missing_keys`, which keeps a
     # checkpoint that stores a deliberately distinct `lm_head` untied.
     from ..weight_loader import set_module_tensor_to_device
@@ -5604,7 +5604,7 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
     checkpoint = kwargs.get("checkpoint")
     if checkpoint is None and args:
         checkpoint = args[0]
-    # Positional argument order is Accelerate's public checkpoint-loader ABI.
+    # Positional argument order is the positional ABI of ``weight_loader.load_checkpoint_in_model``.
     dtype = kwargs.get("dtype", args[3] if len(args) > 3 else None)
     device_map = kwargs.get("device_map", args[1] if len(args) > 1 else None)
     offload_folder = kwargs.get("offload_folder", args[2] if len(args) > 2 else None)
@@ -5650,7 +5650,7 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
     # dtype restore below; a key-converted temporary copy is read once more.
     headers = _checkpoint_tensor_headers(checkpoint)
     if checkpoint is not None:
-        # Accelerate copies buffers directly, and the lazy key-converted path
+        # The checkpoint loader copies buffers directly, and the lazy key-converted path
         # also checks the model buffer's shape before placing a tensor. Size a
         # legacy floor-width qzeros buffer first, then restore the current
         # width after the copy.
@@ -5661,7 +5661,7 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
             # (issues #4959, #5584). A legacy-layout VL checkpoint can be many
             # GiB, and the copy was ~80% of its load time. A block-FP8
             # checkpoint entered the copy path only to hide its packed weights
-            # from Accelerate, so skip those keys here and let the packed-FP8
+            # from the checkpoint loader, so skip those keys here and let the packed-FP8
             # restore read them from the source checkpoint. A checkpoint whose
             # layout already matches needs no converter; exclusions still make
             # the header differ, so use the identity converter for them.
@@ -5694,9 +5694,8 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
                     kwargs["checkpoint"] = converted_checkpoint
                 if fp8_weight_names:
                     # Packed FP8 weights are absent from the temporary checkpoint:
-                    # Accelerate would cast them to the model dtype (and stage the
-                    # whole shard on the target device) before the loader restored
-                    # the packed bytes. Read them from the source checkpoint
+                    # The checkpoint loader would cast them to the model dtype
+                    # before the packed-FP8 restore put the packed bytes back. Read them from the source checkpoint
                     # instead, and use the same source for every other restored
                     # buffer so key conversion is applied only once.
                     restore_checkpoint = checkpoint
@@ -5724,10 +5723,10 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
         if str(dtype) in {"torch.bfloat16", "bfloat16"}:
             restore_dtypes.update(dict.fromkeys(fp32_bf16_buffer_names, torch.float32))
         # Restore from the checkpoint, not the already narrowed model tensor.
-        # Accelerate ignores BF16 keep rules and cannot match native suffix /
+        # The checkpoint loader ignores BF16 keep rules and cannot match native suffix /
         # regex policies such as ERNIE's `gate.weight` under FP16 either.
         restore_dtypes.update(dict.fromkeys(native_fp32_names, torch.float32))
-        # Accelerate casts every floating buffer to the requested model dtype.
+        # The checkpoint loader casts every floating buffer to the requested model dtype.
         # A quantized module's buffers (scales, QQQ `s_group`/`s_channel`,
         # EXL3 sign vectors, ...) are quantization state, not activation
         # operands: narrowing them changes the dequantized weight (#4458).
@@ -5752,7 +5751,7 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
                 if source in checkpoint_dtypes
             }
         # transformers pins `_keep_in_fp32_modules_strict` tensors to fp32 for
-        # every half dtype (5.x rule). Accelerate only honors
+        # every half dtype (5.x rule). The checkpoint loader only honors
         # `keep_in_fp32_modules` for fp16, so a bf16 reload narrowed the
         # DeepSeek-V3 / GLM-4.x router bias and the ERNIE router weight,
         # silently re-routing 11-36% of tokens per layer (#5151). Restore them
@@ -5796,7 +5795,7 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
             if restore_checkpoint_buffer_dtypes or exact_dtype_parameters:
                 # Dense parameters (norms, embeddings, unquantized heads and
                 # projections) are allocated in the export shell's model dtype
-                # too. With ``dtype=None`` Accelerate copies a checkpoint
+                # too. With ``dtype=None`` the checkpoint loader copies a checkpoint
                 # tensor into that slot, so a mixed-dtype checkpoint was
                 # narrowed on re-save (#4466). The normal load path passes an
                 # explicit model dtype and must keep casting them, except the
@@ -5823,7 +5822,7 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
         # BitsAndBytes keeps its 4-bit quant metadata in state buffers whose
         # dtype is part of the kernel contract: the floating state tables must
         # stay FP32 and the packed map/QuantState bytes must stay byte-exact.
-        # Accelerate casts floating buffers to the model dtype for every load
+        # The checkpoint loader casts floating buffers to the model dtype for every load
         # dtype (fp16 included), which makes the first M=1 `gemm_4bit` call
         # reject a non-FP32 absmax. Restore them from the checkpoint instead.
         if any(
@@ -5865,9 +5864,9 @@ def load_checkpoint_in_model_then_tie_weights(model, *args, **kwargs):
         )
     finally:
         _cleanup_remapped_checkpoint(converted_checkpoint)
-        # Accelerate stages offloaded checkpoint tensors through pinned host
-        # memory. The staging copies are dead by now, but PyTorch keeps their
-        # blocks cached for the life of the process.
+        # Checkpoint staging (accelerator reads, offload restores) can go
+        # through pinned host memory. The staging copies are dead by now, but
+        # PyTorch keeps their blocks cached for the life of the process.
         release_pinned_host_cache()
 
 

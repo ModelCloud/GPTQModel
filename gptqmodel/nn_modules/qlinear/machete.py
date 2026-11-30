@@ -154,7 +154,7 @@ class MacheteLinear(GPTQQuantLinear):
         )
 
         # Register GPTQ checkpoint-compatible qzero storage even for symmetric
-        # configs so Accelerate can bind tensors before post_init().
+        # configs so the checkpoint loader can bind tensors before post_init().
         self.register_parameter(
             "qzeros",
             torch.nn.Parameter(

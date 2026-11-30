@@ -4,7 +4,7 @@
 safetensors file and hashes from the live tensors. It then replaces the module's
 tensors with meta tensors. The caller owns the source file and must keep it
 available until export. This path
-does not install Accelerate hooks, so `undo_offload_to_disk()` cannot restore the
+does not install offload hooks, so `undo_offload_to_disk()` cannot restore the
 module from the reference index.
 
 The reference index and streaming writer share the safetensors dtype map.
@@ -85,9 +85,9 @@ The quantization looper offloads the untouched base modules (`embed_tokens`,
 the final norm) while the layer loop runs. It used to re-serialize each module
 with `safetensors.save_file`, even when the source checkpoint already held the
 same bytes. `offload_to_disk(..., source_root=..., source_checkpoint=...)` now
-builds an Accelerate-compatible index that points at the source safetensors
+builds an offload-store index (the `index.json` format Accelerate used) that points at the source safetensors
 payload. Unlike `offload_to_safetensors_reference()`, this path installs the
-normal Accelerate disk-offload hook, so `undo_offload_to_disk()` still
+normal disk-offload hook, so `undo_offload_to_disk()` still
 materializes the module in-session.
 
 The reference is fail-closed. Every module tensor must be present in the
@@ -105,7 +105,7 @@ flowchart TD
     P --> D{"every tensor present,<br/>same dtype/shape,<br/>equal bytes,<br/>outside offload dir?"}
     D -- "no" --> E
     D -- "yes" --> F["write index.json only"]
-    F --> G["disk_offload installs Accelerate hook"]
+    F --> G["disk_offload installs AlignDevicesHook"]
     E --> G
     G --> H["undo_offload_to_disk restores the module"]
     classDef fallback fill:#fff4e5,stroke:#b36b00,color:#111;
@@ -146,7 +146,7 @@ the content-mismatch fallback, and an end-to-end quantize/save round trip.
 
 ## Pinned host staging cache
 
-`move_module_to_cpu_pinned()` and Accelerate's checkpoint staging allocate
+`move_module_to_cpu_pinned()` and checkpoint staging allocate
 non-swappable host blocks. Deleting the staging tensor only returns the block
 to PyTorch's process-wide pinned cache, so `RssShmem` stays resident.
 `gptqmodel.utils.torch.release_pinned_host_cache()` calls

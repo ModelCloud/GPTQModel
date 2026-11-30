@@ -680,7 +680,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     CHECKPOINT_OPTIONAL_EMPTY_BUFFERS: Tuple[str, ...] = ()
 
     # Buffers whose shape only the checkpoint knows. The loader resizes them to
-    # the stored header shape before Accelerate assigns them directly.
+    # the stored header shape before the checkpoint loader assigns them directly.
     VARIABLE_SHAPE_BUFFERS: Tuple[str, ...] = ()
 
     SUPPORTS_AUTO_PADDING: bool = None
@@ -693,7 +693,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     SUPPORTS_PLATFORM: List[PLATFORM] = None
 
     # Whether `post_init()` can run while the layer is CPU-offloaded.
-    # Accelerate moves a CPU-mapped layer to the execution device only for
+    # The offload hook moves a CPU-mapped layer to the execution device only for
     # `forward`, so a kernel that needs CUDA during `post_init` must stay
     # False. Kernels that declare DEVICE.CPU are implicitly safe; a CUDA-only
     # kernel with a CPU-safe `post_init` sets this explicitly.
@@ -702,7 +702,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     # `post_init(scratch_space=...)` takes the model-wide ExLlamaV2
     # `ScratchSpace` that `gptqmodel_post_init` sizes from `scratch_space_fixed`.
     POST_INIT_SCRATCH_SPACE: bool = False
-    # `post_init` repacks the checkpoint tensors, so an Accelerate CPU-offload
+    # `post_init` repacks the checkpoint tensors, so a CPU-offload
     # snapshot is refreshed with the repacked layout (#5022).
     POST_INIT_REFRESHES_OFFLOAD_SNAPSHOT: bool = False
     # How to reinterpret an offloaded layer whose `post_init` cannot run there
@@ -772,7 +772,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
         self.online_partial_had = False
         self.had_dim = -1
         self.K = 1
-        # Not a registered buffer while None: accelerate's offload hooks cannot
+        # Not a registered buffer while None: the offload hooks cannot
         # handle None-valued buffers. `set_had_K` promotes it to a real buffer
         # when rotation assigns a tensor.
         self.had_K = None
@@ -803,7 +803,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
             if adapter.path in LORA_MERGED_WEIGHT_PATHS:
                 print(f"Adapter (merged weights) lazy init: {self.adapter.name()}: {self.adapter}, module: {self.name}")
 
-                # pre allocate buffers so accelerate can auto-bind merged weights in same tensor file as model
+                # pre allocate buffers so the checkpoint loader can auto-bind merged weights in same tensor file as model
                 self.register_buffer(
                     "lora_A",
                     t.zeros((in_features, adapter.rank), dtype=t.float16),
@@ -892,9 +892,9 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     def checkpoint_payload_is_meta(self) -> bool:
         """Whether this module's checkpoint payload is an offloaded placeholder.
 
-        A disk-offloaded layer owns no resident checkpoint tensors: Accelerate
+        A disk-offloaded layer owns no resident checkpoint tensors: the offload hook
         replaces them with meta placeholders and replays the real values from
-        its offload map. ``gptqmodel_post_init`` uses this to route such a
+        its weights map. ``gptqmodel_post_init`` uses this to route such a
         layer through ``_post_init_offloaded`` instead of running
         ``post_init`` on meta. A module with no payload tensors is resident by
         definition.
@@ -1440,7 +1440,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
         """Assign the rotation Hadamard tensor, registering it as a buffer.
 
         `had_K` starts life as a plain None attribute (None-valued buffers break
-        accelerate's offload hooks), so a real tensor must be promoted to a
+        the offload hooks), so a real tensor must be promoted to a
         registered buffer to follow module device/dtype moves.
         """
         if "had_K" in self._buffers:
@@ -1612,7 +1612,7 @@ class PackedGroupedQuantLinear(GroupedQuantLinear):
         # tensor, so safetensors and plain dict copies drop it; this buffer
         # keeps the v1/v2 (or runtime-layout) code inside the payload.
         # The initial value must be a valid checkpoint code: an export shell is
-        # built and then filled by accelerate, which round-trips the module's
+        # built and then filled by the checkpoint loader, which round-trips the module's
         # own ``state_dict()`` before any save hook runs. ``0`` is reserved for
         # "kernel-private runtime layout", so a placeholder ``0`` would make
         # that internal load look like a corrupt payload.
@@ -2065,7 +2065,7 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
                 # current width. Deferring it hides the buffer from the core
                 # loader and leaves it on the meta device until
                 # ``hf_gptqmodel_post_init``, which Optimum runs *after*
-                # ``accelerate.dispatch_model``: a mixed GPU/CPU map then
+                # a multi-device dispatch: a mixed GPU/CPU map then
                 # raises "qzeros is on the meta device" (#6396). Keep the
                 # checkpoint tensor instead; only a real floor-width mismatch
                 # needs the deferral.
@@ -2333,8 +2333,8 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
         self._qzeros_format = format
         self._qzeros_format_established = True
         # Keep the persistent marker in sync with the words actually held by the
-        # live buffers. ``accelerate`` builds a shard's load dict from these
-        # buffers, so a stale placeholder would label v2 words as v1 and make
+        # live buffers. a sharded ``load_state_dict`` builds its load dict from
+        # these buffers, so a stale placeholder would label v2 words as v1 and make
         # ``_load_from_state_dict`` convert them a second time.
         marker = self._buffers.get(QZEROS_FORMAT_BUFFER)
         if isinstance(marker, t.Tensor) and marker.numel() == 1:
@@ -2519,7 +2519,7 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
             return layout
         layout = checkpoint_qzeros_layout(getattr(self, "format", None))
         if layout is not None:
-            # An export shell being filled by accelerate, or a directly
+            # An export shell being filled by the checkpoint loader, or a directly
             # constructed module. Keep the historical restore from the format
             # the module was built for; the caller owns any word conversion.
             return layout
@@ -2528,8 +2528,8 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
     def _incoming_qzeros_is_live(self, state_dict, prefix: str) -> bool:
         """Whether the incoming words are the module's own live buffer.
 
-        ``accelerate`` with ``device_map=None`` loads a sharded checkpoint by
-        handing the module a dict in which every key missing from the current
+        A sharded ``load_state_dict`` (Accelerate's old ``device_map=None``
+        path) loads a sharded checkpoint by handing the module a dict in which every key missing from the current
         shard has been refilled from the module's own state. Those entries are
         the live tensors (or a view sharing their storage), not checkpoint
         words, so converting them again would shift every zero point once per
@@ -2642,7 +2642,7 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
         # Decide before the copy whether the incoming words are the module's own
         # live buffer. ``assign=True`` rebinds ``self.qzeros`` to the incoming
         # tensor, so asking afterwards would label every genuine checkpoint
-        # load as an accelerate refill and skip the v1->v2 conversion (#4304).
+        # load as a loader refill and skip the v1->v2 conversion (#4304).
         incoming_qzeros_is_live = self._incoming_qzeros_is_live(state_dict, prefix)
         # ``PackedGroupedQuantLinear`` rejects a runtime-layout payload and
         # tolerates a missing layout marker before the copy.
@@ -2785,7 +2785,7 @@ class PackableQuantLinear(GPTQQuantLinear):
             # A disk offload replaces the packed leaves with meta placeholders
             # (#5788). Keep the live tables (or leave them absent) until the
             # operands are materialized; rebuilding them here would put the
-            # derived metadata on meta, where accelerate's detach hook cannot
+            # derived metadata on meta, where the offload hook's detach cannot
             # restore it.
             return
 
@@ -2834,7 +2834,7 @@ class PackableQuantLinear(GPTQQuantLinear):
                 self._init_wf_unsqueeze_buffers()
             else:
                 # A disk offload replaces the packed leaves with meta
-                # placeholders (#5788). Accelerate records the buffer names
+                # placeholders (#5788). The offload hook records the buffer names
                 # when it attaches its hook and looks them up when detaching,
                 # so keep the last live tables instead of rebuilding them from
                 # the placeholder device; the decode path rebuilds them once

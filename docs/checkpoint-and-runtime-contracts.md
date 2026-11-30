@@ -96,7 +96,7 @@ raised from a compiler frame reach the caller.
 
 ## 4. Checkpoint buffer dtype
 
-`accelerate.load_checkpoint_in_model(dtype=...)` casts every floating buffer to
+`weight_loader.load_checkpoint_in_model(dtype=...)` casts every floating buffer to
 the model dtype. A quantized module's buffers are quantization state, not
 activation operands: rounding QQQ's FP16 `s_group` / FP32 `s_channel` to BF16
 changes the effective int8 weights, and rounding any scale changes the
@@ -131,7 +131,7 @@ Names already chosen by those paths are not re-decided.
 
 ```mermaid
 flowchart TD
-    A["accelerate.load_checkpoint_in_model<br/>casts floating tensors to dtype"] --> B["_checkpoint_tensor_headers<br/>stored dtypes, read once"]
+    A["weight_loader.load_checkpoint_in_model<br/>casts floating tensors to dtype"] --> B["_checkpoint_tensor_headers<br/>stored dtypes, read once"]
     B --> C["for each model.named_modules()"]
     C --> D{"module declares<br/>MODEL_DTYPE_BUFFERS?"}
     D -- "no, and not re-save shell" --> S["skip module"]
@@ -331,7 +331,7 @@ flowchart TD
     L --> D["checkpoint_dtypes for the dtype restore"]
     V --> K{"name in the owning module's<br/>VARIABLE_SHAPE_BUFFERS?"}
     K -- "yes" --> R["register_buffer at the stored shape"]
-    K -- "no" --> S["unchanged: Accelerate checks the shape"]
+    K -- "no" --> S["unchanged: the loader checks the shape"]
     classDef error fill:#f9d5d5,stroke:#af3b3b,color:#222
     class S error
 ```

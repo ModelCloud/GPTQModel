@@ -135,7 +135,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
             return
         if is_meta_module(module) and not has_offloaded_params(module):
             # Some or all leaves never left the checkpoint: they are still on
-            # `meta` and there is no Accelerate hook to restore them.
+            # `meta` and there is no dispatch hook to restore them.
             # `move_to()` deliberately raises for that state, so a whole-module
             # move is not available, and `offload_to_disk()` silently returns
             # for it (it cannot serialize leaves that have no storage). Release

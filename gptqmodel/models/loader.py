@@ -168,7 +168,7 @@ def _model_keep_in_fp32_strict_names(model) -> Optional[List[str]]:
     """Concrete runtime tensor names the model pins to fp32 for every half dtype.
 
     transformers 5.x declares these on ``_keep_in_fp32_modules_strict`` and
-    keeps them fp32 for fp16 *and* bf16. Accelerate's loader only honors
+    keeps them fp32 for fp16 *and* bf16. The checkpoint loader only honors
     ``keep_in_fp32_modules`` for fp16, so the quantized-load path restores
     them explicitly (issue #5151). Buffers are included: the DeepSeek-V3 /
     GLM-4.x routers store ``e_score_correction_bias`` as a buffer, and ERNIE
@@ -199,7 +199,7 @@ def _runtime_checkpoint_names(model) -> frozenset[str]:
     """Names of every parameter and buffer the runtime shell can receive.
 
     A GPT-QModel writer stores runtime names, so a checkpoint key in this set is
-    already in the layout Accelerate has to load. Tied weights keep both names
+    already in the layout the checkpoint loader has to load. Tied weights keep both names
     because ``remove_duplicate=False`` does not collapse them by storage.
     Config-like stand-ins without modules return an empty set, which leaves the
     raw Transformers conversion map in charge.
@@ -817,7 +817,7 @@ def _default_accelerator_family() -> DEVICE:
 
 
 def _normalize_max_memory(max_memory, device) -> List[tuple[str, int]]:
-    """Normalize an Accelerate-style ``max_memory`` map into ordered budgets.
+    """Normalize a ``max_memory`` map into ordered budgets.
 
     Keys are integer accelerator ordinals, ``"cpu"``, or concrete device
     strings; values are byte counts or size strings such as ``"4GiB"``. The
@@ -1034,7 +1034,7 @@ def _xla_chip_ordinals(value) -> Optional[List[int]]:
     """Return the concrete ``xla:N`` ordinals a placement value names.
 
     ``None`` when the value names no XLA chip: CPU, an abstract family such as
-    a bare ``xla``, or an Accelerate policy string. Only an explicit index
+    a bare ``xla``, or an Accelerate-style policy string. Only an explicit index
     names a chip, so ``xla`` keeps the default chip 0 without pinning it.
     Sequences are flattened so a device pool reports every chip it names.
     """
@@ -1068,7 +1068,7 @@ def _native_ttnn_chip_ordinal(device, device_map, max_memory) -> Optional[int]:
 
     The native kernel stages packed weights on the host and uploads them
     through TT-Metal, so an indexed ``xla:N`` request selects the chip that
-    ``open_mesh`` opens; it must not become Accelerate checkpoint placement
+    ``open_mesh`` opens; it must not become checkpoint placement
     (#5853). A request that names several chips is rejected: the native kernel
     owns one mesh per process and a per-layer ``xla:N`` map would initialize the
     PJRT runtime, which cannot coexist with that mesh. A memory budget is a
@@ -3564,7 +3564,7 @@ def ModelLoader(cls):
         # A CPU-resident layer runs `post_init` on CPU. AUTO must therefore not
         # select a CUDA-only kernel for a map that offloads some layers.
         # The native TTNN backend stages every layer on the host by design, so
-        # its `{"": "cpu"}` staging map is not the Accelerate offload path; the
+        # its `{"": "cpu"}` staging map is not the offload path; the
         # kernel's `post_init` runs there and uploads on purpose (#5853).
         cpu_offload = False if _native_ttnn_backend(backend) else _device_map_uses_cpu(explicit_device_map)
         if max_memory is not None and any(
@@ -4249,7 +4249,7 @@ def ModelLoader(cls):
                 if device_budgets is None:
                     return device_ids[-1]
                 # A parameterless module (rotary embeddings, for example)
-                # cannot carry an Accelerate CPU-offload hook: its
+                # cannot carry a ``CpuOffload`` hook: its
                 # `pre_forward` reads `next(module.parameters())`. Keep the
                 # structural modules on an accelerator when one is budgeted.
                 return next(
@@ -4439,7 +4439,7 @@ def ModelLoader(cls):
             log.info(f"Loader: honoring explicit device_map request: {device_map}")
         original_device_map = dict(device_map)
         # Checkpoint loading needs a non-overlapping map: parent and child entries
-        # would otherwise make Accelerate read the same PLE tensor on both devices.
+        # would otherwise make the loader read the same PLE tensor on both devices.
         device_map = apply_no_placement_to_device_map(model, device_map)
         if device_map != original_device_map:
             cpu_modules = sorted(no_placement_module_names(model))
@@ -4484,7 +4484,8 @@ def ModelLoader(cls):
                 model,
                 dtype=dtype,
                 keep_in_fp32_strict_modules=keep_in_fp32_strict_modules,
-                # This is very hacky but works due to https://github.com/huggingface/accelerate/blob/bd72a5f1a80d5146554458823f8aeda0a9db5297/src/accelerate/utils/modeling.py#L292
+                # `checkpoint` may be one shard file, a shard index or a directory
+                # (`weight_loader.checkpoint_files` resolves all three).
                 checkpoint=model_save_name,
                 device_map=device_map,
                 key_converter=_checkpoint_key_converter(cls, model, to_runtime=True),
@@ -4582,7 +4583,8 @@ def ModelLoader(cls):
                 keep_in_fp32_strict_modules=keep_in_fp32_strict_modules,
                 fp32_bf16_buffer_names=fp32_bf16_buffer_names,
                 packed_fp8_buffer_dtypes=packed_fp8_buffer_dtypes,
-                # This is very hacky but works due to https://github.com/huggingface/accelerate/blob/bd72a5f1a80d5146554458823f8aeda0a9db5297/src/accelerate/utils/modeling.py#L292
+                # `checkpoint` may be one shard file, a shard index or a directory
+                # (`weight_loader.checkpoint_files` resolves all three).
                 checkpoint=model_save_name,
                 device_map=device_map,
                 key_converter=_checkpoint_key_converter(cls, model, to_runtime=True),

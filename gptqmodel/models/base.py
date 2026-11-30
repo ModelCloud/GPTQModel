@@ -1290,7 +1290,7 @@ def _switch_quant_linear_class(module: BaseQuantLinear, target_cls, *, post_init
 
     ``post_init=False`` installs the target class and its runtime state but
     leaves initialization to the caller. The HF bridge uses it for a layer
-    whose persistent tensors are still in Accelerate's offload map, so the
+    whose persistent tensors are still in the offload hook's weights map, so the
     normal post-init loop can materialize and initialize it exactly once.
     """
 
@@ -4783,7 +4783,7 @@ class BaseQModel(nn.Module):
         # ``torch.inference_mode`` fails before model math on the TT PJRT path.
         # no_grad keeps autograd disabled without changing tensor semantics.
         #
-        # The same constraint applies to an Accelerate CPU-offload hook: its
+        # The same constraint applies to a ``CpuOffload`` hook: its
         # per-forward ``Module._apply`` materializes parameters and buffers, and
         # under ``torch.inference_mode`` those become inference tensors without
         # a version counter. Dynamo reads version counters when it traces the

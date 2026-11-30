@@ -1511,7 +1511,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                     None,
                     prepared,
                 )
-            # Shell materialization may leave Accelerate hooks pointing at the
+            # Shell materialization may leave dispatch hooks pointing at the
             # previous placement, so realign them explicitly.
             rehome_module_to_device(
                 named_module.module,

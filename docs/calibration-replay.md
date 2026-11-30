@@ -206,7 +206,7 @@ flowchart TD
 ```
 
 The default `offload_to_disk=True` path offloads the base modules after input
-capture. `ln_f`/`wqe` become meta placeholders behind an Accelerate
+capture. `ln_f`/`wqe` become meta placeholders behind a
 `SequentialHook`, which `move_to` did not recognize as an offload hook, so the
 last layer raised the `NotImplementedError`. With `offload_to_disk=False` the
 modules stayed on CPU while `position_ids` moved to `cuda:0`, producing the

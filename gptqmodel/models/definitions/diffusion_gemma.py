@@ -286,7 +286,7 @@ class DiffusionGemmaQModel(BaseQModel):
         # Checkpoints store the packed encoder leaves once. Share their
         # modules before loading. Declare the remaining parameter ties in
         # metadata so tie_weights can select the populated side after loading.
-        # Sharing dense storage now would let Accelerate retie to a sibling
+        # Sharing dense storage now would let the checkpoint loader retie to a sibling
         # whose checkpoint key was absent and discard the populated value.
         _sync_decoder_quantized_modules(model)
         _refresh_tied_weight_metadata(model, loading_quantized=True)

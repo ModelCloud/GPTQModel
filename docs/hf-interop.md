@@ -91,7 +91,7 @@ converter is used in three places:
 | Call site | Direction | Purpose |
 | --- | --- | --- |
 | `validate_checkpoint_qweights` | runtime to checkpoint | Accept the legacy spelling of a serialized module |
-| v1 `load_checkpoint_in_model_then_tie_weights` | checkpoint to runtime | Remap legacy keys before Accelerate assigns tensors |
+| v1 `load_checkpoint_in_model_then_tie_weights` | checkpoint to runtime | Remap legacy keys before the checkpoint loader assigns tensors |
 | non-v1 `load_checkpoint_in_model_then_tie_weights` | checkpoint to runtime | Same, for AWQ/GPTQ_V2 and other formats |
 
 The map is idempotent: a checkpoint already written with runtime keys does not
@@ -196,7 +196,7 @@ the other GPT-QModel-only layouts. The per-format table also appears in
 Transformers calls the quantizer's layer replacement *before* it resolves
 `device_map="auto"` from `max_memory`, and it never forwards `max_memory` to
 the quantizer. `hf_select_quant_linear{,_v2}` therefore receive an unresolved
-accelerate keyword, not a placement.
+Accelerate-style keyword, not a placement.
 
 Previously `hf_normalize_device_device_map` expanded the keyword to every
 visible GPU and validated the result, so on a host whose GPUs span
@@ -204,7 +204,7 @@ compute-capability groups the load was refused before `max_memory` was
 considered, even when the budget named one card. `GPTQModel.load` resolves the
 budget itself (#4632/#4747).
 
-`hf_normalize_device_device_map` now normalizes an accelerate keyword to the
+`hf_normalize_device_device_map` now normalizes an Accelerate-style keyword to the
 accelerator *family* (`defer_keyword_placement`) instead of a concrete ordinal
 (#5084). A family selector makes kernel selection validate the candidate
 against every visible device, so whichever card the budget names is served; a

@@ -185,7 +185,7 @@ def move_module_to_device(
         # a direct peer copy that can segfault on ROCm.
         safe_module_to(module, target, status=status)
 
-    # Realign Accelerate hooks and catch any leaves the peer-copy path skipped.
+    # Realign dispatch hooks and catch any leaves the peer-copy path skipped.
     rehome_module_to_device(
         module,
         target,
