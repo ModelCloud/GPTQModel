@@ -441,23 +441,6 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
             f"model.language_model.layers.{block_index}.mlp.experts.",
         )
 
-    def begin_input_capture_example(
-        self,
-        example: dict[str, Any],
-        batch_device: torch.device,
-    ) -> None:
-        input_ids = example.get("input_ids")
-        if not isinstance(input_ids, torch.Tensor) or input_ids.ndim != 2:
-            raise ValueError("GLM-5.3 calibration requires rank-2 input_ids")
-        self._glm5_next_capture_input_ids = input_ids.detach().to(
-            device=batch_device
-        )
-        super().begin_input_capture_example(example=example, batch_device=batch_device)
-
-    def end_input_capture_example(self) -> None:
-        self._glm5_next_capture_input_ids = None
-        super().end_input_capture_example()
-
     def capture_first_layer_input_kwargs(
         self,
         args: tuple[Any, ...],
@@ -471,9 +454,12 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
             batch_device=batch_device,
             layer_input_kwargs=layer_input_kwargs,
         )
-        input_ids = getattr(self, "_glm5_next_capture_input_ids", None)
-        if not isinstance(input_ids, torch.Tensor):
+        source = self.__dict__.get("_layer_type_replay_source")
+        if source is None:
             raise RuntimeError("GLM-5.3 calibration token capture is unavailable")
+        input_ids = source.get("input_ids")
+        if not isinstance(input_ids, torch.Tensor) or input_ids.ndim != 2:
+            raise ValueError("GLM-5.3 calibration requires rank-2 input_ids")
         result[GLM5_NEXT_CAPTURE_INPUT_IDS] = input_ids.detach().to(
             device=batch_device
         )

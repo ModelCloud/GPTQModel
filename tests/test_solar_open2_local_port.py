@@ -520,6 +520,57 @@ def test_left_padded_prefill_and_continuation(implementation, layout):
         torch.testing.assert_close(expected[:1, -1], unpadded[:, -1], atol=1e-6, rtol=1e-5)
 
 
+@pytest.mark.parametrize("implementation", ["eager", "sdpa"])
+@pytest.mark.parametrize("layout", LAYOUTS[:2])
+def test_layer_replay_rebuilds_each_attention_mask_from_padded_capture(implementation, layout):
+    from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
+
+    model = tiny_model(layer_types=layout + layout, num_hidden_layers=4)
+    model.set_attn_implementation(implementation)
+    wrapper = SolarOpen2QModel.__new__(SolarOpen2QModel)
+    torch.nn.Module.__init__(wrapper)
+    wrapper.model = model
+    layers = model.model.layers
+    ids = torch.tensor([[0, 0, 1, 7, 8, 9], [1, 5, 6, 7, 8, 9]])
+    example = {"input_ids": ids, "attention_mask": ids.ne(0).long()}
+    captured, native = {}, []
+
+    def capture(module, args, kwargs):
+        captured["hidden"] = args[0]
+        captured["mask"] = kwargs["attention_mask"]
+        captured["kwargs"] = wrapper.capture_layer_type_replay_kwargs(
+            args=args, kwargs=kwargs, batch_device=torch.device("cpu"),
+            layer_input_kwargs=wrapper.capture_first_layer_input_kwargs(
+                args, kwargs, torch.device("cpu"),
+                {k: v for k, v in kwargs.items() if k not in ("hidden_states", "attention_mask")},
+            ),
+        )
+
+    handles = [layers[0].register_forward_pre_hook(capture, with_kwargs=True)]
+    handles.extend(layer.register_forward_hook(lambda m, a, out: native.append(out)) for layer in layers)
+    # The capture stage brackets every forward with begin/end, which expose the raw example.
+    wrapper.begin_input_capture_example(example, torch.device("cpu"))
+    with torch.no_grad():
+        wrapper.run_input_capture(example, use_cache=False, data_device=torch.device("cpu"))
+    wrapper.end_input_capture_example()
+    for handle in handles:
+        handle.remove()
+
+    hidden = captured["hidden"]
+    mask_kwargs = {"config": model.config, "inputs_embeds": hidden, "attention_mask": example["attention_mask"],
+                   "past_key_values": None, "position_ids": captured["kwargs"]["position_ids"]}
+    for layer, expected in zip(layers, native):
+        kwargs = wrapper.prepare_layer_replay_kwargs(
+            layer, [hidden], {**captured["kwargs"], "attention_mask": captured["mask"], "use_cache": False},
+            torch.device("cpu"),
+        )
+        builder = create_recurrent_attention_mask if layer.layer_type == "linear_attention" else create_causal_mask
+        assert torch.equal(kwargs["attention_mask"], builder(**mask_kwargs))
+        with torch.no_grad():
+            hidden = layer(hidden, **kwargs)
+        assert torch.equal(hidden, expected)
+
+
 def test_tuple_hidden_states_attentions_and_partial_rope():
     model = tiny_model(
         use_rope=True,

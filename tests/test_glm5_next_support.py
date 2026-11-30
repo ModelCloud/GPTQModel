@@ -94,7 +94,7 @@ def test_capture_preserves_original_token_ids_for_mtp_replay():
 
     assert captured["ordinary"] is True
     assert torch.equal(captured[GLM5_NEXT_CAPTURE_INPUT_IDS], input_ids)
-    assert adapter._glm5_next_capture_input_ids is None
+    assert adapter._layer_type_replay_source is None
 
 
 def test_prepare_replay_exposes_shifted_tokens_only_to_mtp():

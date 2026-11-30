@@ -282,9 +282,11 @@ def test_owned_layer_replay_after_rotary_offload(first_sliding, implementation):
     handles = [model.model.layers[0].register_forward_pre_hook(capture_first, with_kwargs=True)]
     handles.extend(layer.register_forward_hook(lambda module, args, output: expected.append(output))
                    for layer in model.model.layers)
+    example = {"input_ids": ids, "attention_mask": mask, "position_ids": positions}
+    wrapper.begin_input_capture_example(example, torch.device("cpu"))
     with torch.inference_mode():
-        wrapper.run_input_capture({"input_ids": ids, "attention_mask": mask, "position_ids": positions},
-                                  use_cache=False, data_device=torch.device("cpu"))
+        wrapper.run_input_capture(example, use_cache=False, data_device=torch.device("cpu"))
+    wrapper.end_input_capture_example()
     for handle in handles:
         handle.remove()
     model.model.rotary_emb.to("meta")

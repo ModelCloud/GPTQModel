@@ -12,16 +12,11 @@ from typing import Any, Dict
 import torch
 from transformers import ProcessorMixin
 
-from ...utils.attn_mask import normalize_seq_mask
 from ...utils.calibration import batched_conversations
-from ...utils.model import MODALITY, move_to
+from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ._vlm_calibration import prepare_vlm_calibration_dataset
 from .qwen3_5_text import Qwen3_5TextQModel
-
-
-_PADDING_MASK_KEY = "_zdtaichu5_padding_mask"
-_CAPTURE_PADDING_MASK_ATTR = "_zdtaichu5_capture_padding_mask"
 
 
 class ZDTaichu5QModel(Qwen3_5TextQModel):
@@ -118,106 +113,6 @@ class ZDTaichu5QModel(Qwen3_5TextQModel):
         if mask is not None:
             raise NotImplementedError("ZDTaichu5 DeltaNet AWQ replay requires a planar or packed-grid mask")
         return x, kwargs
-
-    def run_input_capture(self, example, use_cache: bool, data_device):
-        """Keep the original 2-D padding mask for hybrid-layer replay."""
-
-        previous_mask = self.__dict__.get(_CAPTURE_PADDING_MASK_ATTR)
-        attention_mask = example.get("attention_mask")
-        setattr(
-            self,
-            _CAPTURE_PADDING_MASK_ATTR,
-            attention_mask if torch.is_tensor(attention_mask) and attention_mask.ndim == 2 else None,
-        )
-        try:
-            return super().run_input_capture(example, use_cache=use_cache, data_device=data_device)
-        finally:
-            setattr(self, _CAPTURE_PADDING_MASK_ATTR, previous_mask)
-
-    def capture_first_layer_input_kwargs(self, args, kwargs, batch_device, layer_input_kwargs):
-        """Retain padding metadata hidden by the first Qwen3.5 mask mapping."""
-
-        layer_input_kwargs = super().capture_first_layer_input_kwargs(
-            args,
-            kwargs,
-            batch_device,
-            layer_input_kwargs,
-        )
-        hidden_states = kwargs.get("hidden_states")
-        if hidden_states is None and args:
-            hidden_states = args[0]
-        seq_len = (
-            hidden_states.shape[1]
-            if torch.is_tensor(hidden_states) and hidden_states.ndim >= 2
-            else None
-        )
-        padding_mask = self.__dict__.get(_CAPTURE_PADDING_MASK_ATTR)
-        captured_mask = kwargs.get("attention_mask")
-        if not torch.is_tensor(padding_mask) and torch.is_tensor(captured_mask):
-            padding_mask = normalize_seq_mask(captured_mask, seq_len=seq_len)
-        if torch.is_tensor(padding_mask):
-            layer_input_kwargs[_PADDING_MASK_KEY] = move_to(
-                padding_mask,
-                device=batch_device,
-            )
-        return layer_input_kwargs
-
-    @staticmethod
-    def _recurrent_attention_mask(mask_kwargs):
-        from transformers.masking_utils import create_recurrent_attention_mask
-
-        return create_recurrent_attention_mask(**mask_kwargs)
-
-    @staticmethod
-    def _causal_attention_mask(mask_kwargs):
-        from transformers.masking_utils import create_causal_mask
-
-        return create_causal_mask(**mask_kwargs)
-
-    def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
-        """Rebuild the mask for each Qwen3.5 linear/full attention block."""
-
-        additional_inputs = super().prepare_layer_replay_kwargs(
-            layer,
-            layer_input,
-            additional_inputs,
-            target_device,
-        )
-        padding_mask = additional_inputs.pop(_PADDING_MASK_KEY, None)
-        if not layer_input or not torch.is_tensor(layer_input[0]):
-            return additional_inputs
-
-        hidden_states = layer_input[0]
-        if not torch.is_tensor(padding_mask):
-            captured_mask = additional_inputs.get("attention_mask")
-            if torch.is_tensor(captured_mask):
-                padding_mask = normalize_seq_mask(
-                    captured_mask,
-                    seq_len=hidden_states.shape[1],
-                )
-
-        language_model = self.model.language_model.model
-        layer_config = getattr(language_model, "config", None)
-        if layer_config is None:
-            return additional_inputs
-
-        position_ids = additional_inputs.get("position_ids")
-        if not torch.is_tensor(position_ids) or position_ids.ndim != 2:
-            position_ids = None
-        mask_kwargs = {
-            "config": layer_config,
-            "inputs_embeds": hidden_states,
-            "attention_mask": padding_mask,
-            "past_key_values": additional_inputs.get("past_key_values"),
-            "position_ids": position_ids,
-        }
-        block_type = getattr(layer, "block_type", None) or getattr(layer, "layer_type", None)
-        linear_attn = getattr(layer, "linear_attn", None)
-        if block_type == "linear_attention" or linear_attn is not None:
-            additional_inputs["attention_mask"] = self._recurrent_attention_mask(mask_kwargs)
-        elif block_type == "full_attention" or getattr(layer, "self_attn", None) is not None:
-            additional_inputs["attention_mask"] = self._causal_attention_mask(mask_kwargs)
-        return additional_inputs
 
     @staticmethod
     def _is_conversation_sample(sample: Any) -> bool:
