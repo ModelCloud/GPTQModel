@@ -47,9 +47,11 @@ Adds the checkpoint's config - architecture, quantization summary, and the
 KV-cache estimate from `gptqmodel.utils.kv_cache` - without loading any weights.
 The config is read through the definition-owned loader, so a package port that
 Transformers cannot read natively (for example `xing4_0`) is inspected without
-asking for checkpoint Python. A legacy GPT-QModel checkpoint that keeps its
-payload in `quantize_config.json` beside a dense `config.json` is reported as
-quantized, matching the loader. The 8k cache figure is
+asking for checkpoint Python. The quantization payload is resolved with the same
+precedence as the loader: a `quantize_config.json`/`quant_config.json` sidecar
+first, then an embedded `quantization_config`. When both exist the sidecar wins,
+and a sidecar that cannot be parsed is a `FAIL` (the loader would refuse the
+checkpoint too), not an informational row. The 8k cache figure is
 `estimate.kv_bytes_for(8192)`, so a sliding-window layer shows its window
 instead of the asymptotic zero rate.
 

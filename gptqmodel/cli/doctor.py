@@ -487,33 +487,36 @@ def _model_checks(model_path: str, trust_remote_code: bool = False) -> List[Chec
         Check("model", "architectures", INFO, ", ".join(getattr(config, "architectures", []) or ["(unknown)"])),
         Check("model", "model_type", INFO, str(getattr(config, "model_type", "(unknown)"))),
     ]
-    quantization = getattr(config, "quantization_config", None) or {}
-    if not quantization:
-        # Legacy checkpoints persist the payload in a sidecar next to the
-        # Transformers config; the loader resolves it that way, so doctor must
-        # too instead of calling the model dense.
-        sidecar = any(
-            (Path(model_path) / name).is_file()
-            for name in ("quantize_config.json", "quant_config.json")
-        )
-        if sidecar:
-            try:
-                from ..quantization.config import QuantizeConfig
-
-                qcfg = QuantizeConfig.from_pretrained(model_path)
-                method = getattr(qcfg.method, "value", qcfg.method)
-                checks.append(
-                    Check("model", "quantization", OK, f"{method}, {qcfg.bits} bit, group {qcfg.group_size}")
-                )
-            except Exception as exc:  # noqa: BLE001 - a broken sidecar is information
-                checks.append(Check("model", "quantization", INFO, f"sidecar unreadable: {exc}"))
-        else:
-            checks.append(Check("model", "quantization", INFO, "unquantized checkpoint"))
+    # Resolve the quantization payload the same way the loader does: the
+    # sidecar first, then the embedded `quantization_config`. A directory with
+    # both must report the sidecar's values, and an unreadable payload is a
+    # load failure, not information.
+    sidecar = any(
+        (Path(model_path) / name).is_file()
+        for name in ("quantize_config.json", "quant_config.json")
+    )
+    embedded = getattr(config, "quantization_config", None)
+    if not sidecar and not embedded:
+        checks.append(Check("model", "quantization", INFO, "unquantized checkpoint"))
     else:
-        method = quantization.get("quant_method") or quantization.get("method") or "unknown"
-        bits = quantization.get("bits", "?")
-        group = quantization.get("group_size", "?")
-        checks.append(Check("model", "quantization", OK, f"{method}, {bits} bit, group {group}"))
+        try:
+            from ..quantization.config import QuantizeConfig
+
+            qcfg = QuantizeConfig.from_pretrained(model_path)
+        except Exception as exc:  # noqa: BLE001 - the loader fails on this too
+            checks.append(
+                Check(
+                    "model",
+                    "quantization",
+                    FAIL,
+                    f"quantization config unreadable: {type(exc).__name__}: {exc}",
+                )
+            )
+        else:
+            method = getattr(qcfg.method, "value", qcfg.method)
+            checks.append(
+                Check("model", "quantization", OK, f"{method}, {qcfg.bits} bit, group {qcfg.group_size}")
+            )
 
     checks.extend(_kv_cache_checks(config))
     return checks

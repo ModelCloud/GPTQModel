@@ -363,3 +363,72 @@ def test_dependency_verdict_follows_the_requirements(monkeypatch):
     assert torchao.status == doctor.WARN
     assert ">=1.15.0" in accelerate.detail
 
+def test_conflicting_quantization_configs_follow_the_loader(tmp_path):
+    """The sidecar wins over an embedded `quantization_config`, like the loader."""
+
+    (tmp_path / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "llama",
+                "architectures": ["LlamaForCausalLM"],
+                "quantization_config": {
+                    "quant_method": "gptq", "bits": 8, "group_size": 128,
+                    "sym": True, "desc_act": False,
+                },
+            }
+        )
+    )
+    (tmp_path / "quantize_config.json").write_text(
+        json.dumps(
+            {"quant_method": "gptq", "bits": 4, "group_size": 32, "sym": True, "desc_act": False}
+        )
+    )
+
+    from gptqmodel.quantization.config import QuantizeConfig
+
+    resolved = QuantizeConfig.from_pretrained(str(tmp_path))
+    row = next(check for check in doctor._model_checks(str(tmp_path)) if check.name == "quantization")
+
+    assert row.status == doctor.OK
+    assert f"{resolved.bits} bit" in row.detail
+    assert f"group {resolved.group_size}" in row.detail
+    assert "8 bit" not in row.detail
+
+
+def test_an_unreadable_sidecar_fails_the_checkpoint(tmp_path):
+    (tmp_path / "config.json").write_text(
+        json.dumps({"model_type": "llama", "architectures": ["LlamaForCausalLM"]})
+    )
+    (tmp_path / "quantize_config.json").write_text("{")
+
+    checks = doctor._model_checks(str(tmp_path))
+    row = next(check for check in checks if check.name == "quantization")
+
+    assert row.status == doctor.FAIL
+    assert "unreadable" in row.detail
+    assert doctor.exit_code(checks) == 1
+
+
+def test_a_dense_checkpoint_without_a_sidecar_stays_informational(tmp_path):
+    (tmp_path / "config.json").write_text(
+        json.dumps({"model_type": "llama", "architectures": ["LlamaForCausalLM"]})
+    )
+
+    checks = doctor._model_checks(str(tmp_path))
+    row = next(check for check in checks if check.name == "quantization")
+
+    assert row.status == doctor.INFO
+    assert row.detail == "unquantized checkpoint"
+    assert doctor.exit_code(checks) == 0
+
+def test_cli_exits_nonzero_on_an_unreadable_sidecar(tmp_path, capsys):
+    (tmp_path / "config.json").write_text(
+        json.dumps({"model_type": "llama", "architectures": ["LlamaForCausalLM"]})
+    )
+    (tmp_path / "quantize_config.json").write_text("{")
+
+    code = main(["doctor", "--model", str(tmp_path)])
+
+    assert code == 1
+    assert "unreadable" in capsys.readouterr().out
+
