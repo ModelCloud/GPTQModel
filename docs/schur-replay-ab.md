@@ -32,10 +32,24 @@ This is a quality gate, not a packed-kernel or checkpoint benchmark.
 
 ## Results
 
-These measurements describe the initial implementation, whose selector used
-diagonal curvature. The current Schur Replay solver uses the full
-conditional curvature from the upper Cholesky factor. Its corresponding A/B
-measurements are pending.
+Current selector, which scores the full conditional curvature from the upper
+Cholesky factor, on Qwen3-0.6B with 64 x 512 calibration and 32 x 512
+held-out windows:
+
+| Model | Calibration / held-out | Selector | Weight rel. MSE | Held-out loss | Perplexity | Changed row-groups |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Qwen3-0.6B | 64 x 512 / 32 x 512 | `max` | 1.4414e-2 | 2.973543 | 19.5611 | 0.00% |
+| Qwen3-0.6B | 64 x 512 / 32 x 512 | `schur_replay` | 1.0790e-2 | 2.949580 | 19.0979 | 68.53% |
+
+In the same run, 196 of 196 layers improved: worst 7.43%, best 35.27%, mean
+24.69%. The surrogate score (sum of per-group `delta^T S_G delta`) dropped by
+29.7%, and 68.53% of row-groups changed scale. The solve took 200 s against
+182 s for the `max` baseline, so the full-curvature selector costs about 1.1x
+here. That is the portable Torch path; a packed kernel is still out of scope
+for this gate.
+
+Historical rows from the initial selector, which used diagonal curvature.
+They are kept for the record; the shipped solver is the one measured above.
 
 | Model | Calibration / held-out | Selector | Weight rel. MSE | Held-out loss | Perplexity | Changed row-groups |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
@@ -54,16 +68,13 @@ Per-layer weight reconstruction:
 | Qwen3-0.6B (64 x 512) | 196 | 196 | 7.54% | 35.23% | 24.73% |
 | Llama-3.2-1B-Instruct | 112 | 112 | 20.16% | 32.96% | 24.46% |
 
-The Schur selector reduced the surrogate score (sum of per-group
-`delta^T S_G delta`) by about 30% in the 32 x 512 Qwen run and changed
-roughly 69% of row-groups. The solve is about 1.9x-2.9x slower than the
-max-scale baseline; the production path will need batched replay and a
-packed kernel before performance is representative.
+In the historical runs the selector reduced the surrogate score by about 30%
+and changed roughly 69% of row-groups, at 1.9x-2.9x the max-scale solve.
 
 ## Interpretation
 
-In these runs, the initial selector reduced weight reconstruction error by
-about 25% and improved held-out loss/perplexity across the measured layers.
+Across both selectors, Schur Replay reduced weight reconstruction error by
+about 25% and improved held-out loss/perplexity on every measured layer.
 
 The numbers are not a reproduction of the paper's 70B/397B results. The
 models and calibration sets are small, the weights are evaluated through a
@@ -73,6 +84,6 @@ dequantized path rather than a packed kernel, and activation quantization
 ## Shipped path
 
 `QuantizeConfig(method="nvfp4")` uses the current solver per layer, packs its
-result into `NVFP4Linear`, and writes a GPT-QModel NVFP4 checkpoint. See the
-quantization and load flows and the historical end-to-end measurements.
-[NVFP4 weight-only quantization](nvfp4.md)
+result into `NVFP4Linear`, and writes a GPT-QModel NVFP4 checkpoint. See
+[NVFP4 weight-only quantization](nvfp4.md) for the quantization and load
+flows and the end-to-end scores.
