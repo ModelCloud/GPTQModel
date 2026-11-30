@@ -36,11 +36,67 @@ def test_prepare_unlimited_ocr_dataset_reuses_shared_dataset(monkeypatch):
     ]
 
 
+def test_unlimited_ocr_processor_reads_legacy_processor_config(tmp_path):
+    """The released checkpoint has no ``preprocessor_config.json``.
+
+    Its image-processor settings live in the legacy ``processor_config.json``,
+    which the Transformers loader does not discover. The port must build the
+    native image processor from those settings instead of failing the load.
+    """
+
+    import json
+    from types import SimpleNamespace
+
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.unlimited_ocr import UnlimitedOcrProcessor
+
+    (tmp_path / "processor_config.json").write_text(
+        json.dumps(
+            {
+                "candidate_resolutions": [[1024, 1024]],
+                "image_mean": [0.5, 0.5, 0.5],
+                "image_std": [0.5, 0.5, 0.5],
+                "normalize": True,
+                "patch_size": 16,
+                "processor_class": "UnlimitedOCRHFProcessor",
+            }
+        ),
+        encoding="utf-8",
+    )
+    backend = Tokenizer(
+        WordLevel({f"token_{i}": i for i in range(15)} | {"<image>": 15}, unk_token="token_0")
+    )
+    backend.pre_tokenizer = Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend, unk_token="token_0", pad_token="token_0"
+    )
+    config = SimpleNamespace(
+        vision_config=SimpleNamespace(sam_config=SimpleNamespace(patch_size=16))
+    )
+
+    processor = UnlimitedOcrProcessor.from_pretrained(
+        str(tmp_path), config=config, tokenizer=tokenizer
+    )
+
+    assert processor.image_processor.size["height"] == 1024
+    assert processor.image_processor.size["width"] == 1024
+    assert tuple(processor.image_processor.image_mean) == (0.5, 0.5, 0.5)
+    assert processor.image_processor.do_normalize is True
+
+
 class TestUnlimitedOCR(ModelTest):
     NATIVE_MODEL_ID = "/monster/data/model/Unlimited-OCR"  # baidu/Unlimited-OCR
     TRUST_REMOTE_CODE = False
     USE_FLASH_ATTN = False
-    LOAD_PROCESSOR = True
+    # The checkpoint ships `processor_config.json` but no
+    # `preprocessor_config.json`, so the harness-level `AutoProcessor` cannot
+    # load it. `UnlimitedOCRQModel` loads its own processor through
+    # `UnlimitedOcrProcessor`, which reads the shipped config.
+    LOAD_PROCESSOR = False
     MODEL_COMPAT_FAST_LAYER_POSITION = "first"
     LOAD_BACKEND = BACKEND.AUTO
 

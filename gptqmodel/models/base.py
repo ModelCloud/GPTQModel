@@ -5669,6 +5669,11 @@ class BaseQModel(nn.Module):
             if captured_position_embeddings is not None
             else None
         )
+        # `transformers` 5 lets a checkpoint declare `rope_parameters[layer_type]
+        # = None`, meaning the model itself passes `position_embeddings=None`
+        # for that layer type (Cohere Compass full-attention layers). Rebuilding
+        # those embeddings would index a rotary table that was never created.
+        rope_parameters = getattr(text_config, "rope_parameters", None)
 
         by_type: Dict[str, Dict[str, Any]] = {}
         for layer_type in sorted(set(layer_types)):
@@ -5687,13 +5692,20 @@ class BaseQModel(nn.Module):
             # forces `attention_mask=None`, so only a rebuilt base-type mask can
             # restore the sliding/chunked window HF applies to those layers.
             if rotary is not None and layer_type != base_type:
-                entry["position_embeddings"] = self._build_layer_type_position_embeddings(
-                    rotary=rotary,
-                    layer_type=layer_type,
-                    hidden_states=hidden_states,
-                    position_ids=position_ids,
-                    target_device=batch_device,
-                )
+                if (
+                    isinstance(rope_parameters, Mapping)
+                    and layer_type in rope_parameters
+                    and rope_parameters[layer_type] is None
+                ):
+                    entry["position_embeddings"] = None
+                else:
+                    entry["position_embeddings"] = self._build_layer_type_position_embeddings(
+                        rotary=rotary,
+                        layer_type=layer_type,
+                        hidden_states=hidden_states,
+                        position_ids=position_ids,
+                        target_device=batch_device,
+                    )
             if entry:
                 by_type[layer_type] = entry
 
@@ -5881,15 +5893,16 @@ class BaseQModel(nn.Module):
                     if layer_type_mask is None
                     else move_to(layer_type_mask, device=target_device)
                 )
-        position_embeddings = entry.get("position_embeddings")
-        if (
-            not is_base_type
-            and position_embeddings is not None
-            and additional_inputs.get("position_embeddings") is not None
-        ):
-            additional_inputs["position_embeddings"] = self._move_position_embeddings(
-                position_embeddings, target_device
-            )
+        if not is_base_type and "position_embeddings" in entry:
+            position_embeddings = entry["position_embeddings"]
+            if position_embeddings is None:
+                # The model passes `None` for this layer type, so replay must
+                # drop the base type's captured rotary tuple instead of reusing it.
+                additional_inputs["position_embeddings"] = None
+            elif additional_inputs.get("position_embeddings") is not None:
+                additional_inputs["position_embeddings"] = self._move_position_embeddings(
+                    position_embeddings, target_device
+                )
 
     @staticmethod
     def _move_position_embeddings(position_embeddings, target_device: torch.device):

@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Vendored Transformers 5.23 generative task; the package path also binds the legacy alias."""
 
+import json
+from pathlib import Path
+
 from transformers import PreTrainedConfig
 from transformers import TokenizersBackend as UnlimitedOcrTokenizer
 
@@ -33,8 +36,33 @@ class UnlimitedOcrProcessor:
         # processor is requested, keeping config/model imports dependency-light.
         from ..native.unlimited_ocr.image_processing_unlimited_ocr import UnlimitedOcrImageProcessor
 
+        image_processor = None
+        if Path(path).is_dir() and not (Path(path) / "preprocessor_config.json").is_file():
+            # The released checkpoint ships the legacy `processor_config.json`
+            # (no `preprocessor_config.json`), which the Transformers image
+            # processor loader cannot discover. Build the native image processor
+            # from the settings it does contain.
+            legacy_path = Path(path) / "processor_config.json"
+            if legacy_path.is_file():
+                settings = json.loads(legacy_path.read_text(encoding="utf-8"))
+                image_kwargs = {}
+                for key in ("image_mean", "image_std"):
+                    if key in settings:
+                        image_kwargs[key] = settings[key]
+                if "normalize" in settings:
+                    image_kwargs["do_normalize"] = bool(settings["normalize"])
+                resolutions = settings.get("candidate_resolutions") or []
+                if resolutions:
+                    image_kwargs["size"] = {
+                        "height": int(resolutions[0][0]),
+                        "width": int(resolutions[0][1]),
+                    }
+                image_processor = UnlimitedOcrImageProcessor(**image_kwargs)
+        if image_processor is None:
+            image_processor = UnlimitedOcrImageProcessor.from_pretrained(path, **kwargs)
+
         return NativeUnlimitedOcrProcessor(
-            image_processor=UnlimitedOcrImageProcessor.from_pretrained(path, **kwargs),
+            image_processor=image_processor,
             tokenizer=tokenizer, patch_size=config.vision_config.sam_config.patch_size,
             downsample_ratio=4,
         )

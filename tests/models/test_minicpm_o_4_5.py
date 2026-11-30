@@ -12,6 +12,9 @@ class TestMiniCPMO4_5(ModelTest):
     NATIVE_MODEL_ID = "/monster/data/model/MiniCPM-o-4_5"  # openbmb/MiniCPM-o-4_5
     TRUST_REMOTE_CODE = False
     EVAL_BATCH_SIZE = 1
+    # `MiniCPMOQModel` owns a local processor; the harness-level `AutoProcessor`
+    # cannot discover one in the quantized temp checkpoint.
+    LOAD_PROCESSOR = False
 
     def test_minicpm_o_4_5(self):
         if not os.path.isdir(self.NATIVE_MODEL_ID):
