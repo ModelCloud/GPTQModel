@@ -16,6 +16,7 @@ from types import MethodType, SimpleNamespace
 
 import pytest
 import torch
+from module_tree.looper_doubles import ProcessorDouble
 
 from gptqmodel.looper.forward_executor import ForwardExecutor
 from gptqmodel.nn_modules.hooked_linear import StopForward
@@ -80,7 +81,7 @@ def _run_parallel(worker, *, num_batches: int = 2, need_outputs: bool = True, cl
     executor = ForwardExecutor(_StubLooper(num_batches))
     return executor.run_parallel(
         module=torch.nn.Identity() if module is None else module,
-        processor=SimpleNamespace(num_batches=num_batches),
+        processor=ProcessorDouble(num_batches=num_batches),
         layer_inputs=[[torch.zeros(1, 4)] for _ in range(num_batches)],
         layer_input_kwargs=[{} for _ in range(num_batches)],
         position_ids=[None for _ in range(num_batches)],
@@ -115,7 +116,7 @@ class _BatchModule(torch.nn.Module):
         return hidden + 1.0
 
 
-class _Processor:
+class _Processor(ProcessorDouble):
     num_batches = 4
 
     def _set_current_batch_index(self, index):

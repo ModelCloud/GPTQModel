@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from module_tree.looper_doubles import ProcessorDouble
 from safetensors import safe_open
 from torch import nn
 
@@ -129,7 +130,7 @@ def test_checkpoint_session_keeps_shared_config_offload_root(tmp_path):
 def test_module_looper_rebinds_processor_to_private_config(tmp_path):
     shared = _shared_config(tmp_path)
     model = _dummy_qmodel(shared)
-    processor = SimpleNamespace(qcfg=shared)
+    processor = ProcessorDouble(qcfg=shared)
 
     ModuleLooper(model, processors=[processor])
 
@@ -143,7 +144,7 @@ def test_checkpoint_looper_binds_processor_inside_attempt(tmp_path):
 
     shared = _shared_config(tmp_path)
     model = _dummy_qmodel(shared)
-    processor = SimpleNamespace(qcfg=shared)
+    processor = ProcessorDouble(qcfg=shared)
 
     with checkpoint_session(CheckpointConfig(path=tmp_path / "first"), model):
         ModuleLooper(model, processors=[processor])
@@ -256,7 +257,7 @@ def test_module_looper_failure_releases_private_run_dir(tmp_path, monkeypatch):
     released = []
     # ``loop()`` releases every processor's run workspace on failure too
     # (``LoopProcessor.release_run_workspace``), so the stub needs the hook.
-    processor = SimpleNamespace(qcfg=shared, release_run_workspace=lambda: released.append(True))
+    processor = ProcessorDouble(qcfg=shared, release_run_workspace=lambda: released.append(True))
     looper = ModuleLooper(model, processors=[processor])
     run_root = Path(model.quantize_config.offload_to_disk_path)
     assert run_root.is_dir()

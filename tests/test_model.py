@@ -43,6 +43,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import pytest
 import torch
+from module_tree.looper_doubles import ProcessorDouble
 from safetensors import safe_open
 from safetensors.torch import save_file
 
@@ -573,7 +574,7 @@ def make_looper(layer_callback=None):
     model = DummyQModel()
     if layer_callback is not None:
         model.layer_callback = layer_callback
-    processors = [types.SimpleNamespace()]
+    processors = [ProcessorDouble()]
     return ModuleLooper(model=model, processors=processors)
 
 

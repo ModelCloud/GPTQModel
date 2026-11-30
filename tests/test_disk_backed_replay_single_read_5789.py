@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import pytest
 import torch
+from module_tree.looper_doubles import ProcessorDouble
 
 from gptqmodel.looper import input_cache
 from gptqmodel.looper.forward_executor import ForwardExecutor
@@ -93,7 +94,7 @@ def _write_disk_cache(root: Path):
 
 def _run_parallel(executor, layer_inputs, processor=None):
     if processor is None:
-        processor = SimpleNamespace(
+        processor = ProcessorDouble(
             num_batches=len(layer_inputs),
             _set_current_batch_index=lambda _index: None,
         )
@@ -175,7 +176,7 @@ def test_disk_backed_scheduling_skips_committed_batches(tmp_path):
         hashed.append(Path(path).name)
         return hash_file(path)
 
-    class _ResumedProcessor:
+    class _ResumedProcessor(ProcessorDouble):
         num_batches = BATCH_COUNT
 
         def _set_current_batch_index(self, index):

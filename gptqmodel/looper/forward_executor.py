@@ -26,7 +26,6 @@ from ..utils.looper_helpers import (
 )
 from ..utils.model import move_to, nested_move_to
 from ..utils.torch import torch_sync
-from .loop_processor import resolve_calibration_keep_mask
 
 
 if TYPE_CHECKING:  # pragma: no cover - imports for typing only
@@ -430,14 +429,7 @@ class ForwardExecutor:
         stage_label = progress_stage or "Forward"
         committed_indices = frozenset(
             getattr(outputs, "committed_indices", frozenset())
-        )
-        capture_committed = getattr(
-            processor, "forward_committed_batch_indices", None
-        )
-        if callable(capture_committed):
-            committed_indices = committed_indices.union(
-                capture_committed(layer_index=layer_index)
-            )
+        ).union(processor.forward_committed_batch_indices(layer_index=layer_index))
 
         for batch_idx in range(total_batches):
             if batch_idx in committed_indices:
@@ -524,8 +516,7 @@ class ForwardExecutor:
                     keep_mask=keep_mask,
                     target_device=exec_device,
                 )
-                calibration_keep_mask = resolve_calibration_keep_mask(
-                    processor,
+                calibration_keep_mask = processor.calibration_keep_mask(
                     keep_mask,
                     batch_index=batch_idx,
                     layer_input=layer_input,
@@ -617,9 +608,7 @@ class ForwardExecutor:
                 if module_output is not None:
                     del module_output
 
-                batch_complete = getattr(processor, "forward_batch_completed", None)
-                if callable(batch_complete):
-                    batch_complete(layer_index=layer_index, batch_index=batch_idx)
+                processor.forward_batch_completed(layer_index=layer_index, batch_index=batch_idx)
 
                 rows_for_batch = batch_row_counts[batch_idx] if batch_idx < len(batch_row_counts) else 0
                 if rows_for_batch <= 0:
@@ -698,14 +687,7 @@ class ForwardExecutor:
         )
         committed_indices = frozenset(
             getattr(output_collection, "committed_indices", frozenset())
-        )
-        capture_committed = getattr(
-            processor, "forward_committed_batch_indices", None
-        )
-        if callable(capture_committed):
-            committed_indices = committed_indices.union(
-                capture_committed(layer_index=layer_index)
-            )
+        ).union(processor.forward_committed_batch_indices(layer_index=layer_index))
 
         replica_pb: "ProgressBar" | None = None
         replica_title = ""
@@ -931,14 +913,7 @@ class ForwardExecutor:
                             self._shared_kv_key(layer_index, batch_idx)
                         ] = nested_move_to(kv_next, device=cur_layer_device)
 
-                    batch_complete = getattr(
-                        processor, "forward_batch_completed", None
-                    )
-                    if callable(batch_complete):
-                        batch_complete(
-                            layer_index=layer_index,
-                            batch_index=batch_idx,
-                        )
+                    processor.forward_batch_completed(layer_index=layer_index, batch_index=batch_idx)
 
                     rows_for_batch = batch_row_counts[batch_idx] if batch_idx < len(batch_row_counts) else 0
                     if rows_for_batch <= 0:

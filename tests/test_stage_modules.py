@@ -5,6 +5,7 @@ import weakref
 from typing import Dict
 
 import torch
+from module_tree.looper_doubles import ProcessorDouble
 
 import gptqmodel.looper.stage_subset as stage_subset_module
 from gptqmodel import QuantizeEmbed, QuantizeEmbedConfig
@@ -19,7 +20,6 @@ from gptqmodel.looper.paro_processor import ParoProcessor
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.looper.stage_layer import (
     _capture_pristine_group_context,
-    _processor_needs_pristine_group_clone,
     _replay_layer_outputs,
     _should_drain_finalize_futures_synchronously,
     _should_empty_cache_after_sync_finalize,
@@ -48,7 +48,7 @@ class _DummyQModel:
 
 
 def _make_looper():
-    processors = [types.SimpleNamespace(layer_count=0, pb=None)]
+    processors = [ProcessorDouble(layer_count=0, pb=None)]
     return ModuleLooper(model=_DummyQModel(), processors=processors)
 
 
@@ -158,7 +158,7 @@ def test_forward_preparation_allows_processor_to_materialize_deferred_weight():
     )
     calls = []
 
-    class Processor:
+    class Processor(ProcessorDouble):
         def prepare_runtime_weight_for_forward(self, **kwargs):
             calls.append(kwargs)
             kwargs["module"].module.weight = torch.nn.Parameter(
@@ -346,7 +346,7 @@ class _RecordingCtx:
         return False
 
 
-class _DummyForwardProcessor:
+class _DummyForwardProcessor(ProcessorDouble):
     num_batches = None
 
     def _set_current_batch_index(self, _idx):
@@ -680,14 +680,14 @@ def test_stage_layer_paro_layer_scope_skips_pristine_group_clone():
     processor = object.__new__(ParoProcessor)
     processor.qcfg = types.SimpleNamespace(opt_scope="layer")
 
-    assert _processor_needs_pristine_group_clone(processor) is False
+    assert processor.needs_pristine_layer_clone() is False
 
 
 def test_stage_layer_paro_compute_block_scope_keeps_pristine_group_clone():
     processor = object.__new__(ParoProcessor)
     processor.qcfg = types.SimpleNamespace(opt_scope="compute_block")
 
-    assert _processor_needs_pristine_group_clone(processor) is True
+    assert processor.needs_pristine_layer_clone() is True
 
 
 def test_stage_subset_flush_stays_local_when_work_stays_on_cur_layer_device():
@@ -709,7 +709,7 @@ def test_stage_subset_flush_goes_global_when_work_fans_out_across_devices():
 
 
 def test_subset_pass_without_forward_skips_forward_device_overrides(monkeypatch):
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         forward = ForwardConfig(required=False)
         tasks = {}
 
@@ -778,7 +778,7 @@ def test_subset_pass_without_forward_skips_forward_device_overrides(monkeypatch)
 
 
 def test_subset_pass_restored_capture_skips_forward(monkeypatch):
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         forward = ForwardConfig(
                                            required=True,
                                            replay_after_process=True,
@@ -910,7 +910,7 @@ def test_subset_pass_finishes_zero_route_recovery_before_quant_fanout(monkeypatc
         layer_index=1,
     )
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         forward = ForwardConfig(
                                            required=True,
                                            replay_after_process=True,
@@ -1073,7 +1073,7 @@ def test_subset_pass_restored_recovery_frontier_is_validated_before_fanout(
             events.append("submit")
             return ImmediateFuture(callback(*args))
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         forward = ForwardConfig(
                                            required=True,
                                            replay_after_process=True,
@@ -1549,7 +1549,7 @@ def test_run_layer_stage_invokes_subset_stage(monkeypatch):
         def error(self, *_, **__):
             return None
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def __init__(self):
             tensor = torch.zeros(1, 1, 1)
             self.forward = ForwardConfig(
@@ -1770,7 +1770,7 @@ def test_run_layer_stage_stops_after_last_quantized_layer(monkeypatch):
         def error(self, *_, **__):
             return None
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def __init__(self):
             tensor = torch.zeros(1, 1, 1)
             self.forward = ForwardConfig(
@@ -2049,7 +2049,7 @@ def test_run_layer_stage_publishes_exactly_the_planned_steps(monkeypatch):
         def error(self, *_, **__):
             return None
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def __init__(self):
             tensor = torch.zeros(1, 1, 1)
             self.forward = ForwardConfig(
@@ -2360,7 +2360,7 @@ def test_run_layer_stage_reuses_subset_plan_for_replay(monkeypatch):
         def error(self, *_, **__):
             return None
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def __init__(self):
             self.forward = ForwardConfig(
                                                         required=True,
@@ -3060,7 +3060,7 @@ def test_run_layer_stage_replays_untouched_layer_outputs_when_all_modules_skippe
         def error(self, *_, **__):
             return None
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def __init__(self, initial_inputs):
             self.forward = ForwardConfig(
                                                         required=True,
@@ -3321,7 +3321,7 @@ def test_capture_pristine_group_context_preserves_untouched_layer_io(monkeypatch
 
     monkeypatch.setattr("gptqmodel.looper.stage_layer._replay_layer_outputs", fake_replay_layer_outputs)
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def uses_grouped_optimization(self):
             return True
 
@@ -3386,7 +3386,7 @@ def test_capture_pristine_group_context_skips_token_embedding_tables(monkeypatch
         lambda *args, **kwargs: replay_calls.append(kwargs) or [],
     )
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def uses_grouped_optimization(self):
             return True
 
@@ -3434,7 +3434,7 @@ def test_capture_pristine_group_context_replays_output_head_without_decoder_kwar
         fake_replay_layer_outputs,
     )
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def uses_grouped_optimization(self):
             return True
 
@@ -3533,7 +3533,7 @@ def test_run_layer_stage_catches_up_packed_layer_with_original_forward_topology(
         def isEnabledFor(self, *_args, **_kwargs):
             return False
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         def __init__(self):
             self.inputs_cache = types.SimpleNamespace(
                 layer_inputs=sentinel_inputs,
@@ -3724,7 +3724,7 @@ def test_run_layer_stage_skips_boundary_commit_when_finalize_fails(monkeypatch):
         def exception(self, *_, **__):
             return None
 
-    class FailingFinalizeProcessor:
+    class FailingFinalizeProcessor(ProcessorDouble):
         def __init__(self):
             self.forward = ForwardConfig(
                 required=True,

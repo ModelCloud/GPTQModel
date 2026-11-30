@@ -14,6 +14,7 @@ import types
 import pcre
 import pytest
 import torch
+from module_tree.looper_doubles import ProcessorDouble
 
 import gptqmodel.looper.stage_subset as stage_subset_module
 from gptqmodel.looper.loop_processor import ForwardConfig
@@ -117,7 +118,7 @@ class _RestoringLooper:
         return fallback_device
 
 
-class _Processor:
+class _Processor(ProcessorDouble):
     forward = ForwardConfig(required=False, replay_after_process=False)
 
     def name(self):

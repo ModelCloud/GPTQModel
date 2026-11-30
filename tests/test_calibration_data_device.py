@@ -22,6 +22,7 @@ import unittest
 import pytest
 import torch
 import torch.nn as nn
+from module_tree.looper_doubles import ProcessorDouble
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.base import BaseQModel
@@ -801,7 +802,7 @@ def test_balanced_mode_assigns_batches_to_input_devices(monkeypatch):
     ):
         return {device: object() for device in target_devices}
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         num_batches = 4
 
         def _set_current_batch_index(self, _index):
@@ -912,7 +913,7 @@ def test_balanced_mode_fallback_when_input_device_not_in_forward_devices(monkeyp
     ):
         return {device: object() for device in target_devices}
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         num_batches = 4
 
         def _set_current_batch_index(self, _index):
@@ -1009,7 +1010,7 @@ def test_output_moved_to_input_device_in_single_mode(monkeypatch):
 
     looper = ModuleLooper(model=gptq_model, processors=[])
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         num_batches = 1
 
         def _set_current_batch_index(self, _index):
@@ -1079,7 +1080,7 @@ def test_output_moved_to_input_device_in_parallel_mode(monkeypatch):
     ):
         return {device: object() for device in target_devices}
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         num_batches = 2
 
         def _set_current_batch_index(self, _index):
@@ -1186,7 +1187,7 @@ def test_auto_forward_data_parallel_false_uses_single_mode(monkeypatch):
     # Patch the forward executor's serial path to observe mode selection.
     looper._forward_executor.run_single = patched_single
 
-    class DummyProcessor:
+    class DummyProcessor(ProcessorDouble):
         num_batches = 1
 
         def _set_current_batch_index(self, _index):

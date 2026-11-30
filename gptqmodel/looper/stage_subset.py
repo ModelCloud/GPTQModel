@@ -15,11 +15,11 @@ MoE chunking, coverage handling, and device routing are easier to reason about.
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import threading
 import time
-from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Tuple
 
@@ -929,17 +929,9 @@ def _run_single_subset_pass(
         plan.execute_forward if execute_forward is None else execute_forward
     )
     capture_restored = False
-    restore_capture = getattr(
-        processor, "restore_subset_capture_frontier", None
-    )
-    if (
-        execute_forward
-        and not plan.need_forward_outputs
-        and not forward.capture_layer_context
-        and callable(restore_capture)
-    ):
+    if execute_forward and not plan.need_forward_outputs and not forward.capture_layer_context:
         capture_restored = bool(
-            restore_capture(
+            processor.restore_subset_capture_frontier(
                 layer_index=layer_index,
                 subset_index=subset_index,
                 subset_total=subset_total,
@@ -949,17 +941,13 @@ def _run_single_subset_pass(
         if capture_restored:
             execute_forward = False
     if execute_forward and not capture_restored:
-        restore_capture_batches = getattr(
-            processor, "restore_subset_capture_batches", None
+        processor.restore_subset_capture_batches(
+            layer_index=layer_index,
+            subset_index=subset_index,
+            subset_total=subset_total,
+            expected_batches=batch_count,
+            subset=subset,
         )
-        if callable(restore_capture_batches):
-            restore_capture_batches(
-                layer_index=layer_index,
-                subset_index=subset_index,
-                subset_total=subset_total,
-                expected_batches=batch_count,
-                subset=subset,
-            )
 
     handle = []
 
@@ -1194,11 +1182,7 @@ def _run_single_subset_pass(
         execute_forward and forward.capture_layer_context
     )
     if capture_layer_forward_context:
-        subset_capture_override = getattr(
-            processor, "capture_layer_forward_context_during_subset", None
-        )
-        if callable(subset_capture_override):
-            capture_layer_forward_context = bool(subset_capture_override())
+        capture_layer_forward_context = bool(processor.capture_layer_forward_context_during_subset())
     need_outputs = execute_forward and (
         plan.need_forward_outputs or capture_layer_forward_context
     )
@@ -1206,9 +1190,7 @@ def _run_single_subset_pass(
     forward_source = f"{layer_descriptor}:subset{subset_index + 1}/{subset_total}"
     if execute_forward:
         try:
-            install_affinity_hooks = getattr(processor, "install_moe_affinity_hooks", None)
-            if callable(install_affinity_hooks):
-                install_affinity_hooks(module, subset, handle, model=looper.gptq_model)
+            processor.install_moe_affinity_hooks(module, subset, handle, model=looper.gptq_model)
             if subset_event_cb:
                 subset_event_cb(
                     stage="forward_start",
@@ -1255,82 +1237,61 @@ def _run_single_subset_pass(
 
     forward_outputs = None
     if execute_forward:
-        capture_context_factory = getattr(
-            processor,
-            "subset_forward_capture_context",
-            None,
-        )
         try:
+            # The scale-probe, capture and zero-route recovery forwards replay the same batches.
+            run_forward_batches = functools.partial(
+                looper._run_forward_batches,
+                module=module,
+                processor=processor,
+                ordered_module_names=subset_names,
+                layer_inputs=layer_inputs,
+                layer_input_kwargs=layer_input_kwargs,
+                position_ids=position_ids,
+                attention_masks=attention_masks,
+                cur_layer_device=cur_layer_device,
+                is_lm_head_module=is_lm_head_module,
+                layer_index=layer_index,
+                progress_rows_per_batch=forward_row_counts,
+                progress_total_rows=plan.forward_total_rows,
+                preserve_module_devices=preserve_devices,
+            )
             # Build the capture context inside the guarded region so a failing
             # factory cannot strand the installed hooks (#4470).
-            capture_context = (
-                capture_context_factory(layer_module=module, subset=subset)
-                if callable(capture_context_factory)
-                else nullcontext()
-            )
+            capture_context = processor.subset_forward_capture_context(layer_module=module, subset=subset)
             # MoE lifecycle hooks need to know which subset is currently active.
             # Replay-only passes can disable that when they only need outputs.
             if disable_moe_hooks:
                 looper._current_subset = None
             else:
                 looper._current_subset = subset
-            begin_scale_probe = getattr(processor, "begin_activation_scale_probe", None)
-            end_scale_probe = getattr(processor, "end_activation_scale_probe", None)
             probing_scales = bool(
                 getattr(getattr(processor, "qcfg", None), "activation_mode", None) == "w4a_nvfp4"
-                and callable(begin_scale_probe)
-                and begin_scale_probe(subset, layer=module)
+                and processor.begin_activation_scale_probe(subset, layer=module)
             )
             if probing_scales:
                 try:
-                    looper._run_forward_batches(
-                        module=module,
-                        processor=processor,
+                    run_forward_batches(
                         current_subset=None if disable_moe_hooks else subset,
-                        ordered_module_names=subset_names,
-                        layer_inputs=layer_inputs,
-                        layer_input_kwargs=layer_input_kwargs,
-                        position_ids=position_ids,
-                        attention_masks=attention_masks,
-                        cur_layer_device=cur_layer_device,
-                        is_lm_head_module=is_lm_head_module,
                         shared_kv_cache_dict={},
-                        layer_index=layer_index,
                         need_outputs=False,
                         reuse_kv=False,
                         progress_pb=None,
                         progress_title=f"{forward_msg} (NVFP4 scale probe)",
                         progress_stage="NVFP4 scale probe",
-                        progress_rows_per_batch=forward_row_counts,
-                        progress_total_rows=plan.forward_total_rows,
                         force_serial=plan.subset_forward_serial,
-                        preserve_module_devices=preserve_devices,
                     )
                 finally:
-                    end_scale_probe(subset, layer=module)
+                    processor.end_activation_scale_probe(subset, layer=module)
             with capture_context:
-                forward_outputs = looper._run_forward_batches(
-                    module=module,
-                    processor=processor,
+                forward_outputs = run_forward_batches(
                     current_subset=None if disable_moe_hooks else subset,
-                    ordered_module_names=subset_names,
-                    layer_inputs=layer_inputs,
-                    layer_input_kwargs=layer_input_kwargs,
-                    position_ids=position_ids,
-                    attention_masks=attention_masks,
-                    cur_layer_device=cur_layer_device,
-                    is_lm_head_module=is_lm_head_module,
                     shared_kv_cache_dict=shared_kv_cache_dict,
-                    layer_index=layer_index,
                     need_outputs=need_outputs,
                     reuse_kv=reuse_kv,
                     progress_pb=forward_pb,
                     progress_title=forward_msg,
                     progress_stage="Forward",
-                    progress_rows_per_batch=forward_row_counts,
-                    progress_total_rows=plan.forward_total_rows,
                     force_serial=plan.subset_forward_serial,
-                    preserve_module_devices=preserve_devices,
                 )
         except BaseException:
             # A cancellation (StopMainLoop/StopForward) or a forward failure
@@ -1348,14 +1309,7 @@ def _run_single_subset_pass(
             if forward_pb is not None:
                 forward_pb.close()
 
-        plan_zero_recovery = getattr(
-            processor, "plan_subset_zero_route_recovery", None
-        )
-        zero_recovery_tasks = (
-            plan_zero_recovery(subset=subset, layer_module=module)
-            if callable(plan_zero_recovery)
-            else ()
-        )
+        zero_recovery_tasks = processor.plan_subset_zero_route_recovery(subset=subset, layer_module=module)
         if zero_recovery_tasks:
             recovery_context_factory = getattr(
                 looper.gptq_model, "zero_route_recovery_context", None
@@ -1398,38 +1352,18 @@ def _run_single_subset_pass(
                     task_names=zero_recovery_tasks,
                 ) as replay_required:
                     if replay_required is not False:
-                        looper._run_forward_batches(
-                            module=module,
-                            processor=processor,
+                        run_forward_batches(
                             current_subset=subset,
-                            ordered_module_names=subset_names,
-                            layer_inputs=layer_inputs,
-                            layer_input_kwargs=layer_input_kwargs,
-                            position_ids=position_ids,
-                            attention_masks=attention_masks,
-                            cur_layer_device=cur_layer_device,
-                            is_lm_head_module=is_lm_head_module,
                             shared_kv_cache_dict=shared_kv_cache_dict,
-                            layer_index=layer_index,
                             need_outputs=False,
                             reuse_kv=reuse_kv,
                             progress_pb=recovery_pb,
                             progress_title=recovery_msg,
                             progress_stage="Zero-route recovery",
-                            progress_rows_per_batch=forward_row_counts,
-                            progress_total_rows=plan.forward_total_rows,
                             force_serial=True,
-                            preserve_module_devices=preserve_devices,
                             apply_moe_config=False,
                         )
-                finish_zero_recovery = getattr(
-                    processor, "finish_subset_zero_route_recovery", None
-                )
-                if not callable(finish_zero_recovery):
-                    raise RuntimeError(
-                        "EXL3 route-coverage top-up lost its completion validator"
-                    )
-                finish_zero_recovery(
+                processor.finish_subset_zero_route_recovery(
                     subset=subset,
                     task_names=zero_recovery_tasks,
                 )
@@ -1512,22 +1446,14 @@ def _run_single_subset_pass(
         )
 
     if execute_forward and not capture_restored:
-        commit_capture = getattr(
-            processor, "commit_subset_capture_frontier", None
+        processor.commit_subset_capture_frontier(
+            layer_index=layer_index,
+            subset_index=subset_index,
+            subset_total=subset_total,
+            subset=subset,
         )
-        if callable(commit_capture):
-            commit_capture(
-                layer_index=layer_index,
-                subset_index=subset_index,
-                subset_total=subset_total,
-                subset=subset,
-            )
 
-    validate_capture_readiness = getattr(
-        processor, "validate_subset_capture_readiness", None
-    )
-    if callable(validate_capture_readiness):
-        validate_capture_readiness(subset=subset, layer_module=module)
+    processor.validate_subset_capture_readiness(subset=subset, layer_module=module)
 
     forward_flush_device = _resolve_forward_flush_device(plan, cur_layer_device)
     if looper.gptq_model.quantize_config.gc_mode == GcMode.ON_STAGE_END:
