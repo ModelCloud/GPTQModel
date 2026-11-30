@@ -138,6 +138,27 @@ lets it accept a dataset whose leading rows are token ids. It does not call
 `split_calibration_dataset`, so it rejects columnar mappings that the shared
 splitter accepts; converting it is a follow-up, not part of #4633.
 
+## Vision-input cast at capture
+
+Processors emit fp32 pixels; the vision tower runs in the model dtype. A
+definition declares `calibration_vision_module` (attribute path under
+`self.model`) and, if not `("pixel_values",)`, `calibration_vision_input_keys`
+instead of overriding `move_input_capture_example`:
+
+```mermaid
+flowchart TD
+    A["BaseQModel.move_input_capture_example"] --> B["move to data_device,<br/>finalize_input_capture_example"]
+    B --> C{"declared key holds a tensor?"}
+    C -- no --> E["example"]
+    C -- yes --> D["cast to tower.dtype, else first-parameter dtype,<br/>on the first-parameter device"]
+    D --> E
+```
+
+The tower is read only for rows that carry a declared tensor, and a declared
+tower makes the model non-generic for GPTAQ/FOEM capture reuse
+(`ModuleLooper._model_initial_capture_is_generic`). Definitions with another
+cast rule keep their override.
+
 ## Failure contract
 
 | Situation | Before #4633 | After |
