@@ -222,3 +222,16 @@ def test_declared_vision_tower_disables_reuse(tmp_path, monkeypatch):
     _model, forwards = _quantize(model_dir, _rows(), {"gptaq": CONFIGS["gptaq"]})
 
     assert forwards == 2 * ROW_COUNT, "a model that declares a vision tower must keep its own second capture"
+
+
+def test_declared_outer_replay_kwargs_disable_reuse(tmp_path, monkeypatch):
+    # Declared outer replay kwargs drive the inherited base capture hooks and
+    # add cached layer kwargs, so the hook-identity check alone would call this
+    # model generic.
+    model_dir = _tiny_model(tmp_path / "tiny")
+    monkeypatch.setattr(Qwen2QModel, "replay_outer_kwargs", ("attention_mask",), raising=False)
+    assert "capture_first_layer_input_kwargs" not in vars(Qwen2QModel)
+
+    _model, forwards = _quantize(model_dir, _rows(), {"gptaq": CONFIGS["gptaq"]})
+
+    assert forwards == 2 * ROW_COUNT, "a model that declares outer replay kwargs must keep its own second capture"

@@ -84,13 +84,8 @@ class LFM3VLQModel(LFM3QModel):
     def _text_config(self):
         return self.model.model.language_model.config
 
-    def pre_quantize_generate_hook_start(self):
-        BaseQModel.pre_quantize_generate_hook_start(self)
-        self._start_outer_input_capture()
-
-    def pre_quantize_generate_hook_end(self):
-        self._stop_outer_input_capture()
-        BaseQModel.pre_quantize_generate_hook_end(self)
+    # The declared side modules replace the text definition's own staging.
+    pre_quantize_generate_hook_start = BaseQModel.pre_quantize_generate_hook_start
 
     def load_processor(self) -> ProcessorMixin:
         return self.loader.load_processor(

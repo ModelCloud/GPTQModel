@@ -285,8 +285,6 @@ def _replay_layers(
     layers,
     forward,
     example,
-    start_capture=None,
-    stop_capture=None,
 ):
     """Capture the first-layer state, then replay every layer through the definition hooks."""
 
@@ -321,8 +319,7 @@ def _replay_layers(
         raise _StopCapture
 
     handle = layers[0].register_forward_pre_hook(capture_first, with_kwargs=True)
-    if callable(start_capture):
-        start_capture()
+    qmodel._start_outer_replay_capture()
     qmodel.begin_input_capture_example(
         {"input_ids": example.get("input_ids"), "attention_mask": example.get("attention_mask")},
         _cpu(),
@@ -333,8 +330,7 @@ def _replay_layers(
         pass
     finally:
         handle.remove()
-        if callable(stop_capture):
-            stop_capture()
+        qmodel._stop_outer_replay_capture()
         qmodel.end_input_capture_example()
 
     recorded = {}
@@ -394,17 +390,12 @@ def test_qwen3_vl_replay_applies_deepstack_residual(batch_size):
     layers = model.model.language_model.layers
     native = _record_native_layers(layers, lambda: model(**example, use_cache=False))
 
-    qmodel = object.__new__(Qwen3_VLQModel)
-    nn.Module.__init__(qmodel)
-    qmodel.model = model
     replayed = _replay_layers(
         model,
         Qwen3_VLQModel,
         layers,
         lambda: model(**example, use_cache=False),
         example,
-        start_capture=qmodel._start_deepstack_input_capture,
-        stop_capture=qmodel._stop_deepstack_input_capture,
     )
 
     # The tiny model applies three DeepStack residuals, so layers 1..3 must be
@@ -425,17 +416,12 @@ def test_gemma3_vl_replay_keeps_bidirectional_image_mask():
     layers = model.model.language_model.layers
     native = _record_native_layers(layers, lambda: model(**example, use_cache=False))
 
-    qmodel = object.__new__(Gemma3ForConditionalGenerationGPTQ)
-    nn.Module.__init__(qmodel)
-    qmodel.model = model
     replayed = _replay_layers(
         model,
         Gemma3ForConditionalGenerationGPTQ,
         layers,
         lambda: model(**example, use_cache=False),
         example,
-        start_capture=qmodel._start_replay_mask_capture,
-        stop_capture=qmodel._stop_replay_mask_capture,
     )
 
     # The image block must be bidirectional: a plain causal mask forbids an

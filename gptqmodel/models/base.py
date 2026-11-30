@@ -152,6 +152,7 @@ from ..utils.model import (
     has_cpu_offload_hooks,
     move_module_to_cpu_pinned,
     move_to,
+    nested_move_to,
     warn_fused_unit_dynamic_conflicts,
 )
 from ..utils.model_dequant import infer_block_shape
@@ -1532,6 +1533,17 @@ def _module_owns_direct_meta_tensors(module: nn.Module) -> bool:
 # selecting the entry for the layer being replayed and dropping the key again.
 _LAYER_TYPE_REPLAY_KWARGS_KEY = "_gptqmodel_layer_type_replay_kwargs"
 
+
+def outer_replay_key(name: str) -> str:
+    """Cached layer-kwargs key of the outer decoder-stack kwarg `name`.
+
+    See `BaseQModel.replay_outer_kwargs`. The leading underscore keeps the key
+    out of AWQ module forwards (`AWQProcessor._sanitize_kwargs`).
+    """
+
+    return f"_gptqmodel_outer_{name}"
+
+
 # `transformers` names the windowed attention layer type this string; every other
 # declared type (`full_attention`, `hybrid`, ...) uses the plain causal mask.
 _LAYER_TYPE_SLIDING = "sliding_attention"
@@ -1837,6 +1849,12 @@ class BaseQModel(nn.Module):
     # `pre_quantize_generate_hook_end` releases them; override
     # `calibration_device_module_paths()` only when a path depends on layout.
     calibration_device_modules: Tuple[str, ...] = ()
+
+    # Kwargs of the decoder stack's forward (the owner of the layer list) that
+    # replay needs but the first-layer hook never sees, e.g. the raw padding
+    # mask or DeepStack embeds. The base capture hooks cache each one, `None`
+    # included, under `outer_replay_key(name)` for the definition's replay hooks.
+    replay_outer_kwargs: Tuple[str, ...] = ()
 
     # Module paths that own meta params/buffers directly, not under child modules.
     modules_with_direct_meta_tensors: List[str] = []
@@ -5438,8 +5456,10 @@ class BaseQModel(nn.Module):
                 module_path=path,
             )
             setattr(parent, name, module)
+        self._start_outer_replay_capture()
 
     def pre_quantize_generate_hook_end(self):
+        self._stop_outer_replay_capture()
         for path in self.calibration_device_module_paths():
             parent, name = _get_parent_and_leaf_by_path(self.model, path)
             module = getattr(parent, name)
@@ -5510,6 +5530,42 @@ class BaseQModel(nn.Module):
         self._layer_type_replay_source = None
         self._layer_type_replay_rotary = None
 
+    def _outer_replay_module(self) -> nn.Module:
+        """The decoder stack whose forward feeds every layer: the owner of the layer list."""
+
+        for path in self.extract_layers_node():
+            try:
+                self.model.get_submodule(path)
+            except AttributeError:
+                continue
+            return self.model.get_submodule(path.rpartition(".")[0])
+        raise ValueError(
+            f"{type(self).__name__}: none of the layer paths {self.extract_layers_node()!r} "
+            "resolves, so `replay_outer_kwargs` has no decoder stack to observe."
+        )
+
+    def _start_outer_replay_capture(self) -> None:
+        """Record `replay_outer_kwargs` from every outer decoder-stack forward."""
+
+        self._stop_outer_replay_capture()
+        names = self.replay_outer_kwargs
+        if not names:
+            return
+
+        def capture(_module, _args, kwargs):
+            self._outer_replay_inputs = {name: kwargs.get(name) for name in names}
+
+        self._outer_replay_handle = self._outer_replay_module().register_forward_pre_hook(
+            capture,
+            with_kwargs=True,
+        )
+
+    def _stop_outer_replay_capture(self) -> None:
+        handle = self.__dict__.pop("_outer_replay_handle", None)
+        if handle is not None:
+            handle.remove()
+        self.__dict__.pop("_outer_replay_inputs", None)
+
     def capture_first_layer_input_kwargs(
         self,
         args: tuple[Any, ...],
@@ -5517,8 +5573,15 @@ class BaseQModel(nn.Module):
         batch_device: torch.device,
         layer_input_kwargs: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Allow model definitions to persist extra first-layer replay metadata during calibration capture."""
+        """Cache `replay_outer_kwargs`; definitions may persist more first-layer replay metadata."""
 
+        outer_inputs = self.__dict__.get("_outer_replay_inputs") or {}
+        # Read through getattr: test doubles borrow this unbound method.
+        for name in getattr(self, "replay_outer_kwargs", ()):
+            layer_input_kwargs[outer_replay_key(name)] = nested_move_to(
+                outer_inputs.get(name),
+                device=batch_device,
+            )
         return layer_input_kwargs
 
     @staticmethod

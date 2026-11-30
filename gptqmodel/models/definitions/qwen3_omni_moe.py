@@ -96,9 +96,6 @@ class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, T
                 )
         return image_inputs or None
 
-    def _deepstack_language_model(self):
-        return thinker_text_model(self.model)
-
     def load_processor(self) -> ProcessorMixin:
         return self.__dict__.get("processor") or type(self).loader.load_processor(self.model_local_path)
 
@@ -171,10 +168,10 @@ class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, T
             self.shell_module_materialize(self.model.talker, self.quantize_config.device)
         if hasattr(self.model, "code2wav"):
             self.shell_module_materialize(self.model.code2wav, self.quantize_config.device)
-        self._start_deepstack_input_capture()
+        self._start_outer_replay_capture()
 
     def pre_quantize_generate_hook_end(self):
-        self._stop_deepstack_input_capture()
+        self._stop_outer_replay_capture()
         text_model = thinker_text_model(self.model)
         mm_model = thinker_multimodal_model(self.model)
         if self.quantize_config.offload_to_disk:
