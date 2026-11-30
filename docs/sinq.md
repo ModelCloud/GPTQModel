@@ -184,10 +184,7 @@ Three-bit packing requires both matrix axes to be divisible by 32. The
 2/4/8-bit packers handle a partial final input word through the original
 packer when a shape is not 32-aligned.
 
-## Initial benchmark results
-
-The results below were recorded before the imbalance and wide-reduction fixes
-in this PR. The benchmark command can be used to measure the updated code.
+## Measured impact
 
 WikiText-2 perplexity, weight-only, `group_size=128`. GPTQ sees 128
 calibration windows of 512 tokens. Each score uses the same 32,768 input
@@ -200,28 +197,28 @@ symmetric reference.
 
 | Bits | FP16 | RTN (asym) | GPTQ (sym, calibrated) | SINQ | SINQ vs RTN |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 4 | 13.918 | 16.623 | 15.176 | 16.008 | -3.7% |
-| 3 | 13.918 | 60.677 | 23.292 | 45.727 | -24.6% |
-| 2 | 13.918 | 629,552 | 6,403 | 228,730 | -63.7% |
+| 4 | 13.918 | 16.623 | 15.176 | 15.996 | -3.8% |
+| 3 | 13.918 | 60.677 | 23.292 | 45.435 | -25.1% |
+| 2 | 13.918 | 629,552 | 6,403 | 249,220 | -60.4% |
 
 ### SmolLM2-135M
 
 | Bits | FP16 | RTN (asym) | GPTQ (sym, calibrated) | SINQ | SINQ vs RTN |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 4 | 14.540 | 19.600 | 17.511 | 18.154 | -7.4% |
-| 3 | 14.540 | 118.933 | 37.384 | 69.165 | -41.8% |
-| 2 | 14.540 | 6,819,889 | 66,353 | 1,078,868 | -84.2% |
+| 3 | 14.540 | 118.933 | 37.384 | 69.180 | -41.8% |
+| 2 | 14.540 | 6,819,889 | 66,353 | 1,088,203 | -84.0% |
 
 SINQ beats RTN at every width and the gap grows as the grid gets coarser:
--3.7% / -24.6% / -63.7% on Qwen2.5-0.5B-Instruct and -7.4% / -41.8% /
--84.2% on SmolLM2-135M for 4/3/2 bits. Calibrated GPTQ stays ahead at 4 and
+-3.8% / -25.1% / -60.4% on Qwen2.5-0.5B-Instruct and -7.4% / -41.8% /
+-84.0% on SmolLM2-135M for 4/3/2 bits. Calibrated GPTQ stays ahead at 4 and
 3 bits, which is expected because SINQ never sees activations. Two-bit at
 group 128 is not a usable configuration for any of the three methods; the row
 is listed only to show the low-bit trend.
 
-Quantization cost tracks RTN, not GPTQ: on Qwen2.5-0.5B-Instruct at 4 bits,
-SINQ takes 9.8 s versus 10.7 s for RTN and 44.0 s for GPTQ in the same run
-(single measurement; the script also records peak memory in `results.json`).
+Quantization is calibration-free. In the same runs, SINQ took 7.7/9.1/8.7 s
+on Qwen2.5-0.5B-Instruct at 4/3/2 bits, versus 18.9/23.5/23.2 s for GPTQ;
+the script also records peak memory in `results.json`.
 
 Reproduce with:
 

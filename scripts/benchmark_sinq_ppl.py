@@ -78,6 +78,9 @@ def build_config(name, args):
         "desc_act": False,
         "format": FORMAT.GPTQ,
         "device": args.device,
+        # This benchmark measures perplexity, not the disk-offload scratch
+        # path; keep quantization in memory so the run does not depend on it.
+        "offload_to_disk": False,
     }
     if name == "rtn":
         # Asymmetric affine grid: the same grid family SINQ fits on top of.
@@ -93,6 +96,7 @@ def build_config(name, args):
             sinkhorn_iters=args.sinkhorn_iters,
             kurtosis_threshold=args.kurtosis_threshold,
             device=args.device,
+            offload_to_disk=False,
         )
     raise ValueError(f"Unsupported config: {name}")
 
@@ -125,6 +129,12 @@ def evaluate(checkpoint, args, eval_chunks):
     return score
 
 
+def load_dense(model_id, device):
+    # GPT-QModel no longer depends on accelerate, so load on CPU and move the
+    # dense reference explicitly instead of passing `device_map`.
+    return AutoModelForCausalLM.from_pretrained(model_id, dtype=torch.float16).eval().to(device)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, help="Local path or Hub id of the pretrained model")
@@ -155,9 +165,7 @@ def main():
     rows = []
     for name in [item.strip() for item in args.configs.split(",") if item.strip()]:
         if name == "dense":
-            model = AutoModelForCausalLM.from_pretrained(
-                args.model, torch_dtype=torch.float16, device_map={"": args.device}
-            ).eval()
+            model = load_dense(args.model, args.device)
             score = perplexity(model, eval_chunks, args.device)
             del model
             gc.collect()
