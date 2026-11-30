@@ -22,7 +22,6 @@ from collections.abc import Mapping
 from typing import Dict, Iterator, Optional
 
 import torch
-from safetensors import safe_open
 
 
 __all__ = [
@@ -174,21 +173,14 @@ class OffloadedWeightsLoader(Mapping):
         info = self.index[key]
         source = info.get("safetensors_file")
         if source is not None:
-            from .safety import ensure_safe_checkpoint
+            # Targeted read: maps only this tensor's bytes, never the whole source shard.
+            from .reader import CheckpointIndex, read_tensors
 
-            ensure_safe_checkpoint([source])
-            device = "cpu" if self.device is None else self.device
-            try:
-                with safe_open(source, framework="pt", device=str(device)) as handle:
-                    tensor = handle.get_tensor(info.get("weight_name", key))
-            except TypeError:
-                with safe_open(source, framework="pt", device="cpu") as handle:
-                    tensor = handle.get_tensor(info.get("weight_name", key))
-            if "dtype" in info:
-                tensor = tensor.to(getattr(torch, info["dtype"]))
-            if tensor.device != torch.device(device):
-                tensor = tensor.to(device)
-            return tensor
+            ref = CheckpointIndex([source])[info.get("weight_name", key)]
+            device = torch.device("cpu" if self.device is None else self.device)
+            dtype = getattr(torch, info["dtype"]) if "dtype" in info else None
+            for _ref, tensor in read_tensors([ref], device=device, dtype=dtype, granularity="tensor"):
+                return tensor
         return load_offloaded_weight(os.path.join(self.save_folder, f"{key}.dat"), info)
 
     def __contains__(self, key) -> bool:

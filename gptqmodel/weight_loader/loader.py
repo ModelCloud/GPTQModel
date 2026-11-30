@@ -14,8 +14,11 @@ What ``load`` does, and nothing else:
 
 * reads safetensors shards only, after :mod:`.safety` proved every byte of
   each shard is a declared tensor (pickle ``.bin``/``.pt`` files are refused),
-  opening each shard once per storage device so an accelerator tensor is read
-  straight onto that accelerator,
+  through *targeted* mmaps (:mod:`.reader`): a mapping covers only one
+  module's tensors and lives exactly as long as the CPU tensors viewing it
+  (accelerator / cast tensors are copied out and their window is released at
+  once) -- never one mapping of a whole multi-layer shard,
+* can load a subset (``modules=[...]``) so one layer can be (re)loaded alone,
 * binds ``accel:auto`` rules to concrete devices for this model,
 * optionally renames checkpoint keys (``key_converter``; ``None`` skips a key),
 * casts floating tensors to ``dtype`` except ``keep_in_fp32`` matches,
@@ -37,12 +40,13 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 import torch
-from safetensors import safe_open
 from torch import nn
 
 from .device import DeviceLike
 from .hooks import AlignDevicesHook, add_hook_to_module, attach_align_device_hook
 from .placement import DISK, Placement, PlacementError, Target
+from .planner import placement_units
+from .reader import CheckpointIndex, TensorRef, read_tensors
 from .safety import UnsafeCheckpointError, ensure_safe_checkpoint
 from .store import OffloadedWeightsLoader, load_offloaded_weight, offload_weight, save_offload_index
 from .tensors import find_tied_parameters, recursive_getattr, set_module_tensor_to_device
@@ -50,6 +54,7 @@ from .tensors import find_tied_parameters, recursive_getattr, set_module_tensor_
 
 __all__ = [
     "LoadReport",
+    "read_checkpoint",
     "WeightLoader",
     "checkpoint_files",
     "load_checkpoint_in_model",
@@ -114,33 +119,38 @@ def _safe(files: List[str]) -> List[str]:
     return files
 
 
-def _read_device(device: torch.device):
-    """Device argument for ``safe_open``: an int ordinal for CUDA.
+def load_state_dict(checkpoint_file: str, device: Optional[DeviceLike] = None) -> Dict[str, torch.Tensor]:
+    """Read a whole (validated) safetensors shard onto ``device`` (default CPU, zero-copy views)."""
 
-    A ``cuda:N`` string makes some safetensors builds initialize ``cuda:0``
-    before moving to ``N`` (#4863); the ordinal opens ``N`` only.
+    index = CheckpointIndex(_safe([os.fspath(checkpoint_file)]))
+    target = torch.device("cpu") if device is None else torch.device(device)
+    return {ref.name: tensor for ref, tensor in read_tensors(index.refs.values(), device=target)}
+
+
+def read_checkpoint(
+    checkpoint: Union[str, os.PathLike],
+    names: Optional[Iterable[str]] = None,
+    *,
+    device: DeviceLike = "cpu",
+    dtype: Optional[torch.dtype] = None,
+    granularity="module",
+) -> Dict[str, torch.Tensor]:
+    """Read selected tensors (by checkpoint name) through targeted mmaps.
+
+    CPU tensors at their stored dtype are zero-copy views whose mapping is
+    released when they are freed; everything else is an owning copy.
     """
 
-    if device.type == "cuda" and device.index is not None:
-        return device.index
-    return str(device)
-
-
-def load_state_dict(checkpoint_file: str, device: Optional[DeviceLike] = None) -> Dict[str, torch.Tensor]:
-    """Read a whole shard onto ``device`` (default CPU)."""
-
-    device = torch.device("cpu") if device is None else torch.device(device)
-    _safe([checkpoint_file])
-    if checkpoint_file.endswith(".safetensors"):
-        tensors = {}
-        with safe_open(checkpoint_file, framework="pt", device=_read_device(device)) as handle:
-            metadata = handle.metadata() or {}
-            if metadata.get("format", "pt") != "pt":
-                raise ValueError(f"{checkpoint_file} was saved with format {metadata.get('format')!r}; need 'pt'.")
-            for key in handle.keys():
-                tensors[key] = handle.get_tensor(key)
-        return tensors
-    raise UnsafeCheckpointError(f"{checkpoint_file}: WeightLoader loads safetensors only.")
+    index = CheckpointIndex(checkpoint_files(checkpoint))
+    wanted = list(index.keys()) if names is None else list(names)
+    missing = [name for name in wanted if name not in index]
+    if missing:
+        raise KeyError(f"tensors not in checkpoint: {missing[:8]}")
+    refs = [index[name] for name in wanted]
+    return {
+        ref.name: tensor
+        for ref, tensor in read_tensors(refs, device=torch.device(device), dtype=dtype, granularity=granularity)
+    }
 
 
 def _fp32_kept(name: str, keep_in_fp32: Sequence[str]) -> bool:
@@ -166,7 +176,12 @@ class WeightLoader:
         strict: bool = False,
         key_converter: Optional[KeyConverter] = None,
         skip: Iterable[str] = (),
+        granularity="module",
     ):
+        """``granularity`` sets what one mapping may cover: ``"tensor"``,
+        ``"module"`` (default, one leaf module), ``"layer"`` (one placement
+        unit) or a callable ``TensorRef -> group key``."""
+
         if not isinstance(placement, Placement):
             raise TypeError(f"WeightLoader needs a Placement, got {type(placement).__name__}.")
         if isinstance(dtype, str):
@@ -183,34 +198,24 @@ class WeightLoader:
         self.strict = strict
         self.key_converter = key_converter
         self.skip = frozenset(skip)
+        self.granularity = granularity
         # The concrete placement (``accel:auto`` rules bound to this model).
         self._active: Optional[Placement] = placement if placement.is_bound else None
 
     # ------------------------------------------------------------------ load
-    def _tensor_dtype(self, name: str, value: torch.Tensor) -> Optional[torch.dtype]:
-        if self.dtype is None or not torch.is_floating_point(value):
-            return self.dtype
+    def _final_dtype(self, name: str, ref: TensorRef, current: torch.Tensor) -> torch.dtype:
+        """Dtype the tensor has once placed (decided before reading, so CPU
+        tensors that keep their stored dtype stay zero-copy views)."""
+
+        stored = ref.torch_dtype()
+        if not ref.is_floating:
+            return stored
+        if self.dtype is None:
+            return current.dtype
         if self.keep_in_fp32 and (not self.keep_in_fp32_only_for_fp16 or self.dtype == torch.float16):
             if _fp32_kept(name, self.keep_in_fp32):
                 return torch.float32
         return self.dtype
-
-    def _plan_shard(self, shard: str, model_keys: Set[str], report: LoadReport) -> Dict[object, List[Tuple[str, str]]]:
-        """Group ``(source, runtime)`` names of one shard by storage target."""
-
-        with safe_open(shard, framework="pt", device="cpu") as handle:
-            keys = list(handle.keys())
-        groups: Dict[object, List[Tuple[str, str]]] = {}
-        for source in keys:
-            runtime = self.key_converter(source) if self.key_converter is not None else source
-            if runtime is None or runtime in self.skip:
-                continue
-            if runtime not in model_keys:
-                report.unexpected.append(runtime)
-                continue
-            target = self._active.resolve(runtime)
-            groups.setdefault(target.storage, []).append((source, runtime))
-        return groups
 
     def _bind(self, model: nn.Module, dtype=None) -> Placement:
         # Bound once: a second plan after the load would read different free
@@ -219,47 +224,90 @@ class WeightLoader:
             self._active = self.placement.bind(model, dtype=dtype)
         return self._active
 
-    def load(self, model: nn.Module, checkpoint: Union[str, os.PathLike]) -> LoadReport:
+    def load(
+        self,
+        model: nn.Module,
+        checkpoint: Union[str, os.PathLike],
+        *,
+        modules: Optional[Sequence[str]] = None,
+    ) -> LoadReport:
+        """Load ``checkpoint`` into ``model``; with ``modules`` only tensors under those paths."""
+
         shards = checkpoint_files(checkpoint)  # validated before the model is touched
-        self._bind(model, dtype=self.dtype)
+        index = CheckpointIndex(shards)
+        placement = self._bind(model, dtype=self.dtype)
         report = LoadReport()
         tied = find_tied_parameters(model)
-        model_keys = set(model.state_dict().keys())
+        state = model.state_dict(keep_vars=True)
         buffer_names = {name for name, _ in model.named_buffers()}
+        scope = tuple(modules) if modules else None
+
+        def in_scope(name: str) -> bool:
+            return scope is None or any(p == "" or name == p or name.startswith(f"{p}.") for p in scope)
+
         if self.offload_dir is not None:
             os.makedirs(self.offload_dir, exist_ok=True)
         disk_index: Dict[str, dict] = {}
         staged_dir = tempfile.mkdtemp() if self.stage_cpu_on_disk else None
         staged_index: Dict[str, dict] = {}
 
-        def place(runtime: str, value: torch.Tensor, storage) -> None:
-            new_dtype = self._tensor_dtype(runtime, value)
-            if storage == DISK:
-                if self.offload_buffers or runtime not in buffer_names:
-                    set_module_tensor_to_device(model, runtime, "meta", dtype=new_dtype or value.dtype)
-                    if new_dtype is not None and torch.is_floating_point(value):
-                        value = value.to(new_dtype)
-                    offload_weight(value, runtime, self.offload_dir, index=disk_index)
-                    report.offloaded.append(runtime)
-                else:
-                    set_module_tensor_to_device(model, runtime, "cpu", value=value, dtype=new_dtype)
-            elif staged_dir is not None and torch.device(storage).type == "cpu":
-                set_module_tensor_to_device(model, runtime, "meta", dtype=new_dtype or value.dtype)
-                if new_dtype is not None and torch.is_floating_point(value):
-                    value = value.to(new_dtype)
+        # Plan every wanted tensor (runtime name, storage, final dtype), grouped
+        # by placement unit (decoder layer / top-level module); each unit is
+        # read through its own targeted mappings.
+        unit_set = {name for name, _ in placement_units(model)}
+
+        def unit_of(name: str) -> str:
+            path = name
+            while path:
+                if path in unit_set:
+                    return path
+                path = path.rpartition(".")[0]
+            return ""
+
+        plan: Dict[str, List[Tuple[TensorRef, str, object, torch.dtype]]] = {}
+        for source, ref in index.refs.items():
+            runtime = self.key_converter(source) if self.key_converter is not None else source
+            if runtime is None or runtime in self.skip or not in_scope(runtime):
+                continue
+            current = state.get(runtime)
+            if current is None:
+                report.unexpected.append(runtime)
+                continue
+            storage = placement.resolve(runtime).storage
+            plan.setdefault(unit_of(runtime), []).append(
+                (ref, runtime, storage, self._final_dtype(runtime, ref, current))
+            )
+
+        def place(runtime: str, value: torch.Tensor, storage, final_dtype) -> None:
+            if storage == DISK and (self.offload_buffers or runtime not in buffer_names):
+                set_module_tensor_to_device(model, runtime, "meta", dtype=final_dtype)
+                offload_weight(value, runtime, self.offload_dir, index=disk_index)
+                report.offloaded.append(runtime)
+            elif staged_dir is not None and storage != DISK and torch.device(storage).type == "cpu":
+                set_module_tensor_to_device(model, runtime, "meta", dtype=final_dtype)
                 offload_weight(value, runtime, staged_dir, index=staged_index)
             else:
-                set_module_tensor_to_device(model, runtime, storage, value=value, dtype=new_dtype)
+                device = "cpu" if storage == DISK else storage
+                set_module_tensor_to_device(model, runtime, device, value=value, dtype=final_dtype)
             report.loaded.append(runtime)
 
         try:
-            for shard in shards:
-                for storage, names in self._plan_shard(shard, model_keys, report).items():
-                    read_on = torch.device("cpu") if storage == DISK else torch.device(storage)
-                    with safe_open(shard, framework="pt", device=_read_device(read_on)) as handle:
-                        for source, runtime in names:
-                            place(runtime, handle.get_tensor(source), storage)
-                gc.collect()
+            # File order across units keeps the I/O sequential.
+            for unit in sorted(plan, key=lambda u: min((e[0].path, e[0].begin) for e in plan[u])):
+                entries = plan[unit]
+                by_source = {entry[0].name: entry for entry in entries}
+                granularity = self.granularity
+                if granularity == "layer":
+                    granularity = lambda _ref, _unit=unit: _unit  # noqa: E731
+                for ref, value in read_tensors(
+                    [entry[0] for entry in entries],
+                    device=lambda r: torch.device("cpu") if by_source[r.name][2] == DISK else torch.device(by_source[r.name][2]),
+                    dtype=lambda r: by_source[r.name][3],
+                    granularity=granularity,
+                ):
+                    _ref, runtime, storage, final = by_source[ref.name]
+                    place(runtime, value, storage, final)
+                    del value
             save_offload_index(disk_index, self.offload_dir)
             if staged_dir is not None:
                 for runtime, info in staged_index.items():
@@ -272,13 +320,27 @@ class WeightLoader:
         _retie(model, tied, set(report.loaded))
         loaded = set(report.loaded)
         tied_aliases = {name for group in tied for name in group if any(member in loaded for member in group)}
-        report.missing = sorted(model_keys - loaded - tied_aliases - set(self.skip))
+        report.missing = sorted(
+            name for name in set(state) - loaded - tied_aliases - set(self.skip) if in_scope(name)
+        )
         if self.strict and (report.missing or report.unexpected):
             raise RuntimeError(
                 f"Strict load of {checkpoint} failed: missing={report.missing[:8]} "
                 f"unexpected={report.unexpected[:8]}"
             )
         return report
+
+    def read(
+        self,
+        checkpoint: Union[str, os.PathLike],
+        names: Optional[Iterable[str]] = None,
+        *,
+        device: DeviceLike = "cpu",
+        dtype: Optional[torch.dtype] = None,
+    ) -> Dict[str, torch.Tensor]:
+        """Raw tensors by checkpoint name through the same targeted mmaps (see :func:`read_checkpoint`)."""
+
+        return read_checkpoint(checkpoint, names, device=device, dtype=dtype, granularity=self.granularity)
 
     # ----------------------------------------------------------------- place
     def place(self, model: nn.Module, *, skip_keys=None) -> nn.Module:

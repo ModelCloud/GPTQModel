@@ -77,6 +77,19 @@ from ..quantization.config import (
     resolve_quant_format,
 )
 from ..quantization.module_config import resolve_module_constructor_config
+from ..weight_loader import (
+    AlignDevicesHook,
+    CpuOffload,
+    SequentialHook,
+    UserCpuOffloadHook,
+    add_hook_to_module,
+    cpu_offload_with_hook,
+    find_tied_parameters,
+    has_offloaded_params,
+    remove_hook_from_module,
+    retie_parameters,
+)
+from ..weight_loader import load_checkpoint_in_model as _weight_loader_load_checkpoint
 from . import has_gil_disabled
 from .backend import BACKEND, normalize_backend
 from .checkpoint_paths import assert_auxiliary_copy_allowed
@@ -103,19 +116,6 @@ from .packing import (
 from .tensor import tensor_buffer
 from .tied_weights import tied_weights_keys
 from .torch import HAS_CUDA, as_torch_device, release_pinned_host_cache, torch_empty_cache
-from ..weight_loader import (
-    AlignDevicesHook,
-    CpuOffload,
-    SequentialHook,
-    UserCpuOffloadHook,
-    add_hook_to_module,
-    cpu_offload_with_hook,
-    find_tied_parameters,
-    has_offloaded_params,
-    remove_hook_from_module,
-    retie_parameters,
-)
-from ..weight_loader import load_checkpoint_in_model as _weight_loader_load_checkpoint
 
 
 log = setup_logger()

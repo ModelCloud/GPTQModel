@@ -467,3 +467,105 @@ def test_accel_auto_refuses_when_nothing_fits(monkeypatch):
     monkeypatch.setattr(planner, "accelerator_free_memory", lambda device: 16)
     with pytest.raises(PlacementError, match="exceed"):
         planner.plan_auto(Tiny(), "", devices=["cpu"])
+
+
+# ------------------------------------------------------ targeted partial mmaps
+import gc  # noqa: E402
+import sys as _sys  # noqa: E402
+
+from gptqmodel.weight_loader import CheckpointIndex, mapped_bytes, read_tensors  # noqa: E402
+
+
+linux_only = pytest.mark.skipif(not _sys.platform.startswith("linux"), reason="reads /proc/self/maps")
+
+
+def _layer_shard(path, layers=8, rows=512):
+    save_file(
+        {f"layers.{i}.proj.weight": torch.randn(rows, 1024) for i in range(layers)},
+        str(path),
+        metadata={"format": "pt"},
+    )
+    return str(path)
+
+
+@linux_only
+def test_mapping_covers_only_requested_module_and_dies_with_it(tmp_path):
+    shard = _layer_shard(tmp_path / "s.safetensors")  # 8 x 2 MiB
+    layer = 2 * 2**20
+    index = CheckpointIndex([shard])
+    out = {ref.name: t for ref, t in read_tensors([index["layers.3.proj.weight"], index["layers.5.proj.weight"]])}
+    assert mapped_bytes(shard) <= 2 * layer + 2 * 4096 * 2  # two windows, never the whole 16 MiB file
+    del out["layers.3.proj.weight"]
+    gc.collect()
+    assert mapped_bytes(shard) <= layer + 2 * 4096
+    del out
+    gc.collect()
+    assert mapped_bytes(shard) == 0
+
+
+@linux_only
+def test_copies_release_window_immediately(tmp_path):
+    shard = _layer_shard(tmp_path / "s.safetensors")
+    index = CheckpointIndex([shard])
+    cast = [t for _, t in read_tensors(list(index.refs.values()), dtype=torch.bfloat16)]
+    assert mapped_bytes(shard) == 0 and cast[0].dtype == torch.bfloat16
+
+
+@linux_only
+def test_zero_copy_values_match_and_are_private(tmp_path):
+    shard = _layer_shard(tmp_path / "s.safetensors", layers=2)
+    index = CheckpointIndex([shard])
+    (ref, view), = read_tensors([index["layers.1.proj.weight"]])
+    from safetensors.torch import load_file
+
+    expected = load_file(shard)["layers.1.proj.weight"]
+    assert torch.equal(view, expected)
+    view.add_(1)  # copy-on-write: the file is untouched
+    assert torch.equal(load_file(shard)["layers.1.proj.weight"], expected)
+
+
+def test_oversized_copy_is_streamed_in_small_windows(tmp_path):
+    shard = _layer_shard(tmp_path / "s.safetensors", layers=1, rows=2048)  # 8 MiB tensor
+    index = CheckpointIndex([shard])
+    (_, value), = read_tensors(list(index.refs.values()), dtype=torch.float16, window_bytes=1 << 20)
+    from safetensors.torch import load_file
+
+    torch.testing.assert_close(value, load_file(shard)["layers.0.proj.weight"].half())
+
+
+def test_misaligned_tensor_offsets_are_read_correctly(tmp_path):
+    state = {"a.odd": torch.arange(3, dtype=torch.uint8), "b.weight": torch.randn(5, 3), "c.bias": torch.randn(7).double()}
+    save_file(state, str(tmp_path / "m.safetensors"))
+    index = CheckpointIndex([str(tmp_path / "m.safetensors")])
+    got = {ref.name: t for ref, t in read_tensors(list(index.refs.values()), granularity="tensor")}
+    for name, value in state.items():
+        assert torch.equal(got[name], value)
+
+
+@linux_only
+def test_module_scoped_load_maps_only_that_layer(tmp_path):
+    torch.manual_seed(0)
+    reference = Tiny(dim=512, layers=4, tie=False)  # ~1 MiB per layer
+    _save(reference, str(tmp_path))
+    shard = str(tmp_path / "model.safetensors")
+    model = _meta_model(dim=512, layers=4, tie=False)
+    report = WeightLoader(Placement.single("cpu")).load(model, str(tmp_path), modules=["layers.2"])
+    assert set(report.loaded) == {n for n in reference.state_dict() if n.startswith("layers.2.")}
+    assert not report.missing  # missing is scoped too
+    assert model.layers[1].proj.weight.device.type == "meta"
+    torch.testing.assert_close(model.layers[2].proj.weight, reference.layers[2].proj.weight)
+    layer_bytes = sum(t.numel() * t.element_size() for t in reference.layers[2].state_dict().values())
+    assert 0 < mapped_bytes(shard) <= layer_bytes + 4 * 4096  # this layer only, never the whole shard
+    model.layers[2].to_empty(device="cpu")  # layer replaced -> its mappings go away
+    gc.collect()
+    assert mapped_bytes(shard) == 0
+
+
+@linux_only
+@pytest.mark.skipif(CUDA_COUNT < 1, reason="needs CUDA")
+def test_gpu_load_holds_no_mapping(tmp_path):
+    reference = Tiny()
+    _save(reference, str(tmp_path))
+    model = _meta_model()
+    WeightLoader(Placement.single("cuda:0")).load(model, str(tmp_path))
+    assert mapped_bytes(str(tmp_path / "model.safetensors")) == 0

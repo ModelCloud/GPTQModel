@@ -10,6 +10,7 @@ on ``torch`` and ``safetensors``.
 * :class:`WeightLoader`: streams a checkpoint onto those devices and attaches
   execution hooks
 * :mod:`.hooks`: ``AlignDevicesHook`` / ``CpuOffload`` execution hooks
+* :mod:`.reader`: targeted, lifetime-bound partial mmaps (never a whole-shard map)
 * :mod:`.safety`: strict safetensors / GGUF validation (no pickle)
 * :mod:`.store`: on-disk offload store
 * :mod:`.tensors`: tensor placement, tie and meta-init primitives
@@ -46,9 +47,17 @@ from .hooks import (
     remove_hook_from_module,
     remove_hook_from_submodules,
 )
-from .loader import LoadReport, WeightLoader, checkpoint_files, load_checkpoint_in_model, load_state_dict
+from .loader import (
+    LoadReport,
+    WeightLoader,
+    checkpoint_files,
+    load_checkpoint_in_model,
+    load_state_dict,
+    read_checkpoint,
+)
 from .placement import Placement, PlacementError, Target
 from .planner import placement_units, plan_auto, plan_budget, plan_layers
+from .reader import CheckpointIndex, TensorRef, mapped_bytes, read_tensors
 from .safety import UnsafeCheckpointError, ensure_safe_checkpoint, validate_gguf, validate_safetensors
 from .store import (
     OffloadedWeightsLoader,
@@ -72,6 +81,11 @@ from .tensors import (
 
 
 __all__ = [
+    "CheckpointIndex",
+    "TensorRef",
+    "mapped_bytes",
+    "read_checkpoint",
+    "read_tensors",
     "ACCEL",
     "accelerator_count",
     "accelerator_device",

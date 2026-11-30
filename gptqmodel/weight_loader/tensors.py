@@ -118,7 +118,6 @@ def set_module_tensor_to_device(
     if old_value.device.type == "meta" and device != torch.device("meta") and value is None:
         raise ValueError(f"{tensor_name} is on the meta device, a `value` is required to place it on {device}.")
 
-    param = module._parameters.get(tensor_name) if not is_buffer else None
     if value is not None:
         if tuple(old_value.shape) != tuple(value.shape):
             raise ValueError(

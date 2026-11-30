@@ -7,8 +7,6 @@ import importlib
 
 import torch
 
-from ....utils.model import get_module_by_name_suffix
-
 
 ipex_available = importlib.util.find_spec("intel_extension_for_pytorch") is not None
 try:
