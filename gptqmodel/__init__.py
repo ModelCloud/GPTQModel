@@ -38,6 +38,12 @@ from ._rocm_env import apply_default_rocm_blas_env  # noqa: E402
 
 _installed_rocm_blas_env = apply_default_rocm_blas_env()
 
+# Before any Transformers modeling module is imported: Transformers must neither
+# import nor call Accelerate in a GPT-QModel process (see _accelerate_isolation).
+from ._accelerate_isolation import install as _install_accelerate_isolation  # noqa: E402
+
+_install_accelerate_isolation()
+
 from ._banner import get_startup_banner  # noqa: E402
 from .utils.logger import setup_logger  # noqa: E402
 from .utils.rocm import warn_unsupported_rocm  # noqa: E402
