@@ -8,11 +8,11 @@ import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
 
+import gptqmodel.utils.model as model_utils
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.qwen4_exp import Qwen4ExpQModel, Qwen4ExpTextQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
-from gptqmodel.utils.model import apply_no_placement_to_device_map, simple_dispatch_model
 from gptqmodel.utils.structure import LazyTurtle
 
 
@@ -66,7 +66,7 @@ def test_qwen4_exp_quantized_load_keeps_ple_embedding_on_cpu():
     layer_name = "model.language_model.layers.1"
     embedding_name = f"{layer_name}.ple.ple_embedding.ngram_embedding"
 
-    device_map = apply_no_placement_to_device_map(model, {layer_name: "cuda:1"})
+    device_map = model_utils.apply_no_placement_to_device_map(model, {layer_name: "cuda:1"})
 
     assert layer_name not in device_map
     assert device_map[f"{layer_name}.proj"] == "cuda:1"
@@ -80,7 +80,6 @@ def test_qwen4_exp_quantized_load_keeps_ple_embedding_on_cpu():
 
 
 def test_qwen4_exp_dispatch_does_not_move_cpu_ple_under_gpu_parent(monkeypatch):
-    import gptqmodel.utils.model as model_utils
 
     model = _TinyNoPlacementModel()
     layer_name = "model.language_model.layers.1"
@@ -101,7 +100,7 @@ def test_qwen4_exp_dispatch_does_not_move_cpu_ple_under_gpu_parent(monkeypatch):
         lambda module, hook: added_hooks.append((module, hook)),
     )
 
-    simple_dispatch_model(model, device_map)
+    model_utils.simple_dispatch_model(model, device_map)
 
     assert len(added_hooks) == 1
     assert added_hooks[0][0] is model.model.language_model.layers[1]

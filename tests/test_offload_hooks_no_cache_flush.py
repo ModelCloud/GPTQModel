@@ -15,14 +15,6 @@ from torch import nn
 import gptqmodel.weight_loader as weight_loader
 import gptqmodel.weight_loader.device as wl_device
 import gptqmodel.weight_loader.hooks as wl_hooks
-from gptqmodel.weight_loader import (
-    AlignDevicesHook,
-    SequentialHook,
-    attach_align_device_hook,
-    cpu_offload_with_hook,
-    disk_offload,
-    remove_hook_from_submodules,
-)
 
 
 def _forbid_cache_flush(monkeypatch):
@@ -71,10 +63,10 @@ def test_offload_hook_moves_every_tensor_without_clearing_the_cache(monkeypatch)
     x = torch.randn(2, 4)
     reference = model(x)
 
-    attach_align_device_hook(model, execution_device=torch.device("cpu"), offload=True)
+    weight_loader.attach_align_device_hook(model, execution_device=torch.device("cpu"), offload=True)
     assert model[0].weight.device.type == "meta"
     assert torch.equal(model(x), reference)
-    remove_hook_from_submodules(model)
+    weight_loader.remove_hook_from_submodules(model)
     assert model[0].weight.device.type == "cpu"
     assert torch.equal(model(x), reference)
 
@@ -90,10 +82,10 @@ def test_disk_offload_uses_the_weight_loader_hook(tmp_path, monkeypatch):
     x = torch.randn(2, 4)
     reference = model(x)
 
-    disk_offload(model, str(tmp_path), execution_device=torch.device("cpu"), offload_buffers=True)
+    weight_loader.disk_offload(model, str(tmp_path), execution_device=torch.device("cpu"), offload_buffers=True)
     hooks = [m._hf_hook for m in model.modules() if hasattr(m, "_hf_hook")]
-    flat = [inner for hook in hooks for inner in (hook.hooks if isinstance(hook, SequentialHook) else (hook,))]
-    assert flat and all(type(hook) is AlignDevicesHook for hook in flat)
+    flat = [inner for hook in hooks for inner in (hook.hooks if isinstance(hook, weight_loader.SequentialHook) else (hook,))]
+    assert flat and all(type(hook) is weight_loader.AlignDevicesHook for hook in flat)
     assert torch.equal(model(x), reference)
     assert not flushes
 
@@ -101,8 +93,8 @@ def test_disk_offload_uses_the_weight_loader_hook(tmp_path, monkeypatch):
 def test_cpu_offload_chain_never_flushes(monkeypatch):
     flushes = _forbid_cache_flush(monkeypatch)
     first, second = nn.Linear(4, 4), nn.Linear(4, 4)
-    _, hook_first = cpu_offload_with_hook(first, execution_device="cpu")
-    _, hook_second = cpu_offload_with_hook(second, execution_device="cpu", prev_module_hook=hook_first)
+    _, hook_first = weight_loader.cpu_offload_with_hook(first, execution_device="cpu")
+    _, hook_second = weight_loader.cpu_offload_with_hook(second, execution_device="cpu", prev_module_hook=hook_first)
     second(first(torch.randn(1, 4)))
     hook_second.offload()
     assert not flushes

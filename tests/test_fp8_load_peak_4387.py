@@ -23,10 +23,6 @@ from safetensors.torch import save_file
 
 import gptqmodel.utils.model as model_utils
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
-from gptqmodel.utils.model import (
-    _restore_checkpoint_buffers,
-    load_checkpoint_in_model_then_tie_weights,
-)
 from gptqmodel.weight_loader import load_checkpoint_in_model
 
 
@@ -159,7 +155,7 @@ def _old_path_load(model, checkpoint, fp8_dtypes, metadata_names, device_map):
     )
     restore = dict(fp8_dtypes)
     restore.update(dict.fromkeys(metadata_names, torch.float32))
-    _restore_checkpoint_buffers(
+    model_utils._restore_checkpoint_buffers(
         model,
         checkpoint,
         restore,
@@ -189,7 +185,7 @@ def test_fp8_load_keeps_packed_weights_out_of_generic_loader(tmp_path, monkeypat
     save_file(tensors, checkpoint, metadata={"format": "pt"})
 
     seen = _capture_generic_checkpoint(monkeypatch)
-    load_checkpoint_in_model_then_tie_weights(
+    model_utils.load_checkpoint_in_model_then_tie_weights(
         model,
         checkpoint=str(checkpoint),
         dtype=torch.bfloat16,
@@ -228,7 +224,7 @@ def test_fp8_load_subset_handles_shards_and_key_conversion(tmp_path, monkeypatch
     index = _save_sharded(tmp_path, tensors, set(fp8_dtypes))
 
     seen = _capture_generic_checkpoint(monkeypatch)
-    load_checkpoint_in_model_then_tie_weights(
+    model_utils.load_checkpoint_in_model_then_tie_weights(
         model,
         checkpoint=str(index),
         dtype=torch.bfloat16,
@@ -280,7 +276,7 @@ def test_fp8_load_peak_drops_and_skips_model_dtype_materialization(tmp_path):
 
     new_model = _FP8LoadModel(count=count, size=size)
     torch.cuda.reset_peak_memory_stats()
-    load_checkpoint_in_model_then_tie_weights(
+    model_utils.load_checkpoint_in_model_then_tie_weights(
         new_model,
         checkpoint=str(checkpoint),
         dtype=torch.bfloat16,

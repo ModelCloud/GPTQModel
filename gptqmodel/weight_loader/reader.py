@@ -202,7 +202,9 @@ def _advise(mapping) -> None:
         try:
             advise(flag)
         except OSError:
-            pass
+            # Read-ahead advice is only a hint: a kernel or filesystem that
+            # rejects it still serves the mapping correctly, just without it.
+            return
 
 
 def _stream_large(fd: int, ref: TensorRef, device: torch.device, dtype, window_bytes: int) -> torch.Tensor:
