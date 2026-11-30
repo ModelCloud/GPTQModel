@@ -3,20 +3,16 @@
 
 """Regression tests for #4777.
 
-Resuming a QQQ quantization restores finished modules on ``meta`` and registers
-them with an accelerate disk-offload hook. The hook's index is built from
-``state_dict()``, which excludes non-persistent buffers, so ``QQQLinear``'s
-split-K ``workspace`` stayed on ``meta`` with no stored value and accelerate
-raised
-
+Resuming a QQQ quantization rebuilds finished modules on ``meta`` and fills
+them from the checkpoint artifact. The artifact is ``state_dict()``, which
+excludes non-persistent buffers, so ``QQQLinear``'s split-K ``workspace``
+stayed on ``meta`` with no stored value and every QQQ resume failed with
     ValueError: workspace is on the meta device, we need a `value` to put in on cpu.
-
-Every resume path for QQQ failed this way. The hook now materializes
-non-persistent meta buffers first; they are runtime scratch, never checkpoint
-state.
+Resume now loads the artifact with ``load_state_dict(assign=True)`` (file-backed
+views) and materializes non-persistent meta buffers, which are runtime scratch,
+never checkpoint state.
 """
 
-import json
 from pathlib import Path
 
 import torch
@@ -24,11 +20,8 @@ from safetensors.torch import save_file
 from torch import nn
 
 from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
-from gptqmodel.utils.offload import (
-    attach_disk_offload_hook,
-    is_meta_module,
-    restore_disk_offloaded_modules,
-)
+from gptqmodel.utils.offload import _materialize_meta_nonpersistent_buffers, is_meta_module
+from gptqmodel.weight_loader import safe_open
 
 
 IN_FEATURES = 128
@@ -62,39 +55,25 @@ def _seeded_source() -> QQQTorchLinear:
 
 
 def _write_resume_bundle(source: nn.Module, directory: Path) -> Path:
-    """Write the bundle + index that ``GPTQCheckpoint.restore`` produces."""
+    """Write the checkpoint artifact a quantization checkpoint captures."""
 
     directory.mkdir(parents=True, exist_ok=True)
-    state = source.state_dict()
-    bundle = directory / "module.safetensors"
-    save_file(state, str(bundle))
-
-    raw = bundle.read_bytes()
-    header_size = int.from_bytes(raw[:8], "little")
-    header = json.loads(raw[8 : 8 + header_size])
-    index = {}
-    for key, tensor in state.items():
-        start, end = header[key]["data_offsets"]
-        index[key] = {
-            "dtype": str(tensor.dtype).removeprefix("torch."),
-            "shape": list(tensor.shape),
-            "safetensors_file": str(bundle.absolute()),
-            "weight_name": key,
-            "data_offsets": [8 + header_size + start, 8 + header_size + end],
-        }
-    (directory / "index.json").write_text(json.dumps(index))
+    save_file(source.state_dict(), str(directory / "module.safetensors"))
     return directory
 
 
 def _meta_restore(directory: Path) -> QQQTorchLinear:
-    """Rebuild the module the way ``restore_packed_module`` does, then hook it."""
+    """Rebuild the module the way ``restore_packed_module`` + resume do."""
 
     with torch.device("meta"):
         module = QQQTorchLinear(**_kernel_kwargs())
     assert module.workspace.is_meta
     assert "workspace" not in module.state_dict()
 
-    attach_disk_offload_hook(module, str(directory))
+    # QuantizationCheckpointAdapter.restore: artifact views, then scratch buffers.
+    with safe_open(str(directory / "module.safetensors")) as tensors:
+        module.load_state_dict({key: tensors.get_tensor(key) for key in tensors.keys()}, assign=True)
+    _materialize_meta_nonpersistent_buffers(module)
     return module
 
 
@@ -121,9 +100,6 @@ def test_resumed_module_materializes_and_runs(tmp_path):
             self.proj = _meta_restore(directory)
 
     tree = _Tree()
-
-    # The loop-exit restore is what a resumed run reaches after this point.
-    assert restore_disk_offloaded_modules(tree, device=torch.device("cpu")) == []
     assert not is_meta_module(tree.proj)
 
     x = torch.randn(2, 3, IN_FEATURES, dtype=torch.float16)
@@ -135,17 +111,15 @@ def test_resumed_module_materializes_and_runs(tmp_path):
     assert torch.equal(restored, expected)
 
 
-def test_persistent_meta_buffers_are_left_to_the_offload_index(tmp_path):
-    """Only non-persistent scratch is allocated; real state still comes from disk."""
+def test_persistent_buffers_come_from_the_artifact(tmp_path):
+    """Only non-persistent scratch is allocated; real state comes from the artifact."""
 
     source = _seeded_source()
     directory = _write_resume_bundle(source, tmp_path / "proj")
 
     module = _meta_restore(directory)
-    # The hook serves the packed weight; it must not be replaced by zeros.
-    assert module.B.is_meta or not torch.equal(module.B, torch.zeros_like(module.B))
-
-    restore_disk_offloaded_modules(module, device=torch.device("cpu"))
+    # Never replaced by zeros: the packed weight is the artifact's.
+    assert not torch.equal(module.B, torch.zeros_like(module.B))
     assert torch.equal(module.B, source.B)
     assert torch.equal(module.s_channel, source.s_channel)
     assert torch.equal(module.s_group, source.s_group)

@@ -145,20 +145,21 @@ an error. Both are now part of the same contract.
 ```mermaid
 flowchart TD
     A["quantize(checkpoint=...) resumes"] --> B["restore_packed_module -> meta packed module"]
-    B --> C["write per-attempt index.json"]
-    C --> D["attach_disk_offload_hook: same hook a fresh offload installs"]
-    D --> E["loop exit: restore_disk_offloaded_modules(strict=True)"]
-    E --> F["packed tensors on CPU"]
-    E -. "index or bundle unreadable" .-> X["RuntimeError: reload the saved checkpoint"]
+    B --> C["load_state_dict(assign=True) from weight_loader.safe_open views of the artifact"]
+    C --> D["_materialize_meta_nonpersistent_buffers (#4777)"]
+    D --> F["packed tensors: CPU, file-backed by the artifact; no hook, no meta"]
+    C -. "schema or artifact mismatch" .-> X["CheckpointError before the module is installed"]
 
     classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
     class X failure;
 ```
 
-A resumed packed module is meta with no hook, so the #4498 restore never saw
-it. `attach_disk_offload_hook` registers it with the existing bundle; because
-the module was already meta when the hook attached, its recorded original
-devices are rewritten to CPU so detaching actually reloads the tensors.
+A resumed packed module is rebuilt on meta and filled from its checkpoint
+artifact with `load_state_dict(assign=True)`, so the module's own load hook
+converts the checkpoint layout (#4380) and large tensors stay zero-copy views
+of the artifact. Non-persistent scratch buffers, which `state_dict()` never
+holds, are allocated afterwards (#4777). Nothing is left on meta for a
+loop-exit restore to find (#4562).
 
 ```mermaid
 flowchart TD
@@ -185,7 +186,6 @@ rebound to the same replacement.
 | A non-quantized module stays on meta after source materialization and re-tie | `RuntimeError` telling the caller to reload the saved checkpoint (previously logged only, which led into a partial `.to()` and a CUDA device-side assert) |
 | Tied `lm_head` after base-module materialization | Re-tied to `embed_tokens`; never read from the checkpoint, which does not store it (#4597) |
 | Unquantized parameters without a version counter | Rebound at loop exit; in-session forward and `.to()` work (#4572) |
-| EXL3 reference-offloaded packed modules (`offload_to_safetensors_reference`) | Not hooked, so not restored; they remain an export-only path ([reference offload](safetensors-reference-offload.md)) |
 | `rehome_quantized_kernel` finds no CPU kernel for the format | Unchanged: `RuntimeError` with reload guidance |
 
 ## GPTQ TRITON portable reader

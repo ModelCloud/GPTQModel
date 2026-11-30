@@ -5,7 +5,6 @@
 
 import json
 import os
-import stat
 import struct
 import threading
 import weakref
@@ -29,7 +28,6 @@ from gptqmodel.utils.model import TensorSource, get_state_dict_for_save, move_to
 from gptqmodel.utils.offload import (
     FILE_BACKED_NAME,
     offload_to_disk,
-    offload_to_safetensors_reference,
 )
 from gptqmodel.weight_loader import disk_offload, plan
 from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
@@ -38,6 +36,7 @@ from gptqmodel.weight_loader.source import (
     materialize_all_meta_from_source,
     materialize_submodule_from_source,
 )
+from tests.offload_test_utils import offload_to_safetensors_reference
 
 
 class _LinearWithBuffers(nn.Module):
@@ -2517,98 +2516,3 @@ def test_safetensors_reference_offload_supports_float8(tmp_path, dtype_name):
         exported = handler.get_tensor("linear.weight")
     assert exported.dtype == dtype
     assert torch.equal(exported.view(torch.uint8), original_state["weight"].view(torch.uint8))
-
-
-def test_safetensors_reference_offload_rejects_non_persistent_buffers(tmp_path):
-    model = _LinearWithBuffers(in_features=8, out_features=4)
-    model.linear.register_buffer("cache", torch.ones(2), persistent=False)
-    source_path = tmp_path / "checkpoint.safetensors"
-    save_file(_clone_state_dict(model.linear), source_path)
-
-    with pytest.raises(ValueError, match="non-persistent buffers"):
-        offload_to_safetensors_reference(
-            module=model.linear,
-            model=model,
-            source_path=source_path,
-            disk_path=str(tmp_path / "offload_root"),
-        )
-
-    assert all(not tensor.is_meta for tensor in model.linear.state_dict().values())
-
-
-@pytest.mark.parametrize("nested", [False, True])
-def test_safetensors_reference_offload_allows_absent_non_persistent_buffers(tmp_path, nested):
-    model = nn.Module()
-    model._tied_weights_keys = None
-    model.block = nn.Module()
-    model.block.linear = nn.Linear(4, 4)
-    holder = model.block.linear if nested else model.block
-    holder.register_buffer("optional_cache", None, persistent=False)
-    original = _clone_state_dict(model.block)
-    source = tmp_path / "source.safetensors"
-    save_file(original, source)
-    offload_root = tmp_path / "offload"
-
-    index = offload_to_safetensors_reference(
-        model.block, model, source, disk_path=str(offload_root)
-    )
-
-    assert set(index) == set(original)
-    assert holder.optional_cache is None
-    assert all(tensor.is_meta for tensor in model.block.state_dict().values())
-    state_dict = get_state_dict_for_save(model, offload_root=str(offload_root))
-    saved = tmp_path / "saved"
-    saved.mkdir()
-    streaming_state_dict_to_shards(
-        state_dict, str(saved), "model", "model.safetensors", {}, None
-    )
-    with safe_open(saved / "model.safetensors", framework="pt", device="cpu") as handle:
-        for name, tensor in original.items():
-            torch.testing.assert_close(handle.get_tensor(f"block.{name}"), tensor)
-
-
-def test_safetensors_reference_offload_keeps_source_inside_target_directory(tmp_path):
-    model = _LinearWithBuffers(in_features=8, out_features=4)
-    original_state = _clone_state_dict(model.linear)
-    offload_root = tmp_path / "offload_root"
-    module_dir = offload_root / "linear"
-    module_dir.mkdir(parents=True)
-    source_path = module_dir / "source.safetensors"
-    save_file(original_state, source_path)
-    source_bytes = source_path.read_bytes()
-
-    with pytest.raises(ValueError, match="source is inside the target offload directory"):
-        offload_to_safetensors_reference(
-            module=model.linear,
-            model=model,
-            source_path=source_path,
-            disk_path=str(offload_root),
-        )
-
-    assert source_path.read_bytes() == source_bytes
-    assert sorted(path.name for path in module_dir.iterdir()) == [source_path.name]
-    for name, tensor in model.linear.state_dict().items():
-        torch.testing.assert_close(tensor, original_state[name])
-
-
-def test_safetensors_reference_index_honors_process_umask(tmp_path, monkeypatch):
-    model = _LinearWithBuffers(in_features=8, out_features=4)
-    source_path = tmp_path / "checkpoint.safetensors"
-    save_file(_clone_state_dict(model.linear), source_path)
-    ordinary_file = tmp_path / "ordinary-file"
-    ordinary_file.write_bytes(b"created under the process umask")
-
-    def reject_forced_mode(*_args):
-        raise AssertionError("reference index must honor the process umask")
-
-    monkeypatch.setattr(os, "fchmod", reject_forced_mode, raising=False)
-    offload_root = tmp_path / "offload_root"
-    offload_to_safetensors_reference(
-        module=model.linear,
-        model=model,
-        source_path=source_path,
-        disk_path=str(offload_root),
-    )
-
-    index_mode = stat.S_IMODE((offload_root / "linear" / "index.json").stat().st_mode)
-    assert index_mode == stat.S_IMODE(ordinary_file.stat().st_mode)
