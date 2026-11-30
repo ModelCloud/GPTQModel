@@ -5,6 +5,22 @@ execution hooks and offload are handled by `gptqmodel.weight_loader`, which
 depends only on `torch` and `safetensors`. The guiding rule is that placement is
 **explicit**: every tensor resolves to exactly one rule, or the load fails.
 
+## Breaking changes
+
+- **`device_map` and `max_memory` are removed from GPT-QModel APIs.**
+  `GPTQModel.load` / `from_pretrained` / `from_quantized` raise `TypeError` for
+  `device_map=`, `max_memory=`, `offload_folder=`, `offload_state_dict=` and
+  `offload_buffers=`. Use `placement=` (a `Placement`, a target string such as
+  `"accel"` / `"accel:0"` / `"cpu>accel:0"`, a rules dict, or
+  `Placement.budget({...})`) and `offload_dir=` for `disk>` targets.
+- **In a GPT-QModel process, Transformers behaves as if Accelerate is not
+  installed.** `import gptqmodel` installs `gptqmodel._accelerate_isolation`, so
+  Transformers' own `from_pretrained(..., device_map=..., max_memory=...,
+  offload_folder=...)` raises Transformers' "requires `accelerate`" error, even
+  when Accelerate is installed. Loading a GPT-QModel checkpoint through plain
+  Transformers with a device map is no longer supported: load it with
+  `GPTQModel.load(..., placement=...)`.
+
 ## Placement
 
 A `Placement` is a set of rules mapping a module path to a target:

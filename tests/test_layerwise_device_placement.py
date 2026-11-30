@@ -23,7 +23,7 @@ from gptqmodel.models.loader import (
     _layerwise_device_strings,
     _module_tensor_bytes,
     _normalize_placement_request,
-    _placement_offloads_to_cpu,
+    _placement_offloads,
     _resolve_budget_device,
     _resolve_default_layerwise_device,
 )
@@ -339,12 +339,14 @@ def test_assign_greedy_device_ids_reports_a_unit_that_does_not_fit():
 def test_cpu_offload_detection_uses_explicit_targets():
     from gptqmodel.weight_loader import Placement
 
-    assert _placement_offloads_to_cpu(Placement({"a": "cuda:0", "b": "cpu>cuda:0"}))
-    assert _placement_offloads_to_cpu(Placement.budget({"cuda:0": "1GiB", "cpu": "1GiB"}))
-    # Resident CPU execution and disk offload are not CPU-resident offload.
-    assert not _placement_offloads_to_cpu(Placement({"": "cpu"}))
-    assert not _placement_offloads_to_cpu(Placement({"": "cuda:0", "b": "disk>cuda:0"}))
-    assert not _placement_offloads_to_cpu(None)
+    assert _placement_offloads(Placement({"a": "cuda:0", "b": "cpu>cuda:0"}))
+    assert _placement_offloads(Placement.budget({"cuda:0": "1GiB", "cpu": "1GiB"}))
+    # A disk-mapped layer has no tensors during post_init either (#5194).
+    assert _placement_offloads(Placement({"": "cuda:0", "b": "disk>cuda:0"}))
+    assert _placement_offloads(Placement({"": "cpu", "b": "disk>cpu"}))
+    # Resident CPU execution is not offload.
+    assert not _placement_offloads(Placement({"": "cpu"}))
+    assert not _placement_offloads(None)
 
 
 def test_module_tensor_bytes_counts_parameters_and_buffers():

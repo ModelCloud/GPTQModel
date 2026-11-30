@@ -164,3 +164,44 @@ def test_isolation_rebinds_when_transformers_was_imported_first():
         """
     )
     assert result == {"imported_before": True, "available": False, "modeling_hook": True}
+
+
+@pytest.mark.parametrize(
+    "placement_kwargs",
+    [
+        {"device_map": "cpu"},
+        {"device_map": "auto", "max_memory": {"cpu": "4GiB"}},
+        {"device_map": {"": "cpu"}, "offload_folder": "offload"},
+    ],
+    ids=["device_map", "max_memory", "offload_folder"],
+)
+def test_plain_transformers_device_map_on_a_gptqmodel_checkpoint_raises(tmp_path, placement_kwargs):
+    """Documented breaking behavior (#6471): strict everywhere.
+
+    In a process that imported GPT-QModel, Transformers behaves as if
+    Accelerate were not installed, so loading a GPT-QModel checkpoint through
+    plain Transformers with ``device_map`` / ``max_memory`` / ``offload_folder``
+    raises Transformers' own "requires `accelerate`" error. The supported path
+    is ``GPTQModel.load(..., placement=...)``.
+    """
+
+    from tests.test_checkpoint_interop_4053 import _build_gptq_v1_checkpoint
+
+    checkpoint = tmp_path / "gptq"
+    _build_gptq_v1_checkpoint(str(checkpoint))
+    kwargs = dict(placement_kwargs)
+    if "offload_folder" in kwargs:
+        kwargs["offload_folder"] = str(tmp_path / kwargs["offload_folder"])
+    result = _run(
+        f"""
+        import gptqmodel, transformers
+        try:
+            transformers.AutoModelForCausalLM.from_pretrained({str(checkpoint)!r}, **{kwargs!r})
+            message = ""
+        except ValueError as exc:
+            message = str(exc)
+        result = {{"message": message, "accelerate_imported": "accelerate" in sys.modules}}
+        """
+    )
+    assert "requires `accelerate`" in result["message"], result["message"]
+    assert result["accelerate_imported"] is False

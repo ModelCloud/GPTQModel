@@ -30,11 +30,6 @@ from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
 from gptqmodel.utils.security import BYPASS_ENV
 
 
-_ACCELERATE_DISPATCH_REASON = (
-    "Transformers' own Accelerate dispatch (device_map='auto' with max_memory/offload_folder) cannot run in a GPT-QModel process: gptqmodel._accelerate_isolation makes Transformers treat Accelerate as unavailable (#6471). GPT-QModel placement is gptqmodel.weight_loader."
-)
-
-
 PIN = "f831ab66814297da540d832a5235f8e904f29d06"
 FIXTURES = Path(__file__).parent / "fixtures/ports/kimi_k3"
 LINEAR_PIN = "e1df551a447157d4658b573f9a695d57658590e9"
@@ -276,11 +271,21 @@ def test_a_log_invalid_padding_fails_even_ignore_mismatch_then_retries(tmp_path,
     torch.testing.assert_close(restored(torch.tensor([[1, 4, 7]])).logits, model(torch.tensor([[1, 4, 7]])).logits)
 
 
-@pytest.mark.skip(reason=_ACCELERATE_DISPATCH_REASON)
 @pytest.mark.parametrize("kind", ["attnres", "k3"])
 def test_padded_a_log_disk_offload_restore_and_resave(tmp_path, kind):
-    from safetensors import safe_open
+    """A padded ``A_log`` restored by the port must survive disk offload and re-save.
+
+    The port repairs the padded checkpoint tensor on load; GPT-QModel then stores
+    the attention block on disk (``disk>cpu``, :class:`WeightLoader`). The
+    offloaded payload must be the repaired tensor, the offloaded forward must
+    match the source model, and a re-save must reload to the same values.
+    (Transformers' own ``device_map`` disk offload cannot run in a GPT-QModel
+    process, #6471.)
+    """
+
     from safetensors.torch import load_file, save_file
+
+    from gptqmodel.weight_loader import Placement, WeightLoader, load_offloaded_weight
 
     config = tiny_config() if kind == "attnres" else tiny_k3()
     text = config if kind == "attnres" else config.text_config
@@ -294,27 +299,33 @@ def test_padded_a_log_disk_offload_restore_and_resave(tmp_path, kind):
     state[key] = torch.cat((expected, torch.zeros(32)))
     save_file(state, tmp_path / "model.safetensors", metadata={"format": "pt"})
     loader = KimiLinearQModel.loader if kind == "attnres" else KimiK3QModel.loader
+    restored = loader.from_pretrained(tmp_path, local_files_only=True).eval()
+    torch.testing.assert_close(restored.get_parameter(key), expected, rtol=0, atol=0)
+
     offload = tmp_path / "offload"
-    device_map = {
-        name: ("disk" if name == prefix else "cpu")
-        for name, module in model.named_modules()
-        if name and (not list(module.children()) or list(module.parameters(recurse=False)))
-    }
-    device_map[prefix] = "disk"
-    device_map = {name: device for name, device in device_map.items() if not name.startswith(prefix + ".")}
-    restored = loader.from_pretrained(tmp_path, local_files_only=True, device_map=device_map, offload_folder=offload)
+    WeightLoader(Placement({"": "cpu", prefix: "disk>cpu"}), offload_dir=str(offload)).place(restored)
     assert restored.get_parameter(key).device.type == "meta"
-    converted = offload / f"{key}.safetensors"
-    with safe_open(converted, framework="pt") as file:
-        torch.testing.assert_close(file.get_tensor(key), expected, rtol=0, atol=0)
+    import json
+
+    index = json.loads((offload / "index.json").read_text())
+    torch.testing.assert_close(load_offloaded_weight(offload / f"{key}.dat", index[key]), expected, rtol=0, atol=0)
     ids = torch.tensor([[1, 4, 7]])
-    torch.testing.assert_close(restored(ids, use_cache=False).logits, model(ids, use_cache=False).logits)
+    with torch.no_grad():
+        torch.testing.assert_close(restored(ids, use_cache=False).logits, model(ids, use_cache=False).logits)
     assert restored.get_parameter(key).device.type == "meta"
+
+    # Re-save the offloaded model (its disk tensors are onloaded for the save)
+    # and reload: the repaired width persists.
     saved = tmp_path / "restored"
-    restored.save_pretrained(saved)
+    from gptqmodel.weight_loader import align_module_device
+
+    attention = restored.get_submodule(prefix)
+    with align_module_device(attention, torch.device("cpu")):
+        restored.save_pretrained(saved)
     reloaded = loader.from_pretrained(saved, local_files_only=True)
     torch.testing.assert_close(reloaded.state_dict()[key], expected, rtol=0, atol=0)
-    torch.testing.assert_close(reloaded(ids, use_cache=False).logits, model(ids, use_cache=False).logits)
+    with torch.no_grad():
+        torch.testing.assert_close(reloaded(ids, use_cache=False).logits, model(ids, use_cache=False).logits)
     assert not list(tmp_path.rglob("*.bin"))
 
 

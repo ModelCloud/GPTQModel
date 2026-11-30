@@ -827,22 +827,21 @@ def _placement_budget(placement):
     return root if root is not None and root.is_budget else None
 
 
-def _placement_offloads_to_cpu(placement) -> bool:
-    """Whether a placement keeps some weights on CPU while executing elsewhere.
+def _placement_offloads(placement) -> bool:
+    """Whether a placement keeps some weights off their execution device (CPU or disk).
 
-    A CPU-resident layer runs ``post_init`` on CPU, so AUTO must not pick a
-    kernel that needs resident accelerator tensors there (#5022).
+    A CPU-offloaded layer runs ``post_init`` on CPU and a disk-offloaded one has
+    no tensors at all during ``post_init``, so AUTO must not pick a kernel that
+    needs resident accelerator tensors there (#5022, #5194); both also leave
+    meta / offloaded tensors that the post-load state check must accept.
     """
 
     if placement is None:
         return False
     budget = _placement_budget(placement)
     if budget is not None:
-        return any(label == "cpu" for label, _ in budget.budgets)
-    return any(
-        not target.is_policy and target.offloaded and not target.on_disk
-        for target in placement.rules.values()
-    )
+        return any(label in ("cpu", "disk") for label, _ in budget.budgets)
+    return any(not target.is_policy and target.offloaded for target in placement.rules.values())
 
 
 def _assign_greedy_device_ids(
@@ -3455,7 +3454,7 @@ def ModelLoader(cls):
         # kernel's `post_init` runs there and uploads on purpose (#5853).
         cpu_offload = False
         if not _native_ttnn_backend(backend):
-            cpu_offload = _placement_offloads_to_cpu(explicit_placement) or (
+            cpu_offload = _placement_offloads(explicit_placement) or (
                 budget is not None and any(label == "cpu" for label, _ in budget.budgets)
             )
 

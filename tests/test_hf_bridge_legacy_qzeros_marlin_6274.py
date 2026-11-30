@@ -31,11 +31,6 @@ from gptqmodel.utils.model import _materialize_hf_sym_qzeros
 from tests.accelerator_gates import requires_nvidia_cuda
 
 
-_ACCELERATE_DISPATCH_REASON = (
-    "Transformers' own Accelerate dispatch (device_map='auto' with max_memory/offload_folder) cannot run in a GPT-QModel process: gptqmodel._accelerate_isolation makes Transformers treat Accelerate as unavailable (#6471). GPT-QModel placement is gptqmodel.weight_loader."
-)
-
-
 BITS = 4
 GROUP = 32
 HIDDEN = 64
@@ -237,56 +232,58 @@ def test_legacy_symmetric_checkpoint_loads_on_the_auto_marlin_kernel(tmp_path):
     _forward(model, "cuda")
 
 
-@pytest.mark.skip(reason=_ACCELERATE_DISPATCH_REASON)
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="AUTO selects Marlin only on CUDA")
-def test_legacy_symmetric_checkpoint_loads_when_auto_resolves_to_cpu(tmp_path):
-    """A deferred qzeros must not hide the all-CPU reselect (#6152).
+def test_legacy_symmetric_checkpoint_loads_on_a_cpu_only_budget(tmp_path):
+    """A CPU-only placement budget must reselect the portable kernel (#6152).
 
-    ``device_map="auto"`` selects Marlin before ``max_memory`` resolves the
-    map. When it resolves to CPU, the bridge must still reinterpret the layer
-    with the portable kernel and rebuild the deferred zero point; a meta
-    ``qzeros`` placeholder is not an offload map.
+    On a CUDA host AUTO would pick Marlin; a budget that only funds the CPU
+    must load every quantized layer with the portable kernel and run the
+    legacy zero points correctly. (The Transformers ``device_map="auto"`` +
+    ``max_memory`` spelling cannot run in a GPT-QModel process, #6471.)
     """
 
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+    from gptqmodel.weight_loader import Placement
 
     legacy_dir = _build_legacy_checkpoint(tmp_path)
-    model = AutoModelForCausalLM.from_pretrained(
+    model = GPTQModel.load(
         str(legacy_dir),
+        placement=Placement.budget({"cpu": "4GiB"}),
         attn_implementation="eager",
-        device_map="auto",
-        max_memory={0: "1KiB", "cpu": "4GiB"},
-    ).eval()
+    ).model.eval()
 
-    _forward(model, "cpu")
+    got = _forward(model, "cpu")
     quantized = [module for module in model.modules() if hasattr(module, "qweight")]
     assert quantized
     assert all(isinstance(module, TorchLinear) for module in quantized)
-    assert not any(
-        getattr(module, "_HF_DEFER_SYM_QZEROS", False) for module in model.modules()
-    )
+    reference = GPTQModel.load(
+        str(legacy_dir), device="cpu", backend=BACKEND.TORCH, attn_implementation="eager",
+    ).model.eval()
+    torch.testing.assert_close(got, _forward(reference, "cpu"))
 
 
-@pytest.mark.skip(reason=_ACCELERATE_DISPATCH_REASON)
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="AUTO selects Marlin only on CUDA")
 def test_matching_width_legacy_checkpoint_loads_on_cpu_offload(tmp_path):
-    """A matching-width legacy checkpoint needs no offload refusal (#6396).
+    """A legacy checkpoint must load under a GPU + CPU offload budget (#6396).
 
-    ``_materialize_hf_sym_qzeros`` refuses to rebuild a deferred ``qzeros`` on
-    a CPU/disk-offloaded layer, because the words live in Accelerate's map.
-    #6396 made the bridge defer only a genuine floor-width projection, so this
-    fixture (every projection 32-aligned) loads its checkpoint buffer and the
-    refusal never applies. The floor-width control keeps the refusal.
+    A 32KiB GPU budget leaves the decoder layers CPU-offloaded (``cpu>accel``)
+    while the rest stays resident. The load must initialize every layer and the
+    first forward must match an all-CPU load of the same checkpoint.
     """
 
-    legacy_dir = _build_legacy_checkpoint(tmp_path)
-    model = AutoModelForCausalLM.from_pretrained(
-        str(legacy_dir),
-        attn_implementation="eager",
-        device_map="auto",
-        max_memory={0: "32KiB", "cpu": "4GiB"},
-    ).eval()
+    from gptqmodel.weight_loader import Placement
 
-    assert not any(
-        getattr(module, "_HF_DEFER_SYM_QZEROS", False) for module in model.modules()
-    )
+    legacy_dir = _build_legacy_checkpoint(tmp_path)
+    model = GPTQModel.load(
+        str(legacy_dir),
+        placement=Placement.budget({"accel:0": "32KiB", "cpu": "4GiB"}),
+        attn_implementation="eager",
+    ).model.eval()
+
+    assert "cpu" in set(model.hf_device_map.values())
+    got = _forward(model, "cuda:0").float().cpu()
+    reference = GPTQModel.load(
+        str(legacy_dir), device="cpu", backend=BACKEND.TORCH, attn_implementation="eager",
+    ).model.eval()
+    want = _forward(reference, "cpu").float()
+    torch.testing.assert_close(got, want, rtol=2e-2, atol=2e-2)

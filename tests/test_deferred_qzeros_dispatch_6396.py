@@ -25,11 +25,6 @@ from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.utils.importer import _hf_legacy_qzeros_quant_linear
 
 
-_ACCELERATE_DISPATCH_REASON = (
-    "Transformers' own Accelerate dispatch (device_map='auto' with max_memory/offload_folder) cannot run in a GPT-QModel process: gptqmodel._accelerate_isolation makes Transformers treat Accelerate as unavailable (#6471). GPT-QModel placement is gptqmodel.weight_loader."
-)
-
-
 BITS = 4
 GROUP = 32
 HIDDEN = 64
@@ -252,20 +247,23 @@ def test_floor_width_legacy_checkpoint_still_defers_and_loads(tmp_path, monkeypa
     not os.path.isdir(REAL_LEGACY_CHECKPOINT),
     reason="the real pre-7.3.4 checkpoint is not present",
 )
-@pytest.mark.skip(reason=_ACCELERATE_DISPATCH_REASON)
-def test_real_legacy_checkpoint_loads_on_a_mixed_gpu_cpu_map():
-    """#6396: the published 4-bit Qwen2 checkpoint on a 3GiB GPU + CPU map.
+def test_real_legacy_checkpoint_loads_on_a_mixed_gpu_cpu_placement():
+    """#6396: the published 4-bit Qwen2 checkpoint on a 3GiB GPU + CPU budget.
 
     A smaller cap reselects every layer to the portable kernel, whose optional
     inductor compile makes the load a multi-minute run on a loaded host; the
-    3GiB map keeps Marlin and still exercises the dispatch that used to raise.
+    3GiB budget keeps Marlin and still exercises the dispatch that used to raise.
+    The mixed GPU/CPU placement is GPT-QModel's (``Placement.budget``): in a
+    GPT-QModel process Transformers has no Accelerate dispatch (#6471).
     """
 
-    model = AutoModelForCausalLM.from_pretrained(
+    from gptqmodel import GPTQModel
+    from gptqmodel.weight_loader import Placement
+
+    model = GPTQModel.load(
         REAL_LEGACY_CHECKPOINT,
-        device_map="auto",
-        max_memory={0: "3GiB", "cpu": "14GiB"},
-    ).eval()
+        placement=Placement.budget({"accel:0": "3GiB", "cpu": "14GiB"}),
+    ).model.eval()
 
     assert _meta_qzeros(model) == []
     _forward(model)
