@@ -1017,11 +1017,11 @@ def test_shell_materialize_nvfp4_weights_decodes_checkpoint_scale_storage(tmp_pa
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
     nn.Module.__init__(harness)
     harness.model = shell
-    harness.turtle_model = LazyTurtle.maybe_create(
-        model_local_path=str(tmp_path), config=config, model_init_kwargs={"device_map": {"": "cpu"}}
+    harness.checkpoint_source = CheckpointSource.from_checkpoint(
+        model_local_path=str(tmp_path), config=config, model_init_kwargs={}
     )
-    assert harness.turtle_model is not None
-    harness._turtle_lock = threading.RLock()
+    assert harness.checkpoint_source is not None
+    harness._checkpoint_source_lock = threading.RLock()
     harness.auto_module_decoder_events = []
     named = NamedModule(shell.linear, name="linear", full_name="linear", layer_index=0)
     named.state["auto_module_decoder"] = {"target_dtype": torch.bfloat16}

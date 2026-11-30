@@ -217,10 +217,10 @@ def main() -> None:
         if name == "dense":
             model = AutoModelForCausalLM.from_pretrained(
                 args.model,
-                torch_dtype=args.torch_dtype,
-                device_map={"": args.device},
+                dtype=args.torch_dtype,
                 local_files_only=args.local_files_only,
             ).eval()
+            model.to(args.device)
             ppl = _perplexity(model, eval_tokens, args.device, args.eval_seq_len)
             del model
             gc.collect()

@@ -45,7 +45,7 @@ def _load_model(path: str, device: torch.device):
     local = Path(path)
     if local.is_dir() and _has_quantization_config(local):
         return GPTQModel.load(path, device=device, dtype=torch.float16).model
-    return AutoModelForCausalLM.from_pretrained(path, torch_dtype=torch.float16, device_map={"": device}).eval()
+    return AutoModelForCausalLM.from_pretrained(path, dtype=torch.float16).eval().to(device)
 
 
 @torch.inference_mode()

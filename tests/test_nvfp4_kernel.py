@@ -207,7 +207,7 @@ def test_checkpoint_loader_preserves_wide_bias_for_bf16_forward(tmp_path):
     save_file(CheckpointModel(source).state_dict(), checkpoint, metadata={"format": "pt"})
     target = NVFP4Linear(bits=4, in_features=NVFP4_BLOCK, out_features=1, bias=True)
     load_checkpoint_in_model_then_tie_weights(
-        CheckpointModel(target), checkpoint=str(checkpoint), device_map={"": "cpu"}, dtype=torch.bfloat16
+        CheckpointModel(target), checkpoint=str(checkpoint), dtype=torch.bfloat16
     )
     target.post_init()
     x = torch.zeros(1, NVFP4_BLOCK, dtype=torch.bfloat16)
