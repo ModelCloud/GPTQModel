@@ -49,7 +49,7 @@ from .planner import placement_units
 from .reader import CheckpointIndex, TensorRef, read_tensors
 from .safety import UnsafeCheckpointError, ensure_safe_checkpoint
 from .store import OffloadedWeightsLoader, load_offloaded_weight, offload_weight, save_offload_index
-from .tensors import find_tied_parameters, recursive_getattr, set_module_tensor_to_device
+from .tensors import find_tied_parameters, named_module_tensors, recursive_getattr, set_module_tensor_to_device
 
 
 __all__ = [
@@ -424,6 +424,17 @@ class WeightLoader:
                             append=True,
                         )
                     return
+                if name and next(iter(named_module_tensors(module)), None) is None:
+                    # The per-tensor offload hooks below only move the inputs
+                    # of the leaves that own tensors. The block's own inputs
+                    # (e.g. a decoder layer's ``position_embeddings`` kwarg,
+                    # consumed outside any leaf) must reach the execution
+                    # device too, as Accelerate's block dispatch does.
+                    add_hook_to_module(
+                        module,
+                        AlignDevicesHook(execution_device=target.execution, skip_keys=skip_keys),
+                        append=True,
+                    )
                 attach_align_device_hook(
                     module,
                     execution_device=target.execution,

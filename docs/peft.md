@@ -16,17 +16,13 @@ pip install "gptqmodel[hf]" peft
 
 ```py
 from peft import LoraConfig, get_peft_model
-from transformers import AutoConfig
-
-from gptqmodel import GPTQModel
+from transformers import AutoConfig, AutoModelForCausalLM
 
 config = AutoConfig.from_pretrained(quant_path)
 trainable_backends = {"gptq": "gptq_torch", "awq": "torch_awq"}
 method = config.quantization_config["quant_method"]
-# GPT-QModel places the weights itself: `placement="accel"` (or `device="cuda:0"`).
-# Transformers' `device_map=` is refused once `gptqmodel` is imported.
-qmodel = GPTQModel.load(quant_path, backend=trainable_backends[method], placement="accel")
-base = qmodel.model
+config.quantization_config["backend"] = trainable_backends[method]
+base = AutoModelForCausalLM.from_pretrained(quant_path, config=config, device_map="auto")
 model = get_peft_model(
     base,
     LoraConfig(
@@ -101,7 +97,7 @@ else:
 
 With PEFT `0.21.3.dev0` and Transformers `5.20.2`, `trainer.save_model()` created an empty adapter weights file for this GPTQ FSDP setup. The code above then collects the LoRA weights from the full FSDP state dict and writes them to `adapter_model.safetensors`. PEFT can load the resulting adapter with `PeftModel.from_pretrained`.
 
-From `examples/sft`, launch with the four-GPU config at [`docs/peft/fsdp_config.yaml`](peft/fsdp_config.yaml). `accelerate launch` is the PEFT/Trainer launcher for the FSDP training processes; GPT-QModel's own loader does not use Accelerate, so do not add a `device_map` to the `from_pretrained` call above:
+From `examples/sft`, launch with the four-GPU config at [`docs/peft/fsdp_config.yaml`](peft/fsdp_config.yaml):
 
 ```bash
 accelerate launch --config_file /path/to/GPTQModel/docs/peft/fsdp_config.yaml train.py \
@@ -147,10 +143,9 @@ The checkpoint is already GPTQ-quantized, so keep `--use_4bit_quantization False
 
 ```py
 from peft import PeftModel
+from transformers import AutoModelForCausalLM
 
-from gptqmodel import GPTQModel
-
-base = GPTQModel.load(quant_path, placement="accel").model  # or device="cuda:0"
+base = AutoModelForCausalLM.from_pretrained(quant_path, device_map="auto")
 model = PeftModel.from_pretrained(base, adapter_path)
 ```
 
@@ -175,11 +170,10 @@ import torch
 from peft import PeftModel
 from transformers import AutoModelForCausalLM
 
-# No `device_map`: Transformers refuses it once `gptqmodel` is imported in the
-# same process. The merge runs on CPU.
 full_precision = AutoModelForCausalLM.from_pretrained(
     original_model_id,
     dtype=torch.bfloat16,
+    device_map="auto",
 )
 merged = PeftModel.from_pretrained(full_precision, adapter_path).merge_and_unload()
 merged.save_pretrained(merged_model_path)
