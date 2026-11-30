@@ -20,9 +20,9 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.quantization.awq.fold_rules import FALLBACK, check_replay
 from gptqmodel.quantization.awq.quantize.scale import apply_scale, is_foldable_source
 from gptqmodel.quantization.awq.utils.module import get_op_name
 
@@ -467,11 +467,11 @@ def test_parallel_norm_group_cannot_score_only_attention(family):
     assert "self_attn.q_proj" in names
     assert "mlp.gate_proj" in names
     assert node["module2inspect"] is layer.self_attn
-    with pytest.raises(_AWQScaleGroupError, match="mlp.gate_proj"):
-        AWQProcessor._validate_scale_group(
-            layer, node["prev_op"], node["layers"], node["inp"],
-            node["module2inspect"], node.get("_scale_consumers"),
-        )
+    verdict, _ = check_replay(
+        layer, node["prev_op"], node["layers"], node["inp"],
+        node["module2inspect"], node.get("_scale_consumers"),
+    )
+    assert verdict.kind == FALLBACK and "mlp.gate_proj" in verdict.reason
 
 
 @pytest.mark.parametrize("family", sorted(FAMILIES))

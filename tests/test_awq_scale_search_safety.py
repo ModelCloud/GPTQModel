@@ -14,6 +14,7 @@ from torch.nn import functional as F
 
 from gptqmodel.looper.awq_processor import AWQProcessor, _AWQLayerState, _AWQScaleGroupError
 from gptqmodel.looper.named_module import NamedModule
+from gptqmodel.quantization.awq.fold_rules import RAISE, check_layer
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig, ExpertsRoutingOverride, MoEConfig
 
@@ -431,8 +432,52 @@ def test_conflicting_groups_rejected_before_search(conflict):
         layer.right.weight = layer.left.weight
     else:
         groups[0]["_scale_consumers"] = ["right"]
-    with pytest.raises(_AWQScaleGroupError):
-        AWQProcessor._validate_scale_group_conflicts(layer, groups)
+    assert [verdict.kind for verdict in check_layer(layer, groups)] == [RAISE, RAISE]
+
+
+def test_fold_rules_keep_each_call_site_outcome():
+    """Planner drops forbidden or wrong-width gain sources; a Linear source of
+    the wrong width is dropped only by the processor, after the conflict check."""
+
+    from gptqmodel.models.module_plan import ModulePlan
+    from gptqmodel.quantization.awq.fold_rules import DROP, OK, planned_group
+
+    layer = _ParallelLayer()
+    layer.gate = nn.Linear(2, 2)
+    layer.proj = nn.Linear(2, 3)
+    layer.wide_norm = nn.LayerNorm(3)
+    plan = ModulePlan.from_tree(["model", "layers", "#", {
+        "norm": ("norm:!:nosrc",), "gate": ("gate:!",), "wide_norm": ("wide_norm:!",),
+        "proj": ("proj:0",), "left": ("left:1",), "right": ("right:1",),
+    }])
+
+    def planned(source, target=layer.left):
+        return planned_group(layer, plan, {"prev_op": source, "layers": [target]}).kind
+
+    assert planned(layer.norm) == DROP  # `nosrc`
+    assert planned(layer.gate) == DROP  # non-quantized 2-D source
+    assert planned(layer.wide_norm) == DROP  # gain width 3 vs input width 2
+    assert planned(layer.proj) == OK  # Linear width: left to the processor
+    other_norm = nn.LayerNorm(2)
+    layer.other_norm = other_norm
+    assert planned(other_norm) == OK  # not in the plan: kept
+
+    mismatched = {"prev_op": layer.proj, "layers": [layer.left]}
+    assert [verdict.kind for verdict in check_layer(layer, [mismatched])] == [DROP]
+    # The conflict is evaluated before the width drop could hide a group.
+    conflicting = [mismatched, {"prev_op": other_norm, "layers": [layer.left]}]
+    assert [verdict.kind for verdict in check_layer(layer, conflicting)] == [RAISE, RAISE]
+
+    # A declared fold reports the first broken source rule: a non-quantized
+    # router is rejected as not foldable before as a non-quantized 2-D source.
+    from gptqmodel.models.awq_folds import AWQFoldDeclaration
+    from gptqmodel.quantization.awq.fold_rules import declared_fold
+
+    router = nn.Module()
+    router.weight = nn.Parameter(torch.ones(2, 2))
+    layer.gate = router
+    verdict = declared_fold(layer, plan, AWQFoldDeclaration("gate", ("left",)), 0, {})
+    assert verdict == (RAISE, "source Module is not a foldable scale source", "gate")
 
 
 @pytest.mark.parametrize("allow_fallback", [False, True])

@@ -13,13 +13,14 @@ decoder layer with synthesized meta input features.
 Each emitted group is then given the outcome ``AWQProcessor._quantize_layer``
 assigns it structurally, in the same order:
 
-* ``raise``: the planner or ``_validate_scale_group_conflicts`` raises; the
-  whole layer aborts (recorded on the layer, groups kept for review);
-* ``drop:width``: the Linear->Linear dimension-mismatch drop (clip + default
+* ``raise``: the planner raises or ``fold_rules.check_layer`` finds a
+  conflict; the whole layer aborts (recorded on the layer, groups kept for
+  review);
+* ``drop:width``: ``check_layer``'s Linear->Linear width drop (clip + default
   quantization, no scale);
 * ``drop:missing-feature``: a member has no captured input;
-* ``fallback``: ``_validate_scale_group`` raises ``_AWQScaleGroupError`` (the
-  members use the configured plain-quantization fallback);
+* ``fallback``: ``fold_rules.check_replay`` rejects the group (the members use
+  the configured plain-quantization fallback);
 * ``raise:assert``: a multi-target group with no replay boundary, which trips
   ``_search_best_scale``'s ``len(layers) == 1`` assertion;
 * ``applyskip``: ``apply_scale`` skips a source ``is_foldable_source`` rejects;
@@ -376,24 +377,15 @@ def _name(layer, module):
         return f"<foreign {type(module).__name__}>"
 
 
-def _outcome(layer, node, input_feat):
+def _outcome(layer, node, verdict, input_feat):
     """Structural outcome of one group, in ``_quantize_layer`` order."""
 
-    from torch import nn
-
-    from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
+    from gptqmodel.quantization.awq.fold_rules import DROP, OK, check_replay
     from gptqmodel.quantization.awq.quantize.scale import is_foldable_source
 
-    layers = list(node.get("layers") or [])
-    prev_op = node.get("prev_op")
-    first = layers[0] if layers else None
-    if (
-        isinstance(prev_op, nn.Linear)
-        and isinstance(first, nn.Linear)
-        and prev_op is not first
-        and prev_op.weight.shape[0] != first.weight.shape[1]
-    ):
+    if verdict.kind == DROP:
         return "drop:width"
+    layers = list(node.get("layers") or [])
     search = node.get("_awq_search_layers")
     search_names = [_name(layer, member) for member in (search if search is not None else layers)]
     if any(name not in input_feat for name in search_names):
@@ -404,20 +396,19 @@ def _outcome(layer, node, input_feat):
         if len(searched) != 1:
             return "raise:assert"
         module2inspect = searched[0]
-    try:
-        AWQProcessor._validate_scale_group(
-            layer,
-            prev_op,
-            searched,
-            node.get("inp"),
-            module2inspect,
-            node.get("_scale_consumers"),
-            extra_layers=layers,
-            allow_outside_fold=bool(node.get("_awq_allow_outside_fold", False)),
-        )
-    except _AWQScaleGroupError as exc:
-        return f"fallback:{exc}"
-    if not is_foldable_source(prev_op):
+    replay, _ = check_replay(
+        layer,
+        node.get("prev_op"),
+        searched,
+        node.get("inp"),
+        module2inspect,
+        node.get("_scale_consumers"),
+        fold_layers=layers,
+        span_roots=bool(node.get("_awq_allow_outside_fold", False)),
+    )
+    if replay.kind != OK:
+        return f"fallback:{replay.reason}"
+    if not is_foldable_source(node.get("prev_op")):
         return "applyskip"
     return "ok"
 
@@ -425,7 +416,7 @@ def _outcome(layer, node, input_feat):
 def layer_plan(wrapper, layer, input_feat):
     """Normalized current fold plan of one decoder layer."""
 
-    from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
+    from gptqmodel.quantization.awq.fold_rules import RAISE, check_layer
 
     try:
         nodes = wrapper.awq_get_modules_for_scaling(layer, input_feat, {})
@@ -448,13 +439,12 @@ def layer_plan(wrapper, layer, input_feat):
             group["span_roots"] = True
         groups.append(group)
     plan = {"groups": groups}
-    try:
-        AWQProcessor._validate_scale_group_conflicts(layer, nodes)
-    except _AWQScaleGroupError as exc:
-        plan["raise"] = f"_AWQScaleGroupError: {exc}"
+    verdicts = check_layer(layer, nodes)
+    if verdicts and verdicts[0].kind == RAISE:
+        plan["raise"] = f"_AWQScaleGroupError: {verdicts[0].reason}"
         return plan
-    for group, node in zip(groups, nodes):
-        group["status"] = _outcome(layer, node, input_feat)
+    for group, node, verdict in zip(groups, nodes, verdicts):
+        group["status"] = _outcome(layer, node, verdict, input_feat)
     return plan
 
 

@@ -47,6 +47,7 @@ from ..nn_modules.qlinear.fp4 import TorchFP4Linear
 from ..nn_modules.qlinear.fp8 import TorchFP8Linear
 from ..nn_modules.qlinear.lookahead import configure_default_lookahead
 from ..nn_modules.qlinear.torch import TorchLinear
+from ..quantization.awq.fold_rules import DROP, RAISE, declared_fold, planned_group
 from ..quantization.awq.quantize.scale import is_foldable_source
 from ..quantization.awq.utils.module import get_op_name
 from ..quantization.config import (
@@ -7127,256 +7128,31 @@ class BaseQModel(nn.Module):
                 layer_name=layer_label,
             ) from exc
 
-    @staticmethod
-    def _awq_declared_module(layer, path, kind: str, *, layer_name: str, declaration_index: int):
-        if not isinstance(path, str) or not path:
-            raise AWQFoldDeclarationError(
-                layer,
-                path if isinstance(path, str) else f"<declaration {declaration_index}>.{kind}",
-                f"{kind} must be a non-empty layer-relative path",
-                layer_name=layer_name,
-            )
+    def _awq_module_plan(self):
         try:
-            return layer.get_submodule(path)
-        except AttributeError as exc:
-            raise AWQFoldDeclarationError(
-                layer,
-                path,
-                f"{kind} does not resolve on this layer",
-                layer_name=layer_name,
-            ) from exc
-
-    @staticmethod
-    def _awq_fold_source_width(module) -> Optional[int]:
-        weight = getattr(module, "weight", None)
-        if not isinstance(weight, torch.Tensor):
-            return None
-        if weight.ndim == 1:
-            return int(weight.numel())
-        if weight.ndim == 2 and isinstance(module, nn.Linear):
-            return int(weight.shape[0])
-        return None
+            return self.module_plan()
+        except RuntimeError:
+            effective_tree = getattr(self, "effective_module_tree", None)
+            return ModulePlan.from_tree(
+                effective_tree if effective_tree is not None else _module_tree_for_class(type(self))
+            )
 
     def _resolve_awq_fold_declarations(self, layer, declarations):
         """Resolve declared fold paths against ``layer`` before any mutation."""
 
-        try:
-            plan = self.module_plan()
-        except RuntimeError:
-            effective_tree = getattr(self, "effective_module_tree", None)
-            plan = ModulePlan.from_tree(
-                effective_tree
-                if effective_tree is not None
-                else _module_tree_for_class(type(self))
-            )
+        plan = self._awq_module_plan()
         layer_label = self._awq_declaration_layer_label(layer)
         resolved = []
-        declared_sources: Set[str] = set()
-        target_owner: Dict[str, str] = {}
-        consumer_owner: Dict[str, str] = {}
-
+        claimed: Dict[str, str] = {}
         for index, raw in enumerate(declarations):
-            declaration = self._awq_coerce_fold_declaration(
-                raw, layer, index, layer_label
-            )
-            source_path = declaration.source
-            if not isinstance(source_path, str) or not source_path:
-                raise AWQFoldDeclarationError(
-                    layer,
-                    f"<declaration {index}>.source",
-                    "source must be a non-empty layer-relative path",
-                    layer_name=layer_label,
-                )
-            if source_path in declared_sources:
-                raise AWQFoldDeclarationError(
-                    layer,
-                    source_path,
-                    "source is declared more than once",
-                    layer_name=layer_label,
-                )
-            source = self._awq_declared_module(
-                layer,
-                source_path,
-                "source",
-                layer_name=layer_label,
-                declaration_index=index,
-            )
-            source_spec = plan.find(source_path)
-            if source_spec is None:
-                raise AWQFoldDeclarationError(
-                    layer,
-                    source_path,
-                    "source is not declared by the module tree",
-                    layer_name=layer_label,
-                )
-            if AWQ_NO_SCALE_SOURCE_FLAG in source_spec.flags:
-                raise AWQFoldDeclarationError(
-                    layer,
-                    source_path,
-                    "source is declared `nosrc` and cannot absorb a fold",
-                    layer_name=layer_label,
-                )
-            if not is_foldable_source(source):
-                raise AWQFoldDeclarationError(
-                    layer,
-                    source_path,
-                    f"source {type(source).__name__} is not a foldable scale source",
-                    layer_name=layer_label,
-                )
-            source_weight = getattr(source, "weight", None)
-            if (
-                not source_spec.quantize
-                and isinstance(source_weight, torch.Tensor)
-                and source_weight.ndim == 2
-            ):
-                raise AWQFoldDeclarationError(
-                    layer,
-                    source_path,
-                    "non-quantized Linear source would not be compensated",
-                    layer_name=layer_label,
-                )
-            source_width = self._awq_fold_source_width(source)
-            if source_width is None:
-                raise AWQFoldDeclarationError(
-                    layer,
-                    source_path,
-                    "source has no per-channel gain width",
-                    layer_name=layer_label,
-                )
-            if not declaration.targets:
-                raise AWQFoldDeclarationError(
-                    layer,
-                    source_path,
-                    "declaration has no targets",
-                    layer_name=layer_label,
-                )
-            targets = []
-            target_names = []
-            for target_path in declaration.targets:
-                target = self._awq_declared_module(
-                    layer,
-                    target_path,
-                    "target",
-                    layer_name=layer_label,
-                    declaration_index=index,
-                )
-                target_spec = plan.find(target_path)
-                if target_spec is None or not target_spec.quantize:
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        target_path,
-                        "target is not a quantized module in the module tree",
-                        layer_name=layer_label,
-                    )
-                if not isinstance(target, nn.Linear):
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        target_path,
-                        f"target {type(target).__name__} is not an nn.Linear",
-                        layer_name=layer_label,
-                    )
-                if target_path == source_path:
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        target_path,
-                        "target is the fold source",
-                        layer_name=layer_label,
-                    )
-                previous = target_owner.get(target_path)
-                if previous is not None:
-                    reason = (
-                        "target is declared twice"
-                        if previous == source_path
-                        else f"target is already scaled by source `{previous}`"
-                    )
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        target_path,
-                        reason,
-                        layer_name=layer_label,
-                    )
-                target_width = int(target.weight.shape[1])
-                if target_width != source_width:
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        target_path,
-                        f"target input width {target_width} does not match "
-                        f"source width {source_width}",
-                        layer_name=layer_label,
-                    )
-                target_owner[target_path] = source_path
-                targets.append(target)
-                target_names.append(target_path)
-
-            if len(targets) > 1 and not _awq_common_parent(target_names):
-                raise AWQFoldDeclarationError(
-                    layer,
-                    target_names[0],
-                    "multi-target fold has no common parent module for search replay",
-                    layer_name=layer_label,
-                )
-
-            consumers = []
-            for consumer_path in declaration.consumers:
-                consumer = self._awq_declared_module(
-                    layer,
-                    consumer_path,
-                    "consumer",
-                    layer_name=layer_label,
-                    declaration_index=index,
-                )
-                consumer_spec = plan.find(consumer_path)
-                if consumer_spec is not None and consumer_spec.quantize:
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        consumer_path,
-                        "consumer is a quantized module; declare it in targets",
-                        layer_name=layer_label,
-                    )
-                if consumer_path == source_path:
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        consumer_path,
-                        "consumer is the fold source",
-                        layer_name=layer_label,
-                    )
-                previous = target_owner.get(consumer_path) or consumer_owner.get(
-                    consumer_path
-                )
-                if previous is not None:
-                    reason = (
-                        "consumer is already a scaled target"
-                        if consumer_path in target_owner
-                        else f"consumer is already claimed by source `{previous}`"
-                    )
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        consumer_path,
-                        reason,
-                        layer_name=layer_label,
-                    )
-                weight = getattr(consumer, "weight", None)
-                if not isinstance(weight, torch.Tensor) or weight.ndim != 2:
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        consumer_path,
-                        "consumer has no 2-D weight to compensate",
-                        layer_name=layer_label,
-                    )
-                if int(weight.shape[1]) != source_width:
-                    raise AWQFoldDeclarationError(
-                        layer,
-                        consumer_path,
-                        f"consumer input width {int(weight.shape[1])} does not "
-                        f"match source width {source_width}",
-                        layer_name=layer_label,
-                    )
-                consumer_owner[consumer_path] = source_path
-                consumers.append(consumer_path)
-
-            declared_sources.add(source_path)
-            resolved.append((declaration, source, targets, consumers))
-
+            declaration = self._awq_coerce_fold_declaration(raw, layer, index, layer_label)
+            verdict = declared_fold(layer, plan, declaration, index, claimed)
+            if verdict.kind == RAISE:
+                raise AWQFoldDeclarationError(layer, verdict.path, verdict.reason, layer_name=layer_label)
+            claimed.update(dict.fromkeys(declaration.targets + declaration.consumers, declaration.source))
+            source = layer.get_submodule(declaration.source)
+            targets = [layer.get_submodule(path) for path in declaration.targets]
+            resolved.append((declaration, source, targets, list(declaration.consumers)))
         return resolved
 
     @staticmethod
@@ -8336,83 +8112,24 @@ class BaseQModel(nn.Module):
         return merged
 
     def _filter_awq_scaling_sources(self, layer_module, nodes):
-        """Drop scaling groups whose ``prev_op`` cannot be folded without changing the layer output.
+        """Drop the planned groups ``fold_rules.planned_group`` rejects.
 
-        ``awq_get_modules_for_scaling`` selects ``prev_op`` from tree order, which
-        cannot see a residual add, a parallel branch, or a non-homogeneous
-        activation between the candidate and the consumer. A definition marks
-        those leaves with the ``nosrc`` tree flag; folding a scale into them
-        changes the decoder layer output, so the group is skipped here and the
-        consumer falls back to plain quantization (the processor falls back to
-        ``_quantize_layer_fallback`` when no group survives).
-
-        The flag is a declaration of the definition's forward data flow, so it
-        is validated by the ``apply_scale`` output-preservation invariant in
-        ``tests/test_awq_scaling_groups.py`` for every family that uses it.
+        The consumers of a dropped group fall back to plain quantization (the
+        processor falls back to ``_quantize_layer_fallback`` when no group
+        survives). ``nosrc`` is a declaration of the definition's forward data
+        flow, so it is validated by the ``apply_scale`` output-preservation
+        invariant in ``tests/test_awq_scaling_groups.py`` for every family that
+        uses it.
         """
 
         if not nodes:
             return nodes
-        try:
-            plan = self.module_plan()
-        except RuntimeError:
-            effective_tree = getattr(self, "effective_module_tree", None)
-            plan = ModulePlan.from_tree(
-                effective_tree if effective_tree is not None else _module_tree_for_class(type(self))
-            )
-
+        plan = self._awq_module_plan()
         kept = []
         for node in nodes:
-            prev_op = node.get("prev_op")
-            prev_name = None
-            if prev_op is not None:
-                try:
-                    prev_name = get_op_name(layer_module, prev_op)
-                except Exception:
-                    prev_name = None
-            spec = plan.find(prev_name) if prev_name else None
-            if spec is not None and AWQ_NO_SCALE_SOURCE_FLAG in spec.flags:
-                log.debug(
-                    "awq_get_modules_for_scaling: skipping scaling group with declared non-source prev_op `%s`",
-                    prev_name,
-                )
-                continue
-            # An excluded projection is not a compensated producer: dividing its
-            # output rows changes a module that stays in the source dtype and
-            # nothing multiplies it back, so the group cannot be
-            # output-preserving. Only a gain norm (1-D gain, divided through
-            # `scale_ln_fcs`) or a projection the plan quantizes may absorb a
-            # fold. #4651: Jamba's excluded `mamba.dt_proj` became the source
-            # for `mamba.x_proj` and was rescaled by up to 70%.
-            source_weight = getattr(prev_op, "weight", None)
-            if (
-                spec is not None
-                and not spec.quantize
-                and isinstance(source_weight, torch.Tensor)
-                and source_weight.ndim == 2
-            ):
-                log.debug(
-                    "awq_get_modules_for_scaling: skipping scaling group with non-quantized prev_op `%s`",
-                    prev_name,
-                )
-                continue
-            # A gain norm can only absorb the consumer's input scale when its
-            # width matches that input. A stale tracker entry (for example a
-            # norm followed by a projection the definition does not list) would
-            # otherwise reach apply_scale and fail on the shape mismatch.
-            gain = getattr(prev_op, "weight", None)
-            consumers = node.get("layers") or []
-            if (
-                isinstance(gain, torch.Tensor)
-                and gain.ndim == 1
-                and consumers
-                and isinstance(consumers[0], nn.Linear)
-                and gain.numel() != consumers[0].weight.shape[1]
-            ):
-                log.debug(
-                    "awq_get_modules_for_scaling: skipping scaling group with width-mismatched prev_op `%s`",
-                    prev_name,
-                )
+            verdict = planned_group(layer_module, plan, node)
+            if verdict.kind == DROP:
+                log.debug("awq_get_modules_for_scaling: skipping scaling group from `%s`: %s", verdict.path, verdict.reason)
                 continue
             kept.append(node)
         return kept
