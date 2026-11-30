@@ -692,3 +692,30 @@ def test_safe_open_device(tmp_path):
         assert handle.get_tensor("a").device == torch.device("cuda:0")
     with wl_safe_open(str(tmp_path / "a.safetensors"), device=0) as handle:
         assert handle.get_tensor("a").device == torch.device("cuda:0")
+
+
+@pytest.mark.skipif(CUDA_COUNT < 1, reason="needs CUDA")
+def test_rules_on_a_module_list_dispatch_to_its_children(tmp_path):
+    """A ModuleList's forward never runs, so its hooks must live on the children."""
+
+    from gptqmodel.utils.model import simple_dispatch_model
+
+    torch.manual_seed(0)
+    reference = Tiny()
+    _save(reference, str(tmp_path))
+    ids = torch.randint(0, 32, (2, 5))
+    for placement in (
+        Placement({"": "cuda:0", "layers": "cpu>cuda:0"}),
+        Placement({"": "cpu", "layers": "cuda:0"}),
+    ):
+        model = _meta_model()
+        WeightLoader(placement).load(model, str(tmp_path))
+        WeightLoader(placement).dispatch(model)
+        torch.testing.assert_close(model(ids).cpu(), reference(ids))
+
+        # The quantized-load path: tensors loaded to their storage, then dispatched.
+        dispatched = _meta_model()
+        WeightLoader(placement).load(dispatched, str(tmp_path))
+        simple_dispatch_model(dispatched, placement)
+        # simple_dispatch_model has no root input hook: inputs go to the embedding device.
+        torch.testing.assert_close(dispatched(ids.to(dispatched.embed.weight.device)).cpu(), reference(ids))

@@ -410,6 +410,11 @@ class WeightLoader:
 
         def visit(name: str, module: nn.Module) -> None:
             target = targets.get(name)
+            if target is not None and name and isinstance(module, (nn.ModuleList, nn.ModuleDict)):
+                # A container's forward never runs: hook its children instead.
+                for child_name, child in module.named_children():
+                    targets.setdefault(f"{name}.{child_name}", target)
+                target = None
             if target is not None:
                 if not target.offloaded:
                     if name:

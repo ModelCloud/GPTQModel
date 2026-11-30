@@ -1088,12 +1088,19 @@ def test_v1_grouped_checkpoint_loads_with_a_cpu_offload_placement(v1_offload_che
         dtype=torch.float16,
         attn_implementation="eager",
     ).model
-    assert offloaded.hf_device_map["model.layers"] == "cpu"
+    # A rule on the layer ModuleList is published per layer (hooks live on the layers).
+    assert all(
+        offloaded.hf_device_map[f"model.layers.{index}"] == "cpu"
+        for index in range(len(offloaded.model.layers))
+    )
     assert offloaded.model.layers[0].self_attn.q_proj.qweight.device.type == "cpu"
 
+    # The all-GPU reference uses the portable kernel so it does not depend on a
+    # native kernel build; it is only the numeric oracle.
     resident = GPTQModel.load(
         str(v1_offload_checkpoint),
         placement="accel:0",
+        backend="torch",
         dtype=torch.float16,
         attn_implementation="eager",
     ).model

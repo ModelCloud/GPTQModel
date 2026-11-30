@@ -2244,11 +2244,28 @@ def has_cpu_offload_hooks(model: nn.Module) -> bool:
 
 
 def placement_entries(model: nn.Module, placement: "Placement") -> Dict[str, "Target"]:
-    """Concrete ``path -> Target`` rules of a placement bound to ``model``."""
+    """Concrete ``path -> Target`` rules of a placement bound to ``model``.
+
+    A rule on a pure container (``nn.ModuleList`` / ``nn.ModuleDict``, whose
+    ``forward`` is never called) is expanded to one entry per child: an
+    execution hook on the container itself would never run.
+    """
 
     if not placement.is_bound:
         placement = placement.bind(model)
-    return dict(placement.concrete_rules(model))
+    entries = dict(placement.concrete_rules(model))
+    modules = dict(model.named_modules())
+    changed = True
+    while changed:
+        changed = False
+        for name, target in list(entries.items()):
+            module = modules.get(name)
+            if name and isinstance(module, (nn.ModuleList, nn.ModuleDict)):
+                del entries[name]
+                for child_name, _child in module.named_children():
+                    entries.setdefault(f"{name}.{child_name}", target)
+                changed = True
+    return entries
 
 
 def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None):

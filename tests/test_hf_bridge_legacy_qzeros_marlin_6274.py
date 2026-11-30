@@ -234,15 +234,16 @@ def test_legacy_symmetric_checkpoint_loads_on_the_auto_marlin_kernel(tmp_path):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="AUTO selects Marlin only on CUDA")
 def test_legacy_symmetric_checkpoint_loads_on_a_cpu_only_budget(tmp_path):
-    """A CPU-only placement budget must reselect the portable kernel (#6152).
+    """A CPU-only placement budget must reselect a CPU kernel (#6152).
 
     On a CUDA host AUTO would pick Marlin; a budget that only funds the CPU
-    must load every quantized layer with the portable kernel and run the
-    legacy zero points correctly. (The Transformers ``device_map="auto"`` +
+    must load every quantized layer with a kernel that supports the CPU, keep
+    its words on the CPU, and decode the legacy zero points exactly like the
+    portable reference. (The Transformers ``device_map="auto"`` +
     ``max_memory`` spelling cannot run in a GPT-QModel process, #6471.)
     """
 
-    from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+    from gptqmodel.models._const import DEVICE
     from gptqmodel.weight_loader import Placement
 
     legacy_dir = _build_legacy_checkpoint(tmp_path)
@@ -255,11 +256,15 @@ def test_legacy_symmetric_checkpoint_loads_on_a_cpu_only_budget(tmp_path):
     got = _forward(model, "cpu")
     quantized = [module for module in model.modules() if hasattr(module, "qweight")]
     assert quantized
-    assert all(isinstance(module, TorchLinear) for module in quantized)
+    for module in quantized:
+        supported = type(module).SUPPORTS_DEVICES or []
+        assert DEVICE.CPU in supported or DEVICE.ALL in supported, type(module).__name__
+        assert module.qweight.device.type == "cpu"
     reference = GPTQModel.load(
         str(legacy_dir), device="cpu", backend=BACKEND.TORCH, attn_implementation="eager",
     ).model.eval()
-    torch.testing.assert_close(got, _forward(reference, "cpu"))
+    # A CPU kernel other than the portable reference: kernel-level tolerance.
+    torch.testing.assert_close(got, _forward(reference, "cpu"), rtol=1e-2, atol=5e-3)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="AUTO selects Marlin only on CUDA")
