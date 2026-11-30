@@ -70,9 +70,8 @@ configuration. [ModelOpt exporter](https://github.com/NVIDIA/Model-Optimizer/blo
 
 ## End-to-end scores
 
-The tables and timings below are from the initial implementation, whose
-Schur Replay scores used diagonal curvature. The current solver uses the
-full conditional curvature. The corrected end-to-end measurements are pending.
+Every row below was produced by the current solver (full conditional
+curvature) with the scripts named in this section.
 
 Two scripts score saved checkpoints: `scripts/benchmark_nvfp4_ppl.py` for
 WikiText-2 perplexity and `scripts/benchmark_nvfp4_arc_easy.py` for ARC-Easy
@@ -87,14 +86,14 @@ better.
 
 | Model | dtype | FP16/BF16 | GPTQ g128 | NVFP4 max | NVFP4 Schur | Quant s (GPTQ / max / Schur) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| SmolLM2-135M | fp16 | 14.7108 | 18.8363 | 17.2553 | **16.4093** | 19.2 / 114.1 / 213.8 |
-| Qwen2.5-0.5B-Instruct | fp16 | 13.7697 | 14.9897 | 14.5192 | **14.1240** | 33.2 / 286.3 / 681.8 |
-| Llama-3.2-1B-Instruct | bf16 | 13.7819 | — | 14.9608 | **14.4576** | — / 277.4 / 375.2 |
+| SmolLM2-135M | fp16 | 14.7108 | 18.8363 | 17.2005 | **16.4614** | 42.8 / 85.2 / 147.1 |
+| Qwen2.5-0.5B-Instruct | fp16 | 13.7697 | 14.9897 | 14.5516 | **14.2146** | 23.0 / 168.3 / 234.6 |
+| Llama-3.2-1B-Instruct | bf16 | 13.7819 | — | 14.9419 | **14.4305** | — / 191.9 / 344.1 |
 
 The dense and GPTQ rows reproduce the values reported in #6063
 (14.711 / 18.836 and 13.770 / 14.990), so the harness is directly comparable.
-Schur Replay lowers perplexity by 4.9% / 2.7% / 3.4% versus max-scaled NVFP4
-and by 12.9% / 5.8% versus GPTQ on the first two models. The Llama-3.2-1B
+Schur Replay lowers perplexity by 4.3% / 2.3% / 3.4% versus max-scaled NVFP4
+and by 12.6% / 5.2% versus GPTQ on the first two models. The Llama-3.2-1B
 GPTQ row is omitted because the INT4 baseline for that checkpoint is
 pathological in this build (39.2 in fp16, 45.4 in bf16, against 13.78 dense);
 it does not involve the NVFP4 path.
@@ -105,16 +104,18 @@ ARC-Easy (Qwen2.5-0.5B-Instruct, 400 test questions, fixed prompt):
 | --- | ---: | ---: |
 | dense | 0.6275 | 0.5950 |
 | GPTQ g128 | 0.5775 | 0.5500 |
-| NVFP4 max | 0.6525 | 0.6225 |
-| NVFP4 Schur | 0.6300 | 0.6000 |
+| NVFP4 max | 0.6250 | 0.6150 |
+| NVFP4 Schur | 0.6175 | 0.5750 |
 
 At 400 samples the one-sigma binomial noise is about 2.4 points, so both
-NVFP4 rows are within noise of dense and Schur is not distinguishable from
-max on this sample size. The perplexity gap is the stronger signal.
+NVFP4 rows are within noise of dense, and the max-versus-Schur gaps
+(0.8 points on `acc`, 4 points on `acc_norm`) stay inside two sigma. The
+perplexity gap is the stronger signal.
 
-Schur Replay costs about 1.4-2.4x the max-scaled solve in these single-process
-runs. That is the portable Torch path, not a tuned kernel, and the absolute
-times include calibration, packing and saving.
+Schur Replay costs about 1.4-1.8x the max-scaled solve in these single-process
+runs. That is the portable Torch path, not a tuned kernel; the absolute times
+include calibration, packing and saving and vary with host load, so the ratio
+is the meaningful part.
 
 ## Failure contracts
 
