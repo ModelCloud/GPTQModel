@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextvars
 import copy
+import dataclasses
 import difflib
 import functools
 import inspect
@@ -1655,6 +1656,45 @@ def _global_state_reader(method):
     return wrapper
 
 
+
+def resolve_calibration_attention_sinks(
+    model_cls, quantize_config, calibration: CalibrationConfig, model_config=None,
+) -> CalibrationConfig:
+    """Resolve ``CalibrationConfig.exclude_attention_sinks=None`` to the model default.
+
+    Off unless the model definition itself (its own class body, not a base
+    class) lists the run's quantization method in
+    ``attention_sink_exclusion_methods`` and, if it also defines
+    ``attention_sink_exclusion_applies(model_config)``, that predicate accepts
+    the checkpoint. A definition opts in only for the checkpoints where the
+    exclusion was measured to help, so no other model's quantization changes
+    (issue #6498). An explicit ``True`` / ``False`` always wins. Weight-only
+    runs (no calibration rows) and staged GSQ (which does not support the
+    option) resolve to ``False``.
+    """
+
+    if calibration.exclude_attention_sinks is not None:
+        return calibration
+    methods = model_cls.__dict__.get("attention_sink_exclusion_methods", ())
+    staged_gsq = getattr(quantize_config, "gsq_training", None)
+    enabled = bool(
+        getattr(quantize_config, "method", None) in methods
+        and quantize_config.requires_calibration_dataset()
+        and not (staged_gsq is not None and getattr(staged_gsq, "enabled", False))
+    )
+    if enabled and "attention_sink_exclusion_applies" in model_cls.__dict__:
+        enabled = bool(getattr(model_cls, "attention_sink_exclusion_applies")(model_config))
+    if enabled:
+        log.info(
+            "Calibration: %s excludes BOS attention-sink tokens from calibration statistics by "
+            "default for %s (issue #6498); pass `CalibrationConfig(exclude_attention_sinks=False)` "
+            "to keep them.",
+            model_cls.__name__,
+            getattr(quantize_config.method, "value", quantize_config.method),
+        )
+    return dataclasses.replace(calibration, exclude_attention_sinks=enabled)
+
+
 class BaseQModel(nn.Module):
     # Class-method APIs remain available to model definitions.  Calls through
     # an instance are wrapped in ``__getattribute__`` below so they resolve
@@ -3151,6 +3191,9 @@ class BaseQModel(nn.Module):
             raise ValueError(
                 "quantize() binds the model's dataset preparer; pass an unbound CalibrationConfig."
             )
+        calibration = resolve_calibration_attention_sinks(
+            type(self), self.quantize_config, calibration, getattr(getattr(self, "model", None), "config", None)
+        )
         if self.quantize_config.is_load_only():
             raise ValueError(
                 "FP8 is load-only: GPT-QModel no longer quantizes or exports FP8 "

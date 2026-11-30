@@ -59,7 +59,7 @@ def test_defaults_match_the_previous_quantize_defaults():
     assert config.batch_size == 1
     assert config.min_length == 10
     assert config.concat_separator is None
-    assert config.exclude_attention_sinks is False
+    assert config.exclude_attention_sinks is None  # model default (#6498)
     assert config.adapter_dataset is None
     assert config.prepare_dataset is None
 
@@ -85,7 +85,6 @@ def test_valid_sort_orders(sort):
         ({"min_length": 1.5}, TypeError, "min_length"),
         ({"concat_separator": 1}, TypeError, "concat_separator"),
         ({"exclude_attention_sinks": 1}, TypeError, "exclude_attention_sinks"),
-        ({"exclude_attention_sinks": None}, TypeError, "exclude_attention_sinks"),
         ({"dataset": "one string"}, TypeError, "dataset"),
         ({"adapter_dataset": b"bytes"}, TypeError, "adapter_dataset"),
         ({"dataset": CalibrationConfig()}, TypeError, "dataset"),
@@ -266,6 +265,7 @@ def test_quantize_forwards_every_field_to_dataset_preparation(tiny_llama_dir, mo
             batch_size=2,
             min_length=3,
             concat_separator=" ",
+            exclude_attention_sinks=False,  # the Llama default would turn it on (#6498)
         )
     )
 
@@ -279,6 +279,15 @@ def test_quantize_forwards_every_field_to_dataset_preparation(tiny_llama_dir, mo
             "calibration_concat_separator": " ",
         }
     ]
+    assert META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS not in (model.quantize_config.meta or {})
+
+
+def test_default_run_on_a_non_llama3_checkpoint_writes_no_sink_provenance(tiny_llama_dir):
+    """``None`` resolves to off for a checkpoint whose definition does not opt in (#6498)."""
+
+    model = GPTQModel.load(tiny_llama_dir, QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model.quantize(CalibrationConfig(dataset=_texts(), batch_size=4))
+    assert model.quantized
     assert META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS not in (model.quantize_config.meta or {})
 
 

@@ -416,7 +416,11 @@ class CalibrationConfig:
     # only the per-token rows each processor accumulates (Hessians, AWQ
     # features, sample counts) skip them. Applied once, by
     # ``LoopProcessor.calibration_keep_mask``.
-    exclude_attention_sinks: bool = False
+    #
+    # ``None`` (default) defers to the model definition: off for every model
+    # unless its definition opts in for the quantization method (Llama + GPTQ,
+    # issue #6498). ``True`` / ``False`` always win over the model default.
+    exclude_attention_sinks: Optional[bool] = None
     # EoRA adapter samples, prepared with this same policy. ``None`` reuses
     # ``dataset``. Only valid with a ``Lora`` adapter.
     adapter_dataset: Any = None
@@ -459,9 +463,9 @@ class CalibrationConfig:
             )
         # Strict, like `QuantizeConfig._validate_bool_fields` (#4668):
         # `bool("False")` would silently turn the option on.
-        if not isinstance(self.exclude_attention_sinks, bool):
+        if self.exclude_attention_sinks is not None and not isinstance(self.exclude_attention_sinks, bool):
             raise TypeError(
-                "CalibrationConfig.exclude_attention_sinks must be a bool, "
+                "CalibrationConfig.exclude_attention_sinks must be a bool or None, "
                 f"got {type(self.exclude_attention_sinks).__name__} ({self.exclude_attention_sinks!r})."
             )
 

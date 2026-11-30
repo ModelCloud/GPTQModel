@@ -212,6 +212,11 @@ every calibration method's statistics (GPTQ, GPTAQ, FOEM, QQQ, MACaQ, EXL3, AWQ)
 model.quantize(CalibrationConfig(dataset=texts, exclude_attention_sinks=True))
 ```
 
+The default (`None`) is per model: Llama 3 checkpoints quantized with GPTQ
+exclude the sinks automatically (Llama-3.2-1B wikitext2 PPL 53.9 -> 15.0,
+issue #6498); every other model keeps them unless you pass `True`. See
+[attention-sink exclusion](calibration-attention-sinks.md#default-per-model-off-unless-measured-6498).
+
 The default is `False`, which keeps the historical statistics bit for bit. A
 tokenizer without a BOS token (Qwen2.5/Qwen3) has no sink to drop, so the option
 changes nothing for it (issue #4459). VPTQ, Paro and staged GSQ reject the

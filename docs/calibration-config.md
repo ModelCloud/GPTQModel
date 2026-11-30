@@ -17,7 +17,7 @@ model.quantize(
         batch_size=1,
         min_length=10,              # drop rows with <= 10 non-padding tokens
         concat_separator=None,
-        exclude_attention_sinks=False,
+        exclude_attention_sinks=None,  # model default; True / False override it
     ),
     backend=BACKEND.AUTO,
 )
@@ -31,7 +31,7 @@ model.quantize(
 | `batch_size` | `1` | positive `int` (not `bool`) |
 | `min_length` | `10` | non-negative `int` (not `bool`) |
 | `concat_separator` | `None` | `None` or `str` |
-| `exclude_attention_sinks` | `False` | `bool` ([attention-sink exclusion](calibration-attention-sinks.md)) |
+| `exclude_attention_sinks` | `None` (model default: on for Llama 3 GPTQ, off otherwise) | `None` or `bool` ([attention-sink exclusion](calibration-attention-sinks.md#default-per-model-off-unless-measured-6498)) |
 | `adapter_dataset` | `None` | as `dataset`; requires a `Lora` adapter |
 
 The defaults are the previous `quantize()` keyword defaults, so a default
