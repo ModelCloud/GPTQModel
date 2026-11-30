@@ -21,10 +21,10 @@ from transformers.models.gemma3.modeling_gemma3 import Gemma3RMSNorm
 from transformers.models.llama.modeling_llama import LlamaRMSNorm
 from transformers.models.qwen3_next.modeling_qwen3_next import Qwen3NextRMSNorm
 
-from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.models.definitions.gemma2 import Gemma2QModel
 from gptqmodel.models.definitions.lfm3 import LFM3QModel
 from gptqmodel.models.definitions.qwen3_moe import Qwen3MoeQModel
+from gptqmodel.quantization.awq.fold_rules import OK, check_replay
 from gptqmodel.quantization.awq.quantize.scale import (
     UnresolvableGainOffset,
     apply_scale,
@@ -592,7 +592,7 @@ def test_lfm3_attention_operator_norm_fold_is_suppressed():
         "feed_forward.w1",
         "feed_forward.w3",
     ]
-    AWQProcessor._validate_scale_group(
+    verdict, _ = check_replay(
         layer,
         ffn_node["prev_op"],
         ffn_node["layers"],
@@ -600,6 +600,7 @@ def test_lfm3_attention_operator_norm_fold_is_suppressed():
         ffn_node["module2inspect"],
         ffn_node.get("_scale_consumers", []),
     )
+    assert verdict.kind == OK, verdict
 
     qkv = ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]
     scales = torch.linspace(0.3, 2.0, 32)

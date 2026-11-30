@@ -68,10 +68,10 @@ or add increasingly broad global name/width guesses to admit a new model.
   filtering low-sample/missing-feature groups or choosing fallback. Filtering
   one side must not hide an unsafe surviving fold.
 
-Keep `BaseQModel.awq_get_modules_for_scaling`,
-`AWQProcessor._validate_scale_group_conflicts`, and
-`AWQProcessor._validate_scale_group` consistent. Passing these guards is not a
-substitute for the native execution evidence above.
+Fold legality lives in one place, `gptqmodel/quantization/awq/fold_rules.py`,
+shared by the planner filter, declared folds, and the processor's conflict
+and replay checks; extend it there, not at a call site. Passing these guards
+is not a substitute for the native execution evidence above.
 
 ## 3. Preserve candidate coordinates and native replay
 

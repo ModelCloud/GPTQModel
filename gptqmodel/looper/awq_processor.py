@@ -52,6 +52,7 @@ from ..nn_modules.qlinear.gemm_awq import AwqGEMMLinear
 from ..nn_modules.qlinear.gemv_awq import AwqGEMVLinear
 from ..nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear, LLMAwqLinear
 from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
+from ..quantization.awq.fold_rules import DROP, OK, RAISE, check_layer, check_replay
 from ..quantization.awq.quantize.scale import apply_clip, apply_scale
 from ..quantization.awq.utils.module import append_str_prefix, get_op_by_name, get_op_name
 from ..quantization.awq.utils.packing_utils import source_weight_out_in
@@ -4665,13 +4666,14 @@ class AWQProcessor(LoopProcessor):
             entry["kwargs"] = self._sanitize_kwargs(entry_kwargs, inspect_module)
             sanitized_module_config.append(entry)
 
-        self._validate_scale_group_conflicts(layer_module_ref, sanitized_module_config)
+        verdicts = check_layer(layer_module_ref, sanitized_module_config)
+        if verdicts[0].kind == RAISE:
+            raise _AWQScaleGroupError(verdicts[0].reason)
         filtered_module_config: List[Dict] = []
         skipped_groups: List[Tuple[List[str], List[str]]] = []
         fallback_names = set()
-        for cfg in sanitized_module_config:
+        for cfg, verdict in zip(sanitized_module_config, verdicts):
             layers_sample = cfg.get("layers") or []
-            prev_module = cfg.get("prev_op")
 
             layer_names = [
                 get_op_name(layer_module_ref, layer) if isinstance(layer, torch.nn.Module) else str(layer)
@@ -4726,31 +4728,8 @@ class AWQProcessor(LoopProcessor):
                     fallback_names.update(layer_names)
                     continue
 
-            first_layer_module = layers_sample[0] if layers_sample else None
-            # Some configs alias prev_op to the first layer (e.g. gate_proj); treat that as valid
-            same_module = prev_module is first_layer_module
-            if (
-                isinstance(prev_module, nn.Linear)
-                and isinstance(first_layer_module, nn.Linear)
-                and not same_module
-                and prev_module.weight.shape[0] != first_layer_module.weight.shape[1]
-            ):
-                try:
-                    prev_name = get_op_name(layer_module_ref, prev_module)
-                except Exception:
-                    prev_name = str(prev_module)
-                try:
-                    first_name = get_op_name(layer_module_ref, first_layer_module)
-                except Exception:
-                    first_name = str(first_layer_module)
-                log.debug(
-                    "AWQProcessor: layer %s skipping scaling group due to dimension mismatch prev_op=%s shape=%s first_layer=%s shape=%s",
-                    layer_index,
-                    prev_name,
-                    tuple(prev_module.weight.shape),
-                    first_name,
-                    tuple(first_layer_module.weight.shape),
-                )
+            if verdict.kind == DROP:
+                log.debug("AWQProcessor: layer %s skipping scaling group due to %s", layer_index, verdict.reason)
                 continue
 
             missing_layers = [name for name in search_layer_names if name not in input_feat]
@@ -4977,101 +4956,6 @@ class AWQProcessor(LoopProcessor):
             self.apply_quant(fallback_named_childs, scales_list=[])
 
         self._finalize_quantized_layer(state, fallback_task_names=set(named_childs))
-
-    @staticmethod
-    def _validate_scale_group_conflicts(module, groups):
-        """Reject overlapping folds before any group can modify the layer."""
-
-        sources = set()
-        targets = set()
-        for group in groups:
-            source = group.get("prev_op")
-            source_weight = getattr(source, "weight", None)
-            source_key = id(source_weight) if isinstance(source_weight, torch.Tensor) else id(source)
-            if source_key in sources:
-                source_name = get_op_name(module, source)
-                raise _AWQScaleGroupError(f"AWQ: source `{source_name}` has multiple scaling groups; merge them first.")
-            sources.add(source_key)
-            group_targets = list(group.get("layers") or [])
-            group_targets.extend(get_op_by_name(module, name) for name in group.get("_scale_consumers") or [])
-            for target in group_targets:
-                target_weight = getattr(target, "weight", None)
-                target_key = id(target_weight) if isinstance(target_weight, torch.Tensor) else id(target)
-                if target_key in targets:
-                    target_name = get_op_name(module, target)
-                    raise _AWQScaleGroupError(f"AWQ: target `{target_name}` has overlapping scaling groups or tied weights.")
-                targets.add(target_key)
-
-    @staticmethod
-    def _validate_scale_group(
-        module, prev_op, layers, inp, module2inspect, scale_consumers, extra_layers=None,
-        allow_outside_fold=False,
-    ):
-        """Check exact bindings, widths and the existing replay boundary.
-
-        ``extra_layers`` are fold-only members: they must still bind and match
-        the source width, but the search does not score them, so they are not
-        replayed targets. They normally also have to live inside the replay
-        boundary; ``allow_outside_fold`` lifts that for a group the tree
-        declares across sibling branches of one norm (Falcon-H1's attention and
-        Mamba mixer). Those members read the same tensor, so the same folded
-        scale is correct for them even though this replay cannot score them.
-
-        ``allow_outside_fold`` lifts the boundary for the group's scale
-        consumers too. A Cohere2-MoE group carries the MoE router as a consumer
-        of the shared `input_layernorm`; the router lives in the sibling MoE
-        branch, so it can never run inside the `self_attn` replay. The fold is
-        still exact for it - it reads the same normed tensor - and
-        ``apply_scale`` compensates every declared consumer through its
-        consumer map. Only members the search scores are replayed (#4898).
-        """
-
-        try:
-            source_name = get_op_name(module, prev_op)
-            inspect_name = get_op_name(module, module2inspect)
-            targets = [(get_op_name(module, layer), layer) for layer in layers]
-            consumers = [(name, get_op_by_name(module, name)) for name in scale_consumers or ()]
-        except ValueError as exc:
-            raise _AWQScaleGroupError(f"AWQ: scaling group does not resolve on the live layer: {exc}") from exc
-        if not targets or not isinstance(inp, torch.Tensor) or inp.ndim < 2 or inp.numel() == 0:
-            raise _AWQScaleGroupError(f"AWQ: source `{source_name}` requires targets and nonempty replay features.")
-        width = inp.shape[-1]
-        weights = set()
-        seen = {id(layer) for layer in layers}
-        extra = []
-        for layer in extra_layers or ():
-            if id(layer) in seen:
-                continue
-            seen.add(id(layer))
-            extra.append((get_op_name(module, layer), layer))
-        for name, target in targets + extra + consumers:
-            weight = getattr(target, "weight", None)
-            if not isinstance(weight, torch.Tensor) or weight.ndim != 2 or weight.shape[1] != width:
-                raise _AWQScaleGroupError(f"AWQ: target `{name}` does not accept the {width}-channel source input.")
-            if id(weight) in weights:
-                raise _AWQScaleGroupError(f"AWQ: duplicate or tied target `{name}` in one scaling group.")
-            weights.add(id(weight))
-        source_weight = getattr(prev_op, "weight", None)
-        if isinstance(source_weight, torch.Tensor) and prev_op is not layers[0]:
-            if source_weight.ndim in (1, 2) and source_weight.shape[0] != width:
-                raise _AWQScaleGroupError(f"AWQ: source `{source_name}` cannot produce {width} channels.")
-        inspection_modules = {id(child) for child in module2inspect.modules()}
-        checked = targets if allow_outside_fold else targets + extra + consumers
-        outside = [name for name, target in checked if id(target) not in inspection_modules]
-        if outside:
-            raise _AWQScaleGroupError(
-                f"AWQ: replay boundary `{inspect_name}` does not contain targets {outside} for source "
-                f"`{source_name}`; a matching replay input and boundary are required."
-            )
-        if allow_outside_fold:
-            # Consumers outside the boundary are folded, not replayed: they are
-            # compensated through ``apply_scale``'s consumer map.
-            consumers = [
-                (name, consumer)
-                for name, consumer in consumers
-                if id(consumer) in inspection_modules
-            ]
-        return targets + consumers
 
     def _replay_moe_routing_override(self) -> Optional[int]:
         """Resolve the MoE top-k override that produced the captured features.
@@ -5314,10 +5198,12 @@ class AWQProcessor(LoopProcessor):
         # Every member that must receive the folded scale, including members the
         # search drops below. Defaults to the searched members themselves.
         fold_layers = list(fold_layers) if fold_layers is not None else list(layers)
-        replay_targets = self._validate_scale_group(
+        verdict, replay_targets = check_replay(
             module, prev_op, layers, inp, module2inspect, scale_consumers,
-            extra_layers=fold_layers, allow_outside_fold=allow_outside_fold,
+            fold_layers=fold_layers, span_roots=allow_outside_fold,
         )
+        if verdict.kind != OK:
+            raise _AWQScaleGroupError(verdict.reason)
         kwargs = dict(kwargs)
         if "use_cache" in kwargs:
             kwargs.pop("use_cache")

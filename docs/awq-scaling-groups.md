@@ -82,6 +82,20 @@ pins every `MODEL_MAP` type's current effective plan in
 `python -P tests/module_tree/awq_fold_inventory.py --write`) and compares the
 derivation with it; `AWQ_FOLD_DIFFERENCES` lists every reviewed exception.
 
+## Fold legality rules
+
+`gptqmodel/quantization/awq/fold_rules.py` holds every structural rule for
+whether a group may fold. The pure functions return a `Verdict`. Each caller
+keeps its own outcome and its place in the pipeline:
+
+| Check | Caller | Outcome |
+| --- | --- | --- |
+| `planned_group`: `nosrc` or non-quantized 2-D source, gain-norm width | `_filter_awq_scaling_sources` (planner) | `DROP` |
+| `declared_fold`: paths, plan specs, foldability, widths, claims | `_resolve_awq_fold_declarations` | `RAISE` (`AWQFoldDeclarationError`) |
+| `check_layer`: shared source, overlapping or tied targets/consumers | `_quantize_layer`, before any data-dependent filtering | `RAISE` (`_AWQScaleGroupError`) |
+| `check_layer`: Linear -> Linear width mismatch | `_quantize_layer`, after the fallback policy | `DROP` |
+| `check_replay`: live bindings, widths, replay boundary | `_search_best_scale` | `FALLBACK` |
+
 ## Flow
 
 ```mermaid
@@ -203,11 +217,11 @@ change routing even with identity quantization.
 
 ```mermaid
 flowchart TD
-    A["AWQProcessor._quantize_layer"] --> B["_validate_scale_group_conflicts"]
+    A["AWQProcessor._quantize_layer"] --> B["fold_rules.check_layer"]
     B --> C{"source or target overlap?"}
     C -- "yes" --> X["raise _AWQScaleGroupError<br/>no folds applied"]
     C -- "no" --> P["filter low-sample / missing-feature groups"]
-    P --> D["_search_best_scale<br/>_validate_scale_group"]
+    P --> D["_search_best_scale<br/>fold_rules.check_replay"]
     D --> E{"exact live bindings, widths,<br/>and targets inside replay boundary?"}
     E -- "no" --> F{"configured fallback enabled?"}
     E -- "yes" --> G0["re-enter capture-time MoE<br/>routing override on replay"]
@@ -376,7 +390,7 @@ full-model fold invariant runs transformers' eager Torch Mamba-2 reference
 
 ## Issue #4175: gated, lerped and hyper-connection consumers
 
-These definitions emitted groups that passed `_validate_scale_group` but
+These definitions emitted groups that passed the replay check (`fold_rules.check_replay`) but
 changed the full-precision layer output when the fold was applied without
 quantization:
 
