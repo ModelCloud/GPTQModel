@@ -7,8 +7,8 @@
 each other's bundles (#4202). Nothing removed that directory afterwards, so an
 explicit ``offload_to_disk_path`` grew by one full model per run.
 
-The bundles are the live storage for the quantized modules: a forward after
-``save()`` still materializes weights from them. Cleanup therefore happens when
+The run files are the live storage for the quantized modules: file-backed
+modules map them, so a forward after ``save()`` still reads them. Cleanup therefore happens when
 the model is collected, when the run fails before any bundle is live, and before
 the same model starts another run -- never at the end of a successful ``save()``.
 A failed run whose finished layers still read their bundles keeps the directory
@@ -31,10 +31,12 @@ from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.utils.offload import (
+    FILE_BACKED_NAME,
     bind_private_offload_root,
     offload_to_disk,
     release_private_offload_root,
 )
+from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
 
 
 class _TinyModel(PreTrainedModel):
@@ -90,7 +92,9 @@ def _offload_proj(writer: LlamaQModel, run_root: str) -> torch.Tensor:
         disk_path=run_root,
         force=True,
     )
-    assert writer.model.proj.qweight.device.type == "meta"
+    backing = os.path.join(run_root, "proj", FILE_BACKED_NAME)
+    assert getattr(writer.model.proj, FILE_BACKED_ATTR, None) == backing
+    assert writer.model.proj.qweight.device.type == "cpu"
     return expected
 
 
@@ -105,11 +109,11 @@ def test_run_directory_survives_save_and_is_removed_at_teardown(tmp_path):
 
     writer.save(str(save_dir))
 
-    # The saved checkpoint resolved the bundle from the private run directory,
-    # and that directory still backs the in-session (meta) module afterwards.
+    # The saved checkpoint read the file-backed tensors, and the private run
+    # directory still backs the in-session module afterwards.
     torch.testing.assert_close(_saved_tensor(save_dir, "proj.qweight"), expected)
     assert os.path.isdir(run_root)
-    assert writer.model.proj.qweight.device.type == "meta"
+    assert os.path.isfile(getattr(writer.model.proj, FILE_BACKED_ATTR))
 
     # A second save must keep working: the bundles were not deleted.
     writer.save(str(tmp_path / "saved-again"))

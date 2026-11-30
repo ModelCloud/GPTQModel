@@ -94,18 +94,17 @@ def test_last_layer_replay_applies_final_norm_and_custom_query():
     assert returned["custom_query"].device == torch.device("cpu")
 
 
-def test_last_layer_replay_materializes_disk_offloaded_modules(tmp_path):
-    """The replay hook must restore ``ln_f``/``wqe`` from a disk-offloaded shell.
+def test_last_layer_replay_uses_disk_offloaded_modules(tmp_path):
+    """The replay hook must run ``ln_f``/``wqe`` after they were disk-offloaded.
 
     Regression for #5135: with the default ``offload_to_disk=True`` the looper
-    offloads the non-layer base modules after input capture, leaving ``ln_f``
-    and ``wqe`` as meta placeholders behind an Accelerate ``SequentialHook``.
-    ``move_to`` did not recognize that hook and raised
-    ``NotImplementedError: Cannot move a module that still contains meta
-    tensors without offload hooks`` at the last layer.
+    offloads the non-layer base modules after input capture. As meta
+    placeholders behind an offload hook they made ``move_to`` raise at the last
+    layer; as file-backed modules they must simply produce the reference values.
     """
 
     from gptqmodel.utils.offload import is_meta_module, offload_to_disk
+    from gptqmodel.weight_loader.filebacked import is_file_backed
 
     torch.manual_seed(0)
     model = _PanguModel(layers=2, dim=32, vocab=64)
@@ -131,8 +130,9 @@ def test_last_layer_replay_materializes_disk_offloaded_modules(tmp_path):
         disk_path=str(tmp_path / "offload"),
         force=True,
     )
-    assert is_meta_module(model.transformer.ln_f)
-    assert is_meta_module(model.transformer.wqe)
+    # Trigger: both really went through the offload.
+    assert is_file_backed(model.transformer.ln_f)
+    assert is_file_backed(model.transformer.wqe)
 
     layer_input = [hidden.clone()]
     additional_inputs = {"position_ids": position_ids}

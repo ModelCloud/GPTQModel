@@ -27,11 +27,12 @@ import gptqmodel.utils.structure as structure_module
 from gptqmodel.utils.logger import render_table
 from gptqmodel.utils.model import TensorSource, get_state_dict_for_save, move_to, streaming_state_dict_to_shards
 from gptqmodel.utils.offload import (
+    FILE_BACKED_NAME,
     offload_to_disk,
     offload_to_safetensors_reference,
-    undo_offload_to_disk,
 )
 from gptqmodel.weight_loader import disk_offload
+from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
 
 
 LazyTurtle = structure_module.LazyTurtle
@@ -421,17 +422,13 @@ def test_offload_to_disk_writes_single_dat_file(tmp_path):
     rows = [(path.name, path.stat().st_size) for path in files]
     print(render_table(rows, headers=["file", "bytes"], tablefmt="github"))
 
-    safetensor_files = [path for path in files if path.suffix == ".safetensors"]
-    assert len(safetensor_files) == 1, "offload_to_disk should produce exactly one safetensors file per module"
-    assert safetensor_files[0].name == "module.safetensors"
-
-    with open(module_dir / "index.json", encoding="utf-8") as fp:
-        index = json.load(fp)
-
-    expected_keys = set(model.linear.state_dict().keys())
-    assert set(index.keys()) == expected_keys
-    assert all(Path(entry.get("safetensors_file")).name == "module.safetensors" for entry in index.values())
-    assert all(entry.get("data_offsets") is not None for entry in index.values())
+    # Exactly one file: the module's file-backed tensors. No index.json, no .dat.
+    assert [path.name for path in files] == [FILE_BACKED_NAME]
+    assert getattr(model.linear, FILE_BACKED_ATTR, None) == str(module_dir / FILE_BACKED_NAME)
+    assert not any(t.is_meta for t in model.linear.state_dict().values())
+    with safe_open(str(module_dir / FILE_BACKED_NAME), framework="pt", device="cpu") as handler:
+        for name, tensor in original_state.items():
+            torch.testing.assert_close(handler.get_tensor(name), tensor)
 
     save_dir = tmp_path / "saved"
     save_dir.mkdir()
@@ -452,28 +449,31 @@ def test_offload_to_disk_writes_single_dat_file(tmp_path):
             saved = handler.get_tensor(f"linear.{name}")
             torch.testing.assert_close(saved, tensor)
 
-    # Materialize the module back and ensure values match the snapshot captured before offload.
-    undo_offload_to_disk(model.linear, delete_offload_folders=False)
+    # The file-backed module itself still holds the pre-offload values.
     for name, tensor in model.linear.state_dict().items():
         torch.testing.assert_close(tensor, original_state[name])
 
 
-def test_reoffload_skips_buffer_only_meta_nf12_module(tmp_path):
+def test_reoffload_of_buffer_only_nf12_module_is_stable(tmp_path):
     from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
-    from gptqmodel.utils.offload import is_meta_module
 
     model = nn.Module()
     model.block = NF12Linear(bits=12, in_features=64, out_features=16)
+    expected = _clone_state_dict(model.block)
     offload_root = tmp_path / "offload"
     offload_to_disk(model.block, model, disk_path=str(offload_root), force=True)
-    index_path = offload_root / "block" / "index.json"
-    original_index = index_path.read_bytes()
-    assert model.block.nf12_packed.is_meta
+    backing = offload_root / "block" / FILE_BACKED_NAME
+    assert getattr(model.block, FILE_BACKED_ATTR, None) == str(backing)
+    assert not model.block.nf12_packed.is_meta
 
+    # Offloading the (now file-backed) module again keeps its values and
+    # leaves exactly one backing file and no temporary files behind.
     offload_to_disk(model.block, model, disk_path=str(offload_root), force=True)
-    assert is_meta_module(model.block)
-    assert index_path.read_bytes() == original_index
+    assert getattr(model.block, FILE_BACKED_ATTR, None) == str(backing)
+    assert sorted(path.name for path in (offload_root / "block").iterdir()) == [FILE_BACKED_NAME]
     assert not (offload_root / "block.tmp").exists()
+    for name, tensor in model.block.state_dict().items():
+        assert torch.equal(tensor, expected[name]), name
 
 
 def _offloaded_save_model(
@@ -488,7 +488,12 @@ def _offloaded_save_model(
     offload_root = tmp_path / "offload_root"
 
     if offload_format == "safetensors":
-        offload_to_disk(module=model.block, model=model, disk_path=str(offload_root), force=True)
+        # A safetensors-referencing offload index (the writer still resolves
+        # these); built with the reference API since offload_to_disk no longer
+        # leaves meta placeholders behind.
+        source = tmp_path / "block-source.safetensors"
+        save_file({name: value.clone() for name, value in model.block.state_dict().items()}, str(source))
+        offload_to_safetensors_reference(model.block, model, source, disk_path=str(offload_root))
     else:
         module_dir = offload_root / "block"
         disk_offload(
@@ -2226,7 +2231,14 @@ def test_streaming_state_dict_to_shards_rewrites_when_source_changes(tmp_path):
 def test_streaming_state_dict_to_shards_reuses_legacy_unhashed_offload(tmp_path, monkeypatch):
     model = _LinearWithBuffers(in_features=128, out_features=96)
     offload_root = tmp_path / "offload_root"
-    offload_to_disk(module=model.linear, model=model, disk_path=str(offload_root))
+    # An unhashed offload-store index (written by the store, not by a source
+    # reference): the writer must compare its content instead of rewriting.
+    disk_offload(
+        model.linear,
+        offload_dir=str(offload_root / "linear"),
+        offload_buffers=True,
+        execution_device=torch.device("cpu"),
+    )
     state_dict = get_state_dict_for_save(model, offload_root=str(offload_root))
     offload_refs = [
         entry.source
@@ -2323,7 +2335,7 @@ def test_safetensors_reference_offload_avoids_a_second_payload(tmp_path):
         )
 
 
-@pytest.mark.parametrize("offload_kind", ["reference", "bundle"])
+@pytest.mark.parametrize("offload_kind", ["reference", "file_backed"])
 def test_nested_offload_index_keeps_distinct_same_named_weights(tmp_path, offload_kind):
     class Block(nn.Module):
         def __init__(self):
@@ -2349,7 +2361,11 @@ def test_nested_offload_index_keeps_distinct_same_named_weights(tmp_path, offloa
 
     state_dict = get_state_dict_for_save(model, offload_root=str(offload_root))
     assert set(state_dict) == {"block.weight", "block.child.weight"}
-    assert state_dict["block.child.weight"].source.weight_name == "child.weight"
+    if offload_kind == "reference":
+        assert state_dict["block.child.weight"].source.weight_name == "child.weight"
+    else:
+        assert getattr(model.block, FILE_BACKED_ATTR, None) is not None
+        assert torch.equal(state_dict["block.child.weight"].source, expected["child.weight"])
 
     saved = tmp_path / "saved"
     saved.mkdir()

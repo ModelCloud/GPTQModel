@@ -4,10 +4,9 @@
 """A cancelled/failed ``quantize()`` must keep finished disk-offloaded layers (#4807).
 
 With the default ``offload_to_disk=True`` every completed layer is packed,
-written to the run's private offload directory, and replaced by a meta shell
-behind an accelerate disk-offload hook. #4580 restored the in-flight layer and
-the base modules, but the failure branch then deleted the run directory while
-those shells still pointed into it. The next forward failed with
+written to the run's private offload directory and file-backed by it (its
+tensors are views of that file). The failure branch used to delete the run
+directory while modules still pointed into it, so the next forward failed with
 ``FileNotFoundError`` and the completed layers were unrecoverable.
 
 The failure branch must not delete a directory that a live module still reads
@@ -28,7 +27,8 @@ from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.config import AutoDtypeCast
-from gptqmodel.utils.offload import is_meta_module
+from gptqmodel.utils.offload import FILE_BACKED_NAME
+from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
 
 
 DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -80,12 +80,12 @@ def _build_qmodel(tmp_path: Path) -> LlamaQModel:
 
 
 def _disk_offloaded_modules(model) -> list[str]:
-    """Names of modules that still read their weights from a disk bundle."""
+    """Names of modules whose tensors are views of a file in the run directory."""
 
     return [
         name
         for name, module in model.named_modules()
-        if is_meta_module(module) and getattr(module, "_hf_hook", None) is not None
+        if getattr(module, FILE_BACKED_ATTR, None) not in (None, "source")
     ]
 
 
@@ -142,10 +142,10 @@ def test_cancelled_or_failed_quantize_keeps_completed_disk_offloaded_layers(tmp_
         )
     else:
         for name in offloaded:
-            assert (Path(run_root) / name / "module.safetensors").is_file(), (
+            assert (Path(run_root) / name / FILE_BACKED_NAME).is_file(), (
                 f"offload bundle for completed layer `{name}` is missing"
             )
 
-    # The finished layers must still be reconstructible: a plain forward reads
-    # them back through their hooks instead of raising FileNotFoundError.
+    # The finished layers must still be usable: a plain forward reads their
+    # file-backed tensors instead of raising FileNotFoundError.
     _assert_plain_forward_still_works(model)

@@ -3,14 +3,15 @@
 """Regression tests for #4450.
 
 With the default ``offload_to_disk=True`` every finalized quantized module is
-written to the run's offload directory and replaced by meta tensors behind an
-accelerate hook. The loop restored only the base modules, so after
-``quantize()`` the in-session model re-read its packed weights from disk on
-every forward, could not be moved with ``.to()``, and broke with
-``FileNotFoundError`` once the run directory finalizer ran at teardown.
+written to the run's offload directory. It used to be replaced by meta tensors
+behind an offload hook, so after ``quantize()`` the in-session model re-read its
+packed weights on every forward, could not be moved with ``.to()``, and broke
+with ``FileNotFoundError`` once the run directory finalizer ran at teardown.
 
-The loop must leave the same model ``offload_to_disk=False`` produces: packed
-modules in memory on CPU, no offload hooks and no meta tensors.
+Finalized modules are now file-backed: ordinary CPU tensors that are views of
+the offload file. The loop must leave the same model ``offload_to_disk=False``
+produces: packed modules on CPU, no offload hooks and no meta tensors, still
+usable after the run directory is gone.
 """
 
 import gc
@@ -37,6 +38,7 @@ from gptqmodel.utils.offload import (
     offload_to_disk,
     restore_disk_offloaded_modules,
 )
+from gptqmodel.weight_loader.filebacked import is_file_backed
 
 
 GROUP = 32
@@ -96,8 +98,10 @@ def _offload_like_the_looper(model, names, disk_path):
 
     for name in names:
         offload_to_disk(model=model, module=model.get_submodule(name), disk_path=disk_path, force=True)
-    assert all(is_meta_module(model.get_submodule(name)) for name in names)
-    assert all(hasattr(model.get_submodule(name), "_hf_hook") for name in names)
+    # Trigger check: every packed module really went through the offload.
+    assert all(is_file_backed(model.get_submodule(name)) for name in names)
+    assert not any(is_meta_module(model.get_submodule(name)) for name in names)
+    assert not any(hasattr(model.get_submodule(name), "_hf_hook") for name in names)
 
 
 def _logits(model, device="cpu"):
@@ -132,10 +136,11 @@ def test_loop_exit_materializes_disk_offloaded_quantized_modules(tmp_path, loope
     _assert_plain_cpu_model(model)
     for name in names:
         module = model.get_submodule(name)
-        # The bundle stores checkpoint (v1) words; the live kernel reads v2.
+        # state_dict() emits checkpoint (v1) words; the live kernel reads v2.
         assert module.qzero_format() == 2
         assert int(module._buffers["qzeros_format"].item()) == 2
-    # The in-session model no longer depends on the bundles at all.
+    # The in-session model survives removal of the run files (a mapping keeps
+    # its pages; this is what the teardown finalizer does).
     shutil.rmtree(tmp_path / "offload")
     assert torch.equal(_logits(model), reference)
 
@@ -152,14 +157,12 @@ def test_post_quantize_move_keeps_shift_tables_off_meta(tmp_path, prebuild_table
     """#5788: the post-quantization move must not rebuild shift tables on meta.
 
     ``post_quantize`` moves the finished layer to CPU *after* its packed
-    modules were disk-offloaded, so ``PackableQuantLinear._apply`` runs while
-    ``qweight``/``g_idx`` are meta offload placeholders. Rebuilding the derived
-    ``wf_unsqueeze_*`` tables from that placeholder device leaves them on meta;
-    accelerate's detach hook then has no value for them and the strict loop-exit
-    restore aborts with "quantized modules remain disk-offloaded after
-    quantization". The tables are runtime metadata, so the move must keep the
+    modules were disk-offloaded, so ``PackableQuantLinear._apply`` runs on the
+    offloaded tensors. With meta offload placeholders the derived
+    ``wf_unsqueeze_*`` tables were rebuilt on meta and the strict loop-exit
+    restore aborted. The tables are runtime metadata, so the move must keep the
     live ones (or leave them absent for the lazy decode path to build) and the
-    restored module must forward exactly like its pre-offload twin.
+    module must forward exactly like its pre-offload twin.
     """
 
     torch.manual_seed(1234)
@@ -186,7 +189,7 @@ def test_post_quantize_move_keeps_shift_tables_off_meta(tmp_path, prebuild_table
         disk_path=str(tmp_path / "offload"),
         force=True,
     )
-    assert is_meta_module(packed)
+    assert is_file_backed(packed) and not is_meta_module(packed)
 
     # WeightOnlyLooper -> BaseQModel.post_quantize after the offload write.
     move_module_to_cpu_pinned(model)
@@ -194,8 +197,12 @@ def test_post_quantize_move_keeps_shift_tables_off_meta(tmp_path, prebuild_table
     shift_tables = {
         name: buffer.device.type for name, buffer in packed.named_buffers() if name.startswith("wf_")
     }
-    expected_devices = {"wf_unsqueeze_zero": "cpu", "wf_unsqueeze_neg_one": "cpu"} if prebuild_tables else {}
-    assert shift_tables == expected_devices
+    if prebuild_tables:
+        assert shift_tables == {"wf_unsqueeze_zero": "cpu", "wf_unsqueeze_neg_one": "cpu"}
+    else:
+        # Built lazily from the (real, file-backed) payload or still absent;
+        # never on meta.
+        assert set(shift_tables.values()) <= {"cpu"}
 
     assert restore_disk_offloaded_modules(model, strict=True) == []
     assert all(buffer.device.type == "cpu" for buffer in packed.buffers())
@@ -307,17 +314,6 @@ def test_model_survives_wrapper_teardown_after_loop(tmp_path):
     assert os.listdir(tmp_path / "root") == []
     # ... and the surviving model reads nothing from it (#4450).
     assert torch.equal(_logits(hf), reference)
-
-
-def test_restore_reports_modules_it_cannot_materialize(tmp_path, monkeypatch):
-    model, names = _quantized_llama()
-    _offload_like_the_looper(model, names, str(tmp_path / "offload"))
-    # A restore that leaves the hook and meta tensors in place must not return
-    # a model that silently depends on the run directory.
-    monkeypatch.setattr("gptqmodel.utils.offload.undo_offload_to_disk", lambda module, **_kwargs: module)
-
-    with pytest.raises(RuntimeError, match="reload the saved checkpoint"):
-        restore_disk_offloaded_modules(model, strict=True)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="moving the in-session model needs an accelerator")
@@ -467,43 +463,6 @@ def test_unquantized_layers_keep_a_version_counter_after_the_cpu_move():
     replace_inference_parameters(other)
     assert other.weight._version == 0
     other(torch.ones(2, 4))
-
-
-def test_resumed_packed_module_hook_is_materialized_at_loop_exit(tmp_path):
-    """#4562: a resumed meta module needs the offload hook the loop restores.
-
-    The resume path rebuilds packed modules on ``meta`` and writes an
-    Accelerate-format index for them. Without a hook the loop-exit restore
-    never sees them, so they stay meta and the in-session forward fails
-    silently. Attaching the hook makes the #4498 restore materialize them.
-    """
-
-    from gptqmodel.utils.offload import attach_disk_offload_hook
-
-    model, names = _quantized_llama()
-    name = names[0]
-    module = model.get_submodule(name)
-    probe = torch.randn(2, module.in_features, dtype=torch.float16)
-    with torch.inference_mode():
-        expected = module(probe)
-
-    offload_root = tmp_path / "run"
-    offload_to_disk(model=model, module=module, disk_path=str(offload_root), force=True)
-    assert is_meta_module(module)
-
-    # A fresh model stands in for the resumed process: the packed module is
-    # rebuilt on meta with no hook, exactly like `restore_packed_module`.
-    resumed, _ = _quantized_llama()
-    resumed_module = resumed.get_submodule(name).to("meta")
-    resumed.set_submodule(name, resumed_module)
-    assert is_meta_module(resumed_module) and not hasattr(resumed_module, "_hf_hook")
-
-    attach_disk_offload_hook(resumed_module, str(offload_root / name))
-    assert hasattr(resumed_module, "_hf_hook")
-    assert restore_disk_offloaded_modules(resumed, device=torch.device("cpu"), strict=True) == []
-    assert not is_meta_module(resumed_module)
-    with torch.inference_mode():
-        assert torch.equal(resumed_module(probe), expected)
 
 
 def _tiny_tied_vl():
