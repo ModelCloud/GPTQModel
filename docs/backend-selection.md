@@ -224,6 +224,13 @@ flowchart LR
 
 ## AUTO pack backend in `quantize()`
 
+`resolve_pack_backend` checks a backend inherited from a dense load with
+`select_quant_linear(..., pack=True)`. A compatible inherited backend is
+kept. RTN with GEMM export also requires the retained packer to support every
+module width. A failed compatibility check sends the inherited choice through
+AUTO.
+An explicit `quantize(backend=...)` request goes directly to pack validation.
+
 When `quantize()` resolves to `BACKEND.AUTO` (or `None`), it packs with
 `default_pack_backend(qcfg, format_code, export_quant_method)` in
 `gptqmodel/models/base.py`. The result is recorded as `model.quantize_backend`.
@@ -232,7 +239,12 @@ For every method except EXL3, it is then checked by
 
 ```mermaid
 flowchart TD
-    A["quantize(backend=AUTO)"] --> D["device_type = _quant_device_type(qcfg.device)"]
+    A["quantize()"] --> R["resolve_pack_backend"]
+    R -- "Inherited backend" --> V["_backend_can_pack<br/>select_quant_linear(pack=True)"]
+    V -- "Accepted" --> P["Use inherited pack backend"]
+    V -- "Rejected" --> D
+    R -- "Explicit backend" --> X["Use requested pack backend"]
+    R -- "AUTO without a retained backend" --> D["device_type = _quant_device_type(qcfg.device)"]
     D --> W{"export_quant_method == AWQ?"}
     W -- yes --> N{"npu and format != GEMM?"}
     N -- yes --> E1["ValueError: NPU AWQ requires FORMAT.GEMM"]
@@ -255,6 +267,12 @@ NF12, CPTC, PARO, EXL3, GGUF (`AUTO`) and BitsAndBytes. This replaced an
 11-arm `if/elif` that was written inline in `quantize()` and chose the same
 backends. That chain also parsed the device type twice; both places now call
 `_quant_device_type`.
+
+| Retained load choice | Previous probe in `_backend_can_pack` | Packing probe |
+| --- | --- | --- |
+| AWQ GEMM with mixed module widths | Inference selection could reject the model-wide backend | Packing selection keeps the backend for the global width and leaves per-module selection to `AWQProcessor` |
+| RTN GEMM with mixed module widths | The inherited packer had to support every width | The inherited packer still has to support every width |
+| `AUTO_TRAINABLE` with no compatible packer | A candidate's validation error could abort quantization | AUTO uses the method default |
 
 ## Kernel membership and registration
 
