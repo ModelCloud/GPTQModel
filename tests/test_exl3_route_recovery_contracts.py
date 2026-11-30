@@ -515,3 +515,21 @@ def test_evidence_validators_reject_non_mapping_input():
         )
     with pytest.raises(ValueError, match="must be a mapping"):
         validate_zero_route_recovery_authorization([], family_join={})
+
+
+def test_zero_route_recovery_opt_in_is_a_definition_flag():
+    """Exactly the learned-router definitions that used to delegate opt in."""
+
+    from gptqmodel.models.auto import MODEL_MAP
+    from gptqmodel.models.base import BaseQModel
+
+    definitions = set(MODEL_MAP.values())
+    assert BaseQModel.zero_route_recovery is False
+    assert {cls.__name__ for cls in definitions if cls.zero_route_recovery} == {
+        "DeepSeekV4QModel",
+        "Dots3NoteQModel",
+        "Glm5NextQModel",
+        "GlmMoeDsaQModel",
+    }
+    # The recovery is one shared function, not a per-definition method.
+    assert not [cls for cls in definitions if hasattr(cls, "zero_route_recovery_context")]

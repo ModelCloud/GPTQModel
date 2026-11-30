@@ -44,6 +44,7 @@ from ..quantization.config import (
 )
 from ..utils.device import get_device
 from ..utils.device_telemetry import emit_device_telemetry
+from ..utils.exl3_router_candidates import zero_route_recovery_context
 from ..utils.logger import setup_logger
 from ..utils.looper_helpers import normalize_device_like, select_forward_devices
 from ..utils.python import has_gil_control, has_gil_disabled
@@ -1311,10 +1312,7 @@ def _run_single_subset_pass(
 
         zero_recovery_tasks = processor.plan_subset_zero_route_recovery(subset=subset, layer_module=module)
         if zero_recovery_tasks:
-            recovery_context_factory = getattr(
-                looper.gptq_model, "zero_route_recovery_context", None
-            )
-            if not callable(recovery_context_factory):
+            if not getattr(looper.gptq_model, "zero_route_recovery", False):
                 raise RuntimeError(
                     "EXL3 route-coverage top-up is enabled but the model has no "
                     "direct-expert recovery implementation"
@@ -1344,7 +1342,8 @@ def _run_single_subset_pass(
                     ),
                 )
             try:
-                with recovery_context_factory(
+                with zero_route_recovery_context(
+                    looper.gptq_model,
                     looper=looper,
                     processor=processor,
                     layer_module=module,

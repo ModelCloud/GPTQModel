@@ -11,7 +11,6 @@ from gptqmodel.models.definitions.deepseek_v4 import (
     MTP_CAPTURE_ATTENTION_MASK,
     MTP_CAPTURE_DECODE_MASK,
     MTP_CAPTURE_INPUT_IDS,
-    DeepSeekV4MTPQuantizationModel,
     DeepSeekV4QModel,
     patch_deepseek_v4_router_precision,
 )
@@ -21,6 +20,7 @@ from gptqmodel.models.ports.native.deepseek_v4.modeling_deepseek_v4 import (
 )
 from gptqmodel.nn_modules.hooked_linear import HookedLinear
 from gptqmodel.quantization.config import AutoModuleDecoderConfig
+from gptqmodel.utils.exl3_router_candidates import zero_route_recovery_context
 
 
 def _tiny_v4_config() -> DeepseekV4Config:
@@ -370,7 +370,7 @@ def test_deepseek_v4_recovery_uses_rank_seven_for_declared_expert_only() -> None
     block._gptqmodel_mtp_block_index = 0
     shell = nn.Module()
     shell.mtp = nn.ModuleList([block])
-    adapter = object.__new__(DeepSeekV4MTPQuantizationModel)
+    adapter = object.__new__(DeepSeekV4QModel)
     nn.Module.__init__(adapter)
     adapter.model = shell
     subset = {
@@ -400,7 +400,8 @@ def test_deepseek_v4_recovery_uses_rank_seven_for_declared_expert_only() -> None
         _set_processor_hooks_paused=lambda _processor, value: pause_events.append(value)
     )
     try:
-        with adapter.zero_route_recovery_context(
+        with zero_route_recovery_context(
+            adapter,
             looper=looper,
             processor=processor,
             layer_module=block,
@@ -470,7 +471,8 @@ def test_deepseek_v4_target_learned_router_uses_same_recovery_policy() -> None:
         _set_processor_hooks_paused=lambda _processor, value: pause_events.append(value)
     )
     try:
-        with adapter.zero_route_recovery_context(
+        with zero_route_recovery_context(
+            adapter,
             looper=looper,
             processor=processor,
             layer_module=block,
@@ -546,7 +548,8 @@ def test_deepseek_v4_recovery_replays_rank_rows_from_capture_spool() -> None:
     )
     expert.up_proj.forward_hook_last = True
     try:
-        with adapter.zero_route_recovery_context(
+        with zero_route_recovery_context(
+            adapter,
             looper=SimpleNamespace(_set_processor_hooks_paused=lambda *_args: None),
             processor=processor,
             layer_module=block,
@@ -577,7 +580,7 @@ def test_deepseek_v4_recovery_uses_identity_only_for_rank_shortfall() -> None:
     block._gptqmodel_mtp_block_index = 0
     shell = nn.Module()
     shell.mtp = nn.ModuleList([block])
-    adapter = object.__new__(DeepSeekV4MTPQuantizationModel)
+    adapter = object.__new__(DeepSeekV4QModel)
     nn.Module.__init__(adapter)
     adapter.model = shell
     subset = {
@@ -608,7 +611,8 @@ def test_deepseek_v4_recovery_uses_identity_only_for_rank_shortfall() -> None:
     )
     candidates = torch.randn(1, 381, 4)
     try:
-        with adapter.zero_route_recovery_context(
+        with zero_route_recovery_context(
+            adapter,
             looper=looper,
             processor=processor,
             layer_module=block,
@@ -659,7 +663,7 @@ def test_deepseek_v4_positive_route_without_near_rows_uses_identity_residual() -
     block._gptqmodel_mtp_block_index = 0
     shell = nn.Module()
     shell.mtp = nn.ModuleList([block])
-    adapter = object.__new__(DeepSeekV4MTPQuantizationModel)
+    adapter = object.__new__(DeepSeekV4QModel)
     nn.Module.__init__(adapter)
     adapter.model = shell
     task_name = "mlp.experts.12.gate_proj"
@@ -672,7 +676,8 @@ def test_deepseek_v4_positive_route_without_near_rows_uses_identity_residual() -
         _set_processor_hooks_paused=lambda _processor, _value: None
     )
     ffn_input = torch.randn(1, 32, 4)
-    with adapter.zero_route_recovery_context(
+    with zero_route_recovery_context(
+        adapter,
         looper=looper,
         processor=processor,
         layer_module=block,
@@ -708,7 +713,7 @@ def test_deepseek_v4_zero_route_down_recovery_uses_native_swiglu_input() -> None
     block._gptqmodel_mtp_block_index = 0
     shell = nn.Module()
     shell.mtp = nn.ModuleList([block])
-    adapter = object.__new__(DeepSeekV4MTPQuantizationModel)
+    adapter = object.__new__(DeepSeekV4QModel)
     nn.Module.__init__(adapter)
     adapter.model = shell
     subset = {
@@ -731,7 +736,8 @@ def test_deepseek_v4_zero_route_down_recovery_uses_native_swiglu_input() -> None
     task_names = ("mlp.experts.6.down_proj",)
     processor = _recovery_processor(task_names, natural_count=1014)
     try:
-        with adapter.zero_route_recovery_context(
+        with zero_route_recovery_context(
+            adapter,
             looper=looper,
             processor=processor,
             layer_module=block,
@@ -758,7 +764,7 @@ def test_deepseek_v4_true_zero_without_near_rows_uses_identity_hessian() -> None
     block._gptqmodel_mtp_block_index = 0
     shell = nn.Module()
     shell.mtp = nn.ModuleList([block])
-    adapter = object.__new__(DeepSeekV4MTPQuantizationModel)
+    adapter = object.__new__(DeepSeekV4QModel)
     nn.Module.__init__(adapter)
     adapter.model = shell
     subset = {
@@ -788,7 +794,8 @@ def test_deepseek_v4_true_zero_without_near_rows_uses_identity_hessian() -> None
         _set_processor_hooks_paused=lambda _processor, _value: None
     )
     ffn_input = torch.randn(1, 1024, 4)
-    with adapter.zero_route_recovery_context(
+    with zero_route_recovery_context(
+        adapter,
         looper=looper,
         processor=processor,
         layer_module=block,

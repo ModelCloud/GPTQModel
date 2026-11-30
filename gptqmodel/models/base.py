@@ -1773,6 +1773,10 @@ class BaseQModel(nn.Module):
     # Entries not matching a key continue to use ``dynamic_expert_index``.
     dynamic_expert_indices: Optional[Dict[str, str]] = None
 
+    # Learned-router MoE: EXL3 route-coverage top-up runs
+    # `utils.exl3_router_candidates.zero_route_recovery_context` on this model.
+    zero_route_recovery = False
+
     # Policy exception: only a model with no MODEL_MAP definition reaches this
     # default; it runs Transformers' own (or checkpoint) code, never a port.
     loader = AutoModelForCausalLM

@@ -28,6 +28,27 @@ recovery recipe and validators. They moved here when the EXL3 error ledger,
 their former home, was removed; route capture, recovery, projection
 checkpoints and capture frontiers still use them.
 
+## Zero-route recovery context
+
+`zero_route_recovery_context(gptq_model, *, looper, processor, layer_module,
+subset, task_names)` in the same module is the one learned-router top-up
+implementation. A definition opts in with `zero_route_recovery = True`
+(`BaseQModel` default `False`); today DeepSeek-V4, Dots3 Note, GLM-MoE-DSA and
+GLM-5 Next do. A definition whose decoder blocks are not `model.layers`/`mtp`
+also provides `zero_route_recovery_block_identity(layer_module)`.
+
+```mermaid
+flowchart TD
+    A["stage_subset._run_single_subset_pass"] --> B["processor.plan_subset_zero_route_recovery"]
+    B -->|"no tasks"| Z["skip"]
+    B -->|"tasks"| C{"gptq_model.zero_route_recovery"}
+    C -->|"False"| E["RuntimeError: no direct-expert recovery"]
+    C -->|"True"| D["zero_route_recovery_context(gptq_model, ...)"]
+    D --> F["run_forward_batches unless the context yields False"]
+    F --> G["processor.finish_subset_zero_route_recovery"]
+    style E fill:#fee,stroke:#b22
+```
+
 The previous stack layer supplies dependencies. Standalone store/policy APIs are connected by the later processor, looper and model layers rather than being enabled implicitly here.
 
 Validation for this extraction is limited to Python parsing, dependency inspection and whitespace checks. Existing regression/oracle tests are carried with the feature; no new model quantization, accelerator work, hardware benchmark or broad runtime revalidation was performed. The author reports successful prior use in the fork. This draft seeks initial feedback on value and scope before further refactoring or validation.
