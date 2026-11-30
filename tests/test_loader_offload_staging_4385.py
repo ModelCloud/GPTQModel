@@ -97,7 +97,11 @@ def test_loader_does_not_pass_offload_state_dict_by_default(tmp_path, monkeypatc
 
 
 def test_loader_forwards_explicit_offload_kwargs(tmp_path, monkeypatch):
-    """Issue #4385: verify explicit offload_state_dict and offload_folder kwargs are forwarded."""
+    """Issue #4385: an explicit offload directory reaches the checkpoint load.
+
+    GPT-QModel's spelling is ``offload_dir=``; Accelerate's ``offload_folder`` /
+    ``offload_state_dict`` / ``offload_buffers`` are refused (see below).
+    """
     ckpt_dir = _setup_mock_checkpoint(tmp_path, FORMAT.GPTQ)
     captured_kwargs = {}
 
@@ -133,12 +137,12 @@ def test_loader_forwards_explicit_offload_kwargs(tmp_path, monkeypatch):
     with pytest.raises(_StopLoad):
         loader_cls.from_quantized(
             str(ckpt_dir),
-            device="cpu",
-            offload_state_dict=True,
-            offload_buffers=True,
-            offload_folder=custom_offload_dir,
+            placement={"": "cpu", "model.layers": "disk>cpu"},
+            offload_dir=custom_offload_dir,
         )
 
-    assert captured_kwargs.get("offload_state_dict") is True
-    assert captured_kwargs.get("offload_buffers") is True
-    assert captured_kwargs.get("offload_folder") == custom_offload_dir
+    assert captured_kwargs.get("offload_dir") == custom_offload_dir
+
+    for removed in ("offload_folder", "offload_state_dict", "offload_buffers"):
+        with pytest.raises(TypeError, match=removed):
+            loader_cls.from_quantized(str(ckpt_dir), device="cpu", **{removed: custom_offload_dir})
