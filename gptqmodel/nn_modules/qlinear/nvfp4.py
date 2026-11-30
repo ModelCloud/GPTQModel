@@ -108,7 +108,7 @@ class NVFP4Linear(WeightOnlyQuantLinear):
         # packed layout owns its bias, so register the placeholder here and
         # keep the attribute defined for the bias-free forward.
         if bias:
-            if "bias" not in self._buffers:
+            with torch.inference_mode(False):
                 self.register_buffer(
                     "bias", torch.zeros(self.out_features, dtype=self.bias_dtype)
                 )
@@ -126,7 +126,7 @@ class NVFP4Linear(WeightOnlyQuantLinear):
         if device is None:
             device = next(
                 (tensor.device for tensor in self._buffers.values() if tensor is not None),
-                torch.device("cpu"),
+                None,
             )
         with torch.inference_mode(False):
             if "weight" not in self._buffers:
@@ -159,6 +159,35 @@ class NVFP4Linear(WeightOnlyQuantLinear):
                     "bias",
                     torch.zeros(self.out_features, dtype=self.bias_dtype, device=device),
                 )
+
+    def _apply(self, fn, recurse=True):
+        # Activation casts may move the checkpoint scale and bias, but their
+        # stored precision determines both the projection and the next save.
+        def preserve_storage(tensor):
+            if tensor is self._buffers.get("weight_scale_2") or tensor is self.bias:
+                raw = tensor.contiguous().reshape(-1).view(torch.uint8)
+                return fn(raw).view(tensor.dtype).reshape(tensor.shape)
+            return fn(tensor)
+
+        return super()._apply(preserve_storage, recurse=recurse)
+
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, *args):
+        bias = state_dict.get(prefix + "bias")
+        if (
+            self.bias is not None
+            and isinstance(bias, torch.Tensor)
+            and bias.shape == self.bias.shape
+            and bias.dtype != self.bias.dtype
+        ):
+            require_no_forward(self, "change checkpoint bias dtype")
+            if not local_metadata.get("assign_to_params_buffers", False):
+                # Copy loading uses the destination dtype. Allocate the correct
+                # width on the destination device before PyTorch copies values.
+                with torch.inference_mode(False):
+                    self.bias = torch.empty_like(self.bias, dtype=bias.dtype)
+        super()._load_from_state_dict(state_dict, prefix, local_metadata, *args)
+        if self.bias is not None:
+            self.bias_dtype = self.bias.dtype
 
     def _validate_loaded_state(self) -> None:
         expected_weight = (self.out_features, self.in_features // 2)
@@ -216,6 +245,7 @@ class NVFP4Linear(WeightOnlyQuantLinear):
             else:
                 with torch.inference_mode(False):
                     self.bias = stored.clone()
+                self.bias_dtype = self.bias.dtype
 
     # ------------------------------------------------------------------
     # decode / forward

@@ -271,3 +271,42 @@ def test_checkpoint_tensor_rules_match_the_packed_layout():
         nvfp4_tensor_rules(
             {"in_features": 64, "out_features": 32, "options": {"block_size": 32}}
         )
+
+
+@pytest.mark.parametrize("transition", ["half", "copy", "copy-inference", "assign"])
+def test_checkpoint_precision_before_first_forward(transition):
+    source = NVFP4Linear(bits=4, in_features=16, out_features=1, bias=True, bias_dtype=torch.float32)
+    source.weight[0, 0] = 0x04  # First E2M1 weight is 2.
+    source.weight_scale.fill_(0x38)  # E4M3 scale of 1.
+    source.weight_scale_2.fill_(1 + 2**-12)
+    source.bias.fill_(-65553)
+    if transition == "half":
+        target = torch.nn.Sequential(source).half()[0]
+    else:
+        with torch.inference_mode(transition == "copy-inference"):
+            target = NVFP4Linear(
+                bits=4, in_features=16, out_features=1, bias=True,
+                bias_dtype=torch.float32 if transition == "copy-inference" else torch.float16,
+            )
+        target.load_state_dict(source.state_dict(), assign=transition == "assign")
+
+    x = torch.zeros(1, 16, dtype=torch.float16)
+    x[0, 0] = 32768
+    # Exact product is 65552. Both the scale and bias matter for cancellation.
+    torch.testing.assert_close(target(x), torch.tensor([[-1.0]], dtype=x.dtype), atol=0, rtol=0)
+    assert target.bias_dtype == torch.float32
+    saved = target.state_dict()
+    torch.testing.assert_close(saved["weight_scale_2"], torch.tensor(1 + 2**-12), atol=0, rtol=0)
+    torch.testing.assert_close(saved["bias"], torch.tensor([-65553.0]), atol=0, rtol=0)
+
+
+def test_bias_free_meta_construction_and_materialization():
+    with torch.device("meta"):
+        module = NVFP4Linear(bits=4, in_features=16, out_features=1)
+    assert all(t.is_meta for t in module.buffers())
+
+    module.to_empty(device="cpu")
+    _, result = _quantized(rows=1, columns=16, selector="max")
+    module.pack(nvfp4_result=result)
+    x = torch.eye(16)
+    torch.testing.assert_close(module(x), _oracle(result, x), rtol=0, atol=0)
