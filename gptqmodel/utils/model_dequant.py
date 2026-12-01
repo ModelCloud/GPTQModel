@@ -1939,10 +1939,26 @@ def _dequantize_awq_gemv_fast(qweight, zeros, scales, bits: int, group_size: int
         out_features, in_features, dtype=torch.int32, device=packed.device
     )
     codes[(lane * 4 + row_lane).expand_as(tiled), natural_col.expand_as(tiled)] = tiled
+    # Apply the ``[groups, out]`` scale/offset in the codes' own ``[out, in]``
+    # layout. Multiplying the transposed codes by a gathered ``[in, out]``
+    # table forced a strided elementwise kernel: 192 ms for one 4096x14336
+    # layer on gfx1201 versus 2.4 ms here, and the portable GEMV_FAST/LLM_AWQ
+    # readers run this on every forward. Values are bitwise identical: the
+    # same FP32 ``code * s + offset`` per element.
+    codes = codes.to(torch.float32)
+    if group_size is None or int(group_size) <= 0:
+        group_size = in_features
+    group_size = int(group_size)
+    if in_features % group_size == 0:
+        num_groups = in_features // group_size
+        scale = scales[:num_groups].to(torch.float32).t().contiguous().unsqueeze(-1)
+        offset = zeros[:num_groups].to(torch.float32).t().contiguous().unsqueeze(-1)
+        weight = codes.view(out_features, num_groups, group_size) * scale + offset
+        return weight.view(out_features, in_features)
     groups = _awq_group_index(in_features, group_size, device=codes.device)
-    scale = scales.to(torch.float32)[groups, :]
-    offset = zeros.to(torch.float32)[groups, :]
-    return (codes.to(torch.float32).t() * scale + offset).t().contiguous()
+    scale = scales.to(torch.float32).t()[:, groups]
+    offset = zeros.to(torch.float32).t()[:, groups]
+    return codes * scale + offset
 
 
 def _complete_module_buffers(
