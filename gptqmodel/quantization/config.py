@@ -11282,6 +11282,9 @@ class SINQConfig(RTNConfig):
         self.smoother = None
         self.sym = False
         self.desc_act = False
+        # Dropping the caller's ``mse`` must not drop its validation (#6362):
+        # NaN/inf is a caller error even for an option SINQ does not apply.
+        _normalize_mse(self.mse)
         self.mse = MSEConfig(norm=0.0)
         super().__post_init__()
 

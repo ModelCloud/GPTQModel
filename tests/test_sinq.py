@@ -749,6 +749,21 @@ def test_sinq_config_rejects_unsupported_options():
         SINQConfig(kurtosis_threshold="high")
 
 
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), {"norm": float("-inf")}])
+def test_sinq_config_rejects_non_finite_mse_before_forcing_it_off(bad):
+    """SINQ forces ``mse`` off, but must still reject a non-finite value (#6362)."""
+
+    with pytest.raises(ValueError, match="norm"):
+        SINQConfig(offload_to_disk=False, mse=bad)
+
+
+def test_sinq_config_still_forces_a_finite_mse_off():
+    config = SINQConfig(offload_to_disk=False, mse=2.0)
+
+    assert config.mse.norm == 0.0
+    assert not config.mse
+
+
 def test_sinq_config_group_sizes_match_kernel_declaration():
     assert tuple(SinqLinear.SUPPORTS_GROUP_SIZE) == SINQ_SUPPORTED_GROUP_SIZES
     for group_size in SINQ_SUPPORTED_GROUP_SIZES:
