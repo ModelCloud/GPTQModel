@@ -211,9 +211,10 @@ def _convert_checkpoint_state_dict_keys(state_dict: Dict[str, Any], key_converte
         converted_state_dict[converted_name] = tensor
     return converted_state_dict
 
-# disable gptqmodel split_by layer feature (until sglang pr is merged since our dir struct is not compatible)
-# SUPPORTED_SPLIT_BY = {None, "layer"}
-SUPPORTED_SPLIT_BY = {None}
+# split_by="layer" is supported, but SGLang currently cannot load the layout
+# (one sub-directory per decoder layer). GPT-QModel loads it; re-save with
+# split_by=None for SGLang deployments.
+SUPPORTED_SPLIT_BY = {None, "layer"}
 _MAX_SHARD_SIZE_RE = pcre.compile(
     r"\s*(\d+)\s*([KMGTP]?i?B?)\s*",
     flags=pcre.Flag.CASELESS,
@@ -2780,6 +2781,13 @@ def ModelWriter(cls):
             if quantize_config.yaqa:
                 metadata_dict["cptc_layout"] = "yaqa"
         split_by_mode = _parse_split_by(split_by)
+        if split_by_mode == "layer":
+            log.warn(
+                "Model: split_by='layer' writes one sub-directory per decoder layer. "
+                "SGLang currently has a loading bug with this layout and cannot load it "
+                "directly; bypass it by loading with GPT-QModel, or re-save with "
+                "split_by=None for SGLang deployments."
+            )
 
         if split_by_mode == "layer":
             expected_files, tensor_to_filename, total_size_bytes = _stream_state_dict_to_layer_dirs(

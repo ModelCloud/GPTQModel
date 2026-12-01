@@ -98,6 +98,32 @@ print(loaded.tokenizer.decode(tokens, skip_special_tokens=True))
 
 Give each recipe a different `quant_path`. After validating the saved model,
 try `backend=BACKEND.AUTO` when reloading to select a faster installed kernel.
+
+`model.save(..., split_by="layer")` writes one sub-directory per decoder layer
+(`model.layers.0/layer.safetensors`, ...) plus `model.safetensors.index.json`
+and root files for non-layer leaf modules such as the embedding, final norm
+and `lm_head`, with `max_shard_size` applied inside each layer directory.
+GPT-QModel loads this layout. SGLang currently has a loading bug with it, so
+load such a checkpoint with GPT-QModel or re-save it with `split_by=None` for
+SGLang deployments. The same directory layout is produced by `reshard()` with
+a per-layer `ShardLayout`.
+
+```mermaid
+flowchart TD
+    A["model.save(split_by=...)"] --> B["_parse_split_by"]
+    B -- "None" --> C["streaming_state_dict_to_shards"]
+    B -- "layer" --> W["log.warning: SGLang cannot load this layout"]
+    B -- "other" --> X["ValueError: unsupported split_by"]
+    W --> D["_stream_state_dict_to_layer_dirs"]
+    D --> E["model.layers.N/layer.safetensors"]
+    D --> F["model.safetensors.index.json"]
+    C --> G["model.safetensors"]
+    F --> H["GPTQModel.load: nested shard index"]
+    H --> I["log.info: per-layer layout, SGLang bypass"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class X failure;
+```
+
 The explicit Torch backend above favors portability over throughput.
 
 The 256 samples are a starting point, not a quality guarantee. Replace C4 with
