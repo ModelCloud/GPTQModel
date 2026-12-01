@@ -813,7 +813,7 @@ def _awq_symmetric_decode_dtype(
 
 
 @functools.lru_cache(maxsize=None)
-def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> float:
+def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> torch.Tensor:
     """Largest ``decode_dtype`` scale whose top code decodes finitely.
 
     A symmetric group decodes code ``c`` as ``c * scale``, so its checkpoint is
@@ -834,19 +834,25 @@ def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> float:
     non-finite one in ``scaled_zero_offset``; that check is strictly stronger
     than this bound, so it stays their fail-closed guard and no scale is
     lowered here on its behalf.
+
+    The limit is a 0-d CPU tensor computed without a host read, so the
+    pseudo-quantize exit guard stays the only scalar read whether or not this
+    cache is already warm. It is built outside inference mode so the cached
+    tensor stays usable by later autograd-enabled callers.
     """
 
-    zero = torch.zeros((), dtype=decode_dtype)
-    limit = torch.tensor(
-        float(torch.finfo(decode_dtype).max) / factor, dtype=torch.float64
-    ).to(decode_dtype)
-    # The float64 division can land one step above the bound and the narrow
-    # cast can round up to it, so step down until the top product is finite.
-    for _ in range(2):
-        if bool(torch.isfinite(limit * factor)):
-            break
-        limit = torch.nextafter(limit, zero)
-    return float(limit)
+    with torch.inference_mode(False):
+        zero = torch.zeros((), dtype=decode_dtype)
+        limit = torch.tensor(
+            float(torch.finfo(decode_dtype).max) / factor, dtype=torch.float64
+        ).to(decode_dtype)
+        # The float64 division can land one step above the bound and the narrow
+        # cast can round up to it, so step down until the top product is finite.
+        for _ in range(2):
+            limit = torch.where(
+                torch.isfinite(limit * factor), limit, torch.nextafter(limit, zero)
+            )
+    return limit
 
 
 def _awq_symmetric_code_bound(
