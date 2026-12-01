@@ -4,8 +4,10 @@
 
 The checkpoint stores ordinary GPTQ-shaped ``qweight`` / ``qzeros`` /
 ``scales`` / ``g_idx`` tensors plus one input-column ``sinq_scale``.  The
-stored affine scale already includes SINQ's output-row scale. The forward
-folds the input-column scale into the Torch decode for the wide reduction.
+stored affine scale already includes SINQ's output-row scale. The 1D affine
+forward passes the column scale into the shared GPTQ Torch fast paths (fused
+GEMV, small-M GEMM and streaming decoder); 2D tiling and the codebook paths
+fold it into the dense wide reduction.
 
 With one-dimensional tiling ``sinq_scale`` is ``[in_features]``. With
 two-dimensional tiling it is ``[ceil(out_features / group_size),
@@ -464,6 +466,134 @@ class SinqLinear(TorchLinear):
                 f"{self.name}.sinq_zero",
             )
         super().post_init()
+        # SINQ is inference-only; the Triton/fused gates and the streaming
+        # decoder are eval-mode paths. A freshly packed module otherwise stays
+        # in the constructor's training mode until the loader calls eval().
+        self.eval()
+
+    def clear_weight_cache(self):
+        # The scaled-range answer depends on both the stored affine scales and
+        # the input-column scale, so refresh it with the other decode caches.
+        self._sinq_scaled_fit_cache = {}
+        self._sinq_dispatch_cache = None
+        super().clear_weight_cache()
+
+    def _input_channel_scale(self):
+        """Return the Sinkhorn input-column scale for the 1D affine path."""
+
+        if self.codebook != "uniform" or self.sinq_scale.ndim != 1:
+            # The fused/streaming scale argument is one value per input
+            # channel; 2D tiling varies it per output-row block.
+            return None
+        return self.sinq_scale
+
+    def _decoded_weight_fits(self, activation_dtype: torch.dtype) -> bool:
+        """Whether the *scaled* weight fits the activation dtype.
+
+        The fused GEMV/GEMM kernels and the streaming decoder round the
+        decoded weight once to the activation dtype. SINQ's column multiplier
+        is not part of the stored affine scale, so the base range answer alone
+        would admit a scaled weight that overflows that dtype.
+        """
+
+        if not super()._decoded_weight_fits(activation_dtype):
+            return False
+        if self.codebook != "uniform":
+            # The codebook decoder reconstructs wide and never stages a tile
+            # in the activation dtype.
+            return True
+        return self._scaled_decode_fits(activation_dtype)
+
+    def _scaled_decode_fits(self, activation_dtype: torch.dtype) -> bool:
+        if activation_dtype not in (torch.float16, torch.bfloat16):
+            return True
+        cache = getattr(self, "_sinq_scaled_fit_cache", None)
+        if cache is None:
+            cache = self._sinq_scaled_fit_cache = {}
+        if activation_dtype in cache:
+            return cache[activation_dtype]
+
+        scale = getattr(self, "sinq_scale", None)
+        scales = getattr(self, "scales", None)
+        if (
+            scale is None
+            or scales is None
+            or scale.ndim not in (1, 2)
+            or scale.shape[-1] != self.in_features
+            or scale.device.type == "meta"
+            or scales.device.type == "meta"
+        ):
+            fits = False
+        else:
+            limit = torch.finfo(activation_dtype).max
+            scale_max = float(scale.detach().to(torch.float32).abs().amax())
+            weight_max = float(scales.detach().to(torch.float32).abs().amax())
+            # Uniform SINQ stores unsigned GPTQ codes, so |code - zero| is at
+            # most maxq. This bounds every weight the fused/streaming paths
+            # would round into the activation dtype. A 2D scale's maximum is a
+            # conservative bound over all output-row blocks.
+            bound = scale_max * weight_max * float(self.maxq)
+            fits = math.isfinite(bound) and bound <= limit
+        cache[activation_dtype] = fits
+        return fits
+
+    def _fused_dispatch(self, x: torch.Tensor) -> tuple[bool, bool]:
+        """Return the fused GEMV/GEMM decisions for this activation signature.
+
+        A decode loop calls the same layer with the same shape and dtype on
+        every token, so re-running the full gate list per token is pure
+        dispatch overhead. The module state that feeds the gates is frozen
+        after ``post_init``; ``clear_weight_cache`` invalidates the entry on a
+        load, move or training transition.
+        """
+
+        if self.codebook != "uniform" or self.sinq_scale.ndim != 1:
+            # The codebook decoder is a Torch gather; no affine fused kernel
+            # understands its index layout. A 2D column scale varies per
+            # output-row block, which the 1D fused scale argument cannot
+            # represent.
+            return False, False
+        key = (
+            x.shape,
+            x.dtype,
+            x.device,
+            x.is_contiguous(),
+            x.requires_grad,
+            torch.is_grad_enabled(),
+        )
+        cached = getattr(self, "_sinq_dispatch_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        gemv = TorchLinear._can_use_rocm_gemv(self, x)
+        gemm = False if gemv else TorchLinear._can_use_rocm_gemm(self, x)
+        self._sinq_dispatch_cache = (key, (gemv, gemm))
+        return gemv, gemm
+
+    def _can_use_rocm_gemv(self, x: torch.Tensor) -> bool:
+        return self._fused_dispatch(x)[0]
+
+    def _can_use_rocm_gemm(self, x: torch.Tensor) -> bool:
+        return self._fused_dispatch(x)[1]
+
+    def _forward(self, x, out_shape):
+        if self.codebook != "uniform" or self.sinq_scale.ndim != 1:
+            # The affine fused/streaming decoders do not understand codebook
+            # indices, and their input-column scale is one value per input
+            # channel. Keep the portable gather and the wide reduction, which
+            # applies a 2D scale per output-row block.
+            return linear_wide_bias(
+                x, self.effective_weight().T.to(device=x.device), self.bias
+            ).reshape(out_shape)
+        # SINQ checkpoints carry no online rotation; skip the identity
+        # Hadamard transform and the eager-path indirection.
+        if self._streaming_enabled and self._should_use_streaming(x):
+            return self._forward_streaming(x, out_shape)
+        return self._forward_eager(x, out_shape)
+
+    def _should_use_streaming(self, x: torch.Tensor) -> bool:
+        if self.codebook != "uniform" or self.sinq_scale.ndim != 1:
+            return False
+        return super()._should_use_streaming(x)
 
     def dequantize_weight(self, num_itr: int = 1, dtype: torch.dtype | None = None):
         if self.codebook == "uniform":
@@ -504,7 +634,7 @@ class SinqLinear(TorchLinear):
         return (levels[indices] - zero[g_idx]) * scales[g_idx]
 
     def forward(self, x: torch.Tensor):
-        """Reduce with the fully reconstructed weight and round once."""
+        """Reduce through the shared Torch fast paths."""
 
         if x.ndim == 0 or x.shape[-1] != self.in_features:
             raise ValueError(
@@ -516,10 +646,8 @@ class SinqLinear(TorchLinear):
                 f"{type(self).__name__}: `sinq_scale` is missing or has the wrong "
                 "length; reload the checkpoint or repack the layer."
             )
-        # A scaled activation can overflow even when the final dot product
-        # fits. Fold the column scale into the temporary decoded weight and
-        # add bias in the wide reduction.
-        return linear_wide_bias(x, self.effective_weight().T.to(device=x.device), self.bias)
+        out_shape = x.shape[:-1] + (self.out_features,)
+        return self._forward(x.reshape(-1, x.shape[-1]), out_shape)
 
     def effective_weight(self, num_itr: int = 1, dtype: torch.dtype | None = None):
         """Reconstruct the weight and fold the column scale before any cast."""

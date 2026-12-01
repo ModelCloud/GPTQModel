@@ -218,6 +218,34 @@ def _assert_gemv_case(dtype, shape, group_size, desc_act, bias, bits):
         )
 
 
+@pytest.mark.cuda
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_gptq_gemv_applies_input_channel_scale(dtype):
+    arch_name = _device_arch()
+    if arch_name not in ("gfx950", "gfx1201"):
+        pytest.skip(f"registered fused ROCm GPU required (found {arch_name or 'none'})")
+    torch.manual_seed(812)
+    module = _make_module(2048, 1024, dtype, 128, False, False)
+    x = torch.randn(1, 2048, device="cuda", dtype=dtype)
+    scale = torch.rand(2048, device="cuda", dtype=torch.float32) + 0.5
+
+    with torch.inference_mode():
+        # The kernel scales the FP32 activation, so the oracle applies the
+        # multiplier before the FP64 reduction.
+        expected = _oracle_fp64(x.float() * scale, module)
+        raw = gptq_gemv(
+            x, module.qweight, module.scales, module.qzeros, module.g_idx,
+            out_dtype=torch.float32, bits=module.bits, input_scale=scale,
+        )
+    torch.cuda.synchronize()
+    drift = (raw.double() - expected).abs().max().item()
+    reference = max(expected.abs().max().item(), 1.0)
+    assert drift <= 2e-3 * reference, (
+        f"FP32 accumulation drift {drift:.3e} exceeds {2e-3 * reference:.3e} "
+        f"(reference max |out|={reference:.3e})"
+    )
+
+
 _SHAPES = [
     ((896, 128), 128, False, False, 4),
     ((896, 1280), 128, False, False, 4),

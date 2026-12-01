@@ -1248,6 +1248,19 @@ def test_sinq_forward_widens_column_scaling_and_bias(dtype, value, raw_weight, b
     assert not any(tensor.shape == weight.T.shape for tensor in module.list_buffers())
 
 
+def test_sinq_scaled_decode_range_gate_rejects_activation_overflow():
+    weight = torch.full((3, 8), 0.5, dtype=torch.float16)
+    column_scale = torch.ones(8)
+    column_scale[0] = 200_000.0
+    module = _pack_known_sinq_weight(weight, None, column_scale, dtype=torch.float16)
+
+    # The unscaled decode fits FP16, but the Sinkhorn column multiplier pushes
+    # the effective weight past the dtype's finite range. The fused/streaming
+    # gates must reject that tile and keep the wide dense reduction.
+    assert module._decoded_weight_fits(torch.float32)
+    assert not module._decoded_weight_fits(torch.float16)
+
+
 def test_sinq_markerless_load_then_state_dict_copy_preserves_logical_zeros():
     weight = torch.tensor([[0.5, -0.25] * 4], dtype=torch.float16)
     column_scale = torch.tensor([1.0, 2.0] * 4)

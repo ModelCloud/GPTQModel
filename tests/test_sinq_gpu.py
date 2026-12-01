@@ -11,8 +11,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from gptqmodel.nn_modules.qlinear.sinq import SinqLinear
+from gptqmodel.nn_modules.qlinear.torch import _rocm_arch_name
 from gptqmodel.quantization import FORMAT, METHOD, SINQConfig
 from gptqmodel.quantization.sinq import SINQ
+from gptqmodel.utils.arch import is_rocm_fused_arch
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import select_quant_linear
 from gptqmodel.utils.packing import hf_pack_layer
@@ -28,12 +30,20 @@ def _device() -> torch.device:
     return torch.device("cuda")
 
 
-def _make_linear(dtype: torch.dtype) -> nn.Linear:
+def _make_linear(
+    dtype: torch.dtype,
+    in_features: int = 64,
+    out_features: int = 32,
+) -> nn.Linear:
     torch.manual_seed(1234)
-    linear = nn.Linear(64, 32, bias=False, dtype=dtype, device=_device())
+    linear = nn.Linear(
+        in_features, out_features, bias=False, dtype=dtype, device=_device()
+    )
     with torch.no_grad():
         linear.weight.copy_(
-            torch.randn(32, 64, dtype=dtype, device=_device()) * 0.02
+            torch.randn(
+                out_features, in_features, dtype=dtype, device=_device()
+            ) * 0.02
         )
     return linear
 
@@ -44,13 +54,16 @@ def _quantize_and_pack(
     *,
     bits: int = 4,
     codebook: str = "uniform",
+    in_features: int = 64,
+    out_features: int = 32,
+    group_size: int = 32,
 ):
-    source = _make_linear(dtype)
+    source = _make_linear(dtype, in_features, out_features)
     task = SINQ(
         source,
         SINQConfig(
             bits=bits,
-            group_size=32,
+            group_size=group_size,
             codebook=codebook,
             tiling_mode=tiling_mode,
             offload_to_disk=False,
@@ -59,8 +72,8 @@ def _quantize_and_pack(
     replay, scales, zeros, g_idx, *_ = task.quantize()
 
     pack_source = nn.Linear(
-        64,
-        32,
+        in_features,
+        out_features,
         bias=False,
         dtype=torch.float32 if codebook != "uniform" else dtype,
         device=_device(),
@@ -70,11 +83,11 @@ def _quantize_and_pack(
 
     module = SinqLinear(
         bits=bits,
-        group_size=32,
+        group_size=group_size,
         desc_act=False,
         sym=False,
-        in_features=64,
-        out_features=32,
+        in_features=in_features,
+        out_features=out_features,
         bias=False,
         register_buffers=False,
         dtype=dtype,
@@ -384,3 +397,176 @@ def test_sinq_device_kernel_selection():
     )
 
     assert kernel is SinqLinear
+
+
+def _require_rocm_fused() -> None:
+    if not torch.cuda.is_available() or torch.version.hip is None:
+        pytest.skip("ROCm fused SINQ kernel required")
+    arch = _rocm_arch_name(_device())
+    if not is_rocm_fused_arch(arch):
+        pytest.skip(
+            f"registered ROCm fused architecture required (found {arch or 'none'})"
+        )
+
+
+def _dense_weight_candidates(module: SinqLinear) -> list[str]:
+    """Names of floating tensors large enough to be a full dense weight."""
+
+    shape = (module.in_features, module.out_features)
+    found = []
+    for name, value in vars(module).items():
+        if not torch.is_tensor(value) or not value.is_floating_point():
+            continue
+        if value.dim() == 2 and tuple(value.shape) in (shape, (shape[1], shape[0])):
+            found.append(f"{name}{tuple(value.shape)}")
+    for name, value in module.named_buffers():
+        if (
+            value.is_floating_point()
+            and value.dim() == 2
+            and tuple(value.shape) in (shape, (shape[1], shape[0]))
+        ):
+            found.append(f"buffer:{name}{tuple(value.shape)}")
+    return found
+
+
+def _visible_atol(dtype: torch.dtype, expected: torch.Tensor) -> float:
+    """Allow the one mandatory output rounding plus reduction-order noise."""
+
+    ulp = 2 * torch.finfo(dtype).eps * max(1.0, expected.abs().max().item())
+    return max(2e-3, ulp)
+
+
+def _assert_wide_close(actual: torch.Tensor, expected: torch.Tensor) -> None:
+    drift = (actual.double() - expected).abs().max().item()
+    reference = max(expected.abs().max().item(), 1.0)
+    assert drift <= 2e-3 * reference, (
+        f"FP32 accumulation drift {drift:.3e} exceeds {2e-3 * reference:.3e} "
+        f"(reference max |out|={reference:.3e})"
+    )
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_sinq_device_rocm_decode_uses_fused_gemv(dtype):
+    from gptqmodel.nn_modules.triton_utils.gptq_gemv import gptq_gemv
+
+    _require_rocm_fused()
+    _, _, module = _quantize_and_pack(
+        dtype, in_features=512, out_features=256, group_size=128
+    )
+    x = torch.randn(1, 512, dtype=dtype, device=_device())
+    assert module._can_use_rocm_gemv(x), "SINQ decode did not select the fused GEMV"
+
+    raw_weight = module.dequantize_weight(dtype=torch.float32)
+    expected = F.linear(
+        x.double() * module.sinq_scale.double(), raw_weight.T.double()
+    )
+    with torch.inference_mode():
+        wide = gptq_gemv(
+            x,
+            module.qweight,
+            module.scales,
+            module.qzeros,
+            module.g_idx,
+            out_dtype=torch.float32,
+            bits=module.bits,
+            input_scale=module.sinq_scale,
+        )
+        actual = module(x)
+    torch.cuda.synchronize()
+
+    _assert_wide_close(wide, expected)
+    # The visible output is one rounding of the fused FP32 epilogue.
+    torch.testing.assert_close(actual, wide.to(dtype), rtol=0, atol=0)
+    assert _dense_weight_candidates(module) == [], "forward retained a dense weight"
+
+    with torch.inference_mode():
+        again = module(x)
+    torch.testing.assert_close(again, actual, rtol=0, atol=0)
+    assert _dense_weight_candidates(module) == [], "repeated forward retained a dense weight"
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_sinq_device_rocm_small_m_gemm_and_streaming(dtype):
+    from gptqmodel.nn_modules.triton_utils.gptq_gemm import gptq_gemm
+
+    _require_rocm_fused()
+    _, _, module = _quantize_and_pack(
+        dtype, in_features=512, out_features=256, group_size=128
+    )
+    raw_weight = module.dequantize_weight(dtype=torch.float32)
+
+    x = torch.randn(4, 512, dtype=dtype, device=_device())
+    expected = F.linear(
+        x.double() * module.sinq_scale.double(), raw_weight.T.double()
+    )
+    with torch.inference_mode():
+        actual = module(x)
+    torch.cuda.synchronize()
+    # The existing dtype gate keeps some BF16 configurations on the split
+    # path; every combination the gate admits must select the fused GEMM.
+    if module._rocm_gemm_dtype_supported(x):
+        assert module._can_use_rocm_gemm(x), "small-M forward did not select the fused GEMM"
+    if module._can_use_rocm_gemm(x):
+        with torch.inference_mode():
+            wide = gptq_gemm(
+                x,
+                module.qweight,
+                module.scales,
+                module.qzeros,
+                module.g_idx,
+                out_dtype=torch.float32,
+                bits=module.bits,
+                uniform_group=module._gptq_gemm_uniform_group,
+                input_scale=module.sinq_scale,
+            )
+        _assert_wide_close(wide, expected)
+        torch.testing.assert_close(actual, wide.to(dtype), rtol=0, atol=0)
+    else:
+        torch.testing.assert_close(
+            actual,
+            expected.to(dtype),
+            rtol=2e-3,
+            atol=_visible_atol(dtype, expected),
+        )
+
+    module.enable_streaming(True, tile_cols=128)
+    x1 = torch.randn(1, 512, dtype=dtype, device=_device())
+    assert module._should_use_streaming(x1), "streaming decoder was not selected"
+    expected1 = F.linear(
+        x1.double() * module.sinq_scale.double(), raw_weight.T.double()
+    )
+    with torch.inference_mode():
+        streamed = module(x1)
+    torch.cuda.synchronize()
+    torch.testing.assert_close(
+        streamed,
+        expected1.to(dtype),
+        rtol=2e-3,
+        atol=_visible_atol(dtype, expected1),
+    )
+    assert _dense_weight_candidates(module) == [], "streaming retained a dense weight"
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_sinq_device_2d_tiling_keeps_dense_wide_path(dtype):
+    _, _, module = _quantize_and_pack(
+        dtype, tiling_mode="2d", in_features=512, out_features=256, group_size=128
+    )
+    assert module.sinq_scale.ndim == 2
+    x = torch.randn(1, 512, dtype=dtype, device=_device())
+
+    # The fused kernels take one column scale per input channel; the 2D
+    # per-output-block scale keeps the dense wide reduction instead.
+    assert not module._can_use_rocm_gemv(x)
+    assert not module._can_use_rocm_gemm(x)
+    module.enable_streaming(True, tile_cols=128)
+    assert not module._should_use_streaming(x)
+
+    expected = F.linear(x.double(), _effective_reference(module, dtype).T)
+    with torch.inference_mode():
+        actual = module(x)
+    torch.cuda.synchronize()
+    torch.testing.assert_close(
+        actual, expected.to(dtype), rtol=2e-3, atol=_visible_atol(dtype, expected)
+    )
+    assert _dense_weight_candidates(module) == []
