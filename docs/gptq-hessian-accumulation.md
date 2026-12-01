@@ -161,8 +161,8 @@ flowchart TD
     F -- Yes --> H["_shared_input_leaders = follower -> leader"]
     H --> I["pre_process_fwd_hook: follower hook is a no-op"]
     I --> J["end_shared_input_capture"]
-    J --> K["follower.adopt_hessian_from(leader)"]
-    K --> L["copy leader H (+ dXXT for GPTAQ/FOEM)"]
+    J --> K["follower.adopt_hessian_from(leader) or EXL3 share_hessian_state_from(leader)"]
+    K --> L["copy leader H (+ dXXT for GPTAQ/FOEM); EXL3 joins the ref-counted state"]
     classDef fail fill:#fdd,stroke:#c33
     classDef ok fill:#dfd,stroke:#060
     class G fail
@@ -176,14 +176,27 @@ float64 sum (`gptqmodel/quantization/macaq.py:740`), and `GPTAQ`/`FOEM` an
 `H` plus `dXXT` (`gptqmodel/quantization/gptaq.py:310`,
 `gptqmodel/quantization/foem.py:384`). `EXL3Processor` exposes its plain
 `GPTQ` capture tasks through `_shared_input_task_enabled`
-(`gptqmodel/looper/exllamav3_processor.py:2298`) and excludes `w3` aliases
-already deduplicated by `share_hessian_state_from`.
+(`gptqmodel/looper/exllamav3_processor.py:2309`) and overrides
+`_shared_input_task_adopt` to call `share_hessian_state_from`
+(`gptqmodel/looper/exllamav3_processor.py:2316`): EXL3 reads the finalized
+Hessian but never calls `GPTQ.quantize`, so the follower does not need the
+private copy that GPTQ's `del self.H` requires. `w3` aliases that are already
+shared stay excluded by `hessian_is_shared`.
+
+The routed-expert accumulator device is bound in
+`EXL3Processor.begin_shared_input_capture` from the looper's BALANCED
+placement (`named_module.state["preferred_quant_device"]`,
+`gptqmodel/looper/stage_subset.py:595`). A run without an explicit MoE
+strategy keeps the #5093 pool-order fallback (`expert % len(pool)`, with a
+bare `cuda` family expanded to its visible ordinals). The two maps agree, so
+the capture device is unchanged for BALANCED.
 
 | Mechanism | Before | After |
 | --- | --- | --- |
 | QQQ / VPTQ / MACaQ election | no plan; every sibling accumulated `H` | `SharedInputCaptureMixin.begin_shared_input_capture` (`gptqmodel/looper/shared_input.py:154`) |
 | GPTQ election | a private copy of the election in `GPTQProcessor` | the same mixin; `GPTQProcessor` clears factor caches in `_shared_input_begin_cohort` and attaches one `SharedHessianFactorCache` per plain-GPTQ leader in `_shared_input_task_adopt` (`gptqmodel/looper/gptq_processor.py:545`) |
-| EXL3 election | plain `GPTQ` capture per projection | same mixin over `tasks[name]["capture"]` |
+| EXL3 election | plain `GPTQ` capture per projection | same mixin over `tasks[name]["capture"]`; adopt is zero-copy `share_hessian_state_from` |
+| EXL3 routed-expert owner | `expert % len(pool)` computed in `preprocess` | `preferred_quant_device` bound in `begin_shared_input_capture`; pool-order fallback |
 | GPTAQ / FOEM election | excluded by `type(task) is GPTQ` | `_shared_input_task_signature` (`gptqmodel/looper/gptq_processor.py:517`) admits them with `dXXT` |
 | JointQ election | n/a | own `("jointq", columns, accumulation settings)` signature (`gptqmodel/looper/gptq_processor.py:535`); shares `H` only, so a group mixing JointQ with plain GPTQ warns and captures independently |
 | QQQ GSQ | n/a | excluded: its moments, not `H`, drive quantization |

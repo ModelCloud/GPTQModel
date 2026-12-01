@@ -106,11 +106,6 @@ from ..utils.module_locks import parent_module_lock
 from ..utils.torch import as_torch_device
 
 
-HESSIAN_OWNER_POLICY_META = "ds4rt_hessian_owner_policy"
-HESSIAN_OWNER_WEIGHTED_ROUND_ROBIN = (
-    "ds4rt.exl3-hessian-owner-weighted-round-robin-v1"
-)
-
 log = setup_logger()
 
 
@@ -212,40 +207,6 @@ def build_exl3_quant_args(
     if codebook in EXL3_CODEBOOK_MARKERS:
         quant_args[codebook] = True
     return quant_args
-
-
-def resolve_hessian_owner_device(
-    *,
-    expert_index: int,
-    devices: list[torch.device],
-    policy: dict[str, Any] | None,
-) -> torch.device:
-    """Resolve deterministic capture ownership, optionally with device weights."""
-
-    if not devices:
-        raise ValueError("routed EXL3 Hessian capture has no ownership device")
-    if policy is None:
-        return devices[expert_index % len(devices)]
-    weights = policy.get("device_weights") if isinstance(policy, dict) else None
-    if (
-        not isinstance(policy, dict)
-        or policy.get("contract") != HESSIAN_OWNER_WEIGHTED_ROUND_ROBIN
-        or not isinstance(weights, list)
-        or len(weights) != len(devices)
-        or any(
-            isinstance(weight, bool)
-            or not isinstance(weight, int)
-            or weight <= 0
-            for weight in weights
-        )
-    ):
-        raise ValueError("EXL3 Hessian owner policy is invalid")
-    slot = expert_index % sum(weights)
-    for device, weight in zip(devices, weights, strict=True):
-        if slot < weight:
-            return device
-        slot -= weight
-    raise AssertionError("validated Hessian owner weights did not select a device")
 
 
 _EXL3_STARVED_MODULE_REMEDIES = (
@@ -930,16 +891,10 @@ class EXL3Processor(SharedInputCaptureProcessor):
         # leaving the placeholder weight in place (#5083).
         self._deferred_runtime_modules: dict[str, NamedModule] = {}
         self._deferred_runtime_lock = threading.Lock()
-        self._hessian_family_owners: dict[
-            tuple[str, int, int], tuple[str, GPTQ]
-        ] = {}
         # The looper's resolved MoE quantization pool; bound after the looper
         # computes it. Routed-expert Hessian ownership prefers it so capture
         # stays on devices `compute_device_filter` allowed (#5093).
         self.moe_quant_devices: list[torch.device] | None = None
-        self._pending_hessian_family_aliases: dict[
-            tuple[str, int, int], list[tuple[str, GPTQ]]
-        ] = {}
         self._active_capture_batch_spool: EXL3CaptureBatchSpool | None = None
         self._active_capture_batch_layer: int | None = None
         self._active_natural_route_capture = None
@@ -2240,72 +2195,9 @@ class EXL3Processor(SharedInputCaptureProcessor):
         task.expected_nsamples = getattr(self, "total_calibration_tokens", None)
         task.quantizer.configure(perchannel=True)
 
-        identity = self._routed_expert_identity(module.full_name)
-        capture_contract = None
-        if identity is not None:
-            devices = routed_expert_owner_devices(
-                self.qcfg, getattr(self, "moe_quant_devices", None)
-            )
-            owner_policy = (
-                self.qcfg.meta.get(HESSIAN_OWNER_POLICY_META)
-                if isinstance(self.qcfg.meta, dict)
-                else None
-            )
-            owner_device = resolve_hessian_owner_device(
-                expert_index=identity["expert"],
-                devices=devices,
-                policy=owner_policy,
-            )
-            task.set_hessian_accumulator_device(owner_device)
-            family = (
-                identity["block_namespace"],
-                identity["logical_layer"],
-                identity["expert"],
-            )
-            owners = getattr(self, "_hessian_family_owners", None)
-            if owners is None:
-                owners = {}
-                self._hessian_family_owners = owners
-            pending_aliases = getattr(
-                self, "_pending_hessian_family_aliases", None
-            )
-            if pending_aliases is None:
-                pending_aliases = {}
-                self._pending_hessian_family_aliases = pending_aliases
-            if identity["projection"] == "w1":
-                if family in owners:
-                    raise RuntimeError("duplicate gate Hessian owner")
-                owners[family] = (module.name, task)
-                pending = pending_aliases.pop(family, [])
-                for _alias_name, alias in pending:
-                    alias.share_hessian_state_from(task)
-                if pending:
-                    owners.pop(family, None)
-            elif identity["projection"] == "w3":
-                owner = owners.pop(family, None)
-                if owner is None:
-                    pending_aliases.setdefault(family, []).append(
-                        (module.name, task)
-                    )
-                else:
-                    task.share_hessian_state_from(owner[1])
-            capture_contract = {
-                "schema": "ds4rt.exl3-shared-sharded-hessian",
-                "schema_version": 1,
-                "owner_device": str(owner_device),
-                "owner_projection": (
-                    "w1" if identity["projection"] in {"w1", "w3"}
-                    else "w2"
-                ),
-                "capture_enabled": identity["projection"] != "w3",
-            }
-            if owner_policy is not None:
-                capture_contract["owner_policy"] = copy.deepcopy(owner_policy)
-
         self.tasks[module.name] = {
             "capture": task,
             "qcfg": module_qcfg,
-            "hessian_capture": capture_contract,
             "fallback": resolved_fallback,
         }
 
@@ -2364,6 +2256,51 @@ class EXL3Processor(SharedInputCaptureProcessor):
 
     # -- shared-input Hessian dedup ----------------------------------------
 
+    def begin_shared_input_capture(
+        self,
+        model,
+        subset_names,
+        is_lm_head_module: bool = False,
+    ):
+        """Bind each routed expert's accumulator before its subset captures.
+
+        The looper sets ``preferred_quant_device`` in ``build_subset_plan``,
+        after ``preprocess`` has created the capture tasks, so ownership is
+        bound here. A run without an explicit MoE strategy has no placement;
+        keep the #5093 pool-order fallback there.
+        """
+
+        subset_names = list(subset_names)
+        for name in subset_names:
+            entry = self.tasks.get(name)
+            if not isinstance(entry, dict):
+                continue
+            capture = entry.get("capture")
+            module = getattr(capture, "_named_module", None)
+            if capture is None or module is None:
+                continue
+            if not getattr(module, "moe_enabled", False):
+                continue
+            if capture.hessian_accumulator_device is not None:
+                continue
+            preferred_device = module.state.get("preferred_quant_device")
+            if preferred_device is not None:
+                capture.set_hessian_accumulator_device(
+                    torch.device(preferred_device)
+                )
+                continue
+            identity = self._routed_expert_identity(module.full_name)
+            devices = routed_expert_owner_devices(
+                self.qcfg, getattr(self, "moe_quant_devices", None)
+            )
+            if identity is not None and devices:
+                capture.set_hessian_accumulator_device(
+                    devices[identity["expert"] % len(devices)]
+                )
+        return super().begin_shared_input_capture(
+            model, subset_names, is_lm_head_module
+        )
+
     def _shared_input_task(self, name: str):
         entry = self.tasks.get(name)
         if not isinstance(entry, dict):
@@ -2371,13 +2308,17 @@ class EXL3Processor(SharedInputCaptureProcessor):
         return entry.get("capture")
 
     def _shared_input_task_enabled(self, capture: GPTQ) -> bool:
-        # `w3` aliases an already-shared `w1` accumulator and captures nothing;
-        # a shared state is already deduplicated by `share_hessian_state_from`.
         if capture is None:
             return False
         if not getattr(capture, "_hessian_capture_enabled", True):
             return False
         return not capture.hessian_is_shared
+
+    def _shared_input_task_adopt(self, follower: GPTQ, leader: GPTQ) -> None:
+        # EXL3 only reads the finalized Hessian; it never calls GPTQ.quantize,
+        # which is what forces GPTQ's shared-input followers to keep a private
+        # copy. Sharing the ref-counted accumulator is the zero-copy path.
+        follower.share_hessian_state_from(leader)
 
     def _shared_input_task_signature(self, capture: GPTQ):
         if type(capture) is not GPTQ:
@@ -2776,11 +2717,6 @@ class EXL3Processor(SharedInputCaptureProcessor):
                 "hessian_numerical": EXL3_HESSIAN_NUMERICAL_CONTRACT,
                 "hessian_symmetry": EXL3_HESSIAN_SYMMETRY_CONTRACT,
             }
-            hessian_ownership = task_entry.get("hessian_capture")
-            if isinstance(hessian_ownership, dict):
-                quantizer_contract["hessian_ownership"] = copy.deepcopy(
-                    hessian_ownership
-                )
             checkpoint_request = build_projection_request(
                 module_full_name=module.full_name,
                 layer_index=module.layer_index,

@@ -3,11 +3,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+import threading
+from types import SimpleNamespace
+
 import torch
 
 import gptqmodel.quantization.config as quant_config_module
 from gptqmodel.looper.exllamav3_processor import EXL3Processor
 from gptqmodel.looper.named_module import NamedModule
+from gptqmodel.models.shared_input import build_shared_input_plan
 from gptqmodel.quantization import EXL3Config, QuantizeConfig
 
 
@@ -84,7 +88,7 @@ def test_exl3_projection_capture_does_not_allocate_an_offload_tempdir(
     )
 
 
-def test_exl3_gate_up_preprocess_shares_one_owned_hessian(tmp_path):
+def test_exl3_gate_up_uses_the_placement_device_and_generic_dedup(tmp_path):
     qcfg = EXL3Config(
         bits=2.0,
         offload_to_disk=True,
@@ -96,28 +100,46 @@ def test_exl3_gate_up_preprocess_shares_one_owned_hessian(tmp_path):
     processor.qcfg = qcfg
     processor.tasks = {}
     processor.total_calibration_tokens = 8
+    processor.lock = threading.RLock()
 
     for projection in ("gate_proj", "up_proj"):
-        processor.preprocess(
-            NamedModule(
-                torch.nn.Linear(128, 8, bias=False),
-                name=projection,
-                full_name=(
-                    f"model.layers.0.mlp.experts.7.{projection}"
-                ),
-                layer_index=0,
-            )
+        module = NamedModule(
+            torch.nn.Linear(128, 8, bias=False),
+            name=f"mlp.experts.7.{projection}",
+            full_name=f"model.layers.0.mlp.experts.7.{projection}",
+            layer_index=0,
         )
+        module.moe_enabled = True
+        module.state["preferred_quant_device"] = torch.device("cpu")
+        processor.preprocess(module)
 
-    gate = processor.tasks["gate_proj"]["capture"]
-    up = processor.tasks["up_proj"]["capture"]
+    gate = processor.tasks["mlp.experts.7.gate_proj"]["capture"]
+    up = processor.tasks["mlp.experts.7.up_proj"]["capture"]
+    assert gate._hessian_state is not up._hessian_state
+    assert "hessian_capture" not in processor.tasks["mlp.experts.7.gate_proj"]
+
+    processor._init_shared_input_capture()
+    plan = build_shared_input_plan(
+        [
+            "model",
+            "layers",
+            "#",
+            {"mlp": {"experts": {"#": ("gate_proj:0:in=x", "up_proj:0:in=x")}}},
+        ],
+        [["mlp.experts.7.gate_proj", "mlp.experts.7.up_proj"]],
+    )
+    model = SimpleNamespace(
+        shared_input_plan=lambda **kwargs: plan,
+        model=SimpleNamespace(config=SimpleNamespace(num_hidden_layers=1)),
+        quantize_config=qcfg,
+    )
+    names = ["mlp.experts.7.gate_proj", "mlp.experts.7.up_proj"]
+    leaders = processor.begin_shared_input_capture(model, names)
+    assert leaders == {"mlp.experts.7.up_proj": "mlp.experts.7.gate_proj"}
+    assert gate.hessian_accumulator_device == torch.device("cpu")
+    assert up.hessian_accumulator_device == torch.device("cpu")
+    processor.end_shared_input_capture(names)
+
     assert gate._hessian_state is up._hessian_state
     assert gate._hessian_capture_enabled is True
     assert up._hessian_capture_enabled is False
-    assert processor.tasks["gate_proj"]["hessian_capture"] == {
-        "schema": "ds4rt.exl3-shared-sharded-hessian",
-        "schema_version": 1,
-        "owner_device": "cpu",
-        "owner_projection": "w1",
-        "capture_enabled": True,
-    }

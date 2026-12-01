@@ -9,6 +9,8 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class Dots3NoteQModel(BaseQModel):
+    shared_input_verified_model_types = frozenset({"dots3_note"})
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
@@ -49,7 +51,7 @@ class Dots3NoteQModel(BaseQModel):
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
                 "gate": ("gate:!",),
-                "experts": {"#": ("gate_proj:0", "up_proj:0", "down_proj:1")},
+                "experts": {"#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1")},
                 "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
                 "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
             },

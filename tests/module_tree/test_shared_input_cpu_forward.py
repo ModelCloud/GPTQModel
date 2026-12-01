@@ -19,8 +19,10 @@ from defuser import convert_model
 from eager_ssm_kernels import eager_torch_ssm_kernels as _eager_torch_mamba_kernels
 
 from gptqmodel.models.auto import MODEL_MAP
+from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.interns1.configuration_interns1 import InternS1Config
 from gptqmodel.models.ports.internvl_chat.configuration_internvl_chat import InternVLChatConfig
+from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 from gptqmodel.models.ports.spark2_5.configuration_spark import Spark2_5Config
 from gptqmodel.models.ports.spark2_5.modeling_spark import Spark2_5ForCausalLM
 from gptqmodel.models.shared_input import build_shared_input_plan, probe_shared_inputs
@@ -311,6 +313,160 @@ CASES = {
 }
 
 
+# EXL3-only families declare `:in=x` on their routed expert gate/up leaves.
+# Their attention and shared-expert leaves stay untagged (out of scope here), so
+# these cases verify the declared expert groups only instead of the whole layer.
+def _dsv4_cfg():
+    return transformers.DeepseekV4Config(
+        vocab_size=VOCAB,
+        hidden_size=32,
+        intermediate_size=48,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        num_hidden_layers=2,
+        moe_intermediate_size=16,
+        n_routed_experts=2,
+        num_experts_per_tok=2,
+        n_shared_experts=1,
+        first_k_dense_replace=1,
+        q_lora_rank=16,
+        kv_lora_rank=16,
+        qk_rope_head_dim=8,
+        qk_nope_head_dim=8,
+        v_head_dim=16,
+        n_group=1,
+        topk_group=1,
+        mlp_layer_types=["moe", "moe"],
+    )
+
+
+def _glm_moe_dsa_cfg():
+    return transformers.GlmMoeDsaConfig(
+        vocab_size=VOCAB,
+        hidden_size=32,
+        intermediate_size=48,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        num_hidden_layers=2,
+        moe_intermediate_size=16,
+        n_routed_experts=2,
+        num_experts_per_tok=2,
+        n_shared_experts=1,
+        first_k_dense_replace=1,
+        head_dim=16,
+        n_group=1,
+        topk_group=1,
+    )
+
+
+def _glm5_next_cfg():
+    cfg = CONFIG_MAPPING["glm5_next"]()
+    text = cfg.text_config
+    text.vocab_size = VOCAB
+    text.hidden_size = 32
+    text.intermediate_size = 48
+    text.moe_intermediate_size = 16
+    # The loader appends the checkpoint-only MTP block after exactly 45 targets.
+    text.num_hidden_layers = 45
+    text.num_attention_heads = 2
+    text.num_key_value_heads = 2
+    text.n_shared_experts = 1
+    text.n_routed_experts = 2
+    text.num_experts_per_tok = 2
+    text.kv_lora_rank = 16
+    text.q_lora_rank = 16
+    text.qk_rope_head_dim = 0
+    text.v_head_dim = 16
+    text.qk_nope_head_dim = 8
+    text.n_group = 1
+    text.topk_group = 1
+    text.head_dim = 16
+    text.max_position_embeddings = 64
+    text.pad_token_id = 0
+    text.bos_token_id = 1
+    text.eos_token_id = 2
+    text.index_n_heads = 2
+    text.index_head_dim = 8
+    text.index_topk = 16
+    text.index_kpool = 16
+    text.linear_num_heads = 2
+    text.linear_head_dim = 8
+    text.mlp_layer_types = ["dense", "dense", "dense"] + ["sparse"] * 42
+    vision = cfg.vision_config
+    vision.hidden_size = 32
+    vision.intermediate_size = 48
+    vision.num_hidden_layers = 1
+    vision.num_attention_heads = 2
+    vision.patch_size = 2
+    for name in ("adapter_out_dim", "adapter_in_dim"):
+        if hasattr(vision, name):
+            setattr(vision, name, 32)
+    return cfg
+
+
+def _dots3_note_cfg():
+    cfg = CONFIG_MAPPING["dots3_note"]()
+    text = cfg.text_config
+    text.vocab_size = VOCAB
+    text.hidden_size = 32
+    text.intermediate_size = 48
+    text.moe_intermediate_size = 16
+    text.shared_experts_intermediate_size = 16
+    text.num_hidden_layers = 2
+    text.num_attention_heads = 2
+    text.num_key_value_heads = 2
+    text.n_shared_experts = 1
+    text.n_routed_experts = 2
+    text.num_experts_per_tok = 2
+    text.kv_lora_rank = 16
+    text.q_lora_rank = 16
+    text.qk_rope_head_dim = 8
+    text.v_head_dim = 16
+    text.qk_nope_head_dim = 16
+    text.n_group = 1
+    text.topk_group = 1
+    text.head_dim = 32
+    text.max_position_embeddings = 64
+    text.pad_token_id = 0
+    text.bos_token_id = 1
+    text.eos_token_id = 2
+    text.index_n_heads = 2
+    text.index_head_dim = 8
+    text.index_topk = 16
+    text.mlp_layer_types = ["dense", "sparse"]
+    text.layer_types = ["indexed_attention", "indexed_attention"]
+    vision = cfg.vision_config
+    vision.hidden_size = 32
+    vision.intermediate_size = 48
+    vision.num_hidden_layers = 1
+    vision.num_attention_heads = 2
+    vision.patch_size = 2
+    vision.adapter_in_dim = 32
+    vision.adapter_out_dim = 32
+    audio = cfg.audio_config
+    audio.hidden_size = 32
+    audio.intermediate_size = 48
+    audio.num_hidden_layers = 1
+    audio.num_attention_heads = 2
+    audio.adapter_input_size = 32
+    audio.adapter_out_dim = 32
+    return cfg
+
+
+_EXPERT_PAIRS = [
+    ("mlp.experts.0.gate_proj", "mlp.experts.0.up_proj"),
+    ("mlp.experts.1.gate_proj", "mlp.experts.1.up_proj"),
+]
+
+# name -> (config factory, builder, expected expert pairs, first sparse layer)
+_PARTIAL_CASES = {
+    "deepseek_v4": (_dsv4_cfg, "hf", _EXPERT_PAIRS, 0),
+    "glm_moe_dsa": (_glm_moe_dsa_cfg, "hf", _EXPERT_PAIRS, 1),
+    "glm5_next": (_glm5_next_cfg, "port", _EXPERT_PAIRS, 3),
+    "dots3_note": (_dots3_note_cfg, "port", _EXPERT_PAIRS, 1),
+}
+
+
 def _build(name):
     factory, expected_pairs = CASES[name]
     torch.manual_seed(0)
@@ -327,6 +483,23 @@ def _build(name):
     return cfg, qmodel_cls, model, layers, expected_pairs
 
 
+def _build_partial(name):
+    factory, kind, expected_pairs, layer_index = _PARTIAL_CASES[name]
+    torch.manual_seed(0)
+    cfg = factory()
+    qmodel_cls = MODEL_MAP[cfg.model_type]
+    if kind == "hf":
+        model = transformers.AutoModelForCausalLM.from_config(cfg).eval()
+        convert_model(model, cleanup_original=False)
+    else:
+        model = qmodel_cls.loader.from_config(cfg).eval()
+        _convert_model_with_defuser(qmodel_cls, model, cleanup_original=False)
+    layers = model
+    for part in qmodel_cls.extract_layers_node()[0].split("."):
+        layers = getattr(layers, part)
+    return cfg, qmodel_cls, model, layers, expected_pairs, layer_index
+
+
 def _probe_layer(model, layer, plan):
     input_ids = torch.randint(0, VOCAB, (2, 6))
     with _eager_torch_mamba_kernels():
@@ -337,6 +510,9 @@ def _verified_model_types():
     """(model_type, definition class) pairs exercised by the real-forward cases above."""
     covered = {}
     for factory, _ in CASES.values():
+        cfg = factory()
+        covered[cfg.model_type] = MODEL_MAP[cfg.model_type]
+    for factory, _, _, _ in _PARTIAL_CASES.values():
         cfg = factory()
         covered[cfg.model_type] = MODEL_MAP[cfg.model_type]
     return covered
@@ -424,6 +600,39 @@ def test_plan_matches_real_forward_inputs(name):
                 if leader in live and follower in live:
                     assert plan.shares_input(leader, follower), (name, leader, follower)
                     assert plan.group_for(leader).key in report.verified
+
+
+@pytest.mark.parametrize("name", sorted(_PARTIAL_CASES))
+def test_declared_expert_groups_match_real_forward(name):
+    """Verify the routed-expert `:in=x` groups these EXL3-only families declare.
+
+    Their attention and shared-expert leaves are not tagged in this change, so
+    only the declared expert groups are probed; the full-layer contract test
+    above stays reserved for definitions whose whole tree is tagged.
+    """
+
+    cfg, qmodel_cls, model, layers, expected_pairs, layer_index = _build_partial(name)
+    assert qmodel_cls.shared_input_verified(cfg)
+    template_plan = qmodel_cls.shared_input_plan(cfg, QC)
+    assert {group.key for group in template_plan.shared_groups} == {
+        "mlp.experts.0:in=x",
+        "mlp.experts.1:in=x",
+    }
+
+    layer = layers[layer_index]
+    live = dict(layer.named_modules())
+    expert_plan = template_plan.filter_modules(
+        [m for m in template_plan.modules if "mlp.experts." in m and m in live]
+    )
+    report = _probe_layer(model, layer, expert_plan)
+
+    assert report.ok, f"{name} layer {layer_index}:\n{report.describe()}"
+    assert report.undeclared == ()
+    assert report.missing_modules == ()
+    assert report.unverified == ()
+    for leader, follower in expected_pairs:
+        assert expert_plan.shares_input(leader, follower), (name, leader, follower)
+        assert expert_plan.group_for(leader).key in report.verified
 
 
 @pytest.mark.parametrize("name", ["llama", "qwen3_moe", "deepseek_v3"])

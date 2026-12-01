@@ -14,6 +14,8 @@ from .glm_shared_indexer import GlmSharedIndexerAwqReplayMixin
 
 
 class GlmMoeDsaQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
+    shared_input_verified_model_types = frozenset({"glm_moe_dsa"})
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
@@ -67,7 +69,7 @@ class GlmMoeDsaQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
             "mlp:moe": {
                 "gate": ("gate:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
                 },
                 "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
                 # Dense fallback for the first `mlp_layer_types == "dense"` blocks.
