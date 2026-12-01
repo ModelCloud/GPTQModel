@@ -308,7 +308,10 @@ core text installations do not install them. See the
 PyTorch **2.13.x or >= 2.15.0** is required; known-vulnerable versions are
 blocked by the [runtime safety check](https://github.com/ModelCloud/GPTQModel/blob/main/docs/torch-runtime-safety-gate.md).
 Compiled package backends build and cache extensions on first use (JIT),
-so install the compiler and CUDA/ROCm toolkit required by your backend. HIP
+so install the compiler and CUDA/ROCm toolkit required by your backend. If
+`sccache` is on PATH it must be **0.18.0 or later**: older sccache breaks CUDA
+13.3+ kernel builds, so GPT-QModel builds without it (see
+[JIT kernel builds](https://github.com/ModelCloud/GPTQModel/blob/main/docs/jit-kernel-builds.md)). HIP
 builds stage their sources under the cache; see
 [HIP JIT source staging](https://github.com/ModelCloud/GPTQModel/blob/main/docs/hip-jit-source-staging.md).
 

@@ -198,7 +198,7 @@ def _build_environment_key() -> str:
 
     Installing a missing tool, fixing PATH, pointing CUDA_HOME elsewhere, or
     changing the compiler-launcher policy (`TORCH_NO_COMPILER_WRAPPER` or
-    `KernelConfig.jit_compiler_launcher`) changes this key and invalidates a
+    `RuntimeConfig.compiler_cache`) changes this key and invalidates a
     recorded build failure.
     """
 
@@ -206,7 +206,7 @@ def _build_environment_key() -> str:
         f"{name}={os.environ.get(name, '')}"
         for name in ("PATH", "CC", "CXX", "CUDA_HOME", "CUDA_PATH", "ROCM_PATH", _TORCH_NO_COMPILER_WRAPPER_ENV)
     ]
-    parts.append(f"jit_compiler_launcher={get_kernel_config().jit_compiler_launcher}")
+    parts.append(f"compiler_cache={get_kernel_config().compiler_cache}")
     tools = ["ninja", "cmake", "ccache", "sccache", "c++", "g++", "nvcc"]
     if CUDA_HOME:
         tools.append(str(Path(CUDA_HOME) / "bin" / "nvcc"))
@@ -1818,7 +1818,7 @@ class TorchOpsJitExtension:
         return True
 
     def _invoke_torch_build(self, kwargs: dict, logger) -> None:
-        """Run torch's JIT build under the `KernelConfig.jit_compiler_launcher` policy.
+        """Run torch's JIT build under the `RuntimeConfig.compiler_cache` policy.
 
         torch >= 2.13 silently routes every compile through ccache/sccache when
         either is on PATH. sccache < 0.18 drops the `cicc`/`ptxas` steps of a
@@ -1839,9 +1839,9 @@ class TorchOpsJitExtension:
             load(**kwargs)
             return
 
-        policy = get_kernel_config().jit_compiler_launcher
+        policy = get_kernel_config().compiler_cache
         if policy is False:
-            log.debug("%s: compiler launcher `%s` disabled by KernelConfig", self.display_name, wrapper)
+            log.debug("%s: compiler launcher `%s` disabled by RuntimeConfig", self.display_name, wrapper)
             with _without_torch_compiler_wrapper():
                 load(**kwargs)
             return
@@ -1849,7 +1849,7 @@ class TorchOpsJitExtension:
         if disallowed is not None:
             logger.info(
                 f"{self.display_name}: not compiling through `{wrapper}`: {disallowed}. "
-                "Set `KernelConfig(jit_compiler_launcher=True)` to use it anyway."
+                "Set `RuntimeConfig(compiler_cache=True)` to use it anyway."
             )
             with _without_torch_compiler_wrapper():
                 load(**kwargs)
@@ -1864,7 +1864,7 @@ class TorchOpsJitExtension:
             log.debug("%s: build through `%s` failed: %s", self.display_name, wrapper, exc, exc_info=True)
             logger.info(
                 f"{self.display_name}: torch.ops JIT build through compiler launcher `{wrapper}` failed; "
-                f"retrying without it. Set `KernelConfig(jit_compiler_launcher=False)` to skip it."
+                f"retrying without it. Set `RuntimeConfig(compiler_cache=False)` to skip it."
             )
         # torch records the build inputs before compiling and treats an
         # unchanged record as "already built", so the retry would skip the
