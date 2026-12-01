@@ -255,6 +255,7 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.G2PTQ,
     ProcessorStep.QQQ,
     ProcessorStep.VPTQ,
+    ProcessorStep.TETRA,
     ProcessorStep.MACAQ,
     ProcessorStep.NVFP4,
     ProcessorStep.PARO,
@@ -1230,6 +1231,7 @@ def _quant_device_type(device) -> str:
 # device. Methods absent here and from `default_pack_backend` pack as GPTQ.
 _METHOD_PACK_BACKEND = {
     METHOD.VPTQ: BACKEND.VPTQ_TORCH,
+    METHOD.TETRA: BACKEND.TETRA_TORCH,
     METHOD.NF12: BACKEND.NF12,
     METHOD.CPTC: BACKEND.CPTC,
     METHOD.PARO: BACKEND.PARO_CUDA,
@@ -9052,13 +9054,14 @@ class BaseQModel(nn.Module):
             METHOD.EXL3,
             METHOD.PARO,
             METHOD.VPTQ,
+            METHOD.TETRA,
             METHOD.MACAQ,
             METHOD.NF12,
             METHOD.CPTC,
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/OSTQUANT/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/MACAQ/NF12/CPTC"
+                "only support GPTQ/ADMMQ/OSTQUANT/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/MACAQ/NF12/CPTC"
             )
             return None
 

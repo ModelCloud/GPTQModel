@@ -112,6 +112,7 @@ compatible deployment engine.
 | **[LeapQuant](docs/leapquant.md)** | Runtime quantization of the linear-attention recurrent state for Gated DeltaNet and Kimi Delta Attention, with per-window quantization and Compensator Tokens. It is not a checkpoint format. |
 | **[CPTC](docs/cptc.md)** | 1–6-bit trellis quantization with direct packing or two-sided YAQA calibration and fused NVIDIA CUDA and AMD RDNA4 kernels. |
 | **[VPTQ](https://github.com/ModelCloud/GPTQModel/wiki/VPTQ)** | Vector-codebook quantization for low-bit model compression. [Runtime kernel selection](docs/vptq.md#inference-and-checkpoint-compatibility). |
+| **[Tetra](docs/tetra.md)** | Fixed 2-bit, 24-weight block quantization over the Leech lattice: one 48-bit Golay/trellis word per block with a shared rank table, rotation, two gain levels and a GPTQ-style block pass. |
 | **[BitsAndBytes](https://github.com/ModelCloud/GPTQModel/wiki/BitsAndBytes)** | NF4/FP4 and INT8 quantization options. |
 | **[NF12](https://github.com/ModelCloud/GPTQModel/wiki/NF12)** | Lossless BF16 weight compression, distinct from lossy low-bit quantization. |
 

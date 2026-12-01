@@ -27,6 +27,7 @@ class ProcessorStep(str, Enum):
     G2PTQ = "g2ptq"
     QQQ = "qqq"
     VPTQ = "vptq"
+    TETRA = "tetra"
     MACAQ = "macaq"
     NVFP4 = "nvfp4"
     AWQ = "awq"
@@ -46,6 +47,7 @@ _CALIBRATED_PRIMARY = {
     METHOD.OSTQUANT: ProcessorStep.GPTQ,
     METHOD.QQQ: ProcessorStep.QQQ,
     METHOD.VPTQ: ProcessorStep.VPTQ,
+    METHOD.TETRA: ProcessorStep.TETRA,
     METHOD.MACAQ: ProcessorStep.MACAQ,
     METHOD.NVFP4: ProcessorStep.NVFP4,
     METHOD.AWQ: ProcessorStep.AWQ,
@@ -75,6 +77,7 @@ _PROCESSOR_TYPES = {
     ProcessorStep.G2PTQ: ("g2ptq_processor", "G2PTQProcessor"),
     ProcessorStep.QQQ: ("qqq_processor", "QQQProcessor"),
     ProcessorStep.VPTQ: ("vptq_processor", "VPTQProcessor"),
+    ProcessorStep.TETRA: ("tetra_processor", "TetraProcessor"),
     ProcessorStep.MACAQ: ("macaq_processor", "MacaqProcessor"),
     ProcessorStep.NVFP4: ("nvfp4_processor", "NVFP4Processor"),
     ProcessorStep.AWQ: ("awq_processor", "AWQProcessor"),

@@ -1,0 +1,520 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Tetra weight quantizer (arXiv:2609.35465), clean-room Torch implementation.
+
+One 24-weight block becomes a 48-bit word: a 47-bit Golay/trellis label and
+one gain bit.  The encoder rotates each row into an incoherent basis, fixes
+one RMS scale per output row, fits two gain centroids, and runs a GPTQ-style
+block loop that compensates each block's error into the remaining columns.
+Columns that do not fill a whole block are kept exact.
+"""
+
+from __future__ import annotations
+
+import math
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, Optional, Tuple
+
+import torch
+import torch.nn as nn
+import transformers
+
+from ..looper.named_module import NamedModule
+from ..quantization.config import TetraConfig
+from ..utils.logger import setup_logger
+from ..utils.p2p import safe_move_to
+from .gptq import recover_damped_hessian_factor
+from .tetra_codec import (
+    DIM,
+    RATIO,
+    tetra_decode_words,
+    tetra_encode_blocks,
+    tetra_tables,
+)
+
+
+log = setup_logger()
+
+_HESSIAN_DTYPE = torch.float64
+_TETRA_SEARCH = {
+    "fast": {"scale_ratios": (1.0,), "shrinks": (1.0, 0.7)},
+    "balanced": {"scale_ratios": (1.0, RATIO), "shrinks": (1.0, 0.7)},
+    "paper": {"scale_ratios": (1.0, RATIO), "shrinks": (1.0, 1.0 / RATIO, 0.7, 0.55)},
+}
+
+
+@dataclass
+class TetraQuantResult:
+    """Checkpoint payload produced by :class:`Tetra`."""
+
+    codes: torch.Tensor              # [out_features, nblocks, 6] uint8
+    row_scales: torch.Tensor         # [out_features] float32
+    gain_centroids: torch.Tensor     # [2] float32
+    tail: torch.Tensor               # [out_features, in_features % 24] float32
+    rotation_signs: torch.Tensor     # [in_features] float32
+    rotation_small: torch.Tensor     # [k, k] float32
+    rotation_m: int
+    rotation_k: int
+    quantized_weight: Optional[torch.Tensor] = None
+    stats: Dict[str, Any] = field(default_factory=dict)
+
+
+class TetraRotation:
+    """The paper's incoherence rotation ``Q = (Q_odd (x) H_m) D``.
+
+    ``m`` is the largest power of two dividing the width and ``k = n / m``.
+    ``D`` is a random sign diagonal, ``H_m`` is the scaled Walsh-Hadamard
+    transform, and ``Q_odd`` is a small dense orthogonal block.
+    """
+
+    def __init__(self, n: int, seed: int):
+        if n <= 0:
+            raise ValueError("Tetra rotation needs a positive width")
+        self.n = int(n)
+        self.m = self.n & -self.n
+        self.k = self.n // self.m
+        generator = torch.Generator(device="cpu").manual_seed(int(seed))
+        signs = torch.where(torch.randn(self.n, generator=generator) < 0, -1.0, 1.0)
+        if self.k > 1:
+            gaussian = torch.randn(self.k, self.k, generator=generator)
+            q, r = torch.linalg.qr(gaussian)
+            diagonal = torch.diagonal(r)
+            q = q * torch.where(diagonal >= 0, 1.0, -1.0).unsqueeze(0)
+            small = q
+        else:
+            small = torch.ones((1, 1), dtype=torch.float32)
+        self.signs = signs.to(torch.float32)
+        self.small = small.to(torch.float32)
+
+    def to(self, device: torch.device) -> "TetraRotation":
+        self.signs = self.signs.to(device)
+        self.small = self.small.to(device)
+        return self
+
+    @staticmethod
+    def _wht(x: torch.Tensor) -> torch.Tensor:
+        n = x.shape[-1]
+        width = 1
+        while width < n:
+            x = x.reshape(*x.shape[:-1], n // (2 * width), 2, width)
+            left = x[..., 0, :]
+            right = x[..., 1, :]
+            x = torch.stack((left + right, left - right), dim=-2)
+            x = x.reshape(*x.shape[:-3], n)
+            width *= 2
+        return x / math.sqrt(n)
+
+    def apply_rows(self, weight: torch.Tensor) -> torch.Tensor:
+        """Apply ``Q`` to every row of ``weight``."""
+
+        shape = weight.shape
+        x = weight.reshape(-1, self.n) * self.signs
+        x = x.reshape(x.shape[0], self.k, self.m)
+        x = self._wht(x)
+        if self.k > 1:
+            x = x.transpose(1, 2) @ self.small.t()
+            x = x.transpose(1, 2)
+        return x.reshape(shape)
+
+    def unrotate_rows(self, weight: torch.Tensor) -> torch.Tensor:
+        """Apply ``Q^T`` to every row of ``weight`` (the inverse rotation)."""
+
+        shape = weight.shape
+        x = weight.reshape(-1, self.n)
+        x = x.reshape(x.shape[0], self.k, self.m)
+        if self.k > 1:
+            x = x.transpose(1, 2) @ self.small
+            x = x.transpose(1, 2)
+        x = self._wht(x)
+        x = x.reshape(x.shape[0], self.n) * self.signs
+        return x.reshape(shape)
+
+    def rotate_hessian(self, hessian: torch.Tensor) -> torch.Tensor:
+        """Return ``Q H Q^T`` for a symmetric Hessian."""
+
+        first = self.apply_rows(hessian)
+        return self.apply_rows(first.t()).t()
+
+
+def fit_gain_centroids(
+    weight: torch.Tensor,
+    row_scales: torch.Tensor,
+    *,
+    block: int = DIM,
+    iters: int = 10,
+    sample_limit: int = 262144,
+) -> torch.Tensor:
+    """Two-level Lloyd-Max fit of block norms relative to the row scale."""
+
+    rows, columns = weight.shape
+    nblocks = columns // block
+    if nblocks == 0:
+        return torch.ones(2, dtype=torch.float32, device=weight.device)
+    blocks = weight[:, : nblocks * block].reshape(rows, nblocks, block)
+    norms = torch.sqrt((blocks.to(torch.float64) ** 2).sum(dim=-1))
+    gains = (norms / row_scales.to(torch.float64).clamp_min(1e-12).unsqueeze(1)).reshape(-1)
+    gains = gains[torch.isfinite(gains) & (gains > 0)]
+    if gains.numel() == 0:
+        return torch.ones(2, dtype=torch.float32, device=weight.device)
+    if gains.numel() > sample_limit:
+        index = torch.randperm(gains.numel(), device=gains.device)[:sample_limit]
+        gains = gains[index]
+    gains, _ = torch.sort(gains)
+    centroids = torch.stack(
+        (
+            gains[gains.numel() // 4],
+            gains[(3 * gains.numel()) // 4],
+        )
+    )
+    for _ in range(iters):
+        assignment = (gains.unsqueeze(1) - centroids.unsqueeze(0)).abs().argmin(dim=1)
+        for index in range(2):
+            mask = assignment == index
+            if bool(mask.any()):
+                centroids[index] = gains[mask].mean()
+        centroids, _ = torch.sort(centroids)
+    return centroids.to(torch.float32)
+
+
+def _pack_codes(words: torch.Tensor) -> torch.Tensor:
+    """Pack ``[out, nblocks]`` 48-bit words into ``[out, nblocks, 6]`` bytes."""
+
+    codes = torch.empty((*words.shape, 6), dtype=torch.uint8, device=words.device)
+    for index in range(6):
+        codes[..., index] = ((words >> (8 * index)) & 0xFF).to(torch.uint8)
+    return codes
+
+
+class Tetra:
+    """Torch Tetra quantizer for one ``nn.Linear`` or ``transformers.Conv1D``."""
+
+    def __init__(self, module: nn.Module, qcfg: Optional[TetraConfig] = None):
+        self.qcfg = qcfg if qcfg is not None else TetraConfig()
+        if isinstance(module, NamedModule):
+            self._named_module = module
+            self.layer = module.module
+            self.name = module.name
+        else:
+            self._named_module = None
+            self.layer = module
+            self.name = getattr(module, "name", module.__class__.__name__)
+        self._validate_module(self.layer)
+
+        weight = self.layer.weight
+        if isinstance(self.layer, transformers.Conv1D):
+            self.rows, self.columns = weight.shape[1], weight.shape[0]
+        else:
+            self.rows, self.columns = weight.shape[0], weight.shape[1]
+        self.dev = weight.device
+        self.nsamples = 0
+        self.fwd_counter = 0
+        self.lock = threading.Lock()
+        self.H2: Optional[torch.Tensor] = None
+        self._device_hessian_partials: Dict[torch.device, torch.Tensor] = {}
+        self._device_sample_counts: Dict[torch.device, int] = {}
+        self._materialized_samples = 0
+        self.fallback = getattr(self.qcfg, "fallback", None)
+        self.fallback_used = False
+        self.expected_nsamples: Optional[float] = None
+        self.quant_result: Optional[TetraQuantResult] = None
+
+    @staticmethod
+    def _validate_module(module: nn.Module) -> None:
+        if not isinstance(module, (nn.Linear, transformers.Conv1D)):
+            raise ValueError(
+                f"Tetra supports only `nn.Linear` and `transformers.Conv1D` layers, got "
+                f"`{module.__class__.__name__}`."
+            )
+
+    def free(self) -> None:
+        self.H2 = None
+        self._materialized_samples = 0
+        self._device_hessian_partials.clear()
+        self._device_sample_counts.clear()
+
+    @torch.no_grad()
+    def add_batch(self, inp: torch.Tensor, out: Optional[torch.Tensor] = None) -> None:
+        """Accumulate ``H = mean(x^T x)`` for one calibration batch."""
+
+        del out
+        if inp.dim() == 0:
+            raise ValueError("Tetra.add_batch expects an input with at least one dimension.")
+        if inp.shape[-1] != self.columns:
+            raise ValueError(
+                f"Tetra.add_batch expected {self.columns} input features, got {inp.shape[-1]}."
+            )
+        inp = inp.reshape(-1, self.columns).t().to(dtype=_HESSIAN_DTYPE)
+        device = inp.device
+        with self.lock:
+            self.fwd_counter += 1
+            partial = self._device_hessian_partials.get(device)
+            if partial is None:
+                partial = torch.zeros(
+                    (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=device
+                )
+                self._device_hessian_partials[device] = partial
+            partial.addmm_(inp, inp.t(), beta=1.0, alpha=1.0)
+            self._device_sample_counts[device] = (
+                self._device_sample_counts.get(device, 0) + inp.shape[1]
+            )
+            self.nsamples += inp.shape[1]
+
+    def materialize_hessian(self, target_device: Optional[torch.device] = None) -> torch.Tensor:
+        """Merge the per-device partials into one mean Hessian."""
+
+        target = torch.device(self.dev if target_device is None else target_device)
+        pending = sum(self._device_sample_counts.values())
+        total = self._materialized_samples + pending
+        if total == 0:
+            self.H2 = torch.zeros(
+                (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target
+            )
+            self.nsamples = 0
+            return self.H2
+        if pending == 0:
+            if self.H2 is not None:
+                self.nsamples = self._materialized_samples
+                return safe_move_to(self.H2, target, dtype=_HESSIAN_DTYPE)
+            self._materialized_samples = 0
+            self.H2 = torch.zeros(
+                (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target
+            )
+            self.nsamples = 0
+            return self.H2
+
+        if self._materialized_samples and self.H2 is not None:
+            merged = safe_move_to(self.H2, target, dtype=_HESSIAN_DTYPE)
+            merged = merged * float(self._materialized_samples)
+        else:
+            self._materialized_samples = 0
+            merged = torch.zeros(
+                (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target
+            )
+        while self._device_hessian_partials:
+            device, partial = self._device_hessian_partials.popitem()
+            merged.add_(safe_move_to(partial, target, dtype=_HESSIAN_DTYPE))
+            del partial
+        merged.div_(float(total))
+        self.H2 = merged
+        self.nsamples = total
+        self._materialized_samples = total
+        self._device_sample_counts.clear()
+        return self.H2
+
+    def _layer_weight(self) -> torch.Tensor:
+        weight = self.layer.weight.data
+        if isinstance(self.layer, transformers.Conv1D):
+            weight = weight.t()
+        return weight.float()
+
+    def adopt_hessian_from(self, leader: "Tetra") -> None:
+        """Replace this task's Hessian with a private copy of ``leader``'s.
+
+        Sibling projections of one shared-input group see the same activation
+        rows, so their float64 means are identical.  ``quantize_weight`` may
+        normalize the buffer in place, so the follower keeps an independent
+        copy instead of aliasing the leader.
+        """
+
+        if leader is self:
+            return
+        if leader.columns != self.columns:
+            raise ValueError(
+                f"Tetra: cannot share a Hessian from `{leader.name}` ({leader.columns} columns) "
+                f"with `{self.name}` ({self.columns} columns)."
+            )
+
+        source = leader.materialize_hessian(self.dev)
+        with leader.lock:
+            nsamples = leader.nsamples
+            fwd_counter = leader.fwd_counter
+            materialized_samples = leader._materialized_samples
+            copy = safe_move_to(
+                source.detach(),
+                self.dev,
+                dtype=_HESSIAN_DTYPE,
+                copy=True,
+            )
+
+        with self.lock:
+            self.H2 = copy
+            self.nsamples = nsamples
+            self.fwd_counter = fwd_counter
+            self._materialized_samples = materialized_samples
+            self._device_hessian_partials.clear()
+            self._device_sample_counts.clear()
+
+    def _target_dtype(self) -> torch.dtype:
+        dtype = self.layer.weight.data.dtype if self.layer is not None else torch.float32
+        return dtype if dtype in (torch.float16, torch.bfloat16, torch.float32) else torch.float32
+
+    @staticmethod
+    def _hessian_is_usable(hessian: torch.Tensor) -> bool:
+        finite = torch.isfinite(hessian).all()
+        nonzero = torch.diagonal(hessian).abs().sum() > 0
+        return bool(finite & nonzero)
+
+    @torch.no_grad()
+    def quantize(self) -> Tuple[TetraQuantResult, float, float]:
+        """Run Tetra and return ``(result, duration_seconds, loss)``."""
+
+        start = time.time()
+        hessian = self.materialize_hessian(self.dev)
+        weight = self._layer_weight().to(self.dev)
+        self.free()
+        result, loss = self.quantize_weight(weight, hessian, owns_hessian=True)
+        duration = time.time() - start
+        result.stats["loss"] = loss
+        result.stats["nsamples"] = self.nsamples
+        result.stats["duration"] = duration
+        self.quant_result = result
+        return result, duration, loss
+
+    @torch.no_grad()
+    def quantize_weight(
+        self,
+        weight: torch.Tensor,
+        hessian: torch.Tensor,
+        target_dtype: Optional[torch.dtype] = None,
+        *,
+        owns_hessian: bool = False,
+    ) -> Tuple[TetraQuantResult, float]:
+        """Quantize ``weight`` ``[out, in]`` with ``hessian`` ``[in, in]``."""
+
+        target_dtype = self._target_dtype() if target_dtype is None else target_dtype
+        qcfg = self.qcfg
+        device = weight.device
+        rows, columns = weight.shape
+        nblocks = columns // DIM
+        tail = columns % DIM
+
+        hessian = hessian.to(device=device, dtype=torch.float32)
+        if not owns_hessian:
+            hessian = hessian.clone()
+        if not self._hessian_is_usable(hessian):
+            log.warn(
+                f"Tetra: `{self.name}` has no usable Hessian (samples={self.nsamples}); "
+                "using the identity Hessian."
+            )
+            hessian = torch.eye(columns, dtype=torch.float32, device=device)
+            self.fallback_used = True
+
+        dead = torch.diagonal(hessian) == 0
+        hessian.diagonal().masked_fill_(dead, 1.0)
+        weight = weight.clone().float()
+        weight.masked_fill_(dead.unsqueeze(0), 0.0)
+
+        rotation = TetraRotation(columns, int(qcfg.rotation_seed)).to(device)
+        weight_rot = rotation.apply_rows(weight)
+        hessian_rot = rotation.rotate_hessian(hessian)
+
+        if nblocks == 0:
+            codes = torch.zeros((rows, 0, 6), dtype=torch.uint8, device=device)
+            row_scales = torch.ones(rows, dtype=torch.float32, device=device)
+            centroids = torch.ones(2, dtype=torch.float32, device=device)
+            tail_weight = weight_rot
+            quantized = weight.clone()
+            return (
+                TetraQuantResult(
+                    codes=codes.cpu(),
+                    row_scales=row_scales.cpu(),
+                    gain_centroids=centroids.cpu(),
+                    tail=tail_weight.cpu(),
+                    rotation_signs=rotation.signs.cpu(),
+                    rotation_small=rotation.small.cpu(),
+                    rotation_m=rotation.m,
+                    rotation_k=rotation.k,
+                    quantized_weight=quantized.to(target_dtype),
+                    stats={"fallback": self.fallback_used, "damp": 0.0},
+                ),
+                0.0,
+            )
+
+        row_scales = torch.sqrt(
+            (weight_rot[:, : nblocks * DIM].float() ** 2).sum(dim=1) / float(nblocks)
+        ).clamp_min(1e-12)
+        centroids = fit_gain_centroids(weight_rot, row_scales)
+
+        factor, used_damp = recover_damped_hessian_factor(
+            hessian_rot,
+            damp_percent=float(qcfg.percdamp),
+            damp_auto_increment=float(qcfg.damp_auto_increment),
+            name=self.name,
+        )
+        if factor is None:
+            raise RuntimeError(
+                f"Tetra: Hessian for `{self.name}` is not positive definite; "
+                "increase `percdamp` or provide more calibration data."
+            )
+
+        tables = tetra_tables(device)
+        search = _TETRA_SEARCH.get(qcfg.search_effort, _TETRA_SEARCH["balanced"])
+        working = weight_rot.clone()
+        words = torch.zeros((rows, nblocks), dtype=torch.int64, device=device)
+        row_scales_flat = row_scales.unsqueeze(1).expand(rows, nblocks).reshape(-1)
+
+        for block_index in range(nblocks):
+            start = block_index * DIM
+            end = start + DIM
+            block = working[:, start:end]
+            block_words, _, _ = tetra_encode_blocks(
+                block,
+                row_scales,
+                centroids,
+                tables,
+                scale_ratios=search["scale_ratios"],
+                shrinks=search["shrinks"],
+            )
+            words[:, block_index] = block_words
+            decoded, _ = tetra_decode_words(
+                block_words, row_scales, centroids, tables
+            )
+            error = block - decoded
+            # The untouched columns include the exact tail: it is unquantized,
+            # so it can absorb the block error without adding any of its own.
+            if end < columns:
+                block_factor = factor[start:end, start:end]
+                scaled = torch.linalg.solve_triangular(
+                    block_factor.t(), error.t(), upper=False
+                ).t()
+                working[:, end:] -= scaled @ factor[start:end, end:]
+
+        decoded_blocks, _ = tetra_decode_words(
+            words.reshape(-1), row_scales_flat, centroids, tables
+        )
+        weight_rot_recon = torch.cat(
+            (decoded_blocks.reshape(rows, nblocks * DIM), working[:, nblocks * DIM :]),
+            dim=1,
+        )
+        quantized = rotation.unrotate_rows(weight_rot_recon)
+
+        delta = quantized.to(torch.float64) - weight.to(torch.float64)
+        loss = float(
+            (delta * delta).sum()
+            / (weight.to(torch.float64) * weight.to(torch.float64)).sum().clamp_min(1e-30)
+        )
+
+        codes = _pack_codes(words)
+        return (
+            TetraQuantResult(
+                codes=codes.cpu(),
+                row_scales=row_scales.cpu(),
+                gain_centroids=centroids.cpu(),
+                tail=working[:, nblocks * DIM :].cpu(),
+                rotation_signs=rotation.signs.cpu(),
+                rotation_small=rotation.small.cpu(),
+                rotation_m=rotation.m,
+                rotation_k=rotation.k,
+                quantized_weight=quantized.to(target_dtype),
+                stats={
+                    "fallback": self.fallback_used,
+                    "damp": used_damp,
+                    "nblocks": nblocks,
+                    "tail": tail,
+                    "search_effort": qcfg.search_effort,
+                },
+            ),
+            loss,
+        )

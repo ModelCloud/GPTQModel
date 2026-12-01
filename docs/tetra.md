@@ -1,0 +1,192 @@
+# Tetra 2-bit block quantization
+
+Tetra ([arXiv:2609.35465](https://arxiv.org/abs/2609.35465)) stores one
+24-weight block in a single 48-bit word. The word is a Leech-lattice point
+`y_j = p + 2 c_j + 4 k_j` with `sum_j k_j == p (mod 2)`: `c` is one of the
+4,096 Golay codewords, the three disjoint octads turn that code into a
+64-state trellis, and a shared 4,096-row table stores the 2,048 cheapest rank
+vectors of each parity class. Two gain levels and one scale per output row
+finish the reconstruction, so a checkpoint needs about 2.0 bits per weight for
+the quantized projections.
+
+This page documents how GPT-QModel builds the tables, quantizes, stores and
+executes a Tetra checkpoint. The implementation is derived from the paper; no
+reference source was copied.
+
+## Quantization flow
+
+```mermaid
+flowchart TD
+    A[GPTQModel.load with TetraConfig] --> B[TetraProcessor]
+    B --> C[Calibration capture: H = mean x^T x per module]
+    C --> D[Shared-input dedup: sibling projections adopt one Hessian]
+    D --> E[Tetra.quantize_weight]
+    E --> F[Build rotation Q = Q_odd x H_m x D]
+    F --> G[Rotate W and H]
+    G --> H[Row scale = RMS block norm]
+    H --> I[Fit two gain centroids by Lloyd-Max]
+    I --> J[Damped inverse-Cholesky factor U, H^-1 = U^T U]
+    J --> K{24-column block loop}
+    K --> L[Encode block: two trial scales, shrink grid, both parities, trellis join, rank repair]
+    L --> M[Decode the chosen word and form the block error]
+    M --> N[Compensate: W_rest -= E U_QQ^-1 U_Qq]
+    N --> K
+    K --> O[Tail columns left unquantized and compensated]
+    O --> P[TetraQuantResult: codes, row_scales, gain_centroids, tail, rotation]
+    P --> Q[TetraLinear.pack]
+    Q --> R[Save checkpoint]
+```
+
+The encoder searches two trial scales (`1.0` and `1.14` times the
+shape-gain scale) and a short shrink grid. `search_effort` selects the grid:
+
+| Effort | Scale ratios | Shrinks | Relative MSE on Gaussian blocks | Measured encode time |
+| --- | --- | --- | --- | --- |
+| `fast` | `1.0` | `1.0, 0.7` | 10.9% | ~10 us / block |
+| `balanced` (default) | `1.0, 1.14` | `1.0, 0.7` | 9.6% | ~20 us / block |
+| `paper` | `1.0, 1.14` | `1.0, 0.88, 0.7, 0.55` | 9.2% | ~38 us / block |
+
+The rank repair is a two-stage batched local search: single-coordinate moves
+of up to two ranks and pairs of unit moves, then the same singles with pairs
+of two-rank moves. Every candidate of a stage is evaluated in one tensor, so
+the repair costs a handful of kernels instead of one per candidate. A rank
+vector that neither stage resolves falls back to the canonical table row for
+its class; that is rare (about 4% of repaired sections on Gaussian blocks).
+
+## Inference flow
+
+```mermaid
+flowchart LR
+    A[x in activation dtype] --> B[Cast to FP32 and rotate: Q x]
+    B --> C{codes present?}
+    C -- yes --> D[Decode 48-bit words to a temporary FP32 tile]
+    C -- no --> E[Zero block contribution]
+    D --> F[F.linear over the rotated block columns]
+    E --> F
+    F --> G[Add the rotated tail columns]
+    G --> H[Add bias once in FP32]
+    H --> I[Cast to the input dtype]
+```
+
+`TetraLinear` keeps only the packed payload: `codes` (`uint8`
+`[out, nblocks, 6]`, little-endian words), `row_scales`, `gain_centroids`,
+`rotation_signs`, `rotation_small` and the optional `tail`. The decoded dense
+tile exists only inside the forward that consumes it and is released when the
+forward returns; no module attribute, cache or compiled constant retains it.
+
+The kernel is a portable Torch implementation and declares `CPU`, `CUDA`,
+`ROCM`, `XPU`, `NPU` and `MPS`. It follows the
+[forward-dtype contract](../contracts/kernel/forward-dtype.md): the first
+forward fixes the activation dtype, every later forward must use it, and the
+output dtype equals the input dtype.
+
+## Checkpoint lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Packed: TetraLinear.pack
+    Packed --> Saved: save
+    Saved --> Loaded: GPTQModel.load
+    Loaded --> Locked: first forward
+    Locked --> Locked: same-dtype forward
+    Locked --> Error: different activation dtype
+```
+
+The writer publishes safetensors only. `codes`, `row_scales`,
+`gain_centroids`, `rotation_signs` and `rotation_small` are required;
+`tail` is required only when `in_features % 24 != 0`. The rotation seed is a
+config field, but a reload never needs it: the sign vector and the small
+orthogonal block are checkpoint tensors.
+
+## Configuration
+
+```python
+from gptqmodel.quantization.config import TetraConfig
+
+config = TetraConfig(
+    bits=2,              # fixed
+    search_effort="balanced",
+    rotation_seed=1234,
+    percdamp=0.01,
+)
+```
+
+Tetra is a fixed 2-bit, 24-weight-block format. `bits != 2`, `group_size != -1`,
+`desc_act=True` and `sym=False` are rejected at construction instead of being
+silently ignored. The quantizer needs a calibration Hessian; a module with no
+usable Hessian falls back to the identity and records `fallback_used`.
+
+## Failure contracts
+
+- The encoder only emits rank vectors that are members of the shared table;
+  a word that fails that check raises instead of producing a checkpoint.
+- A block whose target is zero encodes to word zero and reconstructs to zero.
+- Tail columns are never quantized: the encoder stops at the last full
+  24-wide block and lets the remaining columns absorb the earlier blocks'
+  error feedback. They are stored verbatim, so the rotated reconstruction
+  reproduces them exactly.
+- The portable kernel decodes into a temporary FP32 tile. Replacing it with a
+  fused decode+GEMM kernel must preserve the same output-dtype rule and must
+  not retain a dense weight.
+
+## Measured behavior
+
+The e2e model is `unsloth/Llama-3.2-1B-Instruct` (1.24B parameters). At this
+scale 2 bits is a realistic operating point rather than a toy rate, and its
+2,048- and 8,192-wide projections are `24k + 8`, so every layer exercises the
+unquantized-tail path. WikiText-2 perplexity with 128 x 512 calibration tokens
+and 32,768 evaluation tokens (`scripts/benchmark_tetra_ppl.py`):
+
+| Row | Bits | Group | PPL | Quantize time | Checkpoint |
+| --- | --- | --- | --- | --- |
+| Dense FP16 | 16 | - | 13.78 | - | - |
+| GPTQ | 4 | 128 | 16.43 | 50 s | 985 MiB |
+| GPTQ | 3 | 128 | 23.03 | 45 s | 868 MiB |
+| GPTQ | 2 | 128 | 3.6e4 | 54 s | 751 MiB |
+| RTN | 2 | 128 | 2.6e5 | 7 s | 751 MiB |
+| Tetra (`balanced`) | 2.0 | 24-weight blocks | 30.27 | 1856 s | 747 MiB |
+
+At 2 bits the scalar baselines collapse: GPTQ with 128-wide groups (2.27 bpw
+effective) reaches PPL 3.6e4 and RTN 2.6e5, while Tetra at 2.0 bpw stays
+within 2.2x of FP16 and within 1.4x of GPTQ at 3 bits (3.27 bpw).
+
+`Qwen/Qwen2.5-0.5B-Instruct` under the same protocol is a scaling check:
+
+| Row | Bits | Group | PPL | Quantize time | Checkpoint |
+| --- | --- | --- | --- |
+| Dense FP16 | 16 | - | 13.77 | - | - |
+| GPTQ | 4 | 128 | 14.97 | 39 s | 438 MiB |
+| GPTQ | 3 | 128 | 23.02 | 40 s | 395 MiB |
+| Tetra (`balanced`) | 2.0 | 24-weight blocks | 27.58 | 600 s | 357 MiB |
+
+The checkpoint column counts the whole file, including the embeddings, which
+Tetra leaves unquantized. Quantize time is wall-clock for the whole
+`quantize()` call: load, calibration capture, encoding and save. Wall-clock
+varies with host and device load; the per-block rates below are the throughput
+reference.
+
+At the layer level, error feedback onto the unquantized tail matters: on
+Qwen2.5-0.5B layer 0 the held-out output error is 0.0384 relative with the
+feedback and 0.0493 without it.
+
+On an otherwise idle device, a 4,096 x 4,096 projection with the full
+quantizer, including the GPTQ block pass, runs at about 21 us per 24-weight
+block for `balanced` and about 10 us for `fast`; a shared device can be two to
+three times slower. Extrapolated to a 4B-parameter model (about 167M blocks)
+that is roughly one hour single-GPU for `balanced` and about half an hour when
+the looper splits layers across two GPUs; `fast` is about half that. These are
+extrapolations from measured per-block rates, not a full 4B run.
+
+## Extension points
+
+- `gptqmodel/quantization/tetra_codec.py` owns the tables, the trellis, the
+  rank repair and the encode/decode primitives.
+- `gptqmodel/quantization/tetra.py` owns the rotation, the gain fit and the
+  GPTQ-style block loop.
+- `gptqmodel/nn_modules/qlinear/tetra_torch.py` owns the runtime and the
+  checkpoint buffer set.
+- `gptqmodel/looper/tetra_processor.py` wires the quantizer into the looper.
+
+A native kernel belongs in a new `Tetra*Linear` subclass with its own
+`SUPPORTS_DEVICES` declaration, and must keep the same checkpoint buffers so a
+portable and a native module can read one file.
