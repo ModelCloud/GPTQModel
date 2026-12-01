@@ -264,3 +264,63 @@ def test_module_forward_reads_layer_type_from_nested_self_attn():
 
     assert output.device == torch.device("meta")
     assert processor._rotary_cache["meta"].calls == ["sliding_attention"]
+
+
+class _StatelessRotary(nn.Module):
+    """Rotary with no parameters or buffers, like phi4mm's LongRoPE.
+
+    It derives its frequencies from the input on every call, so it runs on
+    whatever device its input uses.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls = []
+
+    def forward(self, x, position_ids):
+        self.calls.append((x.device, position_ids.device))
+        frequency = torch.arange(0, 4, device=x.device, dtype=torch.float32)
+        angles = position_ids.float()[..., None] * frequency
+        return angles.cos(), angles.sin()
+
+
+def test_module_forward_runs_a_stateless_rotary_on_the_module_device():
+    """phi4mm AWQ on CUDA crashed in `apply_rotary_pos_emb` (cuda:0 vs cpu).
+
+    A rotary without tensors has no device of its own. AWQ reported CPU for it,
+    moved the accelerator replay input to the CPU, and handed the attention
+    CPU cos/sin. `meta` stands in for the accelerator: copying a meta tensor to
+    the CPU raises, so this fails on that move without a GPU.
+    """
+
+    rotary = _StatelessRotary()
+    processor = _make_processor(rotary)
+    attn = _MetaSelfAttention()
+    hidden_states = torch.empty(2, 3, 4, device="meta")
+
+    output = processor._module_forward(hidden_states, attn, {})
+
+    assert output.device == torch.device("meta")
+    assert rotary.calls == [(torch.device("meta"), torch.device("meta"))]
+    # Nothing to move, so the root rotary is used as-is instead of a device copy.
+    assert processor._rotary_cache == {}
+
+
+def test_refresh_forward_kwargs_runs_a_stateless_rotary_on_the_input_device():
+    rotary = _StatelessRotary()
+    processor = _make_processor(rotary)
+    hidden_states = torch.empty(2, 3, 4, device="meta")
+    processor.inputs_cache = types.SimpleNamespace(
+        attention_masks=[],
+        position_ids=[],
+        layer_inputs=[[hidden_states]],
+        layer_input_kwargs=[{}],
+    )
+
+    processor._refresh_forward_kwargs_from_cache()
+
+    position_embeddings = processor._module_forward_kwargs["position_embeddings"]
+    assert processor._module_forward_kwargs["position_ids"].device == torch.device("meta")
+    assert position_embeddings[0].device == torch.device("meta")
+    assert position_embeddings[1].device == torch.device("meta")
+    assert rotary.calls == [(torch.device("meta"), torch.device("meta"))]

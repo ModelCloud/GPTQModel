@@ -6,6 +6,7 @@
 import copy
 import functools
 import inspect
+import itertools
 import math
 import re
 import threading
@@ -1316,10 +1317,16 @@ class AWQProcessor(LoopProcessor):
         if rotary_device is not None:
             return rotary_device
 
+        # A stateless rotary (phi4mm's LongRoPE) derives its frequencies from
+        # the input on every call, so it has no device of its own and runs
+        # wherever the input lives. `get_device` would report CPU for it and
+        # pull a CUDA replay's position embeddings onto the CPU.
         try:
-            return get_device(rotary)
+            tensors = itertools.chain(rotary.parameters(), rotary.buffers())
+            tensor = next(tensors, None)
         except Exception:
             return fallback
+        return fallback if tensor is None else tensor.device
 
     def _get_rotary_for_device(self, target_device: Optional[torch.device]) -> Optional[nn.Module]:
         """Returns a rotary module copy materialized on the requested device."""
@@ -1329,7 +1336,8 @@ class AWQProcessor(LoopProcessor):
             return rotary
 
         target_device = torch.device(target_device)
-        if self._get_rotary_device(rotary) == target_device:
+        # A stateless rotary already runs on whatever device its input uses.
+        if self._get_rotary_device(rotary, target_device) == target_device:
             return rotary
 
         cache_key = str(target_device)
@@ -1343,7 +1351,7 @@ class AWQProcessor(LoopProcessor):
                 self._rotary_cache.clear()
                 self._rotary_source_id = source_id
 
-            if self._get_rotary_device(rotary) == target_device:
+            if self._get_rotary_device(rotary, target_device) == target_device:
                 return rotary
 
             cached = self._rotary_cache.get(cache_key)
