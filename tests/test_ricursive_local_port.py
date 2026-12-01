@@ -417,9 +417,12 @@ def test_public_awq_every_linear_dense_owner_and_two_reloads(tmp_path, offload, 
         hook.remove()
     if offload:
         assert "model.layers.0" in materializations
-    # `ffn_clamp_threshold` keeps `up_proj -> down_proj` out; a GQA `v_proj -> o_proj`
-    # group is emitted but dropped by the processor's width check.
-    expected_sources = {"pre_feedforward_layernorm", "self_attn.v_proj"}
+    # `ffn_clamp_threshold` keeps `up_proj -> down_proj` out. The declarations
+    # emit `v_proj -> o_proj` only when the widths match (kv heads == query
+    # heads); the tracker's GQA group was width-dropped.
+    expected_sources = {"pre_feedforward_layernorm"}
+    if kv_heads == 4:
+        expected_sources.add("self_attn.v_proj")
     if not valres:
         expected_sources.add("input_layernorm")
     assert _model().config.ffn_clamp_threshold

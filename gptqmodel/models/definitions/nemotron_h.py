@@ -66,7 +66,6 @@ NEMOTRON_H_LAYER_MODULES = {
 
 
 class NemotronHQModel(BaseQModel):
-    awq_groups_from_tree_order = True
 
     loader = _NativeLoader(
         config_class="gptqmodel.models.ports.nemotron_h.NemotronHConfig",

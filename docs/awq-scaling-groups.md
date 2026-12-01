@@ -96,7 +96,9 @@ and replays `mamba.in_proj` on its own; K2-Horizon drops the input-norm fold on
 MoVA layers; Gemma 4 and Gemma 4-Unified replay a KV-shared layer's input-norm
 fold on `self_attn.q_proj` (`kv_shared_attention_folds`). Intern-S2 and
 MiniCPM-V 4.6 plan the DeltaNet input group only from an `in_proj_qkv` capture;
-MiniCPM-V 4.6 keeps the tracker on its full-attention layers. The AWQ tests keep their retired
+MiniCPM-V 4.6 now plans its full-attention layers from the declarations too,
+because the tracker's only extra group there was a width-dropped
+`v_proj -> o_proj` guess. The AWQ tests keep their retired
 filters as comparison oracles plus the negative controls that apply the
 excluded attention folds and measure output drift.
 
@@ -125,8 +127,12 @@ pins every `MODEL_MAP` type's effective plan in
 `tests/module_tree/fixtures/awq_fold_plans.json` (regenerate with
 `python -P tests/module_tree/awq_fold_inventory.py --write`), including every
 node field the processor reads; `TRACKER_PLANNED` names why each opted-out
-definition still needs the tracker, and `AWQ_FOLD_DIFFERENCES` lists the
-reviewed differences between the declarations and the effective plan.
+definition still needs the tracker, `DATA_DEPENDENT_KEEPS` names the types
+whose full-capture plan matches but whose empty/absent-capture, MHA or MLA
+stress plan still differs, and `AWQ_FOLD_DIFFERENCES` lists the reviewed differences
+between the declarations and the effective plan. Definitions whose only
+tracker difference was a width-dropped guess are released: removing their
+opt-out changes the fixture by exactly those `drop:width` rows.
 
 ## Fold legality rules
 

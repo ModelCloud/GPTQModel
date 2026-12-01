@@ -9,7 +9,6 @@ from ..local import LocalModelLoader
 
 
 class GlmASRGPTQ(BaseQModel):
-    awq_groups_from_tree_order = True
 
     # `AutoModel` builds `GlmAsrModel`, which has no `lm_head` and nests the
     # text decoder directly under `language_model`. The checkpoint is a
