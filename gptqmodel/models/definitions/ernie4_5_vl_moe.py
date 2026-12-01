@@ -12,7 +12,7 @@ from PIL import Image
 from transformers.masking_utils import create_causal_mask
 
 from ...utils.image import extract_vision_info, fetch_image
-from ...utils.model import MODALITY, get_module, move_to
+from ...utils.model import MODALITY, move_to
 from ...utils.offload import is_meta_module, offload_to_disk
 from ...weight_loader import has_offloaded_params
 from .._const import CPU
@@ -54,6 +54,9 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
     pre_lm_head_norm_module = ["model.language_model.norm", "language_model.norm", "model.norm"]
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
+
+    multimodal_core_required = ("language_model", "vision_tower")
+    multimodal_core_replaces_base_modules = True
 
     module_tree = [
         "model",
@@ -98,29 +101,6 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
     @classmethod
     def extract_layers_node(cls):
         return ["model.language_model.layers"]
-
-    @classmethod
-    def _resolve_multimodal_layout(cls, model):
-        for prefix in ("model", ""):
-            core_model = get_module(model, prefix) if prefix else model
-            if core_model is None:
-                continue
-            if hasattr(core_model, "language_model") and hasattr(core_model, "vision_tower"):
-                return prefix, core_model
-
-        raise AttributeError(
-            "Unable to resolve an ERNIE 4.5 VL MoE layout. Expected either "
-            "`model.language_model + model.vision_tower`."
-        )
-
-    @classmethod
-    def get_base_modules(cls, model):
-        prefix, core_model = cls._resolve_multimodal_layout(model)
-        base_modules = []
-        for name, _ in core_model.named_children():
-            if name != "language_model":
-                base_modules.append(f"{prefix}.{name}" if prefix else name)
-        return base_modules
 
     def _materialize_module(self, parent, attr_name: str):
         module = getattr(parent, attr_name, None)

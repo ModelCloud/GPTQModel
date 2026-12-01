@@ -29,6 +29,7 @@ class OpenVLAQModel(BaseQModel):
     """
 
     awq_groups_from_tree_order = True
+    base_modules_include_root_siblings = True
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.openvla.configuration_prismatic.OpenVLAConfig",
@@ -66,16 +67,6 @@ class OpenVLAQModel(BaseQModel):
     @classmethod
     def extract_layers_node(cls):
         return ["language_model.model.layers"]
-
-    @classmethod
-    def get_base_modules(cls, model):
-        base_modules = super().get_base_modules(model)
-        seen = set(base_modules)
-        for module_name in ("vision_backbone", "projector"):
-            if get_module(model, module_name) is not None and module_name not in seen:
-                base_modules.append(module_name)
-                seen.add(module_name)
-        return base_modules
 
     def calibration_device_module_paths(self):
         norm_name = "norm" if hasattr(self.model.language_model.model, "norm") else "final_layernorm"

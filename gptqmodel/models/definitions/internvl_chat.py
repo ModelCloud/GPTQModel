@@ -41,6 +41,7 @@ class InternVLChatQModel(BaseQModel):
     dynamic_expert_index = "num_experts"
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
     defuser_module_paths = ("language_model",)
+    base_modules_include_root_siblings = True
 
     lm_head = "language_model.lm_head"
     pre_lm_head_norm_module = "language_model.model.norm"
@@ -122,14 +123,6 @@ class InternVLChatQModel(BaseQModel):
     @classmethod
     def extract_layers_node(cls):
         return ["language_model.model.layers"]
-
-    @classmethod
-    def get_base_modules(cls, model):
-        base_modules = super().get_base_modules(model)
-        for name, _ in model.named_children():
-            if name != "language_model":
-                base_modules.append(name)
-        return base_modules
 
     def _get_tokenizer(self):
         return getattr(self.tokenizer, "tokenizer", self.tokenizer)

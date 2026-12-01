@@ -10,7 +10,7 @@ import torch
 from PIL import Image
 
 from ...utils.image import extract_vision_info, fetch_image
-from ...utils.model import MODALITY, get_module, move_to
+from ...utils.model import MODALITY, move_to
 from ...weight_loader.translate import CheckpointTranslator
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -61,6 +61,9 @@ class BaseQwen2VLGPTQ(BaseQModel):
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
+    multimodal_core_required = ("language_model", "visual")
+    multimodal_core_replaces_base_modules = True
+
     require_load_processor = True
     conversation_calibration = True
 
@@ -106,26 +109,6 @@ class BaseQwen2VLGPTQ(BaseQModel):
     @classmethod
     def extract_layers_node(cls):
         return ["model.language_model.layers", "language_model.layers"]
-
-    @classmethod
-    def get_base_modules(cls, model):
-        prefix, core_model = cls._resolve_multimodal_layout(model)
-        base_modules = []
-        for name, _ in core_model.named_children():
-            if name != "language_model":
-                base_modules.append(f"{prefix}.{name}" if prefix else name)
-        return base_modules
-
-    @classmethod
-    def _resolve_multimodal_layout(cls, model):
-        for prefix in ("model", ""):
-            core_model = get_module(model, prefix) if prefix else model
-            if core_model is None:
-                continue
-            if hasattr(core_model, "language_model") and hasattr(core_model, "visual"):
-                return prefix, core_model
-
-        raise AttributeError("Unable to resolve a Qwen VL core model with `language_model` and `visual` modules.")
 
     def _core_multimodal_model(self):
         _, core_model = self._resolve_multimodal_layout(self.model)

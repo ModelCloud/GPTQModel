@@ -28,6 +28,7 @@ class ZDTaichu5QModel(Qwen3_5TextQModel):
     and full-attention blocks retain their auxiliary norms and projections.
     """
     fusable = None  # No qualified executor for this definition.
+    base_modules_include_root_siblings = True
 
 
     loader = LocalModelLoader(
@@ -63,18 +64,6 @@ class ZDTaichu5QModel(Qwen3_5TextQModel):
     @classmethod
     def extract_layers_node(cls):
         return ["language_model.model.layers"]
-
-    @classmethod
-    def get_base_modules(cls, model):
-        base_modules = super().get_base_modules(model)
-        seen = set(base_modules)
-        for name, _ in model.named_children():
-            if name == "language_model":
-                continue
-            if name not in seen:
-                base_modules.append(name)
-                seen.add(name)
-        return base_modules
 
     def load_processor(self) -> ProcessorMixin:
         return self.loader.load_processor(

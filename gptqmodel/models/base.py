@@ -9168,42 +9168,90 @@ class BaseQModel(nn.Module):
                 out.append(module_name)
         return out
 
+    # A multimodal wrapper nests the decoder under a container that also owns
+    # the vision/audio towers. Definitions declare the container's child
+    # attributes here; `_resolve_multimodal_layout` finds the wrapper and
+    # `get_base_modules` contributes the wrapper's non-`language_model`
+    # children. With `multimodal_core_replaces_base_modules` those children
+    # are the whole list (the decoder's own base modules are staged through
+    # `calibration_device_module_paths`); otherwise they extend the tree list.
+    multimodal_core_required: tuple[str, ...] = ()
+    multimodal_core_replaces_base_modules = False
+
+    # Definitions whose base modules also include every root child except
+    # `language_model` (the decoder wrapper) declare this instead of
+    # overriding `get_base_modules`.
+    base_modules_include_root_siblings = False
+
+    @classmethod
+    def _resolve_multimodal_layout(cls, model: nn.Module, required: tuple[str, ...] | None = None):
+        """Return ``(prefix, core_model)`` for the wrapper that owns ``required`` children."""
+        required = tuple(cls.multimodal_core_required if required is None else required)
+        if not required:
+            raise AttributeError("No multimodal core attributes are declared for this definition.")
+        for prefix in ("model", ""):
+            core_model = get_module(model, prefix) if prefix else model
+            if core_model is None:
+                continue
+            if all(hasattr(core_model, name) for name in required):
+                return prefix, core_model
+        raise AttributeError(f"Unable to resolve a multimodal core model with {required} modules.")
+
     @classmethod
     def get_base_modules(cls, model: nn.Module):
         """
         Return list of base modules directly under the root path but not the layer container.
         """
         all_prefix_paths = cls._module_tree_prefix_paths()
-        if not all_prefix_paths:
-            return []
-
-        exclude_by_parent: Dict[tuple[str, ...], set[str]] = {}
-        for parts in all_prefix_paths:
-            for i in range(len(parts) - 1):
-                parent_path = parts[: i + 1]
-                # Each tree reserves the next path segment for layer traversal.
-                exclude_by_parent.setdefault(parent_path, set()).add(parts[i + 1])
-
         out = []
         seen = set()
-        for parts in all_prefix_paths:
-            for i in range(len(parts) - 1):
-                path = parts[: i + 1]
-                base = model
-                exclude = exclude_by_parent.get(path, set())
+        if all_prefix_paths:
+            exclude_by_parent: Dict[tuple[str, ...], set[str]] = {}
+            for parts in all_prefix_paths:
+                for i in range(len(parts) - 1):
+                    parent_path = parts[: i + 1]
+                    # Each tree reserves the next path segment for layer traversal.
+                    exclude_by_parent.setdefault(parent_path, set()).add(parts[i + 1])
 
-                for node in path:
-                    base = getattr(base, node, None)
+            for parts in all_prefix_paths:
+                for i in range(len(parts) - 1):
+                    path = parts[: i + 1]
+                    base = model
+                    exclude = exclude_by_parent.get(path, set())
+
+                    for node in path:
+                        base = getattr(base, node, None)
+                        if base is None:
+                            break
                     if base is None:
-                        break
-                if base is None:
-                    continue
-
-                for name, _ in base.named_children():
-                    # print("name", base, name, exclude)
-                    if name in exclude:
                         continue
-                    full_name = ".".join((*path, name))
+
+                    for name, _ in base.named_children():
+                        # print("name", base, name, exclude)
+                        if name in exclude:
+                            continue
+                        full_name = ".".join((*path, name))
+                        if full_name in seen:
+                            continue
+                        seen.add(full_name)
+                        out.append(full_name)
+        if cls.base_modules_include_root_siblings:
+            for name, _ in model.named_children():
+                if name != "language_model" and name not in seen:
+                    seen.add(name)
+                    out.append(name)
+        if cls.multimodal_core_required:
+            prefix, core_model = cls._resolve_multimodal_layout(model)
+            core_children = [
+                f"{prefix}.{name}" if prefix else name
+                for name, _ in core_model.named_children()
+                if name != "language_model"
+            ]
+            if cls.multimodal_core_replaces_base_modules:
+                out = core_children
+                seen = set(out)
+            else:
+                for full_name in core_children:
                     if full_name in seen:
                         continue
                     seen.add(full_name)

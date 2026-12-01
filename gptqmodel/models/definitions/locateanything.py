@@ -29,6 +29,7 @@ class LocateAnythingQModel(BaseQModel):
     # Loaded on demand for calibration; text-only consumers need no media assets.
     require_load_processor = False
     support_batch_quantize = False
+    base_modules_include_root_siblings = True
 
     out_of_model_tensors = {
         "files": [
@@ -62,14 +63,6 @@ class LocateAnythingQModel(BaseQModel):
         "vision_model",
         "mlp1",
     )
-
-    @classmethod
-    def get_base_modules(cls, model):
-        base_modules = super().get_base_modules(model)
-        for name, _module in model.named_children():
-            if name != "language_model" and name not in base_modules:
-                base_modules.append(name)
-        return base_modules
 
     def load_processor(self):
         return self.loader.load_processor(
