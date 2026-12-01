@@ -67,7 +67,7 @@ flowchart TD
     I --> J["calibration forward<br/>quantize subset"]
     J --> K["submodule_finalize<br/>create_quant_module"]
     K --> L["post_quantize moves the head to CPU"]
-    D -.->|"stale reference kept"| X["_get_qualified_name<br/>utils/structure.py:542<br/>ValueError"]:::fail
+    D -.->|"stale reference kept"| X["get_module_name<br/>utils/model.py:818<br/>ValueError"]:::fail
 
     classDef fail fill:#ffdddd,stroke:#cc0000,color:#660000
 ```
@@ -76,7 +76,7 @@ Two independent defects lived in that path:
 
 | Mechanism | Before | After |
 | --- | --- | --- |
-| stage reference after subset planning | stale `HookedLinear`, no longer in the tree, so direct-state materialization raised `Could not find the given module within the target model` (`structure.py:542`) | re-read from `model.named_modules()` (`stage_layer.py:948`) |
+| stage reference after subset planning | stale `HookedLinear`, no longer in the tree, so direct-state materialization raised `Could not find the given module within the target model` (`utils/model.py:818`) | re-read from `model.named_modules()` (`stage_layer.py:948`) |
 | AUTO_NF12 packing of the head | packed the head as a forward wrapper, detaching the quant source from the tree so `post_quantize` never moved it and `create_quant_module` saw CUDA tensors | the head is excluded from the calibration-source pack (`models/base.py:3938`); its dense source stays the module in the tree |
 | tied head | identity check missed lazily loaded shells, so quantization ran until `Cannot reload quantization source: missing checkpoint tensors ['weight']` (`models/base.py:3607` on the parent commit) | `_lm_head_is_tied` also asks the checkpoint (`module_looper.py:1384`) |
 

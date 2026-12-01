@@ -18,7 +18,7 @@ from torch.nn.modules.conv import _ConvNd
 from ..looper.named_module import NamedModule
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from .kernel import KernelConfig
-from .model import recurse_setattr
+from .model import set_module
 
 
 def _resolve_linear_shape(submodule: nn.Module) -> tuple[int, int]:
@@ -63,7 +63,7 @@ def create_exllamav3_module(
         tensors=tensors,
         **({"kernel": kernel} if kernel is not None and issubclass(module_cls, ExllamaV3Linear) else {}),
     )
-    recurse_setattr(module_root, name, new_module)
+    set_module(module_root, name, new_module)
     return new_module
 
 
@@ -103,4 +103,4 @@ def replace_exllamav3_placeholders(
             tensor_storage=storage_map.get(module_name),
             **kernel_kwargs,
         )
-        recurse_setattr(model, module_name, new_module)
+        set_module(model, module_name, new_module)

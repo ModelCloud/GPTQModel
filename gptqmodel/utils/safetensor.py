@@ -7,7 +7,7 @@ import os
 
 import torch
 
-from ..utils.model import recurse_getattr, recurse_setattr
+from ..utils.model import get_module, set_module
 from ..weight_loader import (
     find_tied_parameters,
     safe_open,  # targeted mmaps, never a whole shard
@@ -36,15 +36,15 @@ def untie_weights(model):
 
     for weight_group in tied_params:
         for param_name in weight_group:
-            if isinstance(recurse_getattr(model, param_name), torch.nn.Parameter):
-                recurse_setattr(
+            if isinstance(get_module(model, param_name, strict=True), torch.nn.Parameter):
+                set_module(
                     model,
                     param_name,
-                    torch.nn.Parameter(recurse_getattr(model, param_name).clone()),
+                    torch.nn.Parameter(get_module(model, param_name, strict=True).clone()),
                 )
             else:
-                recurse_setattr(
+                set_module(
                     model,
                     param_name,
-                    recurse_getattr(model, param_name).clone(),
+                    get_module(model, param_name, strict=True).clone(),
                 )

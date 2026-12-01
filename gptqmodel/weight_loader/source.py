@@ -35,8 +35,9 @@ import torch
 from torch import nn
 
 from ..utils.logger import setup_logger
+from ..utils.model import get_module_name, get_module_parent
 from ..utils.p2p import safe_move_to
-from ..utils.structure import _build_module_init_template, _get_parent_and_leaf_by_path, _resolve_qualified_name
+from ..utils.structure import _build_module_init_template
 from ..utils.tied_weights import retie_tied_weights, snapshot_tied_weights_keys, tensors_equal_in_chunks
 from ..utils.torch import as_torch_device
 from .plan import (
@@ -108,7 +109,7 @@ def _publish_checkpoint_param_(
         source, non_blocking=(non_blocking and source.is_pinned())
     )
     if replacement is not target_param:
-        t_parent, leaf = _get_parent_and_leaf_by_path(target_submodule, rel_name)
+        t_parent, leaf = get_module_parent(target_submodule, rel_name)
         setattr(t_parent, leaf, replacement)
     return replacement
 
@@ -310,9 +311,7 @@ class CheckpointSource:
         show_progress: bool = True,
         skip_module_types: tuple[type, ...] = (),
     ) -> torch.nn.Module:
-        module_path = _resolve_qualified_name(
-            target_model, target_submodule, module_path
-        )
+        module_path = get_module_name(target_model, target_submodule, module_path, allow_root=False)
 
         # Build only the ancestor chain plus the descendant subtree for the target
         # module. _resolve_prefer_transposed_hint only needs these entries, so a full
@@ -446,9 +445,7 @@ class CheckpointSource:
         exactly the case the shell cannot discover through parameter identity.
         """
 
-        path = _resolve_qualified_name(
-            target_model, target_submodule, module_path
-        )
+        path = get_module_name(target_model, target_submodule, module_path, allow_root=False)
         with self._lock:
             source_name, _expert_index, _split_index, _split_dim = (
                 self.translator._resolve_checkpoint_tensor_source(path, rel_name)
@@ -465,9 +462,7 @@ class CheckpointSource:
     ) -> Dict[str, torch.Tensor]:
         """Load checkpoint tensors for one shell submodule without mutating it."""
 
-        path = _resolve_qualified_name(
-            target_model, target_submodule, module_path
-        )
+        path = get_module_name(target_model, target_submodule, module_path, allow_root=False)
         with self._lock:
             tensors = self._load_checkpoint_tensors_for_module_path(
                 module_path=path,
@@ -708,9 +703,7 @@ class CheckpointSource:
             if device.type == "meta":
                 raise ValueError("materialize_direct_meta_tensors() does not support meta target devices.")
 
-        path = _resolve_qualified_name(
-            target_model, target_submodule, module_path
-        )
+        path = get_module_name(target_model, target_submodule, module_path, allow_root=False)
         with self._lock, torch.inference_mode():
             self._prepare_native_fp32_slots(target_model, target_submodule, path, recurse=False)
             self._materialize_direct_meta_tensors(
@@ -1062,7 +1055,7 @@ class CheckpointSource:
                 split_dim = None
             shard = self.session.weight_map.get(full_name)
             if shard is None:
-                t_parent, leaf = _get_parent_and_leaf_by_path(target_submodule, rel_name)
+                t_parent, leaf = get_module_parent(target_submodule, rel_name)
                 non_persistent = leaf in getattr(t_parent, "_non_persistent_buffers_set", set())
                 if non_persistent:
                     if (
@@ -1133,7 +1126,7 @@ class CheckpointSource:
                         )
                     else:
                         target_buffer = t_bufs.get(rel_name)
-                        t_parent, leaf = _get_parent_and_leaf_by_path(target_submodule, rel_name)
+                        t_parent, leaf = get_module_parent(target_submodule, rel_name)
                         persistent = leaf not in getattr(t_parent, "_non_persistent_buffers_set", set())
                         source = tensor.detach()
                         if target_buffer is None:
@@ -1211,7 +1204,7 @@ class CheckpointSource:
                             )
                         else:
                             target_buffer = t_bufs.get(rel_name)
-                            t_parent, leaf = _get_parent_and_leaf_by_path(target_submodule, rel_name)
+                            t_parent, leaf = get_module_parent(target_submodule, rel_name)
                             persistent = leaf not in getattr(t_parent, "_non_persistent_buffers_set", set())
 
                             source = tensor.detach()
