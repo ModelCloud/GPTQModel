@@ -800,7 +800,8 @@ def test_balanced_mode_assigns_batches_to_input_devices(monkeypatch):
     def fake_clone_module_for_devices(
         _module, target_devices, progress_callback=None, root_module=None
     ):
-        return {device: object() for device in target_devices}
+        # Real clones are modules; run_parallel releases them via .modules() (#6164).
+        return {device: torch.nn.Module() for device in target_devices}
 
     class DummyProcessor(ProcessorDouble):
         num_batches = 4
@@ -911,7 +912,8 @@ def test_balanced_mode_fallback_when_input_device_not_in_forward_devices(monkeyp
     def fake_clone_module_for_devices(
         _module, target_devices, progress_callback=None, root_module=None
     ):
-        return {device: object() for device in target_devices}
+        # Real clones are modules; run_parallel releases them via .modules() (#6164).
+        return {device: torch.nn.Module() for device in target_devices}
 
     class DummyProcessor(ProcessorDouble):
         num_batches = 4
@@ -1078,7 +1080,8 @@ def test_output_moved_to_input_device_in_parallel_mode(monkeypatch):
     def fake_clone_module_for_devices(
         _module, target_devices, progress_callback=None, root_module=None
     ):
-        return {device: object() for device in target_devices}
+        # Real clones are modules; run_parallel releases them via .modules() (#6164).
+        return {device: torch.nn.Module() for device in target_devices}
 
     class DummyProcessor(ProcessorDouble):
         num_batches = 2
