@@ -57,6 +57,7 @@ def _quantize_and_pack(
     in_features: int = 64,
     out_features: int = 32,
     group_size: int = 32,
+    awq_scale: torch.Tensor | None = None,
 ):
     source = _make_linear(dtype, in_features, out_features)
     task = SINQ(
@@ -68,6 +69,7 @@ def _quantize_and_pack(
             tiling_mode=tiling_mode,
             offload_to_disk=False,
         ),
+        awq_scale=awq_scale,
     )
     replay, scales, zeros, g_idx, *_ = task.quantize()
 
@@ -259,6 +261,36 @@ def test_sinq_device_group_gate_matches_uniform_paths():
         group_task.sinq_scale[:8],
         all_task.sinq_scale[:8],
     )
+@pytest.mark.parametrize("tiling_mode", ["1d", "2d"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_sinq_device_awq_scale_quantize_pack_and_forward(dtype, tiling_mode):
+    scale = torch.linspace(0.5, 2.0, 64, dtype=torch.float32, device=_device())
+    source, task, module = _quantize_and_pack(dtype, tiling_mode, awq_scale=scale)
+
+    assert task.sinkhorn_stats["awq"] is True
+    assert task.sinkhorn_stats["tiling_mode"] == tiling_mode
+    assert torch.isfinite(task.sinq_scale).all()
+    assert (task.sinq_scale > 0).all()
+
+    x = torch.randn(3, 64, dtype=dtype, device=_device())
+    raw_weight = module.dequantize_weight(dtype=torch.float32)
+    sinq_scale = module.sinq_scale.to(torch.float64)
+    if sinq_scale.ndim == 1:
+        expected = F.linear(x.double() * sinq_scale, raw_weight.T.double())
+    else:
+        effective = raw_weight.double().clone()
+        tile = module.sinq_tile_rows
+        for row_tile in range(sinq_scale.shape[0]):
+            start = row_tile * tile
+            stop = min(start + tile, module.out_features)
+            effective[:, start:stop] *= sinq_scale[row_tile].unsqueeze(-1)
+        expected = F.linear(x.double(), effective.T)
+    expected = expected.to(dtype)
+    actual = module(x)
+
+    assert actual.dtype == dtype
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    torch.testing.assert_close(module(x), actual, rtol=0, atol=0)
 
 
 def test_sinq_device_hf_pack_stages_partial_words_and_bias_on_cpu():

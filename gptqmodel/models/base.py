@@ -4557,6 +4557,94 @@ class BaseQModel(nn.Module):
             release_failed_run_processors(processors)
             raise
 
+    def _calibrate_sinq_awq(self, *, calibration: CalibrationConfig, batch_size: int):
+        """Run the A-SINQ activation-aware scale search before the looper mutates layers."""
+
+        from ..quantization.config import SINQConfig
+
+        qcfg = self.quantize_config
+        if not isinstance(qcfg, SINQConfig) or not qcfg.awq:
+            return None
+        if calibration.dataset is None:
+            raise ValueError(
+                "SINQConfig.awq=True requires CalibrationConfig.dataset; "
+                "pass the calibration rows to quantize() for A-SINQ."
+            )
+
+        prepared = self._prepare_calibration_before_mutation(
+            calibration=calibration,
+            batch_size=batch_size,
+            field="dataset",
+        )
+        if prepared is None or len(prepared) == 0:
+            raise ValueError("A-SINQ calibration dataset is empty after preparation.")
+
+        from ..quantization.sinq_awq import compute_sinq_awq_scales
+
+        parameters = list(self.model.parameters())
+        if not parameters:
+            raise ValueError("A-SINQ calibration requires a model with parameters.")
+        original_device = parameters[0].device
+        if original_device.type == "meta":
+            raise RuntimeError(
+                "A-SINQ calibration requires materialized model weights; "
+                "the model is still on the meta device."
+            )
+
+        configured = qcfg.device
+        if configured is not None and str(configured).strip().lower() not in (
+            "",
+            "auto",
+            "none",
+        ):
+            if isinstance(configured, torch.device):
+                target_device = configured
+            elif hasattr(configured, "to_torch_device"):
+                target_device = configured.to_torch_device()
+            elif str(configured).strip().lower() in ("rocm", "hip"):
+                # ROCm reuses Torch's `cuda` namespace; the public DEVICE enum
+                # spells the family `rocm`, which `torch.device` rejects.
+                target_device = torch.device("cuda", torch.cuda.current_device())
+            else:
+                target_device = torch.device(configured)
+        elif torch.cuda.is_available():
+            target_device = torch.device("cuda", torch.cuda.current_device())
+        else:
+            target_device = original_device
+
+        use_cache = getattr(self.model.config, "use_cache", None)
+        was_training = self.model.training
+        moved = original_device != target_device
+        try:
+            if moved:
+                self.model.to(target_device)
+            self.model.eval()
+            self.model.config.use_cache = False
+            stats = compute_sinq_awq_scales(
+                self.model,
+                prepared,
+                qcfg,
+                device=target_device,
+                max_samples=qcfg.awq_samples,
+                grid=qcfg.awq_grid,
+                logger=log,
+            )
+        finally:
+            if use_cache is not None:
+                self.model.config.use_cache = use_cache
+            if was_training:
+                self.model.train()
+            if moved:
+                self.model.to(original_device)
+
+        self.sinq_awq_stats = stats
+        log.info(stats.summary())
+        if not stats.scales:
+            log.warn(
+                "A-SINQ: no linear layer produced a scale; every layer will use plain SINQ."
+            )
+        return stats.scales
+
     def _quantize_weight_only(
         self,
         *,
@@ -4569,6 +4657,7 @@ class BaseQModel(nn.Module):
     ):
         from ..looper.loop_processor import release_failed_run_processors
         from ..looper.weight_only_looper import WeightOnlyLooper
+        from ..quantization.config import SINQConfig
 
         if run_plan is None:
             from ..adapter.adapter import Lora
@@ -4594,8 +4683,15 @@ class BaseQModel(nn.Module):
             sketches = collect_model_hessian_sketches(
                 self, batches, exclude_attention_sinks=calibration.exclude_attention_sinks,
             )
-        elif calibration.dataset is not None:
+        elif calibration.dataset is not None and not (
+            isinstance(self.quantize_config, SINQConfig) and self.quantize_config.awq
+        ):
             log.info("Weight-only quantization selected; ignoring provided calibration dataset.")
+
+        sinq_awq_scales = self._calibrate_sinq_awq(
+            calibration=calibration,
+            batch_size=run_plan.batch_size,
+        )
 
         processor = None
         try:
@@ -4604,6 +4700,7 @@ class BaseQModel(nn.Module):
                 qcfg=self.quantize_config,
                 measure_weight_error=measure_weight_error,
                 cptc_hessian_sketches=sketches,
+                sinq_awq_scales=sinq_awq_scales,
             )
 
             gc_context = (

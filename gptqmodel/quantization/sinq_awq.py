@@ -1,0 +1,335 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Activation-aware A-SINQ calibration.
+
+A-SINQ reuses the project's AWQ activation-aware scale objective.  For every
+target linear it captures the native input activations, scores the same
+``x_mean ** alpha / w_mean ** (1 - alpha)`` grid AWQ uses, and selects the
+candidate whose SINQ-quantized replay best matches the dense output.  The
+selected scale is folded into the weight before the affine fit; its inverse is
+folded into ``sinq_scale`` so the inference path is unchanged.  The calibrated
+scale supplies the input-column axis, so the Sinkhorn walk is skipped.
+
+The search is a calibration pre-pass.  It runs on the dense model before the
+weight-only looper mutates any layer, so every module sees the same input it
+would see in a native forward.  A module with no captured rows (an unexecuted
+MoE expert, for example) falls back to plain SINQ.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Dict, Iterable, List, Optional
+
+import torch
+import torch.nn as nn
+
+from ..utils.model import find_modules
+from .awq.quantize.scale import AWQ_SCALE_GRID, awq_scale_candidates
+from .config import SINQConfig
+from .sinq import SINQ, _kurtosis
+
+
+@dataclass
+class SinqAwqCalibration:
+    """Measured A-SINQ calibration result for one quantization run."""
+
+    scales: Dict[str, torch.Tensor] = field(default_factory=dict)
+    samples: int = 0
+    tokens: int = 0
+    capture_seconds: float = 0.0
+    search_seconds: float = 0.0
+    peak_mib: float = 0.0
+    grid: int = AWQ_SCALE_GRID
+    skipped: List[str] = field(default_factory=list)
+    plain: List[str] = field(default_factory=list)
+
+    def summary(self) -> str:
+        calibrated = len(self.scales)
+        detail = []
+        if self.plain:
+            detail.append(f"{len(self.plain)} kept plain SINQ")
+        if self.skipped:
+            detail.append(f"{len(self.skipped)} skipped")
+        suffix = f", {', '.join(detail)}" if detail else ""
+        return (
+            f"A-SINQ: calibrated {calibrated} linear layers "
+            f"({self.samples} samples, {self.tokens} tokens, "
+            f"{self.grid} grid points) in "
+            f"{self.capture_seconds + self.search_seconds:.1f}s "
+            f"(capture {self.capture_seconds:.1f}s, search {self.search_seconds:.1f}s, "
+            f"peak {self.peak_mib:.0f} MiB{suffix})"
+        )
+
+
+def _awq_weight_mean(weight: torch.Tensor, group_size: int) -> torch.Tensor:
+    """Per-input-channel mean of the AWQ-normalized weight magnitude.
+
+    The AWQ search normalizes each quantization group by its largest weight
+    before averaging over output rows.  Reuse that helper for the divisible
+    layouts the AWQ planner supports; a trailing partial group has no AWQ
+    equivalent, so it is normalized separately.
+    """
+
+    rows, columns = weight.shape
+    effective = columns if group_size <= 0 else min(group_size, columns)
+    if columns % effective == 0:
+        from ..looper.awq_processor import _compute_awq_weight_mean
+
+        helper_group_size = group_size if 0 < group_size <= columns else -1
+        holder = SimpleNamespace(weight=weight.detach())
+        return _compute_awq_weight_mean([holder], helper_group_size).float()
+
+    normalized = weight.detach().float().abs()
+    full = columns // effective
+    if full:
+        view = normalized[:, : full * effective].reshape(rows, full, effective)
+        view = view / view.amax(dim=2, keepdim=True).clamp_min(1e-6)
+        normalized = torch.cat(
+            (view.reshape(rows, full * effective), normalized[:, full * effective :]),
+            dim=1,
+        )
+    return normalized.mean(dim=0)
+
+
+@torch.inference_mode()
+def compute_sinq_awq_scale(
+    linear: nn.Linear,
+    activations: torch.Tensor,
+    qcfg: SINQConfig,
+    *,
+    grid: int = AWQ_SCALE_GRID,
+) -> tuple[Optional[torch.Tensor], float]:
+    """Search one linear's A-SINQ scale and return it with the best loss.
+
+    ``None`` means the identity candidate (plain SINQ) won, so the module
+    keeps its calibration-free path.
+    """
+
+    if not isinstance(linear, nn.Linear):
+        raise TypeError(
+            "A-SINQ requires an nn.Linear target, got "
+            f"{type(linear).__name__}."
+        )
+    weight = linear.weight.detach().float()
+    in_features = weight.shape[1]
+    flat = activations.reshape(-1, activations.shape[-1]).float().to(weight.device)
+    if flat.shape[-1] != in_features:
+        raise ValueError(
+            f"A-SINQ activation width {flat.shape[-1]} does not match "
+            f"{type(linear).__name__} in_features {in_features}."
+        )
+
+    x_mean = flat.abs().mean(dim=0)
+    w_mean = _awq_weight_mean(weight, qcfg.group_size)
+    reference = flat @ weight.t()
+
+    task = SINQ(linear, qcfg)
+    group_size = in_features if qcfg.group_size == -1 else qcfg.group_size
+    kurtosis = _kurtosis(weight)
+
+    def score(scale: Optional[torch.Tensor]) -> float:
+        tiles = task._quantize_tensor(
+            weight,
+            linear.weight.dtype,
+            awq_scale=scale,
+            kurtosis=kurtosis,
+            group_size=group_size,
+        )
+        effective = tiles.replay * tiles.sinq_scale
+        error = (flat @ effective.t() - reference).square().mean()
+        del tiles, effective
+        return float(error.item())
+
+    # Plain SINQ is a candidate so the calibration pass can never pick a
+    # scale that scores worse than the calibration-free path.
+    best_error = score(None)
+    best_scale: Optional[torch.Tensor] = None
+    for scale in awq_scale_candidates(x_mean, w_mean, n_grid=grid):
+        value = score(scale)
+        if value < best_error:
+            best_error = value
+            best_scale = scale.detach().to(device="cpu", dtype=torch.float32)
+
+    return best_scale, best_error
+
+
+def _target_linears(
+    model: nn.Module,
+    *,
+    lm_head: bool,
+    qcfg: SINQConfig,
+) -> Dict[str, nn.Linear]:
+    """Return the quantizable ``nn.Linear`` modules by model-relative name.
+
+    A module excluded by the per-layer dynamic configuration is not quantized,
+    so calibrating it would only waste capture memory and search time.
+    """
+
+    modules = find_modules(model, layers=(nn.Linear,))
+    targets = {
+        name: module
+        for name, module in modules.items()
+        if isinstance(module, nn.Linear)
+        and qcfg.dynamic_get(layer_name=name) is not False
+    }
+    if not lm_head:
+        targets.pop("lm_head", None)
+    return targets
+
+
+@torch.inference_mode()
+def capture_linear_inputs(
+    model: nn.Module,
+    batches: Iterable[Dict[str, torch.Tensor]],
+    targets: Dict[str, nn.Linear],
+    *,
+    device: torch.device,
+    max_samples: int,
+    forward_module: Optional[nn.Module] = None,
+) -> tuple[Dict[str, torch.Tensor], int, int]:
+    """Capture the native input of every target linear.
+
+    One calibration batch is staged on the accelerator and then moved to the
+    host, so the device holds a single batch of activations instead of the
+    whole capture and pays one synchronization per batch rather than one per
+    module. The host copy is in the model's compute dtype and keeps at most
+    ``max_samples`` activation rows per target.
+    """
+
+    captured: Dict[str, List[torch.Tensor]] = {name: [] for name in targets}
+    staged: Dict[str, List[torch.Tensor]] = {}
+    handles = []
+    compute_dtype = next(model.parameters()).dtype
+
+    def make_hook(name):
+        def hook(module, args, _output):
+            if not args or not torch.is_tensor(args[0]):
+                return
+            feature = args[0].detach()
+            if feature.ndim < 2:
+                return
+            staged.setdefault(name, []).append(
+                feature.reshape(-1, feature.shape[-1])
+            )
+        return hook
+
+    try:
+        for name, module in targets.items():
+            handles.append(module.register_forward_hook(make_hook(name)))
+
+        samples = 0
+        tokens = 0
+        for batch in batches:
+            if samples >= max_samples:
+                break
+            inputs = {
+                key: value.to(device) if torch.is_tensor(value) else value
+                for key, value in batch.items()
+            }
+            (forward_module or model)(**inputs)
+            samples += 1
+            input_ids = inputs.get("input_ids")
+            if torch.is_tensor(input_ids):
+                tokens += int(input_ids.numel())
+            for name, rows in staged.items():
+                captured[name].extend(row.to(device="cpu") for row in rows)
+            staged.clear()
+    finally:
+        for handle in handles:
+            handle.remove()
+
+    features = {}
+    for name, chunks in captured.items():
+        if chunks:
+            features[name] = torch.cat(chunks, dim=0).to(
+                device="cpu", dtype=compute_dtype
+            )
+    return features, samples, tokens
+
+
+def compute_sinq_awq_scales(
+    model: nn.Module,
+    batches: Iterable[Dict[str, torch.Tensor]],
+    qcfg: SINQConfig,
+    *,
+    device: torch.device,
+    max_samples: int,
+    grid: int = AWQ_SCALE_GRID,
+    logger=None,
+) -> SinqAwqCalibration:
+    """Run the A-SINQ calibration pass and return per-module scales."""
+
+    if max_samples <= 0:
+        raise ValueError(f"A-SINQ max_samples must be positive, got {max_samples}.")
+    if grid < 2:
+        raise ValueError(f"A-SINQ grid must be at least 2, got {grid}.")
+
+    result = SinqAwqCalibration(grid=grid)
+    targets = _target_linears(model, lm_head=bool(qcfg.lm_head), qcfg=qcfg)
+    if not targets:
+        return result
+
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+
+    decoder = model.get_decoder() if hasattr(model, "get_decoder") else None
+    forward_module = decoder if isinstance(decoder, nn.Module) else None
+
+    capture_started = time.perf_counter()
+    features, samples, tokens = capture_linear_inputs(
+        model,
+        batches,
+        targets,
+        device=device,
+        max_samples=max_samples,
+        forward_module=forward_module,
+    )
+    result.capture_seconds = time.perf_counter() - capture_started
+    result.samples = samples
+    result.tokens = tokens
+
+    search_started = time.perf_counter()
+    for name, module in targets.items():
+        activation = features.get(name)
+        if activation is None:
+            result.skipped.append(name)
+            continue
+        try:
+            scale, _loss = compute_sinq_awq_scale(
+                module,
+                activation,
+                qcfg,
+                grid=grid,
+            )
+        except ValueError as exc:
+            # A layout the search cannot represent (for example a fused module
+            # whose captured input width differs) keeps plain SINQ. Numerical
+            # and memory failures still propagate.
+            if logger is not None:
+                logger.warn(f"A-SINQ: skipping `{name}`: {exc}")
+            result.skipped.append(name)
+            continue
+        if scale is None:
+            result.plain.append(name)
+        else:
+            result.scales[name] = scale
+        features[name] = None
+        del activation
+    result.search_seconds = time.perf_counter() - search_started
+
+    if device.type == "cuda":
+        result.peak_mib = torch.cuda.max_memory_allocated(device) / (1 << 20)
+    return result
+
+
+__all__ = [
+    "AWQ_SCALE_GRID",
+    "SinqAwqCalibration",
+    "awq_scale_candidates",
+    "capture_linear_inputs",
+    "compute_sinq_awq_scale",
+    "compute_sinq_awq_scales",
+]

@@ -94,6 +94,7 @@ class WeightOnlyProcessor(LoopProcessor):
         *,
         measure_weight_error: bool = False,
         cptc_hessian_sketches=None,
+        sinq_awq_scales: Optional[dict[str, torch.Tensor]] = None,
     ):
         """Initialize the processor for weight-only quantization.
 
@@ -111,6 +112,7 @@ class WeightOnlyProcessor(LoopProcessor):
         self.lock = threading.Lock()
         self.measure_weight_error = bool(measure_weight_error)
         self.cptc_hessian_sketches = cptc_hessian_sketches
+        self.sinq_awq_scales = sinq_awq_scales or {}
 
     def is_skipped(self, module: NamedModule) -> bool:
         """Report whether dynamic configuration excludes this module."""
@@ -162,8 +164,13 @@ class WeightOnlyProcessor(LoopProcessor):
             damp_percent = 0.0
             nsamples = 0
         else:
+            awq_scale = (
+                self.sinq_awq_scales.get(module.full_name)
+                if isinstance(qcfg_clone, SINQConfig)
+                else None
+            )
             task = (
-                SINQ(module=module, qcfg=qcfg_clone)
+                SINQ(module=module, qcfg=qcfg_clone, awq_scale=awq_scale)
                 if isinstance(qcfg_clone, SINQConfig)
                 else RTN(module=module, qcfg=qcfg_clone)
             )

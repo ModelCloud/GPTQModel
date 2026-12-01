@@ -11529,6 +11529,9 @@ def _normalize_sinq_kwargs(payload: Dict[str, Any]) -> Dict[str, Any]:
             "gate_scope",
             "tiling_mode",
             "codebook",
+            "awq",
+            "awq_samples",
+            "awq_grid",
         ):
             if key in weight_only and key not in normalized:
                 normalized[key] = weight_only[key]
@@ -11537,7 +11540,7 @@ def _normalize_sinq_kwargs(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 @dataclass
 class SINQConfig(RTNConfig):
-    """Calibration-free SINQ weight-only quantization.
+    """SINQ weight-only quantization.
 
     SINQ normalizes each weight tile with a Sinkhorn-Knopp-style row/column
     standard-deviation pass, then quantizes the normalized tile with either
@@ -11547,6 +11550,12 @@ class SINQConfig(RTNConfig):
     a per-row-block input-column scale. The input-side column scale is stored
     as the ``sinq_scale`` checkpoint tensor and folded into the decoded weight
     by :class:`~gptqmodel.nn_modules.qlinear.sinq.SinqLinear`.
+
+    The default path is calibration-free.  Set ``awq=True`` for A-SINQ: the
+    quantizer captures calibration activations, searches the project's AWQ
+    activation-aware per-input-channel scale, and folds it into the weight
+    before the affine fit.  A-SINQ requires ``CalibrationConfig.dataset`` at
+    ``quantize()`` time.
 
     The native checkpoint reuses GPT-QModel's GPTQ-shaped packing
     (``qweight`` / ``qzeros`` / ``scales`` / ``g_idx``) plus ``sinq_scale``.
@@ -11567,6 +11576,9 @@ class SINQConfig(RTNConfig):
     gate_scope: str = field(default="group")
     tiling_mode: str = field(default="1d", metadata={"choices": ["1d", "2d"]})
     codebook: str = field(default="uniform")
+    awq: bool = field(default=False)
+    awq_samples: int = field(default=16)
+    awq_grid: int = field(default=20)
 
     _METHOD = METHOD.SINQ
     _EXPORT_FORMATS = SINQ_EXPORT_FORMATS
@@ -11681,6 +11693,19 @@ class SINQConfig(RTNConfig):
                 "SINQConfig: `codebook='nf3'` requires `bits=3`, "
                 f"got bits={self.bits}."
             )
+        if type(self.awq) is not bool:
+            raise TypeError(
+                f"SINQConfig: `awq` must be a bool, got {type(self.awq).__name__}."
+            )
+        if type(self.awq_samples) is not int or self.awq_samples <= 0:
+            raise ValueError(
+                "SINQConfig: `awq_samples` must be a positive integer, "
+                f"got {self.awq_samples!r}."
+            )
+        if type(self.awq_grid) is not int or self.awq_grid < 2:
+            raise ValueError(
+                f"SINQConfig: `awq_grid` must be an integer >= 2, got {self.awq_grid!r}."
+            )
 
     def _normalize_dynamic_layer_config(
         self,
@@ -11714,6 +11739,9 @@ class SINQConfig(RTNConfig):
                 "gate_scope",
                 "tiling_mode",
                 "codebook",
+                "awq",
+                "awq_samples",
+                "awq_grid",
             ):
                 raise ValueError(
                     f"SINQConfig: dynamic override `{key}` is not supported for layer `{layer_name}`."
@@ -11726,7 +11754,7 @@ class SINQConfig(RTNConfig):
 
     def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
         super()._update_meta_payload(meta_payload)
-        meta_payload["weight_only"] = {
+        weight_only = {
             "method": "sinq",
             "sinkhorn_iters": self.sinkhorn_iters,
             "kurtosis_threshold": self.kurtosis_threshold,
@@ -11734,6 +11762,13 @@ class SINQConfig(RTNConfig):
             "tiling_mode": self.tiling_mode,
             "codebook": self.codebook,
         }
+        if self.awq:
+            weight_only.update(
+                awq=True,
+                awq_samples=self.awq_samples,
+                awq_grid=self.awq_grid,
+            )
+        meta_payload["weight_only"] = weight_only
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
         super()._update_output_payload(out)
@@ -11745,6 +11780,10 @@ class SINQConfig(RTNConfig):
             "load_with": "GPTQModel.load",
             "hf_compatible": False,
         }
+        if self.awq:
+            out["awq"] = True
+            out["awq_samples"] = self.awq_samples
+            out["awq_grid"] = self.awq_grid
 
 
 @dataclass

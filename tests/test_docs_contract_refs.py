@@ -312,6 +312,9 @@ NOT_EXECUTED_BLOCKS = {
             "6886c23788fe", "downloads placeholder Hub id (`org/model`); `calibration_dataset` comes from the prose"),
     ("docs/sinq.md", 0): (
             "95b0967ccdd1", "downloads `Qwen/Qwen3-0.6B` and needs CUDA"),
+    ("docs/sinq.md", 1): (
+            "819f6ca9e28e",
+            "downloads `Qwen/Qwen2.5-0.5B-Instruct` and needs accelerator calibration"),
     ("docs/tenstorrent.md", 1): (
             "c8803cfe9ce5", "continuation snippet: `chain`, `hidden`, and `mesh` are defined in the prose"),
     ("docs/weight-loader.md", 0): (
