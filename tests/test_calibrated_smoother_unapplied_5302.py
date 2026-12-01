@@ -179,7 +179,10 @@ def test_rtn_smoother_still_changes_the_quantized_weights():
     smooth_w, smooth_s, smooth_z = packed(SmoothMAD(k=1.0))
 
     assert not torch.equal(plain_w, smooth_w), "the smoother must reach the packed weights"
-    assert not torch.equal(plain_s, smooth_s), "the smoother must reach the scales"
+    # SmoothMAD may only trim a weight within half a grid step (#6174). On
+    # these Gaussian rows every group extreme lies farther outside the k=1
+    # window, so it is kept and the scale grid matches the plain run.
+    assert torch.equal(plain_s, smooth_s), "SmoothMAD must keep the group extremes that set the scales"
     # Symmetric 4-bit stores a fixed zero point of 8 in every group, so the
     # zero tensor is not a signal here; the weights and scales are.
     assert torch.equal(plain_z, smooth_z)
@@ -213,7 +216,9 @@ def test_gptq_fallback_smoother_still_changes_the_fallback_grid():
     smoothed = fallback_grid(SmoothMAD(k=1.0, group_size_threshold=16))
 
     assert not torch.equal(plain[0], smoothed[0]), "the fallback smoother must reach the weights"
-    assert not torch.equal(plain[1], smoothed[1]), "the fallback smoother must reach the scales"
+    # As in the RTN control, SmoothMAD keeps the group extremes (#6174), so the
+    # fallback grid's scales match the plain fallback.
+    assert torch.equal(plain[1], smoothed[1]), "SmoothMAD must keep the group extremes that set the scales"
 
 
 # --- load path: a pre-fix checkpoint must still load ------------------------
