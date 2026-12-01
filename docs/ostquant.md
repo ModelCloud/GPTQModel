@@ -18,6 +18,13 @@ every GPTQ kernel and needs no new runtime code.
   clean-room implementation from the paper's algorithm; no reference code is
   copied.
 
+> **Defaults matter here.** `OstQuantConfig()` quantizes per-channel
+> (`group_size=-1`), the paper's W4A16 setting and the configuration with the
+> measured gain over plain GPTQ. Grouped weights (for example
+> `group_size=128`) are still supported, but must be requested explicitly; on
+> small models they can match or underperform plain GPTQ.
+> `OstQuantConfig(group_size=128)` logs a warning to that effect.
+
 ## Scope
 
 This implementation is the paper's **W4A16 weight-only** stage: the learned
@@ -226,8 +233,9 @@ def quantize_ostquant(source, calibration, output_dir, *, device):
 The stage reuses the calibration batches that the GPTQ processor would have
 built, so the corpus is tokenized once. With `lm_head=True`, OSTQuant trains
 and packs the output head with the configured `bits` and `group_size`.
-`ost_steps=0` fuses the WOMI initialization without training. Grouped weights
-are supported, but the group scale already absorbs much of the outlier structure
+`ost_steps=0` fuses the WOMI initialization without training. The example sets
+`group_size=-1` explicitly; that is also the default. Grouped weights are
+supported, but the group scale already absorbs much of the outlier structure
 the transforms target, so the per-channel setting is where the measured gain is largest.
 
 ## Measured results
@@ -240,9 +248,9 @@ training split, batch size 1. FP is the unquantized BF16 model; GPTQ and
 OSTQuant use the same calibration rows, and OSTQuant uses the default 150
 steps with a 1000-class KL-Top loss.
 
-Per-channel weights (`group_size=-1`) are the paper's W4A16 setting. The
-learned transforms matter most there because the quantization grid has no
-group scale to absorb outlier structure:
+Per-channel weights (`group_size=-1`) are the paper's W4A16 setting and the
+`OstQuantConfig()` default. The learned transforms matter most there because
+the quantization grid has no group scale to absorb outlier structure:
 
 | Model | FP | GPTQ | OSTQuant | Change |
 | --- | --- | --- | --- | --- |
@@ -283,8 +291,8 @@ recoveries are `boolq` (+7.2), `arc_challenge` (+2.4) and `hellaswag` (+2.4),
 while `winogrande` and `lambada_openai` are slightly below GPTQ. That variance
 is why the aggregate and the perplexity both matter.
 
-Grouped weights (`group_size=128`) already absorb much of that structure, so
-the gain shrinks and can be within run-to-run variance:
+Grouped weights (`group_size=128`, requested explicitly) already absorb much of
+that structure, so the gain shrinks and can be within run-to-run variance:
 
 | Model | FP | GPTQ | OSTQuant |
 | --- | --- | --- | --- |
