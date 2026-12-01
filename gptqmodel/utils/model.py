@@ -4918,7 +4918,7 @@ def _write_safetensors_with_converted_header(
 
 
 def _remap_safetensors_index(
-    checkpoint: str, key_converter, exclude_names=frozenset(),
+    checkpoint: str, key_converter, exclude_names=frozenset(), scratch_dir=None,
 ) -> Optional[str]:
     """Rewrite a sharded safetensors index and its shard headers into a temporary directory."""
     with open(checkpoint, encoding="utf-8") as handle:
@@ -4955,7 +4955,7 @@ def _remap_safetensors_index(
 
     try:
         remap_dir = tempfile.mkdtemp(
-            prefix=_REMAP_TEMP_PREFIX, dir=_remap_temp_dir(checkpoint)
+            prefix=_REMAP_TEMP_PREFIX, dir=_remap_temp_dir(checkpoint, scratch_dir)
         )
     except OSError:
         remap_dir = tempfile.mkdtemp(prefix=_REMAP_TEMP_PREFIX)
@@ -5011,26 +5011,48 @@ def _cleanup_remapped_checkpoint(checkpoint: Optional[str]) -> None:
         pass
 
 
-# Call tied_weights() after load_checkpoint_in_model() to have the weights tied correctly.
-def _remap_temp_dir(checkpoint: str) -> Optional[str]:
-    """Keep large temporary checkpoint copies off a RAM-backed temp dir.
+# Loader scratch for the legacy-layout key-remap copy fallback. It must never
+# live in a checkpoint directory: a loader killed mid-copy leaves a zero-byte
+# ``gptqmodel-key-remap-*.safetensors`` behind, and users upload that
+# directory to the Hub.
+_LOADER_SCRATCH_DIRNAME = "gptqmodel-loader"
 
-    ``tempfile`` defaults to ``/tmp``, which is commonly tmpfs. An FP8 subset
-    copy can be many GiB, so prefer the checkpoint's own filesystem and fall
-    back to the platform default when it is not writable.
+
+def _loader_scratch_root() -> Optional[str]:
+    """Return the writable process-wide loader scratch root, or None."""
+
+    root = os.path.join(tempfile.gettempdir(), _LOADER_SCRATCH_DIRNAME)
+    try:
+        os.makedirs(root, exist_ok=True)
+    except OSError:
+        return None
+    return root if os.access(root, os.W_OK) else None
+
+
+# Call tied_weights() after load_checkpoint_in_model() to have the weights tied correctly.
+def _remap_temp_dir(checkpoint: str, scratch_dir: Optional[str] = None) -> Optional[str]:
+    """Return the scratch directory for a key-remap copy.
+
+    Never returns the checkpoint's own directory. The previous choice kept a
+    large legacy-layout copy on the checkpoint's filesystem, but it also put
+    loader scratch inside a user checkpoint: a load killed before its cleanup
+    left a zero-byte ``gptqmodel-key-remap-*.safetensors`` that was then
+    published with the checkpoint. Prefer the caller's offload directory when
+    one exists, otherwise the process-wide loader temp root.
     """
 
-    parent = os.path.dirname(os.path.abspath(checkpoint))
-    try:
-        if os.path.isdir(parent) and os.access(parent, os.W_OK):
-            return parent
-    except OSError:
-        pass
-    return None
+    if scratch_dir:
+        try:
+            os.makedirs(scratch_dir, exist_ok=True)
+            if os.access(scratch_dir, os.W_OK):
+                return os.fspath(scratch_dir)
+        except OSError:
+            pass
+    return _loader_scratch_root()
 
 
 def _remap_safetensors_checkpoint_keys(
-    checkpoint: str | os.PathLike, key_converter, exclude_names=frozenset(),
+    checkpoint: str | os.PathLike, key_converter, exclude_names=frozenset(), scratch_dir=None,
 ) -> Optional[str]:
     checkpoint = os.fspath(checkpoint)
     if not callable(key_converter) and not exclude_names:
@@ -5055,7 +5077,9 @@ def _remap_safetensors_checkpoint_keys(
     if not os.path.isfile(checkpoint):
         return None
     if checkpoint.endswith(".index.json"):
-        return _remap_safetensors_index(checkpoint, key_converter, exclude_names)
+        return _remap_safetensors_index(
+            checkpoint, key_converter, exclude_names, scratch_dir=scratch_dir
+        )
     if not checkpoint.endswith(".safetensors"):
         return None
 
@@ -5063,7 +5087,7 @@ def _remap_safetensors_checkpoint_keys(
         descriptor, converted_path = tempfile.mkstemp(
             prefix=_REMAP_TEMP_PREFIX,
             suffix=".safetensors",
-            dir=_remap_temp_dir(checkpoint),
+            dir=_remap_temp_dir(checkpoint, scratch_dir),
         )
     except OSError:
         descriptor, converted_path = tempfile.mkstemp(
@@ -5852,7 +5876,7 @@ def load_checkpoint_in_model_then_tie_weights(
             )
         else:
             converted_checkpoint = _remap_safetensors_checkpoint_keys(
-                checkpoint, key_converter, fp8_weight_names,
+                checkpoint, key_converter, fp8_weight_names, scratch_dir=offload_dir,
             )
             if converted_checkpoint is not None:
                 if fp8_weight_names:
