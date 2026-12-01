@@ -43,7 +43,6 @@ _THINKER_LAYER_MODULES = {
 
 
 class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, ThinkerEmbeddingsMixin, BaseQModel):
-
     fusable = FusableConfig("qwen3_omni_moe").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     ATTENTION_MASKS_REQUIRED_FOR_INPUT = True

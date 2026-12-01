@@ -9,7 +9,6 @@ from ..local import LocalModelLoader
 
 
 class GlmASRGPTQ(BaseQModel):
-
     # `AutoModel` builds `GlmAsrModel`, which has no `lm_head` and nests the
     # text decoder directly under `language_model`. The checkpoint is a
     # `GlmAsrForConditionalGeneration`, so load the complete wrapper and

@@ -112,7 +112,6 @@ class RicursiveQModel(BaseQModel):
     change which weights are quantized.
     """
 
-
     loader = LocalModelLoader(
         "gptqmodel.models.ports.ricursive.configuration_ricursive.RicursiveConfig",
         "gptqmodel.models.ports.ricursive.modeling_ricursive.RicursiveForCausalLM",

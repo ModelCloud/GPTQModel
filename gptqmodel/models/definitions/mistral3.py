@@ -8,7 +8,6 @@ from .llama import LlamaQModel
 
 
 class Mistral3GPTQ(BaseQModel):
-
     fusable = FusableConfig("mistral3").merge(LlamaQModel.fusable, source_model_type="mistral")
 
     loader = LocalModelLoader(

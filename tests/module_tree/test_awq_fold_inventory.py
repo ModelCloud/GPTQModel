@@ -172,10 +172,6 @@ TRACKER_PLANNED: dict[tuple[str, str], str] = {
     ("exaone", "gqa"): "the `awq_folds` fold attn.attention.v_proj -> out_proj raises: GQA v_proj is narrower than out_proj",
     # openvla also keeps the tracker: its phi-2 backbone needs `self_attn.v_proj -> dense`, which no role
     # names and `awq_folds` cannot declare for one backbone only (tests/module_tree/test_openvla_local_port.py).
-    # nemotron_h_puzzle keeps it explicitly for data-dependent captures the inventory cannot see: with the
-    # routed experts unrouted the tracker plans a shared-expert group that falls back, while the declarations
-    # skip it (the MoE root captured no rows). It also preserves the shared-norm `dynamic` exclusion and the
-    # latent width edge (`moe_latent_size == hidden_size`).
     ("deci", "default"): _DECILM,
     ("deci", "released"): _DECILM,
     ("nemotron-nas", "nas_layouts"): _DECILM,
@@ -183,9 +179,9 @@ TRACKER_PLANNED: dict[tuple[str, str], str] = {
 }
 
 # Types whose full-capture plan equals the inventory once the tracker's
-# ``drop:width`` groups are removed, but whose stress/perturbation A/B still
-# changes an effective group. They stay on the tracker until that difference
-# has its own behaviour-evidenced PR; the inventory test cannot see it.
+# ``drop:width`` groups are removed, but which must stay on the tracker for a
+# data-dependent or inherited reason the inventory test cannot see. They stay
+# until that difference has its own behaviour-evidenced PR.
 _MHA_OUT = (
     "width-coincidence: an MHA config (kv heads == query heads) makes the tracker's v_proj -> out_proj "
     "group width-matched and searchable; `out_proj` has no `o` role, so the declarations never emit it"
@@ -198,6 +194,14 @@ _MIXER_FEATURE = (
     "the MoE group's `mixer` search feature (which lets the processor split a starved routed expert, #4675) "
     "has no declaration form; the declared feature would be mixer.shared_experts.up_proj"
 )
+_SHARED_EXPERT_UNROUTED = (
+    "with the routed experts unrouted the tracker plans a shared-expert group that falls back, while the "
+    "declarations skip it (the MoE root captured no rows); it also preserves the shared-norm `dynamic` "
+    "exclusion and the latent width edge (`moe_latent_size == hidden_size`)"
+)
+_SHARED_PARENT = (
+    "inherits Glm4vGPTQ, shared with glm4v_moe/glm4v_moe_text, whose data-dependent differences are pinned"
+)
 _EMPTY_CAPTURE = (
     "an empty/absent capture changes the effective group set: the tracker emits a group that falls back, "
     "keeps a narrower target set, or merges a member the declarations skip or retarget (the declaration "
@@ -206,8 +210,10 @@ _EMPTY_CAPTURE = (
 DATA_DEPENDENT_KEEPS: dict[str, str] = {
     "dbrx_converted": _MHA_OUT,
     "deepseek_vl_v2": _MLA_LATENT,
+    "glm4v": _SHARED_PARENT,
     "lfm2": _MHA_OUT,
     "lfm2_vl": _MHA_OUT,
+    "nemotron_h_puzzle": _SHARED_EXPERT_UNROUTED,
     "nemotronh_nano_omni_reasoning_v3": _MIXER_FEATURE,
     **dict.fromkeys(
         (
@@ -219,9 +225,6 @@ DATA_DEPENDENT_KEEPS: dict[str, str] = {
         _EMPTY_CAPTURE,
     ),
 }
-# ``glm4v`` is not listed: it stays on the tracker only because its
-# ``Glm4vGPTQ`` parent is shared with ``glm4v_moe``/``glm4v_moe_text``, whose
-# data-dependent differences are pinned above.
 
 CASES = [
     (model_type, variant)

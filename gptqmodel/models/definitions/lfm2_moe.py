@@ -52,7 +52,6 @@ def _map_routed_expert_projection(name: str, mapping) -> str:
 
 
 class LFM2MoeQModel(BaseQModel):
-
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",

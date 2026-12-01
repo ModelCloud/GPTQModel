@@ -12,7 +12,6 @@ from .base_qwen2_vl import BaseQwen2VLGPTQ
 
 
 class Qwen2VLQModel(BaseQwen2VLGPTQ):
-
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.qwen2_vl.Qwen2VLConfigLoader",
         model_class="gptqmodel.models.ports.qwen2_vl.Qwen2VLModelLoader",
