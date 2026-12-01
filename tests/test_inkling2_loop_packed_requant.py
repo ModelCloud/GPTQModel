@@ -16,9 +16,15 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.inkling2_loop import experts as E
 from gptqmodel.models.ports.inkling2_loop.configuration import Inkling2LoopTextConfig
 from gptqmodel.utils.model import find_modules
+
+
+_EXPERTS_PLAN = ModulePlan.from_tree(
+    ["layers", "#", {"mlp:moe": {"experts": {"#": ("gate_proj:0", "up_proj:0", "down_proj:1")}}}]
+)
 
 
 def _text_config(**overrides) -> Inkling2LoopTextConfig:
@@ -231,9 +237,8 @@ def test_packed_experts_bypass_runs_every_expert_with_softcapped_activation():
     block = nn.Module()
     block.experts = container
     hooks = GateUpDownMoELifecycleHooks()
-    # The lifecycle hooks normally resolve this from the model's module plan.
-    # A one-container fixture binds the same container name directly.
-    hooks.expert_block_names = ("experts",)
+    # A one-container fixture binds a minimal plan with the same container.
+    hooks.module_plan = _EXPERTS_PLAN
 
     subset = {}
     for index in range(config.n_routed_experts):
@@ -322,7 +327,7 @@ def test_moe_bypass_warns_when_the_experts_container_cannot_be_iterated(monkeypa
     from gptqmodel.models import moe_lifecycle
 
     hooks = moe_lifecycle.GateUpDownMoELifecycleHooks()
-    hooks.expert_block_names = ("experts",)
+    hooks.module_plan = _EXPERTS_PLAN
     block = nn.Module()
     block.experts = nn.Module()
     subset = {
