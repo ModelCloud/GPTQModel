@@ -627,9 +627,7 @@ class G2PTQProcessor(GPTQProcessor):
                 return cached[1]
             self._g2ptq_last_block_head = None
 
-        resolver = getattr(self.gptq_model, "last_block_objective_modules", None)
-        if not callable(resolver):
-            return None
+        resolver = self.gptq_model.last_block_objective_modules
         try:
             modules = resolver()
         except Exception as exc:  # noqa: BLE001 - an unsupported model falls back to MSE
@@ -640,22 +638,21 @@ class G2PTQProcessor(GPTQProcessor):
             return None
 
         norm, norm_name, head, head_name = modules
-        pre_quantize = getattr(self.gptq_model, "pre_quantize", None)
-        post_quantize = getattr(self.gptq_model, "post_quantize", None)
+        pre_quantize = self.gptq_model.pre_quantize
+        post_quantize = self.gptq_model.post_quantize
         staged: List[Tuple[torch.nn.Module, torch.device]] = []
         try:
             # Lazy checkpoints keep the head and final norm on META until their
             # own stage. Materialize them for this objective, then hand them
             # back through the normal post-quantize offload path.
-            if norm is not None and callable(pre_quantize):
+            if norm is not None:
                 original = _module_device(norm)
                 norm = pre_quantize(norm, module_path=norm_name)
                 staged.append((norm, original))
-            if callable(pre_quantize):
-                original = _module_device(head)
-                head = pre_quantize(head, module_path=head_name)
-                staged.append((head, original))
-                head = self._materialize_tied_head(head, head_name, staged)
+            original = _module_device(head)
+            head = pre_quantize(head, module_path=head_name)
+            staged.append((head, original))
+            head = self._materialize_tied_head(head, head_name, staged)
             if norm is not None:
                 norm_copy = self._differentiable_block(
                     norm, layer=None, device=device
@@ -685,8 +682,6 @@ class G2PTQProcessor(GPTQProcessor):
 
         for module, original in reversed(staged):
             if original.type == "meta":
-                if not callable(post_quantize):
-                    continue
                 try:
                     post_quantize(module)
                 except Exception:  # noqa: BLE001 - best-effort release
@@ -714,11 +709,9 @@ class G2PTQProcessor(GPTQProcessor):
         weight = getattr(head, "weight", None)
         if torch.is_tensor(weight) and weight.device.type != "meta":
             return head
-        pre_quantize = getattr(self.gptq_model, "pre_quantize", None)
-        get_embeddings = getattr(self.gptq_model, "get_input_embeddings", None)
-        get_name = getattr(self.gptq_model, "get_input_embeddings_name", None)
-        if not callable(pre_quantize) or not callable(get_embeddings):
-            return head
+        pre_quantize = self.gptq_model.pre_quantize
+        get_embeddings = self.gptq_model.get_input_embeddings
+        get_name = self.gptq_model.get_input_embeddings_name
         embed = get_embeddings()
         if (
             embed is None
@@ -727,7 +720,7 @@ class G2PTQProcessor(GPTQProcessor):
         ):
             return head
         original = _module_device(embed)
-        embed_name = get_name() if callable(get_name) else None
+        embed_name = get_name()
         embed = pre_quantize(embed, module_path=embed_name)
         staged.append((embed, original))
         return pre_quantize(head, module_path=head_name)
@@ -753,7 +746,7 @@ class G2PTQProcessor(GPTQProcessor):
             return True
         if layer_index is not None and self._is_last_transformer_block(layer_index):
             return True
-        lm_head = getattr(self.gptq_model, "lm_head", None)
+        lm_head = self.gptq_model.lm_head
         if not isinstance(lm_head, str) or not lm_head:
             return False
         return any(name == lm_head or name.endswith("." + lm_head) for name in names)
@@ -835,8 +828,8 @@ class G2PTQProcessor(GPTQProcessor):
 
                 seq_len = moved_inputs[0].shape[1] if moved_inputs[0].ndim >= 3 else None
                 keep_mask = normalize_seq_mask(attention_mask, seq_len=seq_len)
-                prepare_keep_mask = getattr(self.gptq_model, "prepare_layer_replay_keep_mask", None)
-                if callable(prepare_keep_mask) and not self._g2ptq_is_lm_head:
+                prepare_keep_mask = self.gptq_model.prepare_layer_replay_keep_mask
+                if not self._g2ptq_is_lm_head:
                     keep_mask = prepare_keep_mask(
                         layer=block, layer_input=moved_inputs, additional_inputs=moved_kwargs,
                         keep_mask=keep_mask, target_device=device,
@@ -1110,7 +1103,7 @@ class G2PTQProcessor(GPTQProcessor):
         """Rebuild the per-batch forward kwargs the executor would pass."""
 
         additional: Dict[str, Any] = {
-            "attention_mask": attention_mask if getattr(self.gptq_model, "support_batch_quantize", True) else None,
+            "attention_mask": attention_mask if self.gptq_model.support_batch_quantize else None,
             "use_cache": False,
         }
         for key, value in (captured or {}).items():
@@ -1120,8 +1113,8 @@ class G2PTQProcessor(GPTQProcessor):
         if position_ids is not None:
             additional["position_ids"] = _move_value(position_ids, device)
 
-        prepare = getattr(self.gptq_model, "prepare_layer_replay_kwargs", None)
-        if callable(prepare) and not self._g2ptq_is_lm_head:
+        prepare = self.gptq_model.prepare_layer_replay_kwargs
+        if not self._g2ptq_is_lm_head:
             additional = prepare(
                 layer=block,
                 layer_input=layer_input,

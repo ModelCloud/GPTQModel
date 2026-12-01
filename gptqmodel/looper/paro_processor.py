@@ -1118,7 +1118,7 @@ class ParoProcessor(LoopProcessor):
     def _get_root_rotary(self) -> Optional[nn.Module]:
         """Return the model rotary module used to refresh grouped layer replay kwargs."""
         model = getattr(self, "model", None)
-        if self.gptq_model is not None and model is not None and getattr(self.gptq_model, "rotary_embedding", None):
+        if self.gptq_model is not None and model is not None and self.gptq_model.rotary_embedding:
             rotary, _ = get_module_by_name_prefix(model, [self.gptq_model.rotary_embedding])
             return rotary
         if model is None:
@@ -1376,14 +1376,12 @@ class ParoProcessor(LoopProcessor):
                 module_kwargs["position_ids"] = _LayerShardLoader._tensor_to_device(position_ids, target_device)
 
         module_kwargs["use_cache"] = False
-        prepare_replay_kwargs = getattr(self.gptq_model, "prepare_layer_replay_kwargs", None)
-        if prepare_replay_kwargs is not None:
-            module_kwargs = prepare_replay_kwargs(
-                layer=layer,
-                layer_input=layer_inputs if layer_inputs is not None else [x],
-                additional_inputs=module_kwargs,
-                target_device=target_device,
-            )
+        module_kwargs = self.gptq_model.prepare_layer_replay_kwargs(
+            layer=layer,
+            layer_input=layer_inputs if layer_inputs is not None else [x],
+            additional_inputs=module_kwargs,
+            target_device=target_device,
+        )
         module_kwargs = self._normalize_group_runtime_metadata(module_kwargs)
         if prepared_cache_key is not None and prepared_cache is not None:
             prepared_cache[prepared_cache_key] = dict(module_kwargs)

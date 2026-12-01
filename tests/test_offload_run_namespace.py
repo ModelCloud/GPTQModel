@@ -12,11 +12,10 @@ agree on.
 import gc
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import torch
-from module_tree.looper_doubles import ProcessorDouble
+from module_tree.looper_doubles import ModelDouble, ProcessorDouble
 from safetensors import safe_open
 from torch import nn
 
@@ -45,7 +44,7 @@ class _TinyModel(nn.Module):
 
 
 def _dummy_qmodel(config):
-    return SimpleNamespace(
+    return ModelDouble(
         support_batch_quantize=False,
         quantize_config=config,
         layer_callback=None,

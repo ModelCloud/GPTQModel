@@ -2037,7 +2037,7 @@ def rehome_failed_run_kernels(gptq_model) -> None:
 
     from ..models.base import rehome_quantized_kernel
 
-    model = getattr(gptq_model, "model", None)
+    model = gptq_model.model
     if model is None:
         return
 

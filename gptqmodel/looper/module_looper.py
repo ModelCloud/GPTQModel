@@ -360,7 +360,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         if dense_vram_strategy not in supported_dense_strategies:
             log.debug(
                 "ModuleLooper: Model %s does not support dense VRAM strategy %s; falling back to exclusive.",
-                getattr(self.gptq_model, "__class__", type(self.gptq_model)).__name__,
+                type(self.gptq_model).__name__,
                 dense_vram_strategy,
             )
             dense_vram_strategy = VramStrategy.EXCLUSIVE
@@ -388,7 +388,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         if moe_vram_strategy not in supported_moe_strategies:
             log.debug(
                 "ModuleLooper: Model %s does not support MoE VRAM strategy %s; falling back to exclusive.",
-                getattr(self.gptq_model, "__class__", type(self.gptq_model)).__name__,
+                type(self.gptq_model).__name__,
                 moe_vram_strategy,
             )
             moe_vram_strategy = VramStrategy.EXCLUSIVE
@@ -451,7 +451,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         # `get_num_experts()` returns None when the config does not expose a
         # scalar cardinality (e.g. a per-modality list); routing override
         # cannot be resolved against that, so leave it disabled.
-        if getattr(self.gptq_model, "dynamic_expert_index", None):
+        if self.gptq_model.dynamic_expert_index:
             num_experts = self.gptq_model.get_num_experts(self.gptq_model.model.config)
             self.moe_routing_override = (
                 None
@@ -478,31 +478,23 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         self.input_embeddings_name = None
         self.output_embeddings_name = None
         if self.embed_quant_mode is not None:
-            get_input_embeddings = getattr(self.gptq_model, "get_input_embeddings", None)
-            get_output_embeddings = getattr(self.gptq_model, "get_output_embeddings", None)
-            self.input_embeddings_module = (
-                get_input_embeddings() if callable(get_input_embeddings) else None
-            )
-            self.output_embeddings_module = (
-                get_output_embeddings() if callable(get_output_embeddings) else None
-            )
-            get_input_name = getattr(self.gptq_model, "get_input_embeddings_name", None)
-            get_output_name = getattr(self.gptq_model, "get_output_embeddings_name", None)
+            self.input_embeddings_module = self.gptq_model.get_input_embeddings()
+            self.output_embeddings_module = self.gptq_model.get_output_embeddings()
             self.input_embeddings_name = (
-                get_input_name()
-                if self.input_embeddings_module is not None and callable(get_input_name)
+                self.gptq_model.get_input_embeddings_name()
+                if self.input_embeddings_module is not None
                 else None
             )
             self.output_embeddings_name = (
-                get_output_name()
-                if self.output_embeddings_module is not None and callable(get_output_name)
+                self.gptq_model.get_output_embeddings_name()
+                if self.output_embeddings_module is not None
                 else None
             )
 
     def _emit_moe_parallel_quant_runtime(self) -> None:
         """Log the runtime knobs that decide whether MoE quant can fan out efficiently."""
 
-        if not getattr(self.gptq_model, "dynamic_expert_index", None):
+        if not self.gptq_model.dynamic_expert_index:
             return
 
         dense_devices = [str(device) for device in self._dense_quant_devices]
@@ -1179,7 +1171,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 move_module_to_device(
                     module_ref,
                     target,
-                    root_module=getattr(self.gptq_model, "model", None),
+                    root_module=self.gptq_model.model,
                 )
             except NotImplementedError as exc:
                 module_label = (
@@ -1228,7 +1220,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             move_module_to_device(
                 module_ref,
                 revert_device,
-                root_module=getattr(self.gptq_model, "model", None),
+                root_module=self.gptq_model.model,
             )
             if isinstance(named_module, NamedModule):
                 setattr(named_module, "target_device", revert_device)
@@ -1272,7 +1264,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             move_module_to_device(
                 module_attr,
                 target_device,
-                root_module=getattr(self.gptq_model, "model", None),
+                root_module=self.gptq_model.model,
             )
             setattr(module_attr, "target_device", target_device)
 
@@ -1281,7 +1273,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             move_module_to_device(
                 layer_attr,
                 target_device,
-                root_module=getattr(self.gptq_model, "model", None),
+                root_module=self.gptq_model.model,
             )
             setattr(layer_attr, "target_device", target_device)
 
@@ -1528,13 +1520,13 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 target_device,
                 move_parameters=True,
                 move_buffers=True,
-                root_module=getattr(self.gptq_model, "model", None),
+                root_module=self.gptq_model.model,
             )
         else:
             move_module_to_device(
                 named_module.module,
                 target_device,
-                root_module=getattr(self.gptq_model, "model", None),
+                root_module=self.gptq_model.model,
             )
 
         # Remember the device this module was quantized on so the final pack
@@ -1622,7 +1614,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             keep = self._get_processor_mask(processor)
             preserve_batch_keep_mask = getattr(processor, "preserve_batch_keep_mask", False)
 
-            timer = getattr(self.gptq_model, "quant_region_timer", None)
+            timer = self.gptq_model.quant_region_timer
             start = time.perf_counter() if timer else None
 
             # Mask first tensor-like input if it's [B, S, ...]
@@ -1695,7 +1687,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             keep = self._get_processor_mask(processor)
             preserve_batch_keep_mask = getattr(processor, "preserve_batch_keep_mask", False)
 
-            timer = getattr(self.gptq_model, "quant_region_timer", None)
+            timer = self.gptq_model.quant_region_timer
             start = time.perf_counter() if timer else None
 
             # Mask first tensor-like input if it's [B, S, ...]
@@ -1936,7 +1928,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             self.gptq_model.model,
             self.gptq_model.extract_layers_node(),
         )
-        region_timer = getattr(self.gptq_model, "quant_region_timer", None)
+        region_timer = self.gptq_model.quant_region_timer
 
         for p_index, processor in enumerate(self.processors):
             if not processor.verify_calibration_dataset(p_index):
@@ -1986,7 +1978,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 model=self.gptq_model.model,
                 module=base_modules,
                 disk_path=self.gptq_model.quantize_config.offload_to_disk_path,
-                source_root=getattr(self.gptq_model, "model_local_path", None),
+                source_root=self.gptq_model.model_local_path,
                 source_checkpoint=getattr(self.gptq_model, "checkpoint_file_name", None),
             )
 
@@ -2259,7 +2251,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         if cache_key in self._layer_modules_by_prefix:
             return self._layer_modules_by_prefix[cache_key]
 
-        tree = getattr(self.gptq_model, "effective_module_tree", None)
+        tree = self.gptq_model.effective_module_tree
         if tree is None:
             self._layer_modules_by_prefix[cache_key] = None
             return None
@@ -2307,7 +2299,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
     def create_named_modules(self, module, full, is_lm_head_module, layer_index, layers_prefix, names, processor, fallback, layer_module=None) -> Dict[str, NamedModule]:
         """Build the named-module subset a processor will quantize for one layer."""
 
-        region_timer = getattr(self.gptq_model, "quant_region_timer", None)
+        region_timer = self.gptq_model.quant_region_timer
 
         subset = {}
         capture_only_flags: Dict[str, bool] = {}

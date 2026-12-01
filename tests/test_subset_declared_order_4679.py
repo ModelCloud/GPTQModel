@@ -19,12 +19,11 @@ Capture now stops only once every hooked member of the subset has fired.
 
 import os
 import threading
-from types import SimpleNamespace
 from typing import Dict, List, Optional
 
 import pytest
 import torch
-from module_tree.looper_doubles import no_auto_dtype_cast_forward
+from module_tree.looper_doubles import ModelDouble, no_auto_dtype_cast_forward
 
 from gptqmodel.looper.loop_processor import ForwardConfig, LoopProcessor
 from gptqmodel.looper.module_looper import ModuleLooper
@@ -148,7 +147,7 @@ def _run_subset(layer, subset_names):
         dense_vram_strategy=VramStrategy.EXCLUSIVE,
     )
     replace_module_with_hooked_legacy(layer)
-    dummy_model = SimpleNamespace(
+    dummy_model = ModelDouble(
         support_batch_quantize=False,
         quantize_config=quant_cfg,
         layer_callback=None,

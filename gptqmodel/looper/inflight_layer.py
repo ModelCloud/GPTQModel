@@ -111,7 +111,7 @@ class InflightLayerTracker:
                 home_device,
                 move_parameters=True,
                 move_buffers=True,
-                root_module=getattr(self.gptq_model, "model", None),
+                root_module=self.gptq_model.model,
             )
         except Exception:
             # Cleanup must never mask the cancellation/failure that got us
@@ -134,7 +134,7 @@ class InflightLayerTracker:
         are unaffected (issue #5089).
         """
 
-        model = getattr(self.gptq_model, "model", None)
+        model = self.gptq_model.model
         if model is None:
             return
         self._unwrap_hooked_linears(model)
@@ -177,7 +177,7 @@ class InflightLayerTracker:
     def _bind_private_offload_namespace(self) -> None:
         """Give this run a private offload root under the configured path."""
 
-        config = getattr(self.gptq_model, "quantize_config", None)
+        config = self.gptq_model.quantize_config
         if config is None:
             return
         run_root = bind_private_offload_root(self.gptq_model)
@@ -292,7 +292,7 @@ class InflightLayerTracker:
     def _release_or_keep_private_offload_root(self) -> None:
         """Keep the per-run root while a disk-offloaded shell still reads it."""
 
-        model = getattr(self.gptq_model, "model", None)
+        model = self.gptq_model.model
         if model is not None and has_disk_offloaded_modules(model):
             log.debug(
                 "Offload: keeping the per-run directory for the disk-offloaded "

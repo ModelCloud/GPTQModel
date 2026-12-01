@@ -145,9 +145,7 @@ class StageInputsCapture:
         self.logger = logger or setup_logger()
 
     def _materialize_modules_with_direct_meta_tensors(self, device: torch.device) -> None:
-        get_modules = getattr(self.gptq_model, "get_modules_with_direct_meta_tensors", None)
-        if not callable(get_modules):
-            return
+        get_modules = self.gptq_model.get_modules_with_direct_meta_tensors
         for module_name in get_modules(self.gptq_model.model):
             module = get_module(self.gptq_model.model, module_name)
             if isinstance(module, torch.nn.Module):
@@ -193,15 +191,14 @@ class StageInputsCapture:
         from the dense ``nn.Linear`` shell shape.
         """
 
-        active_decoder = getattr(self.gptq_model, "_active_auto_module_decoder_config", None)
-        if not callable(active_decoder) or active_decoder() is None:
+        if self.gptq_model._active_auto_module_decoder_config() is None:
             return False
 
-        checkpoint_source = getattr(self.gptq_model, "checkpoint_source", None)
+        checkpoint_source = self.gptq_model.checkpoint_source
         get_tensors = getattr(checkpoint_source, "checkpoint_tensors_for_submodule", None)
-        decoder_format = getattr(self.gptq_model, "_decoder_weight_format", None)
-        if not callable(get_tensors) or not callable(decoder_format):
+        if not callable(get_tensors):
             return False
+        decoder_format = self.gptq_model._decoder_weight_format
 
         for submodule_name, submodule in layer.named_modules():
             if not hasattr(submodule, "weight"):
@@ -247,7 +244,7 @@ class StageInputsCapture:
         branch_first_indices = _branch_first_layer_indices(layer_names)
         multi_branch = len(branch_first_indices) > 1
 
-        timer = getattr(self.gptq_model, "quant_region_timer", None)
+        timer = self.gptq_model.quant_region_timer
         layer_label = None
         if layers:
             first_layer = layers[0]
@@ -315,8 +312,8 @@ class StageInputsCapture:
                     "Floatx input capture: keeping first decoder layer lazy; its pre-hook runs before packed weights are used."
                 )
                 return layer
-            prepare_capture_layer = getattr(self.gptq_model, "prepare_input_capture_layer", None)
-            if callable(prepare_capture_layer) and index == 0:
+            prepare_capture_layer = self.gptq_model.prepare_input_capture_layer
+            if index == 0:
                 return prepare_capture_layer(layer, module_path=path, device=layer_device)
             return self.gptq_model.shell_module_materialize(
                 target_submodule=layer, module_path=path, device=layer_device,
@@ -481,10 +478,8 @@ class StageInputsCapture:
                     return name
             return None
 
-        get_input_embeddings = getattr(self.gptq_model, "get_input_embeddings", None)
-        input_embeddings = get_input_embeddings() if callable(get_input_embeddings) else None
-        get_input_embeddings_name = getattr(self.gptq_model, "get_input_embeddings_name", None)
-        input_embeddings_name = get_input_embeddings_name() if callable(get_input_embeddings_name) else None
+        input_embeddings = self.gptq_model.get_input_embeddings()
+        input_embeddings_name = self.gptq_model.get_input_embeddings_name()
         for module_name in self.gptq_model.get_base_modules(self.gptq_model.model):
             module, _ = get_module_by_name_prefix(self.gptq_model.model, [module_name])
 
