@@ -8,8 +8,6 @@ from ..local import LocalModelLoader
 
 
 class InternLM2QModel(BaseQModel):
-
-
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.internlm2.configuration_internlm2.InternLM2Config",
         model_class="gptqmodel.models.ports.internlm2.modeling_internlm2.InternLM2ForCausalLM",

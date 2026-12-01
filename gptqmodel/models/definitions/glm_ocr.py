@@ -9,7 +9,6 @@ from .base_qwen3_vl import BaseQwen3VLGPTQ
 
 
 class GlmOCRGPTQ(BaseQwen3VLGPTQ):
-
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",

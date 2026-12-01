@@ -21,7 +21,6 @@ from ._vlm_calibration import (
 
 
 class MiniCPMVQModel(BaseQModel):
-
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.minicpmv.configuration_minicpm.MiniCPMVConfig",
         model_class="gptqmodel.models.ports.minicpmv.modeling_minicpmv.MiniCPMV",

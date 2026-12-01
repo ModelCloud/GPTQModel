@@ -11,7 +11,6 @@ from ..local import LocalModelLoader
 
 
 class ChatGLMQModel(BaseQModel):
-
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.chatglm.configuration_chatglm.ChatGLMConfig",
         model_class="gptqmodel.models.ports.chatglm.modeling_chatglm.ChatGLMForConditionalGeneration",

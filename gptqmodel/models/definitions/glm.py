@@ -11,7 +11,6 @@ from ..local import LocalModelLoader
 
 
 class GlmQModel(BaseQModel):
-
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",

@@ -16,7 +16,6 @@ class MiniMaxM2GPTQ(BaseQModel):
       - Sparse MoE block (MiniMaxM2SparseMoeBlock) with up to 256 experts
     """
 
-
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",

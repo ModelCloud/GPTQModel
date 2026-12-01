@@ -66,7 +66,6 @@ NEMOTRON_H_LAYER_MODULES = {
 
 
 class NemotronHQModel(BaseQModel):
-
     loader = _NativeLoader(
         config_class="gptqmodel.models.ports.nemotron_h.NemotronHConfig",
         model_class="gptqmodel.models.ports.nemotron_h.NemotronHForCausalLM",
