@@ -378,8 +378,9 @@ class SinqLinear(TorchLinear):
 
         if self.codebook != "uniform":
             self.optimized = True
-            return
-        return super().optimize(*args, **kwargs)
+            return None
+        super().optimize(*args, **kwargs)
+        return None
 
     def _dequantize_codebook_weight(
         self,
