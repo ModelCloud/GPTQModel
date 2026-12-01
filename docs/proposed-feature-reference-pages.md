@@ -10,6 +10,6 @@ The following reference pages document features proposed from the working fork.
 - [preserve lazy native sources across replay and export](lazy-source-replay-contracts.md)
 - [carry causal replay and durable recovery callbacks](looper-causal-replay.md)
 - [integrate resumable EXL3 execution](exl3-durable-execution.md)
-- [compose native checkpoint passthrough and save overlays](native-checkpoint-export.md)
+- [compose native checkpoint passthrough](native-checkpoint-export.md)
 - [integrate Flash target and MTP recovery and export](glm-integrated-mtp.md)
 - [expose Dots3 Note routed experts individually](dots3-separate-experts.md)

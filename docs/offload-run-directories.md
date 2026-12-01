@@ -11,7 +11,7 @@ write the first model's weights ([#4202], [PR #4297]).
 The run directory is scratch space owned by the model that created it. It is
 removed when that model is collected, when the quantization run fails, and
 before the same model binds another run. A successful `save()` does **not**
-remove it, because export-only reference offloads (EXL3) and save overlays
+remove it, because export-only reference offloads (EXL3)
 still resolve through it. The in-session model does not read it: the loop
 materializes every disk-offloaded module back into memory before
 `quantize()` returns ([in-session model after offload](in-session-model-after-offload.md)). The automatic
