@@ -927,3 +927,23 @@ def test_v41_q4nx_native_routing_matches_expert_order(v41_checkpoint, bits):
             ids, rw = layer.gate(values, None)
             assert routed_q4nx(layer, values, ids, rw) is None
             assert torch.isfinite(layer(x, None)).all()
+
+
+@pytest.mark.parametrize("v41_checkpoint", [128], indirect=True)
+def test_v41_cpu_budget_placement_loads_packed_checkpoint(v41_checkpoint):
+    """A ``Placement.budget`` sizes the int8/uint8 packed V4.1 tensors and loads."""
+
+    reference = GPTQModel.load(v41_checkpoint, device="cpu").model
+    loaded = GPTQModel.load(v41_checkpoint, placement=Placement.budget({"cpu": "1GiB"})).model
+
+    packed = loaded.layers[1].attn.wq_a
+    assert packed.weight.dtype in (torch.int8, torch.uint8, torch.float8_e4m3fn)
+    assert {tensor.device.type for tensor in loaded.state_dict().values()} == {"cpu"}
+    for name, tensor in reference.state_dict().items():
+        assert torch.equal(loaded.state_dict()[name].view(torch.uint8), tensor.view(torch.uint8)), name
+
+
+@pytest.mark.parametrize("v41_checkpoint", [128], indirect=True)
+def test_v41_budget_that_cannot_hold_a_unit_raises_the_fit_error(v41_checkpoint):
+    with pytest.raises(ValueError, match="does not fit"):
+        GPTQModel.load(v41_checkpoint, placement=Placement.budget({"cpu": "1KiB"}))
