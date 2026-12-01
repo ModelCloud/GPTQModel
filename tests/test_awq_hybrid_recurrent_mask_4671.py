@@ -123,9 +123,12 @@ def _tiny_granite_hybrid(tmp: Path):
     model = GraniteMoeHybridForCausalLM(config).eval()
     model.save_pretrained(tmp)
 
-    vocab = {f"tok{index}": index for index in range(128)}
-    vocab["[PAD]"] = 0
-    vocab["[UNK]"] = 1
+    # One token per id. Giving `[PAD]`/`[UNK]` the ids of `tok0`/`tok1` makes
+    # the saved vocabulary depend on the tokenizers hash-map order, so a
+    # process could lose `[UNK]` or `[PAD]` and load an unusable tokenizer.
+    vocab = {"[PAD]": 0, "[UNK]": 1}
+    vocab.update({f"tok{index}": index for index in range(2, 128)})
+    assert sorted(vocab.values()) == list(range(config.vocab_size))
     PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(models.WordLevel(vocab, unk_token="[UNK]")),
         pad_token="[PAD]",
