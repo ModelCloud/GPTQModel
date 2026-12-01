@@ -104,10 +104,10 @@ def write_safetensors(
 ) -> None:
     """Write an exact-tiling, naturally aligned safetensors file atomically (no NumPy).
 
-    The rename makes a partial file invisible. ``durable=True`` also fsyncs
-    before the rename (for files that must survive a crash); in-session
-    backing files do not need it, and a sync per module costs seconds per
-    layer on a busy disk.
+    The rename makes a partial file invisible. ``durable=True`` also flushes
+    the mapping and fsyncs before the rename (for files that must survive a
+    crash); in-session backing files need neither, and a sync per module
+    costs seconds per layer on a busy disk.
     """
 
     entries = []
@@ -176,7 +176,15 @@ def write_safetensors(
                         target[cursor : cursor + nbytes].copy_(_host_bytes(tensor))
                     cursor += nbytes
                 del target
-                window.flush()
+                # The page cache is the source of truth for every reader of
+                # this file (Linux's cache is unified, so a later mmap or read
+                # sees these bytes without a sync), and the kernel writes the
+                # dirty pages back on its own. An msync here blocked the
+                # caller on the disk once per offloaded module, which made
+                # disk offload several times slower than the quantization it
+                # serves. Only a durable write needs the data on disk now.
+                if durable:
+                    window.flush()
             finally:
                 window.close()
         if durable:

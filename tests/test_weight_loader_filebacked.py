@@ -271,3 +271,50 @@ def test_root_alias_walk_survives_concurrent_sibling_finalizers(tmp_path):
     # The tie outside the module is still rebound to the file-backed tensor.
     assert is_file_backed(target)
     assert root.tied_head.weight is target.q.weight
+
+
+def _spy_mmap_flush(monkeypatch):
+    """Record ``flush`` (msync) calls made through ``filebacked.mmap.mmap``."""
+
+    from gptqmodel.weight_loader import filebacked
+
+    calls = []
+    real_mmap = filebacked.mmap.mmap
+
+    class Spy(real_mmap):
+        def flush(self, *args):
+            calls.append(args)
+            return super().flush(*args)
+
+    monkeypatch.setattr(filebacked.mmap, "mmap", Spy)
+    return calls
+
+
+@pytest.mark.parametrize("durable", [False, True])
+def test_in_session_backing_write_does_not_block_on_msync(tmp_path, monkeypatch, durable):
+    # Disk offload backs every module with an in-session file. An msync per
+    # module blocked quantization on the disk (RTN on Qwen2.5-0.5B: 12.4 s,
+    # 7.6 s of it in 168 mmap.flush calls). The page cache already serves
+    # every reader, so only a durable write may sync.
+    calls = _spy_mmap_flush(monkeypatch)
+    tensors = {"w": torch.randn(64, 32), "b": torch.arange(32, dtype=torch.int32)}
+    path = str(tmp_path / "m.safetensors")
+    write_safetensors(path, tensors, durable=durable)
+
+    assert len(calls) == (1 if durable else 0)
+    # The unsynced bytes are what a fresh reader sees.
+    loaded = load_file(path)
+    for name, value in tensors.items():
+        assert torch.equal(loaded[name], value)
+
+
+def test_file_back_module_skips_msync_and_keeps_values(tmp_path, monkeypatch):
+    torch.manual_seed(0)
+    layer = Layer(64)
+    x = torch.randn(4, 64)
+    expected = layer(x)
+    calls = _spy_mmap_flush(monkeypatch)
+    file_back_module(layer, str(tmp_path / "layer.safetensors"))
+    assert calls == []
+    assert is_file_backed(layer)
+    torch.testing.assert_close(layer(x), expected, rtol=0, atol=0)
