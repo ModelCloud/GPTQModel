@@ -1748,6 +1748,22 @@ def _generate_prompt_device(model: nn.Module) -> torch.device:
     return torch.device("cpu")
 
 
+def _qcfg_field(config, *names):
+    """Return the first present ``quantization_config`` field, dict or object."""
+    quant_config = getattr(config, "quantization_config", None)
+    for name in names:
+        value = quant_config.get(name) if isinstance(quant_config, dict) else getattr(quant_config, name, None)
+        if value is not None:
+            return value
+    return None
+
+
+def _direct_scale(checkpoint_tensors):
+    """Return the checkpoint's direct weight scale under either stored name."""
+    scale = checkpoint_tensors.get("weight_scale")
+    return scale if isinstance(scale, torch.Tensor) else checkpoint_tensors.get("scale")
+
+
 class BaseQModel(nn.Module):
     # Class-method APIs remain available to model definitions.  Calls through
     # an instance are wrapped in ``__getattribute__`` below so they resolve
@@ -6830,9 +6846,7 @@ class BaseQModel(nn.Module):
         weight = None if checkpoint_tensors is None else checkpoint_tensors.get("weight")
         if isinstance(weight, torch.Tensor) and hasattr(quant_source, "weight"):
             result_shape = tuple(getattr(quant_source.weight, "shape", weight.shape))
-            direct_scale = checkpoint_tensors.get("weight_scale")
-            if not isinstance(direct_scale, torch.Tensor):
-                direct_scale = checkpoint_tensors.get("scale")
+            direct_scale = _direct_scale(checkpoint_tensors)
             is_mx_block_scale = isinstance(direct_scale, torch.Tensor) and direct_scale.dtype in {
                 torch.uint8, getattr(torch, "float8_e8m0fnu", None)
             }
@@ -6934,11 +6948,7 @@ class BaseQModel(nn.Module):
     def _decoder_block_size(self) -> Optional[tuple[int, int]]:
         """Read the checkpoint's floatx block size metadata when present."""
 
-        quant_config = getattr(getattr(self.model, "config", None), "quantization_config", None)
-        if isinstance(quant_config, dict):
-            block_size = quant_config.get("weight_block_size")
-        else:
-            block_size = getattr(quant_config, "weight_block_size", None)
+        block_size = _qcfg_field(getattr(self.model, "config", None), "weight_block_size")
         if isinstance(block_size, (list, tuple)) and len(block_size) == 2:
             return int(block_size[0]), int(block_size[1])
         return None
@@ -6960,12 +6970,7 @@ class BaseQModel(nn.Module):
         if cached is not None:
             return cached
 
-        config = self._decoder_source_config()
-        quant_config = getattr(config, "quantization_config", None)
-        if isinstance(quant_config, dict):
-            declared = quant_config.get("weight_scale_semantics")
-        else:
-            declared = getattr(quant_config, "weight_scale_semantics", None)
+        declared = _qcfg_field(self._decoder_source_config(), "weight_scale_semantics")
 
         semantics = "multiplier" if declared is None else str(declared).strip().lower()
         if semantics not in {"multiplier", "inverse"}:
@@ -6979,15 +6984,17 @@ class BaseQModel(nn.Module):
     def _decoder_declared_floatx_format(self) -> str:
         """Read flat and compressed-tensors group format labels."""
 
-        quant_config = getattr(getattr(self.model, "config", None), "quantization_config", None)
+        config = getattr(self.model, "config", None)
+        quant_config = getattr(config, "quantization_config", None)
         if not isinstance(quant_config, dict):
             return str(
-                getattr(quant_config, "format", "")
-                or getattr(quant_config, "quant_algo", "")
-                or getattr(quant_config, "quant_method", "")
+                _qcfg_field(config, "format")
+                or _qcfg_field(config, "quant_algo")
+                or _qcfg_field(config, "quant_method")
+                or ""
             ).lower()
         labels = [
-            str(quant_config.get(key) or "").lower()
+            str(_qcfg_field(config, key) or "").lower()
             for key in ("format", "quant_algo", "variant", "quant_method")
         ]
         groups = quant_config.get("config_groups")
@@ -7003,11 +7010,7 @@ class BaseQModel(nn.Module):
     def _decoder_quant_method_name(self) -> str:
         """Return the checkpoint quantizer family declared in model config."""
 
-        quant_config = getattr(getattr(self.model, "config", None), "quantization_config", None)
-        if isinstance(quant_config, dict):
-            value = quant_config.get("quant_method")
-        else:
-            value = getattr(quant_config, "quant_method", None)
+        value = _qcfg_field(getattr(self.model, "config", None), "quant_method")
         return str(value or "").strip().lower()
 
     def _uses_modelopt_runtime(self) -> bool:
@@ -7123,9 +7126,7 @@ class BaseQModel(nn.Module):
     ) -> Optional[torch.Tensor]:
         """Resolve NVFP4 weight scales, including ModelOpt's secondary global scale."""
 
-        direct_scale = checkpoint_tensors.get("weight_scale")
-        if not isinstance(direct_scale, torch.Tensor):
-            direct_scale = checkpoint_tensors.get("scale")
+        direct_scale = _direct_scale(checkpoint_tensors)
         if not isinstance(direct_scale, torch.Tensor):
             return None
         is_mx_block_scale = direct_scale.dtype == getattr(torch, "float8_e8m0fnu", None) or (
@@ -7182,9 +7183,7 @@ class BaseQModel(nn.Module):
             return "fp8"
         if is_fp4_packed_dtype(weight.dtype):
             return "fp4"
-        direct_scale = checkpoint_tensors.get("weight_scale")
-        if not isinstance(direct_scale, torch.Tensor):
-            direct_scale = checkpoint_tensors.get("scale")
+        direct_scale = _direct_scale(checkpoint_tensors)
         if weight.dtype not in {torch.uint8, torch.int8} or not isinstance(direct_scale, torch.Tensor):
             return None
         if (
@@ -7197,11 +7196,10 @@ class BaseQModel(nn.Module):
         if isinstance(checkpoint_tensors.get("weight_scale_2"), torch.Tensor):
             return "fp4"
 
-        quant_config = getattr(getattr(self.model, "config", None), "quantization_config", None)
-        if isinstance(quant_config, dict):
-            format_name = quant_config.get("format") or quant_config.get("quant_method")
-        else:
-            format_name = getattr(quant_config, "format", None) or getattr(quant_config, "quant_method", None)
+        config = getattr(self.model, "config", None)
+        format_name = _qcfg_field(config, "format")
+        if not format_name:
+            format_name = _qcfg_field(config, "quant_method")
         if str(format_name or "").strip().lower() in {"nvfp4", "fp4", "mxfp4"} or "mxfp4" in self._decoder_declared_floatx_format():
             return "fp4"
         return None
@@ -7319,9 +7317,7 @@ class BaseQModel(nn.Module):
         else:
             # ModelOpt-style FP8 checkpoints store direct scales instead of inverse scales;
             # normalize them here so TorchFP8Linear can use one consistent metadata form.
-            direct_scale = checkpoint_tensors.get("weight_scale")
-            if not isinstance(direct_scale, torch.Tensor):
-                direct_scale = checkpoint_tensors.get("scale")
+            direct_scale = _direct_scale(checkpoint_tensors)
             compact_block_size = self._fp8_compact_block_size(weight=weight, scale=direct_scale)
             if compact_block_size is not None:
                 scale = direct_scale
