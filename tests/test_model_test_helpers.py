@@ -531,3 +531,59 @@ def test_resolve_attn_implementation_falls_back_to_sdpa_when_flash_attn_missing(
     assert model_test_module.resolve_attn_implementation() == "paged|sdpa"
     assert model_test_module.resolve_attn_implementation("flash_attention_2") == "sdpa"
     assert model_test_module.resolve_attn_implementation("eager") == "eager"
+
+
+def _awq_post_quant_backends(monkeypatch, *, cuda_available: bool, hip_version):
+    """Return the backends AWQ post-quant validation reloads with on a host."""
+
+    class _LoadedModel:
+        def __init__(self):
+            self.tokenizer = object()
+
+    class _Harness(ModelTest):
+        METHOD = model_test_module.METHOD.AWQ
+        FORMAT = model_test_module.FORMAT.GEMM
+        LOAD_BACKEND = BACKEND.MARLIN
+        GROUP_SIZE = 128
+        SYM = False
+        EVAL_SINGLE_GPU = False
+
+    helper = _Harness(methodName="runTest")
+    loaded_backends = []
+
+    def _fake_load_quant_model(*args, **kwargs):
+        loaded_backends.append(kwargs["backend"])
+        return _LoadedModel()
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda_available)
+    monkeypatch.setattr(torch.version, "hip", hip_version, raising=False)
+    monkeypatch.setattr(helper, "loadQuantModel", _fake_load_quant_model)
+    monkeypatch.setattr(helper, "run_eval_tasks", lambda model, backend, trust_remote_code=False: {"ok": 1.0})
+    monkeypatch.setattr(helper, "render_inference_summary", lambda records: None)
+    monkeypatch.setattr(helper, "render_eval_summary", lambda records: None)
+    monkeypatch.setattr(model_test_module, "torch_empty_cache", lambda: None)
+
+    helper.perform_post_quant_validation("/tmp/model", trust_remote_code=False)
+    return loaded_backends
+
+
+def test_awq_post_quant_validation_on_rocm_uses_portable_gemm(monkeypatch):
+    # `BACKEND.GEMM` is the native CUDA AWQ extension; on ROCm it raises
+    # "AwqGEMMLinear requires the native CUDA AWQ extension" before any eval.
+    backends = _awq_post_quant_backends(monkeypatch, cuda_available=True, hip_version="7.16.26385")
+
+    assert BACKEND.GEMM not in backends
+    assert BACKEND.MARLIN not in backends
+    assert backends == [BACKEND.TORCH_AWQ, BACKEND.AWQ_GEMM_TRITON]
+
+
+def test_awq_post_quant_validation_on_cpu_uses_torch_reader(monkeypatch):
+    backends = _awq_post_quant_backends(monkeypatch, cuda_available=False, hip_version=None)
+
+    assert backends == [BACKEND.TORCH_AWQ]
+
+
+def test_awq_post_quant_validation_on_nvidia_keeps_native_backends(monkeypatch):
+    backends = _awq_post_quant_backends(monkeypatch, cuda_available=True, hip_version=None)
+
+    assert backends == [BACKEND.MARLIN, BACKEND.GEMM]
