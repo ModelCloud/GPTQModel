@@ -195,6 +195,30 @@ def _gemm_with_tile(module, x, tile):
     )
 
 
+def _large_k_expected_tile(sms: int, size_m: int, size_k: int, size_n: int) -> tuple[int, int, int]:
+    """Derive the tile from the K split the narrow tile can actually reach.
+
+    The narrow tile needs at least two threadblocks per output tile to split K
+    (and the wide tile's own gate requires fewer than four output tiles per
+    SM). A 48-SM part cannot give the 64 narrow output tiles two K blocks each,
+    so the wide tile is the only configuration with split-K work; a 128-SM part
+    can, and keeps the narrow tile this contract pins.
+    """
+
+    thread_m_blocks = 1 if size_m <= 16 else min(4, -(-size_m // 16))
+    m_tiles = -(-size_m // (thread_m_blocks * 16))
+    narrow_tiles = m_tiles * (size_n // 64)
+    narrow_k_tiles = -(-size_k // 128)
+    blocks_per_tile = min(narrow_k_tiles, sms // narrow_tiles) if narrow_tiles else 0
+    if blocks_per_tile < 2:
+        return _wide_tile(size_m)
+    # A 16-row wide tile keeps its per-FLOP advantage at long K unless the
+    # narrow tile still splits K at least four ways (the #5281 rule).
+    if thread_m_blocks == 1 and size_k > 4096 and blocks_per_tile < 4:
+        return _wide_tile(size_m)
+    return _NARROW_TILE
+
+
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize("size_m,size_k,size_n", _LARGE_K_WIDE_SHAPES)
@@ -220,7 +244,13 @@ def test_large_k_keeps_wide_tiles_on_128_sm_parts(size_m, size_k, size_n):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize("size_m,size_k,size_n", _LARGE_K_NARROW_SHAPES)
 def test_large_k_keeps_narrow_when_it_still_splits_k(size_m, size_k, size_n):
-    """Large K alone does not veto the narrow tile: it must still split K."""
+    """Large K alone does not veto the narrow tile: it must still split K.
+
+    The expected tile follows the device's SM count. On a 48-SM part the
+    narrow tile's 64 output tiles leave no SM for a second K block, so the
+    wide tile is correct there; on a 128-SM part the narrow tile splits K and
+    stays pinned.
+    """
 
     reason = _skip_reason(torch.float16)
     if reason is not None:
@@ -232,7 +262,10 @@ def test_large_k_keeps_narrow_when_it_still_splits_k(size_m, size_k, size_n):
     module, _ = _build_gptq(size_k, size_n, torch.float16)
     torch.manual_seed(5281)
     x = torch.randn(size_m, size_k, device="cuda", dtype=torch.float16)
-    assert _launched_tiles(module, x) == {_NARROW_TILE}
+    expected = _large_k_expected_tile(
+        props.multi_processor_count, size_m, size_k, size_n
+    )
+    assert _launched_tiles(module, x) == {expected}
 
 
 @pytest.mark.cuda
