@@ -8,9 +8,6 @@ from torch import nn
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.deepseek_v4 import (
-    MTP_CAPTURE_ATTENTION_MASK,
-    MTP_CAPTURE_DECODE_MASK,
-    MTP_CAPTURE_INPUT_IDS,
     DeepSeekV4QModel,
     patch_deepseek_v4_router_precision,
 )
@@ -367,18 +364,19 @@ def _capture_linear_input(capture):
 def test_deepseek_v4_recovery_uses_rank_seven_for_declared_expert_only() -> None:
     block = nn.Module()
     block.mlp = _RecoveryMLP()
-    block._gptqmodel_mtp_block_index = 0
+    inner = nn.Module()
+    inner.layers = nn.ModuleList([block])
     shell = nn.Module()
-    shell.mtp = nn.ModuleList([block])
+    shell.model = inner
     adapter = object.__new__(DeepSeekV4QModel)
     nn.Module.__init__(adapter)
     adapter.model = shell
     subset = {
         "mlp.experts.6.gate_proj": SimpleNamespace(
-            full_name="mtp.0.mlp.experts.6.gate_proj"
+            full_name="model.layers.0.mlp.experts.6.gate_proj"
         ),
         "mlp.experts.6.up_proj": SimpleNamespace(
-            full_name="mtp.0.mlp.experts.6.up_proj"
+            full_name="model.layers.0.mlp.experts.6.up_proj"
         ),
     }
     task_names = tuple(sorted(subset))
@@ -409,15 +407,7 @@ def test_deepseek_v4_recovery_uses_rank_seven_for_declared_expert_only() -> None
             task_names=task_names,
         ):
             ffn_input = torch.randn(1, 1024, 4)
-            block._gptqmodel_mtp_zero_route_force(
-                0,
-                block,
-                ffn_input,
-                torch.zeros(1, 1024, dtype=torch.long),
-            )
             block.mlp.gate(ffn_input)
-            with block._gptqmodel_mtp_normal_mlp_capture_context():
-                pass
     finally:
         for handle in handles:
             handle.remove()
@@ -432,8 +422,6 @@ def test_deepseek_v4_recovery_uses_rank_seven_for_declared_expert_only() -> None
         task["zero_route_recovery_capture"]["candidate_rank_histogram"]["7"]
         for task in processor.tasks.values()
     } == {1024}
-    assert not hasattr(block, "_gptqmodel_mtp_zero_route_force")
-    assert not hasattr(block, "_gptqmodel_mtp_normal_mlp_capture_context")
 
 
 def test_deepseek_v4_target_learned_router_uses_same_recovery_policy() -> None:
@@ -577,15 +565,16 @@ def test_deepseek_v4_recovery_uses_identity_only_for_rank_shortfall() -> None:
     torch.manual_seed(0xD54)
     block = nn.Module()
     block.mlp = _RecoveryMLP()
-    block._gptqmodel_mtp_block_index = 0
+    inner = nn.Module()
+    inner.layers = nn.ModuleList([block])
     shell = nn.Module()
-    shell.mtp = nn.ModuleList([block])
+    shell.model = inner
     adapter = object.__new__(DeepSeekV4QModel)
     nn.Module.__init__(adapter)
     adapter.model = shell
     subset = {
         f"mlp.experts.6.{projection}": SimpleNamespace(
-            full_name=f"mtp.0.mlp.experts.6.{projection}"
+            full_name=f"model.layers.0.mlp.experts.6.{projection}"
         )
         for projection in ("gate_proj", "up_proj")
     }
@@ -619,12 +608,6 @@ def test_deepseek_v4_recovery_uses_identity_only_for_rank_shortfall() -> None:
             subset=subset,
             task_names=task_names,
         ):
-            block._gptqmodel_mtp_zero_route_force(
-                0,
-                block,
-                candidates,
-                torch.zeros(1, 381, dtype=torch.long),
-            )
             block.mlp.gate(candidates)
     finally:
         for handle in handles:
@@ -660,14 +643,19 @@ def test_deepseek_v4_recovery_uses_identity_only_for_rank_shortfall() -> None:
 def test_deepseek_v4_positive_route_without_near_rows_uses_identity_residual() -> None:
     block = nn.Module()
     block.mlp = _RecoveryMLP()
-    block._gptqmodel_mtp_block_index = 0
+    inner = nn.Module()
+    inner.layers = nn.ModuleList([block])
     shell = nn.Module()
-    shell.mtp = nn.ModuleList([block])
+    shell.model = inner
     adapter = object.__new__(DeepSeekV4QModel)
     nn.Module.__init__(adapter)
     adapter.model = shell
     task_name = "mlp.experts.12.gate_proj"
-    subset = {task_name: SimpleNamespace(full_name="mtp.0.mlp.experts.12.gate_proj")}
+    subset = {
+        task_name: SimpleNamespace(
+            full_name="model.layers.0.mlp.experts.12.gate_proj"
+        )
+    }
     natural_count = 13
     capture = _recovery_capture(4, natural_count)
     processor = _recovery_processor((task_name,), natural_count=natural_count)
@@ -684,12 +672,6 @@ def test_deepseek_v4_positive_route_without_near_rows_uses_identity_residual() -
         subset=subset,
         task_names=(task_name,),
     ):
-        block._gptqmodel_mtp_zero_route_force(
-            0,
-            block,
-            ffn_input,
-            torch.zeros(1, 32, dtype=torch.long),
-        )
         block.mlp.gate(ffn_input)
 
     assert capture.nsamples == 1024
@@ -710,15 +692,16 @@ def test_deepseek_v4_zero_route_down_recovery_uses_native_swiglu_input() -> None
     block.mlp = _RecoveryMLP()
     block.mlp.act_fn = torch.tanh
     block.mlp.limit = 0.25
-    block._gptqmodel_mtp_block_index = 0
+    inner = nn.Module()
+    inner.layers = nn.ModuleList([block])
     shell = nn.Module()
-    shell.mtp = nn.ModuleList([block])
+    shell.model = inner
     adapter = object.__new__(DeepSeekV4QModel)
     nn.Module.__init__(adapter)
     adapter.model = shell
     subset = {
         "mlp.experts.6.down_proj": SimpleNamespace(
-            full_name="mtp.0.mlp.experts.6.down_proj"
+            full_name="model.layers.0.mlp.experts.6.down_proj"
         )
     }
     expert_input = torch.randn(2, 5, 4)
@@ -744,12 +727,6 @@ def test_deepseek_v4_zero_route_down_recovery_uses_native_swiglu_input() -> None
             subset=subset,
             task_names=task_names,
         ):
-            block._gptqmodel_mtp_zero_route_force(
-                0,
-                block,
-                expert_input,
-                torch.zeros(2, 5, dtype=torch.long),
-            )
             block.mlp.gate(expert_input)
     finally:
         handle.remove()
@@ -761,15 +738,16 @@ def test_deepseek_v4_zero_route_down_recovery_uses_native_swiglu_input() -> None
 def test_deepseek_v4_true_zero_without_near_rows_uses_identity_hessian() -> None:
     block = nn.Module()
     block.mlp = _RecoveryMLP()
-    block._gptqmodel_mtp_block_index = 0
+    inner = nn.Module()
+    inner.layers = nn.ModuleList([block])
     shell = nn.Module()
-    shell.mtp = nn.ModuleList([block])
+    shell.model = inner
     adapter = object.__new__(DeepSeekV4QModel)
     nn.Module.__init__(adapter)
     adapter.model = shell
     subset = {
         f"mlp.experts.12.{projection}": SimpleNamespace(
-            full_name=f"mtp.0.mlp.experts.12.{projection}"
+            full_name=f"model.layers.0.mlp.experts.12.{projection}"
         )
         for projection in ("gate_proj", "up_proj", "down_proj")
     }
@@ -802,12 +780,6 @@ def test_deepseek_v4_true_zero_without_near_rows_uses_identity_hessian() -> None
         subset=subset,
         task_names=task_names,
     ):
-        block._gptqmodel_mtp_zero_route_force(
-            0,
-            block,
-            ffn_input,
-            torch.zeros(1, 1024, dtype=torch.long),
-        )
         block.mlp.gate(ffn_input)
 
     for task_name, task in processor.tasks.items():
@@ -835,66 +807,17 @@ def test_deepseek_v4_true_zero_without_near_rows_uses_identity_hessian() -> None
         }
 
 
-def test_deepseek_v4_preserves_original_token_mask_metadata_without_forwarding_it() -> (
-    None
-):
-    config = _tiny_v4_config()
+def test_deepseek_v4_rejects_calibration_labels_that_do_not_match_input_ids() -> None:
     harness = object.__new__(DeepSeekV4QModel)
-    harness.model = SimpleNamespace(config=config)
-    input_ids = torch.tensor([[1, 2, 3]])
-    attention_mask = torch.tensor([[0, 1, 1]])
-    labels = torch.tensor([[-100, -100, 3]])
-    harness.begin_input_capture_example(
-        {
-            "input_ids": input_ids,
-            "attention_mask": attention_mask,
-            "labels": labels,
-        },
-        batch_device=torch.device("cpu"),
-    )
-    captured = harness.capture_first_layer_input_kwargs(
-        args=(),
-        kwargs={},
-        batch_device=torch.device("cpu"),
-        layer_input_kwargs={"ordinary": torch.tensor(1)},
-    )
-    harness.end_input_capture_example()
 
-    assert torch.equal(captured[MTP_CAPTURE_INPUT_IDS], input_ids)
-    assert torch.equal(captured[MTP_CAPTURE_ATTENTION_MASK], attention_mask)
-    assert captured[MTP_CAPTURE_DECODE_MASK].tolist() == [[False, True, False]]
-    replay_kwargs = harness.prepare_layer_replay_kwargs(
-        layer=nn.Identity(),
-        layer_input=[torch.zeros(1, 3, config.hidden_size)],
-        additional_inputs=dict(captured),
-        target_device=torch.device("cpu"),
-    )
-    assert MTP_CAPTURE_INPUT_IDS not in replay_kwargs
-    assert MTP_CAPTURE_ATTENTION_MASK not in replay_kwargs
-    assert MTP_CAPTURE_DECODE_MASK not in replay_kwargs
-    assert "ordinary" in replay_kwargs
-
-
-def test_deepseek_v4_raw_text_calibration_marks_causal_replay_positions() -> None:
-    config = _tiny_v4_config()
-    harness = object.__new__(DeepSeekV4QModel)
-    harness.model = SimpleNamespace(config=config)
-    input_ids = torch.tensor([[1, 2, 3, 0]])
-    attention_mask = torch.tensor([[1, 1, 1, 0]])
-
-    harness.begin_input_capture_example(
-        {"input_ids": input_ids, "attention_mask": attention_mask},
-        batch_device=torch.device("cpu"),
-    )
-    captured = harness.capture_first_layer_input_kwargs(
-        args=(),
-        kwargs={},
-        batch_device=torch.device("cpu"),
-        layer_input_kwargs={},
-    )
-    harness.end_input_capture_example()
-
-    assert captured[MTP_CAPTURE_DECODE_MASK].tolist() == [[True, True, False, False]]
+    with pytest.raises(ValueError, match="labels must match rank-2 input_ids"):
+        harness.begin_input_capture_example(
+            {
+                "input_ids": torch.tensor([[1, 2, 3]]),
+                "labels": torch.tensor([[1, 2]]),
+            },
+            batch_device=torch.device("cpu"),
+        )
 
 
 class _LearnedRouter(nn.Module):
