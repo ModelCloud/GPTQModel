@@ -2337,6 +2337,19 @@ def test_sinq_awq_config_round_trip_and_validation():
         SINQConfig(awq="yes")
 
 
+def test_sinq_awq_forces_a_materialized_model_load():
+    """A-SINQ calibrates the dense model, so the meta offload shell cannot be used.
+
+    ``offload_to_disk`` defaults to True for weight-only methods; leaving it on
+    builds a meta shell and ``_calibrate_sinq_awq`` then fails with
+    "the model is still on the meta device".
+    """
+
+    assert SINQConfig(bits=4, group_size=64, awq=True).offload_to_disk is False
+    # Plain SINQ keeps the streaming default.
+    assert SINQConfig(bits=4, group_size=64).offload_to_disk is True
+
+
 @pytest.mark.slow
 def test_sinq_awq_tiny_model_requires_and_uses_calibration(tmp_path):
     from transformers import Qwen2Config, Qwen2ForCausalLM
