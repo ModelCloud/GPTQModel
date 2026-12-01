@@ -316,6 +316,8 @@ def module_constructor_config(
         }
     if quant_type == "qqq":
         kind = "qqq"
+    if quant_type == "sinq":
+        options = {"codebook": getattr(module, "codebook", "uniform")}
     if quant_type == "macaq":
         kind = "macaq"
         options = {

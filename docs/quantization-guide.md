@@ -23,7 +23,7 @@ unquantized modules add storage beyond the nominal weight bit width.
 | [OSTQuant](ostquant.md) | Integer weights in the GPTQ layout; start with 4 bits | Normally FP16/BF16; uses the GPTQ kernels | Required; includes transform optimization |
 | AWQ | Integer weights; start with 4 bits | Normally FP16/BF16; optimized kernels commonly require 4-bit weights | Required |
 | RTN | Rounded integer weights exported in GPTQ or AWQ layout | Normally FP16/BF16, according to the destination kernel | Not required |
-| SINQ | Sinkhorn-normalized uniform affine integer weights | FP16/BF16 with column scaling in the FP32 reconstruction | Not required |
+| SINQ | Sinkhorn-normalized uniform affine or NF4/NF3 codebook weights | FP16/BF16 with column scaling in the FP32 reconstruction | Not required |
 | Paro | INT4 with learned rotations | FP16/BF16 | Required; includes optimization |
 | QQQ | Symmetric INT4, group size 128 or -1 | Dynamic INT8 activation quantization inside the linear operation; FP16/BF16 inputs and outputs | Required |
 | GGUF | Format-specific blocks, e.g. Q4_0 or Q4_K_M | Native kernels consume floating-point activations | Not required |
@@ -274,14 +274,16 @@ GPTQ-layout checkpoint, but its quality need not match calibrated GPTQ.
 from gptqmodel import BACKEND
 from gptqmodel.quantization import SINQConfig
 
-qcfg = SINQConfig(bits=4, group_size=64)
+qcfg = SINQConfig(bits=3, group_size=64, codebook="nf3")
 backend = BACKEND.TORCH
 ```
 
 SINQ normalizes each input-channel tile with a Sinkhorn-style row/column
-standard-deviation walk before the affine fit. It stores the GPTQ-shaped
-checkpoint plus `sinq_scale`, publishes `quant_method: "gptqmodel_sinq"`, and
-loads through `GPTQModel.load`. See [SINQ](sinq.md).
+standard-deviation walk before the uniform affine or NF4/NF3 codebook fit.
+It stores the GPTQ-shaped checkpoint plus `sinq_scale` (and `sinq_zero` for
+the non-uniform codebooks), publishes `quant_method: "gptqmodel_sinq"`, and
+loads through `GPTQModel.load`. NF4 requires 4 bits and NF3 requires 3 bits.
+See [SINQ](sinq.md).
 
 > **Load only with `GPTQModel.load`.** Plain Transformers treats
 > `gptqmodel_sinq` as unknown and random-initializes the quantized linear

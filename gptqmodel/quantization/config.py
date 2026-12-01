@@ -11232,7 +11232,13 @@ def _normalize_sinq_kwargs(payload: Dict[str, Any]) -> Dict[str, Any]:
     normalized = _normalize_rtn_kwargs(payload)
     weight_only = payload.get("weight_only")
     if isinstance(weight_only, dict):
-        for key in ("sinkhorn_iters", "kurtosis_threshold", "gate_scope", "tiling_mode"):
+        for key in (
+            "sinkhorn_iters",
+            "kurtosis_threshold",
+            "gate_scope",
+            "tiling_mode",
+            "codebook",
+        ):
             if key in weight_only and key not in normalized:
                 normalized[key] = weight_only[key]
     return normalized
@@ -11243,9 +11249,10 @@ class SINQConfig(RTNConfig):
     """Calibration-free SINQ weight-only quantization.
 
     SINQ normalizes each weight tile with a Sinkhorn-Knopp-style row/column
-    standard-deviation pass, then quantizes the normalized tile with the
-    ordinary affine RTN grid. The input-side column scale is stored as the
-    ``sinq_scale`` checkpoint tensor and folded into the decoded weight by
+    standard-deviation pass, then quantizes the normalized tile with either
+    the ordinary affine RTN grid or the NF4/NF3 NormalFloat codebooks. The
+    input-side column scale is stored as the ``sinq_scale`` checkpoint tensor
+    and folded into the decoded weight by
     :class:`~gptqmodel.nn_modules.qlinear.sinq.SinqLinear`.
 
     The native checkpoint reuses GPT-QModel's GPTQ-shaped packing
@@ -11264,14 +11271,26 @@ class SINQConfig(RTNConfig):
     kurtosis_threshold: Optional[float] = field(default=10.0)
     gate_scope: str = field(default="group")
     tiling_mode: str = field(default="1d")
+    codebook: str = field(default="uniform")
 
     _METHOD = METHOD.SINQ
     _EXPORT_FORMATS = SINQ_EXPORT_FORMATS
     _DEFAULT_DESC_ACT = False
     _WEIGHT_ONLY_LIFECYCLE = True
-    _OUTPUT_FIELDS = ("sinkhorn_iters", "kurtosis_threshold", "gate_scope", "tiling_mode")
+    _OUTPUT_FIELDS = (
+        "sinkhorn_iters",
+        "kurtosis_threshold",
+        "gate_scope",
+        "tiling_mode",
+        "codebook",
+    )
     _FACTORY_FORMATS = (FORMAT.SINQ,)
     _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_sinq_kwargs)
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        kwargs = super().quant_linear_init_kwargs()
+        kwargs["codebook"] = self.codebook
+        return kwargs
 
     def __post_init__(self):
         # SINQ owns the normalization and consumes the affine RTN grid
@@ -11349,6 +11368,22 @@ class SINQConfig(RTNConfig):
             raise ValueError(
                 f"SINQConfig: `tiling_mode` must be '1d' in this version, got {self.tiling_mode!r}."
             )
+        self.codebook = str(self.codebook).strip().lower()
+        if self.codebook not in ("uniform", "nf4", "nf3"):
+            raise ValueError(
+                "SINQConfig: `codebook` must be one of 'uniform', 'nf4' or "
+                f"'nf3', got {self.codebook!r}."
+            )
+        if self.codebook == "nf4" and self.bits != 4:
+            raise ValueError(
+                "SINQConfig: `codebook='nf4'` requires `bits=4`, "
+                f"got bits={self.bits}."
+            )
+        if self.codebook == "nf3" and self.bits != 3:
+            raise ValueError(
+                "SINQConfig: `codebook='nf3'` requires `bits=3`, "
+                f"got bits={self.bits}."
+            )
 
     def _normalize_dynamic_layer_config(
         self,
@@ -11381,6 +11416,7 @@ class SINQConfig(RTNConfig):
                 "kurtosis_threshold",
                 "gate_scope",
                 "tiling_mode",
+                "codebook",
             ):
                 raise ValueError(
                     f"SINQConfig: dynamic override `{key}` is not supported for layer `{layer_name}`."
@@ -11399,6 +11435,7 @@ class SINQConfig(RTNConfig):
             "kurtosis_threshold": self.kurtosis_threshold,
             "gate_scope": self.gate_scope,
             "tiling_mode": self.tiling_mode,
+            "codebook": self.codebook,
         }
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:

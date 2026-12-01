@@ -2925,11 +2925,11 @@ class PackableQuantLinear(GPTQQuantLinear):
             dim=2,
         ).reshape(self.scales.shape)
 
-    def dequantize_weight(self, num_itr: int = 1, dtype: t.dtype | None = None):
-        zeros = self.unpack_zero_points()
+    def _unpack_weight_codes(self) -> t.Tensor:
+        """Unpack the integer weight codes without applying scales or zeros."""
+
         if self.planar:
-            weight = planar_unpack_rows(self.qweight, self.bits)
-            return self._dequantize_from_codes(weight, zeros, num_itr=num_itr, dtype=dtype)
+            return planar_unpack_rows(self.qweight, self.bits)
 
         wf_neg_one = getattr(self, "wf_unsqueeze_neg_one", None)
         if wf_neg_one is None:
@@ -2959,8 +2959,11 @@ class PackableQuantLinear(GPTQQuantLinear):
             raise NotImplementedError(
                 f"{self.__class__.__name__} does not unpack {self.bits}-bit weights."
             )
-        weight = weight.reshape(weight.shape[0] * weight.shape[1], weight.shape[2])
+        return weight.reshape(weight.shape[0] * weight.shape[1], weight.shape[2])
 
+    def dequantize_weight(self, num_itr: int = 1, dtype: t.dtype | None = None):
+        zeros = self.unpack_zero_points()
+        weight = self._unpack_weight_codes()
         return self._dequantize_from_codes(weight, zeros, num_itr=num_itr, dtype=dtype)
 
     def _dequantize_from_codes(

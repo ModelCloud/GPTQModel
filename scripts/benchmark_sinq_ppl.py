@@ -89,17 +89,30 @@ def build_config(name, args):
         return RTNConfig(**common, sym=True)
     if name == "gptq":
         return QuantizeConfig(method=METHOD.GPTQ, **common, sym=True)
-    if name == "sinq":
+    if name in ("sinq", "sinq_nf4", "sinq_nf3"):
+        codebook = {
+            "sinq": "uniform",
+            "sinq_nf4": "nf4",
+            "sinq_nf3": "nf3",
+        }[name]
+        bits = config_bits(name, args)
         return SINQConfig(
-            bits=args.bits,
+            bits=bits,
             group_size=args.group_size,
             sinkhorn_iters=args.sinkhorn_iters,
             kurtosis_threshold=args.kurtosis_threshold,
             gate_scope=args.gate_scope,
+            codebook=codebook,
             device=args.device,
             offload_to_disk=False,
         )
     raise ValueError(f"Unsupported config: {name}")
+
+
+def config_bits(name, args):
+    """Return the bit width the named config actually uses."""
+
+    return {"sinq_nf4": 4, "sinq_nf3": 3}.get(name, args.bits)
 
 
 def quantize(name, args, calibration, output_dir):
@@ -183,7 +196,7 @@ def main():
             }
         row.update(
             model=args.model,
-            bits=args.bits,
+            bits=config_bits(name, args),
             group_size=args.group_size,
             calib_samples=args.calib_samples,
             calib_seqlen=args.calib_seqlen,

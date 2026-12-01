@@ -32,7 +32,15 @@ from gptqmodel.quantization import (
     SINQConfig,
 )
 from gptqmodel.quantization.rtn import RTN
-from gptqmodel.quantization.sinq import SINQ, _kurtosis, _kurtosis_tiles, _sinkhorn_scales
+from gptqmodel.quantization.sinq import (
+    NF3_CODEBOOK,
+    NF4_CODEBOOK,
+    SINQ,
+    _kurtosis,
+    _kurtosis_tiles,
+    _sinkhorn_scales,
+    normalize_sinq_codebook,
+)
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import select_quant_linear
 from gptqmodel.utils.model_dequant import dequantize_model as dequantize_checkpoint
@@ -135,6 +143,24 @@ def _oracle_affine(normalized: torch.Tensor, row_scale: torch.Tensor, bits: int)
     return dequant, stored_scale, zero
 
 
+def _oracle_nf(
+    normalized: torch.Tensor,
+    row_scale: torch.Tensor,
+    codebook,
+):
+    """Independent mean-shifted nearest-codebook fit for NF4/NF3."""
+
+    levels = torch.tensor(codebook, dtype=torch.float64)
+    value = normalized.to(torch.float64)
+    mean = value.mean(dim=2, keepdim=True)
+    centered = value - mean
+    step = centered.abs().amax(dim=2, keepdim=True).clamp_min(1e-4)
+    zero = -mean / step
+    codes = (centered / step).unsqueeze(-1).sub(levels).abs().argmin(dim=-1)
+    dequant = (levels[codes] - zero) * step * row_scale.to(torch.float64)
+    return dequant, step * row_scale.to(torch.float64), zero
+
+
 def _make_linear(in_features=64, out_features=32, *, dtype=torch.bfloat16, device="cpu"):
     torch.manual_seed(1234)
     linear = nn.Linear(in_features, out_features, bias=False, dtype=dtype, device=device)
@@ -151,6 +177,7 @@ def _quantize_and_pack(
     out_features=32,
     group_size=32,
     bits=4,
+    codebook="uniform",
     dtype=torch.bfloat16,
     device="cpu",
     kurtosis_threshold=5.0,
@@ -160,15 +187,20 @@ def _quantize_and_pack(
         bits=bits,
         group_size=group_size,
         kurtosis_threshold=kurtosis_threshold,
+        codebook=codebook,
     )
     task = SINQ(source, qcfg)
     replay, scales, zeros, g_idx, *_ = task.quantize()
 
     pack_source = nn.Linear(
-        in_features, out_features, bias=False, dtype=dtype, device=device
+        in_features,
+        out_features,
+        bias=False,
+        dtype=torch.float32 if codebook != "uniform" else dtype,
+        device=device,
     )
     with torch.no_grad():
-        pack_source.weight.copy_(replay)
+        pack_source.weight.copy_(getattr(task, "pack_weight", replay))
 
     module = SinqLinear(
         bits=bits,
@@ -181,6 +213,7 @@ def _quantize_and_pack(
         register_buffers=False,
         dtype=dtype,
         compile=False,
+        codebook=codebook,
     ).to(device)
     module.pack(
         pack_source,
@@ -269,6 +302,63 @@ def test_affine_fit_matches_fp64_oracle():
     torch.testing.assert_close(
         actual_col.double(), col_scale.double(), rtol=1e-6, atol=1e-8
     )
+
+
+def test_sinq_codebooks_match_published_semantics():
+    nf4 = torch.tensor(NF4_CODEBOOK, dtype=torch.float32)
+    nf3 = torch.tensor(NF3_CODEBOOK, dtype=torch.float32)
+
+    assert nf4.shape == (16,)
+    assert nf3.shape == (8,)
+    for levels in (nf4, nf3):
+        assert torch.equal(levels, levels.sort().values)
+        assert levels[0].item() == -1.0
+        assert levels[-1].item() == 1.0
+        assert bool((levels == 0).any())
+
+    # Derive NF4 independently from the published asymmetric normal quantiles
+    # (QLoRA's NormalFloat4 construction) instead of trusting the literal table.
+    normal = torch.distributions.Normal(0.0, 1.0)
+    offset = 0.9677083
+    negative = normal.icdf(torch.linspace(offset, 0.5, 9)[:-1]).tolist()
+    positive = (-normal.icdf(torch.linspace(offset, 0.5, 8)[:-1])).tolist()
+    expected = torch.tensor(negative + [0.0] + positive, dtype=torch.float32)
+    expected = (expected / expected.abs().max()).sort().values
+    torch.testing.assert_close(nf4, expected, rtol=1e-6, atol=1e-7)
+
+    assert normalize_sinq_codebook(" NF3 ") == "nf3"
+    with pytest.raises(ValueError, match="codebook"):
+        normalize_sinq_codebook("fp4")
+
+
+@pytest.mark.parametrize(("codebook", "bits"), [("nf4", 4), ("nf3", 3)])
+def test_sinq_nf_fit_matches_fp64_oracle(codebook, bits):
+    torch.manual_seed(29)
+    blocks = torch.randn(3, 16, 32, dtype=torch.float32) * 0.04
+    source = _make_linear(32, 16, dtype=torch.float32)
+    task = SINQ(
+        source,
+        SINQConfig(bits=bits, group_size=32, codebook=codebook),
+    )
+    normalized, row_scale, _ = _sinkhorn_scales(blocks, 16)
+    levels = NF4_CODEBOOK if codebook == "nf4" else NF3_CODEBOOK
+    expected_dequant, expected_scale, expected_zero = _oracle_nf(
+        normalized, row_scale, levels
+    )
+    dequant, stored_scale, zero, _ = task._fit_tiles(
+        blocks,
+        apply=True,
+        iters=16,
+        weight_dtype=torch.float32,
+    )
+
+    torch.testing.assert_close(
+        dequant.double(), expected_dequant, rtol=1e-6, atol=1e-7
+    )
+    torch.testing.assert_close(
+        stored_scale.double(), expected_scale, rtol=1e-6, atol=1e-7
+    )
+    torch.testing.assert_close(zero.double(), expected_zero, rtol=1e-6, atol=1e-7)
 
 
 @pytest.mark.parametrize(
@@ -527,6 +617,125 @@ def test_sinq_pack_and_forward_match_effective_weight():
         rtol=0,
         atol=0,
     )
+
+
+@pytest.mark.parametrize(("codebook", "bits"), [("nf4", 4), ("nf3", 3)])
+def test_sinq_nf_pack_recovers_exact_codes_and_forwards(codebook, bits):
+    source, task, module = _quantize_and_pack(bits=bits, codebook=codebook)
+
+    assert module.codebook == codebook
+    assert module.checkpoint_required_buffers() == (
+        "qweight",
+        "scales",
+        "qzeros",
+        "sinq_scale",
+        "sinq_zero",
+    )
+    state = module.state_dict()
+    assert {"qweight", "qzeros", "scales", "g_idx", "sinq_scale", "sinq_zero"} <= set(
+        state
+    )
+    assert state["sinq_zero"].dtype is torch.float32
+
+    levels = torch.tensor(
+        NF4_CODEBOOK if codebook == "nf4" else NF3_CODEBOOK,
+        dtype=torch.float32,
+    )
+    replay, q_scales, q_zeros, g_idx, *_ = task.quantize()
+    del replay
+    normalized = (
+        task.pack_weight / q_scales[:, g_idx.long()]
+        + q_zeros[:, g_idx.long()]
+    )
+    expected_codes = (
+        normalized.unsqueeze(-1).sub(levels).abs().argmin(dim=-1).to(torch.int32)
+    )
+    actual_codes = module._unpack_weight_codes().T.to(torch.int32)
+    torch.testing.assert_close(actual_codes, expected_codes, rtol=0, atol=0)
+
+    x = torch.randn(3, 64, dtype=torch.bfloat16)
+    raw_weight = module.dequantize_weight(dtype=torch.float32)
+    expected = F.linear(
+        x.double() * module.sinq_scale.double(),
+        raw_weight.T.double(),
+    ).to(x.dtype)
+    actual = module(x)
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    assert actual.dtype == x.dtype
+
+
+def test_sinq_nf4_pack_handles_non_32_aligned_widths():
+    """NF4 uses the legacy packer for shapes the shared packer rejects."""
+
+    _, task, module = _quantize_and_pack(
+        in_features=40,
+        out_features=24,
+        group_size=8,
+        bits=4,
+        codebook="nf4",
+    )
+    assert module.sinq_zero.shape == (5, 24)
+
+    levels = torch.tensor(NF4_CODEBOOK, dtype=torch.float32)
+    _, q_scales, q_zeros, g_idx, *_ = task.quantize()
+    normalized = (
+        task.pack_weight / q_scales[:, g_idx.long()]
+        + q_zeros[:, g_idx.long()]
+    )
+    expected_codes = (
+        normalized.unsqueeze(-1).sub(levels).abs().argmin(dim=-1).to(torch.int32)
+    )
+    actual_codes = module._unpack_weight_codes()[:40].T.to(torch.int32)
+    torch.testing.assert_close(actual_codes, expected_codes, rtol=0, atol=0)
+
+    x = torch.randn(2, 40, dtype=torch.bfloat16)
+    raw_weight = module.dequantize_weight(dtype=torch.float32)
+    expected = F.linear(
+        x.double() * module.sinq_scale.double(),
+        raw_weight.T.double(),
+    ).to(x.dtype)
+    torch.testing.assert_close(module(x), expected, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize(("codebook", "bits"), [("nf4", 4), ("nf3", 3)])
+def test_sinq_nf_hf_pack_layer_matches_pack(codebook, bits):
+    source, task, module = _quantize_and_pack(bits=bits, codebook=codebook)
+    replay, scales, zeros, g_idx, *_ = task.quantize()
+    del replay
+
+    target = SinqLinear(
+        bits=bits,
+        group_size=32,
+        desc_act=False,
+        sym=False,
+        in_features=64,
+        out_features=32,
+        bias=False,
+        register_buffers=False,
+        dtype=torch.bfloat16,
+        compile=False,
+        codebook=codebook,
+    )
+    pack_source = nn.Linear(64, 32, bias=False, dtype=torch.float32)
+    with torch.no_grad():
+        pack_source.weight.copy_(task.pack_weight)
+    hf_pack_layer(
+        target,
+        pack_source,
+        scales=scales,
+        zeros=zeros,
+        g_idx=g_idx,
+        scales_extra=task.sinq_scale,
+        checkpoint_format=FORMAT.SINQ,
+    )
+    target.post_init()
+
+    for key in ("qweight", "qzeros", "scales", "g_idx", "sinq_scale", "sinq_zero"):
+        torch.testing.assert_close(
+            getattr(target, key), getattr(module, key), rtol=0, atol=0
+        )
+    x = torch.randn(3, 64, dtype=torch.bfloat16)
+    torch.testing.assert_close(target(x), module(x), rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("bits", [2, 3, 4, 8])
@@ -845,6 +1054,41 @@ def test_sinq_config_round_trip_and_alias():
     assert QuantizeConfig.from_quant_config(legacy_only).method is METHOD.SINQ
 
 
+@pytest.mark.parametrize(("codebook", "bits"), [("nf4", 4), ("nf3", 3)])
+def test_sinq_nf_config_round_trip(codebook, bits):
+    config = SINQConfig(bits=bits, group_size=32, codebook=codebook)
+    payload = config.to_dict()
+
+    assert payload["codebook"] == codebook
+    assert payload["meta"]["weight_only"]["codebook"] == codebook
+    assert config.quant_linear_init_kwargs()["codebook"] == codebook
+
+    reloaded = QuantizeConfig.from_quant_config(payload)
+    assert isinstance(reloaded, SINQConfig)
+    assert reloaded.codebook == codebook
+    assert reloaded.bits == bits
+
+    legacy = {
+        "quant_method": SINQ_EXPORT_QUANT_METHOD,
+        "bits": bits,
+        "group_size": 32,
+        "format": "sinq",
+        "meta": {"weight_only": {"method": "sinq", "codebook": codebook}},
+    }
+    assert QuantizeConfig.from_quant_config(legacy).codebook == codebook
+
+
+def test_sinq_nf_config_rejects_incompatible_widths():
+    with pytest.raises(ValueError, match="nf4.*bits=4"):
+        SINQConfig(bits=3, group_size=32, codebook="nf4")
+    with pytest.raises(ValueError, match="nf3.*bits=3"):
+        SINQConfig(bits=4, group_size=32, codebook="nf3")
+    with pytest.raises(ValueError, match="codebook"):
+        SINQConfig(bits=4, group_size=32, codebook="fp4")
+    with pytest.raises(ValueError, match="codebook"):
+        SINQConfig(bits=3, group_size=32, dynamic={"+:proj": {"codebook": "nf3"}})
+
+
 def test_sinq_config_warns_for_2bit(monkeypatch):
     import gptqmodel.quantization.config as config_module
 
@@ -972,6 +1216,22 @@ def test_sinq_checkpoint_tensor_rules():
     assert rules["sinq_scale"].accepts((64,), torch.float32)
     assert not rules["sinq_scale"].accepts((32,), torch.bfloat16)
 
+    nf3_rules = SinqLinear.checkpoint_tensor_rules(
+        {
+            "in_features": 64,
+            "out_features": 32,
+            "bits": 3,
+            "group_size": 32,
+            "pack_dtype": "int32",
+            "bias": False,
+            "options": {"codebook": "nf3"},
+        }
+    )
+    assert "sinq_zero" in nf3_rules
+    assert nf3_rules["sinq_zero"].accepts((2, 32), torch.float32)
+    assert nf3_rules["sinq_zero"].accepts((2, 32), torch.float16)
+    assert not nf3_rules["sinq_zero"].accepts((2, 31), torch.float32)
+
 
 class _TinyMLP(nn.Module):
     def __init__(self, hidden_size: int):
@@ -1057,8 +1317,11 @@ def test_baseqmodel_weight_only_sinq_pipeline():
     assert error < 0.02
 
 
-@pytest.mark.parametrize("bits", [4, 8])
-def test_sinq_quantize_save_reload_round_trip(tmp_path, bits):
+@pytest.mark.parametrize(
+    ("bits", "codebook"),
+    [(4, "uniform"), (8, "uniform"), (4, "nf4"), (3, "nf3")],
+)
+def test_sinq_quantize_save_reload_round_trip(tmp_path, bits, codebook):
     from safetensors import safe_open
     from safetensors.torch import load_file, save_file
     from transformers import Qwen2Config, Qwen2ForCausalLM
@@ -1085,7 +1348,12 @@ def test_sinq_quantize_save_reload_round_trip(tmp_path, bits):
     build_wordlevel_tokenizer().save_pretrained(source_dir)
 
     qcfg = SINQConfig(
-        bits=bits, group_size=32, kurtosis_threshold=None, offload_to_disk=False, device="cpu"
+        bits=bits,
+        group_size=32,
+        codebook=codebook,
+        kurtosis_threshold=None,
+        offload_to_disk=False,
+        device="cpu",
     )
     model = GPTQModel.load(str(source_dir), qcfg, dtype=torch.bfloat16)
     model.quantize(None)
@@ -1102,6 +1370,8 @@ def test_sinq_quantize_save_reload_round_trip(tmp_path, bits):
     assert quantization["method"] == "sinq"
     assert quantization["format"] == "sinq"
     assert quantization["sinkhorn_iters"] == 16
+    assert quantization["codebook"] == codebook
+    assert quantization["meta"]["weight_only"]["codebook"] == codebook
     assert quantization["gptqmodel"] == {
         "load_with": "GPTQModel.load",
         "hf_compatible": False,
@@ -1116,15 +1386,21 @@ def test_sinq_quantize_save_reload_round_trip(tmp_path, bits):
         if isinstance(module, SinqLinear)
     }
     assert reloaded_modules
+    assert all(module.codebook == codebook for module in reloaded_modules.values())
+    checkpoint_keys = ["qweight", "qzeros", "scales", "g_idx", "sinq_scale"]
+    if codebook != "uniform":
+        checkpoint_keys.append("sinq_zero")
     with safe_open(output_dir / "model.safetensors", framework="pt") as checkpoint:
         metadata = checkpoint.metadata()
         for name, module in reloaded_modules.items():
-            for key in ("qweight", "qzeros", "scales", "g_idx", "sinq_scale"):
+            for key in checkpoint_keys:
                 torch.testing.assert_close(
                     getattr(module, key), checkpoint.get_tensor(f"{name}.{key}"), rtol=0, atol=0,
                 )
     assert all(module.qzero_format() == 2 for module in reloaded_modules.values())
     assert all(module.sinq_scale.dtype is torch.float32 for module in reloaded_modules.values())
+    if codebook != "uniform":
+        assert all(module.sinq_zero.dtype is torch.float32 for module in reloaded_modules.values())
     assert any(
         not torch.equal(module.sinq_scale, module.sinq_scale.bfloat16().float())
         for module in reloaded_modules.values()
@@ -1219,6 +1495,40 @@ def test_sinq_dense_checkpoint_export_folds_column_scale(tmp_path, sharded):
         save_file(packed, source / "model.safetensors")
     with pytest.raises(KeyError, match="sinq_scale"):
         dequantize_checkpoint(source, tmp_path / "incomplete", target_dtype=torch.float32)
+
+
+@pytest.mark.parametrize(("codebook", "bits"), [("nf4", 4), ("nf3", 3)])
+def test_sinq_nf_dense_checkpoint_export_matches_effective_weight(
+    tmp_path, codebook, bits
+):
+    from safetensors.torch import load_file, save_file
+
+    _, _, module = _quantize_and_pack(bits=bits, codebook=codebook)
+    source = tmp_path / "source"
+    source.mkdir()
+    config = {
+        "model_type": "qwen2",
+        "quantization_config": {
+            "quant_method": SINQ_EXPORT_QUANT_METHOD,
+            "bits": bits,
+            "group_size": 32,
+            "format": "sinq",
+            "codebook": codebook,
+        },
+    }
+    (source / "config.json").write_text(json.dumps(config))
+    tensors = {
+        f"proj.{key}": value
+        for key, value in module.state_dict().items()
+        if key != "qzeros_format"
+    }
+    save_file(tensors, source / "model.safetensors")
+
+    output = tmp_path / "dense"
+    dequantize_checkpoint(source, output, target_dtype=torch.float32)
+    weight = load_file(output / "model.safetensors")["proj.weight"]
+    expected = module.effective_weight().T.float()
+    torch.testing.assert_close(weight, expected, rtol=0, atol=0)
 
 
 def test_sinq_benchmark_loads_checkpoint_on_evaluation_device(monkeypatch, tmp_path):

@@ -10,13 +10,19 @@ folds the input-column scale into the Torch decode for the wide reduction.
 
 from __future__ import annotations
 
+import math
+
 import torch
+import transformers
+from torch.nn.modules.conv import _ConvNd
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD, SINQ_SUPPORTED_GROUP_SIZES
+from ...quantization.sinq import codebook_tensor, normalize_sinq_codebook
 from ...utils.backend import BACKEND
 from ._checkpoint_layout import TensorRule, gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
+from ._decode_dtype import decode_dtype_for_scales
 from ._g_idx import canonical_g_idx
 from ._numerics import linear_wide_bias
 from .torch import TorchLinear
@@ -27,6 +33,25 @@ def validate_sinq_scale(scale: torch.Tensor, in_features: int, name: str) -> Non
         raise ValueError(f"{name} must be an FP16, BF16 or FP32 vector of length {in_features}.")
     if not bool((torch.isfinite(scale) & (scale > 0)).all()):
         raise ValueError(f"{name} values must be finite and positive.")
+
+
+def validate_sinq_zero(
+    zero: torch.Tensor,
+    num_groups: int,
+    out_features: int,
+    name: str,
+) -> None:
+    if zero.shape != (num_groups, out_features) or zero.dtype not in (
+        torch.float16,
+        torch.bfloat16,
+        torch.float32,
+    ):
+        raise ValueError(
+            f"{name} must be an FP16, BF16 or FP32 tensor of shape "
+            f"({num_groups}, {out_features})."
+        )
+    if not bool(torch.isfinite(zero).all()):
+        raise ValueError(f"{name} values must be finite.")
 
 
 class SinqLinear(TorchLinear):
@@ -58,7 +83,7 @@ class SinqLinear(TorchLinear):
 
     PACK_ARGS = ("scales", "zeros", "g_idx", "s_extra")
     CHECKPOINT_REQUIRED_BUFFERS = ("qweight", "scales", "qzeros", "sinq_scale")
-    CHECKPOINT_EXACT_DTYPE_BUFFERS = ("bias", "sinq_scale")
+    CHECKPOINT_EXACT_DTYPE_BUFFERS = ("bias", "sinq_scale", "sinq_zero")
 
     SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
     SUPPORTS_GRAPH_CAPTURE = False
@@ -75,6 +100,23 @@ class SinqLinear(TorchLinear):
             (int(module_config["in_features"]),),
             (torch.float16, torch.bfloat16, torch.float32),
         )
+        options = module_config.get("options") or {}
+        if isinstance(options, (list, tuple)):
+            options = dict(options)
+        codebook = normalize_sinq_codebook(options.get("codebook", "uniform"))
+        if codebook != "uniform":
+            in_features = int(module_config["in_features"])
+            out_features = int(module_config["out_features"])
+            group_size = module_config.get("group_size")
+            groups = (
+                1
+                if group_size in (None, -1)
+                else math.ceil(in_features / int(group_size))
+            )
+            rules["sinq_zero"] = TensorRule.fixed(
+                (groups, out_features),
+                (torch.float16, torch.bfloat16, torch.float32),
+            )
         return rules
 
     def __init__(
@@ -90,10 +132,17 @@ class SinqLinear(TorchLinear):
         adapter=None,
         register_buffers: bool = True,
         format=None,
+        codebook: str = "uniform",
         **kwargs,
     ):
         if format not in (None, FORMAT.SINQ):
             raise ValueError(f"SinqLinear requires the SINQ checkpoint format, got {format!r}.")
+        codebook = normalize_sinq_codebook(codebook)
+        if codebook == "nf4" and bits != 4:
+            raise ValueError(f"SinqLinear: codebook='nf4' requires bits=4, got {bits}.")
+        if codebook == "nf3" and bits != 3:
+            raise ValueError(f"SinqLinear: codebook='nf3' requires bits=3, got {bits}.")
+        self.codebook = codebook
         super().__init__(
             bits=bits,
             group_size=group_size,
@@ -113,6 +162,19 @@ class SinqLinear(TorchLinear):
             torch.ones(self.in_features, dtype=torch.float32),
             persistent=True,
         )
+        if self.codebook != "uniform":
+            groups = math.ceil(self.in_features / self.group_size)
+            self.register_buffer(
+                "sinq_zero",
+                torch.zeros((groups, self.out_features), dtype=torch.float32),
+                persistent=True,
+            )
+
+    def checkpoint_required_buffers(self):
+        required = super().checkpoint_required_buffers()
+        if self.codebook != "uniform" and "sinq_zero" not in required:
+            required = required + ("sinq_zero",)
+        return required
 
     @torch.no_grad()
     @torch.inference_mode(False)
@@ -160,12 +222,29 @@ class SinqLinear(TorchLinear):
         else:
             g_idx = g_idx.detach().to(device="cpu")
 
-        # The shared block packer is the fastest path, but it requires both
-        # matrix axes to be 32-aligned. SINQ's GPTQ-shaped layout can store
-        # partial final words on either axis for 2/4/8-bit weights. Use the
-        # original packer for those widths.
-        if self.in_features % 32 == 0 and self.out_features % 32 == 0:
-            super().pack(
+        if self.codebook == "uniform":
+            # The shared block packer is the fastest path, but it requires both
+            # matrix axes to be 32-aligned. SINQ's GPTQ-shaped layout can store
+            # partial final words on either axis for 2/4/8-bit weights. Use the
+            # original packer for those widths.
+            if self.in_features % 32 == 0 and self.out_features % 32 == 0:
+                super().pack(
+                    linear=linear,
+                    scales=scales,
+                    zeros=zeros,
+                    g_idx=g_idx,
+                    block_in=block_in,
+                    workers=workers,
+                )
+            else:
+                self.pack_original(
+                    linear=linear,
+                    scales=scales,
+                    zeros=zeros,
+                    g_idx=g_idx,
+                )
+        else:
+            self._pack_codebook(
                 linear=linear,
                 scales=scales,
                 zeros=zeros,
@@ -173,19 +252,151 @@ class SinqLinear(TorchLinear):
                 block_in=block_in,
                 workers=workers,
             )
-        else:
-            self.pack_original(
-                linear=linear,
-                scales=scales,
-                zeros=zeros,
-                g_idx=g_idx,
-            )
 
         self.register_buffer("sinq_scale", scale.clone(), persistent=True)
 
+    def _codebook_codes(
+        self,
+        linear,
+        scales: torch.Tensor,
+        zeros: torch.Tensor,
+        g_idx: torch.Tensor,
+    ) -> torch.Tensor:
+        """Recover the NF4/NF3 level index from the quantizer's replay weight."""
+
+        weight = linear.weight.detach()
+        if isinstance(linear, _ConvNd):
+            weight = weight.flatten(1)
+        if isinstance(linear, transformers.pytorch_utils.Conv1D):
+            weight = weight.T
+        weight = weight.to(device=scales.device, dtype=torch.float32)
+        scales = scales.detach().to(device=scales.device, dtype=torch.float32)
+        zeros = zeros.detach().to(device=scales.device, dtype=torch.float32).T
+        scales = scales.T
+        g_idx = g_idx.detach().to(device=scales.device, dtype=g_idx.dtype)
+        levels = codebook_tensor(
+            self.codebook,
+            device=scales.device,
+            dtype=torch.float32,
+        )
+        out_features, in_features = weight.shape
+        codes = torch.empty(
+            (out_features, in_features),
+            dtype=torch.int32,
+            device=scales.device,
+        )
+        chunk = max(1, (4 << 20) // max(out_features * levels.numel(), 1))
+        for start in range(0, in_features, chunk):
+            stop = min(start + chunk, in_features)
+            group = g_idx[start:stop].long()
+            step = scales[group]
+            zero = zeros[group]
+            normalized = weight[:, start:stop].T / step + zero
+            codes[:, start:stop] = (
+                normalized.unsqueeze(-1).sub(levels).abs().argmin(dim=-1)
+            ).T.to(torch.int32)
+        return codes
+
+    def _pack_codebook(
+        self,
+        *,
+        linear,
+        scales: torch.Tensor,
+        zeros: torch.Tensor,
+        g_idx: torch.Tensor,
+        block_in: int,
+        workers: int,
+    ) -> None:
+        """Pack explicit codebook indices instead of re-deriving an affine grid."""
+
+        codes = self._codebook_codes(linear, scales, zeros, g_idx)
+        packed_source = torch.nn.Linear(
+            self.in_features,
+            self.out_features,
+            bias=False,
+            dtype=torch.float32,
+        )
+        with torch.no_grad():
+            packed_source.weight.copy_(codes.to(torch.float32))
+        if getattr(linear, "bias", None) is not None:
+            packed_source.bias = torch.nn.Parameter(linear.bias.detach().clone())
+
+        ones = torch.ones_like(scales, dtype=torch.float32, device="cpu")
+        zero_codes = torch.zeros_like(ones, dtype=torch.int32)
+        if self.in_features % 32 == 0 and self.out_features % 32 == 0:
+            super().pack(
+                linear=packed_source,
+                scales=ones,
+                zeros=zero_codes,
+                g_idx=g_idx,
+                block_in=block_in,
+                workers=workers,
+            )
+        else:
+            self.pack_original(
+                linear=packed_source,
+                scales=ones,
+                zeros=zero_codes,
+                g_idx=g_idx,
+            )
+
+        from . import _scales_for_storage
+
+        real_scales = scales.detach().to(device="cpu", dtype=torch.float32).T.contiguous()
+        real_zero = zeros.detach().to(device="cpu", dtype=torch.float32).T.contiguous()
+        self.register_buffer(
+            "scales",
+            _scales_for_storage(real_scales, name=f"{self.name}.scales"),
+        )
+        self.register_buffer("sinq_zero", real_zero)
+
     def post_init(self):
         validate_sinq_scale(self.sinq_scale, self.in_features, f"{self.name}.sinq_scale")
+        if self.codebook != "uniform":
+            validate_sinq_zero(
+                self.sinq_zero,
+                math.ceil(self.in_features / self.group_size),
+                self.out_features,
+                f"{self.name}.sinq_zero",
+            )
         super().post_init()
+
+    def dequantize_weight(self, num_itr: int = 1, dtype: torch.dtype | None = None):
+        if self.codebook == "uniform":
+            return super().dequantize_weight(num_itr=num_itr, dtype=dtype)
+        if num_itr != 1:
+            raise NotImplementedError(
+                "SINQ NF4/NF3 checkpoints use a single contiguous group layout."
+            )
+        return self._dequantize_codebook_weight(
+            self._unpack_weight_codes(),
+            dtype=dtype,
+        )
+
+    def optimize(self, *args, **kwargs):
+        """Keep the codebook decoder; the compiled path is affine-only."""
+
+        if self.codebook != "uniform":
+            self.optimized = True
+            return
+        return super().optimize(*args, **kwargs)
+
+    def _dequantize_codebook_weight(
+        self,
+        codes: torch.Tensor,
+        dtype: torch.dtype | None = None,
+    ) -> torch.Tensor:
+        if codes.shape[0] > self.in_features:
+            codes = codes[: self.in_features]
+        if dtype is None:
+            dtype = decode_dtype_for_scales(self.scales, self.bits)
+        device = codes.device
+        levels = codebook_tensor(self.codebook, device=device, dtype=dtype)
+        scales = self.scales.to(device=device, dtype=dtype)
+        zero = self.sinq_zero.to(device=device, dtype=dtype)
+        g_idx = self.g_idx.to(device=device).long()
+        indices = codes.to(torch.int64).clamp_(0, levels.numel() - 1)
+        return (levels[indices] - zero[g_idx]) * scales[g_idx]
 
     def forward(self, x: torch.Tensor):
         """Reduce with the fully reconstructed weight and round once."""

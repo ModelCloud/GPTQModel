@@ -30,6 +30,79 @@ from .rtn import RTN
 _SINKHORN_CHUNK_ELEMENTS = 4 << 20
 
 
+#: NormalFloat codebooks used by the SINQ paper's NF4/NF3 variants.  The
+#: values are the published quantile tables (NF4: QLoRA's NormalFloat4; NF3:
+#: the 3-bit asymmetric floating-point codebook).  They are data, not an
+#: implementation of the reference repository.
+NF4_CODEBOOK = (
+    -1.0,
+    -0.6961928009986877,
+    -0.5250730514526367,
+    -0.39491748809814453,
+    -0.28444138169288635,
+    -0.18477343022823334,
+    -0.09105003625154495,
+    0.0,
+    0.07958029955625534,
+    0.16093020141124725,
+    0.24611230194568634,
+    0.33791524171829224,
+    0.44070982933044434,
+    0.5626170039176941,
+    0.7229568362236023,
+    1.0,
+)
+
+NF3_CODEBOOK = (
+    -1.0,
+    -0.5350227355957031,
+    -0.2469314038753510,
+    0.0,
+    0.1833375245332718,
+    0.3819939494132996,
+    0.6229856610298157,
+    1.0,
+)
+
+_CODEBOOKS = {
+    "uniform": None,
+    "nf4": NF4_CODEBOOK,
+    "nf3": NF3_CODEBOOK,
+}
+
+
+def normalize_sinq_codebook(value) -> str:
+    """Return the canonical SINQ codebook name, rejecting unknown values."""
+
+    if not isinstance(value, str):
+        raise TypeError(
+            "SINQ codebook must be one of 'uniform', 'nf4' or 'nf3', "
+            f"got {type(value).__name__}."
+        )
+    codebook = value.strip().lower()
+    if codebook not in _CODEBOOKS:
+        raise ValueError(
+            "SINQ codebook must be one of 'uniform', 'nf4' or 'nf3', "
+            f"got {value!r}."
+        )
+    return codebook
+
+
+def codebook_tensor(
+    codebook: str,
+    *,
+    device: torch.device | str | None = None,
+    dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    """Return the fixed codebook levels for one SINQ codebook name."""
+
+    codebook = normalize_sinq_codebook(codebook)
+    values = _CODEBOOKS[codebook]
+    if values is None:
+        raise ValueError("The uniform SINQ grid has no codebook tensor.")
+    return torch.tensor(values, device=device, dtype=dtype)
+
+
 def _std_or_zero(value: torch.Tensor, dim: int) -> torch.Tensor:
     """Sample standard deviation (``torch.std``) with finite degenerate lanes.
 
@@ -256,6 +329,14 @@ class SINQ(RTN):
             blocks, apply=apply, iters=iters
         )
 
+        if self.qcfg.codebook != "uniform":
+            dequant, stored_scale, zero = self._fit_codebook_tiles(
+                normalized,
+                row_scale,
+                self.qcfg.codebook,
+            )
+            return dequant, stored_scale, zero, col_scale
+
         flat = normalized.reshape(tiles * rows, width)
         limits = FitLimits.for_dtype(
             weight_dtype,
@@ -267,6 +348,34 @@ class SINQ(RTN):
         stored_scale = self.quantizer.scale.reshape(tiles, rows, 1) * row_scale
         zero = self.quantizer.zero.reshape(tiles, rows, 1)
         return dequant, stored_scale, zero, col_scale
+
+    def _fit_codebook_tiles(
+        self,
+        normalized: torch.Tensor,
+        row_scale: torch.Tensor,
+        codebook: str,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Fit the NF4/NF3 grid on a Sinkhorn-normalized tile.
+
+        The published NF path centers each row by its mean, divides by the
+        largest centered magnitude, and selects the nearest codebook level.
+        The stored zero is the continuous ``-mean / step`` shift; the
+        inference kernel subtracts it before applying the stored step.
+        """
+
+        levels = codebook_tensor(
+            codebook,
+            device=normalized.device,
+            dtype=torch.float32,
+        )
+        mean = normalized.mean(dim=2, keepdim=True)
+        centered = normalized - mean
+        step = centered.abs().amax(dim=2, keepdim=True).clamp_min(1e-4)
+        zero = -mean / step
+        codes = (centered / step).unsqueeze(-1).sub(levels).abs().argmin(dim=-1)
+        dequant = (levels[codes] - zero) * step * row_scale
+        stored_scale = step * row_scale
+        return dequant, stored_scale, zero
 
     @torch.inference_mode()
     def quantize(self):
@@ -386,6 +495,7 @@ class SINQ(RTN):
             "iters": int(self.qcfg.sinkhorn_iters),
             "groups": int(num_groups),
             "group_size": int(group_size),
+            "codebook": self.qcfg.codebook,
         }
 
         weight_dtype = self.module.weight.dtype
@@ -398,7 +508,9 @@ class SINQ(RTN):
             quantized = quantized.t()
             replay = replay.t()
 
-        if narrowing_loses_codes(weight_dtype, self.qcfg.bits, self.qcfg.sym):
+        if self.qcfg.codebook != "uniform" or narrowing_loses_codes(
+            weight_dtype, self.qcfg.bits, self.qcfg.sym
+        ):
             self.pack_weight = quantized.reshape(self.module.weight.shape).detach()
 
         quantized = replay.reshape(self.module.weight.shape)
@@ -407,4 +519,13 @@ class SINQ(RTN):
         return quantized, scale, zero, g_idx, duration, avg_loss, 0.0, self.nsamples
 
 
-__all__ = ["SINQ", "_kurtosis", "_kurtosis_tiles", "_sinkhorn_scales"]
+__all__ = [
+    "NF3_CODEBOOK",
+    "NF4_CODEBOOK",
+    "SINQ",
+    "_kurtosis",
+    "_kurtosis_tiles",
+    "_sinkhorn_scales",
+    "codebook_tensor",
+    "normalize_sinq_codebook",
+]
