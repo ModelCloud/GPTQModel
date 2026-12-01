@@ -223,18 +223,46 @@ def _collect_aliases(module: nn.Module, root: Optional[nn.Module]):
         aliases.setdefault(id(buffer), []).append((name, False))
         values[id(buffer)] = buffer
     if root is not None and root is not module and values:
-        prefix = next((name for name, sub in root.named_modules() if sub is module), None)
+        modules, params, buffers = _snapshot_tree(root)
+        prefix = next((name for name, sub in modules if sub is module), None)
 
         def inside(name: str) -> bool:
             return prefix is not None and (prefix == "" or name.startswith(f"{prefix}."))
 
-        for name, param in root.named_parameters(remove_duplicate=False):
+        for name, param in params:
             if id(param) in values and not inside(name):
                 aliases[id(param)].append((f"\0{name}", True))
-        for name, buffer in root.named_buffers(remove_duplicate=False):
+        for name, buffer in buffers:
             if buffer is not None and id(buffer) in values and not inside(name):
                 aliases[id(buffer)].append((f"\0{name}", False))
     return aliases, values
+
+
+def _snapshot_tree(root: nn.Module):
+    """Pre-order ``(name, module)``, parameter and buffer lists of ``root``.
+
+    ``root`` is the whole model, shared by every finalizer thread. Sibling
+    finalizers resize their own modules' ``_parameters`` / ``_buffers`` /
+    ``_modules`` while this walk runs (packing registers buffers, drops the
+    dense weight, swaps submodules), so the walk copies each dict with one
+    ``list(...)`` call before reading it instead of iterating it lazily like
+    ``named_parameters()`` does. Names follow ``named_modules()`` (first
+    occurrence) and ``named_parameters(remove_duplicate=False)``.
+    """
+
+    modules: List[Tuple[str, nn.Module]] = []
+    params: List[Tuple[str, torch.Tensor]] = []
+    buffers: List[Tuple[str, torch.Tensor]] = []
+    stack: List[Tuple[str, nn.Module]] = [("", root)]
+    while stack:
+        prefix, current = stack.pop()
+        modules.append((prefix, current))
+        dot = f"{prefix}." if prefix else ""
+        params.extend((dot + leaf, value) for leaf, value in list(current._parameters.items()) if value is not None)
+        buffers.extend((dot + leaf, value) for leaf, value in list(current._buffers.items()))
+        children = [(dot + leaf, child) for leaf, child in list(current._modules.items()) if child is not None]
+        stack.extend(reversed(children))
+    return modules, params, buffers
 
 
 def _rebind(module: nn.Module, root: Optional[nn.Module], aliases, values, views: Dict[int, torch.Tensor]) -> None:
