@@ -62,13 +62,13 @@ class LlamaQModel(BaseQModel):
             tree[-1]["self_attn"] = tuple(dict.fromkeys((*tree[-1]["self_attn"], *extras)))
         return tree
 
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
+    def awq_fold_declarations(self, layer):
         config = self.model.config
         if (config.model_type in {"longllama", "stablelm_epoch", "yi"}
                 or (config.model_type == "cohere" and config.use_qk_norm)
                 or (config.model_type == "stablelm" and config.qk_layernorm)):
             return []
-        return super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
+        return super().awq_fold_declarations(layer)
 
     # Model-wide rotation fuses `input_layernorm` into q/k/v and
     # `post_attention_layernorm` into gate/up, then resets both norms to unit

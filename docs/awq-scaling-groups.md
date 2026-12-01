@@ -78,17 +78,25 @@ under the first target's parent that has a capture. A gate/up group under a MoE
 root reads the root capture when it holds rows (#4760); a group with routed
 experts always does and is skipped when the root captured nothing (#4697),
 while a dense prefix layer keeps its own target (#4903). A group without
-captured rows is skipped and its targets quantize plainly, except a routed
-expert's `down` group, whose empty capture the processor's starved-member
-fallback owns (#4675).
+captured rows is skipped and its targets quantize plainly, except a derived
+routed expert's `down` group, whose empty capture the processor's
+starved-member fallback owns (#4675). A definition that writes its own folds
+(`awq_hand_declared_folds = True`) skips that group too (#5995).
 
-PanGu and Inkling override the declarations. PanGu declares `ln_1 -> q/k/v` on
-an ordinary block and `ln_1 -> k/v` on the top-query block; Inkling declares
-only each expert's `up_proj -> down_proj`. LFM3 and Raon-1 mini keep only the
-default folds of their input norms (LFM3 drops `operator_norm` on attention
-layers, whose gate reads it). Intern-S2 and MiniCPM-V 4.6 plan the DeltaNet
-input group only from an `in_proj_qkv` capture; MiniCPM-V 4.6 keeps the tracker
-on its full-attention layers. The AWQ tests keep their retired
+PanGu and Inkling write their own declarations. PanGu declares
+`ln_1 -> q/k/v` on an ordinary block and `ln_1 -> k/v` on the top-query block;
+Inkling declares only each expert's `up_proj -> down_proj`. Other overrides are
+config or layer-variant filters of `super().awq_fold_declarations(layer)`:
+LFM3 and Raon-1 mini keep only the default folds of their input norms (LFM3
+drops `operator_norm` on attention layers, whose gate reads it); Llama returns
+`[]` for the unqualified LongLLaMA, StableLM-Epoch, Yi and q/k-norm
+Cohere/StableLM layouts; TeleChat2 drops both norm folds in post-layernorm
+residual mode; Hymba drops a gateless (`relu2`) expert's `up_proj -> down_proj`
+and replays `mamba.in_proj` on its own; K2-Horizon drops the input-norm fold on
+MoVA layers; Gemma 4 and Gemma 4-Unified replay a KV-shared layer's input-norm
+fold on `self_attn.q_proj` (`kv_shared_attention_folds`). Intern-S2 and
+MiniCPM-V 4.6 plan the DeltaNet input group only from an `in_proj_qkv` capture;
+MiniCPM-V 4.6 keeps the tracker on its full-attention layers. The AWQ tests keep their retired
 filters as comparison oracles plus the negative controls that apply the
 excluded attention folds and measure output drift.
 
@@ -139,12 +147,15 @@ keeps its own outcome and its place in the pipeline:
 ```mermaid
 flowchart TD
     A["awq_get_modules_for_scaling"] --> B{"awq_groups_from_tree_order?"}
-    B -- "no" --> C["awq_fold_declarations(layer)<br/>default: canonical_awq_folds + awq_folds"]
+    B -- "no" --> C["awq_fold_declarations(layer)<br/>default: canonical_awq_folds + awq_folds<br/>or a definition's config variant"]
     C --> D["_resolve_awq_fold_declarations<br/>declared_fold per fold"]
     D -- "malformed" --> E["raise AWQFoldDeclarationError"]
     D --> F["merge_by_source<br/>boundary and span_roots"]
     F --> G{"search input captured?<br/>MoE root or first branch"}
     G -- "no" --> H["skip group<br/>targets quantize plainly"]
+    G -- "empty" --> X{"routed expert down and<br/>not awq_hand_declared_folds?"}
+    X -- "no" --> H
+    X -- "yes: starved-member fallback" --> I
     G -- "yes" --> I["generate_node_for_awq_scaling<br/>feature, kwargs, boundary"]
     B -- "yes" --> T["_awq_generic_get_modules_for_scaling<br/>tree-order tracker, below"]
     T --> M["_merge_shared_source_nodes"]
@@ -827,8 +838,8 @@ inspection module was the whole mixer, so the scale search replayed
 was also the wrong objective: the group has one Linear member, and the
 projection's own reconstruction error is exactly what the search ranks.
 
-`HymbaQModel.awq_get_modules_for_scaling` re-anchors that group's
-`module2inspect` onto the `mamba.in_proj` `nn.Linear`. The fold itself is
+`HymbaQModel.awq_fold_declarations` declares that fold's replay boundary as
+`mamba.in_proj`, so the group's `module2inspect` is the `nn.Linear` itself. The fold itself is
 unchanged: `input_layernorm` is still divided and `in_proj`'s input rows are
 still scaled (`tests/test_hymba_awq_4891.py` pins that folding the resulting
 groups still reproduces the logits).

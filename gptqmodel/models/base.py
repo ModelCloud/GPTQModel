@@ -1810,6 +1810,11 @@ class BaseQModel(nn.Module):
     # derived folds and merged by source (`awq_fold_declarations`).
     awq_folds: Tuple[AWQFoldDeclaration, ...] = ()
 
+    # True when `awq_fold_declarations` writes the definition's folds itself (PanGu, Inkling) rather than
+    # returning the derived folds or a config variant of them. A routed expert's empty `down` capture then
+    # skips its fold (#5995); a derived fold keeps it for the processor's starved-member fallback (#4675).
+    awq_hand_declared_folds = False
+
     # True keeps the definition's AWQ scaling groups on the tree-order tracker
     # (`_awq_generic_get_modules_for_scaling`) because its fold declarations do not yet reproduce them.
     # tests/module_tree/test_awq_fold_inventory.py::TRACKER_PLANNED names the divergence of each one.
@@ -7661,7 +7666,8 @@ class BaseQModel(nn.Module):
         definition's ``awq_folds`` data (``canonical_awq_folds``). A definition
         overrides this only for a config or layer-variant condition: return
         ``[]`` to declare that no fold is qualified so the layer is quantized
-        plainly, or one :class:`AWQFoldDeclaration` per fold. Paths are
+        plainly, a filter of ``super()``'s folds, or its own
+        :class:`AWQFoldDeclaration` list (``awq_hand_declared_folds``). Paths are
         relative to ``layer``. The declaration is resolved against the
         constructed layer before scale search or weight mutation; a path that
         does not resolve, a target that the module tree does not quantize, or a
@@ -7781,16 +7787,16 @@ class BaseQModel(nn.Module):
         it holds rows (#4760); one with routed experts always does, so an empty
         root skips it (#4697), while a dense prefix layer keeps its own target
         (#4903). A group without captured rows is skipped and its targets
-        quantize plainly. The role-derived default keeps a routed expert's empty
-        ``down`` capture, so the processor's starved-member fallback owns the
-        unrouted expert (#4675); a definition's own declarations skip it (#5995).
+        quantize plainly. Derived folds keep a routed expert's empty ``down``
+        capture, so the processor's starved-member fallback owns the unrouted
+        expert (#4675); hand-written declarations (``awq_hand_declared_folds``)
+        skip it (#5995).
         """
 
         resolved = self._resolve_awq_fold_declarations(layer, declarations)
         folds = merge_by_source([declaration for declaration, *_ in resolved])
         plan = self._awq_module_plan()
         layer_label = self._awq_declaration_layer_label(layer)
-        derived = type(self).awq_fold_declarations is BaseQModel.awq_fold_declarations
         nodes = []
         for fold, (_, source, targets, consumers) in zip(folds, resolved):
             first = fold.targets[0]
@@ -7814,7 +7820,7 @@ class BaseQModel(nn.Module):
                 )
                 continue
             if inp.numel() == 0 and not (
-                derived and plan.is_expert(feature) and "down" in plan.roles(feature)
+                not self.awq_hand_declared_folds and plan.is_expert(feature) and "down" in plan.roles(feature)
             ):
                 log.warning(
                     "awq_get_modules_for_scaling: skipping declared fold `%s` on layer %s; %s captured no "

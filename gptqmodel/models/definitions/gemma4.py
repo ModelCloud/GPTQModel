@@ -14,8 +14,8 @@ from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from . import LlamaQModel
 from ._kv_shared_replay import (
+    kv_shared_attention_folds,
     rebuild_kv_shared_replay_states,
-    retarget_kv_shared_attention_groups,
 )
 
 
@@ -307,11 +307,8 @@ class Gemma4TextQModel(LlamaQModel):
         x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
         return _gemma4_awq_replay_inputs(self, module, x, module_kwargs)
 
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        """Keep a KV-shared consumer's fold on the projection that reads the norm."""
-
-        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        return retarget_kv_shared_attention_groups(nodes)
+    def awq_fold_declarations(self, layer):
+        return kv_shared_attention_folds(layer, super().awq_fold_declarations(layer))
 
     @classmethod
     def get_num_experts(cls, model_config):
@@ -396,11 +393,8 @@ class Gemma4ForConditionalGenerationGPTQ(BaseQModel):
         x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
         return _gemma4_awq_replay_inputs(self, module, x, module_kwargs)
 
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        """Keep a KV-shared consumer's fold on the projection that reads the norm."""
-
-        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        return retarget_kv_shared_attention_groups(nodes)
+    def awq_fold_declarations(self, layer):
+        return kv_shared_attention_folds(layer, super().awq_fold_declarations(layer))
 
     def capture_first_layer_positional_inputs(self, args, kwargs, batch_device):
         """Keep Gemma 4 per-layer adapter inputs when decoder layers are replayed in isolation."""

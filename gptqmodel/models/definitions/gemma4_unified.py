@@ -10,7 +10,7 @@ from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
-from ._kv_shared_replay import retarget_kv_shared_attention_groups
+from ._kv_shared_replay import kv_shared_attention_folds
 from .gemma4 import _gemma4_awq_replay_inputs
 
 
@@ -122,11 +122,8 @@ class Gemma4UnifiedForConditionalGenerationGPTQ(BaseQModel):
         x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
         return _gemma4_awq_replay_inputs(self, module, x, module_kwargs)
 
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        """Keep a KV-shared consumer's fold on the projection that reads the norm."""
-
-        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        return retarget_kv_shared_attention_groups(nodes)
+    def awq_fold_declarations(self, layer):
+        return kv_shared_attention_folds(layer, super().awq_fold_declarations(layer))
 
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         """Refresh Gemma 4 unified rope kwargs during cached layer replay."""
@@ -171,11 +168,8 @@ class Gemma4UnifiedTextQModel(BaseQModel):
         x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
         return _gemma4_awq_replay_inputs(self, module, x, module_kwargs)
 
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        """Keep a KV-shared consumer's fold on the projection that reads the norm."""
-
-        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        return retarget_kv_shared_attention_groups(nodes)
+    def awq_fold_declarations(self, layer):
+        return kv_shared_attention_folds(layer, super().awq_fold_declarations(layer))
 
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         """Refresh Gemma 4 unified rope kwargs during cached layer replay."""

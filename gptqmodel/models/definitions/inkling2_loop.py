@@ -143,6 +143,8 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
         "model.vision_tower",
     )
 
+    awq_hand_declared_folds = True
+
     def awq_fold_declarations(self, layer):
         """Declare the per-expert ``up_proj -> down_proj`` fold.
 

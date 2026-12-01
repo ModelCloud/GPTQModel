@@ -68,7 +68,6 @@ _TRACKER_VO = (
     "tracker-gap: v_proj -> o_proj is lost because a `:!` leaf (q_norm/k_norm, a gate, a conv) ends the "
     "q/k/v block and becomes the stale fallback source; canonical folds v -> o (softmax attention: exact)"
 )
-_LLAMA_OFF = "override:llama.py: AWQ disabled for longllama/stablelm_epoch/yi and qk-norm cohere/stablelm"
 _POST_LN = "override:{}: post-layernorm residual disables both norm folds"
 _DELTANET = (
     "tracker-gap: the `linear_attn:!` container entry hides input_layernorm, so the DeltaNet input fold "
@@ -82,23 +81,10 @@ AWQ_FOLD_DIFFERENCES: dict[tuple[str, str], str] = {
     ("chatglm", "glm_4_9b_chat"): "override:chatglm.py: re-anchors the input_layernorm replay boundary",
     ("chatglm", "post_ln_residual"): _POST_LN.format("chatglm.py"),
     ("bloom", "post_ln_residual"): _POST_LN.format("bloom.py"),
-    ("telechat", "post_ln_residual"): _POST_LN.format("telechat2.py"),
-    ("cohere", "qk_norm"): _LLAMA_OFF,
-    ("stablelm", "qk_layernorm"): _LLAMA_OFF,
-    ("longllama", "default"): _LLAMA_OFF,
-    ("longllama", "released"): _LLAMA_OFF,
-    ("stablelm_epoch", "default"): _LLAMA_OFF,
-    ("stablelm_epoch", "released"): _LLAMA_OFF,
-    ("yi", "default"): _LLAMA_OFF,
     ("falcon", "sequential_alibi"): "override:rw.py: ALiBi layers drop the query_key_value fold",
     ("refinedWebModel", "falcon_rw_1b"): "override:rw.py: ALiBi layers drop the query_key_value fold",
     ("nanbeige", "depth_attention"): "override:nanbeige.py: depth attention drops the v_proj source",
     ("ricursive", "ffn_clamp"): "override:ricursive.py: the FFN clamp drops mlp.up_proj -> down_proj",
-    ("hymba", "default"): "override:hymba.py: re-anchors the mamba replay boundary to mamba.in_proj",
-    ("hymba", "released"): "override:hymba.py: re-anchors the mamba replay boundary to mamba.in_proj",
-    ("gemma4_text", "kv_shared"): "override:gemma4.py: KV-shared layers score input_layernorm on self_attn.q_proj",
-    ("gemma4_text", "parity_moe"): "override:gemma4.py: KV-shared layers score input_layernorm on self_attn.q_proj",
-    ("k2_horizon", "mova_36b_a4b"): "override:k2_horizon.py: MoVA layers drop the input_layernorm fold",
     ("nemotron_h", "default"): "override:nemotron_h.py: MoE layers return no groups",
     ("deci", "default"): "override:decilm.py: appends v_proj -> o_proj after the MLP folds (fold order differs)",
     ("nemotron-nas", "nas_layouts"): "override:decilm.py: appends v_proj -> o_proj after the MLP folds",
