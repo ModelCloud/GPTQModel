@@ -112,12 +112,20 @@ def test_config_defaults_and_validation():
     assert config.use_qjl is True
     assert config.seed == 0
     assert config.codebook == "beta"
+    assert config.center_keys is True
+    assert config.center_min_tokens == 16
     assert TurboQuantConfig(codebook=" Gaussian ").codebook == "gaussian"
 
     with pytest.raises(TypeError):
         TurboQuantConfig(key_bits=True)
     with pytest.raises(TypeError):
         TurboQuantConfig(key_bits=4.0)
+    with pytest.raises(TypeError):
+        TurboQuantConfig(center_keys=1)
+    with pytest.raises(TypeError):
+        TurboQuantConfig(center_min_tokens=True)
+    with pytest.raises(ValueError):
+        TurboQuantConfig(center_min_tokens=0)
     with pytest.raises(ValueError):
         TurboQuantConfig(key_bits=1)
     with pytest.raises(ValueError):
@@ -521,6 +529,128 @@ def test_cache_storage_accounting():
     assert cache.storage_bytes() == 2 * 2 * 10 * per_vector
     dense = 2 * 2 * 10 * 64 * 4 * 2
     assert cache.storage_bytes() < dense
+
+
+def test_cache_centered_keys_remove_a_constant_channel_offset():
+    key, value = _states(batch=1, heads=2, length=32, dim=64, seed=3)
+    offset = torch.randn(1, 2, 1, 64, generator=torch.Generator().manual_seed(21)) * 8.0
+    key = key + offset
+
+    plain = make_turboquant_cache(
+        _config(), TurboQuantConfig(key_bits=4, value_bits=4, center_keys=False)
+    )
+    centered = _make_cache(key_bits=4, value_bits=4)
+    plain_keys, _ = _materialize(plain, key, value)
+    centered_keys, _ = _materialize(centered, key, value)
+
+    plain_error = (plain_keys.float() - key).abs()
+    centered_error = (centered_keys.float() - key).abs()
+    assert float(centered_error.mean()) < 0.5 * float(plain_error.mean())
+    assert float(centered_error.max()) < float(plain_error.max())
+    expected_mu = key.float().mean(dim=-2).to(torch.float16)
+    torch.testing.assert_close(centered.layers[0]._mu_k, expected_mu, rtol=0, atol=0)
+
+
+def test_cache_key_mean_is_frozen_after_the_first_chunk():
+    cache = make_turboquant_cache(
+        _config(), TurboQuantConfig(key_bits=4, value_bits=3, center_min_tokens=1)
+    )
+    key, value = _states(batch=1, heads=2, length=24, dim=64, seed=7)
+    _materialize(cache, key[:, :, :8], value[:, :, :8])
+    mu_k = cache.layers[0]._mu_k.clone()
+    torch.testing.assert_close(
+        mu_k, key[:, :, :8].float().mean(dim=-2).to(torch.float16), rtol=0, atol=0
+    )
+
+    _materialize(cache, key[:, :, 8:] + 50.0, value[:, :, 8:])
+    torch.testing.assert_close(cache.layers[0]._mu_k, mu_k, rtol=0, atol=0)
+
+
+def test_cache_short_first_chunk_disables_centering():
+    key, value = _states(batch=2, heads=2, length=8, dim=64, seed=9)
+    centered = _make_cache()
+    _materialize(centered, key, value)
+    assert centered.layers[0]._mu_k is None
+    assert centered.layers[0]._center_applied is False
+
+    plain = make_turboquant_cache(
+        _config(), TurboQuantConfig(key_bits=4, value_bits=3, center_keys=False)
+    )
+    plain_keys, plain_values = _materialize(plain, key, value)
+    torch.testing.assert_close(centered.layers[0].materialize()[0], plain_keys, rtol=0, atol=0)
+    torch.testing.assert_close(centered.layers[0].materialize()[1], plain_values, rtol=0, atol=0)
+
+    # The first chunk decides for the lifetime of the cache.
+    long_key, long_value = _states(batch=2, heads=2, length=24, dim=64, seed=10)
+    _materialize(centered, long_key, long_value)
+    assert centered.layers[0]._mu_k is None
+    assert centered.layers[0]._center_applied is False
+
+
+def test_cache_center_keys_can_be_disabled():
+    cache = make_turboquant_cache(
+        _config(), TurboQuantConfig(key_bits=4, value_bits=3, center_keys=False)
+    )
+    key, value = _states(batch=1, heads=1, length=32, dim=64, seed=11)
+    _materialize(cache, key, value)
+    assert cache.layers[0]._mu_k is None
+    assert cache.layers[0]._center_applied is False
+
+
+def test_cache_centered_storage_includes_the_frozen_mean():
+    cache = _make_cache()
+    key, value = _states(batch=2, heads=2, length=20, dim=64, seed=13)
+    _materialize(cache, key, value)
+    per_vector = 24 + 4 + 2 + 8 + 24 + 4
+    mu_bytes = 2 * 2 * 64 * 2
+    assert cache.storage_bytes() == 2 * 2 * 20 * per_vector + mu_bytes
+
+
+def test_cache_center_keys_batch_operations_match_fresh_caches():
+    key, value = _states(batch=3, heads=2, length=20, dim=64, seed=15)
+
+    reordered = _make_cache()
+    _materialize(reordered, key, value)
+    reordered.reorder_cache(torch.tensor([2, 0, 1]))
+    expected = _make_cache()
+    _materialize(expected, key[[2, 0, 1]], value[[2, 0, 1]])
+    assert torch.equal(reordered.layers[0].materialize()[0], expected.layers[0].materialize()[0])
+
+    repeated = _make_cache()
+    _materialize(repeated, key, value)
+    repeated.batch_repeat_interleave(2)
+    expected = _make_cache()
+    _materialize(expected, key.repeat_interleave(2, dim=0), value.repeat_interleave(2, dim=0))
+    assert torch.equal(repeated.layers[0].materialize()[0], expected.layers[0].materialize()[0])
+
+    selected = _make_cache()
+    _materialize(selected, key, value)
+    selected.batch_select_indices(torch.tensor([1, 0]))
+    expected = _make_cache()
+    _materialize(expected, key[[1, 0]], value[[1, 0]])
+    assert torch.equal(selected.layers[0].materialize()[0], expected.layers[0].materialize()[
+        0
+    ])
+
+
+def test_cache_rollback_restores_the_frozen_mean(monkeypatch):
+    from gptqmodel.utils import turboquant
+
+    cache = _make_cache()
+    key, value = _states(batch=1, heads=2, length=32, dim=64, seed=17)
+    _materialize(cache, key[:, :, :16], value[:, :, :16])
+    mu_k = cache.layers[0]._mu_k.clone()
+
+    def fail_decode(*args, **kwargs):
+        raise RuntimeError("injected decode failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(turboquant, "_dequantize_mse", fail_decode)
+        with pytest.raises(RuntimeError, match="injected decode failure"):
+            _materialize(cache, key[:, :, 16:], value[:, :, 16:])
+
+    assert cache.get_seq_length() == 16
+    torch.testing.assert_close(cache.layers[0]._mu_k, mu_k, rtol=0, atol=0)
 
 
 def test_cache_dtype_and_shape_contracts():

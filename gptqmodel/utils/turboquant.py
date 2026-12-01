@@ -72,6 +72,15 @@ class TurboQuantConfig:
     ``key_bits - 1`` bits and the residual sketch gets one bit.  ``value_bits``
     is the value MSE budget.  The policy is runtime-only and is never written
     into a checkpoint.
+
+    ``center_keys`` removes a frozen per-channel key mean before packing and
+    adds it back at readout.  The mean is estimated once from the first
+    prefill chunk and then frozen.  Centering is a shift that softmax attention
+    ignores in exact arithmetic, so it is safe for every model; it matters for
+    models whose key projection has an attention bias, where the bias is a
+    large per-channel constant that breaks the rotated codebook's distribution
+    assumption.  ``center_min_tokens`` is the shortest first chunk that may
+    supply the estimate; a shorter chunk disables centering for that cache.
     """
 
     key_bits: int = 4
@@ -79,6 +88,8 @@ class TurboQuantConfig:
     use_qjl: bool = True
     seed: int = 0
     codebook: str = "beta"
+    center_keys: bool = True
+    center_min_tokens: int = 16
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "key_bits", _check_bits("key_bits", self.key_bits))
@@ -95,6 +106,14 @@ class TurboQuantConfig:
                 f"TurboQuantConfig.codebook must be one of {_SUPPORTED_CODEBOOKS}, got {self.codebook!r}"
             )
         object.__setattr__(self, "codebook", codebook)
+        if not isinstance(self.center_keys, bool):
+            raise TypeError("TurboQuantConfig.center_keys must be bool")
+        if isinstance(self.center_min_tokens, bool) or not isinstance(
+            self.center_min_tokens, int
+        ):
+            raise TypeError("TurboQuantConfig.center_min_tokens must be an int")
+        if self.center_min_tokens < 1:
+            raise ValueError("TurboQuantConfig.center_min_tokens must be at least 1")
 
 
 def _beta_pdf(x: torch.Tensor, dim: int) -> torch.Tensor:
@@ -374,6 +393,11 @@ class TurboQuantLayer(CacheLayerMixin):
         self.state = state
         self._chunks: list[dict[str, torch.Tensor]] = []
         self._seq_len = 0
+        # Frozen per-(batch, kv_head) key mean.  ``None`` means centering is
+        # disabled or has not been decided yet; ``_center_applied`` records the
+        # decision so a short first chunk permanently falls back to no centering.
+        self._mu_k: Optional[torch.Tensor] = None
+        self._center_applied: Optional[bool] = None
         self.dtype: Optional[torch.dtype] = None
         self.device: Optional[torch.device] = None
         self.batch_size: int
@@ -383,6 +407,8 @@ class TurboQuantLayer(CacheLayerMixin):
     def _prepare(self) -> None:
         config = self.state.config
         self._use_qjl = config.use_qjl
+        self._center_keys = config.center_keys
+        self._center_min_tokens = config.center_min_tokens
         self._value_bits = config.value_bits
         self._key_mse_bits = config.key_bits - 1 if config.use_qjl else config.key_bits
         self._key_centroids, self._key_bounds = self.state.codebook(
@@ -453,6 +479,16 @@ class TurboQuantLayer(CacheLayerMixin):
         length = int(key_states.shape[-2])
         if length == 0:
             return
+        if self._center_applied is None:
+            # Freeze the key mean from the first non-empty chunk.  A chunk below
+            # the minimum length disables centering for the lifetime of the cache.
+            if self._center_keys and length >= self._center_min_tokens:
+                self._mu_k = key_states.float().mean(dim=-2).to(torch.float16)
+                self._center_applied = True
+            else:
+                self._center_applied = False
+        if self._center_applied:
+            key_states = key_states.float() - self._mu_k.float().unsqueeze(-2)
         if self._use_qjl:
             key_indices, key_rms, key_residual_norm, key_qjl = _quantize_prod(
                 key_states,
@@ -539,6 +575,8 @@ class TurboQuantLayer(CacheLayerMixin):
             self._value_centroids,
             self._mse_signs,
         )
+        if self._mu_k is not None:
+            keys = keys + self._mu_k.float().unsqueeze(-2)
         limit = torch.finfo(self.dtype).max
         return keys.clamp_(-limit, limit).to(self.dtype), values.clamp_(-limit, limit).to(self.dtype)
 
@@ -556,6 +594,7 @@ class TurboQuantLayer(CacheLayerMixin):
         else:
             self.lazy_initialization(key_states, value_states)
         chunk_count, seq_len = len(self._chunks), self._seq_len
+        mu_k, center_applied = self._mu_k, self._center_applied
         try:
             self._append(key_states, value_states)
             return self.materialize()
@@ -565,6 +604,8 @@ class TurboQuantLayer(CacheLayerMixin):
             if was_initialized:
                 del self._chunks[chunk_count:]
                 self._seq_len = seq_len
+                self._mu_k = mu_k
+                self._center_applied = center_applied
             else:
                 self.reset()
             raise
@@ -581,6 +622,8 @@ class TurboQuantLayer(CacheLayerMixin):
     def reset(self) -> None:
         self._chunks.clear()
         self._seq_len = 0
+        self._mu_k = None
+        self._center_applied = None
         if self.is_initialized:
             del self.batch_size
         self.is_initialized = False
@@ -592,6 +635,8 @@ class TurboQuantLayer(CacheLayerMixin):
         for chunk in self._chunks:
             for name, value in chunk.items():
                 chunk[name] = value.index_select(0, indices)
+        if self._mu_k is not None:
+            self._mu_k = self._mu_k.index_select(0, indices)
         self.batch_size = indices.numel()
 
     def batch_repeat_interleave(self, repeats: int) -> None:
@@ -600,6 +645,8 @@ class TurboQuantLayer(CacheLayerMixin):
         for chunk in self._chunks:
             for name, value in chunk.items():
                 chunk[name] = value.repeat_interleave(repeats, dim=0)
+        if self._mu_k is not None:
+            self._mu_k = self._mu_k.repeat_interleave(repeats, dim=0)
         self.batch_size *= repeats
 
     def batch_select_indices(self, indices: torch.Tensor) -> None:
@@ -617,7 +664,14 @@ class TurboQuantLayer(CacheLayerMixin):
         raise ValueError("TurboQuant KV cache does not support offloading in this version")
 
     def storage_bytes(self) -> int:
-        return sum(value.numel() * value.element_size() for chunk in self._chunks for value in chunk.values())
+        packed = sum(
+            value.numel() * value.element_size()
+            for chunk in self._chunks
+            for value in chunk.values()
+        )
+        if self._mu_k is not None:
+            packed += self._mu_k.numel() * self._mu_k.element_size()
+        return packed
 
 
 class TurboQuantDynamicCache(DynamicCache):

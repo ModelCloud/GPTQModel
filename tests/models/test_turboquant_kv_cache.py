@@ -68,6 +68,42 @@ def loaded_models(source):
     return dense, quant
 
 
+@pytest.fixture(scope="module")
+def bias_source(tmp_path_factory):
+    root = tmp_path_factory.mktemp("turboquant_tiny_bias")
+    torch.manual_seed(0)
+    config = LlamaConfig(
+        vocab_size=32,
+        hidden_size=128,
+        intermediate_size=256,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=32,
+        max_position_embeddings=128,
+        bos_token_id=2,
+        eos_token_id=3,
+        pad_token_id=1,
+        attention_bias=True,
+    )
+    model = LlamaForCausalLM(config)
+    # A large per-channel key bias is the case this cache has to survive; make
+    # it dominate the projected keys instead of relying on random init noise.
+    for layer in model.model.layers:
+        bias = layer.self_attn.k_proj.bias
+        bias.data.copy_(torch.linspace(-4.0, 4.0, bias.numel()))
+    model.save_pretrained(root)
+    _tokenizer().save_pretrained(root)
+    return str(root)
+
+
+@pytest.fixture(scope="module")
+def bias_models(bias_source):
+    dense = GPTQModel.load(bias_source, device="cpu", dtype=torch.float32)
+    quant = GPTQModel.load(bias_source, device="cpu", dtype=torch.float32, kv_quant=_DEFAULT_KV)
+    return dense, quant
+
+
 @pytest.fixture(autouse=True)
 def _restore_policy(loaded_models):
     quant = loaded_models[1]
@@ -118,6 +154,51 @@ def test_cache_logits_match_dense(loaded_models):
     difference = (dense_output.logits - quant_output.logits).abs()
     assert float(difference.max()) < 0.5
     assert float(difference.mean()) < 0.05
+
+
+def test_attention_bias_model_uses_a_frozen_key_mean(bias_models):
+    dense, quant = bias_models
+    ids = _ids(seed=11, batch=1, length=32)
+    centered_cache = make_turboquant_cache(
+        quant.model.config,
+        TurboQuantConfig(key_bits=4, value_bits=4, center_keys=True),
+    )
+    plain_cache = make_turboquant_cache(
+        quant.model.config,
+        TurboQuantConfig(key_bits=4, value_bits=4, center_keys=False),
+    )
+    with torch.no_grad():
+        dense_output = dense.model(
+            ids,
+            past_key_values=DynamicCache(config=dense.model.config),
+            use_cache=True,
+        )
+        centered = quant.model(
+            ids,
+            past_key_values=centered_cache,
+            use_cache=True,
+        )
+        plain = quant.model(
+            ids,
+            past_key_values=plain_cache,
+            use_cache=True,
+        )
+
+    centered_error = (dense_output.logits - centered.logits).abs()
+    assert centered_cache.layers[0]._mu_k is not None
+    assert plain_cache.layers[0]._mu_k is None
+    assert torch.isfinite(centered.logits).all()
+    assert torch.isfinite(plain.logits).all()
+    assert float(centered_error.mean()) < 0.05
+    assert float(centered_error.max()) < 0.5
+
+    centered_tokens = quant.generate(
+        inputs=ids,
+        max_new_tokens=4,
+        do_sample=False,
+    )
+    assert centered_tokens.shape == (1, ids.shape[1] + 4)
+    assert torch.isfinite(centered_tokens).all()
 
 
 def test_generate_matches_dense_greedy(loaded_models):
