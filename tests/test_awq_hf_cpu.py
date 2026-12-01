@@ -11,6 +11,7 @@ import time
 import pytest
 import torch
 from huggingface_hub import snapshot_download
+from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled
 from torch.nn import functional as F
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -43,20 +44,36 @@ def _nll(logits, ids):
     return F.cross_entropy(logits[:, :-1].float().reshape(-1, logits.shape[-1]), ids[:, 1:].reshape(-1)).item()
 
 
+def _cached_checkpoint(repo: str, revision: str) -> str:
+    """Revision-pinned snapshot from the local HF cache, or skip.
+
+    This is a slow real-checkpoint round-trip; like the other real-checkpoint
+    tests in the suite it consumes what the cache already holds instead of
+    downloading. A cache miss must skip, not fail, on an offline runner.
+    """
+
+    try:
+        return snapshot_download(
+            repo,
+            revision=revision,
+            allow_patterns=["*.json", "*.safetensors", "tokenizer.model"],
+            local_files_only=True,
+        )
+    except (LocalEntryNotFoundError, OfflineModeIsEnabled, OSError) as exc:
+        pytest.skip(f"{repo}@{revision} is not in the local HF cache: {exc}")
+
+
 @pytest.mark.cpu
 @pytest.mark.integration
 @pytest.mark.model
 @pytest.mark.slow
 @pytest.mark.parametrize("repo,revision,expected_linears", _MODELS)
 def test_real_checkpoint_awq_cpu_roundtrip(repo, revision, expected_linears, tmp_path, record_property, caplog):
+    path = _cached_checkpoint(repo, revision)
     previous_threads = torch.get_num_threads()
     torch.set_num_threads(2)
     try:
         started = time.perf_counter()
-        path = snapshot_download(
-            repo, revision=revision,
-            allow_patterns=["*.json", "*.safetensors", "tokenizer.model"],
-        )
         tokenizer = AutoTokenizer.from_pretrained(path, trust_remote_code=False)
         batch = tokenizer(_HELD_OUT, return_tensors="pt")
         baseline = AutoModelForCausalLM.from_pretrained(
