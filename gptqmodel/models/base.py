@@ -241,8 +241,9 @@ PROCESSOR_METADATA_FILES = (
 # Processor steps whose quantization GEMMs must run on rocBLAS to be
 # reproducible across processes (issues #4075, #4092, #4123, #4460).
 #
-# GPTQ, QQQ, VPTQ, MACaQ, NVFP4 and EoRA accumulate an input
+# GPTQ, TWLA, QQQ, VPTQ, MACaQ, NVFP4 and EoRA accumulate an input
 # Hessian/Gram from the calibration activations; EXL3 reuses GPTQ's capture.
+# TWLA derives from GPTQ and solves E2M Stage II against the same Hessian.
 # EoRA runs after the primary, so an AWQ + EoRA plan would otherwise keep its
 # adapter Gram on hipBLASLt and produce a different adapter per process (#4614).
 # Paro accumulates no Hessian, but its rotation optimization runs
@@ -252,6 +253,7 @@ PROCESSOR_METADATA_FILES = (
 # faster hipBLASLt kernels. AWQ and weight-only (RTN) keep hipBLASLt.
 _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.GPTQ,
+    ProcessorStep.TWLA,
     ProcessorStep.G2PTQ,
     ProcessorStep.QQQ,
     ProcessorStep.VPTQ,
@@ -1133,7 +1135,9 @@ log = setup_logger()
 # must use a kernel that supports the model's final device (issues #4381,
 # #6170). GPTQ's TRITON packer is CUDA-only; its portable counterpart is
 # ``TorchLinear``, which reads the same packed layout.
-_IN_SESSION_KERNEL_METHODS = frozenset({METHOD.AWQ, METHOD.GPTQ, METHOD.QQQ, METHOD.GGUF})
+_IN_SESSION_KERNEL_METHODS = frozenset(
+    {METHOD.AWQ, METHOD.GPTQ, METHOD.QQQ, METHOD.TWLA, METHOD.GGUF}
+)
 
 
 def _kernel_supports_device(kernel, device) -> bool:
@@ -1238,6 +1242,7 @@ _METHOD_PACK_BACKEND = {
     METHOD.EXL3: BACKEND.EXL3_EXLLAMA_V3,
     METHOD.GGUF: BACKEND.AUTO,
     METHOD.BITSANDBYTES: BACKEND.BITSANDBYTES,
+    METHOD.TWLA: BACKEND.TWLA_TORCH,
 }
 
 
@@ -9201,12 +9206,13 @@ class BaseQModel(nn.Module):
             METHOD.VPTQ,
             METHOD.TETRA,
             METHOD.MACAQ,
+            METHOD.TWLA,
             METHOD.NF12,
             METHOD.CPTC,
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/OSTQUANT/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/MACAQ/NF12/CPTC"
+                "only support GPTQ/ADMMQ/OSTQUANT/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 

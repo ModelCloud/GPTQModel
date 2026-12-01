@@ -1,0 +1,916 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Unit and kernel-oracle tests for the TWLA ternary quantizer."""
+
+from __future__ import annotations
+
+import itertools
+import math
+from types import SimpleNamespace
+
+import pytest
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+from gptqmodel.looper.named_module import NamedModule
+from gptqmodel.looper.twla_processor import apply_ila_amp
+from gptqmodel.models._const import DEVICE
+from gptqmodel.nn_modules.qlinear.twla import TwlaTorchLinear
+from gptqmodel.quantization.config import (
+    FORMAT,
+    METHOD,
+    QuantizeConfig,
+    TWLAConfig,
+)
+from gptqmodel.quantization.twla import (
+    TERNARY_OFFSET,
+    TRITS_PER_WORD,
+    TWLA,
+    apply_kronecker,
+    e2m_atq,
+    ila_amp_dp,
+    kotms_factorize,
+    learn_kotms_rotation,
+    pack_trits,
+    quantize_activation,
+    rotate_second_moment,
+    twla_block_quantize,
+    unpack_trits,
+)
+from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.importer import get_kernel_for_backend
+
+
+def _orthogonal(dim: int, seed: int = 0, *, dtype: torch.dtype = torch.float32) -> torch.Tensor:
+    generator = torch.Generator().manual_seed(seed)
+    factor = torch.linalg.qr(torch.randn(dim, dim, generator=generator, dtype=torch.float64))[0]
+    return factor.to(dtype)
+
+
+def _row_major_kronecker(left: torch.Tensor, right: torch.Tensor) -> torch.Tensor:
+    return torch.kron(left.contiguous(), right.mT.contiguous())
+
+
+def _make_kernel(
+    *,
+    in_features: int,
+    out_features: int,
+    group_size: int,
+    dtype: torch.dtype,
+    bias: bool = True,
+) -> TwlaTorchLinear:
+    return TwlaTorchLinear(
+        bits=2,
+        in_features=in_features,
+        out_features=out_features,
+        bias=bias,
+        group_size=group_size,
+        sym=False,
+        desc_act=False,
+        dtype=dtype,
+        bias_dtype=dtype,
+        register_buffers=False,
+    )
+
+
+def _pack_kernel(
+    kernel: TwlaTorchLinear,
+    linear: nn.Linear,
+    trits: torch.Tensor,
+    scales: torch.Tensor,
+    shifts: torch.Tensor,
+    g_idx: torch.Tensor,
+    left: torch.Tensor,
+    right: torch.Tensor,
+    *,
+    kotms_enabled: bool = True,
+    act_bits: int = 16,
+    act_clip: float = 1.0,
+) -> None:
+    dim_l, dim_r = kotms_factorize(kernel.in_features)
+    kernel.pack(
+        linear=linear,
+        qweight=pack_trits(trits),
+        scales=scales,
+        shifts=shifts,
+        g_idx=g_idx,
+        left=left,
+        right=right,
+        dim_l=dim_l,
+        dim_r=dim_r,
+        kotms_enabled=kotms_enabled,
+        act_bits=act_bits,
+        act_clip=act_clip,
+    )
+
+
+def _kernel_oracle(kernel: TwlaTorchLinear, x: torch.Tensor) -> torch.Tensor:
+    """Independent reference forward built only from the public buffers."""
+
+    in_features = kernel.in_features
+    out_features = kernel.out_features
+    codes = unpack_trits(kernel.qweight, in_features).to(torch.float32)
+    scales = kernel.scales.to(torch.float32)
+    shifts = kernel.shifts.to(torch.float32)
+    g_idx = kernel.g_idx.long()
+    weight = codes.t() * scales[g_idx] + shifts[g_idx]
+    rows = x.numel() // in_features
+    flat = x.reshape(rows, in_features).to(torch.float32)
+    if bool(int(kernel.twla_enabled.item())):
+        flat = apply_kronecker(
+            flat,
+            kernel.twla_l.to(torch.float32),
+            kernel.twla_r.to(torch.float32),
+        )
+    act_bits = int(kernel.act_bits.item())
+    if act_bits < 16:
+        flat = quantize_activation(
+            flat,
+            act_bits,
+            float(kernel.act_clip.item()),
+            group_size=kernel.group_size,
+        ).to(torch.float32)
+    out = flat @ weight
+    if kernel.bias is not None:
+        out = out + kernel.bias.to(torch.float32)
+    return out.reshape(*x.shape[:-1], out_features)
+
+
+def _synthetic_layer(in_features: int, out_features: int, *, group_size: int, seed: int = 0):
+    generator = torch.Generator().manual_seed(seed)
+    trits = torch.randint(-1, 2, (out_features, in_features), generator=generator).to(torch.int8)
+    num_groups = 1 if group_size == -1 else math.ceil(in_features / group_size)
+    scales = torch.randn(num_groups, out_features, generator=generator) * 0.05
+    shifts = torch.randn(num_groups, out_features, generator=generator) * 0.01
+    if group_size == -1:
+        g_idx = torch.zeros(in_features, dtype=torch.int32)
+    else:
+        g_idx = (torch.arange(in_features, dtype=torch.int32) // group_size).to(torch.int32)
+    linear = nn.Linear(in_features, out_features, bias=True)
+    with torch.no_grad():
+        linear.weight.copy_(torch.randn(out_features, in_features, generator=generator))
+        linear.bias.copy_(torch.randn(out_features, generator=generator))
+    dim_l, dim_r = kotms_factorize(in_features)
+    left = _orthogonal(dim_l, seed=seed + 1)
+    right = _orthogonal(dim_r, seed=seed + 2)
+    return trits, scales, shifts, g_idx, linear, left, right
+
+
+# ---------------------------------------------------------------------------
+# Kronecker factorization and rotation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dim", [16, 24, 32, 96, 128, 576, 896, 1536, 4096])
+def test_kotms_factorize_is_balanced(dim):
+    left, right = kotms_factorize(dim)
+    assert left * right == dim
+    assert left >= 1 and right >= 1
+    assert left >= right
+
+
+def test_kotms_factorize_rejects_non_positive():
+    with pytest.raises(ValueError):
+        kotms_factorize(0)
+
+
+def test_apply_kronecker_preserves_inner_product():
+    dim_l, dim_r = 6, 4
+    left = _orthogonal(dim_l, seed=3, dtype=torch.float64)
+    right = _orthogonal(dim_r, seed=4, dtype=torch.float64)
+    generator = torch.Generator().manual_seed(5)
+    x = torch.randn(9, dim_l * dim_r, generator=generator, dtype=torch.float64)
+    weight = torch.randn(7, dim_l * dim_r, generator=generator, dtype=torch.float64)
+    rotated_x = apply_kronecker(x, left, right)
+    rotated_weight = apply_kronecker(weight, left, right)
+    torch.testing.assert_close(rotated_x @ rotated_weight.mT, x @ weight.mT, rtol=0, atol=1e-12)
+
+
+def test_rotate_second_moment_matches_explicit_kronecker():
+    dim_l, dim_r = 6, 4
+    left = _orthogonal(dim_l, seed=6, dtype=torch.float64)
+    right = _orthogonal(dim_r, seed=7, dtype=torch.float64)
+    generator = torch.Generator().manual_seed(8)
+    x = torch.randn(32, dim_l * dim_r, generator=generator, dtype=torch.float64)
+    second_moment = x.mT @ x
+    operator = _row_major_kronecker(left, right)
+    expected = operator @ second_moment @ operator.mT
+    got = rotate_second_moment(second_moment, left, right, chunk=5)
+    torch.testing.assert_close(got, expected, rtol=0, atol=1e-10)
+
+
+def test_kotms_learns_orthogonal_factors_and_preserves_function():
+    generator = torch.Generator().manual_seed(9)
+    weight = torch.randn(8, 12, generator=generator)
+    left, right, rotated = learn_kotms_rotation(weight, iters=8, lr=0.05, seed=11)
+    torch.testing.assert_close(left @ left.mT, torch.eye(left.shape[0]), rtol=0, atol=1e-5)
+    torch.testing.assert_close(right @ right.mT, torch.eye(right.shape[0]), rtol=0, atol=1e-5)
+    x = torch.randn(5, 12, generator=generator)
+    torch.testing.assert_close(
+        apply_kronecker(x, left, right) @ rotated.mT,
+        x @ weight.mT,
+        rtol=0,
+        atol=2e-5,
+    )
+
+
+def test_kotms_rejects_bad_factors():
+    with pytest.raises(ValueError):
+        learn_kotms_rotation(torch.randn(4, 12), iters=0, factors=(5, 2))
+
+
+# ---------------------------------------------------------------------------
+# E2M-ATQ
+# ---------------------------------------------------------------------------
+
+
+def test_e2m_stage_one_objective_is_monotone():
+    generator = torch.Generator().manual_seed(12)
+    weight = torch.randn(6, 64, generator=generator)
+    losses = []
+    for iters in range(0, 9):
+        trits, alpha, mu, recon = e2m_atq(weight, None, iters=iters)
+        assert bool(((trits == -1) | (trits == 0) | (trits == 1)).all())
+        assert torch.isfinite(alpha).all() and torch.isfinite(mu).all()
+        losses.append(float((weight - recon).square().sum()))
+    # Algorithm 3's ``mu -> alpha -> T`` order is a coordinate descent when
+    # the ternary step is the element-wise argmin of ``(w - mu - alpha * t)^2``
+    # (appendix B.1).  Every extra iteration must therefore be non-increasing.
+    for previous, current in zip(losses, losses[1:]):
+        assert current <= previous + 1e-6 * max(1.0, previous)
+
+
+def test_e2m_stage_two_matches_fp64_normal_equations():
+    generator = torch.Generator().manual_seed(13)
+    weight = torch.randn(5, 32, generator=generator)
+    samples = torch.randn(64, 32, generator=generator)
+    second_moment = samples.mT @ samples
+    trits, alpha, mu, recon = e2m_atq(weight, second_moment, iters=7)
+
+    s64 = second_moment.double()
+    w64 = weight.double()
+    t64 = trits.double()
+    for row in range(weight.shape[0]):
+        t = t64[row]
+        one = torch.ones_like(t)
+        system = torch.stack(
+            (
+                torch.stack((t @ s64 @ t, t @ s64 @ one)),
+                torch.stack((one @ s64 @ t, one @ s64 @ one)),
+            )
+        )
+        rhs = torch.stack((t @ s64 @ w64[row], one @ s64 @ w64[row]))
+        if abs(float(torch.linalg.det(system))) <= 1e-10:
+            continue
+        solution = torch.linalg.solve(system, rhs)
+        torch.testing.assert_close(alpha[row].double(), solution[0], rtol=0, atol=2e-4)
+        torch.testing.assert_close(mu[row].double(), solution[1], rtol=0, atol=2e-4)
+        torch.testing.assert_close(
+            recon[row].double(),
+            solution[0] * t + solution[1],
+            rtol=0,
+            atol=2e-4,
+        )
+
+
+def test_e2m_handles_zero_weight():
+    weight = torch.zeros(2, 16)
+    trits, alpha, mu, recon = e2m_atq(weight, None, iters=3)
+    assert torch.isfinite(alpha).all()
+    assert torch.isfinite(mu).all()
+    torch.testing.assert_close(recon, torch.zeros_like(recon))
+
+
+def test_twla_block_quantize_rounds_metadata_before_reconstruction():
+    generator = torch.Generator(device="cpu").manual_seed(14)
+    weight = torch.randn(4, 32, generator=generator)
+    result = twla_block_quantize(
+        weight,
+        None,
+        None,
+        group_size=16,
+        blocksize=16,
+        e2m_iters=4,
+        metadata_dtype=torch.float16,
+    )
+    codes = result["trits"].float()
+    g_idx = result["g_idx"].long()
+    scales = result["scales"].float().t().contiguous()
+    shifts = result["shifts"].float().t().contiguous()
+    rebuilt = (codes.t() * scales[g_idx] + shifts[g_idx]).t()
+    torch.testing.assert_close(rebuilt, result["reconstruction"], rtol=0, atol=0)
+    assert torch.equal(scales, scales.half().float())
+    assert torch.equal(shifts, shifts.half().float())
+
+
+def test_twla_block_quantize_per_channel_path():
+    generator = torch.Generator(device="cpu").manual_seed(15)
+    weight = torch.randn(3, 48, generator=generator)
+    result = twla_block_quantize(
+        weight,
+        None,
+        None,
+        group_size=-1,
+        blocksize=48,
+        e2m_iters=2,
+    )
+    assert result["scales"].shape == (3, 1)
+    assert result["shifts"].shape == (3, 1)
+    assert torch.equal(result["g_idx"], torch.zeros(48, dtype=torch.int32))
+
+
+def test_twla_block_quantize_rejects_blocksize_mismatch():
+    with pytest.raises(ValueError):
+        twla_block_quantize(torch.randn(2, 32), None, None, group_size=16, blocksize=32, e2m_iters=0)
+
+
+# ---------------------------------------------------------------------------
+# Packing
+# ---------------------------------------------------------------------------
+
+
+def test_pack_unpack_exact_roundtrip():
+    generator = torch.Generator(device="cpu").manual_seed(16)
+    trits = torch.randint(-1, 2, (7, 64), generator=generator).to(torch.int8)
+    packed = pack_trits(trits)
+    assert packed.shape == (64 // TRITS_PER_WORD, 7)
+    assert packed.dtype == torch.int32
+    torch.testing.assert_close(unpack_trits(packed, 64), trits, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("value", [-1, 0, 1])
+def test_pack_unpack_boundary_patterns(value):
+    trits = torch.full((3, 32), value, dtype=torch.int8)
+    packed = pack_trits(trits)
+    torch.testing.assert_close(unpack_trits(packed, 32), trits, rtol=0, atol=0)
+    shifts = torch.arange(TRITS_PER_WORD, dtype=torch.int64) * 2
+    lanes = (packed.t().to(torch.int64).unsqueeze(-1) >> shifts) & 3
+    assert int(lanes.max()) <= 2
+    assert int(lanes.min()) >= 0
+    if value == 1:
+        assert bool((packed < 0).all())
+
+
+def test_pack_rejects_non_ternary_codes():
+    with pytest.raises(ValueError):
+        pack_trits(torch.tensor([[2, -1, 0, 1]], dtype=torch.int8))
+
+
+def test_pack_rejects_unaligned_width():
+    with pytest.raises(ValueError):
+        pack_trits(torch.zeros((2, 8), dtype=torch.int8))
+
+
+def test_unpack_rejects_word_count_mismatch():
+    with pytest.raises(ValueError):
+        unpack_trits(torch.zeros((1, 2), dtype=torch.int32), 64)
+
+
+def test_pack_uses_the_documented_offset():
+    trits = torch.full((1, TRITS_PER_WORD), -1, dtype=torch.int8)
+    assert int(pack_trits(trits)[0, 0]) == 0
+    trits = torch.full((1, TRITS_PER_WORD), 1, dtype=torch.int8)
+    packed = pack_trits(trits)
+    assert (int(packed[0, 0]) & 3) == 1 + TERNARY_OFFSET
+
+
+# ---------------------------------------------------------------------------
+# Activation quantization
+# ---------------------------------------------------------------------------
+
+
+def test_activation_quantizer_preserves_one_sided_endpoints():
+    x = torch.tensor([[1.0, 2.0, 3.0, 4.0], [-3.0, -1.0, 0.5, 2.0]])
+    out = quantize_activation(x, 4)
+    step = (x[0, -1] - x[0, 0]) / 15
+    torch.testing.assert_close(out[0, 0], x[0, 0], rtol=0, atol=step)
+    torch.testing.assert_close(out[0, -1], x[0, -1], rtol=0, atol=step)
+    assert out.dtype == x.dtype
+    assert bool((out >= x.min(dim=1, keepdim=True).values - 1e-6).all())
+    assert bool((out <= x.max(dim=1, keepdim=True).values + 1e-6).all())
+
+
+def test_activation_quantizer_constant_row():
+    x = torch.full((2, 8), 5.0)
+    torch.testing.assert_close(quantize_activation(x, 4), x, rtol=0, atol=0)
+
+
+def test_activation_quantizer_identity_at_16_bits():
+    x = torch.randn(3, 8)
+    assert quantize_activation(x, 16) is x
+
+
+def test_activation_quantizer_uses_per_group_ranges():
+    """Each activation group must resolve its own range.
+
+    A whole-row range would crush the small group to zero once a large group
+    shares the row, which is exactly the failure the deployed grouping fixes.
+    """
+
+    x = torch.tensor([[0.0, 1.0, 100.0, 200.0]])
+    grouped = quantize_activation(x, 4, group_size=2)
+    torch.testing.assert_close(grouped[0, :2], x[0, :2], rtol=0, atol=1e-3)
+    torch.testing.assert_close(grouped[0, 2:], x[0, 2:], rtol=0, atol=1e-3)
+    whole = quantize_activation(x, 4)
+    assert whole[0, 0].item() == 0.0
+    assert whole[0, 1].item() == 0.0
+
+
+def test_activation_quantizer_handles_a_partial_last_group():
+    x = torch.tensor([[0.0, 1.0, 2.0, 3.0, 7.0]])
+    out = quantize_activation(x, 4, group_size=2)
+    assert out.shape == x.shape
+    torch.testing.assert_close(out[0, :4], x[0, :4], rtol=0, atol=1e-3)
+    torch.testing.assert_close(out[0, 4], x[0, 4], rtol=0, atol=0)
+
+
+def test_activation_quantizer_clip_shrinks_range():
+    x = torch.tensor([[-10.0, -1.0, 0.0, 10.0]])
+    clipped = quantize_activation(x, 8, clip=0.5)
+    assert float(clipped.abs().max()) <= 5.0 + 0.1
+
+
+def test_activation_quantizer_rejects_bad_arguments():
+    with pytest.raises(ValueError):
+        quantize_activation(torch.randn(1, 4), 1)
+    with pytest.raises((ValueError, RuntimeError)):
+        quantize_activation(torch.randn(1, 4), 4, clip=0.0)
+
+
+# ---------------------------------------------------------------------------
+# ILA-AMP dynamic program
+# ---------------------------------------------------------------------------
+
+
+def _brute_force_assignment(unary, pair, candidates, budget, pair_beta):
+    best = None
+    for assignment in itertools.product(range(len(candidates)), repeat=unary.shape[0]):
+        cost = sum(int(candidates[index]) for index in assignment)
+        if cost > budget:
+            continue
+        objective = sum(float(unary[layer, index]) for layer, index in enumerate(assignment))
+        for layer in range(1, len(assignment)):
+            objective += pair_beta * float(pair[layer, assignment[layer - 1], assignment[layer]])
+        if best is None or objective < best[0]:
+            best = (objective, assignment, cost)
+    return best
+
+
+def test_ila_amp_matches_bruteforce():
+    generator = torch.Generator(device="cpu").manual_seed(17)
+    layers, count = 4, 3
+    unary = torch.randn(layers, count, generator=generator, dtype=torch.float64)
+    pair = torch.randn(layers, count, count, generator=generator, dtype=torch.float64)
+    candidates = (2, 4, 8)
+    budget = 16
+    pair_beta = 0.7
+    assignment, objective, used = ila_amp_dp(
+        unary, pair, candidates, budget, pair_beta=pair_beta
+    )
+    expected = _brute_force_assignment(unary, pair, candidates, budget, pair_beta)
+    assert expected is not None
+    assert used <= budget
+    chosen = [candidates.index(bits) for bits in assignment]
+    actual = sum(float(unary[layer, index]) for layer, index in enumerate(chosen))
+    for layer in range(1, layers):
+        actual += pair_beta * float(pair[layer, chosen[layer - 1], chosen[layer]])
+    assert actual == pytest.approx(objective)
+    assert objective == pytest.approx(expected[0])
+
+
+def test_ila_amp_skips_candidates_larger_than_budget():
+    unary = torch.zeros((2, 2), dtype=torch.float64)
+    pair = torch.zeros((2, 2, 2), dtype=torch.float64)
+    assignment, objective, used = ila_amp_dp(unary, pair, (2, 8), budget=4)
+    assert assignment == (2, 2)
+    assert objective == 0.0
+    assert used == 4
+
+
+def test_ila_amp_rejects_impossible_budget():
+    with pytest.raises(ValueError):
+        ila_amp_dp(torch.zeros((2, 1)), torch.zeros((2, 1, 1)), (8,), budget=4)
+
+
+# ---------------------------------------------------------------------------
+# Kernel
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_kernel_forward_matches_oracle(dtype):
+    trits, scales, shifts, g_idx, linear, left, right = _synthetic_layer(
+        32, 5, group_size=16, seed=18
+    )
+    kernel = _make_kernel(in_features=32, out_features=5, group_size=16, dtype=dtype)
+    _pack_kernel(kernel, linear, trits, scales, shifts, g_idx, left, right)
+    x = torch.randn(3, 7, 32, generator=torch.Generator().manual_seed(19))
+    got = kernel(x.to(dtype))
+    expected = _kernel_oracle(kernel, x.to(dtype)).to(dtype)
+    assert got.dtype == dtype
+    if dtype == torch.float32:
+        torch.testing.assert_close(got, expected, rtol=0, atol=1e-6)
+    elif dtype == torch.float16:
+        torch.testing.assert_close(got.float(), expected.float(), rtol=2e-2, atol=2e-3)
+    else:
+        torch.testing.assert_close(got.float(), expected.float(), rtol=3e-2, atol=3e-2)
+
+
+def test_kernel_forward_repeats_and_keeps_no_dense_weight():
+    trits, scales, shifts, g_idx, linear, left, right = _synthetic_layer(
+        32, 4, group_size=32, seed=20
+    )
+    kernel = _make_kernel(in_features=32, out_features=4, group_size=32, dtype=torch.float32)
+    _pack_kernel(kernel, linear, trits, scales, shifts, g_idx, left, right)
+    x = torch.randn(2, 32)
+    first = kernel(x)
+    second = kernel(x)
+    torch.testing.assert_close(first, second, rtol=0, atol=0)
+    assert "weight" not in kernel._buffers
+    assert "weight" not in dict(kernel.named_parameters())
+    codes = unpack_trits(kernel.qweight, 32).float()
+    weight = codes * kernel.scales.float()[kernel.g_idx.long()].t() + kernel.shifts.float()[
+        kernel.g_idx.long()
+    ].t()
+    torch.testing.assert_close(kernel.dequantize_weight(), weight, rtol=0, atol=0)
+
+
+def test_kernel_bias_is_added_once():
+    trits, scales, shifts, g_idx, linear, left, right = _synthetic_layer(
+        32, 4, group_size=32, seed=21
+    )
+    with_bias = _make_kernel(in_features=32, out_features=4, group_size=32, dtype=torch.float32)
+    without_bias = _make_kernel(
+        in_features=32, out_features=4, group_size=32, dtype=torch.float32, bias=False
+    )
+    _pack_kernel(with_bias, linear, trits, scales, shifts, g_idx, left, right)
+    _pack_kernel(without_bias, linear, trits, scales, shifts, torch.zeros(32, dtype=torch.int32), left, right)
+    x = torch.randn(6, 32)
+    delta = with_bias(x) - without_bias(x)
+    torch.testing.assert_close(delta, with_bias.bias.float().expand_as(delta), rtol=0, atol=1e-6)
+
+
+def test_kernel_activation_bits_match_oracle():
+    trits, _scales, _shifts, _g_idx, linear, left, right = _synthetic_layer(
+        32, 4, group_size=32, seed=22
+    )
+    g_idx = torch.zeros(32, dtype=torch.int32)
+    scales = torch.randn(1, 4, generator=torch.Generator().manual_seed(23)) * 0.05
+    shifts = torch.randn(1, 4, generator=torch.Generator().manual_seed(24)) * 0.01
+    kernel = _make_kernel(in_features=32, out_features=4, group_size=-1, dtype=torch.float32)
+    _pack_kernel(kernel, linear, trits, scales, shifts, g_idx, left, right, act_bits=4)
+    x = torch.randn((3, 32))
+    torch.testing.assert_close(kernel(x), _kernel_oracle(kernel, x), rtol=0, atol=1e-6)
+    assert int(kernel.act_bits.item()) == 4
+
+
+def test_kernel_identity_rotation_when_kotms_disabled():
+    trits, _scales, _shifts, _g_idx, linear, _left, _right = _synthetic_layer(
+        32, 4, group_size=32, seed=23
+    )
+    g_idx = torch.zeros(32, dtype=torch.int32)
+    scales = torch.randn(1, 4, generator=torch.Generator().manual_seed(25)) * 0.05
+    shifts = torch.randn(1, 4, generator=torch.Generator().manual_seed(26)) * 0.01
+    kernel = _make_kernel(in_features=32, out_features=4, group_size=-1, dtype=torch.float32)
+    dim_l, dim_r = kotms_factorize(32)
+    _pack_kernel(
+        kernel,
+        linear,
+        trits,
+        scales,
+        shifts,
+        g_idx,
+        torch.eye(dim_l),
+        torch.eye(dim_r),
+        kotms_enabled=False,
+    )
+    x = torch.randn((3, 32))
+    weight = (
+        unpack_trits(kernel.qweight, 32).float().t() * kernel.scales.float()[g_idx]
+        + kernel.shifts.float()[g_idx]
+    )
+    torch.testing.assert_close(kernel(x), x @ weight + kernel.bias.float(), rtol=0, atol=1e-6)
+    assert int(kernel.twla_enabled.item()) == 0
+
+
+def test_kernel_checkpoint_roundtrip(tmp_path):
+    from safetensors.torch import load_file, save_file
+
+    trits, _scales, _shifts, _g_idx, linear, left, right = _synthetic_layer(
+        32, 4, group_size=32, seed=24
+    )
+    g_idx = torch.zeros(32, dtype=torch.int32)
+    scales = torch.randn(1, 4, generator=torch.Generator().manual_seed(27)) * 0.05
+    shifts = torch.randn(1, 4, generator=torch.Generator().manual_seed(28)) * 0.01
+    source = _make_kernel(in_features=32, out_features=4, group_size=-1, dtype=torch.float16)
+    _pack_kernel(source, linear, trits, scales, shifts, g_idx, left, right)
+    path = tmp_path / "twla.safetensors"
+    save_file(
+        {key: tensor.detach().cpu().contiguous() for key, tensor in source.state_dict().items()},
+        str(path),
+    )
+    restored = _make_kernel(in_features=32, out_features=4, group_size=-1, dtype=torch.float16)
+    restored._allocate_buffers(bias=True)
+    restored.load_state_dict(load_file(str(path)))
+    restored.post_init()
+    x = torch.randn((2, 32), dtype=torch.float16)
+    torch.testing.assert_close(restored(x), source(x), rtol=0, atol=0)
+    for key in ("qweight", "scales", "shifts", "g_idx", "twla_l", "twla_r"):
+        torch.testing.assert_close(getattr(restored, key), getattr(source, key), rtol=0, atol=0)
+
+
+def test_kernel_declares_expected_contract():
+    assert TwlaTorchLinear.SUPPORTS_METHODS == [METHOD.TWLA]
+    assert TwlaTorchLinear.SUPPORTS_FORMATS == {FORMAT.TWLA: 100}
+    assert TwlaTorchLinear.SUPPORTS_BACKENDS == [BACKEND.TWLA_TORCH]
+    assert TwlaTorchLinear.SUPPORTS_BITS == [2]
+    assert DEVICE.CPU in TwlaTorchLinear.SUPPORTS_DEVICES
+    assert DEVICE.CUDA in TwlaTorchLinear.SUPPORTS_DEVICES
+    assert DEVICE.ROCM in TwlaTorchLinear.SUPPORTS_DEVICES
+    assert get_kernel_for_backend(BACKEND.TWLA_TORCH, METHOD.TWLA, FORMAT.TWLA) is TwlaTorchLinear
+
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+
+
+def test_config_defaults():
+    cfg = TWLAConfig()
+    assert cfg.method is METHOD.TWLA
+    assert cfg.format is FORMAT.TWLA
+    assert cfg.bits == 2
+    assert cfg.group_size == 128
+    assert cfg.sym is False
+    assert cfg.desc_act is False
+    assert cfg.kotms is True
+    assert cfg.e2m_iters == 15
+    assert cfg.act_bits == 16
+    assert cfg.ila_amp is False
+
+
+def test_config_factory_resolves_twla():
+    assert isinstance(QuantizeConfig(method=METHOD.TWLA), TWLAConfig)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"sym": True},
+        {"desc_act": True},
+        {"bits": 4},
+        {"group_size": 40},
+        {"e2m_iters": -1},
+        {"kotms_iters": -1},
+        {"kotms_lr": 0.0},
+        {"kotms_pi0": 1.0},
+        {"kotms_rho": 0.0},
+        {"act_bits": 3},
+        {"act_clip": 0.0},
+        {"ila_amp_candidates": (2, 3)},
+        {"ila_amp_candidates": (2, 2)},
+        {"ila_amp_baseline_bits": 3},
+        {"ila_amp_avg_bits": 0.0},
+        {"ila_amp_rows": 0},
+        {"ila_amp_seq_len": 0},
+        {"ila_amp": True, "act_bits": 4},
+    ],
+)
+def test_config_rejects_unsupported_values(kwargs):
+    with pytest.raises((ValueError, TypeError)):
+        TWLAConfig(**kwargs)
+
+
+def test_config_ila_amp_disables_disk_offload():
+    assert TWLAConfig(ila_amp=True, offload_to_disk=True).offload_to_disk is False
+
+
+def test_config_dict_roundtrip():
+    cfg = TWLAConfig(ila_amp_candidates=(2, 4, 8), e2m_iters=3)
+    restored = QuantizeConfig.from_quant_config(cfg.to_dict())
+    assert restored.method is METHOD.TWLA
+    assert restored.ila_amp_candidates == (2, 4, 8)
+    assert restored.e2m_iters == 3
+
+
+# ---------------------------------------------------------------------------
+# Solver without the looper
+# ---------------------------------------------------------------------------
+
+
+def _solver_task(*, with_hessian: bool):
+    torch.manual_seed(29)
+    linear = nn.Linear(32, 5, bias=True)
+    named = NamedModule(
+        linear,
+        name="q_proj",
+        full_name="model.layers.0.self_attn.q_proj",
+        layer_index=0,
+    )
+    cfg = TWLAConfig(
+        group_size=16,
+        e2m_iters=3,
+        kotms_iters=2,
+        kotms_guard=False,
+        act_bits=16,
+        offload_to_disk=False,
+    )
+    task = TWLA(module=named, qcfg=cfg)
+    if with_hessian:
+        generator = torch.Generator().manual_seed(30)
+        samples = torch.randn(64, 32, generator=generator)
+        task.H = samples.mT @ samples
+        task.nsamples = samples.shape[0]
+    else:
+        task.nsamples = 0
+    return task, named
+
+
+def test_solver_rtn_fallback_produces_packed_payload():
+    task, named = _solver_task(with_hessian=False)
+    result = task.quantize()
+    payload = task.twla_result
+    assert payload["qweight"].shape == (2, 5)
+    assert payload["scales"].shape == (2, 5)
+    assert payload["kotms_enabled"] is True
+    codes = unpack_trits(payload["qweight"], 32)
+    assert set(codes.unique().tolist()) <= {-1, 0, 1}
+    assert result[0].shape == (5, 32)
+    assert named.state["twla_result"] is payload
+    assert task.take_replay_pack().replay.shape == (5, 32)
+
+
+def test_solver_with_hessian_learns_rotation():
+    task, _named = _solver_task(with_hessian=True)
+    result = task.quantize()
+    payload = task.twla_result
+    assert payload["kotms_enabled"] is True
+    left = payload["left"]
+    right = payload["right"]
+    torch.testing.assert_close(left @ left.mT, torch.eye(left.shape[0]), rtol=0, atol=1e-4)
+    torch.testing.assert_close(right @ right.mT, torch.eye(right.shape[0]), rtol=0, atol=1e-4)
+    assert task.H is None
+    codes = unpack_trits(payload["qweight"], 32)
+    assert set(codes.unique().tolist()) <= {-1, 0, 1}
+    assert result[0].shape == (5, 32)
+
+
+def test_solver_replay_matches_deployed_kernel():
+    """The replay weight must be the inverse rotation of the packed weight.
+
+    Calibration replay installs ``result[0]`` into a plain ``F.linear`` and
+    feeds it unrotated activations, while the deployed kernel rotates its input
+    first.  A replay copy left in the rotated frame silently corrupts every
+    later layer's calibration input.
+    """
+
+    task, named = _solver_task(with_hessian=True)
+    result = task.quantize()
+    payload = task.twla_result
+    assert payload["kotms_enabled"] is True
+    replay = result[0].to(torch.float32)
+
+    kernel = _make_kernel(
+        in_features=32,
+        out_features=5,
+        group_size=16,
+        dtype=torch.float32,
+        bias=True,
+    )
+    kernel.pack(
+        linear=named.module,
+        qweight=payload["qweight"],
+        scales=payload["scales"],
+        shifts=payload["shifts"],
+        g_idx=payload["g_idx"],
+        left=payload["left"],
+        right=payload["right"],
+        dim_l=payload["dim_l"],
+        dim_r=payload["dim_r"],
+        kotms_enabled=payload["kotms_enabled"],
+        act_bits=payload["act_bits"],
+        act_clip=payload["act_clip"],
+    )
+    generator = torch.Generator().manual_seed(31)
+    x = torch.randn(7, 32, generator=generator)
+    torch.testing.assert_close(
+        kernel(x),
+        F.linear(x, replay, named.module.bias),
+        rtol=1e-4,
+        atol=1e-5,
+    )
+
+
+# ---------------------------------------------------------------------------
+# ILA-AMP search wiring
+# ---------------------------------------------------------------------------
+
+
+class _ToyLM(nn.Module):
+    """Minimal decoder-shaped model for the ILA-AMP search."""
+
+    def __init__(self, modules):
+        super().__init__()
+        self.layers = nn.ModuleList()
+        for module in modules:
+            block = nn.Module()
+            block.proj = module
+            self.layers.append(block)
+        self.embed = nn.Embedding(16, 16)
+        self.head = nn.Linear(16, 16)
+
+    def forward(self, input_ids, attention_mask=None, labels=None, use_cache=False):
+        hidden = self.embed(input_ids).mean(dim=1)
+        for block in self.layers:
+            hidden = hidden + block.proj(hidden)
+        logits = self.head(hidden).unsqueeze(1).expand(-1, input_ids.shape[1], -1)
+        loss = F.cross_entropy(
+            logits.reshape(-1, logits.shape[-1]),
+            labels.reshape(-1),
+            ignore_index=-100,
+        )
+        return SimpleNamespace(loss=loss)
+
+
+def _toy_twla_linear(seed: int) -> TwlaTorchLinear:
+    kernel = _make_kernel(
+        in_features=16,
+        out_features=16,
+        group_size=16,
+        dtype=torch.float32,
+        bias=False,
+    )
+    generator = torch.Generator().manual_seed(seed)
+    weight = torch.randn(16, 16, generator=generator) * 0.2
+    trits = torch.sign(weight) * (weight.abs() > 0.1)
+    kernel.pack(
+        linear=nn.Linear(16, 16, bias=False),
+        qweight=pack_trits(trits),
+        scales=torch.full((1, 16), 0.1),
+        shifts=torch.zeros((1, 16)),
+        g_idx=torch.zeros(16, dtype=torch.int32),
+        kotms_enabled=False,
+        act_bits=16,
+    )
+    return kernel
+
+
+def test_ila_amp_helper_assigns_bits_within_budget():
+    layers = [_toy_twla_linear(41), _toy_twla_linear(42)]
+    model = SimpleNamespace(model=_ToyLM(layers))
+    cfg = TWLAConfig(
+        ila_amp=True,
+        ila_amp_candidates=(2, 4, 8),
+        ila_amp_avg_bits=4.0,
+        ila_amp_rows=2,
+        ila_amp_seq_len=4,
+        offload_to_disk=False,
+    )
+    generator = torch.Generator().manual_seed(43)
+    input_ids = torch.randint(0, 16, (2, 4), generator=generator)
+    batch = (input_ids, torch.ones_like(input_ids))
+
+    summary = apply_ila_amp(model, cfg, batch)
+
+    assert summary is not None
+    assert set(summary["bits"]) == {0, 1}
+    assert summary["used_budget"] <= summary["budget"]
+    for layer, module in zip(sorted(summary["bits"]), layers):
+        assert module._act_bits_int == summary["bits"][layer]
+    assert model.twla_activation_bits == summary["bits"]
+
+
+def test_ila_amp_helper_skips_a_model_without_twla_modules():
+    model = SimpleNamespace(model=_ToyLM([]))
+    cfg = TWLAConfig(ila_amp=True, offload_to_disk=False)
+    input_ids = torch.zeros((1, 2), dtype=torch.long)
+    assert apply_ila_amp(model, cfg, (input_ids, torch.ones_like(input_ids))) is None
+
+
+def test_twla_plan_pins_deterministic_rocblas():
+    """TWLA solves E2M Stage II against the calibration Hessian.
+
+    On ROCm the run-level BLAS pin and the nested Hessian pin must select the
+    same backend; otherwise every layer's Hessian scope waits for the other
+    backend to be released. TWLA must stay in the deterministic set.
+    """
+
+    from gptqmodel.models.base import (
+        _DETERMINISTIC_BLAS_PROCESSOR_STEPS,
+        _needs_deterministic_hessian,
+    )
+    from gptqmodel.models.quantization_run_plan import ProcessorStep, QuantizationRunPlan
+
+    plan = QuantizationRunPlan.build(
+        TWLAConfig(),
+        format_code=FORMAT.TWLA,
+        pack_backend=None,
+        loop_backend=None,
+        batch_size=1,
+        needs_lora=False,
+    )
+
+    assert ProcessorStep.TWLA in plan.processors
+    assert ProcessorStep.TWLA in _DETERMINISTIC_BLAS_PROCESSOR_STEPS
+    assert _needs_deterministic_hessian(plan) is True

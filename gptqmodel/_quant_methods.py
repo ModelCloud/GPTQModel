@@ -77,6 +77,7 @@ REFUSED_HF_QUANT_METHODS = {
     "paro": "Paro",
     LEGACY_PARO_QUANT_METHOD: "Paro",
     "qqq": "QQQ",
+    "twla": "TWLA",
     "nf12": "NF12",
     "tt-blockfloat": "Tenstorrent block-float",
     SINQ_EXPORT_QUANT_METHOD: "SINQ",
@@ -99,6 +100,7 @@ REFUSED_HF_QUANT_METHOD_REMEDIES = {
     "paro": "`GPTQModel.load`",
     LEGACY_PARO_QUANT_METHOD: "`GPTQModel.load`",
     "qqq": "`GPTQModel.load`",
+    "twla": "`GPTQModel.load`",
     "nf12": "`GPTQModel.load`",
     "tt-blockfloat": "`GPTQModel.load`",
     SINQ_EXPORT_QUANT_METHOD: "`GPTQModel.load`",
@@ -117,6 +119,7 @@ REFUSED_HF_QUANT_METHOD_SUPPORT_ROWS = {
     "paro": "Paro",
     LEGACY_PARO_QUANT_METHOD: "Paro",
     "qqq": "QQQ",
+    "twla": "TWLA (ternary weights + low-bit activations)",
     "nf12": "NF12",
     SINQ_EXPORT_QUANT_METHOD: "SINQ",
 }

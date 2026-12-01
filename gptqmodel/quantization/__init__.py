@@ -67,6 +67,7 @@ from .config import (
                      SmoothSoftNorm,
                      TelemetryConfig,
                      TensorParallelPadderConfig,
+                     TWLAConfig,
                      VPTQConfig,
                      TetraConfig,
                      WeightOnlyConfig,
@@ -80,6 +81,7 @@ from .foem import FOEM
 from .g2ptq import G2PTQ
 from .gptaq import GPTAQ
 from .gptq import GPTQ
+from .twla import TWLA
 from .gsq_training_config import GSQTrainingConfig
 from .jointq import JointQ
 from .protocol import (

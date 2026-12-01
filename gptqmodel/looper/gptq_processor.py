@@ -1223,7 +1223,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         # checkpoint restore the solver settings it recorded in `meta`.
         # OSTQuant is also its own method that exports the GPTQ layout; keep
         # it so the checkpoint records the fused transformation provenance.
-        if model.quantize_config.method not in (METHOD.ADMMQ, METHOD.OSTQUANT):
+        if model.quantize_config.method not in (METHOD.ADMMQ, METHOD.OSTQUANT, METHOD.TWLA):
             model.quantize_config.method = METHOD.GPTQ
 
         super().finalize(model=model, **kwargs)
