@@ -83,6 +83,28 @@ def test_forward_dtype_and_bias_epilogue(dtype):
     assert torch.equal(module.codes, before)
 
 
+@pytest.mark.parametrize(
+    "amp_dtype,value,bias,expected",
+    [(torch.bfloat16, 257.0, -256.0, 1.0), (torch.float16, 65520.0, -65504.0, 16.0)],
+)
+def test_fp32_epilogue_under_autocast(amp_dtype, value, bias, expected):
+    device = _device()
+    # One zero codeword and one exact tail column, with identity rotation.
+    module = TetraLinear(bits=2, in_features=25, out_features=1, bias=True)
+    module.tail.fill_(value)
+    module.bias.fill_(bias)
+    module.to(device)
+    x = torch.zeros(2, 25, dtype=amp_dtype, device=device)
+    x[:, -1] = 1
+    reference = torch.full((2, 1), expected, dtype=x.dtype, device=device)
+    torch.testing.assert_close(module(x), reference, rtol=0, atol=0)
+
+    with torch.autocast(device.type, dtype=amp_dtype):
+        output = module(x)
+        assert torch.is_autocast_enabled(device.type)
+    torch.testing.assert_close(output, reference, rtol=0, atol=0)
+
+
 def test_forward_rejects_a_second_dtype():
     device = _device()
     linear, result, _ = _quantize()
@@ -140,12 +162,16 @@ def test_tail_columns_stay_exact():
     )
 
 
-def test_checkpoint_state_dict_round_trip():
+@pytest.mark.parametrize("in_features", [120, 125])
+def test_checkpoint_state_dict_round_trip(in_features):
     device = _device()
-    linear, result, _ = _quantize()
+    linear, result, _ = _quantize(in_features=in_features)
     module = _build(linear, result, torch.float16).to(device)
     state = {key: value.clone() for key, value in module.state_dict().items()}
-    assert set(module.CHECKPOINT_REQUIRED_BUFFERS).issubset(state)
+    required = set(module.CHECKPOINT_REQUIRED_BUFFERS)
+    if in_features % 24 == 0:
+        required.remove("tail")
+    assert state.keys() == required
     twin = _build(linear, result, torch.float16).to(device)
     twin.load_state_dict(state)
     x = torch.randn(3, linear.in_features, device=device, dtype=torch.float16)

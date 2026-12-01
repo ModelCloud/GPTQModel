@@ -9,6 +9,8 @@ directly from the field layout.  Nothing here executes a GPU kernel; the
 Torch decode is checked on CPU against the oracle.
 """
 
+from fractions import Fraction
+
 import pytest
 import torch
 
@@ -172,6 +174,79 @@ def test_nearest_rank_matches_brute_force(tables):
         rank, _ = _nearest_rank(target, offset)
         brute = ((tables.values[offset].float() - target.unsqueeze(1)) ** 2).argmin(dim=1)
         assert int(rank[0]) == int(brute[0])
+
+
+@pytest.mark.parametrize("offset", range(4))
+def test_nearest_rank_at_midpoints_and_their_float32_neighbors(tables, offset):
+    values = tables.values[offset].double()
+    ordered = values.sort().values
+    midpoints = ((ordered[:-1] + ordered[1:]) / 2).float()
+    target = torch.stack((
+        torch.nextafter(midpoints, torch.full_like(midpoints, -torch.inf)),
+        midpoints,
+        torch.nextafter(midpoints, torch.full_like(midpoints, torch.inf)),
+    )).flatten()
+    rank, dist = _nearest_rank(target, torch.full_like(target, offset, dtype=torch.int64))
+    # Even float64 subtraction loses the immediate float32 neighbors of zero.
+    distances = [
+        [(Fraction(value) - int(code)) ** 2 for code in values.tolist()]
+        for value in target.tolist()
+    ]
+    expected_rank = torch.tensor([row.index(min(row)) for row in distances])
+    expected_dist = torch.tensor([float(min(row)) for row in distances])
+    torch.testing.assert_close(rank, expected_rank, rtol=0, atol=0)
+    torch.testing.assert_close(dist, expected_dist, rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("word", [1, 2047 << 9, (2047 << 9) | 2, (N0 - 1) << 24, 2047 << 36])
+def test_encode_accepts_exact_points_at_rank_table_cutoffs(tables, word):
+    point = torch.tensor([_oracle_point(word, _python_tables())])
+    block = point.float()
+    norm = block.norm(dim=1)
+    # Set the trial scale to one so the trellis sees the exact lattice point.
+    ratio = DIM ** 0.5 / (ALPHA * float(norm.item()))
+    words, points, _ = tetra_encode_blocks(
+        block, norm, torch.tensor([1.0, 1.25]), tables, scale_ratios=(ratio,), shrinks=(1.0,)
+    )
+    torch.testing.assert_close(words, torch.tensor([word]), rtol=0, atol=0)
+    torch.testing.assert_close(points, point, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("scale", [1.0, 2.0**70, 2.0**-80])
+def test_encoder_is_invariant_to_weight_scale(tables, scale):
+    word = (1 << 47) | 1
+    point = torch.tensor([_oracle_point(word, _python_tables())])
+    norm = point.double().norm(dim=1)
+    words, points, gains = tetra_encode_blocks(
+        point.float() * scale, norm.float() * scale, torch.tensor([0.75, 1.0]), tables,
+        scale_ratios=(DIM ** 0.5 / (ALPHA * float(norm.item())),), shrinks=(1.0,),
+    )
+    torch.testing.assert_close(words, torch.tensor([word]), rtol=0, atol=0)
+    torch.testing.assert_close(points, point, rtol=0, atol=0)
+    torch.testing.assert_close(gains, torch.ones(1, dtype=torch.int64), rtol=0, atol=0)
+
+
+def test_encoder_uses_zero_when_every_nonzero_gain_is_worse(tables):
+    block = torch.full((1, DIM), 1e-4)
+    words, points, _ = tetra_encode_blocks(
+        block, torch.ones(1), torch.tensor([0.9, 1.1]), tables,
+        scale_ratios=(1.0,), shrinks=(1.0,),
+    )
+    assert block.double().norm() < 0.9 / 2
+    assert words.item() == 0
+    assert not points.any()
+
+
+def test_decode_keeps_representable_weights_when_block_norm_overflows(tables):
+    word = 1
+    point = torch.tensor([_oracle_point(word, _python_tables())], dtype=torch.float64)
+    scale = torch.tensor([torch.finfo(torch.float32).max * 0.75])
+    centroids = torch.tensor([2.0, 2.5])
+    expected = (point / point.norm(dim=1, keepdim=True) * (scale.double() * 2.0)).float()
+    assert torch.isfinite(expected).all()
+
+    weights, _ = tetra_decode_words(torch.tensor([word]), scale, centroids, tables)
+    torch.testing.assert_close(weights, expected, rtol=1e-6, atol=0)
 
 
 def test_zero_block_is_the_zero_word(tables):

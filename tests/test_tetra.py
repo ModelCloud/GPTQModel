@@ -106,6 +106,35 @@ def test_quantize_weight_keeps_a_remainder_exact():
     assert not torch.equal(result.tail, rotation.apply_rows(layer.weight.data.float())[:, width - 5 :])
 
 
+@pytest.mark.parametrize("width", [48, 50])
+def test_quantize_returns_compact_cpu_tail(width):
+    linear = nn.Linear(width, 4, bias=False)
+    task = Tetra(linear, TetraConfig(search_effort="fast", offload_to_disk=False))
+    result, _ = task.quantize_weight(linear.weight.detach(), _spd(width, 17))
+
+    assert result.tail.shape == (4, width % 24)
+    assert result.tail.is_contiguous()
+    storage_bytes = result.tail.untyped_storage().nbytes()
+    assert storage_bytes == result.tail.numel() * result.tail.element_size()
+
+
+def test_quantize_large_finite_weights_retain_their_scale():
+    width = 24
+    layer = nn.Linear(width, 2, bias=False)
+    task = Tetra(layer, TetraConfig(search_effort="fast", offload_to_disk=False))
+    weight = torch.arange(1, 2 * width + 1, dtype=torch.float32).reshape(2, width) / 32
+    hessian = _spd(width, 42)
+    scale = 2.0**70
+    baseline, baseline_loss = task.quantize_weight(weight, hessian)
+    result, loss = task.quantize_weight(weight * scale, hessian)
+
+    rms = (weight.double() * scale).norm(dim=1).float()
+    torch.testing.assert_close(result.row_scales, rms, rtol=1e-6, atol=0)
+    torch.testing.assert_close(result.codes, baseline.codes, rtol=0, atol=0)
+    torch.testing.assert_close(result.quantized_weight / scale, baseline.quantized_weight, rtol=1e-6, atol=1e-6)
+    assert loss == pytest.approx(baseline_loss, rel=1e-6)
+
+
 def test_dead_hessian_falls_back_to_identity():
     width, height = 48, 8
     layer = nn.Linear(width, height, bias=False)
@@ -165,6 +194,36 @@ def test_config_rejects_incompatible_options():
     assert kwargs["rotation_seed"] == config.rotation_seed
     assert kwargs["search_effort"] == config.search_effort
     assert "topk" not in kwargs
+
+
+@pytest.mark.parametrize(
+    "override", [{"sym": False}, {"desc_act": True}, {"group_size": 32}, {"search_effort": "paper"}],
+)
+def test_config_rejects_unused_dynamic_overrides(override):
+    with pytest.raises(ValueError, match=r"dynamic overrides.*proj"):
+        TetraConfig(dynamic={"+:proj": override}, offload_to_disk=False)
+
+
+def test_config_allows_dynamic_exclusion():
+    config = TetraConfig(dynamic={"-:proj": {}}, offload_to_disk=False)
+    assert config.resolve_module_config("proj").excluded
+    assert not config.resolve_module_config("other").excluded
+
+
+def test_checkpoint_config_drops_legacy_tetra_overrides():
+    payload = TetraConfig(offload_to_disk=False).to_dict()
+    payload["dynamic"] = {
+        "+:keep_proj": {"search_effort": "paper"},
+        "+:skip_proj": {"percdamp": 0.15},
+        "-:skip_proj": {},
+    }
+    config = TetraConfig.from_quant_config(payload)
+
+    keep = config.resolve_module_config("keep_proj")
+    assert not keep.excluded
+    assert keep.source_pattern == "+:keep_proj"
+    assert keep.get("search_effort", None) is None
+    assert config.resolve_module_config("skip_proj").excluded
 
 
 def test_config_round_trip_preserves_fields():

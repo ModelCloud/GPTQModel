@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Real-checkpoint Tetra quantize -> save -> reload round trip.
+"""Tetra quantize, save and reload coverage on tiny and pretrained models.
 
 The tiny codec and kernel tests cover the contract without external files.
 This test pins the same contract on a pretrained Qwen2.5 checkpoint: every
 projection is packed, the saved artifact reloads as ``TetraConfig`` with a
 bit-identical packed payload, and the restored checkpoint generates.
 
-It runs only when a checkpoint is already available locally, through
+The pretrained test runs when a checkpoint is available locally through
 ``GPTQMODEL_TETRA_REAL_MODEL``, the repository model cache, or the Hugging
 Face cache, so it never adds a download to CI.
 """
@@ -17,10 +17,13 @@ from pathlib import Path
 
 import pytest
 import torch
+from safetensors import safe_open
+from safetensors.torch import load_file, save_file
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
 from gptqmodel.quantization.config import FORMAT, METHOD, TetraConfig
+from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 LOCAL_MODEL = Path("/monster/data/model/Qwen2.5-0.5B-Instruct")
@@ -37,11 +40,6 @@ CALIBRATION = [
     "The stock market rose sharply after the central bank announcement.",
     "A recipe for chocolate cake needs flour, sugar, eggs and cocoa.",
 ]
-
-pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available(),
-    reason="real-checkpoint Tetra round trip needs a GPU",
-)
 
 
 def _cached(model_id: str) -> bool:
@@ -87,12 +85,71 @@ def _packed_state(model):
                 "tail",
                 "rotation_signs",
                 "rotation_small",
+                "bias",
             )
         }
         for name, module in _packed_modules(model)
     }
 
 
+@pytest.mark.parametrize("buffer", ["tail", "bias"])
+def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, buffer):
+    from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
+    from gptqmodel.models.ports.native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
+
+    torch.manual_seed(6604)
+    source = tmp_path / "source"
+    config = Qwen2Config(
+        vocab_size=64, hidden_size=32, intermediate_size=40, num_hidden_layers=1,
+        num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=64,
+        bos_token_id=2, eos_token_id=2, pad_token_id=0,
+    )
+    dense = Qwen2ForCausalLM(config)
+    dense.model.layers[0].self_attn.q_proj.bias.data.copy_(torch.linspace(-0.25, 0.25, 32))
+    dense.save_pretrained(source)
+    write_tiny_tokenizer(source, vocab_size=config.vocab_size)
+
+    qcfg = TetraConfig(search_effort="fast", percdamp=0.05, device="cpu", offload_to_disk=False)
+    load_kwargs = {"device": "cpu", "dtype": torch.bfloat16}
+    model = GPTQModel.load(str(source), qcfg, dtype=load_kwargs["dtype"])
+    ids = torch.randint(3, config.vocab_size, (4, 32), generator=torch.Generator().manual_seed(7))
+    model.quantize(CalibrationConfig(dataset=[{"input_ids": row} for row in ids], min_length=1))
+
+    before = _packed_state(model)
+    assert len(before) == 7
+    projection = "model.layers.0.self_attn.q_proj"
+    assert before[projection]["tail"].shape == (32, 8)
+    assert before[projection]["bias"].dtype == torch.float32
+    inputs = ids[:1, :5]
+    with torch.inference_mode():
+        expected = model.model(input_ids=inputs, use_cache=False).logits
+    assert torch.isfinite(expected).all()
+    saved = tmp_path / "tetra"
+    model.save(str(saved))
+    restored = GPTQModel.load(str(saved), **load_kwargs)
+    torch.testing.assert_close(_packed_state(restored), before, rtol=0, atol=0)
+    with torch.inference_mode():
+        actual = restored.model(input_ids=inputs, use_cache=False).logits
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+    resaved = tmp_path / "resaved"
+    restored.save(str(resaved))
+    reloaded = GPTQModel.load(str(resaved), **load_kwargs)
+    torch.testing.assert_close(_packed_state(reloaded), before, rtol=0, atol=0)
+    with torch.inference_mode():
+        torch.testing.assert_close(reloaded.model(input_ids=inputs, use_cache=False).logits, expected, rtol=0, atol=0)
+
+    checkpoint = saved / "model.safetensors"
+    with safe_open(str(checkpoint), framework="pt", device="cpu") as handle:
+        metadata = handle.metadata()
+    state = load_file(str(checkpoint))
+    del state[f"{projection}.{buffer}"]
+    save_file(state, str(checkpoint), metadata=metadata)
+    with pytest.raises(ValueError, match=rf"Missing required quantized weights.*q_proj\.{buffer}"):
+        GPTQModel.load(str(saved), **load_kwargs)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="real-checkpoint Tetra round trip needs an accelerator")
 def test_qwen_tetra_real_model_roundtrip(tmp_path):
     model_id = _resolve_model()
     load_kwargs = {"local_files_only": True} if model_id == HF_MODEL_ID else {}

@@ -129,11 +129,12 @@ python -m tests.kernels.gen_compile_matrix
 | `QQQLinear` | `qqq` | `EAGER` | `EAGER` | no | no | - |
 | `QQQMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `QQQTorchLinear` | `qqq` | `CUDAGRAPH` | `INDUCTOR` | no | yes | - |
-| `SinqLinear` | `sinq` | `EAGER` | `EAGER` | no | no | SINQ keeps the portable Torch decode and does not opt into static-cache auto-compile; no compiled-generation win has been established. The NF4/NF3 codebook path also stays eager because the compiled affine decoder cannot represent a non-uniform codebook. |
+| `SinqLinear` | `sinq` | `EAGER` | `EAGER` | no | no | The first SINQ version keeps the portable Torch decode and does not opt into static-cache auto-compile; no compiled-generation win has been established for this path. |
 | `SwordfishLinear` | `swordfish` | `EAGER` | `EAGER` | no | no | - |
 | `TTBlockfloatLinear` | `tt_blockfloat` | `EAGER` | `INDUCTOR` | no | no | static-cache generate() auto-compile stays off: the portable CPU block-float decode has no measured static-cache win (#4984). |
 | `TTNNBlockFloat8Linear` | `ttnn_blockfloat` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `TTNNLinear` | `ttnn` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
+| `TetraLinear` | `tetra_torch` | `EAGER` | `INDUCTOR` | no | no | Tetra uses eager generation pending a static-cache generation benchmark. |
 | `TorchAtenAwqLinear` | `torch_aten_kernel_awq` | `INDUCTOR` | `INDUCTOR` | no | no | static-cache generate() auto-compile stays off: no CPU win was measured for this kernel in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |
 | `TorchAtenLinear` | `torch_aten_kernel` | `INDUCTOR` | `INDUCTOR` | no | no | static-cache generate() auto-compile stays off: no CPU win was measured for this kernel in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |
 | `TorchCpuAvx512AwqLinear` | `torch_cpu_avx512_awq` | `INDUCTOR` | `INDUCTOR` | no | no | static-cache generate() auto-compile stays off: no CPU win was measured for this kernel in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |

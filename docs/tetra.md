@@ -51,7 +51,9 @@ of up to two ranks and pairs of unit moves, then the same singles with pairs
 of two-rank moves. Every candidate of a stage is evaluated in one tensor, so
 the repair costs a handful of kernels instead of one per candidate. A rank
 vector that neither stage resolves falls back to the canonical table row for
-its class; that is rare (about 4% of repaired sections on Gaussian blocks).
+its class. At the cutoff cost, the lexicographic rank order determines table
+membership. The encoder keeps word zero when it gives the smallest
+reconstruction error.
 
 ## Inference flow
 
@@ -78,7 +80,8 @@ The kernel is a portable Torch implementation and declares `CPU`, `CUDA`,
 `ROCM`, `XPU`, `NPU` and `MPS`. It follows the
 [forward-dtype contract](../contracts/kernel/forward-dtype.md): the first
 forward fixes the activation dtype, every later forward must use it, and the
-output dtype equals the input dtype.
+output dtype equals the input dtype. The rotation and reductions run in
+FP32 under autocast and round once after the bias add.
 
 ## Checkpoint lifecycle
 
@@ -93,10 +96,10 @@ stateDiagram-v2
 ```
 
 The writer publishes safetensors only. `codes`, `row_scales`,
-`gain_centroids`, `rotation_signs` and `rotation_small` are required;
-`tail` is required only when `in_features % 24 != 0`. The rotation seed is a
-config field, but a reload never needs it: the sign vector and the small
-orthogonal block are checkpoint tensors.
+`gain_centroids`, `rotation_signs` and `rotation_small` are required. The
+checkpoint also includes `tail` when `in_features % 24 != 0` and `bias` for
+biased projections. The loader restores the rotation from the checkpoint's
+sign vector and small orthogonal block.
 
 ## Configuration
 
@@ -113,8 +116,9 @@ config = TetraConfig(
 
 Tetra is a fixed 2-bit, 24-weight-block format. `bits != 2`, `group_size != -1`,
 `desc_act=True` and `sym=False` are rejected at construction instead of being
-silently ignored. The quantizer needs a calibration Hessian; a module with no
-usable Hessian falls back to the identity and records `fallback_used`.
+silently ignored. Set Tetra options globally and use `dynamic` rules to
+exclude projections. The quantizer needs a calibration Hessian. A module
+with no usable Hessian falls back to the identity and records `fallback_used`.
 
 ## Failure contracts
 

@@ -432,9 +432,13 @@ class Tetra:
                 0.0,
             )
 
-        row_scales = torch.sqrt(
-            (weight_rot[:, : nblocks * DIM].float() ** 2).sum(dim=1) / float(nblocks)
-        ).clamp_min(1e-12)
+        packed_columns = weight_rot[:, : nblocks * DIM]
+        magnitude = packed_columns.abs().amax(dim=1).clamp_min(1e-12)
+        unit_weights = packed_columns / magnitude.unsqueeze(1)
+        row_scales = (torch.sqrt(unit_weights.square().sum(dim=1) / nblocks) * magnitude).clamp_min(1e-12)
+        del unit_weights
+        if not bool(torch.isfinite(row_scales).all()):
+            raise ValueError(f"Tetra: row scales for {self.name!r} cannot be stored as finite float32 values.")
         centroids = fit_gain_centroids(weight_rot, row_scales)
 
         factor, used_damp = recover_damped_hessian_factor(
@@ -490,11 +494,11 @@ class Tetra:
         )
         quantized = rotation.unrotate_rows(weight_rot_recon)
 
-        delta = quantized.to(torch.float64) - weight.to(torch.float64)
-        loss = float(
-            (delta * delta).sum()
-            / (weight.to(torch.float64) * weight.to(torch.float64)).sum().clamp_min(1e-30)
-        )
+        weight_fp64 = weight.to(torch.float64)
+        delta = quantized.to(torch.float64) - weight_fp64
+        energy = weight_fp64.square_().sum().clamp_min(torch.finfo(torch.float64).tiny)
+        loss = float(delta.square_().sum() / energy)
+        del weight_fp64, delta
 
         codes = _pack_codes(words)
         return (
@@ -502,7 +506,9 @@ class Tetra:
                 codes=codes.cpu(),
                 row_scales=row_scales.cpu(),
                 gain_centroids=centroids.cpu(),
-                tail=working[:, nblocks * DIM :].cpu(),
+                tail=working[:, nblocks * DIM :].to(
+                    "cpu", copy=True, memory_format=torch.contiguous_format
+                ),
                 rotation_signs=rotation.signs.cpu(),
                 rotation_small=rotation.small.cpu(),
                 rotation_m=rotation.m,
