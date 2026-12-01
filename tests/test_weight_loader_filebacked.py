@@ -156,6 +156,51 @@ def test_inference_mode_caller_gets_normal_tensors(tmp_path):
     layer.q.weight.data.mul_(1.0)  # version counter usable
 
 
+def _counterless_parameter(values):
+    """A Parameter with ``is_inference() == False`` and no version counter.
+
+    This is the state ``post_quantize``/weight-only finalize leaves behind: a
+    parameter created under ``inference_mode`` whose ``.data`` is later
+    rebound to an ordinary CPU tensor (#4572).
+    """
+
+    with torch.inference_mode():
+        param = nn.Parameter(torch.empty_like(values), requires_grad=False)
+    param.data = values.clone()
+    assert not param.is_inference()
+    with pytest.raises(RuntimeError, match="version counter"):
+        param._version
+    return param
+
+
+@pytest.mark.parametrize("inference_caller", [False, True])
+def test_counterless_tensors_are_written_and_rebound(tmp_path, inference_caller):
+    """Weight-only finalize writes modules whose tensors lost their counter.
+
+    RTN `quantize()` with the default `offload_to_disk=True` crashed in the
+    file-backed writer with "Inference tensors do not track version counter".
+    """
+
+    layer = Layer()
+    bias = torch.randn(256, dtype=torch.float16)
+    fnuz = getattr(torch, "float8_e4m3fnuz", None)
+    layer.q.bias = _counterless_parameter(bias)
+    if fnuz is not None:  # raw-U8 branch of the writer
+        raw = torch.randn(4, 6).to(fnuz)
+        layer.raw = _counterless_parameter(raw)
+    path = str(tmp_path / "c.safetensors")
+    if inference_caller:
+        with torch.inference_mode():
+            file_back_module(layer, path)
+    else:
+        file_back_module(layer, path)
+    assert torch.equal(layer.q.bias, bias)
+    assert torch.equal(load_file(path)["q.bias"], bias)
+    if fnuz is not None:
+        assert torch.equal(layer.raw.view(torch.uint8), raw.view(torch.uint8))
+    layer.q.bias.data.mul_(1.0)  # rebound tensor has a usable version counter
+
+
 def test_buffer_attributes_survive(tmp_path):
     layer = Layer()
     layer.qweight.tag = "packed"

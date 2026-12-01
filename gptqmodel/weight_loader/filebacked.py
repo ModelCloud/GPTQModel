@@ -71,8 +71,27 @@ for _attr, _name, _per in (
 RAW_DTYPE_META = "gptqmodel.raw_dtype."
 
 
+def _viewable(tensor: torch.Tensor) -> torch.Tensor:
+    """Return ``tensor`` (detached) in a form that accepts view operations.
+
+    A tensor created under ``inference_mode`` and later rebound with
+    ``param.data = ...`` reports ``is_inference() == False`` but has no version
+    counter, so ``reshape``/``view`` raise "Inference tensors do not track
+    version counter" (#4572). Weight-only finalize hands such tensors to the
+    writer; copy them once instead of failing.
+    """
+
+    tensor = tensor.detach()
+    try:
+        tensor._version  # noqa: SLF001 - the counter itself is what views need
+    except RuntimeError:
+        with torch.inference_mode(False):
+            tensor = tensor.clone()
+    return tensor
+
+
 def _host_bytes(tensor: torch.Tensor) -> torch.Tensor:
-    flat = tensor.detach().to("cpu").contiguous().reshape(-1)
+    flat = _viewable(tensor.detach().to("cpu").contiguous()).reshape(-1)
     return flat.view(torch.uint8) if flat.numel() else torch.empty(0, dtype=torch.uint8)
 
 
@@ -100,7 +119,7 @@ def write_safetensors(
             if tensor.dtype.is_complex or tensor.element_size() < 1:
                 raise TypeError(f"Cannot store tensor {name!r} of dtype {tensor.dtype} in safetensors.")
             raw_dtypes[RAW_DTYPE_META + name] = str(tensor.dtype).split(".", 1)[1]
-            words = tensor.detach().contiguous()
+            words = _viewable(tensor.contiguous())
             words = words.reshape(-1).view(torch.uint8).reshape(*tensor.shape, tensor.element_size()) if words.numel() else torch.empty(
                 (*tensor.shape, tensor.element_size()), dtype=torch.uint8
             )
