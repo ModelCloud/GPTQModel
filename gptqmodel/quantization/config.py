@@ -10286,6 +10286,9 @@ class TetraConfig(GPTQConfig):
                 f"TetraConfig: `search_effort` must be one of {TETRA_SEARCH_EFFORTS}, "
                 f"got {self.search_effort!r}."
             )
+        self.rotation_seed = _validate_smooth_int(
+            "TetraConfig", "rotation_seed", self.rotation_seed
+        )
         if not 0 <= float(self.percdamp) < 1:
             raise ValueError("TetraConfig: `percdamp` must be between 0 and 1.")
         if float(self.damp_auto_increment) < 0:
