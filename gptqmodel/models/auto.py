@@ -12,6 +12,7 @@ from .._accelerate_isolation import isolate as _isolate_from_accelerate
 from .._alloc_conf import apply_default_alloc_conf
 from ..utils.logger import setup_logger
 from ..utils.leapquant import LeapQuantConfig
+from ..utils.turboquant import TurboQuantConfig
 from ..utils.quant_metadata import describe_unsupported_metadata, find_unsupported_metadata
 
 log = setup_logger()
@@ -977,6 +978,7 @@ class GPTQModel:
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
             state_quant: Optional["LeapQuantConfig"] = None,
+            kv_quant: Optional[TurboQuantConfig] = None,
             tokenizer: Optional[PreTrainedTokenizerBase] = None,
             **kwargs,
     ):
@@ -1139,8 +1141,15 @@ class GPTQModel:
         # if debug:
         #     print_module_tree(m.model)
 
+        if state_quant is not None and kv_quant is not None:
+            raise ValueError(
+                "GPTQModel.load: `state_quant` (LeapQuant) and `kv_quant` "
+                "(TurboQuant) cannot be combined yet."
+            )
         if state_quant is not None:
             m.enable_state_quant(state_quant)
+        if kv_quant is not None:
+            m.enable_kv_quant(kv_quant)
 
         # Weight quantization does not change the cache, so state what context
         # costs as soon as a model is loaded for inference.

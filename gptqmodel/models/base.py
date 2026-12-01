@@ -5009,6 +5009,89 @@ class BaseQModel(nn.Module):
             merged["disable_compile"] = True
         return merged
 
+    def _prepare_kv_quant_cache(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        """Return generation kwargs with a TurboQuant KV cache injected.
+
+        The policy is runtime state (``self.kv_quant``), so a fresh packed cache
+        is built for every call that does not already carry one.  Generation
+        paths that cannot keep the packed cache authoritative fail here instead
+        of silently falling back to a dense cache.
+        """
+
+        config = getattr(self, "kv_quant", None)
+        if config is None:
+            return kwargs
+        if getattr(self, "_runtime_generate", None) is not None:
+            raise ValueError(
+                "TurboQuant KV-cache quantization is not supported by runtime generation; "
+                "load the model with a supported softmax-attention implementation instead."
+            )
+        if getattr(self, "state_quant", None) is not None:
+            raise ValueError(
+                "TurboQuant KV-cache quantization and LeapQuant recurrent-state "
+                "quantization cannot be combined yet."
+            )
+
+        model_config = getattr(self.model, "config", None)
+        if model_config is None:
+            raise ValueError("TurboQuant KV-cache quantization requires a model config")
+        if getattr(model_config, "is_encoder_decoder", False):
+            raise ValueError("TurboQuant KV-cache quantization supports decoder-only models only")
+
+        generation_config = kwargs.get("generation_config")
+
+        def _option(name):
+            if name in kwargs:
+                return kwargs[name]
+            if generation_config is None:
+                return None
+            if isinstance(generation_config, Mapping):
+                return generation_config.get(name)
+            return getattr(generation_config, name, None)
+
+        if _option("use_cache") is False:
+            return kwargs
+
+        cache_implementation = _option("cache_implementation")
+        if cache_implementation not in (None, "dynamic"):
+            raise ValueError(
+                "TurboQuant KV-cache quantization only supports the dynamic cache; "
+                f"got cache_implementation={cache_implementation!r}."
+            )
+
+        if _option("compile_config") is not None or _option("disable_compile") is False:
+            raise ValueError(
+                "TurboQuant KV-cache quantization does not support compiled or "
+                "static-cache generation yet; pass `disable_compile=True`."
+            )
+
+        for name in ("assistant_model", "prompt_lookup_num_tokens"):
+            if _option(name):
+                raise ValueError(
+                    f"TurboQuant KV-cache quantization does not support `{name}` generation."
+                )
+
+        from ..utils.turboquant import TurboQuantDynamicCache, make_turboquant_cache
+
+        existing = kwargs.get("past_key_values")
+        if existing is not None:
+            if not isinstance(existing, TurboQuantDynamicCache):
+                raise ValueError(
+                    "TurboQuant KV-cache quantization requires a TurboQuantDynamicCache; "
+                    f"got {type(existing).__name__}. Build one with "
+                    "`make_turboquant_cache(model.config, config)`."
+                )
+            if existing.turbo_config != config:
+                raise ValueError(
+                    "TurboQuant KV-cache quantization policy does not match the supplied "
+                    f"cache: model has {config}, cache has {existing.turbo_config}."
+                )
+            return kwargs
+
+        merged = dict(kwargs)
+        merged["past_key_values"] = make_turboquant_cache(model_config, config)
+        return merged
+
     @_global_state_reader
     @_isolate_from_accelerate
     def generate(self, inputs=None, **kwargs):
@@ -5039,6 +5122,11 @@ class BaseQModel(nn.Module):
 
             runtime_generate = getattr(self, "_runtime_generate", None)
             if runtime_generate is not None:
+                if getattr(self, "kv_quant", None) is not None:
+                    raise ValueError(
+                        "TurboQuant KV-cache quantization is not supported by runtime generation; "
+                        "load the model with a supported softmax-attention implementation instead."
+                    )
                 return self._generate_with_runtime(runtime_generate, inputs=inputs, **kwargs)
 
             def _normalize_generate_attention_mask(input_ids, attention_mask):
@@ -5061,7 +5149,10 @@ class BaseQModel(nn.Module):
                         inputs["attention_mask"],
                     )
                 inputs = inputs.to(_generate_prompt_device(self.model))
-                return self.model.generate(**inputs, **self._generation_compile_kwargs(kwargs))
+                return self.model.generate(
+                    **inputs,
+                    **self._prepare_kv_quant_cache(self._generation_compile_kwargs(kwargs)),
+                )
 
             if hasattr(inputs, "get") and not torch.is_tensor(inputs):
                 if "attention_mask" in inputs:
@@ -5071,7 +5162,11 @@ class BaseQModel(nn.Module):
                     )
                 # A caller may put generation options in the mapping, so the
                 # policy has to see both sides before it injects a default.
-                return self.model.generate(**self._generation_compile_kwargs({**inputs, **kwargs}))
+                return self.model.generate(
+                    **self._prepare_kv_quant_cache(
+                        self._generation_compile_kwargs({**inputs, **kwargs})
+                    )
+                )
 
             if "attention_mask" in kwargs:
                 kwargs["attention_mask"] = _normalize_generate_attention_mask(
@@ -5079,7 +5174,10 @@ class BaseQModel(nn.Module):
                     kwargs["attention_mask"],
                 )
 
-            return self.model.generate(inputs=inputs, **self._generation_compile_kwargs(kwargs))
+            return self.model.generate(
+                inputs=inputs,
+                **self._prepare_kv_quant_cache(self._generation_compile_kwargs(kwargs)),
+            )
 
     def prepare_inputs_for_generation(self, *args, **kwargs):
         """shortcut for model.prepare_inputs_for_generation"""
@@ -5498,6 +5596,53 @@ class BaseQModel(nn.Module):
         for module in targets:
             module._gptqmodel_state_quant = config
         self.state_quant = config
+        return self
+
+    def enable_kv_quant(self, config=None):
+        """Enable or disable TurboQuant softmax-attention KV-cache quantization.
+
+        ``config`` is a :class:`gptqmodel.TurboQuantConfig`, or ``None`` to
+        restore the dense cache.  The policy is runtime-only: it is never
+        written into a checkpoint and does not change ``quant_method``.  Call
+        this before the first generation; an already-created cache keeps the
+        policy it was built with.
+        """
+
+        from ..utils.turboquant import TurboQuantConfig
+
+        if config is not None and not isinstance(config, TurboQuantConfig):
+            raise TypeError(
+                f"kv_quant must be a TurboQuantConfig or None, got {type(config).__name__}"
+            )
+        if config is not None and getattr(self, "state_quant", None) is not None:
+            raise ValueError(
+                "TurboQuant KV-cache quantization and LeapQuant recurrent-state "
+                "quantization cannot be combined yet."
+            )
+        if config is not None:
+            if getattr(self, "_runtime_generate", None) is not None:
+                raise ValueError(
+                    "TurboQuant KV-cache quantization is not supported by runtime generation"
+                )
+            model_config = getattr(self.model, "config", None)
+            if model_config is None:
+                raise ValueError("TurboQuant KV-cache quantization requires a model config")
+            if getattr(model_config, "is_encoder_decoder", False):
+                raise ValueError(
+                    "TurboQuant KV-cache quantization supports decoder-only models only"
+                )
+            # Validate the attention layout at load time so an unsupported
+            # cache layout fails before the first generation, not mid-decode.
+            from ..utils.turboquant import make_turboquant_cache
+
+            try:
+                make_turboquant_cache(model_config, config)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"{type(self.model).__name__} cannot use TurboQuant KV-cache "
+                    f"quantization: {exc}"
+                ) from exc
+        self.kv_quant = config
         return self
 
     @classmethod

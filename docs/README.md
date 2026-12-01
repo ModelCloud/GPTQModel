@@ -191,6 +191,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Hugging Face interoperability](hf-interop.md)
 - [Lazy checkpoint materialization](lazy-checkpoint-materialization.md)
 - [LeapQuant recurrent-state quantization](leapquant.md)
+- [TurboQuant KV-cache quantization](turboquant.md)
 - [Looper checkpoint/resume](looper-checkpoint-redesign.md)
 - [Cross-layer shared KV cache](looper-shared-kv-cache.md)
 - [Offload index resolution](offload-index-resolution.md)

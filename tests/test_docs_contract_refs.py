@@ -257,6 +257,10 @@ NOT_EXECUTED_BLOCKS = {
           "15c7fe2f9691", "downloads placeholder Hub ids (`org/model`)"),
     ("docs/leapquant.md", 0): (
           "f9394a1e68c6", "downloads `Kimi/Kimi-K3`; the prompt is the literal `...`"),
+    ("docs/turboquant.md", 0): (
+          "0f69774dd1bf", "downloads `meta-llama/Llama-3.1-8B-Instruct`; the prompt is the literal `...`"),
+    ("docs/turboquant.md", 1): (
+          "d027f10723e9", "continuation snippet: `model` is defined in the prose"),
     ("docs/looper-checkpoint-redesign.md", 0): (
           "5bfa4c88654e", "continuation snippet: `model` and `calibration` are defined in the prose"),
     ("docs/macaq.md", 0): (
