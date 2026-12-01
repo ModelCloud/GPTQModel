@@ -81,7 +81,10 @@ class TestsQ4ExllamaV2(unittest.TestCase):
         linear.scales = torch.full_like(linear.scales, 0.002)
         linear.qzeros.zero_()
         # One zero point per nibble (v2 layout: the stored word is the zero).
-        linear.qzeros += 0b00010001000100010001000100010001
+        # A symmetric module's zero point is the 4-bit midpoint 8; post_init
+        # rewrites any other uniform word to it (#6157, #6419), so a fixture
+        # zero of 1 no longer describes what the kernel runs.
+        linear.qzeros += 0b10001000100010001000100010001000
         linear.qzero_format(2)
 
         # ``gptqmodel_post_init`` shuffles ``qweight`` in place into ExLlamaV2's
