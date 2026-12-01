@@ -91,6 +91,7 @@ def _processor_and_module(
         }
     }
     processor.lm_head_name = "lm_head"
+    processor.lock = threading.Lock()
     processor._stats_lock = threading.Lock()
     processor.durations = []
     processor.avg_losses = []

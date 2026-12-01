@@ -13,8 +13,6 @@ from torch.nn import Module
 from ..adapter.adapter import Lora
 from ..eora.eora import eora_compute_lora, eora_process_input
 from ..looper.loop_processor import (
-    DTYPE_SIZE_COLUMN,
-    MODULE_FEATURE_COLUMN,
     CheckpointSupport,
     ForwardConfig,
     LoopProcessor,
@@ -24,11 +22,6 @@ from ..looper.loop_processor import (
 from ..looper.named_module import NamedModule
 from ..models import BaseQModel
 from ..models.writer import (
-    PROCESS_LOG_FWD_TIME,
-    PROCESS_LOG_LAYER,
-    PROCESS_LOG_MODULE,
-    PROCESS_LOG_NAME,
-    PROCESS_LOG_TIME,
     PROCESS_USED_MEMORY,
 )
 from ..quantization.config import CalibrationConfig, QuantizeConfig
@@ -372,9 +365,6 @@ class EoraProcessor(LoopProcessor):
         # lowrank_dict[f'{layer_name}.lora_B.weight'] = B.cpu().to(dtype=torch.float16)
 
         duration = time.time() - start
-        with self.lock:
-            self.durations.append(duration)
-            self.module_names.append(f"layer-{module.layer_index}-{module.name}")
 
         stats_0 = memory_stats_for_device(DEVICE_0)
         peak_active_0 = stats_0.get("active_bytes.all.peak", 0) / 1024 ** 2
@@ -387,25 +377,12 @@ class EoraProcessor(LoopProcessor):
         else:
             max_memory = f"{peak_active_0:.2f}MB"
 
-        stat = {
-            PROCESS_LOG_NAME: self.name(),
-            PROCESS_LOG_LAYER: module.layer_index,
-            PROCESS_LOG_MODULE: module.name,
-            MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
-            DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
-            PROCESS_LOG_TIME: f"{duration:.3f}",
-            PROCESS_LOG_FWD_TIME: self.formatted_fwd_time(),
-            PROCESS_USED_MEMORY: max_memory,
-        }
-
-        if self.qcfg.dynamic is not None:
-            stat["dynamic"] = self.qcfg.dynamic_get(layer_name=module.full_name)
-
-        with self.lock:
-            self.log.append(stat)
-
-        # log.info(stat)
-        self.log_new_row(stat)
+        self.record_stat_row(
+            module,
+            duration=duration,
+            extra={PROCESS_USED_MEMORY: max_memory},
+            include_loss=False,
+        )
 
         eora = Lora(
                 rank=module.adapter_cfg.rank,

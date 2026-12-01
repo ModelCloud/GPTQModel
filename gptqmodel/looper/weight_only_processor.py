@@ -12,8 +12,6 @@ from typing import Optional
 import torch
 
 from ..looper.loop_processor import (
-    DTYPE_SIZE_COLUMN,
-    MODULE_FEATURE_COLUMN,
     CheckpointSupport,
     ForwardConfig,
     LoopProcessor,
@@ -25,15 +23,11 @@ from ..looper.named_module import NamedModule
 from ..models import BaseQModel
 from ..models._const import CPU, normalize_device
 from ..models.writer import (
-    PROCESS_LOG_FWD_TIME,
     PROCESS_LOG_LAYER,
     PROCESS_LOG_MODULE,
-    PROCESS_LOG_NAME,
     PROCESS_LOG_TIME,
     PROCESS_USED_MEMORY,
-    QUANT_LOG_DAMP,
     QUANT_LOG_LOSS,
-    QUANT_LOG_NSAMPLES,
 )
 from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
 from ..quantization.config import (
@@ -195,24 +189,19 @@ class WeightOnlyProcessor(LoopProcessor):
                 module.stream_state_payload_to_cpu({"sinq_scale": sinq_scale})
                 del sinq_scale
 
-        stat = {
-            PROCESS_LOG_NAME: self.name(),
-            PROCESS_LOG_LAYER: module.layer_index,
-            PROCESS_LOG_MODULE: module.name,
-            MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
-            DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
-            QUANT_LOG_LOSS: avg_loss if isinstance(avg_loss, str) else f"{avg_loss:.10f}",
-            QUANT_LOG_NSAMPLES: f"{nsamples}",
-            QUANT_LOG_DAMP: f"{damp_percent:.5f}",
-            PROCESS_LOG_TIME: f"{duration:.3f}",
-            PROCESS_LOG_FWD_TIME: self.formatted_fwd_time(),
-            PROCESS_USED_MEMORY: self.device_memory_report(),
-            "lifecycle": "weight_only",
-        }
-
-        with self.lock:
-            self.log.append(stat)
-        self.log_new_row(stat)
+        self.record_stat_row(
+            module,
+            loss=avg_loss,
+            nsamples=nsamples,
+            damp=f"{damp_percent:.5f}",
+            duration=duration,
+            extra={
+                PROCESS_USED_MEMORY: self.device_memory_report(),
+                "lifecycle": "weight_only",
+            },
+            dynamic=False,
+            track=False,
+        )
 
         if not self._uses_direct_pack(qcfg_clone):
             # The packers recover integer codes from `linear.weight`. When the
