@@ -22,6 +22,7 @@ from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.quantization.norm_tuning import tune_norm_params
 from gptqmodel.utils.model import pack_module
+from gptqmodel.weight_loader.source import CheckpointSource
 
 
 def _tiny_qwen3(seed: int = 0) -> Qwen3ForCausalLM:
@@ -305,10 +306,8 @@ def test_packed_rmsnorm_tuning_save_reload_preserves_quantized_tensors(tmp_path,
     source.mkdir()
     source_file = source / "model.safetensors"
     save_file(student.state_dict(), str(source_file))
-    turtle = SimpleNamespace(
-        model_local_path=str(source),
-        _weight_map=dict.fromkeys(student.state_dict(), "model.safetensors"),
-    )
+    # #6473: the writer reads the source checkpoint through a CheckpointSource.
+    turtle = CheckpointSource.from_checkpoint(model_local_path=str(source), config=None)
 
     tune_norm_params(
         student,
