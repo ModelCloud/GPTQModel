@@ -140,9 +140,9 @@ CONTRACT_REFS = (
      "_release_capture_hooks", SYMBOL_CITATION),
     ("docs/cancelled-run-contract.md", "gptqmodel/utils/offload.py",
      "ensure_version_counters", SYMBOL_CITATION),
-    ("docs/cancelled-run-contract.md", "gptqmodel/utils/structure.py",
+    ("docs/cancelled-run-contract.md", "gptqmodel/weight_loader/source.py",
      "_copy_checkpoint_tensors_into_submodule", SYMBOL_CITATION),
-    ("docs/cancelled-run-contract.md", "gptqmodel/utils/structure.py",
+    ("docs/cancelled-run-contract.md", "gptqmodel/weight_loader/source.py",
      "_publish_checkpoint_param_", SYMBOL_CITATION),
     ("docs/gguf-kernel-selection.md", "gptqmodel/looper/weight_only_processor.py",
      "submodule_finalize", SYMBOL_CITATION),
@@ -214,7 +214,7 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/backend-selection.md", 0): (
         "8ee58317f214", "loads placeholder Hub ids (`org/model`); no checkpoint is available in CI"),
     ("docs/calibration-config.md", 0): (
-        "e024d016d3fd", "downloads `Qwen/Qwen3-0.6B`; `calibration_texts` comes from the prose"),
+        "1da583cef122", "downloads `Qwen/Qwen3-0.6B`; `calibration_texts` comes from the prose"),
     ("docs/cptc.md", 0): (
          "0f0fa22a03ab", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
     ("docs/cptc.md", 1): (
@@ -258,7 +258,7 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/leapquant.md", 0): (
           "f9394a1e68c6", "downloads `Kimi/Kimi-K3`; the prompt is the literal `...`"),
     ("docs/looper-checkpoint-redesign.md", 0): (
-          "659a2215dbe3", "continuation snippet: `model` and `calibration` are defined in the prose"),
+          "5bfa4c88654e", "continuation snippet: `model` and `calibration` are defined in the prose"),
     ("docs/macaq.md", 0): (
           "b6a5cce91c44", "downloads `meta-llama/Llama-3.2-1B-Instruct` and needs CUDA"),
     ("docs/marlin_scratch.md", 0): (
@@ -267,6 +267,9 @@ NOT_EXECUTED_BLOCKS = {
            "9c1a875cef6e", "downloads two Hub models and needs CUDA; `texts` comes from the prose"),
     ("docs/measurement.md", 2): (
            "a11e98262e31", "continuation snippet: `tokenizer` and `texts` are defined in the prose"),
+    ("docs/measurement.md", 3): (
+           "e564a2d98dc7",
+           "continuation snippet: `texts`, `tokenizer`, `reference_model` and the candidates are defined in the prose"),
     ("docs/mlx-runtime.md", 0): (
            "8199fd1e0562", "requires the optional `mlx` package; its inputs are defined in the prose"),
     ("docs/moequant.md", 0): (
@@ -307,6 +310,10 @@ NOT_EXECUTED_BLOCKS = {
             "e9af4ef40dda", "downloads `Qwen/Qwen3-0.6B` and needs CUDA"),
     ("docs/tenstorrent.md", 1): (
             "c8803cfe9ce5", "continuation snippet: `chain`, `hidden`, and `mesh` are defined in the prose"),
+    ("docs/weight-loader.md", 0): (
+        "e6128ef91ece", "placement map for a two-accelerator host (`accel:0`, `accel:1`); no model is loaded"),
+    ("docs/weight-loader.md", 1): (
+        "752a7d1e6630", "continuation snippet: `model` is defined in the prose; placeholder `/path/to/checkpoint`"),
 }
 
 PYTHON_BLOCK = re.compile(r"```python\n(.*?)```", re.S)
