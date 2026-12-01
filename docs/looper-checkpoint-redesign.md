@@ -241,6 +241,9 @@ or topology migration is supported.
 
 Serials are queried through `nvidia-smi` and joined by GPU UUID, never by the
 physical ordering returned by that tool (which may differ from CUDA visibility).
+The query allows `NVIDIA_SMI_SERIAL_TIMEOUT_S` (30 s), because a probe that only
+runs slow on a busy host must not be recorded as "no serials" and then refuse
+resume. A failed query is logged as a warning.
 When serials are unavailable, UUID matching remains mandatory. If a serial was
 recorded but cannot be verified on resume, strict resume fails closed.
 Topology schema version 2 includes serial availability; older topology schemas
