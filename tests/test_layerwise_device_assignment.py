@@ -273,3 +273,15 @@ def test_disk_budget_is_rejected():
         )
     else:
         raise AssertionError("disk budget was accepted")
+
+
+def test_name_and_module_ignore_lists_agree_for_a_tied_head():
+    model = _llama(meta=True, tied=True)
+    name_ignores = _llama_ignores(model)
+    module_ignores = [model.lm_head] + [
+        model.get_submodule(name) for name in LlamaQModel.get_base_modules(model)
+    ]
+    by_name = _build(model, TWO_DEVICES, list(model.model.layers), name_ignores)
+    by_module = _build(model, TWO_DEVICES, list(model.model.layers), module_ignores)
+    assert by_name == by_module
+    assert by_name["lm_head"] == "cuda:0"

@@ -916,7 +916,7 @@ def _build_layerwise_assignment(
     model,
     device,
     layers: List[torch.nn.Module],
-    ignore_modules: List[torch.nn.Module],
+    ignore_modules: List[Union[torch.nn.Module, str]],
     backend: BACKEND,
     num_gpus: Optional[int] = None,
     budget=None,
@@ -959,11 +959,15 @@ def _build_layerwise_assignment(
     layers = list(dict.fromkeys(layers))
     mod2name = {m: n for n, m in model.named_modules()}
 
-    def assign(mod, device_id):
+    def assign(mod, device_id, *, override=False):
         if mod is None:
             return
         name = mod2name.get(mod)
-        if name is not None:
+        if name is None:
+            return
+        if override:
+            assignment[name] = device_strs[device_id]
+        else:
             assignment.setdefault(name, device_strs[device_id])
 
     def default_fallback_device_id() -> int:
@@ -1017,7 +1021,14 @@ def _build_layerwise_assignment(
 
     # Ignored modules - skip input embeddings to avoid overriding GPU 0 assignment
     # Iterate over modules that should be ignored during default layer-wise mapping
-    for mod in ignore_modules:
+    for entry in ignore_modules:
+        if isinstance(entry, str):
+            try:
+                mod = model.get_submodule(entry)
+            except AttributeError:
+                continue
+        else:
+            mod = entry
         # Preserve GPU-0 placement for the input embedding module if it exists
         if in_emb is not None and mod is in_emb:
             continue  # Skip input embedding to preserve GPU 0 assignment
@@ -1059,15 +1070,15 @@ def _build_layerwise_assignment(
         if in_emb is not None and tie_cfg:
             # A tied head is the same tensor as the input embedding, so
             # it follows that placement instead of consuming budget.
-            assign(head, in_emb_device_id if in_emb_device_id is not None else device_ids[0])
+            assign(head, in_emb_device_id if in_emb_device_id is not None else device_ids[0], override=True)
         elif device_budgets is not None:
             head_size = _module_tensor_bytes(head)
             placement = _assign_greedy_device_ids(
                 [head_size], device_budgets, [mod2name.get(head, "<head>")]
             )
-            assign(head, placement[0])
+            assign(head, placement[0], override=True)
         else:
-            assign(head, device_ids[-1])
+            assign(head, device_ids[-1], override=True)
 
     # -------------------------------------------------------------
     # 5. Safety check: ensure all params are covered
