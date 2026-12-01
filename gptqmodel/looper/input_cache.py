@@ -5,6 +5,7 @@
 
 import json
 import os
+import shutil
 import tempfile
 import threading
 import weakref
@@ -73,103 +74,6 @@ class InputCache:
             self.branch_first_layer_inputs = None
 
 
-class TensorLifetimeDiagnostic:
-    """Track tensor lifetime without retaining the tensors being observed."""
-
-    def __init__(self, value: Any):
-        self._issued_tensor_refs: list[
-            tuple[weakref.ReferenceType[torch.Tensor], int]
-        ] = []
-        seen: set[int] = set()
-
-        def visit(item: Any) -> None:
-            if isinstance(item, torch.Tensor):
-                identity = id(item)
-                if identity not in seen:
-                    seen.add(identity)
-                    self.observe(item)
-                return
-            if isinstance(item, dict):
-                for nested in item.values():
-                    visit(nested)
-                return
-            if isinstance(item, (list, tuple)):
-                for nested in item:
-                    visit(nested)
-
-        visit(value)
-
-    def observe(self, tensor: torch.Tensor) -> None:
-        """Add one tensor without taking a strong ownership reference."""
-
-        self._issued_tensor_refs.append(
-            (weakref.ref(tensor), tensor.untyped_storage().nbytes())
-        )
-
-    @staticmethod
-    def _referrer_summary(value: Any) -> dict[str, Any]:
-        summary: dict[str, Any] = {"type": type(value).__name__}
-        if isinstance(value, (list, tuple, set, dict)):
-            summary["length"] = len(value)
-        if isinstance(value, dict):
-            summary["string_keys"] = sorted(
-                key for key in value if isinstance(key, str)
-            )[:12]
-        return summary
-
-    def lifetime_diagnostic(self) -> dict[str, Any]:
-        """Describe tracked tensors that survived until the current boundary."""
-
-        import gc
-
-        alive_ids: set[int] = set()
-        alive_storage_bytes = 0
-        sample_ref: weakref.ReferenceType[torch.Tensor] | None = None
-        sample_bytes = -1
-        for tensor_ref, storage_bytes in self._issued_tensor_refs:
-            tensor = tensor_ref()
-            if tensor is None or id(tensor) in alive_ids:
-                continue
-            alive_ids.add(id(tensor))
-            alive_storage_bytes += storage_bytes
-            if storage_bytes > sample_bytes:
-                sample_ref = tensor_ref
-                sample_bytes = storage_bytes
-        # Do not let the loop local become another apparent owner.
-        tensor = None
-        result: dict[str, Any] = {
-            "issued": len(self._issued_tensor_refs),
-            "alive_tensors": len(alive_ids),
-            "alive_storage_bytes": alive_storage_bytes,
-        }
-        if sample_ref is None:
-            return result
-
-        sample = sample_ref()
-        if sample is None:
-            return result
-        ignored = {id(result), id(alive_ids)}
-        direct = [
-            value for value in gc.get_referrers(sample) if id(value) not in ignored
-        ]
-        result["sample_shape"] = list(sample.shape)
-        result["sample_direct_referrers"] = [
-            self._referrer_summary(value) for value in direct[:12]
-        ]
-        parents: list[dict[str, Any]] = []
-        for value in direct[:4]:
-            for parent in gc.get_referrers(value):
-                if id(parent) in ignored or parent is direct:
-                    continue
-                parents.append(self._referrer_summary(parent))
-                if len(parents) == 12:
-                    break
-            if len(parents) == 12:
-                break
-        result["sample_parent_referrers"] = parents
-        return result
-
-
 _DISK_BATCH_SCHEMA = "gptqmodel.disk-backed-layer-outputs"
 _DISK_BATCH_SCHEMA_VERSION = 1
 
@@ -202,7 +106,9 @@ def _xxh3_128_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _atomic_safetensors_file(path: Path, tensors: dict[str, torch.Tensor]) -> None:
+def _atomic_safetensors_file(
+    path: Path, tensors: dict[str, torch.Tensor], durable: bool = True
+) -> None:
     with tempfile.NamedTemporaryFile(
         dir=path.parent,
         prefix=f".{path.name}.",
@@ -212,8 +118,9 @@ def _atomic_safetensors_file(path: Path, tensors: dict[str, torch.Tensor]) -> No
         temporary = Path(output.name)
     try:
         save_safetensors_file(tensors, temporary)
-        with temporary.open("rb") as source:
-            os.fsync(source.fileno())
+        if durable:
+            with temporary.open("rb") as source:
+                os.fsync(source.fileno())
         os.replace(temporary, path)
     finally:
         if temporary.exists():
@@ -235,7 +142,7 @@ def _contained_path(root: Path, name: Any) -> Path:
     return candidate
 
 
-def _atomic_json(path: Path, value: dict[str, Any]) -> None:
+def _atomic_json(path: Path, value: dict[str, Any], durable: bool = True) -> None:
     encoded = _canonical_json(value) + b"\n"
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary: Optional[Path] = None
@@ -250,7 +157,8 @@ def _atomic_json(path: Path, value: dict[str, Any]) -> None:
             output.write(encoded)
             output.flush()
             os.chmod(temporary, 0o644)
-            os.fsync(output.fileno())
+            if durable:
+                os.fsync(output.fileno())
         os.replace(temporary, path)
         temporary = None
     finally:
@@ -271,7 +179,12 @@ def _fsync_directory(path: Path) -> None:
 class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
     """Random-access tensor batches stored in content-checked shards."""
 
-    def __init__(self, root: Path, manifest: dict[str, Any]):
+    def __init__(
+        self,
+        root: Path,
+        manifest: dict[str, Any],
+        devices: Optional[List[torch.device]] = None,
+    ):
         self.root = root
         self.manifest = manifest
         self._shards = list(manifest["shards"])
@@ -284,12 +197,21 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
                 self._row_counts[start + offset] = int(shape[0])
         if any(count <= 0 for count in self._row_counts):
             raise ValueError("disk-backed layer output manifest has invalid rows")
-        self._issued_tensor_refs: list[
-            tuple[weakref.ReferenceType[torch.Tensor], int]
-        ] = []
+        # The device each batch was written from; a reopened sequence reads CPU.
+        self._devices = devices or [torch.device("cpu")] * self._batch_count
+
+    def __deepcopy__(self, memo):
+        # Immutable files: a copy shares them, and sharing keeps them alive.
+        return self
 
     @classmethod
-    def open(cls, root: str | os.PathLike, *, verify_hashes: bool = True):
+    def open(
+        cls,
+        root: str | os.PathLike,
+        *,
+        verify_hashes: bool = True,
+        devices: Optional[List[torch.device]] = None,
+    ):
         """Optionally skip eager hashes; every later batch read still verifies its shard."""
 
         root = Path(root).resolve()
@@ -334,7 +256,7 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
                 raise ValueError("disk-backed layer output shard hash differs")
         if expected_start != manifest.get("batch_count"):
             raise ValueError("disk-backed layer output coverage is incomplete")
-        return cls(root, manifest)
+        return cls(root, manifest, devices)
 
     def __len__(self) -> int:
         return self._batch_count
@@ -347,14 +269,15 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
         """Return one batch's presence and device without opening its shard.
 
         ``open()`` validated the manifest, so every declared batch is present,
-        and ``__getitem__`` always returns CPU tensors. Multi-device scheduling
-        can therefore place a batch from this metadata instead of materializing
-        it; reading a batch opens its shard and hashes the whole file.
+        and ``__getitem__`` returns it on its recorded device. Multi-device
+        scheduling can therefore place a batch from this metadata instead of
+        materializing it; reading a batch opens its shard and hashes the whole
+        file.
         """
 
         if not 0 <= index < len(self):
             raise IndexError(index)
-        return True, torch.device("cpu")
+        return True, self._devices[index]
 
     def __getitem__(self, index: int | slice):
         if isinstance(index, slice):
@@ -380,17 +303,7 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
         expected_shape = tuple(shard["shapes"][index - int(shard["start"])])
         if tuple(tensor.shape) != expected_shape:
             raise ValueError("disk-backed layer output tensor shape differs")
-        self._issued_tensor_refs.append(
-            (weakref.ref(tensor), tensor.untyped_storage().nbytes())
-        )
-        return [tensor]
-
-    def lifetime_diagnostic(self) -> dict[str, Any]:
-        """Describe tensors issued from disk that survived the layer handoff."""
-
-        diagnostic = TensorLifetimeDiagnostic.__new__(TensorLifetimeDiagnostic)
-        diagnostic._issued_tensor_refs = self._issued_tensor_refs
-        return diagnostic.lifetime_diagnostic()
+        return [tensor.to(self._devices[index])]
 
 
 @dataclass(frozen=True)
@@ -411,7 +324,10 @@ class DiskBackedLayerOutputWriter:
         provenance: dict[str, Any],
         shard_batches: int = 128,
         on_finalize: Callable[["DiskBackedLayerOutputSequence"], None] | None = None,
+        durable: bool = True,
     ) -> None:
+        """``durable=False`` is scratch space: no fsync and no resume journal."""
+
         if layer_index < 0 or expected_batches <= 0 or shard_batches <= 0:
             raise ValueError("disk-backed output geometry must be positive")
         if not isinstance(provenance, dict) or not provenance:
@@ -426,9 +342,11 @@ class DiskBackedLayerOutputWriter:
         self.expected_batches = int(expected_batches)
         self.provenance = json.loads(json.dumps(provenance, sort_keys=True))
         self.shard_batches = int(shard_batches)
+        self.durable = durable
         self._pending: dict[int, dict[int, torch.Tensor | _StagedLayerOutputBatch]] = {}
         self._shards: dict[int, dict[str, Any]] = {}
         self._committed_indices: set[int] = set()
+        self._devices: dict[int, torch.device] = {}
         self._lock = threading.RLock()
         self._closed = False
         self._complete: DiskBackedLayerOutputSequence | None = None
@@ -491,6 +409,8 @@ class DiskBackedLayerOutputWriter:
         }
 
     def _write_progress(self) -> None:
+        if not self.durable:
+            return
         _atomic_json(self.temporary / "progress.json", self._progress_body())
         _fsync_directory(self.temporary)
 
@@ -588,7 +508,7 @@ class DiskBackedLayerOutputWriter:
                 for index, batch in zip(range(start, start + count), batches)
             }
         )
-        _atomic_safetensors_file(final_path, ordered)
+        _atomic_safetensors_file(final_path, ordered, self.durable)
         record = {
             "path": filename,
             "start": start,
@@ -619,6 +539,7 @@ class DiskBackedLayerOutputWriter:
                 or not isinstance(value[0], torch.Tensor)
             ):
                 raise TypeError("disk-backed output writer requires one tensor batch")
+            self._devices[index] = value[0].device
             tensor = value[0].detach().to(device="cpu").contiguous()
             if tensor.ndim == 0 or int(tensor.shape[0]) <= 0:
                 raise ValueError("disk-backed output batch has no rows")
@@ -631,7 +552,7 @@ class DiskBackedLayerOutputWriter:
             pending_value: torch.Tensor | _StagedLayerOutputBatch = tensor
             if self.shard_batches > 1:
                 path = self._staged_batch_path(index)
-                _atomic_safetensors_file(path, {"hidden": tensor})
+                _atomic_safetensors_file(path, {"hidden": tensor}, self.durable)
                 pending_value = _StagedLayerOutputBatch(path, _xxh3_128_file(path))
             self._pending.setdefault(shard_index, {})[index] = pending_value
             self._flush_shard(shard_index)
@@ -664,17 +585,25 @@ class DiskBackedLayerOutputWriter:
             body["manifest_sha256"] = hashlib.sha256(
                 _canonical_json(body)
             ).hexdigest()
-            _atomic_json(self.temporary / "manifest.json", body)
-            _fsync_directory(self.temporary)
+            _atomic_json(self.temporary / "manifest.json", body, self.durable)
+            if self.durable:
+                _fsync_directory(self.temporary)
             os.replace(self.temporary, self.destination)
             # Drop the partial marker only after the rename commits. A crash
             # before this point leaves progress.json behind, so a retry can
             # restore the completed shards instead of recomputing them.
             (self.destination / "progress.json").unlink(missing_ok=True)
-            _fsync_directory(self.destination)
-            _fsync_directory(self.parent)
+            if self.durable:
+                _fsync_directory(self.destination)
+                _fsync_directory(self.parent)
+            cpu = torch.device("cpu")
             self._complete = DiskBackedLayerOutputSequence.open(
-                self.destination, verify_hashes=False
+                self.destination,
+                verify_hashes=False,
+                devices=[
+                    self._devices.get(index, cpu)
+                    for index in range(self.expected_batches)
+                ],
             )
             self._closed = True
             return self._notify_finalized()
@@ -693,3 +622,43 @@ class DiskBackedLayerOutputWriter:
             self._pending.clear()
             self._closed = True
             self._discard_uncommitted_stages()
+
+
+def spill_writer(
+    spill_path: str | os.PathLike, *, layer_index: int, expected_batches: int
+) -> DiskBackedLayerOutputWriter:
+    """Collect one pass's layer inputs under ``CalibrationConfig.spill_path``.
+
+    Each writer owns a private directory, so two passes over the same layer
+    never share files. The directory is deleted with the finalized sequence,
+    or with the writer when a failed pass never finalizes it.
+    """
+
+    os.makedirs(spill_path, exist_ok=True)
+    # Resolve once: the finalizers below may run after the process changed
+    # directory, and a relative root would then name the wrong tree.
+    root = Path(
+        tempfile.mkdtemp(prefix=f"layer-{layer_index:06d}-", dir=spill_path)
+    ).resolve()
+
+    def adopt(sequence: DiskBackedLayerOutputSequence) -> None:
+        unfinished.detach()
+        weakref.finalize(sequence, shutil.rmtree, root, True)
+
+    try:
+        writer = DiskBackedLayerOutputWriter(
+            root,
+            layer_index=layer_index,
+            expected_batches=expected_batches,
+            provenance={"source": "CalibrationConfig.spill_path"},
+            shard_batches=1,
+            on_finalize=adopt,
+            durable=False,
+        )
+    except BaseException:
+        # The writer owns the directory from here on; a rejected geometry
+        # would otherwise leave an empty scratch directory behind.
+        shutil.rmtree(root, True)
+        raise
+    unfinished = weakref.finalize(writer, shutil.rmtree, root, True)
+    return writer

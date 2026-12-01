@@ -405,8 +405,8 @@ model.save("Qwen3-0.6B-GPTQ-4bit")
 
 `quantize()` takes every calibration choice in one `CalibrationConfig`: `dataset`,
 `concat_size`, `sort` (`"desc"`), `batch_size` (`1`), `min_length` (`10`),
-`concat_separator`, `exclude_attention_sinks` (`None`: per-model default, on for Llama 3 GPTQ) and the EoRA
-`adapter_dataset`. See
+`concat_separator`, `exclude_attention_sinks` (`None`: per-model default, on for Llama 3 GPTQ), the EoRA
+`adapter_dataset` and `spill_path`, which streams layer inputs to disk for every method. See
 [the calibration API](https://github.com/ModelCloud/GPTQModel/blob/main/docs/calibration-config.md).
 
 The [end-to-end guide](https://github.com/ModelCloud/GPTQModel/blob/main/docs/quantization-guide.md) covers other methods,

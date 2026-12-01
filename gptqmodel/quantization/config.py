@@ -439,6 +439,13 @@ class CalibrationConfig:
     # EoRA adapter samples, prepared with this same policy. ``None`` reuses
     # ``dataset``. Only valid with a ``Lora`` adapter.
     adapter_dataset: Any = None
+    # Directory that every processor streams captured and replayed layer
+    # inputs to, one safetensors file per calibration batch, so host and
+    # accelerator memory hold one batch instead of the whole calibration set.
+    # Each batch reads back onto the device it was stored from, and a layer's
+    # files are deleted once nothing references them. ``None`` keeps the
+    # inputs in memory.
+    spill_path: Optional[Union[str, os.PathLike]] = None
     # The model's dataset preparer, bound by ``quantize()`` through ``bind()``.
     # It is not a constructor argument: preparation belongs to the model.
     prepare_dataset: Optional[Any] = field(default=None, init=False, repr=False, compare=False)
@@ -482,6 +489,11 @@ class CalibrationConfig:
             raise TypeError(
                 "CalibrationConfig.exclude_attention_sinks must be a bool or None, "
                 f"got {type(self.exclude_attention_sinks).__name__} ({self.exclude_attention_sinks!r})."
+            )
+        if self.spill_path is not None and not isinstance(self.spill_path, (str, os.PathLike)):
+            raise TypeError(
+                "CalibrationConfig.spill_path must be a path or None, "
+                f"got {type(self.spill_path).__name__}."
             )
 
     def bind(self, prepare_dataset, **changes) -> "CalibrationConfig":

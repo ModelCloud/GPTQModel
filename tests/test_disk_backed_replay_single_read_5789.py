@@ -6,8 +6,8 @@
 Every ``DiskBackedLayerOutputSequence.__getitem__`` maps the safetensors file
 and hashes the whole shard. Multi-device placement used to call it once per
 pending batch (twice in ``balanced`` mode) before dispatch read the payload
-again. The validated manifest already proves presence, and disk-backed tensors
-are always issued on CPU, so scheduling must use that metadata and leave one
+again. The validated manifest already proves presence, and the writer records
+each batch's device, so scheduling must use that metadata and leave one
 verified payload read per dispatched batch.
 """
 

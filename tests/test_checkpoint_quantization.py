@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Real two-layer quantization equivalence; no replay of completed layers."""
 
+import functools
 import json
 import os
 import signal
@@ -922,7 +923,18 @@ def _tiny_native(tmp_path, family):
     return native, _build_calibration_dataset(_build_local_tokenizer(native))
 
 
-def _quantize_tiny(tmp_path, native, calibration, family, output, checkpoint, rtn=False, device="cpu"):
+def _quantize_tiny(
+    tmp_path,
+    native,
+    calibration,
+    family,
+    output,
+    checkpoint,
+    rtn=False,
+    device="cpu",
+    spill_path=None,
+    lm_head=False,
+):
     from gptqmodel.quantization.config import RTNConfig
 
     torch.manual_seed(6789)
@@ -931,6 +943,7 @@ def _quantize_tiny(tmp_path, native, calibration, family, output, checkpoint, rt
         group_size=32,
         **({} if rtn else {"desc_act": False}),
         device=device,
+        lm_head=lm_head,
         offload_to_disk=True,
         offload_to_disk_path=str(tmp_path / f"offload-{output}"),
         moe=MoEConfig(routing=ExpertsRoutingOverride())
@@ -939,7 +952,7 @@ def _quantize_tiny(tmp_path, native, calibration, family, output, checkpoint, rt
     )
     model = GPTQModel.load(str(native), quantize_config=config, backend=BACKEND.TORCH)
     model.quantize(
-        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
+        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1, spill_path=spill_path),
         backend=BACKEND.TORCH,
         checkpoint=checkpoint,
     )
@@ -1169,3 +1182,73 @@ def test_checkpoint_plan_steps(tmp_path, monkeypatch, interval):
             expected += [LoopStep("subset", index, f"{name}:subset{group}") for group in range(4)]
         expected.append(LoopStep("layer", index, name))
     assert plans == [tuple(expected)]
+
+
+@pytest.mark.parametrize(
+    ("family", "device", "lm_head"),
+    [pytest.param(family, "cpu", False, id=f"{family}-cpu") for family in ("llama", "qwen3_moe")]
+    + [pytest.param("llama", "cpu", True, id="llama-cpu-lm_head")]
+    + [
+        pytest.param(
+            family,
+            "cuda:0",
+            False,
+            id=f"{family}-cuda",
+            marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires cuda:0"),
+        )
+        for family in ("llama", "qwen3_moe")
+    ],
+)
+def test_spilled_layer_inputs_are_bit_identical_and_resume(tmp_path, monkeypatch, family, device, lm_head):
+    """``CalibrationConfig.spill_path`` moves layer inputs to disk, never the result."""
+    import gc
+
+    from gptqmodel.looper import input_cache
+    from gptqmodel.looper.extension import LoopStep
+
+    native, calibration = _tiny_native(tmp_path, family)
+    quantize = functools.partial(_quantize_tiny, tmp_path, native, calibration, family, device=device, lm_head=lm_head)
+    baseline = quantize("baseline", None)
+
+    spill = tmp_path / "spill"
+    spilled_passes = []
+    finalize = input_cache.DiskBackedLayerOutputWriter.finalize
+
+    def record(writer):
+        sequence = finalize(writer)
+        spilled_passes.append(
+            (writer.layer_index, {sequence.batch_placement(index)[1] for index in range(len(sequence))})
+        )
+        return sequence
+
+    monkeypatch.setattr(input_cache.DiskBackedLayerOutputWriter, "finalize", record)
+    spilled = quantize("spilled", None, spill_path=spill)
+    # The capture (stored on CPU) and layer 0's replay (stored on the layer
+    # device), which is everything layer 1 reads, went to disk; with lm_head
+    # so did layer 1's replay, which the head reads through its norm hook.
+    assert spilled_passes == [
+        (0, {torch.device("cpu")}),
+        (0, {torch.device(device)}),
+    ] + ([(1, {torch.device(device)})] if lm_head else [])
+    assert_identical_tensors(baseline, spilled)
+    gc.collect()
+    assert list(spill.iterdir()) == []
+
+    if lm_head:
+        return  # checkpoints reject lm_head quantization
+
+    # Spill composes with subset resume: stop after layer 1's first subset.
+    checkpoint = CheckpointConfig(tmp_path / "checkpoints", interval="subset:1")
+    original = CheckpointExtension.on_boundary
+
+    def stop(extension, boundary):
+        if boundary.step == LoopStep("subset", 1, "model.layers.1:subset1"):
+            signal.raise_signal(signal.SIGTERM)
+        original(extension, boundary)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CheckpointExtension, "on_boundary", stop)
+        with pytest.raises(CheckpointStopped):
+            quantize("interrupted", checkpoint, spill_path=spill)
+    resumed = quantize("resumed", checkpoint, spill_path=spill)
+    assert_identical_tensors(baseline, resumed)

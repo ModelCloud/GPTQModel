@@ -61,6 +61,7 @@ def test_defaults_match_the_previous_quantize_defaults():
     assert config.concat_separator is None
     assert config.exclude_attention_sinks is None  # model default (#6498)
     assert config.adapter_dataset is None
+    assert config.spill_path is None  # layer inputs stay in memory
     assert config.prepare_dataset is None
 
 
@@ -88,6 +89,7 @@ def test_valid_sort_orders(sort):
         ({"dataset": "one string"}, TypeError, "dataset"),
         ({"adapter_dataset": b"bytes"}, TypeError, "adapter_dataset"),
         ({"dataset": CalibrationConfig()}, TypeError, "dataset"),
+        ({"spill_path": 1}, TypeError, "spill_path"),
     ],
 )
 def test_invalid_fields_are_rejected(kwargs, error, match):
