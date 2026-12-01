@@ -979,10 +979,16 @@ class GPTQModel:
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
             state_quant: Optional["LeapQuantConfig"] = None,
-            kv_quant: Optional[TurboQuantConfig] = None,
             tokenizer: Optional[PreTrainedTokenizerBase] = None,
+            *,
+            kv_quant: Optional[TurboQuantConfig] = None,
             **kwargs,
     ):
+        if state_quant is not None and kv_quant is not None:
+            raise ValueError(
+                "GPTQModel.load: `state_quant` (LeapQuant) and `kv_quant` "
+                "(TurboQuant) cannot be combined yet."
+            )
         if type(fuse) is not bool:
             raise TypeError("Fusion enabled must be bool")
         from .loader import _reject_accelerate_placement_kwargs
@@ -1142,11 +1148,6 @@ class GPTQModel:
         # if debug:
         #     print_module_tree(m.model)
 
-        if state_quant is not None and kv_quant is not None:
-            raise ValueError(
-                "GPTQModel.load: `state_quant` (LeapQuant) and `kv_quant` "
-                "(TurboQuant) cannot be combined yet."
-            )
         if state_quant is not None:
             m.enable_state_quant(state_quant)
         if kv_quant is not None:

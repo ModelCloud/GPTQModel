@@ -38,6 +38,7 @@ from datasets import load_dataset
 from transformers import AutoTokenizer, DynamicCache
 
 from gptqmodel import GPTQModel, TurboQuantConfig
+from gptqmodel.utils.torch import torch_sync
 from gptqmodel.utils.turboquant import make_turboquant_cache
 
 
@@ -155,10 +156,12 @@ def _decode_throughput(model, prompt: torch.Tensor, steps: int, policy) -> float
         cache = make_turboquant_cache(model.config, policy)
     output = model(prompt, past_key_values=cache, use_cache=True)
     token = output.logits[:, -1].argmax(dim=-1, keepdim=True)
+    torch_sync(model.device)
     started = time.perf_counter()
     for _ in range(steps):
         output = model(token, past_key_values=output.past_key_values, use_cache=True)
         token = output.logits[:, -1].argmax(dim=-1, keepdim=True)
+    torch_sync(model.device)
     elapsed = time.perf_counter() - started
     return steps / elapsed
 
@@ -246,7 +249,7 @@ def main() -> None:
             args.decode_tokens,
             policy,
         )
-        packed = _cache_bytes(model.model, policy, lengths, dtype)
+        packed = dense_bytes if policy is None else _cache_bytes(model.model, policy, lengths, dtype)
         row = {
             "config": name,
             "prefill_ppl": prefill_ppl,
@@ -254,8 +257,6 @@ def main() -> None:
             "cache_bytes": packed,
             "dense_cache_bytes": dense_bytes,
         }
-        if policy is None:
-            row["cache_bytes"] = dense_bytes
         prompt = tokens[:, : args.throughput_prompt_len]
         row["decode_tokens_per_second"] = _decode_throughput(
             model.model, prompt, args.throughput_tokens, policy

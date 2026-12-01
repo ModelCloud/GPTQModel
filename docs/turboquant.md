@@ -31,16 +31,15 @@ The paper's two constructions are used here:
    store the vector norm.
 2. **TurboQuant-prod (keys).** Apply the same MSE stage with `key_bits - 1`
    bits, then sketch the residual with a one-bit QJL transform. The residual
-   norm is stored and the sketch is replayed at readout, which removes the
+   norm is stored and the sketch is replayed at readout to reduce the
    inner-product bias of the MSE stage.
 
 The implementation rotates with a randomized Walsh-Hadamard transform instead
-of the paper's dense Gaussian matrix. The transform is orthogonal up to the
-documented `1 / sqrt(d)` scale, the QJL sketch uses the same Hadamard rows, and
-the paper's `sqrt(pi / 2) / d` replay coefficient applies unchanged. A dense
-Gaussian rotation produced the same reconstruction error on the tested models
-and is not used because the Hadamard butterfly is cheaper on every supported
-device.
+of the paper's dense Gaussian matrix. The `1 / sqrt(d)` scale makes the
+rotation orthogonal. The QJL sketch uses independently signed, unnormalized
+Hadamard rows with the paper's Gaussian replay coefficient. The Hadamard
+approximation has direction-dependent bias, so the paper's unbiasedness
+guarantee applies to its Gaussian sketch.
 
 ## Usage
 
@@ -98,30 +97,34 @@ of two of at least 8.
 
 ## Flow
 
-`GPTQModel.generate()` resolves the policy once per call. A caller-provided
-cache must already be a `TurboQuantDynamicCache`; an ordinary `DynamicCache`
-is rejected instead of silently running dense.
+`GPTQModel.generate()` checks the cache policy using the call's keywords,
+the supplied generation config, and then the model's generation defaults.
+When caching is enabled, a caller-provided cache must be a
+`TurboQuantDynamicCache` with the same policy.
 
 ```mermaid
 flowchart TD
     A["GPTQModel.generate"] --> B{"kv_quant set"}
     B -->|no| C["model.generate with caller kwargs"]
-    B -->|yes| D{"supported path"}
+    B -->|yes| K{"effective use_cache"}
+    K -->|false| C
+    K -->|enabled| D{"supported generation options"}
     D -->|no| E["raise ValueError"]
     D -->|yes| F{"past_key_values supplied"}
     F -->|no| G["build TurboQuantDynamicCache"]
-    F -->|yes| H{"TurboQuantDynamicCache"}
+    F -->|yes| H{"TurboQuantDynamicCache with matching policy"}
     H -->|no| E
     H -->|yes| I["keep caller cache"]
-    G --> J["model.generate"]
-    I --> J
+    G --> L["consume dynamic selector if set"]
+    I --> L
+    L --> J["model.generate"]
 ```
 
 Each cache layer appends packed chunks and materializes the current dense K/V
 for the attention call. The dense materialization is transient; the packed
-chunks remain the only persistent cache representation. Peak transient memory
-during an attention call is still dense until a fused kernel reads the packed
-chunks directly; the measured saving is the persistent cache.
+chunks hold the persistent KV data. An update to a cache layer commits its
+new chunk and length after successful readout. Peak transient attention memory
+still includes the dense reconstruction.
 
 ```mermaid
 flowchart LR
@@ -140,8 +143,8 @@ flowchart LR
 
 | Area | Before | After (`kv_quant` set) |
 | --- | --- | --- |
-| Generation cache | Transformers builds a dense `DynamicCache`. | `GPTQModel.generate()` builds a `TurboQuantDynamicCache` unless the caller supplied one. |
-| Persistent cache | Dense FP16/BF16 keys and values. | Packed code indices, FP16 norms and a packed one-bit QJL sketch. |
+| Generation cache | Transformers builds a dense `DynamicCache`. | `GPTQModel.generate()` builds or reuses a `TurboQuantDynamicCache` and consumes an explicit `dynamic` selector. |
+| Persistent cache | Dense FP16/BF16 keys and values. | Packed code indices, FP32 vector RMS values, and optional QJL residuals. |
 | Attention read | Reads the dense cache directly. | Materializes the current dense K/V from the packed chunks, then runs the same attention kernel. |
 | Prefill and decode | One dense path. | Both paths quantize every appended token, including generated tokens. |
 | Default | Dense cache. | Unchanged when `kv_quant=None`. |
@@ -153,22 +156,24 @@ For one head and one token, with `head_dim=128`, the packed payload is:
 | Component | 4/4 bits | 4/3 bits | 3/2 bits |
 | --- | ---: | ---: | ---: |
 | Key MSE codes | 48 B | 48 B | 32 B |
-| Key norm | 2 B | 2 B | 2 B |
+| Key RMS | 4 B | 4 B | 4 B |
 | Key residual norm | 2 B | 2 B | 2 B |
 | Key QJL sketch | 16 B | 16 B | 16 B |
 | Value codes | 64 B | 48 B | 32 B |
-| Value norm | 2 B | 2 B | 2 B |
-| **Total** | **134 B** | **118 B** | **86 B** |
+| Value RMS | 4 B | 4 B | 4 B |
+| **Total** | **138 B** | **122 B** | **90 B** |
 | Dense FP16 total | 512 B | 512 B | 512 B |
-| Compression | 3.82x | 4.34x | 5.95x |
+| Compression | 3.71x | 4.20x | 5.69x |
 
-The codebook and sign tensors are shared by the layers of one cache and are
-not included. Norms are stored in FP16; codes are bit-packed in groups of
-eight, so a power-of-two head dimension has no padding. The cache reports its
-packed payload through `storage_bytes()`.
+`storage_bytes()` counts packed chunks and excludes shared codebook and sign
+tensors. RMS scales retain the FP32 exponent range while staying within the
+input vector's magnitude range. They rescale the decoded vector before
+rounding to the cache dtype. QJL stores an FP16 residual norm and one packed
+bit per component. Setting `use_qjl=False` assigns the full key bit budget
+to MSE and omits both residual fields.
 
-The script also prints the measured 2K/4K/8K bytes for Llama-3.1-8B; they
-match the table (67/59/43 MiB at 2K for 4/4, 4/3 and 3/2).
+For Llama-3.1-8B at 2K/4K/8K context the packed payload is 69/138/276 MiB
+at 4/4, 61/122/244 MiB at 4/3, and 45/90/180 MiB at 3/2.
 
 ## Constraints
 
@@ -178,13 +183,18 @@ The implementation fails closed instead of silently degrading:
   of at least 8.
 - Sliding-window, chunked, hybrid, MLA, compressed and indexed attention
   layers are rejected when the cache is built.
-- Static and compiled caches are rejected. Pass `disable_compile=True` (the
-  default for graph-breaking quantized kernels) or leave compilation off.
-- Assistant decoding and prompt-lookup decoding are rejected.
+- Static and compiled caches are rejected. Pass `disable_compile=True` or
+  leave compilation off.
+- Assistant decoding, prompt lookup, early-exit decoding, multi-token
+  prediction and custom generation callbacks are rejected.
 - A caller-provided `past_key_values` must be a `TurboQuantDynamicCache`.
-- `crop`/rollback, offloading and live batch expansion are rejected. Beam
-  reorder and batch select/repeat are supported.
-- `use_cache=False` skips the cache and is always allowed.
+  `cache_implementation="dynamic"` selects the TurboQuant cache when enabled.
+- `crop`/rollback, offloading and starting from prepopulated dense cache
+  data are rejected. Beam reorder, batch selection and explicit batch repeats
+  work on packed data.
+- `use_cache=False` skips TurboQuant cache creation.
+- Keys and values use matching shapes, devices and FP16, BF16 or FP32 dtypes.
+  Readout saturates within the output dtype's finite range.
 - TurboQuant and LeapQuant cannot be enabled together yet; a load or toggle
   that asks for both raises.
 - Training and autograd are not supported.
@@ -221,39 +231,31 @@ python scripts/benchmark_turboquant_kv.py \
     --configs dense,tq-4/4,tq-4/3,tq-3/2
 ```
 
-WikiText-2, 32768 evaluation tokens in 16 x 2048 windows, FP16. `Prefill PPL`
-scores each window with a fresh cache; `Decode PPL` scores 64 continuation
-tokens after a 2048-token prompt. Lower is better.
+The following WikiText-2 perplexities were measured with the initial FP16
+norm layout. The run used 32768 input tokens in 16 × 2048 windows and FP16
+Llama-3.1-8B-Instruct weights. Prefill PPL uses a fresh cache per window.
+Decode PPL scores 64 continuation tokens after a 2048-token prompt.
 
-| Config | Prefill PPL | Decode PPL | 2K cache | 4K cache | 8K cache |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| dense | 7.4254 | 14.0382 | 256 MiB | 512 MiB | 1024 MiB |
-| tq-4/4 | 7.6285 | 14.8193 | 67 MiB | 134 MiB | 268 MiB |
-| tq-4/3 | 7.7093 | 15.0497 | 59 MiB | 118 MiB | 236 MiB |
-| tq-3/2 | 8.8032 | 17.0343 | 43 MiB | 86 MiB | 172 MiB |
+| Config | Prefill PPL | Decode PPL |
+| --- | ---: | ---: |
+| dense | 7.4254 | 14.0382 |
+| tq-4/4 | 7.6285 | 14.8193 |
+| tq-4/3 | 7.7093 | 15.0497 |
+| tq-3/2 | 8.8032 | 17.0343 |
 
-The same run on a second accelerator family:
+The same run on a second accelerator family.
 
-| Config | Prefill PPL | Decode PPL | 2K cache | 4K cache | 8K cache |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| dense | 7.4254 | 14.0372 | 256 MiB | 512 MiB | 1024 MiB |
-| tq-4/4 | 7.6349 | 15.0371 | 67 MiB | 134 MiB | 268 MiB |
-| tq-4/3 | 7.7050 | 14.7953 | 59 MiB | 118 MiB | 236 MiB |
-| tq-3/2 | 8.7814 | 17.9974 | 43 MiB | 86 MiB | 172 MiB |
+| Config | Prefill PPL | Decode PPL |
+| --- | ---: | ---: |
+| dense | 7.4254 | 14.0372 |
+| tq-4/4 | 7.6349 | 15.0371 |
+| tq-4/3 | 7.7050 | 14.7953 |
+| tq-3/2 | 8.7814 | 17.9974 |
 
-The uniform-bit 3.5-bit point costs 3.8% prefill perplexity and 7.2% on the
-short continuation, while cutting the cache by 4.34x. The 2.5-bit point costs
-18.6% and 21.3%. The paper's absolute neutrality at 3.5 bits uses outlier
-channel splitting in addition to the quantizer; that allocation is not part of
-this phase. Small models without QK normalization are much more sensitive:
-Qwen2.5-0.5B showed a large perplexity increase at 4/3, while Llama-3.1-8B
-stayed within the table above.
-
-This is a Torch reference path. The packed cache is not fused into the
-attention kernel, so decode is slower than dense: about 12 versus 47 tokens/s
-on the first accelerator family and 5.9-8.5 versus 29.5 tokens/s on the second.
-No throughput gain is claimed; the win measured here is cache memory and
-quality.
+Small models without QK normalization are more sensitive. Qwen2.5-0.5B
+showed a larger perplexity increase at 4/3. Use the current benchmark to
+measure throughput with prefill and decode synchronized at the timer
+boundaries.
 
 ```bibtex
 @inproceedings{zandieh2026turboquant,

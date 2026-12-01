@@ -7,6 +7,8 @@ The expected values come from the paper's closed forms and from independent
 quadrature/linear-algebra oracles, not from the implementation's own helpers.
 """
 
+# GPU=-1
+
 import dataclasses
 import math
 
@@ -253,30 +255,29 @@ def test_mse_quantizer_matches_nearest_centroid():
     x = torch.randn(4, 3, dim, generator=generator)
     centroids, bounds = _lloyd_max_centroids(dim, bits, "beta")
     signs = torch.tensor(_sign_values(dim, 0), dtype=torch.float32)
-    indices, norm, reconstruction = _quantize_mse(
-        x, bits, torch.tensor(centroids), torch.tensor(bounds), signs
-    )
-
-    unit = x / x.norm(dim=-1, keepdim=True)
-    rotated = (unit * signs) @ _dense_hadamard(dim).float().t() / math.sqrt(dim)
-    expected = (rotated.unsqueeze(-1) - torch.tensor(centroids)).abs().argmin(dim=-1)
+    codebook = torch.tensor(centroids)
+    indices, rms, unit = _quantize_mse(x, torch.tensor(bounds), signs)
+    hadamard = _dense_hadamard(dim)
+    norm = x.double().norm(dim=-1, keepdim=True)
+    expected_unit = x.double() / norm
+    rotated = (expected_unit * signs) @ hadamard.t() / math.sqrt(dim)
+    expected = (rotated.unsqueeze(-1) - codebook).abs().argmin(dim=-1)
     assert torch.equal(indices, expected)
-    assert torch.allclose(norm, x.norm(dim=-1), atol=1e-6)
+    torch.testing.assert_close(unit.double(), expected_unit, atol=1e-7, rtol=1e-6)
+    torch.testing.assert_close(rms.double(), norm.squeeze(-1) / math.sqrt(dim), atol=1e-7, rtol=1e-6)
 
-    dequantized = _dequantize_mse(indices, norm, torch.tensor(centroids), signs)
-    assert torch.allclose(dequantized, reconstruction * norm.unsqueeze(-1), atol=1e-6)
-    assert torch.allclose(dequantized.norm(dim=-1), norm, rtol=0.1, atol=1e-5)
+    dequantized = _dequantize_mse(indices, rms, codebook, signs)
+    reconstruction = (codebook[expected].double() @ hadamard) * signs / math.sqrt(dim)
+    torch.testing.assert_close(dequantized.double(), reconstruction * norm, atol=1e-6, rtol=1e-6)
 
     zeros = torch.zeros(2, dim)
-    zero_indices, zero_norm, zero_reconstruction = _quantize_mse(
-        zeros, bits, torch.tensor(centroids), torch.tensor(bounds), signs
-    )
-    assert torch.equal(zero_norm, torch.zeros(2))
-    assert torch.count_nonzero(_dequantize_mse(zero_indices, zero_norm, torch.tensor(centroids), signs)) == 0
+    zero_indices, zero_rms, _ = _quantize_mse(zeros, torch.tensor(bounds), signs)
+    assert torch.equal(zero_rms, torch.zeros(2))
+    assert torch.count_nonzero(_dequantize_mse(zero_indices, zero_rms, codebook, signs)) == 0
 
 
 @pytest.mark.parametrize("bits", [3, 4])
-def test_prod_inner_product_is_unbiased(bits):
+def test_prod_inner_product_error_on_gaussian_inputs(bits):
     dim = 64
     generator = torch.Generator().manual_seed(23 + bits)
     x = torch.randn(2048, dim, generator=generator)
@@ -287,9 +288,8 @@ def test_prod_inner_product_is_unbiased(bits):
     mse_signs = torch.tensor(_sign_values(dim, 0), dtype=torch.float32)
     qjl_signs = torch.tensor(_sign_values(dim, 1), dtype=torch.float32)
 
-    indices, norm, residual_norm, qjl = _quantize_prod(
+    indices, rms, residual_norm, qjl = _quantize_prod(
         x,
-        bits,
         torch.tensor(centroids),
         torch.tensor(bounds),
         mse_signs,
@@ -298,7 +298,7 @@ def test_prod_inner_product_is_unbiased(bits):
     assert torch.all(residual_norm >= 0)
     reconstructed = _dequantize_prod(
         indices,
-        norm,
+        rms,
         residual_norm,
         qjl,
         torch.tensor(centroids),
@@ -369,14 +369,155 @@ def test_cache_batch_operations_match_fresh_caches():
     assert selected.layers[0].batch_size == 2
 
 
+def test_cache_can_append_after_reorder_changes_batch_size():
+    cache = _make_cache()
+    key, value = _states(batch=3, length=5)
+    indices = torch.tensor([2, 0])
+    _materialize(cache, key[:, :, :4], value[:, :, :4])
+    cache.reorder_cache(indices)
+    keys, values = _materialize(cache, key[indices, :, 4:], value[indices, :, 4:])
+
+    assert cache.batch_size == 2
+    assert cache.get_seq_length() == 5
+    expected_keys, expected_values = _materialize(_make_cache(), key[indices], value[indices])
+    torch.testing.assert_close(keys, expected_keys, rtol=0, atol=0)
+    torch.testing.assert_close(values, expected_values, rtol=0, atol=0)
+
+
+def test_cache_empty_batch_selection_and_reset():
+    cache = _make_cache()
+    key, value = _states(batch=3, length=4)
+    assert cache.batch_size == -1
+    _materialize(cache, key, value)
+
+    cache.batch_select_indices(torch.empty(0, dtype=torch.long))
+    keys, values = _materialize(cache, key[:0, :, :1], value[:0, :, :1])
+    assert cache.batch_size == 0
+    assert keys.shape == values.shape == (0, 2, 5, 64)
+
+    cache.reset()
+    assert cache.batch_size == -1
+    assert cache.get_seq_length() == 0
+    assert _materialize(cache, key[:1], value[:1])[0].shape == (1, 2, 4, 64)
+
+
+def test_cache_early_initialized_batch_operations():
+    cache = _make_cache()
+    cache.early_initialization(2, 2, 64, torch.float32, torch.device("cpu"))
+    cache.batch_repeat_interleave(2)
+    cache.batch_select_indices(torch.tensor([3, 0, 0]))
+    key, value = _states(batch=3, length=1)
+    for layer in range(len(cache)):
+        keys, values = _materialize(cache, key, value, layer=layer)
+        assert keys.shape == values.shape == (3, 2, 1, 64)
+    assert cache.batch_size == 3
+
+
+def test_cache_rejects_mismatched_value_dtype_before_append():
+    cache = _make_cache()
+    key, value = _states(dtype=torch.float16)
+    with pytest.raises(ValueError, match="matching key/value dtypes"):
+        _materialize(cache, key, value.float())
+    assert cache.get_seq_length() == 0
+    assert not cache.layers[0].is_initialized
+    keys, values = _materialize(cache, key, value)
+    assert keys.dtype == values.dtype == torch.float16
+    with pytest.raises(ValueError, match="matching key/value dtypes"):
+        _materialize(cache, key, value.float())
+    assert cache.get_seq_length() == key.shape[-2]
+
+
+def test_cache_does_not_retain_autograd_graph():
+    key, value = _states(length=2)
+    key.requires_grad_()
+    value.requires_grad_()
+    cache = _make_cache()
+    keys, values = _materialize(cache, key, value)
+    assert not keys.requires_grad and not values.requires_grad
+    assert all(tensor.grad_fn is None for tensor in cache.layers[0]._chunks[0].values())
+    expected = _materialize(_make_cache(), key.detach(), value.detach())
+    torch.testing.assert_close(keys, expected[0])
+    torch.testing.assert_close(values, expected[1])
+
+
+@pytest.mark.parametrize(
+    ("dtype", "large", "small"),
+    [
+        (torch.float16, 2.0**15, 2.0**-22),
+        (torch.bfloat16, 2.0**100, 2.0**-100),
+        (torch.float32, 2.0**100, 2.0**-100),
+    ],
+)
+def test_cache_preserves_scale_for_large_and_small_vectors(dtype, large, small):
+    # The large FP16 vector has an L2 norm above the FP16 finite range.
+    # The FP32/BF16 scale factors also overflow or underflow a direct FP32 square.
+    vector = torch.tensor([1, -1, 1, 1, -1, 1, 0.5, -0.5], dtype=dtype).reshape(1, 1, 1, 8)
+    limit = torch.finfo(dtype).max
+    baseline = vector.expand(1, 1, 5, 8).clone()
+    factors = torch.tensor([large, small, limit, 1, 0], dtype=dtype).reshape(1, 1, 5, 1)
+    scaled = baseline * factors
+    assert torch.isfinite(scaled).all()
+    assert scaled[..., :4, :].count_nonzero() == 32
+    oracle = _materialize(_make_cache(), baseline.float(), -baseline.float())
+    cache = _make_cache()
+    keys, values = _materialize(cache, scaled, -scaled)
+
+    assert keys.dtype == values.dtype == dtype
+    assert torch.isfinite(keys).all() and torch.isfinite(values).all()
+    for actual, reference in zip((keys, values), oracle):
+        wide = reference.double() * factors.double()
+        # The FP32 reference is rounded at unit scale before the test
+        # multiplies by the largest finite value. Compare within FP32 error.
+        rtol = 1e-6 if dtype == torch.float32 else 0
+        torch.testing.assert_close(actual, wide.clamp(-limit, limit).to(dtype), atol=0, rtol=rtol)
+    expected_rms = scaled.double().square().mean(dim=-1).sqrt()
+    for field in ("k_rms", "v_rms"):
+        torch.testing.assert_close(
+            cache.layers[0]._chunks[0][field].double(), expected_rms, atol=0, rtol=1e-6
+        )
+
+
+def test_cache_can_retry_after_materialization_fails(monkeypatch):
+    from gptqmodel.utils import turboquant
+
+    cache = _make_cache()
+    key, value = _states(length=5)
+    _materialize(cache, key[:, :, :4], value[:, :, :4])
+    snapshot = cache.layers[0].materialize()
+    storage_bytes = cache.storage_bytes()
+
+    def fail_decode(*args, **kwargs):
+        raise RuntimeError("injected decode failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(turboquant, "_dequantize_mse", fail_decode)
+        with pytest.raises(RuntimeError, match="injected decode failure"):
+            _materialize(cache, key[:, :, 4:], value[:, :, 4:])
+    assert cache.get_seq_length() == 4
+    assert cache.storage_bytes() == storage_bytes
+    for actual, before in zip(cache.layers[0].materialize(), snapshot):
+        torch.testing.assert_close(actual, before, rtol=0, atol=0)
+
+    output = _materialize(cache, key[:, :, 4:], value[:, :, 4:])
+    for actual, expected in zip(output, _materialize(_make_cache(), key, value)):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_cache_without_qjl_stores_only_mse_payload():
+    cache = make_turboquant_cache(_config(), TurboQuantConfig(key_bits=4, value_bits=3, use_qjl=False))
+    key, value = _states(batch=1, heads=1, length=1, dim=64)
+    keys, values = _materialize(cache, key, value)
+    assert keys.shape == values.shape == key.shape
+    assert cache.storage_bytes() == 32 + 24 + 8
+
+
 def test_cache_storage_accounting():
     cache = _make_cache()
     key, value = _states(batch=2, heads=2, length=10, dim=64)
     _materialize(cache, key, value)
-    # Per [batch, head, token] vector: 3-bit key codes (24 B), key norm (2 B),
-    # residual norm (2 B), 1-bit QJL sketch (8 B), 3-bit value codes (24 B)
-    # and value norm (2 B).
-    per_vector = 24 + 2 + 2 + 8 + 24 + 2
+    # Per vector: 3-bit key codes (24 B), key RMS (4 B), residual norm (2 B),
+    # 1-bit QJL sketch (8 B), 3-bit value codes (24 B), and value RMS (4 B).
+    per_vector = 24 + 4 + 2 + 8 + 24 + 4
     assert cache.storage_bytes() == 2 * 2 * 10 * per_vector
     dense = 2 * 2 * 10 * 64 * 4 * 2
     assert cache.storage_bytes() < dense
@@ -422,6 +563,32 @@ def test_cache_rejects_unsupported_layouts_and_options():
     with pytest.raises(ValueError):
         make_turboquant_cache(hybrid, TurboQuantConfig())
 
+
+
+def test_cache_rejects_unsupported_geometry_before_update():
+    for config, match in (
+        (_config(layer_types=["linear_attention", "full_attention"]), "linear-attention"),
+        (_config(head_dim=24), "power-of-two head_dim"),
+        (_config(kv_lora_rank=16), "MLA"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            _make_cache(config)
+
+
+def test_cache_rejects_prepopulated_dense_data():
+    key, value = _states(length=2)
+    with pytest.raises(ValueError, match="prepopulated"):
+        TurboQuantDynamicCache(_config(), TurboQuantConfig(), ddp_cache_data=[(key, value)])
+
+
+def test_codebook_and_rotation_signs_use_cpu_under_a_default_device_scope():
+    with torch.device("meta"):
+        centroids, _ = _lloyd_max_centroids(32, 3, "gaussian")
+        signs = _sign_values(32, 401)
+    assert all(math.isfinite(value) for value in centroids)
+    assert len(centroids) == 8
+    assert len(signs) == 32
+    assert set(signs) == {-1, 1}
 
 
 def test_layer_flags_and_shared_state():

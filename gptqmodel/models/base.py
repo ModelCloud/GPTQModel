@@ -5046,15 +5046,17 @@ class BaseQModel(nn.Module):
             raise ValueError("TurboQuant KV-cache quantization supports decoder-only models only")
 
         generation_config = kwargs.get("generation_config")
+        model_generation_config = getattr(self.model, "generation_config", None)
 
         def _option(name):
+            # Transformers 5.23 fills unset call-config fields from the model
+            # defaults before applying explicit keyword overrides.
             if name in kwargs:
                 return kwargs[name]
-            if generation_config is None:
-                return None
-            if isinstance(generation_config, Mapping):
-                return generation_config.get(name)
-            return getattr(generation_config, name, None)
+            value = getattr(generation_config, name, None)
+            if value is not None:
+                return value
+            return getattr(model_generation_config, name, None)
 
         if _option("use_cache") is False:
             return kwargs
@@ -5072,11 +5074,12 @@ class BaseQModel(nn.Module):
                 "static-cache generation yet; pass `disable_compile=True`."
             )
 
-        for name in ("assistant_model", "prompt_lookup_num_tokens"):
+        for name in ("assistant_model", "assistant_early_exit", "prompt_lookup_num_tokens", "custom_generate"):
+            if _option(name) is not None:
+                raise ValueError(f"TurboQuant KV-cache quantization does not support {name} generation.")
+        for name in ("is_assistant", "use_mtp"):
             if _option(name):
-                raise ValueError(
-                    f"TurboQuant KV-cache quantization does not support `{name}` generation."
-                )
+                raise ValueError(f"TurboQuant KV-cache quantization does not support {name} generation.")
 
         from ..utils.turboquant import TurboQuantDynamicCache, make_turboquant_cache
 
@@ -5093,10 +5096,14 @@ class BaseQModel(nn.Module):
                     "TurboQuant KV-cache quantization policy does not match the supplied "
                     f"cache: model has {config}, cache has {existing.turbo_config}."
                 )
-            return kwargs
 
         merged = dict(kwargs)
-        merged["past_key_values"] = make_turboquant_cache(model_config, config)
+        if existing is None:
+            merged["past_key_values"] = make_turboquant_cache(model_config, config)
+        if cache_implementation == "dynamic":
+            # Supplying a Cache object fulfills the dynamic-cache request.
+            # Transformers rejects a cache object together with a selector.
+            merged["cache_implementation"] = None
         return merged
 
     @_global_state_reader
@@ -5591,6 +5598,11 @@ class BaseQModel(nn.Module):
         if config is not None and not isinstance(config, LeapQuantConfig):
             raise TypeError(f"state_quant must be a LeapQuantConfig or None, got {type(config).__name__}")
 
+        if config is not None and getattr(self, "kv_quant", None) is not None:
+            raise ValueError(
+                "TurboQuant KV-cache quantization and LeapQuant recurrent-state "
+                "quantization cannot be combined yet."
+            )
         targets = []
         if getattr(self, "_runtime_generate", None) is None:
             targets = [module for module in self.model.modules() if getattr(module, "supports_state_quant", False)]
@@ -5637,6 +5649,12 @@ class BaseQModel(nn.Module):
             if getattr(model_config, "is_encoder_decoder", False):
                 raise ValueError(
                     "TurboQuant KV-cache quantization supports decoder-only models only"
+                )
+            supports_dynamic_cache = getattr(self.model, "_supports_default_dynamic_cache", None)
+            if supports_dynamic_cache is None or not supports_dynamic_cache():
+                raise ValueError(
+                    f"{type(self.model).__name__} cannot use TurboQuant KV-cache "
+                    "quantization: the model must support the standard dynamic cache."
                 )
             # Validate the attention layout at load time so an unsupported
             # cache layout fails before the first generation, not mid-decode.
