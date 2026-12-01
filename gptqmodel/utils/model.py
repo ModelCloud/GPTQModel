@@ -96,6 +96,7 @@ from ..weight_loader import (
     safe_open,  # targeted mmaps, never a whole shard
 )
 from . import has_gil_disabled
+from .artifact_security import REMAP_SCRATCH_PREFIX
 from .backend import BACKEND, normalize_backend
 from .checkpoint_paths import assert_auxiliary_copy_allowed
 from .ctx import ctx
@@ -4708,7 +4709,7 @@ def _convert_safetensors_header_keys(
 
 # Loader scratch written next to a checkpoint by the copy fallback. Never
 # checkpoint content, and never left behind by a clean load (#5584).
-_REMAP_TEMP_PREFIX = "gptqmodel-key-remap-"
+_REMAP_TEMP_PREFIX = REMAP_SCRATCH_PREFIX
 
 
 def _write_safetensors_with_converted_header(

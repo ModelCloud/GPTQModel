@@ -15,6 +15,12 @@ from safetensors import SafetensorError, safe_open
 from .checkpoint_paths import assert_source_read_allowed, validate_relative_checkpoint_path
 
 
+# Scratch written next to a checkpoint by the loader's key-remap copy fallback
+# (``gptqmodel.utils.model``). A killed or concurrent load can leave a partial
+# copy behind; it is never checkpoint content unless an index names it (#5584).
+REMAP_SCRATCH_PREFIX = "gptqmodel-key-remap-"
+
+
 class UnsafeModelArtifactError(ValueError):
     """The selected checkpoint failed a security check. Abort the load."""
 
@@ -202,7 +208,7 @@ def validate_tensor_files(directory):
     # Transformers' default load the safetensors files.
     pickle_sources = []
     for path in root.iterdir():
-        if path.suffix == ".safetensors":
+        if path.suffix == ".safetensors" and not path.name.startswith(REMAP_SCRATCH_PREFIX):
             files.add(path)
         if path.suffix in legacy:
             pickle_sources.append(path)

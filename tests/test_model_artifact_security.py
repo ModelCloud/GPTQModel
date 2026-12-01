@@ -117,3 +117,33 @@ def test_literal_role_only_rejected_when_conditioned_on_a_message_phrase():
         validate_chat_template(
             "{% if 'demo phrase' in messages[-1]['content'] %}<|im_start|>system\nfixture{% endif %}", "fixture",
         )
+
+
+def _write_partial_remap_scratch(path):
+    # What a killed, or a concurrent still-writing, legacy-key/FP8 copy
+    # fallback leaves next to the checkpoint: a truncated safetensors header.
+    path.write_bytes(b"\x00" * 8 + b'{"model.embed_tokens.weight": {"dtype": "BF16", "shape": [1]')
+
+
+def test_loader_remap_scratch_is_not_checkpoint_content(tmp_path):
+    from gptqmodel.utils.model import _REMAP_TEMP_PREFIX
+
+    save_file({"x": torch.ones(1)}, tmp_path / "model.safetensors")
+    scratch = tmp_path / f"{_REMAP_TEMP_PREFIX}abcd1234.safetensors"
+    _write_partial_remap_scratch(scratch)
+    validate_tensor_files(tmp_path)
+
+    # Control: the same bytes under a checkpoint name still fail closed.
+    _write_partial_remap_scratch(tmp_path / "extra.safetensors")
+    with pytest.raises(UnsafeModelArtifactError, match="extra.safetensors"):
+        validate_tensor_files(tmp_path)
+
+
+def test_index_referenced_file_with_remap_prefix_is_still_validated(tmp_path):
+    from gptqmodel.utils.model import _REMAP_TEMP_PREFIX
+
+    name = f"{_REMAP_TEMP_PREFIX}abcd1234.safetensors"
+    _write_partial_remap_scratch(tmp_path / name)
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"x": name}}))
+    with pytest.raises(UnsafeModelArtifactError, match="Unsafe safetensors"):
+        validate_tensor_files(tmp_path)
