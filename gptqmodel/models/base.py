@@ -10,6 +10,7 @@ import dataclasses
 import difflib
 import functools
 import inspect
+import itertools
 import os
 import threading
 import time
@@ -1693,6 +1694,43 @@ def resolve_calibration_attention_sinks(
             getattr(quantize_config.method, "value", quantize_config.method),
         )
     return dataclasses.replace(calibration, exclude_attention_sinks=enabled)
+
+
+def _generate_prompt_device(model: nn.Module) -> torch.device:
+    """Device a tokenized text prompt is moved to before ``model.generate``.
+
+    ``model.device`` is the first parameter's device. Under a whole-model
+    ``disk>`` (or offload-hook ``cpu>``) placement every parameter is a meta
+    placeholder, so the prompt would be built on ``meta`` and Transformers
+    fails on its special-token tensors. Use the execution device of the input
+    embedding's hook instead, then the first materialized tensor.
+    """
+
+    device = getattr(model, "device", torch.device("cpu"))
+    if getattr(device, "type", None) != "meta":
+        return device
+
+    from ..weight_loader import SequentialHook
+
+    get_input_embeddings = getattr(model, "get_input_embeddings", None)
+    embedding = get_input_embeddings() if callable(get_input_embeddings) else None
+    pending = [getattr(embedding, "_hf_hook", None)]
+    while pending:
+        hook = pending.pop()
+        if hook is None:
+            continue
+        if isinstance(hook, SequentialHook):
+            pending.extend(hook.hooks)
+            continue
+        execution = getattr(hook, "execution_device", None)
+        if execution is not None:
+            execution = torch.device(execution)
+            if execution.type != "meta":
+                return execution
+    for tensor in itertools.chain(model.parameters(), model.buffers()):
+        if tensor.device.type != "meta":
+            return tensor.device
+    return torch.device("cpu")
 
 
 class BaseQModel(nn.Module):
@@ -5022,7 +5060,7 @@ class BaseQModel(nn.Module):
                         inputs.get("input_ids"),
                         inputs["attention_mask"],
                     )
-                inputs = inputs.to(self.model.device)
+                inputs = inputs.to(_generate_prompt_device(self.model))
                 return self.model.generate(**inputs, **self._generation_compile_kwargs(kwargs))
 
             if hasattr(inputs, "get") and not torch.is_tensor(inputs):
