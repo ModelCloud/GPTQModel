@@ -222,3 +222,52 @@ def test_default_granularity_is_one_mapping_per_file(tmp_path):
     del layer
     gc.collect()
     assert mapped_bytes(path) == 0
+
+
+def test_root_alias_walk_survives_concurrent_sibling_finalizers(tmp_path):
+    """#6598: the quantization finalizers run on worker threads and each one
+    file-backs its own module with ``root=model``. The model-wide alias walk
+    must not iterate live ``_parameters``/``_buffers``/``_modules`` dicts that
+    a sibling finalizer resizes (packing registers buffers, drops ``weight``),
+    or it raises ``RuntimeError: dictionary changed size during iteration``.
+    """
+
+    import threading
+
+    torch.manual_seed(0)
+    siblings = [nn.Linear(4, 4, bias=False) for _ in range(1024)]
+    target = Layer(dim=32)
+    root = nn.Sequential(target, *siblings)
+    tied = nn.Linear(32, 32)
+    tied.weight = target.q.weight
+    root.add_module("tied_head", tied)
+
+    stop = threading.Event()
+
+    def sibling_finalizer():
+        # What a packing finalizer does to its own module: register the packed
+        # buffers, then drop the dense weight (dict sizes change).
+        while not stop.is_set():
+            for index, sibling in enumerate(siblings):
+                sibling.register_buffer("qweight", torch.zeros(1, dtype=torch.int32))
+                sibling.register_parameter("scales", nn.Parameter(torch.zeros(1), requires_grad=False))
+                sibling.add_module("packed", nn.Identity())
+                del sibling._buffers["qweight"]
+                del sibling._parameters["scales"]
+                del sibling._modules["packed"]
+
+    old_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    worker = threading.Thread(target=sibling_finalizer, daemon=True)
+    worker.start()
+    try:
+        for attempt in range(100):
+            file_back_module(target, str(tmp_path / f"t{attempt}.safetensors"), root=root)
+    finally:
+        stop.set()
+        worker.join()
+        sys.setswitchinterval(old_interval)
+
+    # The tie outside the module is still rebound to the file-backed tensor.
+    assert is_file_backed(target)
+    assert root.tied_head.weight is target.q.weight
