@@ -853,6 +853,40 @@ def _stamp_quantizer_meta(quantize_config, meta_quantizer: Optional[str]) -> Non
     quantize_config.meta_set(key=META_FIELD_URI, value=META_VALUE_URI)
 
 
+def _solver_meta(config, *fields: str) -> Optional[Dict[str, Any]]:
+    """Return the save-only ``meta`` payload for a GPTAQ/FOEM solver config."""
+    if config is None:
+        return None
+    device = config.device if isinstance(config.device, str) else str(config.device)
+    return {**{field: getattr(config, field) for field in fields}, "device": device}
+
+
+def _jointq_meta(config) -> Optional[Any]:
+    return None if config is None else config.meta_payload()
+
+
+# Save-only config fields, in their historical write order. `meta` is
+# serialized in insertion order, so the table order is part of the checkpoint
+# contract.
+_SAVE_META_FIELDS = (
+    (META_FIELD_DAMP_PERCENT, lambda cfg: getattr(cfg, "damp_percent", None)),
+    (META_FIELD_DAMP_AUTO_INCREMENT, lambda cfg: getattr(cfg, "damp_auto_increment", None)),
+    (META_FIELD_STATIC_GROUPS, lambda cfg: getattr(cfg, "static_groups", None)),
+    (META_FIELD_TRUE_SEQUENTIAL, lambda cfg: cfg.true_sequential),
+    (META_FIELD_MSE, lambda cfg: getattr(getattr(cfg, "mse", None), "norm", None)),
+    (META_FIELD_GPTAQ_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "gptaq", None), "alpha")),
+    (META_FIELD_FOEM_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "foem", None), "alpha", "beta")),
+    (META_FIELD_JOINTQ_ENABLED, lambda cfg: _jointq_meta(getattr(cfg, "jointq", None))),
+    (META_FIELD_ACT_GROUP_AWARE, lambda cfg: getattr(cfg, "act_group_aware", None)),
+)
+
+
+def _stamp_save_meta(quantize_config) -> None:
+    """Write the save-only config fields into ``meta`` in one ordered pass."""
+    for key, getter in _SAVE_META_FIELDS:
+        quantize_config.meta_set(key=key, value=getter(quantize_config))
+
+
 def _quant_runtime_format(quantize_config) -> tuple[Any, FORMAT]:
     method = getattr(quantize_config, "method", getattr(quantize_config, "quant_method", None))
     return method, resolve_quant_format(quantize_config.format, method)
@@ -2467,72 +2501,7 @@ def ModelWriter(cls):
         # write gptqmodel tooling fingerprint to config
         _stamp_quantizer_meta(self.quantize_config, meta_quantizer)
 
-        # meta: write config fields to meta if they doe not participate in inference
-        gptaq_cfg = getattr(self.quantize_config, "gptaq", None)
-
-        foem_cfg = getattr(self.quantize_config, "foem", None)
-
-        jointq_cfg = getattr(self.quantize_config, "jointq", None)
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_DAMP_PERCENT,
-            value=getattr(self.quantize_config, "damp_percent", None)
-        )
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_DAMP_AUTO_INCREMENT,
-            value=getattr(self.quantize_config, "damp_auto_increment", None)
-        )
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_STATIC_GROUPS,
-            value=getattr(self.quantize_config, "static_groups", None)
-        )
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_TRUE_SEQUENTIAL,
-            value=self.quantize_config.true_sequential
-        )
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_MSE,
-            value=getattr(getattr(self.quantize_config, "mse", None), "norm", None)
-        )
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_GPTAQ_ENABLED,
-            value=None if gptaq_cfg is None else {
-                "alpha": gptaq_cfg.alpha,
-                "device": (
-                    gptaq_cfg.device
-                    if isinstance(gptaq_cfg.device, str)
-                    else str(gptaq_cfg.device)
-                ),
-            }
-        )
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_FOEM_ENABLED,
-            value=None if foem_cfg is None else {
-                "alpha": foem_cfg.alpha,
-                "beta": foem_cfg.beta,
-                "device": (
-                    foem_cfg.device
-                    if isinstance(foem_cfg.device, str)
-                    else str(foem_cfg.device)
-                ),
-            }
-        )
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_JOINTQ_ENABLED,
-            value=None if jointq_cfg is None else jointq_cfg.meta_payload(),
-        )
-
-        self.quantize_config.meta_set(
-            key=META_FIELD_ACT_GROUP_AWARE,
-            value=getattr(self.quantize_config, "act_group_aware", None)
-        )
+        _stamp_save_meta(self.quantize_config)
 
         # The config, quantize_config and model may be edited in place in save_quantized.
         config = copy.deepcopy(self.model.config)
