@@ -30,6 +30,29 @@ from ..utils.logger import setup_logger
 
 log = setup_logger()
 
+# GB10 can stall in an unchunked pageable CUDA device-to-host copy. Stage the
+# Torch-codec host copy through the same bounded pinned buffer the W4A layer
+# offload uses (``models/base.py::post_quantize``), keeping each copy small.
+_HOST_COPY_CHUNK_BYTES = 1024 * 1024
+
+
+def _to_cpu_matrix(weight: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    """Return ``weight`` as a contiguous CPU matrix in ``dtype``.
+
+    Device-resident weights take the bounded pinned staging path; host weights
+    (and tensors below the pin threshold) take the ordinary copy.
+    """
+
+    if weight.device.type == "cuda":
+        from ..utils.model import to_cpu_pinned_staged
+
+        return to_cpu_pinned_staged(
+            weight,
+            dtype=dtype,
+            chunk_bytes=_HOST_COPY_CHUNK_BYTES,
+        ).contiguous()
+    return weight.to(device="cpu", dtype=dtype).contiguous()
+
 
 def _encode_weight(
     weight: torch.Tensor,
@@ -65,7 +88,7 @@ def _encode_weight(
             except Exception:  # noqa: BLE001 - optional accelerator
                 pass
 
-    matrix = weight.detach().to(device="cpu", dtype=dtype).contiguous()
+    matrix = _to_cpu_matrix(weight.detach(), dtype)
     return nf12_codec.encode_weight(matrix, dtype=dtype, exp_base=exp_base)
 
 
