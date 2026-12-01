@@ -112,6 +112,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [AWQ dequantization layouts](awq-dequant-layouts.md)
 - [AWQ split-K kernel boundaries](awq-kernel-splitk.md)
 - [AWQ packed layout](awq-packed-layout.md)
+- [AWQ pack-shape fallback](awq-pack-shape-fallback.md)
 - [AWQ runtime dtype precision](awq-runtime-dtype-precision.md)
 - [AWQ Torch forward decode range](awq-torch-decode-range.md)
 - [AWQ pack-time bias storage](awq-pack-bias-representability.md)
