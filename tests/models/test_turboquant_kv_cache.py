@@ -8,10 +8,14 @@ with ``kv_quant``.  That keeps the weights identical and isolates the cache
 policy in the comparison.
 """
 
+# GPU=-1
+
+from types import SimpleNamespace
+
 import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import DynamicCache, LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+from transformers import DynamicCache, GenerationConfig, LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import GPTQModel, LeapQuantConfig, TurboQuantConfig
 from gptqmodel.utils.turboquant import TurboQuantDynamicCache, make_turboquant_cache
@@ -145,6 +149,71 @@ def test_generate_input_forms_and_no_cache(loaded_models):
     assert no_cache_tokens.shape[1] == ids.shape[1] + 3
 
 
+@pytest.mark.parametrize("option_source", ["keyword", "call_config", "model_config"])
+def test_generate_with_explicit_dynamic_cache_implementation(loaded_models, monkeypatch, option_source):
+    _, quant = loaded_models
+    options = {}
+    generation_config = GenerationConfig(cache_implementation="dynamic")
+    model_default = "dynamic" if option_source == "model_config" else "static"
+    monkeypatch.setattr(quant.model.generation_config, "cache_implementation", model_default)
+    if option_source == "keyword":
+        options["cache_implementation"] = "dynamic"
+    elif option_source == "call_config":
+        options["generation_config"] = generation_config
+    ids = _ids(batch=1)
+    cache = make_turboquant_cache(quant.model.config, quant.kv_quant)
+    for extra in ({}, {"past_key_values": cache}):
+        output = quant.generate(
+            ids, max_new_tokens=2, return_dict_in_generate=True, **options, **extra
+        )
+        assert isinstance(output.past_key_values, TurboQuantDynamicCache)
+        assert output.past_key_values.get_seq_length() == output.sequences.shape[1] - 1
+        if extra:
+            assert output.past_key_values is cache
+    assert generation_config.cache_implementation == "dynamic"
+    assert quant.model.generation_config.cache_implementation == model_default
+
+
+def test_generate_honors_inherited_use_cache(loaded_models, monkeypatch):
+    _, quant = loaded_models
+    monkeypatch.setattr(quant.model.generation_config, "use_cache", False)
+    ids = _ids(batch=1)
+    output = quant.generate(
+        ids, generation_config=GenerationConfig(max_new_tokens=2, return_dict_in_generate=True)
+    )
+    assert output.past_key_values is None
+    output = quant.generate(ids, max_new_tokens=2, return_dict_in_generate=True, use_cache=True)
+    assert isinstance(output.past_key_values, TurboQuantDynamicCache)
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "match"),
+    [
+        ("cache_implementation", "static", "dynamic cache"),
+        ("prompt_lookup_num_tokens", 2, "prompt_lookup_num_tokens"),
+        ("assistant_early_exit", 1, "assistant_early_exit"),
+        ("use_mtp", True, "use_mtp"),
+    ],
+)
+def test_generate_rejects_inherited_unsupported_options(loaded_models, monkeypatch, name, value, match):
+    _, quant = loaded_models
+    monkeypatch.setattr(quant.model.generation_config, name, value)
+    cache = make_turboquant_cache(quant.model.config, quant.kv_quant)
+    with pytest.raises(ValueError, match=match):
+        quant.generate(_ids(batch=1), max_new_tokens=2, past_key_values=cache)
+    assert cache.get_seq_length() == 0
+
+
+def test_generate_rejects_custom_generation_before_calling_it(loaded_models):
+    _, quant = loaded_models
+
+    def custom_generate(*args, **kwargs):
+        pytest.fail("custom generation bypassed the TurboQuant policy")
+
+    with pytest.raises(ValueError, match="custom_generate"):
+        quant.generate(_ids(batch=1), max_new_tokens=2, custom_generate=custom_generate)
+
+
 def test_generate_rejects_unsupported_paths(loaded_models):
     _, quant = loaded_models
     ids = _ids(seed=9, batch=1, length=4)
@@ -181,6 +250,9 @@ def test_toggle_and_combined_policy_guards(loaded_models):
     quant.enable_kv_quant(_DEFAULT_KV)
     assert quant.kv_quant == _DEFAULT_KV
 
+    with pytest.raises(ValueError, match="cannot be combined"):
+        quant.enable_state_quant(LeapQuantConfig(bits=8))
+    assert quant.state_quant is None
     quant.state_quant = LeapQuantConfig(bits=8)
     with pytest.raises(ValueError, match="cannot be combined"):
         quant.enable_kv_quant(_DEFAULT_KV)
@@ -214,3 +286,46 @@ def test_enable_rejects_sliding_window_layout(loaded_models):
                 del config.sliding_window
             except AttributeError:
                 config.sliding_window = None
+
+
+def test_enable_rejects_nonstandard_cache_model(loaded_models, monkeypatch):
+    # Ports with their own generation cache, such as Brumby, use this capability.
+    _, quant = loaded_models
+    monkeypatch.setattr(quant.model, "_supports_default_dynamic_cache", lambda: False)
+    with pytest.raises(ValueError, match="standard dynamic cache"):
+        quant.enable_kv_quant(_DEFAULT_KV)
+
+
+def test_benchmark_times_completed_decode(loaded_models, monkeypatch):
+    from scripts import benchmark_turboquant_kv as benchmark
+
+    _, quant = loaded_models
+    device = quant.model.device
+    events = []
+    times = iter((1.0, 2.0))
+
+    def synchronize(target):
+        assert target == device
+        events.append("sync")
+
+    def clock():
+        events.append("clock")
+        return next(times)
+
+    monkeypatch.setattr(benchmark, "torch_sync", synchronize, raising=False)
+    monkeypatch.setattr(benchmark, "time", SimpleNamespace(perf_counter=clock))
+    steps = 3
+    throughput = benchmark._decode_throughput(quant.model, _ids(batch=1), steps, quant.kv_quant)
+    assert events == ["sync", "clock", "sync", "clock"]
+    assert throughput == steps
+
+
+def test_generate_beam_search_retains_packed_cache(loaded_models):
+    _, quant = loaded_models
+    output = quant.generate(
+        _ids(batch=1), max_new_tokens=3, num_beams=3, return_dict_in_generate=True
+    )
+    assert output.sequences.shape[0] == 1
+    assert isinstance(output.past_key_values, TurboQuantDynamicCache)
+    assert output.past_key_values.batch_size == 3
+    assert output.past_key_values.get_seq_length() >= 7

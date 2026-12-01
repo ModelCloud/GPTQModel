@@ -20,8 +20,8 @@ The paper rotates with a dense Gaussian/QR orthogonal matrix.  For accelerator
 work this implementation uses a randomized Walsh-Hadamard transform instead:
 the unnormalized butterfly is scaled by ``1 / sqrt(d)`` to form an orthogonal
 transform, and the butterfly is cheap on every supported device.  The QJL
-sketch uses the unnormalized Hadamard rows, which are Rademacher-like, so the
-paper's ``sqrt(pi / 2) / d`` replay coefficient applies directly.
+sketch uses unnormalized Hadamard rows with the paper's Gaussian replay
+coefficient. This approximation has a direction-dependent bias.
 """
 
 from __future__ import annotations
@@ -46,8 +46,14 @@ from transformers.cache_utils import (
 
 _SUPPORTED_BITS = (2, 3, 4)
 _SUPPORTED_CODEBOOKS = ("beta", "gaussian")
+_SUPPORTED_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 _QJL_REPLAY = math.sqrt(math.pi / 2.0)
 _FLOAT_TINY = torch.finfo(torch.float32).tiny
+
+
+def _check_head_dim(dim: int) -> None:
+    if dim < 8 or dim & (dim - 1):
+        raise ValueError(f"TurboQuant KV cache requires a power-of-two head_dim of at least 8, got {dim}")
 
 
 def _check_bits(name: str, value) -> int:
@@ -137,11 +143,11 @@ def _lloyd_max_centroids(dim: int, bits: int, codebook: str) -> tuple[tuple[floa
         raise ValueError(f"TurboQuant needs head_dim >= 8, got {dim}")
     levels = 1 << bits
     if codebook == "beta":
-        x = torch.linspace(-1.0, 1.0, 32769, dtype=torch.float64)
+        x = torch.linspace(-1.0, 1.0, 32769, dtype=torch.float64, device="cpu")
         pdf = _beta_pdf(x, dim)
     elif codebook == "gaussian":
         limit = 8.0 / math.sqrt(dim)
-        x = torch.linspace(-limit, limit, 32769, dtype=torch.float64)
+        x = torch.linspace(-limit, limit, 32769, dtype=torch.float64, device="cpu")
         pdf = _gaussian_pdf(x, dim)
     else:  # pragma: no cover - guarded by TurboQuantConfig
         raise ValueError(f"unknown TurboQuant codebook: {codebook!r}")
@@ -153,7 +159,7 @@ def _lloyd_max_centroids(dim: int, bits: int, codebook: str) -> tuple[tuple[floa
     cdf = torch.cat((zero, torch.cumulative_trapezoid(pdf, x))) / total
     first_moment = torch.cat((zero, torch.cumulative_trapezoid(x * pdf, x))) / total
 
-    quantiles = (torch.arange(levels, dtype=torch.float64) + 0.5) / levels
+    quantiles = (torch.arange(levels, dtype=x.dtype, device=x.device) + 0.5) / levels
     centroids = _interp(quantiles, cdf, x)
     centroids = (centroids - centroids.flip(0)) / 2.0
     if not torch.isfinite(centroids).all():
@@ -183,7 +189,7 @@ def _lloyd_max_centroids(dim: int, bits: int, codebook: str) -> tuple[tuple[floa
 def _sign_values(dim: int, seed: int) -> tuple[int, ...]:
     generator = torch.Generator(device="cpu")
     generator.manual_seed(int(seed) % (2**31))
-    values = torch.randint(0, 2, (dim,), generator=generator, dtype=torch.int8)
+    values = torch.randint(0, 2, (dim,), generator=generator, dtype=torch.int8, device="cpu")
     return tuple(int(value) for value in (values * 2 - 1).tolist())
 
 
@@ -197,7 +203,7 @@ def _hadamard(x: torch.Tensor) -> torch.Tensor:
     result = x.to(torch.float32)
     stride = 1
     while stride < dim:
-        result = result.reshape(*shape[:-1], -1, 2, stride)
+        result = result.reshape(*shape[:-1], dim // (2 * stride), 2, stride)
         left = result[..., 0, :]
         right = result[..., 1, :]
         result = torch.cat((left + right, left - right), dim=-1).reshape(shape)
@@ -237,50 +243,50 @@ def _pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     pad = (-groups) % 8
     if pad:
         codes = F.pad(codes, (0, pad), value=0)
-    grouped = codes.reshape(*codes.shape[:-1], -1, 8).to(torch.int64)
+    num_groups = (groups + pad) // 8
+    grouped = codes.reshape(*codes.shape[:-1], num_groups, 8).to(torch.int64)
     shifts = torch.arange(8, dtype=torch.int64, device=codes.device) * bits
     packed = torch.bitwise_left_shift(grouped, shifts).sum(dim=-1)
     byte_shifts = torch.arange(bits, dtype=torch.int64, device=codes.device) * 8
     return torch.stack(
         [torch.bitwise_right_shift(packed, shift) & 0xFF for shift in byte_shifts],
         dim=-1,
-    ).reshape(*codes.shape[:-1], -1).to(torch.uint8)
+    ).reshape(*codes.shape[:-1], num_groups * bits).to(torch.uint8)
 
 
 def _unpack_codes(packed: torch.Tensor, bits: int, width: int) -> torch.Tensor:
     """Unpack ``bits``-wide codes and trim the padding to ``width``."""
     if packed.shape[-1] == 0 or width == 0:
         return torch.empty((*packed.shape[:-1], width), dtype=torch.int64, device=packed.device)
-    grouped = packed.reshape(*packed.shape[:-1], -1, bits).to(torch.int64)
+    num_groups = packed.shape[-1] // bits
+    grouped = packed.reshape(*packed.shape[:-1], num_groups, bits).to(torch.int64)
     byte_shifts = torch.arange(bits, dtype=torch.int64, device=packed.device) * 8
     packed_words = torch.bitwise_left_shift(grouped, byte_shifts).sum(dim=-1)
     shifts = torch.arange(8, dtype=torch.int64, device=packed.device) * bits
     codes = torch.bitwise_right_shift(packed_words.unsqueeze(-1), shifts) & ((1 << bits) - 1)
-    return codes.reshape(*packed.shape[:-1], -1)[..., :width]
+    return codes.reshape(*packed.shape[:-1], num_groups * 8)[..., :width]
 
 
 def _quantize_mse(
     x: torch.Tensor,
-    bits: int,
-    centroids: torch.Tensor,
     bounds: torch.Tensor,
     signs: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Quantize vectors with the rotated Lloyd-Max codebook."""
+    """Return the rotated indices, FP32 vector RMS, and normalized input."""
 
     xf = x.to(torch.float32)
-    norm = torch.sqrt(torch.sum(xf.square(), dim=-1))
-    safe = norm.clamp_min(_FLOAT_TINY)
-    unit = xf / safe.unsqueeze(-1)
-    rotated = _rotate(unit, signs)
-    indices = torch.bucketize(rotated, bounds)
-    reconstruction = _unrotate(centroids[indices], signs)
-    return indices, norm, reconstruction
+    maximum = xf.abs().amax(dim=-1, keepdim=True)
+    scaled = xf / maximum.masked_fill(maximum == 0.0, 1.0)
+    scaled_norm = scaled.square().sum(dim=-1, keepdim=True).sqrt()
+    unit = scaled / scaled_norm.clamp_min(1.0)
+    # RMS stays within the input's range even when the L2 norm overflows.
+    rms = (scaled_norm.squeeze(-1) / math.sqrt(x.shape[-1])) * maximum.squeeze(-1)
+    indices = torch.bucketize(_rotate(unit, signs), bounds)
+    return indices, rms, unit
 
 
 def _quantize_prod(
     x: torch.Tensor,
-    key_bits: int,
     centroids: torch.Tensor,
     bounds: torch.Tensor,
     signs: torch.Tensor,
@@ -288,31 +294,30 @@ def _quantize_prod(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Quantize vectors with the MSE stage plus a one-bit QJL residual."""
 
-    mse_bits = key_bits - 1
-    indices, norm, mse_reconstruction = _quantize_mse(x, mse_bits, centroids, bounds, signs)
-    xf = x.to(torch.float32)
-    safe = norm.clamp_min(_FLOAT_TINY)
-    unit = xf / safe.unsqueeze(-1)
-    residual = unit - mse_reconstruction
-    residual_norm = torch.sqrt(torch.sum(residual.square(), dim=-1))
-    residual_norm = torch.where(norm > 0.0, residual_norm, torch.zeros_like(residual_norm))
+    indices, rms, unit = _quantize_mse(x, bounds, signs)
+    residual = unit - _unrotate(centroids[indices], signs)
+    residual_norm = residual.square().sum(dim=-1).sqrt()
+    residual_norm = residual_norm.masked_fill(rms == 0.0, 0.0)
     qjl_bits = (_qjl_project(residual, qjl_signs) > 0.0).to(torch.uint8)
-    return indices, norm, residual_norm, qjl_bits
+    return indices, rms, residual_norm, qjl_bits
+
+
+def _restore_scale(reconstruction: torch.Tensor, rms: torch.Tensor) -> torch.Tensor:
+    return (reconstruction * math.sqrt(reconstruction.shape[-1])) * rms.unsqueeze(-1)
 
 
 def _dequantize_mse(
     indices: torch.Tensor,
-    norm: torch.Tensor,
+    rms: torch.Tensor,
     centroids: torch.Tensor,
     signs: torch.Tensor,
 ) -> torch.Tensor:
-    reconstruction = _unrotate(centroids[indices], signs)
-    return reconstruction * norm.unsqueeze(-1)
+    return _restore_scale(_unrotate(centroids[indices], signs), rms)
 
 
 def _dequantize_prod(
     indices: torch.Tensor,
-    norm: torch.Tensor,
+    rms: torch.Tensor,
     residual_norm: torch.Tensor,
     qjl_bits: torch.Tensor,
     centroids: torch.Tensor,
@@ -323,7 +328,7 @@ def _dequantize_prod(
     qjl = qjl_bits.to(torch.float32) * 2.0 - 1.0
     residual = _qjl_inverse(qjl, qjl_signs)
     residual = residual * (_QJL_REPLAY / indices.shape[-1]) * residual_norm.unsqueeze(-1)
-    return (mse_reconstruction + residual) * norm.unsqueeze(-1)
+    return _restore_scale(mse_reconstruction + residual, rms)
 
 
 class _TurboQuantState:
@@ -367,19 +372,17 @@ class TurboQuantLayer(CacheLayerMixin):
     def __init__(self, state: _TurboQuantState):
         super().__init__()
         self.state = state
-        self._chunks: list[dict[str, torch.Tensor | int]] = []
+        self._chunks: list[dict[str, torch.Tensor]] = []
         self._seq_len = 0
-        self._prepared = False
         self.dtype: Optional[torch.dtype] = None
         self.device: Optional[torch.device] = None
-        self.batch_size: Optional[int] = None
+        self.batch_size: int
         self.num_heads: Optional[int] = None
         self.head_dim: Optional[int] = None
 
     def _prepare(self) -> None:
         config = self.state.config
         self._use_qjl = config.use_qjl
-        self._key_bits = config.key_bits
         self._value_bits = config.value_bits
         self._key_mse_bits = config.key_bits - 1 if config.use_qjl else config.key_bits
         self._key_centroids, self._key_bounds = self.state.codebook(
@@ -392,11 +395,9 @@ class TurboQuantLayer(CacheLayerMixin):
         self._qjl_signs = (
             self.state.signs(self.head_dim, 1, self.device) if self._use_qjl else None
         )
-        self._prepared = True
 
-    def lazy_initialization(self, key_states: torch.Tensor, value_states: torch.Tensor) -> None:
-        if self.is_initialized:
-            return
+    @staticmethod
+    def _validate_states(key_states: torch.Tensor, value_states: torch.Tensor) -> None:
         if key_states.ndim != 4 or value_states.ndim != 4:
             raise ValueError(
                 "TurboQuant KV cache expects [batch, kv_heads, seq_len, head_dim] states, got "
@@ -407,23 +408,29 @@ class TurboQuantLayer(CacheLayerMixin):
                 "TurboQuant KV cache requires matching key/value shapes, got "
                 f"{tuple(key_states.shape)} and {tuple(value_states.shape)}"
             )
+        if key_states.dtype != value_states.dtype:
+            raise ValueError("TurboQuant KV cache requires matching key/value dtypes")
+        if key_states.device != value_states.device:
+            raise ValueError("TurboQuant KV cache requires matching key/value devices")
+
+    def lazy_initialization(self, key_states: torch.Tensor, value_states: torch.Tensor) -> None:
+        if self.is_initialized:
+            return
+        self._validate_states(key_states, value_states)
+        if key_states.dtype not in _SUPPORTED_DTYPES:
+            raise ValueError(f"TurboQuant KV cache does not support dtype {key_states.dtype}")
         head_dim = int(key_states.shape[-1])
-        if head_dim < 8 or head_dim & (head_dim - 1):
-            raise ValueError(
-                "TurboQuant KV cache requires a power-of-two head_dim of at least 8, got "
-                f"{head_dim}"
-            )
+        _check_head_dim(head_dim)
         self.dtype = key_states.dtype
         self.device = key_states.device
-        self.batch_size = int(key_states.shape[0])
         self.num_heads = int(key_states.shape[1])
         self.head_dim = head_dim
         self._prepare()
+        self.batch_size = int(key_states.shape[0])
         self.is_initialized = True
 
     def _validate_update(self, key_states: torch.Tensor, value_states: torch.Tensor) -> None:
-        if key_states.shape != value_states.shape:
-            raise ValueError("TurboQuant KV cache requires matching key/value shapes")
+        self._validate_states(key_states, value_states)
         if key_states.shape[-1] != self.head_dim:
             raise ValueError(
                 f"TurboQuant KV cache head_dim is fixed at {self.head_dim}, got {key_states.shape[-1]}"
@@ -446,46 +453,32 @@ class TurboQuantLayer(CacheLayerMixin):
         length = int(key_states.shape[-2])
         if length == 0:
             return
-        key = key_states.to(torch.float32)
-        value = value_states.to(torch.float32)
         if self._use_qjl:
-            key_indices, key_norm, key_residual_norm, key_qjl = _quantize_prod(
-                key,
-                self._key_bits,
+            key_indices, key_rms, key_residual_norm, key_qjl = _quantize_prod(
+                key_states,
                 self._key_centroids,
                 self._key_bounds,
                 self._mse_signs,
                 self._qjl_signs,
             )
+            chunk = {
+                "k_residual_norm": key_residual_norm.to(torch.float16),
+                "k_qjl": _pack_codes(key_qjl, 1),
+            }
         else:
-            key_indices, key_norm, _ = _quantize_mse(
-                key,
-                self._key_bits,
-                self._key_centroids,
-                self._key_bounds,
-                self._mse_signs,
+            key_indices, key_rms, _ = _quantize_mse(
+                key_states, self._key_bounds, self._mse_signs
             )
-            key_residual_norm = torch.zeros_like(key_norm)
-            key_qjl = torch.zeros(
-                (*key.shape[:-1], (self.head_dim + 7) // 8),
-                dtype=torch.uint8,
-                device=key.device,
-            )
-        value_indices, value_norm, _ = _quantize_mse(
-            value,
-            self._value_bits,
-            self._value_centroids,
-            self._value_bounds,
-            self._mse_signs,
+            chunk = {}
+        value_indices, value_rms, _ = _quantize_mse(
+            value_states, self._value_bounds, self._mse_signs
         )
-        chunk: dict[str, torch.Tensor | int] = {
-            "k_indices": _pack_codes(key_indices, self._key_mse_bits),
-            "k_norm": key_norm.to(torch.float16),
-            "k_residual_norm": key_residual_norm.to(torch.float16),
-            "k_qjl": _pack_codes(key_qjl, 1),
-            "v_indices": _pack_codes(value_indices, self._value_bits),
-            "v_norm": value_norm.to(torch.float16),
-        }
+        chunk.update(
+            k_indices=_pack_codes(key_indices, self._key_mse_bits),
+            k_rms=key_rms,
+            v_indices=_pack_codes(value_indices, self._value_bits),
+            v_rms=value_rms,
+        )
         self._chunks.append(chunk)
         self._seq_len += length
 
@@ -508,13 +501,13 @@ class TurboQuantLayer(CacheLayerMixin):
             self._key_mse_bits,
             self.head_dim,
         )
-        key_norm = torch.cat([chunk["k_norm"] for chunk in self._chunks], dim=-1).to(torch.float32)
+        key_rms = torch.cat([chunk["k_rms"] for chunk in self._chunks], dim=-1)
         value_indices = _unpack_codes(
             torch.cat([chunk["v_indices"] for chunk in self._chunks], dim=-2),
             self._value_bits,
             self.head_dim,
         )
-        value_norm = torch.cat([chunk["v_norm"] for chunk in self._chunks], dim=-1).to(torch.float32)
+        value_rms = torch.cat([chunk["v_rms"] for chunk in self._chunks], dim=-1)
         if self._use_qjl:
             key_residual_norm = torch.cat(
                 [chunk["k_residual_norm"] for chunk in self._chunks], dim=-1
@@ -526,7 +519,7 @@ class TurboQuantLayer(CacheLayerMixin):
             )
             keys = _dequantize_prod(
                 key_indices,
-                key_norm,
+                key_rms,
                 key_residual_norm,
                 key_qjl,
                 self._key_centroids,
@@ -536,18 +529,20 @@ class TurboQuantLayer(CacheLayerMixin):
         else:
             keys = _dequantize_mse(
                 key_indices,
-                key_norm,
+                key_rms,
                 self._key_centroids,
                 self._mse_signs,
             )
         values = _dequantize_mse(
             value_indices,
-            value_norm,
+            value_rms,
             self._value_centroids,
             self._mse_signs,
         )
-        return keys.to(self.dtype), values.to(self.dtype)
+        limit = torch.finfo(self.dtype).max
+        return keys.clamp_(-limit, limit).to(self.dtype), values.clamp_(-limit, limit).to(self.dtype)
 
+    @torch.no_grad()
     def update(
         self,
         key_states: torch.Tensor,
@@ -555,12 +550,24 @@ class TurboQuantLayer(CacheLayerMixin):
         *args,
         **kwargs,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        if not self.is_initialized:
-            self.lazy_initialization(key_states, value_states)
-        else:
+        was_initialized = self.is_initialized
+        if was_initialized:
             self._validate_update(key_states, value_states)
-        self._append(key_states, value_states)
-        return self.materialize()
+        else:
+            self.lazy_initialization(key_states, value_states)
+        chunk_count, seq_len = len(self._chunks), self._seq_len
+        try:
+            self._append(key_states, value_states)
+            return self.materialize()
+        except BaseException:
+            # A readout can fail after packing, for example when dense scratch
+            # does not fit. Leave the cache at the last successful update.
+            if was_initialized:
+                del self._chunks[chunk_count:]
+                self._seq_len = seq_len
+            else:
+                self.reset()
+            raise
 
     def get_mask_sizes(self, query_length: int) -> tuple[int, int]:
         return self._seq_len + query_length, 0
@@ -574,34 +581,29 @@ class TurboQuantLayer(CacheLayerMixin):
     def reset(self) -> None:
         self._chunks.clear()
         self._seq_len = 0
-        self._prepared = False
+        if self.is_initialized:
+            del self.batch_size
         self.is_initialized = False
 
     def reorder_cache(self, beam_idx: torch.LongTensor) -> None:
-        if not self._chunks:
+        if not self.is_initialized:
             return
+        indices = beam_idx.to(self.device)
         for chunk in self._chunks:
             for name, value in chunk.items():
-                if isinstance(value, torch.Tensor):
-                    chunk[name] = value.index_select(0, beam_idx.to(value.device))
+                chunk[name] = value.index_select(0, indices)
+        self.batch_size = indices.numel()
 
     def batch_repeat_interleave(self, repeats: int) -> None:
-        if not self._chunks:
+        if not self.is_initialized:
             return
         for chunk in self._chunks:
             for name, value in chunk.items():
-                if isinstance(value, torch.Tensor):
-                    chunk[name] = value.repeat_interleave(repeats, dim=0)
-        self.batch_size = (self.batch_size or 0) * repeats
+                chunk[name] = value.repeat_interleave(repeats, dim=0)
+        self.batch_size *= repeats
 
     def batch_select_indices(self, indices: torch.Tensor) -> None:
-        if not self._chunks:
-            return
-        for chunk in self._chunks:
-            for name, value in chunk.items():
-                if isinstance(value, torch.Tensor):
-                    chunk[name] = value.index_select(0, indices.to(value.device))
-        self.batch_size = int(indices.numel())
+        self.reorder_cache(indices)
 
     def crop(self, tokens_to_remove: int) -> None:
         raise ValueError(
@@ -609,28 +611,13 @@ class TurboQuantLayer(CacheLayerMixin):
         )
 
     def offload(self) -> None:
-        if not self._chunks:
-            return
-        for chunk in self._chunks:
-            for name, value in chunk.items():
-                if isinstance(value, torch.Tensor):
-                    chunk[name] = value.to("cpu", non_blocking=True)
+        raise ValueError("TurboQuant KV cache does not support offloading in this version")
 
     def prefetch(self) -> None:
-        if not self._chunks or self.device is None:
-            return
-        for chunk in self._chunks:
-            for name, value in chunk.items():
-                if isinstance(value, torch.Tensor) and value.device != self.device:
-                    chunk[name] = value.to(self.device, non_blocking=True)
+        raise ValueError("TurboQuant KV cache does not support offloading in this version")
 
     def storage_bytes(self) -> int:
-        total = 0
-        for chunk in self._chunks:
-            for value in chunk.values():
-                if isinstance(value, torch.Tensor):
-                    total += value.numel() * value.element_size()
-        return total
+        return sum(value.numel() * value.element_size() for chunk in self._chunks for value in chunk.values())
 
 
 class TurboQuantDynamicCache(DynamicCache):
@@ -648,6 +635,8 @@ class TurboQuantDynamicCache(DynamicCache):
             raise ValueError("TurboQuantDynamicCache requires a TurboQuantConfig")
         if kwargs.get("offloading", False):
             raise ValueError("TurboQuant KV cache does not support offloading in this version")
+        if kwargs.get("ddp_cache_data") is not None:
+            raise ValueError("TurboQuant KV cache does not support prepopulated dense cache data")
         try:
             super().__init__(config=config, **kwargs)
         except KeyError as exc:
@@ -656,12 +645,22 @@ class TurboQuantDynamicCache(DynamicCache):
             ) from exc
         self.turbo_config = turbo_config
         self._state = _TurboQuantState(turbo_config)
-        self._install()
+        self._install(config.get_text_config(decoder=True))
 
-    def _install(self) -> None:
+    def _install(self, config) -> None:
         installed = 0
-        for index, layer in enumerate(self.layers):
+        for index, (layer, layer_config) in enumerate(zip(self.layers, config.per_layer_config)):
             if type(layer) is DynamicLayer:
+                if getattr(layer_config, "kv_lora_rank", None):
+                    raise ValueError("TurboQuant KV cache does not support MLA")
+                head_dim = getattr(layer_config, "head_dim", None)
+                if head_dim is None:
+                    hidden_size = getattr(layer_config, "hidden_size", None)
+                    num_heads = getattr(layer_config, "num_attention_heads", None)
+                    if hidden_size and num_heads:
+                        head_dim = hidden_size // num_heads
+                if head_dim is not None:
+                    _check_head_dim(head_dim)
                 self.layers[index] = TurboQuantLayer(self._state)
                 installed += 1
             elif isinstance(layer, DynamicSlidingWindowLayer):
@@ -672,7 +671,9 @@ class TurboQuantDynamicCache(DynamicCache):
                 raise ValueError(
                     "TurboQuant KV cache does not support combined linear/full-attention layers"
                 )
-            elif isinstance(layer, (LinearAttentionLayer, DummyLayer)):
+            elif isinstance(layer, LinearAttentionLayer):
+                raise ValueError("TurboQuant KV cache does not support linear-attention cache layers")
+            elif isinstance(layer, DummyLayer):
                 continue
             else:
                 raise ValueError(

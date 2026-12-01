@@ -1124,10 +1124,16 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         cache = make_turboquant_cache(
             config, TurboQuantConfig(key_bits=4, value_bits=3)
         )
-        key = torch.randn(1, 2, 4, 32)
-        value = torch.randn(1, 2, 4, 32)
-        keys, values = cache.update(key, value, 0)
-        return bool(keys.shape == key.shape and values.shape == value.shape)
+        key = torch.randn(1, 2, 1, 32, device="cuda")
+        value = torch.randn_like(key)
+        expected_keys, expected_values = cache.update(key, value, 0)
+        scales = torch.tensor([2.0**80, 2.0**-80], device=key.device).view(1, 1, 2, 1)
+        keys, values = cache.update(key * scales, value * scales, 0)
+        return (
+            cache.get_seq_length() == 3
+            and torch.allclose(keys[..., 1:, :] / scales, expected_keys.expand_as(keys[..., 1:, :]))
+            and torch.allclose(values[..., 1:, :] / scales, expected_values.expand_as(values[..., 1:, :]))
+        )
 
     nf12_prefill_ready = [False]
     nf12_prefill_weights = {}
