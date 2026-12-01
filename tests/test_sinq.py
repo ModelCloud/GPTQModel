@@ -181,6 +181,7 @@ def _quantize_and_pack(
     dtype=torch.bfloat16,
     device="cpu",
     kurtosis_threshold=5.0,
+    tiling_mode="1d",
 ):
     source = _make_linear(in_features, out_features, dtype=dtype, device=device)
     qcfg = SINQConfig(
@@ -188,6 +189,7 @@ def _quantize_and_pack(
         group_size=group_size,
         kurtosis_threshold=kurtosis_threshold,
         codebook=codebook,
+        tiling_mode=tiling_mode,
     )
     task = SINQ(source, qcfg)
     replay, scales, zeros, g_idx, *_ = task.quantize()
@@ -214,6 +216,7 @@ def _quantize_and_pack(
         dtype=dtype,
         compile=False,
         codebook=codebook,
+        tiling_mode=tiling_mode,
     ).to(device)
     module.pack(
         pack_source,
@@ -589,6 +592,308 @@ def test_sinq_quantizer_returns_gptq_shaped_tensors():
     assert float(loss.removeprefix("sinq: ")) == pytest.approx(error, abs=5e-8)
 
 
+def test_sinq_2d_quantizer_places_per_tile_scales():
+    linear = _make_linear(24, 40, dtype=torch.float32)
+    task = SINQ(
+        linear,
+        SINQConfig(
+            bits=4,
+            group_size=16,
+            tiling_mode="2d",
+            kurtosis_threshold=None,
+        ),
+    )
+    replay, scales, zeros, g_idx, *_ = task.quantize()
+
+    assert task.sinq_scale.shape == (3, 24)
+    assert scales.shape == (40, 2)
+    assert zeros.shape == (40, 2)
+    assert g_idx.shape == (24,)
+    assert task.sinkhorn_stats["tiling_mode"] == "2d"
+    assert task.sinkhorn_stats["row_tiles"] == 3
+    assert task.sinkhorn_stats["tiles"] == 6
+
+    # Independent per-tile reference: each square tile must equal the scalar
+    # tile fit that the 1D path already exercises, including partial edges.
+    oracle = SINQ(
+        linear,
+        SINQConfig(
+            bits=4,
+            group_size=16,
+            tiling_mode="2d",
+            kurtosis_threshold=None,
+        ),
+    )
+    for row_tile in range(3):
+        row_start = row_tile * 16
+        row_stop = min(row_start + 16, 40)
+        for col_tile in range(2):
+            col_start = col_tile * 16
+            col_stop = min(col_start + 16, 24)
+            block = linear.weight.detach()[
+                row_start:row_stop, col_start:col_stop
+            ].unsqueeze(0)
+            dequant, stored_scale, zero, col_scale = oracle._fit_tiles(
+                block.float(),
+                apply=True,
+                iters=16,
+                weight_dtype=torch.float32,
+            )
+            torch.testing.assert_close(
+                replay[row_start:row_stop, col_start:col_stop],
+                dequant.squeeze(0),
+                rtol=1e-6,
+                atol=1e-7,
+            )
+            torch.testing.assert_close(
+                scales[row_start:row_stop, col_tile],
+                stored_scale.squeeze(0).squeeze(-1),
+                rtol=1e-6,
+                atol=1e-7,
+            )
+            torch.testing.assert_close(
+                zeros[row_start:row_stop, col_tile],
+                zero.squeeze(0).squeeze(-1),
+                rtol=0,
+                atol=0,
+            )
+            torch.testing.assert_close(
+                task.sinq_scale[row_tile, col_start:col_stop],
+                col_scale.reshape(-1),
+                rtol=1e-6,
+                atol=1e-8,
+            )
+
+
+def test_sinq_2d_chunking_does_not_change_results(monkeypatch):
+    linear = _make_linear(48, 40, dtype=torch.float32)
+    qcfg = SINQConfig(
+        bits=4,
+        group_size=16,
+        tiling_mode="2d",
+        kurtosis_threshold=None,
+    )
+    expected = SINQ(linear, qcfg).quantize()
+
+    monkeypatch.setattr(
+        "gptqmodel.quantization.sinq._SINKHORN_CHUNK_ELEMENTS", 1
+    )
+    actual = SINQ(linear, qcfg).quantize()
+
+    for expected_tensor, actual_tensor in zip(expected[:4], actual[:4]):
+        torch.testing.assert_close(actual_tensor, expected_tensor, rtol=0, atol=0)
+
+
+def test_sinq_2d_group_gate_applies_only_low_kurtosis_tiles():
+    linear = nn.Linear(16, 16, bias=False)
+    with torch.no_grad():
+        linear.weight.zero_()
+        base = torch.linspace(-0.1, 0.1, 64).reshape(8, 8)
+        linear.weight[:8, :8].copy_(base)
+        linear.weight[:8, 8:].copy_(base * 0.1)
+        linear.weight[0, 8] = 10.0
+        linear.weight[8:, :8].copy_(base * 0.5)
+        linear.weight[8:, 8:].copy_(base * 0.2)
+
+    common = {"bits": 4, "group_size": 8, "tiling_mode": "2d"}
+    module_task = SINQ(
+        linear, SINQConfig(**common, kurtosis_threshold=5.0, gate_scope="module")
+    )
+    module_out = module_task.quantize()
+    assert module_task.sinkhorn_stats["applied"] is False
+    assert module_task.sinkhorn_stats["applied_tiles"] == 0
+    assert module_task.sinkhorn_stats["tiles"] == 4
+
+    all_task = SINQ(
+        linear, SINQConfig(**common, kurtosis_threshold=None, gate_scope="module")
+    )
+    all_out = all_task.quantize()
+
+    group_task = SINQ(
+        linear, SINQConfig(**common, kurtosis_threshold=5.0, gate_scope="group")
+    )
+    group_out = group_task.quantize()
+    stats = group_task.sinkhorn_stats
+    assert stats["gate_scope"] == "group"
+    assert stats["applied"] is False
+    assert stats["applied_tiles"] == 3
+    assert stats["tiles"] == 4
+
+    # The heavy top-right tile is gated and must stay bit-identical to the
+    # module-level RTN path, including a unit column scale.
+    assert torch.equal(group_out[0][:8, 8:], module_out[0][:8, 8:])
+    assert torch.equal(group_out[1][:8, 1:], module_out[1][:8, 1:])
+    assert torch.equal(group_out[2][:8, 1:], module_out[2][:8, 1:])
+    assert torch.equal(
+        group_task.sinq_scale[0, 8:],
+        torch.ones_like(group_task.sinq_scale[0, 8:]),
+    )
+
+    # The low-kurtosis tiles follow the fully normalized fit.
+    assert torch.equal(group_out[0][:8, :8], all_out[0][:8, :8])
+    assert torch.equal(group_out[1][:8, :1], all_out[1][:8, :1])
+    assert torch.equal(group_out[2][:8, :1], all_out[2][:8, :1])
+    assert torch.equal(group_task.sinq_scale[0, :8], all_task.sinq_scale[0, :8])
+    assert torch.equal(group_out[0][8:, :8], all_out[0][8:, :8])
+    assert torch.equal(group_out[0][8:, 8:], all_out[0][8:, 8:])
+    assert torch.equal(group_out[1][8:, 0], all_out[1][8:, 0])
+    assert torch.equal(group_out[1][8:, 1], all_out[1][8:, 1])
+    assert torch.equal(group_out[2][8:, 0], all_out[2][8:, 0])
+    assert torch.equal(group_out[2][8:, 1], all_out[2][8:, 1])
+    assert torch.equal(group_task.sinq_scale[1, :8], all_task.sinq_scale[1, :8])
+    assert torch.equal(group_task.sinq_scale[1, 8:], all_task.sinq_scale[1, 8:])
+
+
+@pytest.mark.parametrize(
+    ("in_features", "out_features", "group_size"),
+    [
+        (24, 40, 16),
+        (33, 33, 16),
+        (10, 8, 8),
+        (8, 33, 8),
+        (64, 32, 32),
+        (32, 33, -1),
+    ],
+)
+def test_sinq_2d_pack_and_forward_match_effective_weight(
+    in_features, out_features, group_size
+):
+    _, task, module = _quantize_and_pack(
+        in_features=in_features,
+        out_features=out_features,
+        group_size=group_size,
+        tiling_mode="2d",
+    )
+    tile = module.sinq_tile_rows
+    assert task.sinq_scale.shape == (
+        (out_features + tile - 1) // tile,
+        in_features,
+    )
+    assert module.sinq_scale.shape == task.sinq_scale.shape
+
+    raw_weight = module.dequantize_weight(dtype=torch.float32)
+    expanded = raw_weight.double().clone()
+    expanded32 = raw_weight.clone()
+    for row_tile in range(module.sinq_scale.shape[0]):
+        start = row_tile * tile
+        stop = min(start + tile, out_features)
+        expanded[:, start:stop] *= module.sinq_scale[row_tile].double().unsqueeze(-1)
+        expanded32[:, start:stop] *= module.sinq_scale[row_tile].float().unsqueeze(-1)
+
+    x = torch.randn(3, in_features, dtype=torch.bfloat16)
+    expected = F.linear(x.double(), expanded.T).to(x.dtype)
+    actual = module(x)
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    assert actual.dtype == x.dtype
+    torch.testing.assert_close(module.effective_weight(), expanded32, rtol=0, atol=0)
+
+
+def test_sinq_2d_post_init_rejects_mismatched_scale_layout():
+    module = SinqLinear(
+        bits=4,
+        group_size=8,
+        desc_act=False,
+        sym=False,
+        in_features=8,
+        out_features=16,
+        bias=False,
+        register_buffers=False,
+        dtype=torch.bfloat16,
+        compile=False,
+        tiling_mode="2d",
+    )
+    module.sinq_scale = torch.ones(8)
+    with pytest.raises(ValueError, match="must be 2D"):
+        module.post_init()
+
+    module.sinq_scale = torch.ones(2, 8)
+    module.tiling_mode = "1d"
+    with pytest.raises(ValueError, match="must be 1D"):
+        module.post_init()
+
+
+@pytest.mark.parametrize(("codebook", "bits"), [("nf4", 4), ("nf3", 3)])
+def test_sinq_2d_codebook_pack_and_forward_match_effective_weight(codebook, bits):
+    in_features, out_features, group_size = 32, 64, 16
+    _, task, module = _quantize_and_pack(
+        in_features=in_features,
+        out_features=out_features,
+        group_size=group_size,
+        bits=bits,
+        codebook=codebook,
+        tiling_mode="2d",
+    )
+    tile = module.sinq_tile_rows
+    assert module.codebook == codebook
+    assert task.sinq_scale.shape == (
+        (out_features + tile - 1) // tile,
+        in_features,
+    )
+    assert module.sinq_scale.shape == task.sinq_scale.shape
+
+    raw_weight = module.dequantize_weight(dtype=torch.float32)
+    expanded = raw_weight.double().clone()
+    for row_tile in range(module.sinq_scale.shape[0]):
+        start = row_tile * tile
+        stop = min(start + tile, out_features)
+        expanded[:, start:stop] *= module.sinq_scale[row_tile].double().unsqueeze(-1)
+
+    x = torch.randn(3, in_features, dtype=torch.bfloat16)
+    expected = F.linear(x.double(), expanded.T).to(x.dtype)
+    actual = module(x)
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    assert actual.dtype == x.dtype
+
+
+def test_sinq_2d_conv1d_pack_and_forward_match_effective_weight():
+    from transformers import Conv1D
+
+    torch.manual_seed(1234)
+    # ``Conv1D(nf=out_features, nx=in_features)`` stores ``[in, out]``.
+    source = Conv1D(nf=20, nx=8)
+    with torch.no_grad():
+        source.weight.copy_(torch.randn(8, 20) * 0.02)
+        source.bias.zero_()
+
+    task = SINQ(
+        source,
+        SINQConfig(
+            bits=4,
+            group_size=8,
+            tiling_mode="2d",
+            kurtosis_threshold=None,
+        ),
+    )
+    replay, scales, zeros, g_idx, *_ = task.quantize()
+    assert task.sinq_scale.shape == (3, 8)
+
+    pack_source = Conv1D(nf=20, nx=8)
+    with torch.no_grad():
+        pack_source.weight.copy_(replay)
+        pack_source.bias.copy_(source.bias)
+    module = SinqLinear(
+        bits=4,
+        group_size=8,
+        desc_act=False,
+        sym=False,
+        in_features=8,
+        out_features=20,
+        bias=True,
+        register_buffers=False,
+        dtype=torch.bfloat16,
+        compile=False,
+        tiling_mode="2d",
+    )
+    module.pack(pack_source, scales, zeros, g_idx, s_extra=task.sinq_scale)
+    module.post_init()
+
+    x = torch.randn(3, 8, dtype=torch.bfloat16)
+    expected = F.linear(
+        x.float(), module.effective_weight().T, module.bias.float()
+    ).to(x.dtype)
+    torch.testing.assert_close(module(x), expected, rtol=2e-3, atol=2e-3)
+
+
 def test_sinq_pack_and_forward_match_effective_weight():
     source, task, module = _quantize_and_pack()
 
@@ -805,6 +1110,29 @@ def test_sinq_pack_rejects_missing_or_invalid_scale():
             zeros,
             g_idx,
             s_extra=torch.zeros(64),
+        )
+
+    source_2d = _make_linear(8, 16)
+    module_2d = SinqLinear(
+        bits=4,
+        group_size=8,
+        desc_act=False,
+        sym=False,
+        in_features=8,
+        out_features=16,
+        bias=False,
+        register_buffers=False,
+        dtype=torch.bfloat16,
+        compile=False,
+        tiling_mode="2d",
+    )
+    with pytest.raises(ValueError, match="2D tiling"):
+        module_2d.pack(
+            source_2d,
+            torch.ones(16, 1),
+            torch.full((16, 1), 8.0),
+            torch.zeros(8, dtype=torch.int32),
+            s_extra=torch.ones(8),
         )
 
 
@@ -1116,8 +1444,8 @@ def test_sinq_config_rejects_unsupported_options():
         SINQConfig(dynamic={"+:proj": {"group_size": 24}})
     with pytest.raises(ValueError):
         SINQConfig(pack_dtype=torch.int16)
-    with pytest.raises(ValueError):
-        SINQConfig(tiling_mode="2d")
+    with pytest.raises(ValueError, match="tiling_mode"):
+        SINQConfig(tiling_mode="3d")
     with pytest.raises(ValueError):
         SINQConfig(gate_scope="tile")
     with pytest.raises(ValueError):
@@ -1132,7 +1460,20 @@ def test_sinq_config_defaults_and_gate_scope_normalization():
     config = SINQConfig()
     assert config.kurtosis_threshold == pytest.approx(10.0)
     assert config.gate_scope == "group"
+    assert config.tiling_mode == "1d"
     assert SINQConfig(gate_scope=" GROUP ").gate_scope == "group"
+    assert SINQConfig(tiling_mode=" 2D ").tiling_mode == "2d"
+
+
+def test_sinq_config_2d_round_trip():
+    config = SINQConfig(bits=4, group_size=64, tiling_mode="2d")
+    payload = config.to_dict()
+
+    assert payload["tiling_mode"] == "2d"
+    assert payload["meta"]["weight_only"]["tiling_mode"] == "2d"
+    reloaded = QuantizeConfig.from_quant_config(payload)
+    assert isinstance(reloaded, SINQConfig)
+    assert reloaded.tiling_mode == "2d"
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), {"norm": float("-inf")}])
@@ -1231,6 +1572,21 @@ def test_sinq_checkpoint_tensor_rules():
     assert nf3_rules["sinq_zero"].accepts((2, 32), torch.float32)
     assert nf3_rules["sinq_zero"].accepts((2, 32), torch.float16)
     assert not nf3_rules["sinq_zero"].accepts((2, 31), torch.float32)
+    rules_2d = SinqLinear.checkpoint_tensor_rules(
+        {
+            "in_features": 64,
+            "out_features": 40,
+            "bits": 4,
+            "group_size": 16,
+            "pack_dtype": "int32",
+            "bias": False,
+            "options": {"tiling_mode": "2d"},
+        }
+    )
+    assert rules_2d["sinq_scale"].accepts((3, 64), torch.bfloat16)
+    assert rules_2d["sinq_scale"].accepts((3, 64), torch.float32)
+    assert not rules_2d["sinq_scale"].accepts((64,), torch.bfloat16)
+    assert not rules_2d["sinq_scale"].accepts((2, 64), torch.bfloat16)
 
 
 class _TinyMLP(nn.Module):
@@ -1318,10 +1674,19 @@ def test_baseqmodel_weight_only_sinq_pipeline():
 
 
 @pytest.mark.parametrize(
-    ("bits", "codebook"),
-    [(4, "uniform"), (8, "uniform"), (4, "nf4"), (3, "nf3")],
+    ("bits", "codebook", "tiling_mode"),
+    [
+        (4, "uniform", "1d"),
+        (8, "uniform", "1d"),
+        (4, "nf4", "1d"),
+        (3, "nf3", "1d"),
+        (4, "uniform", "2d"),
+        (8, "uniform", "2d"),
+    ],
 )
-def test_sinq_quantize_save_reload_round_trip(tmp_path, bits, codebook):
+def test_sinq_quantize_save_reload_round_trip(
+    tmp_path, bits, codebook, tiling_mode
+):
     from safetensors import safe_open
     from safetensors.torch import load_file, save_file
     from transformers import Qwen2Config, Qwen2ForCausalLM
@@ -1351,6 +1716,7 @@ def test_sinq_quantize_save_reload_round_trip(tmp_path, bits, codebook):
         bits=bits,
         group_size=32,
         codebook=codebook,
+        tiling_mode=tiling_mode,
         kurtosis_threshold=None,
         offload_to_disk=False,
         device="cpu",
@@ -1372,6 +1738,7 @@ def test_sinq_quantize_save_reload_round_trip(tmp_path, bits, codebook):
     assert quantization["sinkhorn_iters"] == 16
     assert quantization["codebook"] == codebook
     assert quantization["meta"]["weight_only"]["codebook"] == codebook
+    assert quantization["tiling_mode"] == tiling_mode
     assert quantization["gptqmodel"] == {
         "load_with": "GPTQModel.load",
         "hf_compatible": False,
@@ -1401,6 +1768,19 @@ def test_sinq_quantize_save_reload_round_trip(tmp_path, bits, codebook):
     assert all(module.sinq_scale.dtype is torch.float32 for module in reloaded_modules.values())
     if codebook != "uniform":
         assert all(module.sinq_zero.dtype is torch.float32 for module in reloaded_modules.values())
+    if tiling_mode == "2d":
+        assert any(module.sinq_scale.ndim == 2 for module in reloaded_modules.values())
+        assert all(
+            module.sinq_scale.shape
+            == (
+                (module.out_features + module.sinq_tile_rows - 1)
+                // module.sinq_tile_rows,
+                module.in_features,
+            )
+            for module in reloaded_modules.values()
+        )
+    else:
+        assert all(module.sinq_scale.ndim == 1 for module in reloaded_modules.values())
     assert any(
         not torch.equal(module.sinq_scale, module.sinq_scale.bfloat16().float())
         for module in reloaded_modules.values()
@@ -1528,6 +1908,50 @@ def test_sinq_nf_dense_checkpoint_export_matches_effective_weight(
     dequantize_checkpoint(source, output, target_dtype=torch.float32)
     weight = load_file(output / "model.safetensors")["proj.weight"]
     expected = module.effective_weight().T.float()
+    torch.testing.assert_close(weight, expected, rtol=0, atol=0)
+
+
+def test_sinq_dense_checkpoint_export_applies_2d_row_blocks(tmp_path):
+    from safetensors.torch import load_file, save_file
+
+    source = tmp_path / "source"
+    source.mkdir()
+    config = {
+        "model_type": "qwen2",
+        "quantization_config": {
+            "quant_method": SINQ_EXPORT_QUANT_METHOD,
+            "bits": 4,
+            "group_size": 8,
+            "tiling_mode": "2d",
+        },
+    }
+    (source / "config.json").write_text(json.dumps(config))
+    # Input channel 0 is the only nonzero code (9 against zero 8); the 2D
+    # column scale then gives output rows 0-7 a factor of 2 and rows 8-9 a
+    # factor of 3.
+    packed = {
+        "proj.qweight": torch.tensor(
+            [[0x88888889] * 10, [0x00000008] * 10], dtype=torch.int64
+        ).to(torch.int32),
+        "proj.qzeros": torch.full(
+            (2, 2), 0x88888888, dtype=torch.int64
+        ).to(torch.int32),
+        "proj.qzeros_format": torch.tensor(2),
+        "proj.scales": torch.ones((2, 10), dtype=torch.float16),
+        "proj.g_idx": torch.tensor([0] * 8 + [1], dtype=torch.int32),
+        "proj.sinq_scale": torch.tensor(
+            [[2.0] * 9, [3.0] * 9], dtype=torch.float32
+        ),
+    }
+    save_file(packed, source / "model.safetensors")
+
+    output = tmp_path / "dense"
+    dequantize_checkpoint(source, output, target_dtype=torch.float32)
+    weight = load_file(output / "model.safetensors")["proj.weight"]
+
+    expected = torch.zeros((10, 9), dtype=torch.float32)
+    expected[:8, 0] = 2.0
+    expected[8:, 0] = 3.0
     torch.testing.assert_close(weight, expected, rtol=0, atol=0)
 
 

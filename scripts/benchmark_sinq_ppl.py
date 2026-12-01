@@ -16,7 +16,7 @@ Example:
 
     python scripts/benchmark_sinq_ppl.py \
         --model Qwen/Qwen2.5-0.5B-Instruct \
-        --configs dense,rtn,gptq,sinq
+        --configs dense,rtn,gptq,sinq,sinq_2d
 """
 
 from __future__ import annotations
@@ -89,9 +89,10 @@ def build_config(name, args):
         return RTNConfig(**common, sym=True)
     if name == "gptq":
         return QuantizeConfig(method=METHOD.GPTQ, **common, sym=True)
-    if name in ("sinq", "sinq_nf4", "sinq_nf3"):
+    if name in ("sinq", "sinq_2d", "sinq_nf4", "sinq_nf3"):
         codebook = {
             "sinq": "uniform",
+            "sinq_2d": "uniform",
             "sinq_nf4": "nf4",
             "sinq_nf3": "nf3",
         }[name]
@@ -103,6 +104,7 @@ def build_config(name, args):
             kurtosis_threshold=args.kurtosis_threshold,
             gate_scope=args.gate_scope,
             codebook=codebook,
+            tiling_mode="2d" if name == "sinq_2d" else args.tiling_mode,
             device=args.device,
             offload_to_disk=False,
         )
@@ -159,6 +161,7 @@ def main():
     parser.add_argument("--sinkhorn-iters", type=int, default=16)
     parser.add_argument("--kurtosis-threshold", type=float, default=10.0)
     parser.add_argument("--gate-scope", choices=("module", "group"), default="group")
+    parser.add_argument("--tiling-mode", choices=("1d", "2d"), default="1d")
     parser.add_argument("--calib-samples", type=int, default=128)
     parser.add_argument("--calib-seqlen", type=int, default=512)
     parser.add_argument("--batch-size", type=int, default=1)

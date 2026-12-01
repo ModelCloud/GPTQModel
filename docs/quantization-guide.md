@@ -278,8 +278,9 @@ qcfg = SINQConfig(bits=3, group_size=64, codebook="nf3")
 backend = BACKEND.TORCH
 ```
 
-SINQ normalizes each input-channel tile with a Sinkhorn-style row/column
-standard-deviation walk before the uniform affine or NF4/NF3 codebook fit.
+SINQ normalizes each tile with a Sinkhorn-style row/column standard-deviation
+walk before the uniform affine or NF4/NF3 codebook fit. A 1D tile is one input
+group; a 2D tile is a `group_size` square block (`tiling_mode="2d"` is opt-in).
 It stores the GPTQ-shaped checkpoint plus `sinq_scale` (and `sinq_zero` for
 the non-uniform codebooks), publishes `quant_method: "gptqmodel_sinq"`, and
 loads through `GPTQModel.load`. NF4 requires 4 bits and NF3 requires 3 bits.

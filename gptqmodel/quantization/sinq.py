@@ -376,7 +376,291 @@ class SINQ(RTN):
         dequant = (levels[codes] - zero) * step * row_scale
         stored_scale = step * row_scale
         return dequant, stored_scale, zero
+    def _tile_gate_for(
+        self,
+        blocks: torch.Tensor,
+        *,
+        apply_sinkhorn: bool,
+        threshold: float | None,
+        gate_scope: str,
+    ) -> bool | torch.Tensor:
+        """Resolve the Sinkhorn mask for one batch of equal-shaped tiles."""
 
+        if gate_scope == "group" and not apply_sinkhorn:
+            return self._tile_gate(blocks, threshold)
+        return apply_sinkhorn
+
+    @staticmethod
+    def _applied_tiles(gate: bool | torch.Tensor, tiles: int) -> int:
+        if isinstance(gate, torch.Tensor):
+            return int(gate.sum())
+        return int(tiles) if gate else 0
+
+    def _fit_tile_batch(
+        self,
+        blocks: torch.Tensor,
+        *,
+        apply_sinkhorn: bool,
+        threshold: float | None,
+        gate_scope: str,
+        weight_dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, bool | torch.Tensor]:
+        """Fit one batch of 2D tiles and return its per-tile Sinkhorn mask."""
+
+        gate = self._tile_gate_for(
+            blocks,
+            apply_sinkhorn=apply_sinkhorn,
+            threshold=threshold,
+            gate_scope=gate_scope,
+        )
+        dequant, stored_scale, zero, col_scale = self._fit_tiles(
+            blocks,
+            apply=gate,
+            iters=self.qcfg.sinkhorn_iters,
+            weight_dtype=weight_dtype,
+        )
+        return dequant, stored_scale, zero, col_scale, gate
+
+    def _quantize_1d(
+        self,
+        weights: torch.Tensor,
+        *,
+        group_size: int,
+        apply_sinkhorn: bool,
+        threshold: float | None,
+        gate_scope: str,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int, int, int]:
+        """Fit one full-width tile per input group (the original layout)."""
+
+        out_features, valid_cols = weights.shape
+        full_groups, remainder = divmod(valid_cols, group_size)
+        num_groups = full_groups + (1 if remainder else 0)
+        quantized = torch.empty(
+            (out_features, valid_cols), dtype=torch.float32, device=weights.device
+        )
+        scale_chunks: list[torch.Tensor] = []
+        zero_chunks: list[torch.Tensor] = []
+        col_chunks: list[torch.Tensor] = []
+        applied_tiles = 0
+        total_tiles = 0
+
+        tiles_per_chunk = max(
+            1,
+            _SINKHORN_CHUNK_ELEMENTS // max(out_features * group_size, 1),
+        )
+        for group_start in range(0, full_groups, tiles_per_chunk):
+            group_stop = min(group_start + tiles_per_chunk, full_groups)
+            tiles = group_stop - group_start
+            col_start = group_start * group_size
+            col_stop = group_stop * group_size
+            blocks = (
+                weights[:, col_start:col_stop]
+                .reshape(out_features, tiles, group_size)
+                .permute(1, 0, 2)
+                .contiguous()
+            )
+            # The module gate is the first decision. Only a layer that fails
+            # it is refined per tile, so low-kurtosis layers keep the original
+            # all-tile Sinkhorn behavior.
+            gate = self._tile_gate_for(
+                blocks,
+                apply_sinkhorn=apply_sinkhorn,
+                threshold=threshold,
+                gate_scope=gate_scope,
+            )
+            dequant, stored_scale, zero, col_scale = self._fit_tiles(
+                blocks,
+                apply=gate,
+                iters=self.qcfg.sinkhorn_iters,
+                weight_dtype=self.module.weight.dtype,
+            )
+            total_tiles += blocks.shape[0]
+            applied_tiles += self._applied_tiles(gate, blocks.shape[0])
+            quantized[:, col_start:col_stop] = (
+                dequant.permute(1, 0, 2).reshape(out_features, tiles * group_size)
+            )
+            scale_chunks.append(stored_scale.squeeze(-1).transpose(0, 1))
+            zero_chunks.append(zero.squeeze(-1).transpose(0, 1))
+            col_chunks.append(col_scale.reshape(-1))
+
+        if remainder:
+            col_start = full_groups * group_size
+            block = weights[:, col_start:col_start + remainder]
+            gate = self._tile_gate_for(
+                block.unsqueeze(0),
+                apply_sinkhorn=apply_sinkhorn,
+                threshold=threshold,
+                gate_scope=gate_scope,
+            )
+            dequant, stored_scale, zero, col_scale = self._fit_tiles(
+                block.unsqueeze(0),
+                apply=gate,
+                iters=self.qcfg.sinkhorn_iters,
+                weight_dtype=self.module.weight.dtype,
+            )
+            total_tiles += 1
+            applied_tiles += self._applied_tiles(gate, 1)
+            quantized[:, col_start:col_start + remainder] = dequant.squeeze(0)
+            scale_chunks.append(stored_scale.squeeze(0))
+            zero_chunks.append(zero.squeeze(0))
+            col_chunks.append(col_scale.reshape(-1))
+
+        scale = torch.cat(scale_chunks, dim=1)
+        zero = torch.cat(zero_chunks, dim=1)
+        sinq_scale = torch.cat(col_chunks, dim=0).reshape(-1)
+        return quantized, scale, zero, sinq_scale, applied_tiles, total_tiles, num_groups
+
+    def _quantize_2d(
+        self,
+        weights: torch.Tensor,
+        *,
+        group_size: int,
+        apply_sinkhorn: bool,
+        threshold: float | None,
+        gate_scope: str,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int, int, int]:
+        """Fit square ``group_size`` tiles along both matrix axes.
+
+        A row-block scale is folded into the GPTQ-shaped ``scales`` tensor and
+        the per-tile input-column scale is stored as a ``[row_tiles,
+        in_features]`` ``sinq_scale``. Partial final row and column blocks are
+        fitted as their own tiles.
+        """
+
+        out_features, valid_cols = weights.shape
+        tile = group_size
+        n_row_tiles = math.ceil(out_features / tile)
+        n_col_tiles = math.ceil(valid_cols / tile)
+        quantized = torch.empty(
+            (out_features, valid_cols), dtype=torch.float32, device=weights.device
+        )
+        scale = torch.empty(
+            (n_col_tiles, out_features), dtype=torch.float32, device=weights.device
+        )
+        zero = torch.empty_like(scale)
+        sinq_scale = torch.empty(
+            (n_row_tiles, valid_cols), dtype=torch.float32, device=weights.device
+        )
+        applied_tiles = 0
+        total_tiles = 0
+        weight_dtype = self.module.weight.dtype
+
+        def fit(
+            blocks: torch.Tensor,
+        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, bool | torch.Tensor]:
+            nonlocal applied_tiles, total_tiles
+            dequant, stored_scale, zeros, col_scale, gate = self._fit_tile_batch(
+                blocks,
+                apply_sinkhorn=apply_sinkhorn,
+                threshold=threshold,
+                gate_scope=gate_scope,
+                weight_dtype=weight_dtype,
+            )
+            total_tiles += blocks.shape[0]
+            applied_tiles += self._applied_tiles(gate, blocks.shape[0])
+            return dequant, stored_scale, zeros, col_scale
+
+        full_rows = (out_features // tile) * tile
+        full_cols = (valid_cols // tile) * tile
+        full_row_tiles = full_rows // tile
+        full_col_tiles = full_cols // tile
+        tiles_per_chunk = max(1, _SINKHORN_CHUNK_ELEMENTS // max(tile * tile, 1))
+
+        # Full square tiles, one output-row block at a time so placement stays
+        # a contiguous slice even when the input axis is chunked.
+        for row_tile in range(full_row_tiles):
+            row_start = row_tile * tile
+            blocks = (
+                weights[row_start:row_start + tile, :full_cols]
+                .reshape(tile, full_col_tiles, tile)
+                .permute(1, 0, 2)
+                .contiguous()
+            )
+            for col_start_tile in range(0, full_col_tiles, tiles_per_chunk):
+                col_stop_tile = min(col_start_tile + tiles_per_chunk, full_col_tiles)
+                dequant, stored_scale, zeros, col_scale = fit(
+                    blocks[col_start_tile:col_stop_tile]
+                )
+                quantized[
+                    row_start:row_start + tile,
+                    col_start_tile * tile:col_stop_tile * tile,
+                ] = dequant.permute(1, 0, 2).reshape(
+                    tile, (col_stop_tile - col_start_tile) * tile
+                )
+                scale[
+                    col_start_tile:col_stop_tile, row_start:row_start + tile
+                ] = stored_scale.squeeze(-1)
+                zero[
+                    col_start_tile:col_stop_tile, row_start:row_start + tile
+                ] = zeros.squeeze(-1)
+                sinq_scale[
+                    row_tile, col_start_tile * tile:col_stop_tile * tile
+                ] = col_scale.reshape(-1)
+
+        row_remainder = out_features - full_rows
+        col_remainder = valid_cols - full_cols
+
+        # Partial output-row block against the full input columns.
+        if row_remainder and full_col_tiles:
+            row_tile = full_row_tiles
+            blocks = (
+                weights[full_rows:, :full_cols]
+                .reshape(row_remainder, full_col_tiles, tile)
+                .permute(1, 0, 2)
+                .contiguous()
+            )
+            for col_start_tile in range(0, full_col_tiles, tiles_per_chunk):
+                col_stop_tile = min(col_start_tile + tiles_per_chunk, full_col_tiles)
+                dequant, stored_scale, zeros, col_scale = fit(
+                    blocks[col_start_tile:col_stop_tile]
+                )
+                quantized[
+                    full_rows:,
+                    col_start_tile * tile:col_stop_tile * tile,
+                ] = dequant.permute(1, 0, 2).reshape(
+                    row_remainder, (col_stop_tile - col_start_tile) * tile
+                )
+                scale[col_start_tile:col_stop_tile, full_rows:] = stored_scale.squeeze(-1)
+                zero[col_start_tile:col_stop_tile, full_rows:] = zeros.squeeze(-1)
+                sinq_scale[
+                    row_tile, col_start_tile * tile:col_stop_tile * tile
+                ] = col_scale.reshape(-1)
+
+        # Partial input-column block against the full output rows.
+        if col_remainder and full_row_tiles:
+            col_tile = full_col_tiles
+            blocks = weights[:full_rows, full_cols:].reshape(
+                full_row_tiles, tile, col_remainder
+            )
+            dequant, stored_scale, zeros, col_scale = fit(blocks)
+            quantized[:full_rows, full_cols:] = dequant.reshape(
+                full_rows, col_remainder
+            )
+            scale[col_tile, :full_rows] = stored_scale.squeeze(-1).reshape(full_rows)
+            zero[col_tile, :full_rows] = zeros.squeeze(-1).reshape(full_rows)
+            sinq_scale[:full_row_tiles, full_cols:] = col_scale.squeeze(1)
+
+        # Bottom-right partial corner.
+        if row_remainder and col_remainder:
+            dequant, stored_scale, zeros, col_scale = fit(
+                weights[full_rows:, full_cols:].unsqueeze(0)
+            )
+            quantized[full_rows:, full_cols:] = dequant.squeeze(0)
+            scale[full_col_tiles, full_rows:] = stored_scale.squeeze(0).squeeze(-1)
+            zero[full_col_tiles, full_rows:] = zeros.squeeze(0).squeeze(-1)
+            sinq_scale[full_row_tiles, full_cols:] = col_scale.reshape(-1)
+
+        # The quantizer contract and the GPTQ packers use ``[out_features,
+        # num_groups]``; the 2D placement above indexes ``[group, out]``.
+        return (
+            quantized,
+            scale.t().contiguous(),
+            zero.t().contiguous(),
+            sinq_scale,
+            applied_tiles,
+            total_tiles,
+            n_col_tiles,
+        )
     @torch.inference_mode()
     def quantize(self):
         start_time = time.time()
@@ -400,86 +684,40 @@ class SINQ(RTN):
             math.isfinite(kurtosis) and kurtosis <= float(threshold)
         )
         gate_scope = self.qcfg.gate_scope
-        applied_tiles = 0
-        total_tiles = 0
+        tiling_mode = self.qcfg.tiling_mode
+        if tiling_mode == "2d":
+            (
+                quantized,
+                scale,
+                zero,
+                sinq_scale,
+                applied_tiles,
+                total_tiles,
+                num_groups,
+            ) = self._quantize_2d(
+                weights,
+                group_size=group_size,
+                apply_sinkhorn=apply_sinkhorn,
+                threshold=threshold,
+                gate_scope=gate_scope,
+            )
+        else:
+            (
+                quantized,
+                scale,
+                zero,
+                sinq_scale,
+                applied_tiles,
+                total_tiles,
+                num_groups,
+            ) = self._quantize_1d(
+                weights,
+                group_size=group_size,
+                apply_sinkhorn=apply_sinkhorn,
+                threshold=threshold,
+                gate_scope=gate_scope,
+            )
 
-        full_groups, remainder = divmod(valid_cols, group_size)
-        num_groups = full_groups + (1 if remainder else 0)
-        quantized = torch.empty(
-            (out_features, valid_cols), dtype=torch.float32, device=weights.device
-        )
-        scale_chunks: list[torch.Tensor] = []
-        zero_chunks: list[torch.Tensor] = []
-        col_chunks: list[torch.Tensor] = []
-
-        tiles_per_chunk = max(
-            1,
-            _SINKHORN_CHUNK_ELEMENTS // max(out_features * group_size, 1),
-        )
-        for group_start in range(0, full_groups, tiles_per_chunk):
-            group_stop = min(group_start + tiles_per_chunk, full_groups)
-            tiles = group_stop - group_start
-            col_start = group_start * group_size
-            col_stop = group_stop * group_size
-            blocks = (
-                weights[:, col_start:col_stop]
-                .reshape(out_features, tiles, group_size)
-                .permute(1, 0, 2)
-                .contiguous()
-            )
-            # The module gate is the first decision. Only a layer that fails
-            # it is refined per tile, so low-kurtosis layers keep the original
-            # all-tile Sinkhorn behavior.
-            if gate_scope == "group" and not apply_sinkhorn:
-                tile_gate = self._tile_gate(blocks, threshold)
-            else:
-                tile_gate = apply_sinkhorn
-            dequant, stored_scale, zero, col_scale = self._fit_tiles(
-                blocks,
-                apply=tile_gate,
-                iters=self.qcfg.sinkhorn_iters,
-                weight_dtype=self.module.weight.dtype,
-            )
-            total_tiles += blocks.shape[0]
-            applied_tiles += (
-                int(tile_gate.sum())
-                if isinstance(tile_gate, torch.Tensor)
-                else (blocks.shape[0] if tile_gate else 0)
-            )
-            quantized[:, col_start:col_stop] = (
-                dequant.permute(1, 0, 2).reshape(out_features, tiles * group_size)
-            )
-            scale_chunks.append(stored_scale.squeeze(-1).transpose(0, 1))
-            zero_chunks.append(zero.squeeze(-1).transpose(0, 1))
-            col_chunks.append(col_scale.reshape(-1))
-
-        if remainder:
-            col_start = full_groups * group_size
-            block = weights[:, col_start:col_start + remainder]
-            if gate_scope == "group" and not apply_sinkhorn:
-                tile_gate = self._tile_gate(block.unsqueeze(0), threshold)
-            else:
-                tile_gate = apply_sinkhorn
-            dequant, stored_scale, zero, col_scale = self._fit_tiles(
-                block.unsqueeze(0),
-                apply=tile_gate,
-                iters=self.qcfg.sinkhorn_iters,
-                weight_dtype=self.module.weight.dtype,
-            )
-            total_tiles += 1
-            applied_tiles += (
-                int(tile_gate.sum())
-                if isinstance(tile_gate, torch.Tensor)
-                else (1 if tile_gate else 0)
-            )
-            quantized[:, col_start:col_start + remainder] = dequant.squeeze(0)
-            scale_chunks.append(stored_scale.squeeze(0))
-            zero_chunks.append(zero.squeeze(0))
-            col_chunks.append(col_scale.reshape(-1))
-
-        scale = torch.cat(scale_chunks, dim=1)
-        zero = torch.cat(zero_chunks, dim=1)
-        sinq_scale = torch.cat(col_chunks, dim=0).reshape(-1)
         g_idx = (
             torch.arange(valid_cols, device=quantized.device, dtype=torch.int32)
             // group_size
@@ -496,13 +734,25 @@ class SINQ(RTN):
             "groups": int(num_groups),
             "group_size": int(group_size),
             "codebook": self.qcfg.codebook,
+            "tiling_mode": tiling_mode,
+            "row_tiles": (
+                1 if tiling_mode == "1d" else math.ceil(out_features / group_size)
+            ),
         }
 
         weight_dtype = self.module.weight.dtype
         replay = quantized.to(weight_dtype)
         # Both operands are in [out, in] order here. The column transform is
         # part of the reconstructed weight but stays separate during packing.
-        mean_abs_err = weights.sub_(replay * sinq_scale).abs_().mean().item()
+        if sinq_scale.ndim == 1:
+            effective = replay * sinq_scale
+        else:
+            effective = torch.empty_like(replay)
+            for row_tile in range(sinq_scale.shape[0]):
+                start = row_tile * group_size
+                stop = min(start + group_size, out_features)
+                effective[start:stop] = replay[start:stop] * sinq_scale[row_tile]
+        mean_abs_err = weights.sub_(effective).abs_().mean().item()
 
         if isinstance(self.module, transformers.Conv1D):
             quantized = quantized.t()

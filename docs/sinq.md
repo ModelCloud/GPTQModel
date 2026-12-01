@@ -24,6 +24,8 @@ repository was read only to compare behavior; no reference code was copied.
 ## What ships
 
 - `SINQConfig` and `METHOD.SINQ` / `FORMAT.SINQ`.
+- `tiling_mode="1d"` (default) or `tiling_mode="2d"` for square tiles along
+  both matrix axes.
 - `gate_scope="group"` (default) for per-tile rescue inside gated layers, or
   `"module"` for one kurtosis decision per layer.
 - `SINQConfig(codebook="uniform" | "nf4" | "nf3")`; NF4 requires 4 bits and
@@ -32,8 +34,10 @@ repository was read only to compare behavior; no reference code was copied.
 - `SinqLinear`, a portable Torch kernel at
   `gptqmodel/nn_modules/qlinear/sinq.py`.
 - A native checkpoint with GPTQ-shaped `qweight`, `qzeros`, `scales`, and
-  `g_idx`, plus one `sinq_scale` tensor per input channel and, for the
-  non-uniform codebooks, one `sinq_zero` tensor per group and output channel.
+  `g_idx`, plus a `sinq_scale` tensor and, for the non-uniform codebooks, one
+  `sinq_zero` tensor per group and output channel. `sinq_scale` holds one value
+  per input channel in 1D mode and one row of values per output-row block in
+  2D mode.
 - Published `quant_method: "gptqmodel_sinq"` and a save-time warning because
   Transformers 5.23 owns the plain `sinq` name with a different layout.
 
@@ -50,12 +54,56 @@ result on the target model before publishing it.
 
 ## Algorithm
 
-### 1. One-dimensional tiles
+### 1. Tiling
 
-The first version uses one-dimensional tiling along the input axis. A tile is
-one quantization group (`group_size` input channels). A trailing partial group
-is fitted as its own tile. The Sinkhorn chunk size is an implementation detail;
-it bounds temporary memory and does not change the per-tile result.
+`tiling_mode="1d"` (the default) uses one-dimensional tiling along the input
+axis. A tile is one quantization group (`group_size` input channels). A
+trailing partial group is fitted as its own tile.
+
+`tiling_mode="2d"` fits square tiles of `group_size` rows by `group_size`
+columns. Partial final row and column blocks are fitted as their own tiles, so
+any matrix geometry is accepted. Each 2D tile has its own Sinkhorn row/column
+scales; the row scale is folded into that tile's affine `scales`, and the
+column scale is stored per output-row block in `sinq_scale`.
+
+The Sinkhorn chunk size is an implementation detail; it bounds temporary
+memory and does not change the per-tile result in either mode.
+
+#### Tiling flow
+
+Before 2D tiling, every linear used one full-width tile per input group:
+
+```mermaid
+flowchart TD
+    A["SINQ.quantize"] --> B["one tile per input group<br/>out_features x group_size"]
+    B --> C["Sinkhorn row and column scales"]
+    C --> D["affine fit per row"]
+    D --> E["scales: groups x out_features<br/>sinq_scale: in_features"]
+```
+
+The tiling mode now selects the tile geometry and the column-scale layout:
+
+```mermaid
+flowchart TD
+    A["SINQ.quantize"] --> B{"tiling_mode"}
+    B -->|"1d"| C["full-width input-group tiles<br/>out_features x group_size"]
+    B -->|"2d"| D["square tiles<br/>group_size x group_size plus partial edges"]
+    C --> E["Sinkhorn row and column scales"]
+    D --> E
+    E --> F["affine fit per row"]
+    F --> G["scales: groups x out_features"]
+    G --> H{"tiling_mode"}
+    H -->|"1d"| I["sinq_scale: in_features"]
+    H -->|"2d"| J["sinq_scale: row_tiles x in_features"]
+```
+
+| Stage | 1D (default) | 2D (opt-in) |
+| --- | --- | --- |
+| Tile geometry | `[out_features, group_size]` | `[group_size, group_size]` plus partial edges |
+| Row scale | per output row per input group | per output row per 2D tile |
+| Column scale | one per input channel | one per input channel per output-row block |
+| `sinq_scale` | `[in_features]` | `[ceil(out_features / group_size), in_features]` |
+| Quantization cost | baseline | 1.2x to 3.5x slower in the measured sweep |
 
 ### 2. Sinkhorn normalization
 
@@ -139,13 +187,15 @@ Sinkhorn walk.
 | `qzeros` | `[num_groups, ceil(out_features * bits / 32)]` | Packed logical zero points |
 | `scales` | `[num_groups, out_features]` | Affine step including the output-row scale |
 | `g_idx` | `[in_features]` | Input-channel group index |
-| `sinq_scale` | `[in_features]` | FP32 input-column scale |
+| `sinq_scale` | `[in_features]` for `tiling_mode="1d"`; `[ceil(out_features / group_size), in_features]` for `"2d"` | FP32 input-column scale |
 | `sinq_zero` | `[num_groups, out_features]` | FP32 continuous codebook shift; required only for NF4/NF3 |
 
 `sinq_scale` is required. Loading preserves its stored dtype, including FP16
 and BF16 tensors from earlier checkpoints. `SinqLinear.forward` uses the shared
-GPTQ decode and folds the column scale into the temporary FP32 weight. It adds
-bias in the wide reduction and rounds the output to the input dtype.
+GPTQ decode and folds the column scale into the temporary FP32 weight. In 2D
+mode each output-row block multiplies its decoded rows by that block's column
+scale. It adds bias in the wide reduction and rounds the output to the input
+dtype.
 `SinqLinear.effective_weight` returns the same reconstruction for in-memory
 dequantization. `gptqmodel.utils.model_dequant.dequantize_model` also reconstructs
 SINQ checkpoints from files, including when the column scale lives in another
@@ -265,6 +315,7 @@ at 4 bits, or `codebook="nf3"` at 3 bits.
 | Bits | `2` (experimental), `3`, `4`, `8` |
 | Codebooks | `uniform` (default), `nf4` (4-bit only), `nf3` (3-bit only) |
 | Group sizes | `-1`, `8`, `16`, `32`, `64`, `128`, `256`, `512`, `1024` |
+| Tiling | `"1d"` (default), `"2d"` |
 | Dtypes | BF16, FP16 |
 | Devices | CPU, NVIDIA CUDA, AMD ROCm |
 | Backend | `BACKEND.GPTQ_TORCH` |
@@ -321,6 +372,32 @@ same run, an 11.0% relative improvement; calibrated GPTQ is still lower at
 23.292. Two-bit at group 128 is not a usable configuration for any of the
 three methods; the row is listed only to show the low-bit trend.
 
+### Two-dimensional tiling A/B
+
+WikiText-2 PPL with the same evaluation windows and gate settings. `1D` is
+`tiling_mode="1d"`; `2D` is `tiling_mode="2d"`. Negative change means 2D is
+better.
+
+| Model | Bits | Group | 1D | 2D | 2D vs 1D |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Qwen2.5-0.5B-Instruct | 4 | 128 | 16.101 | 16.273 | +1.1% |
+| Qwen2.5-0.5B-Instruct | 4 | 64 | 15.637 | 15.495 | -0.9% |
+| Qwen2.5-0.5B-Instruct | 3 | 128 | 32.039 | 29.263 | -8.7% |
+| Qwen2.5-0.5B-Instruct | 3 | 64 | 23.224 | 24.686 | +6.3% |
+| Qwen2.5-0.5B-Instruct | 3 | 256 | 44.027 | 40.478 | -8.1% |
+| Qwen2.5-0.5B-Instruct | 2 | 128 | 142,911 | 114,805 | -19.7% |
+| Qwen2.5-1.5B-Instruct | 4 | 64 | 9.767 | 9.666 | -1.0% |
+| Qwen2.5-1.5B-Instruct | 3 | 128 | 14.441 | 14.035 | -2.8% |
+
+2D wins on the coarser grids and on both tested models at 3-bit
+`group_size=128`; it loses at 4-bit `group_size=128` and 3-bit
+`group_size=64`, so 1D remains the default. 2D quantization took 1.2x to 3.5x
+the 1D time in this sweep (for example 27.9 s versus 8.8 s for
+Qwen2.5-0.5B-Instruct at 4-bit group 128); inference cost is unchanged because the
+checkpoint still stores packed GPTQ codes and one extra scale row per output
+block. The 2D quantizer also used less peak quantization memory in these runs
+because it processes one output-row block at a time.
+
 ### Kurtosis threshold sweep
 
 Module-level gate. Each cell is WikiText-2 PPL / fraction of linear layers
@@ -368,7 +445,7 @@ Reproduce with:
 ```bash
 python scripts/benchmark_sinq_ppl.py \
     --model Qwen/Qwen2.5-0.5B-Instruct \
-    --configs dense,rtn,gptq,sinq \
+    --configs dense,rtn,gptq,sinq,sinq_2d \
     --bits 4 --group-size 128 \
     --kurtosis-threshold 10 --gate-scope group
 
@@ -383,8 +460,10 @@ python scripts/benchmark_sinq_ppl.py \
 
 - Two-bit is experimental. Use 4-bit for published checkpoints unless the
   target model has been validated separately at 2 bits.
-- Only calibration-free SINQ is implemented. A-SINQ and two-dimensional
-  tiling are deferred.
+- Only calibration-free SINQ is implemented. A-SINQ is deferred.
+  Two-dimensional tiling is opt-in (`tiling_mode="2d"`); 1D remains the
+  default because 2D is slower to quantize and does not win at every
+  width/group combination.
 - NF4/NF3 use the reference mean shift only; the minmax shift variant is not
   exposed as a config option.
 - The native checkpoint is not the official Transformers SINQ `W_q` / `meta`
@@ -402,15 +481,18 @@ The CPU suite covers the scalar Sinkhorn oracle, the affine oracle, degenerate
 tiles, boundary values, the kurtosis fallback, all advertised bit widths,
 group sizes, non-32-aligned 2/4/8-bit packing, checkpoint round trips, and the
 HF alias warning. It also covers the per-tile kurtosis vector, mixed
-gated/normalized tile fits, and `gate_scope` validation and serialization. NF
-coverage adds the published codebook tables, a separate FP64 nearest-level
-oracle, exact code recovery after packing, save/reload parity, and dense file
-export. Device tests cover FP16 and BF16 quantization, packing, forward parity
-against `effective_weight`, the dtype contract, the mixed per-group path, and
-kernel selection on NVIDIA CUDA and AMD ROCm. `scripts/benchmark_sinq_ppl.py`
-reproduces the PPL rows with `--kurtosis-threshold` and `--gate-scope`, and
-scores dense/RTN/GPTQ/SINQ/NF4/NF3 on the same calibration and evaluation
-windows; the applied ratios are collected from `SINQ.sinkhorn_stats`.
+gated/normalized tile fits, `gate_scope` validation and serialization, 2D tile
+placement, partial 2D edges, chunking invariance, the 2D checkpoint layout,
+and 2D/codebook composition. NF coverage adds the published codebook tables, a
+separate FP64 nearest-level oracle, exact code recovery after packing,
+save/reload parity, and dense file export. Device tests cover FP16 and BF16
+quantization, packing, forward parity against the decoded weight plus column
+scale, the dtype contract, the mixed per-group path, and kernel selection on
+NVIDIA CUDA and AMD ROCm for both tiling modes.
+`scripts/benchmark_sinq_ppl.py` reproduces the PPL rows with
+`--kurtosis-threshold`, `--gate-scope`, and `--tiling-mode`, and scores
+dense/RTN/GPTQ/SINQ/NF4/NF3 on the same calibration and evaluation windows;
+the applied ratios are collected from `SINQ.sinkhorn_stats`.
 
 ## References
 

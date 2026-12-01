@@ -11541,13 +11541,17 @@ class SINQConfig(RTNConfig):
 
     SINQ normalizes each weight tile with a Sinkhorn-Knopp-style row/column
     standard-deviation pass, then quantizes the normalized tile with either
-    the ordinary affine RTN grid or the NF4/NF3 NormalFloat codebooks. The
-    input-side column scale is stored as the ``sinq_scale`` checkpoint tensor
-    and folded into the decoded weight by
-    :class:`~gptqmodel.nn_modules.qlinear.sinq.SinqLinear`.
+    the ordinary affine RTN grid or the NF4/NF3 NormalFloat codebooks.
+    ``tiling_mode="1d"`` fits one full-width tile per input group;
+    ``tiling_mode="2d"`` fits square tiles along both matrix axes and stores
+    a per-row-block input-column scale. The input-side column scale is stored
+    as the ``sinq_scale`` checkpoint tensor and folded into the decoded weight
+    by :class:`~gptqmodel.nn_modules.qlinear.sinq.SinqLinear`.
 
     The native checkpoint reuses GPT-QModel's GPTQ-shaped packing
     (``qweight`` / ``qzeros`` / ``scales`` / ``g_idx``) plus ``sinq_scale``.
+    ``sinq_scale`` is ``[in_features]`` in 1D mode and
+    ``[ceil(out_features / group_size), in_features]`` in 2D mode.
     It is not the official Transformers SINQ layout (``W_q`` / ``meta``), so
     the published ``quant_method`` is ``gptqmodel_sinq``.
     """
@@ -11561,7 +11565,7 @@ class SINQConfig(RTNConfig):
     sinkhorn_iters: int = field(default=16)
     kurtosis_threshold: Optional[float] = field(default=10.0)
     gate_scope: str = field(default="group")
-    tiling_mode: str = field(default="1d")
+    tiling_mode: str = field(default="1d", metadata={"choices": ["1d", "2d"]})
     codebook: str = field(default="uniform")
 
     _METHOD = METHOD.SINQ
@@ -11581,6 +11585,7 @@ class SINQConfig(RTNConfig):
     def quant_linear_init_kwargs(self) -> Dict[str, Any]:
         kwargs = super().quant_linear_init_kwargs()
         kwargs["codebook"] = self.codebook
+        kwargs["tiling_mode"] = self.tiling_mode
         return kwargs
 
     def __post_init__(self):
@@ -11655,9 +11660,10 @@ class SINQConfig(RTNConfig):
                 f"got {self.gate_scope!r}."
             )
         self.tiling_mode = str(self.tiling_mode).strip().lower()
-        if self.tiling_mode != "1d":
+        if self.tiling_mode not in ("1d", "2d"):
             raise ValueError(
-                f"SINQConfig: `tiling_mode` must be '1d' in this version, got {self.tiling_mode!r}."
+                "SINQConfig: `tiling_mode` must be '1d' or '2d', "
+                f"got {self.tiling_mode!r}."
             )
         self.codebook = str(self.codebook).strip().lower()
         if self.codebook not in ("uniform", "nf4", "nf3"):
