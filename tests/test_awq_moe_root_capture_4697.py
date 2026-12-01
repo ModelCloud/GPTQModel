@@ -10,7 +10,6 @@ whole group was dropped without a log line. These fixtures run a real
 ``quantize()`` and assert the group was applied to every routed expert.
 """
 
-import logging
 
 import pytest
 import torch
@@ -154,7 +153,14 @@ def test_declared_moe_root_capture_drives_gate_up_group(
                 assert int(row["scale_raw_tokens"]) == TOTAL_TOKENS
 
 
-def test_empty_declared_root_warns_instead_of_silent_drop(tmp_path, caplog):
+def test_empty_declared_root_uses_a_captured_expert(tmp_path):
+    """An empty root is not a usable search input, so a captured reader is used.
+
+    The group used to be dropped whenever the root capture was empty. Keeping
+    it on a captured member preserves the fold (#6630), and the processor still
+    refuses to fold the source if that member later turns out to be starved.
+    """
+
     model_dir = tmp_path / "granitemoe"
     _build_tiny_model("granitemoe", model_dir)
     model = GPTQModel.load(
@@ -177,14 +183,16 @@ def test_empty_declared_root_warns_instead_of_silent_drop(tmp_path, caplog):
     # while every routed projection still has its own (non-empty) capture.
     input_feat["block_sparse_moe"] = torch.empty(0)
 
-    with caplog.at_level(logging.WARNING):
-        nodes = model.awq_get_modules_for_scaling(layer, input_feat, {})
+    nodes = model.awq_get_modules_for_scaling(layer, input_feat, {})
 
-    assert "declared MoE root `block_sparse_moe` captured no activations" in caplog.text
-    grouped = {id(module) for node in nodes for module in node["layers"]}
+    (group,) = [node for node in nodes if node["prev_op"] is layer.post_attention_layernorm]
+    assert group["_input_feature_name"] == "block_sparse_moe.experts.0.gate_proj"
+    assert group["inp"] is input_feat["block_sparse_moe.experts.0.gate_proj"]
+    assert len(group["layers"]) == 2 * 8
+    grouped = {id(module) for module in group["layers"]}
     for expert in range(8):
         for projection in ("gate_proj", "up_proj"):
             module = layer.get_submodule(
                 f"block_sparse_moe.experts.{expert}.{projection}"
             )
-            assert id(module) not in grouped
+            assert id(module) in grouped

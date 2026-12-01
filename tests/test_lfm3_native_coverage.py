@@ -229,7 +229,7 @@ def test_awq_quantizes_and_packs_every_projection_and_preserves_excluded_owners(
             for handle in handles:
                 handle.remove()
         assert {f"{prefix}.{name}" for name in QUANTIZED[layer_type]} <= features.keys()
-        local_features = {name.removeprefix(prefix + "."): value for name, value in features.items()}
+        local_features = {name.removeprefix(prefix + "."): value.clone() for name, value in features.items()}
         attention = getattr(layer, "self_attn", None)
         if kind == "lfm3_vl":
             # VL calls the generic planner directly, so it keeps the
@@ -273,7 +273,7 @@ def test_awq_quantizes_and_packs_every_projection_and_preserves_excluded_owners(
         state = processor._get_layer_state(index)
         state.layer_module = layer
         named = {
-            f"{prefix}.{name}": NamedModule(module, name, f"{prefix}.{name}", index)
+            name: NamedModule(module, name, f"{prefix}.{name}", index)
             for name, module in find_modules(layer).items() if name in selected
         }
         assert {module.name for module in named.values()} == QUANTIZED[layer_type]
@@ -288,7 +288,7 @@ def test_awq_quantizes_and_packs_every_projection_and_preserves_excluded_owners(
         assert not state.quantized
         for key, value in before.items():
             torch.testing.assert_close(layer.state_dict()[key], value, rtol=0, atol=0)
-        monkeypatch.setattr(processor, "_layer_input_features", lambda state: features)
+        monkeypatch.setattr(processor, "_layer_input_features", lambda state: local_features)
         processor._quantize_layer(index, state)
         assert state.quantized
         for module in named.values():

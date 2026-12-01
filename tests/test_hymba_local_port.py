@@ -513,7 +513,9 @@ def test_awq_actual_plain_fallback_consumes_all_declared_projections_without_fol
     for index, layer in enumerate(model.model.layers):
         targets = {name: module for name, module in layer.named_modules()
                    if isinstance(module, torch.nn.Linear) and wrapper.module_plan().find(name).quantize}
-        assert wrapper.awq_get_modules_for_scaling(layer, {}, {}) == []
+        featureless = wrapper.awq_get_modules_for_scaling(layer, {}, {})
+        assert featureless
+        assert all(node["inp"] is None for node in featureless)
         state = _AWQLayerState(
             modules={name: NamedModule(module, name=name, full_name=f"model.layers.{index}.{name}", layer_index=index)
                      for name, module in targets.items()},

@@ -133,11 +133,14 @@ def test_featureless_awq_quantizes_and_packs_all_supported_linears(monkeypatch, 
         for name in names
     }
     assert len(state.modules) == 16
-    # Without captured activations no scale group can be built, so every
-    # supported projection takes the plain AWQ path and no dense tensor moves.
+    # Without captured activations every declared fold is kept with no search
+    # input, so the processor falls the layer back to plain quantization and no
+    # dense tensor moves.
     monkeypatch.setattr(processor, "_layer_input_features", lambda state: {})
     frozen = {key: value.clone() for key, value in layer.state_dict().items() if key.removesuffix(".weight") not in names}
-    assert wrapper.awq_get_modules_for_scaling(layer, {}, {}) == []
+    featureless = wrapper.awq_get_modules_for_scaling(layer, {}, {})
+    assert featureless
+    assert all(node["inp"] is None for node in featureless)
     modules = dict(state.modules)
     before = {name: named.module.weight.detach().clone() for name, named in modules.items()}
     processor._quantize_layer(0, state)

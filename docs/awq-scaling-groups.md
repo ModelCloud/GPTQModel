@@ -72,16 +72,18 @@ default the first target's top-level block, the targets' common parent, or the
 single target itself); a `span_roots` fold scores the targets inside the
 boundary and folds the same scale into the rest (#4741); a `partial_replay` fold
 (phi4mm's modality adapters, which the replay never runs) scores the members
-that execute and folds every member. The search input is
-the source's output as the fold's first branch captured it: the first target
-under the first target's parent that has a capture. A gate/up group under a MoE
-root reads the root capture when it holds rows (#4760); a group with routed
-experts always does and is skipped when the root captured nothing (#4697),
-while a dense prefix layer keeps its own target (#4903). A group without
-captured rows is skipped and its targets quantize plainly, except a derived
-routed expert's `down` group, whose empty capture the processor's
-starved-member fallback owns (#4675). A definition that writes its own folds
-(`awq_hand_declared_folds = True`) skips that group too (#5995).
+that execute and folds every member. The search input is the source's output
+as its first captured reader saw it. A gate/up group under a MoE root reads
+the root capture when it holds rows (#4760); otherwise the first target with a
+capture is used, so a dense prefix layer keeps its own target (#4903) and a
+seeded-but-uncaptured root does not hide the routed-expert capture. A group
+with no captured rows keeps the node with `inp=None` and every declared
+target: the processor's fallback check sees the starved members and does not
+fold the source, so an excluded reader cannot be left out of a sibling
+branch's fold (#6630). A derived routed expert's `down` group keeps its empty
+capture for the processor's starved-member fallback (#4675). A definition that
+writes its own folds (`awq_hand_declared_folds = True`) skips the group
+instead (#5995).
 
 PanGu and Inkling write their own declarations. PanGu declares
 `ln_1 -> q/k/v` on an ordinary block and `ln_1 -> k/v` on the top-query block;
@@ -157,11 +159,13 @@ flowchart TD
     C --> D["_resolve_awq_fold_declarations<br/>declared_fold per fold"]
     D -- "malformed" --> E["raise AWQFoldDeclarationError"]
     D --> F["merge_by_source<br/>boundary and span_roots"]
-    F --> G{"search input captured?<br/>MoE root or first branch"}
-    G -- "no" --> H["skip group<br/>targets quantize plainly"]
-    G -- "empty" --> X{"routed expert down and<br/>not awq_hand_declared_folds?"}
-    X -- "no" --> H
-    X -- "yes: starved-member fallback" --> I
+    F --> G{"search input captured?<br/>MoE root or first captured reader"}
+    G -- "no" --> K["keep node with inp=None<br/>processor falls back"]
+    G -- "empty" --> X{"awq_hand_declared_folds?"}
+    X -- "yes" --> H["skip group<br/>targets quantize plainly"]
+    X -- "no" --> Y{"routed expert down?"}
+    Y -- "yes: starved-member fallback" --> I
+    Y -- "no" --> K
     G -- "yes" --> I["generate_node_for_awq_scaling<br/>feature, kwargs, boundary"]
     B -- "yes" --> T["_awq_generic_get_modules_for_scaling<br/>tree-order tracker, below"]
     T --> M["_merge_shared_source_nodes"]
@@ -177,6 +181,7 @@ flowchart TD
     U -- "no" --> W["skip group<br/>layer stays quantized"]
     style E fill:#f8d7da,stroke:#842029,stroke-width:2px
     style H fill:#fff3cd,stroke:#997404,stroke-width:2px
+    style K fill:#fff3cd,stroke:#997404,stroke-width:2px
     style Q fill:#fff3cd,stroke:#997404,stroke-width:2px
     style W fill:#fff3cd,stroke:#997404,stroke-width:2px
 ```
