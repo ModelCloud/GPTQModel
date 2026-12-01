@@ -540,6 +540,60 @@ def test_public_image_calibrated_scaled_awq_pack_infer_and_two_exact_reload_cycl
             torch.testing.assert_close(value, state[name], atol=0, rtol=0)
 
 
+def test_quantized_load_accepts_multimodal_max_length_override(tmp_path):
+    """The Ovis config override works on a quantized checkpoint like the native load.
+
+    ``OvisConfig`` takes ``multimodal_max_length``; the unquantized load forwards
+    it to the config constructor. A quantized load reads the saved config, so it
+    must still accept the same override instead of rejecting it as an unknown
+    loader option. A typo of that option remains rejected.
+    """
+
+    from gptqmodel.quantization.config import AWQConfig
+
+    source = tiny_model("partition-llama").half()
+    write_checkpoint(tmp_path, source)
+    wrapper = GPTQModel.load(
+        str(tmp_path),
+        quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+        backend=BACKEND.TORCH,
+        dtype=torch.float16,
+    )
+    image = Image.fromarray(np.arange(11 * 13 * 3, dtype=np.uint8).reshape(11, 13, 3))
+    calibration = [
+        {"image": image, "conversations": [
+            {"from": "human", "value": "<image> token4 token5 token6"},
+            {"from": "gpt", "value": "token7 token8"},
+        ]}
+        for _ in range(2)
+    ]
+    wrapper.quantize(
+        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+    saved = tmp_path / "quantized"
+    wrapper.save_quantized(str(saved))
+    assert json.loads((saved / "config.json").read_text())["multimodal_max_length"] == 256
+
+    reloaded = GPTQModel.load(
+        str(saved),
+        backend=BACKEND.TORCH,
+        device="cpu",
+        dtype=torch.float16,
+        multimodal_max_length=512,
+    )
+    assert reloaded.model.config.multimodal_max_length == 512
+
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
+        GPTQModel.load(
+            str(saved),
+            backend=BACKEND.TORCH,
+            device="cpu",
+            dtype=torch.float16,
+            multimodal_max_lenght=512,
+        )
+
+
 @pytest.mark.parametrize("layout", ["clip-llama", "clip-qwen2", "partition-llama", "s2-gemma2", "partition-gemma2"])
 @pytest.mark.parametrize("kv_heads", [2, 4])
 def test_awq_scale_folds_are_neutral_on_every_decoder_variant(layout, kv_heads):

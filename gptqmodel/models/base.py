@@ -1831,6 +1831,12 @@ class BaseQModel(nn.Module):
     # some models require Processor? For example, Qwen2VLImageProcessor.
     require_load_processor = False
 
+    # Model-config fields this definition accepts as a quantized-load override.
+    # The unquantized load forwards caller kwargs to the config constructor;
+    # this list gives the quantized load the same config-only options without
+    # weakening the typo check for unknown kwargs.
+    quantized_load_config_kwargs: Tuple[str, ...] = ()
+
     # Conversation calibration (VLM/omni): chat rows go through the processor
     # (`prepare_inputs_for_conversations`) under the shared #4228 contract in
     # `definitions/_vlm_calibration.py`; token rows keep the text path.

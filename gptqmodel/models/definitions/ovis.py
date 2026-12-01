@@ -26,6 +26,10 @@ class OvisQModel(BaseQModel):
     require_load_processor = True
     require_trust_remote_code = False
 
+    # The unquantized load forwards this to `OvisConfig`; a quantized
+    # checkpoint must accept the same override instead of rejecting it.
+    quantized_load_config_kwargs = ("multimodal_max_length",)
+
     pre_lm_head_norm_module = "llm.model.norm"
     lm_head = "llm.lm_head"
     rotary_embedding = "llm.model.rotary_emb"
