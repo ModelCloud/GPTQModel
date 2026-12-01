@@ -75,8 +75,8 @@ def test_cuda_weight_encoding_matches_direct_copy(monkeypatch):
     generator = torch.Generator(device="cuda").manual_seed(2)
 
     # ``exp_base=0`` keeps the Torch codec: the native encoder is not the
-    # host-copy path under test. The large shape crosses the 8 MiB pin
-    # threshold, so the staging branch actually runs.
+    # host-copy path under test. Every CUDA source is staged now, so both the
+    # small and the large shape exercise the staging branch.
     for shape in ((16, 64), (2048, 4096)):
         weight = torch.randn(*shape, generator=generator, device="cuda", dtype=torch.bfloat16)
         got = _encode_weight(weight, dtype=torch.bfloat16, exp_base=0)

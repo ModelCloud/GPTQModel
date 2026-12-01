@@ -3459,8 +3459,33 @@ class PackableQuantLinear(GPTQQuantLinear):
 
         t.cuda.synchronize(device=target_device)
 
-        self.register_buffer("qweight", qweight_dev.to(device="cpu", dtype=self.pack_dtype))
-        self.register_buffer("qzeros", qzeros_dev.to(device="cpu", dtype=self.pack_dtype))
+        # Host copies go through the shared pinned staging helper. A pageable
+        # device-to-host copy can spin inside the driver on GB10 while holding
+        # its context lock, and this packer runs on the finalize pool, so one
+        # stalled copy wedges every other thread's CUDA call. Both buffers
+        # share one staging dict, so the second copy reuses the first buffer.
+        from ...utils.model import to_cpu_pinned_staged
+
+        staging = {}
+        streams = {}
+        self.register_buffer(
+            "qweight",
+            to_cpu_pinned_staged(
+                qweight_dev,
+                dtype=self.pack_dtype,
+                staging=staging,
+                streams=streams,
+            ),
+        )
+        self.register_buffer(
+            "qzeros",
+            to_cpu_pinned_staged(
+                qzeros_dev,
+                dtype=self.pack_dtype,
+                staging=staging,
+                streams=streams,
+            ),
+        )
         self.qzero_format(format=2)
 
         del weight, scales_dev, zeros_dev, scale_zeros_dev, qweight_dev, qzeros_dev
