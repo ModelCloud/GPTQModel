@@ -61,7 +61,7 @@ _BOOL_FIELDS = (
     "gsq_disable_hip_relaxation",
 )
 
-_OPTIONAL_BOOL_FIELDS = ("torch_triton_dequant", "gguf_cpp_native_matmul", "jit_compiler_launcher")
+_OPTIONAL_BOOL_FIELDS = ("torch_triton_dequant", "gguf_cpp_native_matmul", "compiler_cache")
 
 # A GGUF dequant target is a Torch execution device, not a hardware family:
 # ROCm is addressed through Torch's ``cuda`` spelling, as everywhere else.
@@ -264,12 +264,10 @@ class KernelConfig:
     # ROCm quantization BLAS. Replaces ``GPTQMODEL_ROCM_QUANT_BLAS``.
     rocm_quant_blas: Optional[str] = None
 
-    # ccache/sccache launcher that torch >= 2.13 prepends to JIT kernel
-    # compiles when one is on PATH. ``None`` uses it except sccache < 0.18
-    # (which breaks CUDA 13.3+ nvcc builds) and retries a failed
-    # build without it; ``False`` never uses it; ``True`` always does, with no
-    # retry. torch's own ``TORCH_NO_COMPILER_WRAPPER=1`` still disables it.
-    jit_compiler_launcher: Optional[bool] = None
+    # Carrier for ``RuntimeConfig.compiler_cache``, the one public
+    # setting (documented there); every RuntimeConfig field reaches its
+    # consumers through this adapter.
+    compiler_cache: Optional[bool] = None
 
     # Thread counts. Replace ``GPTQMODEL_CPU_WORKERS``,
     # ``GPTQMODEL_CUDA_WORKERS`` and ``GPTQMODEL_MAX_PACKERS``. ``None`` keeps

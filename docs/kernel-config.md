@@ -342,14 +342,17 @@ default and is faster but not reproducible across processes. The former
 
 ### JIT kernel builds
 
+Set with `RuntimeConfig(compiler_cache=...)`; there is no separate
+`KernelConfig` spelling to use.
+
 | Field | Default | Effect |
 | --- | --- | --- |
-| `jit_compiler_launcher` | `None` | ccache/sccache launcher that torch prepends to JIT kernel compiles. `None` uses it except sccache older than 0.18.0 (or of unknown version), and retries a failed build without it; `False` never uses it; `True` always does, with no retry. |
+| `compiler_cache` | `None` | ccache/sccache launcher that torch prepends to JIT kernel compiles. `None` uses it except sccache older than 0.18.0 (or of unknown version), and retries a failed build without it; `False` never uses it; `True` always does, with no retry. |
 
 torch 2.13 and later put `ccache` or `sccache` in front of every JIT compile
 when either is on PATH. sccache older than 0.18.0 cannot build CUDA sources
-with nvcc 13.3+, so with `None` GPT-QModel never compiles through it. Also a
-`RuntimeConfig` field. Details:
+with nvcc 13.3+, so with `None` GPT-QModel never compiles through it; install
+sccache 0.18.0 or later to keep the compile cache. Details:
 [JIT kernel builds](jit-kernel-builds.md#compiler-launchers-ccachesccache).
 
 ### Threads

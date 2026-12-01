@@ -2221,7 +2221,7 @@ def _launcher_case(
     monkeypatch.setattr(cpp_module, "_nvcc_version", lambda: nvcc)
     monkeypatch.setattr(cpp_module.shutil, "which", lambda name: f"/opt/bin/{name}")
     monkeypatch.setattr(cpp_module, "_sccache_version", lambda executable: sccache_version)
-    monkeypatch.setattr(cpp_module, "get_kernel_config", lambda: KernelConfig(jit_compiler_launcher=policy))
+    monkeypatch.setattr(cpp_module, "get_kernel_config", lambda: KernelConfig(compiler_cache=policy))
     logger = _FakeLogger()
     monkeypatch.setattr(cpp_module, "setup_logger", lambda: logger)
     calls: list = []
@@ -2275,7 +2275,7 @@ def test_auto_launcher_policy_keeps_supported_launchers(monkeypatch, tmp_path, w
 
 
 def test_kernel_config_can_disable_compiler_launcher(monkeypatch, tmp_path):
-    """`KernelConfig(jit_compiler_launcher=False)` turns the launcher off for every build."""
+    """`KernelConfig(compiler_cache=False)` turns the launcher off for every build."""
 
     loader, calls, _ = _launcher_case(
         monkeypatch, tmp_path, wrapper="ccache", nvcc=(13, 2), policy=False, source="unit_test.cpp"
@@ -2286,7 +2286,7 @@ def test_kernel_config_can_disable_compiler_launcher(monkeypatch, tmp_path):
 
 
 def test_kernel_config_can_force_compiler_launcher_without_retry(monkeypatch, tmp_path):
-    """`jit_compiler_launcher=True` keeps sccache even on CUDA 13 and does not retry around it."""
+    """`compiler_cache=True` keeps sccache even on CUDA 13 and does not retry around it."""
 
     loader, calls, _ = _launcher_case(
         monkeypatch, tmp_path, wrapper="sccache", nvcc=(13, 3), policy=True, fail_with_wrapper=True
@@ -2312,14 +2312,14 @@ def test_changing_launcher_policy_retries_a_recorded_failure(monkeypatch, tmp_pa
     assert retry_calls == ["1"]
 
 
-def test_jit_compiler_launcher_reaches_kernel_config_from_runtime_config():
+def test_compiler_cache_reaches_kernel_config_from_runtime_config():
     from gptqmodel.utils.backend_config import RuntimeConfig
     from gptqmodel.utils.kernel import KernelConfig
 
-    assert KernelConfig().jit_compiler_launcher is None
-    assert RuntimeConfig(jit_compiler_launcher=False).to_kernel_config().jit_compiler_launcher is False
-    with pytest.raises(TypeError, match="jit_compiler_launcher"):
-        KernelConfig(jit_compiler_launcher="off")
+    assert KernelConfig().compiler_cache is None
+    assert RuntimeConfig(compiler_cache=False).to_kernel_config().compiler_cache is False
+    with pytest.raises(TypeError, match="compiler_cache"):
+        KernelConfig(compiler_cache="off")
 
 
 def test_launcher_policy_follows_the_installed_kernel_config(monkeypatch, tmp_path):
@@ -2335,7 +2335,7 @@ def test_launcher_policy_follows_the_installed_kernel_config(monkeypatch, tmp_pa
     monkeypatch.setattr(cpp_module, "load", _ready_compile(monkeypatch, calls, state))
     loader = _make_loader(tmp_path)
     monkeypatch.setattr(loader, "_ops_available", lambda: state["ready"])
-    configure_kernel(KernelConfig(jit_compiler_launcher=False))
+    configure_kernel(KernelConfig(compiler_cache=False))
     try:
         assert loader.load() is True
     finally:

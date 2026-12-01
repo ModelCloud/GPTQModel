@@ -27,6 +27,13 @@ worktree. Reuse a parent workspace only on explicit instruction, not merely
 because work was delegated. For issue work, also follow the
 [claim workflow](../gptqmodel-issue-claims/SKILL.md#workflow).
 
+Check the build toolchain before building or testing kernels: if
+`sccache --version` reports anything older than **0.18.0**, upgrade it first
+(official release binary; distro packages ship 0.13). Older sccache breaks
+every CUDA 13.3+ JIT kernel build, so GPT-QModel builds those kernels without
+the compile cache and each fresh cache directory recompiles from scratch. See
+[JIT kernel builds](../../../docs/jit-kernel-builds.md).
+
 ## Contribute fixes and features upstream
 
 Submit every validated bug fix as a PR to the repository that owns the faulty

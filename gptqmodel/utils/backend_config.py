@@ -224,8 +224,12 @@ class RuntimeConfig(_KernelSettings):
     gsq_disable_cuda_relaxation: bool = False
     gsq_disable_hip_relaxation: bool = False
     rocm_quant_blas: Optional[str] = None
-    # JIT kernel builds: see KernelConfig.jit_compiler_launcher.
-    jit_compiler_launcher: Optional[bool] = None
+    # ccache/sccache launcher that torch >= 2.13 prepends to JIT kernel
+    # compiles when one is on PATH. ``None`` uses it except sccache < 0.18.0
+    # (which breaks CUDA 13.3+ nvcc builds) and retries a failed build
+    # without it; ``False`` never uses it; ``True`` always does, with no
+    # retry. See docs/jit-kernel-builds.md.
+    compiler_cache: Optional[bool] = None
     paro_sym_ste_triton: bool = True
     paro_affine_ste_triton: bool = True
     paro_affine_ste_triton_backward: bool = False

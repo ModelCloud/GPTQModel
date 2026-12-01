@@ -142,6 +142,14 @@ fix snippets where applicable. See the audit and review skill for the procedure.
   `gptqmodel/`. See [docs/weight-loader.md](docs/weight-loader.md).
   `tests/test_model_port_policy.py` and `tests/test_transformers_unpatched.py`
   enforce this.
+- **JIT kernel builds need sccache >= 0.18.0.** torch >= 2.13 compiles every
+  JIT kernel through `ccache`/`sccache` when one is on PATH, and sccache
+  < 0.18.0 drops the cicc/ptxas steps of CUDA 13.3+ builds. Before building
+  or testing kernels, check `sccache --version`; upgrade an older one
+  (distro packages ship 0.13) rather than working around a failed build.
+  GPT-QModel refuses old sccache by itself; the only setting is
+  `RuntimeConfig.compiler_cache`. See
+  [docs/jit-kernel-builds.md](docs/jit-kernel-builds.md).
 - **Naming:** use **GPT-QModel** in prose, UI, docs and release notes;
   `gptqmodel` is the package, `GPTQModel` the Python class. Preserve actual
   identifiers, filenames and URLs.

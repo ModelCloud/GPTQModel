@@ -7,13 +7,20 @@ Each kernel's cache directory is fingerprinted by its sources, torch version,
 Python ABI and target architectures, so a cached binary is only reused where it
 is valid.
 
+> **Requirement:** if `sccache` is on PATH it must be **0.18.0 or later**
+> (`sccache --version`). Older sccache breaks every CUDA kernel build with
+> nvcc 13.3+, so GPT-QModel will not compile through it and builds without
+> the compile cache instead. Upgrade it, for example from the
+> [sccache releases](https://github.com/mozilla/sccache/releases); distro
+> packages such as Ubuntu's ship 0.13.
+
 ```mermaid
 flowchart TD
     A[kernel needed] --> B{cached binary loads?}
     B -- yes --> R[use kernel]
     B -- no --> C{recent failure recorded<br/>for this environment?}
     C -- yes --> F[fallback path, no compile]
-    C -- no --> L[take cross-process build lock] --> P{KernelConfig<br/>jit_compiler_launcher}
+    C -- no --> L[take cross-process build lock] --> P{RuntimeConfig<br/>compiler_cache}
     P -- False --> N[build without launcher]
     P -- True --> W1[build through launcher]
     P -- None --> K{launcher is sccache &lt; 0.18<br/>or of unknown version?}
@@ -33,7 +40,8 @@ torch 2.13 and later ([pytorch#175696](https://github.com/pytorch/pytorch/pull/1
 put `ccache` or `sccache` in front of every C++ and nvcc compile when either
 is on PATH. torch's opt-out is `TORCH_NO_COMPILER_WRAPPER=1`; GPT-QModel sets
 it for a build when its policy says to skip the launcher. The policy is
-`KernelConfig.jit_compiler_launcher` (also a `RuntimeConfig` field):
+`RuntimeConfig.compiler_cache`, passed as `runtime=` to a load or on
+`QuantizeConfig.runtime`:
 
 | Value | Behaviour |
 | --- | --- |
@@ -42,10 +50,13 @@ it for a build when its policy says to skip the launcher. The policy is
 | `True` | Always use torch's launcher. A failure is final, with no retry. |
 
 ```python
-from gptqmodel import GPTQModel
-from gptqmodel.utils.backend_config import RuntimeConfig
+from gptqmodel.backend import RuntimeConfig
+from gptqmodel.quantization import QuantizeConfig
 
-model = GPTQModel.load(model_id, runtime=RuntimeConfig(jit_compiler_launcher=False))
+runtime = RuntimeConfig(compiler_cache=False)
+# Inference: GPTQModel.load(model_id, runtime=runtime)
+qcfg = QuantizeConfig(bits=4, group_size=128, runtime=runtime)
+assert qcfg.runtime.compiler_cache is False
 ```
 
 ### sccache < 0.18 and CUDA 13.3
@@ -83,7 +94,7 @@ ccache runs nvcc as one command and is unaffected.
 GPT-QModel reads `sccache --version` from the sccache on PATH once per
 process and, with the default policy, compiles every JIT kernel (C++ and CUDA)
 without it when it is older than 0.18.0. Upgrade sccache to 0.18.0 or later to
-keep the compile cache, or set `jit_compiler_launcher=True` to use an older one
+keep the compile cache, or set `compiler_cache=True` to use an older one
 anyway.
 
 ## Failed builds are remembered
@@ -95,7 +106,7 @@ ignored, and the build retried, when any of these holds:
 
 - the build environment changed: `PATH`, `CC`, `CXX`, `CUDA_HOME`,
   `CUDA_PATH`, `ROCM_PATH`, `TORCH_NO_COMPILER_WRAPPER`,
-  `KernelConfig.jit_compiler_launcher`, or the installed
+  `RuntimeConfig.compiler_cache`, or the installed
   `ninja`/`cmake`/compiler/launcher binaries;
 - the record is more than 24 hours old;
 - a rebuild is requested with `GPTQMODEL_KERNEL_REBUILD=1` or the kernel's own
