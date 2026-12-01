@@ -2450,6 +2450,12 @@ def ModelWriter(cls):
 
         assert hasattr(self, 'lora_results')
 
+        # `save()` accepts a `pathlib.Path` for the model and `eora_path`
+        # directories; the PEFT config stores the base path as JSON text.
+        save_dir = os.fspath(save_dir)
+        if model_save_dir is not None:
+            model_save_dir = os.fspath(model_save_dir)
+
         # Save the generated adapter tensors. Keep them on the model after the
         # export: a quantized model may be saved more than once, and
         # `_eora_generate()` also exports before a later `save()`. Deleting the

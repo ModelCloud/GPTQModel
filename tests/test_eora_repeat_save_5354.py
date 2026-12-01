@@ -152,3 +152,70 @@ def test_eora_quantized_model_saves_twice_with_complete_adapters(tiny_llama_dir,
     first_logits = _load_and_forward(first_base, first_adapter)
     second_logits = _load_and_forward(second_base, second_adapter)
     torch.testing.assert_close(second_logits, first_logits, rtol=0, atol=0)
+
+
+def test_eora_writer_accepts_pathlike_directories(tmp_path):
+    class _Writer:
+        pass
+
+    ModelWriter(_Writer)
+    writer = _Writer()
+    writer.quantize_config = SimpleNamespace(adapter=Lora(rank=2), dynamic=None)
+    lora_a = torch.arange(8, dtype=torch.float16).reshape(2, 4)
+    lora_b = torch.arange(6, dtype=torch.float16).reshape(3, 2)
+    writer.lora_results = {
+        "model.layers.0.self_attn.q_proj": Lora(rank=2, lora_A=lora_a, lora_B=lora_b)
+    }
+
+    adapter_dir = tmp_path / "adapter"
+    writer.eora_save(save_dir=adapter_dir, model_save_dir=tmp_path / "base")
+
+    assert _adapter_base(adapter_dir) == str(tmp_path / "base")
+    weights = _adapter_weights(adapter_dir)
+    torch.testing.assert_close(
+        weights["base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight"], lora_a, rtol=0, atol=0
+    )
+    torch.testing.assert_close(
+        weights["base_model.model.model.layers.0.self_attn.q_proj.lora_B.weight"], lora_b, rtol=0, atol=0
+    )
+
+
+def test_eora_quantized_model_saves_to_pathlike_directories(tiny_llama_dir, tmp_path):
+    # `save()` takes a `pathlib.Path` for the model directory without an
+    # adapter. With EoRA the adapter writer used to put that Path into
+    # `adapter_config.json` (`TypeError: Object of type PosixPath is not JSON
+    # serializable`) and could not join a Path `eora_path`.
+    model = GPTQModel.load(
+        tiny_llama_dir,
+        QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
+        backend=BACKEND.GPTQ_TORCH,
+    )
+    model.quantize(
+        CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
+        adapter=Lora(rank=4, path=tmp_path / "adapter-0"),
+    )
+
+    # Adapter written to the configured `Lora.path`.
+    first_base = tmp_path / "export-1"
+    model.save(first_base)
+    assert (first_base / "model.safetensors").is_file()
+    assert _adapter_base(tmp_path / "adapter-0") == str(first_base)
+    first_weights = _adapter_weights(tmp_path / "adapter-0")
+    assert first_weights
+
+    # Adapter written to an explicit `eora_path`.
+    second_base = tmp_path / "export-2"
+    second_adapter = tmp_path / "adapter-2"
+    model.save(second_base, eora_path=second_adapter)
+    assert _adapter_base(second_adapter) == str(second_base)
+    second_weights = _adapter_weights(second_adapter)
+    assert first_weights.keys() == second_weights.keys()
+    for key in first_weights:
+        torch.testing.assert_close(second_weights[key], first_weights[key], rtol=0, atol=0)
+
+    torch.testing.assert_close(
+        _load_and_forward(second_base, second_adapter),
+        _load_and_forward(first_base, tmp_path / "adapter-0"),
+        rtol=0,
+        atol=0,
+    )
