@@ -121,12 +121,19 @@ def _replay_mlp_forward(self, x: torch.Tensor) -> torch.Tensor:
             K=getattr(down, "K", 1),
             had_dim=getattr(down, "had_dim", -1),
         )
-    if (not getattr(down, "_w4a_headroom_probe", False)
-            and not getattr(self, "_w4a_replay_disabled", False)):
-        product = round_w4a_replay_operand(
-            product, self._w4a_replay_mode, self._w4a_replay_recipe,
-            getattr(down, "_w4a_activation_global_scale", None),
-        )
+    if not getattr(self, "_w4a_replay_disabled", False):
+        if getattr(down, "_w4a_headroom_probe", False):
+            # The probe skips the QDQ, but not the replay carrier: the down
+            # projection is a single-dtype kernel stand-in, and the capture
+            # pass that follows feeds it the FP32 replay operand. Leaving the
+            # probe operand at the model dtype locks the stand-in to BF16 and
+            # turns the capture pass into a forward-dtype contract violation.
+            product = product.float()
+        else:
+            product = round_w4a_replay_operand(
+                product, self._w4a_replay_mode, self._w4a_replay_recipe,
+                getattr(down, "_w4a_activation_global_scale", None),
+            )
     return down(product)
 
 
