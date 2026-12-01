@@ -3,8 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
 
+# Validate the command against the allowlist and exit without running anything.
+# The docs-contract test uses this to prove every documented command is
+# accepted, without starting pytest or the memory scope.
+check_only=0
+if [[ ${1:-} == --check-only ]]; then
+    check_only=1
+    shift
+fi
+
 if (( $# < 1 )); then
-    printf 'Usage: %s TEST_PATH | quality-eval ARGS | dtype-audit ARGS | layer-trace ARGS | boundary-trace ARGS | norm-qat ARGS | scale-reconstruct ARGS | scale-qad ARGS | weight-qad ARGS | calibration-data ARGS | producer-calibrate ARGS | benchmark\n' "$0" >&2
+    printf 'Usage: %s [--check-only] TEST_PATH | quality-eval ARGS | dtype-audit ARGS | layer-trace ARGS | boundary-trace ARGS | norm-qat ARGS | scale-reconstruct ARGS | scale-qad ARGS | weight-qad ARGS | calibration-data ARGS | producer-calibrate ARGS | benchmark\n' "$0" >&2
     exit 2
 fi
 
@@ -12,7 +21,7 @@ case "$1" in
     tests/models/test_w4a_hardware_forward.py|tests/models/test_w4a_native_writer.py|tests/kernels/test_w4a_cache_lifecycle.py|tests/models/test_non_w4a_lifecycle.py)
         if (( $# != 1 )); then exit 2; fi
         run_kind=pytest ;;
-    tests/models/test_llama3_2_w4afp8.py|tests/models/test_llama3_2_w4a_nvfp4.py|tests/models/test_llama3_2_w4a16_reference.py|tests/models/test_w4a_tiny_llama_lifecycle.py|tests/models/test_w4a_replay_stream.py|tests/models/test_w4a_weight_qad.py|tests/models/test_w4a_producer_calibration.py|tests/kernels/test_w4a_stream.py|tests/kernels/test_w4afp8_gb10.py|tests/kernels/test_w4a_nvfp4_gb10.py)
+    tests/models/test_llama3_2_w4afp8.py|tests/models/test_llama3_2_w4a_nvfp4.py|tests/models/test_llama3_2_w4a16_reference.py|tests/models/test_w4a_nvfp4_gptaq_experiment.py|tests/models/test_w4a_tiny_llama_lifecycle.py|tests/models/test_w4a_replay_stream.py|tests/models/test_w4a_weight_qad.py|tests/models/test_w4a_producer_calibration.py|tests/kernels/test_w4a_stream.py|tests/kernels/test_w4afp8_gb10.py|tests/kernels/test_w4a_nvfp4_gb10.py)
         if (( $# != 1 )); then
             printf 'Unexpected arguments after test path.\n' >&2
             exit 2
@@ -63,6 +72,10 @@ case "$1" in
         run_kind=benchmark ;;
     *) printf 'Only the W4A tests, quality tools, and benchmark are supported.\n' >&2; exit 2 ;;
 esac
+
+if (( check_only )); then
+    exit 0
+fi
 
 cd "$(dirname "$0")/../.."
 exec 9>/tmp/gptqmodel-w4a-gb10.lock
