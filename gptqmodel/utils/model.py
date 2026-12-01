@@ -2268,12 +2268,21 @@ def has_cpu_offload_hooks(model: nn.Module) -> bool:
     return False
 
 
+def _owns_direct_tensors(module: nn.Module) -> bool:
+    """Whether ``module`` registers a parameter or buffer itself (not via a child)."""
+
+    return any(True for _ in module.parameters(recurse=False)) or any(True for _ in module.buffers(recurse=False))
+
+
 def placement_entries(model: nn.Module, placement: "Placement") -> Dict[str, "Target"]:
     """Concrete ``path -> Target`` rules of a placement bound to ``model``.
 
     A rule on a pure container (``nn.ModuleList`` / ``nn.ModuleDict``, whose
     ``forward`` is never called) is expanded to one entry per child: an
-    execution hook on the container itself would never run.
+    execution hook on the container itself would never run. A list that owns
+    tensors itself is not a pure container and keeps its rule: torch's
+    ``ParametrizationList`` (``weight_norm``) holds ``original0``/``original1``
+    directly, and expanding it would leave them uncovered (#6510).
     """
 
     if not placement.is_bound:
@@ -2285,7 +2294,7 @@ def placement_entries(model: nn.Module, placement: "Placement") -> Dict[str, "Ta
         changed = False
         for name, target in list(entries.items()):
             module = modules.get(name)
-            if name and isinstance(module, (nn.ModuleList, nn.ModuleDict)):
+            if name and isinstance(module, (nn.ModuleList, nn.ModuleDict)) and not _owns_direct_tensors(module):
                 del entries[name]
                 for child_name, _child in module.named_children():
                     entries.setdefault(f"{name}.{child_name}", target)

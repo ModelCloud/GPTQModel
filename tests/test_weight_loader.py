@@ -739,3 +739,69 @@ def test_accel_auto_without_a_visible_accelerator_binds_to_cpu(monkeypatch):
     assert wl_device.accelerator_type() is None
     with pytest.raises(PlacementError, match="no accelerator"):
         Target.parse("accel:0")  # an explicit ordinal still fails loudly
+
+
+class _WeightNormHead(nn.Module):
+    """A ModuleList container plus a torch ``weight_norm`` layer (TTS heads, #6510)."""
+
+    def __init__(self, dim=8):
+        super().__init__()
+        from torch.nn.utils.parametrizations import weight_norm
+
+        self.layers = nn.ModuleList(nn.Linear(dim, dim) for _ in range(2))
+        self.head = weight_norm(nn.Linear(dim, dim))
+
+    def forward(self, x):
+        for layer in self.layers:
+            x = torch.relu(layer(x))
+        return self.head(x)
+
+
+def test_weight_norm_parametrization_list_keeps_its_placement_rule(tmp_path):
+    """#6510: ``ParametrizationList`` subclasses ``ModuleList`` yet owns ``original0/1`` itself.
+
+    The quantized-load path expands container rules to their children; doing so
+    for a parametrization list dropped the only rule covering its tensors.
+    """
+
+    from torch.nn.utils.parametrize import ParametrizationList
+
+    from gptqmodel.utils.model import placement_entries, simple_dispatch_model
+
+    torch.manual_seed(0)
+    reference = _WeightNormHead()
+    with torch.no_grad():
+        # A non-unit magnitude so a missing / re-initialized g is visible in the output.
+        reference.head.parametrizations.weight.original0.mul_(torch.linspace(0.5, 2.0, 8).unsqueeze(1))
+    state = {k: v.contiguous() for k, v in reference.state_dict().items()}
+    assert {"head.parametrizations.weight.original0", "head.parametrizations.weight.original1"} <= set(state)
+    save_file(state, str(tmp_path / "model.safetensors"), metadata={"format": "pt"})
+
+    torch.manual_seed(1)
+    model = _WeightNormHead()
+    container = model.head.parametrizations.weight
+    assert isinstance(container, ParametrizationList) and isinstance(container, nn.ModuleList)
+
+    # The layer-wise map the quantized loader builds: one rule per tensor owner.
+    layerwise = {
+        "layers": "cpu",
+        "head.parametrizations.weight": "cpu",
+        "head.bias": "cpu",
+    }
+    entries = placement_entries(model, Placement(layerwise))
+    # A pure ModuleList still expands to its children (control) ...
+    assert "layers" not in entries and {"layers.0", "layers.1"} <= set(entries)
+    # ... but the tensor-owning parametrization list keeps its own rule.
+    assert "head.parametrizations.weight" in entries
+
+    placement = Placement(entries)
+    for name, _ in model.named_parameters():
+        placement.resolve(name)
+    report = WeightLoader(placement).load(model, str(tmp_path))
+    assert not report.unexpected
+    simple_dispatch_model(model, placement)
+    for key, value in reference.state_dict().items():
+        torch.testing.assert_close(model.state_dict()[key], value, atol=0, rtol=0)
+    x = torch.randn(3, 8)
+    with torch.no_grad():
+        torch.testing.assert_close(model(x), reference(x), atol=0, rtol=0)
