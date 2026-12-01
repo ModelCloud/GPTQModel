@@ -589,18 +589,24 @@ def quantize_activation(
     bits: int,
     clip: float = 1.0,
     *,
+    group_size: Optional[int] = None,
     eps: float = 1e-8,
 ) -> torch.Tensor:
-    """Per-token asymmetric uniform activation quantization.
+    """Per-token, per-group asymmetric uniform activation quantization.
 
-    Each row of ``x`` gets its own range.  ``clip`` shrinks both endpoints
-    toward zero, matching the deployment grid's clipping knob.  ``bits >= 16``
-    is the identity, which is the weight-only configuration.
+    Each row of ``x`` is split into groups of ``group_size`` input channels
+    and every group gets its own range.  The deployed kernel passes the weight
+    group size, so activation groups mirror the weight groups; ``group_size``
+    of ``None``, ``-1`` or a value covering the whole row uses one group per
+    token.  ``clip`` shrinks both endpoints toward zero, matching the
+    deployment grid's clipping knob.  ``bits >= 16`` is the identity, which is
+    the weight-only configuration.
 
-    The unsigned code grid is ``0 .. 2**bits - 1`` and the per-row offset is
-    not restricted to that interval.  A row whose values are all positive has
-    a negative offset, which keeps both endpoints representable; clamping the
-    offset into the code range would silently compress such a row toward zero.
+    The unsigned code grid is ``0 .. 2**bits - 1`` and the per-group offset is
+    not restricted to that interval.  A group whose values are all positive
+    has a negative offset, which keeps both endpoints representable; clamping
+    the offset into the code range would silently compress such a group toward
+    zero.
     """
 
     if bits >= 16:
@@ -612,21 +618,45 @@ def quantize_activation(
     if eps <= 0.0:
         raise ValueError("activation eps must be positive")
     wide = x.float()
-    xmin = wide.amin(dim=-1, keepdim=True) * float(clip)
-    xmax = wide.amax(dim=-1, keepdim=True) * float(clip)
-    span = xmax - xmin
+    rows, cols = wide.shape
+    if group_size is None or int(group_size) <= 0:
+        group = cols
+    else:
+        group = min(int(group_size), cols)
+    groups = (cols + group - 1) // group
+    pad = groups * group - cols
+    if pad:
+        work = torch.nn.functional.pad(wide, (0, pad))
+        # Padding must not win either extremum, so the min view pads with
+        # ``+inf`` and the max view with ``-inf``.
+        min_pad = wide.new_full((rows, pad), float("inf"))
+        max_pad = wide.new_full((rows, pad), float("-inf"))
+        grouped_min = torch.cat((wide, min_pad), dim=1).reshape(rows, groups, group).amin(-1)
+        grouped_max = torch.cat((wide, max_pad), dim=1).reshape(rows, groups, group).amax(-1)
+    else:
+        work = wide
+        grouped_min = wide.reshape(rows, groups, group).amin(-1)
+        grouped_max = wide.reshape(rows, groups, group).amax(-1)
+    grouped = work.reshape(rows, groups, group)
     levels = float((1 << int(bits)) - 1)
+    xmin = grouped_min * float(clip)
+    xmax = grouped_max * float(clip)
+    span = xmax - xmin
     scale = (span / levels).clamp_min(eps)
     zero = torch.round(-xmin / scale)
-    codes = torch.round(wide / scale + zero).clamp(0.0, levels)
-    dequant = (codes - zero) * scale
-    # A constant row has no span to resolve.  Dividing by ``eps`` would put
+    codes = torch.round(grouped / scale.unsqueeze(-1) + zero.unsqueeze(-1)).clamp(0.0, levels)
+    dequant = (codes - zero.unsqueeze(-1)) * scale.unsqueeze(-1)
+    # A constant group has no span to resolve.  Dividing by ``eps`` would put
     # ``x / scale`` and ``zero`` at the same huge magnitude, so the rounded sum
-    # loses every significant bit.  Reproduce the row directly instead.
+    # loses every significant bit.  Reproduce the group directly instead.
     degenerate = span <= eps
     if bool(degenerate.any()):
-        dequant = torch.where(degenerate, xmin, dequant)
-    return dequant.to(x.dtype)
+        fallback = xmin.unsqueeze(-1).expand_as(dequant)
+        dequant = torch.where(degenerate.unsqueeze(-1), fallback, dequant)
+    dequant = dequant.reshape(rows, -1)
+    if pad:
+        dequant = dequant[:, :cols]
+    return dequant.reshape(x.shape).to(x.dtype)
 
 
 def ila_amp_dp(

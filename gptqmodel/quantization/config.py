@@ -8919,8 +8919,8 @@ class TWLAConfig(GPTQConfig):
     ila_amp_baseline_bits: int = field(default=8)
     ila_amp_avg_bits: float = field(default=4.0)
     ila_amp_pair_beta: float = field(default=1.0)
-    ila_amp_rows: int = field(default=8)
-    ila_amp_seq_len: int = field(default=2048)
+    ila_amp_rows: int = field(default=4)
+    ila_amp_seq_len: int = field(default=1024)
 
     _METHOD = METHOD.TWLA
     _EXPORT_FORMATS = TWLA_EXPORT_FORMATS

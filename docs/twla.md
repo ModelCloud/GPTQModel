@@ -89,11 +89,18 @@ worse for that layer; `kotms_guard=False` runs the unguarded paper schedule.
 
 ### ILA-AMP: inter-layer aware activation mixed precision
 
+Activation quantization is per-token and per-group: each row is split into
+groups that mirror the weight groups (`group_size`), and every group resolves
+its own asymmetric range `[min, max] * act_clip`.  A whole-row range collapses
+the small groups as soon as one outlier shares the row, which is why the
+deployed kernel keeps the resolved step local to a group.
+
 ILA-AMP assigns each decoder layer an activation width from `{2, 4, 6, 8}`
 under a global average-bit budget. It measures the validation NLL of one layer
 at a time (unary cost) and of adjacent layer pairs (interaction cost) relative
 to an 8-bit baseline, then solves the chain-structured objective exactly with
-dynamic programming over the cumulative budget.
+dynamic programming over the cumulative budget.  The validation forward scores
+one sequence at a time so the logits of a long batch never materialize at once.
 
 ## Control flow
 
@@ -146,7 +153,7 @@ Per quantized linear, stored in safetensors:
 | `twla_r` | `[dim_r, dim_r]` | float32 | right Kronecker factor |
 | `twla_enabled` | scalar | int32 | `1` when the rotation is not identity |
 | `act_bits` | scalar | int32 | per-module activation width |
-| `act_clip` | scalar | float32 | per-token activation range multiplier |
+| `act_clip` | scalar | float32 | per-group activation range multiplier |
 
 The effective weight rate is `log2(3) ~= 1.58` bits plus the group metadata
 (`2 * 16` bits per `group_size` weights) and the rotation overhead
@@ -170,6 +177,8 @@ config = TWLAConfig(
     act_bits=16,             # 16, 2, 4, 6 or 8
     act_clip=1.0,
     ila_amp=False,
+    ila_amp_rows=4,          # validation sequences for the NLL search
+    ila_amp_seq_len=1024,    # tokens per validation sequence
 )
 ```
 

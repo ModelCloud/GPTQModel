@@ -363,7 +363,10 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
                 )
             if self._act_bits_int < 16:
                 x_flat = quantize_activation(
-                    x_flat, self._act_bits_int, self._act_clip_float
+                    x_flat,
+                    self._act_bits_int,
+                    self._act_clip_float,
+                    group_size=self.group_size,
                 )
 
             output = torch.zeros(

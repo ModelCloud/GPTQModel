@@ -241,8 +241,9 @@ PROCESSOR_METADATA_FILES = (
 # Processor steps whose quantization GEMMs must run on rocBLAS to be
 # reproducible across processes (issues #4075, #4092, #4123, #4460).
 #
-# GPTQ, QQQ, VPTQ, MACaQ, NVFP4 and EoRA accumulate an input
+# GPTQ, TWLA, QQQ, VPTQ, MACaQ, NVFP4 and EoRA accumulate an input
 # Hessian/Gram from the calibration activations; EXL3 reuses GPTQ's capture.
+# TWLA derives from GPTQ and solves E2M Stage II against the same Hessian.
 # EoRA runs after the primary, so an AWQ + EoRA plan would otherwise keep its
 # adapter Gram on hipBLASLt and produce a different adapter per process (#4614).
 # Paro accumulates no Hessian, but its rotation optimization runs
@@ -252,6 +253,7 @@ PROCESSOR_METADATA_FILES = (
 # faster hipBLASLt kernels. AWQ and weight-only (RTN) keep hipBLASLt.
 _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.GPTQ,
+    ProcessorStep.TWLA,
     ProcessorStep.G2PTQ,
     ProcessorStep.QQQ,
     ProcessorStep.VPTQ,

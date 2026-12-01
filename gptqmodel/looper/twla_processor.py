@@ -31,18 +31,36 @@ def _layer_index(name: str) -> Optional[int]:
 
 
 def _nll(model: BaseQModel, batch) -> float:
+    """Return the token-weighted validation NLL over the batch.
+
+    Rows are scored one at a time: a full-batch forward materializes
+    ``rows * seq_len * vocab`` logits (tens of GiB for a 150k vocabulary),
+    which fails on a shared device.  Every row keeps its full attention
+    context, so the value is identical to a single full-batch forward.
+    """
+
     input_ids, attention_mask = batch
     labels = input_ids.clone()
     labels[attention_mask == 0] = -100
+    total_loss = 0.0
+    total_tokens = 0
     with torch.no_grad():
-        output = model.model(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            labels=labels,
-            use_cache=False,
-        )
-    loss = output.loss if hasattr(output, "loss") else output[0]
-    return float(loss.detach().float().item())
+        for index in range(input_ids.shape[0]):
+            row_ids = input_ids[index : index + 1]
+            row_mask = attention_mask[index : index + 1]
+            row_labels = labels[index : index + 1]
+            output = model.model(
+                input_ids=row_ids,
+                attention_mask=row_mask,
+                labels=row_labels,
+                use_cache=False,
+            )
+            loss = output.loss if hasattr(output, "loss") else output[0]
+            # Causal-LM losses are the mean over labels shifted by one.
+            valid = int((row_labels[:, 1:] != -100).sum())
+            total_loss += float(loss.detach().float().item()) * valid
+            total_tokens += valid
+    return total_loss / max(total_tokens, 1)
 
 
 def apply_ila_amp(model: BaseQModel, qcfg, batch) -> Optional[Dict]:

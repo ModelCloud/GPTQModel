@@ -172,6 +172,66 @@ def _validation_batch(tokenizer, calibration: list[str], args: argparse.Namespac
     return input_ids, attention_mask
 
 
+def _checkpoint_activation_bits(source: Path) -> dict[str, int]:
+    from safetensors import safe_open
+
+    with safe_open(str(source / "model.safetensors"), framework="pt") as handle:
+        return {
+            key[: -len(".act_bits")]: int(handle.get_tensor(key).item())
+            for key in handle.keys()
+            if key.endswith(".act_bits")
+        }
+
+
+def _write_activation_checkpoint(
+    source: Path,
+    dest: Path,
+    bits: dict[str, int],
+    updates: dict,
+) -> Path:
+    """Copy ``source`` and rewrite the per-module activation widths.
+
+    Re-saving a *loaded* checkpoint rebuilds the export shell from the source
+    file, so in-memory buffer edits do not survive ``save()``.  The ternary
+    weight solve does not depend on the activation width, so the A16
+    checkpoint is the common weight solution and only the activation metadata
+    needs rewriting.
+    """
+
+    import shutil
+
+    from safetensors import safe_open
+    from safetensors.torch import load_file, save_file
+
+    dest.mkdir(parents=True, exist_ok=True)
+    rewritten = {"model.safetensors", "quantize_config.json", "config.json"}
+    for item in source.iterdir():
+        if item.is_file() and item.name not in rewritten:
+            shutil.copy2(item, dest / item.name)
+
+    with safe_open(str(source / "model.safetensors"), framework="pt") as handle:
+        metadata = dict(handle.metadata() or {})
+    payload = load_file(str(source / "model.safetensors"))
+    for module, module_bits in bits.items():
+        key = f"{module}.act_bits"
+        if key not in payload:
+            raise KeyError(f"{key} is missing from {source / 'model.safetensors'}")
+        payload[key] = torch.full_like(payload[key], int(module_bits))
+    save_file(payload, str(dest / "model.safetensors"), metadata=metadata)
+
+    quant_config = json.loads((source / "quantize_config.json").read_text())
+    quant_config.update(updates)
+    (dest / "quantize_config.json").write_text(json.dumps(quant_config, indent=2) + "\n")
+
+    model_config = json.loads((source / "config.json").read_text())
+    embedded = model_config.get("quantization_config")
+    if isinstance(embedded, dict):
+        embedded.update(updates)
+        model_config["quantization_config"] = embedded
+        (dest / "config.json").write_text(json.dumps(model_config, indent=2) + "\n")
+    return dest
+
+
 def _derive_activation_row(
     name: str,
     args: argparse.Namespace,
@@ -189,33 +249,47 @@ def _derive_activation_row(
     base = output_dir / "twla-a16"
     if not base.exists():
         raise FileNotFoundError(f"{name} needs the `twla-a16` checkpoint at {base}")
-    model = GPTQModel.load(
-        str(base),
-        backend=BACKEND.AUTO,
-        dtype=torch.float16,
-        device=args.device,
-    )
+    updates = {}
     if name == "twla-a4":
-        for module in model.model.modules():
-            if isinstance(module, TwlaTorchLinear):
-                module._set_activation_bits(4)
+        bits = {module: 4 for module in _checkpoint_activation_bits(base)}
+        updates["act_bits"] = 4
     elif name == "twla-a4mp":
         cfg = _build_config(name, args)
+        model = GPTQModel.load(
+            str(base),
+            backend=BACKEND.AUTO,
+            dtype=torch.float16,
+            device=args.device,
+        )
         batch = _validation_batch(tokenizer, calibration, args)
         if batch is None:
             raise RuntimeError("no calibration rows available for the ILA-AMP search")
         summary = apply_ila_amp(model, cfg, batch)
         if summary is None:
             raise RuntimeError("ILA-AMP search could not score the model")
+        bits = {
+            module_name: int(module.act_bits.item())
+            for module_name, module in model.model.named_modules()
+            if isinstance(module, TwlaTorchLinear)
+        }
         print(json.dumps({"ila_amp": summary}, sort_keys=True), flush=True)
+        updates.update(
+            {
+                "ila_amp": True,
+                "ila_amp_candidates": list(cfg.ila_amp_candidates),
+                "ila_amp_baseline_bits": cfg.ila_amp_baseline_bits,
+                "ila_amp_avg_bits": cfg.ila_amp_avg_bits,
+                "ila_amp_pair_beta": cfg.ila_amp_pair_beta,
+                "ila_amp_rows": cfg.ila_amp_rows,
+                "ila_amp_seq_len": cfg.ila_amp_seq_len,
+            }
+        )
+        del model
+        gc.collect()
+        torch.cuda.empty_cache()
     else:
         raise ValueError(f"{name} cannot be derived from the A16 checkpoint")
-    saved = output_dir / name
-    model.save(str(saved))
-    del model
-    gc.collect()
-    torch.cuda.empty_cache()
-    return saved
+    return _write_activation_checkpoint(base, output_dir / name, bits, updates), bits
 
 
 @torch.inference_mode()
@@ -237,7 +311,13 @@ def _perplexity(model, tokens: torch.Tensor, device: torch.device, seq_len: int)
     return math.exp(total_nll / total_tokens)
 
 
-def _evaluate(name: str, checkpoint: Path, args: argparse.Namespace, eval_tokens):
+def _evaluate(
+    name: str,
+    checkpoint: Path,
+    args: argparse.Namespace,
+    eval_tokens,
+    expect_act_bits: dict[str, int] | None = None,
+):
     # AUTO prefers the TritonV2 GPTQ kernel, whose 2-bit asymmetric path does
     # not reproduce this layout on every host. The benchmark pins the portable
     # GPTQ Torch kernel so every row reads the checkpoint it just wrote.
@@ -248,6 +328,22 @@ def _evaluate(name: str, checkpoint: Path, args: argparse.Namespace, eval_tokens
         dtype=torch.float16,
         device=args.device,
     )
+    if expect_act_bits is not None:
+        actual = {
+            module_name: int(module.act_bits.item())
+            for module_name, module in model.model.named_modules()
+            if isinstance(module, TwlaTorchLinear)
+        }
+        mismatched = {
+            module_name: (expected, actual.get(module_name))
+            for module_name, expected in expect_act_bits.items()
+            if actual.get(module_name) != expected
+        }
+        if mismatched:
+            raise RuntimeError(
+                f"{name}: activation widths did not round-trip through the "
+                f"checkpoint: {mismatched}"
+            )
     ppl = _perplexity(model.model, eval_tokens, args.device, args.eval_seq_len)
     del model
     gc.collect()
@@ -276,9 +372,15 @@ def main() -> None:
     parser.add_argument("--twla-kotms", dest="twla_kotms", choices=("on", "off"), default="on")
     parser.add_argument("--twla-kotms-iters", dest="twla_kotms_iters", type=int, default=100)
     parser.add_argument("--ila-amp-avg-bits", dest="ila_amp_avg_bits", type=float, default=4.0)
-    parser.add_argument("--ila-amp-rows", dest="ila_amp_rows", type=int, default=8)
-    parser.add_argument("--ila-amp-seq-len", dest="ila_amp_seq_len", type=int, default=2048)
+    parser.add_argument("--ila-amp-rows", dest="ila_amp_rows", type=int, default=4)
+    parser.add_argument("--ila-amp-seq-len", dest="ila_amp_seq_len", type=int, default=1024)
     parser.add_argument("--output-dir", dest="output_dir", type=Path, default=Path("/tmp/twla_ppl"))
+    parser.add_argument(
+        "--reuse-existing",
+        dest="reuse_existing",
+        action="store_true",
+        help="Reuse a checkpoint already present in --output-dir instead of re-quantizing",
+    )
     parser.add_argument("--local-files-only", dest="local_files_only", action="store_true")
     args = parser.parse_args()
     args.device = _device(args.device)
@@ -311,11 +413,15 @@ def main() -> None:
             torch.cuda.empty_cache()
             row = {"config": name, "ppl": ppl}
         elif name in ("twla-a4", "twla-a4mp") and (args.output_dir / "twla-a16").exists():
-            checkpoint = _derive_activation_row(
+            checkpoint, bits = _derive_activation_row(
                 name, args, calibration, tokenizer, args.output_dir
             )
-            ppl = _evaluate(name, checkpoint, args, eval_tokens)
+            ppl = _evaluate(name, checkpoint, args, eval_tokens, expect_act_bits=bits)
             row = {"config": name, "ppl": ppl, "derived_from": "twla-a16"}
+        elif args.reuse_existing and (args.output_dir / name).exists():
+            checkpoint = args.output_dir / name
+            ppl = _evaluate(name, checkpoint, args, eval_tokens)
+            row = {"config": name, "ppl": ppl, "reused_checkpoint": str(checkpoint)}
         else:
             checkpoint, seconds, peak_gib = _quantize(name, args, calibration, args.output_dir)
             ppl = _evaluate(name, checkpoint, args, eval_tokens)

@@ -125,7 +125,12 @@ def _kernel_oracle(kernel: TwlaTorchLinear, x: torch.Tensor) -> torch.Tensor:
         )
     act_bits = int(kernel.act_bits.item())
     if act_bits < 16:
-        flat = quantize_activation(flat, act_bits, float(kernel.act_clip.item())).to(torch.float32)
+        flat = quantize_activation(
+            flat,
+            act_bits,
+            float(kernel.act_clip.item()),
+            group_size=kernel.group_size,
+        ).to(torch.float32)
     out = flat @ weight
     if kernel.bias is not None:
         out = out + kernel.bias.to(torch.float32)
@@ -394,6 +399,30 @@ def test_activation_quantizer_constant_row():
 def test_activation_quantizer_identity_at_16_bits():
     x = torch.randn(3, 8)
     assert quantize_activation(x, 16) is x
+
+
+def test_activation_quantizer_uses_per_group_ranges():
+    """Each activation group must resolve its own range.
+
+    A whole-row range would crush the small group to zero once a large group
+    shares the row, which is exactly the failure the deployed grouping fixes.
+    """
+
+    x = torch.tensor([[0.0, 1.0, 100.0, 200.0]])
+    grouped = quantize_activation(x, 4, group_size=2)
+    torch.testing.assert_close(grouped[0, :2], x[0, :2], rtol=0, atol=1e-3)
+    torch.testing.assert_close(grouped[0, 2:], x[0, 2:], rtol=0, atol=1e-3)
+    whole = quantize_activation(x, 4)
+    assert whole[0, 0].item() == 0.0
+    assert whole[0, 1].item() == 0.0
+
+
+def test_activation_quantizer_handles_a_partial_last_group():
+    x = torch.tensor([[0.0, 1.0, 2.0, 3.0, 7.0]])
+    out = quantize_activation(x, 4, group_size=2)
+    assert out.shape == x.shape
+    torch.testing.assert_close(out[0, :4], x[0, :4], rtol=0, atol=1e-3)
+    torch.testing.assert_close(out[0, 4], x[0, 4], rtol=0, atol=0)
 
 
 def test_activation_quantizer_clip_shrinks_range():
@@ -857,3 +886,31 @@ def test_ila_amp_helper_skips_a_model_without_twla_modules():
     cfg = TWLAConfig(ila_amp=True, offload_to_disk=False)
     input_ids = torch.zeros((1, 2), dtype=torch.long)
     assert apply_ila_amp(model, cfg, (input_ids, torch.ones_like(input_ids))) is None
+
+
+def test_twla_plan_pins_deterministic_rocblas():
+    """TWLA solves E2M Stage II against the calibration Hessian.
+
+    On ROCm the run-level BLAS pin and the nested Hessian pin must select the
+    same backend; otherwise every layer's Hessian scope waits for the other
+    backend to be released. TWLA must stay in the deterministic set.
+    """
+
+    from gptqmodel.models.base import (
+        _DETERMINISTIC_BLAS_PROCESSOR_STEPS,
+        _needs_deterministic_hessian,
+    )
+    from gptqmodel.models.quantization_run_plan import ProcessorStep, QuantizationRunPlan
+
+    plan = QuantizationRunPlan.build(
+        TWLAConfig(),
+        format_code=FORMAT.TWLA,
+        pack_backend=None,
+        loop_backend=None,
+        batch_size=1,
+        needs_lora=False,
+    )
+
+    assert ProcessorStep.TWLA in plan.processors
+    assert ProcessorStep.TWLA in _DETERMINISTIC_BLAS_PROCESSOR_STEPS
+    assert _needs_deterministic_hessian(plan) is True
