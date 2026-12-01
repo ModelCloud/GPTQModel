@@ -93,6 +93,7 @@ class BACKEND(str, Enum):
 
     # Tetra kernels
     TETRA_TORCH = "tetra_torch"
+    TETRA_TRITON = "tetra_triton"
 
     # NF12 (NyoomFloat12) lossless 12-bit BF16 weights
     NF12 = "nf12"
@@ -193,6 +194,7 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     "tetra": {
         BACKEND.TORCH: BACKEND.TETRA_TORCH,
+        BACKEND.TRITON: BACKEND.TETRA_TRITON,
     },
     "nf12": {
         BACKEND.TORCH: BACKEND.NF12,

@@ -182,11 +182,17 @@ class TetraProcessor(SharedInputCaptureProcessor):
         layers = {module.full_name: model.model.get_submodule(module.full_name)}
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
 
+        kernel = getattr(model, "qlinear_kernel", None) or TetraLinear
+        backend = (
+            BACKEND.TETRA_TRITON
+            if getattr(kernel, "QUANT_TYPE", None) == "tetra_triton"
+            else BACKEND.TETRA_TORCH
+        )
         qmodule = self.build_quant_module(
             module,
             model,
-            TetraLinear,
-            backend=BACKEND.TETRA_TORCH,
+            kernel,
+            backend=backend,
             init_kwargs=self.qcfg.quant_linear_init_kwargs(),
             dtype=module.module_dtype,
         )

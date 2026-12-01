@@ -57,6 +57,13 @@ reconstruction error.
 
 ## Inference flow
 
+Two kernels read the same checkpoint. `TetraLinear` is the portable Torch
+decoder; `TetraTritonLinear` (`BACKEND.TETRA_TRITON`) is the fused Triton
+kernel. The fused path is explicit-only: AUTO keeps the portable kernel until
+the fused kernel has a measured model-level decode win.
+
+### Portable decoder
+
 ```mermaid
 flowchart LR
     A[x in activation dtype] --> B[Cast to FP32 and rotate: Q x]
@@ -70,18 +77,63 @@ flowchart LR
     H --> I[Cast to the input dtype]
 ```
 
-`TetraLinear` keeps only the packed payload: `codes` (`uint8`
-`[out, nblocks, 6]`, little-endian words), `row_scales`, `gain_centroids`,
-`rotation_signs`, `rotation_small` and the optional `tail`. The decoded dense
-tile exists only inside the forward that consumes it and is released when the
-forward returns; no module attribute, cache or compiled constant retains it.
+### Fused Triton decoder
 
-The kernel is a portable Torch implementation and declares `CPU`, `CUDA`,
-`ROCM`, `XPU`, `NPU` and `MPS`. It follows the
+```mermaid
+flowchart LR
+    A[x in activation dtype] --> B[Fused Triton launch]
+    B --> C[Row tile: sign diagonal]
+    C --> D[Walsh-Hadamard inside each power-of-two chunk]
+    D --> E[Small orthogonal chunk mix]
+    E --> F[Rotated tile stays in registers]
+    F --> G[Decode one 48-bit word into 24 coordinates]
+    G --> H[FP32 dot accumulate]
+    H --> I{more 24-wide blocks?}
+    I -- yes --> G
+    I -- no --> J[Add the rotated tail columns]
+    J --> K[Add bias once in FP32]
+    K --> L[Cast to the input dtype]
+```
+
+The fused kernel never writes the rotated activation to global memory: the
+sign diagonal, Walsh-Hadamard stages and small orthogonal mix run in registers
+for the row tile, and the same program immediately consumes them. Each packed
+word is decoded field by field into a 32-wide register tile (the last eight
+lanes are zero, because Triton block dimensions are powers of two) and
+accumulated with `tl.dot` in FP32. The portable decoder's separate `Q x`
+tensor and dense FP32 weight tile do not exist on this path.
+
+The table records what the fused kernel replaces:
+
+| Stage | Portable `TetraLinear` | Fused `TetraTritonLinear` |
+| --- | --- | --- |
+| Activation rotation | `_rotate_activations` materializes a `Q x` tensor | signs, WHT and small block run in registers inside the launch |
+| Weight reconstruction | `_decode_weights` materializes a dense FP32 tile | each 48-bit word is decoded into a 32-wide register tile per block |
+| Reduction | `F.linear` over the dense tile | FP32 `tl.dot` accumulation over the same 24-wide blocks |
+| Retained state | packed buffers only | packed buffers only |
+
+`TetraLinear` and `TetraTritonLinear` keep only the packed payload: `codes`
+(`uint8` `[out, nblocks, 6]`, little-endian words), `row_scales`,
+`gain_centroids`, `rotation_signs`, `rotation_small` and the optional `tail`.
+No module attribute, cache or compiled constant retains a dense weight.
+
+Both kernels follow the
 [forward-dtype contract](../contracts/kernel/forward-dtype.md): the first
 forward fixes the activation dtype, every later forward must use it, and the
-output dtype equals the input dtype. The rotation and reductions run in
-FP32 under autocast and round once after the bias add.
+output dtype equals the input dtype. The rotation and reductions run in FP32
+under autocast and round once after the bias add.
+
+### Coverage and fallback
+
+- `TetraTritonLinear` declares `CUDA` and `ROCM` only. Other device families
+  select `TetraLinear` (or the portable `*Torch` backend) instead.
+- The fused kernel covers padded row widths up to 8,192. A wider row (for
+  example a 14,336-wide projection, which pads to 16,384) uses the portable
+  decoder inside the same module: the checkpoint, dtype lock and packed-only
+  storage are unchanged, and the wide-row decode is the only difference.
+- The wide-row fallback and the device fallback are explicit. A caller that
+  requests `BACKEND.TETRA_TRITON` on a CPU-only host is rejected by the
+  device contract instead of silently running another method's kernel.
 
 ## Checkpoint lifecycle
 
@@ -129,9 +181,10 @@ with no usable Hessian falls back to the identity and records `fallback_used`.
   24-wide block and lets the remaining columns absorb the earlier blocks'
   error feedback. They are stored verbatim, so the rotated reconstruction
   reproduces them exactly.
-- The portable kernel decodes into a temporary FP32 tile. Replacing it with a
-  fused decode+GEMM kernel must preserve the same output-dtype rule and must
-  not retain a dense weight.
+- The fused kernel decodes each word into a register tile and keeps no dense
+  weight. It preserves the same output-dtype rule; a row wider than the fused
+  coverage limit falls back to the portable decoder, which also retains no
+  dense weight after the forward.
 
 ## Measured behavior
 
@@ -189,6 +242,10 @@ extrapolations from measured per-block rates, not a full 4B run.
   GPTQ-style block loop.
 - `gptqmodel/nn_modules/qlinear/tetra_torch.py` owns the runtime and the
   checkpoint buffer set.
+- `gptqmodel/quantization/tetra_triton_kernel.py` owns the fused rotation +
+  48-bit decode + GEMM kernel.
+- `gptqmodel/nn_modules/qlinear/tetra_triton.py` owns the fused runtime and
+  the wide-row fallback.
 - `gptqmodel/looper/tetra_processor.py` wires the quantizer into the looper.
 
 A native kernel belongs in a new `Tetra*Linear` subclass with its own

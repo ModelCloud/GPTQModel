@@ -135,6 +135,7 @@ python -m tests.kernels.gen_compile_matrix
 | `TTNNBlockFloat8Linear` | `ttnn_blockfloat` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `TTNNLinear` | `ttnn` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `TetraLinear` | `tetra_torch` | `EAGER` | `INDUCTOR` | no | no | Tetra uses eager generation pending a static-cache generation benchmark. |
+| `TetraTritonLinear` | `tetra_triton` | `EAGER` | `EAGER` | no | no | - |
 | `TorchAtenAwqLinear` | `torch_aten_kernel_awq` | `INDUCTOR` | `INDUCTOR` | no | no | static-cache generate() auto-compile stays off: no CPU win was measured for this kernel in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |
 | `TorchAtenLinear` | `torch_aten_kernel` | `INDUCTOR` | `INDUCTOR` | no | no | static-cache generate() auto-compile stays off: no CPU win was measured for this kernel in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |
 | `TorchCpuAvx512AwqLinear` | `torch_cpu_avx512_awq` | `INDUCTOR` | `INDUCTOR` | no | no | static-cache generate() auto-compile stays off: no CPU win was measured for this kernel in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |
