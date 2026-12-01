@@ -62,6 +62,10 @@ def dtype_byte_size(dtype: torch.dtype):
         return 2
     elif dtype == torch.float32 or dtype == torch.int32:
         return 4
+    elif isinstance(dtype, torch.dtype):
+        # Every other torch dtype (int8/uint8 packed payloads, int64 indices,
+        # float64, ...) occupies its element size.
+        return torch.empty((), dtype=dtype).element_size()
     else:
         raise ValueError(f"`dtype` is not a valid dtype: {dtype}.")
 
