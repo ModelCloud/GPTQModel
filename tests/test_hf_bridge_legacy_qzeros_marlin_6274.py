@@ -222,8 +222,14 @@ def test_legacy_symmetric_checkpoint_loads_through_plain_hf_on_cpu(tmp_path):
 def test_legacy_symmetric_checkpoint_loads_on_the_auto_marlin_kernel(tmp_path):
     from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 
+    # The HF bridge picks the kernel for the device the load targets. A plain
+    # ``from_pretrained`` loads on CPU (portable kernel) before ``.to()``, so
+    # the CUDA/Marlin path needs Transformers' ``device_map``, which requires
+    # Accelerate (an optional dependency since #6473; #6501 restored it for
+    # Transformers calls in a GPT-QModel process).
+    pytest.importorskip("accelerate")
     legacy_dir = _build_legacy_checkpoint(tmp_path)
-    model = _load(legacy_dir, "cuda:0").eval()
+    model = AutoModelForCausalLM.from_pretrained(str(legacy_dir), device_map={"": 0}).eval()
 
     assert any(isinstance(m, MarlinLinear) for m in model.modules())
     assert not any(
