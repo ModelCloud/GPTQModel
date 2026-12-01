@@ -150,10 +150,12 @@ from ..utils.model import (
     get_module,
     get_module_by_name_prefix,
     get_module_name,
+    get_module_parent,
     has_cpu_offload_hooks,
     move_module_to_cpu_pinned,
     move_to,
     nested_move_to,
+    set_module,
     warn_fused_unit_dynamic_conflicts,
 )
 from ..utils.model_dequant import infer_block_shape
@@ -168,9 +170,6 @@ from ..utils.resource_budget import (
 )
 from ..utils.rocm import IS_ROCM, quant_blas_backend
 from ..utils.structure import (
-    _get_parent_and_leaf_by_path,
-    _get_qualified_name,
-    _resolve_qualified_name,
     restore_init_owned_rotary_buffers,
 )
 from ..utils.tied_weights import lm_head_quantization_is_tied
@@ -5849,7 +5848,7 @@ class BaseQModel(nn.Module):
 
     def pre_quantize_generate_hook_start(self):
         for path in self.calibration_device_module_paths():
-            parent, name = _get_parent_and_leaf_by_path(self.model, path)
+            parent, name = get_module_parent(self.model, path)
             module = self.shell_module_materialize(
                 getattr(parent, name),
                 self.quantize_config.device,
@@ -5861,7 +5860,7 @@ class BaseQModel(nn.Module):
     def pre_quantize_generate_hook_end(self):
         self._stop_outer_replay_capture()
         for path in self.calibration_device_module_paths():
-            parent, name = _get_parent_and_leaf_by_path(self.model, path)
+            parent, name = get_module_parent(self.model, path)
             module = getattr(parent, name)
             if self.quantize_config.offload_to_disk:
                 # The offload directory is named relative to the immediate parent.
@@ -6517,7 +6516,7 @@ class BaseQModel(nn.Module):
             return None
         norm, norm_name = resolved[0] if resolved else (None, None)
         try:
-            head_name = _get_qualified_name(self.model, head)
+            head_name = get_module_name(self.model, head, allow_root=False)
         except ValueError:
             head_name = self.lm_head
         return norm, norm_name, head, head_name
@@ -6618,7 +6617,7 @@ class BaseQModel(nn.Module):
         # Resolve the layer path once, then derive every child path from its
         # ``named_modules()`` walk.  Looking each child up in the whole model
         # made floatx shell materialization grow with layer depth.
-        layer_path = _resolve_qualified_name(self.model, module, module_path)
+        layer_path = get_module_name(self.model, module, module_path, allow_root=False)
         module_paths: Dict[int, str] = {}
         for relative_name, candidate in module.named_modules():
             full_name = (
@@ -6632,7 +6631,7 @@ class BaseQModel(nn.Module):
                 continue
             module_name = module_paths.get(id(submodule))
             if module_name is None:
-                module_name = _get_qualified_name(self.model, submodule)
+                module_name = get_module_name(self.model, submodule, allow_root=False)
             checkpoint_tensors = self.checkpoint_source.checkpoint_tensors_for_submodule(
                 target_model=self.model,
                 target_submodule=submodule,
@@ -6726,14 +6725,11 @@ class BaseQModel(nn.Module):
         """Replace one live model submodule in place and return the replacement.
 
         ``module_path`` lets callers that already hold the dotted name skip the
-        full-tree scan in ``_get_qualified_name``.
+        full-tree scan in ``get_module_name``.
         """
 
-        module_path = _resolve_qualified_name(
-            self.model, current_submodule, module_path
-        )
-        parent, leaf = _get_parent_and_leaf_by_path(self.model, module_path)
-        setattr(parent, leaf, replacement)
+        module_path = get_module_name(self.model, current_submodule, module_path, allow_root=False)
+        set_module(self.model, module_path, replacement)
         return replacement
 
     def _maybe_auto_dtype_cast_forward_module(

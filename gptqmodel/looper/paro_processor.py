@@ -91,7 +91,7 @@ from ..utils.model import (
     move_to,
     nested_move_to,
     pack_module,
-    recurse_setattr,
+    set_module,
 )
 from ..utils.module_locks import parent_module_lock
 from ..utils.paro import prewarm_paro_rotation_extension
@@ -1110,7 +1110,7 @@ class ParoProcessor(LoopProcessor):
         optim_modules: dict[str, _ParoOptimLinear] = {}
         for named_module in group_modules:
             optim_module = self._build_group_optim_linear(named_module)
-            recurse_setattr(layer_clone, named_module.name, optim_module)
+            set_module(layer_clone, named_module.name, optim_module)
             optim_modules[named_module.name] = optim_module
 
         return layer_clone, optim_modules
@@ -2481,7 +2481,7 @@ class ParoProcessor(LoopProcessor):
 
             for named_module in group_modules:
                 optim_module = self._build_group_optim_linear(named_module)
-                recurse_setattr(layer, named_module.name, optim_module)
+                set_module(layer, named_module.name, optim_module)
                 optim_modules[named_module.name] = optim_module
 
             self._materialize_live_layer_autograd_tensors(layer)

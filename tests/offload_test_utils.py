@@ -21,7 +21,8 @@ from typing import Dict, Optional
 import torch
 from torch import nn
 
-from gptqmodel.utils.offload import _safetensors_dtype, get_module_fullname, get_submodule
+from gptqmodel.utils.model import get_module, get_module_name
+from gptqmodel.utils.offload import _safetensors_dtype
 from gptqmodel.utils.tensor import tensor_buffer
 from gptqmodel.weight_loader import AlignDevicesHook, add_hook_to_module, attach_align_device_hook
 
@@ -90,8 +91,8 @@ def offload_to_safetensors_reference(
     if os.path.islink(source) or not os.path.isfile(source):
         raise ValueError("safetensors reference source is not a regular file")
     if module_name is None:
-        full_name = get_module_fullname(model=model, module=module)
-    elif not module_name or get_submodule(model, module_name) is not module:
+        full_name = get_module_name(model, module)
+    elif not module_name or get_module(model, module_name, strict=True) is not module:
         raise ValueError("safetensors reference module name differs from the model")
     else:
         full_name = module_name

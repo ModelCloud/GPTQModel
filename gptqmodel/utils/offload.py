@@ -28,6 +28,7 @@ from ..weight_loader import (
 from .checkpoint_paths import resolve_checkpoint_path
 from .device import get_device
 from .logger import setup_logger
+from .model import get_module, get_module_name
 from .module_locks import parent_module_lock
 from .tied_weights import retie_tied_weights, tied_weights_keys, word_embeddings_tied
 from .torch import CPU, META
@@ -43,64 +44,6 @@ _SOURCE_COMPARE_CHUNK_BYTES = 16 * 1024 * 1024
 
 log = setup_logger()
 
-
-def get_module_fullname(model: torch.nn.Module, module: torch.nn.Module) -> str:
-    for name, mod in model.named_modules():
-        if mod is module:
-            return name  # dotted path like "model.embed_tokens" or "model.layers.0.self_attn.q_proj"
-
-    name = module.full_name if isinstance(module, NamedModule) else ""
-    raise Exception(f"module not found in model: name = {name}, module = {module}")
-
-
-def _resolve_offload_module_name(
-    model: torch.nn.Module,
-    module: torch.nn.Module,
-    module_name: Optional[str],
-) -> str:
-    """Return ``module``'s dotted path without scanning the whole model.
-
-    Disk offload runs once per finalized quantized linear.  Recovering the name
-    with ``get_module_fullname`` walks ``named_modules()`` from the root, so the
-    scan cost grows with layer depth.  Prefer a name the caller already holds
-    (``NamedModule.full_name`` or the looper's module path) and keep the scan as
-    a fallback that also catches stale names.
-    """
-
-    target = module.module if isinstance(module, NamedModule) else module
-    candidate = module_name
-    if candidate is None and isinstance(module, NamedModule):
-        candidate = module.full_name
-    if candidate:
-        try:
-            resolved = get_submodule(model, candidate)
-        except (AttributeError, IndexError, KeyError):
-            resolved = None
-        if isinstance(resolved, NamedModule):
-            resolved = resolved.module
-        if resolved is target:
-            return candidate
-        log.warning(
-            "offload_to_disk: module name `%s` does not resolve to the target "
-            "module; falling back to a full named_modules() lookup.",
-            candidate,
-        )
-    return get_module_fullname(model=model, module=target)
-
-
-def set_submodule(root: torch.nn.Module, path: str, new_mod: torch.nn.Module) -> None:
-    parts = path.split(".")
-    parent = root
-    for p in parts[:-1]:
-        parent = getattr(parent, p)
-    setattr(parent, parts[-1], new_mod)
-
-
-def get_submodule(root: torch.nn.Module, path: str) -> torch.nn.Module:
-    m = root
-    for part in path.split("."):
-        m = getattr(m, part)
-    return m
 
 def is_meta_module(m: nn.Module) -> bool:
     for p in m.parameters(recurse=True):
@@ -231,7 +174,7 @@ def capture_offloaded_base_modules(
     entries: List[Tuple[str, nn.Module, torch.device]] = []
     for name in module_names:
         try:
-            module = get_submodule(model, name)
+            module = get_module(model, name, strict=True)
         except AttributeError:
             continue
         if isinstance(module, NamedModule):
@@ -269,7 +212,7 @@ def restore_offloaded_modules(
         # it: the live module owns its own bundle and is restored below by
         # `restore_disk_offloaded_modules` (issue #4758).
         try:
-            live_module = get_submodule(model, name) if name else model
+            live_module = get_module(model, name, strict=True) if name else model
         except AttributeError:
             live_module = None
         if live_module is not module:
@@ -983,7 +926,7 @@ def _offload_to_disk_impl(
         if module_name is not None:
             raise ValueError("offload_to_disk(module_name=...) requires a single module")
         for name in module:
-            m = get_submodule(model, name)
+            m = get_module(model, name, strict=True)
             # unwrap named module
             if isinstance(m, NamedModule):
                 # print(f"offloading named module: {module.full_name}")
@@ -1008,11 +951,7 @@ def _offload_to_disk_impl(
             # print(f"offloading named module: {module.full_name}")
             module = module.module
 
-        full_name = _resolve_offload_module_name(
-            model=model,
-            module=source_module,
-            module_name=module_name,
-        )
+        full_name = get_module_name(model, source_module, module_name, unwrap_named=True)
 
         _offload_disk(
             module=module,

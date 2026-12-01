@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import collections
 import copy
-import functools
 import hashlib
 import json
 import math
@@ -294,32 +293,6 @@ class TensorSource:
     def num_bytes(self) -> int:
         return _torch_dtype_num_bytes(self.torch_dtype) * math.prod(self.shape or (1,))
 
-def recurse_getattr(obj, attr: str):
-    """
-    Recursive `getattr`.
-
-    Args:
-        obj:
-            A class instance holding the attribute.
-        attr (`str`):
-            The attribute that is to be retrieved, e.g. 'attribute1.attribute2'.
-    """
-
-    def _getattr(obj, attr):
-        return getattr(obj, attr)
-
-    return functools.reduce(_getattr, [obj] + attr.split("."))
-
-
-def recurse_setattr(module, name, value):
-    """A function to recursively set attributes to a module."""
-    if "." not in name:
-        setattr(module, name, value)
-    else:
-        name, rest = name.split(".", 1)
-        recurse_setattr(getattr(module, name), rest, value)
-
-
 _ACCELERATE_HOOK_MODULES = {
     "AlignDevicesHook": "accelerate.hooks",
     "SequentialHook": "accelerate.hooks",
@@ -433,7 +406,7 @@ def install_quant_module(
     current_module = get_module(module_root, name)
     if current_module is not None and current_module is not quant_module:
         _transfer_cpu_offload_hook(module_root, current_module, quant_module)
-    recurse_setattr(module_root, name, quant_module)
+    set_module(module_root, name, quant_module)
     return quant_module
 
 
@@ -772,17 +745,77 @@ def get_module_by_name_suffix(model, module_name: str):
         )
     return None
 
-def get_module(module, key):
-    """Get module from model by key name.
+def get_module(module, key: str, *, strict: bool = False):
+    """Resolve dotted ``key`` below ``module`` with one ``getattr`` per segment.
 
-    Args:
-        module (torch.nn.Module): original model
-        key (str): module name to be replaced
+    Numeric segments index ``ModuleList`` children, and the result may be a
+    parameter or buffer. A missing segment yields ``None``, or raises
+    ``AttributeError`` when ``strict``.
     """
-    name_list = key.split(".")
-    for name in name_list:
-        module = getattr(module, name, None)
+    for name in key.split("."):
+        module = getattr(module, name) if strict else getattr(module, name, None)
     return module
+
+
+def get_module_parent(root: nn.Module, path: str) -> Tuple[nn.Module, str]:
+    """Return ``(parent, leaf)`` for dotted ``path``; the parent comes from ``root.get_submodule``."""
+    parent_path, _, leaf = path.rpartition(".")
+    return root.get_submodule(parent_path), leaf
+
+
+def set_module(root: nn.Module, path: str, value: Any) -> None:
+    """Bind ``value`` (a module, parameter or tensor) at dotted ``path`` below ``root``."""
+    parent, leaf = get_module_parent(root, path)
+    setattr(parent, leaf, value)
+
+
+def get_module_name(
+    root: nn.Module,
+    module: nn.Module,
+    path: Optional[str] = None,
+    *,
+    allow_root: bool = True,
+    unwrap_named: bool = False,
+) -> str:
+    """Return ``module``'s dotted path below ``root``.
+
+    A caller-held ``path`` (``""`` names ``root``) is returned when it resolves
+    to ``module``; a stale or missing one falls back to an O(N)
+    ``named_modules()`` scan, which skips shared aliases. Per-linear callers
+    pass the path they hold so lookup cost does not grow with depth (#5348).
+    ``unwrap_named`` compares ``NamedModule`` wrappers by their wrapped module
+    and defaults ``path`` to ``full_name``. ``allow_root=False`` rejects a scan
+    that finds ``root`` itself.
+    """
+    target = module
+    if unwrap_named and isinstance(module, NamedModule):
+        target = module.module
+        if path is None:
+            path = module.full_name
+    if path is not None:
+        try:
+            resolved = root.get_submodule(path)
+        except (AttributeError, IndexError, KeyError):
+            resolved = None
+        if unwrap_named and isinstance(resolved, NamedModule):
+            resolved = resolved.module
+        if resolved is target:
+            return path
+        log.warning(
+            "Module path `%s` does not resolve to the target module; "
+            "falling back to a full named_modules() lookup.",
+            path,
+        )
+    return _scan_module_name(root, target, allow_root=allow_root)
+
+
+def _scan_module_name(root: nn.Module, module: nn.Module, *, allow_root: bool = True) -> str:
+    for name, candidate in root.named_modules():
+        if candidate is module:
+            if not name and not allow_root:
+                raise ValueError("Provided module is the root; expected a submodule.")
+            return name
+    raise ValueError("Could not find the given module within the target model.")
 
 def make_quant(
     module,
@@ -6379,13 +6412,6 @@ def resolve_position_limit(config: Any) -> Optional[int]:
                 if limit is not None:
                     return limit
     return None
-
-
-def get_module_name(module: nn.Module, child_module: nn.Module) -> str:
-    for name, candidate in module.named_modules():
-        if candidate is child_module:
-            return name
-    raise ValueError(f"Cannot find child_module {child_module} in module {module}")
 
 
 def untie_word_embeddings(model: nn.Module) -> nn.Module:

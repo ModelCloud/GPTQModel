@@ -29,7 +29,8 @@ from ..utils.checkpoint_paths import (
     resolve_checkpoint_path,
 )
 from ..utils.device_telemetry import emit_device_telemetry
-from ..utils.offload import _materialize_meta_nonpersistent_buffers, set_submodule
+from ..utils.model import set_module
+from ..utils.offload import _materialize_meta_nonpersistent_buffers
 from ..utils.tensor import tensor_bytes
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 from .checkpoint_devices import checkpoint_device_topology
@@ -684,7 +685,7 @@ class QuantizationCheckpointAdapter:
             # state_dict() omits non-persistent buffers, so a template built on
             # meta still holds them there (#4777).
             _materialize_meta_nonpersistent_buffers(module)
-            set_submodule(self.model.model, name, module)
+            set_module(self.model.model, name, module)
         for module, key, value, parameter, requires_grad in dense_targets:
             setattr(
                 module,

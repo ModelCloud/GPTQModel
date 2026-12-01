@@ -28,8 +28,7 @@ from gptqmodel.models._const import CPU, DEVICE
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
-from gptqmodel.utils.offload import _resolve_offload_module_name
-from gptqmodel.utils.structure import _get_qualified_name
+from gptqmodel.utils.model import get_module_name
 
 
 PORTS = Path(__file__).resolve().parent / "fixtures" / "ports"
@@ -147,10 +146,10 @@ def test_declared_side_modules_stage_and_release_the_replaced_hook_modules(
         return target_submodule
 
     def offload(model, module, disk_path):
-        calls.append(("offload", _get_qualified_name(root, module), model, module, disk_path))
+        calls.append(("offload", get_module_name(root, module, allow_root=False), model, module, disk_path))
 
     def move(module, device):
-        calls.append(("move_to", _get_qualified_name(root, module), device))
+        calls.append(("move_to", get_module_name(root, module, allow_root=False), device))
         return module
 
     monkeypatch.setattr(BaseQModel, "shell_module_materialize", materialize)
@@ -169,7 +168,7 @@ def test_declared_side_modules_stage_and_release_the_replaced_hook_modules(
         # The path handed to CheckpointSource is the module's own qualified name, so
         # checkpoint resolution matches the removed path-less calls.
         assert module is root.get_submodule(path)
-        assert _get_qualified_name(root, module) == path
+        assert get_module_name(root, module, allow_root=False) == path
         assert device is DEVICE.CUDA
 
     assert [call[1] for call in released] == list(expected)
@@ -178,7 +177,7 @@ def test_declared_side_modules_stage_and_release_the_replaced_hook_modules(
             _, path, parent, module, disk_path = call
             parent_path, _, name = path.rpartition(".")
             assert parent is root.get_submodule(parent_path)
-            assert _resolve_offload_module_name(parent, module, None) == name
+            assert get_module_name(parent, module, unwrap_named=True) == name
             assert disk_path == "/offload"
         else:
             assert call[0] == "move_to" and call[2] == CPU
