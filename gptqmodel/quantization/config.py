@@ -4015,7 +4015,7 @@ def _dynamic_cache_key(dynamic):
     # Untracked mappings are still correct; they simply pay fingerprint cost
     # because arbitrary in-place mutations cannot expose a safe O(1) token.
     return _dynamic_fingerprint(dynamic)
-_MODULE_INCLUDE_PATTERN_CACHE: Dict[Tuple[str, ...], Tuple[Any, ...]] = {}
+
 
 def _extract_literal_regex_pattern(raw: str) -> Optional[str]:
     """If `raw` is a regex that matches a single literal string, return that string."""
@@ -4098,23 +4098,6 @@ def _get_dynamic_patterns(dynamic: Dict[str, Dict[str, Any]]):
             _DYNAMIC_REGEX_PATTERN_CACHE[cache_key] = regex_patterns
             return exact_lookup, all_exact, regex_patterns
 
-
-def _get_module_include_patterns(patterns: Tuple[str, ...]) -> Tuple[Any, ...]:
-    """Compile and cache ordered positive module-include patterns."""
-
-    cached = _MODULE_INCLUDE_PATTERN_CACHE.get(patterns)
-    if cached is not None:
-        return cached
-
-    compiled = []
-    for pattern in patterns:
-        try:
-            compiled.append(pcre.compile(pattern))
-        except Exception as exc:
-            raise ValueError(f"EXL3Config: invalid module_include pattern `{pattern}`") from exc
-    result = tuple(compiled)
-    _MODULE_INCLUDE_PATTERN_CACHE[patterns] = result
-    return result
 
 def _match_dynamic_rule(
     dynamic: Dict[str, Dict[str, Any]],
@@ -7228,6 +7211,9 @@ _RETIRED_META_KEYS = {
     "ds4rt_inline_mixed_by_namespace": None,
 }
 _WARNED_RETIRED_META_KEYS: set[str] = set()
+# Retired top-level config fields that are still accepted so an old checkpoint
+# loads. They are ignored and dropped from `to_dict()`; warn once per field.
+_WARNED_RETIRED_EXL3_FIELDS: set[str] = set()
 
 
 def _retired_meta_keys(meta: Dict[str, Any]) -> List[str]:
@@ -11188,7 +11174,12 @@ class EXL3Config(PreProcessorConfig):
     calibration: Optional[Dict[str, int]] = field(default=None)
     module_include: Optional[List[str]] = field(
         default=None,
-        metadata={"help": "Positive regex allowlist of module names eligible for EXL3 quantization."},
+        metadata={
+            "help": (
+                "Retired; accepted for checkpoint compatibility and ignored. "
+                "Use `dynamic` `+:`/`-:` rules instead."
+            )
+        },
     )
 
     # Whether `head_bits` implied `lm_head=True` (rather than the caller
@@ -11210,7 +11201,7 @@ class EXL3Config(PreProcessorConfig):
     _FACTORY_FORMATS = EXL3_EXPORT_FORMATS
     # `bits` replaces the shared serialized width in place: integer rates keep the
     # JSON integer type used by existing readers, half rates the exact mul1 tile width.
-    _OUTPUT_FIELDS = ("bits", "head_bits", "out_scales", "codebook", "tensor_storage", "calibration", "module_include")
+    _OUTPUT_FIELDS = ("bits", "head_bits", "out_scales", "codebook", "tensor_storage", "calibration")
     _STRIP_META_KEYS = _EXECUTION_ONLY_META_KEYS
 
     @classmethod
@@ -11387,15 +11378,12 @@ class EXL3Config(PreProcessorConfig):
             }
 
         if self.module_include is not None:
-            if not isinstance(self.module_include, (list, tuple)) or not self.module_include:
-                raise ValueError("EXL3Config: `module_include` must be a non-empty list of regex patterns.")
-            normalized_patterns = []
-            for pattern in self.module_include:
-                if not isinstance(pattern, str) or not pattern.strip():
-                    raise ValueError("EXL3Config: every `module_include` entry must be a non-empty string.")
-                normalized_patterns.append(pattern.strip())
-            self.module_include = normalized_patterns
-            _get_module_include_patterns(tuple(self.module_include))
+            if "module_include" not in _WARNED_RETIRED_EXL3_FIELDS:
+                _WARNED_RETIRED_EXL3_FIELDS.add("module_include")
+                log.warn(
+                    "EXL3Config: `module_include` is retired; quantization will reject it. "
+                    "Use `dynamic` `+:`/`-:` rules instead."
+                )
 
         self.meta = _normalize_meta(self.meta)
 
@@ -11444,16 +11432,6 @@ class EXL3Config(PreProcessorConfig):
             for rule in self.dynamic.values():
                 self._drop_unused_dynamic_keys(rule)
         return super().to_dict()
-
-    def module_is_included(self, module_name: str) -> bool:
-        """Return whether a module passes the positive EXL3 allowlist."""
-
-        if self.module_include is None:
-            return True
-        return any(
-            pattern.match(module_name)
-            for pattern in _get_module_include_patterns(tuple(self.module_include))
-        )
 
     def calculate_bits_per_weight(self):
         if not self.lm_head or self.head_bits is None:

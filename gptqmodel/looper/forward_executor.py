@@ -78,26 +78,6 @@ class ForwardExecutor:
     ):
         if not need_outputs:
             return []
-        factory = getattr(
-            self.looper.gptq_model,
-            "create_quantization_layer_output_writer",
-            None,
-        )
-        if callable(factory):
-            result = factory(
-                layer_index=layer_index,
-                expected_batches=expected_batches,
-                progress_stage=progress_stage,
-                apply_moe_config=apply_moe_config,
-            )
-            if result is not None:
-                if not callable(getattr(result, "put", None)) or not callable(
-                    getattr(result, "finalize", None)
-                ):
-                    raise TypeError(
-                        "quantization layer-output writer lacks put/finalize"
-                    )
-                return result
         spill_path = getattr(getattr(processor, "calibration", None), "spill_path", None)
         forward = getattr(processor, "forward", None)
         # A subset forward whose capture hooks stop each batch early (the

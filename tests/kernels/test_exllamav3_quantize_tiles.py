@@ -253,13 +253,11 @@ def test_exl3_tiny_llama_quantize_and_reload(tmp_path, bits, codebook):
     projection = "model.layers.0.self_attn.q_proj"
     control = "model.layers.0.self_attn.k_proj"
     mixed = codebook == "q4nx"
-    include = [f"^{projection}$", f"^{control}$"] if mixed else [f"^{projection}$"]
     cfg = EXL3Config(
         bits=3 if mixed else bits,
         codebook="mcg" if mixed else codebook,
         dynamic={projection: {"bits": bits, "codebook": codebook}} if mixed else None,
         offload_to_disk=False,
-        module_include=include,
         kernel=KernelConfig(exl3_tile_batch=4),
     )
     model = GPTQModel.load(str(source), quantize_config=cfg, device="cuda:0", dtype=torch.float16)

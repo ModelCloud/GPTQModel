@@ -13,10 +13,7 @@ and MTP routed experts are quantized in one ordinary layer traversal.
 from __future__ import annotations
 
 import copy
-import os
-import shutil
 import weakref
-from pathlib import Path
 from typing import Any
 
 import torch
@@ -208,33 +205,6 @@ def _attach_glm5_next_mtp(model: nn.Module) -> nn.Module:
     return model
 
 
-def _prune_glm5_next_replay_frontier(
-    root: str | os.PathLike[str],
-    *,
-    before_layer: int,
-) -> None:
-    """Retain only the current durable post-quant replay frontier."""
-
-    parent = Path(root).expanduser().resolve(strict=True)
-    for candidate in parent.iterdir():
-        name = candidate.name
-        if name.startswith("layer-"):
-            suffix = name.removeprefix("layer-")
-        elif name.startswith(".layer-") and name.endswith(".partial"):
-            suffix = name.removeprefix(".layer-").removesuffix(".partial")
-        else:
-            continue
-        if len(suffix) != 6 or not suffix.isdigit():
-            continue
-        if int(suffix) >= before_layer:
-            continue
-        if not candidate.is_dir() or candidate.is_symlink():
-            raise RuntimeError(
-                f"GLM-5.3 replay frontier is not a real directory: {candidate}"
-            )
-        shutil.rmtree(candidate)
-
-
 class Glm5NextQuantizationLoader(LocalModelLoader):
     """Vendored-class loader that exposes checkpoint-only MTP layer 45 to CheckpointSource."""
 
@@ -374,49 +344,6 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
                 f"patched={patched} expected={expected}"
             )
         return model
-
-    def configure_base_replay_store(
-        self,
-        root: str | os.PathLike[str],
-        *,
-        provenance: dict[str, Any],
-    ) -> None:
-        if not isinstance(provenance, dict) or not provenance:
-            raise ValueError("base replay storage requires immutable provenance")
-        self._base_replay_store_root = os.fspath(Path(root).expanduser().resolve())
-        self._base_replay_store_provenance = copy.deepcopy(provenance)
-
-    def create_quantization_layer_output_writer(
-        self,
-        *,
-        layer_index: int,
-        expected_batches: int,
-        progress_stage: str | None,
-        apply_moe_config: bool,
-    ):
-        if layer_index < 3 or apply_moe_config or progress_stage != "Forward replay":
-            return None
-        root = getattr(self, "_base_replay_store_root", None)
-        provenance = getattr(self, "_base_replay_store_provenance", None)
-        if not isinstance(root, str) or not isinstance(provenance, dict):
-            return None
-        from ...looper.input_cache import DiskBackedLayerOutputWriter
-
-        return DiskBackedLayerOutputWriter(
-            root,
-            layer_index=layer_index,
-            expected_batches=expected_batches,
-            provenance={
-                **copy.deepcopy(provenance),
-                "layer_index": int(layer_index),
-                "replay_contract": "glm5-next-target-mtp-post-quant-bf16-v1",
-            },
-            shard_batches=1,
-            on_finalize=lambda _sequence: _prune_glm5_next_replay_frontier(
-                root,
-                before_layer=layer_index,
-            ),
-        )
 
     def zero_route_recovery_block_identity(
         self,
@@ -570,5 +497,4 @@ __all__ = [
     "GLM5_NEXT_ROUTED_EXPERT_PATTERN",
     "Glm5NextMTPDecoderLayer",
     "Glm5NextQModel",
-    "_prune_glm5_next_replay_frontier",
 ]

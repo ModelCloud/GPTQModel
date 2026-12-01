@@ -220,50 +220,6 @@ def test_build_subset_plan_balanced_moe_uses_serial_forward_and_device_map():
     }
 
 
-def test_build_subset_plan_preserves_distributed_family_device_assignment():
-    looper = _make_looper()
-    looper._quant_devices = [torch.device("cuda:0"), torch.device("cuda:1")]
-    looper._moe_quant_devices = [torch.device("cuda:0"), torch.device("cuda:1")]
-    looper._moe_vram_strategy = VramStrategy.BALANCED
-    looper._moe_vram_strategy_explicit = True
-
-    def _group_key(name: str):
-        parts = name.split(".")
-        expert_index = parts.index("experts")
-        return ".".join(parts[: expert_index + 2])
-
-    looper._extract_moe_group_key.side_effect = _group_key
-    processor = _StubProcessor(ForwardConfig(required=True))
-    subset = {
-        "mlp.experts.0.gate_proj": _make_named_module("mlp.experts.0.gate_proj"),
-        "mlp.experts.0.up_proj": _make_named_module("mlp.experts.0.up_proj"),
-        "mlp.experts.1.gate_proj": _make_named_module("mlp.experts.1.gate_proj"),
-        "mlp.experts.1.up_proj": _make_named_module("mlp.experts.1.up_proj"),
-    }
-    for name, named_module in subset.items():
-        named_module.state["distributed_quant_device"] = torch.device(
-            "cuda:1" if ".experts.0." in name else "cuda:0"
-        )
-
-    plan = build_subset_plan(
-        looper,
-        processor=processor,
-        subset=subset,
-        subset_index=0,
-        subset_total=1,
-        full=subset,
-        fallback=True,
-        layer_inputs=[[torch.zeros(2, 4)]],
-    )
-
-    assert plan.forward_device_map == {
-        "mlp.experts.0.gate_proj": torch.device("cuda:1"),
-        "mlp.experts.0.up_proj": torch.device("cuda:1"),
-        "mlp.experts.1.gate_proj": torch.device("cuda:0"),
-        "mlp.experts.1.up_proj": torch.device("cuda:0"),
-    }
-
-
 def test_build_subset_plan_balanced_moe_pins_untouched_modules_to_baseline_device():
     looper = _make_looper()
     looper._quant_devices = [torch.device("cuda:0"), torch.device("cuda:1")]

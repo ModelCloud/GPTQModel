@@ -273,30 +273,85 @@ def test_exllamav3_serializes_standard_bits_as_json_integer():
     assert type(payload["head_bits"]) is int
 
 
-def test_exllamav3_module_include_is_a_positive_allowlist_and_round_trips():
+def test_exllamav3_module_include_is_retired_and_ignored(monkeypatch):
+    import gptqmodel.quantization.config as config_module
+
+    class _RecordingLog:
+        def __init__(self, inner):
+            self.inner = inner
+            self.warnings = []
+
+        def warn(self, message, *args, **kwargs):
+            self.warnings.append(message)
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    recorder = _RecordingLog(config_module.log)
+    monkeypatch.setattr(config_module, "log", recorder)
+    monkeypatch.setattr(config_module, "_WARNED_RETIRED_EXL3_FIELDS", set(), raising=False)
+
     routed_expert_pattern = (
         r"^model\.layers\.\d+\.mlp\.experts\.\d+\."
         r"(?:gate_proj|up_proj|down_proj)$"
     )
     cfg = EXL3Config(bits=2.0, module_include=[routed_expert_pattern])
 
-    assert cfg.module_is_included("model.layers.7.mlp.experts.31.gate_proj")
-    assert not cfg.module_is_included("model.layers.7.mlp.shared_experts.gate_proj")
-    assert not cfg.module_is_included("model.layers.7.self_attn.q_a_proj")
-    assert not cfg.module_is_included("lm_head")
+    # Keep the value on the object so the quantize-time guard can reject it.
+    assert cfg.module_include == [routed_expert_pattern]
+    assert "module_include" not in cfg.to_dict()
+    assert sum("`module_include` is retired" in message for message in recorder.warnings) == 1
 
-    reloaded = QuantizeConfig.from_quant_config(cfg.to_dict())
+    # A checkpoint written while the allowlist was live still loads; a re-save drops it.
+    legacy = EXL3Config(bits=2.0).to_dict()
+    legacy["module_include"] = [routed_expert_pattern]
+    reloaded = QuantizeConfig.from_quant_config(legacy)
+
     assert isinstance(reloaded, EXL3Config)
     assert reloaded.module_include == [routed_expert_pattern]
-    assert reloaded.module_is_included("model.layers.42.mlp.experts.255.down_proj")
-    assert not reloaded.module_is_included(
-        "model.layers.42.mlp.shared_experts.down_proj"
+    assert "module_include" not in reloaded.to_dict()
+    assert sum("`module_include` is retired" in message for message in recorder.warnings) == 1
+
+
+def test_exllamav3_module_include_rejected_at_quantize_setup():
+    from gptqmodel.looper.exllamav3_processor import (
+        EXL3Processor,
+        clone_exllamav3_config_for_module,
     )
 
+    pattern = r"^model\.layers\.\d+\.mlp\.experts\.\d+\.gate_proj$"
+    cfg = EXL3Config(bits=2.0, module_include=[pattern])
+    message = "EXL3Config.module_include was retired"
 
-def test_exllamav3_module_include_rejects_invalid_regex():
-    with pytest.raises(ValueError, match="invalid module_include pattern"):
-        EXL3Config(bits=2.0, module_include=["("])
+    with pytest.raises(ValueError, match=message):
+        EXL3Processor(None, cfg, None)
+
+    with pytest.raises(ValueError, match=message):
+        clone_exllamav3_config_for_module(
+            cfg, "model.layers.0.mlp.experts.0.gate_proj"
+        )
+
+
+def test_exllamav3_dynamic_negative_rule_replaces_module_include_allowlist():
+    rule = r"-:^(?!model\.layers\.\d+\.mlp\.experts\.).*"
+    cfg = EXL3Config(bits=2, dynamic={rule: {}})
+
+    included = [
+        "model.layers.7.mlp.experts.31.gate_proj",
+        "model.layers.42.mlp.experts.255.down_proj",
+    ]
+    excluded = [
+        "model.layers.7.mlp.shared_experts.gate_proj",
+        "model.layers.7.self_attn.q_a_proj",
+        "lm_head",
+    ]
+
+    for name in included:
+        assert cfg.dynamic_get(name) is not False
+        assert cfg.resolve_module_config(name).excluded is False
+    for name in excluded:
+        assert cfg.dynamic_get(name) is False
+        assert cfg.resolve_module_config(name).excluded is True
 
 
 def test_exllamav3_rejects_fractional_bits():
