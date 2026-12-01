@@ -810,18 +810,25 @@ class TorchLinear(PackableQuantLinear):
 
         num_itr = self.g_idx.shape[0] // x.shape[-1]
         if input_scale is not None:
-            # An input-column scale can sit far outside the activation dtype's
-            # range (SINQ's Sinkhorn multiplier), so fold it into a
-            # reconstructed FP32 weight and reduce wide. Scaling the
-            # activation in the half dtype would overflow before the product
-            # that cancels it.
-            weights = self.dequantize_weight(num_itr=num_itr, dtype=torch.float32)
+            # Fold the input-column scale in a dtype that holds the *scaled*
+            # weight. The activation dtype is safe when the scaled range answer
+            # admits it; otherwise keep the wide decode. The stored scale dtype
+            # alone is not enough because SINQ's Sinkhorn multiplier sits
+            # outside the affine bound. Keep the fold on the weight: scaling the
+            # activation in a half dtype could overflow before the product that
+            # cancels it.
+            if self._decoded_weight_fits(x.dtype):
+                decode_dtype = x.dtype
+            elif self._decoded_weight_fits(torch.float32):
+                decode_dtype = torch.float32
+            else:
+                decode_dtype = torch.float64
+            weights = self.dequantize_weight(num_itr=num_itr, dtype=decode_dtype)
             if weights.device != x.device:
                 weights = weights.to(device=x.device)
             weights.mul_(
-                input_scale.to(device=x.device, dtype=torch.float32).unsqueeze(-1)
+                input_scale.to(device=x.device, dtype=weights.dtype).unsqueeze(-1)
             )
-            out = linear_wide_bias(x, weights.t(), self.bias).reshape(out_shape)
         else:
             # Decode into the forward's activation dtype when every weight fits it:
             # the fallback narrows the weight to that dtype anyway, and decoding in
@@ -829,44 +836,44 @@ class TorchLinear(PackableQuantLinear):
             weights = self.dequantize_weight(
                 num_itr=num_itr, dtype=self._forward_decode_dtype(x.dtype)
             )
-            bias = self.bias
-            if weights.dtype != x.dtype and not self._decoded_weight_fits(x.dtype):
-                # The reconstructed weight is outside the activation dtype's finite
-                # range, so narrowing it would turn it into `inf` (and `0 * inf`
-                # into `NaN`). Promote the activation for this call, reduce wide,
-                # and round once at the output (#5606). This is the same epilogue
-                # the sibling dense fallbacks use.
-                if weights.device != x.device:
-                    weights = weights.to(device=x.device)
-                out = linear_wide_bias(x, weights.t(), bias).reshape(out_shape)
-            elif x.device.type == "cpu" and x.dtype in (torch.float16, torch.bfloat16) and bias is not None:
+        bias = self.bias
+        if weights.dtype != x.dtype and not self._decoded_weight_fits(x.dtype):
+            # The reconstructed weight is outside the activation dtype's finite
+            # range, so narrowing it would turn it into `inf` (and `0 * inf`
+            # into `NaN`). Promote the activation for this call, reduce wide,
+            # and round once at the output (#5606). This is the same epilogue
+            # the sibling dense fallbacks use.
+            if weights.device != x.device:
                 weights = weights.to(device=x.device)
+            out = linear_wide_bias(x, weights.t(), bias).reshape(out_shape)
+        elif x.device.type == "cpu" and x.dtype in (torch.float16, torch.bfloat16) and bias is not None:
+            weights = weights.to(device=x.device)
+            bias = bias.to(device=x.device)
+            # CPU matmul rounds the product before a separate bias addition.
+            # addmm keeps the reduction and bias in one epilogue. If checkpoint
+            # metadata has a wider dtype, preserve its range through FP32.
+            with torch.autocast(device_type="cpu", enabled=False):
+                if weights.dtype == x.dtype and bias.dtype == x.dtype:
+                    out = torch.addmm(bias, x, weights)
+                else:
+                    out = torch.addmm(bias.float(), x.float(), weights.float()).to(x.dtype)
+            out = out.reshape(out_shape)
+        else:
+            if weights.device != x.device or weights.dtype != x.dtype:
+                # Quantized modules can be staged on a different accelerator than the
+                # caller tensor during multi-device kernel validation; matmul still
+                # needs both operands on the same device and dtype.
+                weights = weights.to(device=x.device, dtype=x.dtype)
+            # Never narrow a stored wide bias here: rounding ``-65535`` to FP16
+            # turns it into ``-inf``, and a low-precision reduction can round
+            # away the partial sum the bias is supposed to cancel. The device
+            # move is safe; ``matmul_fp32_reduce`` keeps a wide bias out of the
+            # low-precision epilogue and both values meet in FP32.
+            if bias is not None and bias.device != x.device:
                 bias = bias.to(device=x.device)
-                # CPU matmul rounds the product before a separate bias addition.
-                # addmm keeps the reduction and bias in one epilogue. If checkpoint
-                # metadata has a wider dtype, preserve its range through FP32.
-                with torch.autocast(device_type="cpu", enabled=False):
-                    if weights.dtype == x.dtype and bias.dtype == x.dtype:
-                        out = torch.addmm(bias, x, weights)
-                    else:
-                        out = torch.addmm(bias.float(), x.float(), weights.float()).to(x.dtype)
-                out = out.reshape(out_shape)
-            else:
-                if weights.device != x.device or weights.dtype != x.dtype:
-                    # Quantized modules can be staged on a different accelerator than the
-                    # caller tensor during multi-device kernel validation; matmul still
-                    # needs both operands on the same device and dtype.
-                    weights = weights.to(device=x.device, dtype=x.dtype)
-                # Never narrow a stored wide bias here: rounding ``-65535`` to FP16
-                # turns it into ``-inf``, and a low-precision reduction can round
-                # away the partial sum the bias is supposed to cancel. The device
-                # move is safe; ``matmul_fp32_reduce`` keeps a wide bias out of the
-                # low-precision epilogue and both values meet in FP32.
-                if bias is not None and bias.device != x.device:
-                    bias = bias.to(device=x.device)
-                if bias is not None and not linear_needs_wide_bias(x, bias):
-                    bias = bias.to(dtype=x.dtype)
-                out = matmul_fp32_reduce(x, weights, bias=bias).reshape(out_shape)
+            if bias is not None and not linear_needs_wide_bias(x, bias):
+                bias = bias.to(dtype=x.dtype)
+            out = matmul_fp32_reduce(x, weights, bias=bias).reshape(out_shape)
         del weights
 
         if self.adapter:
