@@ -33,6 +33,16 @@
 
 ## Latest News 🗞️🚀
 
+**7.14.0** *(pending release: not yet on PyPI; install from source to try it)*
+
+- **Breaking: Accelerate removed.** GPT-QModel loads, places and offloads weights with its own [`WeightLoader`](docs/weight-loader.md) and no longer depends on Accelerate. `GPTQModel.load` takes `placement=` instead of `device_map=`: `"accel"`, `"accel:N"`, `"cpu>accel:0"`, a rules dict, or `Placement.budget({...})`, plus `offload_dir=` for disk offload. `device_map`, `max_memory`, `offload_folder`, `offload_state_dict` and `offload_buffers` now raise `TypeError`. Pickle-only checkpoints (`.bin`/`.pt`) are refused; convert them to safetensors. Plain Transformers, Optimum, PEFT and the HF `Trainer` keep their own Accelerate behaviour outside GPT-QModel calls ([HF interop](docs/hf-interop.md), [PEFT](docs/peft.md)).
+- **New quantizers:** [SINQ](docs/sinq.md) (calibration-free), [NVFP4](docs/nvfp4.md) weight-only with Schur Replay, an [OSTQuant](docs/ostquant.md) W4A16 stage, [JointQ](docs/jointq.md), [ADMM-Q](docs/admmq.md), [MoEQuant](docs/moequant.md) EBSS/AGQ calibration for MoE models, [G2PTQ](docs/g2ptq.md), [LeapQuant](docs/leapquant.md) recurrent-state quantization, and [CPTC](docs/cptc.md) trellis coding with two-sided YAQA calibration.
+- **Calibration accuracy:** `CalibrationConfig.exclude_attention_sinks` now defaults to `None`, so each model decides. Llama 3 models exclude the BOS attention sink for GPTQ and QQQ by default. On Llama-3.2-1B this takes default QQQ from unusable (perplexity 135) to 10.9 ([attention sinks](docs/calibration-attention-sinks.md)).
+- **Checkpoints:** Quantization runs can [resume at subset granularity](docs/looper-checkpoint-redesign.md), and resume validates the packed tensor schema. Interrupted and resumed GPTQ/AWQ runs produce bit-identical checkpoints. Added [single-file llama.cpp GGUF export](docs/gguf-package.md).
+- **Inference:** New [Humming](docs/humming.md) CUDA GEMM backend, a native BF16 epilogue for QQQ W4A8, and a retuned portable W4A8 GEMM. Whole-model `cpu>`/`disk>` placement keeps weights off the accelerator, tied embeddings stay with the output head under an explicit placement, and FNUZ FP8 checkpoints load. AWQ GEMV_FAST checkpoints dequantize much faster on ROCm.
+- **JIT kernel builds:** If `sccache` is on PATH it must be **0.18.0 or later**: older sccache breaks CUDA 13.3+ kernel builds, so GPT-QModel builds without it. Failed builds are remembered across processes; `RuntimeConfig(compiler_cache=...)` controls the compiler cache ([JIT kernel builds](docs/jit-kernel-builds.md)).
+- **Tools and models:** New `gptqmodel` command with a [`doctor`](docs/cli.md) environment check, [quantization drift measurement](docs/measurement.md), and Inkling 2 Mini support.
+
 **7.12.2**
 
 - **Quantization accuracy:** SmoothMSE now weights clipping errors by input importance. In a [3-bit RTN benchmark](https://github.com/ModelCloud/GPTQModel/pull/5294), it cut WikiText-2 perplexity by 30% on Qwen2.5-0.5B-Instruct versus the previous SmoothMSE. GPTQ, GPTAQ, FOEM, and QQQ exclude inactive inputs when fitting per-channel scales, and AWQ scores clipping candidates in FP32 to avoid half-precision rounding errors.
