@@ -176,6 +176,8 @@ def patch_deepseek_v4_checkpoint_precision(model) -> dict[str, int]:
 
 
 class DeepSeekV4QModel(DeepSeekV3QModel):
+    shared_input_verified_model_types = frozenset({"deepseek_v4"})
+
     # Its fold declarations reproduce the tracker exactly (the V3 parent's differ).
     awq_groups_from_tree_order = False
 
@@ -256,7 +258,7 @@ class DeepSeekV4QModel(DeepSeekV3QModel):
             "mlp:moe": {
                 "gate": ("gate:!", "e_score_correction_bias:!", "tid2eid:!"),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
                 },
                 "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
             },

@@ -216,6 +216,8 @@ class Glm5NextQuantizationLoader(LocalModelLoader):
 
 
 class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
+    shared_input_verified_model_types = frozenset({"glm5_next"})
+
     awq_groups_from_tree_order = True
 
     loader = Glm5NextQuantizationLoader(
@@ -311,7 +313,7 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
                 "": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
                 "gate": ("gate:!", "e_score_correction_bias:!"),
                 "experts:routed:expert_activation=experts._apply_gate": {
-                    "#": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+                    "#": ("gate_proj:0:gate:in=x", "up_proj:0:up:in=x", "down_proj:1:down"),
                 },
                 "shared_experts:shared": (
                     "gate_proj:!",

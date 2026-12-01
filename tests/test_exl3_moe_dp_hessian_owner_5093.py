@@ -315,6 +315,86 @@ def test_indexless_accumulator_device_is_rejected():
     assert cuda_capture.hessian_accumulator_device == torch.device("cuda:1")
 
 
+@pytest.mark.cpu
+@pytest.mark.parametrize(
+    "model_type",
+    ["qwen3_moe", "deepseek_v4", "glm_moe_dsa", "glm5_next", "dots3_note"],
+)
+def test_balanced_placement_keeps_expert_modulo_owner(model_type):
+    """BALANCED must place expert ``e`` on the pool slot ``expert % len(pool)``.
+
+    PR-E2 takes the routed-expert capture device from the looper's BALANCED
+    placement instead of recomputing ``expert % n``. The A/B is only
+    byte-identical when both maps agree, so pin the assignment here on the same
+    module order ``build_subset_plan`` sees.
+    """
+
+    from types import SimpleNamespace
+
+    import torch
+
+    from gptqmodel.looper.stage_subset import _collect_assignable_moe_group_keys
+    from gptqmodel.models.auto import MODEL_MAP
+    from gptqmodel.models.module_plan import ModulePlan
+    from tests.module_tree.test_shared_input_cpu_forward import (
+        _dots3_note_cfg,
+        _dsv4_cfg,
+        _glm5_next_cfg,
+        _glm_moe_dsa_cfg,
+    )
+
+    if model_type == "qwen3_moe":
+        import transformers
+
+        config = transformers.Qwen3MoeConfig(
+            vocab_size=64,
+            hidden_size=32,
+            intermediate_size=48,
+            num_attention_heads=2,
+            num_key_value_heads=2,
+            num_hidden_layers=2,
+            num_experts=2,
+            num_experts_per_tok=2,
+            moe_intermediate_size=16,
+            decoder_sparse_step=1,
+        )
+    else:
+        config = {
+            "deepseek_v4": _dsv4_cfg,
+            "glm_moe_dsa": _glm_moe_dsa_cfg,
+            "glm5_next": _glm5_next_cfg,
+            "dots3_note": _dots3_note_cfg,
+        }[model_type]()
+
+    definition = MODEL_MAP[model_type]
+    blocks = definition.simple_layer_modules(config, SimpleNamespace(dynamic=None))
+    plan = ModulePlan.from_tree(definition.module_tree)
+
+    names = []
+    for block in blocks:
+        for entry in block:
+            name = entry.split(":", 1)[0]
+            if name not in names:
+                names.append(name)
+
+    moe_groups = {}
+    for name in names:
+        group_key = plan.expert_root(name)
+        if group_key is not None:
+            moe_groups.setdefault(group_key, []).append(name)
+    group_keys = _collect_assignable_moe_group_keys(moe_groups, plan)
+    assert group_keys
+
+    devices = [torch.device("cuda:0"), torch.device("cuda:1"), torch.device("cuda:2")]
+    for index, group_key in enumerate(group_keys):
+        expert = int(group_key.rsplit(".", 1)[1])
+        assert devices[index % len(devices)] == devices[expert % len(devices)], (
+            model_type,
+            group_key,
+            index,
+        )
+
+
 @pytest.fixture(scope="module")
 def native_model_dir():
     import torch

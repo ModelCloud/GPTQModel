@@ -265,7 +265,7 @@ def _exl3_capture(module: NamedModule, qcfg: GPTQConfig) -> GPTQ:
     return capture
 
 
-def test_exl3_processor_adopts_one_hessian_per_group():
+def test_exl3_processor_shares_one_hessian_per_group():
     qcfg = EXL3Config()
     processor = EXL3Processor(tokenizer=None, qcfg=qcfg, calibration=CalibrationConfig())
     model = _fake_model(_plan(), qcfg)
@@ -298,8 +298,12 @@ def test_exl3_processor_adopts_one_hessian_per_group():
     assert captures["self_attn.v"].fwd_counter == 0
 
     processor.end_shared_input_capture(_QKV)
-    assert captures["self_attn.k"].fwd_counter == len(batches)
-    assert captures["self_attn.v"].fwd_counter == len(batches)
+    # EXL3 reads the finalized Hessian but never calls GPTQ.quantize, so the
+    # follower joins the leader's ref-counted accumulator instead of copying it.
+    assert captures["self_attn.k"]._hessian_state is captures["self_attn.q"]._hessian_state
+    assert captures["self_attn.v"]._hessian_state is captures["self_attn.q"]._hessian_state
+    assert captures["self_attn.k"].fwd_counter == 0
+    assert captures["self_attn.v"].fwd_counter == 0
     assert processor.shared_input_dedup_count == 2
 
     reference = GPTQ(module=_named_linear("ref", seed=1), qcfg=copy.deepcopy(capture_cfg))
@@ -310,7 +314,7 @@ def test_exl3_processor_adopts_one_hessian_per_group():
     follower = captures["self_attn.k"]
     follower.materialize_global_hessian()
     assert torch.equal(follower.H, reference.H)
-    assert follower.H.data_ptr() != captures["self_attn.q"].H.data_ptr()
+    assert follower.H.data_ptr() == captures["self_attn.q"].H.data_ptr()
 
 
 # ---------------------------------------------------------------------------
@@ -659,7 +663,11 @@ def test_shared_input_capture_methods_resolve_to_single_shared_base(processor_cl
     # The calibrated processors inherit one intermediate base, so the
     # mixin/loop-processor conflict is resolved in exactly one place.
     assert issubclass(processor_cls, SharedInputCaptureProcessor)
-    assert processor_cls.begin_shared_input_capture is SharedInputCaptureProcessor.begin_shared_input_capture
+    if processor_cls is EXL3Processor:
+        # EXL3 binds routed-expert owner devices, then delegates to the shared base.
+        assert processor_cls.begin_shared_input_capture is not LoopProcessor.begin_shared_input_capture
+    else:
+        assert processor_cls.begin_shared_input_capture is SharedInputCaptureProcessor.begin_shared_input_capture
     assert processor_cls.end_shared_input_capture is SharedInputCaptureProcessor.end_shared_input_capture
     assert processor_cls.begin_shared_input_capture is not LoopProcessor.begin_shared_input_capture
     assert processor_cls.end_shared_input_capture is not LoopProcessor.end_shared_input_capture
