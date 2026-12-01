@@ -50,6 +50,7 @@ from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization import CalibrationConfig, GPTQConfig, RTNConfig
 from gptqmodel.quantization.config import AutoDtypeCast
 from gptqmodel.utils.offload import has_disk_offloaded_modules, is_meta_module
+from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
 from gptqmodel.weight_loader.source import CheckpointSource
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
@@ -309,9 +310,9 @@ def _assert_completed_layer_usable(model: GPTQModel) -> None:
     if any(getattr(module, "QUANT_TYPE", None) is not None for module in layer.modules()):
         return
     assert any(
-        is_meta_module(module) and getattr(module, "_hf_hook", None) is not None
+        getattr(module, FILE_BACKED_ATTR, None) not in (None, "source")
         for module in layer.modules()
-    ), "completed layer is neither quantized nor a live disk shell"
+    ), "completed layer is neither quantized nor file-backed by the run's offload"
 
 
 def _snapshot_completed_layer(model: GPTQModel) -> torch.Tensor:
@@ -327,6 +328,22 @@ def _snapshot_completed_layer(model: GPTQModel) -> torch.Tensor:
     raise AssertionError("no CPU tensor to snapshot after recovery")
 
 
+def _file_backed_modules(model: GPTQModel) -> dict:
+    """Modules whose tensors are views of a file in the run's offload directory.
+
+    Since #6473 ``offload_to_disk`` rebinds finalized modules as file-backed CPU
+    tensors (docs/in-session-model-after-offload.md): no meta placeholders and no
+    offload hooks. Source-backed modules map the original checkpoint instead.
+    """
+
+    backed = {}
+    for name, module in model.model.named_modules():
+        path = getattr(module, FILE_BACKED_ATTR, None)
+        if path not in (None, "source"):
+            backed[name] = Path(path)
+    return backed
+
+
 def _assert_disk_shells_retain_backing(model: GPTQModel) -> None:
     if not has_disk_offloaded_modules(model.model):
         return
@@ -334,16 +351,25 @@ def _assert_disk_shells_retain_backing(model: GPTQModel) -> None:
     assert run_root is not None and Path(run_root).is_dir(), (
         "live disk shells lost their per-run offload root"
     )
-    offloaded = [
-        name
-        for name, module in model.model.named_modules()
-        if is_meta_module(module) and getattr(module, "_hf_hook", None) is not None
-    ]
+    assert _meta_modules(model.model) == []
+    offloaded = _file_backed_modules(model)
     assert offloaded
-    for name in offloaded:
-        assert (Path(run_root) / name / "module.safetensors").is_file(), (
-            f"offload bundle for `{name}` was removed while its shell is live"
+    root = Path(run_root).resolve()
+    for name, path in offloaded.items():
+        assert path.is_file(), (
+            f"offload backing file for `{name}` was removed while the module is live"
         )
+        assert path.resolve().is_relative_to(root), (
+            f"`{name}` is backed by {path}, outside the run root {root}"
+        )
+
+
+def _meta_modules(model: torch.nn.Module) -> List[str]:
+    return [
+        name
+        for name, module in model.named_modules()
+        if is_meta_module(module) and not list(module.children())
+    ]
 
 
 def _checkpoint_tensors(model_dir: str) -> dict:
@@ -624,9 +650,14 @@ def test_successful_run_control(tiny_model_dir, looper, offload, monkeypatch):
     assert _lingering_hooks(model.model) == []
     assert _inference_tensors(model.model) == []
     assert _non_cpu_tensors(model.model) == []
-    assert not has_disk_offloaded_modules(model.model), (
-        "a successful run must restore the disk-offloaded layers"
+    # A successful run leaves no meta shells; offloaded modules stay file-backed
+    # CPU views whose backing file must outlive them (#4807).
+    assert _meta_modules(model.model) == [], (
+        "a successful run must not leave meta shells behind"
     )
+    if offload and looper == "gptq":
+        assert _file_backed_modules(model), "the offload path was not exercised"
+    _assert_disk_shells_retain_backing(model)
     _assert_grad_forward(model)
 
 
