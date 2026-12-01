@@ -199,6 +199,49 @@ search needs the live quantized model.
 dependency, and the same checkpoint loads on either GPU family. The forward
 decodes one input group at a time and never keeps a dense weight copy.
 
+## Measured results
+
+WikiText-2 perplexity on `Qwen/Qwen2.5-1.5B-Instruct`, 16 x 1024 calibration
+tokens and 4 x 2048 evaluation tokens. Every quantized row is reloaded from
+the saved safetensors checkpoint before scoring. `gptq` is 2-bit asymmetric
+GPTQ read through the portable Torch kernel; `twla-*` rows use
+`group_size=128`, 15 E2M iterations and 100 KOTMS iterations.
+
+| Configuration | PPL | vs GPTQ W2A16 |
+| --- | ---: | ---: |
+| FP16 | 10.74 | -99.93% |
+| GPTQ W2A16 | 15610.15 | — |
+| TWLA W1.58A16, no KOTMS | 384.54 | -97.54% |
+| TWLA W1.58A16 | 123.22 | -99.21% |
+| TWLA W1.58A4, uniform | 358.84 | -97.70% |
+| TWLA W1.58A4-MP (ILA-AMP) | 176.83 | -98.87% |
+
+ILA-AMP assigned 6 bits to the first two layers, 2 bits to layers 14 and 17,
+and 4 bits to the remaining 24 layers (budget 112, average 4). At the same
+average activation budget it halves the uniform-A4 perplexity (176.83 vs
+358.84).
+
+Cross-device check of the same recipe on ROCm:
+
+| Configuration | PPL |
+| --- | ---: |
+| FP16 | 10.74 |
+| TWLA W1.58A16 | 213.26 |
+| TWLA W1.58A4, uniform | 322.17 |
+
+The unquantized score matches the CUDA run to 0.006%, which is the
+device-support signal. The ternary checkpoints differ because the calibration
+Hessian is accumulated by a different BLAS implementation, and a 1.58-bit
+solve is sensitive to its rounding; the ROCm run also spread quantization
+across four devices.
+
+These are small-calibration numbers: 16k calibration tokens on a 1.5B model is
+well below the paper's budget, so absolute values are not comparable to the
+paper's tables. The equal-calibration comparison is the signal: TWLA W1.58A16
+is about 127x lower perplexity than 2-bit GPTQ, KOTMS contributes a 3.1x
+improvement over the same solver without it, and ILA-AMP halves the
+uniform-A4 loss at the same average budget.
+
 ## Deviations and limits
 
 - Stage I's ternary step uses the appendix's element-wise argmin rather than
