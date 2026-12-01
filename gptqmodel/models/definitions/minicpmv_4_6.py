@@ -70,42 +70,18 @@ class MiniCPMV4_6QModel(BaseQModel):
     layer_modules_strict = False
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
+        # Full-attention layers keep the tree tracker: its width-dropped
+        # v_proj -> o_proj group still routes a starved member to fallback.
         if getattr(module, "block_type", None) != "linear_attention":
-            return nodes
-
-        # Transformers 5.23 Qwen3_5DecoderLayer feeds input_layernorm to all
-        # four DeltaNet input projections. Missing self_attn alternatives and
-        # the *later*, per-head gated norm are not execution boundaries here.
-        # Keep the generic absent-block barrier; bind this native edge directly.
-        attn = module.linear_attn
-        internal = {id(child) for child in attn.modules()}
-        nodes = [node for node in nodes
-                 if node["prev_op"] is not module.input_layernorm
-                 and id(node["prev_op"]) not in internal
-                 and not any(id(target) in internal for target in node["layers"])]
-        feature = "linear_attn.in_proj_qkv"
-        if feature not in input_feat:
-            return nodes
-        kwargs = dict(module_kwargs or {})
-        per_feature = kwargs.pop("_awq_feature_kwargs", {})
-        kwargs.update(per_feature.get(feature, {}))
-        # The decoder calls the same cache `past_key_values`; DeltaNet calls
-        # it `cache_params`. Never silently lose a captured recurrent state.
-        if "past_key_values" in kwargs:
-            kwargs.setdefault("cache_params", kwargs.pop("past_key_values"))
-        node = {
-            "prev_op": module.input_layernorm,
-            "layers": [attn.in_proj_qkv, attn.in_proj_z],
-            "inp": input_feat[feature],
-            "module2inspect": attn,
-            "kwargs": kwargs,
-            "_input_feature_name": feature,
-            "_scale_consumers": ["linear_attn.in_proj_b", "linear_attn.in_proj_a"],
-        }
-        # No internal DeltaNet fold: convolution, recurrent mixing and gated
-        # per-head RMS normalization separate the inputs from out_proj.
-        return self._filter_awq_scaling_sources(module, [node, *nodes])
+            return super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
+        # DeltaNet layers plan from the fold declarations: the `:in=x` tags
+        # fold input_layernorm into in_proj_qkv and in_proj_z with in_proj_b/a
+        # compensated, and nothing folds inside the DeltaNet (convolution,
+        # recurrence and the gated per-head norm separate its inputs from
+        # out_proj). The input group searches on in_proj_qkv's capture: without
+        # one (a `dynamic` exclusion) it is not planned.
+        nodes = self._awq_nodes_from_declarations(module, input_feat, module_kwargs, self.awq_fold_declarations(module))
+        return [node for node in nodes if node["_input_feature_name"] != "linear_attn.in_proj_z"]
 
     def awq_module_replay_inputs(self, module, x, module_kwargs):
         x, kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)

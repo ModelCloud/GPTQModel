@@ -3,9 +3,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-import torch
-from torch import nn
-
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
@@ -13,8 +10,6 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 class SolarOpen2QModel(BaseQModel):
     """GPTQ definition for Solar Open 2's hybrid-attention MoE decoder."""
-
-    awq_groups_from_tree_order = True
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.solar_open2.configuration_solar_open2.SolarOpen2Config",
@@ -46,12 +41,14 @@ class SolarOpen2QModel(BaseQModel):
             # and depthwise-convolution parameters dense. The large Q/K/V/O
             # projections are shared by both attention variants, while g_proj
             # is the full-attention output gate in the released checkpoint.
+            # o_proj reads the sigmoid-gated (full attention) or gated-norm
+            # (KDA) output, never v_proj's, so v_proj is no fold source.
             "self_attn": (
                 "q_proj:0",
                 "q_norm:!",
                 "k_proj:0",
                 "k_norm:!",
-                "v_proj:0",
+                "v_proj:0:nosrc",
                 "g_proj:0",
                 "o_norm:!",
                 "o_proj:1",
@@ -81,61 +78,3 @@ class SolarOpen2QModel(BaseQModel):
             },
         },
     ]
-
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        """Generic groups with two tree-position corrections.
-
-        Both attention variants end their Q/K/V block with KDA-only ``:!``
-        leaves, so on a full-attention layer the tree position falls back to
-        ``input_layernorm`` as ``o_proj``'s source whenever the attention width
-        equals the hidden size. ``o_proj`` reads the (gated) attention output,
-        never the normed residual, so only that consumer is removed.
-
-        The dense-prefix MLP shares its gate/up block with the absent shared
-        expert, which hides ``mlp.up_proj`` as ``mlp.down_proj``'s source. The
-        SwiGLU product is linear in ``up_proj``'s output, so that group is
-        restored explicitly.
-        """
-
-        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        attention = getattr(module, "self_attn", None)
-        o_proj, v_proj = getattr(attention, "o_proj", None), getattr(attention, "v_proj", None)
-        kept = []
-        for node in nodes:
-            layers = node.get("layers") or []
-            if o_proj is not None and node.get("prev_op") is not v_proj and any(layer is o_proj for layer in layers):
-                layers = [layer for layer in layers if layer is not o_proj]
-                if not layers:
-                    continue
-                node = dict(node, layers=layers)
-                search = node.get("_awq_search_layers")
-                if search is not None:
-                    node["_awq_search_layers"] = [layer for layer in search if layer is not o_proj]
-            kept.append(node)
-
-        mlp = getattr(module, "mlp", None)
-        up_proj, down_proj = getattr(mlp, "up_proj", None), getattr(mlp, "down_proj", None)
-        feature = input_feat.get("mlp.down_proj") if isinstance(input_feat, dict) else None
-        if (
-            isinstance(up_proj, nn.Linear)
-            and isinstance(down_proj, nn.Linear)
-            and up_proj.out_features == down_proj.in_features
-            and torch.is_tensor(feature)
-            and feature.numel() > 0
-            and not any(any(layer is down_proj for layer in node.get("layers") or []) for node in kept)
-        ):
-            kwargs = dict(module_kwargs or {})
-            feature_kwargs = kwargs.pop("_awq_feature_kwargs", None)
-            if isinstance(feature_kwargs, dict) and isinstance(feature_kwargs.get("mlp.down_proj"), dict):
-                kwargs.update(feature_kwargs["mlp.down_proj"])
-            kept.append({
-                "prev_op": up_proj,
-                "layers": [down_proj],
-                "inp": feature,
-                "kwargs": kwargs,
-                "_input_feature_name": "mlp.down_proj",
-            })
-        return kept
-
-
-__all__ = ["SolarOpen2QModel"]

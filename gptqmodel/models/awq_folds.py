@@ -70,6 +70,9 @@ class AWQFoldDeclaration:
     boundary cannot replay; those are folded but not scored. ``merge_by_source``
     fills both: ``None`` becomes ``_default_boundary`` (``None`` there means the
     single target itself). A ``span_roots`` fold needs a ``boundary``.
+    ``partial_replay`` marks a fold whose targets or consumers the boundary
+    replay may not execute (phi4mm's modality adapters): the members that run
+    are scored and every member is folded.
     """
 
     source: str
@@ -77,6 +80,7 @@ class AWQFoldDeclaration:
     consumers: Tuple[str, ...] = ()
     boundary: Optional[str] = None
     span_roots: bool = False
+    partial_replay: bool = False
 
     def __post_init__(self):
         object.__setattr__(self, "targets", _awq_fold_paths(self.targets))
@@ -335,7 +339,7 @@ def merge_by_source(folds: Sequence[AWQFoldDeclaration]) -> List[AWQFoldDeclarat
     gets ``_default_boundary``. The first fold keeps its boundary; when the
     merged targets leave it (parallel branches of one norm), the group spans
     roots: the boundary's members are scored and the rest are folded with the
-    same scale.
+    same scale. A fold that adds only consumers keeps the group's boundary.
     """
 
     merged: Dict[str, AWQFoldDeclaration] = {}
@@ -346,13 +350,17 @@ def merge_by_source(folds: Sequence[AWQFoldDeclaration]) -> List[AWQFoldDeclarat
         if base is None:
             merged[fold.source] = fold
             continue
-        targets = base.targets + tuple(path for path in fold.targets if path not in base.targets)
+        added = tuple(path for path in fold.targets if path not in base.targets)
+        targets = base.targets + added
         consumers = base.consumers + tuple(path for path in fold.consumers if path not in base.consumers)
-        boundary = _awq_common_parent(targets) or base.boundary
-        span_roots = boundary is not None and any(
-            path != boundary and not path.startswith(f"{boundary}.") for path in targets
-        )
-        merged[fold.source] = AWQFoldDeclaration(base.source, targets, consumers, boundary, span_roots)
+        boundary, span_roots = base.boundary, base.span_roots
+        if added:
+            boundary = _awq_common_parent(targets) or base.boundary
+            span_roots = boundary is not None and any(
+                path != boundary and not path.startswith(f"{boundary}.") for path in targets
+            )
+        partial_replay = base.partial_replay or fold.partial_replay
+        merged[fold.source] = AWQFoldDeclaration(base.source, targets, consumers, boundary, span_roots, partial_replay)
     return list(merged.values())
 
 

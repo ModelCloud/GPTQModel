@@ -213,6 +213,27 @@ def test_declaration_api_exports_and_normalizes_paths():
     assert fold.consumers == ("mixer.router",)
 
 
+def test_merge_keeps_the_group_boundary_when_a_fold_adds_only_consumers():
+    """phi4mm's data adds the `lora_A` adapters to the derived norm fold of the same target."""
+
+    from gptqmodel.models.awq_folds import AWQFoldDeclaration, merge_by_source
+
+    derived = AWQFoldDeclaration("input_layernorm", "self_attn.qkv_proj.base_layer")
+    data = AWQFoldDeclaration(
+        "input_layernorm", "self_attn.qkv_proj.base_layer", consumers="self_attn.qkv_proj.lora_A.vision",
+        partial_replay=True,
+    )
+    assert merge_by_source([derived, data]) == [
+        AWQFoldDeclaration(
+            "input_layernorm", "self_attn.qkv_proj.base_layer", consumers="self_attn.qkv_proj.lora_A.vision",
+            boundary="self_attn", partial_replay=True,
+        )
+    ]
+    # A fold that adds a target still re-anchors the group to its targets.
+    (merged,) = merge_by_source([derived, AWQFoldDeclaration("input_layernorm", "mlp.up_proj")])
+    assert (merged.boundary, merged.span_roots, merged.partial_replay) == ("self_attn", True, False)
+
+
 def test_declared_fold_ignores_same_width_sibling_branch():
     """The declaration wins over a same-width wrong-branch generic source."""
 

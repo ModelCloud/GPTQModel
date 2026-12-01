@@ -168,6 +168,38 @@ def test_awq_without_captured_features_quantizes_all_declared_linears_plainly(la
         assert torch.isfinite(model(torch.tensor([[1, 2, 3, 4]]), use_cache=False).logits).all()
 
 
+@pytest.mark.parametrize("excluded", [None, "linear_attn.in_proj_qkv", "linear_attn.in_proj_z"])
+def test_deltanet_input_group_searches_on_in_proj_qkv_capture(excluded):
+    """The DeltaNet input group reads in_proj_qkv's capture.
+
+    A `dynamic` exclusion removes a projection's capture: without an
+    in_proj_qkv capture the group is not planned (in_proj_z quantizes
+    plainly); without an in_proj_z capture it still searches on in_proj_qkv.
+    """
+
+    torch.manual_seed(43)
+    model = InternS2PreviewForConditionalGeneration(tiny_config()).eval()
+    _convert_model_with_defuser(Definition, model, cleanup_original=True)
+    wrapper = wrapper_for(model)
+    layer = model.model.language_model.layers[0]
+    assert layer.block_type == "linear_attention"
+    features = {
+        name: torch.randn(4, module.in_features)
+        for name, module in layer.named_modules()
+        if isinstance(module, nn.Linear) and name != excluded
+    }
+    groups = [g for g in wrapper.awq_get_modules_for_scaling(layer, features, {}) if g["prev_op"] is layer.input_layernorm]
+    if excluded == "linear_attn.in_proj_qkv":
+        assert groups == []
+        return
+    (group,) = groups
+    assert group["layers"] == [layer.linear_attn.in_proj_qkv, layer.linear_attn.in_proj_z]
+    assert group["_input_feature_name"] == "linear_attn.in_proj_qkv"
+    assert group["inp"] is features["linear_attn.in_proj_qkv"]
+    assert group["module2inspect"] is layer.linear_attn
+    assert group["_scale_consumers"] == ["linear_attn.in_proj_b", "linear_attn.in_proj_a"]
+
+
 EXPERT_GATE_UP = [f"mlp.{branch}.{projection}" for branch in ("shared_expert", "experts.0", "experts.1", "experts.2")
                   for projection in ("gate_proj", "up_proj")]
 
