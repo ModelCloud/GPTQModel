@@ -467,6 +467,7 @@ _DECLARED_CONTRACT = {
     ),
     "ParoConfig": (METHOD.PARO, (FORMAT.PARO,), True, False, False),
     "QQQConfig": (METHOD.QQQ, (FORMAT.QQQ,), False, False, False),
+    "TWLAConfig": (METHOD.TWLA, (FORMAT.TWLA,), False, False, False),
     "VPTQConfig": (METHOD.VPTQ, (FORMAT.VPTQ,), False, False, False),
     "TetraConfig": (METHOD.TETRA, (FORMAT.TETRA,), False, False, False),
     "MacaqConfig": (METHOD.MACAQ, (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4), False, False, False),
