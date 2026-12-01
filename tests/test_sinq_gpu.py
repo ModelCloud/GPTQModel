@@ -38,20 +38,31 @@ def _make_linear(dtype: torch.dtype) -> nn.Linear:
     return linear
 
 
-def _quantize_and_pack(dtype: torch.dtype):
+def _quantize_and_pack(dtype: torch.dtype, *, bits: int = 4, codebook: str = "uniform"):
     source = _make_linear(dtype)
     task = SINQ(
         source,
-        SINQConfig(bits=4, group_size=32, offload_to_disk=False),
+        SINQConfig(
+            bits=bits,
+            group_size=32,
+            codebook=codebook,
+            offload_to_disk=False,
+        ),
     )
     replay, scales, zeros, g_idx, *_ = task.quantize()
 
-    pack_source = nn.Linear(64, 32, bias=False, dtype=dtype, device=_device())
+    pack_source = nn.Linear(
+        64,
+        32,
+        bias=False,
+        dtype=torch.float32 if codebook != "uniform" else dtype,
+        device=_device(),
+    )
     with torch.no_grad():
-        pack_source.weight.copy_(replay)
+        pack_source.weight.copy_(getattr(task, "pack_weight", replay))
 
     module = SinqLinear(
-        bits=4,
+        bits=bits,
         group_size=32,
         desc_act=False,
         sym=False,
@@ -61,6 +72,7 @@ def _quantize_and_pack(dtype: torch.dtype):
         register_buffers=False,
         dtype=dtype,
         compile=False,
+        codebook=codebook,
     )
     module.pack(pack_source, scales, zeros, g_idx, s_extra=task.sinq_scale)
     module.to(_device())
@@ -247,6 +259,79 @@ def test_sinq_device_forward_dtype_contract():
     module(x)
     with pytest.raises(RuntimeError, match="forward received"):
         module(x.to(torch.float16))
+
+
+@pytest.mark.parametrize(("codebook", "bits"), [("nf4", 4), ("nf3", 3)])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_sinq_device_nf_codebook_forward_and_cpu_parity(dtype, codebook, bits):
+    _, _, module = _quantize_and_pack(dtype, bits=bits, codebook=codebook)
+
+    assert module.codebook == codebook
+    assert module.sinq_zero.device.type == "cuda"
+    assert torch.isfinite(module.sinq_zero).all()
+
+    torch.manual_seed(1234)
+    weight = torch.randn(32, 64, dtype=dtype) * 0.02
+    cpu_source = nn.Linear(64, 32, bias=False, dtype=dtype)
+    device_source = nn.Linear(64, 32, bias=False, dtype=dtype, device=_device())
+    with torch.no_grad():
+        cpu_source.weight.copy_(weight)
+        device_source.weight.copy_(weight.to(_device()))
+    cpu_task = SINQ(
+        cpu_source,
+        SINQConfig(
+            bits=bits,
+            group_size=32,
+            codebook=codebook,
+            offload_to_disk=False,
+        ),
+    )
+    device_task = SINQ(
+        device_source,
+        SINQConfig(
+            bits=bits,
+            group_size=32,
+            codebook=codebook,
+            offload_to_disk=False,
+        ),
+    )
+    cpu_replay, cpu_scales, cpu_zeros, *_ = cpu_task.quantize()
+    device_replay, device_scales, device_zeros, *_ = device_task.quantize()
+
+    torch.testing.assert_close(
+        device_task.sinq_scale.cpu().float(),
+        cpu_task.sinq_scale.float(),
+        rtol=1e-5,
+        atol=1e-6,
+    )
+    torch.testing.assert_close(
+        device_scales.cpu().float(),
+        cpu_scales.float(),
+        rtol=1e-5,
+        atol=1e-6,
+    )
+    torch.testing.assert_close(
+        device_zeros.cpu().float(),
+        cpu_zeros.float(),
+        rtol=1e-5,
+        atol=1e-6,
+    )
+    torch.testing.assert_close(
+        device_replay.cpu().float(),
+        cpu_replay.float(),
+        rtol=2e-3,
+        atol=2e-3,
+    )
+
+    x = torch.randn(3, 64, dtype=dtype, device=_device())
+    raw_weight = module.dequantize_weight(dtype=torch.float32)
+    expected = F.linear(
+        x.double() * module.sinq_scale.double(),
+        raw_weight.T.double(),
+    ).to(dtype)
+    actual = module(x)
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    assert actual.dtype == dtype
 
 
 def test_sinq_device_kernel_selection():

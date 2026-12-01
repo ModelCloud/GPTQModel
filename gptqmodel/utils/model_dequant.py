@@ -630,6 +630,7 @@ def _is_quant_auxiliary_tensor_key(key: str) -> bool:
             ".scales",
             ".g_idx",
             ".sinq_scale",
+            ".sinq_zero",
             ".weight_packed",
             ".weight_zero_point",
             ".weight_g_idx",
@@ -2091,9 +2092,24 @@ def convert_gptq_file(
     tensor_lookup: Optional["_ShardTensorLookup"] = None,
     sinq: bool = False,
 ) -> Dict[str, torch.Tensor]:
+    def _sinq_codebook_name() -> str:
+        from ..quantization.sinq import normalize_sinq_codebook
+
+        value = config.get("codebook")
+        if value is None:
+            meta = config.get("meta")
+            if isinstance(meta, dict):
+                weight_only = meta.get("weight_only")
+                if isinstance(weight_only, dict):
+                    value = weight_only.get("codebook")
+        return normalize_sinq_codebook(value or "uniform")
+
+    codebook = _sinq_codebook_name() if sinq else "uniform"
     required = ("qweight", "qzeros", "scales", "g_idx")
     if sinq:
         required += ("sinq_scale",)
+    if codebook != "uniform":
+        required += ("sinq_zero",)
     tensors: Dict[str, torch.Tensor] = {}
     module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
     with safe_open(path, framework="pt", device=device) as reader:
@@ -2151,8 +2167,16 @@ def convert_gptq_file(
             zeros = zeros[:, :scales.shape[1]]
 
         scales_full = scales.to(torch.float32)[g_idx]
-        zeros_full = zeros.to(torch.float32)[g_idx]
-        weight = (weight_int.to(torch.float32) - zeros_full) * scales_full
+        if codebook != "uniform":
+            from ..quantization.sinq import codebook_tensor
+
+            levels = codebook_tensor(codebook, device=weight_int.device, dtype=torch.float32)
+            codes = weight_int.to(torch.int64).clamp_(0, levels.numel() - 1)
+            zero_full = buf["sinq_zero"].to(torch.float32)[g_idx]
+            weight = (levels[codes] - zero_full) * scales_full
+        else:
+            zeros_full = zeros.to(torch.float32)[g_idx]
+            weight = (weight_int.to(torch.float32) - zeros_full) * scales_full
         if sinq:
             from ..nn_modules.qlinear.sinq import validate_sinq_scale
 

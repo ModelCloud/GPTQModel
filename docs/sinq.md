@@ -13,9 +13,10 @@
 
 SINQ is a calibration-free weight-only method. It first reduces the
 row/column standard-deviation imbalance of each weight tile with a
-Sinkhorn-Knopp-style scaling walk, then fits the ordinary uniform affine
-integer grid on the normalized tile. The input-side column scale is kept as a
-separate checkpoint tensor that scales the decoded weight during inference.
+Sinkhorn-Knopp-style scaling walk, then fits either the ordinary uniform
+affine integer grid or the non-uniform NF4/NF3 NormalFloat codebook on the
+normalized tile. The input-side column scale is kept as a separate checkpoint
+tensor that scales the decoded weight during inference.
 
 This implementation is clean-room from the published algorithm. The reference
 repository was read only to compare behavior; no reference code was copied.
@@ -25,22 +26,27 @@ repository was read only to compare behavior; no reference code was copied.
 - `SINQConfig` and `METHOD.SINQ` / `FORMAT.SINQ`.
 - `gate_scope="group"` (default) for per-tile rescue inside gated layers, or
   `"module"` for one kurtosis decision per layer.
+- `SINQConfig(codebook="uniform" | "nf4" | "nf3")`; NF4 requires 4 bits and
+  NF3 requires 3 bits.
 - A calibration-free quantizer at `gptqmodel/quantization/sinq.py`.
 - `SinqLinear`, a portable Torch kernel at
   `gptqmodel/nn_modules/qlinear/sinq.py`.
 - A native checkpoint with GPTQ-shaped `qweight`, `qzeros`, `scales`, and
-  `g_idx`, plus one `sinq_scale` tensor per input channel.
+  `g_idx`, plus one `sinq_scale` tensor per input channel and, for the
+  non-uniform codebooks, one `sinq_zero` tensor per group and output channel.
 - Published `quant_method: "gptqmodel_sinq"` and a save-time warning because
   Transformers 5.23 owns the plain `sinq` name with a different layout.
 
 ## Precision expectations
 
 4-bit is the recommended default. 3-bit remains behind calibrated GPTQ, and
-2-bit is experimental: at `group_size=128` the measured WikiText-2
-perplexity is in the hundreds of thousands on the test models, so it is not a
-usable publication width. `SINQConfig(bits=2)` emits an explicit warning when
-the config is constructed. Validate any low-bit result on the target model
-before publishing it.
+the NF3 codebook narrows that gap: on Qwen2.5-0.5B at group 128 it reaches
+28.578 PPL versus 32.115 for uniform SINQ in the same run (-11.0%), and stays
+52.9% below asymmetric RTN. 2-bit is experimental: at `group_size=128` the
+measured WikiText-2 perplexity is in the hundreds of thousands on the test
+models, so it is not a usable publication width. `SINQConfig(bits=2)` emits
+an explicit warning when the config is constructed. Validate any low-bit
+result on the target model before publishing it.
 
 ## Algorithm
 
@@ -74,10 +80,38 @@ in the linear reduction.
 W_effective = (qweight - qzeros) * scales * sinq_scale
 ```
 
-The first version supports uniform affine grids only. The normalized tile is
-fitted with the shared affine grid bounds and replayed in the source dtype.
+With the default `codebook="uniform"`, the normalized tile is fitted with the
+shared affine grid bounds and replayed in the source dtype.
 
-### 3. Kurtosis gate
+### 3. Non-uniform NF4/NF3 codebooks
+
+`codebook="nf4"` and `codebook="nf3"` replace the affine grid with the
+published NormalFloat codebooks:
+
+- NF4 uses the 16-level NormalFloat4 table from QLoRA.
+- NF3 uses the 8-level asymmetric floating-point codebook from AFPQ.
+
+For each row of a Sinkhorn-normalized tile, the quantizer applies the
+reference codebook shift:
+
+```text
+center = row_mean
+step   = max(abs(row - center))
+zero   = -center / step
+code   = argmin(abs((row - center) / step - codebook[code]))
+weight = (codebook[code] - zero) * step * row_scale
+```
+
+The step is floored at `1e-4`, matching the reference implementation, so a
+constant row still produces finite parameters. The stored `scales` tensor
+holds `step * row_scale`; `sinq_zero` holds the continuous `zero` shift; and
+`qweight` holds the codebook index. The uniform path continues to store its
+integer zero points in `qzeros`.
+
+NF4 is only valid at 4 bits and NF3 only at 3 bits; any other combination is
+rejected when the config is constructed.
+
+### 4. Kurtosis gate
 
 The published algorithm falls back to plain affine RTN when the global
 standard (non-Fisher) kurtosis is above `kurtosis_threshold`. The gate
@@ -106,6 +140,7 @@ Sinkhorn walk.
 | `scales` | `[num_groups, out_features]` | Affine step including the output-row scale |
 | `g_idx` | `[in_features]` | Input-channel group index |
 | `sinq_scale` | `[in_features]` | FP32 input-column scale |
+| `sinq_zero` | `[num_groups, out_features]` | FP32 continuous codebook shift; required only for NF4/NF3 |
 
 `sinq_scale` is required. Loading preserves its stored dtype, including FP16
 and BF16 tensors from earlier checkpoints. `SinqLinear.forward` uses the shared
@@ -115,6 +150,11 @@ bias in the wide reduction and rounds the output to the input dtype.
 dequantization. `gptqmodel.utils.model_dequant.dequantize_model` also reconstructs
 SINQ checkpoints from files, including when the column scale lives in another
 shard.
+
+`sinq_zero` is required when `codebook` is `nf4` or `nf3`. Its values are
+finite and may be negative; the kernel subtracts it from the codebook level
+before applying `scales` and `sinq_scale`. Uniform checkpoints do not carry
+this tensor, so existing checkpoints keep their original layout.
 
 ## Loading and Transformers interoperability
 
@@ -164,18 +204,22 @@ flowchart TD
     G -- "no" --> T{"tile kurtosis <= threshold?"}
     T -- "yes (tile)" --> H
     T -- "no (tile)" --> I
-    H --> J["affine RTN grid per tile"]
-    I --> J
+    H --> U{"codebook"}
+    I --> U
+    U -- uniform --> J["affine RTN grid per tile"]
+    U -- nf4/nf3 --> V["mean shift + nearest NormalFloat level"]
     J --> K["scales, zeros, g_idx, sinq_scale"]
-    K --> L["SinqLinear.pack"]
-    L --> M["qweight, qzeros, scales, g_idx, sinq_scale"]
-    M --> N["SinqLinear.effective_weight"]
-    N --> O["FP32 GPTQ decode × sinq_scale"]
-    O --> P["Wide reduction and bias"]
-    P --> Q["Round output to input dtype"]
-    M --> X["dequantize_model: SINQ format"]
+    V --> L["scales, sinq_zero, g_idx, sinq_scale"]
+    K --> M["SinqLinear.pack"]
+    L --> M
+    M --> N["qweight, qzeros, scales, g_idx, sinq_scale[, sinq_zero]"]
+    N --> O["SinqLinear.effective_weight"]
+    O --> P["FP32 affine or codebook decode × sinq_scale"]
+    P --> Q["Wide reduction and bias"]
+    Q --> R["Round output to input dtype"]
+    N --> X["dequantize_model: SINQ format"]
     X --> Y{"All packed fields present?"}
-    Y -- "yes" --> Z["(Codes − logical zeros) × affine and column scales"]
+    Y -- "yes" --> Z["(decoded level − zero) × group and column scales"]
     Y -- "no" --> F1["Reject incomplete checkpoint"]
     style F1 fill:#f8d7da,stroke:#b02a37
 ```
@@ -185,12 +229,12 @@ flowchart TD
 | Area | Before | After |
 | --- | --- | --- |
 | Method selection | No SINQ config or kernel | `METHOD.SINQ`, `FORMAT.SINQ`, `SINQConfig` |
-| Quantizer | RTN per-group affine only | Sinkhorn-normalized affine fit with exact RTN fallback |
+| Quantizer | RTN per-group affine only | Sinkhorn-normalized uniform affine or NF4/NF3 fit with exact RTN fallback |
 | Gate granularity | One kurtosis decision per layer | `group` (default) or per-layer `module`; gated tiles stay exact RTN |
-| Checkpoint | GPTQ tensors only | GPTQ tensors plus required `sinq_scale` |
-| Runtime | Raw GPTQ decode | FP32 decode with column scaling, wide GEMM and bias |
+| Checkpoint | GPTQ tensors only | GPTQ tensors plus required `sinq_scale` and optional `sinq_zero` |
+| Runtime | Raw GPTQ decode | FP32 affine or codebook decode with column scaling, wide GEMM and bias |
 | HF name | No SINQ layout | `gptqmodel_sinq` alias; plain `sinq` remains owned by Transformers |
-| Dequantization | Raw `dequantize_weight` | In-memory reconstruction and file export include the column scale |
+| Dequantization | Raw `dequantize_weight` | In-memory and file export include the column scale and codebook shift |
 
 ## Example
 
@@ -198,8 +242,9 @@ flowchart TD
 from gptqmodel import GPTQModel, SINQConfig
 
 quantize_config = SINQConfig(
-    bits=4,
+    bits=3,
     group_size=64,
+    codebook="nf3",
     sinkhorn_iters=16,
     kurtosis_threshold=10.0,
     gate_scope="group",  # or "module" for layer-level gating
@@ -210,11 +255,15 @@ model.quantize()
 model.save_quantized("Qwen3-0.6B-sinq")
 ```
 
+Use `codebook="uniform"` (the default) for the affine grid, `codebook="nf4"`
+at 4 bits, or `codebook="nf3"` at 3 bits.
+
 ## Support
 
 | Property | Value |
 | --- | --- |
 | Bits | `2` (experimental), `3`, `4`, `8` |
+| Codebooks | `uniform` (default), `nf4` (4-bit only), `nf3` (3-bit only) |
 | Group sizes | `-1`, `8`, `16`, `32`, `64`, `128`, `256`, `512`, `1024` |
 | Dtypes | BF16, FP16 |
 | Devices | CPU, NVIDIA CUDA, AMD ROCm |
@@ -245,6 +294,16 @@ cross-checked separately at the default threshold.
 | 3 | 13.918 | 60.677 | 23.292 | 32.033 | -47.2% |
 | 2 | 13.918 | 629,552 | 6,403 | 141,355 | -77.6% |
 
+### NF3 codebook A/B (3-bit, Qwen2.5-0.5B-Instruct)
+
+Both rows use the same checkpoint/reload path, evaluation windows, and default
+gate (`gate_scope="group"`, `kurtosis_threshold=10.0`):
+
+| Config | PPL | Delta vs uniform |
+| --- | ---: | ---: |
+| SINQ uniform | 32.115 | — |
+| SINQ NF3 | 28.578 | -11.0% |
+
 ### SmolLM2-135M
 
 | Bits | FP16 | RTN (asym) | GPTQ (sym, calibrated) | SINQ | SINQ vs RTN |
@@ -256,9 +315,11 @@ cross-checked separately at the default threshold.
 SINQ beats RTN at every width and the gap grows as the grid gets coarser:
 -3.1% / -47.2% / -77.6% on Qwen2.5-0.5B-Instruct and -10.6% / -58.9% /
 -92.5% on SmolLM2-135M for 4/3/2 bits. Calibrated GPTQ stays ahead at 4 and
-3 bits, which is expected because SINQ never sees activations. Two-bit at
-group 128 is not a usable configuration for any of the three methods; the row
-is listed only to show the low-bit trend.
+3 bits, which is expected because SINQ never sees activations. At 3 bits the
+NF3 codebook lowers Qwen2.5-0.5B PPL from 32.115 (uniform) to 28.578 in the
+same run, an 11.0% relative improvement; calibrated GPTQ is still lower at
+23.292. Two-bit at group 128 is not a usable configuration for any of the
+three methods; the row is listed only to show the low-bit trend.
 
 ### Kurtosis threshold sweep
 
@@ -310,19 +371,28 @@ python scripts/benchmark_sinq_ppl.py \
     --configs dense,rtn,gptq,sinq \
     --bits 4 --group-size 128 \
     --kurtosis-threshold 10 --gate-scope group
+
+python scripts/benchmark_sinq_ppl.py \
+    --model Qwen/Qwen2.5-0.5B-Instruct \
+    --configs dense,rtn,sinq,sinq_nf3 \
+    --bits 3 --group-size 128 \
+    --kurtosis-threshold 10 --gate-scope group
 ```
 
 ## Limitations
 
 - Two-bit is experimental. Use 4-bit for published checkpoints unless the
   target model has been validated separately at 2 bits.
-- Only calibration-free SINQ is implemented. A-SINQ, NF4/NF3 codebooks, and
-  two-dimensional tiling are deferred.
+- Only calibration-free SINQ is implemented. A-SINQ and two-dimensional
+  tiling are deferred.
+- NF4/NF3 use the reference mean shift only; the minmax shift variant is not
+  exposed as a config option.
 - The native checkpoint is not the official Transformers SINQ `W_q` / `meta`
   format.
 - No vLLM, SGLang, LoRA training, or adapter support is claimed.
 - The kernel uses the portable Torch GPTQ decode; it does not add a fused SINQ
-  GEMM.
+  GEMM. The codebook path decodes with a Torch gather and therefore does not
+  use the compiled affine fast path.
 - Per-group gating only refines layers that fail the module-level gate; the
   measured gain is model and bit-width dependent.
 
@@ -332,12 +402,15 @@ The CPU suite covers the scalar Sinkhorn oracle, the affine oracle, degenerate
 tiles, boundary values, the kurtosis fallback, all advertised bit widths,
 group sizes, non-32-aligned 2/4/8-bit packing, checkpoint round trips, and the
 HF alias warning. It also covers the per-tile kurtosis vector, mixed
-gated/normalized tile fits, and `gate_scope` validation and serialization.
-Device tests cover FP16 and BF16 quantization, packing, forward parity against
-`effective_weight`, the dtype contract, the mixed per-group path, and kernel
-selection on NVIDIA CUDA and AMD ROCm. `scripts/benchmark_sinq_ppl.py`
-reproduces the PPL rows with `--kurtosis-threshold` and `--gate-scope`; the
-applied ratios are collected from `SINQ.sinkhorn_stats`.
+gated/normalized tile fits, and `gate_scope` validation and serialization. NF
+coverage adds the published codebook tables, a separate FP64 nearest-level
+oracle, exact code recovery after packing, save/reload parity, and dense file
+export. Device tests cover FP16 and BF16 quantization, packing, forward parity
+against `effective_weight`, the dtype contract, the mixed per-group path, and
+kernel selection on NVIDIA CUDA and AMD ROCm. `scripts/benchmark_sinq_ppl.py`
+reproduces the PPL rows with `--kurtosis-threshold` and `--gate-scope`, and
+scores dense/RTN/GPTQ/SINQ/NF4/NF3 on the same calibration and evaluation
+windows; the applied ratios are collected from `SINQ.sinkhorn_stats`.
 
 ## References
 
@@ -345,4 +418,8 @@ applied ratios are collected from `SINQ.sinkhorn_stats`.
   Bich, Jiawei Zhuang, Ahmet Celik, Luca Benfenati, and Lukas Cavigelli.
 - [Reference implementation](https://github.com/huawei-csl/SINQ) (behavioral
   reference only; no code copied).
+- [QLoRA](https://arxiv.org/abs/2305.14314): the NormalFloat4 codebook used
+  by `codebook="nf4"`.
+- [AFPQ](https://arxiv.org/abs/2311.01792): the 3-bit asymmetric
+  floating-point codebook used by `codebook="nf3"`.
 - [Transformers SINQ documentation](https://huggingface.co/docs/transformers/main/quantization/sinq).
