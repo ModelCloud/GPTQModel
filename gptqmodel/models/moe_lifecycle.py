@@ -117,12 +117,6 @@ class MoELifecycleHooks:
     Main use case: Forward whole calibration dataset to all experts instead of only routed ones.
     """
 
-    # Legacy overrides for definitions whose tree predates explicit MoE
-    # container paths. New definitions should tag ``experts``/``shared_*``
-    # leaves so the module plan can resolve them exactly.
-    expert_block_names = ()
-    shared_expert_block_names = ()
-
     def get_moe_block(self, layer_module: nn.Module, model_class: type) -> Optional[nn.Module]:
         """
         Extract the MoE block from a layer module using the :moe flag from module_tree.
@@ -168,124 +162,34 @@ class MoELifecycleHooks:
         """
         return self.get_moe_block(layer_module, model_class)
 
-    def get_experts_module(self, moe_block: nn.Module, model_class: type) -> Optional[nn.Module]:
-        """
-        Extract experts module from MoE block by checking common attribute names.
-
-        Args:
-            moe_block: The MoE block module
-            model_class: The model class (for compatibility, unused)
-
-        Returns:
-            The experts module, or None if not found
-
-        Example:
-            Returns moe_block.experts if it exists
-        """
+    def _container_name(self, moe_block: nn.Module, model_class=None, *, shared: bool) -> Optional[str]:
+        """Return the plan's routed or shared expert container under ``moe_block``."""
         plan = getattr(self, "module_plan", None) or _module_plan(model_class)
-        if plan is not None:
-            for root in plan.moe_roots():
-                container = plan.expert_container_leaf(root.template)
-                if container and hasattr(moe_block, container):
-                    return getattr(moe_block, container)
+        if plan is None:
             return None
-
-        # Legacy hooks without a tree plan may explicitly declare container names.
-        name = self.get_experts_module_name(moe_block)
-        if name:
-            experts_module = getattr(moe_block, name)
-            return experts_module
-
+        for root in plan.moe_roots():
+            container = plan.shared_container_leaf(root.template) if shared else plan.expert_container_leaf(root.template)
+            if container and hasattr(moe_block, container):
+                return container
         return None
+
+    def get_experts_module(self, moe_block: nn.Module, model_class: type) -> Optional[nn.Module]:
+        """Return the routed experts container the module plan declares for ``moe_block``."""
+        name = self._container_name(moe_block, model_class, shared=False)
+        return getattr(moe_block, name) if name else None
 
     def get_experts_module_name(self, moe_block: nn.Module) -> Optional[str]:
-        """
-        Get the attribute name for experts module if it exists.
-
-        Args:
-            moe_block: The MoE block module
-
-        Returns:
-            The attribute name ('experts', 'expert_list', 'expert_modules', etc.) or None
-
-        Example:
-            name = hooks.get_experts_module_name(moe_block)
-            if name:
-                experts = getattr(moe_block, name)
-        """
-        plan = getattr(self, "module_plan", None)
-        if plan is not None:
-            for root in plan.moe_roots():
-                container = plan.expert_container_leaf(root.template)
-                if container and hasattr(moe_block, container):
-                    return container
-            return None
-
-        # Legacy hooks without a tree plan may explicitly declare container names.
-        for name in self.expert_block_names:
-            if hasattr(moe_block, name):
-                return name
-        return None
+        """Return the attribute name of the plan's routed experts container."""
+        return self._container_name(moe_block, shared=False)
 
     def get_shared_experts_module_name(self, moe_block: nn.Module) -> Optional[str]:
-        """
-        Get the attribute name for shared experts module if it exists.
-
-        Args:
-            moe_block: The MoE block module
-
-        Returns:
-            The attribute name ('shared_experts', 'shared_expert', etc.) or None
-
-        Example:
-            name = hooks.get_shared_experts_module_name(moe_block)
-            if name:
-                shared_experts = getattr(moe_block, name)
-        """
-        plan = getattr(self, "module_plan", None) or _module_plan(self)
-        if plan is not None:
-            for root in plan.moe_roots():
-                container = plan.shared_container_leaf(root.template)
-                if container and hasattr(moe_block, container):
-                    return container
-            return None
-
-        # Legacy hooks without a tree plan may explicitly declare container names.
-        for name in self.shared_expert_block_names:
-            if hasattr(moe_block, name):
-                return name
-        return None
+        """Return the attribute name of the plan's shared experts container."""
+        return self._container_name(moe_block, shared=True)
 
     def get_shared_experts_module(self, moe_block: nn.Module, model_class: type) -> Optional[nn.Module]:
-        """
-        Extract shared experts module from MoE block by checking common attribute names.
-
-        Args:
-            moe_block: The MoE block module
-            model_class: The model class (for compatibility, unused)
-
-        Returns:
-            The shared experts module, or None if not found (shared experts are optional)
-
-        Example:
-            Returns moe_block.shared_experts or moe_block.shared_expert if either exists
-        """
-        plan = getattr(self, "module_plan", None) or _module_plan(model_class)
-        if plan is not None:
-            for root in plan.moe_roots():
-                container = plan.shared_container_leaf(root.template)
-                if container and hasattr(moe_block, container):
-                    return getattr(moe_block, container)
-            return None
-
-        # Legacy hooks without a tree plan may explicitly declare a name.
-        name = self.get_shared_experts_module_name(moe_block)
-        if name:
-            shared_experts_module = getattr(moe_block, name)
-            return shared_experts_module
-
-        # This is normal - not all MoE models have shared experts
-        return None
+        """Return the shared experts container the module plan declares for ``moe_block``."""
+        name = self._container_name(moe_block, model_class, shared=True)
+        return getattr(moe_block, name) if name else None
 
     def get_subset_execution_order(
             self,
