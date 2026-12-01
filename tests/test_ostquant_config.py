@@ -33,6 +33,7 @@ from gptqmodel.quantization.config import (
 )
 from gptqmodel.quantization.ost import ostquant_ready
 from gptqmodel.utils.packing import _normalize_method
+from tests.log_capture import capture_log
 
 
 def _fake_definition(cls, model_type):
@@ -61,7 +62,7 @@ def test_ostquant_config_defaults():
     assert config.format == FORMAT.GPTQ
     assert config.export_quant_method() == METHOD.GPTQ
     assert config.bits == 4
-    assert config.group_size == 128
+    assert config.group_size == -1
     assert config.sym is True
     assert config.ost_steps == 150
     assert config.ost_kl_top == 1000
@@ -70,6 +71,31 @@ def test_ostquant_config_defaults():
     assert config.ost_neutrality_tol == pytest.approx(5e-2)
     # Disk offload defaults to True on the base config; OSTQuant disables it.
     assert config.offload_to_disk is False
+
+
+def test_ostquant_default_group_size_is_per_channel_and_roundtrips():
+    # The paper's W4A16 setting is per-channel. The grouped default made
+    # `OstQuantConfig()` match or underperform plain GPTQ on small models.
+    config = OstQuantConfig()
+    assert config.group_size == -1
+    assert config.to_dict()["group_size"] == -1
+
+    restored = QuantizeConfig.from_quant_config(config.to_dict())
+    assert isinstance(restored, OstQuantConfig)
+    assert restored.group_size == -1
+
+    factory = QuantizeConfig(method="ostquant")
+    assert isinstance(factory, OstQuantConfig)
+    assert factory.group_size == -1
+
+
+def test_ostquant_explicit_grouped_weights_warns_about_the_measured_default():
+    with capture_log() as logs:
+        config = OstQuantConfig(group_size=128)
+    assert config.group_size == 128
+    assert "group_size=128" in logs.text
+    assert "per-channel" in logs.text
+    assert "match or underperform plain GPTQ" in logs.text
 
 
 def test_ostquant_factory_and_serialization_roundtrip():

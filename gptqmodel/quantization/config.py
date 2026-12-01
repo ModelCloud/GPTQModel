@@ -9230,11 +9230,16 @@ class OstQuantConfig(GPTQConfig):
     ``rotation``, per-module ``dynamic`` rules, preprocessors and multi-device
     placement are rejected instead of silently changing the result. The
     reference W4A16 setting uses per-channel weights (``group_size=-1``);
-    grouped weights are supported but show smaller gains.
+    grouped weights are supported but show smaller gains, so ``group_size``
+    defaults to ``-1`` here instead of the generic ``128``.
     """
 
     method: METHOD = field(default=METHOD.OSTQUANT)
     format: FORMAT = field(default=FORMAT.GPTQ)
+    # The paper's W4A16 result and the measured gain both use per-channel
+    # weights. The generic grouped default made `OstQuantConfig()` match or
+    # underperform plain GPTQ on small models.
+    group_size: int = field(default=-1)
 
     # Transformation optimization schedule. The reference W4A16 recipe uses a
     # larger global batch and 100-150 steps with cosine decay; the learning
@@ -9278,6 +9283,10 @@ class OstQuantConfig(GPTQConfig):
         return METHOD.GPTQ
 
     def __post_init__(self):
+        # The base config disables `act_group_aware` with a warning when a
+        # single group spans the input. OSTQuant rejects the flag outright, so
+        # remember the requested value before that normalization hides it.
+        requested_act_group_aware = self.act_group_aware
         # Disk offload keeps decoder layers on disk and stages them one at a
         # time. The transformation stage needs the whole model resident, so
         # follow the model-wide rotation precedent and disable it instead of
@@ -9292,8 +9301,10 @@ class OstQuantConfig(GPTQConfig):
         self._validate_ost_options()
         if self.group_size != -1:
             log.warn(
-                "OstQuantConfig: the paper's W4A16 setting uses per-channel weights "
-                "(`group_size=-1`); grouped weight quantization can show smaller gains."
+                f"OstQuantConfig: `group_size={self.group_size}` requests grouped weights, "
+                "but OSTQuant's measured gain comes from per-channel weights "
+                "(`group_size=-1`). Grouped weights can match or underperform plain GPTQ; "
+                "keep `-1` unless you have measured a benefit for your model."
             )
 
         owner = "OstQuantConfig"
@@ -9359,7 +9370,7 @@ class OstQuantConfig(GPTQConfig):
             raise ValueError(f"{owner}: `mock_quantization` is not supported.")
         if self.static_groups:
             raise ValueError(f"{owner}: `static_groups` is not supported.")
-        if self.act_group_aware:
+        if requested_act_group_aware:
             raise ValueError(f"{owner}: `act_group_aware` is not supported.")
 
     def _validate_ost_options(self) -> None:
