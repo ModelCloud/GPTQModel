@@ -206,6 +206,12 @@ codes and reconstruction with the CPU cache. The model test loads a tiny
 Llama port through `GPTQModel.load` and checks dense/quantized logits and
 greedy generation.
 
+The cache primitives (`torch.bucketize`, bitwise packers, the
+`cumulative_trapezoid`/`trapezoid`/`searchsorted` codebook solver and the
+Hadamard butterfly) were probed under `PYTHON_GIL=0`; see
+`pytorch_gil_0_compat.md`. A cache object owns mutable chunks and must belong
+to one generation stream, like the dense `DynamicCache`.
+
 The end-to-end benchmark keeps the weights dense and changes only the cache
 policy:
 
