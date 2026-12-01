@@ -668,7 +668,9 @@ def hf_pack_layer(
         block_in: Input channels per block for ``pack_impl="block"``.
         workers: Worker threads for ``pack_impl="block"``.
         scales_extra: Extra scales used by QQQ and SINQ kernels. SINQ expects
-            one finite positive value per input channel.
+            one finite positive value per input channel in 1D mode, or a
+            ``[ceil(out_features / group_size), in_features]`` tensor in 2D
+            mode.
         post_init: Run ``module.post_init()`` after packing.
         post_init_kwargs: Keyword arguments forwarded to ``module.post_init()``;
             kernels such as ExllamaV2 require a scratch space here.

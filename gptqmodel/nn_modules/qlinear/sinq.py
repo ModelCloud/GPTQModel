@@ -3,9 +3,13 @@
 """Portable SINQ inference kernel.
 
 The checkpoint stores ordinary GPTQ-shaped ``qweight`` / ``qzeros`` /
-``scales`` / ``g_idx`` tensors plus one input-channel ``sinq_scale``.  The
+``scales`` / ``g_idx`` tensors plus one input-column ``sinq_scale``.  The
 stored affine scale already includes SINQ's output-row scale. The forward
 folds the input-column scale into the Torch decode for the wide reduction.
+
+With one-dimensional tiling ``sinq_scale`` is ``[in_features]``. With
+two-dimensional tiling it is ``[ceil(out_features / group_size),
+in_features]`` and each row block uses its own input-column scale.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD, SINQ_SUPPORTED_GROUP_SIZES
 from ...quantization.sinq import codebook_tensor, normalize_sinq_codebook
 from ...utils.backend import BACKEND
-from ._checkpoint_layout import TensorRule, gptq_tensor_rules
+from ._checkpoint_layout import TensorRule, _effective_group_size, gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import decode_dtype_for_scales
 from ._g_idx import canonical_g_idx
@@ -28,9 +32,37 @@ from ._numerics import linear_wide_bias
 from .torch import TorchLinear
 
 
-def validate_sinq_scale(scale: torch.Tensor, in_features: int, name: str) -> None:
-    if scale.shape != (in_features,) or scale.dtype not in (torch.float16, torch.bfloat16, torch.float32):
-        raise ValueError(f"{name} must be an FP16, BF16 or FP32 vector of length {in_features}.")
+def validate_sinq_scale(
+    scale: torch.Tensor,
+    in_features: int,
+    name: str,
+    *,
+    out_features: int | None = None,
+    tile_rows: int | None = None,
+) -> None:
+    """Validate a 1D or 2D SINQ column scale against the layer geometry."""
+
+    if not isinstance(scale, torch.Tensor) or scale.dtype not in (
+        torch.float16,
+        torch.bfloat16,
+        torch.float32,
+    ):
+        raise ValueError(
+            f"{name} must be an FP16, BF16 or FP32 tensor, got "
+            f"{getattr(scale, 'dtype', type(scale).__name__)}."
+        )
+    if scale.ndim == 1:
+        expected = (in_features,)
+    elif scale.ndim == 2:
+        if out_features is None or tile_rows is None or int(tile_rows) <= 0:
+            raise ValueError(
+                f"{name} is a 2D SINQ column scale, but the layer geometry is unknown."
+            )
+        expected = (math.ceil(int(out_features) / int(tile_rows)), in_features)
+    else:
+        raise ValueError(f"{name} must be a 1D or 2D tensor.")
+    if tuple(scale.shape) != expected:
+        raise ValueError(f"{name} must have shape {expected}, got {tuple(scale.shape)}.")
     if not bool((torch.isfinite(scale) & (scale > 0)).all()):
         raise ValueError(f"{name} values must be finite and positive.")
 
@@ -96,16 +128,27 @@ class SinqLinear(TorchLinear):
     @classmethod
     def checkpoint_tensor_rules(cls, module_config):
         rules = gptq_tensor_rules(module_config)
+        in_features = int(module_config["in_features"])
+        options = module_config.get("options") or {}
+        if not isinstance(options, dict):
+            options = dict(options)
+        tiling_mode = str(options.get("tiling_mode", "1d")).strip().lower()
+        if tiling_mode == "2d":
+            tile_rows = _effective_group_size(
+                in_features, module_config.get("group_size")
+            )
+            shape = (
+                math.ceil(int(module_config["out_features"]) / tile_rows),
+                in_features,
+            )
+        else:
+            shape = (in_features,)
         rules["sinq_scale"] = TensorRule.fixed(
-            (int(module_config["in_features"]),),
+            shape,
             (torch.float16, torch.bfloat16, torch.float32),
         )
-        options = module_config.get("options") or {}
-        if isinstance(options, (list, tuple)):
-            options = dict(options)
         codebook = normalize_sinq_codebook(options.get("codebook", "uniform"))
         if codebook != "uniform":
-            in_features = int(module_config["in_features"])
             out_features = int(module_config["out_features"])
             group_size = module_config.get("group_size")
             groups = (
@@ -133,6 +176,7 @@ class SinqLinear(TorchLinear):
         register_buffers: bool = True,
         format=None,
         codebook: str = "uniform",
+        tiling_mode: str = "1d",
         **kwargs,
     ):
         if format not in (None, FORMAT.SINQ):
@@ -143,6 +187,12 @@ class SinqLinear(TorchLinear):
         if codebook == "nf3" and bits != 3:
             raise ValueError(f"SinqLinear: codebook='nf3' requires bits=3, got {bits}.")
         self.codebook = codebook
+        tiling_mode = str(tiling_mode).strip().lower()
+        if tiling_mode not in ("1d", "2d"):
+            raise ValueError(
+                f"SinqLinear requires tiling_mode '1d' or '2d', got {tiling_mode!r}."
+            )
+        self.tiling_mode = tiling_mode
         super().__init__(
             bits=bits,
             group_size=group_size,
@@ -157,9 +207,16 @@ class SinqLinear(TorchLinear):
             format=FORMAT.SINQ,
             **kwargs,
         )
+        if self.tiling_mode == "2d":
+            initial_scale = torch.ones(
+                (math.ceil(self.out_features / self.sinq_tile_rows), self.in_features),
+                dtype=torch.float32,
+            )
+        else:
+            initial_scale = torch.ones(self.in_features, dtype=torch.float32)
         self.register_buffer(
             "sinq_scale",
-            torch.ones(self.in_features, dtype=torch.float32),
+            initial_scale,
             persistent=True,
         )
         if self.codebook != "uniform":
@@ -175,6 +232,13 @@ class SinqLinear(TorchLinear):
         if self.codebook != "uniform" and "sinq_zero" not in required:
             required = required + ("sinq_zero",)
         return required
+
+    @property
+    def sinq_tile_rows(self) -> int:
+        """Output rows covered by one 2D tile (``group_size`` for SINQ)."""
+
+        group_size = self.group_size
+        return self.in_features if group_size is None or group_size <= 0 else int(group_size)
 
     @torch.no_grad()
     @torch.inference_mode(False)
@@ -196,8 +260,35 @@ class SinqLinear(TorchLinear):
                 "SINQ scale). Pass `q_scales_extra` through `pack_module` or "
                 "`scales_extra` through `hf_pack_layer`."
             )
-        scale = torch.as_tensor(s_extra, dtype=torch.float32, device="cpu").reshape(-1)
-        validate_sinq_scale(scale, self.in_features, "SinqLinear.pack s_extra")
+        scale = torch.as_tensor(s_extra, dtype=torch.float32, device="cpu")
+        if self.tiling_mode == "2d":
+            expected = (
+                math.ceil(self.out_features / self.sinq_tile_rows)
+                * self.in_features
+            )
+            if scale.numel() != expected:
+                raise ValueError(
+                    "SinqLinear.pack s_extra must contain "
+                    f"{expected} values for 2D tiling, got {scale.numel()}."
+                )
+            scale = scale.reshape(
+                math.ceil(self.out_features / self.sinq_tile_rows),
+                self.in_features,
+            )
+        else:
+            if scale.numel() != self.in_features:
+                raise ValueError(
+                    "SinqLinear.pack s_extra must contain "
+                    f"{self.in_features} values, got {scale.numel()}."
+                )
+            scale = scale.reshape(self.in_features)
+        validate_sinq_scale(
+            scale,
+            self.in_features,
+            "SinqLinear.pack s_extra",
+            out_features=self.out_features,
+            tile_rows=self.sinq_tile_rows,
+        )
 
         # Packing runs on CPU. Callers such as a direct quantizer handoff may
         # still hold the affine tensors on the quantization device, so move
@@ -351,7 +442,20 @@ class SinqLinear(TorchLinear):
         self.register_buffer("sinq_zero", real_zero)
 
     def post_init(self):
-        validate_sinq_scale(self.sinq_scale, self.in_features, f"{self.name}.sinq_scale")
+        validate_sinq_scale(
+            self.sinq_scale,
+            self.in_features,
+            f"{self.name}.sinq_scale",
+            out_features=self.out_features,
+            tile_rows=self.sinq_tile_rows,
+        )
+        expected_dim = 2 if self.tiling_mode == "2d" else 1
+        if self.sinq_scale.ndim != expected_dim:
+            raise ValueError(
+                f"{self.name}.sinq_scale must be {expected_dim}D for "
+                f"tiling_mode={self.tiling_mode!r}, got shape "
+                f"{tuple(self.sinq_scale.shape)}."
+            )
         if self.codebook != "uniform":
             validate_sinq_zero(
                 self.sinq_zero,
@@ -407,7 +511,7 @@ class SinqLinear(TorchLinear):
                 f"SinqLinear expected {self.in_features} input features, got shape {tuple(x.shape)}."
             )
         scale = self.sinq_scale
-        if scale is None or scale.numel() != self.in_features:
+        if scale is None or scale.shape[-1] != self.in_features:
             raise RuntimeError(
                 f"{type(self).__name__}: `sinq_scale` is missing or has the wrong "
                 "length; reload the checkpoint or repack the layer."
@@ -423,7 +527,31 @@ class SinqLinear(TorchLinear):
         decode_dtype = torch.float64 if dtype == torch.float64 else torch.float32
         weight = self.dequantize_weight(num_itr=num_itr, dtype=decode_dtype)
         scale = self.sinq_scale.to(device=weight.device, dtype=weight.dtype)
-        weight.mul_(scale.unsqueeze(-1))
+        if scale.ndim == 1:
+            weight.mul_(scale.unsqueeze(-1))
+        else:
+            # ``dequantize_weight`` returns ``[in_features, out_features]``;
+            # the 2D scale's rows are output-channel blocks.
+            tile = self.sinq_tile_rows
+            out_features = weight.shape[1]
+            full_cols = (out_features // tile) * tile
+            if full_cols:
+                full_tiles = full_cols // tile
+                block = weight.narrow(1, 0, full_cols)
+                if block.is_contiguous():
+                    block.view(weight.shape[0], full_tiles, tile).mul_(
+                        scale[:full_tiles].T.unsqueeze(-1)
+                    )
+                else:
+                    for row_tile in range(full_tiles):
+                        start = row_tile * tile
+                        weight[:, start:start + tile].mul_(
+                            scale[row_tile].unsqueeze(-1)
+                        )
+            if full_cols < out_features:
+                weight.narrow(1, full_cols, out_features - full_cols).mul_(
+                    scale[full_cols // tile].unsqueeze(-1)
+                )
         return weight if dtype is None else weight.to(dtype=dtype)
 
 

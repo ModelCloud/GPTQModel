@@ -314,10 +314,13 @@ def module_constructor_config(
             "block_size": module.bnb_block_size,
             "compress_statistics": module.bnb_compress_statistics,
         }
+    elif quant_type == "sinq":
+        options = {
+            "codebook": getattr(module, "codebook", "uniform"),
+            "tiling_mode": getattr(module, "tiling_mode", "1d"),
+        }
     if quant_type == "qqq":
         kind = "qqq"
-    if quant_type == "sinq":
-        options = {"codebook": getattr(module, "codebook", "uniform")}
     if quant_type == "macaq":
         kind = "macaq"
         options = {

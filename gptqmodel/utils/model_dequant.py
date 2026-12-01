@@ -2181,8 +2181,34 @@ def convert_gptq_file(
             from ..nn_modules.qlinear.sinq import validate_sinq_scale
 
             column_scale = buf["sinq_scale"]
-            validate_sinq_scale(column_scale, g_idx.numel(), f"{prefix}.sinq_scale")
-            weight.mul_(column_scale.float().unsqueeze(1))
+            out_features = scales.shape[1]
+            if column_scale.ndim == 1:
+                validate_sinq_scale(
+                    column_scale, g_idx.numel(), f"{prefix}.sinq_scale"
+                )
+                weight.mul_(column_scale.float().unsqueeze(1))
+            else:
+                default_group_size = int((config or {}).get("group_size", -1))
+                tile_rows = _gptq_module_int(
+                    config, prefix, "group_size", default_group_size
+                )
+                if tile_rows <= 0:
+                    tile_rows = g_idx.numel()
+                validate_sinq_scale(
+                    column_scale,
+                    g_idx.numel(),
+                    f"{prefix}.sinq_scale",
+                    out_features=out_features,
+                    tile_rows=tile_rows,
+                )
+                for row_tile in range(column_scale.shape[0]):
+                    start = row_tile * tile_rows
+                    stop = min(start + tile_rows, out_features)
+                    if start >= stop:
+                        break
+                    weight[:, start:stop].mul_(
+                        column_scale[row_tile].float().unsqueeze(1)
+                    )
         tensors[prefix + ".weight"] = finalize_for_save(
             weight.to(target_dtype).t().contiguous(),
             target_dtype,

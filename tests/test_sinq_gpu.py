@@ -38,7 +38,13 @@ def _make_linear(dtype: torch.dtype) -> nn.Linear:
     return linear
 
 
-def _quantize_and_pack(dtype: torch.dtype, *, bits: int = 4, codebook: str = "uniform"):
+def _quantize_and_pack(
+    dtype: torch.dtype,
+    tiling_mode: str = "1d",
+    *,
+    bits: int = 4,
+    codebook: str = "uniform",
+):
     source = _make_linear(dtype)
     task = SINQ(
         source,
@@ -46,6 +52,7 @@ def _quantize_and_pack(dtype: torch.dtype, *, bits: int = 4, codebook: str = "un
             bits=bits,
             group_size=32,
             codebook=codebook,
+            tiling_mode=tiling_mode,
             offload_to_disk=False,
         ),
     )
@@ -73,6 +80,7 @@ def _quantize_and_pack(dtype: torch.dtype, *, bits: int = 4, codebook: str = "un
         dtype=dtype,
         compile=False,
         codebook=codebook,
+        tiling_mode=tiling_mode,
     )
     module.pack(pack_source, scales, zeros, g_idx, s_extra=task.sinq_scale)
     module.to(_device())
@@ -80,18 +88,39 @@ def _quantize_and_pack(dtype: torch.dtype, *, bits: int = 4, codebook: str = "un
     return source, task, module
 
 
+def _effective_reference(module, dtype):
+    """Recompose the decoded weight and column scale without the kernel helper."""
+
+    effective = module.dequantize_weight(dtype=torch.float32).double()
+    scale = module.sinq_scale.double()
+    if scale.ndim == 1:
+        effective *= scale.unsqueeze(-1)
+    else:
+        tile = module.sinq_tile_rows
+        for row_tile in range(scale.shape[0]):
+            start = row_tile * tile
+            stop = min(start + tile, module.out_features)
+            effective[:, start:stop] *= scale[row_tile].unsqueeze(-1)
+    return effective
+
+
+@pytest.mark.parametrize("tiling_mode", ["1d", "2d"])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
-def test_sinq_device_quantize_pack_and_forward(dtype):
-    source, task, module = _quantize_and_pack(dtype)
+def test_sinq_device_quantize_pack_and_forward(dtype, tiling_mode):
+    source, task, module = _quantize_and_pack(dtype, tiling_mode)
 
     assert source.weight.device.type == "cuda"
     assert task.sinq_scale.device.type == "cuda"
     assert torch.isfinite(task.sinq_scale).all()
     assert (task.sinq_scale > 0).all()
+    if tiling_mode == "2d":
+        assert task.sinq_scale.ndim == 2
+        assert module.sinq_scale.shape == task.sinq_scale.shape
+    else:
+        assert task.sinq_scale.ndim == 1
 
     x = torch.randn(3, 64, dtype=dtype, device=_device())
-    raw_weight = module.dequantize_weight(dtype=torch.float32)
-    expected = F.linear(x.double() * module.sinq_scale.double(), raw_weight.T.double()).to(dtype)
+    expected = F.linear(x.double(), _effective_reference(module, dtype).T).to(dtype)
     actual = module(x)
 
     assert actual.dtype == dtype
@@ -103,8 +132,9 @@ def test_sinq_device_quantize_pack_and_forward(dtype):
     assert state["sinq_scale"].dtype == torch.float32
 
 
+@pytest.mark.parametrize("tiling_mode", ["1d", "2d"])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
-def test_sinq_device_quantizer_matches_cpu(dtype):
+def test_sinq_device_quantizer_matches_cpu(dtype, tiling_mode):
     torch.manual_seed(1234)
     weight = torch.randn(32, 64, dtype=dtype) * 0.02
     cpu_source = nn.Linear(64, 32, bias=False, dtype=dtype)
@@ -115,12 +145,16 @@ def test_sinq_device_quantizer_matches_cpu(dtype):
 
     cpu_task = SINQ(
         cpu_source,
-        SINQConfig(bits=4, group_size=32, offload_to_disk=False),
+        SINQConfig(
+            bits=4, group_size=32, tiling_mode=tiling_mode, offload_to_disk=False
+        ),
     )
     cpu_replay, cpu_scales, cpu_zeros, *_ = cpu_task.quantize()
     device_task = SINQ(
         device_source,
-        SINQConfig(bits=4, group_size=32, offload_to_disk=False),
+        SINQConfig(
+            bits=4, group_size=32, tiling_mode=tiling_mode, offload_to_disk=False
+        ),
     )
     device_replay, device_scales, device_zeros, *_ = device_task.quantize()
 
@@ -252,8 +286,9 @@ def test_sinq_device_hf_pack_stages_partial_words_and_bias_on_cpu():
     torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
 
 
-def test_sinq_device_forward_dtype_contract():
-    _, _, module = _quantize_and_pack(torch.bfloat16)
+@pytest.mark.parametrize("tiling_mode", ["1d", "2d"])
+def test_sinq_device_forward_dtype_contract(tiling_mode):
+    _, _, module = _quantize_and_pack(torch.bfloat16, tiling_mode)
     x = torch.randn(2, 64, dtype=torch.bfloat16, device=_device())
 
     module(x)
