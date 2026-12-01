@@ -49,8 +49,13 @@ from ..models.writer import (
     QUANT_LOG_NSAMPLES,
 )
 from ..nn_modules.qlinear.gemm_awq import AwqGEMMLinear
-from ..nn_modules.qlinear.gemv_awq import AwqGEMVLinear
-from ..nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear, LLMAwqLinear
+from ..nn_modules.qlinear.gemv_awq import AwqGEMVLinear, AwqGEMVTorchLinear
+from ..nn_modules.qlinear.gemv_fast_awq import (
+    AwqGEMVFastLinear,
+    AwqGEMVFastTorchLinear,
+    LLMAwqLinear,
+    LLMAwqTorchLinear,
+)
 from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
 from ..quantization.awq.fold_rules import DROP, OK, RAISE, check_layer, check_replay
 from ..quantization.awq.quantize.scale import apply_clip, apply_scale
@@ -1051,6 +1056,19 @@ def _is_recurrent_attention_layer_type(layer_type: Optional[str]) -> bool:
     return builder is create_recurrent_attention_mask
 
 
+# Portable Torch kernel that packs the *same* checkpoint layout as each AWQ
+# format. A shape fallback must stay inside its format: `AwqTorchLinear` writes
+# the GEMM layout, so using it for a GEMV/GEMV_FAST/LLM_AWQ module would put a
+# GEMM-layout module into a checkpoint whose loader reads every module in the
+# format's own layout.
+_AWQ_PORTABLE_KERNEL_BY_FORMAT = {
+    FORMAT.GEMM: AwqTorchLinear,
+    FORMAT.GEMV: AwqGEMVTorchLinear,
+    FORMAT.GEMV_FAST: AwqGEMVFastTorchLinear,
+    FORMAT.LLM_AWQ: LLMAwqTorchLinear,
+}
+
+
 def _kernel_shape_supported(
     kernel, in_features: int, out_features: int, group_size: Optional[int] = None
 ) -> bool:
@@ -1410,6 +1428,7 @@ class AWQProcessor(LoopProcessor):
                     out_features=out_features,
                     group_size=group_size,
                     resolved_cfg=resolved_cfg,
+                    target_format=target_format,
                 )
         # The format-only selection above cannot see the module shape, and a
         # per-channel GEMM module only packs when `out_features` is a multiple
@@ -1422,6 +1441,7 @@ class AWQProcessor(LoopProcessor):
             out_features=out_features,
             group_size=group_size,
             resolved_cfg=resolved_cfg,
+            target_format=target_format,
         )
 
     def _portable_kernel_for_shape(
@@ -1433,8 +1453,9 @@ class AWQProcessor(LoopProcessor):
         out_features: Optional[int],
         group_size: Optional[int] = None,
         resolved_cfg=None,
+        target_format: Optional[FORMAT] = None,
     ):
-        """Fall back to ``AwqTorchLinear`` when ``kernel`` rejects the shape.
+        """Fall back to the format's portable kernel when ``kernel`` rejects the shape.
 
         A model-wide kernel is selected once, before any module shape is known,
         but the CUDA GEMM/GEMV kernels only pack some output widths
@@ -1446,16 +1467,24 @@ class AWQProcessor(LoopProcessor):
         selects a compatible kernel per layer at load, so the saved checkpoint
         stays loadable.
 
-        Only the portable kernel is used as a fallback: when it also rejects the
-        shape the original kernel is returned so the real, module-specific
-        error still surfaces.
+        Only the portable kernel of ``target_format`` is used as a fallback.
+        ``AwqTorchLinear`` writes the GEMM layout only, so a GEMV, GEMV_FAST or
+        LLM_AWQ module falls back to that format's own Torch kernel, never to
+        ``AwqTorchLinear``: the loader reads every module of a checkpoint in the
+        checkpoint's format. When the portable kernel also rejects the shape,
+        the original kernel is returned so the real, module-specific error
+        still surfaces.
         """
 
-        if kernel is AwqTorchLinear or in_features is None or out_features is None:
+        portable = _AWQ_PORTABLE_KERNEL_BY_FORMAT.get(
+            target_format if target_format is not None else self.format,
+            AwqTorchLinear,
+        )
+        if kernel is portable or in_features is None or out_features is None:
             return kernel
         if _kernel_shape_supported(kernel, in_features, out_features, group_size):
             return kernel
-        if not _kernel_shape_supported(AwqTorchLinear, in_features, out_features, group_size):
+        if not _kernel_shape_supported(portable, in_features, out_features, group_size):
             # Neither kernel packs the shape: keep the requested one so the
             # module-specific error still names it.
             return kernel
@@ -1466,9 +1495,9 @@ class AWQProcessor(LoopProcessor):
             module_name or "<model-wide>",
             in_features,
             out_features,
-            AwqTorchLinear.__name__,
+            portable.__name__,
         )
-        return AwqTorchLinear
+        return portable
 
     def _module_bits(self, module_name: Optional[str], *, resolved_cfg=None) -> int:
         """Resolve the AWQ width this module is staged and packed at.
@@ -7190,6 +7219,37 @@ class AWQProcessor(LoopProcessor):
                 sanitized_kwargs[k] = v
         return sanitized_kwargs
 
+    def _validate_module_pack_shape(self, module: NamedModule, resolved_cfg) -> None:
+        """Reject a module that no kernel of its checkpoint format can pack.
+
+        GEMV_FAST and LLM_AWQ interleave ``out_features`` in 128-wide tiles, so
+        a GQA ``k_proj``/``v_proj`` (4 x 48 = 192) or DeepSeek-V2's
+        ``kv_a_proj_with_mqa`` (576) has no representation in those layouts.
+        The pack step used to discover this only in finalize, after the layer
+        was calibrated. Report the module and the ways out up front instead.
+        """
+
+        in_features = int(getattr(module, "in_features", 0) or 0)
+        out_features = int(getattr(module, "out_features", 0) or 0)
+        if in_features <= 0 or out_features <= 0:
+            return
+        kernel = self._resolve_qlinear_kernel(
+            module.full_name,
+            resolved_cfg=resolved_cfg,
+            in_features=in_features,
+            out_features=out_features,
+        )
+        if _kernel_shape_supported(kernel, in_features, out_features):
+            return
+        target_format = self._module_format(module.full_name, resolved_cfg=resolved_cfg)
+        raise ValueError(
+            f"AWQ FORMAT.{target_format.name} cannot pack module `{module.full_name}` "
+            f"({in_features} -> {out_features}): `{kernel.__name__}` requires in_features "
+            f"divisible by {list(getattr(kernel, 'SUPPORTS_IN_FEATURES_DIVISIBLE_BY', []))} and "
+            f"out_features divisible by {list(getattr(kernel, 'SUPPORTS_OUT_FEATURES_DIVISIBLE_BY', []))}. "
+            "Quantize with FORMAT.GEMM, or exclude the module with a `-:` dynamic rule."
+        )
+
     def preprocess(self, module: NamedModule, fallback=None, **kwargs):
         """Registers a module with its layer state and initializes input capture buckets."""
 
@@ -7198,6 +7258,9 @@ class AWQProcessor(LoopProcessor):
         if resolved_cfg.excluded:
             return
         bind_resolved_module_config(module, resolved_cfg)
+        # Fail on the first module the checkpoint format cannot pack, before
+        # its layer is calibrated, instead of inside finalize.
+        self._validate_module_pack_shape(module, resolved_cfg)
 
         # Track the most recent preference so the processor can decide whether
         # to fall back to simple quantization when activations are missing.
