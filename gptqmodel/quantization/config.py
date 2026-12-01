@@ -11701,6 +11701,16 @@ class SINQConfig(RTNConfig):
             raise TypeError(
                 f"SINQConfig: `awq` must be a bool, got {type(self.awq).__name__}."
             )
+        # A-SINQ captures activations from the materialized model before the
+        # weight-only looper runs. The disk-offload meta shell has no weights
+        # to forward, so `_calibrate_sinq_awq` rejects it; disable the shell
+        # here, where the rest of SINQ's incompatible options are normalized.
+        if self.awq and self.offload_to_disk:
+            log.warn(
+                "SINQConfig: A-SINQ calibrates the materialized model, so "
+                "`offload_to_disk` is incompatible; disabling disk offload."
+            )
+            self.offload_to_disk = False
         if type(self.awq_samples) is not int or self.awq_samples <= 0:
             raise ValueError(
                 "SINQConfig: `awq_samples` must be a positive integer, "
