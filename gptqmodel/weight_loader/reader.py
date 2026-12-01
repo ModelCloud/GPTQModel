@@ -78,10 +78,15 @@ _TORCH_DTYPES = {
     "F8_E5M2": (getattr(torch, "float8_e5m2", None), 1),
     "F8_E4M3": (getattr(torch, "float8_e4m3fn", None), 1),
     "F8_E8M0": (getattr(torch, "float8_e8m0fnu", None), 1),
+    # FNUZ float8 (AMD MI300 FP8); safetensors names them natively.
+    "F8_E5M2FNUZ": (getattr(torch, "float8_e5m2fnuz", None), 1),
+    "F8_E4M3FNUZ": (getattr(torch, "float8_e4m3fnuz", None), 1),
     # Two FP4 values per byte; safetensors counts logical elements.
     "F4": (getattr(torch, "float4_e2m1fn_x2", None), 2),
 }
-_FLOATING = frozenset({"F16", "BF16", "F32", "F64", "F8_E5M2", "F8_E4M3", "F8_E8M0", "F4"})
+_FLOATING = frozenset({
+    "F16", "BF16", "F32", "F64", "F8_E5M2", "F8_E4M3", "F8_E8M0", "F8_E5M2FNUZ", "F8_E4M3FNUZ", "F4",
+})
 
 
 @dataclass(frozen=True)

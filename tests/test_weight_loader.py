@@ -739,3 +739,32 @@ def test_accel_auto_without_a_visible_accelerator_binds_to_cpu(monkeypatch):
     assert wl_device.accelerator_type() is None
     with pytest.raises(PlacementError, match="no accelerator"):
         Target.parse("accel:0")  # an explicit ordinal still fails loudly
+
+
+@pytest.mark.parametrize(
+    "dtype_name, wire",
+    [
+        ("float8_e4m3fnuz", "F8_E4M3FNUZ"),
+        ("float8_e5m2fnuz", "F8_E5M2FNUZ"),
+        ("float8_e4m3fn", "F8_E4M3"),  # control: the OCP spelling kept working
+    ],
+)
+def test_safe_open_reads_float8_variants_bit_exactly(tmp_path, dtype_name, wire):
+    """#6529: safetensors writes FNUZ float8 natively; the loader must not call it unsafe."""
+
+    dtype = getattr(torch, dtype_name, None)
+    if dtype is None:
+        pytest.skip(f"torch has no {dtype_name}")
+    torch.manual_seed(0)
+    # Values spanning the format's range so a wrong reinterpretation changes bits.
+    value = (torch.randn(16, 8) * 4).to(dtype)
+    path = str(tmp_path / "model.safetensors")
+    save_file({"w": value}, path)
+    with open(path, "rb") as handle:
+        header = json.loads(handle.read(int.from_bytes(handle.read(8), "little")))
+    assert header["w"]["dtype"] == wire
+
+    with wl_safe_open(path) as handle:
+        loaded = handle.get_tensor("w")
+    assert loaded.dtype == dtype
+    assert torch.equal(loaded.view(torch.uint8), value.view(torch.uint8))
