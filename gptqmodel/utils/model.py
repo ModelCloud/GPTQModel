@@ -2359,7 +2359,7 @@ def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None
     if disk_entries:
         if offload_dir is None:
             raise PlacementError("A `disk>` placement needs the `offload_dir` the checkpoint was offloaded to.")
-        weights_map = OffloadedWeightsLoader(save_folder=offload_dir)
+        weights_map = OffloadedWeightsLoader(save_folder=offload_dir, tied_groups=tied_params)
         for name, target in disk_entries:
             module = module_names.get(name)
             if module is not None:

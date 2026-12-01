@@ -25,6 +25,7 @@ from gptqmodel.weight_loader import (
     load_offloaded_weight,
     offload_weight,
     remove_hook_from_submodules,
+    save_offload_index,
     send_to_device,
 )
 
@@ -317,6 +318,45 @@ def test_cpu_offload_executes_on_gpu(tmp_path):
     ids = torch.randint(0, 32, (2, 5))
     torch.testing.assert_close(model(ids).cpu(), reference(ids))
     assert model.layers[2].proj.weight.device.type == "meta"
+
+
+def test_disk_offload_of_a_tied_embedding_onloads_the_head(tmp_path):
+    # The checkpoint and the offload index store a tied group once
+    # (`embed.weight`); the head's disk hook asked for `head.weight` and
+    # raised KeyError on the first forward of a `disk>` quantized load.
+    from gptqmodel.utils.model import simple_dispatch_model
+
+    torch.manual_seed(0)
+    reference = Tiny(tie=True)
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    _save(reference, str(ckpt))
+    offload_dir = str(tmp_path / "off")
+    placement = Placement({"": "disk>cpu"})
+    model = _meta_model(tie=True)
+    WeightLoader(placement, offload_dir=offload_dir).load(model, str(ckpt))
+    assert find_tied_parameters(model) == [["embed.weight", "head.weight"]]
+    with open(os.path.join(offload_dir, "index.json")) as handle:
+        stored = json.load(handle)
+    assert "embed.weight" in stored and "head.weight" not in stored
+
+    simple_dispatch_model(model, placement, offload_dir=offload_dir)
+    ids = torch.randint(0, 32, (2, 5))
+    torch.testing.assert_close(model(ids), reference(ids))
+    assert model.head.weight.device.type == "meta"
+    remove_hook_from_submodules(model)
+
+
+def test_offloaded_weights_loader_resolves_tied_aliases(tmp_path):
+    tensor = torch.arange(6, dtype=torch.float32).reshape(2, 3)
+    index = {}
+    offload_weight(tensor, "embed.weight", str(tmp_path), index=index)
+    save_offload_index(index, str(tmp_path))
+    store = OffloadedWeightsLoader(save_folder=str(tmp_path), tied_groups=[["embed.weight", "head.weight"]])
+    assert "head.weight" in store
+    torch.testing.assert_close(store["head.weight"], tensor)
+    # An untied store keeps refusing unknown names.
+    assert "head.weight" not in OffloadedWeightsLoader(save_folder=str(tmp_path))
 
 
 @pytest.mark.skipif(CUDA_COUNT < 1, reason="needs CUDA")

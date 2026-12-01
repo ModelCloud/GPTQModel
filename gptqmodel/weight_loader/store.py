@@ -156,6 +156,7 @@ class OffloadedWeightsLoader(Mapping):
         save_folder: Optional[str] = None,
         index: Optional[Mapping] = None,
         device=None,
+        tied_groups=(),
     ):
         if state_dict is None and save_folder is None and index is None:
             raise ValueError("Need either a `state_dict`, a `save_folder` or an `index` containing offloaded weights.")
@@ -168,8 +169,20 @@ class OffloadedWeightsLoader(Mapping):
         self.all_keys = list(self.state_dict.keys())
         self.all_keys.extend(key for key in self.index if key not in self.state_dict)
         self.device = device
+        # A tied group is stored once, under one member's name. The other
+        # members' offload hooks ask for their own name, so map each missing
+        # member to a stored one (``lm_head.weight`` -> ``model.embed_tokens.weight``).
+        self.aliases: Dict[str, str] = {}
+        for group in tied_groups:
+            stored = next((name for name in group if name in self.state_dict or name in self.index), None)
+            if stored is None:
+                continue
+            for name in group:
+                if name != stored and name not in self.state_dict and name not in self.index:
+                    self.aliases[name] = stored
 
     def __getitem__(self, key: str) -> torch.Tensor:
+        key = self.aliases.get(key, key)
         if key in self.state_dict:
             return self.state_dict[key]
         info = self.index[key]
@@ -186,6 +199,7 @@ class OffloadedWeightsLoader(Mapping):
         return load_offloaded_weight(os.path.join(self.save_folder, f"{key}.dat"), info)
 
     def __contains__(self, key) -> bool:
+        key = self.aliases.get(key, key)
         return key in self.state_dict or key in self.index
 
     def __iter__(self) -> Iterator[str]:
