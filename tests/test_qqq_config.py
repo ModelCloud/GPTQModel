@@ -8,6 +8,7 @@ from gptqmodel import QQQConfig, QuantizeConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.qqq import QQQ
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 def test_qqq_config_defaults_to_no_activation_order():
@@ -247,8 +248,8 @@ def test_qqq_linear_rejects_activation_order():
             QQQLinear,
             id="native_qqq",
             marks=pytest.mark.skipif(
-                not torch.cuda.is_available(),
-                reason="QQQLinear requires CUDA",
+                not requires_nvidia_cuda(),
+                reason="QQQLinear requires NVIDIA CUDA (ROCm rejects it)",
             ),
         ),
         pytest.param(QQQTorchLinear, id="torch_qqq"),
