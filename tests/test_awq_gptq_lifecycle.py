@@ -139,11 +139,13 @@ def test_awq_lifecycle_uses_weight_mean_and_deduplicates_bypass_root_capture():
     qcfg = QuantizeConfig(
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
-        group_size=2,
+        group_size=16,
         moe=MoEConfig(routing=ExpertsRoutingBypass()),
     )
     processor = _awq_processor(qcfg)
-    named_module = _named_linear("mlp.experts.0.gate_proj", in_features=4, out_features=2)
+    # The AWQ lifecycle validates that the checkpoint format can pack the
+    # module, so use a width the portable GEMM kernel supports (out % 8 == 0).
+    named_module = _named_linear("mlp.experts.0.gate_proj", in_features=32, out_features=16)
     processor.preprocess(named_module)
 
     assert qcfg.moe_routing_bypass() is True
@@ -163,10 +165,10 @@ def test_awq_lifecycle_uses_weight_mean_and_deduplicates_bypass_root_capture():
     assert torch.equal(processor.tasks[named_module.name]["inputs"][0], captured_input)
     assert "H" not in processor.tasks[named_module.name]
 
-    weight = named_module.module.weight.detach().abs().reshape(2, 2, 2)
+    weight = named_module.module.weight.detach().abs().reshape(16, 2, 16)
     weight.div_(weight.amax(dim=2, keepdim=True).add_(1e-6))
-    expected = weight.reshape(2, 4).sum(dim=0) / 2
-    actual = weight_mean([named_module.module.weight], group_size=2)
+    expected = weight.reshape(16, 32).sum(dim=0) / 16
+    actual = weight_mean([named_module.module.weight], group_sizes=16)
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 
@@ -181,6 +183,6 @@ def test_awq_weight_mean_gpu_matches_cpu_reference():
     for cpu_layer, gpu_layer in zip(cpu_layers, gpu_layers):
         gpu_layer.load_state_dict(cpu_layer.state_dict())
 
-    cpu_mean = weight_mean([layer.weight for layer in cpu_layers], group_size=2)
-    gpu_mean = weight_mean([layer.weight for layer in gpu_layers], group_size=2).cpu()
+    cpu_mean = weight_mean([layer.weight for layer in cpu_layers], group_sizes=2)
+    gpu_mean = weight_mean([layer.weight for layer in gpu_layers], group_sizes=2).cpu()
     torch.testing.assert_close(gpu_mean, cpu_mean, atol=1e-6, rtol=1e-6)
