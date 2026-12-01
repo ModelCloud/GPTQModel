@@ -4,8 +4,11 @@
 
 The checkpoint stores ordinary GPTQ-shaped ``qweight`` / ``qzeros`` /
 ``scales`` / ``g_idx`` tensors plus one input-channel ``sinq_scale``.  The
-stored affine scale already includes SINQ's output-row scale. The forward
-folds the input-column scale into the Torch decode for the wide reduction.
+stored affine scale already includes SINQ's output-row scale. The uniform
+affine forward decodes in the activation dtype when the scale-folded weight
+fits it; NF4/NF3 keep the FP32 dense codebook decode. A single-token uniform
+forward reuses the fused GPTQ GEMV with the column scale applied inside its
+FP32 accumulation.
 """
 
 from __future__ import annotations
@@ -20,11 +23,13 @@ from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD, SINQ_SUPPORTED_GROUP_SIZES
 from ...quantization.sinq import codebook_tensor, normalize_sinq_codebook
 from ...utils.backend import BACKEND
+from ...utils.torch import dynamo_is_compiling
 from ._checkpoint_layout import TensorRule, gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import decode_dtype_for_scales
 from ._g_idx import canonical_g_idx
 from ._numerics import linear_wide_bias
+from ._runtime_cache import tensor_cache_key
 from .torch import TorchLinear
 
 
@@ -92,6 +97,7 @@ class SinqLinear(TorchLinear):
         "opt into static-cache auto-compile; no compiled-generation win has "
         "been established for this path."
     )
+    _SINQ_FOLD_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
 
     @classmethod
     def checkpoint_tensor_rules(cls, module_config):
@@ -157,6 +163,8 @@ class SinqLinear(TorchLinear):
             format=FORMAT.SINQ,
             **kwargs,
         )
+        self._sinq_fold_fit_cache = None
+        self._sinq_fold_fit_key = None
         self.register_buffer(
             "sinq_scale",
             torch.ones(self.in_features, dtype=torch.float32),
@@ -360,6 +368,114 @@ class SinqLinear(TorchLinear):
                 f"{self.name}.sinq_zero",
             )
         super().post_init()
+        self._ensure_sinq_decode_fit()
+
+    def _ensure_sinq_decode_fit(self) -> None:
+        """Build the scale-folded range answers on first use or a scale change."""
+
+        if self.codebook != "uniform":
+            # A codebook decodes ``levels[code] - sinq_zero``; the affine span
+            # below bounds integer codes, not codebook levels plus an offset.
+            # Keep the FP32 dense decode for NF4/NF3.
+            self._sinq_fold_fit_cache = {}
+            return
+        scales = getattr(self, "scales", None)
+        column = getattr(self, "sinq_scale", None)
+        capturing = (
+            scales is not None
+            and scales.device.type == "cuda"
+            and torch.cuda.is_current_stream_capturing()
+        )
+        if dynamo_is_compiling() or capturing:
+            return
+        key = (tensor_cache_key(scales), tensor_cache_key(column))
+        if self._sinq_fold_fit_cache is not None and self._sinq_fold_fit_key == key:
+            return
+        self._sinq_fold_fit_key = key
+        if scales is None or column is None:
+            self._sinq_fold_fit_cache = {}
+            return
+        if scales.numel() == 0 or scales.device.type == "meta":
+            self._sinq_fold_fit_cache = dict.fromkeys(self._SINQ_FOLD_DTYPES, True)
+            return
+        magnitude = scales.detach().abs()
+        largest = magnitude.amax()
+        smallest = magnitude.masked_fill(magnitude <= 0, float("inf")).amin()
+        smallest = torch.where(
+            torch.isfinite(smallest), smallest, torch.zeros_like(smallest)
+        )
+        column_magnitude = column.detach().abs()
+        column_largest = column_magnitude.amax()
+        column_smallest = column_magnitude.amin()
+        self._sinq_fold_fit_cache = {
+            dtype: self._sinq_folded_weight_fits(
+                dtype, largest, smallest, column_largest, column_smallest
+            )
+            for dtype in self._SINQ_FOLD_DTYPES
+        }
+
+    def _sinq_folded_weight_fits(
+        self,
+        dtype: torch.dtype,
+        largest: torch.Tensor,
+        smallest: torch.Tensor,
+        column_largest: torch.Tensor,
+        column_smallest: torch.Tensor,
+    ) -> bool:
+        """Whether ``(code - zero) * scales * sinq_scale`` stays in ``dtype``.
+
+        ``largest``/``smallest`` are the extreme affine scales and
+        ``column_largest``/``column_smallest`` the extreme column scales. The
+        affine scale bounds a decoded weight at ``(2**bits - 1) * |scale|``;
+        folding the column scale multiplies that bound per input channel.
+        """
+
+        span = (1 << self.bits) - 1
+        largest_d = largest.to(dtype)
+        smallest_d = smallest.to(dtype)
+        column_largest_d = column_largest.to(dtype)
+        column_smallest_d = column_smallest.to(dtype)
+        # The column scale itself must survive the cast: an overflowing or
+        # flushed column would corrupt every weight in that input channel.
+        if not bool(
+            column_largest_d.isfinite()
+            and not (column_smallest > 0 and column_smallest_d == 0)
+        ):
+            return False
+        folded_largest = largest_d * column_largest_d
+        folded_smallest = smallest_d * column_smallest_d
+        return bool(
+            folded_largest.isfinite()
+            and (folded_largest * span).isfinite()
+            and not (smallest > 0 and folded_smallest == 0)
+        )
+
+    def _sinq_decode_fit(self, dtype: torch.dtype) -> bool:
+        self._ensure_sinq_decode_fit()
+        cache = self._sinq_fold_fit_cache
+        return bool(cache is not None and cache.get(dtype, False))
+
+    def _forward_decode_dtype(self, activation_dtype: torch.dtype) -> torch.dtype:
+        """Decode in the activation dtype when the folded weight still fits it.
+
+        The dense fallback narrows the reconstructed weight to the activation
+        dtype anyway. SINQ additionally multiplies every input column by
+        ``sinq_scale``, so the activation dtype is only safe when the folded
+        weight stays finite there; an overflowing fold keeps the wide decode
+        and the wide reduction (#5606, #5740).
+        """
+
+        if self.codebook != "uniform":
+            # Codebook levels plus ``sinq_zero`` are outside the affine span
+            # bound, so the codebook decoder always keeps the FP32 dense path.
+            return torch.float32
+        decode_dtype = super()._forward_decode_dtype(activation_dtype)
+        if self._sinq_decode_fit(decode_dtype):
+            return decode_dtype
+        for candidate in (torch.float32, torch.float64):
+            if self._sinq_decode_fit(candidate):
+                return candidate
+        return torch.float64
 
     def dequantize_weight(self, num_itr: int = 1, dtype: torch.dtype | None = None):
         if self.codebook == "uniform":
@@ -400,7 +516,7 @@ class SinqLinear(TorchLinear):
         return (levels[indices] - zero[g_idx]) * scales[g_idx]
 
     def forward(self, x: torch.Tensor):
-        """Reduce with the fully reconstructed weight and round once."""
+        """Decode safely and round the output once."""
 
         if x.ndim == 0 or x.shape[-1] != self.in_features:
             raise ValueError(
@@ -412,19 +528,47 @@ class SinqLinear(TorchLinear):
                 f"{type(self).__name__}: `sinq_scale` is missing or has the wrong "
                 "length; reload the checkpoint or repack the layer."
             )
-        # A scaled activation can overflow even when the final dot product
-        # fits. Fold the column scale into the temporary decoded weight and
-        # add bias in the wide reduction.
-        return linear_wide_bias(x, self.effective_weight().T.to(device=x.device), self.bias)
+        # The fused single-token path applies the column scale to the
+        # activation in FP32. The dense fallback folds it into the decoded
+        # weight so a scaled activation cannot overflow before the reduction.
+        flat_x = x.reshape(-1, x.shape[-1])
+        if (
+            self.codebook == "uniform"
+            and flat_x.shape[0] == 1
+            and self._can_use_rocm_gemv(flat_x)
+        ):
+            # The fused GEMV applies ``sinq_scale`` to the activation inside
+            # its FP32 accumulation, so a single-token decode does not
+            # materialize the reconstructed weight at all.
+            from ..triton_utils.gptq_gemv import gptq_gemv
+
+            out_dtype = self._fused_bias_out_dtype(flat_x)
+            out = gptq_gemv(
+                flat_x,
+                self.qweight,
+                self.scales,
+                self.qzeros,
+                self.g_idx,
+                out_dtype=out_dtype,
+                bits=self.bits,
+                column_scale=self.sinq_scale,
+            )
+            out = self._apply_fused_bias(out, flat_x, wide=out_dtype is not None)
+            return out.reshape(x.shape[:-1] + (self.out_features,))
+        decode_dtype = self._forward_decode_dtype(x.dtype)
+        weight = self.effective_weight(dtype=decode_dtype)
+        return linear_wide_bias(x, weight.T.to(device=x.device), self.bias)
 
     def effective_weight(self, num_itr: int = 1, dtype: torch.dtype | None = None):
         """Reconstruct the weight and fold the column scale before any cast."""
 
-        decode_dtype = torch.float64 if dtype == torch.float64 else torch.float32
+        decode_dtype = torch.float32 if dtype is None else dtype
         weight = self.dequantize_weight(num_itr=num_itr, dtype=decode_dtype)
         scale = self.sinq_scale.to(device=weight.device, dtype=weight.dtype)
         weight.mul_(scale.unsqueeze(-1))
-        return weight if dtype is None else weight.to(dtype=dtype)
+        if dtype is not None and weight.dtype != dtype:
+            weight = weight.to(dtype=dtype)
+        return weight
 
 
 __all__ = ["SinqLinear"]

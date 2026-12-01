@@ -143,9 +143,16 @@ Sinkhorn walk.
 | `sinq_zero` | `[num_groups, out_features]` | FP32 continuous codebook shift; required only for NF4/NF3 |
 
 `sinq_scale` is required. Loading preserves its stored dtype, including FP16
-and BF16 tensors from earlier checkpoints. `SinqLinear.forward` uses the shared
-GPTQ decode and folds the column scale into the temporary FP32 weight. It adds
-bias in the wide reduction and rounds the output to the input dtype.
+and BF16 tensors from earlier checkpoints. For the uniform affine codebook,
+`SinqLinear.forward` decodes in the activation dtype when the scale-folded
+weight fits it, and keeps a wide FP32/FP64 decode otherwise. NF4/NF3 always
+keep the FP32 dense codebook decode because the affine span bound does not
+cover codebook levels plus `sinq_zero`. A single-token forward that passes the existing
+fused-GPTQ gate calls the fused GEMV kernel with `sinq_scale` as a
+per-input-column multiplier inside its FP32 accumulation, so it never
+materializes a dense weight. Other shapes fold the column scale into the
+decoded weight, add bias in the wide reduction, and round the output to the
+input dtype.
 `SinqLinear.effective_weight` returns the same reconstruction for in-memory
 dequantization. `gptqmodel.utils.model_dequant.dequantize_model` also reconstructs
 SINQ checkpoints from files, including when the column scale lives in another
@@ -155,6 +162,46 @@ shard.
 finite and may be negative; the kernel subtracts it from the codebook level
 before applying `scales` and `sinq_scale`. Uniform checkpoints do not carry
 this tensor, so existing checkpoints keep their original layout.
+
+## Decode path
+
+The checkpoint stores the input-column scale separately from the affine group
+scale. The forward chooses the narrowest safe decode and reuses the existing
+fused GPTQ GEMV for single-token decode:
+
+```mermaid
+flowchart TD
+    A["SinqLinear.forward"] --> B{"uniform codebook, single token and fused GPTQ GEMV eligible?"}
+    B -- yes --> C["gptq_gemv with column_scale=sinq_scale"]
+    C --> D["FP32 accumulation, bias, one output rounding"]
+    B -- no --> E{"uniform codebook?"}
+    E -- no --> F["FP32 dense codebook decode, fold column scale"]
+    E -- yes --> G{"scale-folded weight fits the activation dtype?"}
+    G -- yes --> H["decode in activation dtype, fold column scale"]
+    G -- no --> I["wide FP32/FP64 decode, fold column scale"]
+    F --> J["wide reduction, bias, one output rounding"]
+    H --> J
+    I --> J
+```
+
+The fused branch is limited to the uniform affine codebook and uses the same
+gate as `TorchLinear`'s fused GEMV: 2/4/8-bit packed weights, 32-aligned input
+and output features, a contiguous single-token activation, a device with a
+registered fused launch table, and a decoded weight that fits the activation
+dtype. The kernel multiplies each activation row by `sinq_scale` in FP32
+before the weight decode, so `x * sinq_scale` cannot overflow the activation
+dtype and no dense reconstructed weight is written. NF4/NF3, prefill, 3-bit,
+non-32-aligned, CPU, and non-fused device paths use the dense branch. The
+codebook branch always decodes in FP32; the affine branch narrows to the
+activation dtype only when the folded weight fits it.
+
+| Area | Before | After |
+| --- | --- | --- |
+| Decode dtype | unconditional FP32 | activation dtype when the scale-folded affine weight fits; FP32/FP64 fallback; codebook decode stays FP32 |
+| Single-token decode | full FP32 decode, column fold, FP32 GEMM | fused GEMV with the column scale in its FP32 accumulation |
+| Prefill | full FP32 decode and fold | activation-dtype decode with the wide epilogue |
+| Overflow | full FP32 fold | wide decode fallback; the fused branch multiplies in FP32 |
+| Temporary weight | dense FP32 reconstruction | none on the fused decode path |
 
 ## Loading and Transformers interoperability
 
@@ -213,10 +260,16 @@ flowchart TD
     K --> M["SinqLinear.pack"]
     L --> M
     M --> N["qweight, qzeros, scales, g_idx, sinq_scale[, sinq_zero]"]
-    N --> O["SinqLinear.effective_weight"]
-    O --> P["FP32 affine or codebook decode × sinq_scale"]
-    P --> Q["Wide reduction and bias"]
-    Q --> R["Round output to input dtype"]
+    N --> O["SinqLinear.forward"]
+    O --> P{"uniform single-token fused GEMV eligible?"}
+    P -- "yes" --> Q["gptq_gemv with column scale"]
+    P -- "no" --> R{"uniform codebook and folded weight fits activation dtype?"}
+    R -- "yes" --> S["activation-dtype affine decode × sinq_scale"]
+    R -- "no" --> T["FP32/FP64 dense decode × sinq_scale"]
+    S --> U["Wide reduction and bias"]
+    T --> U
+    Q --> U
+    U --> W["Round output to input dtype"]
     N --> X["dequantize_model: SINQ format"]
     X --> Y{"All packed fields present?"}
     Y -- "yes" --> Z["(decoded level − zero) × group and column scales"]
@@ -232,7 +285,7 @@ flowchart TD
 | Quantizer | RTN per-group affine only | Sinkhorn-normalized uniform affine or NF4/NF3 fit with exact RTN fallback |
 | Gate granularity | One kurtosis decision per layer | `group` (default) or per-layer `module`; gated tiles stay exact RTN |
 | Checkpoint | GPTQ tensors only | GPTQ tensors plus required `sinq_scale` and optional `sinq_zero` |
-| Runtime | Raw GPTQ decode | FP32 affine or codebook decode with column scaling, wide GEMM and bias |
+| Runtime | Raw GPTQ decode | Activation-dtype affine/codebook decode, fused uniform single-token GEMV, wide epilogue |
 | HF name | No SINQ layout | `gptqmodel_sinq` alias; plain `sinq` remains owned by Transformers |
 | Dequantization | Raw `dequantize_weight` | In-memory and file export include the column scale and codebook shift |
 
@@ -379,6 +432,28 @@ python scripts/benchmark_sinq_ppl.py \
     --kurtosis-threshold 10 --gate-scope group
 ```
 
+### Decode latency
+
+Single-token decode on the Qwen2.5-0.5B 4-bit checkpoint, same Torch backend
+and checkpoint before and after the activation-dtype decode and fused GEMV
+change (median of five interleaved runs per device):
+
+| Device | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| NVIDIA CUDA | 24.8 ms | 15.2 ms | -38.8% |
+| AMD ROCm | 37.1 ms | 17.2 ms | -53.6% |
+
+The fused single-token path is at parity with the same-backend (Torch) RTN
+reference within run-to-run noise. Prefill (512 tokens) keeps the dense branch
+but now decodes in the activation dtype; it was unchanged within noise on the
+CUDA run and faster on the ROCm run. These are spot checks on one 0.5B
+checkpoint, not a formal throughput benchmark. Reproduce with:
+
+```bash
+python scripts/benchmark_sinq_decode.py \
+    --model /path/to/sinq-checkpoint
+```
+
 ## Limitations
 
 - Two-bit is experimental. Use 4-bit for published checkpoints unless the
@@ -390,9 +465,10 @@ python scripts/benchmark_sinq_ppl.py \
 - The native checkpoint is not the official Transformers SINQ `W_q` / `meta`
   format.
 - No vLLM, SGLang, LoRA training, or adapter support is claimed.
-- The kernel uses the portable Torch GPTQ decode; it does not add a fused SINQ
-  GEMM. The codebook path decodes with a Torch gather and therefore does not
-  use the compiled affine fast path.
+- The single-token decode reuses the fused GPTQ GEMV with the SINQ column
+  scale; prefill still uses the portable Torch decode. The codebook path
+  decodes with a Torch gather and does not use the fused affine path. No
+  SINQ-specific GEMM is added.
 - Per-group gating only refines layers that fail the module-level gate; the
   measured gain is model and bit-width dependent.
 
@@ -406,11 +482,14 @@ gated/normalized tile fits, and `gate_scope` validation and serialization. NF
 coverage adds the published codebook tables, a separate FP64 nearest-level
 oracle, exact code recovery after packing, save/reload parity, and dense file
 export. Device tests cover FP16 and BF16 quantization, packing, forward parity
-against `effective_weight`, the dtype contract, the mixed per-group path, and
-kernel selection on NVIDIA CUDA and AMD ROCm. `scripts/benchmark_sinq_ppl.py`
-reproduces the PPL rows with `--kurtosis-threshold` and `--gate-scope`, and
-scores dense/RTN/GPTQ/SINQ/NF4/NF3 on the same calibration and evaluation
-windows; the applied ratios are collected from `SINQ.sinkhorn_stats`.
+against `effective_weight`, the dtype contract, the mixed per-group path,
+fused single-token decode parity and scale-overflow behavior, and kernel
+selection on NVIDIA CUDA and AMD ROCm. `scripts/benchmark_sinq_decode.py`
+measures single-token decode and prefill for a saved SINQ checkpoint.
+`scripts/benchmark_sinq_ppl.py` reproduces the PPL rows with
+`--kurtosis-threshold` and `--gate-scope`, and scores
+dense/RTN/GPTQ/SINQ/NF4/NF3 on the same calibration and evaluation windows;
+the applied ratios are collected from `SINQ.sinkhorn_stats`.
 
 ## References
 

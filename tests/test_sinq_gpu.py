@@ -10,6 +10,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from gptqmodel.nn_modules.qlinear._numerics import linear_wide_bias
 from gptqmodel.nn_modules.qlinear.sinq import SinqLinear
 from gptqmodel.quantization import FORMAT, METHOD, SINQConfig
 from gptqmodel.quantization.sinq import SINQ
@@ -38,7 +39,13 @@ def _make_linear(dtype: torch.dtype) -> nn.Linear:
     return linear
 
 
-def _quantize_and_pack(dtype: torch.dtype, *, bits: int = 4, codebook: str = "uniform"):
+def _quantize_and_pack(
+    dtype: torch.dtype,
+    *,
+    bits: int = 4,
+    codebook: str = "uniform",
+    compile: bool = False,
+):
     source = _make_linear(dtype)
     task = SINQ(
         source,
@@ -71,7 +78,7 @@ def _quantize_and_pack(dtype: torch.dtype, *, bits: int = 4, codebook: str = "un
         bias=False,
         register_buffers=False,
         dtype=dtype,
-        compile=False,
+        compile=compile,
         codebook=codebook,
     )
     module.pack(pack_source, scales, zeros, g_idx, s_extra=task.sinq_scale)
@@ -332,6 +339,123 @@ def test_sinq_device_nf_codebook_forward_and_cpu_parity(dtype, codebook, bits):
     actual = module(x)
     torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
     assert actual.dtype == dtype
+
+
+@pytest.mark.parametrize("compile", [False, True])
+def test_sinq_device_forward_decodes_in_activation_dtype(monkeypatch, compile):
+    # A batch above one takes the dense decode fallback; the fused single-token
+    # path is covered separately below.
+    _, _, module = _quantize_and_pack(torch.bfloat16, compile=compile)
+    x = torch.randn(3, 64, dtype=torch.bfloat16, device=_device())
+    raw_weight = type(module).dequantize_weight(module, dtype=torch.float64)
+    expected = F.linear(
+        x.double() * module.sinq_scale.double(),
+        raw_weight.double().T,
+    ).to(x.dtype)
+
+    calls = []
+    original = module.dequantize_weight
+
+    def wrapped(num_itr=1, dtype=None):
+        calls.append(dtype)
+        return original(num_itr=num_itr, dtype=dtype)
+
+    monkeypatch.setattr(module, "dequantize_weight", wrapped)
+    actual = module(x)
+
+    assert calls == [torch.bfloat16]
+    assert actual.dtype == x.dtype
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+def test_sinq_device_fused_decode_matches_dense_path(monkeypatch):
+    _, _, module = _quantize_and_pack(torch.bfloat16)
+    module.eval()
+    x = torch.randn(1, 1, module.in_features, dtype=torch.bfloat16, device=_device())
+    flat_x = x.reshape(1, -1)
+    if not module._can_use_rocm_gemv(flat_x):
+        pytest.skip("fused GPTQ GEMV is not available for this device or shape")
+
+    dense_weight = module.effective_weight(dtype=x.dtype)
+    expected = linear_wide_bias(flat_x, dense_weight.T, module.bias).reshape(1, 1, -1)
+    calls = []
+    original = module.dequantize_weight
+
+    def wrapped(num_itr=1, dtype=None):
+        calls.append(dtype)
+        return original(num_itr=num_itr, dtype=dtype)
+
+    monkeypatch.setattr(module, "dequantize_weight", wrapped)
+    actual = module(x)
+
+    assert calls == []
+    assert actual.shape == expected.shape
+    assert actual.dtype == x.dtype
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+def test_sinq_device_fused_decode_handles_activation_scale_overflow(monkeypatch):
+    device = _device()
+    source = nn.Linear(64, 32, bias=True, dtype=torch.float16, device=device)
+    with torch.no_grad():
+        source.weight.zero_()
+        source.weight[:, 0] = 28000.0
+        source.bias.fill_(-28000.0)
+    module = SinqLinear(
+        bits=4,
+        group_size=8,
+        desc_act=False,
+        sym=False,
+        in_features=64,
+        out_features=32,
+        bias=True,
+        register_buffers=False,
+        dtype=torch.float16,
+        compile=False,
+    )
+    column_scale = torch.ones(64, dtype=torch.float32)
+    column_scale[0] = 3.0
+    module.pack(
+        source,
+        torch.full((32, 1), 4000.0, dtype=torch.float16),
+        torch.full((32, 1), 8.0),
+        torch.zeros(64, dtype=torch.int32),
+        s_extra=column_scale,
+    )
+    module.to(device).eval()
+    module.post_init()
+
+    x = torch.zeros(1, 1, 64, dtype=torch.float16, device=device)
+    x[0, 0, 0] = 1.0
+    flat_x = x.reshape(1, -1)
+    if not module._can_use_rocm_gemv(flat_x):
+        pytest.skip("fused GPTQ GEMV is not available for this device or shape")
+
+    # The decoded weight itself fits FP16, but folding the column scale into it
+    # overflows. The fused kernel multiplies the activation by the scale in
+    # FP32, so its bias-cancelled output stays finite.
+    with torch.inference_mode():
+        folded = module.effective_weight(dtype=torch.float16)
+        assert torch.isinf(folded).any()
+        expected = F.linear(
+            x.double() * module.sinq_scale.double(),
+            module.dequantize_weight(dtype=torch.float32).double().T,
+            module.bias.double(),
+        ).to(x.dtype)
+    calls = []
+    original = module.dequantize_weight
+
+    def wrapped(num_itr=1, dtype=None):
+        calls.append(dtype)
+        return original(num_itr=num_itr, dtype=dtype)
+
+    monkeypatch.setattr(module, "dequantize_weight", wrapped)
+    with torch.inference_mode():
+        actual = module(x)
+
+    assert calls == []
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
 
 
 def test_sinq_device_kernel_selection():

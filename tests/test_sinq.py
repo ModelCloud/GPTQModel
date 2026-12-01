@@ -992,6 +992,63 @@ def test_sinq_forward_rejects_broadcast_input():
         module(torch.randn(3, 1, dtype=torch.bfloat16))
 
 
+def _record_decode_dtype(monkeypatch, module):
+    """Record the decode dtype each forward asks the shared GPTQ decoder for."""
+
+    calls = []
+    original = module.dequantize_weight
+
+    def wrapped(num_itr=1, dtype=None):
+        calls.append(dtype)
+        return original(num_itr=num_itr, dtype=dtype)
+
+    monkeypatch.setattr(module, "dequantize_weight", wrapped)
+    return calls
+
+
+def test_sinq_forward_decodes_in_activation_dtype(monkeypatch):
+    _, _, module = _quantize_and_pack(dtype=torch.bfloat16)
+    x = torch.randn(3, 64, dtype=torch.bfloat16)
+    raw_weight = type(module).dequantize_weight(module, dtype=torch.float64)
+    expected = F.linear(
+        x.double() * module.sinq_scale.double(),
+        raw_weight.double().T,
+    ).to(x.dtype)
+    calls = _record_decode_dtype(monkeypatch, module)
+
+    actual = module(x)
+
+    assert calls == [torch.bfloat16]
+    assert actual.dtype == x.dtype
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+def test_sinq_forward_keeps_wide_decode_when_folded_weight_overflows(monkeypatch):
+    weight = torch.zeros(3, 8, dtype=torch.float32)
+    weight[:, 0] = 40000.0
+    bias = torch.full((3,), -40000.0, dtype=torch.float32)
+    column_scale = torch.ones(8)
+    column_scale[0] = 2.0
+    module = _pack_known_sinq_weight(weight, bias, column_scale, dtype=torch.float16)
+    assert torch.isinf((weight * column_scale).half()).any()
+
+    x = torch.zeros(2, 8, dtype=torch.float16)
+    x[:, 0] = 1.0
+    expected = F.linear(
+        x.double(),
+        weight.double() * column_scale.double(),
+        bias.double(),
+    ).to(x.dtype)
+    calls = _record_decode_dtype(monkeypatch, module)
+
+    actual = module(x)
+
+    # The folded weight is outside FP16's finite range even though the final
+    # bias-cancelled output is representable. Keep the wide decode.
+    assert calls == [torch.float32]
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def test_sinq_forward_dtype_contract():
     _, _, module = _quantize_and_pack(dtype=torch.bfloat16)
     x = torch.randn(2, 64, dtype=torch.bfloat16)
