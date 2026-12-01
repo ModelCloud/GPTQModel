@@ -547,3 +547,71 @@ def test_public_awq_all_reused_linears_two_exact_reloads(tmp_path, kv_heads, off
         previous_logits = logits.clone()
         previous_state = state
     assert not marker.exists()
+
+
+def test_public_gptq_eora_calibrates_each_processor_on_its_own_capture(tmp_path):
+    """GPTQ + EoRA on a looped decoder: each processor replays its own capture (#6621).
+
+    Both processors run a full looped capture. GPTQ must calibrate on ``dataset``
+    and EoRA on ``adapter_dataset``; GPTQ's post-quant replay must not release
+    the invocations EoRA still has to replay.
+    """
+
+    from gptqmodel import QuantizeConfig
+    from gptqmodel.adapter.adapter import Lora
+
+    source_dir = tmp_path / "source"
+    write_checkpoint(source_dir)
+
+    def rows(seed):
+        generator = torch.Generator().manual_seed(seed)
+        return [
+            {"input_ids": torch.randint(4, 32, (1, 8), generator=generator), "attention_mask": torch.ones(1, 8, dtype=torch.long)}
+            for _ in range(2)
+        ]
+
+    dataset, adapter_dataset = rows(1), rows(2)
+
+    def quantize(adapter, **calibration):
+        qcfg = QuantizeConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False, adapter=adapter)
+        loaded = GPTQModel.load(str(source_dir), quantize_config=qcfg, backend=BACKEND.TORCH)
+        loaded.quantize(CalibrationConfig(batch_size=1, min_length=1, **calibration), backend=BACKEND.TORCH)
+        packed = {
+            name: value.clone()
+            for name, value in loaded.model.state_dict().items()
+            if name.endswith(("qweight", "qzeros", "scales"))
+        }
+        return loaded, packed
+
+    _, gptq_on_dataset = quantize(None, dataset=dataset)
+    _, gptq_on_adapter_dataset = quantize(None, dataset=adapter_dataset)
+    # The two calibration sets must lead to different GPTQ tensors, or the
+    # equality below could not tell which capture GPTQ replayed.
+    assert any(not torch.equal(gptq_on_dataset[k], gptq_on_adapter_dataset[k]) for k in gptq_on_dataset)
+
+    eora_model, gptq_with_eora = quantize(
+        Lora(rank=4, path=str(tmp_path / "adapter")),
+        dataset=dataset,
+        adapter_dataset=adapter_dataset,
+    )
+
+    assert gptq_with_eora.keys() == gptq_on_dataset.keys()
+    for name, value in gptq_on_dataset.items():
+        torch.testing.assert_close(gptq_with_eora[name], value, rtol=0, atol=0, msg=name)
+    expected_adapters = {
+        f"model.layers.{i}.{name}"
+        for i in range(2)
+        for name in (
+            "self_attn.q_proj",
+            "self_attn.k_proj",
+            "self_attn.v_proj",
+            "self_attn.o_proj",
+            "mlp.gate_proj",
+            "mlp.up_proj",
+            "mlp.down_proj",
+        )
+    }
+    assert set(eora_model.lora_results) == expected_adapters
+    for adapter in eora_model.lora_results.values():
+        assert torch.isfinite(adapter.lora_A).all() and torch.isfinite(adapter.lora_B).all()
+        assert adapter.lora_B.abs().sum() > 0

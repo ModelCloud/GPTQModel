@@ -218,6 +218,10 @@ class LoopedLayerCaptureMixin:
 
         self._looped_per_layer = per_layer
         cache = InputCache([], [], [], [], src_inputs=[])
+        # Each processor captures its own calibration set. Keep this capture on
+        # its own cache: a later capture must not redirect this processor, and
+        # one processor's post-quant replay releases the lists it was served.
+        cache.looped_per_layer = per_layer
         # Seed the cache with the first layer's invocations so a caller that
         # reads it before `pre_quantize` still sees real inputs.
         first = next(iter(per_layer.values()))
@@ -241,12 +245,11 @@ class LoopedLayerCaptureMixin:
         module: torch.nn.Module,
         module_path: Optional[str] = None,
     ) -> torch.nn.Module:
-        """Point the shared cache at the invocations of the layer being quantized."""
+        """Point each capture's cache at its own invocations of the layer being quantized."""
 
-        per_layer = getattr(self, "_looped_per_layer", None)
-        bucket = per_layer.get(id(module)) if per_layer is not None else None
-        if bucket is not None:
-            for cache in getattr(self, "_looped_input_caches", ()) or ():
+        for cache in getattr(self, "_looped_input_caches", ()) or ():
+            bucket = cache.looped_per_layer.get(id(module))
+            if bucket is not None:
                 cache.layer_inputs = bucket["layer_inputs"]
                 cache.layer_input_kwargs = bucket["layer_input_kwargs"]
                 cache.position_ids = bucket["position_ids"]
