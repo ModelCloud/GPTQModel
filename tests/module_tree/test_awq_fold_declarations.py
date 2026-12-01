@@ -24,10 +24,26 @@ from torch import nn
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel.models.base import BaseQModel
+from gptqmodel.quantization.awq.fold_rules import DROP, planned_group
 
 
 WIDTH = 8
 TOKENS = 4
+
+
+def test_planned_group_rejects_a_zero_size_source():
+    """A config-disabled projection cannot be a fold source (#6657 follow-up)."""
+
+    layer = nn.Module()
+    layer.source = nn.Linear(WIDTH, 0, bias=False)
+    layer.target = nn.Linear(0, WIDTH, bias=False)
+    verdict = planned_group(
+        layer,
+        SimpleNamespace(find=lambda name: None),
+        {"prev_op": layer.source, "layers": [layer.target]},
+    )
+    assert verdict.kind == DROP
+    assert "no weight elements" in verdict.reason
 
 
 class _BranchLayer(nn.Module):
