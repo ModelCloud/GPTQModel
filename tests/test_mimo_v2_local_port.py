@@ -11,6 +11,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
 
 
 def tiny_config(**overrides):
@@ -250,7 +251,8 @@ def test_media_count_and_processor_failure_repair_retry(tmp_path):
     filename = tmp_path / "preprocessor_config.json"
     original = filename.read_bytes()
     filename.write_text("{invalid-json")
-    with pytest.raises(OSError, match="JSON"):
+    # #6475: the artifact screen rejects malformed metadata before parsing it.
+    with pytest.raises(UnsafeModelArtifactError, match="invalid JSON"):
         MiMoV2Processor.from_pretrained(tmp_path, config=model.config)
     filename.write_bytes(original)
     processor = MiMoV2Processor.from_pretrained(tmp_path, config=model.config)
