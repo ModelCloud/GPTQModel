@@ -21,38 +21,6 @@ from gptqmodel.utils.model import move_to
 
 log = logging.getLogger(__name__)
 
-#: AWQ's activation-aware scale search scores this many ratios in ``[0, 1)``.
-AWQ_SCALE_GRID = 20
-
-
-def awq_scale_candidates(
-    x_mean: torch.Tensor,
-    w_mean: torch.Tensor,
-    *,
-    n_grid: int = AWQ_SCALE_GRID,
-    duo_scaling: bool = True,
-):
-    """Yield the per-channel scale candidates of the AWQ search.
-
-    The objective is ``||Q(W * s) / s * X - W * X||``.  This helper owns only
-    the candidate construction: twenty ratios, the duo-scale form, the
-    ``1e-4`` guards, the geometric-mean normalization, and the non-finite
-    repair.  The caller supplies the quantization and replay.
-    """
-
-    for ratio in range(n_grid):
-        ratio = ratio / n_grid
-        if duo_scaling:
-            scales = (
-                x_mean.pow(ratio) / (w_mean.pow(1 - ratio) + 1e-4)
-            ).clamp(min=1e-4)
-        else:
-            scales = x_mean.pow(ratio).clamp(min=1e-4).view(-1)
-        scales = scales / (scales.max() * scales.min()).sqrt()
-        scales.nan_to_num_(nan=1.0, posinf=1.0, neginf=1.0)
-        yield scales
-
-
 class UnresolvableGainOffset(RuntimeError):
     """The norm's gain parameterization could not be measured on the live module."""
 

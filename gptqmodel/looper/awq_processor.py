@@ -59,10 +59,13 @@ from ..nn_modules.qlinear.gemv_fast_awq import (
 )
 from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
 from ..quantization.awq.fold_rules import DROP, OK, RAISE, check_layer, check_replay
-from ..quantization.awq.quantize.scale import (
-    apply_clip,
-    apply_scale,
-    awq_scale_candidates,
+from ..quantization.awq.quantize.scale import apply_clip, apply_scale
+from ..quantization.awq.search import (
+    ScaleSearchError,
+    activation_mean,
+    candidate_scales,
+    search,
+    weight_mean,
 )
 from ..quantization.awq.utils.module import append_str_prefix, get_op_by_name, get_op_name
 from ..quantization.awq.utils.packing_utils import source_weight_out_in
@@ -570,77 +573,6 @@ class _AWQTokenRowOwner:
         if len(order) == len(inputs):
             return order
         return list(range(len(inputs)))
-
-
-def _accumulate_awq_weight_mean(
-    layers: List[nn.Linear],
-    group_size: int | List[int],
-) -> Tuple[torch.Tensor, int]:
-    """Accumulates normalized per-channel weight sums across a group of linears.
-
-    A scaling group is anchored on one source tensor (a norm, a linear or a
-    MoE block), not on one device. With ``VramStrategy.BALANCED`` the routed
-    experts of a norm-anchored MoE group live on every device of the MoE pool,
-    so each member's reduction is gathered onto the accumulator's device
-    instead of relying on an implicit same-device add.
-    """
-
-    if not layers:
-        raise ValueError("Expected at least one linear layer to compute the AWQ weight mean.")
-
-    first_weight = layers[0].weight.detach()
-    num_channels = first_weight.shape[1]
-    group_sizes = (
-        [group_size] * len(layers)
-        if isinstance(group_size, int)
-        else list(group_size)
-    )
-    if len(group_sizes) != len(layers):
-        raise ValueError("Expected one AWQ group size per linear layer.")
-
-    w_sum = torch.zeros(num_channels, dtype=torch.float32, device=first_weight.device)
-    row_count = 0
-
-    for layer, configured_group_size in zip(layers, group_sizes):
-        weight = layer.weight.detach()
-        if weight.shape[1] != num_channels:
-            raise ValueError(
-                f"Expected consistent in_features across layers ({num_channels}), "
-                f"got {weight.shape[1]} for layer {layer}."
-            )
-        effective_group_size = (
-            configured_group_size if configured_group_size > 0 else num_channels
-        )
-        if num_channels % effective_group_size != 0:
-            raise ValueError(
-                f"Expected in_features ({num_channels}) to be divisible by "
-                f"group_size ({effective_group_size})."
-            )
-
-        rows = weight.shape[0]
-        weight_abs = weight.abs().to(dtype=torch.float32)
-        weight_view = weight_abs.reshape(rows, -1, effective_group_size)
-        group_scale = weight_view.amax(dim=2, keepdim=True)
-        weight_view.div_(group_scale.add_(1e-6))
-        # `to()` is a no-op on the accumulator's own device, so a single-device
-        # group keeps the previous allocation-free add.
-        w_sum += weight_abs.sum(dim=0, dtype=torch.float32).to(w_sum.device)
-        row_count += rows
-
-    return w_sum, row_count
-
-
-def _compute_awq_weight_mean(
-    layers: List[nn.Linear],
-    group_size: int | List[int],
-) -> torch.Tensor:
-    """Returns the average normalized per-channel weight magnitude for AWQ scaling."""
-
-    w_sum, row_count = _accumulate_awq_weight_mean(layers, group_size)
-    first_weight = layers[0].weight.detach()
-    if row_count == 0:
-        return torch.zeros(first_weight.shape[1], dtype=first_weight.dtype, device=first_weight.device)
-    return (w_sum / row_count).to(first_weight.dtype)
 
 
 def _awq_affine_qparams(
@@ -5400,7 +5332,7 @@ class AWQProcessor(LoopProcessor):
 
         member_names, resolved_cfgs, group_sizes, formats = resolve_members(layers)
         default_format = self._module_format(None)
-        w_mean = _compute_awq_weight_mean(layers, group_sizes)
+        w_mean = weight_mean([layer.weight for layer in layers], group_sizes)
 
         # [STEP 2]: Compute per-channel mean of the input activation with chunking
         # Stream directly on the source device to avoid creating full CPU copies while still enforcing
@@ -5409,29 +5341,10 @@ class AWQProcessor(LoopProcessor):
         # bound to this frame would stay live through the FP reference and every candidate replay
         # (#5765).
         num_channels = inp.shape[-1]
-        inp_flat = inp.reshape(-1, num_channels)
-        num_elements = inp_flat.size(0)
-        float32_size = torch.tensor([], dtype=torch.float32).element_size()
-        element_size_bytes = float32_size  # accumulation happens in FP32
-
-        # Calculate chunk size dynamically based on the available memory budget (default 1 GiB).
-        chunk_size = int(self.max_chunk_memory // (element_size_bytes * num_channels))
-        chunk_size = min(chunk_size, num_elements)
-        chunk_size = max(chunk_size, 1)
-
-        # Use float32 for sum calculation
-        x_sum = torch.zeros(num_channels, dtype=torch.float32, device=inp.device)
-
-        for i in range(0, num_elements, chunk_size):
-            end = min(i + chunk_size, num_elements)
-            # Accumulate each chunk in FP32 to balance precision and memory usage. The magnitude is
-            # materialized for the current chunk only, so the peak stays at the chunk bound.
-            chunk_sum = inp_flat[i:end].abs().to(torch.float32).sum(dim=0)
-            x_sum += chunk_sum
-
-        x_mean = (x_sum / num_elements).to(inp.dtype)
-        # Release the reduction scaffolding before the reference and candidate replays run.
-        del x_sum, inp_flat
+        # The chunk size follows the available memory budget (default 1 GiB);
+        # the helper materializes the magnitude for one chunk at a time.
+        chunk_rows = int(self.max_chunk_memory // (torch.float32.itemsize * num_channels))
+        x_mean = activation_mean(inp, chunk_rows)
 
         # [STEP 3]: Compute output of module
         module_kwargs = self._sanitize_kwargs(kwargs, module2inspect)
@@ -5520,7 +5433,7 @@ class AWQProcessor(LoopProcessor):
                 )
                 layers = executed_layers
                 member_names, resolved_cfgs, group_sizes, formats = resolve_members(layers)
-                w_mean = _compute_awq_weight_mean(layers, group_sizes)
+                w_mean = weight_mean([layer.weight for layer in layers], group_sizes)
 
         # [STEP 4]: Compute loss
         best_scale_kwargs = {
@@ -5542,12 +5455,6 @@ class AWQProcessor(LoopProcessor):
         }
         if any(module_format != default_format for module_format in formats):
             best_scale_kwargs["formats"] = formats
-
-        consumer_modules = None
-        if scale_consumers:
-            consumer_modules = [get_op_by_name(module, name) for name in scale_consumers]
-        if consumer_modules:
-            best_scale_kwargs["scale_consumers"] = consumer_modules
 
         # The candidate grid only reads the native routed output, so skip the
         # all-experts observation wrapper and keep the top-k override.
@@ -6206,7 +6113,6 @@ class AWQProcessor(LoopProcessor):
         group_sizes: Optional[int | List[int]] = None,
         formats: Optional[FORMAT | List[FORMAT]] = None,
         syms: Optional[bool | List[bool]] = None,
-        scale_consumers: Optional[List[nn.Module]] = None,
     ):
         """
         Compute loss and select best scales
@@ -6216,15 +6122,7 @@ class AWQProcessor(LoopProcessor):
         X: inputs from calib dataset    | X
         W: original weights in FP16     | layer
         s: per channel scaling factor   | s^-1 * X
-
-        ``scale_consumers`` are non-quantized modules that read the same normed
-        input as ``linears2scale``. They stay unchanged: replay uses the original
-        input and folds the inverse scale into the quantized weights instead.
         """
-        n_grid = 20
-        history = []
-        best_scales = None
-        best_error = None
         if bits is None or isinstance(bits, int):
             layer_bits = [self.qcfg.runtime_bits if bits is None else bits] * len(linears2scale)
         else:
@@ -6336,167 +6234,115 @@ class AWQProcessor(LoopProcessor):
                 for chunk in self._iter_reference_output_chunks(x, fp16_output)
             ]
 
-        try:
-            for scales in awq_scale_candidates(
-                x_mean,
-                w_mean,
-                n_grid=n_grid,
-                duo_scaling=self.duo_scaling,
-            ):
-                # NOTE: s^-1 * x is fused here, according to paper
-                scales_view = scales.view(1, -1).to(device)
-
-                # Q(W * s)
-                # Temporarily apply the candidate scale, quantize the in-flight weights without allocating,
-                # and rely on the master copy to restore the original FP values after evaluation.
-                # `apply_scaled_weights` rebuilds the product from that master, so the
-                # restore the previous iteration needed is folded into this step.
-                apply_scaled_weights(scales_view)
-                for fc, module_bits, module_group_size, module_format, module_sym in zip(
-                    linears2scale, layer_bits, layer_group_sizes, layer_formats, layer_syms
+        # Both paths share one objective (Q(W * s) / s, replay, float64 MSE) and
+        # differ only in the replay iterator: the chunked path streams prepared
+        # micro-batches, the legacy eager path splits one dense candidate output.
+        # Each iterator yields chunks already moved/cast to the scoring device, so
+        # the reduction runs the same ops in the same order per path.
+        if use_chunked_scale_search:
+            def replay_pairs():
+                for ref_chunk, int_w_output in zip(
+                    reference_chunks,
+                    self._iter_prepared_forward_outputs(
+                        prepared_x,
+                        module2inspect,
+                        prepared_kwargs,
+                        batch_size=replay_batch_size,
+                    ),
+                    strict=True,
                 ):
-                    quantize_kwargs = {
-                        "bits": module_bits,
-                        "group_size": module_group_size,
-                        "sym": module_sym,
-                    }
-                    if module_format != default_format:
-                        quantize_kwargs["format"] = module_format
-                    self._pseudo_quantize_tensor_into(
-                        fc.weight,
-                        fc.weight,
-                        **quantize_kwargs,
-                    )
-                    fc.weight.div_(scales_view.to(fc.weight.device))
-
-                # W * X
-                if use_chunked_scale_search:
-                    # Compare chunked reference outputs against chunked quantized outputs
-                    # so reconstruction loss is accumulated without assembling the full
-                    # output activation on GPU.
-                    #
-                    # The running sum stays on the device in float64 and is only
-                    # materialized once per ratio. Reducing each micro-batch chunk
-                    # with `.item()` stalls the stream after every chunk forward and
-                    # leaves the GPU idle between them. Accumulating in float64 keeps
-                    # the reduction bit-identical to the previous host-side sum.
-                    sq_sum = None
-                    total_elements = 0
-                    for ref_chunk, int_w_output in zip(
-                        reference_chunks,
-                        self._iter_prepared_forward_outputs(
-                            prepared_x,
-                            module2inspect,
-                            prepared_kwargs,
-                            batch_size=replay_batch_size,
-                        ),
-                        strict=True,
-                    ):
-                        int_w_output = int_w_output.clip(torch.finfo(int_w_output.dtype).min, torch.finfo(int_w_output.dtype).max)
-                        ref_chunk = ref_chunk.to(device=int_w_output.device, dtype=int_w_output.dtype)
-                        diff = (ref_chunk - int_w_output).float()
-                        chunk_sq = diff.pow(2).sum().double()
-                        sq_sum = chunk_sq if sq_sum is None else sq_sum + chunk_sq
-                        total_elements += diff.numel()
-
-                    if sq_sum is None:
-                        loss = torch.zeros((), dtype=torch.float64, device=device)
-                    else:
-                        # A Python scalar denominator selects a CUDA division path
-                        # that rounds one ULP away from host IEEE division. A
-                        # float64 device denominator keeps the legacy loss exact.
-                        loss = sq_sum / torch.tensor(
-                            max(total_elements, 1),
-                            dtype=torch.float64,
-                            device=sq_sum.device,
-                        )
-                else:
-                    # Legacy eager scoring path: compute one dense quantized output tensor
-                    # and evaluate loss against the dense FP reference tensor.
-                    int_w_output = self._module_forward(x, module2inspect, kwargs)
                     int_w_output = int_w_output.clip(torch.finfo(int_w_output.dtype).min, torch.finfo(int_w_output.dtype).max)
-                    loss = self._compute_loss(fp16_output, int_w_output, device)
-
-                # Keep the whole grid on the device. Comparing a 0-D loss in Python
-                # forces a host synchronization after every ratio; instead, update
-                # the running minimum and its scale tensor with the same strict `<`
-                # predicate the host loop used, which also preserves the first
-                # minimum on ties. The scalar is read once after the grid.
-                history.append(loss)
-                if best_error is None:
-                    best_error = torch.full(
-                        (),
-                        float("inf"),
-                        dtype=loss.dtype,
-                        device=loss.device,
+                    yield (
+                        ref_chunk.to(device=int_w_output.device, dtype=int_w_output.dtype),
+                        int_w_output,
                     )
-                    # The first candidate can alias the local scales tensor; every
-                    # later replacement writes through `where` into that tensor.
-                    best_scales = scales
-                    improved = loss < best_error
-                    torch.where(improved, loss, best_error, out=best_error)
-                else:
-                    improved = loss < best_error
-                    torch.where(improved, loss, best_error, out=best_error)
-                    torch.where(improved, scales, best_scales, out=best_scales)
 
-        finally:
-            restore_weights()
-            orig_weights.clear()
+            # The chunked loop normalized by max(total_elements, 1).
+            denominator_floor = 1
+        else:
+            def replay_pairs():
+                int_w_output = self._module_forward(x, module2inspect, kwargs)
+                int_w_output = int_w_output.clip(torch.finfo(int_w_output.dtype).min, torch.finfo(int_w_output.dtype).max)
+                fp16_flat = fp16_output.view(-1)
+                int_w_flat = int_w_output.view(-1)
+                chunk_size = self.max_chunk_memory // (fp16_output.element_size() * 2)
+                chunk_size = min(chunk_size, fp16_flat.size(0))
+                for fp16_chunk, int_w_chunk in zip(
+                    torch.split(fp16_flat, chunk_size),
+                    torch.split(int_w_flat, chunk_size),
+                ):
+                    yield fp16_chunk.to(device), int_w_chunk.to(device)
 
-        best_error_value = best_error.item()
-        if best_error_value == float("inf"):
-            log.debug([loss.item() for loss in history])
+            # The eager scorer divided by the exact element count.
+            denominator_floor = 0
+
+        def objective(scales: torch.Tensor) -> torch.Tensor:
+            # NOTE: s^-1 * x is fused here, according to paper
+            scales_view = scales.view(1, -1).to(device)
+
+            # Q(W * s)
+            # Temporarily apply the candidate scale, quantize the in-flight weights without allocating,
+            # and rely on the master copy to restore the original FP values after evaluation.
+            # `apply_scaled_weights` rebuilds the product from that master, so the
+            # restore the previous iteration needed is folded into this step.
+            apply_scaled_weights(scales_view)
+            for fc, module_bits, module_group_size, module_format, module_sym in zip(
+                linears2scale, layer_bits, layer_group_sizes, layer_formats, layer_syms
+            ):
+                quantize_kwargs = {
+                    "bits": module_bits,
+                    "group_size": module_group_size,
+                    "sym": module_sym,
+                }
+                if module_format != default_format:
+                    quantize_kwargs["format"] = module_format
+                self._pseudo_quantize_tensor_into(
+                    fc.weight,
+                    fc.weight,
+                    **quantize_kwargs,
+                )
+                fc.weight.div_(scales_view.to(fc.weight.device))
+
+            # W * X: the running sum stays on the device in float64 and is read
+            # once per ratio; accumulating in float64 keeps the reduction
+            # bit-identical to the previous host-side sum.
+            sq_sum = None
+            total_elements = 0
+            for ref_chunk, int_w_output in replay_pairs():
+                diff = (ref_chunk - int_w_output).float()
+                chunk_sq = diff.pow(2).sum().double()
+                sq_sum = chunk_sq if sq_sum is None else sq_sum + chunk_sq
+                total_elements += diff.numel()
+            if sq_sum is None:
+                sq_sum = torch.zeros((), dtype=torch.float64, device=device)
+            # A Python scalar denominator selects a CUDA division path that rounds
+            # one ULP away from host IEEE division. A float64 device denominator
+            # keeps the legacy loss exact.
+            return sq_sum / torch.tensor(
+                max(total_elements, denominator_floor),
+                dtype=torch.float64,
+                device=sq_sum.device,
+            )
+
+        try:
+            best_scales, best_error, _history = search(
+                objective,
+                candidate_scales(x_mean, w_mean, duo_scaling=self.duo_scaling),
+            )
+        except ScaleSearchError as exc:
+            log.debug([loss.item() for loss in exc.history])
             module_name = type(module2inspect).__name__
             width = int(linears2scale[0].weight.shape[1]) if linears2scale else 0
             raise _AWQScaleGroupError(
                 f"AWQ: scale search for {module_name} (input width {width}) produced "
-                f"no finite reconstruction loss across {len(history)} candidates; "
+                f"no finite reconstruction loss across {len(exc.history)} candidates; "
                 "every replay output was NaN or infinite."
-            )
+            ) from exc
+        finally:
+            restore_weights()
+            orig_weights.clear()
 
-        return best_scales.detach().cpu(), best_error_value
-
-    @torch.inference_mode()
-    def _compute_loss(
-            self,
-            fp16_output: torch.Tensor,
-            int_w_output: torch.Tensor,
-            device: torch.device,
-    ):
-        """Computes chunked mean-squared reconstruction loss under a memory cap."""
-
-        loss = None
-        fp16_output_flat = fp16_output.view(-1)
-        int_w_output_flat = int_w_output.view(-1)
-        num_elements = fp16_output_flat.size(0)
-        element_size_bytes = fp16_output.element_size()
-
-        # Calculate chunk size dynamically based on max_chunk_memory
-        # Divide the max_chunk_memory by twice the element size
-        chunk_size = self.max_chunk_memory // (element_size_bytes * 2)
-        chunk_size = min(chunk_size, num_elements)
-
-        # Split the computation into chunks
-        fp16_chunks = torch.split(fp16_output_flat, chunk_size)
-        int_w_chunks = torch.split(int_w_output_flat, chunk_size)
-
-        # Compute the loss for each chunk
-        for fp16_chunk, int_w_chunk in zip(fp16_chunks, int_w_chunks):
-            chunk_loss = (fp16_chunk.to(device) - int_w_chunk.to(device)).float().pow(2).sum().double()
-            loss = chunk_loss if loss is None else loss + chunk_loss
-
-        # Normalize the loss by the total number of elements
-        if loss is None:
-            loss = torch.zeros((), dtype=torch.float64, device=device)
-        # Match the chunked path and the old host division bit-for-bit.
-        loss = loss / torch.tensor(
-            num_elements,
-            dtype=torch.float64,
-            device=loss.device,
-        )
-
-        return loss
+        return best_scales, best_error
 
     @torch.inference_mode()
     def _module_forward(

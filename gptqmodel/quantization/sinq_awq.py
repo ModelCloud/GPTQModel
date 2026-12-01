@@ -20,14 +20,14 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 from typing import Dict, Iterable, List, Optional
 
 import torch
 import torch.nn as nn
 
 from ..utils.model import find_modules
-from .awq.quantize.scale import AWQ_SCALE_GRID, awq_scale_candidates
+from .awq.search import AWQ_SCALE_GRID, weight_mean
+from .awq.search import candidate_scales as awq_scale_candidates
 from .config import SINQConfig
 from .sinq import SINQ, _kurtosis
 
@@ -76,11 +76,8 @@ def _awq_weight_mean(weight: torch.Tensor, group_size: int) -> torch.Tensor:
     rows, columns = weight.shape
     effective = columns if group_size <= 0 else min(group_size, columns)
     if columns % effective == 0:
-        from ..looper.awq_processor import _compute_awq_weight_mean
-
         helper_group_size = group_size if 0 < group_size <= columns else -1
-        holder = SimpleNamespace(weight=weight.detach())
-        return _compute_awq_weight_mean([holder], helper_group_size).float()
+        return weight_mean([weight.detach()], helper_group_size).float()
 
     normalized = weight.detach().float().abs()
     full = columns // effective

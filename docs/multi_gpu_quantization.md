@@ -410,7 +410,7 @@ flowchart TD
 
 | Mechanism | Before | After |
 | --- | --- | --- |
-| `_accumulate_awq_weight_mean` (`gptqmodel/looper/awq_processor.py`) | `w_sum += member.sum(0)` on `layers[0]`'s device | Reductions gathered with `.to(w_sum.device)` |
+| `weight_mean` (`gptqmodel/quantization/awq/search.py`) | `w_sum += member.sum(0)` on `layers[0]`'s device | Reductions gathered with `.to(w_sum.device)` |
 | `_compute_best_scale` candidate replay | Scale applied to every member on `layers[0]`'s device | Scale moved to each member's device |
 | `apply_scale` (`gptqmodel/quantization/awq/quantize/scale.py`) | Whole group moved onto `layers[0]`'s device | Norm anchored groups fold in place; only linear/activation groups co-locate |
 

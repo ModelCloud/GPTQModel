@@ -17,11 +17,9 @@ from torch import nn
 
 from gptqmodel.looper.awq_processor import (
     AWQProcessor,
-    _accumulate_awq_weight_mean,
     _awq_symmetric_scale_limit,
     _AWQLayerState,
     _AWQScaleGroupError,
-    _compute_awq_weight_mean,
 )
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.models.base import generate_node_for_awq_scaling
@@ -30,6 +28,7 @@ from gptqmodel.models.definitions.mixtral import MixtralQModel
 from gptqmodel.models.definitions.qwen3 import Qwen3QModel
 from gptqmodel.models.definitions.qwen3_moe import Qwen3MoeQModel
 from gptqmodel.models.definitions.qwen3_next import Qwen3NextGPTQ
+from gptqmodel.quantization.awq.search import weight_mean
 from gptqmodel.quantization.config import FORMAT, METHOD, AWQConfig, CalibrationConfig, QuantizeConfig
 
 
@@ -48,20 +47,14 @@ def _compute_legacy_w_mean(layers, group_size):
     return w_scale.mean(0)
 
 def _compute_fast_w_mean(layers, group_size):
-    return _compute_awq_weight_mean(layers, group_size)
+    return weight_mean([layer.weight for layer in layers], group_size)
 
 
 def _compute_fast_w_mean_multi(layer_groups, group_size):
-    total_sum = None
-    total_rows = 0
-    for layers in layer_groups:
-        w_sum, rows = _accumulate_awq_weight_mean(layers, group_size)
-        if total_sum is None:
-            total_sum = w_sum.cpu()
-        else:
-            total_sum += w_sum.cpu()
-        total_rows += rows
-    return (total_sum / total_rows)
+    return weight_mean(
+        [layer.weight for layers in layer_groups for layer in layers],
+        group_size,
+    ).cpu()
 
 
 class _DummyQwen3SelfAttention(nn.Module):
@@ -319,7 +312,7 @@ def _make_scale_search_processor(*, sym: bool, chunked: bool) -> _TestAWQProcess
         )
     )
     processor._quant_batch_size = 2
-    # Keep the master weights on the module device while forcing `_compute_loss`
+    # Keep the master weights on the module device while forcing the eager scorer
     # to split the twenty-element output into multiple chunks.
     processor.max_chunk_memory = 128
     return processor
@@ -1676,7 +1669,6 @@ def test_awq_search_best_scale_coalesces_cpu_activation_replay():
         group_sizes=None,
         formats=None,
         syms=None,
-        scale_consumers=None,
     ):
         captured["inp_device"] = _inp.device.type
         captured["fp16_output_devices"] = [chunk.device.type for chunk in fp16_output]
@@ -1747,7 +1739,6 @@ def test_awq_search_best_scale_can_disable_chunked_activation_streaming():
         group_sizes=None,
         formats=None,
         syms=None,
-        scale_consumers=None,
     ):
         captured["inp_device"] = _inp.device.type
         captured["fp16_output_type"] = type(fp16_output).__name__
@@ -2119,7 +2110,6 @@ def test_awq_weight_mean_matches_legacy_impl(param_name, device, group_size):
         group_sizes=None,
         formats=None,
         syms=None,
-        scale_consumers=None,
     ):
         assert group_sizes == [self.qcfg.group_size] * len(layers_arg)
         # Per-layer symmetry is resolved and forwarded alongside bits/group_sizes.

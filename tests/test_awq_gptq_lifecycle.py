@@ -9,9 +9,10 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel.looper.awq_processor import AWQProcessor, _compute_awq_weight_mean
+from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.named_module import NamedModule
+from gptqmodel.quantization.awq.search import weight_mean
 from gptqmodel.quantization.config import (
     FORMAT,
     METHOD,
@@ -165,7 +166,7 @@ def test_awq_lifecycle_uses_weight_mean_and_deduplicates_bypass_root_capture():
     weight = named_module.module.weight.detach().abs().reshape(2, 2, 2)
     weight.div_(weight.amax(dim=2, keepdim=True).add_(1e-6))
     expected = weight.reshape(2, 4).sum(dim=0) / 2
-    actual = _compute_awq_weight_mean([named_module.module], group_size=2)
+    actual = weight_mean([named_module.module.weight], group_size=2)
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 
@@ -180,6 +181,6 @@ def test_awq_weight_mean_gpu_matches_cpu_reference():
     for cpu_layer, gpu_layer in zip(cpu_layers, gpu_layers):
         gpu_layer.load_state_dict(cpu_layer.state_dict())
 
-    cpu_mean = _compute_awq_weight_mean(cpu_layers, group_size=2)
-    gpu_mean = _compute_awq_weight_mean(gpu_layers, group_size=2).cpu()
+    cpu_mean = weight_mean([layer.weight for layer in cpu_layers], group_size=2)
+    gpu_mean = weight_mean([layer.weight for layer in gpu_layers], group_size=2).cpu()
     torch.testing.assert_close(gpu_mean, cpu_mean, atol=1e-6, rtol=1e-6)
