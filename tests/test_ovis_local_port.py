@@ -217,6 +217,34 @@ def test_dtype_native_cache_beam_generation_and_two_safetensors_cycles(tmp_path,
             torch.testing.assert_close(value, state[key], atol=0, rtol=0)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_qmodel_generate_feeds_decoder_linears_the_loaded_dtype(dtype):
+    # OvisQModel.generate ran under torch.amp.autocast, whose dtype (CUDA fp16,
+    # CPU bf16) ignored the loaded dtype: a bf16 GPTQ Ovis fed fp32 hidden
+    # states to its CUDA Marlin layers. CPU fp32/fp16 models show the same mix.
+    model = tiny_model().to(dtype)
+    wrapper = OvisQModel.__new__(OvisQModel)
+    torch.nn.Module.__init__(wrapper)
+    wrapper.model = model
+    wrapper.device = torch.device("cpu")
+    ids, pixels = inputs_for(model)
+    seen = set()
+
+    def record(module, args):
+        seen.add(args[0].dtype)
+
+    handles = [module.register_forward_pre_hook(record)
+               for module in model.llm.model.layers.modules() if isinstance(module, torch.nn.Linear)]
+    try:
+        actual = wrapper.generate(ids, pixel_values=pixels, max_new_tokens=3, do_sample=False)
+    finally:
+        for handle in handles:
+            handle.remove()
+    assert seen == {dtype}
+    with torch.inference_mode():
+        assert torch.equal(actual, model.generate(ids, pixel_values=pixels, max_new_tokens=3, do_sample=False))
+
+
 @pytest.mark.parametrize("layout", LAYOUTS)
 @pytest.mark.parametrize("kv_heads,bias", [(1, False), (2, True), (4, False)])
 def test_mha_gqa_mqa_and_bias_actual_cpu_state_assignment(layout, kv_heads, bias):

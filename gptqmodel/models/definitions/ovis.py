@@ -159,7 +159,9 @@ class OvisQModel(BaseQModel):
         """shortcut for model.generate"""
         if inputs is None:
             inputs = kwargs.pop("input_ids", None)
-        with torch.inference_mode(), torch.amp.autocast(device_type=self.device.type):
+        # No autocast: its dtype (CUDA fp16, CPU bf16) ignores the loaded dtype
+        # and mixes dtypes inside the decoder (forward-dtype contract).
+        with torch.inference_mode():
             return self.model.generate(inputs, **kwargs)
 
     def move_input_capture_example(self, example, data_device):
