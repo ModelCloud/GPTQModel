@@ -1399,9 +1399,12 @@ def _validate_selector_device_families(
             for device, capability in device_capabilities
             if capability is not None
         )
+        # GPTQModel.load rejects `max_memory` (#6473); the Transformers bridge
+        # shares this message and still takes it (#6569).
         remedy = hint or (
             "Place the model on one capability group with `device=\"cuda:N\"`, "
-            "a `max_memory` budget that names one card, or a "
+            "a `placement=Placement.budget({...})` that names one card "
+            "(`max_memory` with Transformers' `from_pretrained`), or a "
             "`CUDA_VISIBLE_DEVICES` list."
         )
         raise ValueError(
