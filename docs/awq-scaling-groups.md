@@ -39,7 +39,7 @@ Introduced by the fixes for issues #4005, #4017, #4039, #4093 (items 1-6) and
 
 `BaseQModel.awq_get_modules_for_scaling` builds the scaling groups from
 `awq_fold_declarations(layer)`: one `AWQFoldDeclaration(source, targets,
-consumers=(), boundary=None, span_roots=False)` per fold. The default is the
+consumers=(), boundary=None, span_roots=False, partial_replay=False)` per fold. The default is the
 role-derived fold set below plus the definition's `awq_folds` data. A
 definition whose layer variants do not follow one data flow overrides the
 method for that condition and returns its own folds, or `[]` when the variant
@@ -64,7 +64,9 @@ weight mutation:
 Each fold becomes one scaling node. Its replay module is `boundary` (by
 default the first target's top-level block, the targets' common parent, or the
 single target itself); a `span_roots` fold scores the targets inside the
-boundary and folds the same scale into the rest (#4741). The search input is
+boundary and folds the same scale into the rest (#4741); a `partial_replay` fold
+(phi4mm's modality adapters, which the replay never runs) scores the members
+that execute and folds every member. The search input is
 the source's output as the fold's first branch captured it: the first target
 under the first target's parent that has a capture. A gate/up group under a MoE
 root reads the root capture when it holds rows (#4760); a group with routed
@@ -78,7 +80,9 @@ PanGu and Inkling override the declarations. PanGu declares `ln_1 -> q/k/v` on
 an ordinary block and `ln_1 -> k/v` on the top-query block; Inkling declares
 only each expert's `up_proj -> down_proj`. LFM3 and Raon-1 mini keep only the
 default folds of their input norms (LFM3 drops `operator_norm` on attention
-layers, whose gate reads it). The AWQ tests keep their retired
+layers, whose gate reads it). Intern-S2 and MiniCPM-V 4.6 plan the DeltaNet
+input group only from an `in_proj_qkv` capture; MiniCPM-V 4.6 keeps the tracker
+on its full-attention layers. The AWQ tests keep their retired
 filters as comparison oracles plus the negative controls that apply the
 excluded attention folds and measure output drift.
 
@@ -96,7 +100,9 @@ A fold the role rules cannot name is data on the definition, not a method:
 (a projection without a v/o/up/down role, or a norm declared after its
 consumer). `canonical_awq_folds(..., declared=awq_folds)` applies a declared
 fold to the layers that own its source, emits it after the block holding its
-first target, and merges it by source; an unresolved target fails loudly.
+first target, and merges it by source; an unresolved target fails loudly. A
+declared fold that adds only consumers to a derived group (phi4mm's `lora_A`
+adapters) keeps that group's boundary.
 
 A definition whose declarations do not yet reproduce its effective groups sets
 `awq_groups_from_tree_order = True` and keeps the tree-order tracker

@@ -87,43 +87,12 @@ class InternS2PreviewQModel(BaseQModel):
     )
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
+        # The `:in=x` tags fold input_layernorm into in_proj_qkv and in_proj_z
+        # with in_proj_b/a compensated. That group searches on in_proj_qkv's
+        # capture: without one (a `dynamic` exclusion) it is not planned, and
+        # in_proj_z quantizes plainly instead of joining a starved group.
         nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        if getattr(module, "block_type", None) != "linear_attention":
-            return nodes
-
-        # Native Qwen3.5-MoE decoder: `input_layernorm` feeds all four DeltaNet
-        # input projections. The capture-only `linear_attn:!` owner breaks the
-        # generic norm run, so the planner pairs `in_proj_qkv` with `in_proj_z`
-        # instead. Drop every group touching DeltaNet internals (convolution,
-        # recurrence and the gated per-head norm separate inputs from
-        # `out_proj`) and bind the real input edge directly.
-        attn = module.linear_attn
-        internal = {id(child) for child in attn.modules()}
-        nodes = [
-            node for node in nodes
-            if id(node["prev_op"]) not in internal
-            and not any(id(target) in internal for target in node["layers"])
-        ]
-        feature = "linear_attn.in_proj_qkv"
-        if feature not in input_feat:
-            return nodes
-        kwargs = dict(module_kwargs or {})
-        per_feature = kwargs.pop("_awq_feature_kwargs", {})
-        kwargs.update(per_feature.get(feature, {}))
-        # The decoder passes its cache as `past_key_values`; DeltaNet calls it `cache_params`.
-        if "past_key_values" in kwargs:
-            kwargs.setdefault("cache_params", kwargs.pop("past_key_values"))
-        node = {
-            "prev_op": module.input_layernorm,
-            "layers": [attn.in_proj_qkv, attn.in_proj_z],
-            "inp": input_feat[feature],
-            "module2inspect": attn,
-            "kwargs": kwargs,
-            "_input_feature_name": feature,
-            # Unquantized gate projections read the same normed input.
-            "_scale_consumers": ["linear_attn.in_proj_b", "linear_attn.in_proj_a"],
-        }
-        return self._filter_awq_scaling_sources(module, [node, *nodes])
+        return [node for node in nodes if node["_input_feature_name"] != "linear_attn.in_proj_z"]
 
     def awq_module_replay_inputs(self, module, x, module_kwargs):
         x, kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)

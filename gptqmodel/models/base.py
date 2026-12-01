@@ -7833,6 +7833,8 @@ class BaseQModel(nn.Module):
                 inside = {id(child) for child in boundary.modules()}
                 node["_awq_search_layers"] = [target for target in targets if id(target) in inside]
                 node["_awq_allow_outside_fold"] = True
+            if fold.partial_replay:
+                node["_awq_allow_partial_replay"] = True
             nodes.append(node)
         return self._filter_awq_scaling_sources(layer, nodes)
 

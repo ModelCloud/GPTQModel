@@ -74,11 +74,6 @@ _DELTANET = (
     "tracker-gap: the `linear_attn:!` container entry hides input_layernorm, so the DeltaNet input fold "
     "(in_proj_qkv + in_proj_z, consumers in_proj_a/b) is lost; canonical adds it (verified neutral on tiny qwen3_5)"
 )
-_PHI4 = (
-    "needs-data + override:phi4.py: the lora_A adapter consumers are data, but the override also sets "
-    "`_awq_allow_partial_replay` (the adapters never run in replay; recorded as `partial_replay`), which "
-    "AWQFoldDeclaration cannot express"
-)
 AWQ_FOLD_DIFFERENCES: dict[tuple[str, str], str] = {
     # Definition post-filters and declarations.
     ("chatglm", "default"): "override:chatglm.py: re-anchors the input_layernorm replay boundary to the target",
@@ -105,8 +100,6 @@ AWQ_FOLD_DIFFERENCES: dict[tuple[str, str], str] = {
     ("gemma4_text", "parity_moe"): "override:gemma4.py: KV-shared layers score input_layernorm on self_attn.q_proj",
     ("k2_horizon", "mova_36b_a4b"): "override:k2_horizon.py: MoVA layers drop the input_layernorm fold",
     ("nemotron_h", "default"): "override:nemotron_h.py: MoE layers return no groups",
-    ("phi4mm", "default"): _PHI4,
-    ("phi4mm", "released"): _PHI4,
     ("deci", "default"): "override:decilm.py: appends v_proj -> o_proj after the MLP folds (fold order differs)",
     ("nemotron-nas", "nas_layouts"): "override:decilm.py: appends v_proj -> o_proj after the MLP folds",
     # The tracker misses folds the derivation finds.
@@ -127,10 +120,6 @@ AWQ_FOLD_DIFFERENCES: dict[tuple[str, str], str] = {
     ("sensenova_loop", "released"): _DELTANET,
     ("nanbeige", "qk_layernorm"): _TRACKER_VO,
     ("minimax", "mha"): "tracker-gap: the MHA layout's v_proj -> o_proj is not emitted by the tracker; canonical folds it",
-    ("solar_open2", "tiny_mha"): (
-        "canonical-unsafe: with MHA widths v_proj -> o_proj matches, but o_proj reads the sigmoid-gated or KDA "
-        "gated-norm output; needs `v_proj:nosrc`"
-    ),
     ("exaone", "gqa"): (
         "needs-data: the `awq_folds` fold attn.attention.v_proj -> out_proj is width-mismatched on GQA layouts "
         "(the tracker's group is width-dropped); data folds are not width-gated yet"
@@ -194,7 +183,6 @@ TRACKER_PLANNED: dict[tuple[str, str], str] = {
     ),
     ("nanbeige", "qk_layernorm"): _ADDS.format("self_attn.v_proj -> o_proj"),
     ("minimax", "mha"): _ADDS.format("self_attn.v_proj -> o_proj"),
-    ("solar_open2", "tiny_mha"): _ADDS.format("self_attn.v_proj -> o_proj (canonical-unsafe: o_proj reads a gated output)"),
     ("exaone", "gqa"): "the `awq_folds` fold attn.attention.v_proj -> out_proj raises: GQA v_proj is narrower than out_proj",
     # openvla also keeps the tracker: its phi-2 backbone needs `self_attn.v_proj -> dense`, which no role
     # names and `awq_folds` cannot declare for one backbone only (tests/module_tree/test_openvla_local_port.py).
