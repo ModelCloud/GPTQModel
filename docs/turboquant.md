@@ -41,6 +41,41 @@ Hadamard rows with the paper's Gaussian replay coefficient. The Hadamard
 approximation has direction-dependent bias, so the paper's unbiasedness
 guarantee applies to its Gaussian sketch.
 
+### Frozen per-channel key mean
+
+Attention-bias models add a large per-channel constant to every key. Qwen2 and
+Qwen2.5, for example, keep the bias in `q_proj`, `k_proj` and `v_proj`. After
+the random rotation that constant is a fixed direction, not a coordinate
+distribution centered at zero, so the symmetric codebook is systematically
+offset. The cache removes a frozen key mean before packing and adds the same
+mean back at readout:
+
+1. The first non-empty prefill chunk computes `mu_k` as the mean over its
+   tokens, with one vector per batch item and KV head, and stores it as FP16.
+2. The estimate is frozen. Every later chunk subtracts the same `mu_k`, and
+   only the residual is packed.
+3. `materialize()` adds `mu_k` back before the dtype clamp.
+
+Because the same `mu_k` is added to every key of the cache, it is constant
+across the softmax denominator and cancels in exact arithmetic. Centering is
+therefore safe for bias-free models too; it only changes which part of the key
+the quantizer has to represent. When the first chunk is shorter than
+`center_min_tokens`, centering is disabled for that cache so a noisy estimate
+from a very short prefill cannot be frozen in.
+
+```mermaid
+flowchart LR
+    A["first key chunk"] --> B{"length >= center_min_tokens"}
+    B -->|yes| C["mu_k = token mean<br/>FP16, frozen"]
+    B -->|no| D["centering disabled"]
+    C --> E["keys - mu_k"]
+    D --> E
+    E --> F["rotate, quantize, pack residual"]
+    F --> G["materialize"]
+    G --> H["residual + mu_k"]
+    H --> I["dtype clamp and attention"]
+```
+
 ## Usage
 
 ```python
@@ -69,6 +104,8 @@ model.enable_kv_quant(None)  # use the dense cache for new generations
 | `use_qjl` | `True` | Use TurboQuant-prod for keys. `False` uses the plain MSE quantizer for both sides. |
 | `seed` | `0` | Seed for the Hadamard sign patterns. The codebook is deterministic. |
 | `codebook` | `beta` | `beta` is the paper's coordinate density; `gaussian` is an ablation. |
+| `center_keys` | `True` | Subtract a frozen per-channel key mean before packing and add it back at readout. |
+| `center_min_tokens` | `16` | Shortest first chunk that may estimate `mu_k`; a shorter chunk disables centering for that cache. |
 
 `key_bits` and `value_bits` are in `{2, 3, 4}`. The uniform average is
 `(key_bits + value_bits) / 2`: `4/3` is the 3.5-bit point and `3/2` is the
@@ -87,7 +124,7 @@ of two of at least 8.
 | Family | Status |
 | --- | --- |
 | Llama 3.1 / 3.2 | Supported; used for the end-to-end scores below |
-| Qwen2.5 | Supported; models with an attention bias are more sensitive |
+| Qwen2.5 | Supported; the frozen key mean removes the attention-bias offset before packing |
 | Qwen3 and other ports with full-attention `DynamicCache` layers | Supported by the same cache contract |
 | Sliding-window, chunked or hybrid attention | Rejected before the first forward |
 | MLA, compressed or indexed attention | Rejected before the first forward |
@@ -130,7 +167,10 @@ versus 2320 MiB at 4/3, matching the 1024 to 244 MiB cache difference.
 
 ```mermaid
 flowchart LR
-    A["key/value update"] --> B["normalize by vector norm"]
+    A["key/value update"] --> M{"center_keys and first chunk long enough"}
+    M -->|yes| N["keys: subtract frozen mu_k"]
+    M -->|no| B["normalize by vector norm"]
+    N --> B
     B --> C["Hadamard rotation"]
     C --> D{"keys and use_qjl"}
     D -->|yes| E["b-bit MSE indices<br/>plus one-bit QJL sketch"]
@@ -139,6 +179,7 @@ flowchart LR
     F --> G
     G --> H["materialize on attention call"]
     H --> I["inverse rotation and norm"]
+    I --> P["keys: add frozen mu_k"]
 ```
 
 ### Before and after
@@ -148,6 +189,7 @@ flowchart LR
 | Generation cache | Transformers builds a dense `DynamicCache`. | `GPTQModel.generate()` builds or reuses a `TurboQuantDynamicCache` and consumes an explicit `dynamic` selector. |
 | Persistent cache | Dense FP16/BF16 keys and values. | Packed code indices, FP32 vector RMS values, and optional QJL residuals. |
 | Attention read | Reads the dense cache directly. | Materializes the current dense K/V from the packed chunks, then runs the same attention kernel. |
+| Key distribution | Raw keys, including any attention bias. | Keys minus a frozen per-channel mean; the mean is restored at readout. |
 | Prefill and decode | One dense path. | Both paths quantize every appended token, including generated tokens. |
 | Default | Dense cache. | Unchanged when `kv_quant=None`. |
 
@@ -174,6 +216,10 @@ rounding to the cache dtype. QJL stores an FP16 residual norm and one packed
 bit per component. Setting `use_qjl=False` assigns the full key bit budget
 to MSE and omits both residual fields.
 
+Centering adds one FP16 vector per batch item and KV head:
+`kv_heads * head_dim * 2` bytes per layer, about 2 KiB for 8 KV heads and
+`head_dim=128`. `storage_bytes()` includes it.
+
 For Llama-3.1-8B at 2K/4K/8K context the packed payload is 69/138/276 MiB
 at 4/4, 61/122/244 MiB at 4/3, and 45/90/180 MiB at 3/2.
 
@@ -197,6 +243,10 @@ The implementation fails closed instead of silently degrading:
 - `use_cache=False` skips TurboQuant cache creation.
 - Keys and values use matching shapes, devices and FP16, BF16 or FP32 dtypes.
   Readout saturates within the output dtype's finite range.
+- Key-mean centering is on by default and is frozen from the first non-empty
+  chunk. A first chunk shorter than `center_min_tokens` disables it for that
+  cache. Beam reorder, batch selection and batch repeats move the frozen mean
+  with the packed chunks.
 - TurboQuant and LeapQuant cannot be enabled together yet; a load or toggle
   that asks for both raises.
 - Training and autograd are not supported.
@@ -212,11 +262,15 @@ python -m pytest tests/test_turboquant.py tests/test_turboquant_gpu.py \
 an independent quadrature fixed point, checks the Hadamard butterfly against a
 dense matrix, round-trips every supported code width, verifies the MSE
 nearest-centroid decision and the QJL inner-product bias, and exercises cache
-prefill/decode/batch/reorder/reset transitions and every rejection path.
+prefill/decode/batch/reorder/reset transitions and every rejection path. It
+also checks that centering reduces the reconstruction error of keys with a
+large per-channel offset, that the mean is frozen after the first chunk, that
+a short first chunk falls back to no centering, and that rollback restores the
+previous mean.
 `test_turboquant_gpu.py` requires a CUDA or ROCm device and compares the packed
 codes and reconstruction with the CPU cache. The model test loads a tiny
 Llama port through `GPTQModel.load` and checks dense/quantized logits and
-greedy generation.
+greedy generation, including a tiny port with `attention_bias=True`.
 
 The cache primitives (`torch.bucketize`, bitwise packers, the
 `cumulative_trapezoid`/`trapezoid`/`searchsorted` codebook solver and the
@@ -260,13 +314,19 @@ Qwen2.5-0.5B the order reverses (prod 164 versus MSE 398 at 4/4), which matches
 the paper's own observation that prod wins at lower bit ratios. The default
 stays on prod; a per-model selection policy is not part of this phase.
 
-Models with an attention bias are more sensitive. Qwen2.5-0.5B showed a larger
-perplexity increase at 4/3. The Qwen2 port sets `bias=True` on the q/k/v
-projections, so the key carries a per-channel constant offset that the rotation
-cannot spread and the symmetric codebook no longer matches the coordinate
-distribution. Llama has no attention bias and is unaffected. Use the current
-benchmark to measure throughput with prefill and decode synchronized at the
-timer boundaries.
+Models with an attention bias need the frozen key mean. The Qwen2 port sets
+`bias=True` on the q/k/v projections, so the key carries a per-channel
+constant offset that the rotation cannot spread and the symmetric codebook no
+longer matches the coordinate distribution. On Qwen2.5-0.5B, 4/4 over
+16 x 512-token windows measured dense 22.44, 347.14 without centering, and
+55.00 with centering on the default prod key quantizer; MSE-only keys
+(`use_qjl=False`) reached 33.08. On the 32K protocol the same 4/4
+configurations moved from 253.93 to 33.74 (prod) and from 154.90 to 20.27
+(MSE), against dense 13.77. The remaining gap for prod is the key-quantizer
+choice, not the mean. Llama-3.1-8B 4/3 stayed within measurement error:
+7.4254 dense, 7.7089 without centering, and 7.7113 with centering. Use the
+current benchmark to measure throughput with prefill and decode synchronized
+at the timer boundaries.
 
 ```bibtex
 @inproceedings{zandieh2026turboquant,

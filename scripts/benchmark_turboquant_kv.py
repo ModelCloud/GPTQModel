@@ -51,8 +51,17 @@ def _policy(name: str) -> TurboQuantConfig | None:
         return None
     if not name.startswith("tq-"):
         raise ValueError(f"Unsupported config {name!r}; use dense or tq-KEY/VALUE")
-    key_bits, value_bits = name.removeprefix("tq-").split("/")
-    return TurboQuantConfig(key_bits=int(key_bits), value_bits=int(value_bits))
+    body = name.removeprefix("tq-")
+    center_keys = True
+    if body.endswith("-nocenter"):
+        body = body.removesuffix("-nocenter")
+        center_keys = False
+    key_bits, value_bits = body.split("/")
+    return TurboQuantConfig(
+        key_bits=int(key_bits),
+        value_bits=int(value_bits),
+        center_keys=center_keys,
+    )
 
 
 def _load_tokens(tokenizer, split: str, rows: int, seq_len: int) -> torch.Tensor:
