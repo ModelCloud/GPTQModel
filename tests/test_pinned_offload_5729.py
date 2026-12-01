@@ -134,7 +134,7 @@ def test_unavailable_pinned_memory_falls_back_to_pageable(monkeypatch):
     assert _bitwise_equal(module.proj.weight, expected)
 
 
-def test_small_tensors_bypass_pinned_staging(monkeypatch):
+def test_small_tensors_are_staged_unless_the_caller_opts_out(monkeypatch):
     _stage_cpu_tensors(monkeypatch)
     pinned_allocations = []
     real_empty = torch.empty
@@ -148,11 +148,23 @@ def test_small_tensors_bypass_pinned_staging(monkeypatch):
 
     module = nn.Module()
     module.small = nn.Linear(64, 64, bias=False, dtype=torch.bfloat16)
+    expected = module.small.weight.detach().clone()
 
     move_module_to_cpu_pinned(module)
 
-    assert pinned_allocations == []
+    # A pageable copy is unsafe at any size on the affected driver, so even a
+    # 64x64 weight is staged; the installed parameter stays pageable and
+    # bit-exact.
+    assert pinned_allocations != []
     assert not module.small.weight.is_pinned()
+    assert _bitwise_equal(module.small.weight, expected)
+
+    # The threshold remains an explicit opt-out for callers that know their
+    # tensors are safe.
+    pinned_allocations.clear()
+    module.opt_out = nn.Linear(64, 64, bias=False, dtype=torch.bfloat16)
+    move_module_to_cpu_pinned(module.opt_out, pin_min_bytes=8 * 1024 * 1024)
+    assert pinned_allocations == []
 
 
 def test_empty_tensor_does_not_allocate_staging(monkeypatch):

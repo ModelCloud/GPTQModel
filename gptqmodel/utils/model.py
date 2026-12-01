@@ -457,7 +457,7 @@ def to_cpu_pinned_staged(
     tensor: torch.Tensor,
     *,
     dtype: Optional[torch.dtype] = None,
-    pin_min_bytes: int = 8 * 1024 * 1024,
+    pin_min_bytes: int = 0,
     chunk_bytes: int = 64 * 1024 * 1024,
     staging: Optional[dict[torch.dtype, torch.Tensor]] = None,
     streams: Optional[dict[torch.device, torch.cuda.Stream]] = None,
@@ -465,17 +465,26 @@ def to_cpu_pinned_staged(
     """Copy one tensor to pageable CPU storage through a bounded pinned buffer.
 
     Pageable device-to-host copies synchronously fault each destination page and
-    can stall on GB10, so large CUDA tensors are copied through pinned host
-    memory. Pinning the *destination* would make the copy fast, but a module
-    that keeps that destination as its parameter retains non-swappable memory
-    for the rest of the process (#5729), and the pinned allocator rounds every
-    live block up to a power of two.
+    can stall on GB10, so CUDA tensors are copied through pinned host memory.
+    Pinning the *destination* would make the copy fast, but a module that keeps
+    that destination as its parameter retains non-swappable memory for the rest
+    of the process (#5729), and the pinned allocator rounds every live block up
+    to a power of two.
 
     Copy each chunk through one reused pinned buffer into pageable CPU storage
     instead. The pinned footprint stays bounded by ``chunk_bytes``, the returned
     tensor is pageable, and the device copy still avoids pageable destination
-    faults. Small tensors keep the direct copy because pinning them would cost
-    allocator metadata for no transfer benefit.
+    faults.
+
+    Every CUDA source takes the staged path by default (``pin_min_bytes=0``).
+    A pageable copy is not merely slow on the affected driver: the copy can
+    spin inside the driver while holding its context lock, and every other
+    CUDA call in the process then blocks behind it -- an unbounded stall that
+    is only observed with the full quantize pipeline running, not with a copy
+    loop in isolation. The threshold therefore stays as an explicit opt-out
+    for callers that know their tensors are safe, not as a size default: the
+    staged path is size independent and reuses one buffer, so small tensors do
+    not pay a pinned allocation per copy.
 
     ``staging`` and ``streams`` let a caller reuse one pinned buffer and one
     stream per device across a module move; a one-off caller may omit them.
@@ -531,10 +540,14 @@ def to_cpu_pinned_staged(
     result = torch.empty(source.shape, dtype=target_dtype, device=CPU)
     source_flat = source.view(-1)
     result_flat = result.view(-1)
-    stream = streams.setdefault(
-        source.device,
-        torch.cuda.current_stream(source.device),
-    )
+    # Only an accelerator source has a copy stream to wait on. The staging
+    # branch itself is device agnostic (tests drive it with host tensors), so
+    # resolve the stream lazily instead of entering the CUDA backend for a
+    # host-only source.
+    stream = streams.get(source.device)
+    if stream is None and source.device.type == "cuda":
+        stream = torch.cuda.current_stream(source.device)
+        streams[source.device] = stream
     for start in range(0, source.numel(), chunk_elements):
         end = min(start + chunk_elements, source.numel())
         count = end - start
@@ -542,7 +555,8 @@ def to_cpu_pinned_staged(
             source_flat[start:end],
             non_blocking=True,
         )
-        stream.synchronize()
+        if stream is not None:
+            stream.synchronize()
         result_flat[start:end].copy_(buffer[:count])
     return result
 
@@ -550,7 +564,7 @@ def to_cpu_pinned_staged(
 def move_module_to_cpu_pinned(
     module: nn.Module,
     *,
-    pin_min_bytes: int = 8 * 1024 * 1024,
+    pin_min_bytes: int = 0,
     chunk_bytes: int = 64 * 1024 * 1024,
 ) -> nn.Module:
     """Move a module to CPU through a bounded, reused pinned staging buffer.
