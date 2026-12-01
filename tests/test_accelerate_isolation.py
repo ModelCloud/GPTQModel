@@ -199,6 +199,30 @@ def test_device_map_is_upstream_outside_and_refused_inside_gptqmodel_calls(tmp_p
     assert "requires `accelerate`" in result["inside"]
 
 
+def test_none_placement_kwargs_are_not_accelerate_requests():
+    """Wrappers pass their default ``device_map=None`` through unconditionally."""
+
+    from gptqmodel.models.loader import _reject_accelerate_placement_kwargs
+
+    kwargs = {
+        "device_map": None,
+        "max_memory": None,
+        "offload_folder": None,
+        "offload_buffers": None,
+    }
+    _reject_accelerate_placement_kwargs("GPTQModel.load", kwargs)
+    assert kwargs == {}
+
+    for name, value in (
+        ("device_map", "auto"),
+        ("max_memory", {"cpu": "1GiB"}),
+        ("offload_folder", "/tmp/offload"),
+        ("offload_buffers", True),
+    ):
+        with pytest.raises(TypeError, match=name):
+            _reject_accelerate_placement_kwargs("GPTQModel.load", {name: value})
+
+
 @pytest.mark.skipif(not ACCELERATE_INSTALLED, reason="only meaningful when Accelerate is installed")
 def test_transformers_module_first_imported_inside_the_scope_keeps_its_accelerate_bindings():
     """A lazily imported module must bind what an unscoped import binds.

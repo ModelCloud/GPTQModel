@@ -918,14 +918,24 @@ _REMOVED_PLACEMENT_KWARGS = {
 
 
 def _reject_accelerate_placement_kwargs(api_name: str, kwargs) -> None:
-    """GPT-QModel does not consume Accelerate's placement vocabulary."""
+    """GPT-QModel does not consume Accelerate's placement vocabulary.
+
+    ``None`` is not a placement request. Integrations such as evalution pass
+    their default ``device_map=None`` through unconditionally; refusing it
+    broke every evalution-backed load before the model was read. Drop the
+    ``None`` entries so they cannot reach Transformers either, and keep the
+    loud error for every actual value.
+    """
 
     for name, replacement in _REMOVED_PLACEMENT_KWARGS.items():
-        if name in kwargs:
+        if name not in kwargs:
+            continue
+        if kwargs[name] is not None:
             raise TypeError(
                 f"{api_name}() does not accept `{name}`: GPT-QModel does not consume Accelerate's "
                 f"placement arguments. Use {replacement} (gptqmodel.weight_loader.Placement)."
             )
+        kwargs.pop(name)
 
 
 def resolve_accel_device(device):
