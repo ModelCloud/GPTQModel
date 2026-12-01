@@ -1176,6 +1176,16 @@ class ModelTest(unittest.TestCase):
             compare_backends = (self.LOAD_BACKEND,)
         else:
             compare_backends = (BACKEND.MARLIN, BACKEND.GEMM)
+            if not requires_nvidia_cuda():
+                # `BACKEND.GEMM` is the native CUDA AWQ extension
+                # (`AwqGEMMLinear`), which refuses ROCm and CPU. Validate the
+                # same FORMAT.GEMM checkpoint with the portable Triton GEMM on
+                # ROCm; a CPU-only host keeps only the Marlin slot, which the
+                # fallback below turns into the torch reader.
+                if torch.cuda.is_available():
+                    compare_backends = (BACKEND.MARLIN, BACKEND.AWQ_GEMM_TRITON)
+                else:
+                    compare_backends = (BACKEND.MARLIN,)
         fallback_backend = None
         if BACKEND.MARLIN in compare_backends:
             try:
