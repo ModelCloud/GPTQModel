@@ -80,6 +80,7 @@ REFUSED_HF_QUANT_METHODS = {
     "twla": "TWLA",
     "nf12": "NF12",
     "tt-blockfloat": "Tenstorrent block-float",
+    "tetra": "Tetra",
     SINQ_EXPORT_QUANT_METHOD: "SINQ",
 }
 
@@ -103,6 +104,7 @@ REFUSED_HF_QUANT_METHOD_REMEDIES = {
     "twla": "`GPTQModel.load`",
     "nf12": "`GPTQModel.load`",
     "tt-blockfloat": "`GPTQModel.load`",
+    "tetra": "`GPTQModel.load`",
     SINQ_EXPORT_QUANT_METHOD: "`GPTQModel.load`",
     GGUF_EXPORT_QUANT_METHOD: "`GPTQModel.load`",
 }
@@ -121,6 +123,7 @@ REFUSED_HF_QUANT_METHOD_SUPPORT_ROWS = {
     "qqq": "QQQ",
     "twla": "TWLA (ternary weights + low-bit activations)",
     "nf12": "NF12",
+    "tetra": "[Tetra](tetra.md)",
     SINQ_EXPORT_QUANT_METHOD: "SINQ",
 }
 

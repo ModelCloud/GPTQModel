@@ -65,6 +65,7 @@ _CHECKPOINT_ROLE_BY_STEP = {
     ProcessorStep.G2PTQ: "primary",
     ProcessorStep.QQQ: "primary",
     ProcessorStep.TWLA: "primary",
+    ProcessorStep.TETRA: "primary",
     ProcessorStep.AWQ: "primary",
     ProcessorStep.PARO: "primary",
     ProcessorStep.MACAQ: "primary",

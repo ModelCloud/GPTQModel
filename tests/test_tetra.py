@@ -233,3 +233,37 @@ def test_config_round_trip_preserves_fields():
     assert restored.search_effort == "paper"
     assert restored.rotation_seed == 99
     assert restored.percdamp == 0.02
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_config_rejects_a_non_finite_rotation_seed(bad):
+    with pytest.raises((ValueError, TypeError, OverflowError)):
+        TetraConfig(rotation_seed=bad, offload_to_disk=False)
+
+
+def test_run_plan_declares_tetra_checkpointing():
+    from gptqmodel.models import ProcessorStep
+    from gptqmodel.models.quantization_run_plan import QuantizationRunPlan
+
+    config = TetraConfig(offload_to_disk=False)
+    plan = QuantizationRunPlan.build(
+        config,
+        format_code=FORMAT.TETRA,
+        pack_backend=None,
+        loop_backend=None,
+        batch_size=1,
+        needs_lora=False,
+    )
+
+    assert plan.processors == (ProcessorStep.TETRA,)
+    assert plan.checkpoint_supported
+
+
+def test_save_warning_names_gptqmodel_for_tetra():
+    from gptqmodel.models.writer import hf_compat_warnings
+
+    warnings = hf_compat_warnings(TetraConfig(offload_to_disk=False), FORMAT.TETRA)
+    refused = [message for message in warnings if "GPT-QModel-only layout" in message]
+
+    assert len(refused) == 1
+    assert "`GPTQModel.load`" in refused[0]

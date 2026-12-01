@@ -22,6 +22,7 @@ reference inventories, not a promise that every combination works on every devic
 | Group Aware Act Reordering | ✅          | ✅ | ✅ | ✅ | ✅             |
 | QQQ                       | ✅          | x | x | x | x             |
 | VPTQ                      | ✅          | x | x | x | x             |
+| [Tetra](tetra.md)          | ✅          | x | x | x | x             |
 | MACaQ (MXFP4 W4A4)        | ✅          | x | x | x | x             |
 | NVFP4 (W4A16)             | ✅          | x | x | x | x             |
 | NF12                      | ✅          | x | x | x | x             |
@@ -109,6 +110,7 @@ which can mix precisions inside a merged module.
 | `METHOD.PARO` | `FORMAT.PARO` | `BACKEND.PARO_CUDA`, `BACKEND.PARO_TRITON` |
 | `METHOD.QQQ` | `FORMAT.QQQ` | `BACKEND.QQQ`, `BACKEND.QQQ_TORCH` |
 | `METHOD.VPTQ` | `FORMAT.VPTQ` | `BACKEND.VPTQ_CUDA`, `BACKEND.VPTQ_TORCH` |
+| `METHOD.TETRA` | `FORMAT.TETRA` | `BACKEND.TETRA_TORCH` |
 | `METHOD.MACAQ` | `FORMAT.MXFP4_MACAQ` | `BACKEND.MACAQ_TRITON`, `BACKEND.MACAQ_TORCH` |
 | `METHOD.NVFP4` | `FORMAT.NVFP4` | `BACKEND.NVFP4_TORCH` |
 | `METHOD.NF12` (`nf12`) | `FORMAT.NF12` (`nf12`) | `BACKEND.NF12` (`nf12`) |
