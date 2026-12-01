@@ -40,6 +40,7 @@ from gptqmodel.utils.leapquant import (
     LeapQuantConfig,
     LeapQuantDynamicCache,
     LeapQuantLinearAttentionLayer,
+    _thin_singular_pairs,
     make_leapquant_cache,
 )
 
@@ -588,6 +589,74 @@ def test_qwen3_next_quantized_prefill_handles_rank_deficient_state(device):
     assert torch.isfinite(state.key_scale).all()
     assert torch.isfinite(state.value_scale).all()
     assert torch.isfinite(state.materialize()).all()
+
+
+def _rank_deficient_gram_matrix():
+    """One healthy head plus one numerically rank-one head.
+
+    The second head repeats a row scaled by ~1e-16, so its normalized Gram
+    diagonal falls to ~1e-32. That is the layout NVPL's float32 ``syevd``
+    rejects with ``LinAlgError`` while MKL/OpenBLAS converge.
+    """
+
+    torch.manual_seed(53)
+    row = torch.randn(8)
+    ratios = torch.tensor([1e-16, -2e-16, 3e-16, -1.5e-16, 5e-17])
+    rank_one = torch.cat([row.unsqueeze(0), row.unsqueeze(0) * ratios.unsqueeze(1)])
+    return torch.stack([rank_one, torch.randn(6, 8)]).unsqueeze(0)
+
+
+def _assert_thin_pairs_match_float64(matrix):
+    left, singular = _thin_singular_pairs(matrix)
+    assert torch.isfinite(left).all()
+    assert torch.isfinite(singular).all()
+
+    values64, vectors64 = torch.linalg.eigh(matrix.double() @ matrix.double().transpose(-1, -2))
+    top64 = values64[..., -1].clamp_min(0.0).sqrt()
+    assert torch.allclose(singular[..., 0].double(), top64, rtol=1e-5, atol=1e-7)
+    overlap = (left[..., 0].double() * vectors64[..., -1]).sum(dim=-1).abs()
+    assert torch.all(overlap > 1.0 - 1e-5)
+
+    # The leading pair reproduces the matrix up to its numerical rank.
+    root = singular[..., :1].unsqueeze(-1)
+    right = matrix.transpose(-1, -2) @ left[..., :1] / root
+    recon = (left[..., :1] * root) @ right.transpose(-1, -2)
+    # Only the rank-one head is reproduced by its leading pair; the healthy
+    # head keeps its full numerical rank.
+    recon_err = (recon - matrix).abs().amax(dim=(-2, -1))
+    tolerance = 1e-5 * matrix.abs().amax(dim=(-2, -1))
+    assert recon_err[0, 0] < tolerance[0, 0]
+
+
+def test_thin_singular_pairs_handles_rank_deficient_gram():
+    # Regression: NVPL float32 eigh aborted here, killing quantization.
+    _assert_thin_pairs_match_float64(_rank_deficient_gram_matrix())
+
+
+def test_thin_singular_pairs_retries_failed_eigh(monkeypatch):
+    # Platform-independent guard: the fallback must run after one backend
+    # failure and still produce the same retained subspace.
+    real_eigh = torch.linalg.eigh
+    calls = []
+
+    def fail_once(matrix, *args, **kwargs):
+        calls.append(matrix.shape)
+        if len(calls) == 1:
+            raise torch.linalg.LinAlgError("linalg.eigh: simulated backend failure")
+        return real_eigh(matrix, *args, **kwargs)
+
+    monkeypatch.setattr(torch.linalg, "eigh", fail_once)
+    matrix = _rank_deficient_gram_matrix()
+    left, singular = _thin_singular_pairs(matrix)
+    assert len(calls) == 2
+    assert torch.isfinite(left).all()
+    assert torch.isfinite(singular).all()
+
+    values64, vectors64 = torch.linalg.eigh(matrix.double() @ matrix.double().transpose(-1, -2))
+    top64 = values64[..., -1].clamp_min(0.0).sqrt()
+    assert torch.allclose(singular[..., 0].double(), top64, rtol=1e-5, atol=1e-7)
+    overlap = (left[..., 0].double() * vectors64[..., -1]).sum(dim=-1).abs()
+    assert torch.all(overlap > 1.0 - 1e-5)
 
 
 @pytest.mark.parametrize("device", _devices())
