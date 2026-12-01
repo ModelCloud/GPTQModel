@@ -621,11 +621,11 @@ def test_excluded_projection_is_never_a_fold_source(family):
             )
     # `falcon_mamba` declares every projection `:nosrc`, so it has no Linear
     # source at all and is quantized plainly. Apertus and LFM3 text fold
-    # only through input norms for the tested layouts. Bloom, GPT-BigCode,
-    # GPT-NeoX and MPT plan from their fold declarations now; their only
-    # former Linear source was a width-dropped fused-QKV guess.
+    # only through input norms for the tested layouts. Falcon, Bloom,
+    # GPT-BigCode, GPT-NeoX and MPT plan from their fold declarations now;
+    # their only former Linear source was a width-dropped fused-QKV guess.
     assert checked or family in PLAIN_QUANTIZATION_FAMILIES or family in {
-        "falcon_mamba", "apertus", "lfm3", "bloom", "gpt_bigcode", "gpt_neox", "mpt",
+        "falcon_mamba", "apertus", "lfm3", "falcon", "bloom", "gpt_bigcode", "gpt_neox", "mpt",
     }, family
 
 

@@ -199,31 +199,31 @@ _SHARED_EXPERT_UNROUTED = (
     "declarations skip it (the MoE root captured no rows); it also preserves the shared-norm `dynamic` "
     "exclusion and the latent width edge (`moe_latent_size == hidden_size`)"
 )
-_SHARED_PARENT = (
-    "inherits Glm4vGPTQ, shared with glm4v_moe/glm4v_moe_text, whose data-dependent differences are pinned"
+_MLA_LATENT_KV = (
+    "the tracker emits a width-valid `self_attn.kv_a_layernorm -> self_attn.kv_b_proj` MLA latent fold; "
+    "`kv_b_proj` is not a first-stage leaf, so the declarations never emit it"
 )
-_EMPTY_CAPTURE = (
-    "an empty/absent capture changes the effective group set: the tracker emits a group that falls back, "
-    "keeps a narrower target set, or merges a member the declarations skip or retarget (the declaration "
-    "path's empty-capture contract, #6630 class)"
+_MHA_TRACKER_GAP = (
+    "under an MHA config the declarations emit a valid `self_attn.v_proj -> o_proj` fold that the tracker "
+    "misses; adopting it changes numerics and needs its own quality-evidenced PR"
+)
+_CLIP_MISSING_FEATURE = (
+    "a layer with no captured rows keeps its declared folds with `inp=None`, and the processor's clip "
+    "search raises KeyError for an ungrouped projection with no capture; the type stays on the tracker "
+    "until that processor fix lands"
 )
 DATA_DEPENDENT_KEEPS: dict[str, str] = {
     "dbrx_converted": _MHA_OUT,
+    "deepseek_v3": _CLIP_MISSING_FEATURE,
     "deepseek_vl_v2": _MLA_LATENT,
-    "glm4v": _SHARED_PARENT,
+    "kimi_k2": _CLIP_MISSING_FEATURE,
+    "kimi_k25": _CLIP_MISSING_FEATURE,
     "lfm2": _MHA_OUT,
     "lfm2_vl": _MHA_OUT,
+    "minimax_m3_vl": _MHA_TRACKER_GAP,
     "nemotron_h_puzzle": _SHARED_EXPERT_UNROUTED,
     "nemotronh_nano_omni_reasoning_v3": _MIXER_FEATURE,
-    **dict.fromkeys(
-        (
-            "deepseek_v3", "kimi_k2", "deepseek_v32", "dots3_note", "flint", "glm4_moe", "glm4v_moe",
-            "glm4v_moe_text", "kimi_k25", "llama4", "llama4_text", "mimo_v2_flash", "minimax_m3_vl", "xing4_0",
-            "ernie4_5_moe", "ernie4_5_moe_vl", "ernie4_5_vl_moe", "falcon", "refinedWeb", "refinedWebModel",
-            "falcon_h1", "moss", "qwen3_next",
-        ),
-        _EMPTY_CAPTURE,
-    ),
+    "xing4_0": _MLA_LATENT_KV,
 }
 
 CASES = [

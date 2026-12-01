@@ -11,8 +11,6 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 class DeepSeekV32QModel(BaseQModel):
     """DeepSeek-V3.2 MLA/DSA model with dense and routed/shared-MoE layers."""
 
-    awq_groups_from_tree_order = True
-
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",

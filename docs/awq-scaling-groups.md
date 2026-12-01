@@ -136,6 +136,11 @@ between the declarations and the effective plan. Definitions whose only
 tracker difference was a width-dropped guess are released: removing their
 opt-out changes the fixture by exactly those `drop:width` rows.
 
+An absent or empty capture no longer keeps a type on the tracker either: the
+declaration path keeps the full group and the processor's fallback owns it
+(#6630), where the tracker either drops the group or folds a narrowed set that
+can omit an uncaptured reader.
+
 ## Fold legality rules
 
 `gptqmodel/quantization/awq/fold_rules.py` holds every structural rule for
