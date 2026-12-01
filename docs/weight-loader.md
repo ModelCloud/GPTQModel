@@ -213,6 +213,12 @@ loader.dispatch(model)
 
 - No hook ever empties a device cache.
 - An execution device is always given explicitly.
+- On a quantized load (`simple_dispatch_model`), every entry returns its
+  outputs on the input device: resident entries through
+  `AlignDevicesHook(io_same_device=True)`, `cpu>` entries through
+  `CpuOffload(io_same_device=True)`, and `disk>` entries through a boundary
+  hook on the entry module. A `cpu>accel:1` or `disk>accel:1` run between
+  `accel:0` layers therefore hands its activations back to `accel:0` (#6558).
 - `CpuOffload` and `AlignDevicesHook` drive packed modules that own only
   buffers.
 - Hooks are installed as `module._hf_hook` / `module._old_forward`, because
