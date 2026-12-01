@@ -213,7 +213,7 @@ model.quantize(CalibrationConfig(dataset=texts, exclude_attention_sinks=True))
 ```
 
 The default (`None`) is per model: Llama 3 checkpoints quantized with GPTQ
-exclude the sinks automatically (Llama-3.2-1B wikitext2 PPL 53.9 -> 15.0,
+or QQQ exclude the sinks automatically (Llama-3.2-1B wikitext2 PPL 53.9 -> 15.0,
 issue #6498); every other model keeps them unless you pass `True`. See
 [attention-sink exclusion](calibration-attention-sinks.md#default-per-model-off-unless-measured-6498).
 
