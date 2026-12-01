@@ -188,7 +188,7 @@ class TestTransformers(ModelTest):
         # assert "paris" in result.lower(), f"`paris` not found in `{result}`"
 
         eval_tasks = ["arc_challenge"] if self._is_fast_model_test_mode() else ["arc_challenge", "mmlu_stem"]
-        bench_result = evaluate(model_or_id_or_path=model, tasks=eval_tasks)
+        bench_result = evaluate(model_or_id_or_path=model, tokenizer=tokenizer, tasks=eval_tasks)
 
         del model
         torch_empty_cache()

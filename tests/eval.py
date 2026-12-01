@@ -596,6 +596,7 @@ def _build_evalution_runtime(
             engine=engine,
             model_config=model_config,
             model=model_or_id_or_path,
+            tokenizer=None if isinstance(tokenizer, str) else tokenizer,
         )
         return engine, model_config, session
 
@@ -604,15 +605,20 @@ def _build_evalution_runtime(
     )
 
 
-def _build_evalution_session_from_model(*, engine: Any, model_config: Any, model: Any):
+def _build_evalution_session_from_model(*, engine: Any, model_config: Any, model: Any, tokenizer: Any = None):
     from evalution.engines.transformers_common import _clone_prepare_tokenizer, _resolve_input_device
     from evalution.engines.transformers_compat import TransformersCompatSession
 
     wrapper_model = model
     inner_model = getattr(model, "model", model)
-    tokenizer = getattr(model, "tokenizer", None)
+    # A GPTQModel wrapper carries its tokenizer; a plain Transformers/PEFT model
+    # does not, so an explicit `evaluate(..., tokenizer=...)` object is used instead.
+    tokenizer = getattr(model, "tokenizer", None) or tokenizer
     if tokenizer is None:
-        raise ValueError("Tokenizer must be attached to the loaded model instance for Evalution-backed evaluation.")
+        raise ValueError(
+            "Evalution-backed evaluation of a model instance needs a tokenizer: attach one to the model "
+            "or pass `tokenizer=` to evaluate()."
+        )
 
     trust_remote_code = (
         engine.trust_remote_code
