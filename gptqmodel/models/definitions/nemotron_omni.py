@@ -34,6 +34,7 @@ class NemotronOmniQModel(NemotronHQModel):
     )
     require_trust_remote_code = False
     require_monkeypatch = False
+    base_modules_include_root_siblings = True
     fusable = None
     defuser_module_paths = ("language_model",)
     out_of_model_tensors = {"prefixes": ["vision_model.radio_model.input_conditioner",
@@ -69,14 +70,6 @@ class NemotronOmniQModel(NemotronHQModel):
         from ..ports.nemotron_omni.checkpoint import reversed_mapping
 
         return reversed_mapping()
-
-    @classmethod
-    def get_base_modules(cls, model):
-        base_modules = super().get_base_modules(model)
-        for name, _ in model.named_children():
-            if name != "language_model":
-                base_modules.append(name)
-        return base_modules
 
     @staticmethod
     def _has_multimodal_inputs(kwargs) -> bool:
