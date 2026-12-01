@@ -1,22 +1,19 @@
-# Compose native checkpoint passthrough and save overlays
+# Compose native checkpoint passthrough
 
-Preserve source-native checkpoint names and untouched tensors, compose validated auxiliary overlays, stream exact passthrough exports, reject incomplete publication trees (every module an EXL3 quant-log row names must be packed), and keep the tensor manifest out of the model config. Retain early auxiliary-source validation and the earlier atomic shard writer.
+Preserve source-native checkpoint names and untouched tensors, stream exact passthrough exports, reject incomplete publication trees (every module an EXL3 quant-log row names must be packed), and keep the tensor manifest out of the model config. Retain early auxiliary-source validation and the earlier atomic shard writer.
 
 This page describes the shipped API and conditional calls carried from the working fork. It is a structural call map, with no invented execution ordering between public entry points. Solid edges name calls present in the source; dashed edges expose class entry points. Rejected states and propagated failures are marked separately.
 
 ```mermaid
 flowchart TD
-    S0["_validated_save_state_overlay"]
     S1["_exllamav3_checkpoint_passthrough_plan"]
     S2["_build_exllamav3_checkpoint_passthrough_state_dict"]
     S4["_exllamav3_owned_native_source_names"]
     S3["ModelWriter"]
     E["RuntimeError, TypeError, ValueError"]
-    S0 -->|"raises on rejected input/state"| E
     S1 -->|"raises on rejected input/state"| E
     S2 -->|"raises on rejected input/state"| E
     S2 -->|"scopes native entries"| S4
-    S3 -->|"calls where selected"| S0
     S3 -->|"calls where selected"| S1
     S3 -->|"calls where selected"| S2
     S3 -->|"raises on rejected input/state"| E
@@ -25,7 +22,6 @@ flowchart TD
 
 | Before this extraction layer | Carried implementation |
 |---|---|
-| API absent in the previous stack layer (path/symbol checked) | `gptqmodel/models/writer.py::_validated_save_state_overlay`: `_validated_save_state_overlay` |
 | API absent in the previous stack layer (path/symbol checked) | `gptqmodel/models/writer.py::_exllamav3_checkpoint_passthrough_plan`: `_exllamav3_checkpoint_passthrough_plan` |
 | API absent in the previous stack layer (path/symbol checked) | `gptqmodel/models/writer.py::_build_exllamav3_checkpoint_passthrough_state_dict`: `_build_exllamav3_checkpoint_passthrough_state_dict` |
 | Previous stack layer: `gptqmodel/models/writer.py:799` | `gptqmodel/models/writer.py::ModelWriter`: `ModelWriter` |

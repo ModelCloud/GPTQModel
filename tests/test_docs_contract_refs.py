@@ -160,8 +160,6 @@ CONTRACT_REFS = (
      "_build_exllamav3_checkpoint_passthrough_state_dict", SYMBOL_CITATION),
     ("docs/native-checkpoint-export.md", "gptqmodel/models/writer.py",
      "_exllamav3_checkpoint_passthrough_plan", SYMBOL_CITATION),
-    ("docs/native-checkpoint-export.md", "gptqmodel/models/writer.py",
-     "_validated_save_state_overlay", SYMBOL_CITATION),
     ("docs/qqq-activation-grid.md", "gptqmodel/nn_modules/qlinear/qqq.py",
      "QQQLinear", SYMBOL_CITATION),
     ("docs/qqq-activation-grid.md", "gptqmodel/nn_modules/qlinear/qqq_triton.py",

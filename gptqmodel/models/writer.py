@@ -1568,100 +1568,16 @@ def _merge_selected_tensors_into_state_dict(
         )
 
 
-def _validated_save_state_overlay(owner):
-    """Return one validated out-of-tree model overlay contract, if attached."""
-
-    provider = getattr(owner, "save_state_overlay", None)
-    if not callable(provider):
-        return None
-    contract = provider()
-    if contract is None:
-        return None
-    if not isinstance(contract, dict):
-        raise TypeError("save-state overlay contract must be a dictionary")
-    overlay_model = contract.get("model")
-    prefixes = contract.get("replace_prefixes")
-    if not isinstance(overlay_model, torch.nn.Module):
-        raise TypeError("save-state overlay has no torch module")
-    if (
-        not isinstance(prefixes, (list, tuple))
-        or not prefixes
-        or any(not isinstance(prefix, str) or not prefix for prefix in prefixes)
-        or len(set(prefixes)) != len(prefixes)
-    ):
-        raise ValueError("save-state overlay prefixes must be unique non-empty strings")
-    normalized = tuple(
-        prefix if prefix.endswith(".") else f"{prefix}." for prefix in prefixes
-    )
-    return contract, overlay_model, normalized
-
-
-def _validated_save_state_overlay_suffixes(contract):
-    expected_suffixes = contract.get("expected_suffixes")
-    if expected_suffixes is None:
-        return None
-    if (
-        not isinstance(expected_suffixes, (list, tuple))
-        or not expected_suffixes
-        or any(
-            not isinstance(suffix, str) or not suffix
-            for suffix in expected_suffixes
-        )
-        or len(set(expected_suffixes)) != len(expected_suffixes)
-    ):
-        raise ValueError(
-            "save-state overlay expected suffixes must be unique non-empty strings"
-        )
-    return set(expected_suffixes)
-
-
-def _validated_save_state_overlay_removals(contract):
-    """Return source-checkpoint prefixes superseded under different names."""
-
-    prefixes = contract.get("remove_prefixes")
-    if prefixes is None:
-        return (), None
-    if (
-        not isinstance(prefixes, (list, tuple))
-        or not prefixes
-        or any(not isinstance(prefix, str) or not prefix for prefix in prefixes)
-        or len(set(prefixes)) != len(prefixes)
-    ):
-        raise ValueError(
-            "save-state overlay removal prefixes must be unique non-empty strings"
-        )
-    normalized = tuple(
-        prefix if prefix.endswith(".") else f"{prefix}." for prefix in prefixes
-    )
-    expected_suffixes = contract.get("remove_expected_suffixes")
-    if (
-        not isinstance(expected_suffixes, (list, tuple))
-        or not expected_suffixes
-        or any(
-            not isinstance(suffix, str) or not suffix
-            for suffix in expected_suffixes
-        )
-        or len(set(expected_suffixes)) != len(expected_suffixes)
-    ):
-        raise ValueError(
-            "save-state overlay removal suffixes must be unique non-empty strings"
-        )
-    return normalized, set(expected_suffixes)
-
-
-def _validate_exllamav3_publication_modules(
-    owner,
-    validated_overlay=None,
-) -> int:
+def _validate_exllamav3_publication_modules(owner) -> int:
     """Fail before META sync if a completed EXL3 result is still native.
 
     Recovery controllers may defer packed-module installation while they
     advance through activation boundaries.  Every module named by an EXL3
     quant-log row (``exl3_module``) must be present as an EXL3 module in the
-    publication tree (or its declared save-state overlay) before the generic
-    saver is allowed to materialize remaining META tensors.  Otherwise a
-    native source weight can be reconstructed accidentally, defeating bounded
-    recovery and potentially exhausting host memory on large MoE models.
+    publication tree before the generic saver is allowed to materialize
+    remaining META tensors.  Otherwise a native source weight can be
+    reconstructed accidentally, defeating bounded recovery and potentially
+    exhausting host memory on large MoE models.
     """
 
     modules = [
@@ -1681,14 +1597,6 @@ def _validate_exllamav3_publication_modules(
         for name, module in owner.model.named_modules()
         if getattr(module, "QUANT_TYPE", None) == "exl3"
     }
-    validated = validated_overlay or _validated_save_state_overlay(owner)
-    if validated is not None:
-        _contract, overlay_model, _normalized = validated
-        actual.update(
-            name
-            for name, module in overlay_model.named_modules()
-            if getattr(module, "QUANT_TYPE", None) == "exl3"
-        )
     missing = sorted(expected - actual)
     if missing:
         raise RuntimeError(
@@ -1780,8 +1688,7 @@ def _exllamav3_checkpoint_passthrough_plan(owner, tensor_storage):
     # weight tensor.  Native FP8 checkpoints commonly keep auxiliary tensors
     # such as ``weight_scale_inv`` under the same prefix; preserving those
     # after replacing the weight leaks stale source state into the published
-    # tensor namespace.  Match the complete authoritative source prefix, just
-    # like the ordinary save-state overlay path does.
+    # tensor namespace.  Match the complete authoritative source prefix.
     replaced_source_names = set()
     for name in weight_map:
         owner_name = name
@@ -1918,7 +1825,6 @@ def _build_exllamav3_checkpoint_passthrough_state_dict(
     plan,
     *,
     offload_root=None,
-    validated_overlay=None,
 ) -> Dict[str, TensorSource]:
     """Build packed EXL3 state plus exact, zero-copy native source entries."""
 
@@ -1927,12 +1833,6 @@ def _build_exllamav3_checkpoint_passthrough_state_dict(
         owner.model,
         offload_root=offload_root,
         include_names=quant_names,
-    )
-    _apply_save_state_overlay(
-        owner,
-        state_dict,
-        validated_overlay=validated_overlay,
-        require_source_removals=False,
     )
     actual_quant_names = set(state_dict)
     if actual_quant_names != quant_names:
@@ -2034,155 +1934,6 @@ def _build_exllamav3_checkpoint_passthrough_state_dict(
         len(state_dict),
     )
     return combined
-
-
-def _build_exllamav3_tensor_storage_for_save(
-    owner,
-    validated_overlay=None,
-) -> Dict[str, Dict[str, Any]]:
-    """Include EXL3 modules supplied by a disjoint save-state overlay.
-
-    DeepSeek V4 quantizes its MTP body through an attached model rather than
-    placing those modules in the target model tree. The tensor payload overlay
-    already replaces the native MTP prefixes during save; its EXL3 metadata
-    must be assembled from the same exact prefix contract before config files
-    are written.
-    """
-
-    storage = build_exllamav3_tensor_storage(owner.model)
-    validated = validated_overlay or _validated_save_state_overlay(owner)
-    if validated is None:
-        return storage
-    contract, overlay_model, normalized = validated
-    overlay_storage = build_exllamav3_tensor_storage(overlay_model)
-    expected_modules = {prefix[:-1] for prefix in normalized}
-    selected = {
-        name: entry
-        for name, entry in overlay_storage.items()
-        if name in expected_modules
-    }
-    if set(selected) != expected_modules:
-        missing = sorted(expected_modules - set(selected))
-        raise ValueError(
-            "save-state overlay has no EXL3 tensor-storage metadata for "
-            + ", ".join(missing)
-        )
-    expected_suffixes = _validated_save_state_overlay_suffixes(contract)
-    if expected_suffixes is not None:
-        for module, entry in selected.items():
-            stored_tensors = entry.get("stored_tensors") if isinstance(entry, dict) else None
-            prefix = f"{module}."
-            actual_names = set(stored_tensors) if isinstance(stored_tensors, dict) else set()
-            expected_names = {f"{prefix}{suffix}" for suffix in expected_suffixes}
-            actual_suffixes = {name[len(prefix):] for name in actual_names if name.startswith(prefix)}
-            if actual_names != expected_names or actual_suffixes != expected_suffixes:
-                raise ValueError(
-                    f"save-state overlay tensor-storage contract differs for {module}: "
-                    f"actual={sorted(actual_suffixes)} "
-                    f"expected={sorted(expected_suffixes)}"
-                )
-    for module in expected_modules:
-        storage.pop(module, None)
-    collisions = set(selected).intersection(storage)
-    if collisions:
-        raise ValueError(
-            "save-state overlay tensor-storage collides outside replacement prefixes: "
-            + ", ".join(sorted(collisions))
-        )
-    storage.update(selected)
-    return storage
-
-
-def _apply_save_state_overlay(
-    owner,
-    state_dict: Dict[str, TensorSource],
-    validated_overlay=None,
-    *,
-    require_source_removals: bool = True,
-) -> None:
-    """Replace complete tensor prefixes from an attached quantization model."""
-
-    validated = validated_overlay or _validated_save_state_overlay(owner)
-    if validated is None:
-        return
-    contract, overlay_model, normalized = validated
-    overlay = get_state_dict_for_save(
-        overlay_model,
-        offload_root=contract.get("offload_root"),
-        include_prefixes=normalized,
-    )
-    selected = {
-        name: source
-        for name, source in overlay.items()
-        if any(name.startswith(prefix) for prefix in normalized)
-    }
-    missing = [
-        prefix
-        for prefix in normalized
-        if not any(name.startswith(prefix) for name in selected)
-    ]
-    if missing:
-        raise ValueError(
-            "save-state overlay has no replacement tensors for " + ", ".join(missing)
-        )
-    expected_suffixes = _validated_save_state_overlay_suffixes(contract)
-    if expected_suffixes is not None:
-        for prefix in normalized:
-            actual_suffixes = {
-                name[len(prefix) :]
-                for name in selected
-                if name.startswith(prefix)
-            }
-            if actual_suffixes != expected_suffixes:
-                raise ValueError(
-                    f"save-state overlay tensor contract differs for {prefix}: "
-                    f"actual={sorted(actual_suffixes)} "
-                    f"expected={sorted(expected_suffixes)}"
-                )
-    removal_prefixes, removal_suffixes = _validated_save_state_overlay_removals(
-        contract
-    )
-    removed_native = [
-        name
-        for name in state_dict
-        if any(name.startswith(prefix) for prefix in removal_prefixes)
-    ]
-    if require_source_removals:
-        for prefix in removal_prefixes:
-            actual_suffixes = {
-                name[len(prefix) :]
-                for name in removed_native
-                if name.startswith(prefix)
-            }
-            if actual_suffixes != removal_suffixes:
-                raise ValueError(
-                    f"save-state overlay source-removal contract differs for {prefix}: "
-                    f"actual={sorted(actual_suffixes)} "
-                    f"expected={sorted(removal_suffixes)}"
-                )
-    stale = set(removed_native)
-    stale.update(
-        name
-        for name in state_dict
-        if any(name.startswith(prefix) for prefix in normalized)
-    )
-    for name in stale:
-        del state_dict[name]
-    collisions = set(selected).intersection(state_dict)
-    if collisions:
-        raise ValueError(
-            "save-state overlay collides outside replacement prefixes: "
-            + ", ".join(sorted(collisions))
-        )
-    state_dict.update(selected)
-    log.info(
-        "Model: Replaced %s tensor prefixes (%s source tensors, including %s "
-        "checkpoint aliases -> %s overlay tensors)",
-        len(normalized),
-        len(stale),
-        len(removed_native),
-        len(selected),
-    )
 
 
 def _normalize_out_of_model_tensors_entries(
@@ -2788,7 +2539,6 @@ def ModelWriter(cls):
 
         quantize_config = copy.deepcopy(self.quantize_config)
 
-        save_state_overlay = _validated_save_state_overlay(self)
         quant_method, runtime_format = _quant_runtime_format(quantize_config)
 
         # Fail before writing any config when a loaded checkpoint's format was
@@ -2811,14 +2561,8 @@ def ModelWriter(cls):
             log.warn(f"Model: {compat_warning}")
 
         if runtime_format == FORMAT.EXL3:
-            _validate_exllamav3_publication_modules(
-                self,
-                validated_overlay=save_state_overlay,
-            )
-            tensor_storage = _build_exllamav3_tensor_storage_for_save(
-                self,
-                validated_overlay=save_state_overlay,
-            )
+            _validate_exllamav3_publication_modules(self)
+            tensor_storage = build_exllamav3_tensor_storage(self.model)
             quantize_config.tensor_storage = tensor_storage
             self.quantize_config.tensor_storage = copy.deepcopy(tensor_storage)
             checkpoint_passthrough_plan = _exllamav3_checkpoint_passthrough_plan(
@@ -3025,18 +2769,12 @@ def ModelWriter(cls):
                 self,
                 checkpoint_passthrough_plan,
                 offload_root=offload_root,
-                validated_overlay=save_state_overlay,
             )
         else:
             state_dict = get_state_dict_for_save(model_for_save, offload_root=offload_root)
         if checkpoint_passthrough_plan is None:
             state_dict.update(out_of_model_state_dict)
             out_of_model_state_dict.clear()
-            _apply_save_state_overlay(
-                self,
-                state_dict,
-                validated_overlay=save_state_overlay,
-            )
         checkpoint_key_for_save = getattr(self, "checkpoint_key_for_save", None)
         if callable(checkpoint_key_for_save) and checkpoint_passthrough_plan is None:
             state_dict = _convert_checkpoint_state_dict_keys(state_dict, checkpoint_key_for_save)
