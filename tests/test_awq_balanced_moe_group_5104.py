@@ -7,7 +7,7 @@
 round-robin over the MoE device pool, so a single scale group's members live on
 every device of the pool. AWQ's scale search and fold assumed one device:
 
-* ``_accumulate_awq_weight_mean`` allocated ``w_sum`` on ``layers[0]`` and added
+* ``weight_mean`` allocated ``w_sum`` on the first member and added
   every other member's channel sum into it without moving it;
 * ``_compute_best_scale`` applied the shared channel scale with
   ``torch.mul(..., out=fc.weight)`` and ``fc.weight.div_(scales_view)``;
@@ -25,11 +25,9 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel.looper.awq_processor import (
-    AWQProcessor,
-    _compute_awq_weight_mean,
-)
+from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.quantization.awq.quantize.scale import apply_scale, scale_ln_fcs
+from gptqmodel.quantization.awq.search import weight_mean
 from gptqmodel.quantization.config import FORMAT, AWQConfig
 
 
@@ -95,7 +93,7 @@ def test_weight_mean_accepts_members_on_two_devices(two_devices):
         broken = torch.zeros(16, dtype=torch.float32, device=layers[0].weight.device)
         broken += layers[1].weight.detach().abs().sum(dim=0, dtype=torch.float32)
 
-    mean = _compute_awq_weight_mean(layers, 8)
+    mean = weight_mean([layer.weight for layer in layers], 8)
     expected = _per_member_weight_mean(layers, 8)
 
     assert mean.device == first
