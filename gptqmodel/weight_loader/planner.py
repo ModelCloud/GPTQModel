@@ -34,7 +34,7 @@ first member), because a tie can only hold one tensor.
 from __future__ import annotations
 
 from collections import OrderedDict
-from typing import Dict, List, Mapping, Sequence, Tuple, Union
+from typing import Dict, Iterable, List, Mapping, Sequence, Tuple, Union
 
 import torch
 from torch import nn
@@ -146,10 +146,23 @@ def placement_units(model: nn.Module) -> List[Tuple[str, bool]]:
     return units
 
 
-def _co_locate_ties(model: nn.Module, rules: "OrderedDict[str, object]") -> None:
+def _co_locate_ties(
+    model: nn.Module,
+    rules: "OrderedDict[str, object]",
+    tied_groups: Iterable[Sequence[str]] = (),
+) -> None:
+    """Give every tied group one target (``rules`` is mutated).
+
+    ``tied_groups`` adds groups the model does not share yet: a meta shell is
+    built untied and tied only after its checkpoint load, so a caller binding
+    before that load passes the declared pairs here (#6513).
+    """
+
     order = {name: index for index, (name, _) in enumerate(model.named_parameters(remove_duplicate=False))}
     placement = Placement(rules)
-    for group in find_tied_parameters(model):
+    groups = [list(group) for group in find_tied_parameters(model)]
+    groups.extend(list(group) for group in tied_groups if len(group) > 1)
+    for group in groups:
         # Anchor on the first registered member that runs resident on an
         # accelerator (#4866: a tie follows its GPU member), else the first
         # registered one -- the input embedding of a tied LM head, so a tie

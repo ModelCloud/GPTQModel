@@ -82,7 +82,10 @@ concrete execution device), and `accel:N` beyond the visible device count.
   agree on the devices. Binding also keeps every tied-weight group on one
   target, even when explicit rules split it: the group follows its first
   member that runs resident on an accelerator, else its first registered
-  member (#4866).
+  member (#4866). A quantized load binds on a meta shell that is tied only
+  after the checkpoint load, so it passes the declared pairs as
+  `bind(model, tied_groups=...)`; a rule that splits a tied head from its
+  embedding is re-targeted before any tensor is read (#6513).
 - `cpu` / `cpu:0` and `mps` / `mps:0` name the same device and compare equal.
 - Bare integer ordinals and Accelerate's keywords (`auto`, `balanced`,
   `balanced_low_0`, `sequential`) are rejected.
