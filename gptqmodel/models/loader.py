@@ -3538,6 +3538,14 @@ def ModelLoader(cls):
         kwargs_without_internal = _TrackedKwargs(kwargs)
         kwargs_without_internal.consumed.update(kwargs.consumed)
         kwargs_without_internal.pop(INTERNAL_HF_GGUF_FILE_KWARG, None)
+        # A definition may declare model-config fields the unquantized load
+        # forwards to the config constructor. Consume them here so the strict
+        # unknown-kwarg check accepts them and the config sees the override.
+        config_overrides = {
+            name: kwargs_without_internal.pop(name)
+            for name in getattr(cls, "quantized_load_config_kwargs", ())
+            if name in kwargs_without_internal
+        }
         _reject_accelerate_placement_kwargs(f"{cls.__name__}.from_quantized", kwargs_without_internal)
         # Directory for ``disk>`` targets of an explicit placement.
         offload_dir = kwargs_without_internal.pop("offload_dir", None)
@@ -3710,6 +3718,7 @@ def ModelLoader(cls):
             trust_remote_code=trust_remote_code,
             **cached_file_kwargs,
             **hf_gguf_load_kwargs,
+            **config_overrides,
         )
 
         if backend == BACKEND.SGLANG:
