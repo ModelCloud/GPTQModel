@@ -400,7 +400,7 @@ class WeightLoader:
 
         disk_map = None
         if self.offload_dir is not None and os.path.isfile(os.path.join(self.offload_dir, "index.json")):
-            disk_map = OffloadedWeightsLoader(save_folder=self.offload_dir)
+            disk_map = OffloadedWeightsLoader(save_folder=self.offload_dir, tied_groups=find_tied_parameters(model))
 
         if root is not None:
             # A whole-model ``cpu>`` / ``disk>`` target is one uniform subtree at
