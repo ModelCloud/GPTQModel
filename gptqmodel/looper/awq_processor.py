@@ -973,6 +973,87 @@ _ROTARY_UNRESOLVED = object()
 #: A resolved `None` must be cached too: configs without a limit are common.
 _POSITION_LIMIT_UNRESOLVED = object()
 
+
+@dataclass(frozen=True)
+class _RotaryReplayPlan:
+    """The forward arguments a rotary needs beyond ``(x, position_ids)``."""
+
+    parameters: Tuple[str, ...]
+    required_extra: Tuple[str, ...]
+
+
+@functools.lru_cache(maxsize=None)
+def _cached_rotary_plan(forward: Callable) -> _RotaryReplayPlan:
+    """Resolve one rotary forward implementation's replay plan, once."""
+
+    try:
+        signature = inspect.signature(forward)
+    except (TypeError, ValueError):
+        return _RotaryReplayPlan((), ())
+    parameters = tuple(
+        name for name in signature.parameters if name not in ("self", "cls")
+    )
+    positional = [
+        signature.parameters[name]
+        for name in parameters
+        if signature.parameters[name].kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        )
+    ]
+    consumed = {parameter.name for parameter in positional[:2]}
+    required_extra = []
+    for name in parameters:
+        parameter = signature.parameters[name]
+        if name in consumed:
+            continue
+        if parameter.kind in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        ):
+            continue
+        if parameter.default is not inspect.Parameter.empty:
+            continue
+        required_extra.append(name)
+    return _RotaryReplayPlan(parameters, tuple(required_extra))
+
+
+def _rotary_replay_plan(rotary: nn.Module) -> _RotaryReplayPlan:
+    """The cached replay plan for ``rotary``'s forward implementation.
+
+    ``_get_rotary_for_device`` deep-copies a rotary per device and AWQ prepares
+    the replay scaffolding once per chunk, so resolving the plan from the
+    underlying function keeps this off the per-batch path.
+    """
+
+    forward = getattr(rotary, "forward", None)
+    if forward is None:
+        return _RotaryReplayPlan((), ())
+    return _cached_rotary_plan(getattr(forward, "__func__", forward))
+
+
+def _rotary_sequence_length(position_ids, seq_len: Optional[int]) -> Optional[int]:
+    """The sequence length a native decoder passes to its rotary embedding.
+
+    DeepSeek-V2/VL2 call ``rotary(x, position_ids, seq_len)`` with
+    ``seq_len = max(past + length, int(position_ids.max()) + 1)``. AWQ replays
+    prefill activations without a cache prefix, so the equivalent is the
+    activation length or one past the highest replayed position.
+    """
+
+    if not torch.is_tensor(position_ids) or int(position_ids.numel()) == 0:
+        return None if seq_len is None else int(seq_len)
+    try:
+        highest = int(position_ids.max())
+    except (RuntimeError, TypeError):
+        # Meta tensors and other non-readable layouts keep the activation
+        # length; only a real replay can expose a position beyond it.
+        return None if seq_len is None else int(seq_len)
+    if seq_len is None:
+        return highest + 1
+    return max(int(seq_len), highest + 1)
+
+
 #: Wrapper segments that own their own positional embeddings. A vision tower's
 #: rotary embedding (for example `model.visual.rotary_pos_emb` on Qwen2-VL)
 #: never builds the decoder's `position_embeddings`.
@@ -4506,8 +4587,16 @@ class AWQProcessor(LoopProcessor):
             refreshed["position_ids"] = pos_for_rotary
             if rotary is not None:
                 try:
-                    pe = rotary(x_for_rotary, pos_for_rotary)
-                    refreshed["position_embeddings"] = pe
+                    pe = self._build_position_embeddings(
+                        rotary,
+                        x_for_rotary,
+                        pos_for_rotary,
+                        {},
+                        None,
+                        seq_len,
+                    )
+                    if pe is not None:
+                        refreshed["position_embeddings"] = pe
                 except Exception as exc:
                     # Cache refresh can proceed without precomputed rotary embeddings; log for debugging.
                     log.debug(
@@ -6593,6 +6682,7 @@ class AWQProcessor(LoopProcessor):
                 pos_for_rotary,
                 rotary_kwargs,
                 module_kwargs.get("position_embeddings"),
+                seq_len,
             )
             if built_embeddings is None:
                 # This rotary keys its buffers by a label the attention does not
@@ -6670,10 +6760,7 @@ class AWQProcessor(LoopProcessor):
     def _rotary_layer_type_parameter(rotary: nn.Module) -> Optional[str]:
         """Name of the per-layer-type selector ``rotary.forward`` accepts."""
 
-        try:
-            parameters = inspect.signature(rotary.forward).parameters
-        except (TypeError, ValueError):
-            return None
+        parameters = _rotary_replay_plan(rotary).parameters
         for name in ("layer_type", "attention_type"):
             if name in parameters:
                 return name
@@ -6694,6 +6781,39 @@ class AWQProcessor(LoopProcessor):
         return ()
 
     @classmethod
+    def _call_rotary(
+            cls,
+            rotary: nn.Module,
+            x: torch.Tensor,
+            position_ids: torch.Tensor,
+            kwargs: Optional[Dict[str, Any]],
+            seq_len: Optional[int],
+    ):
+        """Call a rotary with every required replay argument it declares.
+
+        The replay always supplies the first two positional arguments
+        (``x``/``position_ids``). DeepSeek-V2/VL2 additionally require the
+        decoder's ``seq_len``; derive it the way their native forward does.
+        Any other required argument has no native source in the captured
+        context, so report the unsupported replay instead of leaking a bare
+        ``TypeError`` past the scale-group fallback (#6631).
+        """
+
+        call_kwargs = dict(kwargs or {})
+        for name in _rotary_replay_plan(rotary).required_extra:
+            if name in call_kwargs:
+                continue
+            if name == "seq_len":
+                call_kwargs["seq_len"] = _rotary_sequence_length(position_ids, seq_len)
+                continue
+            raise _AWQScaleGroupError(
+                f"AWQ: the root rotary {type(rotary).__name__} requires replay "
+                f"argument `{name}` that the replay cannot derive; "
+                "the scale group cannot be scored."
+            )
+        return rotary(x, position_ids, **call_kwargs)
+
+    @classmethod
     def _build_position_embeddings(
             cls,
             rotary: nn.Module,
@@ -6701,6 +6821,7 @@ class AWQProcessor(LoopProcessor):
             position_ids: torch.Tensor,
             selector_kwargs: Optional[Dict[str, Any]],
             captured,
+            seq_len: Optional[int] = None,
     ):
         """Rebuild the cos/sin scaffolding without changing its container.
 
@@ -6709,6 +6830,8 @@ class AWQProcessor(LoopProcessor):
         must stay a mapping so the attention can index its own rope type. When
         the selector cannot be resolved and the container is not a mapping,
         return ``None`` and let the caller keep or drop the captured value.
+        Rotaries that require the decoder's ``seq_len`` (DeepSeek-V2/VL2) get
+        the same value their native forward computes for the replayed rows.
         """
 
         parameter_name = cls._rotary_layer_type_parameter(rotary)
@@ -6726,11 +6849,13 @@ class AWQProcessor(LoopProcessor):
                     kwargs = dict(selector_kwargs or {})
                     if parameter_name is not None:
                         kwargs[parameter_name] = key
-                    built[key] = rotary(x, position_ids, **kwargs)
+                    built[key] = cls._call_rotary(
+                        rotary, x, position_ids, kwargs, seq_len
+                    )
                 return built
         if selector_kwargs is None:
             return None
-        return rotary(x, position_ids, **selector_kwargs)
+        return cls._call_rotary(rotary, x, position_ids, selector_kwargs, seq_len)
 
     def _rotary_layer_type_kwargs(
             self, rotary: nn.Module, module: torch.nn.Module

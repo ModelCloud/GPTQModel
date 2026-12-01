@@ -626,3 +626,108 @@ def test_tf5_attention_backends_rope_parameters_and_static_cache(mla):
         dynamic = eager.generate(ids, max_new_tokens=3, do_sample=False)
         static = eager.generate(ids, max_new_tokens=3, do_sample=False, cache_implementation="static")
     assert torch.equal(static, dynamic)
+
+
+@pytest.mark.cpu
+def test_awq_quantize_tiny_deepseek_vl2_replays_rotary_seq_len(tmp_path, monkeypatch):
+    """AWQ scale search must call DeepSeek-VL2's rotary with its ``seq_len``.
+
+    Issue #6631: the replay called ``rotary(x, position_ids)`` while the
+    decoder's native forward passes ``max(past + length, position_ids.max()+1)``.
+    Every scale-search replay raised ``TypeError: missing 1 required positional
+    argument: 'seq_len'`` on CPU and CUDA.
+    """
+
+    import json
+
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+    from gptqmodel.quantization.config import AWQConfig
+
+    # The vendored tiny config has 8-wide projections, which no AWQ CPU kernel
+    # can pack (group_size 16). Widen the decoder so this exercises the real
+    # quantize path instead of the unrelated packing guard.
+    config = tiny_config(language={
+        "hidden_size": 32,
+        "intermediate_size": 32,
+        "moe_intermediate_size": 16,
+        "kv_lora_rank": 16,
+        "q_lora_rank": 16,
+        "qk_rope_head_dim": 8,
+        "qk_nope_head_dim": 8,
+        "v_head_dim": 8,
+    })
+    config.projector_config.n_embed = 32
+
+    source = tmp_path / "source"
+    source.mkdir()
+    torch.manual_seed(0)
+    model = DeepseekVLV2ForCausalLM(config).eval()
+    model.save_pretrained(source)
+    tokenizer = tokenizer_fixture(source)
+    (source / "processor_config.json").write_text(json.dumps({"mask_prompt": False}))
+    DeepSeekVLV2QModel.loader.load_processor(
+        source, config=model.config, tokenizer=tokenizer
+    ).save_pretrained(source)
+
+    quantized = GPTQModel.load(
+        str(source),
+        quantize_config=AWQConfig(
+            bits=4,
+            group_size=16,
+            offload_to_disk=False,
+            device="cpu",
+        ),
+        dtype=torch.float16,
+        trust_remote_code=False,
+    )
+
+    # A fallback that only replaces the rotary TypeError with a scale-group
+    # error would still let quantize() finish. Record the native seq_len the
+    # rotary received; the quant log below proves the attention groups were
+    # actually scored rather than sent to the plain-quantization fallback.
+    rotary = quantized.model.language.model.rotary_emb
+    rotary_type = type(rotary)
+    original_rotary_forward = rotary_type.forward
+    rotary_calls = []
+
+    def recording_rotary_forward(self, x, position_ids, seq_len):
+        activation_length = int(x.shape[-2]) if x.dim() >= 2 else int(x.shape[0])
+        rotary_calls.append(
+            (activation_length, int(position_ids.max()) + 1, int(seq_len))
+        )
+        return original_rotary_forward(self, x, position_ids, seq_len)
+
+    recording_rotary_forward.__name__ = original_rotary_forward.__name__
+    recording_rotary_forward.__qualname__ = original_rotary_forward.__qualname__
+    monkeypatch.setattr(rotary_type, "forward", recording_rotary_forward)
+
+    rows = [
+        [
+            {"role": "<|User|>", "content": "hello world"},
+            {"role": "<|Assistant|>", "content": "hello world"},
+        ]
+    ] * 8
+    quantized.quantize(
+        CalibrationConfig(dataset=rows, batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+
+    assert any(
+        isinstance(module, AwqTorchLinear) for module in quantized.model.modules()
+    )
+    assert rotary_calls, "AWQ never rebuilt the decoder rotary during replay"
+    for activation_length, highest_position, actual_seq_len in rotary_calls:
+        assert actual_seq_len == max(activation_length, highest_position)
+    quant_log = {(row["layer"], row["module"]): row for row in quantized.quant_log}
+    for layer_index in range(config.language_config.num_hidden_layers):
+        for projection in ("q_proj", "k_proj", "v_proj"):
+            row = quant_log[(layer_index, f"self_attn.{projection}")]
+            assert row["loss"] != "not applicable", (
+                f"layer {layer_index} self_attn.{projection} used the plain "
+                "quantization fallback instead of the AWQ scale search"
+            )
+    with torch.inference_mode():
+        logits = quantized.model(torch.tensor([[1, 5]]), use_cache=False).logits
+    assert logits.shape == (1, 2, 48)
+    assert torch.isfinite(logits).all()

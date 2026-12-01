@@ -1,9 +1,12 @@
+import inspect
 import types
 
+import pytest
 import torch
 from torch import nn
 
-from gptqmodel.looper.awq_processor import AWQProcessor
+from gptqmodel.looper import awq_processor
+from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
 from gptqmodel.quantization.config import FORMAT, METHOD, CalibrationConfig, QuantizeConfig
 
 
@@ -47,6 +50,43 @@ class _RecordingMetaSelfAttention(nn.Module):
         self.position_embeddings = position_embeddings
         assert position_ids is not None
         return x
+
+
+class _RecordingSelfAttention(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.proj = nn.Linear(4, 4, bias=False)
+        self.position_embeddings = "unset"
+
+    def forward(self, x, position_embeddings=None, position_ids=None):
+        self.position_embeddings = position_embeddings
+        assert position_ids is not None
+        return x
+
+
+class _SeqLenTrackingRotary(nn.Module):
+    """DeepSeek-V2/VL2 rotary: the native forward requires ``seq_len``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.register_buffer("inv_freq", torch.ones(4))
+        self.calls = []
+
+    def forward(self, x, position_ids, seq_len):
+        self.calls.append(seq_len)
+        shape = (*position_ids.shape, 4)
+        return torch.ones(shape), torch.zeros(shape)
+
+
+class _UnderivableRotary(nn.Module):
+    """A rotary requiring replay context the processor cannot reconstruct."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.register_buffer("inv_freq", torch.ones(4))
+
+    def forward(self, x, position_ids, cache_position):
+        return torch.ones_like(x), torch.zeros_like(x)
 
 
 class _TypedTrackingRotary(nn.Module):
@@ -324,3 +364,69 @@ def test_refresh_forward_kwargs_runs_a_stateless_rotary_on_the_input_device():
     assert position_embeddings[0].device == torch.device("meta")
     assert position_embeddings[1].device == torch.device("meta")
     assert rotary.calls == [(torch.device("meta"), torch.device("meta"))]
+
+
+def test_module_forward_derives_required_seq_len_from_replayed_positions():
+    """DeepSeek-VL2's rotary requires the decoder's native ``seq_len`` (#6631).
+
+    The native decoder passes ``max(past + length, int(position_ids.max()) + 1)``.
+    A replay of a captured sample can hold positions beyond its activation
+    length (left padding or retained rows), so using the activation length
+    alone would select a different dynamic-RoPE base than the native forward.
+    """
+
+    rotary = _SeqLenTrackingRotary()
+    processor = _make_processor(rotary)
+    attn = _RecordingSelfAttention()
+    hidden_states = torch.randn(1, 5, 4)
+    position_ids = torch.tensor([[7, 8, 9, 10, 11]])
+
+    output = processor._module_forward(
+        hidden_states,
+        attn,
+        {"position_ids": position_ids},
+    )
+
+    assert output.shape == hidden_states.shape
+    assert rotary.calls == [12]
+    cos, sin = attn.position_embeddings
+    assert cos.shape == (1, 5, 4)
+    assert sin.shape == (1, 5, 4)
+
+
+def test_module_forward_reports_an_underivable_rotary_argument():
+    """A required rotary argument with no native source is unsupported replay."""
+
+    processor = _make_processor(_UnderivableRotary())
+
+    with pytest.raises(_AWQScaleGroupError, match="cache_position"):
+        processor._module_forward(
+            torch.randn(1, 5, 4),
+            _RecordingSelfAttention(),
+            {},
+        )
+
+
+def test_rotary_replay_plan_is_resolved_once(monkeypatch):
+    """The replay must not re-derive the rotary plan for every batch."""
+
+    class _UniqueRotary(nn.Module):
+        def forward(self, x, position_ids, seq_len):
+            return x, x
+
+    awq_processor._cached_rotary_plan.cache_clear()
+    real_signature = inspect.signature
+    calls = []
+
+    def counting_signature(target):
+        calls.append(target)
+        return real_signature(target)
+
+    monkeypatch.setattr(awq_processor.inspect, "signature", counting_signature)
+    rotary = _UniqueRotary()
+
+    first = awq_processor._rotary_replay_plan(rotary)
+    second = awq_processor._rotary_replay_plan(rotary)
+
+    assert first is second
+    assert calls.count(type(rotary).forward) == 1
