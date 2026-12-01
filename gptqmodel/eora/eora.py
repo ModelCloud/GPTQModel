@@ -111,13 +111,27 @@ def eora_compute_lora(
     scaling_diag_matrix = scaling_diag_matrix.to(dtype=torch.float32)
     scaling_matrix_inv = scaling_matrix_inv.to(dtype=torch.float32)
 
-    delta_scale = torch.matmul(w_wq_delta, scaling_diag_matrix)
+    # `eigh` returns ascending eigenvalues, so the discarded (zeroed) columns
+    # are at the front of `scaling_diag_matrix`. NVPL LAPACK, which PyTorch
+    # links on aarch64 (GB10), aborts inside `sgesdd` when a float32 input has
+    # leading all-zero columns: "SLASCL parameter number 4 had an illegal
+    # value" followed by SIGBUS/heap corruption. Move the retained eigenspace
+    # first; a column permutation leaves the singular values and the adapter
+    # unchanged because `scaling_matrix_inv`'s discarded rows are zero.
+    # On Qwen2.5-0.5B this stays within float32 SVD noise of the old layout
+    # (same-input max diff 1.4e-5; wikitext2 PPL 21.8076 vs 21.8062), and
+    # slicing the zeroed columns is not closer to the float64 reference.
+    retained_idx = torch.nonzero(retained, as_tuple=False).flatten()
+    discarded_idx = torch.nonzero(~retained, as_tuple=False).flatten()
+    column_order = torch.cat((retained_idx, discarded_idx))
+
+    delta_scale = torch.matmul(w_wq_delta, scaling_diag_matrix[:, column_order])
 
     U, S, V = torch.linalg.svd(delta_scale, full_matrices=False)
     lowrank_r = rank
     truc_s = S[:lowrank_r]
     truc_u = U[:, :lowrank_r]
-    truc_v = torch.matmul(V[:lowrank_r, :], scaling_matrix_inv)
+    truc_v = torch.matmul(V[:lowrank_r, :], scaling_matrix_inv[column_order, :])
     truc_sigma = torch.diag(truc_s)
 
     sqrtS = torch.sqrt(truc_sigma)
