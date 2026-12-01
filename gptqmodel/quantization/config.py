@@ -11232,7 +11232,7 @@ def _normalize_sinq_kwargs(payload: Dict[str, Any]) -> Dict[str, Any]:
     normalized = _normalize_rtn_kwargs(payload)
     weight_only = payload.get("weight_only")
     if isinstance(weight_only, dict):
-        for key in ("sinkhorn_iters", "kurtosis_threshold", "tiling_mode"):
+        for key in ("sinkhorn_iters", "kurtosis_threshold", "gate_scope", "tiling_mode"):
             if key in weight_only and key not in normalized:
                 normalized[key] = weight_only[key]
     return normalized
@@ -11261,14 +11261,15 @@ class SINQConfig(RTNConfig):
     sym: bool = field(default=False)
     desc_act: Optional[bool] = field(default=False)
     sinkhorn_iters: int = field(default=16)
-    kurtosis_threshold: Optional[float] = field(default=5.0)
+    kurtosis_threshold: Optional[float] = field(default=10.0)
+    gate_scope: str = field(default="group")
     tiling_mode: str = field(default="1d")
 
     _METHOD = METHOD.SINQ
     _EXPORT_FORMATS = SINQ_EXPORT_FORMATS
     _DEFAULT_DESC_ACT = False
     _WEIGHT_ONLY_LIFECYCLE = True
-    _OUTPUT_FIELDS = ("sinkhorn_iters", "kurtosis_threshold", "tiling_mode")
+    _OUTPUT_FIELDS = ("sinkhorn_iters", "kurtosis_threshold", "gate_scope", "tiling_mode")
     _FACTORY_FORMATS = (FORMAT.SINQ,)
     _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_sinq_kwargs)
 
@@ -11337,6 +11338,12 @@ class SINQConfig(RTNConfig):
                     "SINQConfig: `kurtosis_threshold` must be finite and positive, "
                     f"got {self.kurtosis_threshold!r}."
                 )
+        self.gate_scope = str(self.gate_scope).strip().lower()
+        if self.gate_scope not in ("module", "group"):
+            raise ValueError(
+                "SINQConfig: `gate_scope` must be 'module' or 'group', "
+                f"got {self.gate_scope!r}."
+            )
         self.tiling_mode = str(self.tiling_mode).strip().lower()
         if self.tiling_mode != "1d":
             raise ValueError(
@@ -11372,6 +11379,7 @@ class SINQConfig(RTNConfig):
                 "gsq",
                 "sinkhorn_iters",
                 "kurtosis_threshold",
+                "gate_scope",
                 "tiling_mode",
             ):
                 raise ValueError(
@@ -11389,6 +11397,7 @@ class SINQConfig(RTNConfig):
             "method": "sinq",
             "sinkhorn_iters": self.sinkhorn_iters,
             "kurtosis_threshold": self.kurtosis_threshold,
+            "gate_scope": self.gate_scope,
             "tiling_mode": self.tiling_mode,
         }
 

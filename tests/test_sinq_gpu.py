@@ -138,6 +138,70 @@ def test_sinq_device_quantizer_matches_cpu(dtype):
     )
 
 
+def test_sinq_device_group_gate_matches_uniform_paths():
+    weight = torch.zeros(8, 16)
+    weight[:, :8] = torch.linspace(-0.1, 0.1, 64).reshape(8, 8)
+    weight[0, 8] = 10.0
+    device_source = nn.Linear(16, 8, bias=False, device=_device())
+    with torch.no_grad():
+        device_source.weight.copy_(weight.to(_device()))
+
+    group_task = SINQ(
+        device_source,
+        SINQConfig(
+            bits=4,
+            group_size=8,
+            kurtosis_threshold=5.0,
+            gate_scope="group",
+            offload_to_disk=False,
+        ),
+    )
+    group_replay, group_scales, group_zeros, *_ = group_task.quantize()
+    assert group_task.sinkhorn_stats["applied_tiles"] == 1
+    assert group_task.sinkhorn_stats["tiles"] == 2
+
+    # The heavy-tailed second tile is gated and must be bit-identical to the
+    # all-identity path, including the unit column scale.
+    rtn_task = SINQ(
+        device_source,
+        SINQConfig(
+            bits=4,
+            group_size=8,
+            kurtosis_threshold=1e-6,
+            gate_scope="module",
+            offload_to_disk=False,
+        ),
+    )
+    rtn_replay, rtn_scales, rtn_zeros, *_ = rtn_task.quantize()
+    assert torch.equal(group_replay[:, 8:], rtn_replay[:, 8:])
+    assert torch.equal(group_scales[:, 1:], rtn_scales[:, 1:])
+    assert torch.equal(group_zeros[:, 1:], rtn_zeros[:, 1:])
+    assert torch.equal(
+        group_task.sinq_scale[8:],
+        torch.ones_like(group_task.sinq_scale[8:]),
+    )
+
+    # The low-kurtosis first tile follows the fully normalized path.
+    all_task = SINQ(
+        device_source,
+        SINQConfig(
+            bits=4,
+            group_size=8,
+            kurtosis_threshold=None,
+            gate_scope="module",
+            offload_to_disk=False,
+        ),
+    )
+    all_replay, all_scales, all_zeros, *_ = all_task.quantize()
+    assert torch.equal(group_replay[:, :8], all_replay[:, :8])
+    assert torch.equal(group_scales[:, :1], all_scales[:, :1])
+    assert torch.equal(group_zeros[:, :1], all_zeros[:, :1])
+    assert torch.equal(
+        group_task.sinq_scale[:8],
+        all_task.sinq_scale[:8],
+    )
+
+
 def test_sinq_device_hf_pack_stages_partial_words_and_bias_on_cpu():
     device = _device()
     source = nn.Linear(33, 9, bias=True, dtype=torch.float16, device=device)

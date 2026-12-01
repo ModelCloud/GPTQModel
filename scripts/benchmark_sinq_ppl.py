@@ -95,6 +95,7 @@ def build_config(name, args):
             group_size=args.group_size,
             sinkhorn_iters=args.sinkhorn_iters,
             kurtosis_threshold=args.kurtosis_threshold,
+            gate_scope=args.gate_scope,
             device=args.device,
             offload_to_disk=False,
         )
@@ -143,7 +144,8 @@ def main():
     parser.add_argument("--bits", type=int, default=4)
     parser.add_argument("--group-size", type=int, default=128)
     parser.add_argument("--sinkhorn-iters", type=int, default=16)
-    parser.add_argument("--kurtosis-threshold", type=float, default=5.0)
+    parser.add_argument("--kurtosis-threshold", type=float, default=10.0)
+    parser.add_argument("--gate-scope", choices=("module", "group"), default="group")
     parser.add_argument("--calib-samples", type=int, default=128)
     parser.add_argument("--calib-seqlen", type=int, default=512)
     parser.add_argument("--batch-size", type=int, default=1)

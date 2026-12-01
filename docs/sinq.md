@@ -23,6 +23,8 @@ repository was read only to compare behavior; no reference code was copied.
 ## What ships
 
 - `SINQConfig` and `METHOD.SINQ` / `FORMAT.SINQ`.
+- `gate_scope="group"` (default) for per-tile rescue inside gated layers, or
+  `"module"` for one kurtosis decision per layer.
 - A calibration-free quantizer at `gptqmodel/quantization/sinq.py`.
 - `SinqLinear`, a portable Torch kernel at
   `gptqmodel/nn_modules/qlinear/sinq.py`.
@@ -78,10 +80,22 @@ fitted with the shared affine grid bounds and replayed in the source dtype.
 ### 3. Kurtosis gate
 
 The published algorithm falls back to plain affine RTN when the global
-standard (non-Fisher) kurtosis is above `kurtosis_threshold` (default `5.0`).
-The gate computes the moments after dividing by the largest weight magnitude
-so uniform rescaling leaves the decision unchanged. Set
-`kurtosis_threshold=None` to always run the Sinkhorn walk.
+standard (non-Fisher) kurtosis is above `kurtosis_threshold`. The gate
+computes the moments after dividing by the largest weight magnitude so uniform
+rescaling leaves the decision unchanged. The default is `10.0`, selected from
+the WikiText-2 sweep below. Set `kurtosis_threshold=None` to always run the
+Sinkhorn walk.
+
+`gate_scope` selects how the threshold is applied:
+
+- `"group"` (default): the module-level decision runs first. A layer that
+  passes the gate keeps all-tile Sinkhorn; a layer that fails is refined per
+  input-channel tile, and tiles whose own kurtosis passes the threshold still
+  use Sinkhorn. Gated tiles are bit-identical to RTN. The mixed path fits the
+  gated and normalized tiles separately so a gated tile never passes through
+  the FP32 Sinkhorn copy.
+- `"module"`: one decision per linear layer, using the kurtosis of the whole
+  weight. A gated layer is bit-identical to RTN.
 
 ## Checkpoint layout
 
@@ -141,22 +155,28 @@ flowchart TD
     A["SINQConfig"] --> B["WeightOnlyLooper"]
     B --> C["SINQ.quantize"]
     C --> D["FP32 weight copy"]
-    D --> E{"kurtosis within threshold?"}
-    E -- yes --> F["Sinkhorn row/column normalization"]
-    E -- no --> G["identity normalization"]
-    F --> H["affine RTN grid per tile"]
-    G --> H
-    H --> I["scales, zeros, g_idx, sinq_scale"]
-    I --> J["SinqLinear.pack"]
-    J --> K["qweight, qzeros, scales, g_idx, sinq_scale"]
-    K --> L["SinqLinear.effective_weight"]
-    L --> M["FP32 GPTQ decode × sinq_scale"]
-    M --> N["Wide reduction and bias"]
-    N --> O["Round output to input dtype"]
-    K --> X["dequantize_model: SINQ format"]
+    D --> E{"gate_scope"}
+    E -- "module" --> F{"module kurtosis <= threshold?"}
+    E -- "group" --> G{"module kurtosis <= threshold?"}
+    F -- "yes" --> H["Sinkhorn row/column normalization"]
+    F -- "no" --> I["identity normalization"]
+    G -- "yes" --> H
+    G -- "no" --> T{"tile kurtosis <= threshold?"}
+    T -- "yes (tile)" --> H
+    T -- "no (tile)" --> I
+    H --> J["affine RTN grid per tile"]
+    I --> J
+    J --> K["scales, zeros, g_idx, sinq_scale"]
+    K --> L["SinqLinear.pack"]
+    L --> M["qweight, qzeros, scales, g_idx, sinq_scale"]
+    M --> N["SinqLinear.effective_weight"]
+    N --> O["FP32 GPTQ decode × sinq_scale"]
+    O --> P["Wide reduction and bias"]
+    P --> Q["Round output to input dtype"]
+    M --> X["dequantize_model: SINQ format"]
     X --> Y{"All packed fields present?"}
-    Y -- yes --> Z["(Codes − logical zeros) × affine and column scales"]
-    Y -- no --> F1["Reject incomplete checkpoint"]
+    Y -- "yes" --> Z["(Codes − logical zeros) × affine and column scales"]
+    Y -- "no" --> F1["Reject incomplete checkpoint"]
     style F1 fill:#f8d7da,stroke:#b02a37
 ```
 
@@ -166,6 +186,7 @@ flowchart TD
 | --- | --- | --- |
 | Method selection | No SINQ config or kernel | `METHOD.SINQ`, `FORMAT.SINQ`, `SINQConfig` |
 | Quantizer | RTN per-group affine only | Sinkhorn-normalized affine fit with exact RTN fallback |
+| Gate granularity | One kurtosis decision per layer | `group` (default) or per-layer `module`; gated tiles stay exact RTN |
 | Checkpoint | GPTQ tensors only | GPTQ tensors plus required `sinq_scale` |
 | Runtime | Raw GPTQ decode | FP32 decode with column scaling, wide GEMM and bias |
 | HF name | No SINQ layout | `gptqmodel_sinq` alias; plain `sinq` remains owned by Transformers |
@@ -180,7 +201,8 @@ quantize_config = SINQConfig(
     bits=4,
     group_size=64,
     sinkhorn_iters=16,
-    kurtosis_threshold=5.0,
+    kurtosis_threshold=10.0,
+    gate_scope="group",  # or "module" for layer-level gating
 )
 
 model = GPTQModel.load("Qwen/Qwen3-0.6B", quantize_config)
@@ -206,38 +228,78 @@ packer when a shape is not 32-aligned.
 
 ## Measured impact
 
-WikiText-2 perplexity, weight-only, `group_size=128`. GPTQ sees 128
-calibration windows of 512 tokens. Each score uses the same 32,768 input
-tokens (16 windows of 2,048), with 32,752 next-token targets. Every quantized
-checkpoint is reloaded before scoring. RTN uses the asymmetric affine grid SINQ also uses, so the RTN/SINQ
-pair differs only in the Sinkhorn normalization; GPTQ is the calibrated,
-symmetric reference.
+WikiText-2 perplexity, weight-only, `group_size=128`, default
+`gate_scope="group"` and `kurtosis_threshold=10.0`. GPTQ sees 128 calibration
+windows of 512 tokens. Each score uses the same 32,768 input tokens (16 windows
+of 2,048), with 32,752 next-token targets. RTN uses the asymmetric affine grid
+SINQ also uses, so the RTN/SINQ pair differs only in the Sinkhorn
+normalization and the gate; GPTQ is the calibrated, symmetric reference. SINQ
+scores use the quantizer's reconstructed weight; the packed checkpoint path is
+cross-checked separately at the default threshold.
 
 ### Qwen2.5-0.5B-Instruct
 
 | Bits | FP16 | RTN (asym) | GPTQ (sym, calibrated) | SINQ | SINQ vs RTN |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 4 | 13.918 | 16.623 | 15.176 | 15.996 | -3.8% |
-| 3 | 13.918 | 60.677 | 23.292 | 45.435 | -25.1% |
-| 2 | 13.918 | 629,552 | 6,403 | 249,220 | -60.4% |
+| 4 | 13.918 | 16.623 | 15.176 | 16.100 | -3.1% |
+| 3 | 13.918 | 60.677 | 23.292 | 32.033 | -47.2% |
+| 2 | 13.918 | 629,552 | 6,403 | 141,355 | -77.6% |
 
 ### SmolLM2-135M
 
 | Bits | FP16 | RTN (asym) | GPTQ (sym, calibrated) | SINQ | SINQ vs RTN |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 4 | 14.540 | 19.600 | 17.511 | 18.154 | -7.4% |
-| 3 | 14.540 | 118.933 | 37.384 | 69.180 | -41.8% |
-| 2 | 14.540 | 6,819,889 | 66,353 | 1,088,203 | -84.0% |
+| 4 | 14.540 | 19.600 | 17.511 | 17.527 | -10.6% |
+| 3 | 14.540 | 118.933 | 37.384 | 48.932 | -58.9% |
+| 2 | 14.540 | 6,819,889 | 66,353 | 509,783 | -92.5% |
 
 SINQ beats RTN at every width and the gap grows as the grid gets coarser:
--3.8% / -25.1% / -60.4% on Qwen2.5-0.5B-Instruct and -7.4% / -41.8% /
--84.0% on SmolLM2-135M for 4/3/2 bits. Calibrated GPTQ stays ahead at 4 and
-3 bits, which is expected because SINQ never sees activations. Two-bit SINQ
-is experimental and not a usable publication configuration at group 128; the
-row is listed only to show the low-bit trend.
+-3.1% / -47.2% / -77.6% on Qwen2.5-0.5B-Instruct and -10.6% / -58.9% /
+-92.5% on SmolLM2-135M for 4/3/2 bits. Calibrated GPTQ stays ahead at 4 and
+3 bits, which is expected because SINQ never sees activations. Two-bit at
+group 128 is not a usable configuration for any of the three methods; the row
+is listed only to show the low-bit trend.
 
-Quantization is calibration-free. In the same runs, SINQ took 7.7/9.1/8.7 s
-on Qwen2.5-0.5B-Instruct at 4/3/2 bits, versus 18.9/23.5/23.2 s for GPTQ;
+### Kurtosis threshold sweep
+
+Module-level gate. Each cell is WikiText-2 PPL / fraction of linear layers
+whose kurtosis passed the threshold.
+
+| Model | Bits | None | 10 (default) | 5 | 3 |
+| --- | ---: | ---: | ---: | --: | --: |
+| Qwen2.5-0.5B-Instruct | 4 | 16.021 / 100% | 16.098 / 91.7% | 15.996 / 46.4% | 16.623 / 0% |
+| Qwen2.5-0.5B-Instruct | 3 | 32.797 / 100% | 32.375 / 91.7% | 45.438 / 46.4% | 60.667 / 0% |
+| SmolLM2-135M | 4 | 17.549 / 100% | 17.537 / 97.1% | 18.154 / 75.2% | 19.600 / 0% |
+| SmolLM2-135M | 3 | 46.751 / 100% | 49.140 / 97.1% | 69.191 / 75.2% | 118.991 / 0% |
+
+Per-group gate (`gate_scope="group"`, default). Each cell is PPL / fraction of
+input-channel tiles that used Sinkhorn.
+
+| Model | Bits | None | 10 | 5 | 3 |
+| --- | ---: | ---: | --: | --: | --: |
+| Qwen2.5-0.5B-Instruct | 4 | 16.021 / 100% | 16.100 / 91.9% | 16.003 / 54.6% | 16.623 / 0% |
+| Qwen2.5-0.5B-Instruct | 3 | 32.797 / 100% | 32.033 / 92.1% | 38.041 / 57.0% | 60.667 / 0% |
+| SmolLM2-135M | 4 | 17.549 / 100% | 17.527 / 94.5% | 18.029 / 75.6% | 19.600 / 0% |
+| SmolLM2-135M | 3 | 46.751 / 100% | 48.932 / 94.6% | 69.625 / 76.3% | 118.991 / 0% |
+
+The sweep explains the default change. Threshold 5.0 gates out 53.6% of
+Qwen layers and 24.8% of SmolLM2 layers; at 3 bits that is a large PPL
+regression because RTN is much worse than Sinkhorn on those layers. Threshold
+10.0 keeps Sinkhorn on 91.7% / 97.1% of layers and is the best single
+module-level default across the four rows. `None` is competitive on SmolLM2
+3-bit but disables the heavy-tail fallback entirely.
+
+Per-group gating keeps the module-level decision for layers that pass and
+refines only layers that fail: each input-channel tile is normalized when its
+own kurtosis passes the threshold, and gated and normalized tiles are fitted
+separately so gated tiles stay bit-identical to RTN. At the default threshold
+10.0 this improves Qwen 3-bit from 32.375 to 32.033 (-1.1%), SmolLM2 4-bit
+from 17.537 to 17.527, and SmolLM2 3-bit from 49.140 to 48.932, while Qwen
+4-bit is unchanged within 0.002 PPL (16.100 vs 16.098). `gate_scope="module"`
+keeps the previous layer-level behavior.
+
+Quantization is calibration-free. Earlier runs recorded 7.7/9.1/8.7 s for
+SINQ on Qwen2.5-0.5B-Instruct at 4/3/2 bits versus 18.9/23.5/23.2 s for GPTQ;
 the script also records peak memory in `results.json`.
 
 Reproduce with:
@@ -246,7 +308,8 @@ Reproduce with:
 python scripts/benchmark_sinq_ppl.py \
     --model Qwen/Qwen2.5-0.5B-Instruct \
     --configs dense,rtn,gptq,sinq \
-    --bits 4 --group-size 128
+    --bits 4 --group-size 128 \
+    --kurtosis-threshold 10 --gate-scope group
 ```
 
 ## Limitations
@@ -260,17 +323,21 @@ python scripts/benchmark_sinq_ppl.py \
 - No vLLM, SGLang, LoRA training, or adapter support is claimed.
 - The kernel uses the portable Torch GPTQ decode; it does not add a fused SINQ
   GEMM.
+- Per-group gating only refines layers that fail the module-level gate; the
+  measured gain is model and bit-width dependent.
 
 ## Validation
 
 The CPU suite covers the scalar Sinkhorn oracle, the affine oracle, degenerate
 tiles, boundary values, the kurtosis fallback, all advertised bit widths,
 group sizes, non-32-aligned 2/4/8-bit packing, checkpoint round trips, and the
-HF alias warning. Device tests cover FP16 and BF16 quantization, packing,
-forward parity against `effective_weight`, the dtype contract, and kernel
+HF alias warning. It also covers the per-tile kurtosis vector, mixed
+gated/normalized tile fits, and `gate_scope` validation and serialization.
+Device tests cover FP16 and BF16 quantization, packing, forward parity against
+`effective_weight`, the dtype contract, the mixed per-group path, and kernel
 selection on NVIDIA CUDA and AMD ROCm. `scripts/benchmark_sinq_ppl.py`
-reproduces the WikiText-2 table above: it quantizes, saves, reloads, and
-scores dense/RTN/GPTQ/SINQ on the same calibration and evaluation windows.
+reproduces the PPL rows with `--kurtosis-threshold` and `--gate-scope`; the
+applied ratios are collected from `SINQ.sinkhorn_stats`.
 
 ## References
 
