@@ -671,6 +671,37 @@ the same direction holds at a larger width.
 Reproduce with `python scripts/benchmark_sinq_decode.py`; the model, dtype,
 bits, group size, token count and repeat count are all command-line options.
 
+### Fused linear throughput
+
+4-bit uniform 1D, `group_size=128`, FP16, one linear forward over seven
+projection shapes (896x896 through 11008x4096), median of cold-cache
+`do_bench` runs. The value is SINQ forward latency relative to the GPTQ Torch
+fused forward with the same packed layout on the same device, so lower is
+better. Only rows where both modules selected a fused kernel are listed.
+
+| Device class | Batch | SINQ / GPTQ |
+| --- | ---: | ---: |
+| CUDA fused entry | 1 | 0.93x-1.09x (median 1.02x) |
+| CUDA fused entry | 8 | 1.02x-1.10x (median 1.04x) |
+| CUDA fused entry | 32 | 1.00x-1.11x (median 1.06x) |
+| CUDA fused entry | 64 | 0.97x-1.21x (median 1.05x) |
+| ROCm fused entry | 1 | 1.00x-1.04x (median 1.02x) |
+| ROCm fused entry | 8 | 1.14x-1.41x (median 1.25x) |
+
+The single-token decode keeps the GPTQ GEMV cost: its epilogue multiplies the
+FP32 activation by `sinq_scale`, which is one extra value per input channel.
+The small-M GEMM folds the same factor into every weight element before the
+single cast. That is one extra FP32 multiply per weight; the measured CUDA
+fused entry absorbs it, while the measured ROCm fused entry pays 1.25x-1.35x
+for the kernel alone at batch 8. Batches above the device's fused small-M gate
+are excluded: both methods then leave the fused kernel for the same portable
+or streaming path.
+
+Reproduce with `python scripts/benchmark_sinq_fused.py --device cuda:0`
+(`--dtype` and `--batches` are available). The table is FP16 because BF16
+small-M GEMM stays on the dense path wherever the device's measured dtype gate
+excludes it.
+
 ## Limitations
 
 - Two-bit is experimental. Use 4-bit for published checkpoints unless the
