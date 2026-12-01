@@ -9,7 +9,6 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class Glm4MoeLiteQModel(BaseQModel):
-    awq_groups_from_tree_order = True
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",

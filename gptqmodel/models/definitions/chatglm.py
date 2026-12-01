@@ -11,7 +11,6 @@ from ..local import LocalModelLoader
 
 
 class ChatGLMQModel(BaseQModel):
-    awq_groups_from_tree_order = True
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.chatglm.configuration_chatglm.ChatGLMConfig",

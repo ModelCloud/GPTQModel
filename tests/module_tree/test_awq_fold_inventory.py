@@ -172,11 +172,56 @@ TRACKER_PLANNED: dict[tuple[str, str], str] = {
     ("exaone", "gqa"): "the `awq_folds` fold attn.attention.v_proj -> out_proj raises: GQA v_proj is narrower than out_proj",
     # openvla also keeps the tracker: its phi-2 backbone needs `self_attn.v_proj -> dense`, which no role
     # names and `awq_folds` cannot declare for one backbone only (tests/module_tree/test_openvla_local_port.py).
+    # nemotron_h_puzzle keeps it explicitly for data-dependent captures the inventory cannot see: with the
+    # routed experts unrouted the tracker plans a shared-expert group that falls back, while the declarations
+    # skip it (the MoE root captured no rows). It also preserves the shared-norm `dynamic` exclusion and the
+    # latent width edge (`moe_latent_size == hidden_size`).
     ("deci", "default"): _DECILM,
     ("deci", "released"): _DECILM,
     ("nemotron-nas", "nas_layouts"): _DECILM,
     ("nemotron-nas", "ultra_253b_blocks"): _DECILM,
 }
+
+# Types whose full-capture plan equals the inventory once the tracker's
+# ``drop:width`` groups are removed, but whose stress/perturbation A/B still
+# changes an effective group. They stay on the tracker until that difference
+# has its own behaviour-evidenced PR; the inventory test cannot see it.
+_MHA_OUT = (
+    "width-coincidence: an MHA config (kv heads == query heads) makes the tracker's v_proj -> out_proj "
+    "group width-matched and searchable; `out_proj` has no `o` role, so the declarations never emit it"
+)
+_MLA_LATENT = (
+    "width-coincidence: a dense-Q MLA config makes the tracker's kv_a_layernorm -> kv_b_proj fold "
+    "width-valid; `kv_b_proj` is not a first-stage leaf, so the declarations never emit it"
+)
+_MIXER_FEATURE = (
+    "the MoE group's `mixer` search feature (which lets the processor split a starved routed expert, #4675) "
+    "has no declaration form; the declared feature would be mixer.shared_experts.up_proj"
+)
+_EMPTY_CAPTURE = (
+    "an empty/absent capture changes the effective group set: the tracker emits a group that falls back, "
+    "keeps a narrower target set, or merges a member the declarations skip or retarget (the declaration "
+    "path's empty-capture contract, #6630 class)"
+)
+DATA_DEPENDENT_KEEPS: dict[str, str] = {
+    "dbrx_converted": _MHA_OUT,
+    "deepseek_vl_v2": _MLA_LATENT,
+    "lfm2": _MHA_OUT,
+    "lfm2_vl": _MHA_OUT,
+    "nemotronh_nano_omni_reasoning_v3": _MIXER_FEATURE,
+    **dict.fromkeys(
+        (
+            "deepseek_v3", "kimi_k2", "deepseek_v32", "dots3_note", "flint", "glm4_moe", "glm4v_moe",
+            "glm4v_moe_text", "kimi_k25", "llama4", "llama4_text", "mimo_v2_flash", "minimax_m3_vl", "xing4_0",
+            "ernie4_5_moe", "ernie4_5_moe_vl", "ernie4_5_vl_moe", "falcon", "refinedWeb", "refinedWebModel",
+            "falcon_h1", "moss", "qwen3_next",
+        ),
+        _EMPTY_CAPTURE,
+    ),
+}
+# ``glm4v`` is not listed: it stays on the tracker only because its
+# ``Glm4vGPTQ`` parent is shared with ``glm4v_moe``/``glm4v_moe_text``, whose
+# data-dependent differences are pinned above.
 
 CASES = [
     (model_type, variant)
@@ -229,6 +274,17 @@ def test_inventory_covers_every_model_map_entry():
     assert set(UNBUILDABLE) <= set(MODEL_MAP)
     assert set(AWQ_FOLD_DIFFERENCES) <= set(CASES), "a listed difference names no inventory case"
     assert set(TRACKER_PLANNED) <= set(CASES), "a tracker-planned case names no inventory case"
+
+
+def test_data_dependent_keeps_stay_on_the_tracker():
+    """The stress/perturbation A/B differences are pinned by keeping the tracker."""
+
+    for model_type, reason in DATA_DEPENDENT_KEEPS.items():
+        assert reason, model_type
+        assert MODEL_MAP[model_type].awq_groups_from_tree_order, (
+            f"{model_type} is released by the full-capture inventory but the stress/perturbation A/B still "
+            f"changes an effective group: {reason}"
+        )
 
 
 def _plan_mismatches(model_type, variant, wrapper, model, layers):

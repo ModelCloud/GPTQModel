@@ -15,7 +15,6 @@ from .qwen3_5 import Qwen3_5QModel
 
 
 class MiniCPMV4_6QModel(BaseQModel):
-    awq_groups_from_tree_order = True
 
     fusable = FusableConfig("minicpmv4_6").merge(Qwen3_5QModel.fusable)
 
@@ -70,16 +69,12 @@ class MiniCPMV4_6QModel(BaseQModel):
     layer_modules_strict = False
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        # Full-attention layers keep the tree tracker: its width-dropped
-        # v_proj -> o_proj group still routes a starved member to fallback.
-        if getattr(module, "block_type", None) != "linear_attention":
-            return super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        # DeltaNet layers plan from the fold declarations: the `:in=x` tags
-        # fold input_layernorm into in_proj_qkv and in_proj_z with in_proj_b/a
-        # compensated, and nothing folds inside the DeltaNet (convolution,
-        # recurrence and the gated per-head norm separate its inputs from
-        # out_proj). The input group searches on in_proj_qkv's capture: without
-        # one (a `dynamic` exclusion) it is not planned.
+        # Every layer plans from the fold declarations. On DeltaNet layers the
+        # `:in=x` tags fold input_layernorm into in_proj_qkv and in_proj_z with
+        # in_proj_b/a compensated, and nothing folds inside the DeltaNet
+        # (convolution, recurrence and the gated per-head norm separate its
+        # inputs from out_proj). The input group searches on in_proj_qkv's
+        # capture: without one (a `dynamic` exclusion) it is not planned.
         nodes = self._awq_nodes_from_declarations(module, input_feat, module_kwargs, self.awq_fold_declarations(module))
         return [node for node in nodes if node["_input_feature_name"] != "linear_attn.in_proj_z"]
 

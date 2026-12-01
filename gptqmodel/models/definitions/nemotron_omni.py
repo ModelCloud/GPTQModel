@@ -20,6 +20,12 @@ from .nemotron_h import NEMOTRON_H_LAYER_MODULES, NemotronHQModel
 class NemotronOmniQModel(NemotronHQModel):
     """GPTQ wrapper for Nemotron Omni models that embed a Nemotron-H language backbone."""
 
+    # Kept on the tree tracker: the MoE group's `mixer` search feature (which
+    # lets the processor split a starved routed expert, #4675) has no
+    # declaration form; the declared feature would be
+    # `mixer.shared_experts.up_proj` and the unrouted-expert target set differs.
+    awq_groups_from_tree_order = True
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.nemotron_omni.configuration.NemotronOmniConfig",
         model_class="gptqmodel.models.ports.nemotron_omni.modeling.NemotronH_Omni_Reasoning_V3",

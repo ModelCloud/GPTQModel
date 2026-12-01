@@ -146,10 +146,9 @@ def test_chatglm_post_layernorm_residual_keeps_norms_unscaled(rope_ratio):
         features = _quantized_features(layer, features, ChatGLMQModel.module_tree)
         nodes = wrapper.awq_get_modules_for_scaling(layer, features, {})
         # Both norm outputs are the residual stream in this mode; folding into
-        # either changed the block output by ~25%.
-        assert {get_op_name(layer, node["prev_op"]) for node in nodes} == {
-            "self_attention.query_key_value", "mlp.dense_h_to_4h",
-        }
+        # either changed the block output by ~25%. The declarations therefore
+        # plan no folds at all (the tracker's QKV/dense groups were width-dropped).
+        assert nodes == []
         # Neither packed linear source matches its consumer's width, so the
         # processor quantizes this layer plainly.
         assert _foldable_groups(layer, nodes) == []

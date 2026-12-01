@@ -43,7 +43,6 @@ _THINKER_LAYER_MODULES = {
 
 
 class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, ThinkerEmbeddingsMixin, BaseQModel):
-    awq_groups_from_tree_order = True
 
     fusable = FusableConfig("qwen3_omni_moe").merge(LlamaFusableConfig(), profiles=("qkv",))
 

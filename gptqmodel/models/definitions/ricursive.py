@@ -112,7 +112,6 @@ class RicursiveQModel(BaseQModel):
     change which weights are quantized.
     """
 
-    awq_groups_from_tree_order = True
 
     loader = LocalModelLoader(
         "gptqmodel.models.ports.ricursive.configuration_ricursive.RicursiveConfig",
