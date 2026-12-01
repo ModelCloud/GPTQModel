@@ -58,7 +58,11 @@ from ..nn_modules.qlinear.gemv_fast_awq import (
 )
 from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
 from ..quantization.awq.fold_rules import DROP, OK, RAISE, check_layer, check_replay
-from ..quantization.awq.quantize.scale import apply_clip, apply_scale
+from ..quantization.awq.quantize.scale import (
+    apply_clip,
+    apply_scale,
+    awq_scale_candidates,
+)
 from ..quantization.awq.utils.module import append_str_prefix, get_op_by_name, get_op_name
 from ..quantization.awq.utils.packing_utils import source_weight_out_in
 from ..quantization.config import (
@@ -6230,24 +6234,14 @@ class AWQProcessor(LoopProcessor):
             ]
 
         try:
-            for ratio in range(n_grid):
-                # create new scales
-                ratio = ratio / n_grid
-
+            for scales in awq_scale_candidates(
+                x_mean,
+                w_mean,
+                n_grid=n_grid,
+                duo_scaling=self.duo_scaling,
+            ):
                 # NOTE: s^-1 * x is fused here, according to paper
-                if self.duo_scaling:
-                    scales = (x_mean.pow(ratio) / (w_mean.pow(1 - ratio) + 1e-4)).clamp(min=1e-4)
-                else:
-                    scales = x_mean.pow(ratio).clamp(min=1e-4).view(-1)
-                scales = scales / (scales.max() * scales.min()).sqrt()
                 scales_view = scales.view(1, -1).to(device)
-
-                # Avoid scaling values that overflow. The in-place `nan_to_num_` replaces the
-                # two masked assignments (four kernels: two predicates plus two index writes)
-                # with one elementwise pass, and keeps them in place so `scales_view`, which
-                # aliases `scales` whenever the scales are already on the module device, still
-                # observes the fixups.
-                scales.nan_to_num_(nan=1.0, posinf=1.0, neginf=1.0)
 
                 # Q(W * s)
                 # Temporarily apply the candidate scale, quantize the in-flight weights without allocating,

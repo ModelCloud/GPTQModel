@@ -4,19 +4,21 @@
 
 """WikiText-2 perplexity for the SINQ weight quantizer.
 
-Quantizes one pretrained model with RTN, GPTQ and SINQ under the same
+Quantizes one pretrained model with RTN, GPTQ, SINQ and A-SINQ under the same
 calibration windows, reloads every saved checkpoint, and scores all of them
 (plus the unquantized model) on the same WikiText-2 test tokens.
 
 RTN runs with the asymmetric affine grid SINQ also uses, so the RTN/SINQ pair
 differs only in the Sinkhorn normalization. GPTQ is the calibrated reference
-and uses its usual symmetric grid.
+and uses its usual symmetric grid. A-SINQ uses the AWQ activation-aware scale
+search and reports its calibration samples, tokens, grid size, time and peak
+memory.
 
 Example:
 
     python scripts/benchmark_sinq_ppl.py \
         --model Qwen/Qwen2.5-0.5B-Instruct \
-        --configs dense,rtn,gptq,sinq,sinq_2d
+        --configs dense,rtn,gptq,sinq,sinq_2d,asinq
 """
 
 from __future__ import annotations
@@ -89,12 +91,13 @@ def build_config(name, args):
         return RTNConfig(**common, sym=True)
     if name == "gptq":
         return QuantizeConfig(method=METHOD.GPTQ, **common, sym=True)
-    if name in ("sinq", "sinq_2d", "sinq_nf4", "sinq_nf3"):
+    if name in ("sinq", "sinq_2d", "sinq_nf4", "sinq_nf3", "asinq"):
         codebook = {
             "sinq": "uniform",
             "sinq_2d": "uniform",
             "sinq_nf4": "nf4",
             "sinq_nf3": "nf3",
+            "asinq": "uniform",
         }[name]
         bits = config_bits(name, args)
         return SINQConfig(
@@ -107,6 +110,9 @@ def build_config(name, args):
             tiling_mode="2d" if name == "sinq_2d" else args.tiling_mode,
             device=args.device,
             offload_to_disk=False,
+            awq=name == "asinq",
+            awq_samples=args.awq_samples,
+            awq_grid=args.awq_grid,
         )
     raise ValueError(f"Unsupported config: {name}")
 
@@ -117,23 +123,44 @@ def config_bits(name, args):
     return {"sinq_nf4": 4, "sinq_nf3": 3}.get(name, args.bits)
 
 
+def _parse_optional_float(value):
+    if isinstance(value, str) and value.strip().lower() in ("none", "null", "off"):
+        return None
+    return float(value)
+
+
 def quantize(name, args, calibration, output_dir):
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats(args.device)
     model = GPTQModel.load(args.model, build_config(name, args), dtype=torch.float16)
-    if name == "gptq":
+    if name in ("gptq", "asinq"):
         model.quantize(CalibrationConfig(dataset=calibration, batch_size=args.batch_size))
     else:
         # Weight-only methods need no calibration windows.
         model.quantize()
     elapsed = time.perf_counter() - started
     peak_gib = torch.cuda.max_memory_allocated(args.device) / 2**30
+    awq_stats = getattr(model, "sinq_awq_stats", None)
+    calibration_cost = (
+        {
+            "calib_samples": awq_stats.samples,
+            "calib_tokens": awq_stats.tokens,
+            "calib_grid": awq_stats.grid,
+            "calib_capture_seconds": round(awq_stats.capture_seconds, 2),
+            "calib_search_seconds": round(awq_stats.search_seconds, 2),
+            "calib_peak_mib": round(awq_stats.peak_mib, 1),
+            "calib_skipped": len(awq_stats.skipped),
+            "calib_plain": len(awq_stats.plain),
+        }
+        if awq_stats is not None
+        else {}
+    )
     saved = output_dir / name
     model.save_quantized(str(saved))
     del model
     gc.collect()
     torch.cuda.empty_cache()
-    return saved, elapsed, peak_gib
+    return saved, elapsed, peak_gib, calibration_cost
 
 
 def evaluate(checkpoint, args, eval_chunks):
@@ -159,9 +186,16 @@ def main():
     parser.add_argument("--bits", type=int, default=4)
     parser.add_argument("--group-size", type=int, default=128)
     parser.add_argument("--sinkhorn-iters", type=int, default=16)
-    parser.add_argument("--kurtosis-threshold", type=float, default=10.0)
+    parser.add_argument(
+        "--kurtosis-threshold",
+        type=_parse_optional_float,
+        default=10.0,
+        help="Kurtosis gate; pass 'none' to always run Sinkhorn.",
+    )
     parser.add_argument("--gate-scope", choices=("module", "group"), default="group")
     parser.add_argument("--tiling-mode", choices=("1d", "2d"), default="1d")
+    parser.add_argument("--awq-samples", type=int, default=16)
+    parser.add_argument("--awq-grid", type=int, default=20)
     parser.add_argument("--calib-samples", type=int, default=128)
     parser.add_argument("--calib-seqlen", type=int, default=512)
     parser.add_argument("--batch-size", type=int, default=1)
@@ -190,13 +224,16 @@ def main():
             torch.cuda.empty_cache()
             row = {"config": name, "ppl": score}
         else:
-            checkpoint, seconds, peak_gib = quantize(name, args, calibration, args.output_dir)
+            checkpoint, seconds, peak_gib, calibration_cost = quantize(
+                name, args, calibration, args.output_dir
+            )
             row = {
                 "config": name,
                 "ppl": evaluate(checkpoint, args, eval_chunks),
                 "quant_seconds": round(seconds, 1),
                 "peak_gib": round(peak_gib, 2),
             }
+            row.update(calibration_cost)
         row.update(
             model=args.model,
             bits=config_bits(name, args),

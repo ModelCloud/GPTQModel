@@ -11,12 +11,20 @@
 > **2-bit is experimental.** It is not a recommended publication width; see
 > [Precision expectations](#precision-expectations).
 
-SINQ is a calibration-free weight-only method. It first reduces the
+The default SINQ path is calibration-free weight-only quantization. It first reduces the
 row/column standard-deviation imbalance of each weight tile with a
 Sinkhorn-Knopp-style scaling walk, then fits either the ordinary uniform
 affine integer grid or the non-uniform NF4/NF3 NormalFloat codebook on the
 normalized tile. The input-side column scale is kept as a separate checkpoint
 tensor that the inference kernels fold into the reduction.
+
+`SINQConfig(awq=True)` enables **A-SINQ**, the calibrated variant. It captures
+native linear inputs, reuses the project's AWQ activation-aware per-channel
+scale search, folds the selected scale into the weight before the affine fit,
+and stores the inverse in the existing `sinq_scale` tensor. The calibrated
+scale supplies the input-column axis that Sinkhorn estimates for plain SINQ,
+so A-SINQ skips the Sinkhorn walk. Inference, packing and the checkpoint
+layout are unchanged.
 
 This implementation is clean-room from the published algorithm. The reference
 repository was read only to compare behavior; no reference code was copied.
@@ -31,6 +39,8 @@ repository was read only to compare behavior; no reference code was copied.
 - `SINQConfig(codebook="uniform" | "nf4" | "nf3")`; NF4 requires 4 bits and
   NF3 requires 3 bits.
 - A calibration-free quantizer at `gptqmodel/quantization/sinq.py`.
+- An optional A-SINQ calibration pre-pass at
+  `gptqmodel/quantization/sinq_awq.py` that reuses the AWQ scale objective.
 - `SinqLinear`, a portable Torch kernel at
   `gptqmodel/nn_modules/qlinear/sinq.py`.
 - A native checkpoint with GPTQ-shaped `qweight`, `qzeros`, `scales`, and
@@ -243,7 +253,39 @@ streaming decoder are eval-only paths.
 | Codebook forward | Torch gather | Unchanged Torch gather |
 | 2D tiling forward | Dense FP32 weight reconstruction per forward | Unchanged dense wide path with one column scale per output-row block |
 | Fresh module mode | Constructor training mode until the loader calls `eval()` | `post_init` sets eval |
+### 6. A-SINQ calibration (optional)
 
+`SINQConfig(awq=True, awq_samples=16, awq_grid=20)` runs one calibration
+pre-pass before the weight-only looper mutates any layer:
+
+1. Capture each target linear's native input rows from `CalibrationConfig.dataset`.
+2. Compute the AWQ per-channel weight mean and the activation magnitude mean.
+3. Score the same twenty `x_mean ** alpha / w_mean ** (1 - alpha)` candidates
+   the AWQ search uses, plus the calibration-free plain-SINQ result, each
+   through SINQ's own affine fit on the folded weight.
+4. Select the candidate with the smallest dense-output reconstruction error.
+5. Fold that scale into the weight and store its inverse in `sinq_scale`.
+
+The scale is folded before the affine fit:
+
+```text
+W_folded = W * s
+W_effective = Q(W_folded) / s
+```
+
+The Sinkhorn walk is skipped for A-SINQ. Its column estimate is proportional to
+the column magnitude of the tile it normalizes, so running the walk on the
+folded weight divides the calibration back out; its row estimate is absorbed by
+the per-group affine scale (up to the storage floor). Measured on
+Qwen2.5-0.5B-Instruct, keeping the walk raises the mean per-layer output error
+from 0.80x to 0.95x of plain SINQ.
+
+The final checkpoint stores `Q(W * s)`, the affine scales, and
+`sinq_scale = 1 / s`. A module with no captured rows (an unexecuted MoE expert,
+for example) keeps plain SINQ, and so does a module whose best candidate is the
+calibration-free result. The pre-pass moves the dense model to the calibration
+device for the capture, so A-SINQ requires the model to fit on that device; the
+weight-only quantization itself still streams layer by layer.
 ## Checkpoint layout
 
 | Tensor | Shape | Purpose |
@@ -347,6 +389,28 @@ flowchart TD
     style F1 fill:#f8d7da,stroke:#b02a37
 ```
 
+### A-SINQ
+
+```mermaid
+flowchart TD
+    A["SINQConfig(awq=True)"] --> B["prepare calibration batches"]
+    B --> C["move dense model to calibration device"]
+    C --> D["capture native linear inputs"]
+    D --> E["AWQ scale grid: 20 candidates"]
+    E --> F["fold s into W, affine fake quant"]
+    F --> G{"best reconstruction error?"}
+    G -- yes --> H["store per-linear scale"]
+    G -- no --> E
+    H --> I["move model back"]
+    I --> J["WeightOnlyLooper"]
+    J --> K["SINQ.quantize with awq_scale"]
+    K --> L["fold s before the affine fit"]
+    L --> M["sinq_scale = 1 / s"]
+    M --> N["existing SinqLinear forward"]
+    D -. missing rows .-> O["plain SINQ fallback"]
+    style O fill:#fff3cd,stroke:#997404
+```
+
 ### Before and after
 
 | Area | Before | After |
@@ -357,6 +421,8 @@ flowchart TD
 | Checkpoint | GPTQ tensors only | GPTQ tensors plus required `sinq_scale` and optional `sinq_zero` |
 | HF name | No SINQ layout | `gptqmodel_sinq` alias; plain `sinq` remains owned by Transformers |
 | Dequantization | Raw `dequantize_weight` | In-memory and file export include the column scale and codebook shift |
+| Calibrated variant | Not available | `SINQConfig(awq=True)` captures activations, searches the AWQ scale grid, and folds the result into the same checkpoint layout |
+| Calibration cost | None | One pre-pass over `awq_samples` calibration batches; measured below |
 
 ## Example
 
@@ -380,6 +446,24 @@ model.save_quantized("Qwen3-0.6B-sinq")
 Use `codebook="uniform"` (the default) for the affine grid, `codebook="nf4"`
 at 4 bits, or `codebook="nf3"` at 3 bits.
 
+A-SINQ uses the same config plus calibration rows:
+
+```python
+from gptqmodel import CalibrationConfig, GPTQModel, SINQConfig
+
+quantize_config = SINQConfig(
+    bits=4,
+    group_size=128,
+    awq=True,
+    awq_samples=16,
+    awq_grid=20,
+)
+
+model = GPTQModel.load("Qwen/Qwen2.5-0.5B-Instruct", quantize_config)
+model.quantize(CalibrationConfig(dataset=calibration_texts, batch_size=1))
+model.save_quantized("Qwen2.5-0.5B-asinq")
+```
+
 ## Support
 
 | Property | Value |
@@ -393,6 +477,7 @@ at 4 bits, or `codebook="nf3"` at 3 bits.
 | Backend | `BACKEND.GPTQ_TORCH` |
 | Symmetric | No (`sym=False`) |
 | Activation ordering | No (`desc_act=False`) |
+| Calibrated variant | `SINQConfig(awq=True)`; requires `CalibrationConfig.dataset` |
 
 Three-bit packing requires both matrix axes to be divisible by 32. The
 2/4/8-bit packers handle a partial final input word through the original
@@ -512,12 +597,45 @@ Quantization is calibration-free. Earlier runs recorded 7.7/9.1/8.7 s for
 SINQ on Qwen2.5-0.5B-Instruct at 4/3/2 bits versus 18.9/23.5/23.2 s for GPTQ;
 the script also records peak memory in `results.json`.
 
+### A-SINQ (calibrated)
+
+A-SINQ uses the same 4-bit checkpoint and inference path as SINQ. The
+calibrated scale search adds one pre-pass; every measured run used 16
+calibration windows of 512 tokens (8,192 tokens) and the 20-point AWQ grid.
+
+| Model | Bits | FP16 | GPTQ | SINQ | A-SINQ | A-SINQ vs GPTQ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SmolLM2-135M | 4 | 14.540 | 17.496 | 17.530 | 17.133 | -2.1% |
+| Qwen2.5-0.5B-Instruct | 4 | 13.918 | 15.103 | 16.100 | 15.425 | +2.1% |
+
+Calibration cost, measured on one calibration device:
+
+| Model | Calibrated layers | Capture | Search | Total | Peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SmolLM2-135M | 207 | 1.5 s | 38.3 s | 39.9 s | 461 MiB |
+| Qwen2.5-0.5B-Instruct | 162 | 1.6 s | 17.8 s | 19.4 s | 1,484 MiB |
+
+Wall-clock varies with host load: these runs shared the host with other jobs.
+Peak memory is the activation capture, which grows with `awq_samples`.
+A re-run on the two-dimensional-tiling base reproduced the SmolLM2-135M row
+exactly (17.133 versus GPTQ 17.496) with the same 8,192-token, 20-point
+pre-pass; its search phase ranged from 38 s to 120 s across host-load
+conditions.
+
+The A-SINQ row is measured beside its own GPTQ/SINQ baselines in the same run,
+so small differences from the table above are run-to-run noise. A-SINQ moves
+SmolLM2-135M from 0.2% behind GPTQ to 2.1% ahead, and Qwen2.5-0.5B-Instruct
+from 6.6% behind to 2.1% behind. The remaining gap is the second-order error
+feedback GPTQ applies and A-SINQ does not. Raising `awq_samples` did not help
+in our measurements: Qwen2.5-0.5B-Instruct scored 15.72 with 64 windows
+(32,768 tokens) against 15.42 with 16.
+
 Reproduce with:
 
 ```bash
 python scripts/benchmark_sinq_ppl.py \
     --model Qwen/Qwen2.5-0.5B-Instruct \
-    --configs dense,rtn,gptq,sinq,sinq_2d \
+    --configs dense,rtn,gptq,sinq,asinq \
     --bits 4 --group-size 128 \
     --kurtosis-threshold 10 --gate-scope group
 
@@ -549,10 +667,11 @@ bits, group size, token count and repeat count are all command-line options.
 
 - Two-bit is experimental. Use 4-bit for published checkpoints unless the
   target model has been validated separately at 2 bits.
-- Only calibration-free SINQ is implemented. A-SINQ is deferred.
-  Two-dimensional tiling is opt-in (`tiling_mode="2d"`); 1D remains the
+- Two-dimensional tiling is opt-in (`tiling_mode="2d"`); 1D remains the
   default because 2D is slower to quantize and does not win at every
   width/group combination.
+- A-SINQ requires calibration rows and enough accelerator memory to hold the
+  dense model for the capture pass.
 - NF4/NF3 use the reference mean shift only; the minmax shift variant is not
   exposed as a config option.
 - The native checkpoint is not the official Transformers SINQ `W_q` / `meta`
@@ -586,11 +705,15 @@ applies `sinq_scale`; each visible output equals one rounding of the wide FP32
 result and repeated forwards retain no dense weight. A 2D test pins the dense
 wide path and rejects the fused and streaming gates. Kernel tests pin the
 scaled GEMV and GEMM against FP64 oracles, and a range-gate test rejects a
-column multiplier that would overflow the activation dtype.
+column multiplier that would overflow the activation dtype. A-SINQ coverage
+adds the fold order, the Sinkhorn skip, the plain-SINQ fallback, activation
+capture, config round trips, and a tiny-model calibration run, plus device
+quantize/pack/forward.
 `scripts/benchmark_sinq_ppl.py` reproduces the PPL rows with
-`--kurtosis-threshold`, `--gate-scope`, and `--tiling-mode`, and scores
-dense/RTN/GPTQ/SINQ/NF4/NF3 on the same calibration and evaluation windows;
-the applied ratios are collected from `SINQ.sinkhorn_stats`.
+`--kurtosis-threshold`, `--gate-scope`, `--tiling-mode`, `--awq-samples`, and
+`--awq-grid`, and scores dense/RTN/GPTQ/SINQ/NF4/NF3/A-SINQ on the same
+calibration and evaluation windows; the applied ratios are collected from
+`SINQ.sinkhorn_stats`.
 
 ## References
 
