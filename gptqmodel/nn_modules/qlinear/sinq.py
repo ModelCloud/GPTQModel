@@ -17,6 +17,7 @@ from ...quantization import FORMAT, METHOD, SINQ_SUPPORTED_GROUP_SIZES
 from ...utils.backend import BACKEND
 from ._checkpoint_layout import TensorRule, gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
+from ._g_idx import canonical_g_idx
 from ._numerics import linear_wide_bias
 from .torch import TorchLinear
 
@@ -142,7 +143,20 @@ class SinqLinear(TorchLinear):
         scales = scales.detach().to(device="cpu")
         zeros = zeros.detach().to(device="cpu")
         if g_idx is None:
-            g_idx = torch.arange(self.in_features, dtype=torch.int32, device="cpu") // self.group_size
+            # `group_size=-1` means one group spanning every input channel.
+            # Derive the canonical mapping instead of dividing by the raw
+            # sentinel: `arange // -1` yields negative group indices, which
+            # address the wrong scale row. The base constructor normally
+            # normalizes the sentinel, but a caller or an older runtime can
+            # still set the raw value on the module.
+            if self.group_size == -1:
+                self.group_size = self.in_features
+            g_idx = canonical_g_idx(
+                self.in_features,
+                self.group_size,
+                device="cpu",
+                dtype=torch.int32,
+            )
         else:
             g_idx = g_idx.detach().to(device="cpu")
 
