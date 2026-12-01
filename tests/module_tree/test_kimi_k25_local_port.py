@@ -159,6 +159,9 @@ def test_featureless_awq_real_projection_pack_infer_and_safetensors_retry(tmp_pa
     wrapper = KimiK25QModel(
         model=model, quantized=False, quantize_config=None, model_local_path=str(tmp_path), tokenizer=media.tokenizer,
     )
+    # The upcoming release plans this type from its declarations; the
+    # featureless clip-search path must not depend on the tracker.
+    wrapper.__dict__["awq_groups_from_tree_order"] = False
     processor = AWQProcessor(
         tokenizer=None, qcfg=AWQConfig(device="cpu", group_size=16, fallback=fallback),
         calibration=CalibrationConfig(), gptq_model=wrapper, model=model, calculate_w_wq_diff=False,
@@ -178,10 +181,13 @@ def test_featureless_awq_real_projection_pack_infer_and_safetensors_retry(tmp_pa
             for name, module in layer.named_modules()
             if isinstance(module, torch.nn.Linear) and plan.find(name).quantize
         }
-        # Without captured features no scale group is built, and every
-        # projection (including experts absent from samples) is still quantized.
+        # Without captured features every declared fold is kept with no search
+        # input; the processor skips the clip search for projections that have
+        # no capture instead of raising KeyError.
         monkeypatch.setattr(processor, "_layer_input_features", lambda _: {})
-        assert wrapper.awq_get_modules_for_scaling(layer, {}, {}) == []
+        featureless = wrapper.awq_get_modules_for_scaling(layer, {}, {})
+        assert featureless
+        assert all(node["inp"] is None for node in featureless)
         named_modules = dict(state.modules)
         processor._quantize_layer(i, state)
         assert state.quantized

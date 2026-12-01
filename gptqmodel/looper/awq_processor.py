@@ -5018,7 +5018,9 @@ class AWQProcessor(LoopProcessor):
             if n in named_childs
         }
 
-        named_childs = {name: named for name, named in named_childs.items() if name in input_feat and name not in fallback_names}
+        # A projection with no captured rows still quantizes plainly; the clip
+        # search skips it because it has no calibration row to clip against.
+        named_childs = {name: named for name, named in named_childs.items() if name not in fallback_names}
 
         self.apply_quant(named_childs, scales_list)
 
@@ -5491,12 +5493,16 @@ class AWQProcessor(LoopProcessor):
             if _clip_search_skips(name, plan):
                 continue
 
-            features = input_feat[name]
-            if features.numel() == 0:
-                # No calibration sample reached this projection (a subset
-                # early-stop used to starve a sibling, #4679). Clip search needs
-                # at least one token row; leave the module unclipped instead of
-                # reshaping an empty tensor.
+            features = input_feat.get(name)
+            if features is None or features.numel() == 0:
+                # No calibration sample reached this projection: a subset
+                # early-stop used to starve a sibling (#4679), and a
+                # featureless layer or a dynamically excluded reader leaves
+                # the key absent. Clip search needs at least one token row;
+                # leave the module unclipped instead of reshaping an empty
+                # tensor or raising for a missing key. The caller still
+                # quantizes it, so this warning is the user-visible
+                # low-coverage signal.
                 log.warn(
                     "AWQ: module `%s` received no calibration samples; skipping clip search.",
                     name,
