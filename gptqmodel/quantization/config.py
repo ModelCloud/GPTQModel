@@ -7013,6 +7013,12 @@ def _drop_unapplied_options(payload: Dict[str, Any], target_cls: type) -> Dict[s
         changed = False
         for pattern, override in dynamic.items():
             if isinstance(override, Mapping):
+                if method is METHOD.TETRA and override:
+                    # Keep the original rule match while discarding its unused values.
+                    cleaned[pattern] = {}
+                    changed = True
+                    dropped.extend(f"dynamic[{pattern}].{key}" for key in override)
+                    continue
                 blocked = [key for key, _ in _unapplied_options(method, override.get)]
                 if override.get("mse") is not None:
                     ignored_mse = _ignored_mse_components(
@@ -10073,6 +10079,21 @@ class TetraConfig(GPTQConfig):
         if float(self.damp_auto_increment) < 0:
             raise ValueError("TetraConfig: `damp_auto_increment` must be non-negative.")
         super().__post_init__()
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths, checkpoint_format
+        if layer_dict:
+            raise ValueError(
+                f"TetraConfig: dynamic overrides for layer {layer_name!r} are unsupported "
+                f"({', '.join(sorted(layer_dict))}). Configure Tetra options globally."
+            )
 
     def quant_linear_init_kwargs(self) -> Dict[str, Any]:
         return {

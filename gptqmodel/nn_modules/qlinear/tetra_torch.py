@@ -15,6 +15,8 @@ from ...quantization import FORMAT, METHOD
 from ...quantization.tetra_codec import DIM, tetra_decode_words, tetra_tables
 from ...utils.backend import BACKEND
 from . import WeightOnlyQuantLinear
+from ._compile_support import COMPILE_LEVEL
+from ._numerics import fp32_epilogue_context
 
 
 def _wht(x: torch.Tensor) -> torch.Tensor:
@@ -41,8 +43,9 @@ class TetraLinear(WeightOnlyQuantLinear):
         "gain_centroids",
         "rotation_signs",
         "rotation_small",
+        "tail",
+        "bias",
     )
-    CHECKPOINT_OPTIONAL_EMPTY_BUFFERS = ("tail",)
 
     SUPPORTS_BACKENDS = [BACKEND.TETRA_TORCH]
     SUPPORTS_METHODS = [METHOD.TETRA]
@@ -50,6 +53,11 @@ class TetraLinear(WeightOnlyQuantLinear):
     SUPPORTS_BITS = [2]
     SUPPORTS_SHARDS = True
     SUPPORTS_TRAINING = False
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    # The full-graph CPU compile probe reaches Inductor with PyTorch 2.15.
+    SUPPORTS_COMPILE_LEVEL_BY_DEVICE = {"cpu": COMPILE_LEVEL.INDUCTOR}
+    SUPPORTS_GRAPH_CAPTURE = False
+    SUPPORTS_COMPILE_EAGER_REASON = "Tetra uses eager generation pending a static-cache generation benchmark."
     SUPPORTS_AUTO_PADDING = True
     SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
     SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
@@ -248,24 +256,25 @@ class TetraLinear(WeightOnlyQuantLinear):
             return out
 
         dtype = x.dtype
-        x_rot = self._rotate_activations(x.to(torch.float32))
-        if self.nblocks:
-            weight = self._decode_weights()
-            out = torch.nn.functional.linear(
-                x_rot[..., : self.nblocks * DIM], weight
-            )
-        else:
-            out = torch.zeros(
-                (*x_rot.shape[:-1], self.out_features),
-                dtype=torch.float32,
-                device=x.device,
-            )
-        if self.tail_len:
-            out = out + torch.nn.functional.linear(
-                x_rot[..., self.nblocks * DIM :], self.tail.float()
-            )
-        if self.bias is not None:
-            out = out + self.bias.float()
+        with fp32_epilogue_context(x.device.type):
+            x_rot = self._rotate_activations(x.to(torch.float32))
+            if self.nblocks:
+                weight = self._decode_weights()
+                out = torch.nn.functional.linear(
+                    x_rot[..., : self.nblocks * DIM], weight
+                )
+            else:
+                out = torch.zeros(
+                    (*x_rot.shape[:-1], self.out_features),
+                    dtype=torch.float32,
+                    device=x.device,
+                )
+            if self.tail_len:
+                out = out + torch.nn.functional.linear(
+                    x_rot[..., self.nblocks * DIM :], self.tail.float()
+                )
+            if self.bias is not None:
+                out = out + self.bias.float()
         if self.adapter is not None:
             out = self.adapter.apply(x=x, out=out)
         return out.to(dtype)
