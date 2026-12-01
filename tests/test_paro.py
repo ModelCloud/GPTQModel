@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 import torch.nn.functional as F
+from module_tree.looper_doubles import ModelDouble
 
 import gptqmodel.looper.paro_processor as paro_processor_module
 import gptqmodel.utils.paro as paro_utils_module
@@ -4484,7 +4485,7 @@ def test_paro_processor_group_stage_skips_redundant_initial_train_eval(monkeypat
 
     processor = object.__new__(ParoProcessor)
     processor.qcfg = SimpleNamespace(opt_stage_impl="fast")
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     calls = []
 
@@ -4535,7 +4536,7 @@ def test_paro_processor_group_stage_defers_best_state_snapshot_until_first_val(m
 
     processor = object.__new__(ParoProcessor)
     processor.qcfg = SimpleNamespace(opt_stage_impl="fast")
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     layer = _ToyLayer()
     input_batch = [[torch.randn(2, 4)]]
@@ -5199,7 +5200,7 @@ def test_paro_processor_caches_group_forward_signature_flags(monkeypatch):
             return self.linear(x)
 
     processor = object.__new__(ParoProcessor)
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     layer = _ToyLayer()
     signature_calls = []
@@ -5244,7 +5245,7 @@ def test_paro_processor_caches_group_forward_base_kwargs(monkeypatch):
             return self.linear(x)
 
     processor = object.__new__(ParoProcessor)
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     layer = _ToyLayer()
     move_calls = []
@@ -5299,7 +5300,7 @@ def test_paro_processor_caches_full_group_forward_kwargs(monkeypatch):
             return x + position_ids.unsqueeze(-1).to(dtype=x.dtype)
 
     processor = object.__new__(ParoProcessor)
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     layer = _ToyLayer()
     rotary = _FakeRotary()
@@ -5359,7 +5360,7 @@ def test_paro_processor_caches_rotary_position_embeddings_across_distinct_inputs
             return (base.cos(), base.sin())
 
     processor = object.__new__(ParoProcessor)
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     layer = _ToyLayer()
     rotary = _FakeLlamaRotaryEmbedding()
@@ -5420,7 +5421,7 @@ def test_paro_processor_streamed_group_forward_kwargs_skip_redundant_moves(monke
             return self.linear(x)
 
     processor = object.__new__(ParoProcessor)
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     layer = _ToyLayer()
     moved_values = []
@@ -5471,7 +5472,7 @@ def test_paro_processor_group_forward_kwargs_drop_past_key_values():
             return self.linear(x)
 
     processor = object.__new__(ParoProcessor)
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     layer = _ToyLayer()
 
@@ -5549,7 +5550,7 @@ def test_paro_processor_prepare_group_forward_kwargs_normalizes_inference_positi
                 return (torch.randn(1, 2, 4), torch.randn(1, 2, 4))
 
     processor = object.__new__(ParoProcessor)
-    processor.gptq_model = None
+    processor.gptq_model = ModelDouble()
     processor.model = None
     layer = _ToyLayer()
     rotary = _FakeLlamaRotaryEmbedding()
@@ -5655,7 +5656,7 @@ def test_paro_processor_optimize_group_runs_on_toy_layer():
         dynamic_get=_dynamic_get,
         resolve_module_config=_default_resolved_module_config,
     )
-    processor.gptq_model = SimpleNamespace(support_batch_quantize=True)
+    processor.gptq_model = ModelDouble(support_batch_quantize=True)
     processor._batch_tls = threading.local()
     processor.inputs_cache = InputCache(
         layer_inputs=[[x]],
@@ -5749,7 +5750,7 @@ def test_paro_processor_layer_scope_streams_without_device_dataset(monkeypatch):
         dynamic_get=_dynamic_get,
         resolve_module_config=_default_resolved_module_config,
     )
-    processor.gptq_model = SimpleNamespace(support_batch_quantize=True)
+    processor.gptq_model = ModelDouble(support_batch_quantize=True)
     processor._batch_tls = threading.local()
     processor.inputs_cache = InputCache(
         layer_inputs=[[x]],
@@ -5851,7 +5852,7 @@ def test_paro_processor_layer_scope_skips_angle_reset_when_theta_frozen(monkeypa
         dynamic_get=_dynamic_get,
         resolve_module_config=_default_resolved_module_config,
     )
-    processor.gptq_model = SimpleNamespace(support_batch_quantize=True)
+    processor.gptq_model = ModelDouble(support_batch_quantize=True)
     processor.model = None
     processor.lock = threading.Lock()
     processor.calculate_w_wq_diff = False
@@ -5936,7 +5937,7 @@ def test_paro_processor_optimize_group_reenables_grad_inside_inference_mode():
         dynamic_get=_dynamic_get,
         resolve_module_config=_default_resolved_module_config,
     )
-    processor.gptq_model = SimpleNamespace(support_batch_quantize=True)
+    processor.gptq_model = ModelDouble(support_batch_quantize=True)
     processor._batch_tls = threading.local()
     processor.inputs_cache = InputCache(
         layer_inputs=[[x]],
@@ -6019,7 +6020,7 @@ def test_paro_processor_compute_block_scope_strips_hooked_linear_wrappers():
         dynamic_get=_dynamic_get,
         resolve_module_config=_default_resolved_module_config,
     )
-    processor.gptq_model = SimpleNamespace(support_batch_quantize=True)
+    processor.gptq_model = ModelDouble(support_batch_quantize=True)
     processor._batch_tls = threading.local()
     processor.inputs_cache = InputCache(
         layer_inputs=[[x]],
@@ -6123,7 +6124,7 @@ def test_paro_processor_layer_scope_strips_hooked_linear_wrappers():
         dynamic_get=_dynamic_get,
         resolve_module_config=_default_resolved_module_config,
     )
-    processor.gptq_model = SimpleNamespace(support_batch_quantize=True)
+    processor.gptq_model = ModelDouble(support_batch_quantize=True)
     processor.model = None
     processor.lock = threading.Lock()
     processor.calculate_w_wq_diff = False
@@ -6254,7 +6255,7 @@ def test_paro_processor_layer_scope_restores_live_layer_dtype_after_fp32_trainin
         dynamic_get=_dynamic_get,
         resolve_module_config=_default_resolved_module_config,
     )
-    processor.gptq_model = SimpleNamespace(support_batch_quantize=True)
+    processor.gptq_model = ModelDouble(support_batch_quantize=True)
     processor.model = None
     processor._batch_tls = threading.local()
     processor.inputs_cache = InputCache(

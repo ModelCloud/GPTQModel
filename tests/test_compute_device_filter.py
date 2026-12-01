@@ -3,28 +3,30 @@ import types
 from types import SimpleNamespace
 
 import torch
-from module_tree.looper_doubles import ProcessorDouble
+from module_tree.looper_doubles import ModelDouble, ProcessorDouble
 
 from gptqmodel.looper.forward_executor import ForwardExecutor
 from gptqmodel.looper.module_looper import ModuleLooper
 
 
-class _DummyModel:
+class _DummyModel(ModelDouble):
     def __init__(self, compute_device_filter, *, write_shared_kv_cache=False):
-        self.support_batch_quantize = False
-        self.write_shared_kv_cache = write_shared_kv_cache
-        self.quantize_config = types.SimpleNamespace(
-            device=torch.device("cpu"),
-            dense_vram_strategy="exclusive",
-            dense_vram_strategy_devices=None,
-            moe_vram_strategy="exclusive",
-            moe_vram_strategy_devices=None,
-            compute_device_filter=compute_device_filter,
-            calibration_data_device="balanced",
-            auto_forward_data_parallel=True,
-            moe_routing_bypass=lambda: False,
+        super().__init__(
+            support_batch_quantize=False,
+            write_shared_kv_cache=write_shared_kv_cache,
+            quantize_config=types.SimpleNamespace(
+                device=torch.device("cpu"),
+                dense_vram_strategy="exclusive",
+                dense_vram_strategy_devices=None,
+                moe_vram_strategy="exclusive",
+                moe_vram_strategy_devices=None,
+                compute_device_filter=compute_device_filter,
+                calibration_data_device="balanced",
+                auto_forward_data_parallel=True,
+                moe_routing_bypass=lambda: False,
+            ),
+            layer_callback=None,
         )
-        self.layer_callback = None
 
 
 def test_compute_device_filter_applies_to_quant_devices(monkeypatch):
@@ -124,7 +126,7 @@ def test_compute_device_filter_applies_to_forward_devices(monkeypatch):
 
 class _ForwardStubLooper:
     def __init__(self, compute_device_filter):
-        self.gptq_model = SimpleNamespace(
+        self.gptq_model = ModelDouble(
             quantize_config=SimpleNamespace(
                 compute_device_filter=compute_device_filter,
                 auto_forward_data_parallel=True,

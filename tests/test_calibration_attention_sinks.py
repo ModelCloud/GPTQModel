@@ -27,6 +27,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 import torch.nn as nn
+from module_tree.looper_doubles import ModelDouble
 
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.exllamav3_processor import EXL3Processor
@@ -136,7 +137,7 @@ def _wrapped_hook(processor, name: str):
     """``processor``'s hook behind the looper's mask wrapper, as registered."""
 
     looper = ModuleLooper.__new__(ModuleLooper)
-    looper.gptq_model = None
+    looper.gptq_model = ModelDouble()
     return looper._masked_hook_wrapper(processor, processor.pre_process_fwd_hook(name), name)
 
 

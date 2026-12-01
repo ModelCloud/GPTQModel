@@ -33,7 +33,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import torch.nn as nn
+
 from gptqmodel.looper.loop_processor import LoopProcessor
+from gptqmodel.models.base import BaseQModel
 
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -70,6 +73,37 @@ class NoAutoDtypeCastForward:
         return no_auto_dtype_cast_forward(
             module, device=device, named_module=named_module
         )
+
+
+class ModelDouble(BaseQModel):
+    """Minimal real ``BaseQModel`` for looper tests.
+
+    The looper calls ``BaseQModel`` hooks directly instead of probing for them,
+    so a ``SimpleNamespace`` no longer models a real wrapper. Subclassing
+    ``BaseQModel`` gives every hook its real class default; ``__init__`` skips
+    the loader and seeds only the per-instance state those hooks read.
+    """
+
+    def __init__(
+        self,
+        *,
+        model: "nn.Module | None" = None,
+        quantize_config=None,
+        model_local_path=None,
+        checkpoint_source=None,
+        effective_module_tree=None,
+        quant_region_timer=None,
+        **attrs,
+    ):
+        nn.Module.__init__(self)
+        self.model = model
+        self.quantize_config = quantize_config
+        self.model_local_path = model_local_path
+        self.checkpoint_source = checkpoint_source
+        self.effective_module_tree = effective_module_tree
+        self.quant_region_timer = quant_region_timer
+        for name, value in attrs.items():
+            setattr(self, name, value)
 
 
 class ProcessorDouble(LoopProcessor):

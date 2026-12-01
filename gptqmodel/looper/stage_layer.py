@@ -722,8 +722,8 @@ def run_layer_stage(
         # Emit diagnostics even when live progress logs are disabled.
         _log_cuda_memory_diagnostics(log, layer_index if not is_lm_head_module else "lm_head")
 
-        should_quantize_layer = getattr(looper.gptq_model, "should_quantize_layer", None)
-        if callable(should_quantize_layer) and not should_quantize_layer(
+        should_quantize_layer = looper.gptq_model.should_quantize_layer
+        if not should_quantize_layer(
             module,
             layer_name,
             layer_index,
@@ -1280,7 +1280,7 @@ def run_layer_stage(
 
                         # Disk offload (lifecycle TODO note preserved)
                         if getattr(process, "offloads_finalized_modules", False):
-                            quant_config = getattr(looper.gptq_model, "quantize_config", None)
+                            quant_config = looper.gptq_model.quantize_config
                             if quant_config and getattr(quant_config, "offload_to_disk", False):
                                 offload_path = getattr(quant_config, "offload_to_disk_path", None)
                                 if offload_path:

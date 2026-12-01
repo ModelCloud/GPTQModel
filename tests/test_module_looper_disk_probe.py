@@ -1,13 +1,14 @@
 import types
 
 import torch
+from module_tree.looper_doubles import ModelDouble
 
 from gptqmodel.looper import module_looper
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config
 
 
 def _dummy_model():
-    return types.SimpleNamespace(
+    return ModelDouble(
         support_batch_quantize=False,
         write_shared_kv_cache=False,
         quantize_config=types.SimpleNamespace(

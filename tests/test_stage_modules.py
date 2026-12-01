@@ -6,7 +6,7 @@ from typing import Dict
 
 import pytest
 import torch
-from module_tree.looper_doubles import ProcessorDouble
+from module_tree.looper_doubles import ModelDouble, ProcessorDouble
 
 import gptqmodel.looper.stage_subset as stage_subset_module
 from gptqmodel import QuantizeEmbed, QuantizeEmbedConfig
@@ -32,20 +32,23 @@ from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization.config import QuantizeConfig
 
 
-class _DummyQModel:
+class _DummyQModel(ModelDouble):
     def __init__(self):
-        self.support_batch_quantize = False
-        self.quantize_config = types.SimpleNamespace(
-            device=None,
-            dense_vram_strategy="exclusive",
-            dense_vram_strategy_devices=None,
-            moe_vram_strategy="exclusive",
-            moe_vram_strategy_devices=None,
-            moe_routing_bypass=lambda: False,
+        model = torch.nn.Module()
+        model.config = types.SimpleNamespace(tie_word_embeddings=False)
+        super().__init__(
+            model=model,
+            support_batch_quantize=False,
+            quantize_config=types.SimpleNamespace(
+                device=None,
+                dense_vram_strategy="exclusive",
+                dense_vram_strategy_devices=None,
+                moe_vram_strategy="exclusive",
+                moe_vram_strategy_devices=None,
+                moe_routing_bypass=lambda: False,
+            ),
+            layer_callback=None,
         )
-        self.model = torch.nn.Module()
-        self.model.config = types.SimpleNamespace(tie_word_embeddings=False)
-        self.layer_callback = None
 
 
 def _make_looper():
@@ -288,6 +291,12 @@ class _TinyGptqModel:
     move_input_capture_example = BaseQModel.move_input_capture_example
     prepare_layer_replay_kwargs = BaseQModel.prepare_layer_replay_kwargs
     run_input_capture = BaseQModel.run_input_capture
+    quant_region_timer = None
+    _active_auto_module_decoder_config = BaseQModel._active_auto_module_decoder_config
+    prepare_input_capture_layer = BaseQModel.prepare_input_capture_layer
+    get_input_embeddings = BaseQModel.get_input_embeddings
+    get_input_embeddings_name = BaseQModel.get_input_embeddings_name
+    get_modules_with_direct_meta_tensors = BaseQModel.get_modules_with_direct_meta_tensors
 
     def __init__(self):
         self.layer = _TinyLayer()
@@ -698,7 +707,7 @@ def test_subset_pass_without_forward_skips_forward_device_overrides(monkeypatch)
     class DummyLooper(_StageLooperDouble):
         def layer_modules_for_prefix(self, prefix, *, planning=False):
             return None
-        gptq_model = types.SimpleNamespace(
+        gptq_model = ModelDouble(
             quantize_config=QuantizeConfig(bits=4, group_size=128),
         )
 
@@ -774,7 +783,7 @@ def test_subset_pass_restored_capture_skips_forward(monkeypatch):
     class DummyLooper(_StageLooperDouble):
         def layer_modules_for_prefix(self, prefix, *, planning=False):
             return None
-        gptq_model = types.SimpleNamespace(
+        gptq_model = ModelDouble(
             quantize_config=QuantizeConfig(bits=4, group_size=128),
         )
 
@@ -935,6 +944,7 @@ def test_subset_pass_finishes_zero_route_recovery_before_quant_fanout(monkeypatc
     class DummyQModel:
         quantize_config = QuantizeConfig(bits=4, group_size=128)
         zero_route_recovery = opted_in
+        quant_region_timer = None
 
     def fake_recovery_context(gptq_model, **kwargs):
         recovery_calls.append((gptq_model, kwargs))
@@ -1115,7 +1125,7 @@ def test_subset_pass_restored_recovery_frontier_is_validated_before_fanout(
     class DummyLooper(_StageLooperDouble):
         def layer_modules_for_prefix(self, prefix, *, planning=False):
             return None
-        gptq_model = types.SimpleNamespace(
+        gptq_model = ModelDouble(
             quantize_config=QuantizeConfig(bits=4, group_size=128),
         )
 
@@ -1191,6 +1201,9 @@ def test_forward_device_override_materializes_meta_fallback_named_module():
     calls = []
 
     class DummyQModel:
+        model = None
+        quant_region_timer = None
+
         def shell_module_materialize(self, **kwargs):
             calls.append(kwargs)
             return torch.nn.Linear(4, 4, bias=False, device=kwargs["device"])
@@ -1288,6 +1301,9 @@ def test_quant_prepare_materializes_meta_source_when_capture_skips_forward():
     calls = []
 
     class DummyQModel:
+        model = None
+        quant_region_timer = None
+
         def shell_module_materialize(self, **kwargs):
             calls.append(kwargs)
             named.state["quant_source_module"] = dense_source
@@ -1536,6 +1552,11 @@ def test_run_layer_stage_invokes_subset_stage(monkeypatch):
             return None
 
     class DummyGptqModel:
+        checkpoint_source = None
+        quant_region_timer = None
+        forward_device_for_module = BaseQModel.forward_device_for_module
+        has_forward_device_overrides = BaseQModel.has_forward_device_overrides
+
         def __init__(self):
             self.model = torch.nn.Module()
             self.model.config = types.SimpleNamespace(model_type="llama")
@@ -1757,6 +1778,11 @@ def test_run_layer_stage_stops_after_last_quantized_layer(monkeypatch):
             return None
 
     class DummyGptqModel:
+        checkpoint_source = None
+        quant_region_timer = None
+        forward_device_for_module = BaseQModel.forward_device_for_module
+        has_forward_device_overrides = BaseQModel.has_forward_device_overrides
+
         def __init__(self):
             self.model = torch.nn.Module()
             self.model.config = types.SimpleNamespace(model_type="llama")
@@ -2040,6 +2066,11 @@ def test_run_layer_stage_publishes_exactly_the_planned_steps(monkeypatch):
     output_embedding = torch.nn.Linear(64, 64)
 
     class DummyGptqModel:
+        checkpoint_source = None
+        quant_region_timer = None
+        forward_device_for_module = BaseQModel.forward_device_for_module
+        has_forward_device_overrides = BaseQModel.has_forward_device_overrides
+
         def __init__(self):
             self.model = torch.nn.Module()
             self.model.config = types.SimpleNamespace(model_type="llama")
@@ -2337,6 +2368,11 @@ def test_run_layer_stage_reuses_subset_plan_for_replay(monkeypatch):
             return None
 
     class DummyGptqModel:
+        checkpoint_source = None
+        quant_region_timer = None
+        forward_device_for_module = BaseQModel.forward_device_for_module
+        has_forward_device_overrides = BaseQModel.has_forward_device_overrides
+
         def __init__(self):
             self.model = torch.nn.Module()
             self.model.config = types.SimpleNamespace(model_type="llama")
@@ -3042,6 +3078,11 @@ def test_run_layer_stage_replays_untouched_layer_outputs_when_all_modules_skippe
             return None
 
     class DummyGptqModel:
+        checkpoint_source = None
+        quant_region_timer = None
+        forward_device_for_module = BaseQModel.forward_device_for_module
+        has_forward_device_overrides = BaseQModel.has_forward_device_overrides
+
         def __init__(self):
             self.model = torch.nn.Module()
             self.model.config = types.SimpleNamespace(model_type="llama")
@@ -3571,6 +3612,11 @@ def test_run_layer_stage_commits_extension_boundaries_after_finalizers(
             self.calls.append(("commit", boundary.step))
 
     class DummyGptqModel:
+        checkpoint_source = None
+        quant_region_timer = None
+        forward_device_for_module = BaseQModel.forward_device_for_module
+        has_forward_device_overrides = BaseQModel.has_forward_device_overrides
+
         def __init__(self):
             self.model = torch.nn.Module()
             self.model.config = types.SimpleNamespace(model_type="llama")

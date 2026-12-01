@@ -405,7 +405,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                 move_module_to_device(
                     named.module,
                     target_device,
-                    root_module=getattr(self.gptq_model, "model", None),
+                    root_module=self.gptq_model.model,
                 )
             # Keep the quantization device for the final pack step.
             named.state["quant_device"] = target_device
@@ -439,14 +439,14 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             move_module_to_device(
                 named.module,
                 CPU,
-                root_module=getattr(self.gptq_model, "model", None),
+                root_module=self.gptq_model.model,
             )
 
         named.target_device = CPU
         named.module.target_device = CPU
 
         duration = time.perf_counter() - start
-        timer = getattr(self.gptq_model, "quant_region_timer", None)
+        timer = self.gptq_model.quant_region_timer
         if timer is not None:
             timer.record("weight_only_move_to_cpu", duration, source=module_label)
         emit_device_telemetry(
@@ -518,7 +518,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             self._offload_quantized_module(named)
         finally:
             duration = time.perf_counter() - start
-            timer = getattr(self.gptq_model, "quant_region_timer", None)
+            timer = self.gptq_model.quant_region_timer
             if timer is not None:
                 timer.record("weight_only_submodule_finalize", duration, source=module_label)
             emit_device_telemetry(
@@ -754,7 +754,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
 
     def _offload_quantized_module(self, module: NamedModule) -> None:
         """Persist an already-quantized module to disk when offload is enabled."""
-        quant_config = getattr(self.gptq_model, "quantize_config", None)
+        quant_config = self.gptq_model.quantize_config
         if not quant_config or not getattr(quant_config, "offload_to_disk", False):
             return
         offload_path = getattr(quant_config, "offload_to_disk_path", None)
@@ -879,9 +879,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         """
 
         model = self.gptq_model.model
-        get_base_modules = getattr(self.gptq_model, "get_base_modules", None)
-        if not callable(get_base_modules):
-            return
+        get_base_modules = self.gptq_model.get_base_modules
         unresolved: List[str] = []
         # A parameter shared with a module outside the base list (a tied
         # ``lm_head``) must stay shared once its base owner is filled.
@@ -1017,7 +1015,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                 model=self.gptq_model.model,
                 module=base_modules,
                 disk_path=quant_config.offload_to_disk_path,
-                source_root=getattr(self.gptq_model, "model_local_path", None),
+                source_root=self.gptq_model.model_local_path,
                 source_checkpoint=getattr(self.gptq_model, "checkpoint_file_name", None),
             )
 
@@ -1027,15 +1025,11 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             is_awq_quantize=False,
             include_capture_only=False,
         )
-        full_layer_modules = getattr(self.gptq_model, "full_layer_modules", None)
-        if callable(full_layer_modules):
-            planning_layer_modules = full_layer_modules(
-                model_config=self.gptq_model.model.config,
-                is_awq_quantize=False,
-                include_capture_only=False,
-            )
-        else:
-            planning_layer_modules = layer_modules
+        planning_layer_modules = self.gptq_model.full_layer_modules(
+            model_config=self.gptq_model.model.config,
+            is_awq_quantize=False,
+            include_capture_only=False,
+        )
 
         if not quant_config.true_sequential:
             layer_modules = [sum(layer_modules, [])]

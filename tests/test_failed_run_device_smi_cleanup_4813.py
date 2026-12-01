@@ -17,9 +17,9 @@ from __future__ import annotations
 import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
+from module_tree.looper_doubles import ModelDouble
 from tokenizers import Tokenizer, models
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
@@ -148,7 +148,7 @@ class _RecordingProcessor:
 
 def _failing_looper(calls: list[str], processors) -> ModuleLooper:
     looper = object.__new__(ModuleLooper)
-    looper.gptq_model = SimpleNamespace()
+    looper.gptq_model = ModelDouble()
 
     def _raise(**_kwargs):
         raise RuntimeError("layer callback error")

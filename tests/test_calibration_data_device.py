@@ -223,6 +223,10 @@ def test_stage_capture_cpu_device_stores_inputs_on_cpu(monkeypatch):
         prepare_layer_replay_kwargs = BaseQModel.prepare_layer_replay_kwargs
         run_input_capture = BaseQModel.run_input_capture
         _sanitize_input_ids_for_embeddings = BaseQModel._sanitize_input_ids_for_embeddings
+        _active_auto_module_decoder_config = BaseQModel._active_auto_module_decoder_config
+        prepare_input_capture_layer = BaseQModel.prepare_input_capture_layer
+        get_input_embeddings = BaseQModel.get_input_embeddings
+        get_input_embeddings_name = BaseQModel.get_input_embeddings_name
 
         def __init__(self):
             self.quantize_config = types.SimpleNamespace(
@@ -649,6 +653,7 @@ class _DummyGPTQModelForLooper:
     capture_first_layer_input_kwargs = BaseQModel.capture_first_layer_input_kwargs
     prepare_layer_replay_kwargs = BaseQModel.prepare_layer_replay_kwargs
     prepare_layer_replay_keep_mask = BaseQModel.prepare_layer_replay_keep_mask
+    dynamic_expert_index = None
 
     def __init__(
         self,

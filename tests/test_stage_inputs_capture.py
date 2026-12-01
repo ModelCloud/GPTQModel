@@ -47,7 +47,13 @@ class TestStageInputsCapture(unittest.TestCase):
         gptq_model.get_input_embeddings.return_value = None
         gptq_model.get_input_embeddings_name.return_value = None
         gptq_model.shell_module_materialize.return_value = layer
-        gptq_model.prepare_input_capture_layer = None
+        # Mirror BaseQModel.prepare_input_capture_layer, which delegates to
+        # shell_module_materialize; the assertions below read that call.
+        gptq_model.prepare_input_capture_layer = (
+            lambda layer, *, module_path, device: gptq_model.shell_module_materialize(
+                target_submodule=layer, device=device, module_path=module_path
+            )
+        )
         gptq_model.shell_direct_meta_materialize.return_value = None
         gptq_model._active_auto_module_decoder_config.return_value = None
         gptq_model.checkpoint_source = None

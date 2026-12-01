@@ -14,7 +14,7 @@ import pytest
 import torch
 from defuser import convert_model
 from defuser.modeling.unfused_moe.qwen2_moe import LinearQwen2MoeSparseMoeBlock
-from module_tree.looper_doubles import NoAutoDtypeCastForward, no_auto_dtype_cast_forward
+from module_tree.looper_doubles import ModelDouble, NoAutoDtypeCastForward, no_auto_dtype_cast_forward
 from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
 from transformers.models.phi3.modeling_phi3 import Phi3Config, Phi3ForCausalLM
 from transformers.models.qwen2_moe.modeling_qwen2_moe import Qwen2MoeConfig, Qwen2MoeForCausalLM
@@ -203,7 +203,7 @@ def test_phi3_defused_mlp_modules_match_strict_subset_builder():
             return False
 
     looper = ModuleLooper.__new__(ModuleLooper)
-    looper.gptq_model = SimpleNamespace(
+    looper.gptq_model = ModelDouble(
         support_batch_quantize=True,
         quantize_config=SimpleNamespace(device="cpu", compute_device_filter=None, method=None),
         layer_modules_strict=True,
@@ -339,7 +339,7 @@ def test_awq_processor_enables_subset_early_stop():
 
 def test_module_looper_subset_callback_invoked():
     quant_cfg = _make_quant_config()
-    dummy_model = SimpleNamespace(
+    dummy_model = ModelDouble(
         support_batch_quantize=False,
         quantize_config=quant_cfg,
         layer_callback=None,
@@ -515,7 +515,7 @@ def test_stage_subset_early_stop_and_callbacks():
     mini_layer = _MiniLayer()
     replace_module_with_hooked_legacy(mini_layer)
 
-    dummy_model = SimpleNamespace(
+    dummy_model = ModelDouble(
         support_batch_quantize=False,
         quantize_config=quant_cfg,
         layer_callback=None,
@@ -648,17 +648,19 @@ def test_qwen3_5_moe_subset_early_stop_follows_module_tree_execution_order():
     device = "cuda" if is_causal_conv1d_available else "cpu"
     quant_cfg = _make_quant_config(device)
 
-    class _DummyQwen3_5Model(NoAutoDtypeCastForward):
+    class _DummyQwen3_5Model(ModelDouble):
         moe_lifecycle_hooks = Qwen3_5_MoeQModel.moe_lifecycle_hooks
         layer_modules_strict = True
         lm_head = "lm_head"
         supported_dense_vram_strategies = [VramStrategy.EXCLUSIVE, VramStrategy.BALANCED]
 
         def __init__(self, qcfg: QuantizeConfig):
-            self.support_batch_quantize = False
-            self.quantize_config = qcfg
-            self.layer_callback = None
-            self.subset_callback = None
+            super().__init__(
+                quantize_config=qcfg,
+                support_batch_quantize=False,
+                layer_callback=None,
+                subset_callback=None,
+            )
 
         @classmethod
         def get_moe_module_name(cls):
@@ -676,8 +678,6 @@ def test_qwen3_5_moe_subset_early_stop_follows_module_tree_execution_order():
                 additional_inputs["position_ids"] = position_ids
             additional_inputs["position_embeddings"] = model.model.rotary_emb(hidden_states, position_ids)
             return additional_inputs
-
-        prepare_layer_replay_keep_mask = BaseQModel.prepare_layer_replay_keep_mask
 
     processor = _StubAWQProcessor(quant_cfg)
     looper = ModuleLooper(model=_DummyQwen3_5Model(quant_cfg), processors=[processor])

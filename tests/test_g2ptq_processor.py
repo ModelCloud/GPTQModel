@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 import torch.nn as nn
+from module_tree.looper_doubles import ModelDouble
 
 import gptqmodel.quantization.g2ptq as g2ptq_module
 from gptqmodel.looper.g2ptq_processor import G2PTQProcessor
@@ -55,17 +56,23 @@ def _processor(qcfg=None, **attrs):
         qcfg=config,
         calibration=CalibrationConfig(),
     )
+    processor.gptq_model = ModelDouble()
     for name, value in attrs.items():
         setattr(processor, name, value)
     return processor
 
 
-class _LastBlockHeadModel:
+class _LastBlockHeadModel(ModelDouble):
     """Minimal model wrapper exposing the final norm and output head."""
 
     def __init__(self, norm, head):
-        self.lm_head = "head"
-        self.model = nn.Module()
+        super().__init__(
+            model=nn.Module(),
+            lm_head="head",
+            quantize_config=SimpleNamespace(
+                device=torch.device("cpu"), activation_mode=None
+            ),
+        )
         self.model.add_module("norm", norm)
         self.model.add_module("head", head)
         self._norm = norm
@@ -323,7 +330,7 @@ def test_block_kl_objectives_match_the_paper():
 
 
 def test_kl_objective_targets_the_last_block_and_the_output_head():
-    processor = _processor(gptq_model=SimpleNamespace(lm_head="lm_head"))
+    processor = _processor(gptq_model=ModelDouble(lm_head="lm_head"))
     processor.layer_count = 2
 
     assert processor._uses_kl_objective(["model.layers.0.self_attn.q_proj"]) is False
@@ -489,7 +496,7 @@ def test_differentiable_block_restores_a_hooked_root():
 
 
 def test_replay_kwargs_drop_keys_the_replay_target_cannot_accept():
-    processor = _processor(gptq_model=SimpleNamespace())
+    processor = _processor(gptq_model=ModelDouble())
     captured = {
         "position_embeddings": (torch.zeros(2, 2), torch.zeros(2, 2)),
         "past_key_values": object(),
@@ -1364,7 +1371,7 @@ def _refresh_block_statistics(*, seeds=None, device="cpu"):
         tasks[name] = G2PTQ(module, qcfg=make_config(task_seeds[name]))
 
     processor = _processor(tasks["0"].qcfg)
-    processor.gptq_model = SimpleNamespace(support_batch_quantize=True)
+    processor.gptq_model = ModelDouble(support_batch_quantize=True)
     processor.tasks.update(tasks)
     processor._g2ptq_layer_state[0] = {
         "layer": block,

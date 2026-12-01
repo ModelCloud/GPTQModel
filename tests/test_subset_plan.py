@@ -3,6 +3,7 @@ import types
 from unittest.mock import MagicMock
 
 import torch
+from module_tree.looper_doubles import ModelDouble
 
 from gptqmodel.looper.loop_processor import ForwardConfig
 from gptqmodel.looper.named_module import NamedModule
@@ -31,7 +32,7 @@ def _planning_blocks(*blocks) -> list[list[str]]:
 
 def _make_looper():
     looper = MagicMock()
-    looper.gptq_model = types.SimpleNamespace(
+    looper.gptq_model = ModelDouble(
         lm_head="lm_head",
         quantize_config=types.SimpleNamespace(
             auto_forward_data_parallel=True,

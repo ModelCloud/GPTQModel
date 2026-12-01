@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from module_tree.looper_doubles import ModelDouble
 from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
@@ -1371,7 +1372,7 @@ def test_module_looper_materializes_deferred_native_source_before_gptq():
 
     calls = []
 
-    class _Model:
+    class _Model(ModelDouble):
         def shell_module_materialize(self, **kwargs):
             calls.append(kwargs["role"])
             kwargs["named_module"].state["quant_source_module"] = quant_source
@@ -1435,6 +1436,7 @@ def test_auto_nf12_forward_pack_respects_processor_forward_policy(
     )
     harness.lm_head = None
     harness.auto_dtype_cast_events = []
+    harness.quant_region_timer = None
 
     class _Processor:
         forward = SimpleNamespace(

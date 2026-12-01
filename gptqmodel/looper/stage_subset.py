@@ -580,13 +580,8 @@ def build_subset_plan(
                             forward_device_map[module_name] = target_device
 
     # A model may keep selected leaf modules on CPU even while replaying their layer on GPU.
-    placement_override = getattr(looper.gptq_model, "forward_device_for_module", None)
-    placement_override_active = getattr(looper.gptq_model, "has_forward_device_overrides", None)
-    placement_override_active = (
-        callable(placement_override)
-        and callable(placement_override_active)
-        and placement_override_active()
-    )
+    placement_override = looper.gptq_model.forward_device_for_module
+    placement_override_active = looper.gptq_model.has_forward_device_overrides()
 
     if moe_strategy_active and moe_groups and moe_devices:
         for module_name, named_module in subset.items():
@@ -1334,7 +1329,7 @@ def _run_single_subset_pass(
 
         zero_recovery_tasks = processor.plan_subset_zero_route_recovery(subset=subset, layer_module=module)
         if zero_recovery_tasks:
-            if not getattr(looper.gptq_model, "zero_route_recovery", False):
+            if not looper.gptq_model.zero_route_recovery:
                 raise RuntimeError(
                     "EXL3 route-coverage top-up is enabled but the model has no "
                     "direct-expert recovery implementation"
@@ -1628,7 +1623,7 @@ def _run_single_subset_pass(
                 f"module weight on {actual_device}, thread target {target_device}."
             )
 
-        timer = getattr(looper.gptq_model, "quant_region_timer", None)
+        timer = looper.gptq_model.quant_region_timer
         start = time.perf_counter() if timer else None
         try:
             if DEBUG_ON and logger.isEnabledFor(logging.DEBUG):

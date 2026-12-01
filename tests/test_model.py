@@ -564,6 +564,9 @@ class TestModelSave(unittest.TestCase):
 ############ test_module_looper_callback.py ############
 
 class DummyQModel:
+    dynamic_expert_index = None
+    quant_region_timer = None
+
     def __init__(self):
         self.support_batch_quantize = False
         self.quantize_config = types.SimpleNamespace(device=None, moe_routing_bypass=lambda: None)
