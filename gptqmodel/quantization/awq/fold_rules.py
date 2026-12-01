@@ -114,6 +114,13 @@ def planned_group(layer, plan, node) -> Verdict:
     source = node.get("prev_op")
     name = _name(layer, source) if source is not None else None
     spec = plan.find(name) if name else None
+    weight = getattr(source, "weight", None)
+    if isinstance(weight, torch.Tensor) and weight.numel() == 0:
+        # A config-disabled projection (for example Klear's shared experts with
+        # `n_shared_experts=0`) is materialized as a zero-sized Linear. It has
+        # no output to divide and no weight to absorb a scale, so the declared
+        # fold is not a scaling group.
+        return Verdict(DROP, "source owns no weight elements", name or "")
     problem = source_problem(source, spec) if spec is not None else None
     targets = node.get("layers") or []
     if problem is None and targets and not isinstance(source, nn.Linear) and width_mismatch(source, targets[0]):
