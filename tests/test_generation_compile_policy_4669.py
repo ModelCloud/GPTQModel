@@ -73,6 +73,7 @@ class _Harness:
 
     _kernels_support_compile = BaseQModel._kernels_support_compile
     _generation_compile_kwargs = BaseQModel._generation_compile_kwargs
+    _prepare_kv_quant_cache = BaseQModel._prepare_kv_quant_cache
     generate = BaseQModel.generate
 
     def __init__(self, projection: nn.Module):
