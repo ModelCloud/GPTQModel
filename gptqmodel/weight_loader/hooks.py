@@ -375,27 +375,45 @@ class CpuOffload(ModuleHook):
     It stays on the accelerator after the forward. ``prev_module_hook`` (from
     :func:`cpu_offload_with_hook`) is offloaded back to CPU first, which gives
     a chain where at most one module of the chain occupies the accelerator.
+    ``io_same_device=True`` returns outputs on the device of the inputs, like
+    :class:`AlignDevicesHook` (#6558).
     """
 
-    def __init__(self, execution_device: DeviceLike, prev_module_hook: Optional["UserCpuOffloadHook"] = None):
+    def __init__(
+        self,
+        execution_device: DeviceLike,
+        prev_module_hook: Optional["UserCpuOffloadHook"] = None,
+        io_same_device: bool = False,
+    ):
         if execution_device is None:
             raise ValueError("CpuOffload requires an explicit `execution_device`.")
         self.prev_module_hook = prev_module_hook
         self.execution_device = normalize_device(execution_device)
+        self.io_same_device = io_same_device
+        self.input_device = None
 
     def init_hook(self, module):
         return module.to("cpu")
 
     @_compiler_disable
     def pre_forward(self, module, *args, **kwargs):
+        if self.io_same_device:
+            self.input_device = find_device([args, kwargs])
         previous = self.prev_module_hook
         if isinstance(previous, UserCpuOffloadHook):
             if _offload_device(previous.model).type != "cpu":
                 previous.offload()
-        if _offload_device(module) == self.execution_device:
-            return args, kwargs
-        module.to(self.execution_device)
+        if _offload_device(module) != self.execution_device:
+            module.to(self.execution_device)
+        # Inputs may come from another device even when the module is already
+        # onloaded (a chain of one module stays on the accelerator).
         return send_to_device(args, self.execution_device), send_to_device(kwargs, self.execution_device)
+
+    @_compiler_disable
+    def post_forward(self, module, output):
+        if self.io_same_device and self.input_device is not None:
+            output = send_to_device(output, self.input_device)
+        return output
 
 
 class UserCpuOffloadHook:
@@ -416,10 +434,15 @@ def cpu_offload_with_hook(
     model: nn.Module,
     execution_device: DeviceLike,
     prev_module_hook: Optional[UserCpuOffloadHook] = None,
+    io_same_device: bool = False,
 ):
     """Attach a :class:`CpuOffload` hook; returns ``(model, UserCpuOffloadHook)``."""
 
-    hook = CpuOffload(execution_device=execution_device, prev_module_hook=prev_module_hook)
+    hook = CpuOffload(
+        execution_device=execution_device,
+        prev_module_hook=prev_module_hook,
+        io_same_device=io_same_device,
+    )
     add_hook_to_module(model, hook, append=True)
     return model, UserCpuOffloadHook(model, hook)
 
@@ -434,17 +457,27 @@ def attach_align_device_hook(
     skip_keys=None,
     preload_module_classes=None,
     tied_params_map=None,
+    io_same_device: bool = False,
 ) -> None:
     """Recursively attach :class:`AlignDevicesHook` to every module that owns tensors.
 
     A module whose class name is in ``preload_module_classes`` gets one hook
     covering its whole subtree (for modules that read child weights directly).
+    ``io_same_device=True`` makes ``module`` itself a device boundary: its
+    inputs move to ``execution_device`` and its outputs return to the input
+    device, also when it owns no tensors (a decoder block, #6558).
     """
 
     has_direct = next(iter(named_module_tensors(module)), None) is not None
     full_offload = bool(
         offload and preload_module_classes is not None and module.__class__.__name__ in preload_module_classes
     )
+    if io_same_device and not (has_direct or full_offload):
+        add_hook_to_module(
+            module,
+            AlignDevicesHook(execution_device=execution_device, io_same_device=True, skip_keys=skip_keys),
+            append=True,
+        )
     if has_direct or full_offload:
         prefixed = None
         if weights_map is not None:
@@ -459,6 +492,7 @@ def attach_align_device_hook(
                 place_submodules=full_offload,
                 skip_keys=skip_keys,
                 tied_params_map=tied_params_map,
+                io_same_device=io_same_device,
             ),
             append=True,
         )
