@@ -31,6 +31,7 @@ from typing import Dict, List, Optional, Tuple
 import torch
 from torch import nn
 
+from ..utils.fd_limit import map_file_window
 from .reader import CheckpointIndex, read_tensors
 
 
@@ -164,7 +165,9 @@ def write_safetensors(
                     os.ftruncate(fd, total)
             else:
                 os.ftruncate(fd, total)
-            window = mmap.mmap(fd, total, access=mmap.ACCESS_WRITE)
+            window = map_file_window(
+                fd, total, access=mmap.ACCESS_WRITE
+            )
             try:
                 window[:8] = struct.pack("<Q", len(blob))
                 window[8 : 8 + len(blob)] = blob

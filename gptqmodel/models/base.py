@@ -129,6 +129,7 @@ from ..utils.calibration import (
 )
 from ..utils.device import get_device
 from ..utils.device_telemetry import emit_device_telemetry, with_quantization_device_telemetry
+from ..utils.fd_limit import ensure_nofile_limit
 from ..utils.hf import (
     CheckpointSelection,
     autofix_hf_model_config,
@@ -3243,6 +3244,7 @@ class BaseQModel(nn.Module):
         ``measure_weight_error`` requests the direct-pack weight-error MAE; it
         reconstructs each dense weight and never changes the packed payload.
         """
+        ensure_nofile_limit()
         run_started = time.perf_counter()
         if calibration is None:
             calibration = CalibrationConfig()
