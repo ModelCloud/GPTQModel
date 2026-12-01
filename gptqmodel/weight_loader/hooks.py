@@ -430,6 +430,25 @@ class UserCpuOffloadHook:
         remove_hook_from_module(self.model)
 
 
+class CpuOffloadChainTail(ModuleHook):
+    """Offload the last member of a ``CpuOffload`` chain when its parent returns.
+
+    Inside the chain each member offloads the previous one, so the last member
+    stays on the accelerator after the forward. The parent that the chain was
+    split from (a whole-model ``cpu>accel:N`` placement, #6592) carries this
+    hook, so the weights are back on CPU between forwards.
+    """
+
+    def __init__(self, last_hook: "UserCpuOffloadHook"):
+        self.last_hook = last_hook
+
+    @_compiler_disable
+    def post_forward(self, module, output):
+        if _offload_device(self.last_hook.model).type != "cpu":
+            self.last_hook.offload()
+        return output
+
+
 def cpu_offload_with_hook(
     model: nn.Module,
     execution_device: DeviceLike,
