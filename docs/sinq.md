@@ -1,5 +1,16 @@
 # SINQ (Sinkhorn-normalized weight quantization)
 
+> **Load only with `GPTQModel.load`.** This is GPT-QModel's native SINQ
+> layout, not the official Transformers `W_q` / `meta` layout. Plain
+> `AutoModelForCausalLM.from_pretrained` sees `quant_method:
+> "gptqmodel_sinq"` as unknown, warns, and random-initializes every quantized
+> linear layer. The checkpoint also writes
+> `"gptqmodel": {"load_with": "GPTQModel.load", "hf_compatible": false}` to
+> `config.json` and `quantize_config.json`.
+>
+> **2-bit is experimental.** It is not a recommended publication width; see
+> [Precision expectations](#precision-expectations).
+
 SINQ is a calibration-free weight-only method. It first reduces the
 row/column standard-deviation imbalance of each weight tile with a
 Sinkhorn-Knopp-style scaling walk, then fits the ordinary uniform affine
@@ -19,6 +30,15 @@ repository was read only to compare behavior; no reference code was copied.
   `g_idx`, plus one `sinq_scale` tensor per input channel.
 - Published `quant_method: "gptqmodel_sinq"` and a save-time warning because
   Transformers 5.23 owns the plain `sinq` name with a different layout.
+
+## Precision expectations
+
+4-bit is the recommended default. 3-bit remains behind calibrated GPTQ, and
+2-bit is experimental: at `group_size=128` the measured WikiText-2
+perplexity is in the hundreds of thousands on the test models, so it is not a
+usable publication width. `SINQConfig(bits=2)` emits an explicit warning when
+the config is constructed. Validate any low-bit result on the target model
+before publishing it.
 
 ## Algorithm
 
@@ -172,7 +192,7 @@ model.save_quantized("Qwen3-0.6B-sinq")
 
 | Property | Value |
 | --- | --- |
-| Bits | `2`, `3`, `4`, `8` |
+| Bits | `2` (experimental), `3`, `4`, `8` |
 | Group sizes | `-1`, `8`, `16`, `32`, `64`, `128`, `256`, `512`, `1024` |
 | Dtypes | BF16, FP16 |
 | Devices | CPU, NVIDIA CUDA, AMD ROCm |
@@ -212,9 +232,9 @@ symmetric reference.
 SINQ beats RTN at every width and the gap grows as the grid gets coarser:
 -3.8% / -25.1% / -60.4% on Qwen2.5-0.5B-Instruct and -7.4% / -41.8% /
 -84.0% on SmolLM2-135M for 4/3/2 bits. Calibrated GPTQ stays ahead at 4 and
-3 bits, which is expected because SINQ never sees activations. Two-bit at
-group 128 is not a usable configuration for any of the three methods; the row
-is listed only to show the low-bit trend.
+3 bits, which is expected because SINQ never sees activations. Two-bit SINQ
+is experimental and not a usable publication configuration at group 128; the
+row is listed only to show the low-bit trend.
 
 Quantization is calibration-free. In the same runs, SINQ took 7.7/9.1/8.7 s
 on Qwen2.5-0.5B-Instruct at 4/3/2 bits, versus 18.9/23.5/23.2 s for GPTQ;
@@ -231,6 +251,8 @@ python scripts/benchmark_sinq_ppl.py \
 
 ## Limitations
 
+- Two-bit is experimental. Use 4-bit for published checkpoints unless the
+  target model has been validated separately at 2 bits.
 - Only calibration-free SINQ is implemented. A-SINQ, NF4/NF3 codebooks, and
   two-dimensional tiling are deferred.
 - The native checkpoint is not the official Transformers SINQ `W_q` / `meta`

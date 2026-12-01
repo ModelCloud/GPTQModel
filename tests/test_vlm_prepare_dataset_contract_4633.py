@@ -43,6 +43,15 @@ VLM_PREPARE_DATASET_DEFINITIONS = sorted(
 )
 
 
+# Headless text variants (e.g. ``qwen2_vl_text``) set ``conversation_calibration =
+# False`` to opt out of the inherited conversation path (#6488). They still take
+# token rows, but never reach the processor-backed conversation preparation.
+CONVERSATION_PATH_DEFINITIONS = [
+    cls
+    for cls in VLM_PREPARE_DATASET_DEFINITIONS
+    if cls.conversation_calibration or "prepare_dataset" in cls.__dict__
+]
+
 class _StubTokenizer:
     pad_token_id = 0
     padding_side = "right"
@@ -204,8 +213,15 @@ def test_both_edge_pads_are_stripped_and_all_pad_rows_dropped(cls, monkeypatch):
     ]
 
 
+def test_conversation_path_selection_excludes_text_opt_outs():
+    names = {cls.__name__ for cls in CONVERSATION_PATH_DEFINITIONS}
+
+    assert {"CohereCompassQModel", "HunYuanVLQModel", "InklingMMQModel"} <= names
+    assert not {"Qwen2VLTextQModel", "Qwen2_5_VLTextQModel"} & names
+
+
 @pytest.mark.parametrize(
-    "cls", VLM_PREPARE_DATASET_DEFINITIONS, ids=lambda cls: cls.__name__
+    "cls", CONVERSATION_PATH_DEFINITIONS, ids=lambda cls: cls.__name__
 )
 def test_conversation_path_rejects_concat_size(cls):
     model = _make_model(cls)

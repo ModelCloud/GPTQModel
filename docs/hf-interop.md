@@ -157,6 +157,10 @@ name is owned by Transformers 5.23's `SinqHfQuantizer`, which expects the
 official `W_q` / `meta` layout, so GPT-QModel publishes the non-colliding
 `gptqmodel_sinq` alias instead. FP8 has no alias: a loaded production FP8
 checkpoint keeps its own `quant_method: "fp8"`, which Transformers implements.
+SINQ checkpoints also write
+`"gptqmodel": {"load_with": "GPTQModel.load", "hf_compatible": false}` to
+`config.json` and `quantize_config.json` so a reader can detect the required
+loader without guessing from `quant_method` alone.
 
 GPT-QModel registers no refusing quantizer for these names: plain Transformers
 keeps its own warn-and-random-init behaviour. The names live in the single

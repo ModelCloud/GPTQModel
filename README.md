@@ -101,7 +101,7 @@ compatible deployment engine.
 | **[AWQ](https://github.com/ModelCloud/GPTQModel/wiki/AWQ)** | Activation-aware weight quantization, including dense and MoE workflows. |
 | **[MoEQuant](docs/moequant.md)** | Expert-Balanced Self-Sampling (EBSS) and Affinity-Guided Quantization (AGQ) for GPTQ/AWQ MoE calibration. It is not a checkpoint format. |
 | **[RTN](https://github.com/ModelCloud/GPTQModel/blob/main/docs/quantization-guide.md#rtn-w4a16-without-calibration)** | Round-to-nearest weight quantization when a calibration-free baseline is useful. |
-| **[SINQ](docs/sinq.md)** | Calibration-free Sinkhorn row/column normalization followed by uniform affine weight quantization. Native GPTQ-shaped layout plus `sinq_scale`; publishes `gptqmodel_sinq`. |
+| **[SINQ](docs/sinq.md)** | Calibration-free Sinkhorn row/column normalization followed by uniform affine weight quantization. Native GPTQ-shaped layout plus `sinq_scale`; publishes `gptqmodel_sinq`. Load only with `GPTQModel.load`; plain Transformers random-initializes the linears. 2-bit is experimental. |
 | **[Paro](https://github.com/ModelCloud/GPTQModel/wiki/ParoQuant)** | Low-bit weight quantization with learned rotations for accuracy recovery. [Affine fitting and optimization controls](docs/paro-optimization.md). [Fused rotation backward](docs/paro.md#fused-rotation-backward). |
 | **[MACaQ](https://github.com/ModelCloud/GPTQModel/blob/main/docs/macaq.md)** | Calibrated MXFP4 weights and activations, with native W4A4 inference and a W4A16 option. |
 | **[NVFP4](docs/nvfp4.md)** | NVIDIA FP4 weights (E2M1 codes, E4M3 block-16 scales, per-tensor multiplier) produced by GPTQ with Schur-Replay block-scale selection. [A/B gate](docs/schur-replay-ab.md). |

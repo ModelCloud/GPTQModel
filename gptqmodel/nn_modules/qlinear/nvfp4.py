@@ -31,6 +31,7 @@ from ...utils.backend import BACKEND
 from ..forward_dtype_lock import require_no_forward
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import nvfp4_tensor_rules
+from ._compile_support import COMPILE_LEVEL
 
 
 # Bound for the transient decoded-weight tile. A full FP32 copy of a large
@@ -58,6 +59,11 @@ class NVFP4Linear(WeightOnlyQuantLinear):
     SUPPORTS_PACK_DTYPES = [torch.uint8, torch.int32]
     SUPPORTS_ADAPTERS = []
     SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    # Declared as documented in docs/kernel-compile-matrix.md. An eager
+    # ``torch.cuda.graph`` capture fails: ``_decode_tile`` builds its E2M1
+    # lookup table from host memory on every call.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_GRAPH_CAPTURE = False
 
     REQUIRES_FORMAT_V2 = False
     QUANT_TYPE = "nvfp4"

@@ -409,11 +409,25 @@ def _hf_bridge_checkpoint(path, *, backend=None):
 def _hf_bridge_load(path, device):
     from transformers import AutoModelForCausalLM
 
+    if torch.device(device).type == "cpu":
+        return AutoModelForCausalLM.from_pretrained(
+            str(path),
+            dtype=torch.float16,
+            local_files_only=True,
+        )
+
+    # The HF bridge picks the kernel for the device the load targets. A plain
+    # ``from_pretrained`` loads on CPU, where a pinned Marlin/ExLlamaV2 backend
+    # is rejected, and ``.to()`` only moves modules afterwards. Accelerator
+    # loads therefore need Transformers' ``device_map``, which requires the
+    # optional ``accelerate`` package since #6473 (see #6527).
+    pytest.importorskip("accelerate")
     return AutoModelForCausalLM.from_pretrained(
         str(path),
         dtype=torch.float16,
         local_files_only=True,
-    ).to(device)
+        device_map={"": device},
+    )
 
 
 def _tiny_llama_non_aligned_intermediate():

@@ -101,8 +101,15 @@ def test_unlimited_ocr_prepares_native_image_layout_and_retries(tmp_path):
     assert (prepared["input_ids"] == 128815).sum().item() == 7
     assert prepared["pixel_values"].shape == (1, 3, 32, 32)
     assert prepared["pixel_values"].std() > 0
+    # prepare_dataset returns host tensors; the dense load places the model on the
+    # first accelerator when one is present, so feed the forward on its device.
+    device = next(wrapper.model.parameters()).device
+    inputs = {
+        name: value.to(device) if isinstance(value, torch.Tensor) else value
+        for name, value in prepared.items()
+    }
     with torch.inference_mode():
-        output = wrapper.model(**prepared, use_cache=False).logits
+        output = wrapper.model(**inputs, use_cache=False).logits
     assert output.shape[:2] == prepared["input_ids"].shape
     assert torch.isfinite(output).all()
 

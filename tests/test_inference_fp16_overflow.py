@@ -235,9 +235,23 @@ def test_cpu_awq_torch_adds_bias_before_the_cast():
     _assert_cancelled(_awq_fixture(AwqTorchLinear)(_x()))
 
 
-@pytest.mark.skipif(not NVIDIA, reason="Native FP16 kernels require NVIDIA CUDA")
-def test_native_qqq_rejects_bf16_activations():
+@pytest.mark.skipif(not NVIDIA, reason="Native QQQ requires NVIDIA CUDA")
+def test_native_qqq_bf16_activation_beyond_fp16_range_stays_finite():
+    """A BF16 activation above the FP16 maximum must not overflow (#6483).
+
+    The native W4A8 kernel has a BF16 output epilogue since #6483, so AUTO and
+    an explicit QQQ backend both run it for BF16 models. ``70000`` does not fit
+    in FP16; any FP16 staging of the activation or the output would turn this
+    row into ``inf``/``nan``. The portable FP32 kernel is the reference.
+    """
+
     from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
+    from gptqmodel.utils.qqq import qqq_runtime_available, qqq_runtime_error
+
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("QQQ CUDA requires compute capability >= 8.0")
+    if not qqq_runtime_available():
+        pytest.skip(qqq_runtime_error() or "QQQ CUDA runtime unavailable")
 
     source = nn.Linear(K, 512, bias=False, dtype=torch.float16)
     with torch.no_grad():
@@ -247,8 +261,8 @@ def test_native_qqq_rejects_bf16_activations():
     x = torch.zeros((1, K), dtype=torch.bfloat16, device="cuda")
     x[0, 0] = 70000.0
 
-    with pytest.raises(NotImplementedError):
-        QQQLinear(
+    def build(cls):
+        module = cls(
             bits=4,
             group_size=-1,
             sym=True,
@@ -256,25 +270,24 @@ def test_native_qqq_rejects_bf16_activations():
             in_features=K,
             out_features=512,
             bias=False,
-            dtype=torch.bfloat16,
+            register_buffers=False,
         )
+        module.pack(source, scales)
+        module.post_init()
+        return module.cuda().eval()
 
-    # AUTO selects the portable FP32 kernel for BF16; it must stay finite.
-    portable = QQQTorchLinear(
-        bits=4,
-        group_size=-1,
-        sym=True,
-        desc_act=False,
-        in_features=K,
-        out_features=512,
-        bias=False,
-        register_buffers=False,
-    )
-    portable.pack(source, scales)
+    native = build(QQQLinear)
+    portable = build(QQQTorchLinear)
     with torch.inference_mode():
-        out = portable.cuda().eval()(x)
-    assert out.dtype == torch.bfloat16
-    assert torch.isfinite(out).all()
+        got = native(x)
+        want = portable(x)
+
+    assert type(native) is QQQLinear
+    assert got.dtype == torch.bfloat16
+    assert want.dtype == torch.bfloat16
+    assert torch.isfinite(want).all()
+    assert torch.isfinite(got).all(), got.flatten()[:4]
+    torch.testing.assert_close(got.float(), want.float(), rtol=2e-2, atol=2e-2)
 @pytest.mark.skipif(
     not torch.cuda.is_available(),
     reason="bitsandbytes INT8 requires an accelerator",

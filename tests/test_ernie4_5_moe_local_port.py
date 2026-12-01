@@ -7,7 +7,6 @@ import json
 
 import pytest
 import torch
-from safetensors import SafetensorError
 from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
@@ -25,6 +24,7 @@ from gptqmodel.models.ports.native.ernie4_5_moe.modeling_ernie4_5_moe import (
 )
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
@@ -162,7 +162,8 @@ def test_failed_checkpoint_read_can_retry_without_executing_remote_code(tmp_path
     monkeypatch.delenv(BYPASS_ENV, raising=False)
     weights = {name: value.clone() for name, value in load_file(tmp_path / "model.safetensors").items()}
     (tmp_path / "model.safetensors").write_bytes(b"invalid header")
-    with pytest.raises(SafetensorError, match="(?i)(header|safetensor)"):
+    # #6475: the corrupt shard is refused at the trust boundary, before any model init.
+    with pytest.raises(UnsafeModelArtifactError, match="Unsafe safetensors file .*invalid header"):
         GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn_implementation="eager")
     save_file(weights, tmp_path / "model.safetensors", metadata={"format": "pt"})
     loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn_implementation="eager")

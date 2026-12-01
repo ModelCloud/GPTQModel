@@ -220,11 +220,11 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/cptc.md", 1): (
         "03deebec97b0", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
     ("docs/deepseek-v41-module-inventory.md", 0): (
-         "2e2628cb8a7e", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
+         "863f3df49ef0", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
     ("docs/deepseek-v41-module-inventory.md", 1): (
-        "1ddb1f3f2a77", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
+        "59ada4cdb13d", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
     ("docs/deepseek-v41-module-inventory.md", 2): (
-        "d90fcf096863", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
+        "039238412659", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
     ("docs/eora/README.md", 0): (
          "bcffc6a9c8de", "downloads a Hub model and adapter"),
     ("docs/exl3-native-decode.md", 1): (
@@ -599,6 +599,58 @@ def test_eora_generation_saves_where_the_readme_loads():
         assert load in save_paths, (
             f"README loads the adapter from {load!r} but saves it to {save_paths!r}"
         )
+
+
+# Accelerate's placement keywords, removed from GPT-QModel's loaders in #6473.
+REMOVED_LOADER_KWARGS = ("device_map", "max_memory", "offload_folder", "offload_state_dict", "offload_buffers")
+GPTQMODEL_LOADERS = ("load", "from_pretrained", "from_quantized")
+
+
+@pytest.mark.parametrize("api", GPTQMODEL_LOADERS)
+@pytest.mark.parametrize("kwarg", REMOVED_LOADER_KWARGS)
+def test_gptqmodel_loaders_reject_accelerate_placement_kwargs(api, kwarg):
+    """The keyword the docs guard below forbids really is rejected (#6507)."""
+
+    from gptqmodel import GPTQModel
+
+    extra = {"quantize_config": QuantizeConfig()} if api == "from_pretrained" else {}
+    with pytest.raises(TypeError, match=rf"`{kwarg}`.*placement"):
+        getattr(GPTQModel, api)("/nonexistent/checkpoint", **extra, **{kwarg: "auto"})
+
+
+def test_doc_loader_examples_use_placement_not_device_map():
+    """No doc example passes a removed placement keyword to a GPT-QModel loader (#6507).
+
+    Skip-listed blocks (checkpoint downloads, CUDA) never execute here, so a
+    removed keyword in them would only surface when a reader copies the block.
+    This check is static and covers every block, executed or not.
+    """
+
+    offenders = []
+    for rel in (*DOC_FILES, "README.md"):
+        for index, block in enumerate(_python_blocks(rel)):
+            try:
+                tree = ast.parse(block)
+            except SyntaxError:
+                continue  # test_every_doc_python_block_compiles reports it
+            for node in ast.walk(tree):
+                if not (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in GPTQMODEL_LOADERS
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "GPTQModel"
+                ):
+                    continue
+                for keyword in node.keywords:
+                    if keyword.arg in REMOVED_LOADER_KWARGS:
+                        offenders.append(
+                            f"{rel} block {index} line {node.lineno}: GPTQModel.{node.func.attr}({keyword.arg}=...)"
+                        )
+    assert not offenders, (
+        "GPT-QModel loaders take `placement=` (docs/weight-loader.md); these examples raise TypeError:\n"
+        + "\n".join(offenders)
+    )
 
 
 def test_eora_scripts_leave_the_allocator_default_to_gptqmodel():

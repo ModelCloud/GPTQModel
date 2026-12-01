@@ -552,8 +552,8 @@
   "status": "verbatim"
  },
  "gemma3n/modeling_gemma3n.py": {
-  "sha256": "d056acf82c15613018e984d1d62253ef76d507f6cbcfc1e7023554bb586e9b62",
-  "status": "verbatim"
+  "sha256": "2c955ad3b812d726791e640e7ab54cc56082e5ec488694876d40f8c7341876ac",
+  "status": "patched"
  },
  "gemma3n/processing_gemma3n.py": {
   "sha256": "2129f5c6b376d25c9b22e08a50931eee663268cf100c316f04c7c067b213d4da",
@@ -580,8 +580,8 @@
   "status": "verbatim"
  },
  "gemma4/modeling_gemma4.py": {
-  "sha256": "392514b20c06c1a4a3d0403b24c519fe15adeca143494cd010d71d76de3165e5",
-  "status": "verbatim"
+  "sha256": "ef1d42abc4f49e0b61d4879f77465422ccc0daa26cbccff3b5247ecff8426589",
+  "status": "patched"
  },
  "gemma4/processing_gemma4.py": {
   "sha256": "f7f16498c5fa82d9ecd21e3489f65e35fd0579f985bc56afdf6c50472be0aff2",

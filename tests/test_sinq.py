@@ -471,6 +471,54 @@ def test_sinq_pack_rejects_missing_or_invalid_scale():
         )
 
 
+def test_sinq_pack_none_g_idx_normalizes_raw_per_channel_sentinel():
+    source = _make_linear(64, 32)
+    task = SINQ(source, SINQConfig(bits=4, group_size=-1, kurtosis_threshold=None))
+    _, scales, zeros, *_ = task.quantize()
+
+    def pack(g_idx, *, raw_sentinel):
+        module = SinqLinear(
+            bits=4,
+            group_size=-1,
+            desc_act=False,
+            sym=False,
+            in_features=64,
+            out_features=32,
+            bias=False,
+            register_buffers=False,
+            dtype=torch.bfloat16,
+            compile=False,
+        )
+        if raw_sentinel:
+            # The base constructor normalizes -1 to in_features. Restore the
+            # raw sentinel to exercise `pack`'s own normalization.
+            module.group_size = -1
+        module.pack(source, scales, zeros, g_idx, s_extra=task.sinq_scale)
+        module.eval()
+        module.post_init()
+        return module
+
+    implicit = pack(None, raw_sentinel=True)
+    public = pack(None, raw_sentinel=False)
+    explicit = pack(torch.zeros(64, dtype=torch.int32), raw_sentinel=False)
+
+    assert implicit.group_size == 64
+    assert implicit.requested_group_size == -1
+    assert public.group_size == 64
+    assert torch.equal(implicit.g_idx, torch.zeros(64, dtype=torch.int32))
+    assert torch.equal(public.g_idx, explicit.g_idx)
+    for key in ("qweight", "qzeros", "scales", "g_idx", "sinq_scale"):
+        torch.testing.assert_close(
+            getattr(implicit, key), getattr(explicit, key), rtol=0, atol=0
+        )
+        torch.testing.assert_close(
+            getattr(public, key), getattr(explicit, key), rtol=0, atol=0
+        )
+    x = torch.randn(3, 64, dtype=torch.bfloat16)
+    torch.testing.assert_close(implicit(x), explicit(x), rtol=0, atol=0)
+    torch.testing.assert_close(public(x), explicit(x), rtol=0, atol=0)
+
+
 def _pack_known_sinq_weight(weight, bias, column_scale, *, dtype=torch.float16, hf_pack=False):
     out_features, in_features = weight.shape
     source = nn.Linear(in_features, out_features, bias=bias is not None, dtype=weight.dtype)
@@ -635,6 +683,10 @@ def test_sinq_config_round_trip_and_alias():
     assert payload["kurtosis_threshold"] == pytest.approx(4.5)
     assert payload["tiling_mode"] == "1d"
     assert payload["meta"]["weight_only"]["method"] == "sinq"
+    assert payload["gptqmodel"] == {
+        "load_with": "GPTQModel.load",
+        "hf_compatible": False,
+    }
 
     reloaded = QuantizeConfig.from_quant_config(payload)
     assert isinstance(reloaded, SINQConfig)
@@ -643,6 +695,7 @@ def test_sinq_config_round_trip_and_alias():
     assert reloaded.sinkhorn_iters == 8
     assert reloaded.kurtosis_threshold == pytest.approx(4.5)
     assert reloaded.tiling_mode == "1d"
+    assert reloaded.to_dict()["gptqmodel"] == payload["gptqmodel"]
 
     alias_only = {
         "quant_method": SINQ_EXPORT_QUANT_METHOD,
@@ -661,6 +714,24 @@ def test_sinq_config_round_trip_and_alias():
     assert QuantizeConfig.from_quant_config(legacy_only).method is METHOD.SINQ
 
 
+def test_sinq_config_warns_for_2bit(monkeypatch):
+    import gptqmodel.quantization.config as config_module
+
+    messages = []
+    monkeypatch.setattr(
+        config_module.log,
+        "warn",
+        lambda msg, *args, **kwargs: messages.append(str(msg)),
+    )
+
+    SINQConfig(bits=2, group_size=64)
+    assert any("2-bit" in message and "experimental" in message for message in messages)
+
+    messages.clear()
+    SINQConfig(bits=4, group_size=64)
+    assert not messages
+
+
 def test_sinq_config_rejects_unsupported_options():
     with pytest.raises(ValueError):
         SINQConfig(bits=5)
@@ -676,6 +747,21 @@ def test_sinq_config_rejects_unsupported_options():
         SINQConfig(sinkhorn_iters=0)
     with pytest.raises((TypeError, ValueError)):
         SINQConfig(kurtosis_threshold="high")
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), {"norm": float("-inf")}])
+def test_sinq_config_rejects_non_finite_mse_before_forcing_it_off(bad):
+    """SINQ forces ``mse`` off, but must still reject a non-finite value (#6362)."""
+
+    with pytest.raises(ValueError, match="norm"):
+        SINQConfig(offload_to_disk=False, mse=bad)
+
+
+def test_sinq_config_still_forces_a_finite_mse_off():
+    config = SINQConfig(offload_to_disk=False, mse=2.0)
+
+    assert config.mse.norm == 0.0
+    assert not config.mse
 
 
 def test_sinq_config_group_sizes_match_kernel_declaration():
@@ -874,6 +960,12 @@ def test_sinq_quantize_save_reload_round_trip(tmp_path, bits):
     assert quantization["method"] == "sinq"
     assert quantization["format"] == "sinq"
     assert quantization["sinkhorn_iters"] == 16
+    assert quantization["gptqmodel"] == {
+        "load_with": "GPTQModel.load",
+        "hf_compatible": False,
+    }
+    sidecar = json.loads((output_dir / "quantize_config.json").read_text())
+    assert sidecar["gptqmodel"] == quantization["gptqmodel"]
 
     reloaded = GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device="cpu")
     reloaded_modules = {
