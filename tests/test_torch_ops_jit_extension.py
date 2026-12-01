@@ -1829,9 +1829,10 @@ def _spawn_flock_holder(lock_path: Path) -> subprocess.Popen:
     return holder
 
 
-def test_torch_ops_jit_extension_removes_stale_torch_build_lock_before_compile(monkeypatch, tmp_path):
+def test_torch_ops_jit_extension_removes_stale_torch_build_lock_before_compile(monkeypatch, tmp_path, caplog):
     """Guard stale torch baton cleanup so a lock file left by a dead process cannot hang new builds."""
 
+    monkeypatch.setattr(cpp_module, "_torch_jit_lock_is_file_baton", lambda: True)
     loader = _make_loader(tmp_path)
     build_root = loader.build_root()
     build_root.mkdir(parents=True)
@@ -1853,9 +1854,211 @@ def test_torch_ops_jit_extension_removes_stale_torch_build_lock_before_compile(m
 
     monkeypatch.setattr(cpp_module, "load", fake_compile)
 
-    assert loader.load() is True
+    with caplog.at_level("WARNING"):
+        assert loader.load() is True
     assert baton_present_during_compile == [False]
     assert stale_baton.exists() is False
+    # The baton records no owner; the warning must not attribute it to a pid
+    # (it used to print this process's own pid as the "dead process").
+    warnings = [record.getMessage() for record in caplog.records if "torch JIT build lock" in record.getMessage()]
+    assert len(warnings) == 1
+    assert "pid=" not in warnings[0]
+
+
+def test_torch_ops_jit_extension_keeps_inert_torch_filelock_file(monkeypatch, tmp_path, caplog):
+    """torch >= 2.14 leaves `lock` behind after every build; it is not stale and must not warn."""
+
+    monkeypatch.setattr(cpp_module, "_torch_jit_lock_is_file_baton", lambda: False)
+    loader = _make_loader(tmp_path)
+    build_root = loader.build_root()
+    build_root.mkdir(parents=True)
+    lock_file = build_root / "lock"
+    lock_file.write_bytes(b"")
+
+    state = {"ready": False}
+    runtime = type("RuntimeNamespace", (), {"kernel": object()})()
+    monkeypatch.setattr(loader, "_ops_available", lambda: state["ready"])
+    monkeypatch.setattr(cpp_module, "setup_logger", lambda: _FakeLogger())
+
+    def fake_compile(**kwargs):
+        state["ready"] = True
+        monkeypatch.setattr(cpp_module.torch.ops, "unit_test_ns", runtime, raising=False)
+
+    monkeypatch.setattr(cpp_module, "load", fake_compile)
+
+    with caplog.at_level("WARNING"):
+        assert loader.load() is True
+    assert lock_file.exists() is True
+    assert not [record for record in caplog.records if "torch JIT build lock" in record.getMessage()]
+
+
+def test_installed_torch_lock_detection_matches_cpp_extension():
+    """Pin the detector to the installed torch: FileBaton exists only before torch 2.14."""
+
+    from torch.utils import cpp_extension
+
+    assert cpp_module._torch_jit_lock_is_file_baton() is hasattr(cpp_extension, "FileBaton")
+
+
+def _failing_build(calls: list, message: str = "nvcc exploded"):
+    def fake_compile(**kwargs):
+        calls.append(os.environ.get("TORCH_NO_COMPILER_WRAPPER"))
+        raise RuntimeError(message)
+
+    return fake_compile
+
+
+def _no_compiler_wrapper(monkeypatch):
+    monkeypatch.setattr(cpp_module, "_torch_compiler_wrapper", lambda: None)
+
+
+def test_torch_ops_jit_extension_failed_build_is_not_retried_by_the_next_process(monkeypatch, tmp_path):
+    """A failed build is recorded on disk, so a fresh process goes straight to the fallback path."""
+
+    _no_compiler_wrapper(monkeypatch)
+    calls: list = []
+    monkeypatch.setattr(cpp_module, "load", _failing_build(calls))
+    monkeypatch.setattr(cpp_module, "setup_logger", lambda: _FakeLogger())
+
+    first = _make_loader(tmp_path)
+    monkeypatch.setattr(first, "_ops_available", lambda: False)
+    assert first.load() is False
+    assert len(calls) == 1
+    assert (first.build_root() / cpp_module._BUILD_FAILURE_MARKER).exists()
+
+    # A new loader instance stands in for a new process sharing the cache.
+    logger = _FakeLogger()
+    monkeypatch.setattr(cpp_module, "setup_logger", lambda: logger)
+    second = _make_loader(tmp_path)
+    monkeypatch.setattr(second, "_ops_available", lambda: False)
+    assert second.load() is False
+    assert len(calls) == 1
+    assert "nvcc exploded" in second.last_error_message()
+    assert any("failed earlier in this environment" in message for message in logger.info_messages)
+
+
+@pytest.mark.parametrize("invalidate", ["environment", "expired", "force_rebuild"])
+def test_torch_ops_jit_extension_recorded_build_failure_is_retried_when_invalidated(
+    monkeypatch, tmp_path, invalidate
+):
+    """A changed toolchain, an old record, or an explicit rebuild request retries the build."""
+
+    _no_compiler_wrapper(monkeypatch)
+    calls: list = []
+    monkeypatch.setattr(cpp_module, "load", _failing_build(calls))
+    monkeypatch.setattr(cpp_module, "setup_logger", lambda: _FakeLogger())
+
+    first = _make_loader(tmp_path)
+    monkeypatch.setattr(first, "_ops_available", lambda: False)
+    assert first.load() is False
+    assert len(calls) == 1
+
+    if invalidate == "environment":
+        monkeypatch.setenv("CUDA_HOME", str(tmp_path / "another-cuda"))
+    elif invalidate == "expired":
+        real_time = time.time
+        monkeypatch.setattr(
+            cpp_module.time, "time", lambda: real_time() + cpp_module._BUILD_FAILURE_RETRY_SECONDS + 1.0
+        )
+    else:
+        monkeypatch.setenv("GPTQMODEL_KERNEL_REBUILD", "1")
+
+    second = _make_loader(tmp_path)
+    monkeypatch.setattr(second, "_ops_available", lambda: False)
+    assert second.load() is False
+    assert len(calls) == 2
+
+
+def test_torch_ops_jit_extension_successful_build_clears_recorded_failure(monkeypatch, tmp_path):
+    """Once a retried build succeeds, the failure record is gone."""
+
+    _no_compiler_wrapper(monkeypatch)
+    calls: list = []
+    monkeypatch.setattr(cpp_module, "load", _failing_build(calls))
+    monkeypatch.setattr(cpp_module, "setup_logger", lambda: _FakeLogger())
+
+    first = _make_loader(tmp_path)
+    monkeypatch.setattr(first, "_ops_available", lambda: False)
+    assert first.load() is False
+    marker = first.build_root() / cpp_module._BUILD_FAILURE_MARKER
+    assert marker.exists()
+
+    monkeypatch.setenv("CUDA_HOME", str(tmp_path / "fixed-cuda"))
+    state = {"ready": False}
+    runtime = type("RuntimeNamespace", (), {"kernel": object()})()
+
+    def fake_compile(**kwargs):
+        state["ready"] = True
+        monkeypatch.setattr(cpp_module.torch.ops, "unit_test_ns", runtime, raising=False)
+
+    monkeypatch.setattr(cpp_module, "load", fake_compile)
+    second = _make_loader(tmp_path)
+    monkeypatch.setattr(second, "_ops_available", lambda: state["ready"])
+    assert second.load() is True
+    assert not marker.exists()
+
+
+def test_torch_ops_jit_extension_retries_without_compiler_launcher(monkeypatch, tmp_path):
+    """A build that fails through an allowed launcher is retried once with it disabled."""
+
+    monkeypatch.delenv("TORCH_NO_COMPILER_WRAPPER", raising=False)
+    monkeypatch.setattr(cpp_module, "_torch_compiler_wrapper", lambda: "ccache")
+    logger = _FakeLogger()
+    monkeypatch.setattr(cpp_module, "setup_logger", lambda: logger)
+
+    state = {"ready": False}
+    calls: list = []
+    runtime = type("RuntimeNamespace", (), {"kernel": object()})()
+
+    versioner = getattr(cpp_module.torch.utils.cpp_extension, "JIT_EXTENSION_VERSIONER", None)
+    entries = getattr(versioner, "entries", None)
+    if not isinstance(entries, dict):
+        pytest.skip("torch has no in-process JIT extension versioner")
+
+    def fake_compile(**kwargs):
+        wrapper_disabled = os.environ.get("TORCH_NO_COMPILER_WRAPPER")
+        calls.append(wrapper_disabled)
+        if not wrapper_disabled:
+            # Like torch: the build inputs are recorded before compiling, so an
+            # unreset record makes the retry skip the compile entirely.
+            monkeypatch.setitem(entries, kwargs["name"], "recorded-before-failed-build")
+            raise RuntimeError("fatbinary fatal   : Could not open input file 'x.sm_80.cubin'")
+        assert kwargs["name"] not in entries
+        state["ready"] = True
+        monkeypatch.setattr(cpp_module.torch.ops, "unit_test_ns", runtime, raising=False)
+
+    monkeypatch.setattr(cpp_module, "load", fake_compile)
+    loader = _make_loader(tmp_path)
+    monkeypatch.setattr(loader, "_ops_available", lambda: state["ready"])
+
+    assert loader.load() is True
+    assert calls == [None, "1"]
+    assert "TORCH_NO_COMPILER_WRAPPER" not in os.environ
+    assert any("compiler launcher `ccache` failed" in message for message in logger.info_messages)
+    assert not (loader.build_root() / cpp_module._BUILD_FAILURE_MARKER).exists()
+
+
+def test_torch_ops_jit_extension_does_not_retry_without_a_compiler_launcher(monkeypatch, tmp_path):
+    _no_compiler_wrapper(monkeypatch)
+    calls: list = []
+    monkeypatch.setattr(cpp_module, "load", _failing_build(calls))
+    monkeypatch.setattr(cpp_module, "setup_logger", lambda: _FakeLogger())
+    loader = _make_loader(tmp_path)
+    monkeypatch.setattr(loader, "_ops_available", lambda: False)
+
+    assert loader.load() is False
+    assert calls == [None]
+
+
+def test_torch_compiler_wrapper_honors_torch_opt_out(monkeypatch):
+    monkeypatch.setattr(cpp_module.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "sccache" else None)
+    monkeypatch.delenv("TORCH_NO_COMPILER_WRAPPER", raising=False)
+    expected = "sccache" if hasattr(cpp_module.torch.utils.cpp_extension, "_wrap_compiler") else None
+    if cpp_module.torch.version.hip is not None:
+        expected = None
+    assert cpp_module._torch_compiler_wrapper() == expected
+    monkeypatch.setenv("TORCH_NO_COMPILER_WRAPPER", "1")
+    assert cpp_module._torch_compiler_wrapper() is None
 
 
 def test_torch_ops_jit_extension_build_lock_is_released_when_holder_is_killed(monkeypatch, tmp_path):
@@ -1984,3 +2187,170 @@ def test_torch_ops_jit_extension_build_failure_includes_toolchain(monkeypatch, t
     assert "Ninja is required" in message
     assert "ninja=<not on PATH>" in message
     assert "needs `ninja` on PATH" in message
+
+
+def _ready_compile(monkeypatch, calls: list, state: dict, *, fail_with_wrapper: bool = False):
+    runtime = type("RuntimeNamespace", (), {"kernel": object()})()
+
+    def fake_compile(**kwargs):
+        wrapper_disabled = os.environ.get("TORCH_NO_COMPILER_WRAPPER")
+        calls.append(wrapper_disabled)
+        if fail_with_wrapper and not wrapper_disabled:
+            raise RuntimeError("fatbinary fatal   : Could not open input file 'x.sm_80.cubin'")
+        state["ready"] = True
+        monkeypatch.setattr(cpp_module.torch.ops, "unit_test_ns", runtime, raising=False)
+
+    return fake_compile
+
+
+def _launcher_case(
+    monkeypatch,
+    tmp_path,
+    *,
+    wrapper,
+    nvcc,
+    policy,
+    source="unit_test.cu",
+    fail_with_wrapper=False,
+    sccache_version=(0, 13, 0),
+):
+    from gptqmodel.utils.kernel import KernelConfig
+
+    monkeypatch.delenv("TORCH_NO_COMPILER_WRAPPER", raising=False)
+    monkeypatch.setattr(cpp_module, "_torch_compiler_wrapper", lambda: wrapper)
+    monkeypatch.setattr(cpp_module, "_nvcc_version", lambda: nvcc)
+    monkeypatch.setattr(cpp_module.shutil, "which", lambda name: f"/opt/bin/{name}")
+    monkeypatch.setattr(cpp_module, "_sccache_version", lambda executable: sccache_version)
+    monkeypatch.setattr(cpp_module, "get_kernel_config", lambda: KernelConfig(jit_compiler_launcher=policy))
+    logger = _FakeLogger()
+    monkeypatch.setattr(cpp_module, "setup_logger", lambda: logger)
+    calls: list = []
+    state = {"ready": False}
+    monkeypatch.setattr(cpp_module, "load", _ready_compile(monkeypatch, calls, state, fail_with_wrapper=fail_with_wrapper))
+    loader = _make_loader(tmp_path, sources=[source])
+    monkeypatch.setattr(loader, "_ops_available", lambda: state["ready"])
+    return loader, calls, logger
+
+
+@pytest.mark.parametrize("source", ["unit_test.cu", "unit_test.cpp"])
+@pytest.mark.parametrize("nvcc", [(12, 9), (13, 3)])
+@pytest.mark.parametrize("sccache_version", [(0, 13, 0), (0, 17, 9), None])
+def test_auto_launcher_policy_never_uses_sccache_older_than_0_18(
+    monkeypatch, tmp_path, sccache_version, nvcc, source
+):
+    """sccache < 0.18 (or of unknown version) on PATH is never used, for any source or nvcc."""
+
+    loader, calls, logger = _launcher_case(
+        monkeypatch,
+        tmp_path,
+        wrapper="sccache",
+        nvcc=nvcc,
+        policy=None,
+        source=source,
+        fail_with_wrapper=True,
+        sccache_version=sccache_version,
+    )
+    assert loader.load() is True
+    assert calls == ["1"]
+    assert "TORCH_NO_COMPILER_WRAPPER" not in os.environ
+    skipped = [message for message in logger.info_messages if "not compiling through `sccache`" in message]
+    assert len(skipped) == 1
+    assert "0.18.0" in skipped[0]
+
+
+@pytest.mark.parametrize(
+    ("wrapper", "sccache_version"),
+    [
+        ("sccache", (0, 18, 0)),  # first release with the upstream fix
+        ("sccache", (0, 20, 1)),
+        ("ccache", None),  # ccache runs nvcc whole; its version is never checked
+    ],
+)
+def test_auto_launcher_policy_keeps_supported_launchers(monkeypatch, tmp_path, wrapper, sccache_version):
+    loader, calls, _ = _launcher_case(
+        monkeypatch, tmp_path, wrapper=wrapper, nvcc=(13, 3), policy=None, sccache_version=sccache_version
+    )
+    assert loader.load() is True
+    assert calls == [None]
+
+
+def test_kernel_config_can_disable_compiler_launcher(monkeypatch, tmp_path):
+    """`KernelConfig(jit_compiler_launcher=False)` turns the launcher off for every build."""
+
+    loader, calls, _ = _launcher_case(
+        monkeypatch, tmp_path, wrapper="ccache", nvcc=(13, 2), policy=False, source="unit_test.cpp"
+    )
+    assert loader.load() is True
+    assert calls == ["1"]
+    assert "TORCH_NO_COMPILER_WRAPPER" not in os.environ
+
+
+def test_kernel_config_can_force_compiler_launcher_without_retry(monkeypatch, tmp_path):
+    """`jit_compiler_launcher=True` keeps sccache even on CUDA 13 and does not retry around it."""
+
+    loader, calls, _ = _launcher_case(
+        monkeypatch, tmp_path, wrapper="sccache", nvcc=(13, 3), policy=True, fail_with_wrapper=True
+    )
+    assert loader.load() is False
+    assert calls == [None]
+    assert "Could not open input file" in loader.last_error_message()
+
+
+def test_changing_launcher_policy_retries_a_recorded_failure(monkeypatch, tmp_path):
+    """A build that failed with the launcher forced on is retried once the policy changes."""
+
+    loader, calls, _ = _launcher_case(
+        monkeypatch, tmp_path, wrapper="sccache", nvcc=(13, 3), policy=True, fail_with_wrapper=True
+    )
+    assert loader.load() is False
+    assert (loader.build_root() / cpp_module._BUILD_FAILURE_MARKER).exists()
+
+    retry, retry_calls, _ = _launcher_case(
+        monkeypatch, tmp_path, wrapper="sccache", nvcc=(13, 3), policy=False, fail_with_wrapper=True
+    )
+    assert retry.load() is True
+    assert retry_calls == ["1"]
+
+
+def test_jit_compiler_launcher_reaches_kernel_config_from_runtime_config():
+    from gptqmodel.utils.backend_config import RuntimeConfig
+    from gptqmodel.utils.kernel import KernelConfig
+
+    assert KernelConfig().jit_compiler_launcher is None
+    assert RuntimeConfig(jit_compiler_launcher=False).to_kernel_config().jit_compiler_launcher is False
+    with pytest.raises(TypeError, match="jit_compiler_launcher"):
+        KernelConfig(jit_compiler_launcher="off")
+
+
+def test_launcher_policy_follows_the_installed_kernel_config(monkeypatch, tmp_path):
+    """The policy is read from the process-wide config that load/quantize install."""
+
+    from gptqmodel.utils.kernel import KernelConfig, configure_kernel, reset_kernel_config
+
+    monkeypatch.delenv("TORCH_NO_COMPILER_WRAPPER", raising=False)
+    monkeypatch.setattr(cpp_module, "_torch_compiler_wrapper", lambda: "ccache")
+    monkeypatch.setattr(cpp_module, "setup_logger", lambda: _FakeLogger())
+    calls: list = []
+    state = {"ready": False}
+    monkeypatch.setattr(cpp_module, "load", _ready_compile(monkeypatch, calls, state))
+    loader = _make_loader(tmp_path)
+    monkeypatch.setattr(loader, "_ops_available", lambda: state["ready"])
+    configure_kernel(KernelConfig(jit_compiler_launcher=False))
+    try:
+        assert loader.load() is True
+    finally:
+        reset_kernel_config()
+    assert calls == ["1"]
+
+
+def test_sccache_version_parser(monkeypatch):
+    cpp_module._sccache_version.cache_clear()
+    monkeypatch.setattr(
+        cpp_module.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(stdout="sccache 0.13.0\n", stderr=""),
+    )
+    try:
+        assert cpp_module._sccache_version("/opt/bin/sccache") == (0, 13, 0)
+    finally:
+        cpp_module._sccache_version.cache_clear()

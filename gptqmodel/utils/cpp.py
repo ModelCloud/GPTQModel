@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import os
@@ -38,6 +39,7 @@ from .arch import normalize_arch
 from .cache import gptqmodel_cache_dir
 from .env import env_flag
 from .jit_compile_baselines import get_jit_compile_baseline_seconds
+from .kernel import get_kernel_config
 from .logger import setup_logger
 from .rocm import IS_ROCM
 
@@ -94,6 +96,128 @@ _CUDA_BUILD_SCHEDULING_FLAG_PREFIXES = ("--threads=", "--split-compile=")
 _TORCH_OPS_FILE_LOCK_TIMEOUT_ENV = "GPTQMODEL_TORCH_OPS_LOCK_TIMEOUT"
 _TORCH_OPS_FILE_LOCK_TIMEOUT_DEFAULT_SECONDS = 600.0
 _TORCH_OPS_FILE_LOCK_POLL_SECONDS = 0.1
+# torch's opt-out for the ccache/sccache launcher it prepends to the compiler.
+_TORCH_NO_COMPILER_WRAPPER_ENV = "TORCH_NO_COMPILER_WRAPPER"
+# A failed JIT build is recorded in its fingerprinted build root so later
+# processes take the fallback path at once instead of paying the full failed
+# compile again. The record only holds while the build environment is the one
+# that failed and for this long, so a transient failure is eventually retried.
+_BUILD_FAILURE_MARKER = ".gptqmodel_build_failed.json"
+_BUILD_FAILURE_RETRY_SECONDS = 24 * 60 * 60.0
+
+
+def _torch_compiler_wrapper() -> str | None:
+    """Return the ccache/sccache launcher torch will prepend to the compiler, if any.
+
+    Mirrors `torch.utils.cpp_extension._wrap_compiler` (torch >= 2.13). Older
+    torch has no such hook and never wraps the compiler.
+    """
+
+    if not hasattr(torch.utils.cpp_extension, "_wrap_compiler"):
+        return None
+    if os.environ.get(_TORCH_NO_COMPILER_WRAPPER_ENV) or sys.platform == "win32" or torch.version.hip is not None:
+        return None
+    for wrapper in ("ccache", "sccache"):
+        if shutil.which(wrapper):
+            return wrapper
+    return None
+
+
+@contextmanager
+def _without_torch_compiler_wrapper():
+    """Make torch invoke the compiler directly for the duration of one build."""
+
+    previous = os.environ.get(_TORCH_NO_COMPILER_WRAPPER_ENV)
+    os.environ[_TORCH_NO_COMPILER_WRAPPER_ENV] = "1"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(_TORCH_NO_COMPILER_WRAPPER_ENV, None)
+        else:
+            os.environ[_TORCH_NO_COMPILER_WRAPPER_ENV] = previous
+
+
+# GPT-QModel never compiles through sccache older than 0.18.0. sccache
+# rebuilds an nvcc compile from `nvcc --dryrun` and, before 0.18.0, found
+# cicc's input by position (third argument from the end). CUDA 13.3 appends
+# `--simt-only` after that input, so the lookup misses and sccache silently
+# drops the cicc (CUDA C++ -> PTX) and ptxas (PTX -> cubin) steps; `fatbinary`
+# then fails on the missing `.cubin`. Fixed upstream in mozilla/sccache#2722,
+# released in 0.18.0.
+_SCCACHE_MIN_VERSION = (0, 18, 0)
+_SCCACHE_VERSION_PATTERN = pcre.compile(r"sccache\s+(\d+)\.(\d+)\.(\d+)")
+
+
+@lru_cache(maxsize=8)
+def _sccache_version(executable: str) -> tuple[int, int, int] | None:
+    try:
+        proc = subprocess.run([executable, "--version"], capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = _SCCACHE_VERSION_PATTERN.search((proc.stdout or "") + (proc.stderr or ""))
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def _disallowed_launcher_reason(wrapper: str) -> str | None:
+    """Why GPT-QModel will not compile through `wrapper`, or None when it may.
+
+    Only sccache older than 0.18.0 is disallowed (see above). An sccache whose
+    version cannot be read is disallowed too: skipping it costs only the
+    compile cache. ccache runs the compiler whole and is always allowed.
+    """
+
+    if wrapper != "sccache":
+        return None
+    executable = shutil.which(wrapper)
+    version = _sccache_version(executable) if executable else None
+    minimum = ".".join(map(str, _SCCACHE_MIN_VERSION))
+    if version is None:
+        return f"cannot read the version of `{executable or wrapper}`; sccache >= {minimum} is required"
+    if version < _SCCACHE_MIN_VERSION:
+        found = ".".join(map(str, version))
+        return (
+            f"`{executable}` is sccache {found}; sccache < {minimum} drops the cicc/ptxas steps "
+            f"of CUDA 13.3+ nvcc builds. Upgrade to sccache >= {minimum}"
+        )
+    return None
+
+
+def _torch_jit_lock_is_file_baton() -> bool:
+    """True when torch's JIT build lock is a FileBaton whose mere existence blocks.
+
+    torch >= 2.14 holds a kernel-released `FileLock` instead, so the `lock` file
+    it leaves behind after every build is inert.
+    """
+
+    return "FileBaton" in vars(torch.utils.cpp_extension)
+
+
+def _build_environment_key() -> str:
+    """Hash the host build inputs a failed build depends on but the cache fingerprint does not.
+
+    Installing a missing tool, fixing PATH, pointing CUDA_HOME elsewhere, or
+    changing the compiler-launcher policy (`TORCH_NO_COMPILER_WRAPPER` or
+    `KernelConfig.jit_compiler_launcher`) changes this key and invalidates a
+    recorded build failure.
+    """
+
+    parts = [
+        f"{name}={os.environ.get(name, '')}"
+        for name in ("PATH", "CC", "CXX", "CUDA_HOME", "CUDA_PATH", "ROCM_PATH", _TORCH_NO_COMPILER_WRAPPER_ENV)
+    ]
+    parts.append(f"jit_compiler_launcher={get_kernel_config().jit_compiler_launcher}")
+    tools = ["ninja", "cmake", "ccache", "sccache", "c++", "g++", "nvcc"]
+    if CUDA_HOME:
+        tools.append(str(Path(CUDA_HOME) / "bin" / "nvcc"))
+    for tool in tools:
+        path = shutil.which(tool)
+        try:
+            stamp = os.stat(path).st_mtime_ns if path else ""
+        except OSError:
+            stamp = ""
+        parts.append(f"{tool}={path or ''}@{stamp}")
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
 class JitCacheWriteError(RuntimeError):
@@ -1619,26 +1743,140 @@ class TorchOpsJitExtension:
     def _remove_stale_torch_build_lock(self, build_root: Path) -> None:
         """Drop a leftover torch FileBaton lock file so a dead build cannot hang new ones.
 
-        torch's `_jit_compile` waits on `<build_root>/lock` with no timeout and
-        no owner check, so a lock file left behind by a killed process would
-        otherwise block every later build in this directory forever. Only safe
-        while holding the exclusive cross-process build lock, which proves no
-        live process is compiling here.
+        Before torch 2.14, `_jit_compile` waits on `<build_root>/lock` with no
+        timeout and no owner check, so a lock file left behind by a killed
+        process would otherwise block every later build in this directory
+        forever. Newer torch holds a kernel-released `FileLock` on that path
+        and leaves the file behind after every build; there it is inert and is
+        left alone. Only safe while holding the exclusive cross-process build
+        lock, which proves no live process is compiling here.
         """
 
         baton_path = build_root / "lock"
-        if not baton_path.exists():
+        if not _torch_jit_lock_is_file_baton() or not baton_path.exists():
             return
+        # The baton is an empty file: the process that left it is not recorded.
         log.warning(
-            "%s: removing stale torch JIT build lock left by a dead process: pid=%s path=%s",
+            "%s: removing a torch JIT build lock left by an earlier build that did not finish: path=%s",
             self.display_name,
-            os.getpid(),
             baton_path,
         )
         try:
             baton_path.unlink()
         except FileNotFoundError:  # pragma: no cover - already gone
             pass
+
+    def _recorded_build_failure(self, build_root: Path) -> str | None:
+        """Return the error of a recent failed build in this environment, else None."""
+
+        marker = build_root / _BUILD_FAILURE_MARKER
+        try:
+            record = json.loads(marker.read_text(encoding="utf-8"))
+            failed_at = float(record["failed_at"])
+            environment_key = str(record["environment_key"])
+            error = str(record.get("error", ""))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if environment_key != _build_environment_key():
+            return None
+        if not 0.0 <= time.time() - failed_at < _BUILD_FAILURE_RETRY_SECONDS:
+            return None
+        return error or f"{self.display_name}: an earlier torch.ops JIT build failed."
+
+    def _record_build_failure(self, build_root: Path, error: str) -> None:
+        """Remember a failed build so other processes skip the same doomed compile."""
+
+        record = {"failed_at": time.time(), "environment_key": _build_environment_key(), "error": error}
+        try:
+            marker = build_root / _BUILD_FAILURE_MARKER
+            staged = marker.with_name(f"{marker.name}.{os.getpid()}.tmp")
+            staged.write_text(json.dumps(record), encoding="utf-8")
+            os.replace(staged, marker)
+        except OSError as exc:  # pragma: no cover - cache write races/permissions
+            log.debug("%s: could not record JIT build failure: %s", self.display_name, exc)
+
+    def _clear_recorded_build_failure(self, build_root: Path) -> None:
+        try:
+            (build_root / _BUILD_FAILURE_MARKER).unlink()
+        except OSError:
+            pass
+
+    def _skip_recorded_build_failure(self, build_root: Path) -> bool:
+        """Take the fallback path when this exact build already failed here recently."""
+
+        error = self._recorded_build_failure(build_root)
+        if error is None:
+            return False
+        self._load_attempted = True
+        self._load_result = False
+        self._last_error = error
+        rebuild_env = self.force_rebuild_env or _GLOBAL_KERNEL_REBUILD_ENV
+        setup_logger().info(
+            f"{self.display_name}: torch.ops JIT build failed earlier in this environment; "
+            f"using fallback path. Set `{rebuild_env}=1` to retry now."
+        )
+        return True
+
+    def _invoke_torch_build(self, kwargs: dict, logger) -> None:
+        """Run torch's JIT build under the `KernelConfig.jit_compiler_launcher` policy.
+
+        torch >= 2.13 silently routes every compile through ccache/sccache when
+        either is on PATH. sccache < 0.18 drops the `cicc`/`ptxas` steps of a
+        CUDA 13.3+ nvcc compile (see `_disallowed_launcher_reason`), so
+        `fatbinary` fails with `Could not open input file '<x>.cubin'` on a
+        source plain nvcc compiles. The launcher only speeds up rebuilds, so
+        it is not worth losing the kernel over:
+
+        - ``None`` (default): never use sccache < 0.18 (or one whose version
+          cannot be read); use any other launcher, and retry once without it
+          when a build through it fails.
+        - ``False``: never use the launcher.
+        - ``True``: always use torch's launcher; a failure is final.
+        """
+
+        wrapper = _torch_compiler_wrapper()
+        if wrapper is None:
+            load(**kwargs)
+            return
+
+        policy = get_kernel_config().jit_compiler_launcher
+        if policy is False:
+            log.debug("%s: compiler launcher `%s` disabled by KernelConfig", self.display_name, wrapper)
+            with _without_torch_compiler_wrapper():
+                load(**kwargs)
+            return
+        disallowed = _disallowed_launcher_reason(wrapper) if policy is None else None
+        if disallowed is not None:
+            logger.info(
+                f"{self.display_name}: not compiling through `{wrapper}`: {disallowed}. "
+                "Set `KernelConfig(jit_compiler_launcher=True)` to use it anyway."
+            )
+            with _without_torch_compiler_wrapper():
+                load(**kwargs)
+            return
+
+        try:
+            load(**kwargs)
+            return
+        except Exception as exc:
+            if policy is True:
+                raise
+            log.debug("%s: build through `%s` failed: %s", self.display_name, wrapper, exc, exc_info=True)
+            logger.info(
+                f"{self.display_name}: torch.ops JIT build through compiler launcher `{wrapper}` failed; "
+                f"retrying without it. Set `KernelConfig(jit_compiler_launcher=False)` to skip it."
+            )
+        # torch records the build inputs before compiling and treats an
+        # unchanged record as "already built", so the retry would skip the
+        # compile and load a library that was never produced. The launcher is
+        # not part of that record; forget it so the retry really builds.
+        versioner_entries = getattr(
+            getattr(torch.utils.cpp_extension, "JIT_EXTENSION_VERSIONER", None), "entries", None
+        )
+        if isinstance(versioner_entries, dict):
+            versioner_entries.pop(kwargs["name"], None)
+        with _without_torch_compiler_wrapper():
+            load(**kwargs)
 
     def _source_cache_fingerprint_payload(self, source: str, include_paths: Sequence[str]) -> list[str]:
         """Hash one source file plus recursively discovered local includes."""
@@ -2250,6 +2488,8 @@ class TorchOpsJitExtension:
                     self._load_result = True
                     self._last_error = ""
                     return True
+                if self._skip_recorded_build_failure(cached_build_root):
+                    return False
 
             lock_timeout_seconds = self._build_lock_timeout_seconds()
             try:
@@ -2302,6 +2542,10 @@ class TorchOpsJitExtension:
                     self._load_result = True
                     self._last_error = ""
                     return True
+                # Another process may have failed this build while we waited.
+                if not force_rebuild and self._skip_recorded_build_failure(build_root):
+                    return False
+                self._clear_recorded_build_failure(build_root)
 
                 self._remove_stale_torch_build_lock(build_root)
 
@@ -2348,7 +2592,7 @@ class TorchOpsJitExtension:
                         kwargs["extra_cuda_cflags"] = [*extra_cuda_cflags, *arch_flags]
                     build_env_scope = self.build_env_scope
                     with build_env_scope() if build_env_scope is not None else nullcontext():
-                        load(**kwargs)
+                        self._invoke_torch_build(kwargs, logger)
                     build_invocation_succeeded = True
                 except Exception as exc:  # pragma: no cover - build depends on host toolchain
                     elapsed = time.perf_counter() - started
@@ -2379,6 +2623,7 @@ class TorchOpsJitExtension:
                     except OSError as snapshot_exc:
                         diagnostic_lines.append(f"build_root_entries=<unavailable: {snapshot_exc}>")
                     self._last_error = " | ".join(diagnostic_lines)
+                    self._record_build_failure(build_root, self._last_error)
                     log.debug("%s", self._last_error, exc_info=True)
                     logger.info(
                         f"{self.display_name}: torch.ops JIT compilation failed "

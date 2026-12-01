@@ -224,6 +224,8 @@ class RuntimeConfig(_KernelSettings):
     gsq_disable_cuda_relaxation: bool = False
     gsq_disable_hip_relaxation: bool = False
     rocm_quant_blas: Optional[str] = None
+    # JIT kernel builds: see KernelConfig.jit_compiler_launcher.
+    jit_compiler_launcher: Optional[bool] = None
     paro_sym_ste_triton: bool = True
     paro_affine_ste_triton: bool = True
     paro_affine_ste_triton_backward: bool = False
