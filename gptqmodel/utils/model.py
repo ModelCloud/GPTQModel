@@ -2303,6 +2303,48 @@ def placement_entries(model: nn.Module, placement: "Placement") -> Dict[str, "Ta
     return entries
 
 
+def _split_cpu_offload_entries(model: nn.Module, entries: Dict[str, "Target"]) -> List[Tuple[str, "Target"]]:
+    """Split a ``cpu>`` entry that spans decoder blocks into its placement units.
+
+    ``CpuOffload`` moves its whole module to the execution device and keeps it
+    there until the *next* module of the chain runs. A whole-model
+    ``cpu>accel:0`` is a one-entry chain, so after the first forward the full
+    model stayed on the accelerator, contradicting "weights stay on CPU"
+    (#6592). Each block (and each non-block unit) of such an entry becomes its
+    own chain member, so at most one unit is resident at a time. Returns the
+    ``(parent name, target)`` pairs that were split; the parent keeps only a
+    device boundary hook. An entry that owns tensors directly is left whole.
+    """
+
+    from ..weight_loader.planner import placement_units
+
+    candidates = [
+        (name, target)
+        for name, target in entries.items()
+        if target.offloaded and not target.on_disk
+    ]
+    if not candidates:
+        return []
+    modules = dict(model.named_modules())
+    units = placement_units(model)
+    split = []
+    for name, target in candidates:
+        module = modules.get(name)
+        if module is None or _owns_direct_tensors(module):
+            continue
+        prefix = f"{name}." if name else ""
+        inside = [(unit, is_block) for unit, is_block in units if unit.startswith(prefix) and unit != name]
+        if not any(is_block for _unit, is_block in inside):
+            continue
+        del entries[name]
+        for unit, _is_block in inside:
+            # A more specific rule already present keeps its own target.
+            if not any(unit == other or unit.startswith(f"{other}.") for other in entries if other.startswith(prefix)):
+                entries[unit] = target
+        split.append((name, target))
+    return split
+
+
 def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None):
     """Attach the execution hooks a concrete :class:`Placement` asks for.
 
@@ -2337,6 +2379,8 @@ def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None
                 _place_non_persistent_buffers(model, resident)
                 model.hf_device_map = publish()
                 return model
+
+    split_cpu_offload = _split_cpu_offload_entries(model, entries)
 
     tied_params = find_tied_parameters(model)
     # A tied group must not be split across devices: `retie_parameters` below
@@ -2419,6 +2463,21 @@ def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None
                 tied_params_map=tied_params_map or None,
             ),
         )
+    from ..weight_loader.hooks import CpuOffloadChainTail
+
+    for name, target in split_cpu_offload:
+        # The split parent owns no tensors; it only keeps activations on the
+        # execution device between its units, returns the output to the
+        # caller's device as the whole-module `CpuOffload` did, and sends the
+        # chain's last unit back to CPU so nothing stays resident (#6592).
+        module = module_names[name]
+        add_hook_to_module(
+            module,
+            AlignDevicesHook(target.execution, io_same_device=True, place_submodules=False),
+            append=True,
+        )
+        if prev_hook is not None:
+            add_hook_to_module(module, CpuOffloadChainTail(prev_hook), append=True)
     retie_parameters(model, tied_params)
     model.hf_device_map = publish()
     return model

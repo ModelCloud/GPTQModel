@@ -221,6 +221,12 @@ loader.dispatch(model)
   `accel:0` layers therefore hands its activations back to `accel:0` (#6558).
 - `CpuOffload` and `AlignDevicesHook` drive packed modules that own only
   buffers.
+- A `cpu>` entry that spans decoder blocks (for example the whole-model
+  `placement="cpu>accel:0"`) is split into its placement units, so the
+  `CpuOffload` chain holds one unit on the accelerator at a time, and the
+  entry module sends the chain's last unit back to CPU when its forward
+  returns. Before, a whole-model rule was a chain of one and stayed resident
+  after the first forward (#6592).
 - Hooks are installed as `module._hf_hook` / `module._old_forward`, because
   transformers reads those attribute names (for example, `generate` sets
   `encoder._hf_hook.io_same_device`).
