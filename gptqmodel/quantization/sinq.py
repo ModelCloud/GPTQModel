@@ -138,6 +138,22 @@ def _kurtosis(weight: torch.Tensor) -> float:
     return float((fourth / variance.pow(2).clamp_min(tiny)).item())
 
 
+def _kurtosis_tiles(blocks: torch.Tensor) -> torch.Tensor:
+    """Standard (non-Fisher) kurtosis of every tile in ``[tiles, ...]`` blocks."""
+
+    tiles = blocks.shape[0]
+    flat = blocks.reshape(tiles, -1).to(dtype=torch.float32)
+    if flat.numel() == 0:
+        return flat.new_zeros(tiles)
+    tiny = torch.finfo(flat.dtype).tiny
+    scaled = flat / flat.abs().amax(dim=1, keepdim=True).clamp_min(tiny)
+    scaled = scaled - scaled.mean(dim=1, keepdim=True)
+    squared = scaled.pow(2)
+    variance = squared.mean(dim=1)
+    fourth = squared.pow(2).mean(dim=1)
+    return fourth / variance.pow(2).clamp_min(tiny)
+
+
 class SINQ(RTN):
     """Weight-only SINQ quantizer.
 
@@ -167,19 +183,73 @@ class SINQ(RTN):
             return blocks, row_scale, col_scale
         return _sinkhorn_scales(blocks, iters)
 
+    @staticmethod
+    def _tile_gate(blocks: torch.Tensor, threshold: float | None) -> torch.Tensor:
+        """Return the per-tile Sinkhorn mask for the configured threshold."""
+
+        if threshold is None:
+            return torch.ones((blocks.shape[0],), dtype=torch.bool, device=blocks.device)
+        kurtosis = _kurtosis_tiles(blocks)
+        return torch.isfinite(kurtosis) & (kurtosis <= float(threshold))
+
     def _fit_tiles(
         self,
         blocks: torch.Tensor,
         *,
-        apply: bool,
+        apply: bool | torch.Tensor,
         iters: int,
         weight_dtype: torch.dtype,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Fit one batch of equal-width tiles.
 
         Returns replay weights without the column scale, stored row scales,
-        zero points, and the per-tile column scales.
+        zero points, and the per-tile column scales. A tensor mask fits the
+        gated and normalized tiles separately, so a gated tile keeps the exact
+        identity/RTN grid instead of a float32 round trip through Sinkhorn.
         """
+
+        if isinstance(apply, torch.Tensor):
+            mask = apply.to(device=blocks.device, dtype=torch.bool).reshape(-1)
+            if mask.numel() != blocks.shape[0]:
+                raise ValueError(
+                    "SINQ tile gate must have one entry per tile, got "
+                    f"{mask.numel()} entries for {blocks.shape[0]} tiles."
+                )
+            if bool(mask.all()):
+                return self._fit_tiles(
+                    blocks, apply=True, iters=iters, weight_dtype=weight_dtype
+                )
+            if not bool(mask.any()):
+                return self._fit_tiles(
+                    blocks, apply=False, iters=iters, weight_dtype=weight_dtype
+                )
+            tiles, rows, width = blocks.shape
+            dequant = torch.empty(
+                (tiles, rows, width), dtype=torch.float32, device=blocks.device
+            )
+            stored_scale = torch.empty(
+                (tiles, rows, 1), dtype=torch.float32, device=blocks.device
+            )
+            zero = torch.empty(
+                (tiles, rows, 1), dtype=torch.float32, device=blocks.device
+            )
+            col_scale = torch.empty(
+                (tiles, 1, width), dtype=torch.float32, device=blocks.device
+            )
+            for flag, selected in ((True, mask), (False, ~mask)):
+                if not bool(selected.any()):
+                    continue
+                part_dequant, part_scale, part_zero, part_col = self._fit_tiles(
+                    blocks[selected],
+                    apply=flag,
+                    iters=iters,
+                    weight_dtype=weight_dtype,
+                )
+                dequant[selected] = part_dequant.to(torch.float32)
+                stored_scale[selected] = part_scale.to(torch.float32)
+                zero[selected] = part_zero.to(torch.float32)
+                col_scale[selected] = part_col.to(torch.float32)
+            return dequant, stored_scale, zero, col_scale
 
         tiles, rows, width = blocks.shape
         normalized, row_scale, col_scale = self._sinkhorn_or_identity(
@@ -220,6 +290,9 @@ class SINQ(RTN):
         apply_sinkhorn = threshold is None or (
             math.isfinite(kurtosis) and kurtosis <= float(threshold)
         )
+        gate_scope = self.qcfg.gate_scope
+        applied_tiles = 0
+        total_tiles = 0
 
         full_groups, remainder = divmod(valid_cols, group_size)
         num_groups = full_groups + (1 if remainder else 0)
@@ -245,11 +318,24 @@ class SINQ(RTN):
                 .permute(1, 0, 2)
                 .contiguous()
             )
+            # The module gate is the first decision. Only a layer that fails
+            # it is refined per tile, so low-kurtosis layers keep the original
+            # all-tile Sinkhorn behavior.
+            if gate_scope == "group" and not apply_sinkhorn:
+                tile_gate = self._tile_gate(blocks, threshold)
+            else:
+                tile_gate = apply_sinkhorn
             dequant, stored_scale, zero, col_scale = self._fit_tiles(
                 blocks,
-                apply=apply_sinkhorn,
+                apply=tile_gate,
                 iters=self.qcfg.sinkhorn_iters,
                 weight_dtype=self.module.weight.dtype,
+            )
+            total_tiles += blocks.shape[0]
+            applied_tiles += (
+                int(tile_gate.sum())
+                if isinstance(tile_gate, torch.Tensor)
+                else (blocks.shape[0] if tile_gate else 0)
             )
             quantized[:, col_start:col_stop] = (
                 dequant.permute(1, 0, 2).reshape(out_features, tiles * group_size)
@@ -261,11 +347,21 @@ class SINQ(RTN):
         if remainder:
             col_start = full_groups * group_size
             block = weights[:, col_start:col_start + remainder]
+            if gate_scope == "group" and not apply_sinkhorn:
+                tile_gate = self._tile_gate(block.unsqueeze(0), threshold)
+            else:
+                tile_gate = apply_sinkhorn
             dequant, stored_scale, zero, col_scale = self._fit_tiles(
                 block.unsqueeze(0),
-                apply=apply_sinkhorn,
+                apply=tile_gate,
                 iters=self.qcfg.sinkhorn_iters,
                 weight_dtype=self.module.weight.dtype,
+            )
+            total_tiles += 1
+            applied_tiles += (
+                int(tile_gate.sum())
+                if isinstance(tile_gate, torch.Tensor)
+                else (1 if tile_gate else 0)
             )
             quantized[:, col_start:col_start + remainder] = dequant.squeeze(0)
             scale_chunks.append(stored_scale.squeeze(0))
@@ -283,7 +379,10 @@ class SINQ(RTN):
         self.sinq_scale = sinq_scale
         self.sinkhorn_stats = {
             "kurtosis": kurtosis,
-            "applied": bool(apply_sinkhorn),
+            "applied": bool(total_tiles and applied_tiles == total_tiles),
+            "applied_tiles": int(applied_tiles),
+            "tiles": int(total_tiles),
+            "gate_scope": gate_scope,
             "iters": int(self.qcfg.sinkhorn_iters),
             "groups": int(num_groups),
             "group_size": int(group_size),
@@ -308,4 +407,4 @@ class SINQ(RTN):
         return quantized, scale, zero, g_idx, duration, avg_loss, 0.0, self.nsamples
 
 
-__all__ = ["SINQ", "_kurtosis", "_sinkhorn_scales"]
+__all__ = ["SINQ", "_kurtosis", "_kurtosis_tiles", "_sinkhorn_scales"]

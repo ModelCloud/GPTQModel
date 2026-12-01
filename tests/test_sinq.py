@@ -32,7 +32,7 @@ from gptqmodel.quantization import (
     SINQConfig,
 )
 from gptqmodel.quantization.rtn import RTN
-from gptqmodel.quantization.sinq import SINQ, _sinkhorn_scales
+from gptqmodel.quantization.sinq import SINQ, _kurtosis, _kurtosis_tiles, _sinkhorn_scales
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import select_quant_linear
 from gptqmodel.utils.model_dequant import dequantize_model as dequantize_checkpoint
@@ -341,6 +341,134 @@ def test_kurtosis_gate_is_invariant_to_weight_magnitude():
         expected = RTN(source, rtn_config).quantize()
         for actual_tensor, expected_tensor in zip(actual[:4], expected[:4]):
             torch.testing.assert_close(actual_tensor, expected_tensor, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        torch.randn(4, 8, 16),
+        torch.zeros(4, 8, 16),
+        torch.full((4, 8, 16), -3.0),
+        torch.cat(
+            (
+                torch.linspace(-0.1, 0.1, 64).reshape(1, 8, 8),
+                torch.cat(
+                    (
+                        torch.full((1, 7, 8), 0.01),
+                        torch.full((1, 1, 8), 10.0),
+                    ),
+                    dim=1,
+                ),
+            ),
+            dim=2,
+        ),
+    ],
+)
+def test_kurtosis_tiles_match_scalar_kurtosis(values):
+    expected = torch.tensor(
+        [_kurtosis(tile) for tile in values], dtype=torch.float32
+    )
+    actual = _kurtosis_tiles(values)
+
+    torch.testing.assert_close(actual, expected, rtol=1e-6, atol=1e-6)
+
+
+def _mixed_tile_linear() -> nn.Linear:
+    linear = nn.Linear(16, 8, bias=False)
+    with torch.no_grad():
+        linear.weight.zero_()
+        linear.weight[:, :8].copy_(torch.linspace(-0.1, 0.1, 64).reshape(8, 8))
+        # One heavy outlier makes the module-level kurtosis far above the
+        # threshold while the other tile stays well below it.
+        linear.weight[0, 8] = 10.0
+    return linear
+
+
+def test_group_gate_applies_only_low_kurtosis_tiles():
+    linear = _mixed_tile_linear()
+    common = {"bits": 4, "group_size": 8}
+
+    module_task = SINQ(
+        linear,
+        SINQConfig(**common, kurtosis_threshold=5.0, gate_scope="module"),
+    )
+    module_out = module_task.quantize()
+    assert module_task.sinkhorn_stats["applied"] is False
+    assert module_task.sinkhorn_stats["applied_tiles"] == 0
+    assert module_task.sinkhorn_stats["tiles"] == 2
+
+    all_task = SINQ(
+        linear,
+        SINQConfig(**common, kurtosis_threshold=None, gate_scope="module"),
+    )
+    all_out = all_task.quantize()
+
+    group_task = SINQ(
+        linear,
+        SINQConfig(**common, kurtosis_threshold=5.0, gate_scope="group"),
+    )
+    group_out = group_task.quantize()
+    stats = group_task.sinkhorn_stats
+    assert stats["gate_scope"] == "group"
+    assert stats["applied"] is False
+    assert stats["applied_tiles"] == 1
+    assert stats["tiles"] == 2
+
+    # The low-kurtosis first tile follows the fully normalized fit, while the
+    # heavy-tailed second tile is bit-identical to the module-level RTN path.
+    assert torch.equal(group_out[0][:, :8], all_out[0][:, :8])
+    assert torch.equal(group_out[1][:, :1], all_out[1][:, :1])
+    assert torch.equal(group_out[2][:, :1], all_out[2][:, :1])
+    assert torch.equal(group_task.sinq_scale[:8], all_task.sinq_scale[:8])
+
+    assert torch.equal(group_out[0][:, 8:], module_out[0][:, 8:])
+    assert torch.equal(group_out[1][:, 1:], module_out[1][:, 1:])
+    assert torch.equal(group_out[2][:, 1:], module_out[2][:, 1:])
+    assert torch.equal(group_out[3], module_out[3])
+    assert torch.equal(
+        group_task.sinq_scale[8:], torch.ones_like(group_task.sinq_scale[8:])
+    )
+
+
+def test_group_gate_rejects_mismatched_tile_mask():
+    linear = _mixed_tile_linear()
+    task = SINQ(linear, SINQConfig(bits=4, group_size=8, gate_scope="group"))
+    blocks = linear.weight.detach().reshape(8, 2, 8).permute(1, 0, 2)
+
+    with pytest.raises(ValueError, match="one entry per tile"):
+        task._fit_tiles(
+            blocks,
+            apply=torch.tensor([True]),
+            iters=1,
+            weight_dtype=torch.float32,
+        )
+
+
+def test_group_gate_rescues_only_inside_gated_modules():
+    linear = nn.Linear(32, 8, bias=False)
+    base = torch.linspace(-0.1, 0.1, 64).reshape(8, 8)
+    with torch.no_grad():
+        linear.weight.zero_()
+        for index in range(3):
+            linear.weight[:, index * 8 : (index + 1) * 8].copy_(base)
+        outlier_tile = base * 0.1
+        outlier_tile[0, 0] = 0.2
+        linear.weight[:, 24:32].copy_(outlier_tile)
+
+    common = {"bits": 4, "group_size": 8, "kurtosis_threshold": 5.0}
+    module_task = SINQ(linear, SINQConfig(**common, gate_scope="module"))
+    module_out = module_task.quantize()
+    assert module_task.sinkhorn_stats["applied"] is True
+
+    # The module kurtosis passes, so the high-kurtosis fourth tile is not
+    # gated: per-tile refinement only runs after the module gate fails.
+    group_task = SINQ(linear, SINQConfig(**common, gate_scope="group"))
+    group_out = group_task.quantize()
+    assert group_task.sinkhorn_stats["applied"] is True
+    assert group_task.sinkhorn_stats["applied_tiles"] == 4
+    assert group_task.sinkhorn_stats["tiles"] == 4
+    for actual, expected in zip(group_out[:4], module_out[:4]):
+        assert torch.equal(actual, expected)
 
 
 def test_sinq_quantizer_returns_gptq_shaped_tensors():
@@ -672,6 +800,7 @@ def test_sinq_config_round_trip_and_alias():
         group_size=64,
         sinkhorn_iters=8,
         kurtosis_threshold=4.5,
+        gate_scope="group",
         tiling_mode="1d",
     )
     payload = config.to_dict()
@@ -681,6 +810,7 @@ def test_sinq_config_round_trip_and_alias():
     assert payload["format"] is FORMAT.SINQ
     assert payload["sinkhorn_iters"] == 8
     assert payload["kurtosis_threshold"] == pytest.approx(4.5)
+    assert payload["gate_scope"] == "group"
     assert payload["tiling_mode"] == "1d"
     assert payload["meta"]["weight_only"]["method"] == "sinq"
     assert payload["gptqmodel"] == {
@@ -694,6 +824,7 @@ def test_sinq_config_round_trip_and_alias():
     assert reloaded.format is FORMAT.SINQ
     assert reloaded.sinkhorn_iters == 8
     assert reloaded.kurtosis_threshold == pytest.approx(4.5)
+    assert reloaded.gate_scope == "group"
     assert reloaded.tiling_mode == "1d"
     assert reloaded.to_dict()["gptqmodel"] == payload["gptqmodel"]
 
@@ -744,9 +875,20 @@ def test_sinq_config_rejects_unsupported_options():
     with pytest.raises(ValueError):
         SINQConfig(tiling_mode="2d")
     with pytest.raises(ValueError):
+        SINQConfig(gate_scope="tile")
+    with pytest.raises(ValueError):
         SINQConfig(sinkhorn_iters=0)
     with pytest.raises((TypeError, ValueError)):
         SINQConfig(kurtosis_threshold="high")
+    with pytest.raises(ValueError, match="gate_scope"):
+        SINQConfig(dynamic={"+:proj": {"gate_scope": "group"}})
+
+
+def test_sinq_config_defaults_and_gate_scope_normalization():
+    config = SINQConfig()
+    assert config.kurtosis_threshold == pytest.approx(10.0)
+    assert config.gate_scope == "group"
+    assert SINQConfig(gate_scope=" GROUP ").gate_scope == "group"
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), {"norm": float("-inf")}])
