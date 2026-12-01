@@ -19,7 +19,7 @@ from ._awq_decode import AwqDecodeRangeMixin
 from ._checkpoint_layout import awq_gemm_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import autocast_active, linear_wide_bias, matmul_fp32_reduce
-from ._runtime_cache import tensor_cache_key
+from ._runtime_cache import carry_decode_ranges, tensor_cache_key
 
 
 log = setup_logger()
@@ -143,8 +143,18 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         super().post_init()
 
     def train(self, mode: bool = True):
-        self.clear_weight_cache()
+        # A training transition never touches the scales; keep their range
+        # answers instead of re-reducing them (#6605).
+        with carry_decode_ranges(self, self._decode_range_snapshot()):
+            self.clear_weight_cache()
         return super().train(mode=mode)
+
+    def _apply(self, fn, recurse: bool = True):
+        # A device move or same-dtype ``to()`` copies the scale values exactly,
+        # so the range answers carry over instead of re-reducing the scales on
+        # every ``Module.to`` (an offloaded layer moves twice per forward) (#6605).
+        with carry_decode_ranges(self, self._decode_range_snapshot()):
+            return super()._apply(fn, recurse=recurse)
 
     def clear_weight_cache(self) -> None:
         self._cpu_packed_qweight = None
