@@ -26,20 +26,59 @@ from ...utils.torch import dynamo_is_compiling
 _HALF_DTYPES = (torch.float16, torch.bfloat16)
 
 
+def scale_magnitude_extremes(scales: torch.Tensor) -> torch.Tensor:
+    """Return ``[max |scale|, min nonzero |scale|]`` as a host tensor.
+
+    Every range check below only needs these two values: rounding to a
+    floating dtype is monotone, so the largest magnitude decides overflow (of
+    the scale and of ``scale * (2**bits - 1)``) and the smallest nonzero
+    magnitude decides whether a scale flushes to zero. One device pass and one
+    host transfer answer every dtype, instead of a full-tensor reduction and a
+    sync per dtype. A NaN scale propagates into the maximum and fails every
+    dtype, exactly like the elementwise check. Without a nonzero scale the
+    second entry is ``inf``, which never flushes; an empty tensor fits every
+    dtype.
+    """
+
+    if scales.numel() == 0:
+        return torch.tensor((0.0, float("inf")), dtype=scales.dtype)
+    magnitude = scales.detach().abs()
+    largest = magnitude.amax()
+    smallest = magnitude.masked_fill(magnitude <= 0, float("inf")).amin()
+    return torch.stack((largest, smallest)).cpu()
+
+
+def extremes_fit_dtype(extremes: torch.Tensor, bits: int, dtype: torch.dtype) -> bool:
+    """Whether scales with these :func:`scale_magnitude_extremes` decode in ``dtype``."""
+
+    span = (1 << bits) - 1
+    largest, smallest = extremes.to(dtype).unbind()
+    return bool(
+        largest.isfinite()
+        & (largest * span).isfinite()
+        & ~((extremes[1] > 0) & (smallest == 0))
+    )
+
+
 def scales_fit_dtype(scales, bits: int, dtype: torch.dtype) -> bool:
     """Whether every decoded weight from ``scales`` stays in ``dtype``."""
 
-    if not isinstance(scales, torch.Tensor) or scales.numel == 0 or scales.device.type == "meta":
+    if not isinstance(scales, torch.Tensor) or scales.numel() == 0 or scales.device.type == "meta":
         return True
-    span = (1 << bits) - 1
-    magnitude = scales.detach().abs()
-    converted = magnitude.to(dtype)
-    representable = (
-        converted.isfinite()
-        & (converted * span).isfinite()
-        & ~((magnitude > 0) & (converted == 0))
-    )
-    return bool(representable.all())
+    return extremes_fit_dtype(scale_magnitude_extremes(scales), bits, dtype)
+
+
+def decode_dtype_for_extremes(
+    extremes: torch.Tensor, scale_dtype: torch.dtype, bits: int
+) -> torch.dtype:
+    """Range-safe decode dtype for scales of ``scale_dtype`` with these extremes."""
+
+    candidate = scale_dtype if scale_dtype in (torch.float16, torch.bfloat16, torch.float32) else torch.float32
+    if extremes_fit_dtype(extremes, bits, candidate):
+        return candidate
+    if extremes_fit_dtype(extremes, bits, torch.float32):
+        return torch.float32
+    return torch.float64
 
 
 def decode_dtype_for_scales(
@@ -68,14 +107,15 @@ def decode_dtype_for_scales(
         if activation_dtype is None:
             return scales.dtype if scales.dtype in (torch.float16, torch.bfloat16, torch.float32) else torch.float32
         return torch.float64 if scales.dtype == torch.bfloat16 else torch.float32
-    if scales.numel == 0 or scales.device.type == "meta":
+    if scales.device.type == "meta":
         return activation_dtype or torch.float32
-    candidate = scales.dtype if scales.dtype in (torch.float16, torch.bfloat16, torch.float32) else torch.float32
-    if scales_fit_dtype(scales, bits, candidate):
-        return candidate
-    if scales_fit_dtype(scales, bits, torch.float32):
-        return torch.float32
-    return torch.float64
+    return decode_dtype_for_extremes(scale_magnitude_extremes(scales), scales.dtype, bits)
 
 
-__all__ = ["decode_dtype_for_scales", "scales_fit_dtype"]
+__all__ = [
+    "decode_dtype_for_extremes",
+    "decode_dtype_for_scales",
+    "extremes_fit_dtype",
+    "scale_magnitude_extremes",
+    "scales_fit_dtype",
+]

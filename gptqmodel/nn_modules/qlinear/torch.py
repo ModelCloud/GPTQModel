@@ -38,7 +38,14 @@ from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling, model_execution_device_scope, model_global_state_lock, torch_compile
 from ._checkpoint_layout import gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
-from ._decode_dtype import _HALF_DTYPES, decode_dtype_for_scales, scales_fit_dtype
+from ._decode_dtype import (
+    _HALF_DTYPES,
+    decode_dtype_for_extremes,
+    decode_dtype_for_scales,
+    extremes_fit_dtype,
+    scale_magnitude_extremes,
+    scales_fit_dtype,
+)
 from ._g_idx import validate_g_idx_bounds
 from ._numerics import (
     _wants_fp32_reduce,
@@ -47,7 +54,7 @@ from ._numerics import (
     linear_wide_bias,
     matmul_fp32_reduce,
 )
-from ._runtime_cache import tensor_cache_key
+from ._runtime_cache import carry_decode_ranges, tensor_cache_key
 
 
 try:
@@ -730,8 +737,18 @@ class TorchLinear(PackableQuantLinear):
                     self.qzero_format(format=1)
                     self._stream_reset_cache()
 
-        self.clear_weight_cache()
+        # A training transition rewrites qzeros, never the scales: keep the
+        # range answers of the unchanged scale tensor (#6605).
+        with carry_decode_ranges(self, self._decode_range_snapshot()):
+            self.clear_weight_cache()
         return super().train(mode=mode)
+
+    def _apply(self, fn, recurse=True):
+        # A move or same-dtype ``to()`` copies the scale values exactly, so the
+        # range answers carry over instead of re-reducing the scales on every
+        # ``Module.to`` (an offloaded layer moves twice per forward) (#6605).
+        with carry_decode_ranges(self, self._decode_range_snapshot()):
+            return super()._apply(fn, recurse=recurse)
 
     def forward(self, x: torch.Tensor):
         # if x.size(-1) != self.padded_infeatures:
@@ -1391,20 +1408,61 @@ class TorchLinear(PackableQuantLinear):
     def _refresh_decode_dtypes(self) -> None:
         """Precompute the range-safe decode dtypes for the live scales.
 
-        ``scales_fit_dtype`` runs a host reduction, which a traced graph cannot
-        execute, so the answers are computed here and read back as plain Python
-        constants (dynamo guards on them). ``clear_weight_cache()`` refreshes
-        them on every checkpoint load, device/dtype move and training
-        transition. ``None`` is the decoder's own dtype; the fit entries say
-        whether the decoded weights are representable in an activation dtype.
+        The range check reduces the whole scale tensor on its device, which a
+        traced graph cannot execute, so the answers are computed here and read
+        back as plain Python constants (dynamo guards on them).
+        ``clear_weight_cache()`` refreshes them on every checkpoint load,
+        device/dtype move and training transition. ``None`` is the decoder's
+        own dtype; the fit entries say whether the decoded weights are
+        representable in an activation dtype.
+
+        The answers depend only on the scale values, dtype and ``bits``. A
+        device move or training transition carries them over
+        (:func:`carry_decode_ranges`); anything else reduces the scales once
+        (:func:`scale_magnitude_extremes`) and answers every dtype from that.
         """
         scales = getattr(self, "scales", None)
-        self._decode_dtype_cache = decode_dtype_for_scales(scales, self.bits)
-        self._decode_fit_cache = {
-            dtype: scales_fit_dtype(scales, self.bits, dtype)
-            for dtype in self._DECODE_FIT_ACTIVATIONS
-        }
+        carried = self.__dict__.get("_decode_range_carry")
+        if (
+            carried is not None
+            and isinstance(scales, torch.Tensor)
+            and scales.device.type != "meta"
+            and carried[0] == (scales.dtype, tuple(scales.shape))
+        ):
+            self._decode_dtype_cache, decode_fit = carried[1]
+            self._decode_fit_cache = dict(decode_fit)
+        elif (
+            isinstance(scales, torch.Tensor)
+            and scales.device.type != "meta"
+            and not dynamo_is_compiling()
+        ):
+            extremes = scale_magnitude_extremes(scales)
+            self._decode_dtype_cache = decode_dtype_for_extremes(extremes, scales.dtype, self.bits)
+            self._decode_fit_cache = {
+                dtype: extremes_fit_dtype(extremes, self.bits, dtype)
+                for dtype in self._DECODE_FIT_ACTIVATIONS
+            }
+        else:
+            self._decode_dtype_cache = decode_dtype_for_scales(scales, self.bits)
+            self._decode_fit_cache = {
+                dtype: scales_fit_dtype(scales, self.bits, dtype)
+                for dtype in self._DECODE_FIT_ACTIVATIONS
+            }
         self._decode_dtype_cache_key = tensor_cache_key(scales)
+
+    def _decode_range_snapshot(self):
+        """The range answers, if they describe the live scales; else ``None``."""
+
+        scales = getattr(self, "scales", None)
+        cached = getattr(self, "_decode_dtype_cache", None)
+        if (
+            cached is None
+            or not isinstance(scales, torch.Tensor)
+            or scales.device.type == "meta"
+            or self._decode_dtype_cache_key != tensor_cache_key(scales)
+        ):
+            return None
+        return (scales.dtype, tuple(scales.shape)), (cached, dict(self._decode_fit_cache))
 
     def _ensure_decode_caches(self) -> None:
         """Refresh the eager-built range answers after a scales change."""

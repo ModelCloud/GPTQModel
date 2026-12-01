@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Optional
 
 import torch
@@ -43,6 +44,32 @@ def tensor_cache_key(tensor: Optional[torch.Tensor]):
     )
 
 
+@contextmanager
+def carry_decode_ranges(module, snapshot):
+    """Let a value-preserving transition reuse the module's scale range answers.
+
+    The range-safe decode answers depend only on the scale values, dtype and
+    ``bits``. ``_apply`` (device moves, same-dtype ``to()``, pinning) copies
+    the values exactly and a training transition does not touch the scales, so
+    neither needs a new reduction over the scales. ``snapshot`` is
+    ``((dtype, shape), answers)`` taken from the live scales before the
+    transition (``None`` when the answers do not describe them). The refresh
+    that runs inside reuses it while the resulting scales keep that dtype and
+    shape; a meta placeholder, a dtype cast or a replaced tensor of another
+    shape still recomputes. An outer transition owns the snapshot. An explicit
+    ``clear_weight_cache()`` outside these transitions always recomputes.
+    """
+
+    if "_decode_range_carry" in module.__dict__:
+        yield
+        return
+    module.__dict__["_decode_range_carry"] = snapshot
+    try:
+        yield
+    finally:
+        module.__dict__.pop("_decode_range_carry", None)
+
+
 def build_group_ret_idx(g_idx: torch.Tensor) -> torch.Tensor:
     """Return the group-sorted row permutation for a GPTQ ``g_idx``.
 
@@ -61,4 +88,4 @@ def build_group_ret_idx(g_idx: torch.Tensor) -> torch.Tensor:
     return torch.argsort(g_idx.to(torch.int32), stable=True).to(torch.int32)
 
 
-__all__ = ["tensor_cache_key", "build_group_ret_idx"]
+__all__ = ["tensor_cache_key", "build_group_ret_idx", "carry_decode_ranges"]
