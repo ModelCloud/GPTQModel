@@ -8,6 +8,12 @@ from typing import Any, Dict, List, Optional
 import torch
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 
+from ...looper.replay_records import (
+    AmbiguousReplayRecordOwnerError,
+    MissingReplayRecordStateError,
+    ReplayRecord,
+    ReplayRecordOwner,
+)
 from ...utils.model import MODALITY, move_to
 from .._const import CPU
 from ..base import AWQFoldDeclaration, BaseQModel
@@ -28,10 +34,9 @@ from ..ports.inkling2_loop.experts import (
 # unchanged, which is what keeps one holder per calibration batch.
 _BLOCK_STATES_CARRY_KEY = "_inkling2_loop_block_states_carry"
 
-# The looped capture records the calibration batch position with the final
-# decoder layer's invocation. ``lm_head_pre_quantize_generate_hook`` consumes
-# the banks in batch order, while replay may submit batches interleaved.
-_CAPTURE_BATCH_INDEX_KEY = "_inkling2_loop_capture_batch_index"
+# Architecture-owned record state: the attention-residual bank the head
+# transform (`final_input`) consumes for one captured invocation.
+_FINAL_BLOCK_BANK_KEY = "final_block_bank"
 
 
 def declare_expert_storage(model) -> None:
@@ -79,15 +84,11 @@ def _layer_index_from_name(name: str) -> Optional[int]:
 class _BlockStatesCarry:
     """Running attention-residual bank for one calibration batch."""
 
-    __slots__ = ("states", "layer", "index")
+    __slots__ = ("states", "layer")
 
     def __init__(self):
         self.states = None
         self.layer = None
-        # Position of this calibration batch in the captured inputs. The
-        # lm_head stage receives the cached batches in the same order, so the
-        # final bank of each batch can be selected without a global bank.
-        self.index = 0
 
 
 class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
@@ -202,9 +203,6 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
 
         super().after_quantize()
         declare_expert_storage(self.model)
-        # The head stage is the last consumer of the per-batch banks; do not
-        # retain calibration activations after the run.
-        self._inkling2_loop_final_block_banks = {}
 
     @classmethod
     def after_defuser_conversion(cls, model):
@@ -313,15 +311,11 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
         },
     ]
 
-    def pre_quantize_generate_hook_start(self):
-        # Capture starts a new batch set: give its carries fresh indices and
-        # drop the previous run's final banks.
-        self._inkling2_loop_capture_index = 0
-        self._inkling2_loop_final_block_banks = {}
-        super().pre_quantize_generate_hook_start()
-
     def lm_head_pre_quantize_generate_hook(
-        self, inputs: List[List[torch.Tensor]]
+        self,
+        inputs: List[List[torch.Tensor]],
+        *,
+        replay_owner: Optional[ReplayRecordOwner] = None,
     ) -> List[List[torch.Tensor]]:
         """Feed the head its real input: ``norm(final_input(block_states, h))``.
 
@@ -330,17 +324,24 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
         block-boundary inputs with ``language_model.final_input``, so calibrating
         the head on ``norm(h)`` uses activations the model never feeds it.
 
-        The per-batch bank is recorded by :meth:`prepare_layer_replay_kwargs`
-        when the final decoder layer is replayed. Overriding this hook also makes
+        The bank is owned by the replay record of the final decoder layer's
+        invocation: :meth:`prepare_layer_replay_kwargs` attaches it to that
+        record and this hook reads the same identity. A missing record or bank
+        raises before the head is calibrated instead of silently applying only
+        ``norm(h)``. Overriding this hook also makes
         :meth:`BaseQModel.last_block_objective_modules` return ``None`` so G2PTQ
         falls back to block MSE instead of scoring a different head path.
+
+        ``replay_owner`` is the capture run of the processor whose final-layer
+        outputs these are. The stage layer always names it, because a plain
+        head-input list no longer carries the records that produced it.
         """
 
         if not inputs:
             return inputs
 
         language_model = self.model.model.language_model
-        banks = getattr(self, "_inkling2_loop_final_block_banks", None) or {}
+        records = self._head_replay_records(inputs, replay_owner=replay_owner)
         final_input = self.pre_quantize(language_model.final_input)
         resolved = self._resolved_pre_lm_head_norm_candidates()
         if not resolved:
@@ -348,28 +349,111 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
                 f"{type(self).__name__}: cannot resolve `pre_lm_head_norm_module`."
             )
         norm = self.pre_quantize(resolved[0][0])
+        transformed_inputs = []
         try:
             for batch_index, element in enumerate(inputs):
-                bank = banks.get(batch_index)
-                if bank is None:
-                    raise RuntimeError(
-                        "Inkling2Loop lm_head calibration is missing the "
-                        f"attention-residual bank for batch {batch_index}; replay "
-                        "the final decoder layer before preparing the lm_head inputs."
-                    )
-                for index, tensor in enumerate(element):
+                record = records[batch_index]
+                bank = record.require_head_state(_FINAL_BLOCK_BANK_KEY)
+                transformed = list(element)
+                for index, tensor in enumerate(transformed):
                     if not torch.is_tensor(tensor):
                         continue
-                    element[index] = norm(
+                    transformed[index] = norm(
                         final_input(
                             move_to(bank, device=tensor.device, dtype=tensor.dtype),
                             tensor,
                         )[0]
                     ).to(tensor.dtype)
+                transformed_inputs.append(transformed)
         finally:
             self.post_quantize(final_input)
             self.post_quantize(norm)
-        return inputs
+        # Return a fresh list instead of mutating a record-backed sequence: the
+        # same payload may still be the captured input of another consumer.
+        return transformed_inputs
+
+    def _head_replay_records(
+        self,
+        inputs,
+        *,
+        replay_owner: Optional[ReplayRecordOwner] = None,
+    ) -> tuple:
+        """Resolve the identified records that produced ``inputs``.
+
+        The lm_head stage normally receives the final decoder layer's replayed
+        outputs as a plain list, so the caller names the capture run that
+        produced them (its processor's replay owner). When the caller still
+        holds the record-backed sequence (for example a forward-only processor
+        that does not republish outputs), use the sequence's own identities and
+        validate them against the named run.
+
+        A plain list with no named owner is accepted only while exactly one
+        capture run is live. With several live captures the association is
+        ambiguous, so this raises instead of silently reading the most recent
+        capture's bank.
+        """
+
+        if replay_owner is not None and not isinstance(
+            replay_owner, ReplayRecordOwner
+        ):
+            raise TypeError(
+                "Inkling2Loop lm_head calibration expects a ReplayRecordOwner "
+                f"for `replay_owner`, got {type(replay_owner).__name__}."
+            )
+
+        record_at = getattr(inputs, "record_at", None)
+        if callable(record_at):
+            records = tuple(record_at(index) for index in range(len(inputs)))
+            if replay_owner is not None:
+                records = tuple(
+                    replay_owner.require_record(record.identity)
+                    for record in records
+                )
+            return records
+
+        owner = replay_owner
+        if owner is None:
+            owner = self._sole_head_replay_owner()
+        records = owner.final_layer_records()
+        if len(records) != len(inputs):
+            raise MissingReplayRecordStateError(
+                "Inkling2Loop lm_head calibration received "
+                f"{len(inputs)} head input(s) but the final decoder layer owns "
+                f"{len(records)} replay record(s); the head inputs cannot be "
+                "associated with their batch/visit identity."
+            )
+        return records
+
+    def _sole_head_replay_owner(self) -> ReplayRecordOwner:
+        """Return the only live capture run, or raise when the choice is ambiguous."""
+
+        owners: List[ReplayRecordOwner] = []
+
+        def remember(candidate) -> None:
+            if isinstance(candidate, ReplayRecordOwner) and all(
+                candidate is not existing for existing in owners
+            ):
+                owners.append(candidate)
+
+        remember(getattr(self, "_looped_replay_owner", None))
+        for cache in getattr(self, "_looped_input_caches", ()) or ():
+            remember(getattr(cache, "replay_owner", None))
+        if not owners:
+            raise MissingReplayRecordStateError(
+                "Inkling2Loop lm_head calibration requires the replay-record "
+                "owner of the current capture run; restart without a mid-model "
+                "checkpoint so the calibration inputs are captured by this "
+                "definition."
+            )
+        if len(owners) > 1:
+            raise AmbiguousReplayRecordOwnerError(
+                "Inkling2Loop lm_head calibration received plain head inputs "
+                f"while {len(owners)} capture runs are live "
+                f"(runs {sorted(owner.run for owner in owners)}); the head "
+                "inputs cannot be attributed to one processor. Pass the "
+                "processor's replay owner to the head hook."
+            )
+        return owners[0]
 
     def move_input_capture_example(
         self,
@@ -398,10 +482,10 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
             batch_device,
             layer_input_kwargs,
         )
-        carry = _BlockStatesCarry()
-        carry.index = getattr(self, "_inkling2_loop_capture_index", 0)
-        self._inkling2_loop_capture_index = carry.index + 1
-        layer_input_kwargs[_BLOCK_STATES_CARRY_KEY] = carry
+        # The carry remains the fallback for a capture that predates identified
+        # replay records (for example a mid-model checkpoint restart). A looped
+        # full-forward capture keeps every invocation's bank on its record.
+        layer_input_kwargs[_BLOCK_STATES_CARRY_KEY] = _BlockStatesCarry()
         return layer_input_kwargs
 
     def capture_looped_layer_invocation_inputs(self, module, args, kwargs):
@@ -414,32 +498,39 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
         rebuilding a single pass-1 chain.
         """
 
-        del kwargs
+        del module, kwargs
         captured: Dict[str, Any] = {}
         if len(args) > 1 and torch.is_tensor(args[1]):
             captured["block_states"] = args[1].detach()
         if len(args) > 2 and torch.is_tensor(args[2]):
             captured["messages"] = args[2].detach()
-        layer_idx = getattr(module, "layer_idx", None)
-        batch_index = getattr(self, "_looped_capture_batch_index", None)
-        if (
-            batch_index is not None
-            and layer_idx == len(self.model.model.language_model.layers) - 1
-        ):
-            # Keep the batch's capture position with its own invocation so the
-            # final bank does not follow the replay submission order.
-            captured[_CAPTURE_BATCH_INDEX_KEY] = batch_index
         return captured
 
-    def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
+    def prepare_layer_replay_kwargs(
+        self,
+        layer,
+        layer_input,
+        additional_inputs,
+        target_device,
+        *,
+        record: Optional[ReplayRecord] = None,
+    ):
         captured_block_states = additional_inputs.pop("block_states", None)
         captured_messages = additional_inputs.pop("messages", None)
-        captured_batch_index = additional_inputs.pop(_CAPTURE_BATCH_INDEX_KEY, None)
+        if record is not None:
+            # The identified record owns the architecture's positional state.
+            # The kwargs copy above is the bounded migration adapter for
+            # callers that do not pass a record yet.
+            if record.positional_state.get("block_states") is not None:
+                captured_block_states = record.positional_state["block_states"]
+            if record.positional_state.get("messages") is not None:
+                captured_messages = record.positional_state["messages"]
         additional_inputs = super().prepare_layer_replay_kwargs(
             layer,
             layer_input,
             additional_inputs,
             target_device,
+            record=record,
         )
         if not layer_input or not torch.is_tensor(layer_input[0]):
             return additional_inputs
@@ -450,10 +541,6 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
             # final-pass output and loop-core layers see every pass.
             self_attn = getattr(layer, "self_attn", None)
             layer_idx = getattr(self_attn, "layer_idx", None)
-            if layer_idx == 0:
-                # A new replay pass starts here; do not keep banks from the
-                # previous processor or quantization run.
-                self._inkling2_loop_final_block_banks = {}
             additional_inputs["block_states"] = move_to(
                 captured_block_states, device=target_device
             )
@@ -474,19 +561,17 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
                         ],
                         dim=-2,
                     )
-                banks = getattr(self, "_inkling2_loop_final_block_banks", None)
-                if banks is None:
-                    banks = {}
-                    self._inkling2_loop_final_block_banks = banks
-                if captured_batch_index is None:
-                    raise RuntimeError(
-                        "Inkling2Loop replay is missing the captured batch index "
-                        "for the final decoder layer; the lm_head attention-"
-                        "residual bank cannot be keyed by batch."
+                if record is None:
+                    raise MissingReplayRecordStateError(
+                        "Inkling2Loop replay of the final decoder layer has no "
+                        "identified replay record, so its attention-residual bank "
+                        "cannot be associated with the batch/visit the lm_head "
+                        "consumer reads. Restart without a mid-model checkpoint so "
+                        "the calibration inputs are captured by this definition."
                     )
-                # One entry per batch: replaying a subset again overwrites the
-                # same batch's bank instead of growing the dict.
-                banks[captured_batch_index] = bank
+                # The producer and the head consumer share this record identity:
+                # replaying a subset again overwrites the same record's bank.
+                record.set_head_state(_FINAL_BLOCK_BANK_KEY, bank)
             return additional_inputs
 
         carry = additional_inputs.pop(_BLOCK_STATES_CARRY_KEY, None)
@@ -516,10 +601,6 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
             carry.states = hidden_states.new_zeros(
                 *hidden_states.shape[:-1], 0, hidden_states.shape[-1]
             ).to(device=CPU)
-        if layer_idx == 0:
-            # A new replay pass starts here; do not keep banks from the previous
-            # processor or quantization run.
-            self._inkling2_loop_final_block_banks = {}
         block_states = carry.states
         if carry.layer is not layer:
             if getattr(layer, "is_block_boundary", False):
@@ -531,15 +612,6 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
                     dim=-2,
                 )
             carry.layer = layer
-        if layer_idx == len(self.model.model.language_model.layers) - 1:
-            # ``final_input`` consumes the bank after the final decoder layer.
-            # The lm_head stage runs once per batch set, so keep one bank per
-            # captured batch.
-            banks = getattr(self, "_inkling2_loop_final_block_banks", None)
-            if banks is None:
-                banks = {}
-                self._inkling2_loop_final_block_banks = banks
-            banks[carry.index] = carry.states
         additional_inputs["block_states"] = move_to(block_states, device=target_device)
 
         # The first captured layer provides the sliding-window mask. Rebuild the

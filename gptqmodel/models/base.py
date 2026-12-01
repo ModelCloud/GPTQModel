@@ -6213,9 +6213,20 @@ class BaseQModel(nn.Module):
         layer_input: List[torch.Tensor],
         additional_inputs: Dict[str, Any],
         target_device: torch.device,
+        *,
+        record: Optional[Any] = None,
     ) -> Dict[str, Any]:
-        """Allow model definitions to refresh layer-specific kwargs before cached layer replay."""
+        """Allow model definitions to refresh layer-specific kwargs before cached layer replay.
 
+        ``record`` is the identified replay record that owns this invocation
+        (see :mod:`gptqmodel.looper.replay_records`). Looped captures pass it so
+        a definition can attach architecture-owned positional state and final
+        head state to exactly this batch/layer/visit instead of reconstructing
+        the association from private kwargs. Definitions that do not consume
+        records ignore it.
+        """
+
+        del record
         layer_type_kwargs = additional_inputs.pop(_LAYER_TYPE_REPLAY_KWARGS_KEY, None)
         if layer_type_kwargs:
             self._apply_layer_type_replay_kwargs(
@@ -6345,7 +6356,20 @@ class BaseQModel(nn.Module):
 
         return layer_input_kwargs
 
-    def lm_head_pre_quantize_generate_hook(self, inputs: List[List[torch.tensor]]) -> List[List[torch.tensor]]:
+    def lm_head_pre_quantize_generate_hook(
+        self,
+        inputs: List[List[torch.tensor]],
+        *,
+        replay_owner: Any = None,
+    ) -> List[List[torch.tensor]]:
+        """Transform head inputs before head calibration.
+
+        ``replay_owner`` names the replay-record capture run that produced
+        ``inputs`` for definitions that associate head state with identified
+        records. The base hook has no such state and ignores it.
+        """
+
+        del replay_owner
         resolved = self._resolved_pre_lm_head_norm_candidates()
         if resolved:
             norm, _ = resolved[0]

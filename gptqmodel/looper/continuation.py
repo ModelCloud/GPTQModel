@@ -13,6 +13,72 @@ from safetensors.torch import load, save, save_file
 from ..utils.device_telemetry import emit_device_telemetry
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 from .input_cache import InputCache
+from .replay_records import (
+    ReplayRecordIdentity,
+    ReplayRecordOwner,
+    ReplayRecordSequence,
+)
+
+
+def _identity_tuple(identity):
+    return (
+        identity.run,
+        identity.calibration_batch,
+        identity.physical_layer,
+        identity.visit,
+    )
+
+
+def _encode_input_cache(value, encode):
+    """Encode an InputCache, including a looped capture's record-backed views.
+
+    A plain capture keeps its historical ``input_cache`` tag and byte layout.
+    A looped capture stores one owner snapshot plus, for every record-backed
+    view, the identities it exposes. The owner is the single payload source,
+    so the four views keep sharing one record per invocation after a restore.
+    """
+
+    fields = vars(value)
+    owner = fields.get("replay_owner")
+    record_fields = {}
+    plain = {}
+    for name in InputCache.__dataclass_fields__:
+        item = fields.get(name)
+        if isinstance(item, ReplayRecordSequence):
+            record_fields[name] = {
+                "field": item.field,
+                "identities": [_identity_tuple(identity) for identity in item.identities],
+            }
+        else:
+            plain[name] = item
+    extras = {
+        name: fields[name]
+        for name in ("captured_batch_count", "captured_replay_count")
+        if name in fields
+    }
+    if not record_fields and owner is None:
+        return ["input_cache", encode(plain)]
+    if not isinstance(owner, ReplayRecordOwner):
+        raise TypeError(
+            "continuation InputCache has record-backed fields without a "
+            "ReplayRecordOwner"
+        )
+    if owner.released:
+        raise TypeError(
+            "cannot encode a released replay-record capture as a continuation"
+        )
+    for spec in record_fields.values():
+        for identity in spec["identities"]:
+            owner.require_record(ReplayRecordIdentity(*identity))
+    return [
+        "looped_input_cache",
+        {
+            "fields": encode(plain),
+            "record_fields": encode(record_fields),
+            "extras": encode(extras),
+            "owner": encode(owner.continuation_state()),
+        },
+    ]
 
 
 def _tensor_version(tensor):
@@ -99,7 +165,7 @@ class ContinuationCodec:
             active.add(id(value))
             try:
                 if type(value) is InputCache:
-                    return ["input_cache", encode(vars(value))]
+                    return _encode_input_cache(value, encode)
                 if type(value) is dict:
                     if any(type(key) not in (str, int, bool) for key in value):
                         raise TypeError(
@@ -281,6 +347,61 @@ class ContinuationCodec:
                 if set(fields) != set(InputCache.__dataclass_fields__):
                     raise ValueError("unsupported InputCache schema")
                 return InputCache(**fields)
+            if kind == "looped_input_cache":
+                if not isinstance(value, dict) or set(value) != {
+                    "fields",
+                    "record_fields",
+                    "extras",
+                    "owner",
+                }:
+                    raise ValueError("unsupported looped InputCache schema")
+                fields = decode(value["fields"])
+                record_fields = decode(value["record_fields"])
+                if (
+                    set(fields) | set(record_fields)
+                    != set(InputCache.__dataclass_fields__)
+                    or set(fields) & set(record_fields)
+                ):
+                    raise ValueError("unsupported InputCache schema")
+                owner = ReplayRecordOwner.from_continuation_state(
+                    decode(value["owner"])
+                )
+                for name, spec in record_fields.items():
+                    if spec["field"] not in (
+                        "hidden_inputs",
+                        "layer_input_kwargs",
+                        "position_ids",
+                        "attention_mask",
+                    ):
+                        raise ValueError("unsupported replay-record view field")
+                    records = []
+                    for identity in spec["identities"]:
+                        if (
+                            type(identity) is not tuple
+                            or len(identity) != 4
+                        ):
+                            raise ValueError("invalid replay-record identity")
+                        records.append(
+                            owner.require_record(
+                                ReplayRecordIdentity(*identity)
+                            )
+                        )
+                    fields[name] = ReplayRecordSequence(
+                        records, spec["field"], owner
+                    )
+                cache = InputCache(**fields)
+                extras = decode(value["extras"])
+                for name, item in extras.items():
+                    if name not in (
+                        "captured_batch_count",
+                        "captured_replay_count",
+                    ):
+                        raise ValueError(
+                            "unsupported InputCache continuation field"
+                        )
+                    setattr(cache, name, item)
+                cache.replay_owner = owner
+                return cache
             if kind == "dict":
                 result = {}
                 for key, item in value:

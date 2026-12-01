@@ -804,6 +804,7 @@ def forward_batch_worker(
     reuse_kv: bool,
     prev_kv,
     write_shared_kv_cache: bool = False,
+    record=None,
 ):
     processor._set_current_batch_index(batch_index)
     module_device = getattr(module, "_gptqmodule_device_hint", None) or get_device(module)
@@ -853,11 +854,15 @@ def forward_batch_worker(
     # TODO: some models does not honor generate config.use_cache property so we are forced to hack this to false
     additional_inputs["use_cache"] = False
     if gptq_model is not None:
-        additional_inputs = gptq_model.prepare_layer_replay_kwargs(
+        from ..looper.replay_records import prepare_layer_replay_kwargs_with_record
+
+        additional_inputs = prepare_layer_replay_kwargs_with_record(
+            gptq_model,
             layer=module,
             layer_input=inputs,
             additional_inputs=additional_inputs,
             target_device=module_device,
+            record=record,
         )
         keep_mask = gptq_model.prepare_layer_replay_keep_mask(
             layer=module,
