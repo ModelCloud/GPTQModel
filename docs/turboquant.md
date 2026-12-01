@@ -87,7 +87,7 @@ of two of at least 8.
 | Family | Status |
 | --- | --- |
 | Llama 3.1 / 3.2 | Supported; used for the end-to-end scores below |
-| Qwen2.5 | Supported; small models without QK normalization are more sensitive |
+| Qwen2.5 | Supported; models with an attention bias are more sensitive |
 | Qwen3 and other ports with full-attention `DynamicCache` layers | Supported by the same cache contract |
 | Sliding-window, chunked or hybrid attention | Rejected before the first forward |
 | MLA, compressed or indexed attention | Rejected before the first forward |
@@ -124,7 +124,9 @@ Each cache layer appends packed chunks and materializes the current dense K/V
 for the attention call. The dense materialization is transient; the packed
 chunks hold the persistent KV data. An update to a cache layer commits its
 new chunk and length after successful readout. Peak transient attention memory
-still includes the dense reconstruction.
+includes one layer's dense reconstruction, so the forward peak drops with the
+packed cache: at 8K context the measured forward delta was 3100 MiB dense
+versus 2320 MiB at 4/3, matching the 1024 to 244 MiB cache difference.
 
 ```mermaid
 flowchart LR
@@ -252,10 +254,19 @@ The same run on a second accelerator family.
 | tq-4/3 | 7.7050 | 14.7953 |
 | tq-3/2 | 8.7814 | 17.9974 |
 
-Small models without QK normalization are more sensitive. Qwen2.5-0.5B
-showed a larger perplexity increase at 4/3. Use the current benchmark to
-measure throughput with prefill and decode synchronized at the timer
-boundaries.
+Key-quantizer ablation on the same protocol: MSE-only keys (`use_qjl=False`)
+score 7.5245 at 4/4 and 7.6058 at 4/3, versus 7.6361 and 7.7089 for prod. On
+Qwen2.5-0.5B the order reverses (prod 164 versus MSE 398 at 4/4), which matches
+the paper's own observation that prod wins at lower bit ratios. The default
+stays on prod; a per-model selection policy is not part of this phase.
+
+Models with an attention bias are more sensitive. Qwen2.5-0.5B showed a larger
+perplexity increase at 4/3. The Qwen2 port sets `bias=True` on the q/k/v
+projections, so the key carries a per-channel constant offset that the rotation
+cannot spread and the symmetric codebook no longer matches the coordinate
+distribution. Llama has no attention bias and is unaffected. Use the current
+benchmark to measure throughput with prefill and decode synchronized at the
+timer boundaries.
 
 ```bibtex
 @inproceedings{zandieh2026turboquant,
