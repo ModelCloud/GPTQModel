@@ -87,6 +87,10 @@ def _assert_generates(model: GPTQModel) -> None:
         input_ids=input_ids,
         attention_mask=torch.ones_like(input_ids),
         max_new_tokens=2,
+        # Greedy decoding may legitimately emit EOS as the first new token and
+        # stop; pin the minimum length so the round-trip check does not depend
+        # on the random initialisation.
+        min_new_tokens=2,
         do_sample=False,
     )
     assert output.shape == (1, input_ids.shape[1] + 2)
