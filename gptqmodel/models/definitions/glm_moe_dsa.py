@@ -3,11 +3,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-import copy
-import os
-from pathlib import Path
-from typing import Any
-
 import torch
 
 from ...utils.exl3_router_candidates import bind_sigmoid_grouped_router_recovery
@@ -108,53 +103,6 @@ class GlmMoeDsaQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
                 f"patched={patched} expected={expected_routers}"
             )
         return model
-
-    def configure_base_replay_store(
-        self,
-        root: str | os.PathLike[str],
-        *,
-        provenance: dict[str, Any],
-    ) -> None:
-        """Enable bounded, durable checkpoints for base-layer replay."""
-
-        if not isinstance(provenance, dict) or not provenance:
-            raise ValueError("base replay storage requires immutable provenance")
-        self._base_replay_store_root = os.fspath(Path(root).expanduser().resolve())
-        self._base_replay_store_provenance = copy.deepcopy(provenance)
-
-    def create_quantization_layer_output_writer(
-        self,
-        *,
-        layer_index: int,
-        expected_batches: int,
-        progress_stage: str | None,
-        apply_moe_config: bool,
-    ):
-        """Persist each authoritative post-quantization replay frontier."""
-
-        if (
-            layer_index < 3
-            or apply_moe_config
-            or progress_stage != "Forward replay"
-        ):
-            return None
-        root = getattr(self, "_base_replay_store_root", None)
-        provenance = getattr(self, "_base_replay_store_provenance", None)
-        if not isinstance(root, str) or not isinstance(provenance, dict):
-            return None
-        from ...looper.input_cache import DiskBackedLayerOutputWriter
-
-        return DiskBackedLayerOutputWriter(
-            root,
-            layer_index=layer_index,
-            expected_batches=expected_batches,
-            provenance={
-                **copy.deepcopy(provenance),
-                "layer_index": int(layer_index),
-                "replay_contract": "glm-moe-dsa-base-post-quant-bf16-v1",
-            },
-            shard_batches=1,
-        )
 
     def update_layer_replay_kwargs_from_output(self, layer, layer_output, layer_input_kwargs, target_device):
         """Propagate DSA top-k indices from full indexer layers to following shared layers."""

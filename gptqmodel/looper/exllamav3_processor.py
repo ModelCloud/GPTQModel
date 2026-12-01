@@ -841,6 +841,17 @@ class _EXL3NaturalRouteCapture:
         return evidence
 
 
+_MODULE_INCLUDE_RETIRED_MESSAGE = (
+    "EXL3Config.module_include was retired; express the allowlist with `dynamic` "
+    r"negative rules, e.g. {'-:^(?!model\.layers\.\d+\.mlp\.experts\.).*': {}}"
+)
+
+
+def _reject_retired_module_include(qcfg: EXL3Config) -> None:
+    if getattr(qcfg, "module_include", None) is not None:
+        raise ValueError(_MODULE_INCLUDE_RETIRED_MESSAGE)
+
+
 def clone_exllamav3_config_for_module(
     qcfg: EXL3Config,
     module_full_name: str,
@@ -849,9 +860,7 @@ def clone_exllamav3_config_for_module(
 ) -> Optional[EXL3Config]:
     """Clones and applies per-module EXL3 dynamic overrides, or skips the module."""
 
-    if not qcfg.module_is_included(module_full_name):
-        return None
-
+    _reject_retired_module_include(qcfg)
     resolved_cfg = qcfg.resolve_module_config(module_full_name)
     if resolved_cfg.excluded:
         return None
@@ -906,6 +915,7 @@ class EXL3Processor(SharedInputCaptureProcessor):
     ):
         """Initializes EXL3 processing and tracks the lm_head naming convention."""
 
+        _reject_retired_module_include(qcfg)
         super().__init__(
             tokenizer=tokenizer,
             qcfg=qcfg,

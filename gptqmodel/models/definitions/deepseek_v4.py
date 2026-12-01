@@ -3,11 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-import copy
-import os
-from pathlib import Path
 from types import MethodType
-from typing import Any, Optional
+from typing import Optional
 
 import torch
 import torch.nn.functional as F
@@ -295,49 +292,6 @@ class DeepSeekV4QModel(DeepSeekV3QModel):
                 f"DeepSeek V4 EXL3 module has an invalid runtime prefix {runtime_prefix!r}"
             )
         return runtime_prefix, checkpoint_prefix
-
-    def configure_base_replay_store(
-        self,
-        root: str | os.PathLike[str],
-        *,
-        provenance: dict[str, Any],
-    ) -> None:
-        """Enable one-batch durable checkpoints for base-layer final replay."""
-
-        if not isinstance(provenance, dict) or not provenance:
-            raise ValueError("base replay storage requires immutable provenance")
-        self._base_replay_store_root = os.fspath(Path(root).expanduser().resolve())
-        self._base_replay_store_provenance = copy.deepcopy(provenance)
-
-    def create_quantization_layer_output_writer(
-        self,
-        *,
-        layer_index: int,
-        expected_batches: int,
-        progress_stage: str | None,
-        apply_moe_config: bool,
-    ):
-        """Persist every authoritative base replay batch before proceeding."""
-
-        if apply_moe_config or progress_stage != "Forward replay":
-            return None
-        root = getattr(self, "_base_replay_store_root", None)
-        provenance = getattr(self, "_base_replay_store_provenance", None)
-        if not isinstance(root, str) or not isinstance(provenance, dict):
-            return None
-        from ...looper.input_cache import DiskBackedLayerOutputWriter
-
-        return DiskBackedLayerOutputWriter(
-            root,
-            layer_index=layer_index,
-            expected_batches=expected_batches,
-            provenance={
-                **copy.deepcopy(provenance),
-                "layer_index": int(layer_index),
-                "replay_contract": "deepseek-v4-base-post-quant-bf16-v1",
-            },
-            shard_batches=1,
-        )
 
     def prepare_input_capture_layer(
         self,

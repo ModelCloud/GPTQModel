@@ -59,7 +59,6 @@ def test_exl3_projection_capture_does_not_allocate_an_offload_tempdir(
     )
     qcfg = EXL3Config(
         bits=2.0,
-        module_include=[r"^model\.layers\.0\.mlp\.experts\.0\.gate_proj$"],
         offload_to_disk=True,
         offload_to_disk_path=str(tmp_path / "shared-offload"),
         device="cpu",
@@ -88,9 +87,6 @@ def test_exl3_projection_capture_does_not_allocate_an_offload_tempdir(
 def test_exl3_gate_up_preprocess_shares_one_owned_hessian(tmp_path):
     qcfg = EXL3Config(
         bits=2.0,
-        module_include=[
-            r"^model\.layers\.0\.mlp\.experts\.7\.(?:gate_proj|up_proj)$"
-        ],
         offload_to_disk=True,
         offload_to_disk_path=str(tmp_path / "shared-offload"),
         device="cpu",
