@@ -473,7 +473,6 @@ class StageInputsCapture:
         input_embeddings = get_input_embeddings() if callable(get_input_embeddings) else None
         get_input_embeddings_name = getattr(self.gptq_model, "get_input_embeddings_name", None)
         input_embeddings_name = get_input_embeddings_name() if callable(get_input_embeddings_name) else None
-        ori_outside_layer_module_devices: Dict[str, torch.device] = {}
         for module_name in self.gptq_model.get_base_modules(self.gptq_model.model):
             module, _ = get_module_by_name_prefix(self.gptq_model.model, [module_name])
 
@@ -486,9 +485,7 @@ class StageInputsCapture:
                 continue
 
             resolved_name = _resolve_module_name(module)
-            m_device = get_device(module)
             module_device = _dispatch_execution_device(module) or cur_layer_device
-            ori_outside_layer_module_devices[module_name] = CPU if m_device == META else m_device
             self.gptq_model.shell_module_materialize(
                 target_submodule=module,
                 device=module_device,
