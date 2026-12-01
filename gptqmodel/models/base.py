@@ -7783,16 +7783,18 @@ class BaseQModel(nn.Module):
     def _awq_nodes_from_declarations(self, layer, input_feat, module_kwargs, declarations):
         """Translate the layer's fold declarations into the processor's scaling nodes.
 
-        A group searches on the source's output as its first branch (the first
-        target's parent) captured it: the first target there with a capture.
-        A gate/up group under a MoE root reads the root capture instead when
-        it holds rows (#4760); one with routed experts always does, so an empty
-        root skips it (#4697), while a dense prefix layer keeps its own target
-        (#4903). A group without captured rows is skipped and its targets
-        quantize plainly. Derived folds keep a routed expert's empty ``down``
-        capture, so the processor's starved-member fallback owns the unrouted
-        expert (#4675); hand-written declarations (``awq_hand_declared_folds``)
-        skip it (#5995).
+        A group searches on the source's output as its first captured reader
+        saw it. A gate/up group under a MoE root reads the root capture instead
+        when it holds rows (#4760); otherwise the first target with a capture
+        is used, so a dense prefix layer keeps its own target (#4903) and a
+        seeded-but-empty root does not hide the routed-expert capture. A group
+        with no captured rows still keeps the node, with ``inp=None``: its
+        targets are quantized plainly by the processor's fallback check, but
+        the node keeps the whole target set, so an excluded reader cannot be
+        left out of a sibling branch's fold (#6630). Derived folds keep a
+        routed expert's empty ``down`` capture, so the processor's
+        starved-member fallback owns the unrouted expert (#4675); hand-written
+        declarations (``awq_hand_declared_folds``) skip it (#5995).
         """
 
         resolved = self._resolve_awq_fold_declarations(layer, declarations)
@@ -7800,38 +7802,56 @@ class BaseQModel(nn.Module):
         plan = self._awq_module_plan()
         layer_label = self._awq_declaration_layer_label(layer)
         nodes = []
-        for fold, (_, source, targets, consumers) in zip(folds, resolved):
+        for fold in folds:
+            # Use the merged declaration: `merge_by_source` unions the targets
+            # of every declaration that reads the same source, and one source
+            # has exactly one scaling group.
+            source = layer.get_submodule(fold.source)
+            targets = [layer.get_submodule(path) for path in fold.targets]
+            consumers = list(fold.consumers)
             first = fold.targets[0]
             root = next((spec.template for spec in plan.moe_roots() if first.startswith(f"{spec.template}.")), None)
             root_feat = input_feat.get(root) if root and {"gate", "up"} & set(plan.roles(first)) else None
-            if root_feat is not None and (root_feat.numel() > 0 or any(map(plan.is_expert, fold.targets))):
+            if root_feat is not None and root_feat.numel() > 0:
                 feature = root
             else:
-                branch = first.rsplit(".", 1)[0]
-                feature = next(
-                    (path for path in fold.targets if path.rsplit(".", 1)[0] == branch and path in input_feat), None
-                )
+                # The tracker's feature precedence: the first reader of the
+                # source with a capture. The fold's target order is the
+                # definition's block order, so this is the first member of the
+                # first block the processor captured.
+                feature = next((path for path in fold.targets if path in input_feat), None)
             inp = input_feat.get(feature) if feature is not None else None
-            if inp is None:
-                log.warning(
-                    "awq_get_modules_for_scaling: skipping declared fold `%s` on layer %s; none of its targets %s "
-                    "captured an input feature; they fall back to plain quantization",
-                    fold.source,
-                    layer_label,
-                    list(fold.targets),
+            if inp is None or inp.numel() == 0:
+                # #6630: an absent (dynamic-excluded) or empty (unrouted) reader
+                # still reads the source. Keep the node with no search input so
+                # the processor's fallback check sees the starved member and
+                # does not fold the source without it; a node without a
+                # captured member is dropped by the processor's fallback and
+                # the whole group quantizes plainly. The derived routed-expert
+                # `down` group keeps its empty capture for #4675.
+                missing = (
+                    f"`{feature}` captured no activations"
+                    if feature is not None
+                    else f"no reader of {list(fold.targets)} captured activations"
                 )
-                continue
-            if inp.numel() == 0 and not (
-                not self.awq_hand_declared_folds and plan.is_expert(feature) and "down" in plan.roles(feature)
-            ):
-                log.warning(
-                    "awq_get_modules_for_scaling: skipping declared fold `%s` on layer %s; %s captured no "
-                    "activations; its targets fall back to plain quantization",
-                    fold.source,
-                    layer_label,
-                    f"declared MoE root `{feature}`" if feature == root else f"target `{feature}`",
-                )
-                continue
+                if self.awq_hand_declared_folds:
+                    log.warning(
+                        "awq_get_modules_for_scaling: skipping declared fold `%s` on layer %s; %s; "
+                        "its targets fall back to plain quantization",
+                        fold.source,
+                        layer_label,
+                        missing,
+                    )
+                    continue
+                if not (feature is not None and plan.is_expert(feature) and "down" in plan.roles(feature)):
+                    log.warning(
+                        "awq_get_modules_for_scaling: keeping declared fold `%s` on layer %s without a search "
+                        "input; %s, so its targets fall back to plain quantization",
+                        fold.source,
+                        layer_label,
+                        missing,
+                    )
+                    inp = None
             boundary = layer.get_submodule(fold.boundary) if fold.boundary else None
             node, _ = generate_node_for_awq_scaling(
                 inp=inp,

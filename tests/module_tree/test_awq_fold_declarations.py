@@ -308,8 +308,14 @@ def test_default_declaration_is_the_role_derived_fold_set():
     assert _edges(layer, tracker.awq_get_modules_for_scaling(layer, features, {})) == _edges(layer, generic)
 
 
-def test_declared_fold_without_captured_target_warns_and_skips(caplog):
-    """A declaration with no captured target is a warning, not a silent skip."""
+def test_declared_fold_without_captured_target_is_kept_without_a_search_input(caplog):
+    """A declaration with no captured target stays planned but has no search input.
+
+    Keeping the node (instead of dropping the whole fold) is what lets the
+    processor see that every reader is starved and fall the group back to plain
+    quantization; an excluded reader must not be folded away from its source
+    (#6630).
+    """
 
     layer, _model, wrapper = _case(_DeclaredBranchQModel)
     features = {"out": torch.randn(TOKENS, WIDTH)}
@@ -317,14 +323,19 @@ def test_declared_fold_without_captured_target_warns_and_skips(caplog):
     with caplog.at_level(logging.WARNING):
         nodes = wrapper.awq_get_modules_for_scaling(layer, features, {})
 
-    assert nodes == []
+    assert len(nodes) == 1
+    node = nodes[0]
+    assert node["prev_op"] is layer.norm
+    assert node["layers"] == [layer.mixer.left, layer.mixer.right]
+    assert node["inp"] is None
+    assert node["_input_feature_name"] is None
     messages = [
         record.getMessage()
         for record in caplog.records
         if record.levelno >= logging.WARNING
     ]
     assert any(
-        "declared fold `norm`" in message
+        "keeping declared fold `norm`" in message
         and type(layer).__name__ in message
         and "mixer.left" in message
         and "mixer.right" in message

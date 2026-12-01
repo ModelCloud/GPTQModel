@@ -156,7 +156,9 @@ def test_awq_without_captured_features_quantizes_all_declared_linears_plainly(la
         named_linears = list(state.modules.values())
         assert len(named_linears) == (15 if kind == "linear_attention" else 16)
         monkeypatch.setattr(processor, "_layer_input_features", lambda state: {})
-        assert wrapper.awq_get_modules_for_scaling(layer, {}, {}) == []
+        featureless = wrapper.awq_get_modules_for_scaling(layer, {}, {})
+        assert featureless
+        assert all(node["inp"] is None for node in featureless)
         processor._quantize_layer(index, state)
         assert state.quantized
         for named in named_linears:
