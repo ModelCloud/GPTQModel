@@ -494,6 +494,13 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         else:
             named.target_device = CPU
             named.module.target_device = CPU
+        # The lazy source materializes the layer under ``inference_mode`` and
+        # the CPU move rebinds it with ``.data =``, leaving parameters that are
+        # not inference tensors yet have no version counter (#4572). Packers
+        # (``weight.t()``) and the file-backed writer take views of them and
+        # raise, so give the source module ordinary parameters first (#6539).
+        with torch.inference_mode(False):
+            replace_inference_parameters(named.module)
 
         start = time.perf_counter()
         emit_device_telemetry(
