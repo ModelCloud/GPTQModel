@@ -600,6 +600,9 @@ def test_stage_subset_early_stop_and_callbacks():
         "quant_complete",
     ]
     assert recorder.events[0]["module_names"] == subset_names
+    # The public callback receives the processor's name string on every stage,
+    # never the bound `name` method itself.
+    assert [evt["processor"] for evt in recorder.events] == ["stub-awq"] * 4
     assert processor.hook_calls and processor.hook_calls[-1] == subset_names[-1]
     assert set(processor.process_calls) == set(subset_names)
     assert len(processor.process_calls) == len(subset_names)

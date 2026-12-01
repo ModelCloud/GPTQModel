@@ -908,6 +908,12 @@ def _emit_shared_input_hessian_dedup_telemetry(
     )
 
 
+def _processor_name(processor: LoopProcessor) -> str:
+    """Return the display name subset events and logs report for ``processor``."""
+
+    return processor.name() if hasattr(processor, "name") else type(processor).__name__
+
+
 def _run_single_subset_pass(
     looper: "ModuleLooper",
     processor: LoopProcessor,
@@ -949,6 +955,7 @@ def _run_single_subset_pass(
     subset_index = plan.subset_index
     subset_total = plan.subset_total
     forward = processor.forward
+    processor_name = _processor_name(processor)
     calibration_coverage_policy = plan.calibration_coverage_policy
     forward_row_counts = plan.forward_row_counts
     batch_count = plan.batch_count
@@ -1174,7 +1181,7 @@ def _run_single_subset_pass(
                 layer_index,
                 subset_index + 1,
                 subset_total,
-                getattr(processor, "name", type(processor).__name__),
+                processor_name,
                 len(subset),
             )
         else:
@@ -1183,7 +1190,7 @@ def _run_single_subset_pass(
                 layer_index,
                 subset_index + 1,
                 subset_total,
-                getattr(processor, "name", type(processor).__name__),
+                processor_name,
                 len(subset),
             )
 
@@ -1226,7 +1233,7 @@ def _run_single_subset_pass(
                     subset_index=subset_index,
                     subset_total=subset_total,
                     module_names=subset_names,
-                    processor=getattr(processor, "name", type(processor).__name__),
+                    processor=processor_name,
                 )
         except BaseException:
             _release_capture_hooks()
@@ -1364,9 +1371,7 @@ def _run_single_subset_pass(
                     subset_index=subset_index,
                     subset_total=subset_total,
                     module_names=list(zero_recovery_tasks),
-                    processor=getattr(
-                        processor, "name", type(processor).__name__
-                    ),
+                    processor=processor_name,
                 )
             try:
                 with zero_route_recovery_context(
@@ -1402,9 +1407,7 @@ def _run_single_subset_pass(
                     subset_index=subset_index,
                     subset_total=subset_total,
                     module_names=list(zero_recovery_tasks),
-                    processor=getattr(
-                        processor, "name", type(processor).__name__
-                    ),
+                    processor=processor_name,
                 )
 
     # The capture hooks are still installed here. A cancellation in this
@@ -1441,7 +1444,7 @@ def _run_single_subset_pass(
                 subset_index=subset_index,
                 subset_total=subset_total,
                 module_names=subset_names,
-                processor=getattr(processor, "name", type(processor).__name__),
+                processor=processor_name,
             )
 
         fwd_time = (time.perf_counter() - fwd_start) if fwd_start is not None else 0.0
@@ -1606,7 +1609,7 @@ def _run_single_subset_pass(
             subset_index=subset_index,
             subset_total=subset_total,
             module_names=active_subset_names,
-            processor=getattr(processor, "name", type(processor).__name__),
+            processor=processor_name,
         )
 
     @torch.inference_mode()
@@ -1736,7 +1739,7 @@ def _run_single_subset_pass(
             subset_index=subset_index,
             subset_total=subset_total,
             module_names=active_subset_names,
-            processor=getattr(processor, "name", type(processor).__name__),
+            processor=processor_name,
         )
 
     used_data_parallel = False
@@ -1849,9 +1852,7 @@ def run_subset_stage(
     """
     logger = log or setup_logger()
 
-    processor_name = (
-        processor.name() if hasattr(processor, "name") else type(processor).__name__
-    )
+    processor_name = _processor_name(processor)
     processor_name_lower = processor_name.lower()
     is_awq_processor = processor_name_lower.startswith("awq")
 
