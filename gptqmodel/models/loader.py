@@ -332,6 +332,38 @@ def _quantized_checkpoint_basenames(qcfg) -> List[str]:
     return ["model", f"gptq_model-{qcfg.bits}bit-{qcfg.group_size}g"]
 
 
+def _checkpoint_uses_per_layer_dirs(index_path: str) -> bool:
+    """Whether a shard index stores its shards in sub-directories.
+
+    ``split_by='layer'`` (and the per-layer ``reshard`` layouts) write
+    ``<layer>/layer.safetensors``; a flat checkpoint stores every shard beside
+    the index. Only the nested form needs the SGLang load caveat.
+    """
+
+    try:
+        with open(index_path, encoding="utf-8") as handle:
+            weight_map = json.load(handle).get("weight_map", {})
+    except (OSError, ValueError):
+        return False
+    return isinstance(weight_map, dict) and any(
+        "/" in str(shard) for shard in weight_map.values()
+    )
+
+
+def _log_per_layer_checkpoint_layout(index_path: str) -> None:
+    """Explain the per-layer layout when a load opens one."""
+
+    if not _checkpoint_uses_per_layer_dirs(index_path):
+        return
+    log.info(
+        "Loader: `%s` uses a per-layer directory layout (`split_by='layer'` or "
+        "`reshard` with a per-layer `ShardLayout`). SGLang currently has a loading "
+        "bug with this layout and cannot load it directly; bypass it by loading with "
+        "GPT-QModel, or re-save it with split_by=None for SGLang deployments.",
+        index_path,
+    )
+
+
 ATTN_IMPLEMENTATION = "attn_implementation"
 
 _EXTERNAL_BACKEND_FORMATS = {
@@ -3953,6 +3985,8 @@ def ModelLoader(cls):
                 )
 
             model_save_name = resolved_archive_file  # In case a model is sharded, this would be `model.safetensors.index.json` which may later break.
+            if is_sharded:
+                _log_per_layer_checkpoint_layout(resolved_archive_file)
 
         qcfg.runtime_format = format_code
 
