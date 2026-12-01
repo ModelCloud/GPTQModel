@@ -135,7 +135,7 @@ class K2HorizonQModel(BaseQModel):
     pre_lm_head_norm_module = "model.norm"
     moe_lifecycle_hooks = K2HorizonMoELifecycleHooks()
 
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
+    def awq_fold_declarations(self, layer):
         """Leave a MoVA layer's attention input on plain quantization.
 
         MoVA value experts and their router read ``input_layernorm``'s output.
@@ -145,10 +145,10 @@ class K2HorizonQModel(BaseQModel):
         still scale.
         """
 
-        nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        if getattr(module.self_attn, "v_router", None) is None:
-            return nodes
-        return [node for node in nodes if node["prev_op"] is not module.input_layernorm]
+        folds = super().awq_fold_declarations(layer)
+        if getattr(layer.self_attn, "v_router", None) is None:
+            return folds
+        return [fold for fold in folds if fold.source != "input_layernorm"]
 
     module_tree = [
         "model",

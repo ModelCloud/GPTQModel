@@ -15,26 +15,20 @@ Replaying a consumer attention with it raises ``KeyError`` (empty dict) or
 broadcasts another sample's K/V (stale row set). The helpers here rebuild the
 producer's K/V for the exact packed replay rows, and keep the consumer's
 norm-fed projection as the AWQ scoring boundary: a consumer owns only ``q_proj``
-and ``o_proj``, and only ``q_proj`` reads the input norm. Because the layer owns
-no ``v_proj``, the tree tracker otherwise anchors ``o_proj`` on that same norm
-and merges it into ``q_proj``'s group, which folds a scale into a path the norm
-does not feed (non-neutral).
+and ``o_proj``, and only ``q_proj`` reads the input norm.
 """
 
 from __future__ import annotations
 
 import inspect
+from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional
 
 import torch
 from torch import nn
 from transformers.cache_utils import KVSharingDict
 
-from ...utils.logger import setup_logger
 from ...utils.model import get_module_by_name_prefix
-
-
-log = setup_logger()
 
 
 def _is_kv_shared_attention(module: Any) -> bool:
@@ -259,44 +253,23 @@ def rebuild_kv_shared_replay_states(
     )
 
 
-def retarget_kv_shared_attention_groups(nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def kv_shared_attention_folds(layer: nn.Module, folds: List[Any]) -> List[Any]:
     """Score a KV-shared consumer's norm-fed projection on its own.
 
     A KV-shared consumer owns ``q_proj`` and ``o_proj``; only ``q_proj`` reads
-    the input norm, and its group's replay boundary is the attention block,
-    which needs the producer's K/V (cross-layer state). Re-anchor the group on
+    the input norm, and its fold's replay boundary is the attention block,
+    which needs the producer's K/V (cross-layer state). Re-anchor that fold on
     ``q_proj`` alone: the projection's own reconstruction is the exact fold
-    objective (the Hymba single-member precedent, #5098). Any other member, or
-    a group without ``q_proj``, is quantized plainly.
+    objective (the Hymba single-member precedent, #5098). Any other target, or
+    a fold without ``q_proj``, is quantized plainly.
     """
 
-    retargeted: List[Dict[str, Any]] = []
-    for node in nodes:
-        inspect_module = node.get("module2inspect")
-        if inspect_module is None or not _is_kv_shared_attention(inspect_module):
-            retargeted.append(node)
-            continue
-
-        members = list(node.get("layers") or [])
-        q_proj = getattr(inspect_module, "q_proj", None)
-        kept = [member for member in members if member is q_proj]
-        if len(kept) != 1:
-            log.debug(
-                "AWQ: KV-shared %s has no single norm-fed q_proj member; leaving "
-                "its %d member(s) on plain quantization.",
-                type(inspect_module).__name__,
-                len(members),
-            )
-            continue
-        if len(members) > 1:
-            log.debug(
-                "AWQ: scoring KV-shared %s on `q_proj`; %d member(s) that do not read "
-                "the input norm are left on plain quantization.",
-                type(inspect_module).__name__,
-                len(members) - 1,
-            )
-        retargeted_node = dict(node)
-        retargeted_node["layers"] = kept
-        retargeted_node["module2inspect"] = kept[0]
-        retargeted.append(retargeted_node)
-    return retargeted
+    if not _is_kv_shared_attention(getattr(layer, "self_attn", None)):
+        return folds
+    return [
+        replace(fold, targets=("self_attn.q_proj",), boundary="self_attn.q_proj")
+        if fold.boundary == "self_attn"
+        else fold
+        for fold in folds
+        if fold.boundary != "self_attn" or "self_attn.q_proj" in fold.targets
+    ]

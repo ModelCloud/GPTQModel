@@ -42,6 +42,8 @@ class PanguAlphaQModel(BaseQModel):
         },
     ]
 
+    awq_hand_declared_folds = True
+
     def awq_fold_declarations(self, layer):
         """Declare the qualified folds of PanGu's two block variants.
 
