@@ -123,11 +123,12 @@ fix snippets where applicable. See the audit and review skill for the procedure.
   class at load time, not even temporarily or scoped. The exceptions are
   the pass-through model-global-state construction guard (#5304, #5421) around
   Transformers' construction entry points, and the Accelerate isolation
-  (`gptqmodel/_accelerate_isolation.py`, `PATCHED_BINDINGS`): it makes
-  Transformers treat Accelerate as unavailable and binds the names it would
-  take from Accelerate to `gptqmodel.weight_loader`, so a GPT-QModel process
-  never imports or calls Accelerate. Extend it only by adding to
-  `PATCHED_BINDINGS`. Behavior GPT-QModel needs
+  (`gptqmodel/_accelerate_isolation.py`, `PATCHED_BINDINGS`). GPT-QModel's
+  own entry points use `gptqmodel.weight_loader`. Plain Transformers, Optimum,
+  PEFT and Trainer in the same interpreter retain upstream Accelerate behavior,
+  including when Optimum imports GPT-QModel during a load. See the
+  [scope contract](docs/weight-loader.md#accelerate-scope). Declare any
+  additional rebinding in `PATCHED_BINDINGS`. Behavior GPT-QModel needs
   lives in package-owned code (`gptqmodel.weight_loader`,
   `gptqmodel.utils.triton_jit.jit`) or on its own model instances; GPT-QModel
   checkpoints load through `GPTQModel.load`.

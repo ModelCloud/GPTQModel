@@ -264,6 +264,24 @@ CPU doubles establish ownership logic, not native stream or GIL=0 safety.
 Follow the [GIL=0 skill](../gptqmodel-pytorch-gil0/SKILL.md) and ledger for actual
 threaded qualification, and the numerical skill for persistent packed storage.
 
+**JIT disk caches.** A writable temporary directory hides writes on a cache
+hit. Use separate install, home and configured cache directories. Seed valid
+generated sources or a compiled library, deny writes at the filesystem
+boundary (including lock creation), and load with a fresh caller. Assert it
+uses the seeded artifact with zero write attempts. Repeat with the artifact
+missing. Check the reported cache path and remedy, then allow writes and
+verify the artifact lands under the selected root. Exercise prerequisites
+such as Machete's CUTLASS checkout when they are resolved before the hit.
+See the [read-only cache fixtures](../../../tests/test_read_only_jit_cache_6256.py).
+
+For compiler retries, make the launcher fail *after* Torch records the build
+attempt. Count compiler invocations and check the retry actually produces a
+loadable operation with the launcher disabled. For a persisted failure, start
+a fresh interpreter on the same cache and check it returns the recorded
+diagnostic without compiling. Change only the launcher policy or advance the
+clock past expiry, then verify a successful build clears the record. See the
+[JIT loader tests](../../../tests/test_torch_ops_jit_extension.py).
+
 ### Configuration reaches the actual consumer
 
 Test non-default values through the public API, resolution, actual dispatch,
@@ -298,6 +316,20 @@ resolution. For mixed CPU/accelerator maps, check AUTO selects an offload-safe
 kernel without silently overriding an explicit backend. Inspect the **packed
 buffer's actual device** and run a first forward against a reference; a
 plausible device map or correct logits alone can hide a copy on every call.
+
+**Optional dependency isolation.** Import order and call scope are independent.
+Run each order in a fresh interpreter with Accelerate installed. Load a tiny
+local packed checkpoint through plain Transformers with `device_map="cpu"`
+both after importing GPT-QModel and with Optimum importing it during the load.
+Assert the packed layers survive and run a forward. Pair this with a native
+`GPTQModel.load` using `placement` and check which loader owns placement.
+For a lazy Transformers module, assert it is absent from `sys.modules`,
+import it inside the isolated scope, then exercise its Accelerate binding
+outside the scope. For hook changes, resize a hooked embedding and forward
+through it. Check the replacement hook's owner and the new token's logits.
+Run a Trainer step when training is affected. See the
+[scope contract](../../../docs/weight-loader.md#accelerate-scope) and
+[subprocess fixtures](../../../tests/test_accelerate_isolation.py).
 
 For packer selection, vary supported global widths through the public quantize
 entry point and check the actual packed class. Pair shape-free backend selection
