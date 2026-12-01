@@ -1030,6 +1030,15 @@ def classproperty(func):
     return _ClassPropertyDescriptor(func)
 
 
+def _module_input_width(module) -> Optional[int]:
+    """Input channels of a 2-D weight module (``Conv1D`` stores ``[in, out]``)."""
+
+    weight = getattr(module, "weight", None)
+    if not isinstance(weight, torch.Tensor) or weight.ndim != 2:
+        return None
+    return int(weight.shape[0] if type(module).__name__ == "Conv1D" else weight.shape[1])
+
+
 def generate_node_for_awq_scaling(inp, prev_op, module_kwargs, nodes_size, subset, module2inspect):
     n = {
         "prev_op": prev_op,
@@ -8328,9 +8337,18 @@ class BaseQModel(nn.Module):
                     inp = input_feat.get(feature_name)
 
                     if inp is None:
-                        pending_nonquant.clear()
-                        log.debug("awq_get_modules_for_scaling: skipping block %s due to missing input features", block)
-                        skip_block = True
+                        # The layer owns this block but captured none of its
+                        # modules: a `dynamic` `-:` rule excluded them (or the
+                        # looper pruned them). They still read their source, so
+                        # the block is planned from the modules' input width
+                        # and kept with `inp=None`. Merged into a captured
+                        # sibling group of the same norm, the processor sees the
+                        # missing member and does not fold that norm; alone, the
+                        # group is dropped after merging. Skipping the block here
+                        # folded the norm into the sibling branch only (Falcon's
+                        # parallel `mlp` excluded) or rerouted the sibling to a
+                        # wrong source (`self_attention` excluded).
+                        log.debug("awq_get_modules_for_scaling: block %s captured no input features", block)
                     elif inp.numel() == 0:
                         # An empty feature means the declared MoE-root capture
                         # never ran. A zero-width "source" also makes every
@@ -8361,7 +8379,10 @@ class BaseQModel(nn.Module):
                 input_width = None
                 scale_consumers = []
                 if not skip_block:
-                    input_width = inp.shape[-1] if inp.dim() > 0 else None
+                    if inp is None:
+                        input_width = _module_input_width(subset[0])
+                    else:
+                        input_width = inp.shape[-1] if inp.dim() > 0 else None
                     allow_block_norm = is_moe_family and has_gate_up_roles
                     shared_source = shared_input_sources.get(shared_tag) if shared_tag else None
                     prev_op = _select_prev_op(
@@ -8526,7 +8547,28 @@ class BaseQModel(nn.Module):
 
         # print("DEBUG AWQ NODES:", format_nodes(nodes))
         nodes = self._merge_shared_source_nodes(module, nodes)
-        return self._filter_awq_scaling_sources(module, nodes)
+        # A group whose first block captured nothing has no search input, so its
+        # source is not folded at all, matching a declared fold whose first
+        # branch captured nothing. Its captured siblings merged into it above,
+        # so they lose the fold too instead of folding without the excluded
+        # reader.
+        kept = []
+        for node in nodes:
+            if node.get("inp") is not None:
+                kept.append(node)
+                continue
+            targets = [get_op_name(module, target) for target in node.get("layers") or []]
+            captured = [name for name in targets if name in input_feat]
+            if captured:
+                log.warning(
+                    "awq_get_modules_for_scaling: not folding `%s`; its first reader block captured no input "
+                    "features (excluded by `dynamic`?), so %s quantize without a scale",
+                    get_op_name(module, node["prev_op"]),
+                    captured[:6],
+                )
+            else:
+                log.debug("awq_get_modules_for_scaling: skipping uncaptured block %s", targets[:6])
+        return self._filter_awq_scaling_sources(module, kept)
 
     def _merge_shared_source_nodes(self, layer_module, nodes):
         """Fold every group that shares one gain norm into a single scale group.

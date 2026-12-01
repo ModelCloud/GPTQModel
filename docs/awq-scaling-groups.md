@@ -31,6 +31,12 @@ This page documents the contracts consumed by
    no compensation step: dividing its output rows would change a tensor the
    checkpoint keeps in the source dtype. The group is dropped and the consumer
    is quantized plainly.
+7. **A `dynamic`-excluded reader stays in its source's group.** A module a
+   `-:` rule excludes has no captured input but still reads its source. Both
+   planners keep it in that source's group (the tree-order planner plans the
+   uncaptured block from its modules' input width), so the processor finds a
+   member without features and does not fold the source. Folding the source
+   into the captured readers only would change the excluded reader's input.
 
 Introduced by the fixes for issues #4005, #4017, #4039, #4093 (items 1-6) and
 #4121 (items 6-10). Rule 6 was added for #4651.
