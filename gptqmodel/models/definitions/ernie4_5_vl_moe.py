@@ -23,8 +23,6 @@ from ._vlm_calibration import prepare_text_template_batch
 
 
 class Ernie4_5_VLMoeQModel(BaseQModel):
-    awq_groups_from_tree_order = True
-
     fusable = FusableConfig("ernie4_5_vl_moe").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     loader = LocalModelLoader(

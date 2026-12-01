@@ -6,8 +6,6 @@ from ..local import LocalModelLoader
 
 
 class Glm4vGPTQ(BaseQModel):
-    awq_groups_from_tree_order = True
-
     fusable = FusableConfig("glm4v").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     loader = LocalModelLoader(
