@@ -55,6 +55,9 @@ def test_pack_args_keep_the_quant_type_routing(cls):
     quant_type = cls.QUANT_TYPE
     if quant_type == "qqq":
         expected = ("scales", "s_extra")
+    elif quant_type == "sinq":
+        # GPTQ-shaped tensors plus the per-input-channel SINQ scale (#6481).
+        expected = ("scales", "zeros", "g_idx", "s_extra")
     elif quant_type.startswith("awq_") or quant_type == "llm-awq" or cls is AllSparkAwqLinear:
         # AllSpark's QUANT_TYPE is "allspark", so the string test sent it to
         # `pack_original`, which it lacks; it packs through its AWQ `pack()`.
