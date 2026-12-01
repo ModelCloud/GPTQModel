@@ -16,7 +16,7 @@ import pytest
 from gptqmodel.models.base import BaseQModel, resolve_calibration_attention_sinks
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.definitions.qwen2 import Qwen2QModel
-from gptqmodel.quantization.config import AWQConfig, CalibrationConfig, GPTQConfig, RTNConfig
+from gptqmodel.quantization.config import AWQConfig, CalibrationConfig, GPTQConfig, QQQConfig, RTNConfig
 
 
 LLAMA3 = SimpleNamespace(rope_parameters={"rope_type": "llama3", "factor": 32.0})
@@ -56,6 +56,19 @@ def test_other_models_keep_attention_sinks_by_default(model_cls):
     # Qwen2QModel subclasses LlamaQModel: the opt-in must not be inherited.
     assert issubclass(Qwen2QModel, LlamaQModel)
     assert _resolved(model_cls, GPTQConfig(bits=4, group_size=128)) is False
+
+
+def test_llama3_qqq_excludes_attention_sinks_by_default():
+    # QQQ builds the same GPTQ-style Hessian and has no group-aware ordering, so
+    # the Llama 3 BOS sink wrecks it even harder than GPTQ: Llama-3.2-1B QQQ4
+    # g128, 128 C4 rows, wikitext2 (2048-token windows) PPL 1105 with the BOS
+    # kept vs 11.5 with it excluded (fp16 9.75).
+    assert _resolved(LlamaQModel, QQQConfig(bits=4, group_size=128)) is True
+
+
+@pytest.mark.parametrize("model_config", [LLAMA2, SimpleNamespace(), None], ids=["llama2-rope", "no-rope", "no-config"])
+def test_other_llama_checkpoints_keep_attention_sinks_for_qqq(model_config):
+    assert _resolved(LlamaQModel, QQQConfig(bits=4, group_size=128), model_config=model_config) is False
 
 
 def test_llama_default_applies_only_to_the_measured_method():

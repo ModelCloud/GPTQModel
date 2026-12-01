@@ -31,8 +31,10 @@ class LlamaQModel(BaseQModel):
     # (issue #6498: Llama-3.2-1B wikitext2 PPL 53.9 -> 15.0 with it excluded).
     # Only Llama 3 checkpoints: TinyLlama (Llama 2 architecture, same
     # definition) gets slightly worse with it (9.02 -> 9.14). Not inherited:
-    # each definition opts in only where it was measured.
-    attention_sink_exclusion_methods = (METHOD.GPTQ,)
+    # each definition opts in only where it was measured. QQQ builds the same
+    # Hessian without group-aware ordering, so the sink is worse there:
+    # Llama-3.2-1B QQQ4 wikitext2 PPL 1105 kept vs 11.5 excluded.
+    attention_sink_exclusion_methods = (METHOD.GPTQ, METHOD.QQQ)
 
     @staticmethod
     def attention_sink_exclusion_applies(config) -> bool:

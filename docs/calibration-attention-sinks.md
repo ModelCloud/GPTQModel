@@ -18,7 +18,7 @@ predicate. Every other model resolves to `False` and writes the same checkpoint
 as before (digest-identical: Qwen2.5-0.5B-Instruct GPTQ). An explicit `True` /
 `False` always wins; weight-only runs and staged GSQ resolve to `False`.
 
-Llama opts in for GPTQ on Llama 3 checkpoints only (`rope_type == "llama3"`).
+Llama opts in for GPTQ and QQQ on Llama 3 checkpoints only (`rope_type == "llama3"`).
 4-bit g128 GPTQ, 128 wikitext2 train rows, wikitext2 test perplexity:
 
 | checkpoint | sinks kept | sinks excluded |
@@ -27,6 +27,14 @@ Llama opts in for GPTQ on Llama 3 checkpoints only (`rope_type == "llama3"`).
 | Llama-3.2-1B (`desc_act=True`) | 130.05 | **12.51** |
 | Llama-3.1-8B-Instruct (`desc_act=True`) | 14.01 | **7.46** |
 | TinyLlama-1.1B-Chat (Llama 2 architecture, not opted in) | **9.02** | 9.14 |
+
+QQQ builds the same calibration Hessian without group-aware ordering, so Llama
+3 opts in for QQQ as well. Llama-3.2-1B, QQQ 4-bit g128, 128 C4 rows,
+wikitext2 test perplexity over 2048-token windows (fp16: 9.75):
+
+| checkpoint | sinks kept | sinks excluded |
+| --- | --- | --- |
+| Llama-3.2-1B (QQQ) | 1105.22 | **11.55** |
 
 The Llama 3 BOS row dominates the GPTQ Hessian of layer 0 `down_proj` (its
 diagonal is ~40,000x the median), and the error GPTQ propagates from it
