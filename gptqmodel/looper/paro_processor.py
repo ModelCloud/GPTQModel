@@ -73,6 +73,7 @@ from ..quantization.paro.optimization import (
     _ParoOptimLinear,
     _quantizer_sym_for_impl,
     _resolve_best_state_snapshot_dtype,
+    _resolve_stage_use_amp,
     _result_from_model,
     _sample_activation_rows,
     _scaled_train_step,
@@ -2178,8 +2179,10 @@ class ParoProcessor(LoopProcessor):
         optimizer_name = _normalize_opt_optimizer(getattr(self.qcfg, "opt_optimizer", "adamw"))
         normalized_groups = self._normalize_group_optimizer_param_groups(param_groups)
 
-        opt_device = next(layer.parameters()).device
-        use_amp = opt_device.type == "cuda"
+        stage_param = next(layer.parameters())
+        opt_device = stage_param.device
+        # Grouped scopes honour `opt_amp` (and its ROCm auto-off) like module scope.
+        use_amp = _resolve_stage_use_amp(stage_param, getattr(self.qcfg, "opt_amp", None))
         with _activate_stage_params(layer, normalized_groups):
             if epochs <= 0 or not normalized_groups:
                 train_loss = self._evaluate_group_layer(
@@ -2340,8 +2343,10 @@ class ParoProcessor(LoopProcessor):
         optimizer_name = _normalize_opt_optimizer(getattr(self.qcfg, "opt_optimizer", "adamw"))
         normalized_groups = self._normalize_group_optimizer_param_groups(param_groups)
 
-        opt_device = next(layer.parameters()).device
-        use_amp = opt_device.type == "cuda"
+        stage_param = next(layer.parameters())
+        opt_device = stage_param.device
+        # Grouped scopes honour `opt_amp` (and its ROCm auto-off) like module scope.
+        use_amp = _resolve_stage_use_amp(stage_param, getattr(self.qcfg, "opt_amp", None))
         with _activate_stage_params(layer, normalized_groups):
             if epochs <= 0 or not normalized_groups:
                 train_loss = self._evaluate_group_layer_streamed(

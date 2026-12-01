@@ -643,6 +643,54 @@ def test_paro_fast_stage_honors_explicit_amp_override_on_cuda(
     assert calls == [expected_use_amp, expected_use_amp]
 
 
+@pytest.mark.parametrize("runner", ["group", "group_streamed"])
+@pytest.mark.parametrize(
+    ("is_rocm", "opt_amp", "expected_use_amp"),
+    [
+        (False, None, True),
+        (False, False, False),
+        (False, True, True),
+        (True, None, False),
+        (True, False, False),
+        (True, True, True),
+    ],
+)
+def test_paro_group_stage_honors_opt_amp_on_cuda(
+    monkeypatch, runner, is_rocm, opt_amp, expected_use_amp
+):
+    """Guard that compute_block/layer stages resolve AMP from `opt_amp` like module scope."""
+    calls = []
+
+    class _CudaLayer(torch.nn.Module):
+        # The stage reads its device from the layer's first parameter.
+        def parameters(self, recurse=True):
+            yield SimpleNamespace(device=torch.device("cuda"), requires_grad=False)
+
+    def fake_evaluate(*_args, use_amp, **_kwargs):
+        calls.append(use_amp)
+        return 0.0
+
+    monkeypatch.setattr(paro_optimization, "IS_ROCM", is_rocm)
+    processor = object.__new__(ParoProcessor)
+    processor.qcfg = SimpleNamespace(opt_stage_impl="fast", opt_amp=opt_amp)
+    if runner == "group":
+        processor._evaluate_group_layer = fake_evaluate
+        empty = {"input_batches": [], "input_kwargs": [], "target_batches": [], "position_ids": [], "attention_masks": []}
+        losses = processor._run_group_stage(
+            _CudaLayer(), optim_modules={}, param_groups=[], epochs=0,
+            **{f"{key}_{name}": value for key, value in empty.items() for name in ("train", "val")},
+        )
+    else:
+        processor._evaluate_group_layer_streamed = fake_evaluate
+        losses = processor._run_group_stage_streamed(
+            _CudaLayer(), optim_modules={}, replay_batches_train=[], replay_batches_val=[],
+            param_groups=[], epochs=0,
+        )
+
+    assert losses == (0.0, 0.0)
+    assert calls == [expected_use_amp, expected_use_amp]
+
+
 @pytest.mark.parametrize(
     "stage_runner_name",
     ["_run_stage_gptqmodel_impl", "_run_stage_gptqmodel"],
