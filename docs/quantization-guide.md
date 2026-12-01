@@ -283,6 +283,10 @@ standard-deviation walk before the affine fit. It stores the GPTQ-shaped
 checkpoint plus `sinq_scale`, publishes `quant_method: "gptqmodel_sinq"`, and
 loads through `GPTQModel.load`. See [SINQ](sinq.md).
 
+> **Load only with `GPTQModel.load`.** Plain Transformers treats
+> `gptqmodel_sinq` as unknown and random-initializes the quantized linear
+> layers. **2-bit is experimental**; prefer 4-bit for published checkpoints.
+
 ### QQQ W4A8
 
 ```python
