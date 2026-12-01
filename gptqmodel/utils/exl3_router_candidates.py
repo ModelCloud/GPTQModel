@@ -969,23 +969,6 @@ def zero_route_recovery_context(
         pending_ffn_input = expert_input
         pending_keep_mask = keep_mask
 
-    def prepare_router_candidates(
-        replay_block_index: int,
-        block: nn.Module,
-        ffn_input: torch.Tensor,
-        proposal_token_ids: torch.Tensor,
-    ) -> None:
-        if replay_block_index != block_index or block is not layer_module:
-            raise RuntimeError(
-                "DeepSeek V4 zero-route recovery replayed the wrong block"
-            )
-        expert_input = ffn_input.reshape(-1, ffn_input.shape[-1])
-        if expert_input.shape[0] != proposal_token_ids.numel():
-            raise RuntimeError(
-                "DeepSeek V4 recovery FFN rows do not align with proposal rows"
-            )
-        set_pending_router_input(ffn_input)
-
     def prepare_target_router_candidates(_module, inputs) -> None:
         if not inputs or not isinstance(inputs[0], torch.Tensor):
             raise RuntimeError(
@@ -1433,65 +1416,32 @@ def zero_route_recovery_context(
             pass
         return
 
-    @contextmanager
-    def pause_normal_mlp_capture():
-        looper._set_processor_hooks_paused(processor, True)
-        try:
-            yield
-        finally:
-            looper._set_processor_hooks_paused(processor, False)
-
-    force_attr = "_gptqmodel_mtp_zero_route_force"
-    pause_attr = "_gptqmodel_mtp_normal_mlp_capture_context"
-    force_installed = False
-    pause_installed = False
-    router_pre_handle = None
-    base_hooks_paused = False
-    uses_router_hooks = block_namespace == "base" or bool(
-        getattr(gptq_model, "zero_route_recovery_uses_router_hooks", False)
+    router_pre_handle = router.register_forward_pre_hook(
+        prepare_target_router_candidates
     )
-    if not uses_router_hooks:
-        if hasattr(layer_module, force_attr) or hasattr(layer_module, pause_attr):
-            raise RuntimeError(
-                "DeepSeek V4 zero-route recovery context is already active"
-            )
-        setattr(layer_module, force_attr, prepare_router_candidates)
-        setattr(layer_module, pause_attr, pause_normal_mlp_capture)
-        force_installed = True
-        pause_installed = True
-    else:
-        router_pre_handle = router.register_forward_pre_hook(
-            prepare_target_router_candidates
-        )
     router_handle = layer_module.mlp.gate.register_forward_hook(
         capture_router_candidates
     )
+    hooks_paused = False
     try:
-        if uses_router_hooks:
-            looper._set_processor_hooks_paused(processor, True)
-            base_hooks_paused = True
+        looper._set_processor_hooks_paused(processor, True)
+        hooks_paused = True
         yield
-        if base_hooks_paused:
-            looper._set_processor_hooks_paused(processor, False)
-            base_hooks_paused = False
+        looper._set_processor_hooks_paused(processor, False)
+        hooks_paused = False
         router_handle.remove()
         router_handle = None
-        if router_pre_handle is not None:
-            router_pre_handle.remove()
-            router_pre_handle = None
+        router_pre_handle.remove()
+        router_pre_handle = None
         with suppress_direct_recovery_early_stop():
             finish_router_candidates()
     finally:
-        if base_hooks_paused:
+        if hooks_paused:
             looper._set_processor_hooks_paused(processor, False)
         if router_handle is not None:
             router_handle.remove()
         if router_pre_handle is not None:
             router_pre_handle.remove()
-        if pause_installed:
-            delattr(layer_module, pause_attr)
-        if force_installed:
-            delattr(layer_module, force_attr)
 
 __all__ = [
     "RECOVERY_GROUP_POLICY_ATTR",

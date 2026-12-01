@@ -17,11 +17,6 @@ from ..local import LocalModelLoader
 from .deepseek_v3 import DeepSeekV3QModel
 
 
-MTP_CAPTURE_INPUT_IDS = "_gptqmodel_mtp_input_ids"
-MTP_CAPTURE_ATTENTION_MASK = "_gptqmodel_mtp_attention_mask"
-MTP_CAPTURE_DECODE_MASK = "_gptqmodel_mtp_decode_mask"
-
-
 def _fp32_topk_router_forward(self, hidden_states: torch.Tensor):
     """Match V4's serving router without changing the stored BF16 weights."""
 
@@ -502,17 +497,8 @@ class DeepSeekV4QModel(DeepSeekV3QModel):
         example: dict,
         batch_device: torch.device,
     ) -> None:
-        metadata = {}
-        for source_name, capture_name in (
-            ("input_ids", MTP_CAPTURE_INPUT_IDS),
-            ("attention_mask", MTP_CAPTURE_ATTENTION_MASK),
-        ):
-            value = example.get(source_name)
-            if isinstance(value, torch.Tensor):
-                metadata[capture_name] = value.detach().to(device=batch_device)
         labels = example.get("labels")
         input_ids = example.get("input_ids")
-        attention_mask = example.get("attention_mask")
         if labels is not None and (
             not isinstance(labels, torch.Tensor)
             or not isinstance(input_ids, torch.Tensor)
@@ -521,77 +507,10 @@ class DeepSeekV4QModel(DeepSeekV3QModel):
             raise ValueError(
                 "DeepSeek V4 calibration labels must match rank-2 input_ids"
             )
-        effective_labels = labels if labels is not None else input_ids
-        if (
-            isinstance(effective_labels, torch.Tensor)
-            and isinstance(input_ids, torch.Tensor)
-            and tuple(effective_labels.shape) == tuple(input_ids.shape)
-        ):
-            valid = (
-                attention_mask.to(dtype=torch.bool)
-                if isinstance(attention_mask, torch.Tensor)
-                and tuple(attention_mask.shape) == tuple(input_ids.shape)
-                else torch.ones_like(input_ids, dtype=torch.bool)
-            )
-            decode_mask = torch.zeros_like(input_ids, dtype=torch.bool)
-            decode_mask[:, :-1] = (
-                (effective_labels[:, 1:] != -100) & valid[:, :-1] & valid[:, 1:]
-            )
-            metadata[MTP_CAPTURE_DECODE_MASK] = decode_mask.detach().to(
-                device=batch_device
-            )
-        self._mtp_input_capture_metadata = metadata
         super().begin_input_capture_example(example=example, batch_device=batch_device)
-
-    def end_input_capture_example(self) -> None:
-        self._mtp_input_capture_metadata = None
-        super().end_input_capture_example()
-
-    def capture_first_layer_input_kwargs(
-        self,
-        args: tuple,
-        kwargs: dict,
-        batch_device: torch.device,
-        layer_input_kwargs: dict,
-    ) -> dict:
-        result = super().capture_first_layer_input_kwargs(
-            args=args,
-            kwargs=kwargs,
-            batch_device=batch_device,
-            layer_input_kwargs=layer_input_kwargs,
-        )
-        metadata = getattr(self, "_mtp_input_capture_metadata", None) or {}
-        result.update(
-            {
-                name: value.detach().to(device=batch_device)
-                for name, value in metadata.items()
-            }
-        )
-        return result
-
-    def prepare_layer_replay_kwargs(
-        self,
-        layer: nn.Module,
-        layer_input: list[torch.Tensor],
-        additional_inputs: dict,
-        target_device: torch.device,
-    ) -> dict:
-        result = super().prepare_layer_replay_kwargs(
-            layer=layer,
-            layer_input=layer_input,
-            additional_inputs=additional_inputs,
-            target_device=target_device,
-        )
-        result.pop(MTP_CAPTURE_INPUT_IDS, None)
-        result.pop(MTP_CAPTURE_ATTENTION_MASK, None)
-        result.pop(MTP_CAPTURE_DECODE_MASK, None)
-        return result
 
 
 __all__ = [
-    "MTP_CAPTURE_ATTENTION_MASK",
-    "MTP_CAPTURE_DECODE_MASK",
-    "MTP_CAPTURE_INPUT_IDS",
     "DeepSeekV4QModel",
     "patch_deepseek_v4_router_precision",
     "patch_deepseek_v4_checkpoint_precision",
