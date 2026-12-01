@@ -80,6 +80,9 @@ def test_featureless_awq_quantizes_and_packs_every_real_projection(
     model = DeepSeekV3QModel.loader.from_config(config).eval().half()
     _convert_model_with_defuser(DeepSeekV3QModel, model, cleanup_original=True)
     wrapper = DeepSeekV3QModel(model=model, quantized=False, quantize_config=None)
+    # The upcoming release plans this type from its declarations; the
+    # featureless clip-search path must not depend on the tracker.
+    wrapper.__dict__["awq_groups_from_tree_order"] = False
     processor = AWQProcessor(
         tokenizer=None, qcfg=AWQConfig(device="cpu", group_size=16, fallback=fallback),
         calibration=CalibrationConfig(), gptq_model=wrapper, model=model, calculate_w_wq_diff=False,
@@ -101,10 +104,13 @@ def test_featureless_awq_quantizes_and_packs_every_real_projection(
             for name, module in layer.named_modules()
             if isinstance(module, torch.nn.Linear) and wrapper.module_plan().find(name).quantize
         }
-        # Without captured activations no scale group can be built, so every
-        # projection (including unobserved experts) takes the plain AWQ path.
+        # Without captured activations every declared fold is kept with no
+        # search input; the processor skips the clip search for projections
+        # that have no capture instead of raising KeyError.
         monkeypatch.setattr(processor, "_layer_input_features", lambda _: {})
-        assert wrapper.awq_get_modules_for_scaling(layer, {}, {}) == []
+        featureless = wrapper.awq_get_modules_for_scaling(layer, {}, {})
+        assert featureless
+        assert all(node["inp"] is None for node in featureless)
         named_modules = dict(state.modules)
         processor._quantize_layer(i, state)
         assert state.quantized

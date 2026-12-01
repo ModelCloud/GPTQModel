@@ -43,6 +43,34 @@ def test_clip_search_skips_a_module_with_no_calibration_samples():
     assert clip_list == []
 
 
+def test_clip_search_skips_a_module_with_no_capture():
+    """A dynamically excluded or featureless projection is absent from ``input_feat``."""
+
+    layer = nn.Module()
+    layer.proj = nn.Linear(32, 16, bias=False)
+
+    clip_list = _processor()._search_best_clip(layer, {"proj": layer.proj}, {})
+
+    assert clip_list == []
+
+
+def test_clip_search_warns_when_a_quantized_module_has_no_capture(monkeypatch):
+    """The #4679 low-coverage signal stays user-visible for an absent key."""
+
+    from gptqmodel.looper import awq_processor
+
+    warnings = []
+    monkeypatch.setattr(awq_processor.log, "warn", lambda message, *args: warnings.append(message % args))
+
+    layer = nn.Module()
+    layer.proj = nn.Linear(32, 16, bias=False)
+
+    clip_list = _processor()._search_best_clip(layer, {"proj": layer.proj}, {})
+
+    assert clip_list == []
+    assert any("received no calibration samples" in warning for warning in warnings)
+
+
 def test_clip_search_refuses_an_empty_feature_with_an_explicit_error():
     weight = torch.randn(16, 32, generator=torch.Generator().manual_seed(4679))
 
