@@ -77,18 +77,40 @@ def memory_budget_bytes() -> tuple[int, int]:
     return maximum, high
 
 
+def w4a_test_headroom_error(*, require_scope: bool = False) -> str | None:
+    """Return why this host cannot run the 1B W4A tests, or ``None``.
+
+    A module-scope probe needs the reason as a *value*: ``pytest.skip`` called
+    outside a test aborts collection unless it is told the skip is intentional,
+    so a probe that raises turns the whole session into a collection error
+    (#6341).
+    """
+
+    try:
+        memory_budget_bytes()
+        if require_scope:
+            _require_limited_scope()
+    except RuntimeError as exc:
+        return str(exc)
+    return None
+
+
 def require_w4a_test_headroom(*, require_scope: bool = False) -> None:
     """Require only a 2 GiB reserve, plus a bounded test scope."""
+
+    # A starved host must fail, not skip: launching a 1B calibration into a
+    # 2 GiB reserve is exactly what this guard exists to prevent, and the
+    # wrapper's check can be stale by the time the test body runs.
     memory_budget_bytes()
-    if require_scope:
-        try:
+    try:
+        if require_scope:
             _require_limited_scope()
-        except RuntimeError as exc:
-            # The 1B W4A tests need the cgroup scope that
-            # ``tests/models/run_w4a_gb10_safe.sh`` creates. Outside that
-            # wrapper (e.g. a plain local pytest run) there is no scope to
-            # check, so skip instead of failing the suite.
-            pytest.skip(str(exc))
+    except RuntimeError as exc:
+        # The 1B W4A tests need the cgroup scope that
+        # ``tests/models/run_w4a_gb10_safe.sh`` creates. Outside that wrapper
+        # (e.g. a plain local pytest run) there is no scope to check, so skip
+        # instead of failing the suite.
+        pytest.skip(str(exc))
 
 
 if __name__ == "__main__":
