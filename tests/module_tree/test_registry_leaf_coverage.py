@@ -16,12 +16,18 @@ pre-existing runtime warning only inspects ``nn.Linear``/``nn.Conv1d``/
 ``nn.Conv2d``, which is exactly how Gemma-4 MoE's ``Gemma4TextExperts``
 parameter stayed undeclared and unquantized without a warning.
 
-Types whose config is only available through remote code (and therefore needs
-network access) are skipped with a precise reason. The focused model tests in
-``test_issue_4174_model_trees.py`` cover those layouts with local fixtures.
+Each config is read through the definition's own ``loader.load_config`` from a
+minimal ``config.json`` (``model_type`` plus the released geometry fields a
+default config lacks), so it goes through the same package-selected config
+dispatch as ``GPTQModel.load``. A type that cannot be built fails the test;
+nothing is turned into a skip (issue #6553).
 """
 
 from __future__ import annotations
+
+import json
+import tempfile
+from pathlib import Path
 
 import pytest
 import torch
@@ -38,7 +44,6 @@ from gptqmodel.models.definitions.kimi_linear import (
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.native.auto import AutoConfig as NativeAutoConfig
 from gptqmodel.utils.model import get_layers_with_prefixes
 
 
@@ -48,13 +53,78 @@ from gptqmodel.utils.model import get_layers_with_prefixes
 _DEFAULT_CONFIG_DEFINITIONS = {"kimi_linear": KimiLinearNativeQModel}
 
 
-def _auto_config(model_type, **kwargs):
-    """Build the default config with the class the definition's loader expects."""
+# Released-checkpoint geometry that the config class's defaults leave unset or
+# inconsistent. Each payload is merged into a minimal ``config.json`` and read by
+# the definition's own loader, exactly like a checkpoint on disk. Values mirror
+# the released configs; layer counts are kept small and include every layer kind.
+_HYBRID_CONV_LAYERS = ["conv", "full_attention", "conv", "full_attention"]
+_ROPE_DEFAULT = {"rope_type": "default", "rope_theta": 10000.0}
+CONFIG_PAYLOADS = {
+    # Per-layer-type RoPE (NoPE on full-attention layers), as in North-Micro.
+    "cohere_compass": {
+        "text_config": {
+            "num_hidden_layers": 4,
+            "layer_types": ["sliding_attention"] * 3 + ["full_attention"],
+            "rope_parameters": {"full_attention": None, "sliding_attention": dict(_ROPE_DEFAULT)},
+        }
+    },
+    "dbrx": {
+        "n_layers": 2,
+        "attn_config": {"rope_theta": 500000.0, "kv_n_heads": 8, "clip_qkv": 8.0},
+        "ffn_config": {"moe_num_experts": 4, "moe_top_k": 2, "ffn_hidden_size": 1024},
+    },
+    "deepseek_ocr2": {
+        "text_config": {
+            "num_hidden_layers": 3,
+            "first_k_dense_replace": 1,
+            "num_experts_per_tok": 6,
+            "mlp_layer_types": ["dense", "sparse", "sparse"],
+        }
+    },
+    "diffusion_gemma": {
+        "text_config": {"num_hidden_layers": 4, "num_experts": 8, "top_k_experts": 2, "moe_intermediate_size": 256}
+    },
+    "dots1": {
+        "num_hidden_layers": 3,
+        "first_k_dense_replace": 1,
+        "n_routed_experts": 8,
+        "num_experts_per_tok": 2,
+        "n_shared_experts": 1,
+    },
+    "hunyuan_v1_dense": {"num_hidden_layers": 2, "head_dim": 128},
+    "hunyuan_v1_moe": {"num_hidden_layers": 2, "head_dim": 128, "num_experts": 8, "moe_topk": 2},
+    "hunyuan_vl": {"text_config": {"num_hidden_layers": 2, "head_dim": 128}},
+    # LFM2 defaults to all-attention layers; released checkpoints interleave
+    # short-conv layers, whose leaves must be covered too.
+    "lfm2": {"num_hidden_layers": 4, "layer_types": _HYBRID_CONV_LAYERS},
+    "lfm2_moe": {"num_hidden_layers": 4, "num_dense_layers": 1, "layer_types": _HYBRID_CONV_LAYERS},
+    "lfm2_vl": {"text_config": {"num_hidden_layers": 4, "layer_types": _HYBRID_CONV_LAYERS}},
+    "qwen3_omni_moe": {
+        "thinker_config": {"text_config": {"num_hidden_layers": 2}},
+        "talker_config": {
+            "spatial_merge_size": 2,
+            "text_config": {"num_hidden_layers": 1, "shared_expert_intermediate_size": 768},
+        },
+    },
+}
+
+
+def _auto_config(model_type, tmp_path=None):
+    """Read a minimal config.json through the definition's own config loader."""
     definition = _DEFAULT_CONFIG_DEFINITIONS.get(model_type) or MODEL_MAP.get(model_type)
     loader = getattr(definition, "loader", None)
-    if isinstance(loader, LocalModelLoader) and loader.config_class.startswith("gptqmodel.models.ports.native."):
-        return NativeAutoConfig.for_model(model_type, **kwargs)
-    return transformers.AutoConfig.for_model(model_type, **kwargs)
+    if not isinstance(loader, LocalModelLoader):
+        return transformers.AutoConfig.for_model(model_type)
+    payload = {"model_type": model_type, **CONFIG_PAYLOADS.get(model_type, {})}
+    if tmp_path is None:
+        with tempfile.TemporaryDirectory() as directory:
+            return _load_payload(loader, Path(directory), payload)
+    return _load_payload(loader, tmp_path, payload)
+
+
+def _load_payload(loader, directory, payload):
+    (directory / "config.json").write_text(json.dumps(payload))
+    return loader.load_config(str(directory))
 
 
 # Models whose default config does not exercise every declared layout branch.
@@ -151,35 +221,26 @@ CONFIG_OVERRIDES = {
     "qwen4_exp_text": _qwen4_exp_text,
 }
 
-# Local-config models this issue fixes. A construction failure here is a
-# regression, not an environment limitation.
-REQUIRED_MODELS = frozenset(
-    {
-        "falcon_h1",
-        "gemma4",
-        "gemma4_text",
-        "hrm_text",
-        "jamba",
-        "kimi_linear",
-        "llama4",
-        "llama4_text",
-        "nemotron_h",
-        "phi3",
-        "phimoe",
-        "qwen4_exp",
-        "qwen4_exp_text",
-        "voxtral",
-        "zamba",
-        "zamba2",
-    }
-)
-
 # Explicit, reviewed exemptions. Each entry must name the reason and the
 # tracking location; never add a model merely to make the sweep green.
 KNOWN_UNDECLARED = {
     "mllama": "cross-attention intentionally stays in the source dtype (issue #4174 known TODO)",
     "mllama_text_model": "cross-attention intentionally stays in the source dtype (issue #4174 known TODO)",
     "unlimited_ocr": "no decoder layers resolve; definition is owned outside issue #4174",
+    "dbrx": "load-only definition with no module_tree; quantize the defused dbrx_converted checkpoint",
+}
+
+# Single leaves that stay in the source dtype without a module_tree tag. Unlike
+# KNOWN_UNDECLARED, the rest of the model is still checked, and an entry that is
+# no longer undeclared fails, so the list can only shrink.
+_LFM2_SHORT_CONV = (
+    "depthwise short-conv kernel stays in the source dtype; tagging it changes the "
+    "pinned AWQ plan, so it waits for a post-7.14 definition change (issue #6553)"
+)
+KNOWN_UNDECLARED_LEAVES = {
+    "lfm2": {"conv.conv": _LFM2_SHORT_CONV},
+    "lfm2_moe": {"conv.conv": _LFM2_SHORT_CONV},
+    "lfm2_vl": {"conv.conv": _LFM2_SHORT_CONV},
 }
 
 def _definition_for(model_type, config):
@@ -189,8 +250,8 @@ def _definition_for(model_type, config):
     return definition
 
 
-def _build_meta_model(model_type):
-    config = _auto_config(model_type)
+def _build_meta_model(model_type, tmp_path=None):
+    config = _auto_config(model_type, tmp_path)
     override = CONFIG_OVERRIDES.get(model_type)
     if override is not None:
         replacement = override(config)
@@ -261,16 +322,10 @@ def _undeclared_leaves(definition, layers):
 
 
 @pytest.mark.parametrize("model_type", sorted(set(MODEL_MAP) & set(CONFIG_MAPPING)))
-def test_every_decoder_leaf_is_declared_or_explicitly_excluded(model_type):
-    try:
-        definition, _, layers = _build_meta_model(model_type)
-    except Exception as exc:  # noqa: BLE001 - report offline/unbuildable configs
-        if model_type in REQUIRED_MODELS:
-            raise
-        pytest.skip(
-            f"{model_type}: config/model is not constructible offline "
-            f"({type(exc).__name__}: {exc})"
-        )
+def test_every_decoder_leaf_is_declared_or_explicitly_excluded(model_type, tmp_path):
+    # A construction failure is a test failure: a blanket skip here hid 29
+    # model types from this check (issue #6553).
+    definition, _, layers = _build_meta_model(model_type, tmp_path)
 
     if not layers:
         reason = KNOWN_UNDECLARED.get(model_type)
@@ -282,6 +337,10 @@ def test_every_decoder_leaf_is_declared_or_explicitly_excluded(model_type):
         )
 
     undeclared = _undeclared_leaves(definition, layers)
+    allowed = KNOWN_UNDECLARED_LEAVES.get(model_type, {})
+    stale = sorted(set(allowed) - set(undeclared))
+    assert not stale, f"{model_type}: remove KNOWN_UNDECLARED_LEAVES entries that are now declared: {stale}"
+    undeclared = {path: count for path, count in undeclared.items() if path not in allowed}
     if not undeclared:
         return
 
