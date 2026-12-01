@@ -3,11 +3,18 @@
 
 import csv
 import io
+import logging
 import subprocess
 
 import torch
 
 from .checkpoint_store import CheckpointError
+
+
+# Serials are part of the strict resume identity, so a probe that merely runs
+# slow must not be recorded as "no serials": nvidia-smi can take several seconds
+# on a busy or many-GPU host (for example without persistence mode).
+NVIDIA_SMI_SERIAL_TIMEOUT_S = 30
 
 
 def _gpu_serials_by_uuid() -> dict[str, str]:
@@ -17,10 +24,15 @@ def _gpu_serials_by_uuid() -> dict[str, str]:
             ["nvidia-smi", "--query-gpu=uuid,serial", "--format=csv,noheader,nounits"],
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=NVIDIA_SMI_SERIAL_TIMEOUT_S,
             check=True,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as exc:
+        logging.getLogger(__name__).warning(
+            "Checkpoint GPU serial query failed (%s); the device identity records "
+            "UUIDs without serials.",
+            exc,
+        )
         return {}
     serials = {}
     for row in csv.reader(io.StringIO(result.stdout)):
