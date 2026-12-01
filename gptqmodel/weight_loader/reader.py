@@ -42,6 +42,7 @@ from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence,
 
 import torch
 
+from ..utils.fd_limit import map_file_window
 from .safety import UnsafeCheckpointError, parse_safetensors
 
 
@@ -223,7 +224,9 @@ def _stream_large(fd: int, ref: TensorRef, device: torch.device, dtype, window_b
         if stop <= position:
             stop = min(ref.end, position + window_bytes)
             aligned = position - position % _PAGE
-        mapping = mmap.mmap(fd, stop - aligned, offset=aligned, access=mmap.ACCESS_COPY)
+        mapping = map_file_window(
+            fd, stop - aligned, offset=aligned, access=mmap.ACCESS_COPY
+        )
         try:
             _advise(mapping)
             chunk = torch.frombuffer(mapping, dtype=torch.uint8, count=stop - position, offset=position - aligned)
@@ -305,7 +308,9 @@ def read_tensors(
                 stop = max(ref.end for ref, _, _ in mapped)
                 aligned = start - start % _PAGE
                 try:
-                    window = mmap.mmap(fd, stop - aligned, offset=aligned, access=mmap.ACCESS_COPY)
+                    window = map_file_window(
+                        fd, stop - aligned, offset=aligned, access=mmap.ACCESS_COPY
+                    )
                 except OSError:
                     # e.g. vm.max_map_count exhausted: read these as copies.
                     copied = [(ref, target, cast) for ref, target, cast in mapped] + copied
@@ -328,7 +333,9 @@ def read_tensors(
                             yield ref, _stream_large(fd, ref, target, cast, window_bytes)
                     continue
                 aligned = start - start % _PAGE
-                window = mmap.mmap(fd, end - aligned, offset=aligned, access=mmap.ACCESS_COPY)
+                window = map_file_window(
+                    fd, end - aligned, offset=aligned, access=mmap.ACCESS_COPY
+                )
                 try:
                     _advise(window)
                     for ref in chunk:

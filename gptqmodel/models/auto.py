@@ -65,6 +65,7 @@ from ..quantization import (  # noqa: E402
 from ..utils import BACKEND, PROFILE  # noqa: E402
 from ..utils.backend import normalize_backend, normalize_profile  # noqa: E402
 from ..utils.env import env_flag  # noqa: E402
+from ..utils.fd_limit import ensure_nofile_limit  # noqa: E402
 from ..utils.hf import (  # noqa: E402
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
     CheckpointSelection,
@@ -984,6 +985,7 @@ class GPTQModel:
             kv_quant: Optional[TurboQuantConfig] = None,
             **kwargs,
     ):
+        ensure_nofile_limit()
         if state_quant is not None and kv_quant is not None:
             raise ValueError(
                 "GPTQModel.load: `state_quant` (LeapQuant) and `kv_quant` "
@@ -1347,6 +1349,7 @@ class GPTQModel:
     ) -> BaseQModel:
         from .loader import _reject_accelerate_placement_kwargs
 
+        ensure_nofile_limit()
         _reject_accelerate_placement_kwargs("GPTQModel.from_quantized", kwargs)
         checkpoint_selection = kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
         backend, kernel = resolve_backend_config(backend, kernel, runtime)
