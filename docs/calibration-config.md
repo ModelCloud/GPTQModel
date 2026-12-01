@@ -33,6 +33,7 @@ model.quantize(
 | `concat_separator` | `None` | `None` or `str` |
 | `exclude_attention_sinks` | `None` (model default: on for Llama 3 GPTQ, off otherwise) | `None` or `bool` ([attention-sink exclusion](calibration-attention-sinks.md#default-per-model-off-unless-measured-6498)) |
 | `adapter_dataset` | `None` | as `dataset`; requires a `Lora` adapter |
+| `spill_path` | `None` | `None` or a path ([spilling layer inputs](#spilling-layer-inputs-to-disk)) |
 
 The defaults are the previous `quantize()` keyword defaults, so a default
 `CalibrationConfig(dataset=data)` run writes the same checkpoint as the
@@ -91,6 +92,47 @@ flowchart TD
 `LoopProcessor.__init__` passes `calibration_data_min_length=calibration.min_length`
 to the bound preparer itself, so the minimum length no longer travels through a
 `functools.partial`.
+
+## Spilling layer inputs to disk
+
+`CalibrationConfig(spill_path=dir)` keeps the calibration activations that
+flow from layer to layer on disk instead of in host or accelerator memory. It
+works for every processor: GPTQ, AWQ, GPTAQ, QQQ, MACaQ, Paro, EXL3 and the
+rest read their layer inputs through the same `InputCache`. With `None` (the
+default) nothing changes.
+
+```mermaid
+flowchart TD
+    C["StageInputsCapture.cache_inputs<br/>first-layer batch captured"] --> S{"spill_path set<br/>and one positional input"}
+    S -- "no" --> M["InputCache.layer_inputs: list in memory"]
+    S -- "yes" --> W["spill_writer(...).put(batch)<br/>one safetensors file per batch"]
+    F["ForwardExecutor._output_collection<br/>replay or native-capture forward"] --> E{"spill_path set and<br/>no early-stop capture hooks"}
+    E -- "no" --> L["list in memory"]
+    E -- "yes" --> W
+    W --> Q["DiskBackedLayerOutputSequence<br/>batch i read on its recorded device"]
+    Q --> N["next layer: subset forwards, replay,<br/>AWQ / Paro / G2PTQ consumers"]
+    Q -- "no reference left" --> D["weakref.finalize removes its directory"]
+    Q -- "CheckpointConfig boundary" --> K["ContinuationCodec stores it as the list it replaces"]
+```
+
+* Each pass writes into its own `tempfile.mkdtemp` directory under
+  `spill_path`, so two passes over one layer (the pristine reference and the
+  quantized replay of Paro/G2PTQ, or two processors) never share files. A
+  directory is removed when its sequence is garbage-collected, or with its
+  writer when a failed pass never finishes it.
+* A batch reads back onto the device it was written from (CPU for the
+  capture, the layer device for a replay by default), so every consumer sees
+  the same tensors on the same device as without spilling. Reads re-hash the
+  batch file (xxh3-128) before handing it out.
+* Not spilled, and kept in memory as before: per-batch kwargs, masks and
+  position ids; subset forwards whose capture hooks stop each batch early
+  (they produce no output); captures of concurrent module-tree branches, of
+  unknown length, or with extra positional layer inputs (Gemma 3n/4); looped
+  decoders' lazy capture.
+* Checkpoints: the identity excludes `spill_path`. Each `CheckpointConfig`
+  boundary serializes the spilled inputs like an in-memory list, so a spilled
+  and an in-memory run resume from each other's checkpoints. The resumed
+  layer's inputs are restored in memory; the layers after it spill again.
 
 ## Before and after
 

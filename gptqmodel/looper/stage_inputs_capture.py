@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence
 import torch
 
 from .. import DEVICE_THREAD_POOL
-from ..looper.input_cache import InputCache
+from ..looper.input_cache import InputCache, spill_writer
 from ..nn_modules.hooked_linear import StopForward
 from ..quantization.config import QuantizeEmbed
 from ..utils.ctx import ctx
@@ -230,8 +230,14 @@ class StageInputsCapture:
         use_cache: bool,
         embed_quant_mode: Optional[QuantizeEmbed] = None,
         layer_names: Optional[List[str]] = None,
+        spill_path: Optional[str] = None,
     ) -> InputCache:
-        """Runs a short forward over calibration data and caches first-layer inputs."""
+        """Runs a short forward over calibration data and caches first-layer inputs.
+
+        With ``spill_path`` each captured batch moves to disk as soon as its
+        forward returns. Concurrent branches and captures of unknown length
+        stay in memory.
+        """
 
         src_inputs: List[List[torch.Tensor]] = []
         layer_inputs: List[List[torch.Tensor]] = []
@@ -283,6 +289,12 @@ class StageInputsCapture:
             calibration_batches = len(calibration_data)  # type: ignore[arg-type]
         except (TypeError, AttributeError):
             calibration_batches = None
+
+        spill = (
+            spill_writer(spill_path, layer_index=0, expected_batches=calibration_batches)
+            if spill_path is not None and calibration_batches and not multi_branch
+            else None
+        )
 
         if calibration_batches is None:
             self.logger.info("ModuleLooper: capturing layer inputs (batch count unknown)")
@@ -652,6 +664,14 @@ class StageInputsCapture:
                             "activations. Provide calibration data that exercises every declared "
                             "branch, or remove the unreachable branch from module_tree."
                         )
+                if spill is not None and len(layer_inputs) == batch_index:
+                    if batch_index == 1 and len(layer_inputs[0]) != 1:
+                        # Extra positional inputs (Gemma 3n/4 per-layer inputs)
+                        # have no spill format; this capture stays in memory.
+                        spill = None
+                    else:
+                        spill.put(batch_index - 1, layer_inputs[-1])
+                        layer_inputs[-1] = []
         except BaseException:
             # Record the failure before unwinding so the cleanup below can
             # distinguish "the capture raised" from "only the release raised".
@@ -733,6 +753,8 @@ class StageInputsCapture:
             position_ids = first_branch.position_ids
             attention_masks = first_branch.attention_masks
         else:
+            if spill is not None:
+                layer_inputs = spill.finalize()
             _assert_parallel_batch_capture(
                 context="cache_inputs",
                 layer_inputs=layer_inputs,

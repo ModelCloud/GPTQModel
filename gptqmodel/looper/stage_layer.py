@@ -831,6 +831,10 @@ def run_layer_stage(
                 position_ids = processor.inputs_cache.position_ids
                 attention_masks = processor.inputs_cache.attention_masks
             if (is_output_embeddings_module or is_lm_head_module) and layer_inputs:
+                if not isinstance(layer_inputs, list):
+                    # The hook rewrites batches in place; a spilled cache
+                    # hands out fresh lists, so give it a resident copy.
+                    layer_inputs = [list(batch) for batch in layer_inputs]
                 layer_inputs = looper.gptq_model.lm_head_pre_quantize_generate_hook(layer_inputs)
             output_requirement = getattr(
                 looper.gptq_model, "quantization_layer_output_required", None

@@ -26,6 +26,7 @@ from ..utils.looper_helpers import (
 )
 from ..utils.model import move_to, nested_move_to
 from ..utils.torch import torch_sync
+from .input_cache import spill_writer
 
 
 if TYPE_CHECKING:  # pragma: no cover - imports for typing only
@@ -67,6 +68,8 @@ class ForwardExecutor:
     def _output_collection(
         self,
         *,
+        processor: "LoopProcessor",
+        ordered_module_names: Optional[List[str]],
         layer_index: int,
         expected_batches: int,
         need_outputs: bool,
@@ -95,6 +98,20 @@ class ForwardExecutor:
                         "quantization layer-output writer lacks put/finalize"
                     )
                 return result
+        spill_path = getattr(getattr(processor, "calibration", None), "spill_path", None)
+        forward = getattr(processor, "forward", None)
+        # A subset forward whose capture hooks stop each batch early (the
+        # stage's early-stop policy) yields no output a spill could store.
+        stops_early = ordered_module_names is not None and (
+            getattr(forward, "replay_after_process", False)
+            or getattr(forward, "subset_early_stop", False)
+        )
+        if spill_path is not None and expected_batches > 0 and not stops_early:
+            return spill_writer(
+                spill_path,
+                layer_index=layer_index,
+                expected_batches=expected_batches,
+            )
         return []
 
     @staticmethod
@@ -410,6 +427,8 @@ class ForwardExecutor:
         """Run the forward pass sequentially on the current device."""
 
         outputs = self._output_collection(
+            processor=processor,
+            ordered_module_names=ordered_module_names,
             layer_index=layer_index,
             expected_batches=self.looper._resolve_batch_total(
                 processor.num_batches, layer_inputs
@@ -679,6 +698,8 @@ class ForwardExecutor:
         )
         stage_label = progress_stage or "Forward"
         output_collection = self._output_collection(
+            processor=processor,
+            ordered_module_names=ordered_module_names,
             layer_index=layer_index,
             expected_batches=total_batches,
             need_outputs=need_outputs,

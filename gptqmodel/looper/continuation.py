@@ -12,7 +12,7 @@ from safetensors.torch import load, save, save_file
 
 from ..utils.device_telemetry import emit_device_telemetry
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
-from .input_cache import InputCache
+from .input_cache import DiskBackedLayerOutputSequence, InputCache
 
 
 def _tensor_version(tensor):
@@ -32,6 +32,9 @@ class ContinuationCodec:
         names = {}
         storage_ranges = {}
         active = set()
+        # Batches read from a spilled cache stay alive until the encode ends,
+        # so a later tensor cannot reuse an id already in ``names``.
+        spilled = []
 
         def register(value):
             name = names.get(id(value))
@@ -94,6 +97,10 @@ class ContinuationCodec:
                     "checkpoint_device_metadata_captured", device=str(device)
                 )
                 return ["device", str(device)]
+            if isinstance(value, DiskBackedLayerOutputSequence):
+                # Stored as the in-memory list it stands for.
+                value = list(value)
+                spilled.append(value)
             if id(value) in active:
                 raise TypeError("cyclic continuation state is unsupported")
             active.add(id(value))

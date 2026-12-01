@@ -1726,7 +1726,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
 
         return pre_hook
 
-    def cache_inputs(self, layers, calibration_data, use_cache, layer_names=None):
+    def cache_inputs(self, layers, calibration_data, use_cache, layer_names=None, spill_path=None):
         """Capture and cache per-layer calibration inputs for later replay."""
 
         lazy_cache_builder = getattr(
@@ -1757,6 +1757,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             use_cache=use_cache,
             embed_quant_mode=self.embed_quant_mode,
             layer_names=layer_names,
+            spill_path=spill_path,
         )
 
     def _finalize_deferred_runtime_weights(self) -> None:
@@ -1956,7 +1957,8 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             input_cache = self.cache_inputs(layers=layers,
                                             layer_names=layer_names,
                                             calibration_data=processor.calibration_dataset,
-                                            use_cache=False)
+                                            use_cache=False,
+                                            spill_path=getattr(getattr(processor, "calibration", None), "spill_path", None))
             processor.receive_input_cache(input_cache)
             # The processor owns the capture now. A checkpoint restore replaces
             # its backing cache, so a lingering local would keep the discarded
