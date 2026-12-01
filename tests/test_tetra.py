@@ -1,0 +1,176 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tetra quantizer, rotation and configuration coverage."""
+
+import math
+
+import pytest
+import torch
+import torch.nn as nn
+
+from gptqmodel.quantization.config import (
+    FORMAT,
+    METHOD,
+    TETRA_EXPORT_FORMATS,
+    TetraConfig,
+)
+from gptqmodel.quantization.tetra import (
+    Tetra,
+    TetraRotation,
+    _pack_codes,
+    fit_gain_centroids,
+)
+
+
+def _spd(width: int, seed: int) -> torch.Tensor:
+    generator = torch.Generator().manual_seed(seed)
+    matrix = torch.randn(width, width, generator=generator)
+    return matrix @ matrix.t() / width + torch.eye(width)
+
+
+@pytest.mark.parametrize("width", (24, 48, 120, 125, 576))
+def test_rotation_is_orthogonal(width):
+    rotation = TetraRotation(width, seed=7)
+    identity = torch.eye(width)
+    forward = rotation.apply_rows(identity)
+    torch.testing.assert_close(forward @ forward.t(), identity, rtol=1e-5, atol=1e-5)
+    # apply_rows is Q @ x^T; unrotate_rows is Q^T.
+    vector = torch.randn(width)
+    torch.testing.assert_close(rotation.unrotate_rows(rotation.apply_rows(vector)), vector, rtol=1e-5, atol=1e-5)
+    # Q H Q^T keeps symmetry and the trace.
+    hessian = _spd(width, 3)
+    rotated = rotation.rotate_hessian(hessian)
+    torch.testing.assert_close(rotated, rotated.t(), rtol=1e-5, atol=1e-5)
+    assert math.isclose(float(rotated.trace()), float(hessian.trace()), rel_tol=1e-5)
+
+
+def test_rotation_shape_and_power_of_two_split():
+    rotation = TetraRotation(576, seed=1)
+    assert rotation.m == 64
+    assert rotation.k == 9
+    assert rotation.signs.shape == (576,)
+    assert rotation.small.shape == (9, 9)
+    rotation = TetraRotation(24, seed=1)
+    assert rotation.m == 8 and rotation.k == 3
+
+
+def test_gain_centroids_are_sorted_and_positive():
+    torch.manual_seed(0)
+    weight = torch.randn(64, 240)
+    row_scales = torch.sqrt((weight * weight).sum(dim=1) / 10.0)
+    centroids = fit_gain_centroids(weight, row_scales)
+    assert centroids.shape == (2,)
+    assert bool((centroids > 0).all())
+    assert float(centroids[0]) <= float(centroids[1])
+
+
+def test_quantize_weight_shapes_and_tail():
+    width, height = 120, 32
+    layer = nn.Linear(width, height, bias=False)
+    task = Tetra(layer, TetraConfig(search_effort="fast"))
+    task.nsamples = 64
+    result, loss = task.quantize_weight(layer.weight.data.float(), _spd(width, 5))
+    assert result.codes.shape == (height, width // 24, 6)
+    assert result.codes.dtype == torch.uint8
+    assert result.row_scales.shape == (height,)
+    assert result.gain_centroids.shape == (2,)
+    assert result.tail.shape == (height, 0)
+    assert result.rotation_signs.shape == (width,)
+    # width 120 = 8 * 15, so the small orthogonal block is 15 x 15.
+    assert result.rotation_small.shape == (15, 15)
+    assert result.quantized_weight.shape == (height, width)
+    assert result.quantized_weight.dtype == torch.float32
+    assert 0.0 <= loss < 1.0
+    # The packed bytes reproduce the stored words.
+    words = torch.zeros((height, width // 24), dtype=torch.int64)
+    for index in range(6):
+        words |= result.codes[..., index].to(torch.int64) << (8 * index)
+    assert torch.equal(_pack_codes(words), result.codes)
+
+
+def test_quantize_weight_keeps_a_remainder_exact():
+    width, height = 125, 16
+    layer = nn.Linear(width, height, bias=False)
+    task = Tetra(layer, TetraConfig(search_effort="fast"))
+    task.nsamples = 64
+    result, _ = task.quantize_weight(layer.weight.data.float(), _spd(width, 6))
+    assert result.tail.shape == (height, 5)
+    rotation = TetraRotation(width, int(task.qcfg.rotation_seed))
+    # The tail is never quantized: the rotated reconstruction reproduces the
+    # stored tail exactly, and that tail absorbed the earlier block errors.
+    quantized_rotated = rotation.apply_rows(result.quantized_weight.float())
+    torch.testing.assert_close(
+        quantized_rotated[:, width - 5 :], result.tail, rtol=0, atol=1e-5
+    )
+    assert not torch.equal(result.tail, rotation.apply_rows(layer.weight.data.float())[:, width - 5 :])
+
+
+def test_dead_hessian_falls_back_to_identity():
+    width, height = 48, 8
+    layer = nn.Linear(width, height, bias=False)
+    task = Tetra(layer, TetraConfig(search_effort="fast"))
+    task.nsamples = 0
+    result, loss = task.quantize_weight(
+        layer.weight.data.float(), torch.zeros(width, width)
+    )
+    assert task.fallback_used
+    assert math.isfinite(loss)
+
+
+def test_tail_absorbs_block_error():
+    # The unquantized tail must receive the earlier blocks' error feedback:
+    # the Hessian-weighted loss is lower than with the original tail.
+    width, height = 125, 16
+    layer = nn.Linear(width, height, bias=False)
+    weight = layer.weight.data.float()
+    hessian = _spd(width, 6)
+    task = Tetra(layer, TetraConfig(search_effort="fast"))
+    task.nsamples = 64
+    result, _ = task.quantize_weight(weight, hessian)
+    rotation = TetraRotation(width, int(task.qcfg.rotation_seed))
+
+    rotated_recon = rotation.apply_rows(result.quantized_weight.float()).to(torch.float64)
+    rotated_source = rotation.apply_rows(weight).to(torch.float64)
+    rotated_hessian = rotation.rotate_hessian(hessian).to(torch.float64)
+    delta = rotated_recon - rotated_source
+
+    def weighted_loss(error: torch.Tensor) -> float:
+        return float((error @ rotated_hessian * error).sum())
+
+    compensated = weighted_loss(delta)
+    uncompensated = weighted_loss(delta.masked_fill(torch.arange(width) >= width - 5, 0.0))
+    assert compensated < uncompensated
+
+
+def test_config_rejects_incompatible_options():
+    with pytest.raises(ValueError):
+        TetraConfig(bits=4)
+    with pytest.raises(ValueError):
+        TetraConfig(group_size=128)
+    with pytest.raises(ValueError):
+        TetraConfig(desc_act=True)
+    with pytest.raises(ValueError):
+        TetraConfig(sym=False)
+    with pytest.raises(ValueError):
+        TetraConfig(search_effort="turbo")
+    with pytest.raises(ValueError):
+        TetraConfig(percdamp=1.5)
+    config = TetraConfig()
+    assert config.method is METHOD.TETRA
+    assert config.format is FORMAT.TETRA
+    assert config.bits == 2
+    assert FORMAT.TETRA in TETRA_EXPORT_FORMATS
+    kwargs = config.quant_linear_init_kwargs()
+    assert kwargs["rotation_seed"] == config.rotation_seed
+    assert kwargs["search_effort"] == config.search_effort
+    assert "topk" not in kwargs
+
+
+def test_config_round_trip_preserves_fields():
+    config = TetraConfig(search_effort="paper", rotation_seed=99, percdamp=0.02)
+    payload = config.to_dict()
+    restored = TetraConfig(**payload)
+    assert restored.search_effort == "paper"
+    assert restored.rotation_seed == 99
+    assert restored.percdamp == 0.02

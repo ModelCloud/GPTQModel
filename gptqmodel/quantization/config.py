@@ -168,6 +168,7 @@ class FORMAT(str, Enum):
     QQQ = "qqq"
     EXL3 = "exl3"
     VPTQ = "vptq"
+    TETRA = "tetra"
     NF12 = "nf12"
     CPTC = "cptc"
     # SINQ's native GPT-QModel layout: GPTQ-style qweight/qzeros/scales plus
@@ -221,6 +222,7 @@ class METHOD(str, Enum):
     EXL3 = "exl3"
     PARO = "paro"
     VPTQ = "vptq"
+    TETRA = "tetra"
     MACAQ = "macaq"
     # NVFP4 weight-only: GPTQ's sequential error-feedback solve with
     # Schur-Replay block-scale selection (arXiv:2609.36654).
@@ -297,6 +299,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     # VPTQ's nominal bpw label is derived from codebook sizes and clamped to
     # 1-8; the vector codebooks can realize any integer width in that range.
     METHOD.VPTQ: (1, 2, 3, 4, 5, 6, 7, 8),
+    # Tetra is a fixed 48-bit / 24-weight codebook: exactly 2 bits/weight.
+    METHOD.TETRA: (2,),
     # MACaQ packs OCP MXFP4: E2M1 values plus one E8M0 scale per 32 values.
     METHOD.MACAQ: (4,),
     # NVFP4 packs E2M1 values plus one E4M3 scale per 16 values.
@@ -3217,6 +3221,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.VPTQ: {
         FORMAT.VPTQ,
     },
+    METHOD.TETRA: {
+        FORMAT.TETRA,
+    },
     METHOD.MACAQ: {
         FORMAT.MXFP4_MACAQ,
         FORMAT.MXFP4,
@@ -3281,6 +3288,9 @@ GGUF_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 VPTQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.VPTQ,
 )
+TETRA_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.TETRA,
+)
 # Per-layer rotations MACaQ supports: the block Hadamard, or none.
 MACAQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
 # MACaQ reuses `rotation` for its per-layer transform, so checkpoints carry
@@ -3334,6 +3344,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.PARO: METHOD.PARO,
     FORMAT.QQQ: METHOD.QQQ,
     FORMAT.VPTQ: METHOD.VPTQ,
+    FORMAT.TETRA: METHOD.TETRA,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
     FORMAT.MXFP4: METHOD.MACAQ,
     FORMAT.NVFP4: METHOD.NVFP4,
@@ -6477,6 +6488,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.AWQ,
         METHOD.PARO,
         METHOD.VPTQ,
+        METHOD.TETRA,
         METHOD.MACAQ,
         METHOD.EXL3,
     }
@@ -10002,6 +10014,75 @@ class VPTQConfig(GPTQConfig):
         super().__post_init__()
 
 
+TETRA_VALID_BITS: Tuple[int, ...] = (2,)
+TETRA_SEARCH_EFFORTS: Tuple[str, ...] = ("fast", "balanced", "paper")
+
+
+@dataclass
+class TetraConfig(GPTQConfig):
+    """Configuration for Tetra (arXiv:2609.35465) 2-bit weight quantization.
+
+    Tetra stores a 24-weight block in one 48-bit word: a 47-bit Golay/trellis
+    label plus one gain bit.  The weights are rotated into an incoherent
+    basis, a per-row scale fixes the block magnitude, and a GPTQ-style pass
+    compensates the block error into the remaining columns.  The tail columns
+    that do not fill a 24-wide block are kept exact.
+
+    The format is fixed at 2 bits per weight; ``group_size``, ``desc_act``
+    and asymmetric quantization do not apply.  ``search_effort`` trades
+    encoder time for quality: ``fast`` searches one trial scale, ``balanced``
+    two trial scales, and ``paper`` two scales with a wider shrink grid.
+    """
+
+    method: METHOD = field(default=METHOD.TETRA)
+    format: FORMAT = field(default=FORMAT.TETRA)
+    bits: int = field(default=2, metadata={"choices": list(TETRA_VALID_BITS)})
+    group_size: int = field(default=-1)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=True)
+    # Deterministic rotation seed.  The sign vector and the small orthogonal
+    # factor are stored in the checkpoint, so a reload never needs the seed.
+    rotation_seed: int = field(default=1234)
+    search_effort: str = field(default="balanced", metadata={"choices": list(TETRA_SEARCH_EFFORTS)})
+    percdamp: float = field(default=0.01)
+    damp_auto_increment: float = field(default=0.0)
+
+    _METHOD = METHOD.TETRA
+    _EXPORT_FORMATS = TETRA_EXPORT_FORMATS
+    _FACTORY_FORMATS = TETRA_EXPORT_FORMATS
+    _OUTPUT_FIELDS = (
+        "rotation_seed", "search_effort", "percdamp", "damp_auto_increment",
+    )
+
+    def __post_init__(self):
+        if int(self.bits) != 2:
+            raise ValueError("TetraConfig: Tetra is a fixed 2-bit format; `bits` must be 2.")
+        if int(self.group_size) != -1:
+            raise ValueError("TetraConfig: Tetra uses 24-weight blocks; `group_size` must be -1.")
+        if bool(self.desc_act):
+            raise ValueError("TetraConfig: `desc_act` is not supported.")
+        if not bool(self.sym):
+            raise ValueError("TetraConfig: Tetra is symmetric; `sym` must be True.")
+        if self.search_effort not in TETRA_SEARCH_EFFORTS:
+            raise ValueError(
+                f"TetraConfig: `search_effort` must be one of {TETRA_SEARCH_EFFORTS}, "
+                f"got {self.search_effort!r}."
+            )
+        if not 0 <= float(self.percdamp) < 1:
+            raise ValueError("TetraConfig: `percdamp` must be between 0 and 1.")
+        if float(self.damp_auto_increment) < 0:
+            raise ValueError("TetraConfig: `damp_auto_increment` must be non-negative.")
+        super().__post_init__()
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "rotation_seed": int(self.rotation_seed),
+            "search_effort": self.search_effort,
+            "percdamp": float(self.percdamp),
+        }
+
+
 @dataclass
 class MacaqConfig(PreProcessorConfig):
     """Configuration for MACaQ MXFP4 (W4A4) quantization.
@@ -11623,6 +11704,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.EXL3, FORMAT.EXL3, EXL3Config),
     (METHOD.PARO, FORMAT.PARO, ParoConfig),
     (METHOD.VPTQ, FORMAT.VPTQ, VPTQConfig),
+    (METHOD.TETRA, FORMAT.TETRA, TetraConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
     (METHOD.NVFP4, FORMAT.NVFP4, NVFP4Config),
     (METHOD.NF12, FORMAT.NF12, NF12Config),
@@ -11725,8 +11807,8 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, VPTQConfig,
-    MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig, FP8Config,
-    BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
+    TetraConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig,
+    FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )
 
 

@@ -88,6 +88,9 @@ class BACKEND(str, Enum):
     VPTQ_TORCH = "vptq_torch"
     VPTQ_CUDA = "vptq_cuda"
 
+    # Tetra kernels
+    TETRA_TORCH = "tetra_torch"
+
     # NF12 (NyoomFloat12) lossless 12-bit BF16 weights
     NF12 = "nf12"
     CPTC = "cptc"
@@ -184,6 +187,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     "vptq": {
         BACKEND.TORCH: BACKEND.VPTQ_TORCH,
+    },
+    "tetra": {
+        BACKEND.TORCH: BACKEND.TETRA_TORCH,
     },
     "nf12": {
         BACKEND.TORCH: BACKEND.NF12,

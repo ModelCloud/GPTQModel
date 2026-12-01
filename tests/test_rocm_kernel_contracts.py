@@ -32,7 +32,7 @@ ROCM_KERNELS = set("""
     GGUFTritonKernel TorchFP8Linear BitsAndBytesLinear
     TorchLinear TorchQuantEmbeddings AwqTorchLinear QQQTorchLinear SinqLinear
     GGUFTorchLinear ParoLinear ParoTritonLinear VPTQLinear NF12Linear CPTCLinear
-    MacaqLinear MacaqTritonLinear
+    MacaqLinear MacaqTritonLinear TetraLinear
     NVFP4Linear
     AwqGEMVFastTorchLinear LLMAwqTorchLinear
     TTBlockfloatLinear

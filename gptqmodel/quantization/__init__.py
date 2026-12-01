@@ -68,6 +68,7 @@ from .config import (
                      TelemetryConfig,
                      TensorParallelPadderConfig,
                      VPTQConfig,
+                     TetraConfig,
                      WeightOnlyConfig,
                      WeightOnlyMethod,
 )

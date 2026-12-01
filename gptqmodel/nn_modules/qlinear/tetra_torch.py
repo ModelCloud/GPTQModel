@@ -1,0 +1,310 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Portable Torch runtime for Tetra (arXiv:2609.35465) checkpoints."""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Dict, Optional
+
+import torch
+import torch.nn as nn
+
+from ...models._const import DEVICE, PLATFORM
+from ...quantization import FORMAT, METHOD
+from ...quantization.tetra_codec import DIM, tetra_decode_words, tetra_tables
+from ...utils.backend import BACKEND
+from . import WeightOnlyQuantLinear
+
+
+def _wht(x: torch.Tensor) -> torch.Tensor:
+    """Scaled Walsh-Hadamard transform along the last axis."""
+
+    n = x.shape[-1]
+    width = 1
+    while width < n:
+        x = x.reshape(*x.shape[:-1], n // (2 * width), 2, width)
+        left = x[..., 0, :]
+        right = x[..., 1, :]
+        x = torch.stack((left + right, left - right), dim=-2)
+        x = x.reshape(*x.shape[:-3], n)
+        width *= 2
+    return x / math.sqrt(n)
+
+
+class TetraLinear(WeightOnlyQuantLinear):
+    """Tetra linear layer with the portable Torch decode and GEMM."""
+
+    CHECKPOINT_REQUIRED_BUFFERS = (
+        "codes",
+        "row_scales",
+        "gain_centroids",
+        "rotation_signs",
+        "rotation_small",
+    )
+    CHECKPOINT_OPTIONAL_EMPTY_BUFFERS = ("tail",)
+
+    SUPPORTS_BACKENDS = [BACKEND.TETRA_TORCH]
+    SUPPORTS_METHODS = [METHOD.TETRA]
+    SUPPORTS_FORMATS = {FORMAT.TETRA: 100}
+    SUPPORTS_BITS = [2]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = True
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [
+        DEVICE.CPU,
+        DEVICE.CUDA,
+        DEVICE.ROCM,
+        DEVICE.XPU,
+        DEVICE.NPU,
+        DEVICE.MPS,
+    ]
+    SUPPORTS_PLATFORM = [PLATFORM.ALL]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+
+    REQUIRES_FORMAT_V2 = False
+    QUANT_TYPE = "tetra"
+
+    def __init__(
+        self,
+        bits: int,
+        in_features: int,
+        out_features: int,
+        bias: bool = False,
+        pack_dtype: torch.dtype = torch.int32,
+        adapter=None,
+        register_buffers: bool = True,
+        rotation_seed: int = 1234,
+        search_effort: str = "balanced",
+        percdamp: float = 0.01,
+        dtype: Optional[torch.dtype] = None,
+        bias_dtype: Optional[torch.dtype] = None,
+        backend: BACKEND = BACKEND.TETRA_TORCH,
+        name: Optional[str] = None,
+        **kwargs,
+    ):
+        super().__init__(
+            bits=int(bits),
+            in_features=int(in_features),
+            out_features=int(out_features),
+            bias=bias,
+            backend=backend,
+            adapter=adapter,
+            name=name,
+            register_buffers=False,
+            pack_dtype=pack_dtype,
+            dtype=dtype,
+            bias_dtype=bias_dtype,
+            **kwargs,
+        )
+        self.rotation_seed = int(rotation_seed)
+        self.search_effort = search_effort
+        self.percdamp = float(percdamp)
+        self.nblocks = self.in_features // DIM
+        self.tail_len = self.in_features % DIM
+        self.rotation_m = self.in_features & -self.in_features
+        self.rotation_k = self.in_features // self.rotation_m
+        self._tables = None
+        self._tables_device = None
+
+        if register_buffers:
+            self._allocate_buffers(bias=bias)
+        elif not bias:
+            self.bias = None
+
+    def _allocate_buffers(self, *, bias: bool) -> None:
+        device = torch.device("cpu")
+        with torch.inference_mode(False):
+            self.register_buffer(
+                "codes",
+                torch.zeros((self.out_features, self.nblocks, 6), dtype=torch.uint8, device=device),
+            )
+            self.register_buffer(
+                "row_scales", torch.ones(self.out_features, dtype=torch.float32, device=device)
+            )
+            self.register_buffer(
+                "gain_centroids", torch.ones(2, dtype=torch.float32, device=device)
+            )
+            if self.tail_len:
+                self.register_buffer(
+                    "tail",
+                    torch.zeros(
+                        (self.out_features, self.tail_len), dtype=torch.float32, device=device
+                    ),
+                )
+            self.register_buffer(
+                "rotation_signs",
+                torch.ones(self.in_features, dtype=torch.float32, device=device),
+            )
+            self.register_buffer(
+                "rotation_small",
+                torch.eye(self.rotation_k, dtype=torch.float32, device=device),
+            )
+            if bias:
+                self.register_buffer(
+                    "bias", torch.zeros(self.out_features, dtype=torch.float32, device=device)
+                )
+            else:
+                self.bias = None
+
+    def _get_tables(self):
+        device = self.codes.device
+        if self._tables is None or self._tables_device != device:
+            self._tables = tetra_tables(device)
+            self._tables_device = device
+        return self._tables
+
+    def clear_weight_cache(self) -> None:
+        """No decoded-weight cache is retained; the tables are read-only metadata."""
+
+    def pack(self, linear: nn.Module = None, *, tetra_result=None, **kwargs):
+        """Copy a :class:`TetraQuantResult` into this module's buffers."""
+
+        del kwargs
+        if tetra_result is None:
+            raise ValueError("TetraLinear.pack requires a `tetra_result` from the Tetra quantizer.")
+        bias = None if linear is None else getattr(linear, "bias", None)
+        if not hasattr(self, "codes"):
+            self._allocate_buffers(bias=bias is not None)
+        device = self.codes.device
+        self.codes.data.copy_(
+            tetra_result.codes.to(device=device, dtype=torch.uint8)
+        )
+        self.row_scales.data.copy_(
+            tetra_result.row_scales.to(device=device, dtype=torch.float32)
+        )
+        self.gain_centroids.data.copy_(
+            tetra_result.gain_centroids.to(device=device, dtype=torch.float32)
+        )
+        self.rotation_signs.data.copy_(
+            tetra_result.rotation_signs.to(device=device, dtype=torch.float32)
+        )
+        self.rotation_small.data.copy_(
+            tetra_result.rotation_small.to(device=device, dtype=torch.float32)
+        )
+        if self.tail_len:
+            self.tail.data.copy_(
+                tetra_result.tail.to(device=device, dtype=torch.float32)
+            )
+        if bias is not None:
+            if getattr(self, "bias", None) is None:
+                raise ValueError(
+                    f"TetraLinear `{self.name}`: received a bias but the module was built without one."
+                )
+            source = bias.detach().to(device=device)
+            stored = source.to(torch.float32)
+            if not torch.equal(stored.to(torch.float64), source.to(torch.float64)):
+                raise ValueError(
+                    f"TetraLinear `{self.name}`: bias values cannot be stored exactly as float32."
+                )
+            self.bias.data.copy_(stored)
+        self.clear_weight_cache()
+
+    def _unpack_words(self) -> torch.Tensor:
+        codes = self.codes.to(torch.int64)
+        words = torch.zeros(codes.shape[:-1], dtype=torch.int64, device=codes.device)
+        for index in range(6):
+            words |= codes[..., index] << (8 * index)
+        return words.reshape(-1)
+
+    def _decode_weights(self) -> torch.Tensor:
+        if self.nblocks == 0:
+            return torch.empty(
+                (self.out_features, 0), dtype=torch.float32, device=self.codes.device
+            )
+        words = self._unpack_words()
+        row_scales = (
+            self.row_scales.unsqueeze(1)
+            .expand(self.out_features, self.nblocks)
+            .reshape(-1)
+        )
+        weights, _ = tetra_decode_words(
+            words,
+            row_scales,
+            self.gain_centroids.float(),
+            self._get_tables(),
+        )
+        return weights.reshape(self.out_features, self.nblocks * DIM)
+
+    def _rotate_activations(self, x: torch.Tensor) -> torch.Tensor:
+        shape = x.shape
+        y = x.reshape(-1, self.in_features) * self.rotation_signs
+        y = y.reshape(y.shape[0], self.rotation_k, self.rotation_m)
+        y = _wht(y)
+        if self.rotation_k > 1:
+            y = y.transpose(1, 2) @ self.rotation_small.t()
+            y = y.transpose(1, 2)
+        return y.reshape(shape)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.input_rows(x) == 0:
+            out = self.empty_linear_output(x)
+            if self.adapter is not None:
+                out = self.adapter.apply(x=x, out=out)
+            return out
+
+        dtype = x.dtype
+        x_rot = self._rotate_activations(x.to(torch.float32))
+        if self.nblocks:
+            weight = self._decode_weights()
+            out = torch.nn.functional.linear(
+                x_rot[..., : self.nblocks * DIM], weight
+            )
+        else:
+            out = torch.zeros(
+                (*x_rot.shape[:-1], self.out_features),
+                dtype=torch.float32,
+                device=x.device,
+            )
+        if self.tail_len:
+            out = out + torch.nn.functional.linear(
+                x_rot[..., self.nblocks * DIM :], self.tail.float()
+            )
+        if self.bias is not None:
+            out = out + self.bias.float()
+        if self.adapter is not None:
+            out = self.adapter.apply(x=x, out=out)
+        return out.to(dtype)
+
+    def extra_repr(self) -> str:
+        return (
+            f"in_features={self.in_features}, out_features={self.out_features}, "
+            f"bias={getattr(self, 'bias', None) is not None}, nblocks={self.nblocks}, "
+            f"tail={self.tail_len}, search_effort={self.search_effort}"
+        )
+
+    @classmethod
+    def _validate(
+        cls,
+        bits: int = 2,
+        group_size: int = -1,
+        desc_act: bool = False,
+        sym: bool = True,
+        pack_dtype: torch.dtype = None,
+        dtype: Optional[torch.dtype] = None,
+        dynamic: Optional[Dict[str, Any]] = None,
+        in_features: int = None,
+        out_features: int = None,
+        device: Optional[DEVICE | torch.device] = None,
+        trainable: Optional[bool] = None,
+        adapter=None,
+    ):
+        del group_size, desc_act, sym, dynamic, in_features, out_features
+        ok, err = cls._validate_shared(
+            pack_dtype=pack_dtype,
+            dtype=dtype,
+            device=device,
+            trainable=trainable,
+            adapter=adapter,
+        )
+        if not ok:
+            return ok, err
+        if int(bits) != 2:
+            return False, NotImplementedError(
+                f"{cls} only supports the fixed 2-bit Tetra format: actual bits = {bits}"
+            )
+        return True, None
