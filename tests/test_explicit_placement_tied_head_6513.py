@@ -24,7 +24,12 @@ from gptqmodel.utils.tied_weights import resolve_tied_weights_keys
 from gptqmodel.weight_loader import Placement, Target
 
 
-_TIED_CHECKPOINT = "ModelCloud/Llama-3.2-1B-gptqmodel-ci-4bit"
+# One stores only the shared tensor; the other stores both copies, so the
+# re-tie compares them with `torch.equal` (#4943) and a split raised at load.
+_TIED_CHECKPOINTS = (
+    "ModelCloud/Llama-3.2-1B-gptqmodel-ci-4bit",
+    "ModelCloud/Llama-3.2-1B-Instruct-gptqmodel-4bit-vortex-v1",
+)
 _SPLIT_RULES = {
     "": "cuda:0",
     "model.layers.[1:]": "cuda:1",
@@ -93,12 +98,13 @@ def test_bind_ignores_undeclared_pairs_of_an_untied_config():
     not torch.cuda.is_available() or torch.cuda.device_count() < 2,
     reason="needs two CUDA devices",
 )
-def test_quantized_load_with_split_tied_head_forwards():
+@pytest.mark.parametrize("checkpoint", _TIED_CHECKPOINTS)
+def test_quantized_load_with_split_tied_head_forwards(checkpoint):
     from gptqmodel import GPTQModel
 
     prompt = ["The capital of France is", "GPUs are"]
 
-    reference = GPTQModel.load(_TIED_CHECKPOINT, device="cuda:0")
+    reference = GPTQModel.load(checkpoint, device="cuda:0")
     tokenizer = reference.tokenizer
     encoded = tokenizer(prompt, return_tensors="pt", padding=True)
     with torch.inference_mode():
@@ -108,7 +114,7 @@ def test_quantized_load_with_split_tied_head_forwards():
     torch.cuda.empty_cache()
 
     model = GPTQModel.load(
-        _TIED_CHECKPOINT,
+        checkpoint,
         placement=Placement({
             "": "accel:0",
             "model.layers.[8:]": "accel:1",
