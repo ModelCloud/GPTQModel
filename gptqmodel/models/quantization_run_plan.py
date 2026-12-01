@@ -26,6 +26,7 @@ class ProcessorStep(str, Enum):
     GPTQ = "gptq"
     G2PTQ = "g2ptq"
     QQQ = "qqq"
+    TWLA = "twla"
     VPTQ = "vptq"
     TETRA = "tetra"
     MACAQ = "macaq"
@@ -46,6 +47,7 @@ _CALIBRATED_PRIMARY = {
     # then shares the GPTQ processor unchanged.
     METHOD.OSTQUANT: ProcessorStep.GPTQ,
     METHOD.QQQ: ProcessorStep.QQQ,
+    METHOD.TWLA: ProcessorStep.TWLA,
     METHOD.VPTQ: ProcessorStep.VPTQ,
     METHOD.TETRA: ProcessorStep.TETRA,
     METHOD.MACAQ: ProcessorStep.MACAQ,
@@ -62,6 +64,7 @@ _CHECKPOINT_ROLE_BY_STEP = {
     ProcessorStep.GPTQ: "primary",
     ProcessorStep.G2PTQ: "primary",
     ProcessorStep.QQQ: "primary",
+    ProcessorStep.TWLA: "primary",
     ProcessorStep.AWQ: "primary",
     ProcessorStep.PARO: "primary",
     ProcessorStep.MACAQ: "primary",
@@ -76,6 +79,7 @@ _PROCESSOR_TYPES = {
     ProcessorStep.GPTQ: ("gptq_processor", "GPTQProcessor"),
     ProcessorStep.G2PTQ: ("g2ptq_processor", "G2PTQProcessor"),
     ProcessorStep.QQQ: ("qqq_processor", "QQQProcessor"),
+    ProcessorStep.TWLA: ("twla_processor", "TwlaProcessor"),
     ProcessorStep.VPTQ: ("vptq_processor", "VPTQProcessor"),
     ProcessorStep.TETRA: ("tetra_processor", "TetraProcessor"),
     ProcessorStep.MACAQ: ("macaq_processor", "MacaqProcessor"),

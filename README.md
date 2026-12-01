@@ -113,6 +113,7 @@ compatible deployment engine.
 | **[MoEQuant](docs/moequant.md)** | Expert-Balanced Self-Sampling (EBSS) and Affinity-Guided Quantization (AGQ) for GPTQ/AWQ MoE calibration. It is not a checkpoint format. |
 | **[RTN](https://github.com/ModelCloud/GPTQModel/blob/main/docs/quantization-guide.md#rtn-w4a16-without-calibration)** | Round-to-nearest weight quantization when a calibration-free baseline is useful. |
 | **[SINQ](docs/sinq.md)** | Calibration-free Sinkhorn row/column normalization followed by uniform affine weight quantization. Native GPTQ-shaped layout plus `sinq_scale`; publishes `gptqmodel_sinq`. Load only with `GPTQModel.load`; plain Transformers random-initializes the linears. 2-bit is experimental. |
+| **[TWLA](docs/twla.md)** | Ternary weights with per-group shift and scale, Kronecker tri-modal shaping, and optional 2/4/6/8-bit activation mixed precision. Targets W1.58A16 and W1.58A4. |
 | **[Paro](https://github.com/ModelCloud/GPTQModel/wiki/ParoQuant)** | Low-bit weight quantization with learned rotations for accuracy recovery. [Affine fitting and optimization controls](docs/paro-optimization.md). [Fused rotation backward](docs/paro.md#fused-rotation-backward). |
 | **[MACaQ](https://github.com/ModelCloud/GPTQModel/blob/main/docs/macaq.md)** | Calibrated MXFP4 weights and activations, with native W4A4 inference and a W4A16 option. |
 | **[NVFP4](docs/nvfp4.md)** | NVIDIA FP4 weights (E2M1 codes, E4M3 block-16 scales, per-tensor multiplier) produced by GPTQ with Schur-Replay block-scale selection. [A/B gate](docs/schur-replay-ab.md). |
@@ -530,6 +531,7 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | [Paro](https://github.com/ModelCloud/GPTQModel/wiki/ParoQuant) | Yesheng Liang et al., Z-Lab | [Paper](https://openreview.net/forum?id=1USeVjsKau) · [Code](https://github.com/z-lab/paroquant) |
 | [MACaQ](https://github.com/ModelCloud/GPTQModel/blob/main/docs/macaq.md) | Lorenz K. Muller et al., Huawei CSL | [Paper](https://arxiv.org/abs/2611.10649) · [Code](https://github.com/huawei-csl/MACaQ) |
 | [SINQ](docs/sinq.md) | Lorenz K. Muller et al., Huawei CSL | [Paper](https://arxiv.org/abs/2509.22944) · [Code](https://github.com/huawei-csl/SINQ) |
+| [TWLA](docs/twla.md) | Zhixiong Zhao et al., Houmo AI | [Paper](https://arxiv.org/abs/2606.13054) · [Code](https://github.com/Kishon-zzx/TWLA) |
 | [QQQ](https://github.com/ModelCloud/GPTQModel/wiki/QQQ) | Ying Zhang et al., Meituan | [Paper](https://arxiv.org/abs/2406.09904) |
 | [VPTQ](https://github.com/ModelCloud/GPTQModel/wiki/VPTQ) | Yifei Liu et al., Microsoft | [Paper](https://arxiv.org/abs/2409.17066) · [Code](https://github.com/microsoft/VPTQ) |
 | [GGUF](https://github.com/ModelCloud/GPTQModel/wiki/GGUF) / llama.cpp | Georgi Gerganov and ggml-org contributors | [Project](https://github.com/ggml-org/llama.cpp) |

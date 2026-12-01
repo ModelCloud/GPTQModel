@@ -166,6 +166,8 @@ class FORMAT(str, Enum):
     MARLIN = "marlin"
     BITBLAS = "bitblas"
     QQQ = "qqq"
+    # TWLA ternary weights with Kronecker rotation and low-bit activations.
+    TWLA = "twla"
     EXL3 = "exl3"
     VPTQ = "vptq"
     TETRA = "tetra"
@@ -218,6 +220,8 @@ class METHOD(str, Enum):
     FP8 = "fp8"
     BITSANDBYTES = "bitsandbytes"
     QQQ = "qqq"
+    # TWLA: ternary weights plus low-bit activations (arXiv:2606.13054).
+    TWLA = "twla"
     AWQ = "awq"
     EXL3 = "exl3"
     PARO = "paro"
@@ -288,6 +292,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.AWQ: (2, 3, 4, 8),
     # QQQ and Paro kernels are 4-bit only.
     METHOD.QQQ: (4,),
+    # TWLA stores ternary codes (log2(3) effective bits) in a 2-bit lane.
+    METHOD.TWLA: (2,),
     METHOD.PARO: (4,),
     # FP8 is a fixed 8-bit storage format.
     METHOD.FP8: (8,),
@@ -3207,6 +3213,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.QQQ: {
         FORMAT.QQQ,
     },
+    METHOD.TWLA: {
+        FORMAT.TWLA,
+    },
     METHOD.AWQ: {
         FORMAT.GEMM,
         FORMAT.GEMV,
@@ -3262,6 +3271,9 @@ PARO_OPT_SCALE_CLAMP_MIN_DEFAULT = 1e-2
 PARO_OPT_SCALE_CLAMP_MAX_DEFAULT = 1e2
 QQQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.QQQ,
+)
+TWLA_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.TWLA,
 )
 # FP8 storage layouts this build can read. Not an export target: FP8 is load-only.
 FP8_FORMATS: Tuple[FORMAT, ...] = (
@@ -3343,6 +3355,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.LLM_AWQ: METHOD.AWQ,
     FORMAT.PARO: METHOD.PARO,
     FORMAT.QQQ: METHOD.QQQ,
+    FORMAT.TWLA: METHOD.TWLA,
     FORMAT.VPTQ: METHOD.VPTQ,
     FORMAT.TETRA: METHOD.TETRA,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
@@ -6490,6 +6503,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.VPTQ,
         METHOD.TETRA,
         METHOD.MACAQ,
+        METHOD.TWLA,
         METHOD.EXL3,
     }
 )
@@ -8852,6 +8866,181 @@ class GPTQConfig(PreProcessorConfig):
         out["sym"] = self.sym
         out["gsq"] = asdict(self.gsq) if self.gsq is not None else None
         out["gsq_training"] = self.gsq_training.to_dict() if self.gsq_training is not None else None
+
+
+@dataclass
+class TWLAConfig(GPTQConfig):
+    """Configuration for TWLA ternary weights and low-bit activations.
+
+    TWLA (arXiv:2606.13054) stores each weight as a ternary code with a
+    row-group shift and scale.  A Kronecker-structured orthogonal rotation
+    reshapes the weight distribution before ternarization and rotates the
+    matching activation, so the full-precision function is preserved.  The
+    optional ILA-AMP pass assigns activation bit widths per decoder layer under
+    a global budget.
+
+    The packed checkpoint is TWLA-only: it stores two-bit ternary lanes,
+    FP16 shifts/scales, the two rotation factors, and the per-module activation
+    quantizer settings.  It is not a GPTQ or AWQ checkpoint.
+    """
+
+    bits: int = field(default=2, metadata={"choices": [2]})
+    group_size: int = field(default=128)
+    sym: bool = field(default=False)
+    desc_act: Optional[bool] = field(default=False)
+    method: METHOD = field(default=METHOD.TWLA)
+    format: FORMAT = field(default=FORMAT.TWLA)
+
+    # E2M-ATQ: Euclidean warm start followed by metric-aware relocation.
+    e2m_iters: int = field(default=15)
+
+    # KOTMS: Kronecker factors learned with the TriGMM shaping objective.
+    kotms: bool = field(default=True)
+    kotms_iters: int = field(default=100)
+    kotms_lr: float = field(default=0.01)
+    kotms_pi0: float = field(default=1.0 / 3.0)
+    kotms_rho: float = field(default=1.0 / 3.0)
+    kotms_beta: float = field(default=0.1)
+    kotms_sigma_min: float = field(default=1e-6)
+    kotms_sigma0_ratio: float = field(default=0.25)
+    kotms_sigma1_ratio: float = field(default=0.25)
+    kotms_seed: int = field(default=0)
+    # Keep the shaped rotation only when it improves the calibrated E2M
+    # reconstruction; ``False`` runs the unguarded paper schedule.
+    kotms_guard: bool = field(default=True)
+
+    # Runtime activation quantizer.  16 keeps activations in the model dtype.
+    act_bits: int = field(default=16, metadata={"choices": [16, 2, 4, 6, 8]})
+    act_clip: float = field(default=1.0)
+
+    # ILA-AMP: post-quantization per-layer activation-bit allocation.
+    ila_amp: bool = field(default=False)
+    ila_amp_candidates: Tuple[int, ...] = field(default=(2, 4, 6, 8))
+    ila_amp_baseline_bits: int = field(default=8)
+    ila_amp_avg_bits: float = field(default=4.0)
+    ila_amp_pair_beta: float = field(default=1.0)
+    ila_amp_rows: int = field(default=8)
+    ila_amp_seq_len: int = field(default=2048)
+
+    _METHOD = METHOD.TWLA
+    _EXPORT_FORMATS = TWLA_EXPORT_FORMATS
+    _FACTORY_FORMATS = TWLA_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "e2m_iters",
+        "kotms",
+        "kotms_iters",
+        "kotms_lr",
+        "kotms_pi0",
+        "kotms_rho",
+        "kotms_beta",
+        "kotms_sigma_min",
+        "kotms_sigma0_ratio",
+        "kotms_sigma1_ratio",
+        "kotms_seed",
+        "kotms_guard",
+        "act_bits",
+        "act_clip",
+        "ila_amp",
+        "ila_amp_candidates",
+        "ila_amp_baseline_bits",
+        "ila_amp_avg_bits",
+        "ila_amp_pair_beta",
+        "ila_amp_rows",
+        "ila_amp_seq_len",
+    )
+
+    def __post_init__(self):
+        if isinstance(self.ila_amp_candidates, list):
+            self.ila_amp_candidates = tuple(self.ila_amp_candidates)
+        super().__post_init__()
+
+        if self.sym:
+            raise ValueError("TWLAConfig: TWLA requires asymmetric ternary weights (`sym=False`).")
+        if self.desc_act:
+            raise ValueError("TWLAConfig: TWLA does not support activation reordering (`desc_act=False`).")
+        if self.activation is not None:
+            raise ValueError("TWLAConfig: TWLA has its own activation quantizer; `activation` is not supported.")
+        for name in ("gptaq", "foem", "g2ptq", "jointq", "moequant"):
+            if getattr(self, name) is not None:
+                raise ValueError(f"TWLAConfig: `{name}` is not supported by TWLA.")
+        if self.static_groups:
+            raise ValueError("TWLAConfig: `static_groups` is not supported by TWLA.")
+        if self.act_group_aware:
+            raise ValueError("TWLAConfig: `act_group_aware` is not supported by TWLA.")
+        if self.mock_quantization:
+            raise ValueError("TWLAConfig: `mock_quantization` is not supported by TWLA.")
+        if self.gsq is not None and self.gsq.enabled:
+            raise ValueError("TWLAConfig: GSQ is not supported by TWLA.")
+        if self.gsq_training is not None and self.gsq_training.enabled:
+            raise ValueError("TWLAConfig: staged GSQ is not supported by TWLA.")
+        if self.smoother is not None:
+            raise ValueError("TWLAConfig: weight smoothers are not supported by TWLA.")
+
+        if (
+            isinstance(self.group_size, bool)
+            or not isinstance(self.group_size, int)
+            or self.group_size == 0
+            or (self.group_size != -1 and self.group_size % 16)
+        ):
+            raise ValueError("TWLAConfig: `group_size` must be -1 or a positive multiple of 16.")
+        for name, minimum in (
+            ("e2m_iters", 0),
+            ("kotms_iters", 0),
+            ("kotms_seed", 0),
+            ("ila_amp_rows", 1),
+            ("ila_amp_seq_len", 1),
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+                raise ValueError(f"TWLAConfig: `{name}` must be an integer >= {minimum}.")
+        if not math.isfinite(self.kotms_lr) or self.kotms_lr <= 0:
+            raise ValueError("TWLAConfig: `kotms_lr` must be finite and positive.")
+        for name in ("kotms_pi0", "kotms_rho"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or not 0.0 < value < 1.0:
+                raise ValueError(f"TWLAConfig: `{name}` must be in (0, 1).")
+        if not math.isfinite(self.kotms_beta) or self.kotms_beta < 0:
+            raise ValueError("TWLAConfig: `kotms_beta` must be finite and non-negative.")
+        if not math.isfinite(self.kotms_sigma_min) or self.kotms_sigma_min <= 0:
+            raise ValueError("TWLAConfig: `kotms_sigma_min` must be finite and positive.")
+        for name in ("kotms_sigma0_ratio", "kotms_sigma1_ratio"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"TWLAConfig: `{name}` must be finite and positive.")
+        if self.act_bits not in (16, 2, 4, 6, 8):
+            raise ValueError("TWLAConfig: `act_bits` must be one of 16, 2, 4, 6 or 8.")
+        if not math.isfinite(self.act_clip) or not 0.0 < self.act_clip <= 1.0:
+            raise ValueError("TWLAConfig: `act_clip` must be in (0, 1].")
+
+        candidates = tuple(int(value) for value in self.ila_amp_candidates)
+        if not candidates or any(value not in (2, 4, 6, 8) for value in candidates):
+            raise ValueError("TWLAConfig: `ila_amp_candidates` must be a non-empty subset of (2, 4, 6, 8).")
+        if len(set(candidates)) != len(candidates):
+            raise ValueError("TWLAConfig: `ila_amp_candidates` must not contain duplicates.")
+        self.ila_amp_candidates = candidates
+        if self.ila_amp_baseline_bits not in candidates:
+            raise ValueError("TWLAConfig: `ila_amp_baseline_bits` must be in `ila_amp_candidates`.")
+        if not math.isfinite(self.ila_amp_avg_bits) or self.ila_amp_avg_bits <= 0:
+            raise ValueError("TWLAConfig: `ila_amp_avg_bits` must be finite and positive.")
+        if not math.isfinite(self.ila_amp_pair_beta) or self.ila_amp_pair_beta < 0:
+            raise ValueError("TWLAConfig: `ila_amp_pair_beta` must be finite and non-negative.")
+        if self.ila_amp_rows <= 0:
+            raise ValueError("TWLAConfig: `ila_amp_rows` must be positive.")
+        if self.ila_amp_seq_len <= 0:
+            raise ValueError("TWLAConfig: `ila_amp_seq_len` must be positive.")
+        if self.ila_amp and self.act_bits != 16:
+            raise ValueError("TWLAConfig: `ila_amp=True` selects activation bits itself; leave `act_bits=16`.")
+        if self.ila_amp and self.offload_to_disk:
+            # ILA-AMP scores the packed model after every layer is finalized.
+            # Disk offload replaces those layers with placement placeholders,
+            # so the NLL search would either fail or silently measure the
+            # wrong weights. The search is the optional path; keep it exact.
+            log.info(
+                "TWLAConfig: `ila_amp=True` is incompatible with disk offload; "
+                "disabling `offload_to_disk`."
+            )
+            self.offload_to_disk = False
 
 
 def _admmq_default_mse(bits: Union[int, str, GGUFBits]) -> MSEConfig:
@@ -11749,6 +11938,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.SINQ, FORMAT.SINQ, SINQConfig),
     (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT, TTBlockfloatConfig),
     (METHOD.QQQ, FORMAT.QQQ, QQQConfig),
+    (METHOD.TWLA, FORMAT.TWLA, TWLAConfig),
     (METHOD.ADMMQ, None, ADMMQConfig),
     (METHOD.OSTQUANT, None, OstQuantConfig),
     (METHOD.AWQ, None, AWQConfig),
@@ -11843,7 +12033,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
-    GPTQConfig, ADMMQConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, VPTQConfig,
+    GPTQConfig, ADMMQConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
     TetraConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )

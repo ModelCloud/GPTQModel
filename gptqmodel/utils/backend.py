@@ -63,6 +63,9 @@ class BACKEND(str, Enum):
     QQQ = "qqq"  # marlin-based qqq kernel
     QQQ_TORCH = "qqq_torch"
 
+    # TWLA ternary kernel
+    TWLA_TORCH = "twla_torch"
+
     # AWQ kernels
     AWQ_GEMM = "awq_gemm"
     AWQ_GEMM_TRITON = "awq_gemm_triton"
@@ -213,6 +216,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     "qqq": {
         BACKEND.TORCH: BACKEND.QQQ_TORCH,
+    },
+    "twla": {
+        BACKEND.TORCH: BACKEND.TWLA_TORCH,
     },
     # GGUF owns four engines, so the generic aliases must name the matching
     # engine explicitly. They cannot reach the GPTQ-only ``TorchLinear``:

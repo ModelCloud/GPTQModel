@@ -488,6 +488,7 @@ from .quantization import (
     RTNConfig,
     SINQConfig,
     TelemetryConfig,
+    TWLAConfig,
     WeightOnlyConfig,
 )
 from .reshard import ShardConfig, ShardLayout, reshard

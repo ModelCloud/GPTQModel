@@ -26,6 +26,7 @@ reference inventories, not a promise that every combination works on every devic
 | NVFP4 (W4A16)             | ✅          | x | x | x | x             |
 | NF12                      | ✅          | x | x | x | x             |
 | SINQ                      | ✅          | x | x | x | x             |
+| TWLA (ternary weights + low-bit activations) | ✅ | x | x | x | x |
 | BitsAndBytes              | ✅          | x | x | x | x             |
 | Rotation                  | ✅          | x | x | x | x             |
 | GPTAQ                     | ✅          | ✅ | ✅ | ✅ | ✅             |

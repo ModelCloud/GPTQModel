@@ -1133,7 +1133,9 @@ log = setup_logger()
 # must use a kernel that supports the model's final device (issues #4381,
 # #6170). GPTQ's TRITON packer is CUDA-only; its portable counterpart is
 # ``TorchLinear``, which reads the same packed layout.
-_IN_SESSION_KERNEL_METHODS = frozenset({METHOD.AWQ, METHOD.GPTQ, METHOD.QQQ, METHOD.GGUF})
+_IN_SESSION_KERNEL_METHODS = frozenset(
+    {METHOD.AWQ, METHOD.GPTQ, METHOD.QQQ, METHOD.TWLA, METHOD.GGUF}
+)
 
 
 def _kernel_supports_device(kernel, device) -> bool:
@@ -1238,6 +1240,7 @@ _METHOD_PACK_BACKEND = {
     METHOD.EXL3: BACKEND.EXL3_EXLLAMA_V3,
     METHOD.GGUF: BACKEND.AUTO,
     METHOD.BITSANDBYTES: BACKEND.BITSANDBYTES,
+    METHOD.TWLA: BACKEND.TWLA_TORCH,
 }
 
 
@@ -9201,12 +9204,13 @@ class BaseQModel(nn.Module):
             METHOD.VPTQ,
             METHOD.TETRA,
             METHOD.MACAQ,
+            METHOD.TWLA,
             METHOD.NF12,
             METHOD.CPTC,
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/OSTQUANT/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/MACAQ/NF12/CPTC"
+                "only support GPTQ/ADMMQ/OSTQUANT/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 
