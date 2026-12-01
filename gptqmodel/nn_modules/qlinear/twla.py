@@ -29,6 +29,7 @@ from ...utils.backend import BACKEND
 from ..forward_dtype_lock import require_no_forward
 from ..qlinear._numerics import fp32_epilogue_context
 from . import WeightOnlyQuantLinear
+from ._compile_support import COMPILE_LEVEL
 
 
 class TwlaTorchLinear(WeightOnlyQuantLinear):
@@ -60,6 +61,20 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
     SUPPORTS_PACK_DTYPES = [torch.int32]
     SUPPORTS_ADAPTERS = []
     SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+
+    # Portable torch forward, measured on CPU with tests/kernels/compile_probe.py
+    # on the default runtime state (kotms=True, act_bits=16): eager=True,
+    # graph_breaks=0, and dynamo/aot_eager/inductor all pass.  The ILA-AMP
+    # activation path (act_bits<16) has Tensor.item() graph breaks, but that is
+    # an opt-in state, not the default.  CUDA-graph capture is CUDA-only and
+    # not measured here; the forward also allocates its output in Python, so the
+    # class does not claim capture.
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.INDUCTOR
+    SUPPORTS_GRAPH_CAPTURE = False
+    SUPPORTS_COMPILE = False
+    SUPPORTS_COMPILE_EAGER_REASON = (
+        "portable TWLA decode has no measured static-cache win (#4984)"
+    )
 
     REQUIRES_FORMAT_V2 = False
     QUANT_TYPE = "twla"
