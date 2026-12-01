@@ -47,8 +47,9 @@ eligible when quantization starts.
 For a dense model, `moe_vram_strategy` does not apply. To distribute dense
 module work, configure `dense_vram_strategy` and
 `dense_vram_strategy_devices` instead. Loading an already-quantized model
-across GPUs is a separate operation and can use `device_map="auto"`; that
-controls inference placement, not quantization parallelism.
+across GPUs is a separate operation and can use `placement="accel"` (see
+[WeightLoader and the placement language](weight-loader.md)); that controls
+inference placement, not quantization parallelism.
 
 ## Explicit device sequences
 
@@ -896,9 +897,9 @@ checks actual movers with 8 workers and 32 tasks per process; the settings-updat
 regression separately checks retained VMM allocations. The explicit nested-copy
 option cannot override allocator safety guards.
 
-Inference is **not** covered by this routing. Loading the quantized model with
-`device_map="auto"` installs `gptqmodel.weight_loader`'s `AlignDevicesHook`, whose
-`send_to_device` moves activations with a plain `Tensor.to`; on an asymmetric
+Inference is **not** covered by this routing. Loading the quantized model across
+devices (for example `placement="accel"`) installs `gptqmodel.weight_loader`'s
+`AlignDevicesHook`, whose `send_to_device` moves activations with a plain `Tensor.to`; on an asymmetric
 ROCm topology that still segfaults (exit 139) inside `hipMemcpyPeerAsync`.
 Measured on 2x R9700 (`gfx1201`, ROCm 7.16.26385): quantization completes, then
 `generate()` on the same two devices crashes from

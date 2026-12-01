@@ -14,14 +14,15 @@ from gptqmodel import GPTQModel
 
 model = GPTQModel.load(
     "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-    device_map="auto",
+    placement="accel",
 )
 ```
 
 Use a local checkpoint directory or a Hugging Face repository ID.
-`device_map="auto"` places whole decoder layers, and an explicit device map can
-pin those layers. The devices must have room for the packed weights and
-execution workspace. On NVIDIA Blackwell, the default backend uses Triton
+`placement="accel"` places whole decoder layers across the visible accelerators,
+and an explicit `Placement` can pin those layers (see
+[WeightLoader and the placement language](weight-loader.md)). The devices must
+have room for the packed weights and execution workspace. On NVIDIA Blackwell, the default backend uses Triton
 block-scaled MMA directly on the published weights. Older NVIDIA GPUs with
 compute capability 8.0 or later use Marlin for tile-aligned projections.
 `backend="marlin"` explicitly requires Marlin for every packed projection.
@@ -76,7 +77,7 @@ from gptqmodel.quantization.config import CalibrationConfig, QuantizeConfig
 
 model = GPTQModel.load(
     "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-    device_map="auto",
+    placement="accel",
     quantize_config=QuantizeConfig(bits=4, group_size=128),
 )
 model.quantize(
@@ -108,7 +109,7 @@ from gptqmodel.quantization.config import CalibrationConfig
 
 model = GPTQModel.load(
     "deepseek-ai/DeepSeek-V4.1-Flash",
-    device_map="auto",
+    placement="accel",
     quantize_config=EXL3Config(bits=3.5, codebook="q4nx"),
 )
 model.quantize(
