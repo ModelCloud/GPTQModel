@@ -510,6 +510,10 @@ def test_humming_rejects_unsupported_layouts():
         )
 
 
+@pytest.mark.skipif(
+    cuda_only_skip_reason("Humming") is not None,
+    reason="ROCm rejects Humming before the runtime import check",
+)
 def test_humming_validate_once_reports_missing_runtime(monkeypatch):
     monkeypatch.setattr(
         "gptqmodel.nn_modules.qlinear.humming.humming_import_exception",
