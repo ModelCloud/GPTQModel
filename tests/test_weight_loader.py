@@ -320,6 +320,57 @@ def test_cpu_offload_executes_on_gpu(tmp_path):
     assert model.layers[2].proj.weight.device.type == "meta"
 
 
+def test_whole_model_disk_offload_dispatch_runs_on_cpu(tmp_path):
+    # A single root rule is one uniform subtree: no child has its own target,
+    # so dispatch used to give every leaf a resident hook, which then tried to
+    # place the offloaded meta weights and raised.
+    torch.manual_seed(0)
+    reference = Tiny(tie=False)
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    _save(reference, str(ckpt))
+    model = _meta_model(tie=False)
+    loader = WeightLoader(Placement({"": "disk>cpu"}), offload_dir=str(tmp_path / "off"))
+    report = loader.load(model, str(ckpt))
+    assert "layers.1.proj.weight" in report.offloaded
+    loader.dispatch(model)
+    ids = torch.randint(0, 32, (2, 5))
+    torch.testing.assert_close(model(ids), reference(ids))
+    assert model.layers[1].proj.weight.device.type == "meta"
+    assert model.head.weight.device.type == "meta"
+    remove_hook_from_submodules(model)
+
+
+@pytest.mark.skipif(CUDA_COUNT < 1, reason="needs an accelerator")
+def test_whole_model_cpu_offload_keeps_weights_off_the_accelerator(tmp_path):
+    # `placement="cpu>accel:0"` must keep the weights off the accelerator; a
+    # resident hook per leaf used to move every weight onto it at dispatch.
+    torch.manual_seed(0)
+    reference = Tiny(tie=False)
+    _save(reference, str(tmp_path))
+    model = _meta_model(tie=False)
+    loader = WeightLoader(Placement({"": "cpu>cuda:0"}))
+    loader.load(model, str(tmp_path))
+    torch.cuda.synchronize()
+    before = torch.cuda.memory_allocated(0)
+    loader.dispatch(model)
+    torch.cuda.synchronize()
+    # Only the non-persistent `scale` buffer (not offloaded) may land on the
+    # accelerator: one allocator block, far below the parameter bytes.
+    param_bytes = sum(p.numel() * p.element_size() for p in reference.parameters())
+    assert torch.cuda.memory_allocated(0) - before < param_bytes // 4
+    assert all(p.device.type != "cuda" for p in model.parameters())
+    seen = []
+    handle = model.layers[1].proj.register_forward_hook(lambda _m, _i, o: seen.append(o.device.type))
+    ids = torch.randint(0, 32, (2, 5))
+    out = model(ids)
+    handle.remove()
+    assert seen == ["cuda"]  # executed on the accelerator
+    torch.testing.assert_close(out.cpu(), reference(ids))
+    assert all(p.device.type != "cuda" for p in model.parameters())
+    remove_hook_from_submodules(model)
+
+
 def test_disk_offload_of_a_tied_embedding_onloads_the_head(tmp_path):
     # The checkpoint and the offload index store a tied group once
     # (`embed.weight`); the head's disk hook asked for `head.weight` and

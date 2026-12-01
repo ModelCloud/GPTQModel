@@ -402,6 +402,16 @@ class WeightLoader:
         if self.offload_dir is not None and os.path.isfile(os.path.join(self.offload_dir, "index.json")):
             disk_map = OffloadedWeightsLoader(save_folder=self.offload_dir, tied_groups=find_tied_parameters(model))
 
+        if root is not None:
+            # A whole-model ``cpu>`` / ``disk>`` target is one uniform subtree at
+            # the root, so no child has its own entry and ``visit`` would give
+            # every leaf a resident hook on the execution device (CPU offload
+            # silently loaded everything onto the accelerator; disk offload
+            # failed on the meta tensors). Hand the root target to each
+            # top-level child, as the container branch in ``visit`` does.
+            for child_name, _child in model.named_children():
+                targets.setdefault(child_name, root)
+
         root_rule = placement.rules.get("")
         # Outputs return to the input device; the root hook itself only needs
         # a device for module-level tensors, which the root rule names.

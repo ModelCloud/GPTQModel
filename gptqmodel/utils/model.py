@@ -2365,7 +2365,7 @@ def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None
             if module is not None:
                 attach_align_device_hook(
                     module, execution_device=target.execution, offload=True,
-                    weights_map=weights_map, module_name=name,
+                    weights_map=weights_map, module_name=name, io_same_device=True,
                 )
 
     # `CpuOffload` drives whole modules; a parameterless structural module
@@ -2382,7 +2382,11 @@ def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None
     prev_hook = None
     for name, target in cpu_offload_group:
         module = get_module_by_name_suffix(model, name)
-        _, prev_hook = cpu_offload_with_hook(module, execution_device=target.execution, prev_module_hook=prev_hook)
+        # Return outputs to the caller's device like the resident entries below:
+        # modules under the root rule carry no hook to pull them back (#6558).
+        _, prev_hook = cpu_offload_with_hook(
+            module, execution_device=target.execution, prev_module_hook=prev_hook, io_same_device=True,
+        )
     # The first CPU-offloaded module offloads the last one before it runs.
     if len(cpu_offload_group) > 1:
         get_module_by_name_suffix(model, cpu_offload_group[0][0])._hf_hook.prev_module_hook = prev_hook
