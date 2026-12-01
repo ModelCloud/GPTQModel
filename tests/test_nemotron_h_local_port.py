@@ -3,7 +3,6 @@
 """Exact native Nemotron-H binding, not checkpoint Python or a look-alike."""
 
 import json
-from types import SimpleNamespace
 
 import pytest
 import torch
@@ -136,22 +135,6 @@ def test_transformers_checkpoint_loads_bit_exactly_into_vendored_class(tmp_path,
         assert type(loaded) is NemotronHForCausalLM
         torch.testing.assert_close(loaded(ids).logits, expected, atol=0, rtol=0)
         assert oracle.state_dict().keys() == loaded.state_dict().keys()
-
-
-def test_native_hook_never_overwrites_legacy_shaped_mixers():
-    # The old hook assigned type(mixer).forward process-wide, even for a native
-    # definition. Such a global mutation must not return with an optional kernel.
-    def original(self, *args, **kwargs):
-        return "unchanged"
-
-    mixer_class = type("NemotronHMamba2Mixer", (), {
-        "forward": original, "torch_forward": original, "cuda_kernels_forward": original,
-    })
-    wrapper = NemotronHQModel.__new__(NemotronHQModel)
-    wrapper.__dict__["model"] = SimpleNamespace(model=SimpleNamespace(layers=[SimpleNamespace(mixer=mixer_class())]))
-    wrapper.load_quantized_model = True
-    wrapper.monkey_patch()
-    assert mixer_class.forward is original
 
 
 @pytest.mark.parametrize("trust", [False, True])

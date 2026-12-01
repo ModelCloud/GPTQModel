@@ -73,7 +73,7 @@ class NemotronHQModel(BaseQModel):
         model_class="gptqmodel.models.ports.nemotron_h.NemotronHForCausalLM",
     )
     require_trust_remote_code = _LegacySiblingPolicy()
-    require_monkeypatch = _LegacySiblingPolicy()
+    require_monkeypatch = False
     out_of_model_tensors = _NativeExtraTensors()
     layer_modules_strict = False
     # Routed-expert cardinality lives on `n_routed_experts` (not `num_experts`).
@@ -129,5 +129,3 @@ class NemotronHQModel(BaseQModel):
                 return []
         return super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
 
-    def monkey_patch(self):
-        """Compatibility no-op: native Transformers owns optional-kernel dispatch."""

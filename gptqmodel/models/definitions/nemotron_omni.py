@@ -166,9 +166,6 @@ class NemotronOmniQModel(NemotronHQModel):
     def run_input_capture(self, example, use_cache: bool, data_device):
         return self.model(**example, use_cache=use_cache)
 
-    def monkey_patch(self):
-        """Native Transformers owns optional-kernel dispatch; never mutate classes."""
-
     @classmethod
     def awq_input_feature_aggregation(cls, module_name):
         # `norm -> in_proj` replays the whole Mamba mixer, whose chunked scan
