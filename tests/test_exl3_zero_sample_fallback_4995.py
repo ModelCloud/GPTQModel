@@ -398,6 +398,7 @@ def _process_processor() -> processor_module.EXL3Processor:
     processor.qcfg = EXL3Config(bits=4)
     processor.tasks = {}
     processor.lm_head_name = "lm_head"
+    processor.lock = threading.Lock()
     processor._stats_lock = threading.Lock()
     processor.durations = []
     processor.avg_losses = []

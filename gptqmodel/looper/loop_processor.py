@@ -1043,13 +1043,29 @@ class LoopProcessor:
 
         self.log_save_async(stat)
 
-    def record_stat_row(self, module, *, loss, nsamples, damp: str, duration: float, extra=None, dynamic: bool = True):
+    def record_stat_row(
+        self,
+        module,
+        *,
+        loss=None,
+        nsamples=None,
+        damp: Optional[str] = None,
+        duration: float,
+        extra=None,
+        dynamic: bool = True,
+        include_loss: bool = True,
+        track: bool = True,
+    ):
         """Append, track and print one per-module quantization row.
 
         Key order is the column order of the console table and ``quant_log.csv``:
         identity, loss, samples, damp, time, forward time, then ``extra`` and
         ``dynamic``. A string ``loss`` is shown verbatim; a numeric one is also
-        tracked in ``avg_losses``.
+        tracked in ``avg_losses``. ``include_loss=False`` omits the loss,
+        samples and damp columns (EoRA rows describe adapter fitting, not
+        quantization loss). ``track=False`` publishes the row without
+        appending to ``durations``, ``avg_losses`` or ``module_names``
+        (weight-only rows are untracked).
         """
 
         numeric_loss = isinstance(loss, (int, float))
@@ -1059,23 +1075,26 @@ class LoopProcessor:
             PROCESS_LOG_MODULE: module.name,
             MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
             DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
-            QUANT_LOG_LOSS: f"{loss:.10f}" if numeric_loss else loss if isinstance(loss, str) else "unknown",
-            QUANT_LOG_NSAMPLES: f"{nsamples}",
-            QUANT_LOG_DAMP: damp,
-            PROCESS_LOG_TIME: f"{duration:.3f}",
-            PROCESS_LOG_FWD_TIME: self.formatted_fwd_time(),
-            **(extra or {}),
         }
+        if include_loss:
+            stat[QUANT_LOG_LOSS] = f"{loss:.10f}" if numeric_loss else loss if isinstance(loss, str) else "unknown"
+            stat[QUANT_LOG_NSAMPLES] = f"{nsamples}"
+            stat[QUANT_LOG_DAMP] = damp
+        stat[PROCESS_LOG_TIME] = f"{duration:.3f}"
+        stat[PROCESS_LOG_FWD_TIME] = self.formatted_fwd_time()
+        stat.update(extra or {})
         if dynamic and self.qcfg.dynamic is not None:
             stat["dynamic"] = self.qcfg.dynamic_get(layer_name=module.full_name)
 
         with self.lock:
-            self.durations.append(duration)
-            if numeric_loss:
-                self.avg_losses.append(loss)
-            self.module_names.append(f"layer-{module.layer_index}-{module.name}")
+            if track:
+                self.durations.append(duration)
+                if numeric_loss:
+                    self.avg_losses.append(loss)
+                self.module_names.append(f"layer-{module.layer_index}-{module.name}")
             self.log.append(stat)
         self.log_new_row(stat)
+        return stat
 
     def module_stat_row(self, module) -> Optional[Dict[str, Any]]:
         """Return the row ``record_stat_row`` published for ``module``."""

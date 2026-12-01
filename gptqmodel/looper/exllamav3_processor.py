@@ -29,8 +29,6 @@ from ..exllamav3.modules.quant.exl3_lib.quantize import (
 )
 from ..exllamav3.trellis import EXL3_CODEBOOK_MARKERS, validate_trellis_k
 from ..looper.loop_processor import (
-    DTYPE_SIZE_COLUMN,
-    MODULE_FEATURE_COLUMN,
     CheckpointSupport,
     ForwardConfig,
     ProcessorLifecycleConfig,
@@ -40,16 +38,8 @@ from ..looper.named_module import NamedModule
 from ..looper.shared_input import SharedInputCaptureProcessor
 from ..models import BaseQModel
 from ..models.writer import (
-    PROCESS_LOG_FWD_TIME,
-    PROCESS_LOG_LAYER,
-    PROCESS_LOG_MODULE,
-    PROCESS_LOG_NAME,
-    PROCESS_LOG_TIME,
     PROCESS_USED_MEMORY,
-    QUANT_LOG_DAMP,
-    QUANT_LOG_LOSS,
     QUANT_LOG_LOSS_KIND,
-    QUANT_LOG_NSAMPLES,
 )
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..quantization import QuantizeConfig
@@ -2930,26 +2920,7 @@ class EXL3Processor(SharedInputCaptureProcessor):
         workspace_summary = getattr(capture, "_borrow_workspace_last_summary", None)
         workspace_totals = getattr(capture, "_borrow_workspace_totals", None)
 
-        if isinstance(proxy_err, str):
-            loss_display = proxy_err
-        else:
-            loss_display = (
-                f"{proxy_err:.10f}"
-                if isinstance(proxy_err, (int, float))
-                else "unknown"
-            )
-
-        stat = {
-            PROCESS_LOG_NAME: self.name(),
-            PROCESS_LOG_LAYER: module.layer_index,
-            PROCESS_LOG_MODULE: module.name,
-            MODULE_FEATURE_COLUMN: self.module_feature_summary(module),
-            DTYPE_SIZE_COLUMN: self.module_dtype_size_summary(module),
-            QUANT_LOG_LOSS: loss_display,
-            QUANT_LOG_NSAMPLES: f"{capture.nsamples}",
-            QUANT_LOG_DAMP: f"{_EXL3_SIGMA_REG:.5f}",
-            PROCESS_LOG_TIME: f"{duration:.3f}",
-            PROCESS_LOG_FWD_TIME: self.formatted_fwd_time(),
+        extra = {
             PROCESS_USED_MEMORY: self.device_memory_report(),
             QUANT_LOG_LOSS_KIND: quantizer_metrics["reported_metric_kind"],
             # The writer and the DS4 MTP attach check that every module named
@@ -2969,13 +2940,13 @@ class EXL3Processor(SharedInputCaptureProcessor):
             if requests:
                 hit_rate = float(workspace_summary.get("hit_rate", 0.0) or 0.0)
                 chunk_rows = workspace_summary.get("chunk_rows")
-                stat["workspace_cache_requests"] = str(requests)
-                stat["workspace_cache_hit_rate"] = f"{hit_rate:.1%}"
-                stat["workspace_stage_dtype"] = workspace_summary.get(
+                extra["workspace_cache_requests"] = str(requests)
+                extra["workspace_cache_hit_rate"] = f"{hit_rate:.1%}"
+                extra["workspace_stage_dtype"] = workspace_summary.get(
                     "staging_dtype", ""
                 )
                 if chunk_rows is not None:
-                    stat["workspace_chunk_rows"] = str(chunk_rows)
+                    extra["workspace_chunk_rows"] = str(chunk_rows)
         if workspace_totals:
             total_requests = int(workspace_totals.get("requests", 0) or 0)
             if total_requests:
@@ -2983,22 +2954,17 @@ class EXL3Processor(SharedInputCaptureProcessor):
                     float(workspace_totals.get("materialized_hits", 0) or 0.0)
                     / total_requests
                 )
-                stat["workspace_total_requests"] = str(total_requests)
-                stat["workspace_total_hit_rate"] = f"{cumulative_hit_rate:.1%}"
+                extra["workspace_total_requests"] = str(total_requests)
+                extra["workspace_total_hit_rate"] = f"{cumulative_hit_rate:.1%}"
 
-        if self.qcfg.dynamic is not None:
-            stat["dynamic"] = self.qcfg.dynamic_get(layer_name=module.full_name)
-
-        with self._stats_lock:
-            self.durations.append(duration)
-            if isinstance(proxy_err, (int, float)):
-                self.avg_losses.append(proxy_err)
-            self.module_names.append(
-                f"layer-{module.layer_index}-{module.name}"
-            )
-            self.log.append(stat)
-
-        self.log_new_row(stat)
+        stat = self.record_stat_row(
+            module,
+            loss=proxy_err,
+            nsamples=capture.nsamples,
+            damp=f"{_EXL3_SIGMA_REG:.5f}",
+            duration=duration,
+            extra=extra,
+        )
 
         capture.free()
         del input_weight, out_tensors, stream_payload

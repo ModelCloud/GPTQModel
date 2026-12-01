@@ -261,6 +261,50 @@ def test_record_stat_row_dynamic_column_is_last_and_optional(dynamic):
         assert processor.log[0]["dynamic"] == {"group_size": 32}
 
 
+def test_record_stat_row_without_loss_columns_keeps_the_eora_row():
+    processor = _stat_processor()
+
+    returned = processor.record_stat_row(
+        _stat_module(), duration=0.5, extra={"(v)ram": "0.00MB"}, include_loss=False,
+    )
+
+    (row,) = processor.log
+    assert list(row.items()) == _IDENTITY + [
+        ("time", "0.500"), ("fwd_time", "1.250"), ("(v)ram", "0.00MB"),
+    ]
+    assert returned is row
+    assert processor.durations == [0.5]
+    assert processor.avg_losses == []
+    assert processor.module_names == ["layer-3-mlp.down_proj"]
+    processor.log_new_row.assert_called_once_with(row)
+
+
+def test_record_stat_row_untracked_keeps_the_weight_only_row():
+    processor = _stat_processor()
+
+    processor.record_stat_row(
+        _stat_module(),
+        loss="rtn: 0.0123457",
+        nsamples=0,
+        damp="0.00000",
+        duration=0.0,
+        extra={"(v)ram": "n/a", "lifecycle": "weight_only"},
+        dynamic=False,
+        track=False,
+    )
+
+    (row,) = processor.log
+    assert list(row.items()) == _IDENTITY + [
+        ("loss", "rtn: 0.0123457"), ("samples", "0"), ("damp", "0.00000"),
+        ("time", "0.000"), ("fwd_time", "1.250"), ("(v)ram", "n/a"),
+        ("lifecycle", "weight_only"),
+    ]
+    assert processor.durations == []
+    assert processor.avg_losses == []
+    assert processor.module_names == []
+    processor.log_new_row.assert_called_once_with(row)
+
+
 def test_build_quant_module_derives_kwargs_from_the_given_config(monkeypatch):
     from types import SimpleNamespace
 
