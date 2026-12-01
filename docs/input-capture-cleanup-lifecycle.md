@@ -49,8 +49,8 @@ flowchart TD
     K --> L["try: close progress bar<br/>log its error when capture_failed"]
     L --> M["finally"]
     M --> N{"capture_failed?"}
-    N -- "no" --> O["pre_quantize_generate_hook_end()<br/>a release error propagates"]
-    N -- "yes" --> P["try pre_quantize_generate_hook_end()<br/>log a release error instead of masking"]
+    N -- "no" --> O["pre_quantize_generate_hook_end()<br/>retie_tied_weights(model)<br/>a release error propagates"]
+    N -- "yes" --> P["try pre_quantize_generate_hook_end()<br/>retie_tied_weights(model)<br/>log a release error instead of masking"]
     O --> Q["finally: handle.remove()"]
     P --> Q
     Q --> R{"anything still propagating?"}
@@ -184,6 +184,15 @@ assume the disk helper covers that mixed state.
 Cleanup must not change checkpoint ownership: the set of `state_dict()` keys is
 identical before and after the hook round trip. Tests assert this on a real
 tiny model.
+
+Cleanup must not break weight ties either. A disk release file-backs a module
+relative to the `model=` it is given (usually the immediate parent), so a tensor
+tied from outside that parent, such as a root-level `lm_head` tied to
+`model.language_model.embed_tokens`, keeps the pre-release accelerator tensor.
+`cache_inputs()` therefore re-applies the model's ties with
+`retie_tied_weights()` right after `pre_quantize_generate_hook_end()` returns,
+the same step every checkpoint materialization takes. Definitions do not need
+their own re-tie.
 
 ## Extension points
 

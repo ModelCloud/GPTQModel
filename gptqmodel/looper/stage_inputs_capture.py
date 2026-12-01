@@ -24,6 +24,7 @@ from ..utils.linalg_warmup import await_torch_linear_prewarm
 from ..utils.logger import setup_logger
 from ..utils.looper_helpers import device_ctx, normalize_device_like, select_forward_devices
 from ..utils.model import get_module, get_module_by_name_prefix, move_to, nested_move_to
+from ..utils.tied_weights import retie_tied_weights
 from ..utils.torch import CPU, META
 
 
@@ -688,6 +689,12 @@ class StageInputsCapture:
                 # user sees the cause instead of a cleanup symptom.
                 try:
                     self.gptq_model.pre_quantize_generate_hook_end()
+                    # A disk release file-backs each side module relative to
+                    # its parent, so a tensor tied from outside that parent
+                    # (a tied `lm_head` of `language_model.embed_tokens`) keeps
+                    # the old accelerator tensor and loses the tie. Re-apply the
+                    # model's ties, as every materialization already does.
+                    retie_tied_weights(self.gptq_model.model)
                 except Exception:
                     # Deliberately not `BaseException`: an interrupt must stay
                     # interruptible even while a capture error is unwinding.

@@ -182,3 +182,82 @@ def test_declared_side_modules_stage_and_release_the_replaced_hook_modules(
             assert disk_path == "/offload"
         else:
             assert call[0] == "move_to" and call[2] == CPU
+
+
+class _CaptureReturned(Exception):
+    """Stops `quantize()` once the input-capture window has closed."""
+
+
+def _tiny_tied_lfm2_vl_checkpoint(path):
+    from tokenizers import Tokenizer, models, pre_tokenizers, trainers
+    from transformers import PreTrainedTokenizerFast
+
+    config = CONFIG_MAPPING["lfm2_vl"].from_dict(_config_dict("lfm2_vl"))
+    # The fixture ties the head to `model.language_model.embed_tokens`, which
+    # the side-module release offloads relative to `model.language_model`.
+    assert config.tie_word_embeddings and config.text_config.tie_word_embeddings
+    torch.manual_seed(0)
+    MODEL_MAP["lfm2_vl"].loader.from_config(config).save_pretrained(path)
+
+    tokenizer = Tokenizer(models.WordLevel(unk_token="<unk>"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer.train_from_iterator(
+        ["the quick brown fox jumps", "lorem ipsum dolor sit amet"],
+        trainers.WordLevelTrainer(special_tokens=["<s>", "</s>", "<unk>", "<pad>"], vocab_size=64),
+    )
+    PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer, pad_token="<pad>", bos_token="<s>", eos_token="</s>",
+    ).save_pretrained(path)
+    (Path(path) / "preprocessor_config.json").write_text(json.dumps({
+        "image_processor_type": "Lfm2VlImageProcessorFast",
+        "processor_class": "Lfm2VlProcessor",
+    }))
+    (Path(path) / "processor_config.json").write_text(json.dumps({"processor_class": "Lfm2VlProcessor"}))
+
+
+def test_disk_release_keeps_a_tied_head_on_the_released_embedding(tmp_path, monkeypatch):
+    """Closing the capture window must leave a tied `lm_head` tied (and released).
+
+    The disk release file-backs `model.language_model.embed_tokens` relative to
+    `model.language_model`, so the root-level `lm_head` that the materialization
+    tied to the embedding kept the old accelerator tensor: the tie broke and a
+    vocab x hidden copy stayed on the quantization device through layer 0.
+    """
+
+    from gptqmodel import GPTQModel, QuantizeConfig
+    from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
+    from gptqmodel.quantization.config import CalibrationConfig
+    from gptqmodel.weight_loader.filebacked import FILE_BACKED_ATTR
+
+    checkpoint = tmp_path / "checkpoint"
+    _tiny_tied_lfm2_vl_checkpoint(checkpoint)
+    qmodel = GPTQModel.load(
+        str(checkpoint),
+        QuantizeConfig(bits=4, group_size=32, offload_to_disk_path=str(tmp_path / "offload")),
+        device="cpu",
+    )
+    assert qmodel.quantize_config.offload_to_disk and qmodel.checkpoint_source is not None
+
+    embed_tokens = qmodel.model.get_input_embeddings()
+    released = {}
+    real_cache_inputs = StageInputsCapture.cache_inputs
+
+    def cache_inputs(self, *args, **kwargs):
+        real_cache_inputs(self, *args, **kwargs)
+        released["embed_weight"] = embed_tokens.weight
+        released["head_weight"] = qmodel.model.lm_head.weight
+        released["embed_backing"] = getattr(embed_tokens, FILE_BACKED_ATTR, None)
+        raise _CaptureReturned
+
+    monkeypatch.setattr(StageInputsCapture, "cache_inputs", cache_inputs)
+    calibration = [
+        {"input_ids": torch.randint(4, 60, (1, 16)), "attention_mask": torch.ones(1, 16, dtype=torch.long)}
+    ]
+    with pytest.raises(_CaptureReturned):
+        qmodel.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1))
+
+    # The release really file-backed the embedding (the transition under test).
+    assert released["embed_backing"] is not None
+    assert released["head_weight"] is released["embed_weight"], (
+        "the tied lm_head kept its pre-release tensor"
+    )
