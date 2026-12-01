@@ -35,7 +35,9 @@ from ..utils.rocm import IS_ROCM, warn_unsupported_rocm
 from ..utils.structure import print_module_tree
 from ..utils.tied_weights import (
     lm_head_is_tied,
+    resolve_tied_weights_keys,
     retie_tied_weights,
+    tied_weights_keys,
     word_embeddings_tied,
 )
 from ..weight_loader.source import CheckpointSource
@@ -4360,7 +4362,21 @@ def ModelLoader(cls):
                     for name, value in layerwise.items()
                 }
         else:
-            entries = placement_entries(model, explicit_placement.bind(model, dtype=dtype))
+            # The meta shell is tied only after the checkpoint load, so bind with
+            # the pairs it will tie: otherwise a rule that splits a tied head
+            # from its embedding survives and the shared tensor lands on the
+            # head's device behind the embedding's placement (#6513).
+            tied_pairs = tied_weights_keys(model)
+            if tied_pairs is None:
+                tied_pairs = resolve_tied_weights_keys(model)
+            entries = placement_entries(
+                model,
+                explicit_placement.bind(
+                    model,
+                    dtype=dtype,
+                    tied_groups=[[target, source] for target, source in tied_pairs.items()],
+                ),
+            )
             log.info(f"Loader: honoring explicit placement request: {explicit_placement!r}")
         original_entries = dict(entries)
         # Checkpoint loading needs non-overlapping entries: parent and child entries

@@ -365,22 +365,29 @@ class Placement:
 
         return not any(rule.target.is_policy for rule in self._rules)
 
-    def bind(self, model: nn.Module, *, dtype: Optional[torch.dtype] = None) -> "Placement":
+    def bind(
+        self,
+        model: nn.Module,
+        *,
+        dtype: Optional[torch.dtype] = None,
+        tied_groups: Iterable[Sequence[str]] = (),
+    ) -> "Placement":
         """Resolve every policy rule against ``model``; returns a concrete placement.
 
         ``dtype`` is the floating dtype the tensors will have after loading
         (sizes of a meta-built model are measured at that width). A tied-weight
         group can only hold one tensor, so every member follows the group's
         first registered member (the input embedding of a tied head) -- also
-        for explicit rules that split it (#4866). Returns ``self`` when nothing
-        had to change.
+        for explicit rules that split it (#4866). ``tied_groups`` names groups
+        of parameter names that will be tied but are not shared yet (an untied
+        meta shell, #6513). Returns ``self`` when nothing had to change.
         """
 
         from .planner import _co_locate_ties, plan_auto, plan_budget
 
         if self.is_bound:
             ordered = OrderedDict((rule.key, rule.target) for rule in self._rules)
-            _co_locate_ties(model, ordered)
+            _co_locate_ties(model, ordered, tied_groups)
             if ordered == OrderedDict((rule.key, rule.target) for rule in self._rules):
                 return self
             return Placement(ordered)
@@ -399,7 +406,7 @@ class Placement:
                 rules[key] = target
 
         ordered = OrderedDict(rules)
-        _co_locate_ties(model, ordered)
+        _co_locate_ties(model, ordered, tied_groups)
         return Placement(ordered)
 
     def check(self, model: nn.Module) -> None:
