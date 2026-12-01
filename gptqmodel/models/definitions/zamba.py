@@ -5,18 +5,10 @@ from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
-class ZambaQModel(BaseQModel):
-    loader = LocalModelLoader(
-        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
-        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
-    )
+def _zamba_module_tree(shared_block):
+    """Return the Zamba decoder tree; Zamba and Zamba2 differ only in the shared block's name."""
 
-    layer_modules_strict = False
-    require_pkgs = ["mamba_ssm>=2.3.1", "causal_conv1d>=1.2.0"]
-
-    pre_lm_head_norm_module = "model.final_layernorm"
-
-    module_tree = [
+    return [
         "model",
         "layers",
         "#",
@@ -32,9 +24,23 @@ class ZambaQModel(BaseQModel):
             # checkpoint-owned but its nested projections are not part of the
             # declared quantization plan, so exclude the whole subtree
             # explicitly instead of leaving it undeclared.
-            "shared_transf": ("shared_transf:!",),
+            shared_block: (f"{shared_block}:!",),
         },
     ]
+
+
+class ZambaQModel(BaseQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+        model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+    )
+
+    layer_modules_strict = False
+    require_pkgs = ["mamba_ssm>=2.3.1", "causal_conv1d>=1.2.0"]
+
+    pre_lm_head_norm_module = "model.final_layernorm"
+
+    module_tree = _zamba_module_tree("shared_transf")
 
     def capture_first_layer_input_kwargs(self, args, kwargs, batch_device, layer_input_kwargs):
         layer_input_kwargs = super().capture_first_layer_input_kwargs(args, kwargs, batch_device, layer_input_kwargs)

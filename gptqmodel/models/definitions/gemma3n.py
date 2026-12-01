@@ -9,7 +9,6 @@ import torch
 
 from ...utils.device import get_device
 from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
-from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from . import LlamaQModel
@@ -94,22 +93,6 @@ def _restore_gemma3n_root_scale_buffers(model):
 
         restored = torch.tensor(value, dtype=current.dtype, device="cpu")
         _set_non_persistent_buffer(language_model, name, restored)
-
-
-def _capture_gemma3n_positional_inputs(model_def, args, kwargs, batch_device):
-    """Preserve Gemma 3n decoder positional inputs in their original order."""
-
-    layer_input = super(type(model_def), model_def).capture_first_layer_positional_inputs(args, kwargs, batch_device)
-
-    # Keyword-based invocations already persist extras through layer_input_kwargs.
-    if kwargs.get("hidden_states") is not None:
-        return layer_input
-
-    if len(args) > 1 and args[1] is not None:
-        layer_input.append(nested_move_to(args[1], device=batch_device)) # position_embeddings
-    if len(args) > 2 and args[2] is not None:
-        layer_input.append(move_to(args[2], device=batch_device)) # per_layer_input
-    return layer_input
 
 
 def _prepare_gemma3n_replay_kwargs(model_def, layer, layer_input, additional_inputs, target_device):
@@ -276,7 +259,17 @@ class Gemma3nTextQModel(LlamaQModel):
     def capture_first_layer_positional_inputs(self, args, kwargs, batch_device):
         """Keep Gemma 3n decoder positional inputs available for first-layer replay."""
 
-        return _capture_gemma3n_positional_inputs(self, args, kwargs, batch_device)
+        layer_input = super().capture_first_layer_positional_inputs(args, kwargs, batch_device)
+
+        # Keyword-based invocations already persist extras through layer_input_kwargs.
+        if kwargs.get("hidden_states") is not None:
+            return layer_input
+
+        if len(args) > 1 and args[1] is not None:
+            layer_input.append(nested_move_to(args[1], device=batch_device)) # position_embeddings
+        if len(args) > 2 and args[2] is not None:
+            layer_input.append(move_to(args[2], device=batch_device)) # per_layer_input
+        return layer_input
 
     def capture_first_layer_input_kwargs(self, args, kwargs, batch_device, layer_input_kwargs):
         """Persist Gemma 3n projected per-layer inputs for later decoder replays."""
@@ -305,7 +298,7 @@ class Gemma3nTextQModel(LlamaQModel):
         super().pre_quantize_generate_hook_end()
 
 
-class Gemma3nForConditionalGenerationGPTQ(BaseQModel):
+class Gemma3nForConditionalGenerationGPTQ(Gemma3nTextQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
@@ -313,8 +306,9 @@ class Gemma3nForConditionalGenerationGPTQ(BaseQModel):
         tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
     )
 
-    layer_modules_strict = False
-    support_batch_quantize = False
+    # The composite checkpoint has no fusion admission; do not inherit the text one.
+    fusable = None
+
     require_load_processor = True
     pre_lm_head_norm_module = "model.language_model.norm"
     rotary_embedding = "model.language_model.rotary_emb"
@@ -326,47 +320,5 @@ class Gemma3nForConditionalGenerationGPTQ(BaseQModel):
         "#",
         _gemma3n_decoder_block(),
     ]
-
-    def after_model_load(self, model, load_quantized_model=False):
-        model = super().after_model_load(model, load_quantized_model=load_quantized_model)
-        _restore_gemma3n_root_scale_buffers(model)
-        return model
-
-    def awq_module_replay_inputs(self, module, x, module_kwargs):
-        """Supply the producer's K/V when AWQ replays a KV-shared consumer attention."""
-
-        x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
-        return _gemma3n_awq_replay_inputs(self, module, x, module_kwargs)
-
-    def capture_first_layer_positional_inputs(self, args, kwargs, batch_device):
-        """Keep Gemma 3n decoder positional inputs available for first-layer replay."""
-
-        return _capture_gemma3n_positional_inputs(self, args, kwargs, batch_device)
-
-    def capture_first_layer_input_kwargs(self, args, kwargs, batch_device, layer_input_kwargs):
-        """Persist Gemma 3n projected per-layer inputs for later decoder replays."""
-
-        layer_input_kwargs = super().capture_first_layer_input_kwargs(args, kwargs, batch_device, layer_input_kwargs)
-        language_model = _resolve_gemma3n_language_model(self)
-        all_per_layer_inputs = getattr(language_model, "_gptqmodel_cached_all_per_layer_inputs", None)
-        if all_per_layer_inputs is not None:
-            layer_input_kwargs[_GEMMA3N_ALL_PER_LAYER_INPUTS] = move_to(all_per_layer_inputs, device=batch_device)
-        return layer_input_kwargs
-
-    def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
-        """Refresh Gemma 3n layer kwargs during cached replay."""
-
-        additional_inputs = super().prepare_layer_replay_kwargs(
-            layer, layer_input, additional_inputs, target_device
-        )
-        return _prepare_gemma3n_replay_kwargs(self, layer, layer_input, additional_inputs, target_device)
-
-    def pre_quantize_generate_hook_start(self):
-        _restore_gemma3n_root_scale_buffers(self.model)
-        _patch_gemma3n_per_layer_input_capture(self)
-
-    def pre_quantize_generate_hook_end(self):
-        _restore_gemma3n_per_layer_input_capture(self)
-        super().pre_quantize_generate_hook_end()
 
 __all__ = ["Gemma3nForConditionalGenerationGPTQ", "Gemma3nTextQModel"]
