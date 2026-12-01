@@ -18,6 +18,7 @@ from torch import nn
 from gptqmodel.looper.awq_processor import (
     AWQProcessor,
     _accumulate_awq_weight_mean,
+    _awq_symmetric_scale_limit,
     _AWQLayerState,
     _AWQScaleGroupError,
     _compute_awq_weight_mean,
@@ -1802,10 +1803,16 @@ def test_awq_pseudo_quantize_nan_guard_uses_one_host_read():
     torch.manual_seed(0)
     w = torch.randn(16, 8)
 
-    recorder = _ScalarReadRecorder()
-    with recorder:
-        processor.pseudo_quantize_tensor(w)
-    assert recorder.scalar_reads == 1
+    # The symmetric scale limit is cached per process. Count both the first
+    # call after a cold cache and a warm call, so the result cannot depend on
+    # which earlier test happened to fill the cache.
+    _awq_symmetric_scale_limit.cache_clear()
+    for _ in range(2):
+        recorder = _ScalarReadRecorder()
+        with recorder:
+            processor.pseudo_quantize_tensor(w)
+        assert recorder.scalar_reads == 1
+    assert _awq_symmetric_scale_limit.cache_info().misses == 1
 
     nan_weights = w.clone()
     nan_weights[0, 0] = float("nan")
