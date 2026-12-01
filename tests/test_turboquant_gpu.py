@@ -77,8 +77,18 @@ def test_packed_cache_matches_cpu(key_bits, value_bits, dtype):
     gpu_keys, gpu_values = gpu_cache.layers[0].materialize()
     assert gpu_keys.dtype == dtype
     assert gpu_values.dtype == dtype
-    assert torch.allclose(cpu_keys.float(), gpu_keys.cpu().float(), atol=2e-6, rtol=1e-5)
-    assert torch.allclose(cpu_values.float(), gpu_values.cpu().float(), atol=2e-6, rtol=1e-5)
+    # Both devices run the same float32 dequantization and then narrow to the
+    # input dtype. Their float32 last bits can differ, and a value on a
+    # rounding boundary then narrows to an adjacent fp16/bf16 value. One
+    # storage ULP is the expected device difference; the packed codes and the
+    # float32 norms above already pin the quantization itself.
+    storage_ulp = torch.finfo(dtype).eps
+    assert torch.allclose(
+        cpu_keys.float(), gpu_keys.cpu().float(), atol=2e-6, rtol=storage_ulp
+    )
+    assert torch.allclose(
+        cpu_values.float(), gpu_values.cpu().float(), atol=2e-6, rtol=storage_ulp
+    )
     assert gpu_cache.storage_bytes() == cpu_cache.storage_bytes()
 
 
