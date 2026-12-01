@@ -222,11 +222,14 @@ flowchart TD
     J -- "M=1" --> K["gptq_gemv scales the FP32 activation"]
     J -- "no" --> L{"fused small-M GEMM gate"}
     L -- "yes" --> M["gptq_gemm folds sinq_scale into the FP32 weight"]
-    L -- "no" --> N["dense FP32 weight times sinq_scale, linear_wide_bias"]
+    L -- "no" --> N{"scaled weight fits the activation dtype?"}
+    N -- "yes" --> N1["dense decode and fold in the activation dtype, shared epilogue"]
+    N -- "no" --> N2["dense FP32/FP64 weight times sinq_scale, linear_wide_bias"]
     K --> O["fused bias epilogue, one output round"]
     M --> O
     H --> P["tile addmm and bias, one output round"]
-    N --> P
+    N1 --> P
+    N2 --> P
 ```
 
 For the 1D path, both fused kernels and the streaming decoder round the
@@ -234,6 +237,9 @@ decoded weight once to the activation dtype, so their gates require the
 *scaled* weight to fit that dtype. `SinqLinear._decoded_weight_fits` adds the bound
 `max|scales| × maxq × max|sinq_scale| <= finfo(dtype).max` on top of the base
 range answer; a checkpoint that exceeds it keeps the wide dense reduction.
+The non-fused dense fallback uses the same answer: it decodes and folds in the
+activation dtype when the scaled weight fits, and otherwise keeps the
+FP32/FP64 wide decode and reduction.
 The GEMV applies the multiplier to the FP32 activation rather than the packed
 weight, because a Sinkhorn column multiplier can exceed the activation dtype's
 range while the product that cancels it stays finite.
@@ -249,6 +255,7 @@ streaming decoder are eval-only paths.
 | 1D uniform affine forward | Dense FP32 weight reconstruction per forward | Shared fused GEMV, small-M GEMM or streaming decoder |
 | Column-scale application | Multiply the dense weight per forward | GEMV scales the FP32 activation; GEMM and streaming fold it into the FP32 weight before the single cast |
 | Range guard | No fused gate; the dense path always reduced wide | Fused and streaming gates require the scaled-weight bound to fit the activation dtype; otherwise the wide dense fallback |
+| Dense fallback | FP32 decode and fold, wide reduction | Activation-dtype decode and fold when the scaled weight fits; FP32/FP64 wide reduction otherwise |
 | Dispatch cost | Full gate list per token | Cached per activation signature; invalidated by `clear_weight_cache` |
 | Codebook forward | Torch gather | Unchanged Torch gather |
 | 2D tiling forward | Dense FP32 weight reconstruction per forward | Unchanged dense wide path with one column scale per output-row block |
@@ -301,8 +308,9 @@ weight-only quantization itself still streams layer by layer.
 and BF16 tensors from earlier checkpoints. The uniform affine
 1D `SinqLinear.forward` passes `sinq_scale` into the shared GPTQ decode: the
 fused GEMV applies it to the FP32 activation, the GEMM and streaming paths
-fold it into the FP32 weight before the single cast, and the dense fallback
-multiplies the reconstructed FP32 weight. 2D tiling keeps the dense wide
+fold it into the FP32 weight before the single cast. The non-fused dense
+fallback decodes and folds in the activation dtype when the scaled weight
+fits, and otherwise multiplies the reconstructed FP32/FP64 weight. 2D tiling keeps the dense wide
 reduction, where each output-row block multiplies its decoded rows by that
 block's column scale. The NF4/NF3 path folds the scale into the temporary
 FP32 weight of the Torch gather. Bias is added in the wide reduction and the

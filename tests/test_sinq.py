@@ -1267,6 +1267,63 @@ def test_sinq_scaled_decode_range_gate_rejects_activation_overflow():
     assert not module._decoded_weight_fits(torch.float16)
 
 
+def test_sinq_dense_fallback_decodes_in_activation_dtype(monkeypatch):
+    _, _, module = _quantize_and_pack(dtype=torch.bfloat16)
+    x = torch.randn(2, 64, dtype=torch.bfloat16)
+    raw_weight = type(module).dequantize_weight(module, dtype=torch.float64)
+    expected = F.linear(
+        x.double() * module.sinq_scale.double(),
+        raw_weight.double().T,
+    ).to(x.dtype)
+    calls = []
+    original = module.dequantize_weight
+
+    def wrapped(num_itr=1, dtype=None):
+        calls.append(dtype)
+        return original(num_itr=num_itr, dtype=dtype)
+
+    monkeypatch.setattr(module, "dequantize_weight", wrapped)
+    actual = module(x)
+
+    # The CPU forward has no fused kernel; the scaled dense fallback still
+    # decodes in the activation dtype when the folded weight fits it.
+    assert calls == [torch.bfloat16]
+    assert actual.dtype == x.dtype
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+def test_sinq_dense_fallback_keeps_wide_decode_when_scaled_weight_overflows(monkeypatch):
+    weight = torch.zeros(3, 8, dtype=torch.float16)
+    weight[:, 0] = 40000.0
+    bias = torch.full((3,), -40000.0, dtype=torch.float32)
+    column_scale = torch.ones(8)
+    column_scale[0] = 2.0
+    module = _pack_known_sinq_weight(weight, bias, column_scale, dtype=torch.float16)
+    assert not module._decoded_weight_fits(torch.float16)
+
+    x = torch.zeros(2, 8, dtype=torch.float16)
+    x[:, 0] = 1.0
+    expected = F.linear(
+        x.double(),
+        weight.double() * column_scale.double(),
+        bias.double(),
+    ).to(x.dtype)
+    calls = []
+    original = module.dequantize_weight
+
+    def wrapped(num_itr=1, dtype=None):
+        calls.append(dtype)
+        return original(num_itr=num_itr, dtype=dtype)
+
+    monkeypatch.setattr(module, "dequantize_weight", wrapped)
+    actual = module(x)
+
+    # The folded weight is outside FP16's finite range even though the final
+    # bias-cancelled output is representable. Keep the wide decode.
+    assert calls == [torch.float32]
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def test_sinq_markerless_load_then_state_dict_copy_preserves_logical_zeros():
     weight = torch.tensor([[0.5, -0.25] * 4], dtype=torch.float16)
     column_scale = torch.tensor([1.0, 2.0] * 4)

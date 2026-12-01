@@ -602,3 +602,92 @@ def test_sinq_device_2d_tiling_keeps_dense_wide_path(dtype):
         actual, expected.to(dtype), rtol=2e-3, atol=_visible_atol(dtype, expected)
     )
     assert _dense_weight_candidates(module) == []
+
+
+def _force_dense_fallback(monkeypatch, module):
+    """Disable the fused GEMV/GEMM and streaming paths for one module."""
+
+    monkeypatch.setattr(module, "_can_use_rocm_gemv", lambda x: False)
+    monkeypatch.setattr(module, "_can_use_rocm_gemm", lambda x: False)
+    module.enable_streaming(False)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_sinq_device_dense_fallback_decodes_in_activation_dtype(monkeypatch, dtype):
+    _, _, module = _quantize_and_pack(dtype)
+    module.eval()
+    _force_dense_fallback(monkeypatch, module)
+    x = torch.randn(2, module.in_features, dtype=dtype, device=_device())
+    expected = F.linear(x.double(), _effective_reference(module, dtype).T).to(dtype)
+    calls = []
+    original = module.dequantize_weight
+
+    def wrapped(num_itr=1, dtype=None):
+        calls.append(dtype)
+        return original(num_itr=num_itr, dtype=dtype)
+
+    monkeypatch.setattr(module, "dequantize_weight", wrapped)
+    actual = module(x)
+
+    assert calls == [dtype]
+    torch.testing.assert_close(
+        actual, expected, rtol=2e-3, atol=_visible_atol(dtype, expected)
+    )
+
+
+def test_sinq_device_dense_fallback_keeps_wide_decode_on_scaled_overflow(monkeypatch):
+    device = _device()
+    source = nn.Linear(64, 32, bias=True, dtype=torch.float16, device=device)
+    with torch.no_grad():
+        source.weight.zero_()
+        source.weight[:, 0] = 28000.0
+        source.bias.fill_(-28000.0)
+    module = SinqLinear(
+        bits=4,
+        group_size=8,
+        desc_act=False,
+        sym=False,
+        in_features=64,
+        out_features=32,
+        bias=True,
+        register_buffers=False,
+        dtype=torch.float16,
+        compile=False,
+    )
+    column_scale = torch.ones(64, dtype=torch.float32)
+    column_scale[0] = 3.0
+    module.pack(
+        source,
+        torch.full((32, 1), 4000.0, dtype=torch.float16),
+        torch.full((32, 1), 8.0),
+        torch.zeros(64, dtype=torch.int32),
+        s_extra=column_scale,
+    )
+    module.to(device).eval()
+    module.post_init()
+    _force_dense_fallback(monkeypatch, module)
+
+    x = torch.zeros(1, 1, 64, dtype=torch.float16, device=device)
+    x[0, 0, 0] = 1.0
+    with torch.inference_mode():
+        folded = module.effective_weight(dtype=torch.float16)
+        assert torch.isinf(folded).any()
+        expected = F.linear(
+            x.double() * module.sinq_scale.double(),
+            module.dequantize_weight(dtype=torch.float32).double().T,
+            module.bias.double(),
+        ).to(x.dtype)
+    calls = []
+    original = module.dequantize_weight
+
+    def wrapped(num_itr=1, dtype=None):
+        calls.append(dtype)
+        return original(num_itr=num_itr, dtype=dtype)
+
+    monkeypatch.setattr(module, "dequantize_weight", wrapped)
+    with torch.inference_mode():
+        actual = module(x)
+
+    assert calls == [torch.float32]
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
