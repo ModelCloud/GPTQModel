@@ -912,6 +912,221 @@ def _assign_greedy_device_ids(
     return assignments
 
 
+def _build_layerwise_assignment(
+    model,
+    device,
+    layers: List[torch.nn.Module],
+    ignore_modules: List[torch.nn.Module],
+    backend: BACKEND,
+    num_gpus: Optional[int] = None,
+    budget=None,
+) -> Dict[str, str]:
+    """
+    Build a deterministic alternating module -> device assignment for multi-GPU loading.
+    Designed for quantized GPTQ models.
+
+    Rules:
+      • Input embedding(s) → GPU 0
+      • Each repeating layer → alternate across GPUs (round-robin)
+      • Output head (lm_head / embed_out):
+          – If weight-tied with input embedding → GPU 0
+          – Else → last GPU
+      • Ignore modules (e.g., norms, projections) → co-located with last layer’s GPU
+    """
+
+    if num_gpus is None:
+        num_gpus = _layerwise_device_count(device, backend)
+    if num_gpus < 1:
+        family = selector_device_family(device) or DEVICE.CPU
+        raise RuntimeError(f"No devices detected for accelerator family `{family.value}`")
+
+    if budget is not None:
+        # A memory budget names the devices that may be used. It replaces
+        # the visible-device round-robin so an unlisted GPU is never
+        # touched, and a `cpu` budget becomes the offload target.
+        budget_entries = _budget_entries(budget)
+        device_strs = [name for name, _ in budget_entries]
+        device_budgets: Optional[List[Optional[int]]] = [
+            size for _, size in budget_entries
+        ]
+        num_gpus = len(device_strs)
+    else:
+        device_budgets = None
+        device_strs = _layerwise_device_strings(device, num_gpus, backend)
+
+    device_ids = list(range(num_gpus))
+    assignment: Dict[str, str] = {}
+    layers = list(dict.fromkeys(layers))
+    mod2name = {m: n for n, m in model.named_modules()}
+
+    def assign(mod, device_id):
+        if mod is None:
+            return
+        name = mod2name.get(mod)
+        if name is not None:
+            assignment.setdefault(name, device_strs[device_id])
+
+    def default_fallback_device_id() -> int:
+        if device_budgets is None:
+            return device_ids[-1]
+        # A parameterless module (rotary embeddings, for example)
+        # cannot carry a ``CpuOffload`` hook: its
+        # `pre_forward` reads `next(module.parameters())`. Keep the
+        # structural modules on an accelerator when one is budgeted.
+        return next(
+            (index for index, name in enumerate(device_strs) if name != "cpu"),
+            device_ids[-1],
+        )
+
+    # -------------------------------------------------------------
+    # 1–3. Assign input embeddings, layers, and ignored modules
+    # -------------------------------------------------------------
+    # Input embeddings → GPU 0
+    try:
+        in_emb = model.get_input_embeddings()
+    except NotImplementedError:
+        log.warning("Model does not implement get_input_embeddings. Skipping input embeddings assignment.")
+        in_emb = None
+
+    # Alternating layers
+    layer_name2devid: Dict[str, int] = {}
+    in_emb_device_id: Optional[int] = None
+
+    if device_budgets is not None:
+        units = ([in_emb] if in_emb is not None else []) + list(layers)
+        sizes = [_module_tensor_bytes(unit) for unit in units]
+        labels = [mod2name.get(unit, "<unnamed>") for unit in units]
+        placements = _assign_greedy_device_ids(sizes, device_budgets, labels)
+        for unit, dev_id in zip(units, placements):
+            assign(unit, dev_id)
+            if unit is in_emb:
+                in_emb_device_id = dev_id
+            lname = mod2name.get(unit)
+            if lname is not None:
+                layer_name2devid[lname] = dev_id
+    else:
+        assign(in_emb, device_ids[0])
+        if in_emb is not None:
+            in_emb_device_id = device_ids[0]
+        for i, layer in enumerate(layers):
+            gpu = device_ids[i % num_gpus]
+            assign(layer, gpu)
+            lname = mod2name.get(layer)
+            if lname is not None:
+                layer_name2devid[lname] = gpu
+
+    # Ignored modules - skip input embeddings to avoid overriding GPU 0 assignment
+    # Iterate over modules that should be ignored during default layer-wise mapping
+    for mod in ignore_modules:
+        # Preserve GPU-0 placement for the input embedding module if it exists
+        if in_emb is not None and mod is in_emb:
+            continue  # Skip input embedding to preserve GPU 0 assignment
+        # Retrieve the module’s fully-qualified name
+        name = mod2name.get(mod)
+        if name is None:
+            continue
+        # Walk up the module hierarchy to find the closest ancestor that already has a device assignment
+        owner = name
+        dev_id = None
+        while owner:
+            if owner in layer_name2devid:
+                dev_id = layer_name2devid[owner]
+                break
+            if "." not in owner:
+                break
+            owner = owner.rsplit(".", 1)[0]
+        # If no ancestor is found, fall back to the default device
+        if dev_id is None:
+            dev_id = default_fallback_device_id()
+        # Assign the current module to the determined device
+        assign(mod, dev_id)
+    # -------------------------------------------------------------
+    # 4. Handle lm_head / output projection explicitly
+    # -------------------------------------------------------------
+    # Look for lm_head or similar projection
+    head = getattr(model, "lm_head", None)
+    if head is None:
+        for cand in ("embed_out", "output_projection", "output_head"):
+            if hasattr(model, cand):
+                head = getattr(model, cand)
+                break
+
+    if head is not None:
+        resolved_tie = lm_head_is_tied(model)
+        if resolved_tie is None:
+            resolved_tie = word_embeddings_tied(getattr(model, "config", None))
+        tie_cfg = bool(resolved_tie)
+        if in_emb is not None and tie_cfg:
+            # A tied head is the same tensor as the input embedding, so
+            # it follows that placement instead of consuming budget.
+            assign(head, in_emb_device_id if in_emb_device_id is not None else device_ids[0])
+        elif device_budgets is not None:
+            head_size = _module_tensor_bytes(head)
+            placement = _assign_greedy_device_ids(
+                [head_size], device_budgets, [mod2name.get(head, "<head>")]
+            )
+            assign(head, placement[0])
+        else:
+            assign(head, device_ids[-1])
+
+    # -------------------------------------------------------------
+    # 5. Safety check: ensure all params are covered
+    # -------------------------------------------------------------
+    module_names = set(mod2name.values())
+
+    def assign_leftover_params(missing_params):
+        # Map any leftover params (rare) to the default device.
+        if not missing_params:
+            return
+        fallback_device = default_fallback_device_id()
+        for param_name in missing_params:
+            owner = param_name
+            while owner and owner not in module_names:
+                if "." not in owner:
+                    owner = ""
+                else:
+                    owner = owner.rsplit(".", 1)[0]
+            if owner:
+                assignment.setdefault(owner, device_strs[fallback_device])
+            else:
+                log.info(f"Loader: unable to map param '{param_name}' to a module; skipping fallback assignment.")
+
+    missing = [
+        n for n, _ in chain(model.named_parameters(), model.named_buffers())
+        if not any(n == k or n.startswith(k + ".") for k in assignment)
+    ]
+    assign_leftover_params(missing)
+
+    # -------------------------------------------------------------
+    # 6. Prune parent assignments that would override child devices
+    # -------------------------------------------------------------
+    for name, device_str in list(assignment.items()):
+        if not name:
+            continue
+        child_devices = {
+            assignment[child_name]
+            for child_name in assignment
+            if child_name != name and child_name.startswith(f"{name}.")
+        }
+        if child_devices and (len(child_devices) > 1 or device_str not in child_devices):
+            log.info(f"Loader: dropping parent '{name}' from assignment to preserve child placements.")
+            assignment.pop(name, None)
+
+    # Collect parameters/buffers that were not assigned to any device in the current assignment
+    missing_after_prune = [
+        n for n, _ in chain(model.named_parameters(), model.named_buffers())
+        if not any(n == k or n.startswith(k + ".") for k in assignment)
+    ]
+    # If any tensors remain unmapped, assign them to the last GPU as a fallback
+    assign_leftover_params(missing_after_prune)
+    assignment = co_locate_shared_module_aliases(model, assignment)
+    # optional logging for debug
+    log.info(f"Loader: Built map across {num_gpus} GPU(s), "
+          f"{len(assignment)} entries. First 8: {list(assignment.items())[:8]}")
+
+    return assignment
+
+
 def _resolve_default_layerwise_device(device, backend: BACKEND):
     """Keep explicit device sequences intact instead of collapsing singletons."""
     requested = _explicit_requested_devices(device)
@@ -4101,7 +4316,7 @@ def ModelLoader(cls):
                 # Get the first layer to determine layer type
                 layers, _ = get_layers_with_prefixes(model, extract_layers_node)
 
-                # `build_layerwise_device_map` below places these base modules.
+                # `_build_layerwise_assignment` below places these base modules.
                 ignore_modules = [cls.lm_head] + cls.get_base_modules(model)
 
             modules = _select_export_shell_modules(
@@ -4161,229 +4376,6 @@ def ModelLoader(cls):
         )
 
 
-
-        def build_layerwise_assignment(
-                model,
-                device,
-                layers: List[torch.nn.Module],
-                ignore_modules: List[torch.nn.Module],
-                num_gpus: Optional[int] = None,
-                budget=None,
-        ) -> Dict[str, str]:
-            """
-            Build a deterministic alternating module -> device assignment for multi-GPU loading.
-            Designed for quantized GPTQ models.
-
-            Rules:
-              • Input embedding(s) → GPU 0
-              • Each repeating layer → alternate across GPUs (round-robin)
-              • Output head (lm_head / embed_out):
-                  – If weight-tied with input embedding → GPU 0
-                  – Else → last GPU
-              • Ignore modules (e.g., norms, projections) → co-located with last layer’s GPU
-            """
-
-            if num_gpus is None:
-                num_gpus = _layerwise_device_count(device, backend)
-            if num_gpus < 1:
-                family = selector_device_family(device) or DEVICE.CPU
-                raise RuntimeError(f"No devices detected for accelerator family `{family.value}`")
-
-            if budget is not None:
-                # A memory budget names the devices that may be used. It replaces
-                # the visible-device round-robin so an unlisted GPU is never
-                # touched, and a `cpu` budget becomes the offload target.
-                budget_entries = _budget_entries(budget)
-                device_strs = [name for name, _ in budget_entries]
-                device_budgets: Optional[List[Optional[int]]] = [
-                    size for _, size in budget_entries
-                ]
-                num_gpus = len(device_strs)
-            else:
-                device_budgets = None
-                device_strs = _layerwise_device_strings(device, num_gpus, backend)
-
-            device_ids = list(range(num_gpus))
-            assignment: Dict[str, str] = {}
-            layers = list(dict.fromkeys(layers))
-            mod2name = {m: n for n, m in model.named_modules()}
-
-            def assign(mod, device_id):
-                if mod is None:
-                    return
-                name = mod2name.get(mod)
-                if name is not None:
-                    assignment.setdefault(name, device_strs[device_id])
-
-            def default_fallback_device_id() -> int:
-                if device_budgets is None:
-                    return device_ids[-1]
-                # A parameterless module (rotary embeddings, for example)
-                # cannot carry a ``CpuOffload`` hook: its
-                # `pre_forward` reads `next(module.parameters())`. Keep the
-                # structural modules on an accelerator when one is budgeted.
-                return next(
-                    (index for index, name in enumerate(device_strs) if name != "cpu"),
-                    device_ids[-1],
-                )
-
-            # -------------------------------------------------------------
-            # 1–3. Assign input embeddings, layers, and ignored modules
-            # -------------------------------------------------------------
-            # Input embeddings → GPU 0
-            try:
-                in_emb = model.get_input_embeddings()
-            except NotImplementedError:
-                log.warning("Model does not implement get_input_embeddings. Skipping input embeddings assignment.")
-                in_emb = None
-
-            # Alternating layers
-            layer_name2devid: Dict[str, int] = {}
-            in_emb_device_id: Optional[int] = None
-
-            if device_budgets is not None:
-                units = ([in_emb] if in_emb is not None else []) + list(layers)
-                sizes = [_module_tensor_bytes(unit) for unit in units]
-                labels = [mod2name.get(unit, "<unnamed>") for unit in units]
-                placements = _assign_greedy_device_ids(sizes, device_budgets, labels)
-                for unit, dev_id in zip(units, placements):
-                    assign(unit, dev_id)
-                    if unit is in_emb:
-                        in_emb_device_id = dev_id
-                    lname = mod2name.get(unit)
-                    if lname is not None:
-                        layer_name2devid[lname] = dev_id
-            else:
-                assign(in_emb, device_ids[0])
-                if in_emb is not None:
-                    in_emb_device_id = device_ids[0]
-                for i, layer in enumerate(layers):
-                    gpu = device_ids[i % num_gpus]
-                    assign(layer, gpu)
-                    lname = mod2name.get(layer)
-                    if lname is not None:
-                        layer_name2devid[lname] = gpu
-
-            # Ignored modules - skip input embeddings to avoid overriding GPU 0 assignment
-            # Iterate over modules that should be ignored during default layer-wise mapping
-            for mod in ignore_modules:
-                # Preserve GPU-0 placement for the input embedding module if it exists
-                if in_emb is not None and mod is in_emb:
-                    continue  # Skip input embedding to preserve GPU 0 assignment
-                # Retrieve the module’s fully-qualified name
-                name = mod2name.get(mod)
-                if name is None:
-                    continue
-                # Walk up the module hierarchy to find the closest ancestor that already has a device assignment
-                owner = name
-                dev_id = None
-                while owner:
-                    if owner in layer_name2devid:
-                        dev_id = layer_name2devid[owner]
-                        break
-                    if "." not in owner:
-                        break
-                    owner = owner.rsplit(".", 1)[0]
-                # If no ancestor is found, fall back to the default device
-                if dev_id is None:
-                    dev_id = default_fallback_device_id()
-                # Assign the current module to the determined device
-                assign(mod, dev_id)
-            # -------------------------------------------------------------
-            # 4. Handle lm_head / output projection explicitly
-            # -------------------------------------------------------------
-            # Look for lm_head or similar projection
-            head = getattr(model, "lm_head", None)
-            if head is None:
-                for cand in ("embed_out", "output_projection", "output_head"):
-                    if hasattr(model, cand):
-                        head = getattr(model, cand)
-                        break
-
-            if head is not None:
-                resolved_tie = lm_head_is_tied(model)
-                if resolved_tie is None:
-                    resolved_tie = word_embeddings_tied(getattr(model, "config", None))
-                tie_cfg = bool(resolved_tie)
-                if in_emb is not None and tie_cfg:
-                    # A tied head is the same tensor as the input embedding, so
-                    # it follows that placement instead of consuming budget.
-                    assign(head, in_emb_device_id if in_emb_device_id is not None else device_ids[0])
-                elif device_budgets is not None:
-                    head_size = _module_tensor_bytes(head)
-                    placement = _assign_greedy_device_ids(
-                        [head_size], device_budgets, [mod2name.get(head, "<head>")]
-                    )
-                    assign(head, placement[0])
-                else:
-                    assign(head, device_ids[-1])
-
-            # -------------------------------------------------------------
-            # 5. Safety check: ensure all params are covered
-            # -------------------------------------------------------------
-            missing = [
-                n for n, _ in chain(model.named_parameters(), model.named_buffers())
-                if not any(n == k or n.startswith(k + ".") for k in assignment)
-            ]
-            module_names = set(mod2name.values())
-            if missing:
-                # map any leftover params (rare) to the default device
-                fallback_device = default_fallback_device_id()
-                for param_name in missing:
-                    owner = param_name
-                    while owner and owner not in module_names:
-                        if "." not in owner:
-                            owner = ""
-                        else:
-                            owner = owner.rsplit(".", 1)[0]
-                    if owner:
-                        assignment.setdefault(owner, device_strs[fallback_device])
-                    else:
-                        log.info(f"Loader: unable to map param '{param_name}' to a module; skipping fallback assignment.")
-
-            # -------------------------------------------------------------
-            # 6. Prune parent assignments that would override child devices
-            # -------------------------------------------------------------
-            for name, device_str in list(assignment.items()):
-                if not name:
-                    continue
-                child_devices = {
-                    assignment[child_name]
-                    for child_name in assignment
-                    if child_name != name and child_name.startswith(f"{name}.")
-                }
-                if child_devices and (len(child_devices) > 1 or device_str not in child_devices):
-                    log.info(f"Loader: dropping parent '{name}' from assignment to preserve child placements.")
-                    assignment.pop(name, None)
-
-            # Collect parameters/buffers that were not assigned to any device in the current assignment
-            missing_after_prune = [
-                n for n, _ in chain(model.named_parameters(), model.named_buffers())
-                if not any(n == k or n.startswith(k + ".") for k in assignment)
-            ]
-            # If any tensors remain unmapped, assign them to the last GPU as a fallback
-            if missing_after_prune:
-                fallback_device = default_fallback_device_id()
-                for param_name in missing_after_prune:
-                    # Walk up the module tree until we find a module name that exists in module_names
-                    owner = param_name
-                    while owner and owner not in module_names:
-                        if "." not in owner:
-                            owner = ""
-                        else:
-                            owner = owner.rsplit(".", 1)[0]
-                    # Map the closest owning module to the fallback device
-                    if owner:
-                        assignment.setdefault(owner, device_strs[fallback_device])
-                    else:
-                        log.info(f"Loader: unable to map param '{param_name}' to a module; skipping fallback assignment.")
-            assignment = co_locate_shared_module_aliases(model, assignment)
-            # optional logging for debug
-            log.info(f"Loader: Built map across {num_gpus} GPU(s), "
-                  f"{len(assignment)} entries. First 8: {list(assignment.items())[:8]}")
-
-            return assignment
-
         log.info(f"Loader: device = {device}")
         from ..weight_loader import Placement as _Placement
         from ..weight_loader import Target as _Target
@@ -4404,8 +4396,8 @@ def ModelLoader(cls):
             else:
                 layers, _ = get_layers_with_prefixes(model, extract_layers_node)
                 num_gpus = _layerwise_device_count(device, backend)
-                layerwise = build_layerwise_assignment(
-                    model, device, layers, ignore_modules, num_gpus,
+                layerwise = _build_layerwise_assignment(
+                    model, device, layers, ignore_modules, backend, num_gpus,
                     budget=budget,
                 )
                 # The builder's "cpu" budget slots are CPU offload executing on
