@@ -33,6 +33,7 @@ reference inventories, not a promise that every combination works on every devic
 | JointQ                    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | GSQ (GPTQ, AWQ, RTN, QQQ, Paro) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
 | [LeapQuant](leapquant.md) (recurrent state) | ✅ | x | x | x | x |
+| [TurboQuant](turboquant.md) (KV cache) | ✅ | x | x | x | x |
 | MoEQuant (GPTQ/AWQ calibration) | ✅ | ✅ | ✅ | ✅ | x |
 
 `GGUF`, `EXL3`, `Paro`, `VPTQ`, `MACaQ`, `NF12`, and `SINQ` are currently native GPT-QModel quantization/runtime paths. SINQ publishes the non-colliding `gptqmodel_sinq` name because Transformers 5.23's `SinqHfQuantizer` owns the plain `sinq` name with a different `W_q`/`meta` layout; load SINQ checkpoints only with `GPTQModel.load`, and treat 2-bit as experimental. FP8 is load-only: GPT-QModel reads production FP8 checkpoints (transformers `FineGrainedFP8`, DeepSeek/Qwen block scales, NVIDIA ModelOpt, MXFP8, NVFP8) and no longer writes its own FP8 layout, so new checkpoints never publish a `gptqmodel_fp8` alias; legacy checkpoints that carry it remain readable and normalize to `fp8`. The MLX backend does not implement FP8: its invented Metal FP8 kernels and loader were removed, so an FP8 load with `backend="mlx"` raises a `ValueError` pointing at the Torch backend. SGLang loading is limited to `METHOD.GPTQ` with `FORMAT.GPTQ`, `FORMAT.GPTQ_V2`, or `FORMAT.MARLIN`, and `METHOD.AWQ` with `FORMAT.GEMM` or `FORMAT.MARLIN`.
@@ -54,6 +55,10 @@ Llama/Qwen2 and accepts 3–8 bits; pure weight-only 2-bit is not supported. See
 LeapQuant is not a checkpoint format: it quantizes the linear-attention
 recurrent state at inference time in supported GPT-QModel ports and leaves
 `quant_method` unchanged. See [LeapQuant](leapquant.md).
+
+TurboQuant is not a checkpoint format either: it quantizes the softmax-attention
+KV cache at inference time and leaves `quant_method` unchanged. See
+[TurboQuant](turboquant.md).
 
 JointQ is not a checkpoint format either: it refines a GPTQ solution in place,
 writes the standard GPTQ tensors, and leaves `quant_method` unchanged. See

@@ -200,6 +200,13 @@ results below for that build.
 | `torch.isfinite` | SAFE (concurrent) | NaN guards | - |
 | `torch.isnan` | SAFE (concurrent) | NaN guards | - |
 | `torch.bitwise_and` / `_or` / `_xor` | SAFE (concurrent) | quantization packing | - |
+| `torch.bitwise_left_shift` / `torch.bitwise_right_shift` | SAFE (concurrent) + CPU/GPU | TurboQuant 1-4 bit code packing | Probed 2026-12-01 on Python 3.14.7t / Torch 2.15.0+cu132 (CUDA) and Python 3.14.7t / Torch 2.16.0.dev20261029+rocm10.1 (ROCm) with `PYTHON_GIL=0`: three independent processes per backend, 8 threads x 4 iterations, all PASS. The probe round-trips 3-bit codes through `_pack_codes`/`_unpack_codes` and compares exactly. |
+| `torch.bucketize` | SAFE (concurrent) + CPU/GPU | TurboQuant MSE nearest-centroid selection | Same 2026-12-01 probe matrix, all PASS. Stateless selection over per-call values and bounds. |
+| `torch.cumulative_trapezoid` + `torch.trapezoid` | SAFE (concurrent), CPU codebook solver | TurboQuant CDF and first-moment quadrature | Same 2026-12-01 probe matrix, all PASS. The production solver runs FP64 on CPU; the probe also exercised the ops on accelerator tensors. |
+| `torch.searchsorted` | SAFE (concurrent), CPU codebook solver | TurboQuant piecewise-linear codebook interpolation | Same 2026-12-01 probe matrix, all PASS. |
+| TurboQuant Hadamard butterfly (`reshape` / `cat` / add) | SAFE (concurrent) + CPU/GPU | KV rotation and inverse rotation | Same 2026-12-01 probe matrix, all PASS. The probe checks finite output and norm preservation. |
+| TurboQuant codebook solver (`_lloyd_max_centroids`) | SAFE (concurrent), CPU | shared per-cache codebook | Same 2026-12-01 probe matrix, all PASS. `lru_cache` may duplicate a cold solve under a race, but every caller receives the same immutable centroid/bound tuples. |
+| TurboQuant packed cache (`TurboQuantLayer.update` / `materialize`) | SAFE (single-thread only) | runtime KV cache | Same 2026-12-01 probe matrix, all PASS with one cache per worker. A cache owns mutable `_chunks`, `_seq_len` and prepared tensors, so one cache must not be shared across threads. |
 | `Tensor.index_select` row gather | SAFE (concurrent), NVIDIA CUDA | quantized embedding row decode (packed word row, shift, and group gathers) | Probed 2026-11-12 on Python 3.14.7t / Torch 2.15.0+cu132 with `PYTHON_GIL=0`, 8 threads x 4 iterations, three separate processes, all PASS. Each worker decoded 256 token rows on its assigned device from a golden-packed table built once and compared bit-exactly against a precomputed result; a torn or cross-thread read would differ. The AMD/HIP runtime is covered by the ROCm embedding row-decode test, not this CUDA probe. |
 | `dequantize_gemm` tiled AWQ path | SAFE (concurrent), CUDA and ROCm | Torch AWQ and Paro dense fallback | On 2026-11-13, `AWQ tiled dequantize_gemm` passed three independent subprocesses per backend with the GIL disabled, each running 8 threads x 4 iterations on assigned devices and per-thread streams. The independent FP64 oracle checks every output of 1100x2048 layers, group sizes 128 and -1, FP16/BF16/FP32 scales, signed packed words, and FP32 scales `1e-40` and `65536`. The composed probe covers bounded row tiles, complete/partial-group broadcasts, `torch.is_grad_enabled`, in-place integer subtraction, `torch.mul(..., out=...)`, and release of tile references. Each worker synchronizes its own stream before exact comparison. |
 | `_scales_for_storage` FP16 GPTQ guard | SAFE (concurrent), NVIDIA CUDA | GPTQ pack workers | `GPTQ FP16 scale storage guard` passed three separate processes on 2026-11-12 with Python 3.14.7 GIL disabled, Torch 2.15.0.dev20260928+cu130, and two NVIDIA PG506 GPUs. Each process ran 8 threads x 4 iterations across both devices, checked exact finite FP16 cast results, and verified that mixed nonfinite, overflow, and underflow inputs were classified correctly. This probes the composed validation path, including its reductions and error formatting; ROCm concurrency was not measured in this run. |
@@ -504,6 +511,21 @@ that cuda:0 and cuda:1 share one lock object and that concurrent forwards and
 lock entries on two devices never overlap inside the backend critical section.
 All three tests fail on the pre-fix code (`max_active == 2`) and pass after the
 fix.
+
+### 13. TurboQuant cache objects are single-threaded owners (2026-12-01)
+
+The TurboQuant KV cache's PyTorch primitives are stateless and qualified
+concurrent: `torch.bucketize`, the bitwise shift packers, the
+`cumulative_trapezoid`/`trapezoid`/`searchsorted` codebook solver, and the
+Hadamard butterfly passed three independent processes per backend with
+`PYTHON_GIL=0`, 8 threads x 4 iterations each.
+
+The cache object is not a shared primitive. `TurboQuantLayer` owns a mutable
+`_chunks` list, `_seq_len`, and prepared codebook/sign tensors, and
+`TurboQuantDynamicCache` owns those layers. A cache must belong to one
+generation stream; do not call `update`/`materialize` on the same cache from
+two threads. The probe creates one cache per worker, which is the supported
+pattern. This is the same ownership rule as the dense `DynamicCache`.
 
 ## Adding a probe
 

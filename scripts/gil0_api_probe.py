@@ -1059,6 +1059,76 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                 raise AssertionError('concurrent VPTQ segment sum filled an empty bucket')
         return True
 
+    def turboquant_hadamard() -> bool:
+        """Qualify the Hadamard butterfly used by the KV-cache rotation."""
+        from gptqmodel.utils.turboquant import _hadamard
+
+        x = torch.randn(4, 8, 64, device="cuda")
+        y = _hadamard(x)
+        return bool(
+            torch.isfinite(y).all()
+            and torch.allclose(y.norm(dim=-1), x.norm(dim=-1) * 8, rtol=1e-5, atol=1e-5)
+        )
+
+    def turboquant_bucketize() -> bool:
+        values = torch.randn(4096, 64, device="cuda")
+        bounds = torch.linspace(-0.5, 0.5, 15, device="cuda")
+        indices = torch.bucketize(values, bounds)
+        return bool(indices.min() >= 0 and indices.max() < 16)
+
+    def turboquant_bitpack() -> bool:
+        from gptqmodel.utils.turboquant import _pack_codes, _unpack_codes
+
+        codes = torch.randint(0, 8, (8, 4, 65), device="cuda", dtype=torch.int64)
+        packed = _pack_codes(codes, 3)
+        return torch.equal(_unpack_codes(packed, 3, 65), codes)
+
+    def turboquant_trapezoid() -> bool:
+        x = torch.linspace(-1.0, 1.0, 4097, dtype=torch.float64, device="cuda")
+        density = (1.0 - x.square()).clamp_min(0.0).pow(2.0)
+        cdf = torch.cumulative_trapezoid(density, x)
+        total = torch.trapezoid(density, x)
+        return bool(torch.isfinite(total) and total > 0 and torch.isfinite(cdf).all())
+
+    def turboquant_searchsorted() -> bool:
+        sorted_values = torch.linspace(-1.0, 1.0, 4097, dtype=torch.float64, device="cuda")
+        query = torch.linspace(-1.1, 1.1, 4096, dtype=torch.float64, device="cuda")
+        indices = torch.searchsorted(sorted_values, query)
+        return bool(indices.min() >= 0 and indices.max() <= sorted_values.numel())
+
+    def turboquant_codebook() -> bool:
+        from gptqmodel.utils.turboquant import _lloyd_max_centroids
+
+        centroids, bounds = _lloyd_max_centroids(64, 3, "beta")
+        return bool(
+            len(centroids) == 8
+            and len(bounds) == 7
+            and all(-1.0 <= value <= 1.0 for value in centroids)
+        )
+
+    def turboquant_cache() -> bool:
+        from transformers import LlamaConfig
+
+        from gptqmodel.utils.turboquant import TurboQuantConfig, make_turboquant_cache
+
+        config = LlamaConfig(
+            vocab_size=32,
+            hidden_size=64,
+            intermediate_size=128,
+            num_hidden_layers=2,
+            num_attention_heads=2,
+            num_key_value_heads=2,
+            head_dim=32,
+            max_position_embeddings=64,
+        )
+        cache = make_turboquant_cache(
+            config, TurboQuantConfig(key_bits=4, value_bits=3)
+        )
+        key = torch.randn(1, 2, 4, 32)
+        value = torch.randn(1, 2, 4, 32)
+        keys, values = cache.update(key, value, 0)
+        return bool(keys.shape == key.shape and values.shape == value.shape)
+
     nf12_prefill_ready = [False]
     nf12_prefill_weights = {}
 
@@ -1227,6 +1297,13 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "torch.bitwise_and": lambda: torch.bitwise_and(torch.arange(1024, device="cuda"), torch.arange(1024, device="cuda")),
         "torch.bitwise_or": lambda: torch.bitwise_or(torch.arange(1024, device="cuda"), torch.arange(1024, device="cuda")),
         "torch.bitwise_xor": lambda: torch.bitwise_xor(torch.arange(1024, device="cuda"), torch.arange(1024, device="cuda")),
+        "torch.bitwise_left_shift + torch.bitwise_right_shift": turboquant_bitpack,
+        "torch.bucketize": turboquant_bucketize,
+        "torch.cumulative_trapezoid + torch.trapezoid": turboquant_trapezoid,
+        "torch.searchsorted": turboquant_searchsorted,
+        "TurboQuant Hadamard butterfly": turboquant_hadamard,
+        "TurboQuant codebook solver": turboquant_codebook,
+        "TurboQuant packed cache": turboquant_cache,
         "torch.floor_divide": lambda: torch.floor_divide(torch.arange(1024, device="cuda:0"), 7),
         "torch.abs": lambda: torch.abs(t(128)),
         "torch.exp": lambda: torch.exp(t(128) * 0.01),
@@ -1258,6 +1335,11 @@ def _no_grad_result(torch: Any, context: Callable[[], Any]) -> bool:
 # regression (#6319).
 _REQUIRES_GPU_PROBES = frozenset({
     "Tensor.index_select row gather",
+    "torch.bucketize",
+    "torch.bitwise_left_shift + torch.bitwise_right_shift",
+    "torch.cumulative_trapezoid + torch.trapezoid",
+    "torch.searchsorted",
+    "TurboQuant Hadamard butterfly",
 })
 
 

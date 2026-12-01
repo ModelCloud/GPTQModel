@@ -494,6 +494,7 @@ from .reshard import ShardConfig, ShardLayout, reshard
 from .utils import BACKEND, PROFILE
 from .utils.leapquant import LeapQuantConfig
 from .utils.p2p import P2PConfig
+from .utils.turboquant import TurboQuantConfig
 from .version import __version__
 
 

@@ -1,0 +1,125 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""Device parity for the TurboQuant KV cache.
+
+The CPU cache is the reference.  On a CUDA or ROCm device the packed codes,
+norms and reconstruction must agree with it; the same file runs on both
+device families.
+"""
+
+import pytest
+import torch
+from transformers import DynamicCache, LlamaConfig
+
+from gptqmodel.models.ports.native.llama.modeling_llama import (
+    LlamaConfig as PortLlamaConfig,
+)
+from gptqmodel.models.ports.native.llama.modeling_llama import (
+    LlamaForCausalLM,
+)
+from gptqmodel.utils.turboquant import (
+    TurboQuantConfig,
+    make_turboquant_cache,
+)
+
+
+pytestmark = pytest.mark.skipif(
+    not torch.cuda.is_available(),
+    reason="TurboQuant device parity requires a CUDA or ROCm device",
+)
+
+
+def _config():
+    return LlamaConfig(
+        vocab_size=32,
+        hidden_size=128,
+        intermediate_size=256,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=32,
+        max_position_embeddings=64,
+    )
+
+
+def _inputs(dtype, seed=31):
+    generator = torch.Generator().manual_seed(seed)
+    key = torch.randn(2, 2, 9, 32, generator=generator)
+    value = torch.randn(2, 2, 9, 32, generator=generator)
+    return key.to(dtype), value.to(dtype)
+
+
+@pytest.mark.parametrize(("key_bits", "value_bits"), [(4, 3), (3, 2)])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+def test_packed_cache_matches_cpu(key_bits, value_bits, dtype):
+    config = _config()
+    policy = TurboQuantConfig(key_bits=key_bits, value_bits=value_bits)
+    key, value = _inputs(dtype)
+    device = torch.device("cuda:0")
+
+    cpu_cache = make_turboquant_cache(config, policy)
+    cpu_cache.update(key, value, 0)
+    gpu_cache = make_turboquant_cache(config, policy)
+    gpu_cache.update(key.to(device), value.to(device), 0)
+
+    cpu_chunk = cpu_cache.layers[0]._chunks[0]
+    gpu_chunk = gpu_cache.layers[0]._chunks[0]
+    for name, tensor in cpu_chunk.items():
+        if tensor.is_floating_point():
+            assert torch.allclose(
+                tensor.float(), gpu_chunk[name].cpu().float(), atol=1e-6, rtol=1e-5
+            )
+        else:
+            assert torch.equal(tensor, gpu_chunk[name].cpu())
+
+    cpu_keys, cpu_values = cpu_cache.layers[0].materialize()
+    gpu_keys, gpu_values = gpu_cache.layers[0].materialize()
+    assert gpu_keys.dtype == dtype
+    assert gpu_values.dtype == dtype
+    assert torch.allclose(cpu_keys.float(), gpu_keys.cpu().float(), atol=2e-6, rtol=1e-5)
+    assert torch.allclose(cpu_values.float(), gpu_values.cpu().float(), atol=2e-6, rtol=1e-5)
+    assert gpu_cache.storage_bytes() == cpu_cache.storage_bytes()
+
+
+def test_gpu_model_forward_parity():
+    torch.manual_seed(41)
+    config = PortLlamaConfig(
+        vocab_size=64,
+        hidden_size=128,
+        intermediate_size=256,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=32,
+        max_position_embeddings=64,
+    )
+    device = torch.device("cuda:0")
+    model = LlamaForCausalLM(config).to(device=device, dtype=torch.float16).eval()
+    input_ids = torch.randint(0, config.vocab_size, (1, 6), device=device)
+
+    with torch.no_grad():
+        dense = model(
+            input_ids,
+            past_key_values=DynamicCache(config=config),
+            use_cache=True,
+        )
+        cache = make_turboquant_cache(config, TurboQuantConfig(key_bits=4, value_bits=3))
+        quantized = model(input_ids, past_key_values=cache, use_cache=True)
+
+    assert quantized.past_key_values.get_seq_length() == input_ids.shape[1]
+    difference = (dense.logits.float() - quantized.logits.float()).abs()
+    assert float(difference.max()) < 0.5
+    assert float(difference.mean()) < 0.05
+
+    with torch.no_grad():
+        tokens = model.generate(
+            input_ids,
+            max_new_tokens=4,
+            do_sample=False,
+            past_key_values=make_turboquant_cache(
+                config, TurboQuantConfig(key_bits=4, value_bits=3)
+            ),
+        )
+    assert tokens.shape == (1, 10)
+    assert torch.isfinite(tokens).all()
