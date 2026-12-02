@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 # FITQ reference: Morrowmake, CC BY 4.0, https://github.com/Morrowmake/fitq
-"""FITQ trellis inference on MLX Metal (Apple M6 and later).
+"""FITQ trellis inference on MLX Metal (Apple M5 Ultra and M6).
 
 The packed 16x16 tile streams are decoded inside the kernels. Token decode
 (up to ``GEMV_MAX_TOKENS``) never materializes the weight: each SIMD group
@@ -12,7 +12,8 @@ rotated-basis workspace and use MLX's Metal matmul.
 ``y = R_out^-1((W~ R_in(x)) * unit * s_row) + b``. Both rotations use the
 format's block Hadamard transform; the input rotation and the output epilogue
 are Metal kernels so a forward is three dispatches at token decode and four
-at prefill.
+at prefill. The GEMV split target is device-aware: M6 keeps 64 threadgroups,
+while M5 Ultra targets two threadgroups per 80-core GPU.
 """
 
 from functools import lru_cache
@@ -25,6 +26,29 @@ from ...quantization import fitq_codec as codec
 
 _TILE = codec.TILE
 GEMV_MAX_TOKENS = 8
+# The GEMV launches one threadgroup per (16-row tile block, K split). M6 keeps
+# 64 threadgroups; M5 Ultra has 80 GPU cores and targets two threadgroups per
+# core, which is the measured decode optimum on that part.
+_M6_GEMV_THREADGROUPS = 64
+_M5_ULTRA_GEMV_THREADGROUPS = 160
+
+
+@lru_cache(maxsize=1)
+def _is_m5_ultra():
+    return mx.metal.is_available() and mx.device_info(mx.gpu).get("device_name") == "Apple M5 Ultra"
+
+
+def _gemv_split_target():
+    return _M5_ULTRA_GEMV_THREADGROUPS if _is_m5_ultra() else _M6_GEMV_THREADGROUPS
+
+
+def _gemv_splits(tile_rows, tiles_k, warps=4):
+    blocks = (tile_rows + warps - 1) // warps
+    target = _gemv_split_target()
+    splits = 1
+    while splits < 8 and blocks * splits < target and tiles_k >= 4 * splits:
+        splits *= 2
+    return splits
 
 
 _DECODE_HEADER = """
@@ -366,9 +390,7 @@ class MlxFITQLinear(nn.Module):
         tiles_k = self.in_features // _TILE
         warps = 4
         blocks = (tile_rows + warps - 1) // warps
-        splits = 1
-        while splits < 8 and blocks * splits < 64 and tiles_k >= 4 * splits:
-            splits *= 2
+        splits = _gemv_splits(tile_rows, tiles_k, warps)
         tiles_per_split = (tiles_k + splits - 1) // splits
         code = self.code
         return _gemv_kernel()(

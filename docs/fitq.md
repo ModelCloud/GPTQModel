@@ -125,7 +125,7 @@ cannot be built, `FITQCudaLinear` falls back to the Torch path.
 
 `backend=BACKEND.MLX` transfers the packed streams, fp16 row scales and
 rotation signs unchanged into `MlxFITQLinear` (`mlx_fitq.py`). The Metal
-kernels target the Apple M6 GPU and later:
+kernels target Apple M5 Ultra and M6:
 
 | Tokens | Path |
 | --- | --- |
@@ -136,6 +136,16 @@ Both paths share one input-rotation kernel and one output kernel that applies
 the row scale, inverse Hadamard rotation, packed signs and bias before the
 activation-dtype cast. The MLX runtime adds no Xcode dependency: the shaders
 compile through `mx.fast.metal_kernel` at load time.
+
+The GEMV split target is device-aware: M6 keeps 64 threadgroups, while M5
+Ultra targets two threadgroups per GPU core (160). On a synthetic 4096 x 4096
+t3 layer with BF16 activations, that cut one- and eight-token decode by about
+1.4x and 1.5x on the M5 Ultra test host:
+
+| Tokens | 64-threadgroup target | 160-threadgroup target |
+| ---: | ---: | ---: |
+| 1 | 0.410 ms | 0.291 ms |
+| 8 | 0.500 ms | 0.325 ms |
 
 On an Apple M6 (12-core GPU, 32 GB) a 4096 x 4096 t3 layer measured:
 

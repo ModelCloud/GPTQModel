@@ -212,7 +212,9 @@ threadgroup memory and accumulates the eight values it owns for every token.
 The packed weight is never materialized. Larger batches decode each tile once
 into a rotated-basis workspace and call MLX's Metal matmul. A separate input
 rotation kernel and one output kernel (row scale, inverse Hadamard, signs,
-bias, cast) surround both paths. On an M6, a 4096 x 4096 t3 layer runs at
+bias, cast) surround both paths. The GEMV split target is device-aware: 64
+threadgroups on M6, and 160 (two per 80-core GPU) on M5 Ultra. On an M6, a
+4096 x 4096 t3 layer runs at
 0.034 ms for one token and 0.159 ms for 512 tokens; the portable Torch MPS
 path measured 0.644 ms and 9.655 ms on the same shapes. See
 [`fitq.md`](fitq.md#apple-silicon-mlx-metal) for the dispatch and measurements.
