@@ -243,7 +243,7 @@ the transforms target, so the per-channel setting is where the measured gain is 
 
 ## Measured results
 
-The measurements below use the initial OSTQuant implementation at `f9d34ed9f`.
+The measurements below use the merged OSTQuant implementation.
 
 WikiText-2 test perplexity, 32 × 2048 tokens, 4-bit symmetric weights,
 `desc_act=False`. Calibration is 64 × 2048-token rows from the WikiText-2
@@ -257,11 +257,11 @@ the quantization grid has no group scale to absorb outlier structure:
 
 | Model | FP | GPTQ | OSTQuant | Change |
 | --- | --- | --- | --- | --- |
-| Qwen2.5-0.5B-Instruct | 14.497 | 17.812 | 16.543 | −7.1% |
-| Llama-3.2-1B-Instruct | 13.574 | 17.405 | 15.867 | −8.8% |
+| Qwen2.5-0.5B-Instruct | 14.497 | 17.941 | 16.617 | −7.4% |
+| Llama-3.2-1B-Instruct | 13.574 | 18.963 | 15.907 | −16.1% |
 
-The 0.5B per-channel result also reproduced on ROCm (`17.807 -> 16.612`,
-−6.7%), so the portable PyTorch path is not NVIDIA-specific.
+The 0.5B per-channel result also improved on ROCm (`17.893 -> 16.238`,
+−9.3%), so the portable PyTorch path is not NVIDIA-specific.
 
 Nine-task zero-shot average (`arc_challenge`, `arc_easy`, `boolq`, `hellaswag`,
 `lambada_openai`, `openbookqa`, `piqa`, `social_iqa`, `winogrande`; `acc_norm`
@@ -270,37 +270,41 @@ rows, every checkpoint reloaded before scoring:
 
 | Model | FP | GPTQ | OSTQuant | OSTQuant vs GPTQ |
 | --- | ---: | ---: | ---: | ---: |
-| Qwen2.5-0.5B-Instruct | 52.20 | 44.30 | **47.43** | +3.13 (+7.1%) |
-| Llama-3.2-1B-Instruct | 56.88 | 50.07 | **51.43** | +1.36 (+2.7%) |
+| Qwen2.5-0.5B-Instruct | 52.20 | 46.64 | **48.54** | +1.90 (+4.1%) |
+| Llama-3.2-1B-Instruct | 56.88 | 50.35 | **51.52** | +1.17 (+2.3%) |
 
-OSTQuant recovers 40% of the FP-to-GPTQ gap on Qwen2.5-0.5B and 20% on
+OSTQuant recovers 34% of the FP-to-GPTQ gap on Qwen2.5-0.5B and 18% on
 Llama-3.2-1B. The per-task table shows where the recovery comes from:
 
 | Task | Qwen FP | Qwen GPTQ | Qwen OST | Llama FP | Llama GPTQ | Llama OST |
 | --- | ---: | ---: | ---: | ---: | ---: | ----: |
-| arc_challenge | 33.53 | 30.63 | 32.25 | 37.71 | 32.85 | 35.24 |
-| arc_easy | 59.18 | 48.70 | 58.25 | 63.89 | 55.72 | 57.87 |
-| boolq | 67.58 | 47.09 | 51.68 | 71.13 | 60.18 | 67.37 |
-| hellaswag | 52.37 | 47.37 | 48.59 | 61.75 | 53.39 | 55.77 |
-| lambada_openai | 49.64 | 30.51 | 38.07 | 59.46 | 44.65 | 43.84 |
-| openbookqa | 34.20 | 32.40 | 33.00 | 37.80 | 34.40 | 34.20 |
-| piqa | 70.40 | 66.38 | 68.72 | 74.81 | 70.02 | 69.86 |
-| social_iqa | 46.52 | 40.48 | 40.94 | 43.55 | 40.84 | 41.15 |
-| winogrande | 56.35 | 55.17 | 55.33 | 61.80 | 58.56 | 57.54 |
-| **Average** | **52.20** | **44.30** | **47.43** | **56.88** | **50.07** | **51.43** |
+| arc_challenge | 33.53 | 32.08 | 31.40 | 37.71 | 34.90 | 35.07 |
+| arc_easy | 59.18 | 53.91 | 56.86 | 63.89 | 55.51 | 52.48 |
+| boolq | 67.58 | 62.69 | 63.15 | 71.13 | 59.79 | 63.85 |
+| hellaswag | 52.37 | 47.61 | 48.84 | 61.75 | 53.50 | 56.07 |
+| lambada_openai | 49.64 | 32.04 | 37.12 | 59.46 | 46.19 | 51.04 |
+| openbookqa | 34.20 | 33.20 | 34.60 | 37.80 | 34.40 | 33.40 |
+| piqa | 70.40 | 65.72 | 69.15 | 74.81 | 69.97 | 71.76 |
+| social_iqa | 46.52 | 40.02 | 41.86 | 43.55 | 40.28 | 40.53 |
+| winogrande | 56.35 | 52.49 | 53.91 | 61.80 | 58.64 | 59.51 |
+| **Average** | **52.20** | **46.64** | **48.54** | **56.88** | **50.35** | **51.52** |
 
-The gain is consistent in aggregate but per-task: on Llama-3.2-1B the largest
-recoveries are `boolq` (+7.2), `arc_challenge` (+2.4) and `hellaswag` (+2.4),
-while `winogrande` and `lambada_openai` are slightly below GPTQ. That variance
-is why the aggregate and the perplexity both matter.
+The gain is consistent in aggregate but per-task. On the 1B model the largest
+recoveries are `lambada_openai` (+4.9), `boolq` (+4.1) and `hellaswag` (+2.6),
+while `arc_easy` and `openbookqa` are below GPTQ. On the 0.5B model the largest
+recoveries are `lambada_openai` (+5.1), `piqa` (+3.4) and `arc_easy` (+3.0),
+while `arc_challenge` is slightly below GPTQ. That variance is why the aggregate
+and the perplexity both matter.
 
-Grouped weights (`group_size=128`, requested explicitly) already absorb much of
-that structure, so the gain shrinks and can be within run-to-run variance:
+Grouped weights (`group_size=128`, requested explicitly) absorb much of that
+structure. The result is model-dependent: on the 0.5B model the merged
+implementation still improves over GPTQ, while on the 1B model it is slightly
+behind, within the run-to-run spread observed for grouped weights:
 
 | Model | FP | GPTQ | OSTQuant |
 | --- | --- | --- | --- |
-| Qwen2.5-0.5B-Instruct | 14.497 | 15.834 | 15.860 |
-| Llama-3.2-1B-Instruct | 13.574 | 14.544 | 14.693 |
+| Qwen2.5-0.5B-Instruct | 14.497 | 15.901 | 15.584 |
+| Llama-3.2-1B-Instruct | 13.574 | 14.504 | 14.714 |
 
 The fused checkpoints reported post-fusion neutrality errors between `1.4e-2`
 and `2.6e-2`, and orthogonality drift below `2e-6`. Grouped-weight results are
