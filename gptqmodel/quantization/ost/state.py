@@ -16,6 +16,7 @@ exported checkpoint contains ordinary GPTQ tensors.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -737,97 +738,193 @@ def _work_dtype(dtype: torch.dtype) -> torch.dtype:
     return torch.float64 if dtype == torch.float64 else torch.float32
 
 
-def effective_parameters(
+def _rollback_snapshot(parameter: torch.nn.Parameter) -> torch.Tensor:
+    """Copy one parameter to host memory for transactional rollback.
+
+    Fusion overwrites the model in place and keeps every original tensor until
+    the neutrality check passes. Holding those copies on the accelerator adds
+    a second full model to the peak. The restore path copies each snapshot back
+    to its parameter's device, so host storage is equivalent and lets large
+    models fuse within the accelerator budget that the training pass needs.
+    """
+
+    return parameter.detach().to(device="cpu", copy=True)
+
+
+def effective_layer_parameters(
+    state: OstState,
+    layer: OstLayer,
+    *,
+    fake_quant: bool,
+    use_checkpoint: Optional[bool] = None,
+) -> Dict[str, torch.Tensor]:
+    """Build the parameter overrides for one decoder layer."""
+
+    storage_dtype = state.dtype
+    dtype = _work_dtype(storage_dtype)
+    if use_checkpoint is None:
+        use_checkpoint = torch.is_grad_enabled() and state.r_res.requires_grad
+    if use_checkpoint:
+        # Recompute the FP32 transform chain during backward instead of
+        # retaining every intermediate. The chain is cheap relative to the
+        # model forward, and without checkpointing a 1B model holds tens of
+        # GiB of effective weights.
+        weight_tensors = checkpoint(
+            _layer_weight_tensors,
+            layer,
+            state.r_res,
+            layer.s_norm_qkv,
+            layer.s_norm_upgate,
+            layer.s_qk,
+            layer.s_ov,
+            layer.s_up_down,
+            layer.r_ov,
+            fake_quant=fake_quant,
+            bits=state.bits,
+            group_size=state.group_size,
+            sym=state.sym,
+            use_reentrant=False,
+        )
+    else:
+        weight_tensors = _layer_weight_tensors(
+            layer,
+            state.r_res,
+            layer.s_norm_qkv,
+            layer.s_norm_upgate,
+            layer.s_qk,
+            layer.s_ov,
+            layer.s_up_down,
+            layer.r_ov,
+            fake_quant=fake_quant,
+            bits=state.bits,
+            group_size=state.group_size,
+            sym=state.sym,
+        )
+    params: Dict[str, torch.Tensor] = {
+        layer.q_weight_name: weight_tensors[0],
+        layer.k_weight_name: weight_tensors[1],
+        layer.v_weight_name: weight_tensors[2],
+        layer.o_weight_name: weight_tensors[3],
+        layer.gate_weight_name: weight_tensors[4],
+        layer.up_weight_name: weight_tensors[5],
+        layer.down_weight_name: weight_tensors[6],
+    }
+    biases = _layer_bias_tensors(layer, state.r_res)
+    for module_name, key in (
+        ("self_attn.q_proj", "q_bias"),
+        ("self_attn.k_proj", "k_bias"),
+        ("self_attn.v_proj", "v_bias"),
+        ("self_attn.o_proj", "o_bias"),
+        ("mlp.up_proj", "up_bias"),
+        ("mlp.gate_proj", "gate_bias"),
+        ("mlp.down_proj", "down_bias"),
+    ):
+        bias = biases[key]
+        if bias is not None:
+            params[f"{layer.path}.{module_name}.bias"] = bias
+
+    params[f"{layer.path}.input_layernorm.weight"] = (
+        1.0 / layer.s_norm_qkv.to(dtype)
+    ).to(storage_dtype)
+    params[f"{layer.path}.post_attention_layernorm.weight"] = (
+        1.0 / layer.s_norm_upgate.to(dtype)
+    ).to(storage_dtype)
+    return params
+
+
+def effective_outer_parameters(
     state: OstState,
     *,
     fake_quant: bool,
     include_head: bool,
 ) -> Dict[str, torch.Tensor]:
-    """Build the parameter overrides for ``torch.func.functional_call``."""
+    """Build the embedding, final-norm and LM-head overrides."""
 
     storage_dtype = state.dtype
     dtype = _work_dtype(storage_dtype)
     r = state.r_res.to(dtype)
-    params: Dict[str, torch.Tensor] = {}
     embedding = state.model.get_submodule(state.embedding_name).weight
-    params[state.embedding_weight_name] = (embedding.to(dtype) @ r).to(storage_dtype)
-
-    # Recompute the FP32 transform chain during backward instead of retaining
-    # every intermediate. The chain is cheap relative to the model forward, and
-    # without checkpointing a 1B model holds tens of GiB of effective weights.
-    use_checkpoint = torch.is_grad_enabled() and state.r_res.requires_grad
-    for layer in state.layers:
-        if use_checkpoint:
-            weight_tensors = checkpoint(
-                _layer_weight_tensors,
-                layer,
-                state.r_res,
-                layer.s_norm_qkv,
-                layer.s_norm_upgate,
-                layer.s_qk,
-                layer.s_ov,
-                layer.s_up_down,
-                layer.r_ov,
-                fake_quant=fake_quant,
-                bits=state.bits,
-                group_size=state.group_size,
-                sym=state.sym,
-                use_reentrant=False,
-            )
-        else:
-            weight_tensors = _layer_weight_tensors(
-                layer,
-                state.r_res,
-                layer.s_norm_qkv,
-                layer.s_norm_upgate,
-                layer.s_qk,
-                layer.s_ov,
-                layer.s_up_down,
-                layer.r_ov,
-                fake_quant=fake_quant,
-                bits=state.bits,
-                group_size=state.group_size,
-                sym=state.sym,
-            )
-        params[layer.q_weight_name] = weight_tensors[0]
-        params[layer.k_weight_name] = weight_tensors[1]
-        params[layer.v_weight_name] = weight_tensors[2]
-        params[layer.o_weight_name] = weight_tensors[3]
-        params[layer.gate_weight_name] = weight_tensors[4]
-        params[layer.up_weight_name] = weight_tensors[5]
-        params[layer.down_weight_name] = weight_tensors[6]
-        biases = _layer_bias_tensors(layer, state.r_res)
-        for module_name, key in (
-            ("self_attn.q_proj", "q_bias"),
-            ("self_attn.k_proj", "k_bias"),
-            ("self_attn.v_proj", "v_bias"),
-            ("self_attn.o_proj", "o_bias"),
-            ("mlp.up_proj", "up_bias"),
-            ("mlp.gate_proj", "gate_bias"),
-            ("mlp.down_proj", "down_bias"),
-        ):
-            bias = biases[key]
-            if bias is not None:
-                params[f"{layer.path}.{module_name}.bias"] = bias
-
-        params[f"{layer.path}.input_layernorm.weight"] = (
-            1.0 / layer.s_norm_qkv.to(dtype)
-        ).to(storage_dtype)
-        params[f"{layer.path}.post_attention_layernorm.weight"] = (
-            1.0 / layer.s_norm_upgate.to(dtype)
-        ).to(storage_dtype)
-
-    params[state.final_norm_weight_name] = torch.ones(
-        state.hidden_size, dtype=storage_dtype, device=state.device
-    )
     head = state.model.get_submodule(state.head_name).weight
     head_weight = ((head.to(dtype) * state.w_final.to(dtype)) @ r).to(storage_dtype)
     if fake_quant and include_head:
         head_weight = fake_quantize_weight(
             head_weight, bits=state.bits, group_size=state.group_size, sym=state.sym
         )
-    params[state.head_weight_name] = head_weight
+    return {
+        state.embedding_weight_name: (embedding.to(dtype) @ r).to(storage_dtype),
+        state.final_norm_weight_name: torch.ones(
+            state.hidden_size, dtype=storage_dtype, device=state.device
+        ),
+        state.head_weight_name: head_weight,
+    }
+
+
+def effective_parameters(
+    state: OstState,
+    *,
+    fake_quant: bool,
+    include_head: bool,
+) -> Dict[str, torch.Tensor]:
+    """Build the full parameter overrides for ``torch.func.functional_call``."""
+
+    outer = effective_outer_parameters(state, fake_quant=fake_quant, include_head=include_head)
+    params: Dict[str, torch.Tensor] = {
+        state.embedding_weight_name: outer[state.embedding_weight_name]
+    }
+    for layer in state.layers:
+        params.update(effective_layer_parameters(state, layer, fake_quant=fake_quant))
+    params[state.final_norm_weight_name] = outer[state.final_norm_weight_name]
+    params[state.head_weight_name] = outer[state.head_weight_name]
     return params
+
+
+@contextmanager
+def streamed_layer_parameters(state: OstState, *, fake_quant: bool):
+    """Inject one decoder layer's effective weights at a time.
+
+    The full override dict materializes every layer's effective weights and
+    keeps them alive until backward, adding a full model copy to the peak.
+    Wrapping each decoder layer in activation checkpointing and computing its
+    overrides inside the checkpointed call keeps only the active layer
+    materialized during both forward and backward.
+
+    ``torch.func.functional_call`` calls ``module.forward`` dynamically, so the
+    wrapper temporarily installs the original bound method while the layer runs
+    and restores the wrapper afterwards, including when the call raises.
+    """
+
+    saved: List[Tuple[nn.Module, object]] = []
+    try:
+        for layer in state.layers:
+            module = layer.module
+            original = module.forward
+            saved.append((module, original))
+
+            def forward(*args, module=module, original=original, layer=layer, **kwargs):
+                def run(*run_args, **run_kwargs):
+                    params = effective_layer_parameters(
+                        state, layer, fake_quant=fake_quant, use_checkpoint=False
+                    )
+                    prefix = f"{layer.path}."
+                    params = {
+                        name.removeprefix(prefix): value for name, value in params.items()
+                    }
+                    current = module.forward
+                    module.forward = original
+                    try:
+                        return torch.func.functional_call(
+                            module, params, args=run_args, kwargs=run_kwargs
+                        )
+                    finally:
+                        module.forward = current
+
+                return checkpoint(run, *args, use_reentrant=False, **kwargs)
+
+            module.forward = forward
+        yield
+    finally:
+        for module, original in saved:
+            module.forward = original
 
 
 def fuse_state(state: OstState, model: nn.Module) -> callable:
@@ -842,7 +939,7 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
 
     def backup(parameter: torch.nn.Parameter) -> None:
         if not any(existing is parameter for existing, _ in backups):
-            backups.append((parameter, parameter.detach().clone()))
+            backups.append((parameter, _rollback_snapshot(parameter)))
 
     for layer in state.layers:
         for module in (
@@ -939,7 +1036,10 @@ __all__ = [
     "OstLayer",
     "OstState",
     "build_ost_state",
+    "effective_layer_parameters",
+    "effective_outer_parameters",
     "effective_parameters",
     "fuse_state",
     "layer_effective_weights",
+    "streamed_layer_parameters",
 ]

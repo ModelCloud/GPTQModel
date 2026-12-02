@@ -16,9 +16,11 @@ from gptqmodel.quantization.ost import state as ost_state
 from gptqmodel.quantization.ost.fake_quant import fake_quantize_weight
 from gptqmodel.quantization.ost.state import (
     build_ost_state,
+    effective_outer_parameters,
     effective_parameters,
     fuse_state,
     layer_effective_weights,
+    streamed_layer_parameters,
 )
 from gptqmodel.quantization.quantizer import FitLimits, Quantizer
 
@@ -645,3 +647,160 @@ def test_checkpointed_effective_weights_match_direct_gradients(monkeypatch):
     assert set(direct) == set(checkpointed)
     for name, gradient in direct.items():
         assert torch.allclose(gradient, checkpointed[name], atol=1e-6, rtol=1e-5), name
+
+
+def test_rollback_snapshot_is_host_backed():
+    """Fusion backups must not occupy accelerator memory."""
+
+    parameter = torch.nn.Parameter(torch.arange(8, dtype=torch.float32))
+    snapshot = ost_state._rollback_snapshot(parameter)
+    assert snapshot.device.type == "cpu"
+    torch.testing.assert_close(snapshot, parameter.detach())
+
+    if torch.cuda.is_available():
+        parameter = torch.nn.Parameter(torch.arange(8, dtype=torch.float32, device="cuda"))
+        snapshot = ost_state._rollback_snapshot(parameter)
+        assert snapshot.device.type == "cpu"
+        torch.testing.assert_close(snapshot, parameter.detach().cpu())
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs an accelerator to prove host snapshots")
+def test_fuse_state_keeps_rollback_snapshots_on_the_host(monkeypatch):
+    """Every fusion backup is copied to the host, and rollback still restores."""
+
+    model = _llama_model().to("cuda")
+    state = build_ost_state(
+        _Owner(model),
+        device=torch.device("cuda"),
+        dtype=torch.float32,
+        seed=1,
+        womi=True,
+        bits=4,
+        group_size=16,
+        sym=True,
+        lm_head=False,
+    )
+    tokens = torch.tensor([[1, 2, 3, 4]], device="cuda")
+    with torch.no_grad():
+        expected = model(input_ids=tokens).logits.clone()
+
+    devices = []
+    original = ost_state._rollback_snapshot
+
+    def record(parameter):
+        snapshot = original(parameter)
+        devices.append(snapshot.device.type)
+        return snapshot
+
+    monkeypatch.setattr(ost_state, "_rollback_snapshot", record)
+    rollback = fuse_state(state, model)
+    try:
+        assert devices
+        assert set(devices) == {"cpu"}
+    finally:
+        rollback()
+
+    with torch.no_grad():
+        restored = model(input_ids=tokens).logits
+    assert torch.equal(restored, expected)
+
+
+@pytest.mark.parametrize("factory", [_llama_model, _qwen2_model])
+def test_streamed_layer_parameters_match_the_full_override(factory):
+    """Per-layer injection must reproduce the full override forward exactly."""
+
+    model = factory()
+    if model.config.tie_word_embeddings:
+        model.lm_head.weight = torch.nn.Parameter(model.lm_head.weight.detach().clone())
+        model.config.tie_word_embeddings = False
+    state = _state(model)
+    tokens = torch.tensor([[1, 2, 3, 4, 5, 6]])
+    mask = torch.ones_like(tokens)
+    with torch.no_grad():
+        full = torch.func.functional_call(
+            model,
+            effective_parameters(state, fake_quant=True, include_head=True),
+            args=(),
+            kwargs={"input_ids": tokens, "attention_mask": mask},
+        ).logits
+        with streamed_layer_parameters(state, fake_quant=True):
+            streamed = torch.func.functional_call(
+                model,
+                effective_outer_parameters(state, fake_quant=True, include_head=True),
+                args=(),
+                kwargs={"input_ids": tokens, "attention_mask": mask},
+            ).logits
+    torch.testing.assert_close(streamed, full, rtol=0, atol=0)
+
+
+def test_streamed_layer_parameters_match_full_gradients():
+    """Checkpointed per-layer injection must keep the transform gradients."""
+
+    model = _llama_model()
+    state = _state(model)
+    tokens = torch.tensor([[1, 2, 3, 4, 5, 6]])
+
+    def gradients(streamed):
+        for _, parameter in state.parameters():
+            parameter.grad = None
+        if streamed:
+            with torch.enable_grad(), streamed_layer_parameters(state, fake_quant=True):
+                logits = torch.func.functional_call(
+                    model,
+                    effective_outer_parameters(state, fake_quant=True, include_head=False),
+                    args=(),
+                    kwargs={"input_ids": tokens},
+                ).logits
+        else:
+            with torch.enable_grad():
+                logits = torch.func.functional_call(
+                    model,
+                    effective_parameters(state, fake_quant=True, include_head=False),
+                    args=(),
+                    kwargs={"input_ids": tokens},
+                ).logits
+        logits.float().pow(2).sum().backward()
+        return {
+            name: parameter.grad.detach().clone()
+            for name, parameter in state.parameters()
+            if parameter.grad is not None
+        }
+
+    full = gradients(False)
+    streamed = gradients(True)
+    assert set(full) == set(streamed)
+    for name, gradient in full.items():
+        torch.testing.assert_close(streamed[name], gradient, rtol=1e-6, atol=1e-7)
+
+
+def test_streamed_layer_parameters_keep_one_layer_alive(monkeypatch):
+    """The streaming path must not retain every layer's effective weights."""
+
+    model = _llama_model()
+    state = _state(model)
+    live = []
+    peak = [0]
+    original = ost_state._layer_weight_tensors
+
+    def spy(*args, **kwargs):
+        alive = sum(1 for reference in live if reference() is not None)
+        peak[0] = max(peak[0], alive)
+        weights = original(*args, **kwargs)
+        live.extend(weakref.ref(weight) for weight in weights)
+        return weights
+
+    monkeypatch.setattr(ost_state, "_layer_weight_tensors", spy)
+    tokens = torch.tensor([[1, 2, 3, 4, 5, 6]])
+    with torch.enable_grad(), streamed_layer_parameters(state, fake_quant=True):
+        logits = torch.func.functional_call(
+            model,
+            effective_outer_parameters(state, fake_quant=True, include_head=False),
+            args=(),
+            kwargs={"input_ids": tokens},
+        ).logits
+        logits.float().pow(2).sum().backward()
+
+    # Forward plus the checkpointed recompute visited every layer, but the
+    # next layer always started after the previous layer's weights were freed.
+    assert len(live) >= 7 * len(state.layers)
+    assert peak[0] <= 7

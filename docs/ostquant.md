@@ -139,16 +139,18 @@ gradient norm. The step uses a sign-canonicalized QR retraction, and the first
 moment is projected onto the new tangent space. The diagonal scalings use
 ordinary Adam.
 
-The FP32 transform chain is recomputed during backward with activation
-checkpointing, so training holds the final storage-dtype weights and one
-layer's intermediates instead of the full effective-weight graph.
+Each decoder layer runs inside an activation-checkpointed call that computes
+and injects its effective weights only for that layer. Training therefore
+holds the teacher weights, the embedding/head overrides, and one layer's
+effective weights and intermediates instead of a full second model.
 
 ## Fusion and neutrality
 
 After training, `fuse_state` writes the effective weights into the model
 transactionally:
 
-1. Back up every parameter it will overwrite.
+1. Back up every parameter it will overwrite on the host. Rollback copies each
+   snapshot back to its parameter's device.
 2. Untie the embedding and LM head when they share storage, because the head
    absorbs the final-norm gain and the embedding does not.
 3. Write the fused weights, biases and inverse-norm gains.
@@ -328,8 +330,8 @@ the paper targets.
   else before mutation.
 - The whole model must be materialized on one device. Lazy checkpoint shells,
   meta parameters, disk offload, `p2p`, `device_map` and checkpoint resume are
-  rejected. Fusion keeps a rollback copy of every tensor it mutates, so peak
-  memory is roughly the materialized model plus its own size.
+  rejected. Fusion keeps its rollback copy on the host, so the fusion peak no
+  longer includes a second full model on the accelerator.
 - `S_up_gate` and the online `R_qk` Hadamard are not implemented, so the
   quality gain is smaller than the paper's full W4A16 recipe.
 - The reference's `w_clip` (its MSE shrink-grid search) is not modeled.
@@ -337,9 +339,8 @@ the paper targets.
   the final GPTQ solve use the plain grid.
 - The stage reuses the calibration batch size and accumulates no gradient
   across micro-batches; the reference trains with a larger global batch.
-  The per-layer FP32 transform chain is recomputed during backward, so memory
-  scales with the model and one layer's intermediates rather than the full
-  effective-weight graph.
+  Effective weights are streamed one decoder layer at a time and recomputed
+  during backward, trading extra layer-forward compute for a lower peak.
 - The stage is incompatible with activation quantization, model-wide
   `rotation`, per-module `dynamic` rules, preprocessors, smoothers, GPTAQ,
   FOEM, G2PTQ, JointQ, MoEQuant, GSQ, `mock_quantization`, `static_groups` and
