@@ -332,8 +332,8 @@ def read_tensors(
                 if accelerator_copies
                 else _windows([ref for ref, _, _ in copied], window_bytes, 0)
             )
+            wanted = {ref.name: (target, cast) for ref, target, cast in copied}
             for _path, start, end, chunk in copy_chunks:
-                wanted = {ref.name: (target, cast) for ref, target, cast in copied}
                 if end - start > window_bytes or end == start:
                     for ref in chunk:
                         target, cast = wanted[ref.name]
