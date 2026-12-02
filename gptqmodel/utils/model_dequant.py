@@ -68,6 +68,7 @@ _UNDECODABLE_METHODS = frozenset(
         "nf12",
         "vptq",
         "tetra",
+        "fitq",
         "exl3",
         "tt_blockfloat",
     }

@@ -173,6 +173,8 @@ class FORMAT(str, Enum):
     TETRA = "tetra"
     NF12 = "nf12"
     CPTC = "cptc"
+    # FITQ trellis tiles (https://github.com/Morrowmake/fitq), stored per module.
+    FITQ = "fitq"
     # SINQ's native GPT-QModel layout: GPTQ-style qweight/qzeros/scales plus
     # a per-input-channel `sinq_scale` buffer. Distinct from the official
     # Transformers SINQ layout (`W_q` + `meta`).
@@ -227,6 +229,7 @@ class METHOD(str, Enum):
     PARO = "paro"
     VPTQ = "vptq"
     TETRA = "tetra"
+    FITQ = "fitq"
     MACAQ = "macaq"
     # NVFP4 weight-only: GPTQ's sequential error-feedback solve with
     # Schur-Replay block-scale selection (arXiv:2609.36654).
@@ -307,6 +310,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.VPTQ: (1, 2, 3, 4, 5, 6, 7, 8),
     # Tetra is a fixed 48-bit / 24-weight codebook: exactly 2 bits/weight.
     METHOD.TETRA: (2,),
+    # FITQ code types t2, t2p5, t3, t3p5, t4, t5, t6.
+    METHOD.FITQ: (2, 2.5, 3, 3.5, 4, 5, 6),
     # MACaQ packs OCP MXFP4: E2M1 values plus one E8M0 scale per 32 values.
     METHOD.MACAQ: (4,),
     # NVFP4 packs E2M1 values plus one E4M3 scale per 16 values.
@@ -3245,6 +3250,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.TETRA: {
         FORMAT.TETRA,
     },
+    METHOD.FITQ: {
+        FORMAT.FITQ,
+    },
     METHOD.MACAQ: {
         FORMAT.MXFP4_MACAQ,
         FORMAT.MXFP4,
@@ -3315,6 +3323,9 @@ VPTQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 TETRA_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.TETRA,
 )
+FITQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.FITQ,
+)
 # Per-layer rotations MACaQ supports: the block Hadamard, or none.
 MACAQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
 # MACaQ reuses `rotation` for its per-layer transform, so checkpoints carry
@@ -3370,6 +3381,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.TWLA: METHOD.TWLA,
     FORMAT.VPTQ: METHOD.VPTQ,
     FORMAT.TETRA: METHOD.TETRA,
+    FORMAT.FITQ: METHOD.FITQ,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
     FORMAT.MXFP4: METHOD.MACAQ,
     FORMAT.NVFP4: METHOD.NVFP4,
@@ -10338,6 +10350,125 @@ class TetraConfig(GPTQConfig):
         }
 
 
+FITQ_VALID_BITS: Tuple[int | float, ...] = (2, 2.5, 3, 3.5, 4, 5, 6)
+FITQ_CODE_BY_BITS: Dict[float, str] = {
+    2.0: "t2", 2.5: "t2p5", 3.0: "t3", 3.5: "t3p5", 4.0: "t4", 5.0: "t5", 6.0: "t6",
+}
+
+
+def _normalize_fitq_bits(bits: Any, *, field: str = "bits") -> int | float:
+    """Accept a FITQ code rate; integral rates stay ``int`` for checkpoint readers."""
+
+    if isinstance(bits, bool) or not isinstance(bits, (int, float, str)):
+        raise ValueError(f"FITQConfig: `{field}` must be one of {list(FITQ_VALID_BITS)}, got {bits!r}.")
+    try:
+        value = float(bits)
+    except ValueError as exc:
+        raise ValueError(f"FITQConfig: `{field}` must be one of {list(FITQ_VALID_BITS)}, got {bits!r}.") from exc
+    if value not in FITQ_CODE_BY_BITS:
+        raise ValueError(f"FITQConfig: `{field}` must be one of {list(FITQ_VALID_BITS)}, got {bits!r}.")
+    return int(value) if value.is_integer() else value
+
+
+def fitq_code_name(bits: Any) -> str:
+    """FITQ code type (``t2`` ... ``t6``) for a bits-per-weight rate."""
+
+    return FITQ_CODE_BY_BITS[float(_normalize_fitq_bits(bits))]
+
+
+@dataclass
+class FITQConfig(GPTQConfig):
+    """Configuration for FITQ (Fewest-Instruction Trellis Quantization) weights.
+
+    FITQ (https://github.com/Morrowmake/fitq) stores every linear as 16x16
+    tiles of a tail-biting trellis code in a Hadamard-rotated basis, with one
+    fp16 scale per output row. ``bits`` selects the code type: 2 (``t2``),
+    2.5 (``t2p5``), 3 (``t3``), 3.5 (``t3p5``), 4 (``t4``), 5 (``t5``) or 6
+    (``t6``); ``dynamic`` may give individual modules their own ``bits``.
+
+    The format publishes only its decoder, so the encoder is GPT-QModel's:
+    a beam search per tile (``keep`` survivors; ``None`` uses the code type's
+    default width) inside an LDLQ pass that feeds each 16-column block's
+    error into the remaining columns through the calibration Hessian.
+    ``scale_grid`` multiplies each row's RMS scale; the factor with the lowest
+    Hessian-weighted error per module is kept. ``refit_scales`` then refits
+    every row scale in closed form for the chosen codes.
+    """
+
+    method: METHOD = field(default=METHOD.FITQ)
+    format: FORMAT = field(default=FORMAT.FITQ)
+    bits: int | float = field(default=3, metadata={"choices": list(FITQ_VALID_BITS)})
+    group_size: int = field(default=-1)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=True)
+    keep: Optional[int] = field(default=None)
+    rotation_seed: int = field(default=0x46495451)
+    scale_grid: Tuple[float, ...] = field(default=(1.0,))
+    # After the LDLQ pass, refit each row's fp16 scale in closed form for the
+    # chosen codes (exact per row under the Hessian metric). Free, and cut the
+    # Hessian proxy error by ~4% on Granite-3.1-1B-A400M at t3.
+    refit_scales: bool = field(default=True)
+    percdamp: float = field(default=0.01)
+    damp_auto_increment: float = field(default=0.0025)
+
+    _METHOD = METHOD.FITQ
+    _EXPORT_FORMATS = FITQ_EXPORT_FORMATS
+    _FACTORY_FORMATS = FITQ_EXPORT_FORMATS
+    _OUTPUT_FIELDS = ("keep", "rotation_seed", "scale_grid", "refit_scales", "percdamp", "damp_auto_increment")
+
+    def __post_init__(self):
+        self.bits = _normalize_fitq_bits(self.bits)
+        if int(self.group_size) != -1:
+            raise ValueError("FITQConfig: FITQ uses 16x16 trellis tiles; `group_size` must be -1.")
+        if bool(self.desc_act):
+            raise ValueError("FITQConfig: `desc_act` is not supported.")
+        if not bool(self.sym):
+            raise ValueError("FITQConfig: FITQ codes are centred; `sym` must be True.")
+        if self.keep is not None:
+            if isinstance(self.keep, bool) or not isinstance(self.keep, int) or not 1 <= self.keep <= 2048:
+                raise ValueError("FITQConfig: `keep` must be None or an integer in [1, 2048].")
+        self.rotation_seed = _validate_smooth_int("FITQConfig", "rotation_seed", self.rotation_seed)
+        grid = tuple(float(v) for v in (self.scale_grid or ()))
+        if not grid or any(not math.isfinite(v) or v <= 0 for v in grid):
+            raise ValueError("FITQConfig: `scale_grid` must hold positive finite factors.")
+        self.scale_grid = grid
+        if not 0 <= float(self.percdamp) < 1:
+            raise ValueError("FITQConfig: `percdamp` must be between 0 and 1.")
+        if float(self.damp_auto_increment) < 0:
+            raise ValueError("FITQConfig: `damp_auto_increment` must be non-negative.")
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int | float, ...]:
+        return (2, 3, 4, 5, 6)
+
+    def _normalize_bits_field(self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"):
+        del checkpoint_format
+        return _normalize_fitq_bits(bits_value, field=field)
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths, checkpoint_format
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                f"FITQConfig: dynamic overrides for layer {layer_name!r} may only set `bits` "
+                f"(got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = _normalize_fitq_bits(
+                layer_dict["bits"], field=f"dynamic['{layer_name}'].bits"
+            )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {"kernel": resolve_kernel_config(self)}
+
+
 @dataclass
 class MacaqConfig(PreProcessorConfig):
     """Configuration for MACaQ MXFP4 (W4A4) quantization.
@@ -12111,6 +12242,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.PARO, FORMAT.PARO, ParoConfig),
     (METHOD.VPTQ, FORMAT.VPTQ, VPTQConfig),
     (METHOD.TETRA, FORMAT.TETRA, TetraConfig),
+    (METHOD.FITQ, FORMAT.FITQ, FITQConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
     (METHOD.NVFP4, FORMAT.NVFP4, NVFP4Config),
     (METHOD.NF12, FORMAT.NF12, NF12Config),
@@ -12214,7 +12346,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig,
+    TetraConfig, FITQConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )
 

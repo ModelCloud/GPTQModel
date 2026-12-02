@@ -29,6 +29,7 @@ class ProcessorStep(str, Enum):
     TWLA = "twla"
     VPTQ = "vptq"
     TETRA = "tetra"
+    FITQ = "fitq"
     MACAQ = "macaq"
     NVFP4 = "nvfp4"
     AWQ = "awq"
@@ -50,6 +51,7 @@ _CALIBRATED_PRIMARY = {
     METHOD.TWLA: ProcessorStep.TWLA,
     METHOD.VPTQ: ProcessorStep.VPTQ,
     METHOD.TETRA: ProcessorStep.TETRA,
+    METHOD.FITQ: ProcessorStep.FITQ,
     METHOD.MACAQ: ProcessorStep.MACAQ,
     METHOD.NVFP4: ProcessorStep.NVFP4,
     METHOD.AWQ: ProcessorStep.AWQ,
@@ -66,6 +68,7 @@ _CHECKPOINT_ROLE_BY_STEP = {
     ProcessorStep.QQQ: "primary",
     ProcessorStep.TWLA: "primary",
     ProcessorStep.TETRA: "primary",
+    ProcessorStep.FITQ: "primary",
     ProcessorStep.AWQ: "primary",
     ProcessorStep.PARO: "primary",
     ProcessorStep.MACAQ: "primary",
@@ -83,6 +86,7 @@ _PROCESSOR_TYPES = {
     ProcessorStep.TWLA: ("twla_processor", "TwlaProcessor"),
     ProcessorStep.VPTQ: ("vptq_processor", "VPTQProcessor"),
     ProcessorStep.TETRA: ("tetra_processor", "TetraProcessor"),
+    ProcessorStep.FITQ: ("fitq_processor", "FITQProcessor"),
     ProcessorStep.MACAQ: ("macaq_processor", "MacaqProcessor"),
     ProcessorStep.NVFP4: ("nvfp4_processor", "NVFP4Processor"),
     ProcessorStep.AWQ: ("awq_processor", "AWQProcessor"),
