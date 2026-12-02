@@ -166,6 +166,16 @@ def test_ostquant_rejects_two_bit_weights():
         OstQuantConfig(bits=2)
 
 
+def test_ostquant_rejects_desc_act():
+    # The transformation stage trains against a static grid. The GPTQ solver
+    # would permute columns by activation magnitude, so accepting the flag
+    # would silently train and solve on different grids.
+    with pytest.raises(ValueError, match="activation-order"):
+        OstQuantConfig(desc_act=True)
+
+    assert OstQuantConfig(desc_act=False).desc_act is False
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [

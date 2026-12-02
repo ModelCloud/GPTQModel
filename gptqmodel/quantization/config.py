@@ -9297,6 +9297,14 @@ class OstQuantConfig(GPTQConfig):
             self.offload_to_disk = False
         super().__post_init__()
         self._validate_ost_options()
+        if self.desc_act:
+            raise ValueError(
+                "OstQuantConfig: `desc_act=True` is not supported. OSTQuant trains "
+                "against the static GPTQ grid, which has no activation-order "
+                "permutation; the GPTQ solver would reorder columns by activation "
+                "magnitude, so the training and solve grids would differ. Use "
+                "`desc_act=False`."
+            )
         if self.group_size != -1:
             log.warn(
                 f"OstQuantConfig: `group_size={self.group_size}` requests grouped weights, "
