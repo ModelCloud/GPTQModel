@@ -143,7 +143,7 @@ def test_modelopt_runtime_reports_the_kv_cache_kind():
 # Spelled out independently of ``auto._LOADABLE_QUANT_METHODS``.
 _LOADABLE_METHOD_NAMES = (
     "gptq", "admmq", "gguf", "fp8", "bitsandbytes", "awq", "paro", "qqq",
-    "vptq", "macaq", "nf12", "cptc", "exl3", "tt-blockfloat",
+    "vptq", "fitq", "macaq", "nf12", "cptc", "exl3", "tt-blockfloat",
 )
 
 

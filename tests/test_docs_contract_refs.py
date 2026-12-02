@@ -217,6 +217,8 @@ NOT_EXECUTED_BLOCKS = {
          "0f0fa22a03ab", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
     ("docs/cptc.md", 1): (
         "03deebec97b0", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
+    ("docs/fitq.md", 0): (
+        "6bdc43e3254f", "downloads a model and quantizes it; `calibration` comes from the prose"),
     ("docs/deepseek-v41-module-inventory.md", 0): (
          "863f3df49ef0", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
     ("docs/deepseek-v41-module-inventory.md", 1): (

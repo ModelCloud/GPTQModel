@@ -1,0 +1,313 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""FITQ weight quantizer (Hessian LDLQ over trellis-coded 16x16 tiles).
+
+FITQ (https://github.com/Morrowmake/fitq) publishes its decoder only. This
+encoder is GPT-QModel's:
+
+1. Rotate the weight into the FITQ stored basis ``W~ = V W U^T`` (sign flip +
+   block Hadamard on both sides, §7) and the Hessian into ``H~ = U H U^T``.
+   The output rotation leaves ``tr(E H E^T)`` unchanged.
+2. Give every output row an fp16 scale ``s_row`` (its RMS times a factor
+   from ``scale_grid``).
+3. Walk the input columns in 16-wide blocks (one column of tiles). Each tile
+   is encoded with a tail-biting beam search (`fitq_codec` / native kernel),
+   and the block's error is fed into the remaining columns through the
+   Cholesky factor of ``H~^{-1}`` (block LDLQ, i.e. GPTQ with 16-column
+   vector steps).
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from contextlib import nullcontext as _nullcontext
+from dataclasses import dataclass, field
+from typing import Any, Dict, Optional, Tuple
+
+import torch
+
+from ..quantization.config import FITQConfig, fitq_code_name
+from ..utils.logger import setup_logger
+from . import fitq_codec as codec
+from .gptq import recover_damped_hessian_factor
+from .tetra import Tetra
+
+
+log = setup_logger()
+
+MAX_ROT_IN = 4096
+MAX_ROT_OUT = 128
+
+_STREAMS = threading.local()
+
+
+def _worker_stream(device: torch.device) -> Optional[torch.cuda.Stream]:
+    """One CUDA stream per (worker thread, device).
+
+    An LDLQ block column of an expert matrix is only a few dozen tiles, far
+    below one wave. The looper quantizes several modules per device at once;
+    private streams let their encoder launches overlap instead of queueing on
+    the shared default stream.
+    """
+
+    if device.type != "cuda":
+        return None
+    streams = getattr(_STREAMS, "by_device", None)
+    if streams is None:
+        streams = _STREAMS.by_device = {}
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    stream = streams.get(index)
+    if stream is None:
+        stream = streams[index] = torch.cuda.Stream(device=index)
+    return stream
+
+
+@dataclass
+class FITQQuantResult:
+    """Checkpoint payload of one FITQ ``packed`` record."""
+
+    code: str
+    unit: float
+    streams: torch.Tensor            # [(N/16)*(K/16), W] int32, row-major tile order
+    s_row: torch.Tensor              # [N] float16
+    sign_in: torch.Tensor            # [ceil(K/32)] int32 (zeros when rot_in == 1)
+    sign_out: torch.Tensor           # [ceil(N/32)] int32 (zeros when rot_out == 1)
+    rot_in: int
+    rot_out: int
+    quantized_weight: Optional[torch.Tensor] = None
+    stats: Dict[str, Any] = field(default_factory=dict)
+
+
+def fitq_rotation_blocks(rows: int, columns: int) -> Tuple[int, int]:
+    """FITQ converter rule (§7.2): largest power of two dividing K (capped at the
+    engine must-support 4096) and min(128, largest power of two dividing N)."""
+
+    return codec.largest_pow2_divisor(columns, MAX_ROT_IN), codec.largest_pow2_divisor(rows, MAX_ROT_OUT)
+
+
+def fitq_signs(n: int, seed: int, side: str) -> torch.Tensor:
+    """Deterministic ±1 vector. Input signs depend only on (seed, width), so every
+    module reading the same activation (an input group, §7.3) shares one vector."""
+
+    salt = 0x5155 if side == "in" else 0x7A3D
+    return codec.random_signs(n, (int(seed) * 1_000_003 + n * 131 + salt) & 0x7FFFFFFFFFFF)
+
+
+def encode_tiles(
+    targets: torch.Tensor, code: codec.FITQCode, keep: int, *, warmup: int = 16
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Encode q-domain ring targets ``[R, 256]`` -> (words int32 [R, W], q uint8 [R, 256])."""
+
+    from ..utils.fitq import native_ops
+
+    ops = native_ops(targets.device) if targets.is_cuda else None
+    if ops is not None:
+        family = 0 if not code.split else (1 if code.is_q2 else 2)
+        per_parent = max(1, min(16, 4096 // keep))
+        words, q = ops.encode(
+            targets.contiguous().to(torch.float32),
+            code.L,
+            code.trellis_kS,
+            family,
+            code.sc,
+            code.delta,
+            code.f_bits,
+            int(keep),
+            per_parent,
+            int(warmup),
+        )
+        return words, q
+    words, q = codec.encode_rings_reference(targets.to(torch.float32), code, keep=keep, warmup_steps=warmup)
+    return codec.to_int32_words(words), q
+
+
+@torch.no_grad()
+def fitq_ldlq(
+    weight_rot: torch.Tensor,
+    factor: torch.Tensor,
+    s_row: torch.Tensor,
+    code: codec.FITQCode,
+    unit: float,
+    keep: int,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Block LDLQ in the rotated basis. Returns (streams int32 [tiles, W], decoded W~q fp32)."""
+
+    rows, columns = weight_rot.shape
+    tile_rows, tile_cols = rows // codec.TILE, columns // codec.TILE
+    working = weight_rot.clone()
+    decoded = torch.empty_like(weight_rot)
+    streams = torch.empty((tile_rows, tile_cols, code.W), dtype=torch.int32, device=weight_rot.device)
+    s32 = s_row.to(torch.float32).unsqueeze(1)
+    centre = torch.tensor(code.centre, dtype=torch.float32, device=weight_rot.device)
+    unit_t = torch.tensor(unit, dtype=torch.float32, device=weight_rot.device)
+    for j in range(tile_cols):
+        start, end = j * codec.TILE, (j + 1) * codec.TILE
+        block = working[:, start:end]
+        targets = (block / s32) / unit_t + centre
+        rings = targets.reshape(tile_rows, codec.TILE_VALUES)
+        words, q = encode_tiles(rings, code, keep)
+        streams[:, j] = words
+        dq = ((q.reshape(rows, codec.TILE).to(torch.float32) - centre) * unit_t) * s32
+        decoded[:, start:end] = dq
+        if end < columns:
+            error = block - dq
+            scaled = torch.linalg.solve_triangular(factor[start:end, start:end].t(), error.t(), upper=False).t()
+            working[:, end:] -= scaled @ factor[start:end, end:]
+    return streams.reshape(tile_rows * tile_cols, code.W), decoded
+
+
+@torch.no_grad()
+def refit_row_scales(
+    weight_rot: torch.Tensor,
+    decoded: torch.Tensor,
+    s_row: torch.Tensor,
+    hessian_rot: torch.Tensor,
+) -> torch.Tensor:
+    """Closed-form row scales for fixed codes.
+
+    With the codes chosen, row ``r`` decodes to ``s_r * c_r`` (``c_r`` = the
+    centred code values times ``unit``). The proxy error
+    ``(w_r - s c_r) H (w_r - s c_r)^T`` of a row depends only on its own
+    scale, so ``s_r* = (w_r H c_r^T) / (c_r H c_r^T)``. Returns fp16 scales.
+    """
+
+    codes = decoded.to(torch.float64) / s_row.to(torch.float64).unsqueeze(1)
+    h = hessian_rot.to(torch.float64)
+    ch = codes @ h
+    num = (weight_rot.to(torch.float64) * ch).sum(1)
+    den = (codes * ch).sum(1)
+    refit = torch.where(den > 0, num / den.clamp_min(1e-300), s_row.to(torch.float64))
+    refit = torch.where(refit > 0, refit, s_row.to(torch.float64))
+    refit = refit.clamp(2.0 ** -14, 65504.0).to(torch.float16)
+    return refit
+
+
+def hessian_error(error: torch.Tensor, hessian: torch.Tensor, reference: torch.Tensor) -> float:
+    num = ((error @ hessian) * error).sum()
+    den = ((reference @ hessian) * reference).sum().clamp_min(1e-30)
+    return float(num / den)
+
+
+class FITQ(Tetra):
+    """FITQ quantizer for one ``nn.Linear`` / ``transformers.Conv1D``.
+
+    Reuses Tetra's float64 Hessian accumulation (``add_batch``,
+    ``materialize_hessian``, shared-input adoption) and replaces the solve.
+    """
+
+    def __init__(self, module, qcfg: Optional[FITQConfig] = None, bits: Any = None):
+        super().__init__(module, qcfg=qcfg if qcfg is not None else FITQConfig())
+        self.bits = self.qcfg.bits if bits is None else bits
+        self.code = codec.get_code(fitq_code_name(self.bits))
+
+    @torch.no_grad()
+    def quantize_weight(
+        self,
+        weight: torch.Tensor,
+        hessian: torch.Tensor,
+        target_dtype: Optional[torch.dtype] = None,
+        *,
+        owns_hessian: bool = False,
+    ) -> Tuple[FITQQuantResult, float]:
+        target_dtype = self._target_dtype() if target_dtype is None else target_dtype
+        qcfg = self.qcfg
+        code = self.code
+        device = weight.device
+        rows, columns = weight.shape
+        if rows % codec.TILE or columns % codec.TILE:
+            raise ValueError(
+                f"FITQ: `{self.name}` has shape [{rows}, {columns}]; packed FITQ matrices need both "
+                "dimensions to be multiples of 16."
+            )
+        started = time.time()
+        hessian = hessian.to(device=device, dtype=torch.float64)
+        if not owns_hessian:
+            hessian = hessian.clone()
+        if not self._hessian_is_usable(hessian):
+            log.warn(
+                f"FITQ: `{self.name}` has no usable Hessian (samples={self.nsamples}); using the identity."
+            )
+            hessian = torch.eye(columns, dtype=torch.float64, device=device)
+            self.fallback_used = True
+        dead = torch.diagonal(hessian) == 0
+        hessian.diagonal().masked_fill_(dead, 1.0)
+        weight = weight.to(torch.float32).clone()
+        weight.masked_fill_(dead.unsqueeze(0), 0.0)
+
+        rot_in, rot_out = fitq_rotation_blocks(rows, columns)
+        sign_in = fitq_signs(columns, qcfg.rotation_seed, "in").to(device)
+        sign_out = fitq_signs(rows, qcfg.rotation_seed, "out").to(device)
+        weight_rot = codec.to_rotated_basis(weight, sign_in, rot_in, sign_out, rot_out)
+        h = codec.rotate(hessian, sign_in.to(torch.float64), rot_in)
+        hessian_rot = codec.rotate(h.t(), sign_in.to(torch.float64), rot_in).t().contiguous()
+        del h
+
+        factor, used_damp = recover_damped_hessian_factor(
+            hessian_rot.to(torch.float32),
+            damp_percent=float(qcfg.percdamp),
+            damp_auto_increment=float(qcfg.damp_auto_increment),
+            name=self.name,
+        )
+        if factor is None:
+            raise RuntimeError(
+                f"FITQ: Hessian for `{self.name}` is not positive definite; increase `percdamp`."
+            )
+        factor = factor.to(torch.float32)
+        hessian_metric = hessian_rot.to(torch.float32)
+
+        keep = int(qcfg.keep) if qcfg.keep is not None else code.default_keep
+        unit = code.default_unit
+        rms = weight_rot.square().mean(dim=1).sqrt()
+        best = None
+        stream = _worker_stream(device)
+        outer = torch.cuda.current_stream(device) if stream is not None else None
+        if stream is not None:
+            stream.wait_stream(outer)
+        with torch.cuda.stream(stream) if stream is not None else _nullcontext():
+            for gamma in qcfg.scale_grid:
+                s_row = (rms * gamma).clamp_min(2.0 ** -14).to(torch.float16)
+                s_row = torch.where(torch.isfinite(s_row), s_row, torch.full_like(s_row, 65504.0))
+                streams, decoded = fitq_ldlq(weight_rot, factor, s_row, code, unit, keep)
+                err = hessian_error(weight_rot - decoded, hessian_metric, weight_rot)
+                if best is None or err < best[0]:
+                    best = (err, gamma, s_row, streams, decoded)
+                if qcfg.refit_scales:
+                    s_fit = refit_row_scales(weight_rot, decoded, s_row, hessian_metric)
+                    decoded_fit = decoded * (s_fit.to(torch.float32) / s_row.to(torch.float32)).unsqueeze(1)
+                    err_fit = hessian_error(weight_rot - decoded_fit, hessian_metric, weight_rot)
+                    if err_fit < best[0]:
+                        best = (err_fit, gamma, s_fit, streams, decoded_fit)
+        if stream is not None:
+            outer.wait_stream(stream)
+        err, gamma, s_row, streams, decoded = best
+        quantized = codec.from_rotated_basis(decoded, sign_in, rot_in, sign_out, rot_out)
+
+        weight64 = weight.to(torch.float64)
+        delta = quantized.to(torch.float64) - weight64
+        loss = float(delta.square().sum() / weight64.square().sum().clamp_min(1e-300))
+        del weight64, delta
+        result = FITQQuantResult(
+            code=code.name,
+            unit=unit,
+            streams=streams.cpu(),
+            s_row=s_row.cpu(),
+            sign_in=codec.pack_signs(sign_in).cpu(),
+            sign_out=codec.pack_signs(sign_out).cpu(),
+            rot_in=rot_in,
+            rot_out=rot_out,
+            quantized_weight=quantized.to(target_dtype),
+            stats={
+                "fallback": self.fallback_used,
+                "damp": used_damp,
+                "keep": keep,
+                "scale_factor": gamma,
+                "hessian_relative_error": err,
+                "weight_relative_error": loss,
+                "encode_seconds": time.time() - started,
+            },
+        )
+        return result, err
+
+
+__all__ = ["FITQ", "FITQQuantResult", "encode_tiles", "fitq_ldlq", "fitq_rotation_blocks", "fitq_signs"]

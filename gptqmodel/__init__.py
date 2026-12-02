@@ -470,6 +470,7 @@ from .quantization import (
     CalibrationConfig,
     CPTCConfig,
     EBSSConfig,
+    FITQConfig,
     FOEMConfig,
     G2PTQConfig,
     GGUFConfig,
