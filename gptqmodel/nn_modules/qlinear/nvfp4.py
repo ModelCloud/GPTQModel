@@ -28,6 +28,7 @@ from ...quantization.nvfp4 import (
     unpack_e2m1_codes,
 )
 from ...utils.backend import BACKEND
+from ...utils.nvfp4_triton import nvfp4_w4a16_available, nvfp4_w4a16_linear
 from ..forward_dtype_lock import require_no_forward
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import nvfp4_tensor_rules
@@ -302,6 +303,38 @@ class NVFP4Linear(WeightOnlyQuantLinear):
                     output = output + bias.to(device=output.device, dtype=compute_dtype)
         return output.to(x.dtype)
 
+    def _fused_forward_available(self, x: torch.Tensor) -> bool:
+        """Whether the fused W4A16 GEMM can serve this forward.
+
+        The kernel decodes each weight tile into the activation dtype inside
+        the K loop, so it is restricted to the two accelerator dtypes that have
+        a native dot. FP32 keeps the exact Torch reduction, and CPU or a
+        runtime without Triton keeps the portable tile decoder.
+        """
+
+        if x.dtype not in (torch.float16, torch.bfloat16) or x.numel() == 0:
+            return False
+        if x.requires_grad and torch.is_grad_enabled():
+            return False
+        if not nvfp4_w4a16_available(x.device):
+            return False
+        if self.weight.device != x.device or self.weight_scale.device != x.device:
+            return False
+        if self.weight_scale_2.device != x.device:
+            return False
+        return self.bias is None or self.bias.device == x.device
+
+    def _fused_forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Run the fused decode GEMM; the packed weight is never materialized."""
+
+        return nvfp4_w4a16_linear(
+            x,
+            self.weight,
+            self.weight_scale,
+            self.weight_scale_2,
+            bias=self.bias,
+        )
+
     def post_init(self, **kwargs):
         """Validate the packed geometry after a checkpoint load."""
 
@@ -311,12 +344,15 @@ class NVFP4Linear(WeightOnlyQuantLinear):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Run one NVFP4 projection.
 
-        The portable decode has no narrowed fast path: an FP32 product of
-        exact E2M1 codes and an FP32 effective scale is the value the
-        checkpoint stores, and rounding it to the activation dtype before the
-        reduction is what the wide epilogue exists to avoid.
+        Accelerator FP16/BF16 calls decode the weight tile inside the fused
+        Triton GEMM. The portable path has no narrowed fast path: an FP32
+        product of exact E2M1 codes and an FP32 effective scale is the value
+        the checkpoint stores, and rounding it to the activation dtype before
+        the reduction is what the wide epilogue exists to avoid.
         """
 
+        if self._fused_forward_available(x):
+            return self._fused_forward(x)
         return self._wide_forward(x, self.bias)
 
 

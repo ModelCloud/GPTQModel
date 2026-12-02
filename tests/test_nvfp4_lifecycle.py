@@ -12,11 +12,13 @@ from safetensors import safe_open
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
 
+import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 from gptqmodel.nn_modules.qlinear.nvfp4 import NVFP4Linear
 from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.utils.nvfp4_triton import nvfp4_w4a16_available
 
 
 def _tokenizer():
@@ -145,3 +147,33 @@ def test_nvfp4_quantize_save_reload(tmp_path, device):
 def test_nvfp4_rejects_desc_act():
     with pytest.raises(ValueError, match="desc_act"):
         QuantizeConfig(method="nvfp4", bits=4, group_size=16, desc_act=True)
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires an accelerator runtime"
+)
+def test_nvfp4_fused_forward_matches_the_portable_path(tmp_path, monkeypatch):
+    if not nvfp4_w4a16_available(torch.device("cuda")):
+        pytest.skip("fused NVFP4 kernel unavailable")
+
+    source = tmp_path / "source"
+    _tiny_source(source)
+    qcfg = QuantizeConfig(
+        method="nvfp4", bits=4, group_size=16, desc_act=False, offload_to_disk=False
+    )
+    model = GPTQModel.load(str(source), qcfg, device="cuda", dtype=torch.bfloat16)
+    calibration = [
+        "A short calibration sentence about a fox. A short calibration sentence about a fox.",
+        "Another sentence about the moon. Another sentence about the moon.",
+    ]
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
+    model.model.to("cuda")
+    ids = torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]], device="cuda")
+
+    with torch.no_grad():
+        fused = model.model(ids).logits.float()
+    with monkeypatch.context() as patch:
+        patch.setattr(nvfp4_module, "nvfp4_w4a16_available", lambda device=None: False)
+        with torch.no_grad():
+            portable = model.model(ids).logits.float()
+    torch.testing.assert_close(fused, portable, rtol=2e-3, atol=2e-3)

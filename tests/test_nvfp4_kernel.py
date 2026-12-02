@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 import torch
 
+import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
 from gptqmodel.nn_modules.qlinear.nvfp4 import NVFP4Linear
 from gptqmodel.quantization.nvfp4 import (
     NVFP4_BLOCK,
@@ -20,6 +21,7 @@ from gptqmodel.quantization.nvfp4 import (
     round_e2m1,
     unpack_e2m1_codes,
 )
+from gptqmodel.utils.nvfp4_triton import nvfp4_w4a16_available
 
 
 def _quantized(rows: int = 32, columns: int = 64, seed: int = 0, selector: str = "schur_replay"):
@@ -44,6 +46,16 @@ def _oracle(result, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.
     if bias is not None:
         output = output + bias.float()
     return output.reshape(*x.shape[:-1], dense.shape[0]).to(x.dtype)
+
+
+def _fused_device():
+    if not torch.cuda.is_available():
+        return None
+    device = torch.device("cuda", torch.cuda.current_device())
+    return device if nvfp4_w4a16_available(device) else None
+
+
+_FUSED_DEVICE = _fused_device()
 
 
 @pytest.mark.parametrize(
@@ -310,3 +322,108 @@ def test_bias_free_meta_construction_and_materialization():
     module.pack(nvfp4_result=result)
     x = torch.eye(16)
     torch.testing.assert_close(module(x), _oracle(result, x), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+def test_fused_forward_is_selected_on_accelerator(monkeypatch):
+    _, result = _quantized(seed=11)
+    module = NVFP4Linear(
+        bits=4, in_features=64, out_features=32, dtype=torch.bfloat16
+    ).to(_FUSED_DEVICE)
+    module.pack(nvfp4_result=result)
+    x = torch.randn(5, 64, device=_FUSED_DEVICE, dtype=torch.bfloat16)
+    calls = []
+    real = nvfp4_module.nvfp4_w4a16_linear
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(nvfp4_module, "nvfp4_w4a16_linear", spy)
+    output = module(x)
+    assert calls == [1]
+    torch.testing.assert_close(
+        output,
+        _oracle(result, x.cpu()).to(_FUSED_DEVICE),
+        rtol=2e-3,
+        atol=2e-3,
+    )
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+def test_portable_forward_remains_available(monkeypatch):
+    _, result = _quantized(seed=12)
+    module = NVFP4Linear(
+        bits=4, in_features=64, out_features=32, dtype=torch.bfloat16
+    ).to(_FUSED_DEVICE)
+    module.pack(nvfp4_result=result)
+    x = torch.randn(5, 64, device=_FUSED_DEVICE, dtype=torch.bfloat16)
+    calls = []
+    monkeypatch.setattr(nvfp4_module, "nvfp4_w4a16_available", lambda device=None: False)
+    monkeypatch.setattr(nvfp4_module, "nvfp4_w4a16_linear", lambda *args, **kwargs: calls.append(1))
+    output = module(x)
+    assert calls == []
+    torch.testing.assert_close(
+        output,
+        _oracle(result, x.cpu()).to(_FUSED_DEVICE),
+        rtol=2e-3,
+        atol=2e-3,
+    )
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+def test_fp32_forward_keeps_the_exact_path(monkeypatch):
+    _, result = _quantized(seed=13)
+    module = NVFP4Linear(
+        bits=4, in_features=64, out_features=32, dtype=torch.float32
+    ).to(_FUSED_DEVICE)
+    module.pack(nvfp4_result=result)
+    x = torch.randn(5, 64, device=_FUSED_DEVICE, dtype=torch.float32)
+    calls = []
+    monkeypatch.setattr(nvfp4_module, "nvfp4_w4a16_linear", lambda *args, **kwargs: calls.append(1))
+    output = module(x)
+    assert calls == []
+    assert output.dtype is torch.float32
+    torch.testing.assert_close(
+        output,
+        _oracle(result, x.cpu()).to(_FUSED_DEVICE),
+        rtol=2e-3,
+        atol=2e-3,
+    )
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+def test_fused_forward_keeps_packed_storage():
+    _, result = _quantized(seed=14)
+    module = NVFP4Linear(
+        bits=4, in_features=64, out_features=32, dtype=torch.bfloat16
+    ).to(_FUSED_DEVICE)
+    module.pack(nvfp4_result=result)
+    expected = {
+        name: (tensor.shape, tensor.dtype, tensor.device)
+        for name, tensor in module._buffers.items()
+    }
+    x = torch.randn(5, 64, device=_FUSED_DEVICE, dtype=torch.bfloat16)
+    with torch.inference_mode():
+        module(x)
+        module(x)
+    assert {
+        name: (tensor.shape, tensor.dtype, tensor.device)
+        for name, tensor in module._buffers.items()
+    } == expected
+    assert module.weight.dtype is torch.uint8
+    assert module.weight.numel() == 32 * 64 // 2
+    assert module.weight_scale.dtype is torch.uint8
+    dense_numel = 32 * 64
+    assert not any(
+        torch.is_tensor(value) and value.numel() >= dense_numel
+        for value in vars(module).values()
+    )
+
+
+def test_fused_availability_aliases_reject_cpu():
+    from gptqmodel.utils.nvfp4_triton import mxfp8_w8a16_available
+
+    for device in (torch.device("cpu"), "meta"):
+        assert nvfp4_w4a16_available(device) is False
+        assert mxfp8_w8a16_available(device) is False
