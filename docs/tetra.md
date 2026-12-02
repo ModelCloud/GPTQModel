@@ -102,6 +102,9 @@ word is decoded field by field into a 32-wide register tile (the last eight
 lanes are zero, because Triton block dimensions are powers of two) and
 accumulated with `tl.dot` in FP32. The portable decoder's separate `Q x`
 tensor and dense FP32 weight tile do not exist on this path.
+The chunk mix reads the original rotation matrix dimensions. A one-dimensional
+launch grid indexes the input rows and output tiles, including batches with
+more than 65,535 flattened rows.
 
 The table records what the fused kernel replaces:
 

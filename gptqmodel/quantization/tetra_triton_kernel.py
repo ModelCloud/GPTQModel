@@ -148,9 +148,13 @@ def tetra_forward_kernel(
     CLASS_ROWS: tl.constexpr,
     N0: tl.constexpr,
 ):
-    pid_n = tl.program_id(0)
-    pid_m = tl.program_id(1)
-    offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    # Use grid axis 0 for both tile indices so long batches do not hit the
+    # 65,535-block limit of the secondary grid axes.
+    out_tiles: tl.constexpr = (OUT_FEATURES + BLOCK_N - 1) // BLOCK_N
+    pid = tl.program_id(0)
+    pid_n = pid % out_tiles
+    pid_m = pid // out_tiles
+    offs_m = pid_m.to(tl.int64) * BLOCK_M + tl.arange(0, BLOCK_M)
     offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
     mask_m = offs_m < rows
     mask_n = offs_n < OUT_FEATURES
@@ -197,7 +201,8 @@ def tetra_forward_kernel(
             # A handful of chunks: a static reduction avoids the matmul
             # lowering, which is what makes the wide-row compile expensive.
             z = tl.zeros((BLOCK_M * M_CHUNK, K_CHUNKS), dtype=tl.float32)
-            for chunk in tl.static_range(0, K_CHUNKS):
+            # SMALL stores only the real columns, even when y is padded.
+            for chunk in tl.static_range(0, K_REAL):
                 yj = tl.sum(tl.where(kk[None, :] == chunk, y, 0.0), axis=1)
                 column = tl.load(
                     SMALL + kk * K_REAL + chunk, mask=kk < K_REAL, other=0.0
@@ -283,8 +288,10 @@ def tetra_forward_kernel(
         norm = tl.sqrt(tl.maximum(norm_sq, 1.0))
         centroid = tl.load(GAIN_CENTROIDS + gain, mask=mask_n, other=1.0).to(tl.float32)
         scale = tl.load(ROW_SCALES + offs_n, mask=mask_n, other=0.0).to(tl.float32)
-        weight = point * ((centroid / norm) * scale)[:, None]
-        weight = tl.where(lane_valid[None, :] & mask_n[:, None], weight, 0.0)
+        scaled_point = point * (centroid / norm)[:, None]
+        weight = scaled_point * scale[:, None]
+        # A zero lattice point contributes exactly zero for any stored gain.
+        weight = tl.where(lane_valid[None, :] & (norm_sq[:, None] > 0), weight, 0.0)
         acc = tl.dot(xb, tl.trans(weight), acc, input_precision="ieee")
 
     if HAS_TAIL:
@@ -354,15 +361,12 @@ def tetra_triton_forward(
     out = torch.empty(
         (rows, out_features), dtype=x.dtype, device=x.device
     )
-    if rows == 0:
+    if out.numel() == 0:
         return out
 
     block_m = 1
     block_n = 64
-    grid = (
-        triton.cdiv(out_features, block_n),
-        triton.cdiv(rows, block_m),
-    )
+    grid = (triton.cdiv(out_features, block_n) * triton.cdiv(rows, block_m),)
     sec, coord, values, had16 = index_tensors
     # The whole row tile lives in registers for the rotation.  Spread it over
     # more warps as the row grows so the register file does not spill.

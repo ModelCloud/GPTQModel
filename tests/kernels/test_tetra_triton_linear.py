@@ -16,13 +16,12 @@ import torch.nn as nn
 
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
-from gptqmodel.nn_modules.qlinear.tetra_triton import TetraTritonLinear
+from gptqmodel.nn_modules.qlinear.tetra_triton import (
+    TetraTritonLinear,
+    tetra_triton_forward,
+)
 from gptqmodel.quantization.config import FORMAT, METHOD, TetraConfig
 from gptqmodel.quantization.tetra import Tetra, TetraQuantResult, TetraRotation
-from gptqmodel.quantization.tetra_triton_kernel import (
-    tetra_kernel_shape,
-    tetra_triton_supported,
-)
 from gptqmodel.utils.backend import BACKEND
 
 
@@ -30,8 +29,8 @@ DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 SHAPES = ((24, 32), (48, 16), (120, 64), (125, 64), (576, 64), (384, 64))
 
 requires_gpu = pytest.mark.skipif(
-    not torch.cuda.is_available(),
-    reason="the fused Tetra kernel requires a CUDA or ROCm GPU",
+    tetra_triton_forward is None or not torch.cuda.is_available(),
+    reason="the fused Tetra kernel requires Triton and a CUDA or ROCm GPU",
 )
 
 
@@ -108,6 +107,63 @@ def test_fused_kernel_matches_torch_oracle(in_features, out_features, dtype):
 
 
 @requires_gpu
+@pytest.mark.parametrize("in_features", (24, 40, 56))
+def test_fused_chunk_mix_respects_rotation_bounds(in_features):
+    linear = nn.Linear(in_features, 65, bias=False)
+    reference, fused = _build_pair(
+        linear, _synthetic_result(in_features, linear.out_features), torch.float32
+    )
+    reference, fused = reference.to("cuda"), fused.to("cuda")
+
+    # The view is a complete, contiguous rotation matrix. The next elements
+    # in its allocation belong to a different tensor and cannot affect it.
+    small = fused.rotation_small
+    padding = small.new_full((8 - fused.rotation_k,), float("nan"))
+    storage = torch.cat((small.flatten(), padding))
+    fused.rotation_small = storage[:small.numel()].view_as(small)
+
+    x = torch.randn(3, in_features, device="cuda")
+    with torch.inference_mode():
+        expected = reference(x)
+        actual = fused(x)
+
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+@requires_gpu
+def test_fused_zero_block_ignores_wide_gain_and_scale():
+    linear = nn.Linear(32, 2, bias=True)
+    result = _synthetic_result(32, 2)
+    result.codes.zero_()
+    result.tail.zero_()
+    result.row_scales.fill_(torch.finfo(torch.float32).max)
+    result.gain_centroids.fill_(2.0)
+    _, fused = _build_pair(linear, result, torch.float32)
+    fused = fused.to("cuda")
+    x = torch.ones(2, linear.in_features, device="cuda")
+    expected = linear.bias.detach().to(x.device).expand(x.shape[0], -1)
+
+    with torch.inference_mode():
+        actual = fused(x)
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@requires_gpu
+def test_fused_forward_covers_large_batches():
+    linear = nn.Linear(32, 65, bias=True)
+    reference, fused = _build_pair(linear, _synthetic_result(32, 65), torch.float32)
+    reference, fused = reference.to("cuda"), fused.to("cuda")
+    x = torch.randn(2, 32768, linear.in_features, device="cuda")
+
+    with torch.inference_mode():
+        expected = reference(x)
+        actual = fused(x)
+
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+@requires_gpu
 def test_fused_forward_does_not_materialize_rotation_or_dense_weight(monkeypatch):
     linear, result, _ = _quantize(576, 64)
     reference, fused = _build_pair(linear, result, torch.float16)
@@ -174,6 +230,8 @@ def test_declares_explicit_device_families():
 
 @requires_gpu
 def test_wide_rows_take_the_portable_fallback():
+    from gptqmodel.quantization.tetra_triton_kernel import tetra_kernel_shape, tetra_triton_supported
+
     # 14336 = 2048 * 7 pads to a 16384-wide rotation.  That row is outside the
     # fused kernel's practical compile budget, so the module must serve it
     # through the portable decoder instead of failing.
@@ -184,14 +242,14 @@ def test_wide_rows_take_the_portable_fallback():
     linear = nn.Linear(14336, 32, bias=True)
     result = _synthetic_result(14336, 32)
     reference, fused = _build_pair(linear, result, torch.float16)
-    x = torch.randn(2, 14336, dtype=torch.float16)
+    reference, fused = reference.to("cuda"), fused.to("cuda")
+    x = torch.randn(2, 14336, device="cuda", dtype=torch.float16)
     with torch.inference_mode():
         expected = reference(x)
         actual = fused(x)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
-@requires_gpu
 def test_explicit_backend_resolves_to_the_fused_kernel():
     from gptqmodel.utils import importer
 
@@ -201,8 +259,5 @@ def test_explicit_backend_resolves_to_the_fused_kernel():
     assert importer.get_kernel_for_backend(
         BACKEND.TRITON, METHOD.TETRA, FORMAT.TETRA
     ) is TetraTritonLinear
-    # AUTO keeps the portable kernel: the fused path is explicit-only until it
-    # has a measured model-level decode win.
-    assert importer.get_kernel_for_backend(
-        BACKEND.TETRA_TORCH, METHOD.TETRA, FORMAT.TETRA
-    ) is TetraLinear
+    auto_kernels = importer.get_auto_backend_kernel_mapping()
+    assert auto_kernels[METHOD.TETRA][FORMAT.TETRA] == {BACKEND.TETRA_TORCH: TetraLinear}
