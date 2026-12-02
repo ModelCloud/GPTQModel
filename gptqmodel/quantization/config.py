@@ -9401,6 +9401,8 @@ class OstQuantConfig(GPTQConfig):
 
     def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
         super()._update_meta_payload(meta_payload)
+        if self.mse.grid_budget is not None:
+            meta_payload["mse"] = {"norm": self.mse.norm, "grid_budget": self.mse.grid_budget}
         # Grouped copy with a schema version. The flat keys are written by
         # `_META_FIELDS` immediately after this hook.
         payload = {name: getattr(self, name) for name in _OST_META_KEYS}

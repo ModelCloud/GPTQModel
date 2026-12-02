@@ -132,6 +132,13 @@ def test_ostquant_accepts_mse_shrink_search_and_roundtrips_it():
     assert restored.mse.norm == pytest.approx(2.4)
 
 
+@pytest.mark.parametrize("budget", [0, "4M"])
+def test_ostquant_roundtrips_explicit_mse_workspace_budget(budget):
+    config = OstQuantConfig(mse={"norm": 2.4, "grid_budget": budget})
+    restored = QuantizeConfig.from_quant_config(config.to_dict())
+    assert restored.mse == config.mse
+
+
 def test_ostquant_rejects_an_mse_component_the_quantizer_ignores():
     # OSTQuant runs the GPTQ shrink grid, not AWQ's clip grid.
     with pytest.raises(ValueError, match="clip_grid_budget"):

@@ -187,9 +187,9 @@ class OstState:
     bits: int
     group_size: int
     sym: bool
+    lm_head: bool = False
     mse: float = 0.0
     grid_budget: Optional[int] = None
-    lm_head: bool = False
 
     def parameters(self) -> List[Tuple[str, torch.nn.Parameter]]:
         """Return every trainable parameter in a stable order."""

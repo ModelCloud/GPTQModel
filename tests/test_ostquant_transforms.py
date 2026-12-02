@@ -5,6 +5,7 @@
 
 
 import weakref
+from dataclasses import fields
 
 import pytest
 import torch
@@ -105,6 +106,18 @@ def _state(model, *, seed=1, lm_head=False, mse=0.0, grid_budget=None):
         grid_budget=grid_budget,
         lm_head=lm_head,
     )
+
+
+def test_ost_state_accepts_the_original_positional_lm_head_argument():
+    state = _state(_llama_model())
+    required_args = [
+        getattr(state, field.name)
+        for field in fields(state)
+        if field.name not in {"lm_head", "mse", "grid_budget"}
+    ]
+    restored = ost_state.OstState(*required_args, True)
+    assert restored.lm_head is True
+    assert restored.mse == 0.0
 
 
 @pytest.mark.parametrize("factory", [_llama_model, _qwen2_model])

@@ -249,7 +249,7 @@ def test_ostquant_mse_grid_quantizes_saves_and_reloads(tmp_path: Path):
         ost_steps=1,
         ost_kl_top=8,
         ost_seed=5,
-        mse=2.4,
+        mse={"norm": 2.4, "grid_budget": "4K"},
     )
     model = GPTQModel.load(str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH)
     model.quantize(
@@ -262,11 +262,11 @@ def test_ostquant_mse_grid_quantizes_saves_and_reloads(tmp_path: Path):
     model.save(quantized_dir)
     with open(quantized_dir / "config.json") as handle:
         saved = json.load(handle)
-    assert saved["quantization_config"]["meta"]["mse"] == pytest.approx(2.4)
+    assert saved["quantization_config"]["meta"]["mse"] == {"norm": 2.4, "grid_budget": 4096}
 
     reloaded = GPTQModel.load(str(quantized_dir), device="cpu", backend=BACKEND.TORCH)
     assert reloaded.quantize_config.method == METHOD.OSTQUANT
-    assert reloaded.quantize_config.mse.norm == pytest.approx(2.4)
+    assert reloaded.quantize_config.mse == quantize_config.mse
     encoded = tokenizer("tiny ost calibration sample", return_tensors="pt")
     with torch.inference_mode():
         reloaded_logits = reloaded.model(
