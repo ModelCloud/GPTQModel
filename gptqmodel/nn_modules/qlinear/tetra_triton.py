@@ -95,27 +95,25 @@ class TetraTritonLinear(TetraLinear):
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)
 
-        # Very wide rows (a padded width above ``MAX_KP``) take the portable
-        # decoder: the fused kernel's whole-row rotation would compile for
-        # many minutes at that size.  Both paths keep the same packed
-        # checkpoint and neither retains a dense weight after the forward.
+        # Both the rotated row and its square chunk-mix tile must fit.
         if tetra_triton_supported is None or not tetra_triton_supported(self.in_features):
             return super().forward(x)
 
         flat = x.reshape(-1, self.in_features).contiguous()
-        out = tetra_triton_forward(
-            flat,
-            self.codes,
-            self.row_scales,
-            self.gain_centroids,
-            getattr(self, "tail", None),
-            self.rotation_signs,
-            self.rotation_small,
-            getattr(self, "bias", None),
-            self._get_tables(),
-            self._kernel_index_tables(),
-            self.out_features,
-        )
+        with torch.cuda.device(flat.device):
+            out = tetra_triton_forward(
+                flat,
+                self.codes,
+                self.row_scales,
+                self.gain_centroids,
+                getattr(self, "tail", None),
+                self.rotation_signs,
+                self.rotation_small,
+                getattr(self, "bias", None),
+                self._get_tables(),
+                self._kernel_index_tables(),
+                self.out_features,
+            )
         out = out.reshape(*x.shape[:-1], self.out_features)
         if self.adapter is not None:
             out = self.adapter.apply(x=x, out=out)

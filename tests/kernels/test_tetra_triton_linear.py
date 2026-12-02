@@ -131,6 +131,28 @@ def test_fused_chunk_mix_respects_rotation_bounds(in_features):
 
 
 @requires_gpu
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two devices")
+def test_fused_launch_uses_input_device(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import tetra_triton
+
+    with torch.cuda.device(0):
+        device = torch.device("cuda", 1)
+        linear = nn.Linear(32, 65, bias=True)
+        reference, fused = _build_pair(linear, _synthetic_result(32, 65), torch.float32)
+        reference, fused = reference.to(device), fused.to(device)
+        x = torch.randn(3, linear.in_features, device=device)
+
+        def checked_launch(*args, **kwargs):
+            assert torch.cuda.current_device() == device.index
+            return tetra_triton_forward(*args, **kwargs)
+
+        monkeypatch.setattr(tetra_triton, "tetra_triton_forward", checked_launch)
+        with torch.inference_mode():
+            torch.testing.assert_close(fused(x), reference(x), rtol=2e-3, atol=2e-3)
+        assert torch.cuda.current_device() == 0
+
+
+@requires_gpu
 def test_fused_zero_block_ignores_wide_gain_and_scale():
     linear = nn.Linear(32, 2, bias=True)
     result = _synthetic_result(32, 2)
@@ -228,22 +250,31 @@ def test_declares_explicit_device_families():
     assert TetraTritonLinear.SUPPORTS_BITS == [2]
 
 
-@requires_gpu
-def test_wide_rows_take_the_portable_fallback():
-    from gptqmodel.quantization.tetra_triton_kernel import tetra_kernel_shape, tetra_triton_supported
+def test_fused_shape_checks_row_and_chunk_mix_tiles():
+    pytest.importorskip("triton")
+    from gptqmodel.quantization.tetra_triton_kernel import tetra_triton_supported
 
-    # 14336 = 2048 * 7 pads to a 16384-wide rotation.  That row is outside the
-    # fused kernel's practical compile budget, so the module must serve it
-    # through the portable decoder instead of failing.
-    assert not tetra_triton_supported(14336)
     assert tetra_triton_supported(4096)
-    assert tetra_kernel_shape(14336)[3] == 16384
+    assert not tetra_triton_supported(14336)
 
-    linear = nn.Linear(14336, 32, bias=True)
-    result = _synthetic_result(14336, 32)
+    # Both rows pad to 2048. Only the odd width needs a 2048 x 2048 mix.
+    assert tetra_triton_supported(2048)
+    assert not tetra_triton_supported(1025)
+    assert tetra_triton_supported(127)
+    assert not tetra_triton_supported(129)
+
+
+@requires_gpu
+@pytest.mark.parametrize("in_features", [14336, 1025])
+def test_oversize_tiles_take_the_portable_fallback(in_features):
+    from gptqmodel.quantization.tetra_triton_kernel import tetra_triton_supported
+
+    assert not tetra_triton_supported(in_features)
+    linear = nn.Linear(in_features, 32, bias=True)
+    result = _synthetic_result(in_features, 32)
     reference, fused = _build_pair(linear, result, torch.float16)
     reference, fused = reference.to("cuda"), fused.to("cuda")
-    x = torch.randn(2, 14336, device="cuda", dtype=torch.float16)
+    x = torch.randn(2, in_features, device="cuda", dtype=torch.float16)
     with torch.inference_mode():
         expected = reference(x)
         actual = fused(x)

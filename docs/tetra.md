@@ -130,10 +130,10 @@ under autocast and round once after the bias add.
 
 - `TetraTritonLinear` declares `CUDA` and `ROCM` only. Other device families
   select `TetraLinear` (or the portable `*Torch` backend) instead.
-- The fused kernel covers padded row widths up to 8,192. A wider row (for
-  example a 14,336-wide projection, which pads to 16,384) uses the portable
-  decoder inside the same module: the checkpoint, dtype lock and packed-only
-  storage are unchanged, and the wide-row decode is the only difference.
+- The fused kernel covers padded rows up to 8,192 columns and up to 128 padded
+  rotation chunks. The chunk mix loads a square tile, so an odd width such as
+  1,025 can exceed the chunk limit even when its row fits. The module uses
+  the portable decoder when either limit is exceeded.
 - The wide-row fallback and the device fallback are explicit. A caller that
   requests `BACKEND.TETRA_TRITON` on a CPU-only host is rejected by the
   device contract instead of silently running another method's kernel.

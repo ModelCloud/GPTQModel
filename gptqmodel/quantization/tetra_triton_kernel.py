@@ -37,6 +37,9 @@ TILE = 32
 #: Largest padded row the fused kernel compiles in practical time.  Wider
 #: rows (for example a 14336-wide projection) use the portable Torch path.
 MAX_KP = 8192
+#: The dense chunk mix loads a square tile. Beyond 128 padded chunks its
+#: FP32 matrix alone occupies at least 256 KiB per program.
+MAX_K_CHUNKS = 128
 
 
 def _next_power_of_two(value: int) -> int:
@@ -67,7 +70,8 @@ def tetra_kernel_shape(in_features: int):
 def tetra_triton_supported(in_features: int) -> bool:
     """Whether the fused kernel covers ``in_features`` at practical compile time."""
 
-    return tetra_kernel_shape(in_features)[3] <= MAX_KP
+    _, _, k_chunks, kp, _ = tetra_kernel_shape(in_features)
+    return kp <= MAX_KP and k_chunks <= MAX_K_CHUNKS
 
 
 @triton_jit
