@@ -42,6 +42,7 @@ from gptqmodel.quantization.sinq import (
     normalize_sinq_codebook,
 )
 from gptqmodel.quantization.sinq_awq import (
+    _awq_weight_mean,
     awq_scale_candidates,
     capture_linear_inputs,
     compute_sinq_awq_scale,
@@ -2338,6 +2339,73 @@ def test_sinq_awq_search_reduces_reconstruction_error():
     assert search_loss == pytest.approx(asinq_mse, rel=1e-5, abs=1e-8)
     assert torch.isfinite(scale).all()
     assert torch.all(scale > 0)
+
+
+@pytest.mark.parametrize("out_features", [64, 80])
+def test_sinq_awq_search_folds_2d_scale_per_output_row_tile(out_features):
+    """2D tiling stores one column scale per output tile, not per output row.
+
+    ``out_features=64`` covers two complete tiles and ``out_features=80``
+    covers two complete tiles plus a partial final tile.  The expected loss
+    folds each tile's scale independently; the search must not broadcast the
+    ``[row_tiles, in_features]`` scale against the full replay weight.
+    """
+
+    torch.manual_seed(0)
+    linear = _make_linear(64, out_features, dtype=torch.float32)
+    with torch.no_grad():
+        linear.weight[:, :8] *= 8.0
+    activations = torch.randn(256, 64)
+    activations[:, :8] *= 25.0
+    qcfg = SINQConfig(
+        bits=4,
+        group_size=32,
+        tiling_mode="2d",
+        kurtosis_threshold=None,
+        offload_to_disk=False,
+    )
+
+    def fold(replay, column_scale):
+        if column_scale.ndim == 1:
+            return replay * column_scale
+        tiles = []
+        for row_tile in range(column_scale.shape[0]):
+            start = row_tile * qcfg.group_size
+            stop = min(start + qcfg.group_size, replay.shape[0])
+            tiles.append(replay[start:stop] * column_scale[row_tile])
+        return torch.cat(tiles, dim=0)
+
+    reference = activations @ linear.weight.T
+
+    def replay_mse(scale):
+        task = SINQ(linear, qcfg, awq_scale=scale)
+        replay = task.quantize()[0]
+        effective = fold(replay, task.sinq_scale)
+        return (activations @ effective.T - reference).square().mean().item()
+
+    plain_mse = replay_mse(None)
+    candidates = list(
+        awq_scale_candidates(
+            activations.abs().mean(dim=0),
+            _awq_weight_mean(linear.weight.detach().float(), qcfg.group_size),
+            n_grid=4,
+        )
+    )
+    expected_scale = None
+    expected_loss = plain_mse
+    for candidate in candidates:
+        candidate_mse = replay_mse(candidate)
+        if candidate_mse < expected_loss:
+            expected_scale = candidate
+            expected_loss = candidate_mse
+
+    scale, search_loss = compute_sinq_awq_scale(linear, activations, qcfg, grid=4)
+
+    assert search_loss == pytest.approx(expected_loss, rel=1e-5, abs=1e-8)
+    if expected_scale is None:
+        assert scale is None
+    else:
+        torch.testing.assert_close(scale, expected_scale, rtol=0, atol=0)
 
 
 class _TinyCaptureModel(nn.Module):
