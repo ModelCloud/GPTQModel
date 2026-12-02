@@ -338,6 +338,32 @@ def test_native_reader_agrees_with_the_oracle(tmp_path):
     assert tuple(int(value) for value in native["blk.0.attn_q.weight"].shape.tolist()) == (HIDDEN, Q_DIM)
 
 
+def test_inspect_only_reader_preserves_the_verify_view(tmp_path):
+    """The read-back check must see the same tensors in either reader mode."""
+
+    from gptqmodel.utils.internal_gguf import GGUFReader as NativeReader
+
+    root = tmp_path / "ckpt"
+    root.mkdir()
+    _build_checkpoint(root)
+    out = _run_package(root, tmp_path)
+
+    full = NativeReader(str(out))
+    fast = NativeReader(str(out), _inspect_only=True)
+
+    def view(reader):
+        return [
+            (tensor.name, tensor.tensor_type, tuple(tensor.shape.tolist()))
+            for tensor in reader.tensors
+        ]
+
+    assert view(fast) == view(full)
+    # The fast view skipped the per-element decode: the tokenizer vocabulary
+    # array has no element indices, while the full reader has one per token.
+    assert full.fields["tokenizer.ggml.tokens"].data
+    assert fast.fields["tokenizer.ggml.tokens"].data == []
+
+
 def test_llama_permutes_qk_rows_and_keeps_every_row(tmp_path):
     root = tmp_path / "ckpt"
     root.mkdir()
