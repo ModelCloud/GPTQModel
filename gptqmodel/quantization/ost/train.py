@@ -11,6 +11,7 @@ import torch
 import torch.nn.functional as F
 from torch.nn.utils.rnn import pad_sequence
 
+from ...utils.attn_mask import position_ids_from_mask
 from ...utils.logger import setup_logger
 from .optim import OstOptimizer, orthogonal_parameters, scaling_parameters
 from .state import OstState, effective_outer_parameters, streamed_layer_parameters
@@ -183,15 +184,14 @@ def _collate_rows(
         row["attention_mask"][0].bool() if "attention_mask" in row else torch.ones_like(ids, dtype=torch.bool)
         for row, ids in zip(rows, input_ids)
     ]
-    # Anchor positions to each trimmed row so left padding cannot shift RoPE.
     positions = [
-        row["position_ids"][0] if "position_ids" in row else torch.arange(ids.numel(), device=ids.device)
-        for row, ids in zip(rows, input_ids)
+        row["position_ids"][0] if "position_ids" in row else position_ids_from_mask(mask)
+        for row, mask in zip(rows, masks)
     ]
     batch = {
         "input_ids": pad_sequence(input_ids, batch_first=True, padding_value=pad_token_id, padding_side=padding_side),
         "attention_mask": pad_sequence(masks, batch_first=True, padding_side=padding_side),
-        "position_ids": pad_sequence(positions, batch_first=True, padding_side=padding_side),
+        "position_ids": pad_sequence(positions, batch_first=True, padding_value=1, padding_side=padding_side),
     }
     collated_keys = frozenset(batch)
     extra_keys = rows[0].keys() - collated_keys

@@ -192,7 +192,8 @@ OSTQuant regroups rows from the prepared calibration batches independently of
 `CalibrationConfig.batch_size`. It trims each row to its attention-mask extent
 and pads it to the micro-batch width.
 Explicit position IDs follow their tokens through both operations. Implicit
-positions start at zero within each trimmed row, including with left padding.
+positions start at zero and advance only on valid tokens, matching GPTQ input
+capture even when the attention mask contains interior gaps.
 Each micro-batch contributes a token-weighted KL term. For example,
 `ost_batch_size=8` with `ost_micro_batch_size=3` runs micro-batches of 3, 3 and 2
 rows. The row stream skips empty and fully masked rows and cycles a small
@@ -246,11 +247,10 @@ transactionally:
    budget rolls the model back and raises. `ost_neutrality_tol` defaults to
    `1e-2` for FP16 and FP32 storage. BF16 scales it by the dtype epsilon ratio
    (8x). The final cast to BF16, which keeps three fewer mantissa bits than
-   FP16, dominates the
-   residual. The measured residual is below `1e-5` in FP32, about `6e-3` in
-   FP16 (`6e-3`-`9e-3`), and `1.4e-2`-`5.4e-2` in BF16 depending on the model
-   and calibration set, so the check is a storage-precision guard rather than
-   a quality gate.
+   FP16, dominates the residual. The measured residual is below `1e-5` in
+   FP32, about `6e-3` in FP16 (`6e-3`-`9e-3`), and `1.4e-2`-`5.4e-2` in BF16
+   depending on the model and calibration set, so the check is a
+   storage-precision guard rather than a quality gate.
 
 The fusion arithmetic runs in FP32 even when the model is BF16/FP16, then casts
 once to the storage dtype. This is the same precision policy the existing
@@ -344,13 +344,13 @@ def quantize_ostquant(source, calibration, output_dir, *, device):
 
 The stage reuses the calibration batches that the GPTQ processor would have
 built, so the corpus is tokenized once; training regroups their rows into
-`ost_batch_size` optimizer batches and `ost_micro_batch_size` forwards. With
-`lm_head=True`, OSTQuant trains and packs the output head with the configured
-`bits` and `group_size`. `ost_steps=0` fuses the WOMI initialization without
-training. The example sets `group_size=-1` explicitly; that is also the
-default. Grouped weights are supported, but the group scale already absorbs
-much of the outlier structure the transforms target, so the per-channel setting
-is where the measured gain is largest.
+optimizer batches of `ost_batch_size` rows and `ost_micro_batch_size`-row
+forwards. With `lm_head=True`, OSTQuant trains and packs the output head with
+the configured `bits` and `group_size`. `ost_steps=0` fuses the WOMI
+initialization without training. The example sets `group_size=-1` explicitly;
+that is also the default. Grouped weights are supported, but the group scale
+already absorbs much of the outlier structure the transforms target, so the
+per-channel setting is where the measured gain is largest.
 
 ## Measured results
 
@@ -444,9 +444,7 @@ the paper targets.
 - The reference's `w_clip` is modeled as the shared GPTQ MSE shrink-grid
   search (`mse`). It is applied to both the training fake quantizer and the
   final solve; `mse=0` keeps the plain grid.
-- The stage reuses the calibration batch size and accumulates no gradient
-  across micro-batches; the reference trains with a larger global batch.
-  Effective weights are streamed one decoder layer at a time and recomputed
+- Effective weights are streamed one decoder layer at a time and recomputed
   during backward, trading extra layer-forward compute for a lower peak.
 - The stage is incompatible with activation quantization, model-wide
   `rotation`, per-module `dynamic` rules, preprocessors, smoothers, GPTAQ,

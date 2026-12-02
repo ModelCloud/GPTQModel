@@ -8,6 +8,12 @@ from __future__ import annotations
 import torch
 
 
+def position_ids_from_mask(mask: torch.Tensor) -> torch.Tensor:
+    """Number valid tokens along the sequence, using the generation convention for padding."""
+    positions = mask.long().cumsum(-1) - 1
+    return positions.masked_fill_(mask == 0, 1)
+
+
 def normalize_seq_mask(mask: torch.Tensor | None, seq_len: int | None = None) -> torch.Tensor | None:
     """
     Normalize a variety of HF attention mask formats to a boolean keep-mask [B, S].

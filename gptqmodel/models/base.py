@@ -101,7 +101,7 @@ from ..quantization.rotation.rotation import (
     validate_rotation_dimensions,
 )
 from ..utils.artifact_security import UnsafeModelArtifactError, validate_chat_template
-from ..utils.attn_mask import normalize_seq_mask
+from ..utils.attn_mask import normalize_seq_mask, position_ids_from_mask
 from ..utils.backend import (
     BACKEND,
     awq_gemm_pack_backend,
@@ -1632,12 +1632,8 @@ def _with_capture_position_ids(
         derive = not _model_computes_own_position_ids(model)
     if not derive:
         return example
-    # Exactly what `generate()` does: running positions for real tokens, 1 for
-    # pad slots (attention masks those out).
-    position_ids = mask.long().cumsum(-1) - 1
-    position_ids.masked_fill_(mask == 0, 1)
     derived = dict(example)
-    derived["position_ids"] = position_ids
+    derived["position_ids"] = position_ids_from_mask(mask)
     return derived
 
 

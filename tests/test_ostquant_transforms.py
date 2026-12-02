@@ -1158,16 +1158,16 @@ def test_ost_micro_batch_rejects_forward_options_missing_from_earlier_rows():
 
 
 @pytest.mark.parametrize("explicit_positions", [False, True], ids=["implicit", "explicit"])
-def test_gradient_accumulation_preserves_positions_in_left_padded_rows(explicit_positions):
+def test_gradient_accumulation_preserves_positions_in_masked_rows(explicit_positions):
     model = _accumulation_model()
     state = _accumulation_state(model)
     batch = {
         "input_ids": torch.tensor([[0, 0, 0, 5, 7, 8], [0, 10, 11, 12, 13, 14]]),
-        "attention_mask": torch.tensor([[0, 0, 0, 1, 1, 1], [0, 1, 1, 1, 1, 1]]),
+        "attention_mask": torch.tensor([[0, 0, 0, 1, 0, 1], [0, 1, 1, 1, 1, 1]]),
     }
     if explicit_positions:
         batch["position_ids"] = torch.tensor([[0, 0, 0, 10, 11, 13], [0, 20, 21, 22, 23, 24]])
-    expected_short = torch.tensor([10, 11, 13] if explicit_positions else [0, 1, 2])
+    expected_short = torch.tensor([10, 11, 13] if explicit_positions else [0, 1, 1])
     expected_long = torch.arange(20, 25) if explicit_positions else torch.arange(5)
     seen = []
 
