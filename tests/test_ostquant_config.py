@@ -68,7 +68,7 @@ def test_ostquant_config_defaults():
     assert config.ost_kl_top == 1000
     assert config.ost_seed == 42
     assert config.ost_womi is True
-    assert config.ost_neutrality_tol == pytest.approx(5e-2)
+    assert config.ost_neutrality_tol == pytest.approx(1e-2)
     # Disk offload defaults to True on the base config; OSTQuant disables it.
     assert config.offload_to_disk is False
 

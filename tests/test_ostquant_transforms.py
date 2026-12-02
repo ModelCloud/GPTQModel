@@ -93,7 +93,7 @@ def _state(model, *, seed=1, lm_head=False):
     return build_ost_state(
         _Owner(model),
         device=torch.device("cpu"),
-        dtype=torch.float32,
+        dtype=next(model.parameters()).dtype,
         seed=seed,
         womi=True,
         bits=4,
@@ -159,6 +159,53 @@ def test_fusion_is_neutral_and_rollback_restores_the_model(factory, learned_qk):
         assert model.config.tie_word_embeddings is True
 
 
+def test_bf16_residual_is_the_storage_cast_not_the_transform():
+    """The BF16 neutrality residual is the final storage cast.
+
+    Fusing in FP32 is neutral below ``1e-5``. Casting that exact fused model
+    to BF16 moves the logits by the storage epsilon, and the native BF16
+    fusion lands at the same scale. A transform error would not track the
+    pure cast.
+    """
+
+    tokens = torch.tensor([[1, 2, 3, 4]])
+    mask = torch.ones_like(tokens)
+
+    fp32_model = _llama_model()
+    fp32_state = _state(fp32_model)
+    with torch.no_grad():
+        expected = fp32_model(input_ids=tokens, attention_mask=mask).logits.clone()
+    fuse_state(fp32_state, fp32_model)
+    with torch.no_grad():
+        fused_fp32 = fp32_model(input_ids=tokens, attention_mask=mask).logits
+    transform_error = (fused_fp32 - expected).norm().item() / expected.norm().item()
+    assert transform_error < 1e-5
+
+    # Round the exact fused FP32 weights once to BF16: the storage-cast floor.
+    fp32_model.to(torch.bfloat16)
+    with torch.no_grad():
+        cast_logits = fp32_model(input_ids=tokens, attention_mask=mask).logits
+    cast_error = (
+        (cast_logits.double() - fused_fp32.double()).norm().item()
+        / fused_fp32.norm().item()
+    )
+    assert cast_error > 1e-3
+
+    # Native BF16 fusion: BF16 source weights, FP32 fusion, one BF16 cast.
+    bf16_model = _llama_model().to(torch.bfloat16)
+    bf16_state = _state(bf16_model)
+    with torch.no_grad():
+        bf16_expected = bf16_model(input_ids=tokens, attention_mask=mask).logits.clone()
+    fuse_state(bf16_state, bf16_model)
+    with torch.no_grad():
+        bf16_fused = bf16_model(input_ids=tokens, attention_mask=mask).logits
+    native_error = (
+        (bf16_fused.double() - bf16_expected.double()).norm().item()
+        / bf16_expected.norm().item()
+    )
+    assert native_error < 3.0 * cast_error
+
+
 def test_neutrality_check_rolls_back_large_fp16_logits(monkeypatch):
     model = _llama_model().half()
     owner = _Owner(model)
@@ -211,8 +258,8 @@ def _bf16_owner():
 def test_bf16_neutrality_accepts_a_cast_sized_drift(monkeypatch):
     """The bf16 budget accepts a drift that the fp16 budget rejected.
 
-    The perturbation moves the logits by ~0.1 relative, above the configured
-    5e-2 but inside the bf16 epsilon-scaled budget. This is the regression
+    The perturbation moves the logits by ~0.03 relative, above the configured
+    1e-2 but inside the bf16 epsilon-scaled budget. This is the regression
     test for the fix: it raises on the previous code.
     """
 
@@ -228,7 +275,7 @@ def test_bf16_neutrality_accepts_a_cast_sized_drift(monkeypatch):
     def perturb_fused_head(state, model):
         rollback = original_fuse(state, model)
         with torch.no_grad():
-            model.lm_head.weight.mul_(1.1)
+            model.lm_head.weight.mul_(1.03)
         return rollback
 
     monkeypatch.setattr(ost_apply, "fuse_state", perturb_fused_head)
