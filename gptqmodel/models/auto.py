@@ -242,6 +242,11 @@ from .definitions.qwen3_next import Qwen3NextGPTQ  # noqa: E402
 from .definitions.qwen3_omni_moe import Qwen3OmniMoeGPTQ
 from .definitions.qwen3_vl import Qwen3_VLQModel, Qwen3_VL_MoeQModel
 from .definitions.qwen_drive import QwenDriveQModel  # noqa: E402
+from .definitions.qwen4 import (  # noqa: E402
+    Qwen4QModel,
+    Qwen4TextQModel,
+    is_qwen4_text_only_config,
+)
 from .definitions.qwen4_exp import Qwen4ExpQModel, Qwen4ExpTextQModel  # noqa: E402
 from .definitions.rw import FalconQModel, RwgQModel  # noqa: E402
 from .definitions.sensenova_loop import SenseNovaLoopQModel  # noqa: E402
@@ -388,6 +393,14 @@ MODEL_MAP = {
     "qwen3_vl_moe": Qwen3_VL_MoeQModel,
     "qwen4_exp": Qwen4ExpQModel,
     "qwen4_exp_text": Qwen4ExpTextQModel,
+    "qwen4": Qwen4QModel,
+    "qwen4_text": Qwen4TextQModel,
+    "qwen4_moe": Qwen4TextQModel,
+    "qwen4_moe_text": Qwen4TextQModel,
+    "qwen4_dense": Qwen4TextQModel,
+    "qwen4_dense_text": Qwen4TextQModel,
+    "qwen4moe": Qwen4TextQModel,
+    "qwen4dense": Qwen4TextQModel,
     "dbrx": DbrxQModel,
     "dbrx_converted": DbrxConvertedQModel,
     "deepseek_v2": DeepSeekV2QModel,
@@ -727,6 +740,24 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "kimi_linear" and not is_kimi_k3_config(config):
         return KimiLinearNativeQModel
 
+    # Qwen4-35B-A3B nests its decoder under `text_config` but keeps the
+    # composite `qwen4_exp` model type. Load it as a causal LM instead of
+    # instantiating a vision tower the checkpoint does not ship.
+    if model_type == "qwen4_exp" and is_qwen4_text_only_config(config):
+        return Qwen4TextQModel
+    if model_type in {
+        "qwen4_text",
+        "qwen4_moe",
+        "qwen4_moe_text",
+        "qwen4_dense",
+        "qwen4_dense_text",
+        "qwen4moe",
+        "qwen4dense",
+    }:
+        return Qwen4TextQModel
+    if model_type == "qwen4":
+        return Qwen4TextQModel if is_qwen4_text_only_config(config) else Qwen4QModel
+
     return definition
 
 
@@ -739,7 +770,10 @@ def check_and_get_model_definition(model_dir, trust_remote_code=False, **config_
         )
     trust_remote_code = resolve_trust_remote_code(model_dir, trust_remote_code=trust_remote_code, **config_load_kwargs)
     config = load_model_config(model_dir, trust_remote_code=trust_remote_code, **config_load_kwargs)
-    model_type = config.model_type.lower()
+    # Keep the checkpoint's own spelling for dispatch: NativeConfig normalizes
+    # aliases such as `qwen4` to the vendored class it can build, but the
+    # definition should still be chosen from the published model type.
+    model_type = str(getattr(config, "gptqmodel_source_model_type", config.model_type)).lower()
 
     definition = select_model_definition(model_type, config)
 

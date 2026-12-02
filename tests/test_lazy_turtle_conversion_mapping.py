@@ -1443,6 +1443,14 @@ _DECLARED_LAZY_ALIASES = {
     },
     "qwen4_exp": _QWEN4_ROOT_ALIASES,
     "qwen4_exp_text": _QWEN4_ROOT_ALIASES,
+    "qwen4": _QWEN4_ROOT_ALIASES,
+    "qwen4_text": _QWEN4_ROOT_ALIASES,
+    "qwen4_moe": _QWEN4_ROOT_ALIASES,
+    "qwen4_moe_text": _QWEN4_ROOT_ALIASES,
+    "qwen4_dense": _QWEN4_ROOT_ALIASES,
+    "qwen4_dense_text": _QWEN4_ROOT_ALIASES,
+    "qwen4moe": _QWEN4_ROOT_ALIASES,
+    "qwen4dense": _QWEN4_ROOT_ALIASES,
 }
 _UNALIASED_PROBES = (
     "model.layers.1.ple.ple_embedding",
@@ -1469,7 +1477,7 @@ def test_lazy_turtle_applies_only_the_declared_checkpoint_aliases_of_each_defini
         plan.append_zero_pad_rows(module_path="model.layers.1.ple.ple_embedding.ngram_embedding",
                                   rel_name="weight", parts=parts, target_shape=(8, 2), concat_dim=0,
                                   zero_pad_row_suffixes=turtle.translator._zero_pad_row_suffixes)
-        padded = [(3, 2), (2, 2), (3, 2)] if model_type.startswith("qwen4_exp") else [(3, 2), (2, 2)]
+        padded = [(3, 2), (2, 2), (3, 2)] if model_type.startswith("qwen4") else [(3, 2), (2, 2)]
         assert [tuple(part.shape) for part in parts] == padded, model_type
         assert torch.count_nonzero(torch.cat(parts)[5:]) == 0
 
