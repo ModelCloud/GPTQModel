@@ -8,8 +8,7 @@ GPTQ solve will use. This module mirrors the GPTQ weight-grid convention in
 (``group_size == -1``) or per row and input group, where the symmetric request
 uses GPTQ's midpoint zero point ``2 ** (bits - 1)`` and the full
 ``2 ** bits - 1`` code range. When ``mse > 0`` the grid is selected with the
-same shrink search the solver runs, so training and the final solve see one
-grid.
+same shrink search the solver runs on its input groups.
 
 Only the gradient is straight-through; the forward value is the exact grid
 reconstruction the final quantizer will produce for the same source weight.
@@ -21,6 +20,7 @@ import math
 
 import torch
 
+from ..config import MSEConfig
 from ..quantizer import (
     MSE_SHRINK_GRID,
     MSE_SHRINK_MAXSHRINK,
@@ -35,17 +35,6 @@ from ..quantizer import (
 
 
 SCALE_FLOOR = SCALE_STORAGE_FLOOR
-
-
-def _grouped_weight(weight: torch.Tensor, group_size: int):
-    out_features, in_features = weight.shape
-    if group_size == -1:
-        return weight.reshape(out_features, 1, in_features), in_features, 0
-    remainder = in_features % group_size
-    pad = 0 if remainder == 0 else group_size - remainder
-    if pad:
-        weight = torch.nn.functional.pad(weight, (0, pad))
-    return weight.reshape(out_features, -1, group_size), in_features, pad
 
 
 def _fake_quant_flat(
@@ -105,6 +94,54 @@ def _fake_quant_flat(
     return quantize(flat, scale, zero, maxq, False, code_lo=code_lo, code_hi=code_hi)
 
 
+def _fake_quant_groups(
+    weight: torch.Tensor,
+    *,
+    bits: int,
+    group_size: int,
+    mse: float,
+    grid_budget: int | None,
+) -> torch.Tensor:
+    working = weight.float()
+    rows, columns = working.shape
+    group_width = columns if group_size == -1 else min(group_size, columns)
+    full_groups, tail_width = divmod(columns, group_width)
+    groups_per_chunk = full_groups
+    if mse > 0.0:
+        budget = MSEConfig.resolve_budget_bytes(grid_budget, working.device)
+        candidate_count = int(MSE_SHRINK_GRID * MSE_SHRINK_MAXSHRINK)
+        # Account for both a full candidate's residuals and the scale table.
+        # A single input group is the minimum, as in the GPTQ solve.
+        group_bytes = rows * max(group_width, candidate_count) * working.element_size()
+        groups_per_chunk = max(1, min(full_groups, budget // group_bytes))
+        if 0 < working.stride(0) < working.stride(1):
+            # Keep the solver's column-major reduction order for these views.
+            groups_per_chunk = 1
+
+    full_chunks, remaining_groups = divmod(full_groups, groups_per_chunk)
+    chunk_widths = [groups_per_chunk * group_width] * full_chunks
+    if remaining_groups:
+        chunk_widths.append(remaining_groups * group_width)
+    if tail_width:
+        # Padding changes the reduction order of near-tied candidate scores.
+        chunk_widths.append(tail_width)
+
+    limits = FitLimits.for_dtype(weight.dtype)
+    result = torch.empty_like(weight) if len(chunk_widths) > 1 else None
+    offset = 0
+    for chunk in working.split(chunk_widths, dim=1):
+        flat = chunk.reshape(-1, min(group_width, chunk.shape[1]))
+        fitted = _fake_quant_flat(
+            flat, bits=bits, mse=mse, grid_budget=grid_budget, limits=limits,
+        ).reshape(chunk.shape)
+        if result is None:
+            return fitted.to(weight.dtype)
+        end = offset + chunk.shape[1]
+        result[:, offset:end].copy_(fitted)
+        offset = end
+    return result
+
+
 def fake_quantize_weight(
     weight: torch.Tensor,
     *,
@@ -149,21 +186,10 @@ def fake_quantize_weight(
         raise ValueError(f"OSTQuant fake quantization expects a 2-D weight, got {tuple(weight.shape)}.")
 
     detached = weight.detach()
-    groups, in_features, pad = _grouped_weight(detached.float(), group_size)
-    limits = FitLimits.for_dtype(weight.dtype)
-    grid = _fake_quant_flat(
-        groups.reshape(-1, groups.shape[-1]),
-        bits=bits,
-        mse=mse,
-        grid_budget=grid_budget,
-        limits=limits,
-    ).reshape(groups.shape)
-    if pad:
-        grid = grid.reshape(weight.shape[0], -1)[:, :in_features]
-    else:
-        grid = grid.reshape(weight.shape)
-
-    return grid.to(weight.dtype) + (weight - detached)
+    grid = _fake_quant_groups(
+        detached, bits=bits, group_size=group_size, mse=mse, grid_budget=grid_budget,
+    )
+    return grid + (weight - detached)
 
 
 __all__ = ["SCALE_FLOOR", "fake_quantize_weight"]

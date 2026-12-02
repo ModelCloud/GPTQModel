@@ -128,11 +128,10 @@ classes:
 - both distributions are renormalized over that subset,
 - padding positions are masked, and the KL computation is chunked over token
   positions so the top-k tensors for a long row are not materialized at once,
-- the student weights are fake-quantized with the final GPTQ grid
-  (symmetric, per-group, straight-through gradient) so the transform is
-  optimized for the quantized model, not the FP model. When `mse > 0` the
-  fake quantizer selects the same shrink-grid `(scale, zero)` candidates as
-  the GPTQ solve, so training and inference fit one grid.
+- the student fake-quantizes its weights with GPTQ's symmetric per-group
+  grid and a straight-through gradient. When `mse > 0`, both stages use the
+  same shrink search. GPTQ fits its groups on the weights available during
+  the solve, including any preceding Hessian error feedback.
 
 The default schedule is 150 steps with a cosine learning-rate decay. The
 orthogonal parameters use Riemannian Adam: the gradient is projected onto the
@@ -162,18 +161,21 @@ flowchart TD
     C --> Q["GPTQ Quantizer"]
     S --> F["fake_quantize_weight"]
     Q --> V["Quantizer.fit_weight"]
-    F --> H["shared shrink-grid candidates"]
+    F --> B["_fake_quant_groups"]
+    B --> H["shared shrink-grid candidates"]
     V --> H
     H --> G["one scale/zero grid per group"]
 ```
 
 | Path | Before | After |
 | --- | --- | --- |
-| Training fake quantizer | plain grid; `mse > 0` rejected | same shrink grid as the solve |
+| Training fake quantizer | plain grid with `mse=0` | shared shrink search on batches of groups at their actual widths |
 | Final GPTQ solve | plain grid | configured shrink grid |
 
-`mse=0` bypasses the search in both paths. `mse.grid_budget` only sizes the
-search workspace, so it cannot change the selected grid.
+`mse=0` bypasses the search in both paths. `mse.grid_budget` sets the search
+workspace target. The training path batches complete groups to fit that
+target and fits a short final group at its actual width. The workspace holds
+at least one group and one candidate, even with a smaller budget.
 
 ## Fusion and neutrality
 

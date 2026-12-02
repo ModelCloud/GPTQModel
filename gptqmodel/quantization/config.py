@@ -9230,8 +9230,8 @@ class OstQuantConfig(GPTQConfig):
     reference W4A16 setting uses per-channel weights (``group_size=-1``);
     grouped weights are supported but show smaller gains, so ``group_size``
     defaults to ``-1`` here instead of the generic ``128``. The optional MSE
-    shrink-grid search (``mse``) is fitted by the training fake quantizer with
-    the same candidates as the final GPTQ solve, so both stages see one grid.
+    shrink-grid search (``mse``) uses the same candidates and selector during
+    fake quantization and the final GPTQ solve.
     """
 
     method: METHOD = field(default=METHOD.OSTQUANT)

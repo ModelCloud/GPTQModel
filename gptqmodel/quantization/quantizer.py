@@ -762,18 +762,6 @@ class Quantizer(nn.Module):
             and not self.requires_groupwise_processing()
         )
 
-    @staticmethod
-    def _adjacent_zero_point(
-        xmin: torch.Tensor,
-        scale: torch.Tensor,
-        primary: torch.Tensor,
-        *,
-        maxq: int,
-    ) -> torch.Tensor:
-        """Return the other integer neighboring the ideal affine zero point."""
-
-        return _adjacent_zero_point(xmin, scale, primary, maxq=maxq)
-
     # FIXME, optimum shouldn't call this directly, it should call hf_configure
     def configure(
         self,
