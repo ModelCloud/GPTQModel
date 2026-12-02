@@ -521,7 +521,12 @@ def block_ldl(H: torch.Tensor, b: int, verbose: bool):
         L = torch.linalg.cholesky(H)
         # H is not needed after this, move to CPU. Then overwrite H's GPU storage with L, since we can't otherwise
         # free up that VRAM as the tensor is referenced by the parent frame
-        H_cpu = H.cpu()
+        # A pageable D2H copy can spin inside the driver on GB10 while holding
+        # its context lock, wedging the whole quantize; stage through pinned
+        # host memory like the other host copies in the quantize pipeline.
+        from .....utils.model import to_cpu_pinned_staged
+
+        H_cpu = to_cpu_pinned_staged(H)
         H.copy_(L)  # VRAM copy, tiny overhead
         L = H
         H = H_cpu
@@ -541,7 +546,9 @@ def block_ldl(H: torch.Tensor, b: int, verbose: bool):
     if retry_cpu:
         print(f" !! Out of memory on {str(H.device)}, trying CPU fallback")
         free_mem()
-        H_cpu = H.cpu()
+        from .....utils.model import to_cpu_pinned_staged
+
+        H_cpu = to_cpu_pinned_staged(H)
         L_cpu = torch.linalg.cholesky(H_cpu)
         # This is ugly, but overwrite H in VRAM to avoid allocating a new tensor, then replace reference with CPU copy
         H.copy_(L_cpu)
