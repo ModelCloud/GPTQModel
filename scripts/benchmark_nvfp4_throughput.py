@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 
+import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
 from gptqmodel import GPTQModel
 
 
@@ -71,9 +72,7 @@ def _prefill_tokens_per_second(model, device, tokens: int, repeat: int) -> float
 
 
 def _summarize(model, name: str) -> None:
-    from gptqmodel.nn_modules.qlinear.nvfp4 import NVFP4Linear
-
-    modules = [module for module in model.model.modules() if isinstance(module, NVFP4Linear)]
+    modules = [module for module in model.model.modules() if isinstance(module, nvfp4_module.NVFP4Linear)]
     print(f"{name}: nvfp4_layers={len(modules)}")
     if modules:
         module = modules[0]
@@ -110,8 +109,6 @@ def main() -> None:
     device = _device(args.device)
     dtype = getattr(torch, args.dtype)
     if args.portable:
-        import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
-
         nvfp4_module.nvfp4_w4a16_available = lambda device=None: False
 
     runs = []

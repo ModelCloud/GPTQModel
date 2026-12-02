@@ -16,7 +16,6 @@ import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
-from gptqmodel.nn_modules.qlinear.nvfp4 import NVFP4Linear
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.nvfp4_triton import nvfp4_w4a16_available
 
@@ -86,10 +85,10 @@ def test_nvfp4_quantize_save_reload(tmp_path, device):
     selected = [
         (name, module)
         for name, module in model.model.named_modules()
-        if isinstance(module, NVFP4Linear)
+        if isinstance(module, nvfp4_module.NVFP4Linear)
     ]
     assert len(selected) == 14
-    assert not isinstance(model.model.lm_head, NVFP4Linear)
+    assert not isinstance(model.model.lm_head, nvfp4_module.NVFP4Linear)
     for _, module in selected:
         assert module.weight.dtype == torch.uint8
         assert tuple(module.weight.shape) == (module.out_features, module.in_features // 2)
@@ -125,7 +124,7 @@ def test_nvfp4_quantize_save_reload(tmp_path, device):
     restored = [
         (name, module)
         for name, module in loaded.model.named_modules()
-        if isinstance(module, NVFP4Linear)
+        if isinstance(module, nvfp4_module.NVFP4Linear)
     ]
     assert [name for name, _ in restored] == [name for name, _ in selected]
     for (name, original), (_, reloaded) in zip(selected, restored):
