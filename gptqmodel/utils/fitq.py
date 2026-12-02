@@ -25,7 +25,7 @@ def _sources():
 _EXTENSION = TorchOpsJitExtension(
     name="gptqmodel_fitq_ops",
     namespace="gptqmodel_fitq",
-    required_ops=("encode", "rotate_in", "gemv", "dequant", "finish"),
+    required_ops=("encode", "rotate_in", "gemv", "mma", "dequant", "finish", "forward"),
     sources=_sources,
     build_root_env="GPTQMODEL_FITQ_BUILD_ROOT",
     default_build_root=lambda: default_torch_ops_build_root("fitq"),

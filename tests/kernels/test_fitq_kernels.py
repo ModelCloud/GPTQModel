@@ -49,11 +49,11 @@ def test_native_matches_torch(name, shape):
     ref.pack(lin, fitq_result=res)
     nat.pack(lin, fitq_result=res)
     ref, nat = ref.cuda(), nat.cuda()
-    for m in (1, 5, 8, 33):
+    for m in (1, 5, 8, 9, 33, 200):
         x = torch.randn(m, k, device="cuda")
         y_ref, y_nat = ref(x), nat(x)
         rel = ((y_nat - y_ref).norm() / y_ref.norm()).item()
-        # GEMV (<= 8 tokens) decodes in fp32; the GEMM path uses bf16 operands.
+        # GEMV (<= 8 tokens) multiplies in fp32; the tensor-core path rounds x~ to bf16.
         assert rel < (5e-6 if m <= 8 else 1e-2), (name, shape, m, rel)
 
 

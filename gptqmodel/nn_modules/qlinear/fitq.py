@@ -134,17 +134,34 @@ class FITQLinear(WeightOnlyQuantLinear):
             else:
                 self.bias = None
 
+    def _host_meta(self):
+        """``(code_index, rot_in, rot_out, unit)`` read from ``fitq_meta`` once.
+
+        Reading the buffer per forward costs a device sync per field; the
+        cache key is the buffer's in-place version and storage, so a state-dict
+        load or ``pack()`` (both write in place) refreshes it.
+        """
+
+        meta = self.fitq_meta
+        key = (meta._version, meta.data_ptr(), meta.device)
+        cached = getattr(self, "_meta_cache", None)
+        if cached is None or cached[0] != key:
+            code_index, rot_in, rot_out, unit_bits = (int(v) for v in meta.tolist())
+            cached = (key, (code_index, rot_in, rot_out, _bits_f32(unit_bits)))
+            self._meta_cache = cached
+        return cached[1]
+
     @property
     def rot_in(self) -> int:
-        return int(self.fitq_meta[1].item())
+        return self._host_meta()[1]
 
     @property
     def rot_out(self) -> int:
-        return int(self.fitq_meta[2].item())
+        return self._host_meta()[2]
 
     @property
     def unit(self) -> float:
-        return _bits_f32(int(self.fitq_meta[3].item()))
+        return self._host_meta()[3]
 
     def s_row_f16(self) -> torch.Tensor:
         return self.fitq_s_row.view(torch.float16)
@@ -195,7 +212,7 @@ class FITQLinear(WeightOnlyQuantLinear):
 
     # ------------------------------------------------------------------ decode
     def validate_meta(self) -> None:
-        code_index, rot_in, rot_out, _ = (int(v) for v in self.fitq_meta.tolist())
+        code_index, rot_in, rot_out, _ = self._host_meta()
         if CODE_ORDER[code_index] != self.fitq_code:
             raise ValueError(
                 f"FITQLinear `{self.name}`: checkpoint code `{CODE_ORDER[code_index]}` != config `{self.fitq_code}`."
@@ -205,9 +222,20 @@ class FITQLinear(WeightOnlyQuantLinear):
                 raise ValueError(f"FITQLinear `{self.name}`: {side}={block} must be a power of two dividing {width}.")
 
     def signs(self, side: str) -> Optional[torch.Tensor]:
-        if side == "in":
-            return None if self.rot_in == 1 else codec.unpack_signs(self.fitq_sign_in, self.in_features)
-        return None if self.rot_out == 1 else codec.unpack_signs(self.fitq_sign_out, self.out_features)
+        """Unpacked ±1 sign vector of one side (None when that side is not rotated), cached."""
+
+        block = self.rot_in if side == "in" else self.rot_out
+        if block == 1:
+            return None
+        bits = self.fitq_sign_in if side == "in" else self.fitq_sign_out
+        width = self.in_features if side == "in" else self.out_features
+        cache = self.__dict__.setdefault("_signs_cache", {})
+        key = (bits._version, bits.data_ptr(), bits.device)
+        hit = cache.get(side)
+        if hit is None or hit[0] != key:
+            hit = (key, codec.unpack_signs(bits, width))
+            cache[side] = hit
+        return hit[1]
 
     def dequantize_rotated(self) -> torch.Tensor:
         """``W~`` ``[N, K]`` fp32 exactly per §6.7."""
@@ -297,6 +325,10 @@ class FITQLinear(WeightOnlyQuantLinear):
 
 
 GEMV_MAX_TOKENS = 8
+# Fused decode + tensor-core GEMM up to this many tokens; above it the decoded bf16
+# matrix is amortized over enough token tiles that dequant + vendor GEMM wins
+# (measured on RTX 4090 and Radeon AI PRO R9700).
+MMA_MAX_TOKENS = 64
 
 
 def _chunk(width: int, block: int) -> int:
@@ -310,9 +342,10 @@ def _chunk(width: int, block: int) -> int:
 class FITQCudaLinear(FITQLinear):
     """FITQ linear with native CUDA / ROCm RDNA4 kernels (``gptqmodel_ext/fitq``).
 
-    Up to 8 tokens use a register-decode GEMV (no weight materialization).
-    Larger batches decode the tiles to a bf16 workspace and run one BLAS GEMM;
-    the decode is amortized over the batch. Both paths share the native input
+    Up to 8 tokens use a register-decode GEMV; up to 64 a fused tile-decode +
+    tensor-core GEMM (mma.sync on NVIDIA, WMMA on RDNA4). Neither materializes
+    the weight. Larger batches decode the tiles to a bf16 workspace and run one
+    vendor GEMM, amortizing the decode over the batch. Both paths share the native input
     rotation and the fused epilogue (centre, row scale, inverse output
     rotation, bias, cast).
     """
@@ -397,42 +430,30 @@ class FITQCudaLinear(FITQLinear):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         st = self._native_state
-        if st is None or st["device"] != x.device:
-            if x.device.type != "cuda" or self.adapter is not None:
+        if st is None or st["device"] != x.device or "ops" not in st:
+            if x.device.type != "cuda" or self.adapter is not None or x.device != self.fitq_streams.device:
                 return super().forward(x)
             from ...utils.fitq import native_ops
 
             ops = native_ops(x.device)
             if ops is None:
                 return super().forward(x)
-            if x.device != self.fitq_streams.device:
-                return super().forward(x)
             st = self._state()
-            st["ops"] = ops
-        ops = st["ops"]
-        shape = x.shape
-        x2 = x.reshape(-1, self.in_features)
-        if not x2.is_contiguous():
-            x2 = x2.contiguous()
-        rows = x2.shape[0]
-        if rows == 0:
-            return self.empty_linear_output(x)
-        out_dtype = x.dtype if x.dtype in (torch.float16, torch.bfloat16, torch.float32) else torch.float32
-        xr, sum_parts = ops.rotate_in(x2, st["sign_in"], st["chunk_in"], st["rot_in"] > 1)
+            st["ops"] = ops.forward
+            st["head"] = (st["streams"], st["s_row"], st["sign_in"], st["sign_out"], st["bias"], self.out_features)
+            st["tail"] = (
+                *st["code_args"],
+                float(self.code.centre),
+                st["centre_int"],
+                st["unit"],
+                st["chunk_in"],
+                st["chunk_out"],
+                st["rot_in"] > 1,
+                st["rot_out"] > 1,
+            )
+        rows = x.numel() // self.in_features
         if rows <= GEMV_MAX_TOKENS:
-            partial = ops.gemv(
-                xr, st["streams"], self.out_features, *st["code_args"], st["centre_int"], self._splits(st, x.device, rows)
-            )
-            raw = True
+            splits = st.setdefault("splits_by_rows", {}).get(rows) or self._splits(st, x.device, rows)
         else:
-            w = ops.dequant(
-                st["streams"], st["s_row"], self.out_features, self.in_features, *st["code_args"],
-                self.code.centre, st["unit"],
-            )
-            partial = torch.mm(xr.to(torch.bfloat16), w.t()).to(torch.float32).unsqueeze(0)
-            raw = False
-        y = ops.finish(
-            partial, sum_parts, st["s_row"], st["sign_out"], st["bias"], st["chunk_out"], st["rot_out"] > 1,
-            raw, st["centre_frac"], st["unit"], out_dtype,
-        )
-        return y.view(*shape[:-1], self.out_features)
+            splits = 1
+        return st["ops"](x, *st["head"], *st["tail"], splits, GEMV_MAX_TOKENS, MMA_MAX_TOKENS)

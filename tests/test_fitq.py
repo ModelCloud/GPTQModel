@@ -74,3 +74,20 @@ def test_row_scale_refit_is_optimal_for_fixed_codes():
     assert bool((err(fit) <= err(torch.full((32,), 0.5, dtype=torch.float64)) + 1e-9).all())
     assert bool((err(fit) <= err(fit * 1.01) + 1e-9).all())
     assert bool((err(fit) <= err(fit * 0.99) + 1e-9).all())
+
+
+def test_metadata_cache_follows_state_dict_loads():
+    lin, x = _linear()
+    q = FITQ(lin, FITQConfig(bits=3, keep=32), bits=3)
+    q.add_batch(x)
+    result, _, _ = q.quantize()
+    packed = FITQLinear(bits=3, in_features=128, out_features=64, bias=True)
+    packed.pack(lin, fitq_result=result)
+    fresh = FITQLinear(bits=3, in_features=128, out_features=64, bias=True)
+    # The first forward caches the default (unrotated) metadata ...
+    fresh(x[:2])
+    assert fresh.rot_in == 1
+    # ... and a checkpoint load must replace it, not serve the stale entry.
+    fresh.load_state_dict(packed.state_dict())
+    assert (fresh.rot_in, fresh.rot_out, fresh.unit) == (packed.rot_in, packed.rot_out, packed.unit)
+    torch.testing.assert_close(fresh(x[:8]), packed(x[:8]))

@@ -29,6 +29,8 @@
 
 #include <cmath>
 #include <cstdint>
+#include <tuple>
+#include <vector>
 
 // Full wave32 mask: HIP's *_sync builtins take a 64-bit mask, CUDA's a 32-bit one.
 #if defined(__HIP_PLATFORM_AMD__)
@@ -303,33 +305,181 @@ __global__ __launch_bounds__(WARPS* kWarp) void gemv_kernel(const float* __restr
 // ---------------------------------------------------------------------------
 // Dequant: one thread per step; writes bf16 W~ = (q - c) * unit * s_row.
 // ---------------------------------------------------------------------------
+constexpr int kDequantTiles = 8;   // tiles of one tile row per block -> 256 B contiguous row writes
+
 template <int FAMILY>
-__global__ void dequant_kernel(const uint32_t* __restrict__ streams, const __half* __restrict__ s_row,
-                               at::BFloat16* __restrict__ out, int N, int K, Code c, float centre, float unit) {
-  __shared__ uint32_t sw[4][kMaxWords];
-  const int local_tile = threadIdx.x / kSteps;
-  const int t = threadIdx.x % kSteps;
+__global__ __launch_bounds__(kDequantTiles * kSteps) void dequant_kernel(
+    const uint32_t* __restrict__ streams, const __half* __restrict__ s_row, at::BFloat16* __restrict__ out, int N,
+    int K, Code c, float centre, float unit) {
+  __shared__ uint32_t sw[kDequantTiles][kMaxWords];
   const int tiles_k = K / kTile;
-  const int64_t tile = static_cast<int64_t>(blockIdx.x) * 4 + local_tile;
-  const int64_t total = static_cast<int64_t>(N / kTile) * tiles_k;
-  const bool live = tile < total;
-  if (live) {
-    for (int i = t; i < c.W; i += kSteps) sw[local_tile][i] = streams[tile * c.W + i];
-  }
+  const int tile_row = blockIdx.y;
+  const int tile_col0 = blockIdx.x * kDequantTiles;
+  const int n_tiles = min(kDequantTiles, tiles_k - tile_col0);
+  const uint32_t* base = streams + (static_cast<size_t>(tile_row) * tiles_k + tile_col0) * c.W;
+  for (int i = threadIdx.x; i < n_tiles * c.W; i += blockDim.x) sw[i / c.W][i % c.W] = base[i];
   __syncthreads();
-  if (!live) return;
-  const uint32_t r = step_word<FAMILY>(sw[local_tile], t, c);
-  const int tile_row = static_cast<int>(tile / tiles_k);
-  const int tile_col = static_cast<int>(tile % tiles_k);
-  const int row = tile_row * kTile + (t >> 2);
-  const int col = tile_col * kTile + 4 * (t & 3);
-  const float s = __half2float(s_row[row]);
-  at::BFloat16* dst = out + static_cast<size_t>(row) * K + col;
+  // Thread i: row r = i / (4*T) of the 16-row band, step-in-row g = i % (4*T).
+  const int per_row = 4 * kDequantTiles;
+  const int r = threadIdx.x / per_row;
+  const int g = threadIdx.x % per_row;
+  const int tile = g / 4;
+  if (tile >= n_tiles) return;
+  const int t = r * 4 + (g & 3);
+  const uint32_t word = step_word<FAMILY>(sw[tile], t, c);
+  const int row = tile_row * kTile + r;
+  const int col = (tile_col0 + tile) * kTile + 4 * (g & 3);
+  const float s = __half2float(s_row[row]) * 1.f;
+  at::BFloat16 v[4];
 #pragma unroll
-  for (int v = 0; v < 4; ++v) {
-    const float q = static_cast<float>((r >> (8 * v)) & 255u);
-    dst[v] = static_cast<at::BFloat16>(((q - centre) * unit) * s);
+  for (int i = 0; i < 4; ++i) {
+    const float q = static_cast<float>((word >> (8 * i)) & 255u);
+    v[i] = static_cast<at::BFloat16>(((q - centre) * unit) * s);
   }
+  *reinterpret_cast<uint2*>(out + static_cast<size_t>(row) * K + col) = *reinterpret_cast<const uint2*>(v);
+}
+
+// ---------------------------------------------------------------------------
+// MMA: fused tile decode + tensor-core GEMM for M > gemv_max tokens.
+// Each warp owns one 16-row tile row; it decodes a tile once into shared memory
+// as exact bf16 integers (q - floor(c)) and multiplies it with MT token tiles of
+// bf16 x~. Output is the raw partial sum consumed by finish_kernel(raw=1).
+//   NVIDIA SM80+: mma.sync.m16n8k16 (token tile 8)
+//   RDNA4:        v_wmma_f32_16x16x16_bf16 wave32 (token tile 16)
+// ---------------------------------------------------------------------------
+#if defined(__HIP_PLATFORM_AMD__)
+constexpr int kTokTile = 16;
+#else
+constexpr int kTokTile = 8;
+#endif
+constexpr int kMmaWarps = 4;
+constexpr int kMmaTiles = 8;   // token tiles per warp sharing one decoded weight tile
+
+__device__ __forceinline__ uint32_t bf16_pair_exact(float lo, float hi) {
+  // lo/hi are small integers: the top 16 bits of their fp32 encoding are their exact bf16.
+  return (__float_as_uint(lo) >> 16) | (__float_as_uint(hi) & 0xFFFF0000u);
+}
+
+template <int FAMILY>
+__global__ __launch_bounds__(kMmaWarps* kWarp) void mma_kernel(const uint16_t* __restrict__ xb,
+                                                               const uint32_t* __restrict__ streams,
+                                                               float* __restrict__ partial, int N, int K, int M,
+                                                               Code c, float centre_int, int tiles_per_split) {
+  __shared__ uint32_t sw[kMmaWarps][kMaxWords];
+  __shared__ __align__(16) uint16_t wt[kMmaWarps][kTile][kTile];
+  const int warp = threadIdx.x / kWarp;
+  const int lane = threadIdx.x % kWarp;
+  const int tile_row = blockIdx.x * kMmaWarps + warp;
+  if (tile_row >= N / kTile) return;
+  const int tiles_k = K / kTile;
+  const int t0 = blockIdx.z * tiles_per_split;
+  const int t1 = min(tiles_k, t0 + tiles_per_split);
+  const int m_base = blockIdx.y * kMmaTiles * kTokTile;
+  const uint32_t* base = streams + static_cast<size_t>(tile_row) * tiles_k * c.W;
+
+#if defined(__HIP_PLATFORM_AMD__)
+#if defined(__gfx1200__) || defined(__gfx1201__)
+  using Float8 = float __attribute__((ext_vector_type(8)));
+  using Short8 = short __attribute__((ext_vector_type(8)));
+  Float8 acc[kMmaTiles];
+#pragma unroll
+  for (int i = 0; i < kMmaTiles; ++i) acc[i] = Float8{};
+  const int col = lane & 15;
+  const int half = (lane >> 4) * 8;
+#endif
+#else
+  float acc[kMmaTiles][4];
+#pragma unroll
+  for (int i = 0; i < kMmaTiles; ++i) acc[i][0] = acc[i][1] = acc[i][2] = acc[i][3] = 0.f;
+  const int g = lane >> 2, tq = lane & 3;
+#endif
+
+  for (int tj = t0; tj < t1; ++tj) {
+    const uint32_t* p = base + static_cast<size_t>(tj) * c.W;
+    warp_sync();
+    if (lane < c.W) sw[warp][lane] = p[lane];
+    if (lane + kWarp < c.W) sw[warp][lane + kWarp] = p[lane + kWarp];
+    warp_sync();
+    {
+      // Lane l decodes steps 2l, 2l+1: row l/2, columns 8*(l&1) .. +7.
+      const uint32_t ra = step_word<FAMILY>(sw[warp], 2 * lane, c);
+      const uint32_t rb = step_word<FAMILY>(sw[warp], 2 * lane + 1, c);
+      uint4 packed;
+      packed.x = bf16_pair_exact(static_cast<float>(ra & 255u) - centre_int,
+                                 static_cast<float>((ra >> 8) & 255u) - centre_int);
+      packed.y = bf16_pair_exact(static_cast<float>((ra >> 16) & 255u) - centre_int,
+                                 static_cast<float>(ra >> 24) - centre_int);
+      packed.z = bf16_pair_exact(static_cast<float>(rb & 255u) - centre_int,
+                                 static_cast<float>((rb >> 8) & 255u) - centre_int);
+      packed.w = bf16_pair_exact(static_cast<float>((rb >> 16) & 255u) - centre_int,
+                                 static_cast<float>(rb >> 24) - centre_int);
+      *reinterpret_cast<uint4*>(&wt[warp][lane >> 1][8 * (lane & 1)]) = packed;
+    }
+    warp_sync();
+    const int kc = tj * kTile;
+#if defined(__HIP_PLATFORM_AMD__)
+#if defined(__gfx1200__) || defined(__gfx1201__)
+    const Short8 a = *reinterpret_cast<const Short8*>(&wt[warp][col][half]);
+#pragma unroll
+    for (int mt = 0; mt < kMmaTiles; ++mt) {
+      const int m = m_base + mt * kTokTile + col;
+      Short8 b{};
+      if (m < M) b = *reinterpret_cast<const Short8*>(xb + static_cast<size_t>(m) * K + kc + half);
+      acc[mt] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(a, b, acc[mt]);
+    }
+#endif
+#else
+    const uint32_t a0 = *reinterpret_cast<const uint32_t*>(&wt[warp][g][2 * tq]);
+    const uint32_t a1 = *reinterpret_cast<const uint32_t*>(&wt[warp][g + 8][2 * tq]);
+    const uint32_t a2 = *reinterpret_cast<const uint32_t*>(&wt[warp][g][2 * tq + 8]);
+    const uint32_t a3 = *reinterpret_cast<const uint32_t*>(&wt[warp][g + 8][2 * tq + 8]);
+#pragma unroll
+    for (int mt = 0; mt < kMmaTiles; ++mt) {
+      const int m = m_base + mt * kTokTile + g;
+      uint32_t b0 = 0, b1 = 0;
+      if (m < M) {
+        const uint16_t* xp = xb + static_cast<size_t>(m) * K + kc + 2 * tq;
+        b0 = *reinterpret_cast<const uint32_t*>(xp);
+        b1 = *reinterpret_cast<const uint32_t*>(xp + 8);
+      }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+      asm volatile(
+          "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
+          "{%0,%1,%2,%3};"
+          : "+f"(acc[mt][0]), "+f"(acc[mt][1]), "+f"(acc[mt][2]), "+f"(acc[mt][3])
+          : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+#endif
+    }
+#endif
+  }
+
+  float* out = partial + static_cast<size_t>(blockIdx.z) * M * N;
+  const int n0 = tile_row * kTile;
+#if defined(__HIP_PLATFORM_AMD__)
+#if defined(__gfx1200__) || defined(__gfx1201__)
+#pragma unroll
+  for (int mt = 0; mt < kMmaTiles; ++mt) {
+    const int m = m_base + mt * kTokTile + col;
+    if (m < M) {
+#pragma unroll
+      for (int j = 0; j < 8; ++j) out[static_cast<size_t>(m) * N + n0 + half + j] = acc[mt][j];
+    }
+  }
+#endif
+#else
+#pragma unroll
+  for (int mt = 0; mt < kMmaTiles; ++mt) {
+    const int m = m_base + mt * kTokTile + 2 * tq;
+    if (m < M) {
+      out[static_cast<size_t>(m) * N + n0 + g] = acc[mt][0];
+      out[static_cast<size_t>(m) * N + n0 + g + 8] = acc[mt][2];
+    }
+    if (m + 1 < M) {
+      out[static_cast<size_t>(m + 1) * N + n0 + g] = acc[mt][1];
+      out[static_cast<size_t>(m + 1) * N + n0 + g + 8] = acc[mt][3];
+    }
+  }
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -477,22 +627,58 @@ at::Tensor fitq_dequant(const at::Tensor& streams, const at::Tensor& s_row, int6
   const Code c = make_code(family, L, kS, W, Wc, f_bits, sc, delta);
   const at::cuda::CUDAGuard guard(streams.device());
   auto out = at::empty({N, K}, streams.options().dtype(at::kBFloat16));
-  const int64_t tiles = (N / kTile) * (K / kTile);
-  const unsigned blocks = static_cast<unsigned>((tiles + 3) / 4);
+  const dim3 grid(static_cast<unsigned>((K / kTile + kDequantTiles - 1) / kDequantTiles), static_cast<unsigned>(N / kTile));
+  const int threads = kDequantTiles * kSteps;
   auto stream = at::cuda::getCurrentCUDAStream();
   const auto* s = reinterpret_cast<const uint32_t*>(streams.data_ptr<int32_t>());
   const auto* sr = reinterpret_cast<const __half*>(s_row.data_ptr<at::Half>());
   auto* o = out.data_ptr<at::BFloat16>();
   const float cf = static_cast<float>(centre), uf = static_cast<float>(unit);
   if (family == 0) {
-    dequant_kernel<0><<<blocks, 4 * kSteps, 0, stream>>>(s, sr, o, static_cast<int>(N), static_cast<int>(K), c, cf, uf);
+    dequant_kernel<0><<<grid, threads, 0, stream>>>(s, sr, o, static_cast<int>(N), static_cast<int>(K), c, cf, uf);
   } else if (family == 1) {
-    dequant_kernel<1><<<blocks, 4 * kSteps, 0, stream>>>(s, sr, o, static_cast<int>(N), static_cast<int>(K), c, cf, uf);
+    dequant_kernel<1><<<grid, threads, 0, stream>>>(s, sr, o, static_cast<int>(N), static_cast<int>(K), c, cf, uf);
   } else {
-    dequant_kernel<2><<<blocks, 4 * kSteps, 0, stream>>>(s, sr, o, static_cast<int>(N), static_cast<int>(K), c, cf, uf);
+    dequant_kernel<2><<<grid, threads, 0, stream>>>(s, sr, o, static_cast<int>(N), static_cast<int>(K), c, cf, uf);
   }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return out;
+}
+
+at::Tensor fitq_mma(const at::Tensor& xr, const at::Tensor& streams, int64_t N, int64_t family, int64_t L, int64_t kS,
+                    int64_t W, int64_t Wc, int64_t f_bits, int64_t sc, int64_t delta, double centre_int,
+                    int64_t splits) {
+  check_cuda(xr, at::kFloat, "xr");
+  check_cuda(streams, at::kInt, "streams");
+  const int64_t M = xr.size(0), K = xr.size(1);
+  TORCH_CHECK(N % kTile == 0 && K % kTile == 0, "FITQ mma: N and K must be multiples of 16");
+  TORCH_CHECK(streams.numel() == (N / kTile) * (K / kTile) * W, "FITQ mma: stream size mismatch");
+  const Code c = make_code(family, L, kS, W, Wc, f_bits, sc, delta);
+  const at::cuda::CUDAGuard guard(xr.device());
+  auto xb = xr.to(at::kBFloat16);
+  const int tiles_k = static_cast<int>(K / kTile);
+  splits = std::max<int64_t>(1, std::min<int64_t>(splits, tiles_k));
+  const int tiles_per_split = static_cast<int>((tiles_k + splits - 1) / splits);
+  splits = (tiles_k + tiles_per_split - 1) / tiles_per_split;
+  auto partial = at::empty({splits, M, N}, xr.options());
+  if (M == 0) return partial;
+  const int64_t tok_block = static_cast<int64_t>(kMmaTiles) * kTokTile;
+  const dim3 grid(static_cast<unsigned>((N / kTile + kMmaWarps - 1) / kMmaWarps),
+                  static_cast<unsigned>((M + tok_block - 1) / tok_block), static_cast<unsigned>(splits));
+  auto stream = at::cuda::getCurrentCUDAStream();
+  const auto* x = reinterpret_cast<const uint16_t*>(xb.data_ptr<at::BFloat16>());
+  const auto* s = reinterpret_cast<const uint32_t*>(streams.data_ptr<int32_t>());
+  const float ci = static_cast<float>(centre_int);
+  const int n = static_cast<int>(N), k = static_cast<int>(K), m = static_cast<int>(M);
+  if (family == 0) {
+    mma_kernel<0><<<grid, kMmaWarps * kWarp, 0, stream>>>(x, s, partial.data_ptr<float>(), n, k, m, c, ci, tiles_per_split);
+  } else if (family == 1) {
+    mma_kernel<1><<<grid, kMmaWarps * kWarp, 0, stream>>>(x, s, partial.data_ptr<float>(), n, k, m, c, ci, tiles_per_split);
+  } else {
+    mma_kernel<2><<<grid, kMmaWarps * kWarp, 0, stream>>>(x, s, partial.data_ptr<float>(), n, k, m, c, ci, tiles_per_split);
+  }
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return partial;
 }
 
 at::Tensor fitq_finish(const at::Tensor& partial, const at::Tensor& sum_parts, const at::Tensor& s_row,
@@ -528,4 +714,53 @@ at::Tensor fitq_finish(const at::Tensor& partial, const at::Tensor& sum_parts, c
   });
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return out;
+}
+
+// One dispatcher call per linear: input rotation, GEMV (<= gemv_max tokens) or
+// tile dequant + GEMM, and the fused epilogue. Python overhead per MoE expert
+// call dominated decode when these were three separate torch.ops calls.
+at::Tensor fitq_forward(const at::Tensor& x, const at::Tensor& streams, const at::Tensor& s_row,
+                        const at::Tensor& sign_in, const at::Tensor& sign_out, const c10::optional<at::Tensor>& bias,
+                        int64_t N, int64_t family, int64_t L, int64_t kS, int64_t W, int64_t Wc, int64_t f_bits,
+                        int64_t sc, int64_t delta, double centre, double centre_int, double unit, int64_t chunk_in,
+                        int64_t chunk_out, bool rot_in, bool rot_out, int64_t splits, int64_t gemv_max,
+                        int64_t mma_max) {
+  TORCH_CHECK(x.dim() >= 1, "FITQ forward: x must have a feature dimension");
+  const int64_t K = x.size(-1);
+  auto x2 = x.reshape({-1, K});
+  if (!x2.is_contiguous()) x2 = x2.contiguous();
+  const int64_t M = x2.size(0);
+  std::vector<int64_t> out_shape(x.sizes().begin(), x.sizes().end());
+  out_shape.back() = N;
+  const auto out_dtype = (x.scalar_type() == at::kHalf || x.scalar_type() == at::kBFloat16 ||
+                          x.scalar_type() == at::kFloat)
+                             ? x.scalar_type()
+                             : at::kFloat;
+  if (M == 0) return at::empty(out_shape, x.options().dtype(out_dtype));
+  auto rotated = fitq_rotate_in(x2, sign_in, chunk_in, rot_in);
+  const at::Tensor& xr = std::get<0>(rotated);
+  const at::Tensor& parts = std::get<1>(rotated);
+  at::Tensor partial;
+  bool raw;
+  if (M <= gemv_max) {
+    partial = fitq_gemv(xr, streams, N, family, L, kS, W, Wc, f_bits, sc, delta, centre_int, splits);
+    raw = true;
+  } else if (M <= mma_max) {
+    // Enough K splits to put ~2 blocks per SM/CU in flight; each split keeps >= 4 tiles.
+    const int sms = at::cuda::getCurrentDeviceProperties()->multiProcessorCount;
+    const int64_t row_blocks = (N / kTile + kMmaWarps - 1) / kMmaWarps;
+    const int64_t tok_blocks = (M + static_cast<int64_t>(kMmaTiles) * kTokTile - 1) / (static_cast<int64_t>(kMmaTiles) * kTokTile);
+    const int64_t want = (2 * sms + row_blocks * tok_blocks - 1) / (row_blocks * tok_blocks);
+    const int64_t mma_splits = std::max<int64_t>(1, std::min<int64_t>(want, std::max<int64_t>(1, (K / kTile) / 4)));
+    partial = fitq_mma(xr, streams, N, family, L, kS, W, Wc, f_bits, sc, delta, centre_int, mma_splits);
+    raw = true;
+  } else {
+    // Prefill: the decoded bf16 matrix is reused by every token tile of the vendor GEMM.
+    auto w = fitq_dequant(streams, s_row, N, K, family, L, kS, W, Wc, f_bits, sc, delta, centre, unit);
+    partial = at::mm(xr.to(at::kBFloat16), w.t()).to(at::kFloat).unsqueeze(0);
+    raw = false;
+  }
+  auto y = fitq_finish(partial, parts, s_row, sign_out, bias, chunk_out, rot_out, raw, centre - centre_int, unit,
+                       out_dtype);
+  return y.view(out_shape);
 }
