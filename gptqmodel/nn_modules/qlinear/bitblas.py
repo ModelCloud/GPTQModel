@@ -22,6 +22,7 @@ from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import BaseQuantLinear, GroupedQuantLinear
 from ...quantization import FORMAT, METHOD
 from ...utils import BACKEND
+from ...utils.host import to_cpu
 from ...utils.kernel import get_kernel_config
 from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
@@ -821,9 +822,9 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
         from bitblas.quantization.utils import general_compress
 
         if self.bitblas_matmul.weight_transform is not None:
-            qweight = self.bitblas_matmul.weight_transform(intweight_out_in.cpu()).to(device)
+            qweight = self.bitblas_matmul.weight_transform(to_cpu(intweight_out_in)).to(device)
         else:
-            compressed = general_compress(intweight_out_in.cpu().numpy(), self.bits)
+            compressed = general_compress(to_cpu(intweight_out_in).numpy(), self.bits)
             qweight = torch.from_numpy(compressed).to(
                 device=device,
                 dtype=self.quant_config.torch_storage_dtype,
@@ -840,7 +841,7 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
         if not self.quant_config.with_zeros or intzeros_group_out is None:
             return torch.empty(0, dtype=self.quant_config.torch_storage_dtype, device=device)
 
-        compressed = general_compress(intzeros_group_out.contiguous().cpu().numpy(), self.bits)
+        compressed = general_compress(to_cpu(intzeros_group_out.contiguous()).numpy(), self.bits)
         return torch.from_numpy(compressed).to(
             device=device,
             dtype=self.quant_config.torch_storage_dtype,

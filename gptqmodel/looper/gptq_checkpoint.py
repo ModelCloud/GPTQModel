@@ -29,6 +29,7 @@ from ..utils.checkpoint_paths import (
     resolve_checkpoint_path,
 )
 from ..utils.device_telemetry import emit_device_telemetry
+from ..utils.host import to_cpu
 from ..utils.model import set_module
 from ..utils.offload import _materialize_meta_nonpersistent_buffers
 from ..utils.tensor import tensor_bytes
@@ -115,7 +116,7 @@ def _checkpoint_identity_value(value, *, preserve_mapping_order=False):
             "path": value.path,
         }
     if isinstance(value, torch.Tensor):
-        tensor = value.detach().to(device="cpu").contiguous()
+        tensor = to_cpu(value.detach()).contiguous()
         raw = tensor_bytes(tensor)
         return {
             "dtype": str(tensor.dtype),
@@ -456,7 +457,7 @@ class QuantizationCheckpointAdapter:
             else:
                 artifacts[name] = save(
                     {
-                        key: value.detach().cpu().contiguous()
+                        key: to_cpu(value.detach()).contiguous()
                         for key, value in module.state_dict().items()
                     }
                 )

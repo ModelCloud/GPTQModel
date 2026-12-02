@@ -1201,3 +1201,37 @@ Caveats:
   `memory_reserved`, `memory_stats`, `memory_summary`, `mem_get_info` and
   `empty_cache()` all keep working.
 * `expandable_segments` is a native-allocator feature and is ignored here.
+
+## GB10 device-to-host transfers
+
+GPU packers, EXL3 quantization and checkpoint offload use
+`gptqmodel.utils.host.to_cpu` for dense host transfers. Device placement routes
+host moves through the same function. The source tensor's CUDA ordinal selects
+the policy independently for each transfer.
+
+```mermaid
+flowchart TD
+    A["to_cpu"] --> B{"Dense NVIDIA GB10 source?"}
+    B -->|No| C["Tensor.to"]
+    B -->|Yes| D["to_cpu_pinned_staged"]
+    D --> E{"Pinned scratch available?"}
+    E -->|Yes| F["Copy a chunk on the current stream"]
+    F --> G["Wait, then copy into pageable CPU storage"]
+    G -->|More chunks| F
+    E -->|Allocation failed| H{"Smaller buffer available or possible?"}
+    H -->|Yes| E
+    H -->|No| I["Raise with the allocation error"]
+    style I fill:#ffd6d6,color:#222
+```
+
+| Situation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Ordinary dense GB10 host move | Call site selected native or pinned copy | Shared policy stages every tensor size |
+| Pinned allocation failure on GB10 | Retried into pageable memory | Reuses available scratch or reduces the request down to one element before raising |
+| Caller provides a pinned CPU destination to `copy_tensor_to` | Direct copy | Direct copy |
+
+Staged transfers return CPU-readable data even when the caller allows a
+nonblocking move. A staging dictionary may be reused between sequential calls
+and should be owned by one worker. The workaround applies only to transfers
+routed through these helpers. Direct third-party CUDA calls and implicit
+scalar reads have their own transfer behavior.

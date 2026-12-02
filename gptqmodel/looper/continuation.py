@@ -11,6 +11,7 @@ import torch
 from safetensors.torch import load, save, save_file
 
 from ..utils.device_telemetry import emit_device_telemetry
+from ..utils.host import to_cpu
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 from .input_cache import DiskBackedLayerOutputSequence, InputCache
 
@@ -43,7 +44,7 @@ class ContinuationCodec:
             name = str(len(tensors))
             tensor = value.detach()
             if tensor.device.type != "cpu":
-                tensor = tensor.to(device="cpu")
+                tensor = to_cpu(tensor)
             if not tensor.is_contiguous():
                 tensor = tensor.contiguous()
             storage = tensor.untyped_storage().data_ptr()
@@ -234,8 +235,7 @@ class ContinuationCodec:
                         and tensor.shape == expected_shape
                         and _tensor_version(stored) == expected_version
                         and torch.equal(
-                            tensor.detach()
-                            .cpu()
+                            to_cpu(tensor.detach())
                             .contiguous()
                             .reshape(-1)
                             .view(torch.uint8),

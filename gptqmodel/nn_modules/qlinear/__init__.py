@@ -22,6 +22,7 @@ from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
 from ...utils.backend_config import resolve_backend_config
 from ...utils.checkpoint_state import is_checkpoint_serialization
+from ...utils.host import to_cpu
 from ...utils.kernel import snapshot_kernel_config
 from ...utils.logger import setup_logger
 from ...utils.planar_packing import (
@@ -3072,7 +3073,7 @@ class PackableQuantLinear(GPTQQuantLinear):
             W = W.flatten(1)
         if isinstance(linear, transformers.pytorch_utils.Conv1D):
             W = W.T
-        W = W.to("cpu", copy=False)
+        W = to_cpu(W)
         try:
             # A loader can hand us a weight whose storage was created under
             # ``inference_mode()`` (so it has no version counter) while the
@@ -3087,7 +3088,7 @@ class PackableQuantLinear(GPTQQuantLinear):
         # ---------- g_idx buffer ----------
         if g_idx.numel() != in_features:
             raise ValueError(f"g_idx length {g_idx.numel()} != in_features {in_features}")
-        g_idx = g_idx.to("cpu")
+        g_idx = to_cpu(g_idx)
         self.register_buffer("g_idx", g_idx)
 
         # ---------- affine parameters ----------
@@ -3102,7 +3103,7 @@ class PackableQuantLinear(GPTQQuantLinear):
         self.register_buffer("scales", _scales_for_storage(scales, name=f"{self.name}.scales"))
         bias = getattr(linear, "bias", None)
         if bias is not None:
-            self.register_buffer("bias", bias.detach().to("cpu"))
+            self.register_buffer("bias", to_cpu(bias.detach()))
         elif not hasattr(self, "bias"):
             self.bias = None
 
@@ -3233,7 +3234,7 @@ class PackableQuantLinear(GPTQQuantLinear):
         # Pack directly in int32 words. A left shift of a signed int32 wraps
         # exactly like the NumPy uint32 path this replaces, so no wider
         # intermediate (and no extra copy) is needed.
-        zeros_cpu = zeros.detach().to(device="cpu", dtype=t.int32)  # [G, out]
+        zeros_cpu = to_cpu(zeros.detach(), dtype=t.int32)  # [G, out]
 
         if bits in [2, 4, 8]:
             pf = (32 // bits)  # compute locally to avoid relying on attribute
@@ -3338,7 +3339,7 @@ class PackableQuantLinear(GPTQQuantLinear):
         if g_idx.numel() != in_features:
             raise ValueError(f"g_idx length {g_idx.numel()} != in_features {in_features}")
 
-        g_idx_cpu = g_idx.to(device="cpu", dtype=t.long, copy=False)
+        g_idx_cpu = to_cpu(g_idx, dtype=t.long)
         g_idx_dev = g_idx_cpu.to(device=target_device)
         self.register_buffer("g_idx", g_idx_cpu.to(dtype=t.int32))
 
@@ -3354,10 +3355,10 @@ class PackableQuantLinear(GPTQQuantLinear):
         zeros_dev = zeros_g.to(device=target_device)
         scale_zeros_dev = scale_zeros_g.to(device=target_device)
 
-        self.register_buffer("scales", _scales_for_storage(scales_g, name=f"{self.name}.scales").to(device="cpu"))
+        self.register_buffer("scales", to_cpu(_scales_for_storage(scales_g, name=f"{self.name}.scales")))
         bias = getattr(linear, "bias", None)
         if bias is not None:
-            self.register_buffer("bias", bias.detach().to(device="cpu"))
+            self.register_buffer("bias", to_cpu(bias.detach()))
         else:
             self.bias = None
 
@@ -3459,31 +3460,22 @@ class PackableQuantLinear(GPTQQuantLinear):
 
         t.cuda.synchronize(device=target_device)
 
-        # Host copies go through the shared pinned staging helper. A pageable
-        # device-to-host copy can spin inside the driver on GB10 while holding
-        # its context lock, and this packer runs on the finalize pool, so one
-        # stalled copy wedges every other thread's CUDA call. Both buffers
-        # share one staging dict, so the second copy reuses the first buffer.
-        from ...utils.model import to_cpu_pinned_staged
-
+        # Reuse the GB10 staging buffer for both packed outputs.
         staging = {}
-        streams = {}
         self.register_buffer(
             "qweight",
-            to_cpu_pinned_staged(
+            to_cpu(
                 qweight_dev,
                 dtype=self.pack_dtype,
                 staging=staging,
-                streams=streams,
             ),
         )
         self.register_buffer(
             "qzeros",
-            to_cpu_pinned_staged(
+            to_cpu(
                 qzeros_dev,
                 dtype=self.pack_dtype,
                 staging=staging,
-                streams=streams,
             ),
         )
         self.qzero_format(format=2)
@@ -3557,7 +3549,7 @@ class PackableQuantLinear(GPTQQuantLinear):
             # Bit-packing an unchecked value wraps it modulo 2**bits and turns
             # a small reconstruction error into a full-range weight error.
             block.clamp_(0, self.maxq)
-            return block.to(device="cpu", dtype=t.int32)
+            return to_cpu(block, dtype=t.int32)
 
         def _pack_rows(codes: t.Tensor, i0: int):
             """Pack one block's codes; return ``(words, first_dst_row)``."""
@@ -3652,7 +3644,7 @@ class PackableQuantLinear(GPTQQuantLinear):
 
             self.register_buffer("qweight", qweight.to(dtype=self.pack_dtype))
 
-            zeros = zeros.to(device="cpu", dtype=t.int32)
+            zeros = to_cpu(zeros, dtype=t.int32)
             if self.bits in [2, 4, 8]:
                 if zeros.shape[1] % self.pack_factor == 0:
                     qzeros = _pack_code_cols_2_4_8(zeros, self.bits, self.pack_factor)

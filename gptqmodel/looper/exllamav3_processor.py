@@ -100,6 +100,7 @@ from ..utils.fallback import (
     resolve_threshold,
     should_use_fallback,
 )
+from ..utils.host import to_cpu
 from ..utils.kernel import get_kernel_config, resolve_kernel_config
 from ..utils.logger import setup_logger
 from ..utils.module_locks import parent_module_lock
@@ -580,14 +581,8 @@ class _EXL3NaturalRouteCapture:
         # vary across otherwise identical runs. Route evidence is part of the
         # projection checkpoint identity, so reduce this small vector on CPU in
         # float64 and keep resume identities bit-stable.
-        flat_indices = indices.detach().reshape(-1).to(
-            device="cpu",
-            dtype=torch.int64,
-        )
-        flat_weights = weights.detach().reshape(-1).to(
-            device="cpu",
-            dtype=torch.float64,
-        )
+        flat_indices = to_cpu(indices.detach().reshape(-1), dtype=torch.int64)
+        flat_weights = to_cpu(weights.detach().reshape(-1), dtype=torch.float64)
         if flat_indices.numel() == 0:
             return
         counts = torch.bincount(flat_indices, minlength=num_experts)
@@ -1000,8 +995,8 @@ class EXL3Processor(SharedInputCaptureProcessor):
         num_experts: int,
         mask_mode: str,
     ) -> dict[str, Any]:
-        flat_indices = indices.detach().reshape(-1).to(device="cpu", dtype=torch.int64)
-        flat_weights = weights.detach().reshape(-1).to(device="cpu", dtype=torch.float64)
+        flat_indices = to_cpu(indices.detach().reshape(-1), dtype=torch.int64)
+        flat_weights = to_cpu(weights.detach().reshape(-1), dtype=torch.float64)
         return {
             "expert_counts": torch.bincount(
                 flat_indices, minlength=num_experts

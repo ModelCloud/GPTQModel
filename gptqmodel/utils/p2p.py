@@ -65,6 +65,7 @@ from typing import Any, Iterable, Sequence
 
 import torch
 
+from .host import module_to_cpu, requires_pinned_d2h, to_cpu
 from .logger import setup_logger
 from .torch import as_torch_device
 
@@ -1038,7 +1039,7 @@ def _verify_peer_payloads(sources, targets, dst: int) -> tuple[bool, str]:
     """Copy ``sources -> targets`` and verify exact size and random content."""
 
     for source, target in zip(sources, targets):
-        if torch.equal(source.cpu(), target.cpu()):
+        if torch.equal(to_cpu(source), to_cpu(target)):
             # CUDA/HIP RNG state is per device and starts from the same seed,
             # so independently generated buffers can be identical. A no-op
             # copy would then pass the comparison.
@@ -1051,7 +1052,7 @@ def _verify_peer_payloads(sources, targets, dst: int) -> tuple[bool, str]:
         actual = target.numel() * target.element_size()
         if actual != expected:
             return False, f"payload size mismatch ({actual} != {expected})"
-        if not torch.equal(source.cpu(), target.cpu()):
+        if not torch.equal(to_cpu(source), to_cpu(target)):
             return False, "runtime peer copy returned mismatched bytes"
     return True, ""
 
@@ -1533,7 +1534,7 @@ def _stage_through_host(
     except Exception:
         # ``pin_memory`` can be unavailable (no CUDA driver context, restricted
         # container); pageable staging still avoids the crashing peer copy.
-        host = tensor.detach().to(device="cpu", copy=True)
+        host = to_cpu(tensor.detach(), copy=True)
 
     return host.to(device=device, dtype=dtype, non_blocking=False)
 
@@ -1568,6 +1569,9 @@ def safe_move_to(
     if tensor.device == device and target_dtype == tensor.dtype:
         return tensor.clone() if copy else tensor
 
+    if device.type == "cpu" and tensor.device.type == "cuda":
+        return to_cpu(tensor, dtype=dtype, non_blocking=non_blocking, copy=copy)
+
     if can_transfer_directly(tensor.device, device, status):
         return tensor.to(device=device, dtype=dtype, non_blocking=non_blocking, copy=copy)
 
@@ -1597,6 +1601,10 @@ def safe_module_to(
 
     sources = {tensor.device for tensor in module.parameters()}
     sources.update(tensor.device for tensor in module.buffers())
+    if device.type == "cpu" and any(requires_pinned_d2h(src) for src in sources):
+        if dtype is None or dtype.is_floating_point or dtype.is_complex:
+            return module_to_cpu(module, dtype=dtype)
+        # Let Module.to validate invalid module dtypes before moving any leaves.
     needs_staging = any(
         not can_transfer_directly(src, device, status)
         for src in sources
@@ -1615,6 +1623,8 @@ def copy_tensor_to(dst: torch.Tensor, src: torch.Tensor, status: PeerStatus | No
     segfaults. The direction is therefore checked first and an unsupported
     direction is relayed through pinned host memory. ``dst`` is returned.
     """
+    if dst.device.type == "cpu" and requires_pinned_d2h(src.device) and not dst.is_pinned():
+        return dst.copy_(to_cpu(src))
     if can_transfer_directly(src.device, dst.device, status):
         dst.copy_(src, non_blocking=True)
         return dst

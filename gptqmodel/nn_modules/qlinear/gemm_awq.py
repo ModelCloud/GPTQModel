@@ -27,6 +27,7 @@ from ...utils.awq import (
     awq_runtime_error,
 )
 from ...utils.backend import BACKEND
+from ...utils.host import to_cpu
 from ...utils.kernel import resolve_kernel_config
 from ...utils.packing_math import scale_to_storage_dtype
 from ...utils.rocm import IS_ROCM
@@ -493,14 +494,14 @@ class AwqGEMMLinear(AWQuantLinear):
 
         # Avoid: The operator 'aten::__lshift__.Scalar' is not currently implemented for the MPS device
         if "mps" in best_device:
-            intweight = intweight.to("cpu")
+            intweight = to_cpu(intweight)
 
         self.register_buffer("qweight", _pack_awq_columns(intweight, self.bits))
 
         zeros = zeros.to(dtype=torch.int32, device=best_device)
 
         if "mps" in best_device:
-            zeros = zeros.to("cpu")
+            zeros = to_cpu(zeros)
 
         self.register_buffer("qzeros", _pack_awq_columns(zeros, self.bits))
 

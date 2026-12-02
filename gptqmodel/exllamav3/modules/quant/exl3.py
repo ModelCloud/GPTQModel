@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import torch
 
+from ....utils.host import to_cpu
 from ....utils.kernel import KernelConfig
 from ...ext import exllamav3_ext as ext
 from ...trellis import trellis_rate
@@ -222,7 +223,7 @@ class LinearEXL3:
         # For some reason this operation causes a GPU assert on Transformers. Running on CPU seems to fix it
         device = bitfield.device
         if self.transformers_fix:
-            bitfield = bitfield.cpu()
+            bitfield = to_cpu(bitfield)
 
         # TODO: Maybe custom kernel for this. Only used for full reconstruct and loading old models, not during inference
         bitfield = bitfield.view(torch.uint16).to(torch.int)
@@ -270,12 +271,12 @@ class LinearEXL3:
         if self.swap_device is not None:
             return
         self.swap_device = self.trellis.device
-        if self.su is not None: self.su = self.su.cpu()
-        if self.sv is not None: self.sv = self.sv.cpu()
-        if self.suh is not None: self.suh = self.suh.cpu()
-        if self.svh is not None: self.svh = self.svh.cpu()
-        if self.trellis is not None: self.trellis = self.trellis.cpu()
-        if self.bias is not None: self.bias = self.bias.cpu()
+        if self.su is not None: self.su = to_cpu(self.su)
+        if self.sv is not None: self.sv = to_cpu(self.sv)
+        if self.suh is not None: self.suh = to_cpu(self.suh)
+        if self.svh is not None: self.svh = to_cpu(self.svh)
+        if self.trellis is not None: self.trellis = to_cpu(self.trellis)
+        if self.bias is not None: self.bias = to_cpu(self.bias)
 
 
     def unswap_cpu(self):

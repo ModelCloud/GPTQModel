@@ -20,6 +20,7 @@ import xxhash
 from safetensors.torch import save as serialize_safetensors
 
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
+from .host import to_cpu
 
 
 CAPTURE_BATCH_SPOOL_SCHEMA = "ds4rt.exl3-capture-batch-spool"
@@ -319,7 +320,7 @@ class EXL3CaptureBatchSpool:
             ):
                 raise EXL3CaptureBatchSpoolError("capture batch payload is invalid")
             host = {
-                name: tensor.detach().to(device="cpu").contiguous()
+                name: to_cpu(tensor.detach()).contiguous()
                 for name, tensor in tensors.items()
             }
             payload = serialize_safetensors(host)

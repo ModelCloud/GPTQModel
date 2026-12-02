@@ -65,6 +65,7 @@ from ..utils.hf import (
     sanitize_generation_config_file,
     suspend_hf_weight_init,
 )
+from ..utils.host import to_cpu
 from ..utils.logger import setup_logger
 from ..utils.model import (
     FUSED_PROJECTION_UNITS,
@@ -1285,7 +1286,7 @@ def _save_module_replacement_safetensors(
         with checkpoint_serialization():
             module_state = module.state_dict()
         for relative_name, tensor in module_state.items():
-            replacements[f"{prefix}.{relative_name}" if relative_name else prefix] = tensor.detach().cpu()
+            replacements[f"{prefix}.{relative_name}" if relative_name else prefix] = to_cpu(tensor.detach())
 
     rewritten_files = []
     tensor_to_filename = {}

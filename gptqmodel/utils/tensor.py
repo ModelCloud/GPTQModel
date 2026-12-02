@@ -8,6 +8,8 @@ import math
 
 import torch
 
+from .host import to_cpu
+
 
 def tensor_buffer(tensor: torch.Tensor):
     """Return ``(owner, memoryview)`` over a contiguous CPU tensor payload.
@@ -26,7 +28,7 @@ def tensor_buffer(tensor: torch.Tensor):
             view = view.clone()
     if view.is_conj() or view.is_neg():
         view = view.resolve_conj().resolve_neg()
-    view = view.to(device="cpu").contiguous().reshape(-1)
+    view = to_cpu(view).contiguous().reshape(-1)
     nbytes = view.nbytes
     if nbytes == 0:
         return view, memoryview(b"")

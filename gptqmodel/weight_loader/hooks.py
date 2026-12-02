@@ -28,6 +28,7 @@ from typing import Dict, List, Optional, Union
 import torch
 from torch import nn
 
+from ..utils.host import to_cpu
 from .device import DeviceLike, find_device, normalize_device, send_to_device
 from .store import OffloadedWeightsLoader, PrefixedDataset, offload_state_dict
 from .tensors import (
@@ -294,7 +295,7 @@ class AlignDevicesHook(ModuleHook):
         self.original_devices = {name: tensor.device for name, tensor in self._tensors(module)}
         if self.weights_map is None:
             self.weights_map = {
-                name: tensor.to("cpu")
+                name: to_cpu(tensor)
                 for name, tensor in self._tensors(module, include_buffers=self.offload_buffers)
             }
         for name, _ in self._tensors(module, include_buffers=self.offload_buffers, remove_non_persistent=True):
@@ -393,7 +394,9 @@ class CpuOffload(ModuleHook):
         self.input_device = None
 
     def init_hook(self, module):
-        return module.to("cpu")
+        from ..utils.p2p import safe_module_to
+
+        return safe_module_to(module, "cpu")
 
     @_compiler_disable
     def pre_forward(self, module, *args, **kwargs):

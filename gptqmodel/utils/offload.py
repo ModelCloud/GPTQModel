@@ -27,6 +27,7 @@ from ..weight_loader import (
 )
 from .checkpoint_paths import resolve_checkpoint_path
 from .device import get_device
+from .host import to_cpu
 from .logger import setup_logger
 from .model import get_module, get_module_name
 from .module_locks import parent_module_lock
@@ -766,7 +767,7 @@ def _source_payload_sha256_if_equal(
                 filled += read
             live_chunk = live[position:position + length]
             if live_chunk.device.type != "cpu":
-                live_chunk = live_chunk.to("cpu")
+                live_chunk = to_cpu(live_chunk)
             if not torch.equal(scratch_tensor[:length], live_chunk):
                 return None
             digest.update(scratch_view[:length])

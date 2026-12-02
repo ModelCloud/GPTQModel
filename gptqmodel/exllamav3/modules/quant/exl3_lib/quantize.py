@@ -12,6 +12,8 @@ from functools import lru_cache
 
 import torch
 
+from .....utils.host import to_cpu
+from .....utils.p2p import safe_move_to
 from ....ext import exllamav3_ext as ext
 from ....q4nx import Q4NX_MULTIPLIER, decode_q4nx_states, unpack_q4nx_states
 from ....r4nx import (
@@ -521,12 +523,7 @@ def block_ldl(H: torch.Tensor, b: int, verbose: bool):
         L = torch.linalg.cholesky(H)
         # H is not needed after this, move to CPU. Then overwrite H's GPU storage with L, since we can't otherwise
         # free up that VRAM as the tensor is referenced by the parent frame
-        # A pageable D2H copy can spin inside the driver on GB10 while holding
-        # its context lock, wedging the whole quantize; stage through pinned
-        # host memory like the other host copies in the quantize pipeline.
-        from .....utils.model import to_cpu_pinned_staged
-
-        H_cpu = to_cpu_pinned_staged(H)
+        H_cpu = to_cpu(H)
         H.copy_(L)  # VRAM copy, tiny overhead
         L = H
         H = H_cpu
@@ -546,9 +543,7 @@ def block_ldl(H: torch.Tensor, b: int, verbose: bool):
     if retry_cpu:
         print(f" !! Out of memory on {str(H.device)}, trying CPU fallback")
         free_mem()
-        from .....utils.model import to_cpu_pinned_staged
-
-        H_cpu = to_cpu_pinned_staged(H)
+        H_cpu = to_cpu(H)
         L_cpu = torch.linalg.cholesky(H_cpu)
         # This is ugly, but overwrite H in VRAM to avoid allocating a new tensor, then replace reference with CPU copy
         H.copy_(L_cpu)
@@ -572,7 +567,7 @@ def block_ldl(H: torch.Tensor, b: int, verbose: bool):
             raise
         # The diagonal blocks are tiny; a solver handle allocation failure
         # here should not abort the run either.
-        DL = torch.linalg.inv(DL.cpu()).to(device=DL.device)
+        DL = torch.linalg.inv(to_cpu(DL)).to(device=DL.device)
 
     # Multiply each block's column with its inverse
     L = L.view(n, m, b)
@@ -701,8 +696,8 @@ def ldlq(
 
             # Collect output
             if device != buffer_device:
-                weight_q[i:j] = b_weight_q.to(buffer_device)
-                encoded[i // 16 : j // 16] = b_encoded.to(buffer_device)
+                weight_q[i:j] = safe_move_to(b_weight_q, buffer_device)
+                encoded[i // 16 : j // 16] = safe_move_to(b_encoded, buffer_device)
 
             # Cache error term for the rest of the matrix
             b_err = b_weight - b_weight_q
@@ -806,8 +801,8 @@ def fallback_quant(
 
             # Collect output
             if device != buffer_device:
-                weight_q[i:j] = b_weight_q.to(buffer_device)
-                encoded[i // 16 : j // 16] = b_encoded.to(buffer_device)
+                weight_q[i:j] = safe_move_to(b_weight_q, buffer_device)
+                encoded[i // 16 : j // 16] = safe_move_to(b_encoded, buffer_device)
 
     outer_stream.wait_stream(main_stream)
     return weight_q, encoded
@@ -1014,7 +1009,7 @@ def finalize_capture_H(
         H_data["L"] = L
 
         # H is no longer needed except to compute proxy error so move to CPU
-        H = H.cpu()
+        H = to_cpu(H)
         H_data["H"] = H
 
         H_data["finalized"] = True
@@ -1646,14 +1641,14 @@ def _quantize_exl3_body(
         # so drop the reference instead of duplicating ``L`` onto the host; reusable
         # dicts keep a host copy so they stay cheap to re-quantize.
         if H_data["L"] is not None:
-            H_data["L"] = None if H_data.get("single_use") else H_data["L"].cpu()
+            H_data["L"] = None if H_data.get("single_use") else to_cpu(H_data["L"])
         if L is not None:
             L = L.to(device)
 
         if swap_to_device is not None:
             weight = weight.to(swap_to_device)
         if verbose:
-            weight_copy = weight.cpu()
+            weight_copy = to_cpu(weight)
         weight_r = weight
         del weight
 
@@ -1687,7 +1682,7 @@ def _quantize_exl3_body(
         # Select device for work buffers (CPU is slower for small tensors but saves a lot of VRAM on big ones)
         # TODO: Use pynvml or mem_get_info to predict whether CPU buffer is needed
         if weight_r.numel() > 5e8:
-            weight_r = weight_r.cpu()
+            weight_r = to_cpu(weight_r)
 
         # Quantize
         if not q_fallback:

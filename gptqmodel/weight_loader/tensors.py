@@ -10,7 +10,7 @@ from typing import Dict, Iterator, List, Optional, Set, Tuple, Union
 import torch
 from torch import nn
 
-from .device import DeviceLike, normalize_device
+from .device import DeviceLike, normalize_device, send_to_device
 
 
 __all__ = [
@@ -131,11 +131,11 @@ def set_module_tensor_to_device(
 
     with torch.no_grad():
         if value is None:
-            new_value = old_value.to(device, non_blocking=non_blocking)
+            new_value = send_to_device(old_value, device, non_blocking=non_blocking)
             if dtype is not None and device == torch.device("meta") and not _is_integral(old_value.dtype):
                 new_value = new_value.to(dtype, non_blocking=non_blocking)
         elif isinstance(value, torch.Tensor):
-            new_value = value.to(device, non_blocking=non_blocking)
+            new_value = send_to_device(value, device, non_blocking=non_blocking)
         else:
             new_value = torch.tensor(value, device=device)
 

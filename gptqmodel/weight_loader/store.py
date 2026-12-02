@@ -23,6 +23,8 @@ from typing import Dict, Iterator, Optional
 
 import torch
 
+from ..utils.host import to_cpu
+
 
 __all__ = [
     "OffloadedWeightsLoader",
@@ -61,7 +63,7 @@ def offload_weight(weight: torch.Tensor, weight_name: str, offload_folder: str, 
 
     offload_folder = os.fspath(offload_folder)
     name = _dtype_name(weight.dtype)
-    words = weight.detach().to("cpu").contiguous()
+    words = to_cpu(weight.detach()).contiguous()
     storage_dtype = _storage_dtype(name)
     if storage_dtype != words.dtype:
         words = words.view(storage_dtype)

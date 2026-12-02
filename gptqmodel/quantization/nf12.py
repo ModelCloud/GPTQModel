@@ -25,6 +25,7 @@ import transformers
 from torch.nn.modules.conv import _ConvNd
 
 from ..utils import nf12_codec
+from ..utils.host import to_cpu
 from ..utils.logger import setup_logger
 
 
@@ -37,21 +38,8 @@ _HOST_COPY_CHUNK_BYTES = 1024 * 1024
 
 
 def _to_cpu_matrix(weight: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
-    """Return ``weight`` as a contiguous CPU matrix in ``dtype``.
-
-    Device-resident weights take the bounded pinned staging path; host weights
-    (and tensors below the pin threshold) take the ordinary copy.
-    """
-
-    if weight.device.type == "cuda":
-        from ..utils.model import to_cpu_pinned_staged
-
-        return to_cpu_pinned_staged(
-            weight,
-            dtype=dtype,
-            chunk_bytes=_HOST_COPY_CHUNK_BYTES,
-        ).contiguous()
-    return weight.to(device="cpu", dtype=dtype).contiguous()
+    """Return a contiguous CPU matrix using bounded staging on GB10."""
+    return to_cpu(weight, dtype=dtype, chunk_bytes=_HOST_COPY_CHUNK_BYTES).contiguous()
 
 
 def _encode_weight(

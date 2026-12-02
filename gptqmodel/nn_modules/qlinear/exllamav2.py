@@ -24,6 +24,7 @@ from ...utils.exllamav2 import (
     exllamav2_gptq_runtime_error,
     exllamav2_make_q_matrix,
 )
+from ...utils.host import to_cpu
 from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
 from ._compile_support import COMPILE_LEVEL
@@ -510,7 +511,7 @@ class ExllamaV2Linear(GPTQQuantLinear):
                     None,
                     w["qzeros"],
                     w["scales"],
-                    None if already_shuffled else w["g_idx"].cpu(),
+                    None if already_shuffled else to_cpu(w["g_idx"]),
                     **({"already_shuffled": True} if already_shuffled else {}),
                 )
             # GPTQ without g_idx
