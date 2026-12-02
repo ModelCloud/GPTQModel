@@ -140,6 +140,11 @@ def tile_core_permute_i(tiles: torch.Tensor, tiles_n: int, size_n: int) -> torch
 _DEFAULT_TILE_BATCH = 256
 _Q4NX_WIDE_TILE_BATCH = 512
 _Q4NX_NARROW_TILE_BATCH = 1024
+# R4NX's launch-local history is 64 steps of int32 per beam slot: 32 KiB per
+# tile with 128 slots, 8 KiB with the scale search's 32 and at most 4 KiB at
+# 3.5/4.0 bpw. Bound a launch at 16 MiB or 8 MiB.
+_R4NX_WIDE_TILE_BATCH = 512
+_R4NX_NARROW_TILE_BATCH = 1024
 
 
 def _tile_batch_size(limit: int = _DEFAULT_TILE_BATCH) -> int:
@@ -211,6 +216,24 @@ def _stream_temp_buffers(device, K: int, stream, batch: int):
         return buffers
 
 
+def _r4nx_native_encoder(tiles):
+    """Return the native R4NX tile encoder for *tiles*, or ``None``.
+
+    ``None`` means the torch reference must encode: the tiles are not on a
+    CUDA/ROCm device, or the ExLlamaV3 extension (or this op, in a stale
+    prebuilt build) is unavailable.
+    """
+
+    if not tiles.is_cuda:
+        return None
+    from ....ext import _runtime_op
+
+    try:
+        return _runtime_op("quantize_tiles_r4nx")
+    except (AttributeError, ImportError, RuntimeError):
+        return None
+
+
 def _quantize_tiles_with_workspace(
     tiles, output, indices, K, mcg, mul1, *, q4nx=False, r4nx=False, scale_search=False
 ):
@@ -223,12 +246,24 @@ def _quantize_tiles_with_workspace(
 
     validate_trellis_k(K, mcg, mul1, q4nx=q4nx, r4nx=r4nx)
     if r4nx:
-        # No native R4NX encoder yet: use the portable torch Viterbi, which
-        # runs on CPU, CUDA and ROCm. The scale search only ranks candidates,
-        # so it may narrow the beam; the final encoding always uses the
-        # default (exact where the state space is small).
+        # The scale search only ranks candidates, so it narrows the beam to 32
+        # prefixes at 2.5/3.0 bpw; the final encoding always uses the default
+        # (128, and exhaustive at 3.5/4.0 bpw where the state space is small).
+        step_bits = int(4 * K)
+        encoder = _r4nx_native_encoder(tiles)
+        if encoder is not None:
+            # The native kernel (CUDA and ROCm) is the same Viterbi as the
+            # torch reference and writes the 256-wide index rows itself.
+            limit = _R4NX_NARROW_TILE_BATCH if scale_search or K >= 3.5 else _R4NX_WIDE_TILE_BATCH
+            batch = _tile_batch_size(limit)
+            for start in range(0, tiles.shape[0], batch):
+                stop = start + batch
+                encoder(tiles[start:stop], output[start:stop], indices[start:stop], step_bits, scale_search)
+            return
+        # Hosts without the extension (or CPU tiles) keep the portable torch
+        # Viterbi, which is the oracle the kernel is tested against.
         beam = 32 if scale_search else None
-        values, suffixes = encode_r4nx_states(tiles, int(4 * K), beam=beam)
+        values, suffixes = encode_r4nx_states(tiles, step_bits, beam=beam)
         output.copy_(values)
         # The tile index buffer is 256 wide for the native encoders, which
         # store the 64 step fields in its first quarter and zero the rest.

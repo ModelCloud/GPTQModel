@@ -387,6 +387,14 @@ keeps the Torch path above the GEMV's batch size. R4NX always reconstructs
 (there is no R4NX GEMM kernel on any backend). CDNA and every non-gfx120x ROCm
 target fall back to reconstruct + hipBLAS.
 
+R4NX quantization encodes tiles with `quantize_tiles_r4nx`
+(`quant/r4nx_quant.cu`), which builds for CUDA and ROCm. It runs the same
+Viterbi as the Torch reference `encode_r4nx_states`: exhaustive at 3.5 and
+4.0 bpw, a 128-prefix beam at 2.5 and 3.0 bpw, and a 32-prefix beam for the
+scale search. It uses the reference's FP32 cost order and its smallest-state
+tie break, so on the same GPU it returns the reference's fields bit for bit.
+CPU tiles and hosts without the extension keep the Torch encoder.
+
 ### AUTO selection on RDNA4
 
 Before #5836, `ExllamaV3Linear.SUPPORTS_DEVICES` was `[DEVICE.CUDA]`, so

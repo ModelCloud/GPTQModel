@@ -7,8 +7,8 @@ R4NX reuses the Q4NX trellis packing byte for byte and changes only the
 state-to-weight map: ``product = state * 0xBC707477`` (mod 2**32), the four
 signed bytes of the product are the four weights of the step, scaled by
 ``7 / 512``.  The packed stream is written and read natively, the decode runs
-in ``reconstruct_r4nx``, and the quantizer's torch Viterbi feeds the native
-packer.  Each check below compares against an independent oracle (a bit-string
+in ``reconstruct_r4nx``, and the quantizer's encoder (``quantize_tiles_r4nx``,
+or the torch Viterbi without the extension) feeds the native packer.  Each check below compares against an independent oracle (a bit-string
 packer and byte arithmetic in Python) or against the portable reference module
 that ships in ``gptqmodel/exllamav3/r4nx.py``.
 
