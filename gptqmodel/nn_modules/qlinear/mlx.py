@@ -18,6 +18,7 @@ import torch
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
+from ...quantization import fitq_codec as codec
 from ...utils.backend import BACKEND
 from ...utils.mlx_packing import (
     repack_awq,
@@ -31,6 +32,7 @@ from ...utils.mlx_packing import (
 from . import AWQuantLinear, BaseQuantLinear, GPTQQuantLinear
 from ._compile_support import COMPILE_LEVEL
 from .bitsandbytes import BitsAndBytesLinear
+from .fitq import FITQLinear
 from .gemv_awq import AwqGEMVLinear
 from .gemv_fast_awq import AwqGEMVFastLinear, LLMAwqLinear
 from .gguf import GGUFTorchLinear
@@ -1200,6 +1202,75 @@ class NF12MlxQuantLinear(_MlxDenseContract, NF12Linear):
             "packed": module.nf12_packed.detach().to("cpu").numpy(),
             "escapes": escapes,
             "exp_base": int(module.nf12_exp_base.detach().to("cpu").reshape(-1)[0]),
+            "bias": None if module.bias is None else module.bias.detach().to("cpu", torch.float32).numpy(),
+            "in_features": module.in_features,
+            "out_features": module.out_features,
+        }
+
+
+class FITQMlxQuantLinear(_MlxDenseContract, FITQLinear):
+    """FITQ trellis holder decoded by the MLX Metal kernels.
+
+    The 16x16 tile streams, fp16 row scales and packed rotation signs move
+    across unchanged. Metal decodes the tiles in the GEMV kernel for token
+    decode and into a rotated-basis workspace for larger batches.
+    """
+
+    # MLX arrays; mx.compile owns the graph
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.FITQ]
+    SUPPORTS_FORMATS = {FORMAT.FITQ: 0}
+    SUPPORTS_BITS = [2, 2.5, 3, 3.5, 4, 5, 6]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    REQUIRES_FORMAT_V2 = False
+
+    SOURCE_LINEAR = FITQLinear
+
+    @classmethod
+    def source_compatible(cls, module):
+        if not super().source_compatible(module):
+            return False
+        code = codec.get_code(module.fitq_code)
+        tiles = (module.out_features // codec.TILE) * (module.in_features // codec.TILE)
+        return (
+            tuple(module.fitq_streams.shape) == (tiles, code.W)
+            and module.fitq_streams.dtype == torch.int32
+            and tuple(module.fitq_s_row.shape) == (module.out_features,)
+            and module.fitq_s_row.dtype == torch.int16
+            and tuple(module.fitq_sign_in.shape) == ((module.in_features + 31) // 32,)
+            and module.fitq_sign_in.dtype == torch.int32
+            and tuple(module.fitq_sign_out.shape) == ((module.out_features + 31) // 32,)
+            and module.fitq_sign_out.dtype == torch.int32
+        )
+
+    @classmethod
+    def native_payload(cls, module):
+        """Return the packed streams, row scales, signs and rotation metadata."""
+        if not cls.source_compatible(module):
+            raise ValueError(f"FITQ layer {module.name} cannot be transferred to MLX")
+        module.validate_meta()
+        _, rot_in, rot_out, unit = module._host_meta()
+        return {
+            "streams": module.fitq_streams.detach().to("cpu").numpy(),
+            "s_row": module.fitq_s_row.view(torch.float16).detach().to("cpu").numpy(),
+            "sign_in": module.fitq_sign_in.detach().to("cpu").numpy(),
+            "sign_out": module.fitq_sign_out.detach().to("cpu").numpy(),
+            "code": module.fitq_code,
+            "rot_in": int(rot_in),
+            "rot_out": int(rot_out),
+            "unit": float(unit),
             "bias": None if module.bias is None else module.bias.detach().to("cpu", torch.float32).numpy(),
             "in_features": module.in_features,
             "out_features": module.out_features,

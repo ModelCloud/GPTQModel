@@ -99,6 +99,36 @@ AUTO selects `FITQCudaLinear` on CUDA and ROCm and `FITQLinear` elsewhere;
 `backend="fitq_torch"` forces the portable path. When the native extension
 cannot be built, `FITQCudaLinear` falls back to the Torch path.
 
+### Apple Silicon (MLX Metal)
+
+`backend=BACKEND.MLX` transfers the packed streams, fp16 row scales and
+rotation signs unchanged into `MlxFITQLinear` (`mlx_fitq.py`). The Metal
+kernels target the Apple M6 GPU and later:
+
+| Tokens | Path |
+| --- | --- |
+| 1-8 | Fused GEMV: each SIMD group decodes two trellis steps per lane in threadgroup memory and accumulates eight values per token row. The packed weight is never materialized. |
+| 9 or more | One tile-decode dispatch writes the rotated-basis integers to a dense workspace, then MLX's Metal matmul and the fused output epilogue run. |
+
+Both paths share one input-rotation kernel and one output kernel that applies
+the row scale, inverse Hadamard rotation, packed signs and bias before the
+activation-dtype cast. The MLX runtime adds no Xcode dependency: the shaders
+compile through `mx.fast.metal_kernel` at load time.
+
+On an Apple M6 (12-core GPU, 32 GB) a 4096 x 4096 t3 layer measured:
+
+| Tokens | `MlxFITQLinear` | `FITQLinear` on MPS |
+| ---: | ---: | ---: |
+| 1 | 0.034 ms | 0.644 ms |
+| 8 | 0.052 ms | 0.707 ms |
+| 64 | 0.103 ms | 1.330 ms |
+| 512 | 0.159 ms | 9.655 ms |
+
+These are single-layer timings with BF16 activations (FP32 on the Torch MPS
+control), not end-to-end serving throughput. The GEMV path reads the packed
+stream once per output tile and stays within the unified-memory bandwidth
+budget; the prefill path amortizes one decode over the whole token block.
+
 ## Checkpoint layout
 
 One FITQ `packed` record (§5.1) per module, stored as integer buffers so no
