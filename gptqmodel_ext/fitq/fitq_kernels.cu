@@ -354,13 +354,14 @@ constexpr int kTokTile = 8;
 #endif
 constexpr int kMmaWarps = 4;
 constexpr int kMmaTiles = 8;   // token tiles per warp sharing one decoded weight tile
+constexpr int kMmaTokens = kMmaTiles * kTokTile;
 
 __device__ __forceinline__ uint32_t bf16_pair_exact(float lo, float hi) {
   // lo/hi are small integers: the top 16 bits of their fp32 encoding are their exact bf16.
   return (__float_as_uint(lo) >> 16) | (__float_as_uint(hi) & 0xFFFF0000u);
 }
 
-template <int FAMILY>
+template <int FAMILY, int MT>
 __global__ __launch_bounds__(kMmaWarps* kWarp) void mma_kernel(const uint16_t* __restrict__ xb,
                                                                const uint32_t* __restrict__ streams,
                                                                float* __restrict__ partial, int N, int K, int M,
@@ -374,23 +375,23 @@ __global__ __launch_bounds__(kMmaWarps* kWarp) void mma_kernel(const uint16_t* _
   const int tiles_k = K / kTile;
   const int t0 = blockIdx.z * tiles_per_split;
   const int t1 = min(tiles_k, t0 + tiles_per_split);
-  const int m_base = blockIdx.y * kMmaTiles * kTokTile;
+  const int m_base = blockIdx.y * MT * kTokTile;
   const uint32_t* base = streams + static_cast<size_t>(tile_row) * tiles_k * c.W;
 
 #if defined(__HIP_PLATFORM_AMD__)
 #if defined(__gfx1200__) || defined(__gfx1201__)
   using Float8 = float __attribute__((ext_vector_type(8)));
   using Short8 = short __attribute__((ext_vector_type(8)));
-  Float8 acc[kMmaTiles];
+  Float8 acc[MT];
 #pragma unroll
-  for (int i = 0; i < kMmaTiles; ++i) acc[i] = Float8{};
+  for (int i = 0; i < MT; ++i) acc[i] = Float8{};
   const int col = lane & 15;
   const int half = (lane >> 4) * 8;
 #endif
 #else
-  float acc[kMmaTiles][4];
+  float acc[MT][4];
 #pragma unroll
-  for (int i = 0; i < kMmaTiles; ++i) acc[i][0] = acc[i][1] = acc[i][2] = acc[i][3] = 0.f;
+  for (int i = 0; i < MT; ++i) acc[i][0] = acc[i][1] = acc[i][2] = acc[i][3] = 0.f;
   const int g = lane >> 2, tq = lane & 3;
 #endif
 
@@ -421,11 +422,13 @@ __global__ __launch_bounds__(kMmaWarps* kWarp) void mma_kernel(const uint16_t* _
 #if defined(__gfx1200__) || defined(__gfx1201__)
     const Short8 a = *reinterpret_cast<const Short8*>(&wt[warp][col][half]);
 #pragma unroll
-    for (int mt = 0; mt < kMmaTiles; ++mt) {
+    for (int mt = 0; mt < MT; ++mt) {
       const int m = m_base + mt * kTokTile + col;
       Short8 b{};
       if (m < M) b = *reinterpret_cast<const Short8*>(xb + static_cast<size_t>(m) * K + kc + half);
-      acc[mt] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(a, b, acc[mt]);
+      if (m_base + mt * kTokTile < M) {
+        acc[mt] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(a, b, acc[mt]);
+      }
     }
 #endif
 #else
@@ -434,7 +437,7 @@ __global__ __launch_bounds__(kMmaWarps* kWarp) void mma_kernel(const uint16_t* _
     const uint32_t a2 = *reinterpret_cast<const uint32_t*>(&wt[warp][g][2 * tq + 8]);
     const uint32_t a3 = *reinterpret_cast<const uint32_t*>(&wt[warp][g + 8][2 * tq + 8]);
 #pragma unroll
-    for (int mt = 0; mt < kMmaTiles; ++mt) {
+    for (int mt = 0; mt < MT; ++mt) {
       const int m = m_base + mt * kTokTile + g;
       uint32_t b0 = 0, b1 = 0;
       if (m < M) {
@@ -443,11 +446,15 @@ __global__ __launch_bounds__(kMmaWarps* kWarp) void mma_kernel(const uint16_t* _
         b1 = *reinterpret_cast<const uint32_t*>(xp + 8);
       }
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-      asm volatile(
-          "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
-          "{%0,%1,%2,%3};"
-          : "+f"(acc[mt][0]), "+f"(acc[mt][1]), "+f"(acc[mt][2]), "+f"(acc[mt][3])
-          : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+      // mma.sync is warp-convergent: only skip a whole token tile, never the
+      // lanes of a partially valid one (their B fragments are zero above).
+      if (m_base + mt * kTokTile < M) {
+        asm volatile(
+            "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
+            "{%0,%1,%2,%3};"
+            : "+f"(acc[mt][0]), "+f"(acc[mt][1]), "+f"(acc[mt][2]), "+f"(acc[mt][3])
+            : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+      }
 #endif
     }
 #endif
@@ -458,7 +465,7 @@ __global__ __launch_bounds__(kMmaWarps* kWarp) void mma_kernel(const uint16_t* _
 #if defined(__HIP_PLATFORM_AMD__)
 #if defined(__gfx1200__) || defined(__gfx1201__)
 #pragma unroll
-  for (int mt = 0; mt < kMmaTiles; ++mt) {
+  for (int mt = 0; mt < MT; ++mt) {
     const int m = m_base + mt * kTokTile + col;
     if (m < M) {
 #pragma unroll
@@ -468,7 +475,7 @@ __global__ __launch_bounds__(kMmaWarps* kWarp) void mma_kernel(const uint16_t* _
 #endif
 #else
 #pragma unroll
-  for (int mt = 0; mt < kMmaTiles; ++mt) {
+  for (int mt = 0; mt < MT; ++mt) {
     const int m = m_base + mt * kTokTile + 2 * tq;
     if (m < M) {
       out[static_cast<size_t>(m) * N + n0 + g] = acc[mt][0];
@@ -662,7 +669,15 @@ at::Tensor fitq_mma(const at::Tensor& xr, const at::Tensor& streams, int64_t N, 
   splits = (tiles_k + tiles_per_split - 1) / tiles_per_split;
   auto partial = at::empty({splits, M, N}, xr.options());
   if (M == 0) return partial;
-  const int64_t tok_block = static_cast<int64_t>(kMmaTiles) * kTokTile;
+  // GB10 runs one block per output-tile row for the whole token batch and
+  // specializes the accumulator count to the tokens actually present, so a
+  // 9-token batch issues two mma tiles instead of eight. Other CUDA/ROCm
+  // targets keep the measured 64-token block.
+  const auto* prop = at::cuda::getCurrentDeviceProperties();
+  const bool gb10 = prop->major == 12 && prop->minor == 1;
+  const int mt = gb10 ? std::max(1, std::min<int>(kMmaTiles, (static_cast<int>(M) + kTokTile - 1) / kTokTile))
+                      : kMmaTiles;
+  const int64_t tok_block = static_cast<int64_t>(mt) * kTokTile;
   const dim3 grid(static_cast<unsigned>((N / kTile + kMmaWarps - 1) / kMmaWarps),
                   static_cast<unsigned>((M + tok_block - 1) / tok_block), static_cast<unsigned>(splits));
   auto stream = at::cuda::getCurrentCUDAStream();
@@ -670,13 +685,29 @@ at::Tensor fitq_mma(const at::Tensor& xr, const at::Tensor& streams, int64_t N, 
   const auto* s = reinterpret_cast<const uint32_t*>(streams.data_ptr<int32_t>());
   const float ci = static_cast<float>(centre_int);
   const int n = static_cast<int>(N), k = static_cast<int>(K), m = static_cast<int>(M);
-  if (family == 0) {
-    mma_kernel<0><<<grid, kMmaWarps * kWarp, 0, stream>>>(x, s, partial.data_ptr<float>(), n, k, m, c, ci, tiles_per_split);
-  } else if (family == 1) {
-    mma_kernel<1><<<grid, kMmaWarps * kWarp, 0, stream>>>(x, s, partial.data_ptr<float>(), n, k, m, c, ci, tiles_per_split);
-  } else {
-    mma_kernel<2><<<grid, kMmaWarps * kWarp, 0, stream>>>(x, s, partial.data_ptr<float>(), n, k, m, c, ci, tiles_per_split);
+#define FITQ_MMA_MT(FF, TT) \
+  mma_kernel<FF, TT><<<grid, kMmaWarps * kWarp, 0, stream>>>(x, s, partial.data_ptr<float>(), n, k, m, c, ci, \
+                                                             tiles_per_split)
+#define FITQ_MMA_FAMILY(FF)            \
+  switch (mt) {                        \
+    case 1: FITQ_MMA_MT(FF, 1); break; \
+    case 2: FITQ_MMA_MT(FF, 2); break; \
+    case 3: FITQ_MMA_MT(FF, 3); break; \
+    case 4: FITQ_MMA_MT(FF, 4); break; \
+    case 5: FITQ_MMA_MT(FF, 5); break; \
+    case 6: FITQ_MMA_MT(FF, 6); break; \
+    case 7: FITQ_MMA_MT(FF, 7); break; \
+    default: FITQ_MMA_MT(FF, 8); break; \
   }
+  if (family == 0) {
+    FITQ_MMA_FAMILY(0);
+  } else if (family == 1) {
+    FITQ_MMA_FAMILY(1);
+  } else {
+    FITQ_MMA_FAMILY(2);
+  }
+#undef FITQ_MMA_FAMILY
+#undef FITQ_MMA_MT
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return partial;
 }
@@ -746,12 +777,33 @@ at::Tensor fitq_forward(const at::Tensor& x, const at::Tensor& streams, const at
     partial = fitq_gemv(xr, streams, N, family, L, kS, W, Wc, f_bits, sc, delta, centre_int, splits);
     raw = true;
   } else if (M <= mma_max) {
-    // Enough K splits to put ~2 blocks per SM/CU in flight; each split keeps >= 4 tiles.
-    const int sms = at::cuda::getCurrentDeviceProperties()->multiProcessorCount;
+    // Enough K splits to keep the decode's stream loads in flight; each split
+    // keeps >= 4 tiles. GB10's 48 SMs and ~600 ns DRAM latency need far more
+    // independent blocks than the SM80-era two-per-SM default. Small token
+    // batches target ~48 tiles per split; a full 64-token block targets ~128
+    // because the finish reduction also grows with M.
+    const auto* prop = at::cuda::getCurrentDeviceProperties();
+    const bool gb10 = prop->major == 12 && prop->minor == 1;
+    const int sms = prop->multiProcessorCount;
     const int64_t row_blocks = (N / kTile + kMmaWarps - 1) / kMmaWarps;
-    const int64_t tok_blocks = (M + static_cast<int64_t>(kMmaTiles) * kTokTile - 1) / (static_cast<int64_t>(kMmaTiles) * kTokTile);
-    const int64_t want = (2 * sms + row_blocks * tok_blocks - 1) / (row_blocks * tok_blocks);
-    const int64_t mma_splits = std::max<int64_t>(1, std::min<int64_t>(want, std::max<int64_t>(1, (K / kTile) / 4)));
+    const int64_t tiles_k = K / kTile;
+    int64_t mma_splits;
+    if (gb10) {
+      // The 64-token accumulator block is replaced by MT=ceil(M/8) tiles, so
+      // the per-block work grows with M. Keep ~48 K tiles per warp for small
+      // batches, ~128 for a full 64-token block; the finish kernel's partial
+      // reduction is also M-proportional, so over-splitting a wide batch costs
+      // more than the extra decode parallelism buys.
+      const int mt = std::max(1, std::min<int>(kMmaTiles, (static_cast<int>(M) + kTokTile - 1) / kTokTile));
+      const int target_tiles = mt <= 2 ? 48 : (mt <= 4 ? 64 : 128);
+      mma_splits = (tiles_k + target_tiles - 1) / target_tiles;
+      mma_splits = std::max<int64_t>(mma_splits, (4 * sms + row_blocks - 1) / row_blocks);
+      mma_splits = std::min<int64_t>(mma_splits, 16);
+    } else {
+      const int64_t tok_blocks = (M + kMmaTokens - 1) / kMmaTokens;
+      mma_splits = (2 * sms + row_blocks * tok_blocks - 1) / (row_blocks * tok_blocks);
+    }
+    mma_splits = std::max<int64_t>(1, std::min<int64_t>(mma_splits, std::max<int64_t>(1, tiles_k / 4)));
     partial = fitq_mma(xr, streams, N, family, L, kS, W, Wc, f_bits, sc, delta, centre_int, mma_splits);
     raw = true;
   } else {

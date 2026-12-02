@@ -107,7 +107,7 @@ flowchart TD
 | --- | --- | --- | --- |
 | `FITQLinear` | `fitq_torch` | any | Decode W~ once (cached), rotate x, `F.linear`, unrotate. CPU, CUDA, ROCm, MPS. |
 | `FITQCudaLinear` | `fitq_cuda` | 1-8 | GEMV: each warp decodes a tile row in registers; fp32 FMA with x~ staged in shared memory. |
-| | | 9-64 | Fused tile decode into shared memory as exact bf16 integers, then `mma.sync.m16n8k16` (SM80+) or `v_wmma_f32_16x16x16_bf16` (gfx1200/gfx1201). |
+| | | 9-64 | Fused tile decode into shared memory as exact bf16 integers, then `mma.sync.m16n8k16` (SM80+) or `v_wmma_f32_16x16x16_bf16` (gfx1200/gfx1201). On GB10 the accumulator block is specialized to `ceil(M / 8)` token tiles instead of a fixed 64 tokens. |
 | | | > 64 | Decode to a bf16 workspace, vendor GEMM. |
 
 All `FITQCudaLinear` paths run as one `torch.ops.gptqmodel_fitq.forward` call:
@@ -116,6 +116,49 @@ epilogue that removes the centre through `sum(x~)`, applies `unit * s_row`,
 the inverse output rotation and the bias. The integer GEMV/MMA paths keep
 `q - floor(c)` in the inner loop and remove the fractional centre in the
 epilogue, which is the integer form of `FORMAT.md` §9.3.
+
+### GB10 (SM 12.1)
+
+GB10 is consumer Blackwell: it has no `tcgen05`, so FITQ keeps the warp-level
+`mma.sync` path. Two GB10-specific choices matter:
+
+* The JIT build adds `-gencode=arch=compute_121,code=sm_121` beside Torch's
+  sm_120 target (CUDA 13+), so a GB10 runs a native cubin instead of the
+  sm_120 binary through minor-version compatibility.
+* The fused MMA path instantiates only `ceil(M / 8)` token tiles per block.
+  The generic kernel always issued eight `mma.sync` tiles, so a 9-token batch
+  did eight tiles of work for two. Split-K is tuned separately for GEMV and
+  MMA because the finish reduction is `M`-proportional.
+
+```mermaid
+flowchart TD
+    A["fitq_forward: M tokens"] --> B{"M <= gemv_max (8)?"}
+    B -- yes --> C["fitq_gemv"]
+    B -- no --> D{"M <= mma_max (64)?"}
+    D -- yes --> E["fitq_mma"]
+    D -- no --> F["fitq_dequant + at::mm"]
+    C --> G{"SM 12.1 (GB10)?"}
+    G -- yes --> H["_splits: 32 K tiles/split (rows <= 2)<br/>16 K tiles/split (rows >= 4)<br/>>= 8 blocks/SM"]
+    G -- no --> I["_splits: 2 blocks/SM"]
+    E --> J{"SM 12.1 (GB10)?"}
+    J -- yes --> K["mma_kernel(FAMILY, MT): MT = ceil(M/8)<br/>target 48/64/128 K tiles/split"]
+    J -- no --> L["mma_kernel(FAMILY, 8): 2 blocks/SM"]
+```
+
+Synthetic t3 matrices, `FITQCudaLinear` forward replayed from a CUDA graph on
+a 48-SM GB10 (24 MiB L2, 273 GB/s):
+
+| Shape | Tokens | Before | After | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| 4096 x 4096 | 1 | 44.4 us | 25.2 us | 1.76x |
+| 8192 x 8192 | 1 | 349.3 us | 76.4 us | 4.57x |
+| 4096 x 4096 | 9 | 85.8 us | 38.8 us | 2.21x |
+| 4096 x 4096 | 64 | 199.8 us | 104.5 us | 1.91x |
+| 8192 x 8192 | 9 | 430.7 us | 160.1 us | 2.69x |
+| 8192 x 8192 | 64 | 884.9 us | 468.1 us | 1.89x |
+
+"Before" is the generic kernel with the SM80-era two-blocks-per-SM split
+formula. These are matrix-level numbers, not full-model decode.
 
 AUTO selects `FITQCudaLinear` on CUDA and ROCm and `FITQLinear` elsewhere;
 `backend="fitq_torch"` forces the portable path. When the native extension
