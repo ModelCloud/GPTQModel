@@ -436,7 +436,9 @@ def twla_block_quantize(
 
     ``metadata_dtype`` rounds each block's scale and shift before the GPTQ
     error is propagated, so the reconstruction used for calibration is the
-    one the deployed kernel computes from the stored metadata.  ``None``
+    one the deployed kernel computes from the stored metadata.  A block whose
+    nonzero scale or shift would overflow or underflow to zero in that dtype
+    is rejected instead of silently storing degenerate metadata.  ``None``
     keeps full precision.
     """
 
@@ -473,6 +475,12 @@ def twla_block_quantize(
             if not bool(torch.isfinite(alpha_meta).all()) or not bool(torch.isfinite(mu_meta).all()):
                 raise ValueError(
                     "TWLA scale/shift overflowed the metadata dtype; "
+                    "the layer needs a wider scale/shift storage type."
+                )
+            underflowed = ((alpha != 0) & (alpha_meta == 0)) | ((mu != 0) & (mu_meta == 0))
+            if bool(underflowed.any()):
+                raise ValueError(
+                    f"TWLA scale/shift underflowed to zero in {metadata_dtype}; "
                     "the layer needs a wider scale/shift storage type."
                 )
             alpha = alpha_meta.to(torch.float32)
