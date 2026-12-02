@@ -4,6 +4,7 @@
 """End-to-end OSTQuant quantize and save checks on tiny Llama and Qwen2 models."""
 
 import json
+import tempfile
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.models import base as model_base
 from gptqmodel.quantization import ost
 from gptqmodel.quantization.config import METHOD, OstQuantConfig
+from gptqmodel.quantization.ost.stage import staged_checkpoint_path
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -273,3 +275,250 @@ def test_ostquant_mse_grid_quantizes_saves_and_reloads(tmp_path: Path):
             input_ids=encoded["input_ids"], attention_mask=encoded["attention_mask"]
         ).logits
     assert torch.isfinite(reloaded_logits).all()
+
+
+def _calibration_rows(tokenizer):
+    rows = []
+    for text in _CALIBRATION_TEXTS:
+        encoded = tokenizer(text, return_tensors="pt")
+        rows.append(
+            {"input_ids": encoded["input_ids"], "attention_mask": encoded["attention_mask"]}
+        )
+    return rows
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("model_type", ["llama", "qwen2"])
+def test_ostquant_staged_fused_checkpoint_quantizes_saves_and_reloads(
+    tmp_path: Path, model_type: str
+):
+    """The staged shell must feed the GPTQ loop, save and reload."""
+
+    model_dir = tmp_path / "native"
+    quantized_dir = tmp_path / "quantized"
+    model_dir.mkdir()
+
+    tokenizer = _build_tiny_fixture(model_dir, model_type)
+    calibration = _calibration_rows(tokenizer)
+    quantize_config = OstQuantConfig(
+        bits=4,
+        group_size=16,
+        desc_act=False,
+        device="cpu",
+        ost_steps=1,
+        ost_kl_top=8,
+        ost_seed=5,
+        ost_stage_fused_checkpoint=True,
+    )
+    model = GPTQModel.load(
+        str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH
+    )
+
+    materialized_paths = []
+    original_materialize = model.shell_module_materialize
+
+    def record_materialize(*args, **kwargs):
+        materialized_paths.append(kwargs.get("module_path"))
+        return original_materialize(*args, **kwargs)
+
+    model.shell_module_materialize = record_materialize
+    model.quantize(
+        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+
+    assert model.quantized is True
+    assert model.ostquant_stats["staged_fused_checkpoint"] is True
+    # The staged shell is consumed by the ordinary layer loop, not by a
+    # whole-model forward.
+    assert "model.layers.0" in materialized_paths
+    # The temporary checkpoint is released once the loop materializes every
+    # module, and the in-session model no longer depends on it.
+    assert model.checkpoint_source is None
+    assert staged_checkpoint_path(model) is None
+    if model_type == "qwen2":
+        # Fusion separates the tied embedding and head; the staged checkpoint
+        # must preserve that split instead of re-tying the shell from config.
+        assert (
+            model.model.get_input_embeddings().weight
+            is not model.model.get_output_embeddings().weight
+        )
+
+    model.save(quantized_dir)
+    reloaded = GPTQModel.load(
+        str(quantized_dir), device="cpu", backend=BACKEND.TORCH
+    )
+    assert reloaded.quantize_config.method == METHOD.OSTQUANT
+    encoded = tokenizer("tiny ost calibration sample", return_tensors="pt")
+    with torch.inference_mode():
+        logits = model.model(
+            input_ids=encoded["input_ids"], attention_mask=encoded["attention_mask"]
+        ).logits
+        reloaded_logits = reloaded.model(
+            input_ids=encoded["input_ids"], attention_mask=encoded["attention_mask"]
+        ).logits
+    assert torch.isfinite(logits).all()
+    assert torch.allclose(logits, reloaded_logits, atol=1e-3, rtol=1e-3)
+
+
+@pytest.mark.slow
+def test_ostquant_staged_fused_checkpoint_preserves_quantized_tensors(tmp_path: Path):
+    """Reloading the fused checkpoint must not change the GPTQ solve."""
+
+    model_dir = tmp_path / "native"
+    model_dir.mkdir()
+    tokenizer = _build_tiny_fixture(model_dir, "llama")
+    calibration = _calibration_rows(tokenizer)
+
+    def quantize(stage: bool):
+        quantize_config = OstQuantConfig(
+            bits=4,
+            group_size=16,
+            desc_act=False,
+            device="cpu",
+            ost_steps=0,
+            ost_womi=True,
+            ost_seed=5,
+            ost_stage_fused_checkpoint=stage,
+        )
+        model = GPTQModel.load(
+            str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH
+        )
+        model.quantize(
+            CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
+            backend=BACKEND.TORCH,
+        )
+        assert model.ostquant_stats["staged_fused_checkpoint"] is stage
+        return model
+
+    direct = quantize(False)
+    staged = quantize(True)
+    direct_state = direct.model.state_dict()
+    staged_state = staged.model.state_dict()
+    assert set(direct_state) == set(staged_state)
+    for name, direct_tensor in direct_state.items():
+        staged_tensor = staged_state[name]
+        if torch.is_tensor(direct_tensor):
+            assert torch.equal(staged_tensor, direct_tensor), name
+
+
+def test_ostquant_staging_failure_keeps_the_fused_model(tmp_path: Path, monkeypatch):
+    """A failed staging write is an optimization miss, not a failed run."""
+
+    model_dir = tmp_path / "native"
+    model_dir.mkdir()
+    tokenizer = _build_tiny_fixture(model_dir, "llama")
+    quantize_config = OstQuantConfig(
+        bits=4,
+        group_size=16,
+        desc_act=False,
+        device="cpu",
+        ost_steps=0,
+        ost_womi=False,
+        ost_stage_fused_checkpoint=True,
+    )
+    model = GPTQModel.load(
+        str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH
+    )
+
+    def fail_save(*args, **kwargs):
+        raise RuntimeError("injected staging failure")
+
+    monkeypatch.setattr(model.model, "save_pretrained", fail_save)
+    encoded = tokenizer("tiny ost calibration sample", return_tensors="pt")
+    batch = {
+        "input_ids": encoded["input_ids"],
+        "attention_mask": encoded["attention_mask"],
+        "use_cache": False,
+    }
+    stats = ost.apply_ostquant(model, [batch])
+
+    assert stats["staged_fused_checkpoint"] is False
+    assert model.checkpoint_source is None
+    assert all(not parameter.is_meta for parameter in model.model.parameters())
+    with torch.inference_mode():
+        logits = model.model(**batch).logits
+    assert torch.isfinite(logits).all()
+
+
+def test_ostquant_release_keeps_a_checkpoint_with_meta_tensors(tmp_path: Path):
+    """A partially materialized model must keep its staged checkpoint."""
+
+    from gptqmodel.quantization.ost.stage import (
+        StagedFusedCheckpoint,
+        release_staged_checkpoint,
+    )
+
+    class _Owner:
+        pass
+
+    owner = _Owner()
+    owner.model = torch.nn.Linear(2, 2, device="meta")
+    source = object()
+    directory = tempfile.TemporaryDirectory(prefix="ost-release-", dir=tmp_path)
+    owner.checkpoint_source = source
+    owner._ost_staged_checkpoint = StagedFusedCheckpoint(
+        directory=directory, source=source
+    )
+    staged_path = directory.name
+
+    assert release_staged_checkpoint(owner) is False
+    assert Path(staged_path).is_dir()
+    assert owner.checkpoint_source is source
+
+    owner.model = torch.nn.Linear(2, 2)
+    assert release_staged_checkpoint(owner) is True
+    assert not Path(staged_path).exists()
+    assert owner.checkpoint_source is None
+    assert owner._ost_staged_checkpoint is None
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires a CUDA/ROCm device"
+)
+def test_ostquant_staged_fused_checkpoint_on_accelerator(tmp_path: Path):
+    """The fused checkpoint may be written from and staged back onto an accelerator."""
+
+    model_dir = tmp_path / "native"
+    quantized_dir = tmp_path / "quantized"
+    model_dir.mkdir()
+
+    tokenizer = _build_tiny_fixture(model_dir, "llama")
+    calibration = _calibration_rows(tokenizer)
+    quantize_config = OstQuantConfig(
+        bits=4,
+        group_size=16,
+        desc_act=False,
+        device="cuda:0",
+        ost_steps=0,
+        ost_womi=True,
+        ost_seed=5,
+        ost_stage_fused_checkpoint=True,
+    )
+    model = GPTQModel.load(
+        str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH
+    )
+    model.quantize(
+        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+
+    assert model.ostquant_stats["staged_fused_checkpoint"] is True
+    assert model.checkpoint_source is None
+    assert staged_checkpoint_path(model) is None
+
+    model.save(quantized_dir)
+    reloaded = GPTQModel.load(
+        str(quantized_dir), device="cpu", backend=BACKEND.TORCH
+    )
+    encoded = tokenizer("tiny ost calibration sample", return_tensors="pt")
+    with torch.inference_mode():
+        logits = model.model(
+            input_ids=encoded["input_ids"], attention_mask=encoded["attention_mask"]
+        ).logits
+        reloaded_logits = reloaded.model(
+            input_ids=encoded["input_ids"], attention_mask=encoded["attention_mask"]
+        ).logits
+    assert torch.isfinite(logits).all()
+    assert torch.allclose(logits, reloaded_logits, atol=1e-3, rtol=1e-3)
