@@ -5,6 +5,7 @@
 
 
 import weakref
+from dataclasses import fields
 
 import pytest
 import torch
@@ -91,7 +92,7 @@ def _qwen2_model():
     return model
 
 
-def _state(model, *, seed=1, lm_head=False):
+def _state(model, *, seed=1, lm_head=False, mse=0.0, grid_budget=None):
     return build_ost_state(
         _Owner(model),
         device=torch.device("cpu"),
@@ -101,8 +102,22 @@ def _state(model, *, seed=1, lm_head=False):
         bits=4,
         group_size=16,
         sym=True,
+        mse=mse,
+        grid_budget=grid_budget,
         lm_head=lm_head,
     )
+
+
+def test_ost_state_accepts_the_original_positional_lm_head_argument():
+    state = _state(_llama_model())
+    required_args = [
+        getattr(state, field.name)
+        for field in fields(state)
+        if field.name not in {"lm_head", "mse", "grid_budget"}
+    ]
+    restored = ost_state.OstState(*required_args, True)
+    assert restored.lm_head is True
+    assert restored.mse == 0.0
 
 
 @pytest.mark.parametrize("factory", [_llama_model, _qwen2_model])
@@ -482,9 +497,21 @@ def test_effective_output_rotation_keeps_one_matrix_per_kv_head():
     assert max(saved_sizes) <= max(p.weight.numel() for p in (layer.o_proj, layer.up_proj, layer.down_proj))
 
 
-def test_fake_quant_matches_the_gptq_grid():
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires a CUDA/ROCm device"
+            ),
+        ),
+    ],
+)
+def test_fake_quant_matches_the_gptq_grid(device):
     torch.manual_seed(0)
-    weight = torch.randn(8, 32)
+    weight = torch.randn(8, 32, device=device)
     # GPTQ fits one grid per input group; the solver slices the weight before
     # calling `find_params`, so mirror that here instead of fitting the whole
     # row at once.
@@ -508,9 +535,127 @@ def test_fake_quant_matches_the_gptq_grid():
     assert torch.equal(actual, expected)
 
 
+@pytest.mark.parametrize("group_size", [-1, 16])
+@pytest.mark.parametrize("mse", [1.0, 2.4])
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires a CUDA/ROCm device"
+            ),
+        ),
+    ],
+)
+def test_fake_quant_matches_the_gptq_mse_grid(group_size, mse, device):
+    torch.manual_seed(3)
+    weight = torch.randn(8, 32, device=device)
+    # Outlier columns make the shrink search select a clipped candidate, so
+    # ignoring `mse` cannot pass by returning the plain grid.
+    weight[:, ::8] *= 6
+
+    qcfg = GPTQConfig(bits=4, group_size=group_size, sym=True, mse=mse)
+    quantizer = Quantizer(qcfg)
+    quantizer.configure(perchannel=True)
+    width = weight.size(1) if group_size == -1 else group_size
+    expected_groups = []
+    for chunk in weight.split(width, dim=1):
+        quantizer.find_params(chunk, weight=True)
+        expected_groups.append(quantizer.quantize(chunk))
+    expected = torch.cat(expected_groups, dim=1)
+
+    actual = fake_quantize_weight(
+        weight, bits=4, group_size=group_size, sym=True, mse=mse
+    )
+    assert torch.equal(actual, expected)
+    plain = fake_quantize_weight(weight, bits=4, group_size=group_size, sym=True)
+    assert not torch.equal(actual, plain)
+
+
+def test_fake_quant_mse_fits_the_short_group_at_its_actual_width():
+    # Several L1 scores for the last five columns are nearly tied in FP32.
+    # Extending their reduction to eight columns changes the selected scale.
+    weight = torch.tensor(
+        [[1.0, -1.0, 0.5, -0.25, 0.125, -0.0625, 0.375, -0.75, 0.125, 0.6875, 0.0, -0.1875, 0.9375]]
+    )
+    group_size = 8
+    quantizer = Quantizer(GPTQConfig(bits=4, group_size=group_size, mse=1.0))
+    quantizer.configure(perchannel=True)
+    expected_groups = []
+    for group in weight.split(group_size, dim=1):
+        quantizer.fit_weight(group, FitLimits.for_dtype(weight.dtype))
+        expected_groups.append(quantizer.quantize(group))
+
+    actual = fake_quantize_weight(weight, bits=4, group_size=group_size, mse=1.0)
+    torch.testing.assert_close(actual, torch.cat(expected_groups, dim=1), rtol=0, atol=0)
+
+
+def test_fake_quant_mse_workspace_can_fit_fewer_groups_than_the_projection():
+    workspaces = []
+
+    class RecordWorkspace(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if func == torch.ops.aten.empty.memory_format and len(args[0]) == 3:
+                workspaces.append(result.numel() * result.element_size())
+            return result
+
+    group_size = 128
+    weight = torch.randn(4, 5 * group_size, generator=torch.Generator().manual_seed(52))
+    budget = 2 * weight.shape[0] * group_size * weight.element_size()
+    quantizer = Quantizer(GPTQConfig(bits=4, group_size=group_size, mse=2.4))
+    quantizer.configure(perchannel=True)
+    expected_groups = []
+    for group in weight.split(group_size, dim=1):
+        quantizer.fit_weight(group, FitLimits.for_dtype(weight.dtype))
+        expected_groups.append(quantizer.quantize(group))
+
+    with RecordWorkspace():
+        actual = fake_quantize_weight(weight, bits=4, group_size=group_size, mse=2.4, grid_budget=budget)
+    assert workspaces
+    assert max(workspaces) <= budget
+    torch.testing.assert_close(actual, torch.cat(expected_groups, dim=1), rtol=0, atol=0)
+
+
+def test_effective_parameters_fake_quant_use_the_configured_mse_grid():
+    model = _llama_model()
+    state = _state(model, mse=2.4, grid_budget=0)
+    assert state.mse == pytest.approx(2.4)
+    layer = state.layers[0]
+    with torch.no_grad():
+        plain = layer_effective_weights(
+            layer,
+            state.r_res,
+            fake_quant=False,
+            bits=state.bits,
+            group_size=state.group_size,
+            sym=state.sym,
+        )["q"]
+        parameters = effective_parameters(state, fake_quant=True, include_head=False)
+
+    qcfg = GPTQConfig(
+        bits=state.bits,
+        group_size=state.group_size,
+        sym=state.sym,
+        mse=state.mse,
+    )
+    quantizer = Quantizer(qcfg)
+    quantizer.configure(perchannel=True)
+    expected_groups = []
+    for chunk in plain.split(state.group_size, dim=1):
+        quantizer.find_params(chunk, weight=True)
+        expected_groups.append(quantizer.quantize(chunk))
+    expected = torch.cat(expected_groups, dim=1)
+
+    assert torch.equal(parameters[layer.q_weight_name], expected)
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("group_size", [-1, 16])
-def test_fake_quant_matches_the_gptq_grid_at_dtype_boundaries(dtype, group_size):
+@pytest.mark.parametrize("mse", [0.0, 2.4])
+def test_fake_quant_matches_the_gptq_grid_at_dtype_boundaries(dtype, group_size, mse):
     half = torch.tensor(0.5, dtype=dtype)
     below = torch.nextafter(half, torch.zeros_like(half)).item()
     above = torch.nextafter(half, torch.ones_like(half)).item()
@@ -520,7 +665,7 @@ def test_fake_quant_matches_the_gptq_grid_at_dtype_boundaries(dtype, group_size)
         [maximum, -maximum, maximum / 2] + [0.0] * 16,
         [0.0] * 19,
     ], dtype=dtype)
-    qcfg = GPTQConfig(bits=4, group_size=group_size, sym=True, mse=0)
+    qcfg = GPTQConfig(bits=4, group_size=group_size, sym=True, mse=mse)
     quantizer = Quantizer(qcfg)
     quantizer.configure(perchannel=True)
     width = weight.size(1) if group_size == -1 else group_size
@@ -531,20 +676,22 @@ def test_fake_quant_matches_the_gptq_grid_at_dtype_boundaries(dtype, group_size)
         expected_groups.append(quantizer.quantize(work).to(dtype))
     expected = torch.cat(expected_groups, dim=1)
 
-    # With a unit grid, rounding to even maps exactly 0.5 to 0 and the
-    # next representable input to 1. The positive endpoint clips at 7.
-    torch.testing.assert_close(
-        expected[0, :8], weight.new_tensor([7, -8, 0, 0, 1, 0, 0, -1]), rtol=0, atol=0,
-    )
+    if mse == 0.0:
+        # With a unit grid, rounding to even maps exactly 0.5 to 0 and the
+        # next representable input to 1. The positive endpoint clips at 7.
+        torch.testing.assert_close(
+            expected[0, :8], weight.new_tensor([7, -8, 0, 0, 1, 0, 0, -1]), rtol=0, atol=0,
+        )
     assert torch.isfinite(expected).all()
-    actual = fake_quantize_weight(weight, bits=4, group_size=group_size, sym=True)
+    actual = fake_quantize_weight(weight, bits=4, group_size=group_size, sym=True, mse=mse)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
-def test_fake_quant_uses_a_straight_through_gradient():
+@pytest.mark.parametrize("mse", [0.0, 2.4])
+def test_fake_quant_uses_a_straight_through_gradient(mse):
     torch.manual_seed(0)
     weight = torch.randn(8, 16, requires_grad=True)
-    quantized = fake_quantize_weight(weight, bits=4, group_size=8, sym=True)
+    quantized = fake_quantize_weight(weight, bits=4, group_size=8, sym=True, mse=mse, grid_budget=0)
     assert not torch.equal(quantized.detach(), weight.detach())
     quantized.sum().backward()
     assert torch.equal(weight.grad, torch.ones_like(weight))

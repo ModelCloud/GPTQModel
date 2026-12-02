@@ -119,6 +119,32 @@ def test_ostquant_factory_and_serialization_roundtrip():
     assert restored.group_size == 64
 
 
+def test_ostquant_accepts_mse_shrink_search_and_roundtrips_it():
+    # The reference `w_clip` search is the GPTQ MSE shrink grid. The training
+    # fake quantizer and the final solve must read the same exponent.
+    config = OstQuantConfig(bits=4, group_size=-1, mse=2.4)
+    assert config.mse.norm == pytest.approx(2.4)
+
+    payload = config.to_dict()
+    assert payload["meta"]["mse"] == pytest.approx(2.4)
+    restored = QuantizeConfig.from_quant_config(payload)
+    assert isinstance(restored, OstQuantConfig)
+    assert restored.mse.norm == pytest.approx(2.4)
+
+
+@pytest.mark.parametrize("budget", [0, "4M"])
+def test_ostquant_roundtrips_explicit_mse_workspace_budget(budget):
+    config = OstQuantConfig(mse={"norm": 2.4, "grid_budget": budget})
+    restored = QuantizeConfig.from_quant_config(config.to_dict())
+    assert restored.mse == config.mse
+
+
+def test_ostquant_rejects_an_mse_component_the_quantizer_ignores():
+    # OSTQuant runs the GPTQ shrink grid, not AWQ's clip grid.
+    with pytest.raises(ValueError, match="clip_grid_budget"):
+        OstQuantConfig(bits=4, mse={"norm": 2.4, "clip_grid_budget": 1024})
+
+
 def test_ostquant_run_plan_uses_the_gptq_processor():
     plan = QuantizationRunPlan.build(
         OstQuantConfig(bits=4, group_size=128),
@@ -185,7 +211,6 @@ def test_ostquant_rejects_desc_act():
         {"dynamic": {"q_proj": {"bits": 3}}},
         {"preprocessors": [SmootherConfig()]},
         {"smoother": SmootherConfig()},
-        {"mse": 2.4},
         {"gptaq": GPTAQConfig()},
         {"gsq": GSQConfig(enabled=True)},
         {"gsq_training": GSQTrainingConfig(enabled=True)},

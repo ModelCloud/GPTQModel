@@ -157,6 +157,8 @@ def apply_ostquant(
             bits=config.bits,
             group_size=config.group_size,
             sym=config.sym,
+            mse=float(config.mse.norm),
+            grid_budget=config.mse.grid_budget,
             lm_head=bool(config.lm_head),
         )
 

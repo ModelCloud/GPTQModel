@@ -128,9 +128,10 @@ classes:
 - both distributions are renormalized over that subset,
 - padding positions are masked, and the KL computation is chunked over token
   positions so the top-k tensors for a long row are not materialized at once,
-- the student weights are fake-quantized with the final GPTQ grid
-  (symmetric, per-group, straight-through gradient) so the transform is
-  optimized for the quantized model, not the FP model.
+- the student fake-quantizes its weights with GPTQ's symmetric per-group
+  grid and a straight-through gradient. When `mse > 0`, both stages use the
+  same shrink search. GPTQ fits its groups on the weights available during
+  the solve, including any preceding Hessian error feedback.
 
 The default schedule is 150 steps with a cosine learning-rate decay. The
 orthogonal parameters use Riemannian Adam: the gradient is projected onto the
@@ -143,6 +144,38 @@ Each decoder layer runs inside an activation-checkpointed call that computes
 and injects its effective weights only for that layer. Training therefore
 holds the teacher weights, the embedding/head overrides, and one layer's
 effective weights and intermediates instead of a full second model.
+
+## MSE shrink grid
+
+The reference's `w_clip` is the GPTQ MSE shrink-grid search. `mse` reaches
+both stages, and both call the same candidate builder and selector:
+
+| Stage | Entry point | Grid |
+| --- | --- | --- |
+| Training | `effective_parameters(fake_quant=True)` -> `fake_quantize_weight` | shared shrink grid |
+| Solve | `Quantizer.fit_weight` | shared shrink grid |
+
+```mermaid
+flowchart TD
+    C["OstQuantConfig.mse"] --> S["build_ost_state"]
+    C --> Q["GPTQ Quantizer"]
+    S --> F["fake_quantize_weight"]
+    Q --> V["Quantizer.fit_weight"]
+    F --> B["_fake_quant_groups"]
+    B --> H["shared shrink-grid candidates"]
+    V --> H
+    H --> G["one scale/zero grid per group"]
+```
+
+| Path | Before | After |
+| --- | --- | --- |
+| Training fake quantizer | plain grid with `mse=0` | shared shrink search on batches of groups at their actual widths |
+| Final GPTQ solve | plain grid | configured shrink grid |
+
+`mse=0` bypasses the search in both paths. `mse.grid_budget` sets the search
+workspace target. The training path batches complete groups to fit that
+target and fits a short final group at its actual width. The workspace holds
+at least one group and one candidate, even with a smaller budget.
 
 ## Fusion and neutrality
 
@@ -347,9 +380,9 @@ the paper targets.
   longer includes a second full model on the accelerator.
 - `S_up_gate` and the online `R_qk` Hadamard are not implemented, so the
   quality gain is smaller than the paper's full W4A16 recipe.
-- The reference's `w_clip` (its MSE shrink-grid search) is not modeled.
-  `OstQuantConfig` rejects `mse > 0`, so both the training fake quantizer and
-  the final GPTQ solve use the plain grid.
+- The reference's `w_clip` is modeled as the shared GPTQ MSE shrink-grid
+  search (`mse`). It is applied to both the training fake quantizer and the
+  final solve; `mse=0` keeps the plain grid.
 - The stage reuses the calibration batch size and accumulates no gradient
   across micro-batches; the reference trains with a larger global batch.
   Effective weights are streamed one decoder layer at a time and recomputed

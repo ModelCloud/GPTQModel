@@ -223,3 +223,53 @@ def test_ostquant_bf16_documented_path_quantizes_and_saves(tmp_path: Path):
             input_ids=encoded["input_ids"], attention_mask=encoded["attention_mask"]
         ).logits
     assert torch.isfinite(reloaded_logits).all()
+
+
+@pytest.mark.slow
+def test_ostquant_mse_grid_quantizes_saves_and_reloads(tmp_path: Path):
+    """The shared shrink-grid search must survive the public quantize/save path."""
+
+    model_dir = tmp_path / "native"
+    quantized_dir = tmp_path / "quantized"
+    model_dir.mkdir()
+
+    tokenizer = _build_tiny_fixture(model_dir, "llama")
+    calibration = []
+    for text in _CALIBRATION_TEXTS:
+        encoded = tokenizer(text, return_tensors="pt")
+        calibration.append(
+            {"input_ids": encoded["input_ids"], "attention_mask": encoded["attention_mask"]}
+        )
+
+    quantize_config = OstQuantConfig(
+        bits=4,
+        group_size=16,
+        desc_act=False,
+        device="cpu",
+        ost_steps=1,
+        ost_kl_top=8,
+        ost_seed=5,
+        mse={"norm": 2.4, "grid_budget": "4K"},
+    )
+    model = GPTQModel.load(str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH)
+    model.quantize(
+        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+    assert model.quantized is True
+    assert model.quantize_config.mse.norm == pytest.approx(2.4)
+
+    model.save(quantized_dir)
+    with open(quantized_dir / "config.json") as handle:
+        saved = json.load(handle)
+    assert saved["quantization_config"]["meta"]["mse"] == {"norm": 2.4, "grid_budget": 4096}
+
+    reloaded = GPTQModel.load(str(quantized_dir), device="cpu", backend=BACKEND.TORCH)
+    assert reloaded.quantize_config.method == METHOD.OSTQUANT
+    assert reloaded.quantize_config.mse == quantize_config.mse
+    encoded = tokenizer("tiny ost calibration sample", return_tensors="pt")
+    with torch.inference_mode():
+        reloaded_logits = reloaded.model(
+            input_ids=encoded["input_ids"], attention_mask=encoded["attention_mask"]
+        ).logits
+    assert torch.isfinite(reloaded_logits).all()

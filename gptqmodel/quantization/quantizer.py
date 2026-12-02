@@ -25,6 +25,11 @@ HF_OPTIMUM = "hf_optimum"
 # weight range: a low-bit group can span several of these steps.
 SCALE_STORAGE_FLOOR = 2.0**-24
 
+# Defaults of ``Quantizer.configure``.  The OSTQuant training fake quantizer
+# imports these so its shrink-grid candidates match the GPTQ solve exactly.
+MSE_SHRINK_GRID = 100
+MSE_SHRINK_MAXSHRINK = 0.8
+
 
 def _positive(value, name: str, *, finite: bool) -> None:
     """Reject a limit that cannot bound anything.
@@ -613,6 +618,96 @@ def _mse_shrink_grid(
     return scale, zero
 
 
+def _adjacent_zero_point(
+    xmin: torch.Tensor,
+    scale: torch.Tensor,
+    primary: torch.Tensor,
+    *,
+    maxq: int,
+) -> torch.Tensor:
+    """Return the other integer neighboring the ideal affine zero point."""
+
+    ideal = -xmin / scale
+    lower = torch.floor(ideal).clamp_(0, maxq)
+    upper = torch.ceil(ideal).clamp_(0, maxq)
+    return torch.where(primary == lower, upper, lower)
+
+
+def _mse_shrink_candidates(
+    xmin: torch.Tensor,
+    xmax: torch.Tensor,
+    *,
+    maxq,
+    maxq_value: int,
+    grid: int,
+    maxshrink: float,
+    groupwise: bool,
+    sym: bool,
+    zero: torch.Tensor,
+    scale_min: float | torch.Tensor | None = None,
+    search_adjacent: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """Build the ``(scale, zero)`` candidates of the shrink-grid search.
+
+    Shared by ``Quantizer._mse_shrink_grid`` and the OSTQuant training fake
+    quantizer, so the grid the transformations are trained against is the one
+    the GPTQ solve later fits.  ``xmin``/``xmax`` are the fitted lane ranges,
+    ``zero`` the current symmetric zero point, and ``maxq`` the affine divisor
+    (a tensor in ``Quantizer`` to preserve its exact arithmetic).
+    """
+
+    rows = xmin.shape[0]
+    steps = int(maxshrink * grid)
+    if steps <= 0:
+        return None
+
+    dev = xmin.device
+    # ``1 - i/grid`` in host float, rounded to ``xmin``'s dtype, reproduces
+    # the values the per-step loop got from ``p * xmin``.
+    p = torch.tensor(
+        [1 - i / grid for i in range(steps)],
+        dtype=xmin.dtype,
+        device=dev,
+    ).unsqueeze(1)
+    xmin1 = p * xmin.unsqueeze(0)
+    xmax1 = p * xmax.unsqueeze(0)
+    if maxq_value < 0:
+        # ``configure(trits=True)`` stores the two ternary levels in
+        # ``scale``/``zero`` and uses ``maxq == -1`` as a sentinel, not an
+        # affine divisor: the ``(xmax - xmin) / maxq`` grid would be negative
+        # and meaningless. The candidate endpoints are the shrunk extrema, and
+        # the unshrunk ``(xmax, xmin)`` stay the incumbent (#5601).
+        scale1 = xmax1
+        zero1 = xmin1
+    else:
+        scale1 = xmax1 / maxq if groupwise else _affine_scale(xmin1, xmax1, maxq)
+        # Evaluate the same representable scales that will be packed. Flooring
+        # only the initial/final winner would select against a different grid,
+        # and asymmetric zero points must be computed from the bounded scale.
+        if scale_min is not None:
+            scale1 = _floor_scale_for_storage(scale1, scale_min)
+        if sym:
+            zero1 = zero.unsqueeze(0).expand(steps, rows)
+        else:
+            zero1 = torch.round(-xmin1 / scale1)
+
+    # Step-major order -- (i=0,z0), (i=0,z1), (i=1,z0), ... -- preserves the
+    # sequential candidate order, so the first-minimum ``argmin`` picks the
+    # same winner the sequential strict ``<`` updates did.
+    if search_adjacent:
+        alternate_zero = _adjacent_zero_point(
+            xmin1,
+            scale1,
+            zero1,
+            maxq=maxq_value,
+        )
+        scales = scale1.repeat_interleave(2, dim=0)
+        zeros = torch.stack((zero1, alternate_zero), dim=1).reshape(2 * steps, rows)
+    else:
+        scales, zeros = scale1, zero1
+    return scales, zeros
+
+
 @dataclass(frozen=True)
 class WeightGrid:
     """One group's fitted grid: scale, zero and the inclusive code range.
@@ -667,27 +762,12 @@ class Quantizer(nn.Module):
             and not self.requires_groupwise_processing()
         )
 
-    @staticmethod
-    def _adjacent_zero_point(
-        xmin: torch.Tensor,
-        scale: torch.Tensor,
-        primary: torch.Tensor,
-        *,
-        maxq: int,
-    ) -> torch.Tensor:
-        """Return the other integer neighboring the ideal affine zero point."""
-
-        ideal = -xmin / scale
-        lower = torch.floor(ideal).clamp_(0, maxq)
-        upper = torch.ceil(ideal).clamp_(0, maxq)
-        return torch.where(primary == lower, upper, lower)
-
     # FIXME, optimum shouldn't call this directly, it should call hf_configure
     def configure(
         self,
         perchannel=False,
-        grid=100,
-        maxshrink=0.8,
+        grid=MSE_SHRINK_GRID,
+        maxshrink=MSE_SHRINK_MAXSHRINK,
         trits=False,
         bits: int | str | None = None, # for hf compat
         sym: bool | None = None, # for hf compat
@@ -907,63 +987,24 @@ class Quantizer(nn.Module):
         at a time, so the selected ``scale``/``zero`` are bitwise-equal to the
         sequential loop's result.
         """
-        dev = x.device
-        rows = x.shape[0]
-        steps = int(self.maxshrink * self.grid)
-        if steps <= 0:
-            return
-
         groupwise = self.requires_groupwise_processing()
         search_adjacent = self._search_adjacent_zero_points()
-
-        # ``1 - i/grid`` in host float, rounded to ``xmin``'s dtype, reproduces
-        # the values the per-step loop got from ``p * xmin``.
-        p = torch.tensor(
-            [1 - i / self.grid for i in range(steps)],
-            dtype=xmin.dtype,
-            device=dev,
-        ).unsqueeze(1)
-        xmin1 = p * xmin.unsqueeze(0)
-        xmax1 = p * xmax.unsqueeze(0)
-        if self._maxq_value < 0:
-            # ``configure(trits=True)`` stores the two ternary levels in
-            # ``scale``/``zero`` and uses ``maxq == -1`` as a sentinel, not an
-            # affine divisor: the ``(xmax - xmin) / maxq`` grid would be
-            # negative and meaningless. The candidate endpoints are the shrunk
-            # extrema, and the unshrunk ``(xmax, xmin)`` stay the incumbent
-            # (#5601).
-            scale1 = xmax1
-            zero1 = xmin1
-        else:
-            scale1 = (
-                xmax1 / self.maxq
-                if groupwise
-                else _affine_scale(xmin1, xmax1, self.maxq)
-            )
-            # Evaluate the same representable scales that will be packed. Flooring
-            # only the initial/final winner would select against a different grid,
-            # and asymmetric zero points must be computed from the bounded scale.
-            if scale_min is not None:
-                scale1 = _floor_scale_for_storage(scale1, scale_min)
-            if self.qcfg.sym:
-                zero1 = self.zero.unsqueeze(0).expand(steps, rows)
-            else:
-                zero1 = torch.round(-xmin1 / scale1)
-
-        # Step-major order -- (i=0,z0), (i=0,z1), (i=1,z0), ... -- preserves the
-        # sequential candidate order, so the first-minimum ``argmin`` below
-        # picks the same winner the sequential strict ``<`` updates did.
-        if search_adjacent:
-            alternate_zero = self._adjacent_zero_point(
-                xmin1,
-                scale1,
-                zero1,
-                maxq=self._maxq_value,
-            )
-            scales = scale1.repeat_interleave(2, dim=0)
-            zeros = torch.stack((zero1, alternate_zero), dim=1).reshape(2 * steps, rows)
-        else:
-            scales, zeros = scale1, zero1
+        candidates = _mse_shrink_candidates(
+            xmin,
+            xmax,
+            maxq=self.maxq,
+            maxq_value=self._maxq_value,
+            grid=self.grid,
+            maxshrink=self.maxshrink,
+            groupwise=groupwise,
+            sym=self.qcfg.sym,
+            zero=self.zero,
+            scale_min=scale_min,
+            search_adjacent=search_adjacent,
+        )
+        if candidates is None:
+            return
+        scales, zeros = candidates
 
         mse_cfg = getattr(self.qcfg, "mse", None)
         self.scale, self.zero = _mse_shrink_grid(

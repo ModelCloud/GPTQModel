@@ -9229,7 +9229,9 @@ class OstQuantConfig(GPTQConfig):
     placement are rejected instead of silently changing the result. The
     reference W4A16 setting uses per-channel weights (``group_size=-1``);
     grouped weights are supported but show smaller gains, so ``group_size``
-    defaults to ``-1`` here instead of the generic ``128``.
+    defaults to ``-1`` here instead of the generic ``128``. The optional MSE
+    shrink-grid search (``mse``) uses the same candidates and selector during
+    fake quantization and the final GPTQ solve.
     """
 
     method: METHOD = field(default=METHOD.OSTQUANT)
@@ -9350,11 +9352,6 @@ class OstQuantConfig(GPTQConfig):
                 f"{owner}: `smoother` is not supported; the OSTQuant stage owns the "
                 "weight transformation."
             )
-        if float(getattr(self.mse, "norm", 0.0) or 0.0) > 0.0:
-            raise ValueError(
-                f"{owner}: the `mse` shrink-grid search is not supported; OSTQuant "
-                "trains against the plain GPTQ grid. Set `mse=0`."
-            )
         if self.p2p is not None:
             raise ValueError(
                 f"{owner}: `p2p` is not supported; OSTQuant runs on a single device."
@@ -9404,6 +9401,8 @@ class OstQuantConfig(GPTQConfig):
 
     def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
         super()._update_meta_payload(meta_payload)
+        if self.mse.grid_budget is not None:
+            meta_payload["mse"] = {"norm": self.mse.norm, "grid_budget": self.mse.grid_budget}
         # Grouped copy with a schema version. The flat keys are written by
         # `_META_FIELDS` immediately after this hook.
         payload = {name: getattr(self, name) for name in _OST_META_KEYS}
