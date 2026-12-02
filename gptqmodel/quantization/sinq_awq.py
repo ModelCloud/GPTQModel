@@ -29,7 +29,7 @@ from ..utils.model import find_modules
 from .awq.search import AWQ_SCALE_GRID, weight_mean
 from .awq.search import candidate_scales as awq_scale_candidates
 from .config import SINQConfig
-from .sinq import SINQ, _kurtosis
+from .sinq import SINQ, _kurtosis, apply_sinq_scale
 
 
 @dataclass
@@ -135,7 +135,9 @@ def compute_sinq_awq_scale(
             kurtosis=kurtosis,
             group_size=group_size,
         )
-        effective = tiles.replay * tiles.sinq_scale
+        effective = apply_sinq_scale(
+            tiles.replay, tiles.sinq_scale, tiles.group_size
+        )
         error = (flat @ effective.t() - reference).square().mean()
         del tiles, effective
         return float(error.item())

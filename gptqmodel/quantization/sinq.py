@@ -54,6 +54,37 @@ class SinqTiles(NamedTuple):
     total_tiles: int
 
 
+def apply_sinq_scale(
+    replay: torch.Tensor,
+    sinq_scale: torch.Tensor,
+    tile_rows: int,
+) -> torch.Tensor:
+    """Fold SINQ's input-column scale into an ``[out, in]`` replay weight.
+
+    One-dimensional tiling stores one scale per input channel, broadcast over
+    every output row.  Two-dimensional tiling stores one row per output tile,
+    so each tile's scale multiplies only its own rows; the final tile may be
+    shorter than ``tile_rows``.
+    """
+
+    if sinq_scale.ndim == 1:
+        return replay * sinq_scale
+    out_features = replay.shape[0]
+    expected_rows = math.ceil(out_features / tile_rows)
+    if sinq_scale.shape[0] != expected_rows:
+        raise ValueError(
+            "SINQ 2D column scale must have one row per output tile: expected "
+            f"{expected_rows} rows for {out_features} output channels in tiles "
+            f"of {tile_rows}, got {sinq_scale.shape[0]}."
+        )
+    effective = torch.empty_like(replay)
+    for row_tile in range(expected_rows):
+        start = row_tile * tile_rows
+        stop = min(start + tile_rows, out_features)
+        effective[start:stop] = replay[start:stop] * sinq_scale[row_tile]
+    return effective
+
+
 #: NormalFloat codebooks used by the SINQ paper's NF4/NF3 variants.  The
 #: values are the published quantile tables (NF4: QLoRA's NormalFloat4; NF3:
 #: the 3-bit asymmetric floating-point codebook).  They are data, not an
@@ -924,14 +955,7 @@ class SINQ(RTN):
         replay = quantized.to(weight_dtype)
         # Both operands are in [out, in] order here. The column transform is
         # part of the reconstructed weight but stays separate during packing.
-        if sinq_scale.ndim == 1:
-            effective = replay * sinq_scale
-        else:
-            effective = torch.empty_like(replay)
-            for row_tile in range(sinq_scale.shape[0]):
-                start = row_tile * group_size
-                stop = min(start + group_size, out_features)
-                effective[start:stop] = replay[start:stop] * sinq_scale[row_tile]
+        effective = apply_sinq_scale(replay, sinq_scale, group_size)
         mean_abs_err = weights.sub_(effective).abs_().mean().item()
 
         if isinstance(self.module, transformers.Conv1D):
@@ -956,6 +980,7 @@ __all__ = [
     "_kurtosis",
     "_kurtosis_tiles",
     "_sinkhorn_scales",
+    "apply_sinq_scale",
     "codebook_tensor",
     "normalize_sinq_codebook",
 ]
