@@ -11,7 +11,7 @@ import torch.nn.functional as F
 
 from ...utils.logger import setup_logger
 from .optim import OstOptimizer, orthogonal_parameters, scaling_parameters
-from .state import OstState, effective_parameters
+from .state import OstState, effective_outer_parameters, streamed_layer_parameters
 
 
 log = setup_logger()
@@ -145,12 +145,13 @@ def train_ost_transforms(
         with torch.no_grad():
             teacher_logits = _extract_logits(model(**batch))
 
-        with torch.enable_grad():
-            parameters = effective_parameters(state, fake_quant=True, include_head=state.lm_head)
+        with torch.enable_grad(), streamed_layer_parameters(state, fake_quant=True):
             student_logits = _extract_logits(
                 torch.func.functional_call(
                     model,
-                    parameters,
+                    effective_outer_parameters(
+                        state, fake_quant=True, include_head=state.lm_head
+                    ),
                     args=(),
                     kwargs=batch,
                 )
@@ -169,7 +170,7 @@ def train_ost_transforms(
         if initial_loss is None:
             initial_loss = value
         final_loss = value
-        del parameters, student_logits, loss, teacher_logits
+        del student_logits, loss, teacher_logits
 
         if step % log_every == 0 or step == steps - 1:
             log.info(
