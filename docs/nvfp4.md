@@ -21,7 +21,7 @@ weight. Neither path could produce NVFP4 **weights**.
 | Weight format | INT4 affine (GPTQ) or MXFP4 (MACaQ); NVFP4 only loadable | `FORMAT.NVFP4` with E2M1 nibbles, E4M3 block scales, FP32 multiplier |
 | Solver | — | GPTQ recursion with a per-group scale selector (`schur_replay` or `max`) |
 | Checkpoint | — | GPT-QModel NVFP4 `weight` / `weight_scale` / `weight_scale_2` |
-| Kernel | `TorchFP4Linear` (load-only) | `NVFP4Linear` packs, runs, and re-saves |
+| Kernel | `TorchFP4Linear` (load-only) | `NVFP4Linear` packs, runs, and re-saves; fused W4A16 Triton GEMM on accelerators, portable FP32 tile decoder elsewhere |
 | Config | — | `QuantizeConfig(method="nvfp4")` → `NVFP4Config` |
 
 ## Quantization flow
@@ -57,7 +57,8 @@ stateDiagram-v2
     [*] --> Dense
     Dense --> Calibrating: quantize starts
     Calibrating --> Packed: NVFP4Linear.pack
-    Packed --> Packed: forward decodes tiles in FP32
+    Packed --> Packed: fused W4A16 GEMM on an accelerator
+    Packed --> Packed: portable tile decode on CPU or FP32
     Packed --> Saved: save writes packed NVFP4 tensors
     Saved --> Packed: GPTQModel.load rebuilds the kernel
     Packed --> [*]
@@ -67,6 +68,82 @@ The saved method is `nvfp4`. GPT-QModel reads `weight_scale` as raw E4M3
 bytes during inference, source materialization for requantization, and dense
 export. ModelOpt exports typed FP8 scales and uses its own checkpoint
 configuration. [ModelOpt exporter](https://github.com/NVIDIA/Model-Optimizer/blob/main/modelopt/torch/export/unified_export_hf.py)
+
+## Execution paths
+
+`NVFP4Linear.forward` chooses one of two paths per call. The fused path runs
+the Triton W4A16 GEMM from `gptqmodel/utils/nvfp4_triton.py`: each K tile of
+the packed weight is decoded inside the kernel, multiplied by the activation
+tile with a BF16/FP16 `tl.dot`, accumulated in FP32, scaled by the
+device-resident global scale, and rounded once after the bias add. The packed
+weight never becomes a dense tensor.
+
+```mermaid
+flowchart TD
+    A["NVFP4Linear.forward(x)"] --> B{"_fused_forward_available(x)"}
+    B -->|yes| C["nvfp4_w4a16_linear"]
+    C --> D["_pick_tiles(rows, n, k)<br/>cached launch tiles"]
+    D --> E["_nvfp4_w4a16_kernel<br/>decode K tile, BF16/FP16 tl.dot, FP32 acc"]
+    E --> F["global scale, bias, one cast to x.dtype"]
+    B -->|"no: CPU, FP32, no Triton, device mismatch, grad"| G["_wide_forward(x, bias)"]
+    G --> H["_decode_tile per output tile<br/>FP32 weight tile, torch.mm"]
+    F --> I["output, dtype = x.dtype"]
+    H --> I
+    classDef fused fill:#e8f5e9,stroke:#2e7d32;
+    classDef fallback fill:#fff4e6,stroke:#b26a00;
+    class C,D,E,F fused;
+    class G,H fallback;
+```
+
+The previous forward had one path. It decoded an output-channel tile to FP32,
+ran `torch.mm`, added the bias, and rounded; every call re-decoded the whole
+layer and could not use the tensor cores.
+
+```mermaid
+flowchart LR
+    A["NVFP4Linear.forward"] --> B["_wide_forward"]
+    B --> C["_decode_tile<br/>packed nibbles to an FP32 weight tile"]
+    C --> D["torch.mm in FP32"]
+    D --> E["bias add and one cast"]
+```
+
+| Forward call | Selected path |
+| --- | --- |
+| FP16/BF16 activation, packed tensors and activation on one CUDA or ROCm device, Triton importable, no grad | `_fused_forward` → `nvfp4_w4a16_linear` |
+| FP32 activation | `_wide_forward`, exact FP32 product and one rounding |
+| CPU, `meta`, or a runtime without Triton | `_wide_forward` |
+| Activation and packed tensors on different devices | `_wide_forward` |
+| `requires_grad` under `torch.enable_grad` | `_wide_forward` |
+
+The fused path is used by both `NVFP4Linear` and the Inkling 2 expert
+projections that already called the shared scaled-WxA16 GEMM.
+
+### Measured throughput
+
+A 0.5B decoder in FP16, batch 1, 512-token prefill and 64-token greedy decode,
+same harness for every row (`scripts/benchmark_nvfp4_throughput.py`; add
+`--portable` for the Torch path):
+
+| Device family | Dense decode tok/s | Fused NVFP4 decode tok/s | Dense prefill tok/s | Fused NVFP4 prefill tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| NVIDIA CUDA | 144.10 | 86.83 | 72,674.57 | 44,117.32 |
+| AMD ROCm | 107.33 | 72.24 | 50,087.16 | 31,658.26 |
+
+The same checkpoint on `origin/main`, which always used the Torch tile
+decoder, measured with the same harness:
+
+| Device family | Decode tok/s | Prefill tok/s |
+| --- | ---: | ---: |
+| NVIDIA CUDA | 28.10 | 11,925.29 |
+| AMD ROCm | 11.70 | 4,909.96 |
+
+| Device family | Decode speedup | Prefill speedup |
+| --- | ---: | ---: |
+| NVIDIA CUDA | 3.1x | 3.7x |
+| AMD ROCm | 6.2x | 6.4x |
+
+The absolute values move between runs; the `origin/main` to fused ratio is
+the meaningful comparison.
 
 ## End-to-end scores
 
@@ -177,12 +254,17 @@ selected scales are unchanged by this optimization.
 
 The module keeps only packed storage: `weight` is `uint8 [out, in/2]`,
 `weight_scale` is `uint8 [out, in/16]`, and `weight_scale_2` is a scalar.
-The forward decodes output-channel tiles to FP32, multiplies, adds the bias,
-and rounds once to the activation dtype; no decoded weight survives the call.
+The fused forward decodes one K tile inside the GEMM and never materializes
+the layer; the portable forward decodes output-channel tiles to FP32,
+multiplies, adds the bias, and rounds once to the activation dtype. No decoded
+weight survives either call.
 
 ## Extension points
 
-The portable Torch forward is the correctness path on every supported family
-(CPU, NVIDIA CUDA, AMD ROCm). A fused dequant-GEMM kernel can replace
-`NVFP4Linear._wide_forward` without changing the checkpoint or the solver; it
-must keep the same packed storage and the same forward-dtype contract.
+The portable Torch forward remains the correctness reference on every
+supported family (CPU, NVIDIA CUDA, AMD ROCm) and the only path for FP32.
+The fused Triton GEMM covers FP16/BF16 on both accelerator families without
+`tl.dot_scaled`, CUTLASS or a scale permutation, so the same packed layout
+serves every device. A native CUDA/HIP kernel or a different tile policy can
+be added behind `nvfp4_w4a16_linear` as long as it keeps the packed storage
+and the forward-dtype contract.

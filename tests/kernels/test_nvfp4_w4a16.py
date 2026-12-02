@@ -199,6 +199,21 @@ def test_nvfp4_global_scale_scales_the_output_once():
 
 
 @pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
+def test_nvfp4_global_scale_tensor_matches_scalar():
+    """A device tensor keeps the factor on-device without changing the result."""
+
+    device = torch.device("cuda", torch.cuda.current_device())
+    packed, scales, _ = _nvfp4_operands(64, 256, device, seed=51)
+    x = torch.randn(8, 256, device=device, dtype=torch.bfloat16)
+    scalar = _gemm(x, packed, scales, 0.0037)
+    global_scale = torch.tensor(0.0037, device=device)
+    expected_scale = global_scale.clone()
+    tensor = _gemm(x, packed, scales, global_scale)
+    assert torch.equal(scalar, tensor)
+    assert torch.equal(global_scale, expected_scale)
+
+
+@pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
 @pytest.mark.parametrize("size_n,size_k", _SHAPES)
 @pytest.mark.parametrize("rows", _M)
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])

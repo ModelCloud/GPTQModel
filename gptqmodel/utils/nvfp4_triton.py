@@ -22,16 +22,20 @@
 #
 # The E4M3 block scale is applied to the decoded tile and the FP32 global scale
 # to the FP32 accumulator, so a group's scale is rounded once per weight element
-# and the global factor is rounded once per output element.
+# and the global factor is rounded once per output element. The global scale is
+# read from device memory inside the kernel: a checkpoint stores it as a tensor
+# and copying it to the host every forward would synchronize the device.
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Optional
 
 import torch
 
 from .logger import setup_logger
 from .macaq_triton import _launch_device
+from .rocm import IS_ROCM
 
 
 log = setup_logger()
@@ -55,8 +59,9 @@ def scaled_wxa16_available(device=None) -> bool:
     """Whether the fused decode GEMM can run on ``device``.
 
     The kernels only need a BF16/FP16 ``tl.dot`` with FP32 accumulation, so any
-    CUDA device Triton can target qualifies. ROCm is excluded until the tile
-    choices are measured there; the Torch dequant path stays the reference.
+    CUDA or ROCm device Triton can target qualifies. Both families are measured
+    against the Torch decode on their target hardware; the Torch path remains
+    the reference for CPU, FP32 and runtimes without Triton.
     """
 
     if not TRITON_AVAILABLE or not torch.cuda.is_available():
@@ -69,11 +74,19 @@ def scaled_wxa16_available(device=None) -> bool:
         return False
     if target.index is not None and not 0 <= target.index < torch.cuda.device_count():
         return False
-    return not _is_rocm()
+    return True
 
 
-def _is_rocm() -> bool:
-    return getattr(torch.version, "hip", None) is not None
+def nvfp4_w4a16_available(device=None) -> bool:
+    """Whether the fused NVFP4 W4A16 GEMM can run on ``device``."""
+
+    return scaled_wxa16_available(device)
+
+
+def mxfp8_w8a16_available(device=None) -> bool:
+    """Whether the fused MXFP8 W8A16 GEMM can run on ``device``."""
+
+    return scaled_wxa16_available(device)
 
 
 if TRITON_AVAILABLE:
@@ -112,9 +125,8 @@ if TRITON_AVAILABLE:
 
     @triton_jit
     def _nvfp4_w4a16_kernel(
-        a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, M, N, K,
+        a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, gs_ptr, M, N, K,
         stride_am, stride_bn, stride_bsn, stride_cm,
-        GLOBAL_SCALE,
         HAS_BIAS: tl.constexpr,
         BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
     ):
@@ -151,7 +163,7 @@ if TRITON_AVAILABLE:
             b_ptrs += BLOCK_K // 2
             bsc_ptrs += BLOCK_K // 16
 
-        acc = acc * GLOBAL_SCALE
+        acc = acc * tl.load(gs_ptr).to(tl.float32)
         if HAS_BIAS:
             bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0).to(tl.float32)
             acc = acc + bias[None, :]
@@ -206,15 +218,42 @@ if TRITON_AVAILABLE:
 
 
 
-def _pick_tiles(rows: int, k: int) -> tuple[int, int, int]:
-    """Decode-shaped tiles; the weight tile is re-expanded in registers."""
+@lru_cache(maxsize=64)
+def _pick_tiles(rows: int, n: int, k: int) -> tuple[int, int, int, int, int]:
+    """Measured launch tiles for the fused decode GEMMs.
 
-    block_m = 16 if rows <= 16 else (32 if rows <= 32 else 64)
-    block_n = 64 if rows <= 32 else 128
-    block_k = 128
+    Decode-sized calls prefer many narrow N tiles so the grid fills the
+    device. Prefill-sized calls use a wider K tile and, on NVIDIA, one
+    128-wide N tile for small projections. The ROCm policy uses 64-wide
+    M/N/K tiles, which stay inside RDNA4's 64 KiB shared-memory limit.
+    """
+
+    if rows <= 32:
+        if IS_ROCM:
+            block_m, block_n, block_k = 16, 16, 128
+            num_warps, num_stages = 4, 2
+        elif n <= 256:
+            block_m, block_n, block_k = 16, 64, 64
+            num_warps, num_stages = 4, 3
+        elif k > 2048:
+            block_m, block_n, block_k = 16, 16, 256
+            num_warps, num_stages = 4, 3
+        else:
+            block_m, block_n, block_k = 16, 16, 128
+            num_warps, num_stages = 4, 2
+    elif IS_ROCM:
+        block_m, block_n, block_k = 64, 64, 64
+        num_warps, num_stages = 4, 3
+    else:
+        block_m, block_k = 32, 128
+        if n <= 1024 and k <= 1024:
+            block_n, num_warps, num_stages = 128, 8, 3
+        else:
+            block_n, num_warps = 64, 4
+            num_stages = 4 if k > 1024 else 3
     while block_k > 32 and (block_k > k or k % block_k):
         block_k //= 2
-    return block_m, block_n, block_k
+    return block_m, block_n, block_k, num_warps, num_stages
 
 
 def _as_global_scale(value) -> float:
@@ -273,9 +312,10 @@ def nvfp4_w4a16_linear(
 
     ``w_packed`` is ``[N, K // 2]`` uint8 and ``w_scales`` ``[N, K // 16]``
     E4M3 bytes (float8 or uint8 view).  ``global_scale`` is the per-tensor FP32
-    decode factor, applied to the FP32 accumulator.  The weight is decoded one
-    K tile at a time and never materialized, so a 4-bit expert keeps its 4-bit
-    footprint for the whole forward.
+    decode factor, applied to the FP32 accumulator.  A tensor keeps the factor
+    on the device; a Python number is staged once for compatibility.  The
+    weight is decoded one K tile at a time and never materialized, so a 4-bit
+    expert keeps its 4-bit footprint for the whole forward.
     """
 
     if not TRITON_AVAILABLE:
@@ -293,28 +333,58 @@ def nvfp4_w4a16_linear(
 
     out_dtype = out_dtype or x.dtype
     lead = x.shape[:-1]
-    x2 = x.reshape(rows, k).to(out_dtype)
-    if not x2.is_contiguous():
-        x2 = x2.contiguous()
-    weight = w_packed.contiguous()
-    scales = w_scales.view(torch.uint8).contiguous()
+    if x.dtype is out_dtype and x.is_contiguous():
+        x2 = x.view(rows, k)
+    else:
+        x2 = x.reshape(rows, k).to(out_dtype)
+        if not x2.is_contiguous():
+            x2 = x2.contiguous()
+    weight = w_packed if w_packed.is_contiguous() else w_packed.contiguous()
+    if w_scales.dtype is torch.uint8 and w_scales.is_contiguous():
+        scales = w_scales
+    else:
+        scales = w_scales.view(torch.uint8).contiguous()
     n = weight.shape[0]
 
-    default_m, default_n, default_k = _pick_tiles(rows, k)
+    default_m, default_n, default_k, default_warps, default_stages = _pick_tiles(rows, n, k)
     block_m = block_m or default_m
     block_n = block_n or default_n
     block_k = block_k or default_k
-    num_warps = num_warps or (4 if block_n <= 64 else 8)
-    num_stages = num_stages or 3
+    num_warps = num_warps or default_warps
+    num_stages = num_stages or default_stages
+
+    if torch.is_tensor(global_scale):
+        if global_scale.numel() != 1:
+            raise ValueError("NVFP4: the global scale must be a scalar.")
+        if (
+            global_scale.dtype is torch.float32
+            and global_scale.device == x.device
+            and global_scale.is_contiguous()
+        ):
+            global_scale_tensor = global_scale.reshape(())
+        else:
+            global_scale_tensor = (
+                global_scale.detach().to(device=x.device, dtype=torch.float32).reshape(())
+            )
+            if not global_scale_tensor.is_contiguous():
+                global_scale_tensor = global_scale_tensor.contiguous()
+    else:
+        global_scale_tensor = torch.tensor(
+            float(global_scale), device=x.device, dtype=torch.float32
+        )
 
     out = torch.empty(rows, n, device=x.device, dtype=out_dtype)
-    bias_tensor = bias.contiguous() if bias is not None else scales
-    grid = (triton.cdiv(rows, block_m), triton.cdiv(n, block_n))
+    if bias is None:
+        bias_tensor = scales
+    elif bias.is_contiguous():
+        bias_tensor = bias
+    else:
+        bias_tensor = bias.contiguous()
+    grid = ((rows + block_m - 1) // block_m, (n + block_n - 1) // block_n)
     with _launch_device(x.device):
         _nvfp4_w4a16_kernel[grid](
-            x2, weight, scales, out, bias_tensor, rows, n, k,
+            x2, weight, scales, out, bias_tensor, global_scale_tensor, rows, n, k,
             x2.stride(0), weight.stride(0), scales.stride(0), out.stride(0),
-            _as_global_scale(global_scale),
             HAS_BIAS=bias is not None,
             BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k,
             num_warps=num_warps, num_stages=num_stages,
@@ -359,12 +429,12 @@ def mxfp8_w8a16_linear(
     scales = w_scales.view(torch.uint8).contiguous()
     n = raw.shape[0]
 
-    default_m, default_n, default_k = _pick_tiles(rows, k)
+    default_m, default_n, default_k, default_warps, default_stages = _pick_tiles(rows, n, k)
     block_m = block_m or default_m
     block_n = block_n or default_n
     block_k = block_k or default_k
-    num_warps = num_warps or (4 if block_n <= 64 else 8)
-    num_stages = num_stages or 3
+    num_warps = num_warps or default_warps
+    num_stages = num_stages or default_stages
 
     out = torch.empty(rows, n, device=x.device, dtype=out_dtype)
     bias_tensor = bias.contiguous() if bias is not None else scales
@@ -386,7 +456,9 @@ __all__ = [
     "TRITON_AVAILABLE",
     "dequant_mxfp8",
     "dequant_nvfp4",
+    "mxfp8_w8a16_available",
     "mxfp8_w8a16_linear",
+    "nvfp4_w4a16_available",
     "nvfp4_w4a16_linear",
     "scaled_wxa16_available",
 ]

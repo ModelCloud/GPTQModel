@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from gptqmodel.nn_modules.qlinear.nvfp4 import NVFP4Linear
+import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
 from gptqmodel.quantization.nvfp4 import (
     NVFP4_BLOCK,
     decode_e4m3_codes,
@@ -20,6 +20,7 @@ from gptqmodel.quantization.nvfp4 import (
     round_e2m1,
     unpack_e2m1_codes,
 )
+from gptqmodel.utils.nvfp4_triton import nvfp4_w4a16_available
 
 
 def _quantized(rows: int = 32, columns: int = 64, seed: int = 0, selector: str = "schur_replay"):
@@ -44,6 +45,16 @@ def _oracle(result, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.
     if bias is not None:
         output = output + bias.float()
     return output.reshape(*x.shape[:-1], dense.shape[0]).to(x.dtype)
+
+
+def _fused_device():
+    if not torch.cuda.is_available():
+        return None
+    device = torch.device("cuda", torch.cuda.current_device())
+    return device if nvfp4_w4a16_available(device) else None
+
+
+_FUSED_DEVICE = _fused_device()
 
 
 @pytest.mark.parametrize(
@@ -125,7 +136,7 @@ def test_subnormal_global_scale_keeps_the_packed_reconstruction(selector, magnit
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
 def test_kernel_forward_matches_dense_oracle(dtype):
     _, result = _quantized()
-    module = NVFP4Linear(
+    module = nvfp4_module.NVFP4Linear(
         bits=4, in_features=64, out_features=32, bias=False, dtype=dtype
     )
     module.pack(nvfp4_result=result)
@@ -138,7 +149,7 @@ def test_kernel_forward_matches_dense_oracle(dtype):
 
 def test_forward_is_stable_and_keeps_packed_storage():
     _, result = _quantized()
-    module = NVFP4Linear(bits=4, in_features=64, out_features=32, dtype=torch.bfloat16)
+    module = nvfp4_module.NVFP4Linear(bits=4, in_features=64, out_features=32, dtype=torch.bfloat16)
     module.pack(nvfp4_result=result)
     x = torch.randn(4, 64, dtype=torch.bfloat16)
     first = module(x)
@@ -160,7 +171,7 @@ def test_forward_is_stable_and_keeps_packed_storage():
 def test_load_quant_result_cannot_repack_a_used_kernel():
     _, first = _quantized(seed=1, selector="max")
     _, replacement = _quantized(seed=2, selector="max")
-    module = NVFP4Linear(bits=4, in_features=64, out_features=32)
+    module = nvfp4_module.NVFP4Linear(bits=4, in_features=64, out_features=32)
     module.load_quant_result(first)
     x = torch.randn(2, 64, dtype=torch.float32)
     expected = module(x)
@@ -174,7 +185,7 @@ def test_load_quant_result_cannot_repack_a_used_kernel():
 
 def test_bias_is_added_once_after_the_fp32_reduction():
     _, result = _quantized()
-    module = NVFP4Linear(bits=4, in_features=64, out_features=32, bias=True, dtype=torch.bfloat16)
+    module = nvfp4_module.NVFP4Linear(bits=4, in_features=64, out_features=32, bias=True, dtype=torch.bfloat16)
     # An FP32 bias whose BF16 rounding would lose the exact cancellation value.
     bias = torch.full((32,), -65536.0, dtype=torch.float32)
     module.pack(linear=type("Source", (), {"bias": bias})(), nvfp4_result=result)
@@ -194,7 +205,7 @@ def test_checkpoint_loader_preserves_wide_bias_for_bf16_forward(tmp_path):
     weight = torch.zeros(1, NVFP4_BLOCK)
     weight[0, 0] = 6.0
     result = gptq_nvfp4_quantize(weight, torch.eye(NVFP4_BLOCK), selector="max")
-    source = NVFP4Linear(bits=4, in_features=NVFP4_BLOCK, out_features=1, bias=True)
+    source = nvfp4_module.NVFP4Linear(bits=4, in_features=NVFP4_BLOCK, out_features=1, bias=True)
     linear = torch.nn.Linear(NVFP4_BLOCK, 1)
     linear.bias.data.fill_(-1537.0)
     source.pack(linear=linear, nvfp4_result=result)
@@ -205,7 +216,7 @@ def test_checkpoint_loader_preserves_wide_bias_for_bf16_forward(tmp_path):
 
     checkpoint = tmp_path / "model.safetensors"
     save_file(CheckpointModel(source).state_dict(), checkpoint, metadata={"format": "pt"})
-    target = NVFP4Linear(bits=4, in_features=NVFP4_BLOCK, out_features=1, bias=True)
+    target = nvfp4_module.NVFP4Linear(bits=4, in_features=NVFP4_BLOCK, out_features=1, bias=True)
     load_checkpoint_in_model_then_tie_weights(
         CheckpointModel(target), checkpoint=str(checkpoint), dtype=torch.bfloat16
     )
@@ -221,12 +232,12 @@ def test_checkpoint_loader_preserves_wide_bias_for_bf16_forward(tmp_path):
 
 def test_state_dict_roundtrip_reproduces_the_forward():
     _, result = _quantized()
-    source = NVFP4Linear(bits=4, in_features=64, out_features=32, dtype=torch.bfloat16)
+    source = nvfp4_module.NVFP4Linear(bits=4, in_features=64, out_features=32, dtype=torch.bfloat16)
     source.pack(nvfp4_result=result)
     x = torch.randn(6, 64, dtype=torch.bfloat16)
     expected = source(x)
 
-    target = NVFP4Linear(bits=4, in_features=64, out_features=32, dtype=torch.bfloat16)
+    target = nvfp4_module.NVFP4Linear(bits=4, in_features=64, out_features=32, dtype=torch.bfloat16)
     target.load_state_dict(source.state_dict())
     target.post_init()
     assert torch.equal(target(x), expected)
@@ -237,23 +248,23 @@ def test_state_dict_roundtrip_reproduces_the_forward():
 
 
 def test_post_init_rejects_a_wrong_packed_shape():
-    module = NVFP4Linear(bits=4, in_features=64, out_features=32, dtype=torch.bfloat16)
+    module = nvfp4_module.NVFP4Linear(bits=4, in_features=64, out_features=32, dtype=torch.bfloat16)
     with pytest.raises(ValueError):
         module.weight = torch.zeros((32, 16), dtype=torch.uint8)
         module.post_init()
 
 
 def test_kernel_declares_the_nvfp4_contract():
-    assert NVFP4Linear.QUANT_TYPE == "nvfp4"
-    assert NVFP4Linear.SUPPORTS_BITS == [4]
-    assert NVFP4Linear.SUPPORTS_IN_FEATURES_DIVISIBLE_BY == [NVFP4_BLOCK]
-    assert NVFP4Linear.CHECKPOINT_REQUIRED_BUFFERS == (
+    assert nvfp4_module.NVFP4Linear.QUANT_TYPE == "nvfp4"
+    assert nvfp4_module.NVFP4Linear.SUPPORTS_BITS == [4]
+    assert nvfp4_module.NVFP4Linear.SUPPORTS_IN_FEATURES_DIVISIBLE_BY == [NVFP4_BLOCK]
+    assert nvfp4_module.NVFP4Linear.CHECKPOINT_REQUIRED_BUFFERS == (
         "weight",
         "weight_scale",
         "weight_scale_2",
     )
     with pytest.raises(ValueError):
-        NVFP4Linear(bits=4, in_features=64, out_features=32, block_size=32)
+        nvfp4_module.NVFP4Linear(bits=4, in_features=64, out_features=32, block_size=32)
 
 
 def test_checkpoint_tensor_rules_match_the_packed_layout():
@@ -275,7 +286,7 @@ def test_checkpoint_tensor_rules_match_the_packed_layout():
 
 @pytest.mark.parametrize("transition", ["half", "copy", "copy-inference", "assign"])
 def test_checkpoint_precision_before_first_forward(transition):
-    source = NVFP4Linear(bits=4, in_features=16, out_features=1, bias=True, bias_dtype=torch.float32)
+    source = nvfp4_module.NVFP4Linear(bits=4, in_features=16, out_features=1, bias=True, bias_dtype=torch.float32)
     source.weight[0, 0] = 0x04  # First E2M1 weight is 2.
     source.weight_scale.fill_(0x38)  # E4M3 scale of 1.
     source.weight_scale_2.fill_(1 + 2**-12)
@@ -284,7 +295,7 @@ def test_checkpoint_precision_before_first_forward(transition):
         target = torch.nn.Sequential(source).half()[0]
     else:
         with torch.inference_mode(transition == "copy-inference"):
-            target = NVFP4Linear(
+            target = nvfp4_module.NVFP4Linear(
                 bits=4, in_features=16, out_features=1, bias=True,
                 bias_dtype=torch.float32 if transition == "copy-inference" else torch.float16,
             )
@@ -302,7 +313,7 @@ def test_checkpoint_precision_before_first_forward(transition):
 
 def test_bias_free_meta_construction_and_materialization():
     with torch.device("meta"):
-        module = NVFP4Linear(bits=4, in_features=16, out_features=1)
+        module = nvfp4_module.NVFP4Linear(bits=4, in_features=16, out_features=1)
     assert all(t.is_meta for t in module.buffers())
 
     module.to_empty(device="cpu")
@@ -310,3 +321,108 @@ def test_bias_free_meta_construction_and_materialization():
     module.pack(nvfp4_result=result)
     x = torch.eye(16)
     torch.testing.assert_close(module(x), _oracle(result, x), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+def test_fused_forward_is_selected_on_accelerator(monkeypatch):
+    _, result = _quantized(seed=11)
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=64, out_features=32, dtype=torch.bfloat16
+    ).to(_FUSED_DEVICE)
+    module.pack(nvfp4_result=result)
+    x = torch.randn(5, 64, device=_FUSED_DEVICE, dtype=torch.bfloat16)
+    calls = []
+    real = nvfp4_module.nvfp4_w4a16_linear
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(nvfp4_module, "nvfp4_w4a16_linear", spy)
+    output = module(x)
+    assert calls == [1]
+    torch.testing.assert_close(
+        output,
+        _oracle(result, x.cpu()).to(_FUSED_DEVICE),
+        rtol=2e-3,
+        atol=2e-3,
+    )
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+def test_portable_forward_remains_available(monkeypatch):
+    _, result = _quantized(seed=12)
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=64, out_features=32, dtype=torch.bfloat16
+    ).to(_FUSED_DEVICE)
+    module.pack(nvfp4_result=result)
+    x = torch.randn(5, 64, device=_FUSED_DEVICE, dtype=torch.bfloat16)
+    calls = []
+    monkeypatch.setattr(nvfp4_module, "nvfp4_w4a16_available", lambda device=None: False)
+    monkeypatch.setattr(nvfp4_module, "nvfp4_w4a16_linear", lambda *args, **kwargs: calls.append(1))
+    output = module(x)
+    assert calls == []
+    torch.testing.assert_close(
+        output,
+        _oracle(result, x.cpu()).to(_FUSED_DEVICE),
+        rtol=2e-3,
+        atol=2e-3,
+    )
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+def test_fp32_forward_keeps_the_exact_path(monkeypatch):
+    _, result = _quantized(seed=13)
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=64, out_features=32, dtype=torch.float32
+    ).to(_FUSED_DEVICE)
+    module.pack(nvfp4_result=result)
+    x = torch.randn(5, 64, device=_FUSED_DEVICE, dtype=torch.float32)
+    calls = []
+    monkeypatch.setattr(nvfp4_module, "nvfp4_w4a16_linear", lambda *args, **kwargs: calls.append(1))
+    output = module(x)
+    assert calls == []
+    assert output.dtype is torch.float32
+    torch.testing.assert_close(
+        output,
+        _oracle(result, x.cpu()).to(_FUSED_DEVICE),
+        rtol=2e-3,
+        atol=2e-3,
+    )
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+def test_fused_forward_keeps_packed_storage():
+    _, result = _quantized(seed=14)
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=64, out_features=32, dtype=torch.bfloat16
+    ).to(_FUSED_DEVICE)
+    module.pack(nvfp4_result=result)
+    expected = {
+        name: (tensor.shape, tensor.dtype, tensor.device)
+        for name, tensor in module._buffers.items()
+    }
+    x = torch.randn(5, 64, device=_FUSED_DEVICE, dtype=torch.bfloat16)
+    with torch.inference_mode():
+        module(x)
+        module(x)
+    assert {
+        name: (tensor.shape, tensor.dtype, tensor.device)
+        for name, tensor in module._buffers.items()
+    } == expected
+    assert module.weight.dtype is torch.uint8
+    assert module.weight.numel() == 32 * 64 // 2
+    assert module.weight_scale.dtype is torch.uint8
+    dense_numel = 32 * 64
+    assert not any(
+        torch.is_tensor(value) and value.numel() >= dense_numel
+        for value in vars(module).values()
+    )
+
+
+def test_fused_availability_aliases_reject_cpu():
+    from gptqmodel.utils.nvfp4_triton import mxfp8_w8a16_available
+
+    for device in (torch.device("cpu"), "meta"):
+        assert nvfp4_w4a16_available(device) is False
+        assert mxfp8_w8a16_available(device) is False
