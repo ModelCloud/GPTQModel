@@ -188,3 +188,29 @@ def test_fitq_mlx_converts_a_llama_layer_end_to_end(tmp_path):
     output = mlx_model(mx.array([[1, 2, 3]]))
     mx.eval(output)
     assert output.shape == (1, 3, config.vocab_size)
+
+
+def test_fitq_mlx_gemv_split_target_is_device_aware(monkeypatch):
+    import gptqmodel.nn_modules.qlinear.mlx_fitq as mlx_fitq
+
+    # N=4096 -> 64 tile blocks; M5 Ultra targets 160 threadgroups (4 splits),
+    # while M6 keeps its 64-threadgroup target (1 split).
+    monkeypatch.setattr(mlx_fitq, "_is_m5_ultra", lambda: True)
+    assert mlx_fitq._gemv_splits(256, 256) == 4
+    monkeypatch.setattr(mlx_fitq, "_is_m5_ultra", lambda: False)
+    assert mlx_fitq._gemv_splits(256, 256) == 1
+
+
+@requires_metal
+def test_fitq_mlx_m5_ultra_split_plan_matches_torch(monkeypatch):
+    import gptqmodel.nn_modules.qlinear.mlx_fitq as mlx_fitq
+
+    monkeypatch.setattr(mlx_fitq, "_is_m5_ultra", lambda: True)
+    source, _, _ = _source("t3", 64, 128)
+    model, _ = _transfer(monkeypatch, source)
+    rng = np.random.default_rng(23)
+    x = rng.normal(0, 0.2, (8, source.in_features)).astype(np.float32)
+    expected = source(torch.from_numpy(x)).detach().numpy()
+    actual = model(mx.array(x))
+    mx.eval(actual)
+    np.testing.assert_allclose(np.array(actual), expected, rtol=5e-3, atol=5e-4)
