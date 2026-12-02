@@ -414,6 +414,53 @@ def test_sinq_device_nf_codebook_forward_and_cpu_parity(dtype, codebook, bits):
     assert actual.dtype == dtype
 
 
+@pytest.mark.parametrize(("codebook", "bits"), [("nf4", 4), ("nf3", 3)])
+@pytest.mark.parametrize("layout", ["constant", "alternating"])
+def test_sinq_device_nf_extreme_tiles_stay_finite(codebook, bits, layout):
+    source = _make_linear(torch.float32, in_features=64, out_features=1)
+    task = SINQ(
+        source,
+        SINQConfig(
+            bits=bits,
+            group_size=64,
+            codebook=codebook,
+            offload_to_disk=False,
+        ),
+    )
+    blocks = torch.empty((1, 1, 64), dtype=torch.float32, device=_device())
+    if layout == "constant":
+        blocks.fill_(3.0e38)
+    else:
+        blocks[0, 0, 0::2] = 3.0e38
+        blocks[0, 0, 1::2] = -3.0e38
+
+    dequant, stored_scale, zero, col_scale = task._fit_tiles(
+        blocks,
+        apply=False,
+        iters=0,
+        weight_dtype=torch.float32,
+    )
+
+    for name, value in (
+        ("dequant", dequant),
+        ("stored_scale", stored_scale),
+        ("zero", zero),
+        ("col_scale", col_scale),
+    ):
+        assert torch.isfinite(value).all(), name
+
+    if layout == "constant":
+        torch.testing.assert_close(
+            dequant, torch.full_like(dequant, 3.0e38), rtol=1e-6, atol=0
+        )
+    else:
+        assert bool((dequant > 0).any())
+        assert bool((dequant < 0).any())
+        torch.testing.assert_close(
+            dequant.abs().amax(), torch.tensor(3.0e38, device=_device()), rtol=1e-6, atol=0
+        )
+
+
 def test_sinq_device_kernel_selection():
     kernel = select_quant_linear(
         bits=4,

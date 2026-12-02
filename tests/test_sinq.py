@@ -370,6 +370,108 @@ def test_sinq_nf_fit_matches_fp64_oracle(codebook, bits):
     torch.testing.assert_close(zero.double(), expected_zero, rtol=1e-6, atol=1e-7)
 
 
+@pytest.mark.parametrize(("codebook", "bits"), [("nf4", 4), ("nf3", 3)])
+@pytest.mark.parametrize("layout", ["constant", "alternating"])
+def test_sinq_nf_fit_extreme_tiles_stay_finite(codebook, bits, layout):
+    source = _make_linear(64, 1, dtype=torch.float32)
+    task = SINQ(
+        source,
+        SINQConfig(bits=bits, group_size=64, codebook=codebook),
+    )
+    blocks = torch.empty((1, 1, 64), dtype=torch.float32)
+    if layout == "constant":
+        blocks.fill_(3.0e38)
+    else:
+        blocks[0, 0, 0::2] = 3.0e38
+        blocks[0, 0, 1::2] = -3.0e38
+
+    dequant, stored_scale, zero, col_scale = task._fit_tiles(
+        blocks,
+        apply=False,
+        iters=0,
+        weight_dtype=torch.float32,
+    )
+
+    for name, value in (
+        ("dequant", dequant),
+        ("stored_scale", stored_scale),
+        ("zero", zero),
+        ("col_scale", col_scale),
+    ):
+        assert torch.isfinite(value).all(), name
+
+    if layout == "constant":
+        torch.testing.assert_close(
+            dequant, torch.full_like(dequant, 3.0e38), rtol=1e-6, atol=0
+        )
+    else:
+        assert bool((dequant > 0).any())
+        assert bool((dequant < 0).any())
+        torch.testing.assert_close(
+            dequant.abs().amax(), torch.tensor(3.0e38), rtol=1e-6, atol=0
+        )
+
+
+@pytest.mark.parametrize(("codebook", "bits"), [("nf4", 4), ("nf3", 3)])
+def test_sinq_nf_extreme_weight_quantize_is_finite_and_pack_rejects(codebook, bits):
+    source = nn.Linear(64, 32, bias=False, dtype=torch.bfloat16)
+    with torch.no_grad():
+        source.weight.fill_(3.0e38)
+    task = SINQ(
+        source,
+        SINQConfig(bits=bits, group_size=32, codebook=codebook),
+    )
+    replay, scales, zeros, g_idx, *_ = task.quantize()
+    for name, value in (
+        ("replay", replay),
+        ("scales", scales),
+        ("zeros", zeros),
+        ("sinq_scale", task.sinq_scale),
+    ):
+        assert torch.isfinite(value).all(), name
+
+    pack_source = nn.Linear(64, 32, bias=False, dtype=torch.float32)
+    with torch.no_grad():
+        pack_source.weight.copy_(task.pack_weight)
+    module = SinqLinear(
+        bits=bits,
+        group_size=32,
+        desc_act=False,
+        sym=False,
+        in_features=64,
+        out_features=32,
+        bias=False,
+        register_buffers=False,
+        dtype=torch.bfloat16,
+        compile=False,
+        codebook=codebook,
+    )
+    # The quantizer no longer emits NaN, but this magnitude cannot be stored
+    # in the checkpoint's FP16 scale layout. The packer must reject it
+    # explicitly instead of writing a NaN scale.
+    with pytest.raises(ValueError, match=r"source nonfinite=0"):
+        module.pack(pack_source, scales, zeros, g_idx, s_extra=task.sinq_scale)
+
+
+@pytest.mark.parametrize(("codebook", "bits"), [("nf4", 4), ("nf3", 3)])
+def test_sinq_nf_fit_rejects_unrepresentable_extreme_tile(codebook, bits):
+    source = _make_linear(64, 1, dtype=torch.float32)
+    task = SINQ(
+        source,
+        SINQConfig(bits=bits, group_size=64, codebook=codebook),
+    )
+    blocks = torch.full((1, 1, 64), 3.0e38)
+    blocks[0, 0, -1] = -3.0e38
+
+    with pytest.raises(ValueError, match="exceeds the FP32 storage range"):
+        task._fit_tiles(
+            blocks,
+            apply=False,
+            iters=0,
+            weight_dtype=torch.float32,
+        )
+
+
 @pytest.mark.parametrize(
     "values",
     [
