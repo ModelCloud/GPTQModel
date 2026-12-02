@@ -304,6 +304,44 @@ def test_twla_block_quantize_rounds_metadata_before_reconstruction():
     assert torch.equal(shifts, shifts.half().float())
 
 
+def test_twla_block_quantize_rejects_metadata_underflow():
+    """A nonzero scale/shift must not silently become zero in the metadata dtype.
+
+    Row 0 has a nonzero ternary scale and a zero shift; row 1 has a zero
+    ternary support and a nonzero shift.  Both metadata values are below the
+    smallest FP16 subnormal, so narrowing them destroys the whole tile.
+    """
+
+    alternating = torch.tensor([1.0e-8, -1.0e-8] * 16, dtype=torch.float32)
+    constant = torch.full((32,), 1.0e-8, dtype=torch.float32)
+    weight = torch.stack((alternating, constant))
+
+    full = twla_block_quantize(
+        weight,
+        None,
+        None,
+        group_size=32,
+        blocksize=32,
+        e2m_iters=15,
+    )
+    assert (full["scales"] != 0).any()
+    assert (full["shifts"] != 0).any()
+    assert (full["scales"].to(torch.float16) == 0).all()
+    assert (full["shifts"].to(torch.float16) == 0).all()
+    assert (full["reconstruction"] != 0).all()
+
+    with pytest.raises(ValueError, match="underflow"):
+        twla_block_quantize(
+            weight,
+            None,
+            None,
+            group_size=32,
+            blocksize=32,
+            e2m_iters=15,
+            metadata_dtype=torch.float16,
+        )
+
+
 def test_twla_block_quantize_per_channel_path():
     generator = torch.Generator(device="cpu").manual_seed(15)
     weight = torch.randn(3, 48, generator=generator)
@@ -754,6 +792,32 @@ def test_solver_with_hessian_learns_rotation():
     codes = unpack_trits(payload["qweight"], 32)
     assert set(codes.unique().tolist()) <= {-1, 0, 1}
     assert result[0].shape == (5, 32)
+
+
+def test_solver_rejects_metadata_underflow():
+    """The production TWLA path fixes FP16 metadata; it must not zero a layer."""
+
+    linear = nn.Linear(32, 5, bias=False)
+    with torch.no_grad():
+        linear.weight.fill_(1.0e-8)
+    named = NamedModule(
+        linear,
+        name="q_proj",
+        full_name="model.layers.0.self_attn.q_proj",
+        layer_index=0,
+    )
+    cfg = TWLAConfig(
+        group_size=32,
+        e2m_iters=15,
+        kotms=False,
+        act_bits=16,
+        offload_to_disk=False,
+    )
+    task = TWLA(module=named, qcfg=cfg)
+    task.nsamples = 0
+
+    with pytest.raises(ValueError, match="underflow"):
+        task.quantize()
 
 
 def test_solver_replay_matches_deployed_kernel():
