@@ -4,10 +4,12 @@
 
 from __future__ import annotations
 
+from itertools import islice
 from typing import Dict, Iterable, List, Optional, Sequence
 
 import torch
 import torch.nn.functional as F
+from torch.nn.utils.rnn import pad_sequence
 
 from ...utils.logger import setup_logger
 from .optim import OstOptimizer, orthogonal_parameters, scaling_parameters
@@ -86,18 +88,11 @@ def kl_top_loss(
     return total / count
 
 
-def _batch_iter(batches: Sequence[Dict[str, torch.Tensor]], seed: int) -> Iterable[Dict[str, torch.Tensor]]:
-    generator = torch.Generator(device="cpu")
-    generator.manual_seed(int(seed))
-    order = list(range(len(batches)))
-    while True:
-        permutation = torch.randperm(len(order), generator=generator).tolist()
-        for index in permutation:
-            yield batches[index]
+_TOKEN_KEYS = frozenset({"input_ids", "attention_mask", "position_ids", "labels"})
 
 
 def _iter_batch_rows(batch: Dict[str, torch.Tensor]) -> Iterable[Dict[str, torch.Tensor]]:
-    """Yield one single-row calibration item from a prepared batch.
+    """Yield the usable, trimmed rows from a prepared calibration batch.
 
     Prepared batches are already padded to a common width. Splitting them into
     rows lets the training loop regroup rows across source batches, so the
@@ -114,30 +109,39 @@ def _iter_batch_rows(batch: Dict[str, torch.Tensor]) -> Iterable[Dict[str, torch
             "OSTQuant: calibration `input_ids` must be one or two dimensional, "
             f"got {tuple(input_ids.shape)}."
         )
-    rows = int(input_ids.shape[0])
-    attention_mask = batch.get("attention_mask")
-    if attention_mask is not None:
-        if not isinstance(attention_mask, torch.Tensor):
-            raise TypeError("OSTQuant: calibration `attention_mask` must be a tensor.")
-        if attention_mask.dim() == 1:
-            attention_mask = attention_mask.unsqueeze(0)
-        if attention_mask.dim() != 2 or attention_mask.shape[0] != rows:
+    token_fields = {"input_ids": input_ids}
+    for key in ("attention_mask", "position_ids", "labels"):
+        value = batch.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, torch.Tensor):
+            raise TypeError(f"OSTQuant: calibration `{key}` must be a tensor.")
+        if value.dim() == 1:
+            value = value.unsqueeze(0)
+        if key == "position_ids" and value.shape == (1, input_ids.shape[1]):
+            value = value.expand_as(input_ids)
+        if value.shape != input_ids.shape:
             raise ValueError(
-                "OSTQuant: calibration `attention_mask` must match the `input_ids` rows, "
-                f"got {tuple(attention_mask.shape)} and {tuple(input_ids.shape)}."
+                f"OSTQuant: calibration `{key}` must match `input_ids`, "
+                f"got {tuple(value.shape)} and {tuple(input_ids.shape)}."
             )
+        token_fields[key] = value
+
+    if input_ids.shape[1] == 0:
+        return
+    rows = input_ids.shape[0]
     for index in range(rows):
-        row = {"input_ids": input_ids[index : index + 1]}
-        if attention_mask is not None:
-            row["attention_mask"] = attention_mask[index : index + 1]
+        row = {key: value[index : index + 1] for key, value in token_fields.items()}
         for key, value in batch.items():
-            if key in ("input_ids", "attention_mask"):
+            if key in _TOKEN_KEYS:
                 continue
             if isinstance(value, torch.Tensor) and value.dim() > 0 and value.shape[0] == rows:
                 row[key] = value[index : index + 1]
             else:
                 row[key] = value
-        yield row
+        trimmed = _trim_row(row)
+        if trimmed is not None:
+            yield trimmed
 
 
 def _trim_row(row: Dict[str, torch.Tensor]) -> Optional[Dict[str, torch.Tensor]]:
@@ -156,10 +160,10 @@ def _trim_row(row: Dict[str, torch.Tensor]) -> Optional[Dict[str, torch.Tensor]]
     end = int(positions[-1]) + 1
     if start == 0 and end == int(row["input_ids"].shape[1]):
         return row
-    trimmed = dict(row)
-    trimmed["input_ids"] = row["input_ids"][:, start:end]
-    trimmed["attention_mask"] = mask[:, start:end]
-    return trimmed
+    return {
+        key: value[:, start:end] if key in _TOKEN_KEYS else value
+        for key, value in row.items()
+    }
 
 
 def _collate_rows(
@@ -174,30 +178,40 @@ def _collate_rows(
         raise ValueError("OSTQuant: a micro-batch must contain at least one row.")
     if padding_side not in ("left", "right"):
         raise ValueError(f"OSTQuant: unsupported calibration padding side {padding_side!r}.")
-    first_ids = rows[0]["input_ids"]
-    max_length = max(int(row["input_ids"].shape[1]) for row in rows)
-    input_ids = torch.full((len(rows), max_length), int(pad_token_id), dtype=first_ids.dtype)
-    first_mask = rows[0].get("attention_mask")
-    mask_dtype = first_mask.dtype if isinstance(first_mask, torch.Tensor) else torch.bool
-    attention_mask = torch.zeros((len(rows), max_length), dtype=mask_dtype)
-    for index, row in enumerate(rows):
-        row_ids = row["input_ids"]
-        length = int(row_ids.shape[1])
-        start = max_length - length if padding_side == "left" else 0
-        input_ids[index, start : start + length] = row_ids[0]
-        row_mask = row.get("attention_mask")
-        if isinstance(row_mask, torch.Tensor):
-            attention_mask[index, start : start + length] = row_mask[0]
-        else:
-            attention_mask[index, start : start + length] = True
-    batch = {"input_ids": input_ids, "attention_mask": attention_mask}
-    for key in rows[0]:
-        if key in ("input_ids", "attention_mask"):
-            continue
-        values = [row.get(key) for row in rows]
-        if all(isinstance(value, torch.Tensor) and value.shape[:1] == (1,) for value in values):
+    input_ids = [row["input_ids"][0] for row in rows]
+    masks = [
+        row["attention_mask"][0].bool() if "attention_mask" in row else torch.ones_like(ids, dtype=torch.bool)
+        for row, ids in zip(rows, input_ids)
+    ]
+    # Anchor positions to each trimmed row so left padding cannot shift RoPE.
+    positions = [
+        row["position_ids"][0] if "position_ids" in row else torch.arange(ids.numel(), device=ids.device)
+        for row, ids in zip(rows, input_ids)
+    ]
+    batch = {
+        "input_ids": pad_sequence(input_ids, batch_first=True, padding_value=pad_token_id, padding_side=padding_side),
+        "attention_mask": pad_sequence(masks, batch_first=True, padding_side=padding_side),
+        "position_ids": pad_sequence(positions, batch_first=True, padding_side=padding_side),
+    }
+    collated_keys = frozenset(batch)
+    extra_keys = rows[0].keys() - collated_keys
+    if any(row.keys() - collated_keys != extra_keys for row in rows[1:]):
+        raise ValueError("OSTQuant: extra calibration keys must match across rows in a micro-batch.")
+    for key in sorted(extra_keys):
+        values = [row[key] for row in rows]
+        if key == "labels":
+            batch[key] = pad_sequence(
+                [value[0] for value in values],
+                batch_first=True,
+                padding_value=-100,
+                padding_side=padding_side,
+            )
+        elif all(isinstance(value, torch.Tensor) and value.shape[:1] == (1,) for value in values):
             batch[key] = torch.cat(values, dim=0)
-        elif all(not isinstance(value, torch.Tensor) and value == values[0] for value in values[1:]):
+        elif len(values) == 1 or (
+            not isinstance(values[0], torch.Tensor)
+            and all(not isinstance(value, torch.Tensor) and value == values[0] for value in values[1:])
+        ):
             batch[key] = values[0]
         else:
             raise ValueError(f"OSTQuant: cannot collate calibration key `{key}`.")
@@ -215,13 +229,17 @@ def _row_iter(
     batches: Sequence[Dict[str, torch.Tensor]],
     seed: int,
 ) -> Iterable[Dict[str, torch.Tensor]]:
-    """Yield trimmed single rows in the seeded, endlessly cycled batch order."""
+    """Cycle shuffled batches while each sweep contains usable rows."""
 
-    for batch in _batch_iter(batches, seed):
-        for row in _iter_batch_rows(batch):
-            trimmed = _trim_row(row)
-            if trimmed is not None:
-                yield trimmed
+    generator = torch.Generator(device="cpu").manual_seed(int(seed))
+    while True:
+        found_row = False
+        for index in torch.randperm(len(batches), generator=generator).tolist():
+            for row in _iter_batch_rows(batches[index]):
+                found_row = True
+                yield row
+        if not found_row:
+            raise ValueError("OSTQuant: no valid calibration tokens were found.")
 
 
 def _move_batch(batch: Dict[str, torch.Tensor], device: torch.device) -> Dict[str, torch.Tensor]:
@@ -235,6 +253,26 @@ def _move_batch(batch: Dict[str, torch.Tensor], device: torch.device) -> Dict[st
             moved[key] = value
     moved.setdefault("use_cache", False)
     return moved
+
+
+def _verification_batch(
+    batches: Sequence[Dict[str, torch.Tensor]],
+    device: torch.device,
+    *,
+    micro_batch_size: int,
+    padding_side: str,
+    pad_token_id: int,
+) -> Dict[str, torch.Tensor]:
+    """Use up to one micro-batch from the first prepared batch with valid rows."""
+
+    for batch in batches:
+        rows = list(islice(_iter_batch_rows(batch), micro_batch_size))
+        if rows:
+            return _move_batch(
+                _collate_rows(rows, padding_side=padding_side, pad_token_id=pad_token_id),
+                device,
+            )
+    raise ValueError("OSTQuant: no valid calibration tokens were found.")
 
 
 def train_ost_transforms(
@@ -289,8 +327,6 @@ def train_ost_transforms(
     for step in range(steps):
         rows: List[Dict[str, torch.Tensor]] = [next(iterator) for _ in range(batch_size)]
         global_count = sum(_valid_token_count(row) for row in rows)
-        if global_count <= 0:
-            raise ValueError("OSTQuant: an optimizer batch contained no valid calibration tokens.")
         optimizer.zero_grad()
         step_loss = 0.0
         for start in range(0, len(rows), micro_batch_size):

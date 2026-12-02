@@ -12,7 +12,7 @@ import torch
 from ...utils.logger import setup_logger
 from ..config import METHOD
 from .state import build_ost_state, fuse_state
-from .train import train_ost_transforms
+from .train import _verification_batch, train_ost_transforms
 
 
 log = setup_logger()
@@ -102,18 +102,6 @@ def _neutrality_tolerance(config, storage_dtype: torch.dtype) -> float:
     return float(config.ost_neutrality_tol) * max(1.0, epsilon_ratio)
 
 
-def _verification_batch(batches: Sequence[Dict[str, torch.Tensor]], device: torch.device):
-    for batch in batches:
-        moved = {
-            key: value.to(device) if isinstance(value, torch.Tensor) else value
-            for key, value in batch.items()
-        }
-        moved.setdefault("use_cache", False)
-        if moved.get("input_ids") is not None:
-            return moved
-    raise ValueError("OSTQuant: no calibration batch with `input_ids` is available.")
-
-
 @torch.inference_mode(False)
 def apply_ostquant(
     owner,
@@ -181,9 +169,7 @@ def apply_ostquant(
         try:
             tokenizer = getattr(owner, "tokenizer", None)
             padding_side = getattr(tokenizer, "padding_side", None) or "right"
-            pad_token_id = getattr(tokenizer, "pad_token_id", None)
-            if pad_token_id is None:
-                pad_token_id = 0
+            pad_token_id = int(getattr(tokenizer, "pad_token_id", None) or 0)
             stats = train_ost_transforms(
                 state,
                 model,
@@ -197,10 +183,16 @@ def apply_ostquant(
                 batch_size=config.ost_batch_size,
                 micro_batch_size=config.ost_micro_batch_size,
                 padding_side=padding_side,
-                pad_token_id=int(pad_token_id),
+                pad_token_id=pad_token_id,
             )
 
-            verification = _verification_batch(batches, current)
+            verification = _verification_batch(
+                batches,
+                current,
+                micro_batch_size=config.ost_micro_batch_size,
+                padding_side=padding_side,
+                pad_token_id=pad_token_id,
+            )
             with torch.no_grad():
                 pre_fusion_logits = _extract_logits(model(**verification))
 

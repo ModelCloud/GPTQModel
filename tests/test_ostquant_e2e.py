@@ -207,7 +207,7 @@ def test_ostquant_bf16_documented_path_quantizes_and_saves(tmp_path: Path):
         dtype=torch.bfloat16,
     )
     model.quantize(
-        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
+        CalibrationConfig(dataset=calibration, batch_size=3, min_length=1),
         backend=BACKEND.TORCH,
     )
     assert model.quantized is True

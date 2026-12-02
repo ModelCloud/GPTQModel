@@ -188,14 +188,15 @@ per row, so the stage decouples the optimizer batch from the forward batch:
 - `ost_micro_batch_size` (default `1`) is the number of rows in one
   forward/backward micro-batch. It must not exceed `ost_batch_size`.
 
-Rows are regrouped from the prepared calibration batches, so the optimizer
-batch no longer has to match `CalibrationConfig.batch_size`. Each row is
-trimmed to its attention-mask extent and padded to the micro-batch width. Every
-micro-batch contributes a token-weighted KL term, so the accumulated gradient
-equals the gradient of one forward over the whole optimizer batch. A partial
-final micro-batch is kept: `ost_batch_size=8` with `ost_micro_batch_size=3`
-runs 3, 3 and 2 rows. The row stream is cycled, so a small corpus still fills
-every step.
+OSTQuant regroups rows from the prepared calibration batches independently of
+`CalibrationConfig.batch_size`. It trims each row to its attention-mask extent
+and pads it to the micro-batch width.
+Explicit position IDs follow their tokens through both operations. Implicit
+positions start at zero within each trimmed row, including with left padding.
+Each micro-batch contributes a token-weighted KL term. For example,
+`ost_batch_size=8` with `ost_micro_batch_size=3` runs micro-batches of 3, 3 and 2
+rows. The row stream skips empty and fully masked rows and cycles a small
+corpus to fill each step. A sweep with no usable tokens raises an error.
 
 Raising `ost_micro_batch_size` increases throughput; lowering it reduces peak
 memory. The default micro-batch of one row keeps each forward at the previous
@@ -205,7 +206,9 @@ full-length rows resident at once.
 ```mermaid
 flowchart TD
     A["Prepared calibration batches"] --> B["Row stream: trim to mask, seeded order"]
-    B --> C["Gather ost_batch_size rows"]
+    B --> V{"Any usable rows in the sweep?"}
+    V -- no --> R["Raise a calibration error"]
+    V -- yes --> C["Gather ost_batch_size rows"]
     C --> D["Split into ost_micro_batch_size chunks"]
     D --> E["Teacher forward, student forward, KL-Top loss"]
     E --> F["Scale by valid tokens / batch valid tokens"]
@@ -225,6 +228,7 @@ flowchart TD
 | Gradient | One backward per step | Token-weighted accumulation over micro-batches before one optimizer step |
 | Peak activation memory | Grew with the prepared batch size | Bounded by the micro-batch size |
 | Small corpus | Steps cycled over prepared batches | Steps cycle the row stream; partial micro-batches are kept |
+| Post-fusion neutrality | Compared the first prepared batch | Compares one micro-batch from the first prepared batch with usable rows |
 
 ## Fusion and neutrality
 
@@ -236,11 +240,13 @@ transactionally:
 2. Untie the embedding and LM head when they share storage, because the head
    absorbs the final-norm gain and the embedding does not.
 3. Write the fused weights, biases and inverse-norm gains.
-4. Compare the unquantized logits before and after fusion on one calibration
-   batch. A relative error above the effective budget rolls the model back and
-   raises. `ost_neutrality_tol` defaults to `1e-2` for FP16 and FP32 storage;
-   BF16 scales it by the dtype epsilon ratio (8x), because the final cast to
-   BF16, which keeps three fewer mantissa bits than FP16, dominates the
+4. Compare the unquantized logits before and after fusion on the same
+   calibration micro-batch of up to `ost_micro_batch_size` rows. This also
+   bounds the check when `ost_steps=0`. A relative error above the effective
+   budget rolls the model back and raises. `ost_neutrality_tol` defaults to
+   `1e-2` for FP16 and FP32 storage. BF16 scales it by the dtype epsilon ratio
+   (8x). The final cast to BF16, which keeps three fewer mantissa bits than
+   FP16, dominates the
    residual. The measured residual is below `1e-5` in FP32, about `6e-3` in
    FP16 (`6e-3`-`9e-3`), and `1.4e-2`-`5.4e-2` in BF16 depending on the model
    and calibration set, so the check is a storage-precision guard rather than
@@ -272,7 +278,8 @@ flowchart TD
     B --> C[Prepare calibration batches once]
     C --> D[Build state and WOMI initialization]
     D --> E[KL-Top training with fake-quantized effective weights]
-    E --> F[Fuse transforms into weights, biases and norms]
+    E --> V["Select one calibration micro-batch and record pre-fusion logits"]
+    V --> F[Fuse transforms into weights, biases and norms]
     F --> G{Neutrality check}
     G -- pass --> H[GPTQ loop starts on the fused model device]
     G -- fail --> R[Rollback and raise]
