@@ -192,6 +192,91 @@ def test_neutrality_check_rolls_back_large_fp16_logits(monkeypatch):
         torch.testing.assert_close(model(**batch).logits, reference, rtol=0, atol=0)
 
 
+def test_neutrality_tolerance_scales_for_bf16_only():
+    config = OstQuantConfig()
+    assert ost_apply._neutrality_tolerance(config, torch.float16) == config.ost_neutrality_tol
+    assert ost_apply._neutrality_tolerance(config, torch.float32) == config.ost_neutrality_tol
+    assert ost_apply._neutrality_tolerance(config, torch.bfloat16) == pytest.approx(
+        8.0 * config.ost_neutrality_tol
+    )
+
+
+def _bf16_owner():
+    model = _llama_model().to(torch.bfloat16)
+    owner = _Owner(model)
+    owner.quantize_config = OstQuantConfig(group_size=-1, ost_steps=0, ost_womi=False)
+    return model, owner
+
+
+def test_bf16_neutrality_accepts_a_cast_sized_drift(monkeypatch):
+    """The bf16 budget accepts a drift that the fp16 budget rejected.
+
+    The perturbation moves the logits by ~0.1 relative, above the configured
+    5e-2 but inside the bf16 epsilon-scaled budget. This is the regression
+    test for the fix: it raises on the previous code.
+    """
+
+    model, owner = _bf16_owner()
+    batch = {"input_ids": torch.arange(1, 17).unsqueeze(0), "use_cache": False}
+    with torch.no_grad():
+        model.lm_head.weight.mul_(50_000)
+        reference = model(**batch).logits
+    assert torch.isfinite(reference).all()
+
+    original_fuse = ost_apply.fuse_state
+
+    def perturb_fused_head(state, model):
+        rollback = original_fuse(state, model)
+        with torch.no_grad():
+            model.lm_head.weight.mul_(1.1)
+        return rollback
+
+    monkeypatch.setattr(ost_apply, "fuse_state", perturb_fused_head)
+    stats = ost_apply.apply_ostquant(owner, [batch])
+    assert stats["neutrality_relative_error"] > owner.quantize_config.ost_neutrality_tol, (
+        "the drift must be above the configured fp16 budget to prove the bf16 "
+        "scale is what accepted it"
+    )
+    assert stats["neutrality_relative_error"] < 8.0 * owner.quantize_config.ost_neutrality_tol, (
+        "the drift must stay inside the bf16 budget"
+    )
+
+
+def test_neutrality_check_rolls_back_large_bf16_logits(monkeypatch):
+    """A genuinely broken bf16 fusion is still rejected by the scaled budget."""
+
+    model, owner = _bf16_owner()
+    batch = {"input_ids": torch.arange(1, 17).unsqueeze(0), "use_cache": False}
+    with torch.no_grad():
+        model.lm_head.weight.mul_(50_000)
+        reference = model(**batch).logits
+    assert torch.isfinite(reference).all()
+    before = {name: p.detach().clone() for name, p in model.named_parameters()}
+
+    original_fuse = ost_apply.fuse_state
+
+    def perturb_fused_head(state, model):
+        rollback = original_fuse(state, model)
+        with torch.no_grad():
+            model.lm_head.weight.mul_(3.0)
+            fused = model(**batch).logits
+        assert torch.isfinite(fused).all()
+        relative = (fused.double() - reference.double()).norm() / reference.double().norm()
+        assert relative > 8.0 * owner.quantize_config.ost_neutrality_tol, (
+            "the corruption must exceed the bf16 budget for the rejection to "
+            "prove the check still fires"
+        )
+        return rollback
+
+    monkeypatch.setattr(ost_apply, "fuse_state", perturb_fused_head)
+    with pytest.raises(RuntimeError, match="changed the unquantized logits"):
+        ost_apply.apply_ostquant(owner, [batch])
+    for name, parameter in model.named_parameters():
+        torch.testing.assert_close(parameter, before[name], rtol=0, atol=0)
+    with torch.no_grad():
+        torch.testing.assert_close(model(**batch).logits, reference, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("factory", [_llama_model, _qwen2_model])
 def test_fusion_rolls_back_when_a_write_raises(factory, monkeypatch):
     model = factory()

@@ -153,8 +153,11 @@ transactionally:
    absorbs the final-norm gain and the embedding does not.
 3. Write the fused weights, biases and inverse-norm gains.
 4. Compare the unquantized logits before and after fusion on one calibration
-   batch. A relative error above `ost_neutrality_tol` (default `5e-2`) rolls
-   the model back and raises.
+   batch. A relative error above the effective budget rolls the model back and
+   raises. The budget is `ost_neutrality_tol` (default `5e-2`) for FP16 and
+   FP32 storage; BF16 scales it by the dtype epsilon ratio (8x), because the
+   final cast to BF16, which keeps three fewer mantissa bits than FP16,
+   dominates the residual.
 
 The fusion arithmetic runs in FP32 even when the model is BF16/FP16, then casts
 once to the storage dtype. This is the same precision policy the existing
