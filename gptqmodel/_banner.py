@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
-from pathlib import Path
 from typing import Iterable
 
 
@@ -56,20 +55,11 @@ def build_startup_banner(
 
 
 def _get_git_commit():
-    """Read the package checkout's commit independently of the caller's directory."""
-    import subprocess
-    try:
-        repo_root = Path(__file__).resolve().parent.parent
-        if not (repo_root / ".git").exists():
-            return ""
-        commit = subprocess.check_output(
-            ["git", "-C", str(repo_root), "rev-parse", "--short", "HEAD"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        return f"+{commit}"
-    except Exception:
-        return ""
+    """Return the ``+<commit>`` banner suffix, or "" when it is unknown."""
+    from ._build_info import resolve_commit
+
+    commit = resolve_commit()
+    return f"+{commit}" if commit else ""
 
 def get_startup_banner(
     ascii_logo: str,
