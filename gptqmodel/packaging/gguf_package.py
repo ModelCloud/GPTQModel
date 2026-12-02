@@ -1051,7 +1051,11 @@ def _materialize(reader: _ShardReader, tensor: _PlannedTensor) -> np.ndarray:
 def _verify_written(path: Path, plan: _Plan) -> None:
     from ..utils.internal_gguf import GGUFReader
 
-    reader = GGUFReader(path)
+    # The read-back consumes only tensor names, types and shapes. Decoding every
+    # element of the metadata arrays (the tokenizer vocabulary is by far the
+    # largest) costs seconds on a real vocabulary and cannot affect this check,
+    # so take the reader's inspect-only view of those arrays.
+    reader = GGUFReader(path, _inspect_only=True)
     written: Dict[str, Tuple[str, Tuple[int, ...]]] = {}
     for tensor in reader.tensors:
         logical = tuple(int(value) for value in reversed(tensor.shape.tolist()))
