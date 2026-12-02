@@ -1558,6 +1558,14 @@ def _quantize_gguf_tensor_numpy(weight: np.ndarray, tensor_qtype) -> np.ndarray:
 
 
 def _pack_gguf_tensor_numpy(weight: np.ndarray, resolved_qtype: str) -> np.ndarray:
+    # ggml's native Q8_0 quantizer emits the same bytes as the reference
+    # package and is 1.5-1.8x faster on real module shapes. Keep the other
+    # formats on the reference order: the native K-quant quantizers are slower
+    # (Q4_K is ~6x slower) and are only a fallback.
+    if resolved_qtype == "Q8_0":
+        packed = _ggml_native_quantize(weight, resolved_qtype)
+        if packed is not None:
+            return packed
     if _GGUF_AVAILABLE:
         qtype = getattr(gguf_lib.GGMLQuantizationType, resolved_qtype, None)
         try:
@@ -1826,6 +1834,11 @@ def _dequantize_gguf_tensor_numpy(data: np.ndarray, tensor_type) -> np.ndarray:
     if resolved_qtype == "Q5_0":
         return _dequantize_q5_0_numpy(np.asarray(data, dtype=np.uint8))
     if resolved_qtype == "Q8_0":
+        # ggml's SIMD dequantizer is 4-6x faster than the NumPy product and
+        # returns the same FP32 values; the NumPy branch stays the fallback.
+        dequantized = _ggml_native_dequantize(np.asarray(data, dtype=np.uint8), resolved_qtype)
+        if dequantized is not None:
+            return dequantized
         rows = np.asarray(data, dtype=np.uint8)
         type_size = _GGUF_TYPE_INFO["Q8_0"]["type_size"]
         blocks = rows.reshape(-1, type_size)
