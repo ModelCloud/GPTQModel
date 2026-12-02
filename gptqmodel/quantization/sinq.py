@@ -425,6 +425,13 @@ class SINQ(RTN):
         largest centered magnitude, and selects the nearest codebook level.
         The stored zero is the continuous ``-mean / step`` shift; the
         inference kernel subtracts it before applying the stored step.
+
+        A tile whose magnitude can overflow the FP32 centering step is first
+        divided by its largest magnitude. The nearest-code search is
+        scale-invariant, so the division keeps the mean, centered spread, and
+        zero point finite for extreme or damaged checkpoints. The stored scale
+        is multiplied back afterwards; a tile whose reconstructed scale still
+        overflows FP32 is rejected instead of emitting NaN weights.
         """
 
         levels = codebook_tensor(
@@ -432,13 +439,38 @@ class SINQ(RTN):
             device=normalized.device,
             dtype=torch.float32,
         )
-        mean = normalized.mean(dim=2, keepdim=True)
-        centered = normalized - mean
-        step = centered.abs().amax(dim=2, keepdim=True).clamp_min(1e-4)
+        width = normalized.shape[2]
+        absmax = normalized.abs().amax(dim=2, keepdim=True)
+        # Keep the ordinary FP32 path bit-identical: only scale when the row
+        # maximum can overflow the sum/centering below, or when the 1e-4 step
+        # floor would push ``-mean / step`` outside FP32.
+        step_floor = 1e-4
+        max_float = torch.finfo(torch.float32).max
+        safe_limit = min(
+            max_float / (4.0 * max(width, 1)),
+            max_float * step_floor,
+        )
+        unit = torch.where(absmax > safe_limit, absmax, torch.ones_like(absmax))
+        scaled = normalized / unit
+        mean = scaled.mean(dim=2, keepdim=True)
+        centered = scaled - mean
+        step = centered.abs().amax(dim=2, keepdim=True).clamp_min(step_floor)
         zero = -mean / step
+        if not bool(torch.isfinite(step).all() and torch.isfinite(zero).all()):
+            raise ValueError(
+                f"SINQ {codebook.upper()} codebook fit produced a non-finite "
+                "step or zero point; the weight tile is not finite."
+            )
         codes = (centered / step).unsqueeze(-1).sub(levels).abs().argmin(dim=-1)
-        dequant = (levels[codes] - zero) * step * row_scale
-        stored_scale = step * row_scale
+        dequant = (levels[codes] - zero) * step * unit * row_scale
+        stored_scale = step * unit * row_scale
+        if not bool(
+            torch.isfinite(dequant).all() and torch.isfinite(stored_scale).all()
+        ):
+            raise ValueError(
+                f"SINQ {codebook.upper()} codebook fit exceeds the FP32 "
+                "storage range; the weight tile cannot be represented."
+            )
         return dequant, stored_scale, zero
     def _tile_gate_for(
         self,
