@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Resolve the source revision that produced the running GPT-QModel.
 
-A wheel or sdist built by ``setup.py`` from a git checkout carries a generated
+A source checkout reports its live ``git rev-parse`` HEAD. A wheel or sdist
+built by ``setup.py`` from a git checkout carries a generated
 ``gptqmodel/_build_commit.py`` stamp, so an installed distribution can report
-its revision even though it has no ``.git``. A source checkout has no stamp and
-falls back to ``git rev-parse``. A tree with neither reports ``None``; callers
-must omit the value instead of writing a placeholder.
+its revision even though it has no ``.git``. A tree with neither reports
+``None``; callers must omit the value instead of writing a placeholder.
 """
 
 from __future__ import annotations
@@ -42,13 +42,18 @@ def _git_commit() -> str | None:
 def resolve_commit() -> str | None:
     """Return the short commit that produced this install, or None.
 
-    The build stamp wins over the checkout, so an installed wheel keeps
-    reporting the commit it was built from. Cached so the startup banner and
+    A git checkout reports its live HEAD. ``setup.py`` also writes the stamp
+    into a checkout (any build or ``pip install -e .``), and that stamp goes
+    stale on the next commit, so it is only trusted where no ``.git`` exists:
+    an installed wheel or an unpacked sdist. Cached so the startup banner and
     the GGUF packager share one ``git`` call per process.
     """
+    commit = _git_commit()
+    if commit:
+        return commit
     stamped = _STAMPED_COMMIT
     if isinstance(stamped, str):
         stamped = stamped.strip()
         if stamped:
             return stamped
-    return _git_commit()
+    return None
