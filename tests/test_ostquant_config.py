@@ -71,6 +71,7 @@ def test_ostquant_config_defaults():
     assert config.ost_seed == 42
     assert config.ost_womi is True
     assert config.ost_neutrality_tol == pytest.approx(1e-2)
+    assert config.ost_stage_fused_checkpoint is False
     # Disk offload defaults to True on the base config; OSTQuant disables it.
     assert config.offload_to_disk is False
 
@@ -254,6 +255,7 @@ def test_ostquant_rejects_incompatible_options(kwargs):
         {"ost_scaling_learning_rate": -1.0},
         {"ost_neutrality_tol": 0.0},
         {"ost_womi": "yes"},
+        {"ost_stage_fused_checkpoint": "yes"},
     ],
 )
 def test_ostquant_rejects_invalid_schedule_values(kwargs):

@@ -218,12 +218,33 @@ def apply_ostquant(
             raise
 
         stats["neutrality_relative_error"] = relative
+        # Fusion passed its neutrality check, so the host snapshots are no
+        # longer needed for rollback. Unbind them now instead of holding the
+        # full host copy through staging and the GPTQ loop.
+        del rollback
         logger.info(
             "OSTQuant: fused %d layers (neutrality error %.3e, final loss %.6f).",
             len(state.layers),
             relative,
             stats.get("final_loss", 0.0),
         )
+        stats["staged_fused_checkpoint"] = False
+        if bool(getattr(config, "ost_stage_fused_checkpoint", False)):
+            from .stage import stage_fused_model
+
+            try:
+                stats["staged_fused_checkpoint"] = stage_fused_model(
+                    owner, model, logger=logger
+                )
+            except Exception as exc:
+                # Staging is a memory optimization, not a correctness step.
+                # Keep the fused model when the temporary checkpoint cannot be
+                # built or reopened.
+                logger.warn(
+                    "OSTQuant: fused checkpoint staging failed (%s); keeping "
+                    "the materialized model.",
+                    type(exc).__name__,
+                )
         # Keep the fused model on `current`. The GPTQ loop starts on this
         # device, captures its first-layer inputs there, and returns every
         # finished layer to CPU as it advances. Copying the whole model back

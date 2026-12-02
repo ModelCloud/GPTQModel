@@ -9288,6 +9288,18 @@ class OstQuantConfig(GPTQConfig):
             "BF16 storage scales it by the dtype epsilon ratio (8x)"
         },
     )
+    # Runtime-only: the fused tensors do not depend on this choice, so it is
+    # not written to the checkpoint's quantize config.
+    ost_stage_fused_checkpoint: bool = field(
+        default=False,
+        metadata={
+            "help": "After fusion, write the fused weights to a temporary safetensors "
+            "checkpoint and reopen the model as a meta shell so the GPTQ loop "
+            "materializes decoder layers on demand. Trades temporary disk space for "
+            "a lower post-fusion peak; the transformation stage still needs the "
+            "source model resident on one device."
+        },
+    )
 
     _METHOD = METHOD.OSTQUANT
     _EXPORT_FORMATS = GPTQ_EXPORT_FORMATS
@@ -9421,6 +9433,11 @@ class OstQuantConfig(GPTQConfig):
             )
         if not isinstance(self.ost_womi, bool):
             raise ValueError(f"{owner}: `ost_womi` must be a bool, got {self.ost_womi!r}.")
+        if not isinstance(self.ost_stage_fused_checkpoint, bool):
+            raise ValueError(
+                f"{owner}: `ost_stage_fused_checkpoint` must be a bool, "
+                f"got {self.ost_stage_fused_checkpoint!r}."
+            )
 
     def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
         super()._update_meta_payload(meta_payload)

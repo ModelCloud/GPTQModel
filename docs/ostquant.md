@@ -256,6 +256,44 @@ The fusion arithmetic runs in FP32 even when the model is BF16/FP16, then casts
 once to the storage dtype. This is the same precision policy the existing
 rotation stage uses, and it keeps the fused logits close to the teacher.
 
+## Staged fused checkpoint
+
+The transformation stage needs the source model resident on one device, but the
+GPTQ loop that follows does not: it walks one decoder layer at a time and can
+materialize layers from a `CheckpointSource`. Setting
+`ost_stage_fused_checkpoint=True` writes the fused model to a temporary
+safetensors checkpoint and reopens it as a meta shell. The loop then stages the
+embedding, head, norms and each decoder layer on demand, so the fused weights
+do not stay resident for the whole solve.
+
+The temporary checkpoint is removed once the loop has materialized every
+module. A staging failure (save, shell build or reopen) is a warning and leaves
+the resident fused model in place; the run continues. If the loop fails while
+modules are still on meta, the checkpoint is kept so the failed run's recovery
+can finish, and the temporary directory is released when the owner is
+collected.
+
+```mermaid
+flowchart TD
+    F["Fuse transforms and pass the neutrality check"] --> S{"ost_stage_fused_checkpoint?"}
+    S -- no --> R["Keep the fused model resident on the compute device"]
+    S -- yes --> W["Write the fused model to a temporary safetensors checkpoint"]
+    W --> M["Build a meta shell and open a CheckpointSource"]
+    M --> L["GPTQ loop materializes layers on demand"]
+    R --> Q["GPTQ loop consumes the resident model"]
+    L --> C["Release the temporary checkpoint after the loop"]
+    Q --> O["Save the GPTQ checkpoint"]
+    C --> O
+```
+
+| Area | Resident fused model | Staged fused checkpoint |
+| --- | --- | --- |
+| Post-fusion device memory | One full fused model stays resident | Only the layer being solved is materialized |
+| Temporary disk | None | One safetensors copy of the fused model |
+| Layer source | In-session parameters | `CheckpointSource` reads the temporary checkpoint |
+| Cleanup | Model stays in the session | Temporary checkpoint removed after the loop |
+| Staging failure | Not applicable | Warning; the resident fused model is used |
+
 ## Flow
 
 ### Before: GPTQ only
@@ -281,12 +319,19 @@ flowchart TD
     E --> V["Select one calibration micro-batch and record pre-fusion logits"]
     V --> F[Fuse transforms into weights, biases and norms]
     F --> G{Neutrality check}
-    G -- pass --> H[GPTQ loop starts on the fused model device]
     G -- fail --> R[Rollback and raise]
+    G -- pass --> S{"ost_stage_fused_checkpoint?"}
+    S -- no --> H[GPTQ loop starts on the fused model device]
+    S -- yes --> W[Write fused weights to a temporary safetensors checkpoint]
+    W --> M[Reopen the model as a meta shell with CheckpointSource]
+    M --> H
     H --> I[Capture first-layer inputs and return base modules to CPU]
     I --> J[GPTQ per-layer weight solve and pack]
     J --> K[Return each finished layer to CPU]
-    K --> L[Save GPTQ checkpoint with OST provenance]
+    K --> P{"Staged shell?"}
+    P -- yes --> Q[Release the temporary checkpoint]
+    P -- no --> L[Save GPTQ checkpoint with OST provenance]
+    Q --> L
 ```
 
 Fusion leaves the fused model on the compute device. The GPTQ loop consumes it
@@ -296,7 +341,9 @@ advances. The model is not copied back to its original placement after fusion,
 so a run avoids the whole-model device-to-host copy and the host-to-device copy
 for every decoder layer except the first, which input capture still stages. A
 failed fusion or neutrality check still restores the original placement before
-raising.
+raising. With `ost_stage_fused_checkpoint=True`, the resident model is replaced
+by a meta shell and the loop reads the fused weights from the temporary
+checkpoint instead; the checkpoint is released after the loop.
 
 | Area | Before (GPTQ) | After (OSTQuant) |
 | --- | --- | --- |
@@ -307,9 +354,10 @@ raising.
 | Weight state | source weights | fused equivalent weights before Hessian capture |
 | Checkpoint | `method: gptq` | `method: ostquant`, `quant_method: gptq`, `meta.ost` provenance |
 | Runtime kernels | GPTQ | unchanged GPTQ kernels |
-| Disk offload | default on | disabled; the stage needs the whole model resident |
-| Device placement | single or multi-device | single device only |
-| Post-fusion placement | fused model copied back to its original device | fused model stays on the compute device; the loop drains finished layers to CPU |
+| Disk offload | default on | disabled for the transformation stage; the optional staged checkpoint gives the GPTQ loop a disk-backed layer source |
+| Device placement | single or multi-device | transformation stage single device; the GPTQ loop may use the configured quantization pool |
+| Post-fusion placement | fused model copied back to its original device | fused model stays on the compute device, or becomes a meta shell backed by the temporary checkpoint |
+| Temporary disk | none | optional fused safetensors copy, released after the loop |
 | Post-fusion transfers | whole-model device-to-host copy, then one host-to-device copy per staged layer | per-layer device-to-host copy as layers finish; no whole-model copy back |
 
 ## Usage
@@ -351,6 +399,12 @@ initialization without training. The example sets `group_size=-1` explicitly;
 that is also the default. Grouped weights are supported, but the group scale
 already absorbs much of the outlier structure the transforms target, so the
 per-channel setting is where the measured gain is largest.
+
+Set `ost_stage_fused_checkpoint=True` when the fused model does not leave
+enough device memory for the GPTQ loop. It writes one temporary safetensors
+copy of the fused model and lets the loop materialize layers on demand; the
+copy is removed when the loop finishes. The transformation stage still needs
+the whole source model resident on one device.
 
 ## Measured results
 
@@ -435,10 +489,13 @@ the paper targets.
 - 3–8 bits. Pure weight-only 2-bit is rejected as below the usable range.
 - Plain Llama/Qwen2 decoder layout only. The model gate rejects everything
   else before mutation.
-- The whole model must be materialized on one device. Lazy checkpoint shells,
-  meta parameters, disk offload, `p2p`, `device_map` and checkpoint resume are
-  rejected. Fusion keeps its rollback copy on the host, so the fusion peak no
-  longer includes a second full model on the accelerator.
+- The transformation stage needs the whole source model materialized on one
+  device. Lazy checkpoint shells, meta parameters, disk offload, `p2p`,
+  `device_map` and checkpoint resume are rejected before mutation. After
+  fusion, `ost_stage_fused_checkpoint=True` can trade temporary disk space for
+  a lower GPTQ-loop peak; it does not reduce the training or fusion peak.
+  Fusion keeps its rollback copy on the host, so the fusion peak no longer
+  includes a second full model on the accelerator.
 - `S_up_gate` and the online `R_qk` Hadamard are not implemented, so the
   quality gain is smaller than the paper's full W4A16 recipe.
 - The reference's `w_clip` is modeled as the shared GPTQ MSE shrink-grid

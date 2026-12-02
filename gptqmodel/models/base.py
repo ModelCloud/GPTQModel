@@ -4665,6 +4665,15 @@ class BaseQModel(nn.Module):
             # branch releases again; that is idempotent.
             release_failed_run_processors(processors)
             raise
+        finally:
+            # OSTQuant may have replaced the fused model with a meta shell
+            # backed by a temporary checkpoint. The loop's exit recovery has
+            # materialized every module by now, so the temporary payload is no
+            # longer needed.
+            if getattr(self, "_ost_staged_checkpoint", None) is not None:
+                from ..quantization.ost.stage import release_staged_checkpoint
+
+                release_staged_checkpoint(self)
 
     def _calibrate_sinq_awq(self, *, calibration: CalibrationConfig, batch_size: int):
         """Run the A-SINQ activation-aware scale search before the looper mutates layers."""
