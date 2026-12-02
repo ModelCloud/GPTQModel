@@ -228,6 +228,25 @@ def get_tokenizer_config(model_id_or_path, **kwargs):
     return _checkpoint_json(model_id_or_path, "tokenizer_config.json", **kwargs)
 
 
+# Qwen4 checkpoints are published under the Qwen4-Exp architecture. The
+# aliases are the names llama.cpp/Qwen use before Transformers registers a
+# dedicated model type; they all normalize to the vendored text config.
+_MODEL_TYPE_ALIASES = {
+    "qwen4": "qwen4_exp_text",
+    "qwen4_text": "qwen4_exp_text",
+    "qwen4_moe": "qwen4_exp_text",
+    "qwen4_moe_text": "qwen4_exp_text",
+    "qwen4_dense": "qwen4_exp_text",
+    "qwen4_dense_text": "qwen4_exp_text",
+    "qwen4moe": "qwen4_exp_text",
+    "qwen4dense": "qwen4_exp_text",
+}
+
+
+def _canonical_model_type(model_type):
+    return _MODEL_TYPE_ALIASES.get(model_type, model_type)
+
+
 def _checkpoint_model_type(model_id_or_path, **kwargs):
     # A GGUF checkpoint carries its config in its metadata, not config.json.
     # Forward the selector so the model_type is read from the same file the
@@ -252,8 +271,14 @@ class NativeConfig:
 
     @classmethod
     def from_pretrained(cls, model_id_or_path, **kwargs):
-        config_class = CONFIG_MAPPING[_checkpoint_model_type(model_id_or_path, **kwargs)]
-        return config_class.from_pretrained(model_id_or_path, **kwargs)
+        source_model_type = _checkpoint_model_type(model_id_or_path, **kwargs)
+        model_type = _canonical_model_type(source_model_type)
+        config_class = CONFIG_MAPPING[model_type]
+        config = config_class.from_pretrained(model_id_or_path, **kwargs)
+        if getattr(config, "model_type", None) != model_type:
+            config.model_type = model_type
+        config.gptqmodel_source_model_type = source_model_type
+        return config
 
 
 _SELECTION_KEYS = ("revision", "subfolder", "token", "cache_dir", "local_files_only", "force_download", "proxies")
@@ -266,7 +291,7 @@ class _NativeModel:
     @classmethod
     def _model_class(cls, config):
         _require_vendored_config(config)
-        return _resolve(cls._table, config.model_type, cls._kind)
+        return _resolve(cls._table, _canonical_model_type(config.model_type), cls._kind)
 
     @staticmethod
     def _task_config(model_class, config):
@@ -381,6 +406,7 @@ class NativeTokenizer:
                 model_type = _checkpoint_model_type(model_id_or_path, **selection)
             except (OSError, ValueError):
                 model_type = None
+        model_type = _canonical_model_type(model_type) if model_type is not None else None
         model_name = getattr(config, "model_name", None)
         overridden = model_type in _registry.TOKENIZER_HUB_CLASS_OVERRIDES or model_name in _registry.TOKENIZER_HUB_CLASS_OVERRIDES
         entry = _registry.TOKENIZER.get(model_type)
@@ -582,6 +608,7 @@ class NativeProcessor:
         kwargs.pop("trust_remote_code", None)
         backend = _resolve_backend(kwargs.pop("backend", None), kwargs.pop("use_fast", None))
         model_type = getattr(config, "model_type", None) or _checkpoint_model_type(model_id_or_path, **kwargs)
+        model_type = _canonical_model_type(model_type)
         declared = None
         for filename in ("processor_config.json", "preprocessor_config.json", "tokenizer_config.json"):
             declared = _checkpoint_json(model_id_or_path, filename, **kwargs).get("processor_class")

@@ -93,6 +93,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Quantization run summary](quantize-run-summary.md)
 - [Quantized embedding row decode](quantized-embedding-row-decode.md)
 - [Quantizer calibration flows: MoE native inputs, GGUF quality aliases, Hessian staging](quantizer-moe.md)
+- [Qwen4-35B-A3B support and synthetic checkpoints](qwen4.md)
 - [Ricursive generation, attention, and training contracts](ricursive-cached-generation.md)
 - [Safetensors reference offload](safetensors-reference-offload.md)
 - [SINQ (Sinkhorn-normalized weight quantization)](sinq.md)

@@ -182,6 +182,14 @@
     "qwen3_vl_moe": "Qwen3_VL_MoeQModel",
     "qwen4_exp": "Qwen4ExpQModel",
     "qwen4_exp_text": "Qwen4ExpTextQModel",
+    "qwen4": "Qwen4QModel",
+    "qwen4_text": "Qwen4TextQModel",
+    "qwen4_moe": "Qwen4TextQModel",
+    "qwen4_moe_text": "Qwen4TextQModel",
+    "qwen4_dense": "Qwen4TextQModel",
+    "qwen4_dense_text": "Qwen4TextQModel",
+    "qwen4moe": "Qwen4TextQModel",
+    "qwen4dense": "Qwen4TextQModel",
     "qwen_drive": "QwenDriveQModel",
     "raon1_mini": "Raon1MiniQModel",
     "refinedWeb": "RwgQModel",
@@ -2522,7 +2530,45 @@
         ["mlp.shared_expert_gate:!"]
       ]
     },
+    "Qwen4QModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["ple:!"],
+        ["attn_hyper_connection:!"],
+        ["self_attn.indexer.index_qk_proj:!", "self_attn.indexer.q_layernorm:!", "self_attn.indexer.k_layernorm:!", "self_attn.q_proj", "self_attn.q_norm:!", "self_attn.k_proj", "self_attn.k_norm:!", "self_attn.v_proj"],
+        ["self_attn.o_proj"],
+        ["linear_attn.conv1d:!", "linear_attn.in_proj_qkv", "linear_attn.norm:!"],
+        ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
+        ["linear_attn.out_proj"],
+        ["mlp_hyper_connection:!"],
+        ["mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj"],
+        ["mlp.shared_expert.down_proj"],
+        ["mlp.gate:!"],
+        ["mlp.experts.{expert_index}.gate_proj", "mlp.experts.{expert_index}.up_proj"],
+        ["mlp.experts.{expert_index}.down_proj"],
+        ["mlp.shared_expert_gate:!"]
+      ]
+    },
     "Qwen4ExpTextQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["ple:!"],
+        ["attn_hyper_connection:!"],
+        ["self_attn.indexer.index_qk_proj:!", "self_attn.indexer.q_layernorm:!", "self_attn.indexer.k_layernorm:!", "self_attn.q_proj", "self_attn.q_norm:!", "self_attn.k_proj", "self_attn.k_norm:!", "self_attn.v_proj"],
+        ["self_attn.o_proj"],
+        ["linear_attn.conv1d:!", "linear_attn.in_proj_qkv", "linear_attn.norm:!"],
+        ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
+        ["linear_attn.out_proj"],
+        ["mlp_hyper_connection:!"],
+        ["mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj"],
+        ["mlp.shared_expert.down_proj"],
+        ["mlp.gate:!"],
+        ["mlp.experts.{expert_index}.gate_proj", "mlp.experts.{expert_index}.up_proj"],
+        ["mlp.experts.{expert_index}.down_proj"],
+        ["mlp.shared_expert_gate:!"]
+      ]
+    },
+    "Qwen4TextQModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
         ["ple:!"],
