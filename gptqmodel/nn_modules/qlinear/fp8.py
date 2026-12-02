@@ -33,6 +33,7 @@ from ...utils.fp8_block_triton import (
     fp8_block_gemv_payload_supported,
     triton_fp8_available,
 )
+from ...utils.host import to_cpu
 from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import TORCH_HAS_COMPILE, dynamo_is_compiling, torch_compile
@@ -276,7 +277,7 @@ def _probe_native_fp8_cast(
 
     codes = torch.arange(256, dtype=torch.uint8).view(fp8_dtype)
     expected = codes.to(out_dtype)
-    actual = codes.to(device).to(out_dtype).to("cpu")
+    actual = to_cpu(codes.to(device).to(out_dtype))
     return _compare_fp8_casts(expected, actual)
 
 
@@ -816,8 +817,8 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                     target_device=torch.device("cpu"), target_dtype=torch.float32
                 )
         weight = dequantize_fp8(
-            self.weight.to(device="cpu"),
-            scale_inv=scale_inv.to(device="cpu", dtype=torch.float32),
+            to_cpu(self.weight),
+            scale_inv=to_cpu(scale_inv, dtype=torch.float32),
             scale_semantics=self.weight_scale_semantics,
             axis=None if self.weight_scale_method == "block" else (0 if self.weight_scale_method == "row" else 0),
             target_dtype=target_dtype,
@@ -994,7 +995,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         except (TypeError, ValueError):
             code_max = None
         if code_max is not None and scale.numel() > 0:
-            scale_abs = scale.detach().to(device="cpu", dtype=torch.float32).abs()
+            scale_abs = to_cpu(scale.detach(), dtype=torch.float32).abs()
             smallest_scale = float(scale_abs.min())
             if self.weight_scale_semantics == "multiplier":
                 bound = code_max * float(scale_abs.max())

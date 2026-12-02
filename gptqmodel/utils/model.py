@@ -101,6 +101,7 @@ from .checkpoint_paths import assert_auxiliary_copy_allowed
 from .ctx import ctx
 from .device import get_device
 from .hf import get_hf_config_dtype, resolve_checkpoint_subfolder
+from .host import to_cpu, to_cpu_pinned_staged
 from .hub import hf_hub_download, model_info
 from .importer import is_offload_placement, select_quant_linear, validate_quant_linear
 from .kernel import resolve_kernel_config, snapshot_kernel_config
@@ -444,121 +445,6 @@ def move_to(obj: torch.Tensor | nn.Module, device: torch.device, dtype: torch.dt
             obj = safe_move_to(obj, device, dtype=dtype)
 
     return obj
-
-
-# Device types whose device-to-host copies are staged through a pinned host
-# buffer. CUDA is the only backend this offload path stages today; CPU, MPS and
-# the other accelerators already copy to pageable host storage directly, and a
-# second host copy would only slow their offload down.
-_PINNED_STAGING_DEVICE_TYPES = frozenset({"cuda"})
-
-
-def to_cpu_pinned_staged(
-    tensor: torch.Tensor,
-    *,
-    dtype: Optional[torch.dtype] = None,
-    pin_min_bytes: int = 0,
-    chunk_bytes: int = 64 * 1024 * 1024,
-    staging: Optional[dict[torch.dtype, torch.Tensor]] = None,
-    streams: Optional[dict[torch.device, torch.cuda.Stream]] = None,
-) -> torch.Tensor:
-    """Copy one tensor to pageable CPU storage through a bounded pinned buffer.
-
-    Pageable device-to-host copies synchronously fault each destination page and
-    can stall on GB10, so CUDA tensors are copied through pinned host memory.
-    Pinning the *destination* would make the copy fast, but a module that keeps
-    that destination as its parameter retains non-swappable memory for the rest
-    of the process (#5729), and the pinned allocator rounds every live block up
-    to a power of two.
-
-    Copy each chunk through one reused pinned buffer into pageable CPU storage
-    instead. The pinned footprint stays bounded by ``chunk_bytes``, the returned
-    tensor is pageable, and the device copy still avoids pageable destination
-    faults.
-
-    Every CUDA source takes the staged path by default (``pin_min_bytes=0``).
-    A pageable copy is not merely slow on the affected driver: the copy can
-    spin inside the driver while holding its context lock, and every other
-    CUDA call in the process then blocks behind it -- an unbounded stall that
-    is only observed with the full quantize pipeline running, not with a copy
-    loop in isolation. The threshold therefore stays as an explicit opt-out
-    for callers that know their tensors are safe, not as a size default: the
-    staged path is size independent and reuses one buffer, so small tensors do
-    not pay a pinned allocation per copy.
-
-    ``staging`` and ``streams`` let a caller reuse one pinned buffer and one
-    stream per device across a module move; a one-off caller may omit them.
-    """
-
-    if pin_min_bytes < 0:
-        raise ValueError("pin_min_bytes must be non-negative")
-    if chunk_bytes <= 0:
-        raise ValueError("chunk_bytes must be positive")
-
-    target_dtype = tensor.dtype if dtype is None else dtype
-    if tensor.device.type == "meta":
-        # Meta tensors carry no storage; copying them raises.
-        return tensor
-    if tensor.device.type not in _PINNED_STAGING_DEVICE_TYPES:
-        # XPU, MPS, NPU, XLA and CPU all take the ordinary path. Returning
-        # the accelerator tensor unchanged would defeat layer offload.
-        return tensor.to(device=CPU, dtype=dtype)
-    if tensor.numel() * tensor.element_size() < pin_min_bytes:
-        return tensor.to(device=CPU, dtype=dtype)
-
-    source = tensor if tensor.is_contiguous() else tensor.contiguous()
-    if source.numel() == 0:
-        return torch.empty(source.shape, dtype=target_dtype, device=CPU)
-
-    if staging is None:
-        staging = {}
-    if streams is None:
-        streams = {}
-
-    # Bound the pinned buffer in bytes even when the destination dtype is
-    # wider than the source (``_encode_weight`` casts to BF16, for example).
-    transfer_element_size = max(
-        source.element_size(), torch.empty(0, dtype=target_dtype).element_size()
-    )
-    chunk_elements = max(1, chunk_bytes // transfer_element_size)
-    staging_elements = min(chunk_elements, source.numel())
-    buffer = staging.get(target_dtype)
-    try:
-        if buffer is None or buffer.numel() < staging_elements:
-            buffer = torch.empty(
-                staging_elements,
-                dtype=target_dtype,
-                device=CPU,
-                pin_memory=True,
-            )
-            staging[target_dtype] = buffer
-    except RuntimeError:
-        # Pinned allocation can be unavailable (no CUDA driver context,
-        # restricted container). A pageable copy is still correct.
-        return source.to(device=CPU, dtype=dtype)
-
-    result = torch.empty(source.shape, dtype=target_dtype, device=CPU)
-    source_flat = source.view(-1)
-    result_flat = result.view(-1)
-    # Only an accelerator source has a copy stream to wait on. The staging
-    # branch itself is device agnostic (tests drive it with host tensors), so
-    # resolve the stream lazily instead of entering the CUDA backend for a
-    # host-only source.
-    stream = streams.get(source.device)
-    if stream is None and source.device.type == "cuda":
-        stream = torch.cuda.current_stream(source.device)
-        streams[source.device] = stream
-    for start in range(0, source.numel(), chunk_elements):
-        end = min(start + chunk_elements, source.numel())
-        count = end - start
-        buffer[:count].copy_(
-            source_flat[start:end],
-            non_blocking=True,
-        )
-        if stream is not None:
-            stream.synchronize()
-        result_flat[start:end].copy_(buffer[:count])
-    return result
 
 
 def move_module_to_cpu_pinned(
@@ -3011,7 +2897,7 @@ def _post_init_cpu_offloaded_marlin(module) -> None:
                 raise RuntimeError(
                     f"Marlin did not materialize offloaded tensor `{name}`."
                 )
-            updated[f"{prefix}{name}"] = tensor.detach().to("cpu").clone()
+            updated[f"{prefix}{name}"] = to_cpu(tensor.detach()).clone()
     finally:
         hook.post_forward(module, None)
     # Publish the packed snapshot only after post_forward has offloaded the layer.
@@ -3138,7 +3024,7 @@ def _convert_offloaded_marlin_qzeros(module) -> None:
             bits=getattr(module, "bits", 4),
             pack_dtype=getattr(module, "pack_dtype", torch.int32),
         )
-        converted = module.qzeros.detach().to("cpu").clone()
+        converted = to_cpu(module.qzeros.detach()).clone()
     finally:
         hook.post_forward(module, None)
 
@@ -5464,7 +5350,7 @@ def _restore_checkpoint_buffers(
         if disk_offloaded:
             from ..weight_loader import offload_weight, set_module_tensor_to_device
 
-            restored_value = value.to(device="cpu", dtype=value.dtype if target_dtype is None else target_dtype)
+            restored_value = to_cpu(value, dtype=target_dtype)
             offload_weight(restored_value, name, offload_dir, index=offload_index)
             set_module_tensor_to_device(model, name, "meta", dtype=restored_value.dtype)
             restored.add(name)

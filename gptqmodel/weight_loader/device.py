@@ -14,6 +14,8 @@ from typing import Any, Optional, Union
 
 import torch
 
+from ..utils.host import to_cpu
+
 
 DeviceLike = Union[int, str, torch.device]
 
@@ -66,6 +68,8 @@ def send_to_device(data: Any, device: DeviceLike, non_blocking: bool = False, sk
 
     if isinstance(data, torch.Tensor) or hasattr(data, "to"):
         target = normalize_device(device)
+        if isinstance(data, torch.Tensor) and data.is_cuda and isinstance(target, torch.device) and target.type == "cpu":
+            return to_cpu(data, non_blocking=non_blocking)
         try:
             return data.to(target, non_blocking=non_blocking)
         except TypeError:

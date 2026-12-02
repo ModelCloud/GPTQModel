@@ -32,6 +32,7 @@ import torch
 from torch import nn
 
 from ..utils.fd_limit import map_file_window
+from ..utils.host import to_cpu
 from .reader import CheckpointIndex, read_tensors
 
 
@@ -92,7 +93,7 @@ def _viewable(tensor: torch.Tensor) -> torch.Tensor:
 
 
 def _host_bytes(tensor: torch.Tensor) -> torch.Tensor:
-    flat = _viewable(tensor.detach().to("cpu").contiguous()).reshape(-1)
+    flat = _viewable(to_cpu(tensor.detach()).contiguous()).reshape(-1)
     return flat.view(torch.uint8) if flat.numel() else torch.empty(0, dtype=torch.uint8)
 
 

@@ -155,7 +155,8 @@ EXL3 supports 1.5, 2.5, and 3.5 bits per weight with `mul1` and 2.5, 3.0, and 3.
   is fully materialized when `quantize()` returns;
   [reference offload](https://github.com/ModelCloud/GPTQModel/blob/main/docs/safetensors-reference-offload.md)
   keeps untouched base modules as source-checkpoint references instead of
-  second copies, and releases pinned staging memory. Quantized MoE reloads park
+  second copies, and releases pinned staging memory. See the
+  [GB10 host transfer policy](docs/multi_gpu_quantization.md#gb10-device-to-host-transfers). Quantized MoE reloads park
   fused expert projections on `meta` until the packed weights are read
   ([meta fused-expert shell](docs/quantized-moe-reload-meta-shell.md)).
   Distributed EXL3 workflows support durable replay and resume.

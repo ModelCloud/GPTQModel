@@ -22,6 +22,7 @@ from ...quantization.config import (
 )
 from ...utils.backend import BACKEND
 from ...utils.cpu_features import cpu_bf16x3_matmul, has_avx512_bf16
+from ...utils.host import to_cpu
 from ...utils.kernel import resolve_kernel_config
 from ...utils.logger import setup_logger
 from . import WeightOnlyQuantLinear
@@ -255,7 +256,7 @@ def _triton_backend():
 
 
 def _mlx_array_to_cpu_tensor(value) -> torch.Tensor:
-    return torch.from_dlpack(value).cpu().contiguous()
+    return to_cpu(torch.from_dlpack(value)).contiguous()
 
 
 def _quantize_4bit_weight_mlx_to_torch(
@@ -1067,7 +1068,7 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
         self._cpu_packing_disabled = False
         bnb = import_bitsandbytes()
         weight = _apply_optional_smoother(
-            _weight_to_matrix(linear).to(device="cpu").clone(),
+            to_cpu(_weight_to_matrix(linear)).clone(),
             smooth=smooth,
             group_size=self.smooth_block_size(),
             maxq=2 ** int(self.bits) - 1,
@@ -1119,7 +1120,7 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
             # the forward epilogue casts it once, after the exact INT32 product.
             # The 4-bit kernel still takes its bias at the compute dtype.
             bias_dtype = self.compute_dtype if self.is_4bit else torch.float32
-            bias = linear.bias.detach().to(device="cpu", dtype=bias_dtype).contiguous()
+            bias = to_cpu(linear.bias.detach(), dtype=bias_dtype).contiguous()
             if "bias" in self._buffers:
                 self._buffers["bias"] = bias
             else:

@@ -98,16 +98,17 @@ def test_staged_cuda_copy_is_bitwise_equal(numel: int):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for pack_gpu")
 def test_pack_gpu_host_copies_use_pinned_staging(monkeypatch):
-    from gptqmodel.utils import model as model_utils
+    from gptqmodel.utils import host as host_utils
 
+    monkeypatch.setattr(host_utils, "requires_pinned_d2h", lambda device: device.type == "cuda")
     calls = []
-    original = model_utils.to_cpu_pinned_staged
+    original = host_utils.to_cpu_pinned_staged
 
     def spy(tensor, **kwargs):
-        calls.append(tensor.device.type)
+        calls.append((tensor.device.type, tuple(tensor.shape)))
         return original(tensor, **kwargs)
 
-    monkeypatch.setattr(model_utils, "to_cpu_pinned_staged", spy)
+    monkeypatch.setattr(host_utils, "to_cpu_pinned_staged", spy)
 
     linear, scales, zeros, g_idx = _inputs(256, 256)
     module = _make_module(256, 256)
@@ -120,6 +121,6 @@ def test_pack_gpu_host_copies_use_pinned_staging(monkeypatch):
         device="cuda",
     )
 
-    assert calls == ["cuda", "cuda"], "qweight and qzeros must both use the pinned staging helper"
+    assert calls[-2:] == [("cuda", tuple(module.qweight.shape)), ("cuda", tuple(module.qzeros.shape))]
     assert module.qweight.device.type == "cpu"
     assert module.qzeros.device.type == "cpu"

@@ -25,6 +25,7 @@ import torch
 from torch import nn
 
 from gptqmodel.models.base import BaseQModel
+from gptqmodel.utils import host as host_utils
 from gptqmodel.utils import model as model_utils
 from gptqmodel.utils.model import move_module_to_cpu_pinned
 
@@ -47,7 +48,7 @@ def _stage_cpu_tensors(monkeypatch) -> None:
     """
 
     monkeypatch.setattr(
-        model_utils, "_PINNED_STAGING_DEVICE_TYPES", frozenset({"cpu"})
+        host_utils, "_PINNED_STAGING_DEVICE_TYPES", frozenset({"cpu"})
     )
 
 
@@ -196,7 +197,7 @@ def test_post_quantize_keeps_w4a_chunks_small(monkeypatch):
         return module
 
     monkeypatch.setattr(
-        "gptqmodel.models.base.move_module_to_cpu_pinned", fake_move
+        "gptqmodel.models.base.module_to_cpu", fake_move
     )
     model = SimpleNamespace(
         quantize_config=SimpleNamespace(activation_mode="w4afp8")
@@ -204,9 +205,9 @@ def test_post_quantize_keeps_w4a_chunks_small(monkeypatch):
     module = nn.Module()
 
     assert BaseQModel.post_quantize(model, module) is module
-    assert calls == [{"chunk_bytes": 1024 * 1024}]
+    assert calls == [{"keep_meta": True, "chunk_bytes": 1024 * 1024}]
 
     calls.clear()
     model.quantize_config.activation_mode = "gptq"
     assert BaseQModel.post_quantize(model, module) is module
-    assert calls == [{}]
+    assert calls == [{"keep_meta": True}]

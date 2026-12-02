@@ -31,6 +31,7 @@ from ...quantization.config import (
 from ...quantization.fallback_smooth import smooth_block
 from ...utils.backend import BACKEND
 from ...utils.cpu_features import cpu_bf16x3_matmul
+from ...utils.host import to_cpu
 from ...utils.kernel import resolve_kernel_config
 from ...utils.logger import setup_logger
 from . import WeightOnlyQuantLinear
@@ -219,7 +220,7 @@ def _gguf_quantize_weight_mlx_to_torch(weight: torch.Tensor, tensor_qtype: str) 
     from ...quantization.mlx_gguf import gguf_quantize_weight_mlx
 
     packed = gguf_quantize_weight_mlx(mx.from_dlpack(weight), tensor_qtype)
-    return torch.from_dlpack(packed).cpu().contiguous()
+    return to_cpu(torch.from_dlpack(packed)).contiguous()
 
 
 def _normalize_gguf_bits(bits) -> tuple[GGUFBits, str]:
@@ -1050,7 +1051,7 @@ def _check_packed_fp16_fields(packed: np.ndarray | torch.Tensor, qtype: str) -> 
     if not fields and not split_offsets:
         return
     if torch.is_tensor(packed):
-        packed = packed.detach().to(device="cpu", dtype=torch.uint8).contiguous().numpy()
+        packed = to_cpu(packed.detach(), dtype=torch.uint8).contiguous().numpy()
     type_size = _GGUF_TYPE_INFO[qtype]["type_size"]
     blocks = np.asarray(packed, dtype=np.uint8).reshape(-1, type_size)
     for offset, label in fields or ():
@@ -2061,7 +2062,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         *,
         smooth: SmoothMethod | None = None,
     ) -> torch.Tensor:
-        weight = self._weight_to_matrix(linear).to(device="cpu", dtype=torch.float32)
+        weight = to_cpu(self._weight_to_matrix(linear), dtype=torch.float32)
         weight = _apply_optional_smoother(
             weight,
             smooth=smooth,
@@ -2140,7 +2141,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             self.register_buffer("qweight", qweight)
 
         if linear.bias is not None:
-            bias = linear.bias.detach().to(device="cpu").contiguous()
+            bias = to_cpu(linear.bias.detach()).contiguous()
             if "bias" in self._buffers:
                 self.bias = bias
             else:
@@ -2318,7 +2319,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         dtype: torch.dtype | None = None,
     ) -> torch.Tensor:
         target_device, target_dtype = self._resolve_dequant_target(device=device, dtype=dtype)
-        qweight = self.qweight.detach().cpu().numpy()
+        qweight = to_cpu(self.qweight.detach()).numpy()
         weight = fn(qweight)
         tensor = torch.from_numpy(np.ascontiguousarray(weight))
         if tensor.device != target_device or tensor.dtype != target_dtype:
@@ -2724,7 +2725,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
                 else:
                     # Generic chunked numpy dequant for every remaining GGUF
                     # format; keeps dequantization bounded per chunk.
-                    packed_chunk = block_chunk.reshape(block_chunk.shape[0], -1).cpu().numpy()
+                    packed_chunk = to_cpu(block_chunk.reshape(block_chunk.shape[0], -1)).numpy()
                     weight_chunk = torch.from_numpy(
                         np.ascontiguousarray(
                             _dequantize_gguf_tensor_numpy(packed_chunk, self.gguf_tensor_qtype)

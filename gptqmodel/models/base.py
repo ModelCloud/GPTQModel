@@ -139,6 +139,7 @@ from ..utils.hf import (
     resolve_checkpoint_subfolder,
     resolve_trust_remote_code,
 )
+from ..utils.host import module_to_cpu
 from ..utils.importer import _dynamic_bits_supported, select_quant_linear
 from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
 from ..utils.logger import QuantizationRegionTimer, format_quantize_summary, setup_logger
@@ -153,7 +154,6 @@ from ..utils.model import (
     get_module_name,
     get_module_parent,
     has_cpu_offload_hooks,
-    move_module_to_cpu_pinned,
     move_to,
     nested_move_to,
     set_module,
@@ -6802,8 +6802,8 @@ class BaseQModel(nn.Module):
             # GB10 can stall in the pageable CUDA device-to-host copy used by
             # Module.to('cpu') during post-quant layer offload. Keep its staged
             # copies small; the default path uses a larger pinned chunk.
-            return move_module_to_cpu_pinned(module, chunk_bytes=1024 * 1024)
-        return move_module_to_cpu_pinned(module)
+            return module_to_cpu(module, keep_meta=True, chunk_bytes=1024 * 1024)
+        return module_to_cpu(module, keep_meta=True)
 
     def after_quantize(self) -> None:
         """Run model-specific finalization after the complete quantization loop."""

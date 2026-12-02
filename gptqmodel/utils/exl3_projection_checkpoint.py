@@ -20,6 +20,7 @@ import torch
 from safetensors.torch import load as load_safetensors
 from safetensors.torch import save as save_safetensors
 
+from .host import to_cpu
 from .tensor import tensor_buffer
 
 
@@ -94,7 +95,7 @@ def tensor_identity(tensor: torch.Tensor) -> dict[str, Any]:
 
     if not isinstance(tensor, torch.Tensor):
         raise TypeError("EXL3 checkpoint identities require torch tensors")
-    host = tensor.detach().contiguous().to(device="cpu")
+    host = to_cpu(tensor.detach().contiguous())
     _owner, buffer = tensor_buffer(host)
     digest = hashlib.sha256(buffer).hexdigest()
     return {
@@ -532,7 +533,7 @@ class EXL3ProjectionCheckpointStore:
                 existing_result != result
                 or set(existing_tensors) != set(tensors)
                 or any(
-                    not torch.equal(existing_tensors[name], tensor.detach().cpu())
+                    not torch.equal(existing_tensors[name], to_cpu(tensor.detach()))
                     for name, tensor in tensors.items()
                 )
             ):
@@ -540,7 +541,7 @@ class EXL3ProjectionCheckpointStore:
             return existing_result
 
         host_tensors = {
-            str(name): tensor.detach().contiguous().to(device="cpu")
+            str(name): to_cpu(tensor.detach().contiguous())
             for name, tensor in tensors.items()
         }
         if not host_tensors:
