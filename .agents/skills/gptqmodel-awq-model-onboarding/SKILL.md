@@ -130,6 +130,22 @@ does not replace them; checkpoint smoke tests are complementary evidence.
 Useful working references (extend the relevant patterns, not their expected
 outputs):
 
+- Vary capture coverage independently of fold membership. On a tiny shared
+  source, hand-list its live readers and the projections selected for packing.
+  Omit a dynamic-excluded reader's key, then exercise an eligible reader with
+  zero captured rows. Include a seeded-empty MoE root with a captured sibling
+  when testing expert groups. Check the affected planner's search input and
+  the full compensation set for any surviving fold. Use the full-capture case
+  as a positive control and a config-disabled zero-element source as a
+  structural drop. See the [excluded-reader](../../../tests/module_tree/test_awq_dynamic_excluded_reader.py)
+  and [empty-root](../../../tests/test_awq_declaration_empty_capture.py) fixtures.
+- Carry the sparse capture into clipping and packing. Keep an independent
+  fully covered group active so a whole-layer fallback cannot hide a missing
+  clip input. With clipping enabled and fallback permitted, check which
+  weights were clipped, that the excluded reader stays dense, and that every
+  selected projection has its format's packed payload and runs a forward.
+  Test a missing key and a present zero-row tensor at the clip boundary.
+  See the [clip-search fixtures](../../../tests/test_awq_clip_empty_feature_4679.py).
 - When narrowing a generic group, assert the exact surviving producers and
   consumers on each affected variant. A loop that checks neutrality for every
   emitted group also passes for an empty plan. Run a known unsafe group on a
