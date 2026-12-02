@@ -557,7 +557,7 @@ def test_clamp_fp16_scale_preserves_sign_and_zero():
 def test_simple_formats_never_silently_zero_a_nonzero_block(qtype, amplitude):
     """A nonzero block decodes nonzero, or to zero only when that is nearest.
 
-    A block whose peak is below half the smallest stored code step has no
+    A block whose peak is below half the smallest FP16 subnormal has no
     nearer representation than zero, so quantizing it to zero is correct.
     Anything larger must decode nonzero or fail closed, never publish ``d = 0``.
     """
@@ -581,10 +581,9 @@ def test_simple_formats_never_silently_zero_a_nonzero_block(qtype, amplitude):
     assert np.isfinite(decoded).all()
     if np.any(decoded != 0):
         return
-    # Zero is the nearest representable block: the source peak is within half
-    # a code step of it (the smallest step is the stored scale).
-    step = float(np.abs(stored[0]))
-    assert np.abs(weight).max() <= 0.5 * step * (1 + 2**-10), (qtype, amplitude, step)
+    # Zero is the nearest representable block only below half the smallest
+    # FP16 subnormal, the smallest nonzero magnitude any stored scale encodes.
+    assert np.abs(weight).max() <= 2.0**-25, (qtype, amplitude, stored[0])
 
 
 @pytest.mark.parametrize("qtype", _SIMPLE_UNDERFLOW_QTYPES)
@@ -702,6 +701,33 @@ def test_simple_underflow_reports_the_failing_block(monkeypatch):
     assert "block 1 of 3" in message
     assert qtype in message
     assert "Q8_K" in message
+
+
+def test_simple_large_scale_zero_codes_still_fail_closed():
+    """All-zero codes under a large stored scale are lost codes, not zero-nearest.
+
+    A block is checked for zero codes because its peak is below half its stored
+    scale, so the stored scale cannot also be the bound for accepting zero: a
+    packer that stores ``d = 1`` and rounds a 0.3-peak block to the zero code
+    must fail closed. Zero is nearest only below half the smallest FP16
+    subnormal, the smallest nonzero magnitude any stored scale can encode.
+    """
+
+    qtype = "Q8_0"
+    _skip_without_quantizer(qtype)
+    block_size = _GGUF_TYPE_INFO[qtype]["block_size"]
+    type_size = _GGUF_TYPE_INFO[qtype]["type_size"]
+    weight = np.ones((1, block_size * 3), dtype=np.float32)
+    weight[0, block_size : 2 * block_size] = 0.3
+    packed = np.asarray(_quantize_gguf_tensor_numpy(weight, qtype), dtype=np.uint8).copy()
+    blocks = packed.reshape(-1, type_size)
+    blocks[1, :2] = np.array([1.0], dtype=np.float16).view(np.uint8)
+    blocks[1, 2:] = 0
+
+    import gptqmodel.nn_modules.qlinear.gguf as gguf_module
+
+    with pytest.raises(ValueError, match="block 1 of 3"):
+        gguf_module._repair_simple_scale_underflow(weight, packed, qtype)
 
 
 @pytest.mark.parametrize("qtype", sorted(_SIMPLE_UNDERFLOW_D_OFFSETS))
