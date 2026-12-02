@@ -118,6 +118,17 @@ def encode_tiles(
             int(warmup),
         )
         return words, q
+    if targets.device.type == "cpu":
+        from ..utils.fitq_cpu import cpu_ops
+
+        cpu = cpu_ops()
+        if cpu is not None:
+            family = 0 if not code.split else (1 if code.is_q2 else 2)
+            per_parent = max(1, min(16, 4096 // keep))
+            return cpu.encode(
+                targets.contiguous().to(torch.float32), code.L, code.trellis_kS, family, code.sc, code.delta,
+                code.f_bits, int(keep), per_parent, int(warmup),
+            )
     words, q = codec.encode_rings_reference(targets.to(torch.float32), code, keep=keep, warmup_steps=warmup)
     return codec.to_int32_words(words), q
 
