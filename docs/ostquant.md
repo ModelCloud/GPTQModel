@@ -177,6 +177,60 @@ workspace target. The training path batches complete groups to fit that
 target and fits a short final group at its actual width. The workspace holds
 at least one group and one candidate, even with a smaller budget.
 
+## Gradient accumulation and micro-batches
+
+The reference recipe optimizes with a global batch of 8 calibration rows.
+Running all 8 rows as one forward is what exceeds device memory at 2048 tokens
+per row, so the stage decouples the optimizer batch from the forward batch:
+
+- `ost_batch_size` (default `8`) is the number of calibration rows that
+  contribute to one optimizer step.
+- `ost_micro_batch_size` (default `1`) is the number of rows in one
+  forward/backward micro-batch. It must not exceed `ost_batch_size`.
+
+OSTQuant regroups rows from the prepared calibration batches independently of
+`CalibrationConfig.batch_size`. It trims each row to its attention-mask extent
+and pads it to the micro-batch width.
+Explicit position IDs follow their tokens through both operations. Implicit
+positions start at zero and advance only on valid tokens, matching GPTQ input
+capture even when the attention mask contains interior gaps.
+Each micro-batch contributes a token-weighted KL term. For example,
+`ost_batch_size=8` with `ost_micro_batch_size=3` runs micro-batches of 3, 3 and 2
+rows. The row stream skips empty and fully masked rows and cycles a small
+corpus to fill each step. A sweep with no usable tokens raises an error.
+
+Raising `ost_micro_batch_size` increases throughput; lowering it reduces peak
+memory. The default micro-batch of one row keeps each forward at the previous
+single-row calibration width, so an 8-row optimizer batch no longer requires 8
+full-length rows resident at once.
+
+```mermaid
+flowchart TD
+    A["Prepared calibration batches"] --> B["Row stream: trim to mask, seeded order"]
+    B --> V{"Any usable rows in the sweep?"}
+    V -- no --> R["Raise a calibration error"]
+    V -- yes --> C["Gather ost_batch_size rows"]
+    C --> D["Split into ost_micro_batch_size chunks"]
+    D --> E["Teacher forward, student forward, KL-Top loss"]
+    E --> F["Scale by valid tokens / batch valid tokens"]
+    F --> G["Backward: accumulate transform gradients"]
+    G --> H{"More micro-batches?"}
+    H -- yes --> E
+    H -- no --> I["Optimizer step"]
+    I --> J{"More steps?"}
+    J -- yes --> C
+    J -- no --> K["Fuse transforms"]
+```
+
+| Area | Before | After |
+| --- | --- | --- |
+| Optimizer batch | One prepared calibration batch per step, so the effective batch followed `CalibrationConfig.batch_size` | `ost_batch_size` rows per step, default 8 |
+| Forward batch | The whole prepared batch | `ost_micro_batch_size` rows per forward, default 1 |
+| Gradient | One backward per step | Token-weighted accumulation over micro-batches before one optimizer step |
+| Peak activation memory | Grew with the prepared batch size | Bounded by the micro-batch size |
+| Small corpus | Steps cycled over prepared batches | Steps cycle the row stream; partial micro-batches are kept |
+| Post-fusion neutrality | Compared the first prepared batch | Compares one micro-batch from the first prepared batch with usable rows |
+
 ## Fusion and neutrality
 
 After training, `fuse_state` writes the effective weights into the model
@@ -187,15 +241,16 @@ transactionally:
 2. Untie the embedding and LM head when they share storage, because the head
    absorbs the final-norm gain and the embedding does not.
 3. Write the fused weights, biases and inverse-norm gains.
-4. Compare the unquantized logits before and after fusion on one calibration
-   batch. A relative error above the effective budget rolls the model back and
-   raises. `ost_neutrality_tol` defaults to `1e-2` for FP16 and FP32 storage;
-   BF16 scales it by the dtype epsilon ratio (8x), because the final cast to
-   BF16, which keeps three fewer mantissa bits than FP16, dominates the
-   residual. The measured residual is below `1e-5` in FP32, about `6e-3` in
-   FP16 (`6e-3`-`9e-3`), and `1.4e-2`-`5.4e-2` in BF16 depending on the model
-   and calibration set, so the check is a storage-precision guard rather than
-   a quality gate.
+4. Compare the unquantized logits before and after fusion on the same
+   calibration micro-batch of up to `ost_micro_batch_size` rows. This also
+   bounds the check when `ost_steps=0`. A relative error above the effective
+   budget rolls the model back and raises. `ost_neutrality_tol` defaults to
+   `1e-2` for FP16 and FP32 storage. BF16 scales it by the dtype epsilon ratio
+   (8x). The final cast to BF16, which keeps three fewer mantissa bits than
+   FP16, dominates the residual. The measured residual is below `1e-5` in
+   FP32, about `6e-3` in FP16 (`6e-3`-`9e-3`), and `1.4e-2`-`5.4e-2` in BF16
+   depending on the model and calibration set, so the check is a
+   storage-precision guard rather than a quality gate.
 
 The fusion arithmetic runs in FP32 even when the model is BF16/FP16, then casts
 once to the storage dtype. This is the same precision policy the existing
@@ -223,7 +278,8 @@ flowchart TD
     B --> C[Prepare calibration batches once]
     C --> D[Build state and WOMI initialization]
     D --> E[KL-Top training with fake-quantized effective weights]
-    E --> F[Fuse transforms into weights, biases and norms]
+    E --> V["Select one calibration micro-batch and record pre-fusion logits"]
+    V --> F[Fuse transforms into weights, biases and norms]
     F --> G{Neutrality check}
     G -- pass --> H[GPTQ loop starts on the fused model device]
     G -- fail --> R[Rollback and raise]
@@ -277,6 +333,8 @@ def quantize_ostquant(source, calibration, output_dir, *, device):
         device=device,
         ost_steps=150,
         ost_kl_top=1000,
+        ost_batch_size=8,
+        ost_micro_batch_size=1,
         ost_seed=42,
     )
     model = GPTQModel.load(source, quantize_config=qcfg, dtype=torch.bfloat16)
@@ -285,16 +343,19 @@ def quantize_ostquant(source, calibration, output_dir, *, device):
 ```
 
 The stage reuses the calibration batches that the GPTQ processor would have
-built, so the corpus is tokenized once. With `lm_head=True`, OSTQuant trains
-and packs the output head with the configured `bits` and `group_size`.
-`ost_steps=0` fuses the WOMI initialization without training. The example sets
-`group_size=-1` explicitly; that is also the default. Grouped weights are
-supported, but the group scale already absorbs much of the outlier structure
-the transforms target, so the per-channel setting is where the measured gain is largest.
+built, so the corpus is tokenized once; training regroups their rows into
+optimizer batches of `ost_batch_size` rows and `ost_micro_batch_size`-row
+forwards. With `lm_head=True`, OSTQuant trains and packs the output head with
+the configured `bits` and `group_size`. `ost_steps=0` fuses the WOMI
+initialization without training. The example sets `group_size=-1` explicitly;
+that is also the default. Grouped weights are supported, but the group scale
+already absorbs much of the outlier structure the transforms target, so the
+per-channel setting is where the measured gain is largest.
 
 ## Measured results
 
-The measurements below use the merged OSTQuant implementation.
+The measurements below use the merged OSTQuant implementation and predate the
+gradient-accumulation default.
 
 WikiText-2 test perplexity, 32 × 2048 tokens, 4-bit symmetric weights,
 `desc_act=False`. Calibration is 64 × 2048-token rows from the WikiText-2
@@ -383,9 +444,7 @@ the paper targets.
 - The reference's `w_clip` is modeled as the shared GPTQ MSE shrink-grid
   search (`mse`). It is applied to both the training fake quantizer and the
   final solve; `mse=0` keeps the plain grid.
-- The stage reuses the calibration batch size and accumulates no gradient
-  across micro-batches; the reference trains with a larger global batch.
-  Effective weights are streamed one decoder layer at a time and recomputed
+- Effective weights are streamed one decoder layer at a time and recomputed
   during backward, trading extra layer-forward compute for a lower peak.
 - The stage is incompatible with activation quantization, model-wide
   `rotation`, per-module `dynamic` rules, preprocessors, smoothers, GPTAQ,

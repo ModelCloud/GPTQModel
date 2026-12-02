@@ -14,6 +14,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from gptqmodel.quantization.config import GPTQConfig, OstQuantConfig
 from gptqmodel.quantization.ost import apply as ost_apply
 from gptqmodel.quantization.ost import state as ost_state
+from gptqmodel.quantization.ost import train as ost_train
 from gptqmodel.quantization.ost.fake_quant import fake_quantize_weight
 from gptqmodel.quantization.ost.state import (
     build_ost_state,
@@ -986,3 +987,245 @@ def test_streamed_layer_parameters_keep_one_layer_alive(monkeypatch):
     # next layer always started after the previous layer's weights were freed.
     assert len(live) >= 7 * len(state.layers)
     assert peak[0] <= 7
+
+
+def _accumulation_model():
+    model = _llama_model()
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if "proj" in name and name.endswith("weight"):
+                parameter.mul_(4.0)
+    return model
+
+
+def _accumulation_state(model):
+    return build_ost_state(
+        _Owner(model),
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+        seed=1,
+        womi=True,
+        bits=2,
+        group_size=-1,
+        sym=True,
+        lm_head=False,
+    )
+
+
+def _accumulation_batches(lengths):
+    batches = []
+    for index, length in enumerate(lengths):
+        tokens = ((torch.arange(length) + 1 + index).unsqueeze(0) % 60) + 1
+        batches.append(
+            {
+                "input_ids": tokens,
+                "attention_mask": torch.ones(1, length, dtype=torch.long),
+            }
+        )
+    return batches
+
+
+def _run_accumulation(micro_batch_size, padding_side):
+    torch.manual_seed(0)
+    model = _accumulation_model()
+    state = _accumulation_state(model)
+    initial = {name: parameter.detach().clone() for name, parameter in state.parameters()}
+    stats = ost_train.train_ost_transforms(
+        state,
+        model,
+        _accumulation_batches([1, 2, 3, 5, 8, 13, 21, 34]),
+        steps=1,
+        learning_rate=0.1,
+        scaling_learning_rate=0.1,
+        top_k=8,
+        seed=7,
+        device=torch.device("cpu"),
+        batch_size=8,
+        micro_batch_size=micro_batch_size,
+        padding_side=padding_side,
+        pad_token_id=0,
+    )
+    final = {name: parameter.detach().clone() for name, parameter in state.parameters()}
+    return stats, initial, final
+
+
+@pytest.mark.parametrize("padding_side", ["right", "left"])
+def test_gradient_accumulation_matches_one_large_batch(padding_side):
+    accumulated_stats, initial, accumulated = _run_accumulation(micro_batch_size=1, padding_side=padding_side)
+    reference_stats, _, reference = _run_accumulation(micro_batch_size=8, padding_side=padding_side)
+
+    assert accumulated_stats["optimizer_batch_size"] == 8
+    assert accumulated_stats["micro_batch_size"] == 1
+    assert reference_stats["micro_batch_size"] == 8
+    assert accumulated_stats["steps"] == reference_stats["steps"] == 1
+
+    # The fixture must actually move the transforms; an all-zero update would
+    # make the equivalence check pass without exercising the gradient.
+    update = max((accumulated[name] - initial[name]).abs().max().item() for name in initial)
+    assert update > 1e-4
+
+    assert accumulated_stats["final_loss"] == pytest.approx(
+        reference_stats["final_loss"], rel=1e-4, abs=1e-8
+    )
+    for name in reference:
+        torch.testing.assert_close(
+            accumulated[name],
+            reference[name],
+            rtol=1e-4,
+            atol=1e-6,
+            msg=name,
+        )
+
+
+def test_gradient_accumulation_regroups_rows_across_prepared_batches(monkeypatch):
+    torch.manual_seed(0)
+    model = _accumulation_model()
+    state = _accumulation_state(model)
+    lengths = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    prepared = []
+    for start in range(0, len(lengths), 4):
+        chunk = lengths[start : start + 4]
+        width = max(chunk)
+        input_ids = torch.zeros((len(chunk), width), dtype=torch.long)
+        attention_mask = torch.zeros((len(chunk), width), dtype=torch.long)
+        for index, length in enumerate(chunk):
+            tokens = ((torch.arange(length) + 1 + start + index) % 60) + 1
+            input_ids[index, :length] = tokens
+            attention_mask[index, :length] = 1
+        prepared.append({"input_ids": input_ids, "attention_mask": attention_mask})
+
+    micro_rows = []
+    original = ost_train.kl_top_loss
+
+    def record(student_logits, teacher_logits, attention_mask=None, **kwargs):
+        micro_rows.append(int(student_logits.shape[0]))
+        return original(student_logits, teacher_logits, attention_mask, **kwargs)
+
+    monkeypatch.setattr(ost_train, "kl_top_loss", record)
+    stats = ost_train.train_ost_transforms(
+        state,
+        model,
+        prepared,
+        steps=2,
+        learning_rate=0.01,
+        scaling_learning_rate=0.01,
+        top_k=8,
+        seed=7,
+        device=torch.device("cpu"),
+        batch_size=8,
+        micro_batch_size=3,
+        padding_side="right",
+        pad_token_id=0,
+    )
+
+    # Each optimizer step consumes 8 rows and splits them into 3, 3 and 2
+    # rows, even though every prepared batch only carries 4 rows.
+    assert stats["steps"] == 2
+    assert micro_rows == [3, 3, 2, 3, 3, 2]
+
+
+@pytest.mark.parametrize("shape", [(2, 4), (0, 4), (1, 0)])
+def test_ost_row_stream_rejects_calibration_without_valid_tokens(shape):
+    class OneSweep(list):
+        def __getitem__(self, index):
+            # Fail promptly if an input with no usable rows is cycled again.
+            if index in read:
+                pytest.fail("OSTQuant started a second sweep without finding a valid token")
+            read.add(index)
+            return super().__getitem__(index)
+
+    read = set()
+    batches = OneSweep([
+        {"input_ids": torch.zeros(shape, dtype=torch.long), "attention_mask": torch.zeros(shape, dtype=torch.bool)},
+        {"input_ids": torch.empty((1, 0), dtype=torch.long)},
+    ])
+    with pytest.raises(ValueError, match="no valid calibration tokens"):
+        next(ost_train._row_iter(batches, seed=7))
+    assert read == {0, 1}
+
+
+def test_ost_row_stream_rejects_a_mask_with_the_wrong_width():
+    batch = {"input_ids": torch.ones((2, 4), dtype=torch.long), "attention_mask": torch.ones((2, 1), dtype=torch.bool)}
+    with pytest.raises(ValueError, match="attention_mask.*match.*input_ids"):
+        next(ost_train._row_iter([batch], seed=7))
+
+
+def test_ost_micro_batch_rejects_forward_options_missing_from_earlier_rows():
+    first = {"input_ids": torch.tensor([[1, 2]])}
+    second = {"input_ids": torch.tensor([[3, 4]]), "use_cache": True}
+    with pytest.raises(ValueError, match="extra calibration keys must match"):
+        ost_train._collate_rows([first, second], padding_side="right", pad_token_id=0)
+
+
+@pytest.mark.parametrize("explicit_positions", [False, True], ids=["implicit", "explicit"])
+def test_gradient_accumulation_preserves_positions_in_masked_rows(explicit_positions):
+    model = _accumulation_model()
+    state = _accumulation_state(model)
+    batch = {
+        "input_ids": torch.tensor([[0, 0, 0, 5, 7, 8], [0, 10, 11, 12, 13, 14]]),
+        "attention_mask": torch.tensor([[0, 0, 0, 1, 0, 1], [0, 1, 1, 1, 1, 1]]),
+    }
+    if explicit_positions:
+        batch["position_ids"] = torch.tensor([[0, 0, 0, 10, 11, 13], [0, 20, 21, 22, 23, 24]])
+    expected_short = torch.tensor([10, 11, 13] if explicit_positions else [0, 1, 1])
+    expected_long = torch.arange(20, 25) if explicit_positions else torch.arange(5)
+    seen = []
+
+    def check_rotary_positions(module, args, kwargs):
+        positions = kwargs["position_ids"].expand(2, -1)
+        torch.testing.assert_close(positions[0, -3:], expected_short)
+        torch.testing.assert_close(positions[1], expected_long)
+        seen.append(positions)
+
+    with model.model.rotary_emb.register_forward_pre_hook(check_rotary_positions, with_kwargs=True):
+        ost_train.train_ost_transforms(
+            state,
+            model,
+            [batch],
+            steps=1,
+            learning_rate=0.01,
+            scaling_learning_rate=0.01,
+            top_k=8,
+            seed=7,
+            device=torch.device("cpu"),
+            batch_size=2,
+            micro_batch_size=2,
+            padding_side="left",
+        )
+    assert len(seen) == 2
+
+
+@pytest.mark.parametrize("steps", [0, 1])
+def test_apply_ostquant_respects_micro_batch_size_during_fusion_checks(steps):
+    model = _llama_model()
+    owner = _Owner(model)
+    owner.quantize_config = OstQuantConfig(
+        group_size=-1,
+        ost_steps=steps,
+        ost_kl_top=8,
+        ost_womi=False,
+        ost_batch_size=4,
+        ost_micro_batch_size=2,
+    )
+    input_ids = torch.arange(1, 33).reshape(4, 8)
+    padded = {"input_ids": torch.zeros_like(input_ids), "attention_mask": torch.zeros_like(input_ids)}
+    attention_mask = torch.ones_like(input_ids, dtype=torch.bool)
+    attention_mask[0, 5:] = False
+    attention_mask[1, 6:] = False
+    input_ids.masked_fill_(~attention_mask, 0)
+    labels = input_ids.masked_fill(~attention_mask, -100)
+    batch = {"input_ids": input_ids, "attention_mask": attention_mask, "labels": labels}
+    seen = []
+
+    def record_batch(module, args, kwargs):
+        seen.append((kwargs["input_ids"].clone(), kwargs["labels"].clone()))
+
+    with model.register_forward_pre_hook(record_batch, with_kwargs=True):
+        stats = ost_apply.apply_ostquant(owner, [padded, batch])
+
+    assert stats["steps"] == steps
+    assert [len(ids) for ids, _ in seen] == [2] * (4 * steps + 2)
+    for ids, received_labels in seen[-2:]:
+        torch.testing.assert_close(ids, input_ids[:2, :6])
+        torch.testing.assert_close(received_labels, labels[:2, :6])
+    assert stats["neutrality_relative_error"] < owner.quantize_config.ost_neutrality_tol
