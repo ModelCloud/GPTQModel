@@ -97,6 +97,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Safetensors reference offload](safetensors-reference-offload.md)
 - [SINQ (Sinkhorn-normalized weight quantization)](sinq.md)
 - [Tetra 2-bit block quantization](tetra.md)
+- [FITQ trellis quantization](fitq.md)
 - [Torch compile fallback](torch-compile-fallback.md)
 - [Transformers 5.22 model compatibility](transformers-5-compat.md)
 - [VPTQ (Vector Post-Training Quantization)](vptq.md)

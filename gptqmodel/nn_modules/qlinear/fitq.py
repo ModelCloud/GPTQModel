@@ -352,7 +352,11 @@ class FITQCudaLinear(FITQLinear):
 
     SUPPORTS_BACKENDS = [BACKEND.FITQ_CUDA]
     SUPPORTS_METHODS = [METHOD.FITQ]
-    SUPPORTS_FORMATS = {FORMAT.FITQ: 0}
+    # AUTO prefers the native kernels on CUDA/ROCm: on Granite-3.1-1B-A400M t3
+    # (RTX 4090) decode is 21.7 vs 3.4 tok/s, 2048-token prefill 170 vs 1036 ms
+    # and peak memory 1.0 vs 5.8 GiB against FITQLinear. ``forward`` falls back
+    # to the Torch path when the extension cannot be built.
+    SUPPORTS_FORMATS = {FORMAT.FITQ: 110}
     SUPPORTS_BITS = [2, 2.5, 3, 3.5, 4, 5, 6]
     SUPPORTS_SHARDS = True
     SUPPORTS_TRAINING = False
