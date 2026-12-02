@@ -52,7 +52,7 @@ flowchart TD
     E --> F[Encode the block's tiles: tail-biting beam search, native kernel]
     F --> G[Feed the block error into the remaining columns]
     G --> E
-    E --> H[Closed-form row-scale refit for the chosen codes]
+    E --> H[Optional: closed-form row-scale refit for the chosen codes]
     H --> I[FITQLinear.pack]
 ```
 
@@ -74,7 +74,10 @@ flowchart TD
   2,000-3,000 tiles/s on a Radeon AI PRO R9700.
 * **Row-scale refit.** With the codes fixed, a row's Hessian error depends
   only on its own scale, so `s* = (w H c^T) / (c H c^T)` is exact per row.
-  `refit_scales=True` (default) keeps the refit only when it lowers the error.
+  `refit_scales=True` keeps the refit only when it lowers the error. It is
+  off by default: on Granite-3.1-1B-A400M t3 it lowered the layer proxy error
+  about 4% but left the model's KL to BF16 unchanged and scored lower on
+  GSM8K Platinum (17.2% vs 20.7%).
 
 ## Inference
 

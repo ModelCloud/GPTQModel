@@ -10405,9 +10405,11 @@ class FITQConfig(GPTQConfig):
     rotation_seed: int = field(default=0x46495451)
     scale_grid: Tuple[float, ...] = field(default=(1.0,))
     # After the LDLQ pass, refit each row's fp16 scale in closed form for the
-    # chosen codes (exact per row under the Hessian metric). Free, and cut the
-    # Hessian proxy error by ~4% on Granite-3.1-1B-A400M at t3.
-    refit_scales: bool = field(default=True)
+    # chosen codes (exact per row under the Hessian metric). It lowers the
+    # Hessian proxy error ~4% on Granite-3.1-1B-A400M t3 but left the model's
+    # KL to BF16 unchanged (0.1285 vs 0.1284) and scored lower on GSM8K
+    # Platinum (17.2% vs 20.7%), so it is opt-in.
+    refit_scales: bool = field(default=False)
     percdamp: float = field(default=0.01)
     damp_auto_increment: float = field(default=0.0025)
 
