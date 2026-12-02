@@ -104,6 +104,16 @@ checkpoint with `assign=False` before the first forward and compare the packed
 buffers. An `assign=True` control exercises replacement and can pass even when
 the existing buffers reject an in-place copy.
 
+For weight-only finalize, materialize a source Parameter under inference mode
+and rebind its data outside that context, as the lazy layer's CPU move does.
+Prove the trigger: `is_inference()` is false but reading `_version` raises.
+Use a tiny biased checkpoint with default disk offload. Exercise both a packer
+that transposes the source weight (AWQ GEMM export) and the file-backed writer
+that views the bias as bytes (GPTQ export). After quantization, check that the
+live parameters have readable counters and compare in-session and reloaded
+logits on fixed IDs. See the [counterless fixture](../../../tests/test_weight_loader_filebacked.py)
+and [RTN round trip](../../../tests/test_weight_only_counterless_offload_6539.py).
+
 - Assert the complete owned tensor-key set, storage dtype, packed values, and
   layout markers, plus forward parity. A matching marker alone cannot prove
   the words were converted; a finite output cannot prove the right weights
@@ -316,6 +326,18 @@ resolution. For mixed CPU/accelerator maps, check AUTO selects an offload-safe
 kernel without silently overriding an explicit backend. Inspect the **packed
 buffer's actual device** and run a first forward against a reference; a
 plausible device map or correct logits alone can hide a copy on every call.
+
+For whole-model offload, run a **root-only** placement through both
+`WeightLoader.dispatch` and the quantized load path (`simple_dispatch_model`).
+Use a tiny multi-block model and a resident reference. With `disk>cpu`,
+store a tied embedding and head under one key and read both in two successive
+forwards. Check logits and the return to disk-backed meta slots between calls.
+With `cpu>accel:0`, observe a middle block's execution device and the caller's
+output device. Check live weight and packed-buffer residency after dispatch
+and after each return, including the final block. A whole-model copy can give
+correct logits twice. Compare synchronized live accelerator bytes with the
+resident control when testing that leak. See the [loader fixtures](../../../tests/test_weight_loader.py)
+and [quantized residency check](../../../tests/test_cpu_offload_whole_model_residency_6592.py).
 
 **Optional dependency isolation.** Import order and call scope are independent.
 Run each order in a fresh interpreter with Accelerate installed. Load a tiny
