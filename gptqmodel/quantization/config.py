@@ -11815,6 +11815,11 @@ class SINQConfig(RTNConfig):
 class GGUFConfig(PreProcessorConfig):
     bits: Union[int, str, GGUFBits] = field(default=4, metadata={"choices": [1, 2, 3, 4, 5, 6, 8]})
     format: Optional[str] = field(default=None)
+    #: llama.cpp's `tensor_type_fallback`: a K-quant/IQ row whose input width
+    #: does not divide the type's 256-element block is packed with the
+    #: block-32 type of the closest quality. `False` refuses instead, before
+    #: any weight is packed, instead of padding or substituting a type.
+    shape_fallback: bool = field(default=True)
     method: METHOD = field(default=METHOD.GGUF, init=False)
     group_size: int = field(default=-1, init=False, repr=False)
     desc_act: Optional[bool] = field(default=False, init=False, repr=False)
@@ -11827,6 +11832,7 @@ class GGUFConfig(PreProcessorConfig):
     _WEIGHT_ONLY_LIFECYCLE = True
     _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_gguf_kwargs)
     _STRIP_META_KEYS = ("fallback", *_EXECUTION_ONLY_META_KEYS)
+    _OUTPUT_FIELDS = ("shape_fallback",)
 
     @property
     def runtime_bits(self) -> GGUFBits:
@@ -11920,6 +11926,7 @@ def clone_weight_only_config_for_module(
     module_full_name: str,
     *,
     resolved_cfg: Optional[ResolvedModuleConfig] = None,
+    in_features: Optional[int] = None,
 ) -> Optional[Union[RTNConfig, SINQConfig, GGUFConfig, FP8Config, BitsAndBytesConfig, CPTCConfig, NF12Config]]:
     resolved_cfg = resolved_cfg or qcfg.resolve_module_config(module_full_name)
     if resolved_cfg.excluded:
@@ -12008,7 +12015,67 @@ def clone_weight_only_config_for_module(
                     )
                 qcfg_clone.mse = MSEConfig(norm=0.0)
 
+    if isinstance(qcfg_clone, GGUFConfig) and in_features is not None:
+        _apply_gguf_shape_fallback(qcfg_clone, module_full_name, int(in_features))
+
     return qcfg_clone
+
+
+def _apply_gguf_shape_fallback(
+    qcfg_clone: GGUFConfig,
+    module_full_name: str,
+    in_features: int,
+) -> None:
+    """Mirror llama.cpp's ``tensor_type_fallback`` for a row the type cannot pack.
+
+    K-quant and IQ types pack rows in blocks of 256, so a projection whose
+    input width is not a multiple of that block cannot be stored without
+    padding the row. llama.cpp demotes such tensors to the block-32 type with
+    the closest quality instead of padding (``llama-quant.cpp``
+    ``tensor_type_fallback``), and the fallback is recorded on the per-module
+    clone so the saved checkpoint states the type it actually packed.
+
+    ``GGUFConfig(shape_fallback=False)`` keeps the requested type here; the
+    strict pre-flight in ``quantize()`` refuses such a run before any weight
+    is packed.
+    """
+
+    from ..nn_modules.qlinear.gguf import (
+        _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE,
+        _GGUF_TYPE_INFO,
+        gguf_block_fallback_alias,
+    )
+
+    alias = qcfg_clone.runtime_bits.to_string()
+    qtype = _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE.get(alias)
+    if qtype is None:
+        return
+    block_size = _GGUF_TYPE_INFO[qtype]["block_size"]
+    if in_features % block_size == 0:
+        return
+
+    fallback_alias = (
+        gguf_block_fallback_alias(alias, in_features)
+        if qcfg_clone.shape_fallback
+        else None
+    )
+    if fallback_alias is None:
+        log.warn(
+            f"GGUF: `{module_full_name}` has {in_features} input columns, not divisible by "
+            f"{block_size} (required for {qtype}); no block-32 fallback applies, so the row is "
+            "padded to the block size."
+        )
+        return
+
+    fallback_qtype = _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE[fallback_alias]
+    qcfg_clone.bits, qcfg_clone.format, qcfg_clone._gguf_bits = _normalize_gguf_config(
+        _GGUF_TYPE_INFO[fallback_qtype]["bits"],
+        fallback_alias,
+    )
+    log.warn(
+        f"GGUF: `{module_full_name}` has {in_features} input columns, not divisible by "
+        f"{block_size} (required for {qtype}); falling back to {fallback_qtype} like llama.cpp."
+    )
 
 
 clone_rtn_config_for_module = clone_weight_only_config_for_module

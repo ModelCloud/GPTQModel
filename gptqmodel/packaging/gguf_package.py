@@ -590,7 +590,17 @@ def _plan_tensors(
                     f"{qtype} block size {info['type_size']}."
                 )
             logical = (storage_shape[0], storage_shape[1] // info["type_size"] * info["block_size"])
-            _check_shape(gguf_name, logical, graph, spec, model_config)
+            try:
+                _check_shape(gguf_name, logical, graph, spec, model_config)
+            except UnsafeTransformError as exc:
+                if info["block_size"] <= 32:
+                    raise
+                raise UnsafeTransformError(
+                    f"{exc} These `{qtype}` rows are padded to the "
+                    f"{info['block_size']}-element block size, which only checkpoints "
+                    "written before the block-size fallback have. Re-quantize the model "
+                    "with the current version, which records a compatible type per module."
+                ) from exc
             record(
                 _PlannedTensor(
                     name=gguf_name,
