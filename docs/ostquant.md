@@ -192,11 +192,22 @@ flowchart TD
     D --> E[KL-Top training with fake-quantized effective weights]
     E --> F[Fuse transforms into weights, biases and norms]
     F --> G{Neutrality check}
-    G -- pass --> H[GPTQ processor: capture layer Hessians]
+    G -- pass --> H[GPTQ loop starts on the fused model device]
     G -- fail --> R[Rollback and raise]
-    H --> I[GPTQ weight solve and pack]
-    I --> J[Save GPTQ checkpoint with OST provenance]
+    H --> I[Capture first-layer inputs and return base modules to CPU]
+    I --> J[GPTQ per-layer weight solve and pack]
+    J --> K[Return each finished layer to CPU]
+    K --> L[Save GPTQ checkpoint with OST provenance]
 ```
+
+Fusion leaves the fused model on the compute device. The GPTQ loop consumes it
+there: input capture returns the base modules and the first decoder layer to
+CPU, and `post_quantize` returns each finished layer to CPU as the loop
+advances. The model is not copied back to its original placement after fusion,
+so a run avoids the whole-model device-to-host copy and the host-to-device copy
+for every decoder layer except the first, which input capture still stages. A
+failed fusion or neutrality check still restores the original placement before
+raising.
 
 | Area | Before (GPTQ) | After (OSTQuant) |
 | --- | --- | --- |
@@ -209,6 +220,8 @@ flowchart TD
 | Runtime kernels | GPTQ | unchanged GPTQ kernels |
 | Disk offload | default on | disabled; the stage needs the whole model resident |
 | Device placement | single or multi-device | single device only |
+| Post-fusion placement | fused model copied back to its original device | fused model stays on the compute device; the loop drains finished layers to CPU |
+| Post-fusion transfers | whole-model device-to-host copy, then one host-to-device copy per staged layer | per-layer device-to-host copy as layers finish; no whole-model copy back |
 
 ## Usage
 

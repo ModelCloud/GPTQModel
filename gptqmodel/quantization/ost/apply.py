@@ -121,7 +121,11 @@ def apply_ostquant(
     *,
     log_=None,
 ) -> Dict[str, float]:
-    """Run the transformation optimization, fuse it, and verify neutrality."""
+    """Run the transformation optimization, fuse it, and verify neutrality.
+
+    On success the fused model stays on the compute device so the GPTQ loop can
+    consume it without a whole-model copy back to the original placement.
+    """
 
     config = owner.quantize_config
     logger = log_ or log
@@ -130,6 +134,7 @@ def apply_ostquant(
     current = _model_device(model)
     original_device = current
     training_modes = [(module, module.training) for module in model.modules()]
+    fused_on_device = False
     if target.type == "cpu" and current.type != "cpu":
         # `_pre_quantize_device` falls back to CPU when the config does not
         # name a device. Keep an already-placed accelerator model there instead
@@ -216,14 +221,20 @@ def apply_ostquant(
             relative,
             stats.get("final_loss", 0.0),
         )
+        # Keep the fused model on `current`. The GPTQ loop starts on this
+        # device, captures its first-layer inputs there, and returns every
+        # finished layer to CPU as it advances. Copying the whole model back
+        # here only adds a full device-to-host transfer and a host-to-device
+        # transfer for every decoder layer the loop stages next.
+        fused_on_device = True
         return stats
     finally:
         for module, was_training in training_modes:
             module.training = was_training
-        if current != original_device:
-            # The quantize loop expects to stage one layer at a time from the
-            # model's original placement; leaving the whole fused model on the
-            # accelerator would double its residency during the GPTQ pass.
+        if not fused_on_device and current != original_device:
+            # A failed stage must not leave the mutated model on the
+            # accelerator. The successful path deliberately leaves it there
+            # for the GPTQ loop to consume.
             model.to(original_device)
 
 
