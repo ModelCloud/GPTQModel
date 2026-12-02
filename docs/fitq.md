@@ -117,7 +117,80 @@ container writer is not part of this change.
 ## Measured results
 
 <!-- results:begin -->
-Filled in by the evaluation below.
+Model: `ibm-granite/granite-3.1-1b-a400m-instruct` (24 layers, 32 experts,
+top-8). Every recipe is calibrated on the same 256 C4 train documents
+(`batch_size=4`); embeddings and the output head stay BF16. Checkpoints are
+the same size: FITQ t3 593 MB, EXL3 3.0 597-598 MB, BF16 2674 MB.
+
+**Accuracy.** KL is the mean forward KL(BF16 || quantized) per token over
+65k WikiText-2 test and 65k C4 validation tokens (1024-token windows).
+GSM8K Platinum is Evalution 0.0.21 `gsm8k_platinum` (CoT, 1,209 problems,
+standard error about 1.2 points).
+
+| Recipe | KL | Top-1 agree | WikiText-2 PPL | C4 PPL | GSM8K Platinum |
+| --- | --- | --- | --- | --- | --- |
+| BF16 | - | - | 9.793 | 11.452 | 34.1% |
+| EXL3 3.0 `mul1` | **0.0996** | **85.0%** | **10.794** | **12.291** | 21.1% |
+| EXL3 3.0 `3inst` | 0.1045 | 84.7% | 10.849 | 12.327 | 22.3% |
+| EXL3 3.0 `mcg` | 0.1080 | 84.5% | 11.209 | 12.389 | **23.2%** |
+| FITQ t3 + YAQA codes (see below) | 0.1235 | 84.1% | 11.138 | 12.594 | 16.1% |
+| FITQ t3 (default) | 0.1284 | 83.2% | 11.149 | 12.598 | 20.7% |
+| FITQ t3, `refit_scales=True` | 0.1285 | 83.0% | 11.085 | 12.618 | 17.2% |
+| EXL3 3.0 `q4nx` | 0.1291 | 83.1% | 11.387 | 12.676 | 17.6% |
+
+At a uniform 3 bits per weight on this model, FITQ t3's KL is level with
+EXL3 `q4nx` and 19-29% higher than `mcg`, `3inst` and `mul1`. On GSM8K
+Platinum it is within noise of `mul1` and `3inst`, 2.5 points behind `mcg`
+and 3 points ahead of `q4nx`. The code itself explains most of
+it: on iid Gaussian tiles the t3 trellis reaches 16.9 dB SNR against 17.6 dB
+for EXL3's 3-bit `mcg` codebook (the 3-bit rate-distortion bound is 18.1 dB),
+and widening the beam from 128 to 2048 survivors does not close the gap.
+Per matrix, FITQ has 37% lower Hessian error than EXL3 `mcg` on the attention
+projections but 19% higher on the expert matrices, which hold almost all of
+this model's weights. The specification's own published results use
+per-tensor mixed code types and two-sided rounding, neither of which this
+uniform comparison exercises.
+
+**Speed.** Decode is greedy batch-1 generation of 128 tokens; prefill is one
+2048-token forward. Both formats run their native kernels; this MoE's decode
+is dominated by the per-expert module loop both share.
+
+| GPU | Format | Decode tok/s | Prefill 2048 | Peak memory |
+| --- | --- | --- | --- | --- |
+| RTX 4090 | FITQ t3 (`FITQCudaLinear`) | **21.7** | **170 ms** | 1.02 GiB |
+| RTX 4090 | EXL3 3.0 `mcg` | 15.7 | 286 ms | 1.02 GiB |
+| RTX 4090 | FITQ t3 (`FITQLinear`, Torch) | 3.4 | 1036 ms | 5.81 GiB |
+| Radeon AI PRO R9700 | FITQ t3 (`FITQCudaLinear`) | **11.8** | **304 ms** | 1.02 GiB |
+| Radeon AI PRO R9700 | EXL3 3.0 `mcg` | 6.8 | 486 ms | 1.06 GiB |
+
+Single-matrix t3 GEMV at one token reaches about 1.1 TB/s of packed-weight
+bandwidth on an RTX 4090 (14336 x 4096) and about 490 GB/s on an R9700.
+
+**Solvers.** Layer-level study on 18 matrices (q/o projections and the two
+busiest experts of layers 0, 12 and 23) with real calibration Hessians.
+Numbers are the geometric mean of `tr(E H E^T) / tr(W H W^T)`:
+
+| Solver driving the FITQ t3 encoder | Proxy error | vs EXL3 `mcg` |
+| --- | --- | --- |
+| No error feedback (RTN-like, identity H) | 0.00901 | 3.90x |
+| Block LDLQ (default) | 0.00222 | 0.96x |
+| Block LDLQ, damping 0.025 | 0.00224 | 0.97x |
+| Block LDLQ + 7-point row-scale grid | 0.00222 | 0.96x |
+| Block LDLQ, beam 512 | 0.00217 | 0.94x |
+| Block LDLQ + row-scale refit | 0.00213 | 0.92x |
+
+GPTQ-style error feedback is essential; damping, scale grids and wider
+beams barely move it. GPT-QModel's two-sided YAQA solve (`cptc_yaqa`,
+built for CPTC) drives the FITQ encoder unchanged when its feedback is
+computed in FITQ's rotated basis, because both work on 16 x 16 tiles. On
+held-out data it lowers the two-sided proxy (the YAQA estimate of a matrix's
+KL contribution) by 28% against LDLQ. Applied to every projection of the
+model it lowers KL from 0.1277 to 0.1235 but scores 16.1% on GSM8K
+Platinum against 21.4% for the same-pipeline LDLQ control (the control's KL
+0.1277 and GSM8K 21.4% match the real checkpoint's 0.1284 and 20.7%). The
+two-sided sketches fit the BF16 distribution on general text at the cost of
+multi-step reasoning, so YAQA is not offered for FITQ; block LDLQ stays the
+solver.
 <!-- results:end -->
 
 ## Limitations
