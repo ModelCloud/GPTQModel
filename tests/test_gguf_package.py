@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -304,6 +305,22 @@ def test_metadata_and_tokenizer_arrays(tmp_path):
     assert len(reader.get_field("tokenizer.ggml.tokens").contents()) == VOCAB
     assert reader.get_field("tokenizer.ggml.bos_token_id").contents() == 0
     assert reader.get_field("tokenizer.ggml.eos_token_id").contents() == 1
+
+
+def test_merges_escape_literal_spaces():
+    from gptqmodel.packaging.tokenizer import _merges
+
+    class _Backend:
+        def to_str(self):
+            return json.dumps(
+                {"model": {"merges": [["a", "b"], ["c d", "e f"], "g h"]}}
+            )
+
+    assert _merges(SimpleNamespace(backend_tokenizer=_Backend())) == (
+        "a b",
+        "c\u0120d e\u0120f",
+        "g h",
+    )
 
 
 def test_loads_the_tokenizer_from_the_checkpoint_directory(tmp_path):
