@@ -33,7 +33,7 @@
 
 ## Latest News 🗞️🚀
 
-**7.14.0** *(pending release: not yet on PyPI; install from source to try it)*
+**7.14.0**
 
 - **New quantizers:** [SINQ](docs/sinq.md) (calibration-free, or calibrated A-SINQ with `SINQConfig(awq=True)`; NF4/NF3 codebooks and opt-in 2D tiling), [TWLA](docs/twla.md) ternary weights with optional low-bit activations, [Tetra](docs/tetra.md) 2-bit Leech-lattice blocks, [NVFP4](docs/nvfp4.md) weight-only with Schur Replay, an [OSTQuant](docs/ostquant.md) W4A16 stage, [JointQ](docs/jointq.md), [ADMM-Q](docs/admmq.md), [MoEQuant](docs/moequant.md) EBSS/AGQ calibration for MoE models, [G2PTQ](docs/g2ptq.md), [LeapQuant](docs/leapquant.md) recurrent-state quantization, and [CPTC](docs/cptc.md) trellis coding with two-sided YAQA calibration.
 - **New `package()` API:** `gptqmodel.package(PackageConfig)` converts a quantized checkpoint into a single-file runtime container and is the long-term replacement for export. Its first target, `GGUFPackageConfig`, writes a llama.cpp `.gguf` byte-exactly, with no re-quantization ([GGUF packaging](docs/gguf-package.md)).
@@ -301,7 +301,7 @@ model-specific limitations.
 
 For multimodal checkpoints, support may target the language decoder rather than
 every vision/audio component. Kimi K3 / Linear requires the dedicated native-source
-calibration workflow; Qwen 3.5 requires Transformers 5.2.0 or newer. Check the
+calibration workflow. Check the
 [model notes](https://github.com/ModelCloud/GPTQModel/blob/main/docs/supported-models.md) before starting a large run.
 
 [Browse quantized models on Hugging Face](https://huggingface.co/modelcloud/)
@@ -321,8 +321,8 @@ optional dependencies are loaded when the affected vision component is used;
 core text installations do not install them. See the
 [optional dependencies](docs/transformers5-model-ports.md#optional-dependencies).
 
-PyTorch **2.13.x or >= 2.15.0** is required; known-vulnerable versions are
-blocked by the [runtime safety check](https://github.com/ModelCloud/GPTQModel/blob/main/docs/torch-runtime-safety-gate.md).
+PyTorch **2.15.0 or newer** is required (`torch>=2.15.0`); known-vulnerable
+versions are also blocked by the [runtime safety check](https://github.com/ModelCloud/GPTQModel/blob/main/docs/torch-runtime-safety-gate.md).
 Compiled package backends build and cache extensions on first use (JIT),
 so install the compiler and CUDA/ROCm toolkit required by your backend. If
 `sccache` is on PATH it must be **0.18.0 or later**: older sccache breaks CUDA
@@ -407,7 +407,7 @@ model.save("Qwen3-0.6B-GPTQ-4bit")
 
 `quantize()` takes every calibration choice in one `CalibrationConfig`: `dataset`,
 `concat_size`, `sort` (`"desc"`), `batch_size` (`1`), `min_length` (`10`),
-`concat_separator`, `exclude_attention_sinks` (`None`: per-model default, on for Llama 3 GPTQ), the EoRA
+`concat_separator`, `exclude_attention_sinks` (`None`: per-model default, on for Llama 3 GPTQ and QQQ), the EoRA
 `adapter_dataset` and `spill_path`, which streams layer inputs to disk for every method. See
 [the calibration API](https://github.com/ModelCloud/GPTQModel/blob/main/docs/calibration-config.md).
 
