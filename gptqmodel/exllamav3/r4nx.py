@@ -73,24 +73,31 @@ The value is exactly representable in binary16, which is what makes the HIP
 decode bit-exact against this reference: every ``level * R4NX_ALPHA`` product is
 an integer (at most 10 significant bits) times a power of two, so it is exactly
 representable in both binary32 and binary16 and the ``half2`` path cannot round
-differently from the FP32 oracle.  ``R4NX_ALPHA`` is also a power of two times
-7, so ``target / R4NX_ALPHA`` in the encoder is exact for every float32 input
-that reaches it.
+differently from the FP32 oracle.  (The encoder's ``target / R4NX_ALPHA`` is
+not exact in general, because ``R4NX_ALPHA`` is 7 times a power of two; see
+the note at the end of the encoder section.)
 
 The encoder
 -----------
 
-:func:`encode_r4nx_states` is the reference encoder the quantizer uses: a
+:func:`encode_r4nx_states` is the reference R4NX encoder: a
 Viterbi search over the packed bitstream.  Each step appends ``kv`` new bits
 (the field) to a ``32 - 2 * kv`` bit overlap prefix, and the four weights of the
 step are decoded from ``prefix | field << (32 - 2 * kv)``.  The state space is
 small enough to search exhaustively for 3.5 and 4.0 bpw; 2.5 and 3.0 bpw use the
 same bounded-beam search as the Q4NX kernel (``beam`` defaults to 128).
 
-This is a portable torch implementation (CPU, CUDA or ROCm), so R4NX can be
-encoded on the ROCm hosts the codebook targets, where the CUDA-only Q4NX
-quantizer cannot run.  It is exact but not fast: a production encoder wants the
-same Viterbi in a kernel, which is follow-up work.
+This is a portable torch implementation (CPU, CUDA or ROCm) and the oracle for
+the native encoder, ``quantize_tiles_r4nx`` in
+``gptqmodel_ext/exllamav3/quant/r4nx_quant.cu``, which builds for both CUDA and
+ROCm (RDNA4 is the codebook's target, where the CUDA-only Q4NX quantizer cannot
+run).  The quantizer uses the kernel whenever the extension is available and
+keeps this function as the fallback.  The kernel reproduces this function's fp32
+arithmetic and tie break exactly, so on the same GPU both return the same
+fields.  Note that the targets ``weights / R4NX_ALPHA`` are not exact: torch
+evaluates the division as a multiply by ``fp32(1 / R4NX_ALPHA)`` on CUDA/ROCm
+and as a true division on CPU, so the CPU and GPU references can break rare
+near-ties differently.
 """
 
 from __future__ import annotations
