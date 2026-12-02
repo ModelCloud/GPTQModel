@@ -64,10 +64,10 @@ def tokenizer_kind(tokenizer: Any) -> str:
     )
 
 
-def _escape_space(part: str) -> str:
-    """Encode a literal space the way llama.cpp's merge table does."""
-
-    return "".join(chr(ord(char) + 256) if char == " " else char for char in part)
+#: llama.cpp's merge table stores a literal space as the byte-level ``Ġ``
+#: (U+0120, one above the code point). ``str.translate`` applies the same
+#: mapping in C, which matters for a vocabulary with ~150k merges.
+_SPACE_ESCAPE = str.maketrans({" ": chr(ord(" ") + 256)})
 
 
 def _merges(tokenizer: Any) -> tuple[str, ...]:
@@ -98,7 +98,7 @@ def _merges(tokenizer: Any) -> tuple[str, ...]:
         parts = list(item)
         if len(parts) != 2:
             raise PackageError(f"package(): unsupported merge entry {item!r} in the tokenizer.")
-        merges.append(" ".join(_escape_space(str(part)) for part in parts))
+        merges.append(" ".join(str(part).translate(_SPACE_ESCAPE) for part in parts))
     return tuple(merges)
 
 
