@@ -40,6 +40,11 @@ NVFP4_GLOBAL_DIVISOR = E4M3_MAX * E2M1_MAX
 _MIN_GLOBAL_SCALE = 2.0**-140
 
 _E2M1_LEVELS = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
+# Midpoints between adjacent E2M1 magnitudes.  The trailing ``inf`` keeps the
+# bucket lookup in range for a saturating magnitude.
+_E2M1_MIDPOINTS = (0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0, float("inf"))
+# Exact-midpoint ties select the even encoded mantissa (codes 0, 2, 4, 6).
+_E2M1_TIE_CODES = (0, 2, 2, 4, 4, 6, 6, 7)
 _DEFAULT_HALF_WINDOW = 4
 _DEFAULT_ITERATIONS = 3
 _DEFAULT_DAMP_PERCENT = 0.01
@@ -114,16 +119,75 @@ def _e4m3_positive_values_cpu() -> tuple[float, ...]:
     return tuple(values)
 
 
+@lru_cache(maxsize=None)
+def _e2m1_levels(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """Read-only E2M1 level table, cached per device and dtype.
+
+    ``x.new_tensor(_E2M1_LEVELS)`` issues a synchronous host-to-device copy.
+    The GPTQ column loop and the Schur candidate replay call it thousands of
+    times per layer, so that copy dominated their runtime.  The table is a
+    format codebook: it is constant and never written.
+    """
+
+    return torch.tensor(_E2M1_LEVELS, dtype=dtype, device=device)
+
+
+@lru_cache(maxsize=None)
+def _e2m1_midpoints(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """Read-only E2M1 midpoint table, cached per device and dtype."""
+
+    return torch.tensor(_E2M1_MIDPOINTS, dtype=dtype, device=device)
+
+
+@lru_cache(maxsize=None)
+def _e2m1_tie_codes(device: torch.device) -> torch.Tensor:
+    """Read-only exact-midpoint tie targets, cached per device."""
+
+    return torch.tensor(_E2M1_TIE_CODES, dtype=torch.int64, device=device)
+
+
+@lru_cache(maxsize=None)
+def _e4m3_grid(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """Read-only E4M3 scale grid, cached per device and dtype."""
+
+    return torch.tensor(_e4m3_positive_values_cpu(), dtype=dtype, device=device)
+
+
 def e4m3_positive_values(
     device: Optional[torch.device] = None,
     dtype: torch.dtype = torch.float32,
 ) -> torch.Tensor:
-    """Return the sorted 126-point E4M3 scale grid."""
+    """Return the sorted 126-point E4M3 scale grid (read-only)."""
 
-    values = torch.tensor(_e4m3_positive_values_cpu(), dtype=dtype)
-    if device is not None:
-        values = values.to(device=device)
-    return values
+    target = torch.device("cpu") if device is None else torch.device(device)
+    return _e4m3_grid(target, dtype)
+
+
+def _e2m1_index_finite(x: torch.Tensor) -> torch.Tensor:
+    """E2M1 magnitude index for finite inputs.
+
+    One midpoint bucket lookup replaces the adjacent-level gather and the
+    midpoint comparison.  Only an exact midpoint needs the tie table.  The
+    hot callers pass finite values; the clamp keeps a NaN index in range for
+    the public wrapper, which then selects code zero.
+    """
+
+    magnitude = x.abs().clamp_(max=E2M1_MAX)
+    midpoints = _e2m1_midpoints(x.device, x.dtype)
+    index = torch.searchsorted(midpoints, magnitude).clamp_(
+        0, len(_E2M1_MIDPOINTS) - 1
+    )
+    ties = _e2m1_tie_codes(x.device)
+    return torch.where(magnitude == midpoints[index], ties[index], index)
+
+
+def _e2m1_index(x: torch.Tensor) -> torch.Tensor:
+    """E2M1 magnitude index in ``[0, 7]`` with round-to-nearest-even."""
+
+    index = _e2m1_index_finite(x)
+    # Preserve the legacy interval formulation: NaN selects code zero.
+    index.masked_fill_(torch.isnan(x), 0)
+    return index
 
 
 def round_e2m1(x: torch.Tensor) -> torch.Tensor:
@@ -135,33 +199,15 @@ def round_e2m1(x: torch.Tensor) -> torch.Tensor:
     formulation reproduces without native float4 support.
     """
 
-    levels = x.new_tensor(_E2M1_LEVELS)
-    magnitude = x.abs().clamp(max=E2M1_MAX)
+    levels = _e2m1_levels(x.device, x.dtype)
+    return torch.copysign(levels[_e2m1_index(x)], x)
 
-    # Sub-normal range [0, 1): the two E2M1 encodings are 0 and 0.5.
-    result = torch.zeros_like(magnitude)
-    result = torch.where(magnitude >= 0.75, torch.ones_like(magnitude), result)
-    result = torch.where(
-        (magnitude > 0.25) & (magnitude < 0.75),
-        torch.full_like(magnitude, 0.5),
-        result,
-    )
 
-    # Normal range [1, 6]: pick the adjacent pair, then break exact midpoints
-    # toward the even encoded mantissa.  ``searchsorted`` returns the upper
-    # index, so an even upper index is the even-mantissa level.
-    upper_index = torch.searchsorted(levels, magnitude).clamp(1, len(_E2M1_LEVELS) - 1)
-    lower = levels[upper_index - 1]
-    upper = levels[upper_index]
-    midpoint = (lower + upper) * 0.5
-    choose_upper = (magnitude > midpoint) | (
-        (magnitude == midpoint) & (upper_index.remainder(2) == 0)
-    )
-    normal = torch.where(choose_upper, upper, lower)
-    result = torch.where(magnitude >= 1.0, normal, result)
-    result = torch.where(magnitude >= E2M1_MAX, torch.full_like(magnitude, E2M1_MAX), result)
+def _e2m1_values_finite(x: torch.Tensor) -> torch.Tensor:
+    """Round finite ``x`` to its signed E2M1 value without NaN handling."""
 
-    return torch.where(torch.signbit(x), -result, result)
+    levels = _e2m1_levels(x.device, x.dtype)
+    return torch.copysign(levels[_e2m1_index_finite(x)], x)
 
 
 def nvfp4_global_scale(amax: torch.Tensor | float) -> torch.Tensor:
@@ -210,12 +256,7 @@ def encode_e4m3_codes(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.
 def e2m1_codes(values: torch.Tensor) -> torch.Tensor:
     """E2M1 encoding of ``values`` already divided by their block scale."""
 
-    levels = values.new_tensor(_E2M1_LEVELS)
-    magnitude = values.abs().clamp(max=E2M1_MAX)
-    index = torch.searchsorted(levels, round_e2m1(values).abs().clamp(max=E2M1_MAX))
-    index = index.clamp(0, len(_E2M1_LEVELS) - 1)
-    # ``round_e2m1`` saturates at six; guard a magnitude that rounded up.
-    index = torch.where(magnitude >= E2M1_MAX, torch.full_like(index, 7), index)
+    index = _e2m1_index(values)
     sign = torch.signbit(values).to(torch.uint8) << 3
     return (index.to(torch.uint8) | sign).to(torch.uint8)
 
@@ -269,7 +310,7 @@ def dequantize_nvfp4(
             f"packed weight {tuple(packed.shape)}"
         )
     codes = unpack_e2m1_codes(packed)
-    values = torch.tensor(_E2M1_LEVELS, dtype=torch.float32, device=packed.device)[
+    values = _e2m1_levels(packed.device, torch.float32)[
         (codes & 0x07).to(torch.int64)
     ]
     values = torch.where(
@@ -333,11 +374,11 @@ def _candidate_indices(
 
     center = torch.searchsorted(grid, scale).clamp(0, grid.numel() - 1)
     old_index = _nearest_grid_index(old_scale, grid)
-
-    indices = [old_index]
-    for offset in range(-half_window, half_window + 1):
-        indices.append((center + offset).clamp(0, grid.numel() - 1))
-    return torch.stack(indices, dim=-1)
+    offsets = torch.arange(
+        -int(half_window), int(half_window) + 1, device=scale.device
+    )
+    window = (center[..., None] + offsets).clamp_(0, grid.numel() - 1)
+    return torch.cat((old_index[..., None], window), dim=-1)
 
 
 def schur_replay_group(
@@ -347,6 +388,8 @@ def schur_replay_group(
     global_scale: torch.Tensor,
     *,
     s_g: Optional[torch.Tensor] = None,
+    grid: Optional[torch.Tensor] = None,
+    finite: bool = False,
     half_window: int = _DEFAULT_HALF_WINDOW,
     iterations: int = _DEFAULT_ITERATIONS,
     tie_tolerance: float = 1e-6,
@@ -370,6 +413,7 @@ def schur_replay_group(
 
     device = w0.device
     w0 = w0.to(torch.float32)
+    round_fn = _e2m1_values_finite if finite else round_e2m1
     u_gg = u_gg.to(device=device, dtype=torch.float32).contiguous()
     old_scale = old_scale.to(device=device, dtype=torch.float32)
     global_scale = global_scale.to(device=device, dtype=torch.float32)
@@ -385,32 +429,39 @@ def schur_replay_group(
     # Fixed-code proposal: J iterations from the incoming scale.
     scale = old_scale.clone()
     for _ in range(max(1, int(iterations))):
-        codes = round_e2m1(w0 / scale[:, None])
+        codes = round_fn(w0 / scale[:, None])
         weighted = codes @ s_g
         numerator = (weighted * w0).sum(-1)
         denominator = (weighted * codes).sum(-1)
-        valid = denominator > 1e-12
         updated = numerator / denominator.clamp_min(_SCORE_FLOOR)
-        updated = torch.where(torch.isfinite(updated) & (updated > 0.0), updated, scale)
-        scale = torch.where(valid, updated, scale)
+        usable = (
+            (denominator > 1e-12)
+            & torch.isfinite(updated)
+            & (updated > 0.0)
+        )
+        scale = torch.where(usable, updated, scale)
 
-    grid = e4m3_positive_values(device=device) * global_scale
+    if grid is None:
+        grid = e4m3_positive_values(device=device) * global_scale
+    else:
+        grid = grid.to(device=device, dtype=torch.float32)
     indices = _candidate_indices(scale, old_scale, grid, int(half_window))
     candidate_scales = grid[indices]
 
     rows, candidates = candidate_scales.shape
     replay = w0[:, None, :].expand(rows, candidates, NVFP4_BLOCK).clone()
-    quantized = torch.empty_like(replay)
+    quantized_columns = []
     diagonal = u_gg.diagonal().clamp_min(_SCORE_FLOOR)
     for column in range(NVFP4_BLOCK):
-        q = round_e2m1(replay[:, :, column] / candidate_scales) * candidate_scales
-        quantized[:, :, column] = q
-        error = (replay[:, :, column] - q) / diagonal[column]
+        q = round_fn(replay[:, :, column] / candidate_scales) * candidate_scales
+        quantized_columns.append(q)
+        error = (replay[:, :, column] - q).div_(diagonal[column])
         if column + 1 < NVFP4_BLOCK:
             replay[:, :, column + 1 :] -= (
                 error[:, :, None] * u_gg[column, column + 1 :][None, None, :]
             )
 
+    quantized = torch.stack(quantized_columns, dim=2)
     residual = quantized - w0[:, None, :]
     scores = torch.einsum("mkb,bc,mkc->mk", residual, s_g, residual)
     old_scores = scores[:, 0]
@@ -489,17 +540,18 @@ def gptq_nvfp4_quantize(
     initial_scales = max_scale_per_block(work, global_scale)
     u = _damped_inverse_factor(hessian.to(work.device), damp_percent)
 
+    grid = e4m3_positive_values(device=work.device) * global_scale
+
     scales = torch.empty((rows, groups), dtype=torch.float32, device=work.device)
-    quantized = torch.empty_like(work)
-    codes = torch.empty((rows, columns), dtype=torch.uint8, device=work.device)
-    changed = 0
-    old_score_total = 0.0
-    new_score_total = 0.0
+    units = torch.empty((rows, columns), dtype=torch.float32, device=work.device)
+    changed = torch.zeros((), dtype=torch.int64, device=work.device)
+    old_score_total = torch.zeros((), dtype=torch.float64, device=work.device)
+    new_score_total = torch.zeros((), dtype=torch.float64, device=work.device)
 
     for group in range(groups):
         start = group * NVFP4_BLOCK
         stop = start + NVFP4_BLOCK
-        group_state = work[:, start:stop].clone()
+        group_state = work[:, start:stop]
         old_scale = initial_scales[:, group]
         if selector == "schur_replay":
             selected, old_scores, new_scores = schur_replay_group(
@@ -507,36 +559,39 @@ def gptq_nvfp4_quantize(
                 u[start:stop, start:stop],
                 old_scale,
                 global_scale,
+                grid=grid,
+                finite=True,
                 half_window=half_window,
                 iterations=iterations,
             )
-            changed += int((selected != old_scale).sum().item())
-            old_score_total += float(old_scores.sum().item())
-            new_score_total += float(new_scores.sum().item())
+            changed += (selected != old_scale).sum()
+            old_score_total += old_scores.sum()
+            new_score_total += new_scores.sum()
         else:
             selected = old_scale
         scales[:, group] = selected
 
+        group_units = []
         for offset in range(NVFP4_BLOCK):
             column = start + offset
             current = work[:, column]
-            column_codes = e2m1_codes(current / selected)
-            codes[:, column] = column_codes
-            q = torch.tensor(
-                _E2M1_LEVELS, dtype=torch.float32, device=work.device
-            )[(column_codes & 0x07).to(torch.int64)]
-            q = torch.where((column_codes & 0x08) != 0, -q, q) * selected
-            quantized[:, column] = q
-            error = (current - q) / u[column, column].clamp_min(_SCORE_FLOOR)
+            unit = _e2m1_values_finite(current / selected)
+            group_units.append(unit)
+            q = unit * selected
+            error = (current - q).div_(u[column, column].clamp_min(_SCORE_FLOOR))
             work[:, column:] -= error[:, None] * u[column, column:]
+        units[:, start:stop] = torch.stack(group_units, dim=1)
+
+    codes = e2m1_codes(units)
+    quantized = units * scales.repeat_interleave(NVFP4_BLOCK, dim=1)
 
     stats = None
     if selector == "schur_replay":
         stats = SchurReplayStats(
             groups=groups * rows,
-            changed_groups=changed,
-            old_score=old_score_total,
-            new_score=new_score_total,
+            changed_groups=int(changed.item()),
+            old_score=float(old_score_total.item()),
+            new_score=float(new_score_total.item()),
         )
     return NVFP4QuantResult(
         weight=quantized,

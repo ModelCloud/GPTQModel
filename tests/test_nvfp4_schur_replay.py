@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import weakref
 
 import pytest
@@ -12,6 +13,9 @@ from gptqmodel.quantization.nvfp4 import (
     NVFP4_BLOCK,
     NVFP4Task,
     _damped_inverse_factor,
+    _e2m1_index,
+    _e2m1_index_finite,
+    _e2m1_values_finite,
     e4m3_positive_values,
     gptq_nvfp4_quantize,
     max_scale_per_block,
@@ -173,3 +177,51 @@ def test_bad_shapes_and_selectors_are_rejected():
         gptq_nvfp4_quantize(torch.zeros(4, 30), torch.eye(30))
     with pytest.raises(ValueError):
         gptq_nvfp4_quantize(torch.zeros(4, 32), torch.eye(32), selector="unknown")
+
+
+def test_quantizer_keeps_the_pinned_multigroup_payload():
+    """Pin the discrete payload across the cached-table and commit rewrite."""
+
+    generator = torch.Generator().manual_seed(101)
+    weight = torch.randn(12, 64, generator=generator) * 0.03
+    hessian = _spd_hessian(64, seed=101)
+    result = gptq_nvfp4_quantize(weight, hessian, selector="schur_replay")
+
+    assert result.stats is not None
+    assert result.stats.changed_groups == 29
+    assert result.stats.groups == 48
+    assert hashlib.sha256(result.packed.numpy().tobytes()).hexdigest() == (
+        "2a7e1cce77c53fb15add1e64cf51fa4e3f35811ff8d580ccc8c30c08d0a33e18"
+    )
+    assert hashlib.sha256(result.scale_codes.numpy().tobytes()).hexdigest() == (
+        "386ababa2977565b7b4063591379637d38e0176809ccbd80b5328f8eb9b3d597"
+    )
+
+
+def test_finite_rounding_path_matches_the_public_rounding():
+    values = torch.linspace(-8.0, 8.0, 200001)
+    values = torch.cat(
+        (values, torch.tensor([float("inf"), float("-inf")], dtype=values.dtype))
+    )
+
+    assert torch.equal(_e2m1_index_finite(values), _e2m1_index(values))
+    assert torch.equal(_e2m1_values_finite(values), round_e2m1(values))
+
+
+def test_finite_replay_path_matches_the_public_path():
+    generator = torch.Generator().manual_seed(31)
+    weight = torch.randn(37, NVFP4_BLOCK, generator=generator) * 0.05
+    u = torch.triu(torch.randn(NVFP4_BLOCK, NVFP4_BLOCK, generator=generator))
+    u = u + torch.eye(NVFP4_BLOCK) * 2.0
+    global_scale = nvfp4_global_scale(weight.abs().amax())
+    old_scale = max_scale_per_block(weight, global_scale).squeeze(1)
+    grid = e4m3_positive_values() * global_scale
+
+    public = schur_replay_group(weight, u, old_scale, global_scale, grid=grid)
+    finite = schur_replay_group(
+        weight, u, old_scale, global_scale, grid=grid, finite=True
+    )
+
+    assert torch.equal(finite[0], public[0])
+    assert torch.equal(finite[1], public[1])
+    assert torch.equal(finite[2], public[2])

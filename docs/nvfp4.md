@@ -117,6 +117,48 @@ runs. That is the portable Torch path, not a tuned kernel; the absolute times
 include calibration, packing and saving and vary with host load, so the ratio
 is the meaningful part.
 
+## Quantization performance
+
+The solver is launch-bound: every input column is one sequential GPTQ step,
+and Schur Replay additionally replays nine candidate scales for each
+16-column group. The portable Torch path therefore spends most of its time in
+small tensor operations, not arithmetic.
+
+Three changes remove the largest per-step overheads without changing the
+discrete payload:
+
+* The E2M1 level, midpoint, tie-code and E4M3 grid tables are cached per
+  device and dtype. Rebuilding them with `new_tensor` issued a synchronous
+  host-to-device copy on every call.
+* One midpoint bucket lookup now produces both the E2M1 code and its value,
+  replacing the adjacent-level gather and the duplicate `searchsorted`.
+* The commit loop stores the rounded unit value and derives the packed codes
+  once from the completed matrix; per-group score diagnostics stay on the
+  device until the final read.
+
+`scripts/benchmark_nvfp4_quantize.py` times the current solver on synthetic
+weights and a positive-definite Hessian. The before column comes from running
+the pre-change solver interleaved with the current one on the same tensors,
+so both see the same clock state. Median of 10 runs after 3 warmup pairs on
+one CUDA host:
+
+| Shape (out x in) | Selector | Before (ms) | After (ms) | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| 896 x 896 | `max` | 311.1 | 76.3 | 4.1x |
+| 896 x 896 | `schur_replay` | 601.5 | 207.6 | 2.9x |
+| 4864 x 896 | `max` | 313.9 | 76.7 | 4.1x |
+| 4864 x 896 | `schur_replay` | 605.5 | 208.2 | 2.9x |
+| 896 x 4864 | `max` | 1894.8 | 444.0 | 4.3x |
+| 896 x 4864 | `schur_replay` | 3556.5 | 1164.4 | 3.1x |
+
+The solver's peak allocation is unchanged on the widest layer tested and grows
+by about 11 MB on an 896 x 896 layer, where the commit loop keeps the rounded
+unit values for the vectorized code pass.
+
+The remaining cost is the one-step-per-column commit and replay loop. A fused
+GPTQ block kernel can replace those launches later; the checkpoint and the
+selected scales are unchanged by this optimization.
+
 ## Failure contracts
 
 * `desc_act=True` is rejected: the block scale covers 16 consecutive input
