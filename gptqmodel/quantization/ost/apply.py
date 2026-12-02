@@ -219,8 +219,9 @@ def apply_ostquant(
 
         stats["neutrality_relative_error"] = relative
         # Fusion passed its neutrality check, so the host snapshots are no
-        # longer needed for rollback.
-        rollback = None
+        # longer needed for rollback. Unbind them now instead of holding the
+        # full host copy through staging and the GPTQ loop.
+        del rollback
         logger.info(
             "OSTQuant: fused %d layers (neutrality error %.3e, final loss %.6f).",
             len(state.layers),

@@ -72,10 +72,6 @@ def stage_fused_model(owner, model: nn.Module, *, logger=None) -> bool:
     directory = tempfile.TemporaryDirectory(
         prefix="gptqmodel-ost-fused-", ignore_cleanup_errors=True
     )
-    source = None
-    shell = None
-    old_model = owner.model
-    old_source = getattr(owner, "checkpoint_source", None)
     try:
         model.save_pretrained(
             directory.name,
@@ -113,23 +109,17 @@ def stage_fused_model(owner, model: nn.Module, *, logger=None) -> bool:
             shell.generation_config = copy.deepcopy(generation_config)
         shell.eval()
         shell._model_init_kwargs = init_kwargs
-
-        owner.model = shell
-        owner.checkpoint_source = source
-        owner._ost_staged_checkpoint = StagedFusedCheckpoint(
-            directory=directory,
-            source=source,
-        )
-    except BaseException as exc:
-        if owner.model is shell:
-            owner.model = old_model
-            owner.checkpoint_source = old_source
+    except Exception as exc:
         try:
             directory.cleanup()
-        except OSError:
-            pass
-        if not isinstance(exc, Exception):
-            raise
+        except OSError as cleanup_exc:
+            # Best-effort cleanup: the temporary directory is also removed by
+            # its finalizer, so a failed removal must not mask the real error.
+            logger.debug(
+                "OSTQuant: could not remove the staging directory after a "
+                "failed staging attempt (%s).",
+                type(cleanup_exc).__name__,
+            )
         logger.warn(
             "OSTQuant: could not stage the fused checkpoint (%s: %s); keeping the "
             "materialized model.",
@@ -138,6 +128,14 @@ def stage_fused_model(owner, model: nn.Module, *, logger=None) -> bool:
         )
         return False
 
+    # Every fallible step is done: swapping the shell in cannot leave a
+    # partially replaced owner behind.
+    owner.model = shell
+    owner.checkpoint_source = source
+    owner._ost_staged_checkpoint = StagedFusedCheckpoint(
+        directory=directory,
+        source=source,
+    )
     logger.info(
         "OSTQuant: staged the fused weights to a temporary checkpoint; the "
         "GPTQ loop will materialize modules on demand."
