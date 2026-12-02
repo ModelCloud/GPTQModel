@@ -86,6 +86,21 @@ def _relative_error(actual: torch.Tensor, expected: torch.Tensor) -> float:
     return error / max(reference, 1e-12) if math.isfinite(reference) else math.inf
 
 
+def _neutrality_tolerance(config, storage_dtype: torch.dtype) -> float:
+    """The post-fusion logit budget for the model's storage dtype.
+
+    The fusion is exact in the FP32 work dtype; the residual comes from the
+    single cast back to the storage dtype. bfloat16 keeps three fewer
+    mantissa bits than float16 (eps 2^-7 vs 2^-10), so that cast moves the
+    logits about eight times more. Scale the configured budget only when the
+    storage dtype is coarser than float16; float16 and float32 keep the
+    configured value and therefore the exact previous behaviour.
+    """
+
+    epsilon_ratio = torch.finfo(storage_dtype).eps / torch.finfo(torch.float16).eps
+    return float(config.ost_neutrality_tol) * max(1.0, epsilon_ratio)
+
+
 def _verification_batch(batches: Sequence[Dict[str, torch.Tensor]], device: torch.device):
     for batch in batches:
         moved = {
@@ -178,11 +193,12 @@ def apply_ostquant(
             if not bool(torch.isfinite(fused_logits).all()):
                 raise RuntimeError("OSTQuant: the fused model produced non-finite logits.")
             relative = _relative_error(fused_logits, pre_fusion_logits)
-            if not math.isfinite(relative) or relative > float(config.ost_neutrality_tol):
+            neutrality_tolerance = _neutrality_tolerance(config, state.dtype)
+            if not math.isfinite(relative) or relative > neutrality_tolerance:
                 raise RuntimeError(
                     "OSTQuant: the fused transformations changed the unquantized "
                     f"logits (relative error {relative:.3e}, tolerance "
-                    f"{config.ost_neutrality_tol:.3e}). No weights were changed."
+                    f"{neutrality_tolerance:.3e}). No weights were changed."
                 )
         except BaseException:
             if rollback is not None:

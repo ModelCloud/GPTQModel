@@ -168,3 +168,58 @@ def test_ostquant_quantize_save_and_metadata(tmp_path: Path, monkeypatch, model_
         ).logits
     assert torch.isfinite(reloaded_logits).all()
     assert torch.allclose(reloaded_logits, logits, atol=1e-3, rtol=1e-3)
+
+
+@pytest.mark.slow
+def test_ostquant_bf16_documented_path_quantizes_and_saves(tmp_path: Path):
+    """The docs load with ``dtype=torch.bfloat16``; that path must pass.
+
+    The bf16 neutrality budget is the epsilon-scaled one, so this is the
+    user-facing half of the regression: the same load/quantize/save flow the
+    documentation shows.
+    """
+
+    model_dir = tmp_path / "native"
+    quantized_dir = tmp_path / "quantized"
+    model_dir.mkdir()
+
+    tokenizer = _build_tiny_fixture(model_dir, "qwen2")
+    calibration = []
+    for text in _CALIBRATION_TEXTS:
+        encoded = tokenizer(text, return_tensors="pt")
+        calibration.append(
+            {"input_ids": encoded["input_ids"], "attention_mask": encoded["attention_mask"]}
+        )
+
+    quantize_config = OstQuantConfig(
+        bits=4,
+        group_size=16,
+        desc_act=False,
+        device="cpu",
+        ost_steps=1,
+        ost_kl_top=8,
+        ost_seed=5,
+    )
+    model = GPTQModel.load(
+        str(model_dir),
+        quantize_config=quantize_config,
+        backend=BACKEND.TORCH,
+        dtype=torch.bfloat16,
+    )
+    model.quantize(
+        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+    assert model.quantized is True
+    stats = model.ostquant_stats
+    assert stats["neutrality_relative_error"] < 8.0 * quantize_config.ost_neutrality_tol
+
+    model.save(quantized_dir)
+    reloaded = GPTQModel.load(str(quantized_dir), device="cpu", backend=BACKEND.TORCH)
+    assert reloaded.quantize_config.method == METHOD.OSTQUANT
+    encoded = tokenizer("tiny ost calibration sample", return_tensors="pt")
+    with torch.inference_mode():
+        reloaded_logits = reloaded.model(
+            input_ids=encoded["input_ids"], attention_mask=encoded["attention_mask"]
+        ).logits
+    assert torch.isfinite(reloaded_logits).all()
