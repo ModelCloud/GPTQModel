@@ -72,6 +72,25 @@ flowchart TD
   (`encode_rings_reference`) to within 1-3% MSE (the per-parent child cap is
   the only approximation) and encodes 6,000-9,000 tiles/s on an RTX 4090 and
   2,000-3,000 tiles/s on a Radeon AI PRO R9700.
+* **CPU encoder.** CPU tensors go to `torch.ops.gptqmodel_fitq_cpu.encode`
+  (`gptqmodel_ext/fitq_cpu/`, JIT-built like the other CPU extensions; the
+  extension name is `fitq_cpu`), so FITQ quantizes without a GPU. It takes
+  the native encoder's arguments and returns the same `(words int32 [R, W],
+  q uint8 [R, 256])`. Rings run in parallel on the intra-op thread pool; each
+  thread owns one `O(keep x 64)` workspace, so memory does not grow with the
+  number of rings. A beam step evaluates 16 (AVX-512) or 8 (AVX2) branches
+  per vector, with a scalar path elsewhere; `torch.ops.gptqmodel_fitq_cpu.isa()`
+  reports the path (0 scalar, 1 AVX2, 2 AVX-512) and
+  `GPTQMODEL_FITQ_CPU_ISA=avx2|scalar` caps it. Selection is exact: once
+  `keep` candidates exist, a branch that cannot beat the current `keep`-th
+  total is rejected by one vector compare, and the per-parent best-k uses an
+  insertion list or, on AVX-512 with caps up to 4, a branch-free min/max
+  network. Output is bit-identical across ISA paths and thread counts. On
+  N(0,1) rings at default beams its MSE is within 0.4% of the native kernel
+  (identical for t2-t3). On 106 threads of an AVX-512 AMD EPYC it encodes
+  2,800 (t2) to 6,100 (t3) tiles/s, and 460-1,080 tiles/s on 16 threads. If
+  the extension cannot be built, `encode_tiles` falls back to
+  `encode_rings_reference`, which is 500-2,000x slower on CPU.
 * **Row-scale refit.** With the codes fixed, a row's Hessian error depends
   only on its own scale, so `s* = (w H c^T) / (c H c^T)` is exact per row.
   `refit_scales=True` keeps the refit only when it lowers the error. It is
