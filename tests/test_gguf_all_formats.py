@@ -555,7 +555,12 @@ def test_clamp_fp16_scale_preserves_sign_and_zero():
 @pytest.mark.parametrize("qtype", sorted(_SIMPLE_UNDERFLOW_D_OFFSETS))
 @pytest.mark.parametrize("amplitude", _SIMPLE_UNDERFLOW_AMPLITUDES)
 def test_simple_formats_never_silently_zero_a_nonzero_block(qtype, amplitude):
-    """A nonzero block must decode nonzero or fail closed, never publish ``d = 0``."""
+    """A nonzero block decodes nonzero, or to zero only when that is nearest.
+
+    A block whose peak is below half the smallest FP16 subnormal has no
+    nearer representation than zero, so quantizing it to zero is correct.
+    Anything larger must decode nonzero or fail closed, never publish ``d = 0``.
+    """
 
     _skip_without_quantizer(qtype)
     weight = _simple_underflow_block(qtype, amplitude)
@@ -573,8 +578,12 @@ def test_simple_formats_never_silently_zero_a_nonzero_block(qtype, amplitude):
     stored = _packed_simple_scale(packed, qtype)
     assert stored[0] != 0, (qtype, amplitude, stored)
     decoded = _dequantize_gguf_tensor_numpy(packed, qtype)
-    assert np.any(decoded != 0), (qtype, amplitude, decoded)
     assert np.isfinite(decoded).all()
+    if np.any(decoded != 0):
+        return
+    # Zero is the nearest representable block only below half the smallest
+    # FP16 subnormal, the smallest nonzero magnitude any stored scale encodes.
+    assert np.abs(weight).max() <= 2.0**-25, (qtype, amplitude, stored[0])
 
 
 @pytest.mark.parametrize("qtype", _SIMPLE_UNDERFLOW_QTYPES)
@@ -625,20 +634,68 @@ def test_simple_offset_underflow_is_repaired(qtype):
     assert np.isfinite(decoded).all()
 
 
-def test_simple_underflow_reports_the_failing_block():
-    """An unrepresentable block names its index instead of publishing zeros."""
+@pytest.mark.parametrize("qtype", ["Q2_0", "Q4_0", "Q5_0", "Q8_0"])
+def test_simple_formats_accept_blocks_whose_nearest_value_is_zero(qtype):
+    """A block far below the smallest code step quantizes to zero, not an error.
+
+    OLMoE-1B-7B has a Q4_0 block with peak 3.838e-10 (dead-channel rounding).
+    Its scale clamps to the smallest FP16 subnormal (5.96e-8), every code is
+    the zero code, and zero is the nearest representable block: the max error
+    is the source peak, while the nearest nonzero code would be ~155x worse.
+    """
+
+    _skip_without_quantizer(qtype)
+    peak = 3.838e-10
+    weight = _simple_underflow_block(qtype, peak)
+
+    packed = _quantize_gguf_tensor_numpy(weight, qtype)
+
+    stored = _packed_simple_scale(packed, qtype)
+    assert stored[0] != 0
+    decoded = _dequantize_gguf_tensor_numpy(packed, qtype)
+    assert not np.any(decoded != 0)
+    assert np.abs(decoded - weight).max() <= peak
+
+
+@pytest.mark.parametrize("qtype", ["Q4_0", "Q8_0"])
+def test_simple_in_range_blocks_stay_byte_identical(qtype):
+    """The zero-nearest allowance must not touch a representable block."""
+
+    _skip_without_quantizer(qtype)
+    block_size = _GGUF_TYPE_INFO[qtype]["block_size"]
+    weight = np.linspace(-1.0, 1.0, block_size, dtype=np.float32).reshape(1, -1)
+
+    assert np.array_equal(
+        _quantize_gguf_tensor_numpy(weight, qtype),
+        _pack_gguf_tensor_numpy(weight, qtype),
+    )
+
+
+def test_simple_underflow_reports_the_failing_block(monkeypatch):
+    """A representable block whose repair lost its codes still fails closed."""
 
     qtype = "Q8_0"
     _skip_without_quantizer(qtype)
     block_size = _GGUF_TYPE_INFO["Q8_0"]["block_size"]
-    weight = np.zeros((1, block_size * 3), dtype=np.float32)
-    weight[0, :block_size] = 1.0
-    weight[0, block_size : 2 * block_size] = 1e-8
-    weight[0, block_size] = -1e-8
-    weight[0, 2 * block_size :] = 1.0
+    type_size = _GGUF_TYPE_INFO["Q8_0"]["type_size"]
+    weight = np.ones((1, block_size * 3), dtype=np.float32)
+    packed = np.asarray(_quantize_gguf_tensor_numpy(weight, qtype), dtype=np.uint8).copy()
+    blocks = packed.reshape(-1, type_size)
+    # Simulate the old underflow (stored d = 0) and a repair that still emits
+    # an all-zero block for a source block that has representable values.
+    blocks[1] = 0
+
+    import gptqmodel.nn_modules.qlinear.gguf as gguf_module
+
+    real_repack = gguf_module._repack_simple_blocks
+
+    def lose_codes(rows, qtype_):
+        return np.zeros_like(real_repack(rows, qtype_))
+
+    monkeypatch.setattr(gguf_module, "_repack_simple_blocks", lose_codes)
 
     with pytest.raises(ValueError) as excinfo:
-        _quantize_gguf_tensor_numpy(weight, qtype)
+        gguf_module._repair_simple_scale_underflow(weight, packed, qtype)
 
     message = str(excinfo.value)
     assert "block 1 of 3" in message
@@ -646,9 +703,36 @@ def test_simple_underflow_reports_the_failing_block():
     assert "Q8_K" in message
 
 
+def test_simple_large_scale_zero_codes_still_fail_closed():
+    """All-zero codes under a large stored scale are lost codes, not zero-nearest.
+
+    A block is checked for zero codes because its peak is below half its stored
+    scale, so the stored scale cannot also be the bound for accepting zero: a
+    packer that stores ``d = 1`` and rounds a 0.3-peak block to the zero code
+    must fail closed. Zero is nearest only below half the smallest FP16
+    subnormal, the smallest nonzero magnitude any stored scale can encode.
+    """
+
+    qtype = "Q8_0"
+    _skip_without_quantizer(qtype)
+    block_size = _GGUF_TYPE_INFO[qtype]["block_size"]
+    type_size = _GGUF_TYPE_INFO[qtype]["type_size"]
+    weight = np.ones((1, block_size * 3), dtype=np.float32)
+    weight[0, block_size : 2 * block_size] = 0.3
+    packed = np.asarray(_quantize_gguf_tensor_numpy(weight, qtype), dtype=np.uint8).copy()
+    blocks = packed.reshape(-1, type_size)
+    blocks[1, :2] = np.array([1.0], dtype=np.float16).view(np.uint8)
+    blocks[1, 2:] = 0
+
+    import gptqmodel.nn_modules.qlinear.gguf as gguf_module
+
+    with pytest.raises(ValueError, match="block 1 of 3"):
+        gguf_module._repair_simple_scale_underflow(weight, packed, qtype)
+
+
 @pytest.mark.parametrize("qtype", sorted(_SIMPLE_UNDERFLOW_D_OFFSETS))
 def test_simple_zero_block_stays_zero(qtype):
-    """An all-zero source block is the only block allowed to decode to zero."""
+    """An all-zero source block stays zero."""
 
     _skip_without_quantizer(qtype)
     block_size = _GGUF_TYPE_INFO[qtype]["block_size"]

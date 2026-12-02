@@ -289,6 +289,9 @@ def _apply_optional_smoother(
 # zero in FP16 and erases the whole block: K-quant superblock bases (#5628)
 # and the simple block formats below both clamp it and rebuild their codes.
 _FP16_MIN_SUBNORMAL = np.float16(2.0**-24)
+# Largest block peak whose nearest representable value is zero: half the
+# smallest FP16 subnormal, the smallest nonzero magnitude a stored scale encodes.
+_FP16_ZERO_NEAREST_PEAK = np.float32(2.0**-25)
 
 
 def _clamp_fp16_scale(scale: np.ndarray) -> np.ndarray:
@@ -1144,9 +1147,20 @@ def _repair_simple_scale_underflow(
         )
         zero_rows = ~np.any(decoded != 0, axis=-1)
         if zero_rows.any():
-            bad = int(check_rows[np.flatnonzero(zero_rows)[0]])
-            peak = float(np.abs(source_blocks[bad]).max())
-            raise _simple_scale_underflow_error(qtype, bad, int(source_blocks.shape[0]), peak)
+            peaks = np.abs(source_blocks[check_rows]).max(axis=-1)
+            # Zero is the nearest representable block only when every source
+            # value is within half of the smallest nonzero magnitude the format
+            # can decode. Stored scales and offsets are FP16 and every code is
+            # an integer, so that magnitude is the smallest FP16 subnormal for
+            # any scale. The stored scale cannot be the bound: a block is only
+            # checked because its peak is below half that scale, so a packer
+            # that stores a large scale and rounds every code to zero would
+            # always pass. Keep failing closed for those lost codes.
+            lost_codes = zero_rows & (peaks > _FP16_ZERO_NEAREST_PEAK)
+            if lost_codes.any():
+                bad = int(check_rows[np.flatnonzero(lost_codes)[0]])
+                peak = float(np.abs(source_blocks[bad]).max())
+                raise _simple_scale_underflow_error(qtype, bad, int(source_blocks.shape[0]), peak)
 
     return blocks.reshape(packed_array.shape)
 
