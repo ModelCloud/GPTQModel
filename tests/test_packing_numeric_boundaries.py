@@ -373,6 +373,9 @@ def test_gguf_q8_0_missing_dependency_packs_same_bytes_as_installed_dependency(m
     weight = np.repeat(_q8_0_half_step_weight(), 2, axis=0)
     expected = _gguf_q8_0_roundf_oracle(weight)
 
+    # Q8_0 tries the native bridge first; disable it so this test keeps
+    # comparing the optional `gguf` package with the repo fallback.
+    monkeypatch.setattr(gguf_module, "_ggml_native_quantize", lambda weight_, qtype_: None)
     installed = gguf_module._GGUF_AVAILABLE
     monkeypatch.setattr(gguf_module, "_GGUF_AVAILABLE", False)
     try:

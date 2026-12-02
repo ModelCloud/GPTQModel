@@ -671,6 +671,105 @@ def test_simple_in_range_blocks_stay_byte_identical(qtype):
     )
 
 
+def _q8_0_reference_bytes(weight: np.ndarray) -> np.ndarray:
+    """Pack Q8_0 through the path that served it before native-first."""
+
+    if _GGUF_AVAILABLE:
+        return gguf_lib.quantize(weight, gguf_lib.GGMLQuantizationType.Q8_0)
+    from gptqmodel.nn_modules.qlinear.gguf import _fallback_gguf_quantize
+
+    return _fallback_gguf_quantize(weight, "Q8_0")
+
+
+def test_q8_0_native_pack_bytes_match_the_reference_packer():
+    """The native Q8_0 packer must emit the reference packer's exact bytes."""
+
+    unavailable = _cpp_kernel_unavailable_reason()
+    if unavailable:
+        pytest.skip(f"GGUF C++ kernel unavailable: {unavailable}")
+
+    rng = np.random.default_rng(0)
+    blocks = [
+        (rng.standard_normal((6, 32)) * 0.02).astype(np.float32),
+        # d = 1.0 exactly, so these products land on exact half steps.
+        np.array([[127.0, 2.5, 3.5, 0.5, -2.5, -3.5] + [0.0] * 26], dtype=np.float32),
+        # Zero, signed zero, and a scale below the smallest FP16 subnormal.
+        np.zeros((1, 32), dtype=np.float32),
+        np.full((1, 32), -0.0, dtype=np.float32),
+        np.array([[127.0 * 2.0**-30] + [-127.0 * 2.0**-30] + [0.0] * 30], dtype=np.float32),
+        # Largest finite FP16 scale.
+        np.array([[65504.0 * 127.0] + [-1.0] + [0.0] * 30], dtype=np.float32),
+    ]
+    weight = np.concatenate(blocks, axis=0)
+
+    native = gguf_cpp._get_ggml_bridge().quantize_chunk(weight, "Q8_0")
+    np.testing.assert_array_equal(native, _q8_0_reference_bytes(weight))
+
+
+def test_q8_0_pack_tries_the_native_bridge_first(monkeypatch):
+    """Q8_0 must call the bridge before the reference package."""
+
+    unavailable = _cpp_kernel_unavailable_reason()
+    if unavailable:
+        pytest.skip(f"GGUF C++ kernel unavailable: {unavailable}")
+
+    import gptqmodel.nn_modules.qlinear.gguf as gguf_module
+
+    weight = np.linspace(-1.0, 1.0, 64, dtype=np.float32).reshape(2, 32)
+    calls = []
+    real = gguf_module._ggml_native_quantize
+
+    def record(weight_, qtype):
+        calls.append(qtype)
+        return real(weight_, qtype)
+
+    monkeypatch.setattr(gguf_module, "_ggml_native_quantize", record)
+    packed = _pack_gguf_tensor_numpy(weight, "Q8_0")
+
+    assert calls == ["Q8_0"]
+    np.testing.assert_array_equal(packed, _q8_0_reference_bytes(weight))
+
+
+def test_q8_0_pack_keeps_the_reference_fallback(monkeypatch):
+    """Without the bridge, Q8_0 keeps the old reference-package bytes."""
+
+    import gptqmodel.nn_modules.qlinear.gguf as gguf_module
+
+    weight = np.linspace(-1.0, 1.0, 64, dtype=np.float32).reshape(2, 32)
+    monkeypatch.setattr(gguf_module, "_ggml_native_quantize", lambda weight_, qtype: None)
+
+    np.testing.assert_array_equal(
+        _pack_gguf_tensor_numpy(weight, "Q8_0"),
+        _q8_0_reference_bytes(weight),
+    )
+
+
+def test_q8_0_dequantize_tries_the_native_bridge_first(monkeypatch):
+    """The native dequantizer serves Q8_0 and matches the NumPy fallback."""
+
+    unavailable = _cpp_kernel_unavailable_reason()
+    if unavailable:
+        pytest.skip(f"GGUF C++ kernel unavailable: {unavailable}")
+
+    import gptqmodel.nn_modules.qlinear.gguf as gguf_module
+
+    weight = (np.arange(64, dtype=np.float32).reshape(2, 32) - 32.0) * 0.25
+    packed = _pack_gguf_tensor_numpy(weight, "Q8_0")
+    calls = []
+    real = gguf_module._ggml_native_dequantize
+
+    def record(data, qtype):
+        calls.append(qtype)
+        return real(data, qtype)
+
+    monkeypatch.setattr(gguf_module, "_ggml_native_dequantize", record)
+    decoded = _dequantize_gguf_tensor_numpy(packed, "Q8_0")
+
+    assert calls == ["Q8_0"]
+    monkeypatch.setattr(gguf_module, "_ggml_native_dequantize", lambda data, qtype: None)
+    np.testing.assert_array_equal(decoded, _dequantize_gguf_tensor_numpy(packed, "Q8_0"))
+
+
 def test_simple_underflow_reports_the_failing_block(monkeypatch):
     """A representable block whose repair lost its codes still fails closed."""
 
@@ -743,7 +842,7 @@ def test_simple_zero_block_stays_zero(qtype):
 
 
 @pytest.mark.parametrize("qtype", ["Q4_0", "Q8_0", "Q8_1"])
-def test_simple_underflow_repairs_every_packer(qtype):
+def test_simple_underflow_repairs_every_packer(qtype, monkeypatch):
     """The shared exit repairs bytes from the reference package and the fallback."""
 
     _skip_without_quantizer(qtype)
@@ -756,6 +855,14 @@ def test_simple_underflow_repairs_every_packer(qtype):
             gguf_module._GGUF_AVAILABLE = True
             packed = _quantize_gguf_tensor_numpy(weight, qtype)
             assert np.any(_dequantize_gguf_tensor_numpy(packed, qtype) != 0)
+        if qtype == "Q8_0":
+            # Q8_0 now tries the native bridge first; disable it so this test
+            # still covers the reference package and the NumPy fallback.
+            monkeypatch.setattr(gguf_module, "_ggml_native_quantize", lambda weight_, qtype_: None)
+            if _GGUF_AVAILABLE:
+                gguf_module._GGUF_AVAILABLE = True
+                packed = _quantize_gguf_tensor_numpy(weight, qtype)
+                assert np.any(_dequantize_gguf_tensor_numpy(packed, qtype) != 0)
         gguf_module._GGUF_AVAILABLE = False
         packed = _quantize_gguf_tensor_numpy(weight, qtype)
         assert np.any(_dequantize_gguf_tensor_numpy(packed, qtype) != 0)
