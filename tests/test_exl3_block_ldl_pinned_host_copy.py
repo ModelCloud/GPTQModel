@@ -17,6 +17,12 @@ class PinnedD2HOnly(TorchDispatchMode):
         kwargs = kwargs or {}
         if func == torch.ops.aten._to_copy.default and args[0].is_cuda:
             if getattr(kwargs.get("device"), "type", None) == "cpu":
+                # ATen can select pinned storage implicitly for nonblocking
+                # D2H. Inspect that result when the allocation is implicit.
+                if kwargs.get("non_blocking"):
+                    result = func(*args, **kwargs)
+                    assert result.is_pinned(), "pageable nonblocking CUDA to CPU allocation"
+                    return result
                 assert kwargs.get("pin_memory"), "pageable CUDA to CPU allocation"
         if func == torch.ops.aten.copy_.default:
             dst, src = args[:2]
@@ -75,10 +81,11 @@ def test_shared_transfer_entry_points(gb10):
     module = torch.nn.Linear(5, 7, bias=False)
     module.weight = torch.nn.Parameter(gpu.detach())
     with PinnedD2HOnly():
-        host = safe_move_to(gpu, "cpu", dtype=torch.float64, non_blocking=True)
+        host = safe_move_to(gpu, "cpu", dtype=torch.float64)
+        async_host = safe_move_to(gpu.detach(), "cpu", non_blocking=True)
         assert copy_tensor_to(dst, gpu.detach()) is dst
         safe_module_to(module, "cpu")
-    for result in (dst, host, module.weight):
+    for result in (dst, host, async_host, module.weight):
         torch.testing.assert_close(result, base.to(result.dtype))
         assert result.stride() == base.stride() and not result.is_pinned()
     host.sum().backward()
