@@ -88,8 +88,11 @@ flowchart TD
   network. Output is bit-identical across ISA paths and thread counts. On
   N(0,1) rings at default beams its MSE is within 0.4% of the native kernel
   (identical for t2-t3). On 106 threads of an AVX-512 AMD EPYC it encodes
-  2,800 (t2) to 6,100 (t3) tiles/s, and 460-1,080 tiles/s on 16 threads. If
-  the extension cannot be built, `encode_tiles` falls back to
+  2,800 (t2) to 6,100 (t3) tiles/s, and 460-1,080 tiles/s on 16 threads.
+  Qwen2.5-0.5B-Instruct quantizes to t3 on that CPU alone in 11 minutes
+  (128 C4 samples; 7 minutes with an RTX 4090), and the two checkpoints are
+  equally close to BF16 (KL 0.134 vs 0.135, top-1 agreement 80.9% vs
+  80.8%). If the extension cannot be built, `encode_tiles` falls back to
   `encode_rings_reference`, which is 500-2,000x slower on CPU.
 * **Row-scale refit.** With the codes fixed, a row's Hessian error depends
   only on its own scale, so `s* = (w H c^T) / (c H c^T)` is exact per row.
