@@ -94,7 +94,8 @@ def _neutrality_tolerance(config, storage_dtype: torch.dtype) -> float:
     mantissa bits than float16 (eps 2^-7 vs 2^-10), so that cast moves the
     logits about eight times more. Scale the configured budget only when the
     storage dtype is coarser than float16; float16 and float32 keep the
-    configured value and therefore the exact previous behaviour.
+    configured value. The default is tight enough for FP16/FP32 storage and
+    the scaled BF16 budget (8e-2) still admits the measured BF16 residual.
     """
 
     epsilon_ratio = torch.finfo(storage_dtype).eps / torch.finfo(torch.float16).eps

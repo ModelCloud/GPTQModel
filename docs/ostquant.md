@@ -154,10 +154,13 @@ transactionally:
 3. Write the fused weights, biases and inverse-norm gains.
 4. Compare the unquantized logits before and after fusion on one calibration
    batch. A relative error above the effective budget rolls the model back and
-   raises. The budget is `ost_neutrality_tol` (default `5e-2`) for FP16 and
-   FP32 storage; BF16 scales it by the dtype epsilon ratio (8x), because the
-   final cast to BF16, which keeps three fewer mantissa bits than FP16,
-   dominates the residual.
+   raises. `ost_neutrality_tol` defaults to `1e-2` for FP16 and FP32 storage;
+   BF16 scales it by the dtype epsilon ratio (8x), because the final cast to
+   BF16, which keeps three fewer mantissa bits than FP16, dominates the
+   residual. The measured residual is below `1e-5` in FP32, about `6e-3` in
+   FP16 (`6e-3`-`9e-3`), and `1.4e-2`-`5.4e-2` in BF16 depending on the model
+   and calibration set, so the check is a storage-precision guard rather than
+   a quality gate.
 
 The fusion arithmetic runs in FP32 even when the model is BF16/FP16, then casts
 once to the storage dtype. This is the same precision policy the existing
@@ -306,10 +309,15 @@ behind, within the run-to-run spread observed for grouped weights:
 | Qwen2.5-0.5B-Instruct | 14.497 | 15.901 | 15.584 |
 | Llama-3.2-1B-Instruct | 13.574 | 14.504 | 14.714 |
 
-The fused checkpoints reported post-fusion neutrality errors between `1.4e-2`
-and `2.6e-2`, and orthogonality drift below `2e-6`. Grouped-weight results are
-close enough to GPTQ that each model should be measured before choosing
-between the two; the per-channel setting is the one the paper targets.
+The fused checkpoints report post-fusion neutrality errors of `1.4e-2`-`2.6e-2`
+on these runs (up to `5.4e-2` on Qwen2.5-0.5B with a larger calibration set),
+and orthogonality drift below `2e-6`. The residual tracks the storage dtype:
+fusing the same transforms in FP32 moves the logits by below `1e-5`, and
+casting that exact fused model to BF16 reproduces almost all of the error. It
+is the single cast back to the storage dtype, not a transform error.
+Grouped-weight results are close enough to GPTQ that each model should be
+measured before choosing between the two; the per-channel setting is the one
+the paper targets.
 
 ## Limitations
 

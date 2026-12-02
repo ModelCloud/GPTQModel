@@ -9266,8 +9266,11 @@ class OstQuantConfig(GPTQConfig):
         metadata={"help": "Initialize orthogonal transforms with Weight Outlier Minimization Initialization"},
     )
     ost_neutrality_tol: float = field(
-        default=5e-2,
-        metadata={"help": "Relative logit tolerance for the post-fusion equivalence check"},
+        default=1e-2,
+        metadata={
+            "help": "Relative logit tolerance for the post-fusion equivalence check; "
+            "BF16 storage scales it by the dtype epsilon ratio (8x)"
+        },
     )
 
     _METHOD = METHOD.OSTQUANT
