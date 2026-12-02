@@ -140,7 +140,10 @@ class WeightOnlyProcessor(LoopProcessor):
 
         resolved_cfg = get_resolved_module_config(module) or self.qcfg.resolve_module_config(module.full_name)
         qcfg_clone = clone_weight_only_config_for_module(
-            self.qcfg, module.full_name, resolved_cfg=resolved_cfg,
+            self.qcfg,
+            module.full_name,
+            resolved_cfg=resolved_cfg,
+            in_features=module.state.get("in_features"),
         )
         if qcfg_clone is None:
             return None

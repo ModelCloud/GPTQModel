@@ -3079,6 +3079,72 @@ class BaseQModel(nn.Module):
 
         warn_fused_unit_dynamic_conflicts(module_names, self.quantize_config)
 
+    def _validate_gguf_shape_fallback(self) -> None:
+        """Refuse a GGUF run that would need llama.cpp's block-size fallback.
+
+        ``GGUFConfig(shape_fallback=False)`` is the strict opt-out: a row whose
+        input width is not a multiple of the requested type's block cannot be
+        packed byte-exactly, and the default would demote it to the block-32
+        type llama.cpp uses. The strict mode never pads and never substitutes,
+        so it refuses here, before any weight is touched, and names every
+        affected module.
+        """
+
+        from transformers.pytorch_utils import Conv1D
+
+        from ..nn_modules.qlinear.gguf import (
+            _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE,
+            _GGUF_TYPE_INFO,
+        )
+        from ..quantization.config import clone_weight_only_config_for_module
+        from ..utils.model import get_layers_with_prefixes
+
+        layers, layer_names = get_layers_with_prefixes(
+            self.model, self.extract_layers_node()
+        )
+        plan = self.module_plan()
+        affected = []
+        for layer, layer_name in zip(layers, layer_names):
+            prefix = f"{layer_name}."
+            for relative_name, module in layer.named_modules():
+                if not relative_name:
+                    continue
+                if isinstance(module, nn.Linear):
+                    in_features = int(module.in_features)
+                elif isinstance(module, Conv1D):
+                    in_features = int(module.weight.shape[0])
+                else:
+                    continue
+                spec = plan.find(relative_name)
+                if spec is None or not spec.quantize:
+                    continue
+                full_name = f"{prefix}{relative_name}"
+                resolved = clone_weight_only_config_for_module(
+                    self.quantize_config, full_name
+                )
+                if resolved is None:
+                    continue
+                alias = resolved.runtime_bits.to_string()
+                qtype = _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE.get(alias)
+                if qtype is None:
+                    continue
+                block_size = _GGUF_TYPE_INFO[qtype]["block_size"]
+                if in_features % block_size != 0:
+                    affected.append((full_name, in_features, qtype, block_size))
+        if not affected:
+            return
+        listing = ", ".join(
+            f"`{name}` (ncols={ncols}, requested {qtype}, block {block})"
+            for name, ncols, qtype, block in affected
+        )
+        raise ValueError(
+            "GGUFConfig: `shape_fallback=False` refuses to pad or substitute a row whose "
+            f"input width does not divide the requested ggml block size. {len(affected)} "
+            f"module(s) would need the fallback: {listing}. Re-quantize with the default "
+            "`shape_fallback=True` to use llama.cpp's block-32 fallback type, or pick a type "
+            "whose block divides these widths."
+        )
+
     def budget(self, *, reserve: float = 0.1, dtype: Optional[torch.dtype] = None) -> ResourceBudget:
         """What this model costs on the current device.
 
@@ -3700,6 +3766,16 @@ class BaseQModel(nn.Module):
                 batch_size=batch_size,
                 field="dataset",
             )
+
+        # GGUF rows pack in blocks, so a projection whose input width is not a
+        # multiple of the requested type's block cannot be stored byte-exactly.
+        # The default mirrors llama.cpp's `tensor_type_fallback`; the strict
+        # opt-out refuses before any weight is packed and names every module.
+        if (
+            self.quantize_config.method == METHOD.GGUF
+            and not self.quantize_config.shape_fallback
+        ):
+            self._validate_gguf_shape_fallback()
 
         # Warn before the (possibly long) quantization run: inference engines
         # (vLLM, SGLang) fuse these modules and resolve `dynamic` from the fused

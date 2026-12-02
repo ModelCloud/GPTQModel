@@ -492,6 +492,60 @@ def _quantization_config_for_model_config(
     return payload
 
 
+def _record_gguf_block_fallbacks(owner: Any, quantize_config: Any) -> None:
+    """Record every per-module block-size fallback in ``dynamic``.
+
+    A GGUF K-quant/IQ row whose input width does not divide the type's block
+    is packed with llama.cpp's block-32 fallback type. The saved config must
+    state that type per module: a reload that only saw the requested type
+    would re-create the padded row the fallback exists to avoid. Entries are
+    prepended so an exact module name wins over an earlier regex rule,
+    matching the first-match ``dynamic`` contract.
+    """
+
+    if getattr(quantize_config, "method", None) != METHOD.GGUF:
+        return
+    model = getattr(owner, "model", None)
+    if not isinstance(model, torch.nn.Module):
+        return
+
+    from ..nn_modules.qlinear.gguf import (
+        _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE,
+        _GGUF_TYPE_INFO,
+        GGUFTorchLinear,
+    )
+    from ..quantization.config import (
+        _normalize_gguf_config,
+        clone_weight_only_config_for_module,
+    )
+
+    overrides: Dict[str, Any] = {}
+    for name, module in model.named_modules():
+        if not isinstance(module, GGUFTorchLinear):
+            continue
+        resolved = clone_weight_only_config_for_module(quantize_config, name)
+        if resolved is None:
+            continue
+        resolved_qtype = _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE.get(
+            resolved.runtime_bits.to_string()
+        )
+        actual_qtype = str(module.gguf_tensor_qtype)
+        if resolved_qtype == actual_qtype:
+            continue
+        info = _GGUF_TYPE_INFO.get(actual_qtype)
+        if info is None:
+            continue
+        # Record the same width-less `format` token the config serializer
+        # writes for a dynamic rule, so the payload round-trips unchanged.
+        width, public_format, _ = _normalize_gguf_config(
+            int(info["bits"]), actual_qtype.lower()
+        )
+        overrides[name] = {"bits": width, "format": public_format}
+    if not overrides:
+        return
+    quantize_config.dynamic = {**overrides, **(quantize_config.dynamic or {})}
+
+
 def _awq_dense_base_modules(owner: Any, model: torch.nn.Module) -> List[str]:
     """Return definition-declared base modules that AWQ left dense.
 
@@ -2508,6 +2562,7 @@ def ModelWriter(cls):
         config = copy.deepcopy(self.model.config)
 
         quantize_config = copy.deepcopy(self.quantize_config)
+        _record_gguf_block_fallbacks(self, quantize_config)
 
         quant_method, runtime_format = _quant_runtime_format(quantize_config)
 

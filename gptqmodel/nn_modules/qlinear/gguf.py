@@ -8,6 +8,7 @@ import platform
 import sys
 from contextlib import nullcontext
 from functools import lru_cache
+from typing import Optional
 
 import numpy as np
 import torch
@@ -245,6 +246,70 @@ def gguf_tensor_qtype(bits) -> str:
     """
 
     return _normalize_gguf_bits(bits)[1]
+
+
+#: llama.cpp's ``fallback_type_for``: a type whose block does not divide a
+#: tensor's column count falls back to the block-32 type with the closest
+#: quality. Types without a row here (``Q8_K``, the FP4 types) have no
+#: in-tree equivalent and keep the padded-row behaviour.
+_GGUF_BLOCK_FALLBACK_QTYPE = {
+    "IQ1_S": "IQ4_NL",
+    "IQ1_M": "IQ4_NL",
+    "IQ2_XXS": "IQ4_NL",
+    "IQ2_XS": "IQ4_NL",
+    "IQ2_S": "IQ4_NL",
+    "IQ3_XXS": "IQ4_NL",
+    "IQ3_S": "IQ4_NL",
+    "IQ4_XS": "IQ4_NL",
+
+    "Q2_0": "Q4_0",
+    "Q2_K": "Q4_0",
+    "Q3_K": "Q4_0",
+    "TQ1_0": "Q4_0",
+    "TQ2_0": "Q4_0",
+    "Q4_K": "Q5_0",
+    "Q5_K": "Q5_1",
+    "Q6_K": "Q8_0",
+}
+
+#: The canonical ``dynamic`` alias recorded for a fallback type. The alias
+#: fixes both the width and the layout, so a reload resolves the same kernel.
+_GGUF_QTYPE_TO_ALIAS = {
+    "IQ4_NL": "iq4_nl",
+    "Q4_0": "q4_0",
+    "Q5_0": "q5_0",
+    "Q5_1": "q5_1",
+    "Q8_0": "q8_0",
+}
+
+
+def gguf_block_fallback_alias(bits_alias: str, in_features: int) -> Optional[str]:
+    """Return the block-32 alias llama.cpp would quantize this row with.
+
+    A K-quant or IQ type packs rows in blocks of 256 (``Q2_0`` and friends in
+    blocks of 64/128), so a projection whose input width is not a multiple of
+    that block cannot be packed without padding the row. llama.cpp demotes
+    such tensors to the block-32 type with the closest quality instead
+    (``llama-quant.cpp`` ``tensor_type_fallback``), and this mirrors that
+    table so the checkpoint stores a type every GGUF loader understands.
+
+    ``None`` means "no fallback applies": either the width already divides,
+    the type is already block 32, or the 32-element fallback does not divide
+    either. The caller keeps the existing padded-row behaviour in that case.
+    """
+
+    qtype = _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE.get(str(bits_alias).strip().lower())
+    if qtype is None:
+        return None
+    block_size = _GGUF_TYPE_INFO[qtype]["block_size"]
+    if block_size <= 32 or in_features % block_size == 0:
+        return None
+    fallback_qtype = _GGUF_BLOCK_FALLBACK_QTYPE.get(qtype)
+    if fallback_qtype is None:
+        return None
+    if in_features % _GGUF_TYPE_INFO[fallback_qtype]["block_size"] != 0:
+        return None
+    return _GGUF_QTYPE_TO_ALIAS[fallback_qtype]
 
 
 def _apply_optional_smoother(
