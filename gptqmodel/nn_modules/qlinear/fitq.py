@@ -26,6 +26,7 @@ from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization import fitq_codec as codec
 from ...quantization.config import fitq_code_name
+from ...utils.arch import cuda_capability
 from ...utils.backend import BACKEND
 from . import WeightOnlyQuantLinear
 from ._compile_support import COMPILE_LEVEL
@@ -423,9 +424,22 @@ class FITQCudaLinear(FITQLinear):
             sms = torch.cuda.get_device_properties(device).multi_processor_count
             row_blocks = -(-(self.out_features // codec.TILE) // 4)
             tiles_k = self.in_features // codec.TILE
-            want = max(1, (2 * sms + row_blocks - 1) // row_blocks)
-            # Keep at least 4 tiles per warp so the prefetch has work to hide.
-            splits = max(1, min(want, tiles_k // 4 or 1))
+            capability = cuda_capability(device)
+            if capability == (12, 1):
+                # GB10: 48 SMs, ~273 GB/s and 24 MiB L2. A single K split leaves
+                # only one in-flight stream prefetch per warp, so a DRAM-bound
+                # decode runs at ~60 GB/s. Target 32 K tiles per split for 1-2
+                # rows; from 4 rows up the fp32 activation slice is re-read per
+                # row, so target 16 tiles. Also keep >= 8 blocks per SM in
+                # flight (measured 3-4x on 8192x8192 M=1).
+                target_tiles = 32 if rows <= 2 else 16
+                splits = max(1, -(-tiles_k // target_tiles))
+                splits = max(splits, -(-(8 * sms) // row_blocks))
+                splits = min(splits, 32)
+            else:
+                want = max(1, (2 * sms + row_blocks - 1) // row_blocks)
+                # Keep at least 4 tiles per warp so the prefetch has work to hide.
+                splits = max(1, min(want, tiles_k // 4 or 1))
             # The block's activation slice (rows x tiles x 16 fp32) must fit 48 KiB.
             max_tiles = max(1, (48 * 1024) // (rows * codec.TILE * 4))
             splits = max(splits, -(-tiles_k // max_tiles))
