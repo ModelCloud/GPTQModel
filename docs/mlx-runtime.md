@@ -129,7 +129,8 @@ model.layers.0.mlp.down_proj.linear.biases ...
 on the stock layout. The exact packed transfer still runs for layers that map
 onto a stock `nn.QuantizedLinear` (direct `weight` / `scales` / `biases`
 names), and layers that need the custom runtime (group 16, Paro, QQQ,
-GGUF, bitsandbytes, EXL3) go through the stock `quantize_model` fallback.
+GGUF, bitsandbytes, EXL3, MACaQ, NF12, FITQ) go through the stock
+`quantize_model` fallback.
 Formats with no requantization path fail with the existing `ValueError` naming
 the format instead of writing an unreadable layout. The in-process
 `GPTQModel.load(backend="mlx")` path keeps `stock_compatible=False`, so its
@@ -138,7 +139,7 @@ custom kernels are unchanged.
 | Situation | Before #4091 | After #4091 |
 | --- | --- | --- |
 | Linux conversion of a GPTQ/AWQ checkpoint | `*.linear.*` keys + custom-runtime flag; stock `mlx_lm.load` rejects | direct keys; stock `nn.QuantizedLinear`; `mlx_lm.load` succeeds |
-| Export of a group-16 / Paro / QQQ / GGUF / bitsandbytes / EXL3 / MACaQ / NF12 checkpoint | custom-runtime layout | requantization when supported, otherwise `ValueError` naming the format |
+| Export of a group-16 / Paro / QQQ / GGUF / bitsandbytes / EXL3 / MACaQ / NF12 / FITQ checkpoint | custom-runtime layout | requantization when supported, otherwise `ValueError` naming the format |
 | Runtime `GPTQModel.load(backend="mlx")` | exact packed transfer + custom runtime | unchanged |
 
 ### Before/after mechanism
@@ -184,10 +185,10 @@ The after column is an exact packed transfer: the converted affine words are the
 source layer's own codes, with the source scales cast to float16 as MLX
 requires.
 
-## MACaQ and NF12 Metal kernels
+## MACaQ, NF12 and FITQ Metal kernels
 
-Two additional formats transfer their packed checkpoint state unchanged and run
-on dedicated Metal kernels.
+Three additional formats transfer their packed checkpoint state unchanged and
+run on dedicated Metal kernels.
 
 MACaQ's MXFP4 storage is already OCP MXFP4: one E2M1 nibble per value with the
 low nibble holding the even column, plus one E8M0 scale byte per 32 values. That
@@ -201,6 +202,20 @@ stops winning on wide token blocks (measured on this host: equal at 16 rows,
 5x slower at 512). MLX chooses its own E8M0 exponent and tie handling for that
 activation rounding, so W4A4 output tracks the Torch MACaQ kernel within the
 4-bit activation grid rather than bit-for-bit; W4A16 is unaffected.
+
+### FITQ linear dispatch
+
+`MlxFITQLinear` keeps the 16x16 tile streams, fp16 row scales and packed
+rotation signs. Token decode (1-8 tokens) uses a fused Metal GEMV: one SIMD
+group owns a 16-row tile row, each lane decodes two trellis steps in
+threadgroup memory and accumulates the eight values it owns for every token.
+The packed weight is never materialized. Larger batches decode each tile once
+into a rotated-basis workspace and call MLX's Metal matmul. A separate input
+rotation kernel and one output kernel (row scale, inverse Hadamard, signs,
+bias, cast) surround both paths. On an M6, a 4096 x 4096 t3 layer runs at
+0.034 ms for one token and 0.159 ms for 512 tokens; the portable Torch MPS
+path measured 0.644 ms and 9.655 ms on the same shapes. See
+[`fitq.md`](fitq.md#apple-silicon-mlx-metal) for the dispatch and measurements.
 
 ### NF12 linear dispatch
 

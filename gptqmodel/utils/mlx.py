@@ -19,6 +19,7 @@ from transformers import PreTrainedModel
 from ..models import BaseQModel
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from ..nn_modules.qlinear.bitsandbytes import BitsAndBytesLinear
+from ..nn_modules.qlinear.fitq import FITQLinear
 from ..nn_modules.qlinear.gemv_awq import AwqGEMVLinear
 from ..nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear, LLMAwqLinear
 from ..nn_modules.qlinear.gguf import GGUFTorchLinear
@@ -30,6 +31,7 @@ from ..nn_modules.qlinear.mlx import (
     AWQMarlinMlxQuantLinear,
     AwqMlxQuantLinear,
     BitsAndBytesMlxQuantLinear,
+    FITQMlxQuantLinear,
     GGUFMlxQuantLinear,
     GPTQBitBLASMlxQuantLinear,
     GPTQMarlinMlxQuantLinear,
@@ -64,6 +66,7 @@ try:
     from ..nn_modules.qlinear.mlx_awq import MlxAWQGroup16Linear, MlxAWQLinear
     from ..nn_modules.qlinear.mlx_bitsandbytes import MlxBitsAndBytesLinear
     from ..nn_modules.qlinear.mlx_exl3 import MlxEXL3Linear
+    from ..nn_modules.qlinear.mlx_fitq import MlxFITQLinear
     from ..nn_modules.qlinear.mlx_gguf import MlxGGUFLinear, MlxGGUFQ6KLinear
     from ..nn_modules.qlinear.mlx_gptq import MlxGPTQGroup16Linear, MlxGPTQLinear
     from ..nn_modules.qlinear.mlx_group16 import MlxGroup16Linear
@@ -122,6 +125,8 @@ def _mlx_holder_class(module):
         return MacaqMlxQuantLinear
     if isinstance(module, NF12Linear):
         return NF12MlxQuantLinear
+    if isinstance(module, FITQLinear):
+        return FITQMlxQuantLinear
     if isinstance(module, ParoLinear):
         return ParoMlxQuantLinear
     if isinstance(module, QQQTorchLinear):
@@ -177,7 +182,8 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
                                         AwqTorchLinear, QQQTorchLinear,
                                         GGUFTorchLinear, BitsAndBytesLinear,
                                         ExllamaV3TorchLinear, AwqGEMVLinear,
-                                        AwqGEMVFastLinear, MacaqLinear, NF12Linear))]
+                                        AwqGEMVFastLinear, MacaqLinear, NF12Linear,
+                                        FITQLinear))]
     if not quantized:
         return None
 
@@ -195,11 +201,15 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
     qqq = {}
     macaq_native = {}
     nf12_native = {}
+    fitq_native = {}
     for name, module in quantized:
         if isinstance(module, ExllamaV3TorchLinear):
             if module.in_features <= 0 or module.out_features <= 0 or getattr(module, "trellis", None) is None:
                 raise ValueError(f"EXL3 layer {name} cannot be transferred to MLX")
             exl3_native[name] = module
+            continue
+        if isinstance(module, FITQLinear):
+            fitq_native[name] = FITQMlxQuantLinear.native_payload(module)
             continue
         mlx_linear = _mlx_holder_class(module)
         if not mlx_linear.source_compatible(module):
@@ -248,6 +258,7 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
             set(group16) | set(paro) | set(qqq)
             | set(bitsandbytes_native) | set(exl3_native)
             | set(gguf_dtype) | set(macaq_native) | set(nf12_native)
+            | set(fitq_native)
         )
         if custom_layers:
             log.info(
@@ -302,6 +313,16 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
                 mx.zeros((module.out_features,), dtype=bias_dtype)
                 if payload["bias"] is None else mx.array(payload["bias"]).astype(bias_dtype)
             )
+        elif name in fitq_native:
+            payload = fitq_native[name]
+            weights[f"{name}.streams"] = mx.array(payload["streams"]).astype(mx.int32)
+            weights[f"{name}.s_row"] = mx.array(payload["s_row"]).astype(mx.float16)
+            weights[f"{name}.sign_in"] = mx.array(payload["sign_in"]).astype(mx.int32)
+            weights[f"{name}.sign_out"] = mx.array(payload["sign_out"]).astype(mx.int32)
+            weights[f"{name}.bias"] = (
+                mx.zeros((module.out_features,), dtype=mx.float32)
+                if payload["bias"] is None else mx.array(payload["bias"]).astype(mx.float32)
+            )
         elif name in layer_params:
             mlx_linear = _mlx_holder_class(module)
             weight, scale, biases, _ = mlx_linear.pack_source(module)
@@ -334,7 +355,8 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
             )
         if (getattr(module, "bias", None) is not None
                 and name not in bitsandbytes_native
-                and name not in macaq_native and name not in nf12_native):
+                and name not in macaq_native and name not in nf12_native
+                and name not in fitq_native):
             prefix = f"{name}.linear" if name in paro or name in gptq_dtype or name in awq_dtype or name in gguf_dtype else name
             weights[f"{prefix}.bias"] = mx.array(
                 module.bias.detach().to("cpu", torch.float16).numpy()
@@ -397,7 +419,8 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
             replace_group16, mlx_model.leaf_modules(), is_leaf=nn.Module.is_module,
         ))
     if (paro or qqq or gptq_dtype or awq_dtype or gguf_dtype
-            or bitsandbytes_native or exl3_native or macaq_native or nf12_native):
+            or bitsandbytes_native or exl3_native or macaq_native or nf12_native
+            or fitq_native):
         def replace_custom(path, module):
             if path in paro:
                 source = paro[path]
@@ -426,6 +449,16 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
                     in_features=payload["in_features"],
                     out_features=payload["out_features"],
                     num_escapes=payload["escapes"].shape[0],
+                )
+            if path in fitq_native:
+                payload = fitq_native[path]
+                return MlxFITQLinear(
+                    in_features=payload["in_features"],
+                    out_features=payload["out_features"],
+                    code=payload["code"],
+                    rot_in=payload["rot_in"],
+                    rot_out=payload["rot_out"],
+                    unit=payload["unit"],
                 )
             if path in gptq_dtype:
                 return MlxGPTQLinear(module)
@@ -457,7 +490,8 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
     weights = _sanitize_mlx_weights(mlx_model, weights)
     mlx_model.load_weights(list(weights.items()))
     if (group16 or paro or qqq or gptq_dtype or awq_dtype
-            or gguf_dtype or bitsandbytes_native or exl3_native or macaq_native or nf12_native):
+            or gguf_dtype or bitsandbytes_native or exl3_native or macaq_native or nf12_native
+            or fitq_native):
         # MLX-LM's standard loader reconstructs only native QuantizedLinear.
         # Keep this runtime model instead of round-tripping through that loader.
         mlx_config["_gptqmodel_group16_runtime" if group16 and not paro and not qqq
@@ -529,14 +563,15 @@ def _build_mlx_model_from_checkpoint(
     if quant_format == FORMAT.FP8:
         raise ValueError("FP8 checkpoints are not supported by the MLX backend: the FP8 Metal kernels and their loader were removed. Load FP8 with the Torch backend.")
 
-    if quant_format not in (FORMAT.EXL3, FORMAT.NF12) and gptq_config["bits"] not in [1, 2, 3, 4, 5, 6, 7, 8]:
+    if quant_format not in (FORMAT.EXL3, FORMAT.NF12, FORMAT.FITQ) and gptq_config["bits"] not in [1, 2, 3, 4, 5, 6, 7, 8]:
         raise ValueError("MLX conversion supports 1 through 8 integer bits for these formats")
     if quant_format not in [FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P, FORMAT.GEMM,
                             FORMAT.GEMV, FORMAT.GEMV_FAST, FORMAT.LLM_AWQ,
                             FORMAT.MARLIN, FORMAT.BITBLAS,
                             FORMAT.PARO, FORMAT.QQQ, FORMAT.GGUF,
                             FORMAT.BITSANDBYTES, FORMAT.EXL3,
-                            FORMAT.MXFP4_MACAQ, FORMAT.MXFP4, FORMAT.NF12]:
+                            FORMAT.MXFP4_MACAQ, FORMAT.MXFP4, FORMAT.NF12,
+                            FORMAT.FITQ]:
         raise ValueError("MLX conversion requires a supported GPT-QModel quantization format")
 
     dynamic = gptq_config.get("dynamic") or {}
@@ -566,7 +601,8 @@ def _build_mlx_model_from_checkpoint(
     if quant_format in (FORMAT.PARO, FORMAT.QQQ, FORMAT.GGUF,
                         FORMAT.BITSANDBYTES, FORMAT.EXL3, FORMAT.GEMV,
                         FORMAT.GEMV_FAST, FORMAT.LLM_AWQ, FORMAT.MARLIN,
-                        FORMAT.BITBLAS, FORMAT.MXFP4_MACAQ, FORMAT.MXFP4, FORMAT.NF12):
+                        FORMAT.BITBLAS, FORMAT.MXFP4_MACAQ, FORMAT.MXFP4, FORMAT.NF12,
+                        FORMAT.FITQ):
         raise ValueError(f"{quant_format} MLX inference requires transferable packed weights and runtime state")
 
     # Requantization needs an MLX-supported group size.
