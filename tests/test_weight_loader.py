@@ -4,6 +4,7 @@
 
 import json
 import os
+from collections import Counter
 
 import pytest
 import torch
@@ -318,6 +319,57 @@ def test_cpu_offload_executes_on_gpu(tmp_path):
     ids = torch.randint(0, 32, (2, 5))
     torch.testing.assert_close(model(ids).cpu(), reference(ids))
     assert model.layers[2].proj.weight.device.type == "meta"
+
+
+@pytest.mark.skipif(CUDA_COUNT < 1, reason="needs CUDA")
+def test_accelerator_copies_map_each_tensor_once(tmp_path, monkeypatch):
+    """A device copy must not read a second tensor out of the same window.
+
+    Grouping tensors into one private mapping is a zero-copy CPU optimization.
+    On aarch64 GB10 (CUDA 13.4) the second copy out of one ``MAP_PRIVATE``
+    window takes ~0.25 s/MiB instead of ~2 ms from a fresh mapping of the same
+    bytes, which made a 64-expert MoE load take 13 minutes. Each accelerator
+    copy now gets a one-shot mapping.
+    """
+    from gptqmodel.weight_loader import reader as reader_module
+    from gptqmodel.weight_loader.filebacked import write_safetensors
+
+    values = {
+        "layers.0.a_g_idx": torch.arange(2048, dtype=torch.int32),
+        "layers.0.b_qweight": torch.randint(-(2**31), 2**31 - 1, (256, 1024), dtype=torch.int32),
+        "layers.0.c_qzeros": torch.arange(2048, dtype=torch.int32),
+    }
+    path = os.path.join(str(tmp_path), "model.safetensors")
+    write_safetensors(path, values)
+
+    windows, views = [], []
+    real_map, real_view = reader_module.map_file_window, reader_module._view
+
+    def record_map(*args, **kwargs):
+        window = real_map(*args, **kwargs)
+        windows.append(window)
+        return window
+
+    def record_view(buffer, ref, offset):
+        views.append((id(buffer), ref.name))
+        return real_view(buffer, ref, offset)
+
+    monkeypatch.setattr(reader_module, "map_file_window", record_map)
+    monkeypatch.setattr(reader_module, "_view", record_view)
+
+    index = reader_module.CheckpointIndex([path])
+    got = {
+        ref.name: value
+        for ref, value in reader_module.read_tensors(
+            index.refs.values(), device="cuda:0", granularity="module"
+        )
+    }
+
+    for name, expected in values.items():
+        assert torch.equal(got[name].cpu(), expected)
+    per_window = Counter(window for window, _ in views)
+    assert len(windows) == len(values)
+    assert max(per_window.values()) == 1
 
 
 def test_whole_model_disk_offload_dispatch_runs_on_cpu(tmp_path):
