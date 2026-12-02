@@ -379,6 +379,41 @@ def test_failed_ostquant_preserves_teacher_state(monkeypatch):
     assert model.config.tie_word_embeddings is True
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
+def test_apply_ostquant_keeps_the_fused_model_on_the_compute_device():
+    model = _llama_model()
+    owner = _Owner(model)
+    owner.quantize_config = OstQuantConfig(group_size=-1, ost_steps=0, ost_womi=False)
+    owner._pre_quantize_device = lambda: torch.device("cuda:0")
+    batch = {"input_ids": torch.arange(1, 9).unsqueeze(0), "use_cache": False}
+
+    stats = ost_apply.apply_ostquant(owner, [batch])
+
+    assert stats["neutrality_relative_error"] < owner.quantize_config.ost_neutrality_tol
+    # The GPTQ loop consumes the fused model on this device; copying it back
+    # here would add a whole-model device-to-host transfer before the loop.
+    assert {parameter.device for parameter in model.parameters()} == {torch.device("cuda:0")}
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
+def test_failed_apply_ostquant_restores_the_original_device(monkeypatch):
+    model = _llama_model()
+    owner = _Owner(model)
+    owner.quantize_config = OstQuantConfig(group_size=-1, ost_steps=0, ost_womi=False)
+    owner._pre_quantize_device = lambda: torch.device("cuda:0")
+    batch = {"input_ids": torch.arange(1, 9).unsqueeze(0), "use_cache": False}
+
+    def fail_training(*args, **kwargs):
+        raise RuntimeError("injected training failure")
+
+    monkeypatch.setattr(ost_apply, "train_ost_transforms", fail_training)
+    with pytest.raises(RuntimeError, match="injected training failure"):
+        ost_apply.apply_ostquant(owner, [batch])
+
+    # A failed stage must leave the caller's model where it started.
+    assert {parameter.device for parameter in model.parameters()} == {torch.device("cpu")}
+
+
 def test_fused_norms_are_the_inverse_scalings():
     model = _llama_model()
     state = _state(model)
