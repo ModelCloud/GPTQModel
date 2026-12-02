@@ -66,6 +66,8 @@ def test_ostquant_config_defaults():
     assert config.sym is True
     assert config.ost_steps == 150
     assert config.ost_kl_top == 1000
+    assert config.ost_batch_size == 8
+    assert config.ost_micro_batch_size == 1
     assert config.ost_seed == 42
     assert config.ost_womi is True
     assert config.ost_neutrality_tol == pytest.approx(1e-2)
@@ -99,21 +101,35 @@ def test_ostquant_explicit_grouped_weights_warns_about_the_measured_default():
 
 
 def test_ostquant_factory_and_serialization_roundtrip():
-    factory = QuantizeConfig(method="ostquant", bits=4, group_size=64, ost_steps=7, ost_seed=11)
+    factory = QuantizeConfig(
+        method="ostquant",
+        bits=4,
+        group_size=64,
+        ost_steps=7,
+        ost_batch_size=4,
+        ost_micro_batch_size=2,
+        ost_seed=11,
+    )
     assert isinstance(factory, OstQuantConfig)
     assert factory.ost_steps == 7
+    assert factory.ost_batch_size == 4
+    assert factory.ost_micro_batch_size == 2
     assert factory.ost_seed == 11
 
     payload = factory.to_dict()
     assert payload["method"] == METHOD.OSTQUANT
     assert payload["quant_method"] == "gptq"
     assert payload["meta"]["ost"]["ost_steps"] == 7
+    assert payload["meta"]["ost"]["ost_batch_size"] == 4
+    assert payload["meta"]["ost"]["ost_micro_batch_size"] == 2
     assert payload["meta"]["ost"]["version"] == 1
 
     restored = QuantizeConfig.from_quant_config(payload)
     assert isinstance(restored, OstQuantConfig)
     assert restored.method == METHOD.OSTQUANT
     assert restored.ost_steps == 7
+    assert restored.ost_batch_size == 4
+    assert restored.ost_micro_batch_size == 2
     assert restored.ost_seed == 11
     assert restored.bits == 4
     assert restored.group_size == 64
@@ -229,6 +245,10 @@ def test_ostquant_rejects_incompatible_options(kwargs):
     [
         {"ost_steps": -1},
         {"ost_kl_top": 0},
+        {"ost_batch_size": 0},
+        {"ost_micro_batch_size": 0},
+        {"ost_batch_size": True},
+        {"ost_micro_batch_size": 1.5},
         {"ost_seed": -1},
         {"ost_learning_rate": 0.0},
         {"ost_scaling_learning_rate": -1.0},
@@ -239,6 +259,11 @@ def test_ostquant_rejects_incompatible_options(kwargs):
 def test_ostquant_rejects_invalid_schedule_values(kwargs):
     with pytest.raises((TypeError, ValueError)):
         OstQuantConfig(**kwargs)
+
+
+def test_ostquant_rejects_micro_batch_larger_than_batch():
+    with pytest.raises(ValueError, match="ost_micro_batch_size"):
+        OstQuantConfig(ost_batch_size=2, ost_micro_batch_size=3)
 
 
 def test_ostquant_support_gate_is_per_model_type():

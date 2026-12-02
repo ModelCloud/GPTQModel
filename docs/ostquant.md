@@ -177,6 +177,55 @@ workspace target. The training path batches complete groups to fit that
 target and fits a short final group at its actual width. The workspace holds
 at least one group and one candidate, even with a smaller budget.
 
+## Gradient accumulation and micro-batches
+
+The reference recipe optimizes with a global batch of 8 calibration rows.
+Running all 8 rows as one forward is what exceeds device memory at 2048 tokens
+per row, so the stage decouples the optimizer batch from the forward batch:
+
+- `ost_batch_size` (default `8`) is the number of calibration rows that
+  contribute to one optimizer step.
+- `ost_micro_batch_size` (default `1`) is the number of rows in one
+  forward/backward micro-batch. It must not exceed `ost_batch_size`.
+
+Rows are regrouped from the prepared calibration batches, so the optimizer
+batch no longer has to match `CalibrationConfig.batch_size`. Each row is
+trimmed to its attention-mask extent and padded to the micro-batch width. Every
+micro-batch contributes a token-weighted KL term, so the accumulated gradient
+equals the gradient of one forward over the whole optimizer batch. A partial
+final micro-batch is kept: `ost_batch_size=8` with `ost_micro_batch_size=3`
+runs 3, 3 and 2 rows. The row stream is cycled, so a small corpus still fills
+every step.
+
+Raising `ost_micro_batch_size` increases throughput; lowering it reduces peak
+memory. The default micro-batch of one row keeps each forward at the previous
+single-row calibration width, so an 8-row optimizer batch no longer requires 8
+full-length rows resident at once.
+
+```mermaid
+flowchart TD
+    A["Prepared calibration batches"] --> B["Row stream: trim to mask, seeded order"]
+    B --> C["Gather ost_batch_size rows"]
+    C --> D["Split into ost_micro_batch_size chunks"]
+    D --> E["Teacher forward, student forward, KL-Top loss"]
+    E --> F["Scale by valid tokens / batch valid tokens"]
+    F --> G["Backward: accumulate transform gradients"]
+    G --> H{"More micro-batches?"}
+    H -- yes --> E
+    H -- no --> I["Optimizer step"]
+    I --> J{"More steps?"}
+    J -- yes --> C
+    J -- no --> K["Fuse transforms"]
+```
+
+| Area | Before | After |
+| --- | --- | --- |
+| Optimizer batch | One prepared calibration batch per step, so the effective batch followed `CalibrationConfig.batch_size` | `ost_batch_size` rows per step, default 8 |
+| Forward batch | The whole prepared batch | `ost_micro_batch_size` rows per forward, default 1 |
+| Gradient | One backward per step | Token-weighted accumulation over micro-batches before one optimizer step |
+| Peak activation memory | Grew with the prepared batch size | Bounded by the micro-batch size |
+| Small corpus | Steps cycled over prepared batches | Steps cycle the row stream; partial micro-batches are kept |
+
 ## Fusion and neutrality
 
 After training, `fuse_state` writes the effective weights into the model
@@ -277,6 +326,8 @@ def quantize_ostquant(source, calibration, output_dir, *, device):
         device=device,
         ost_steps=150,
         ost_kl_top=1000,
+        ost_batch_size=8,
+        ost_micro_batch_size=1,
         ost_seed=42,
     )
     model = GPTQModel.load(source, quantize_config=qcfg, dtype=torch.bfloat16)
@@ -285,16 +336,19 @@ def quantize_ostquant(source, calibration, output_dir, *, device):
 ```
 
 The stage reuses the calibration batches that the GPTQ processor would have
-built, so the corpus is tokenized once. With `lm_head=True`, OSTQuant trains
-and packs the output head with the configured `bits` and `group_size`.
-`ost_steps=0` fuses the WOMI initialization without training. The example sets
-`group_size=-1` explicitly; that is also the default. Grouped weights are
-supported, but the group scale already absorbs much of the outlier structure
-the transforms target, so the per-channel setting is where the measured gain is largest.
+built, so the corpus is tokenized once; training regroups their rows into
+`ost_batch_size` optimizer batches and `ost_micro_batch_size` forwards. With
+`lm_head=True`, OSTQuant trains and packs the output head with the configured
+`bits` and `group_size`. `ost_steps=0` fuses the WOMI initialization without
+training. The example sets `group_size=-1` explicitly; that is also the
+default. Grouped weights are supported, but the group scale already absorbs
+much of the outlier structure the transforms target, so the per-channel setting
+is where the measured gain is largest.
 
 ## Measured results
 
-The measurements below use the merged OSTQuant implementation.
+The measurements below use the merged OSTQuant implementation and predate the
+gradient-accumulation default.
 
 WikiText-2 test perplexity, 32 × 2048 tokens, 4-bit symmetric weights,
 `desc_act=False`. Calibration is 64 × 2048-token rows from the WikiText-2

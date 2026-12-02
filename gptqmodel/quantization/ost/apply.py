@@ -179,6 +179,11 @@ def apply_ostquant(
 
         rollback = None
         try:
+            tokenizer = getattr(owner, "tokenizer", None)
+            padding_side = getattr(tokenizer, "padding_side", None) or "right"
+            pad_token_id = getattr(tokenizer, "pad_token_id", None)
+            if pad_token_id is None:
+                pad_token_id = 0
             stats = train_ost_transforms(
                 state,
                 model,
@@ -189,6 +194,10 @@ def apply_ostquant(
                 top_k=config.ost_kl_top,
                 seed=config.ost_seed,
                 device=current,
+                batch_size=config.ost_batch_size,
+                micro_batch_size=config.ost_micro_batch_size,
+                padding_side=padding_side,
+                pad_token_id=int(pad_token_id),
             )
 
             verification = _verification_batch(batches, current)

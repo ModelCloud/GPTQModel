@@ -14,6 +14,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from gptqmodel.quantization.config import GPTQConfig, OstQuantConfig
 from gptqmodel.quantization.ost import apply as ost_apply
 from gptqmodel.quantization.ost import state as ost_state
+from gptqmodel.quantization.ost import train as ost_train
 from gptqmodel.quantization.ost.fake_quant import fake_quantize_weight
 from gptqmodel.quantization.ost.state import (
     build_ost_state,
@@ -986,3 +987,167 @@ def test_streamed_layer_parameters_keep_one_layer_alive(monkeypatch):
     # next layer always started after the previous layer's weights were freed.
     assert len(live) >= 7 * len(state.layers)
     assert peak[0] <= 7
+
+
+def _accumulation_model():
+    model = _llama_model()
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if "proj" in name and name.endswith("weight"):
+                parameter.mul_(4.0)
+    return model
+
+
+def _accumulation_state(model):
+    return build_ost_state(
+        _Owner(model),
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+        seed=1,
+        womi=True,
+        bits=2,
+        group_size=-1,
+        sym=True,
+        lm_head=False,
+    )
+
+
+def _accumulation_batches(lengths):
+    batches = []
+    for index, length in enumerate(lengths):
+        tokens = ((torch.arange(length) + 1 + index).unsqueeze(0) % 60) + 1
+        batches.append(
+            {
+                "input_ids": tokens,
+                "attention_mask": torch.ones(1, length, dtype=torch.long),
+            }
+        )
+    return batches
+
+
+def _run_accumulation(micro_batch_size):
+    torch.manual_seed(0)
+    model = _accumulation_model()
+    state = _accumulation_state(model)
+    initial = {name: parameter.detach().clone() for name, parameter in state.parameters()}
+    stats = ost_train.train_ost_transforms(
+        state,
+        model,
+        _accumulation_batches([1, 2, 3, 5, 8, 13, 21, 34]),
+        steps=1,
+        learning_rate=0.1,
+        scaling_learning_rate=0.1,
+        top_k=8,
+        seed=7,
+        device=torch.device("cpu"),
+        batch_size=8,
+        micro_batch_size=micro_batch_size,
+        padding_side="right",
+        pad_token_id=0,
+    )
+    final = {name: parameter.detach().clone() for name, parameter in state.parameters()}
+    return stats, initial, final
+
+
+def test_gradient_accumulation_matches_one_large_batch():
+    accumulated_stats, initial, accumulated = _run_accumulation(micro_batch_size=1)
+    reference_stats, _, reference = _run_accumulation(micro_batch_size=8)
+
+    assert accumulated_stats["optimizer_batch_size"] == 8
+    assert accumulated_stats["micro_batch_size"] == 1
+    assert reference_stats["micro_batch_size"] == 8
+    assert accumulated_stats["steps"] == reference_stats["steps"] == 1
+
+    # The fixture must actually move the transforms; an all-zero update would
+    # make the equivalence check pass without exercising the gradient.
+    update = max((accumulated[name] - initial[name]).abs().max().item() for name in initial)
+    assert update > 1e-4
+
+    assert accumulated_stats["final_loss"] == pytest.approx(
+        reference_stats["final_loss"], rel=1e-4, abs=1e-8
+    )
+    for name in reference:
+        torch.testing.assert_close(
+            accumulated[name],
+            reference[name],
+            rtol=1e-4,
+            atol=1e-6,
+            msg=name,
+        )
+
+
+def test_gradient_accumulation_regroups_rows_across_prepared_batches(monkeypatch):
+    torch.manual_seed(0)
+    model = _accumulation_model()
+    state = _accumulation_state(model)
+    lengths = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    prepared = []
+    for start in range(0, len(lengths), 4):
+        chunk = lengths[start : start + 4]
+        width = max(chunk)
+        input_ids = torch.zeros((len(chunk), width), dtype=torch.long)
+        attention_mask = torch.zeros((len(chunk), width), dtype=torch.long)
+        for index, length in enumerate(chunk):
+            tokens = ((torch.arange(length) + 1 + start + index) % 60) + 1
+            input_ids[index, :length] = tokens
+            attention_mask[index, :length] = 1
+        prepared.append({"input_ids": input_ids, "attention_mask": attention_mask})
+
+    micro_rows = []
+    original = ost_train.kl_top_loss
+
+    def record(student_logits, teacher_logits, attention_mask=None, **kwargs):
+        micro_rows.append(int(student_logits.shape[0]))
+        return original(student_logits, teacher_logits, attention_mask, **kwargs)
+
+    monkeypatch.setattr(ost_train, "kl_top_loss", record)
+    stats = ost_train.train_ost_transforms(
+        state,
+        model,
+        prepared,
+        steps=2,
+        learning_rate=0.01,
+        scaling_learning_rate=0.01,
+        top_k=8,
+        seed=7,
+        device=torch.device("cpu"),
+        batch_size=8,
+        micro_batch_size=3,
+        padding_side="right",
+        pad_token_id=0,
+    )
+
+    # Each optimizer step consumes 8 rows and splits them into 3, 3 and 2
+    # rows, even though every prepared batch only carries 4 rows.
+    assert stats["steps"] == 2
+    assert micro_rows == [3, 3, 2, 3, 3, 2]
+
+
+def test_apply_ostquant_passes_accumulation_settings(monkeypatch):
+    model = _llama_model()
+    owner = _Owner(model)
+    owner.quantize_config = OstQuantConfig(
+        group_size=-1,
+        ost_steps=0,
+        ost_womi=False,
+        ost_batch_size=4,
+        ost_micro_batch_size=2,
+    )
+    captured = {}
+    original = ost_apply.train_ost_transforms
+
+    def capture(state, model, batches, **kwargs):
+        captured.update(kwargs)
+        return original(state, model, batches, **kwargs)
+
+    monkeypatch.setattr(ost_apply, "train_ost_transforms", capture)
+    batch = {
+        "input_ids": torch.arange(1, 9).unsqueeze(0),
+        "attention_mask": torch.ones(1, 8, dtype=torch.long),
+    }
+    ost_apply.apply_ostquant(owner, [batch])
+
+    assert captured["batch_size"] == 4
+    assert captured["micro_batch_size"] == 2
+    assert captured["padding_side"] == "right"
+    assert captured["pad_token_id"] == 0

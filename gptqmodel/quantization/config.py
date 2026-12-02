@@ -6203,8 +6203,8 @@ _ADMMQ_SOLVER_FIELDS = (
 # (`_META_FIELDS`). The exported tensors are already fused, so these are
 # calibration settings that never change inference.
 _OST_META_KEYS = (
-    "ost_steps", "ost_learning_rate", "ost_scaling_learning_rate", "ost_kl_top", "ost_seed", "ost_womi",
-    "ost_neutrality_tol",
+    "ost_steps", "ost_learning_rate", "ost_scaling_learning_rate", "ost_kl_top", "ost_batch_size",
+    "ost_micro_batch_size", "ost_seed", "ost_womi", "ost_neutrality_tol",
 )
 # Declared `to_dict()` fields that serialize as a fresh JSON list.
 _LIST_SERIALIZED_FIELDS = frozenset({"opt_betas", "vector_lens", "num_centroids", "num_res_centroids", "exp_offsets"})
@@ -9242,10 +9242,10 @@ class OstQuantConfig(GPTQConfig):
     group_size: int = field(default=-1)
 
     # Transformation optimization schedule. The reference W4A16 recipe uses a
-    # larger global batch and 100-150 steps with cosine decay; the learning
-    # rates below are the values used by the reference implementation. This
-    # stage reuses the calibration batch size instead of introducing a second
-    # batch-size knob.
+    # global batch of 8 rows and 100-150 steps with cosine decay; the learning
+    # rates below are the values used by the reference implementation. The
+    # global batch is accumulated from smaller micro-batches, so an 8-row
+    # update does not require 8 full-length rows in device memory at once.
     ost_steps: int = field(
         default=150,
         metadata={"help": "Optimization steps for the orthogonal/scaling transformations; 0 fuses the initialization"},
@@ -9261,6 +9261,20 @@ class OstQuantConfig(GPTQConfig):
     ost_kl_top: int = field(
         default=1000,
         metadata={"help": "Number of teacher classes in the KL-Top distillation loss"},
+    )
+    ost_batch_size: int = field(
+        default=8,
+        metadata={
+            "help": "Calibration rows that contribute to one optimizer step; the reference "
+                    "recipe uses 8. Rows are accumulated over micro-batches."
+        },
+    )
+    ost_micro_batch_size: int = field(
+        default=1,
+        metadata={
+            "help": "Calibration rows per forward/backward micro-batch. Lower values reduce "
+                    "peak memory; must not exceed `ost_batch_size`."
+        },
     )
     ost_seed: int = field(default=42, metadata={"help": "Seed for WOMI initialization and batch order"})
     ost_womi: bool = field(
@@ -9385,6 +9399,15 @@ class OstQuantConfig(GPTQConfig):
             raise ValueError(f"{owner}: `ost_steps` must be an integer >= 0, got {self.ost_steps!r}.")
         if isinstance(self.ost_kl_top, bool) or not isinstance(self.ost_kl_top, int) or self.ost_kl_top < 1:
             raise ValueError(f"{owner}: `ost_kl_top` must be an integer >= 1, got {self.ost_kl_top!r}.")
+        for name in ("ost_batch_size", "ost_micro_batch_size"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{owner}: `{name}` must be an integer >= 1, got {value!r}.")
+        if self.ost_micro_batch_size > self.ost_batch_size:
+            raise ValueError(
+                f"{owner}: `ost_micro_batch_size` ({self.ost_micro_batch_size}) must not exceed "
+                f"`ost_batch_size` ({self.ost_batch_size})."
+            )
         if isinstance(self.ost_seed, bool) or not isinstance(self.ost_seed, int) or self.ost_seed < 0:
             raise ValueError(f"{owner}: `ost_seed` must be an integer >= 0, got {self.ost_seed!r}.")
         for name in ("ost_learning_rate", "ost_scaling_learning_rate"):
