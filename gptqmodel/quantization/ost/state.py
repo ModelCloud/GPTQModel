@@ -187,6 +187,8 @@ class OstState:
     bits: int
     group_size: int
     sym: bool
+    mse: float = 0.0
+    grid_budget: Optional[int] = None
     lm_head: bool = False
 
     def parameters(self) -> List[Tuple[str, torch.nn.Parameter]]:
@@ -245,6 +247,8 @@ def build_ost_state(
     group_size: int,
     sym: bool,
     lm_head: bool,
+    mse: float = 0.0,
+    grid_budget: Optional[int] = None,
 ) -> OstState:
     """Discover the supported decoder layout and build the trainable state."""
 
@@ -394,6 +398,8 @@ def build_ost_state(
         bits=bits,
         group_size=group_size,
         sym=sym,
+        mse=mse,
+        grid_budget=grid_budget,
         lm_head=lm_head,
     )
 
@@ -555,6 +561,8 @@ def _layer_weight_tensors(
     bits: int,
     group_size: int,
     sym: bool,
+    mse: float = 0.0,
+    grid_budget: Optional[int] = None,
 ) -> Tuple[torch.Tensor, ...]:
     """Return the fused (optionally fake-quantized) layer projections.
 
@@ -618,7 +626,14 @@ def _layer_weight_tensors(
     )
     if fake_quant:
         weights = tuple(
-            fake_quantize_weight(weight, bits=bits, group_size=group_size, sym=sym)
+            fake_quantize_weight(
+                weight,
+                bits=bits,
+                group_size=group_size,
+                sym=sym,
+                mse=mse,
+                grid_budget=grid_budget,
+            )
             for weight in weights
         )
     return weights
@@ -680,6 +695,8 @@ def layer_effective_weights(
     bits: int,
     group_size: int,
     sym: bool,
+    mse: float = 0.0,
+    grid_budget: Optional[int] = None,
 ) -> Dict[str, Optional[torch.Tensor]]:
     """Return the fused projections and their biases for one layer."""
 
@@ -696,6 +713,8 @@ def layer_effective_weights(
         bits=bits,
         group_size=group_size,
         sym=sym,
+        mse=mse,
+        grid_budget=grid_budget,
     )
     return {
         "q": weights[0],
@@ -783,6 +802,8 @@ def effective_layer_parameters(
             bits=state.bits,
             group_size=state.group_size,
             sym=state.sym,
+            mse=state.mse,
+            grid_budget=state.grid_budget,
             use_reentrant=False,
         )
     else:
@@ -799,6 +820,8 @@ def effective_layer_parameters(
             bits=state.bits,
             group_size=state.group_size,
             sym=state.sym,
+            mse=state.mse,
+            grid_budget=state.grid_budget,
         )
     params: Dict[str, torch.Tensor] = {
         layer.q_weight_name: weight_tensors[0],
@@ -848,7 +871,12 @@ def effective_outer_parameters(
     head_weight = ((head.to(dtype) * state.w_final.to(dtype)) @ r).to(storage_dtype)
     if fake_quant and include_head:
         head_weight = fake_quantize_weight(
-            head_weight, bits=state.bits, group_size=state.group_size, sym=state.sym
+            head_weight,
+            bits=state.bits,
+            group_size=state.group_size,
+            sym=state.sym,
+            mse=state.mse,
+            grid_budget=state.grid_budget,
         )
     return {
         state.embedding_weight_name: (embedding.to(dtype) @ r).to(storage_dtype),

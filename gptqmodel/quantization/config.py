@@ -9229,7 +9229,9 @@ class OstQuantConfig(GPTQConfig):
     placement are rejected instead of silently changing the result. The
     reference W4A16 setting uses per-channel weights (``group_size=-1``);
     grouped weights are supported but show smaller gains, so ``group_size``
-    defaults to ``-1`` here instead of the generic ``128``.
+    defaults to ``-1`` here instead of the generic ``128``. The optional MSE
+    shrink-grid search (``mse``) is fitted by the training fake quantizer with
+    the same candidates as the final GPTQ solve, so both stages see one grid.
     """
 
     method: METHOD = field(default=METHOD.OSTQUANT)
@@ -9349,11 +9351,6 @@ class OstQuantConfig(GPTQConfig):
             raise ValueError(
                 f"{owner}: `smoother` is not supported; the OSTQuant stage owns the "
                 "weight transformation."
-            )
-        if float(getattr(self.mse, "norm", 0.0) or 0.0) > 0.0:
-            raise ValueError(
-                f"{owner}: the `mse` shrink-grid search is not supported; OSTQuant "
-                "trains against the plain GPTQ grid. Set `mse=0`."
             )
         if self.p2p is not None:
             raise ValueError(

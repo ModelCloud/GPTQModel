@@ -91,7 +91,7 @@ def _qwen2_model():
     return model
 
 
-def _state(model, *, seed=1, lm_head=False):
+def _state(model, *, seed=1, lm_head=False, mse=0.0, grid_budget=None):
     return build_ost_state(
         _Owner(model),
         device=torch.device("cpu"),
@@ -101,6 +101,8 @@ def _state(model, *, seed=1, lm_head=False):
         bits=4,
         group_size=16,
         sym=True,
+        mse=mse,
+        grid_budget=grid_budget,
         lm_head=lm_head,
     )
 
@@ -482,9 +484,21 @@ def test_effective_output_rotation_keeps_one_matrix_per_kv_head():
     assert max(saved_sizes) <= max(p.weight.numel() for p in (layer.o_proj, layer.up_proj, layer.down_proj))
 
 
-def test_fake_quant_matches_the_gptq_grid():
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires a CUDA/ROCm device"
+            ),
+        ),
+    ],
+)
+def test_fake_quant_matches_the_gptq_grid(device):
     torch.manual_seed(0)
-    weight = torch.randn(8, 32)
+    weight = torch.randn(8, 32, device=device)
     # GPTQ fits one grid per input group; the solver slices the weight before
     # calling `find_params`, so mirror that here instead of fitting the whole
     # row at once.
@@ -506,6 +520,78 @@ def test_fake_quant_matches_the_gptq_grid():
     expected = quantizer.quantize(weight)
     actual = fake_quantize_weight(weight, bits=4, group_size=-1, sym=True)
     assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("group_size", [-1, 16])
+@pytest.mark.parametrize("mse", [1.0, 2.4])
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires a CUDA/ROCm device"
+            ),
+        ),
+    ],
+)
+def test_fake_quant_matches_the_gptq_mse_grid(group_size, mse, device):
+    torch.manual_seed(3)
+    weight = torch.randn(8, 32, device=device)
+    # Outlier columns make the shrink search select a clipped candidate, so
+    # ignoring `mse` cannot pass by returning the plain grid.
+    weight[:, ::8] *= 6
+
+    qcfg = GPTQConfig(bits=4, group_size=group_size, sym=True, mse=mse)
+    quantizer = Quantizer(qcfg)
+    quantizer.configure(perchannel=True)
+    width = weight.size(1) if group_size == -1 else group_size
+    expected_groups = []
+    for chunk in weight.split(width, dim=1):
+        quantizer.find_params(chunk, weight=True)
+        expected_groups.append(quantizer.quantize(chunk))
+    expected = torch.cat(expected_groups, dim=1)
+
+    actual = fake_quantize_weight(
+        weight, bits=4, group_size=group_size, sym=True, mse=mse
+    )
+    assert torch.equal(actual, expected)
+    plain = fake_quantize_weight(weight, bits=4, group_size=group_size, sym=True)
+    assert not torch.equal(actual, plain)
+
+
+def test_effective_parameters_fake_quant_use_the_configured_mse_grid():
+    model = _llama_model()
+    state = _state(model, mse=2.4, grid_budget=0)
+    assert state.mse == pytest.approx(2.4)
+    layer = state.layers[0]
+    with torch.no_grad():
+        plain = layer_effective_weights(
+            layer,
+            state.r_res,
+            fake_quant=False,
+            bits=state.bits,
+            group_size=state.group_size,
+            sym=state.sym,
+        )["q"]
+        parameters = effective_parameters(state, fake_quant=True, include_head=False)
+
+    qcfg = GPTQConfig(
+        bits=state.bits,
+        group_size=state.group_size,
+        sym=state.sym,
+        mse=state.mse,
+    )
+    quantizer = Quantizer(qcfg)
+    quantizer.configure(perchannel=True)
+    expected_groups = []
+    for chunk in plain.split(state.group_size, dim=1):
+        quantizer.find_params(chunk, weight=True)
+        expected_groups.append(quantizer.quantize(chunk))
+    expected = torch.cat(expected_groups, dim=1)
+
+    assert torch.equal(parameters[layer.q_weight_name], expected)
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
