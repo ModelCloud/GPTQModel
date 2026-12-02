@@ -476,6 +476,64 @@ def test_activation_quantizer_rejects_bad_arguments():
         quantize_activation(torch.randn(1, 4), 4, clip=0.0)
 
 
+_ACTIVATION_DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
+@pytest.mark.parametrize("device", _ACTIVATION_DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_activation_quantizer_keeps_dtype_extremes_finite(dtype, device):
+    """A group spanning the full dtype range must reconstruct finitely.
+
+    Two finite BF16 endpoints near ``+-finfo.max`` have a span wider than the
+    FP32 working dtype, so the old ``xmax - xmin`` overflowed to ``inf`` and
+    every reconstruction became ``0 * inf = NaN``.  The integer offset can
+    also push an endpoint half a step past the source range, which narrows to
+    ``inf`` at the dtype maximum.
+    """
+
+    limit = torch.finfo(dtype).max
+    x = torch.zeros((1, 16), dtype=dtype, device=device)
+    x[0, 0] = -limit
+    x[0, 1] = limit
+    out = quantize_activation(x, 4, group_size=16)
+    assert out.dtype == dtype
+    assert out.shape == x.shape
+    assert torch.isfinite(out).all()
+    assert not torch.isnan(out).any()
+
+    step = (float(x[0, 1]) - float(x[0, 0])) / 15.0
+    assert abs(float(out[0, 0]) - float(x[0, 0])) <= step
+    assert abs(float(out[0, 1]) - float(x[0, 1])) <= step
+    assert float(out.float().min()) >= float(x[0, 0]) - step
+    assert float(out.float().max()) <= float(x[0, 1]) + step
+
+
+@pytest.mark.parametrize("device", _ACTIVATION_DEVICES)
+def test_activation_quantizer_bf16_extreme_span_is_finite(device):
+    """The reported BF16 trigger: the raw span overflows the FP32 work copy."""
+
+    x = torch.zeros((1, 16), dtype=torch.bfloat16, device=device)
+    x[0, 0] = -3.0e38
+    x[0, 1] = 3.0e38
+    out = quantize_activation(x, 4, group_size=16)
+    assert torch.isfinite(out).all()
+    assert not torch.isnan(out).any()
+
+
+@pytest.mark.parametrize("device", _ACTIVATION_DEVICES)
+def test_activation_quantizer_saturates_infinite_endpoints(device):
+    """An upstream overflow saturates to the dtype range; NaN still propagates."""
+
+    x = torch.zeros((1, 16), dtype=torch.bfloat16, device=device)
+    x[0, 0] = float("-inf")
+    x[0, 1] = float("inf")
+    out = quantize_activation(x, 4, group_size=16)
+    assert torch.isfinite(out).all()
+
+    x[0, 0] = float("nan")
+    assert torch.isnan(quantize_activation(x, 4, group_size=16)).any()
+
+
 # ---------------------------------------------------------------------------
 # ILA-AMP dynamic program
 # ---------------------------------------------------------------------------
@@ -601,6 +659,43 @@ def test_kernel_activation_bits_match_oracle():
     x = torch.randn((3, 32))
     torch.testing.assert_close(kernel(x), _kernel_oracle(kernel, x), rtol=0, atol=1e-6)
     assert int(kernel.act_bits.item()) == 4
+
+
+@pytest.mark.parametrize("device", _ACTIVATION_DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_kernel_forward_keeps_extreme_activation_finite(dtype, device):
+    """The full act_bits=4 forward must not turn a full-range input into NaN."""
+
+    trits, _scales, _shifts, _g_idx, linear, left, right = _synthetic_layer(
+        16, 2, group_size=16, seed=31
+    )
+    g_idx = torch.zeros(16, dtype=torch.int32)
+    # Small weight scales keep the matmul inside the output dtype even with a
+    # full-range activation, so the assertion isolates the activation path.
+    scales = torch.full((1, 2), 1e-3, dtype=torch.float32)
+    shifts = torch.zeros((1, 2), dtype=torch.float32)
+    kernel = _make_kernel(in_features=16, out_features=2, group_size=16, dtype=dtype)
+    _pack_kernel(
+        kernel,
+        linear,
+        trits,
+        scales,
+        shifts,
+        g_idx,
+        left,
+        right,
+        kotms_enabled=True,
+        act_bits=4,
+    )
+    kernel = kernel.to(device)
+    limit = torch.finfo(dtype).max
+    x = torch.zeros((1, 16), dtype=dtype, device=device)
+    x[0, 0] = -limit
+    x[0, 1] = limit
+    out = kernel(x)
+    assert out.dtype == dtype
+    assert torch.isfinite(out).all()
+    assert not torch.isnan(out).any()
 
 
 def test_kernel_identity_rotation_when_kotms_disabled():

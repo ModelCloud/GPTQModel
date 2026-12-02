@@ -615,6 +615,10 @@ def quantize_activation(
     has a negative offset, which keeps both endpoints representable; clamping
     the offset into the code range would silently compress such a group toward
     zero.
+
+    Infinities are saturated to the source dtype's finite range before the
+    range fit, because an upstream rotation can overflow the activation dtype
+    even when every source value is finite.  NaN is left to propagate.
     """
 
     if bits >= 16:
@@ -625,7 +629,15 @@ def quantize_activation(
         raise ValueError("activation clip must be in (0, 1]")
     if eps <= 0.0:
         raise ValueError("activation eps must be positive")
+    if x.is_floating_point():
+        limit = torch.finfo(x.dtype).max
+    else:
+        limit = torch.finfo(torch.float32).max
     wide = x.float()
+    # An upstream rotation can overflow the activation dtype even when every
+    # source value is finite.  Saturate those infinities before the range fit;
+    # NaN is left untouched so non-finite inputs still surface.
+    wide = wide.clamp(min=-limit, max=limit)
     rows, cols = wide.shape
     if group_size is None or int(group_size) <= 0:
         group = cols
@@ -649,8 +661,12 @@ def quantize_activation(
     levels = float((1 << int(bits)) - 1)
     xmin = grouped_min * float(clip)
     xmax = grouped_max * float(clip)
-    span = xmax - xmin
-    scale = (span / levels).clamp_min(eps)
+    # Two finite endpoints near ``+-finfo.max`` have a span wider than the
+    # widened dtype can hold, so the FP32 subtraction would become ``inf`` and
+    # every reconstruction below would collapse to ``0 * inf = NaN``.  Compute
+    # the per-group span in FP64 and narrow only the scale.
+    span = xmax.double() - xmin.double()
+    scale = (span / levels).clamp_min(eps).to(wide.dtype)
     zero = torch.round(-xmin / scale)
     codes = torch.round(grouped / scale.unsqueeze(-1) + zero.unsqueeze(-1)).clamp(0.0, levels)
     dequant = (codes - zero.unsqueeze(-1)) * scale.unsqueeze(-1)
@@ -661,6 +677,10 @@ def quantize_activation(
     if bool(degenerate.any()):
         fallback = xmin.unsqueeze(-1).expand_as(dequant)
         dequant = torch.where(degenerate.unsqueeze(-1), fallback, dequant)
+    # Rounding the integer offset to the nearest code can place an endpoint up
+    # to half a step outside the source range.  At the dtype maximum that
+    # reconstruction is not representable, so saturate it before narrowing.
+    dequant = dequant.clamp(min=-limit, max=limit)
     dequant = dequant.reshape(rows, -1)
     if pad:
         dequant = dequant[:, :cols]
