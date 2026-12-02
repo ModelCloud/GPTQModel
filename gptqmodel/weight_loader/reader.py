@@ -321,8 +321,19 @@ def read_tensors(
                     view = _view(window, ref, ref.begin - aligned)
                     yield ref, view
                 del window, view
-            for path_, start, end, chunk in _windows([ref for ref, _, _ in copied], window_bytes, 0):
-                wanted = {ref.name: (target, cast) for ref, target, cast in copied}
+            # A shared window only pays off for zero-copy views. Device copies
+            # gain nothing from it, and a second copy out of one MAP_PRIVATE
+            # window can take a pathological driver path (aarch64 GB10 with
+            # CUDA 13.4: ~0.25 s/MiB, versus ~2 ms from a fresh mapping of the
+            # same bytes). Map each accelerator copy exactly once instead.
+            accelerator_copies = any(target.type != "cpu" for _ref, target, _cast in copied)
+            copy_chunks = (
+                ((path, ref.begin, ref.end, [ref]) for ref, _target, _cast in copied)
+                if accelerator_copies
+                else _windows([ref for ref, _, _ in copied], window_bytes, 0)
+            )
+            wanted = {ref.name: (target, cast) for ref, target, cast in copied}
+            for _path, start, end, chunk in copy_chunks:
                 if end - start > window_bytes or end == start:
                     for ref in chunk:
                         target, cast = wanted[ref.name]
