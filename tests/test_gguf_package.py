@@ -40,7 +40,7 @@ from gptqmodel.packaging.tokenizer import (
     TOKEN_TYPE_USER_DEFINED,
     build_tokenizer_metadata,
 )
-from gptqmodel.quantization.config import GGUFConfig
+from gptqmodel.quantization.config import META_FIELD_QUANTIZER, GGUFConfig
 
 
 gguf = pytest.importorskip("gguf")
@@ -136,10 +136,13 @@ def _build_checkpoint(
     attention_bias=False,
     mlp_bias=False,
     heads=HEADS,
+    quantizer_meta=None,
 ):
     from safetensors.torch import save_file
 
     qcfg = GGUFConfig(bits="q4_k_m", dynamic=dynamic or {})
+    if quantizer_meta is not None:
+        qcfg.meta_set_versionable(META_FIELD_QUANTIZER, list(quantizer_meta))
     tensors = {}
 
     def put(name, tensor):
@@ -600,6 +603,60 @@ def test_signed_extra_metadata_round_trips(tmp_path):
 
     reader = gguf.GGUFReader(str(_run_package(root, tmp_path, metadata={"fixture.offset": -7})))
     assert reader.get_field("fixture.offset").contents() == -7
+
+
+def test_generated_fingerprint_metadata(tmp_path, monkeypatch):
+    import gptqmodel.packaging.gguf_package as gguf_package
+    from gptqmodel import __version__
+
+    monkeypatch.setattr(gguf_package, "resolve_commit", lambda: "abc1234", raising=False)
+    root = tmp_path / "ckpt"
+    root.mkdir()
+    _build_checkpoint(root, quantizer_meta=["gptqmodel:6.0.3", "optimum:2.3.0"])
+    reader = gguf.GGUFReader(str(_run_package(root, tmp_path)))
+
+    assert reader.get_field("general.quantized_by").contents() == "GPT-QModel"
+    assert reader.get_field("gptqmodel.version").contents() == __version__
+    assert reader.get_field("gptqmodel.commit").contents() == "abc1234"
+    # The checkpoint's own producer tags, not the packaging version.
+    assert list(reader.get_field("gptqmodel.quantizer").contents()) == [
+        "gptqmodel:6.0.3",
+        "optimum:2.3.0",
+    ]
+
+
+def test_fingerprint_omits_an_unresolved_commit(tmp_path, monkeypatch):
+    import gptqmodel.packaging.gguf_package as gguf_package
+    from gptqmodel import __version__
+
+    monkeypatch.setattr(gguf_package, "resolve_commit", lambda: None, raising=False)
+    root = tmp_path / "ckpt"
+    root.mkdir()
+    _build_checkpoint(root, quantizer_meta=["gptqmodel:7.14.0"])
+    reader = gguf.GGUFReader(str(_run_package(root, tmp_path)))
+
+    assert reader.get_field("gptqmodel.commit") is None
+    assert reader.get_field("general.quantized_by").contents() == "GPT-QModel"
+    assert reader.get_field("gptqmodel.version").contents() == __version__
+
+
+def test_refuses_metadata_that_replaces_the_fingerprint(tmp_path, monkeypatch):
+    import gptqmodel.packaging.gguf_package as gguf_package
+
+    monkeypatch.setattr(gguf_package, "resolve_commit", lambda: "abc1234", raising=False)
+    root = tmp_path / "ckpt"
+    root.mkdir()
+    _build_checkpoint(root, quantizer_meta=["gptqmodel:7.14.0"])
+
+    for key in (
+        "general.quantized_by",
+        "gptqmodel.version",
+        "gptqmodel.commit",
+        "gptqmodel.quantizer",
+    ):
+        with pytest.raises(PackageError, match=key.replace(".", r"\.")):
+            _run_package(root, tmp_path, metadata={key: "forged"})
+        assert not (tmp_path / "model.gguf").exists()
 
 
 @pytest.mark.parametrize("alias", ["q8_1", "q8_k"])

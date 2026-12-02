@@ -29,7 +29,9 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 import numpy as np
 import torch
 
+from .._build_info import resolve_commit
 from ..utils.logger import setup_logger
+from ..version import __version__
 from .arch import (
     DERIVED_BUFFER_SUFFIXES,
     ArchSpec,
@@ -54,6 +56,14 @@ from .tokenizer import TokenizerMetadata, build_tokenizer_metadata, tokenizer_ki
 log = setup_logger()
 
 GGUF_QUANTIZATION_VERSION = 2
+
+#: Provenance keys written into every file. ``general.quantized_by`` is the
+#: GGUF spec key llama.cpp displays; the ``gptqmodel.*`` keys are ignored by
+#: llama.cpp and only read back by GPT-QModel tooling.
+GGUF_QUANTIZED_BY = "GPT-QModel"
+FINGERPRINT_VERSION_KEY = "gptqmodel.version"
+FINGERPRINT_COMMIT_KEY = "gptqmodel.commit"
+FINGERPRINT_QUANTIZER_KEY = "gptqmodel.quantizer"
 
 # These ggml types hold dot-product activations and have no weight dot kernel.
 _ACTIVATION_ONLY_QTYPES = {"Q8_1", "Q8_K"}
@@ -249,6 +259,7 @@ def _package_gguf(config: GGUFPackageConfig) -> Path:
             name=_model_name(config, model_config, model_dir),
             file_type=_file_type(gguf, quantize_config, config.file_type),
             generation_config=_load_generation_config(model_dir, model_config),
+            quantize_config=quantize_config,
         )
     log.info(
         "package: wrote %s (%d tensors, %d derived buffers skipped)",
@@ -729,6 +740,7 @@ def _write_gguf(
     name: str,
     file_type: int,
     generation_config: Mapping[str, Any],
+    quantize_config: Any,
 ) -> None:
     parent = os.path.dirname(out) or "."
     handle, temp_name = tempfile.mkstemp(prefix=".gguf-package-", suffix=".gguf", dir=parent)
@@ -748,6 +760,7 @@ def _write_gguf(
                 name=name,
                 file_type=file_type,
                 generation_config=generation_config,
+                quantize_config=quantize_config,
             )
             for tensor in plan.tensors:
                 _add_tensor_info(writer, gguf, tensor)
@@ -791,12 +804,16 @@ def _add_metadata(
     name: str,
     file_type: int,
     generation_config: Mapping[str, Any],
+    quantize_config: Any,
 ) -> None:
     writer.add_name(name)
     if file_type >= 0:
         writer.add_file_type(file_type)
     writer.add_quantization_version(GGUF_QUANTIZATION_VERSION)
     writer.add_custom_alignment(config.alignment)
+    # Generated provenance, written before the duplicate check below so a
+    # caller's ``metadata`` cannot replace what produced the file.
+    _add_gptqmodel_fingerprint(writer, quantize_config)
 
     writer.add_block_count(n_blocks)
     if graph is not None:
@@ -848,6 +865,33 @@ def _add_metadata(
         raise PackageError(f"package(): metadata cannot replace generated keys: {sorted(duplicates)}.")
     for key, value in config.metadata.items():
         _add_scalar(writer, key, value)
+
+
+def _add_gptqmodel_fingerprint(writer: Any, quantize_config: Any) -> None:
+    """Write the GPT-QModel provenance keys llama.cpp ignores.
+
+    ``gptqmodel.version`` is the packaging version, while
+    ``gptqmodel.quantizer`` copies the checkpoint's ``meta.quantizer`` tags:
+    the tooling that quantized the weights can differ from the version that
+    packaged the file. The commit identifies the packager and is omitted when
+    it cannot be resolved (never a placeholder). A string array keeps every
+    producer tag, e.g. a checkpoint that Optimum also tagged.
+    """
+    from ..quantization.config import META_FIELD_QUANTIZER
+
+    writer.add_quantized_by(GGUF_QUANTIZED_BY)
+    writer.add_string(FINGERPRINT_VERSION_KEY, __version__)
+
+    commit = resolve_commit()
+    if commit:
+        writer.add_string(FINGERPRINT_COMMIT_KEY, commit)
+
+    quantizers = quantize_config.meta_get(META_FIELD_QUANTIZER)
+    if isinstance(quantizers, str):
+        quantizers = [quantizers]
+    quantizers = [entry for entry in (quantizers or ()) if isinstance(entry, str) and entry]
+    if quantizers:
+        writer.add_array(FINGERPRINT_QUANTIZER_KEY, quantizers)
 
 
 def _add_sampling_metadata(
