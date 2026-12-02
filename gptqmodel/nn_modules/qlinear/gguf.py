@@ -1144,9 +1144,20 @@ def _repair_simple_scale_underflow(
         )
         zero_rows = ~np.any(decoded != 0, axis=-1)
         if zero_rows.any():
-            bad = int(check_rows[np.flatnonzero(zero_rows)[0]])
-            peak = float(np.abs(source_blocks[bad]).max())
-            raise _simple_scale_underflow_error(qtype, bad, int(source_blocks.shape[0]), peak)
+            peaks = np.abs(source_blocks[check_rows]).max(axis=-1)
+            steps = np.abs(_stored_fp16_field(blocks[check_rows], d_offset))
+            # Zero is the nearest representable block when every source value
+            # is within half a code step of it; the smallest step is the stored
+            # scale. Those blocks are correctly quantized to zero (the source
+            # peak is below half the smallest FP16 subnormal, so no nonzero
+            # code can be nearer). Keep failing closed when a block that has
+            # representable values lost its codes instead.
+            tolerance = np.float32(1.0 + 2.0**-10)
+            lost_codes = zero_rows & (peaks > np.float32(0.5) * steps * tolerance)
+            if lost_codes.any():
+                bad = int(check_rows[np.flatnonzero(lost_codes)[0]])
+                peak = float(np.abs(source_blocks[bad]).max())
+                raise _simple_scale_underflow_error(qtype, bad, int(source_blocks.shape[0]), peak)
 
     return blocks.reshape(packed_array.shape)
 
