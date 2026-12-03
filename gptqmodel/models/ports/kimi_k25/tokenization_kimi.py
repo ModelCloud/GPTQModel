@@ -9,11 +9,11 @@ from pathlib import Path
 from shutil import copyfile
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union, cast
 
-import tiktoken
-from tiktoken.load import load_tiktoken_bpe
 from tokenizers import AddedToken
 from transformers.convert_slow_tokenizer import bytes_to_unicode
 from transformers.tokenization_python import PythonBackend as PreTrainedTokenizer
+
+from gptqmodel._tokenicer_import import Encoding, load_tiktoken_bpe
 
 from .tool_declaration_ts import encode_tools_to_typescript_style
 
@@ -107,7 +107,7 @@ class TikTokenTokenizer(PreTrainedTokenizer):
                            self.num_reserved_special_tokens)
         }
 
-        self.model = tiktoken.Encoding(
+        self.model = Encoding(
             name=Path(vocab_file).name,
             pat_str=self.pat_str,
             mergeable_ranks=mergeable_ranks,

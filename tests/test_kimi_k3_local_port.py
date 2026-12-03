@@ -41,7 +41,7 @@ def test_native_linear_real_tokenizer_contractions_match_pinned_source(tmp_path,
     import ast
     from shutil import copyfile
 
-    import tiktoken
+    tiktoken = pytest.importorskip("tiktoken", reason="independent Kimi ID oracle")
     from tiktoken.load import load_tiktoken_bpe
 
     asset = (

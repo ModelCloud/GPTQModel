@@ -2,6 +2,7 @@
 """Real legacy wrapper qualification; no checkpoint Python is imported."""
 
 import hashlib
+import importlib.util
 import json
 import re
 import shutil
@@ -58,7 +59,7 @@ def source_token_ids(architecture, text):
     path = tokenizer_asset_dir(architecture)
     metadata = json.loads((path / "tokenizer_config.json").read_text())
     if (path / "tokenizer.model").exists():
-        import sentencepiece as spm
+        spm = pytest.importorskip("sentencepiece", reason="independent InternVL ID oracle")
 
         sp = spm.SentencePieceProcessor(model_file=str(path / "tokenizer.model"))
         encode = sp.encode
@@ -68,7 +69,7 @@ def source_token_ids(architecture, text):
             def encode(value):
                 return sp.encode(" " + value) if value else []
     else:
-        import tiktoken
+        tiktoken = pytest.importorskip("tiktoken", reason="independent InternVL ID oracle")
 
         codes = list(range(33, 127)) + list(range(161, 173)) + list(range(174, 256))
         extras = [i for i in range(256) if i not in codes]
@@ -114,9 +115,9 @@ def save_tiny_checkpoint(path, architecture="Qwen3ForCausalLM", **kwargs):
     assets = tokenizer_asset_dir(architecture)
     metadata = json.loads((assets / "tokenizer_config.json").read_text())
     if (assets / "tokenizer.model").exists():
-        import sentencepiece as spm
+        from gptqmodel._tokenicer_import import SentencePieceProcessor
 
-        vocab_size = spm.SentencePieceProcessor(model_file=str(assets / "tokenizer.model")).get_piece_size()
+        vocab_size = SentencePieceProcessor(model_file=str(assets / "tokenizer.model")).get_piece_size()
     else:
         vocab_size = len(json.loads((assets / "vocab.json").read_text()))
     vocab_size = max(vocab_size, max(map(int, metadata["added_tokens_decoder"])) + 1)
@@ -169,7 +170,8 @@ def test_source_fast_sentencepiece_whitespace_and_serialized_pipeline(architectu
     # Captured from inspected source Transformers 4.37.2 LlamaTokenizerFast,
     # independently reproduced with SentencePiece prefix/whitespace equations.
     expected = reference["source_fast_ids"][text]
-    assert source_token_ids(architecture, text) == expected
+    if importlib.util.find_spec("sentencepiece") is not None:
+        assert source_token_ids(architecture, text) == expected
     assets = tokenizer_asset_dir(architecture)
     config = InternVLChatConfig.from_pretrained(assets)
     tokenizer = load_hf_tokenizer(str(assets), model_config=config, local_files_only=True)

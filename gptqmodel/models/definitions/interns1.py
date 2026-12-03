@@ -14,7 +14,6 @@ from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
 class InternS1QModel(BaseQModel):
-    require_pkgs = ["sentencepiece>=0.2.0"]
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.interns1.configuration_interns1.InternS1Config",

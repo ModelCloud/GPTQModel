@@ -6,8 +6,9 @@ import base64
 import unicodedata
 from pathlib import Path
 
-import tiktoken
 from transformers.tokenization_python import PythonBackend
+
+from gptqmodel._tokenicer_import import Encoding
 
 
 PAT_STR = r"""(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"""
@@ -57,7 +58,7 @@ class QWenTokenizer(PythonBackend):
                 if token not in self.mergeable_ranks and rank not in used:
                     self.mergeable_ranks[token] = rank
                     used.add(rank)
-        self.tokenizer = tiktoken.Encoding(
+        self.tokenizer = Encoding(
             "Qwen", pat_str=PAT_STR, mergeable_ranks=self.mergeable_ranks, special_tokens=self.special_tokens
         )
         self.decoder = {rank: token for token, rank in self.mergeable_ranks.items()}

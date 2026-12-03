@@ -22,16 +22,14 @@ import warnings
 from shutil import copyfile
 from typing import TYPE_CHECKING, Any
 
-import sentencepiece as spm
-
 from transformers.tokenization_utils_base import AddedToken
-from transformers.tokenization_utils_sentencepiece import SentencePieceBackend
+
+from gptqmodel._tokenicer_import import SentencePieceBackend, SentencePieceProcessor
 
 
 if TYPE_CHECKING:
     from transformers.tokenization_utils_base import TextInput
 from transformers.utils import logging, requires_backends
-from transformers.utils.import_utils import requires
 
 
 logger = logging.get_logger(__name__)
@@ -42,7 +40,6 @@ VOCAB_FILES_NAMES = {"vocab_file": "spiece.model"}
 SPIECE_UNDERLINE = "▁"
 
 
-@requires(backends=("sentencepiece",))
 class SiglipTokenizer(SentencePieceBackend):
     """
     Construct a Siglip tokenizer. Based on [SentencePiece](https://github.com/google/sentencepiece).
@@ -240,7 +237,7 @@ class SiglipTokenizer(SentencePieceBackend):
         if not hasattr(self, "sp_model_kwargs"):
             self.sp_model_kwargs = {}
 
-        self.sp_model = spm.SentencePieceProcessor(**self.sp_model_kwargs)
+        self.sp_model = SentencePieceProcessor(**self.sp_model_kwargs)
         self.sp_model.Load(self.vocab_file)
 
     def remove_punctuation(self, text: str) -> str:

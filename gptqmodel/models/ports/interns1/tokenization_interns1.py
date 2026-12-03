@@ -22,10 +22,11 @@ from functools import lru_cache
 from typing import Dict, List, Optional, Tuple, Union
 
 import regex as re
-import sentencepiece as spm
 from transformers.tokenization_python import PreTrainedTokenizer
 from transformers.tokenization_utils_base import AddedToken, TextInput
 from transformers.utils import logging
+
+from gptqmodel._tokenicer_import import SentencePieceProcessor
 
 
 logger = logging.get_logger(__name__)
@@ -619,7 +620,7 @@ class InternS1Tokenizer(PreTrainedTokenizer):
         Build domain-specific tokenizers
         and register them in tokenizer_mapping
         """
-        _sp_model = spm.SentencePieceProcessor()
+        _sp_model = SentencePieceProcessor()
         _sp_model.Load(tokenizer_config["tokenizer_path"])
         self.tokenizer_mapping.update({tokenizer_config["tokenizer_name"]: _sp_model})
 

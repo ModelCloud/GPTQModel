@@ -25,11 +25,12 @@ from importlib import import_module
 from typing import Optional, Union
 
 import regex as re
-import sentencepiece as spm
 from transformers.convert_slow_tokenizer import bytes_to_unicode
 from transformers.tokenization_python import PreTrainedTokenizer
 from transformers.tokenization_utils_base import AddedToken, TextInput
 from transformers.utils import logging
+
+from gptqmodel._tokenicer_import import SentencePieceProcessor
 
 
 logger = logging.get_logger(__name__)
@@ -617,15 +618,15 @@ class InternS1Tokenizer(PreTrainedTokenizer):
         # Load extra tokenizers with SentencePiece model
         dir_name = os.path.dirname(vocab_file)
 
-        self.sp_model_SMILES = spm.SentencePieceProcessor()
+        self.sp_model_SMILES = SentencePieceProcessor()
         self.sp_model_SMILES.Load(os.path.join(dir_name, "tokenizer_SMILES.model"))
         self.sp_model_SMILES.offset = self.init_kwargs["offset_SMILES"]
 
-        self.sp_model_PROT = spm.SentencePieceProcessor()
+        self.sp_model_PROT = SentencePieceProcessor()
         self.sp_model_PROT.Load(os.path.join(dir_name, "tokenizer_PROT.model"))
         self.sp_model_PROT.offset = self.init_kwargs["offset_PROT"]
 
-        self.sp_model_XNA = spm.SentencePieceProcessor()
+        self.sp_model_XNA = SentencePieceProcessor()
         self.sp_model_XNA.Load(os.path.join(dir_name, "tokenizer_XNA.model"))
         self.sp_model_XNA.offset = self.init_kwargs["offset_XNA"]
 
