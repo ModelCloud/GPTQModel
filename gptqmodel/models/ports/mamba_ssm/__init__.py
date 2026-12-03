@@ -102,6 +102,7 @@ class MambaBlock(FalconMambaBlock):
 
 class MambaModel(FalconMambaModel):
     config_class = MambaConfig
+    _keep_in_fp32_modules_strict = ["A_log"]
     mixer = MambaMixer
     _no_split_modules = ["MambaBlock"]
 
@@ -129,6 +130,7 @@ class Mamba2Model(MambaModel):
 
 class MambaForCausalLM(FalconMambaForCausalLM):
     config_class = MambaConfig
+    _keep_in_fp32_modules_strict = ["A_log"]
     backbone_class = MambaModel
     _no_split_modules = ["MambaBlock"]
 
