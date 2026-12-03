@@ -125,3 +125,25 @@ def test_jetmoe_routed_attention_and_mlp_banks_defuse():
         if list(module.parameters(recurse=False)):
             assert plan.find(name) is not None, name
             assert plan.find(name).quantize == (isinstance(module, torch.nn.Linear) and "router" not in name), name
+
+
+def test_zaya_learned_temperature_recurrence_and_gating():
+    from gptqmodel.models.ports.zaya import ZayaConfig, ZayaForCausalLM
+
+    options = {"hidden_size": 32, "num_hidden_layers": 2, "vocab_size": 64, "head_dim": 8,
+               "num_attention_heads": 4, "num_key_value_heads": 2, "moe_intermediate_size": 32,
+               "num_experts": 4, "router_hidden_size": 16}
+    reference = AutoModelForCausalLM.from_config(AutoConfig.for_model("zaya", **options), attn_implementation="eager").eval()
+    model = ZayaForCausalLM(ZayaConfig(**options, attn_implementation="eager")).eval()
+    ids = torch.tensor([[0, 3, 8, 9], [4, 11, 35, 8]])
+    mask = ids.ne(0).long()
+    with torch.no_grad():
+        for name, param in reference.named_parameters():
+            if name.endswith(("qk_norm.temp", "_scale", "_bias")):
+                param.uniform_(0.15, 0.9)
+        model.load_state_dict(reference.state_dict(), strict=True)
+        expected = reference(ids, attention_mask=mask).logits
+        torch.testing.assert_close(model(ids, attention_mask=mask).logits, expected, rtol=1e-5, atol=1e-6)
+        cache = model(ids[:, :-1], attention_mask=mask[:, :-1], use_cache=True).cache
+        torch.testing.assert_close(model(ids[:, -1:], attention_mask=mask, cache=cache).logits, expected[:, -1:],
+                                   rtol=1e-5, atol=1e-6)
