@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import weakref
 
 import pytest
@@ -195,6 +196,57 @@ def test_quantizer_keeps_the_pinned_multigroup_payload():
     )
     assert hashlib.sha256(result.scale_codes.numpy().tobytes()).hexdigest() == (
         "386ababa2977565b7b4063591379637d38e0176809ccbd80b5328f8eb9b3d597"
+    )
+
+
+def test_schur_scores_stay_finite_for_large_finite_weights():
+    """Scores must not overflow once a row's weights approach the FP32 range.
+
+    Squaring the unnormalized residual exceeds the work dtype above roughly
+    ``1e19``.  Every candidate then scores ``+inf`` and the selector silently
+    keeps the incoming max scale.  A power-of-two rescale of the same layer is
+    an exact transform of the objective, so the discrete payload must not
+    change while the reported scores stay finite and scale with it.
+    """
+
+    generator = torch.Generator().manual_seed(101)
+    weight = torch.randn(12, 64, generator=generator) * 0.03
+    hessian = _spd_hessian(64, seed=101)
+    base = gptq_nvfp4_quantize(weight, hessian, selector="schur_replay")
+    assert base.stats is not None
+    assert base.stats.changed_groups > 0
+
+    exponent = 100
+    scaled_weight = weight * math.ldexp(1.0, exponent)
+    scaled = gptq_nvfp4_quantize(scaled_weight, hessian, selector="schur_replay")
+
+    assert scaled.stats is not None
+    assert math.isfinite(scaled.stats.old_score)
+    assert math.isfinite(scaled.stats.new_score)
+    assert scaled.stats.changed_groups == base.stats.changed_groups
+    assert torch.equal(scaled.packed, base.packed)
+    assert torch.equal(scaled.scale_codes, base.scale_codes)
+    assert scaled.stats.old_score == pytest.approx(
+        math.ldexp(base.stats.old_score, 2 * exponent), rel=1e-12
+    )
+    assert scaled.stats.new_score == pytest.approx(
+        math.ldexp(base.stats.new_score, 2 * exponent), rel=1e-12
+    )
+
+
+@pytest.mark.parametrize("magnitude", [1e20, 1e25, 1e30, 1e37])
+def test_schur_scores_stay_finite_at_large_weight_magnitudes(magnitude):
+    generator = torch.Generator().manual_seed(5)
+    weight = torch.randn(4, 64, generator=generator) * magnitude
+    hessian = _spd_hessian(64, seed=5)
+
+    result = gptq_nvfp4_quantize(weight, hessian, selector="schur_replay")
+
+    assert result.stats is not None
+    assert math.isfinite(result.stats.old_score)
+    assert math.isfinite(result.stats.new_score)
+    assert result.stats.new_score <= result.stats.old_score + 1e-5 * abs(
+        result.stats.old_score
     )
 
 

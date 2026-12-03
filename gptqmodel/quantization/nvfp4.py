@@ -381,6 +381,24 @@ def _candidate_indices(
     return torch.cat((old_index[..., None], window), dim=-1)
 
 
+def _pow2_divisor(peak: torch.Tensor) -> torch.Tensor:
+    """Return an exact power-of-two divisor at or above each finite peak.
+
+    ``peak`` holds non-negative magnitudes.  A zero, non-finite, or
+    unrepresentable peak keeps the unit divisor so callers can still rank the
+    candidates they actually produced.
+    """
+
+    usable = torch.isfinite(peak) & (peak > 0)
+    safe = torch.where(usable, peak, torch.ones_like(peak))
+    _, exponent = torch.frexp(safe)
+    divisor = torch.exp2(exponent.to(safe.dtype))
+    # ``exp2`` overflows for a peak at the dtype's finite maximum; the finite
+    # peak itself is then an equally valid divisor.
+    divisor = torch.where(torch.isfinite(divisor) & (divisor > 0), divisor, safe)
+    return torch.where(usable, divisor, torch.ones_like(divisor))
+
+
 def schur_replay_group(
     w0: torch.Tensor,
     u_gg: torch.Tensor,
@@ -463,7 +481,20 @@ def schur_replay_group(
 
     quantized = torch.stack(quantized_columns, dim=2)
     residual = quantized - w0[:, None, :]
-    scores = torch.einsum("mkb,bc,mkc->mk", residual, s_g, residual)
+    # Squaring an unnormalized residual overflows the work dtype once a row's
+    # weights approach its finite range (~1e19 in FP32).  Every candidate then
+    # scores ``+inf``/``NaN`` and the selector silently keeps the incoming max
+    # scale.  Divide each row by one exact power of two at or above its peak,
+    # and the curvature by one global power of two, before the quadratic form.
+    # Each divisor is positive and shared by every candidate of a row, so the
+    # candidate order and exact ties are unchanged; a power-of-two division is
+    # exact for normal values.  The physical scores are restored in float64.
+    row_divisor = _pow2_divisor(residual.abs().amax(dim=(1, 2)))
+    curvature_divisor = _pow2_divisor(s_g.abs().amax())
+    normalized = residual / row_divisor[:, None, None]
+    scores = torch.einsum(
+        "mkb,bc,mkc->mk", normalized, s_g / curvature_divisor, normalized
+    )
     old_scores = scores[:, 0]
     best_scores = scores.min(dim=-1).values
     # Exact ties prefer the old scale (candidate 0).  The tolerance only
@@ -474,7 +505,11 @@ def schur_replay_group(
     best = torch.argmin(scores, dim=-1)
     best = torch.where(use_old, torch.zeros_like(best), best)
     selected = candidate_scales[torch.arange(rows, device=device), best]
-    selected_scores = scores[torch.arange(rows, device=device), best]
+    score_factor = row_divisor.double().square() * curvature_divisor.double()
+    old_scores = old_scores.double() * score_factor
+    selected_scores = (
+        scores[torch.arange(rows, device=device), best].double() * score_factor
+    )
     return selected, old_scores, selected_scores
 
 
