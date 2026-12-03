@@ -207,7 +207,7 @@ class WeightLoader:
         """Dtype the tensor has once placed (decided before reading, so CPU
         tensors that keep their stored dtype stay zero-copy views)."""
 
-        stored = ref.torch_dtype()
+        stored = ref.dtype
         if not ref.is_floating:
             return stored
         if self.dtype is None:
