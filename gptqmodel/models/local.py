@@ -7,10 +7,10 @@ from importlib import import_module
 
 
 _OPTIONAL_MODULE_EXTRAS = {
-    "PIL": "vision",
-    "torchvision": "vision",
-    "timm": "vision",
-    "einops": "vision",
+    "PIL": "media",
+    "torchvision": "media",
+    "timm": "media",
+    "einops": "media",
     "cv2": "video",
     "qwen_vl_utils": "video",
     "soundfile": "audio",

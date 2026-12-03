@@ -598,7 +598,7 @@ def test_remote_media_install_hint_without_requests(tmp_path, monkeypatch):
     local_image = tmp_path / "local.png"
     local_image.write_bytes(PNG)
     assert fetch_image({"image": str(local_image)}).size == (8, 8)
-    with pytest.raises(ImageFetchError, match=r"pip install 'gptqmodel\[remote-media\]'") as error:
+    with pytest.raises(ImageFetchError, match=r"pip install 'gptqmodel\[media\]'") as error:
         load_image_from_url("https://example.invalid/calibration.png", attempts=3)
     assert "attempt(s)" not in error.value.reason
 

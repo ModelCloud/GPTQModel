@@ -470,11 +470,9 @@ pip install gptqmodel
 # Or: uv pip install gptqmodel
 ```
 
-For image calibration, including local files, PIL images, and base64 data,
-install `pip install 'gptqmodel[vision]'` with a torchvision build compatible
-with your PyTorch installation. For HTTP(S) images, install
-`pip install 'gptqmodel[vision,remote-media]'`. Audio and video URL downloads
-use `gptqmodel[remote-media]`. See the
+For image calibration or HTTP(S) image, audio, and video downloads, install
+`pip install 'gptqmodel[media]'`. Use a torchvision build compatible with
+your PyTorch installation. See the
 [optional dependencies](docs/transformers5-model-ports.md#optional-dependencies).
 
 PyTorch **2.15.0 or newer** is required (`torch>=2.15.0`); known-vulnerable

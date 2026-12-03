@@ -16,7 +16,7 @@ try:
     from timm.layers import DropPath, SqueezeExcite
 except ImportError as exc:
     raise ImportError(
-        "LLaVA-Qwen2 MobileCLIP vision requires timm; install with `pip install 'gptqmodel[vision]'` "
+        "LLaVA-Qwen2 MobileCLIP vision requires timm; install with `pip install 'gptqmodel[media]'` "
         "using a torchvision build compatible with your PyTorch installation."
     ) from exc
 

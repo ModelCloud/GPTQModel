@@ -50,7 +50,7 @@ class MiniCPMV(PreTrainedModel, GenerationMixin):
                 from timm.models.vision_transformer import vit_so400m_patch14_siglip_384
             except ImportError as exc:
                 raise ImportError(
-                    "Legacy MiniCPM-V vision requires timm; install with `pip install 'gptqmodel[vision]'` "
+                    "Legacy MiniCPM-V vision requires timm; install with `pip install 'gptqmodel[media]'` "
                     "using a torchvision build compatible with your PyTorch installation."
                 ) from exc
 

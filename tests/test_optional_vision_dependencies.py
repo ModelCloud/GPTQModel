@@ -49,10 +49,10 @@ def _run(source, blocked="timm,torchvision"):
 def test_core_requirements_do_not_install_vision_backends():
     core = [Requirement(line.strip()) for line in (ROOT / "requirements.txt").read_text().splitlines()
             if line.strip() and not line.lstrip().startswith("#")]
-    assert not {"pillow", "timm", "torchvision"}.intersection(req.name.lower() for req in core)
+    assert not {"pillow", "requests", "timm", "torchvision", "einops"}.intersection(req.name.lower() for req in core)
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    assert "pillow>=13.0.0" in project["project"]["optional-dependencies"]["vision"]
-    assert "timm>=1.0.22" in project["project"]["optional-dependencies"]["vision"]
+    extras = project["project"]["optional-dependencies"]
+    assert {"requests>=2.34.2", "pillow>=13.0.0", "timm>=1.0.22", "torchvision>=0.29.2", "einops>=0.8.1"} <= set(extras["media"])
 
 
 def test_core_import_and_real_cpu_text_forward_without_vision_backends():
@@ -127,7 +127,7 @@ def _missing_boundary(source, blocked):
     _run("import torch\ntry:\n" + textwrap.indent(source, "    ") + """
 except ImportError as exc:
     assert "pip install" in str(exc), str(exc)
-    assert "gptqmodel[vision]" in str(exc), str(exc)
+    assert "gptqmodel[media]" in str(exc), str(exc)
     assert exc.__cause__ is not None
     if "PIL" in blocked:
         assert exc.__cause__.name == "PIL"

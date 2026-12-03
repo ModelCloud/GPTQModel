@@ -38,7 +38,7 @@ try:
     from timm.models import VisionTransformer, checkpoint_seq
 except ImportError as exc:
     raise ImportError(
-        "ZDTaichu C-RADIO vision requires timm; install with `pip install 'gptqmodel[vision]'` "
+        "ZDTaichu C-RADIO vision requires timm; install with `pip install 'gptqmodel[media]'` "
         "using a torchvision build compatible with your PyTorch installation."
     ) from exc
 

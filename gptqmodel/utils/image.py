@@ -49,7 +49,7 @@ def _require_pillow():
     except ModuleNotFoundError as exc:
         if exc.name != "PIL":
             raise
-        raise ImportError("Image decoding requires Pillow. Install it with pip install 'gptqmodel[vision]'.") from exc
+        raise ImportError("Image decoding requires Pillow. Install it with pip install 'gptqmodel[media]'.") from exc
     return Image
 
 
@@ -205,7 +205,7 @@ def _download_image_bytes_in_worker(
         if exc.name != "requests":
             raise
         raise _FetchFailure(
-            "Remote media downloads require requests. Install it with pip install 'gptqmodel[remote-media]'.",
+            "Remote media downloads require requests. Install it with pip install 'gptqmodel[media]'.",
             retryable=False,
         ) from exc
 

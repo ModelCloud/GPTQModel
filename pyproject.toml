@@ -46,8 +46,8 @@ dependencies = { file = ["requirements.txt"] }
 
 
 [project.optional-dependencies]
-remote-media = ["requests>=2.34.2"]
-vision = [
+media = [
+    "requests>=2.34.2",
     "pillow>=13.0.0",
     "torchvision>=0.29.2",
     "timm>=1.0.22",

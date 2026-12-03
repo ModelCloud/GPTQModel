@@ -141,7 +141,7 @@ class InternVLChatQModel(BaseQModel):
                 raise
             raise ImportError(
                 "InternVL image preprocessing requires torchvision. Run "
-                "`pip install 'gptqmodel[vision]'` with a torchvision build compatible with your PyTorch installation."
+                "`pip install 'gptqmodel[media]'` with a torchvision build compatible with your PyTorch installation."
             ) from exc
 
         return T.Compose(
