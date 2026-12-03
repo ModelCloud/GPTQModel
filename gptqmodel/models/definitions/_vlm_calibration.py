@@ -203,23 +203,34 @@ def _reject_non_text_row(sample: Any, *, label: str) -> None:
         _raise_non_text_columns(columns, label=label)
 
 
-def processor_prepared_rows(calibration_dataset: Any) -> Optional[list[dict]]:
+def processor_prepared_rows(calibration_dataset: Any, *, allow_text_batches: bool = False) -> Optional[list[dict]]:
     """Return ``calibration_dataset`` as rows the model processor already built.
 
     A processor-prepared row carries ``input_ids`` together with the
     multimodal tensors (``pixel_values``, ``grid_thws``, ...) the processor
     produced, so it is one ready model batch. Only a list or tuple whose every
-    row has that shape qualifies; any other input returns ``None`` and takes
+    row has that shape qualifies by default. With ``allow_text_batches``, media
+    and already batched tensor-only text rows may be interleaved. Other input returns ``None`` and takes
     the regular split, which rejects a lone multimodal row mixed with others.
     """
 
     if not isinstance(calibration_dataset, (list, tuple)) or not calibration_dataset:
         return None
-    if not all(
-        isinstance(row, Mapping) and "input_ids" in row and _non_text_columns(row)
-        for row in calibration_dataset
-    ):
+    rows = calibration_dataset
+    if not all(isinstance(row, Mapping) and "input_ids" in row for row in rows):
         return None
+    media = [bool(_non_text_columns(row)) for row in rows]
+    if not all(media):
+        # Some decoders can mix ready text and media batches. Only admit a text
+        # row if it already has an explicit tensor batch axis, preserving the
+        # text collator's contract for token lists and rows with raw metadata.
+        if not allow_text_batches or not any(media):
+            return None
+        for row, has_media in zip(rows, media):
+            if not has_media and not (
+                all(torch.is_tensor(v) for v in row.values()) and row["input_ids"].ndim == 2
+            ):
+                return None
     return [dict(row) for row in calibration_dataset]
 
 
@@ -416,7 +427,9 @@ def prepare_vlm_calibration_dataset(
     options = dict(options or {})
 
     if accept_processor_rows:
-        prepared = processor_prepared_rows(calibration_dataset)
+        prepared = processor_prepared_rows(
+            calibration_dataset, allow_text_batches=getattr(model, "accept_processor_calibration_rows", False)
+        )
         if prepared is not None:
             sort, min_length = pop_conversation_calibration_options(options, label=label)
             return finalize_conversation_batches(

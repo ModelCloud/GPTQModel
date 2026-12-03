@@ -77,7 +77,8 @@ def test_public_multimodal_decoder_calibration_and_awq_reload(tmp_path, family):
                            dtype=torch.float16, attn_implementation="eager")
     calls = []
     handle = model.model.get_submodule(frontend).register_forward_hook(lambda *_: calls.append(True))
-    model.quantize(CalibrationConfig(dataset=[row, row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    text_row = {"input_ids": torch.arange(16)[None]}
+    model.quantize(CalibrationConfig(dataset=[row, text_row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     handle.remove()
     assert calls
     packed = {k for k, v in model.model.named_modules() if isinstance(v, AwqTorchLinear)}
