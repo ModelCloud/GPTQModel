@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from datasets import load_dataset
+from gptqmodel.utils.dataset_loader import load_dataset
 
 
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"

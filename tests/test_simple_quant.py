@@ -11,11 +11,11 @@ import pytest
 # Evaluation runs through the optional Evalution package (tests/eval.py).
 pytest.importorskip("evalution")
 
-from datasets import load_dataset
 from logbar import LogBar
 
 from gptqmodel import CalibrationConfig, GPTAQConfig, GPTQModel, QuantizeConfig
 from gptqmodel.quantization import FORMAT
+from gptqmodel.utils.dataset_loader import load_dataset
 from tests.eval import evaluate, format_eval_result_table, get_eval_task_metrics
 
 

@@ -33,7 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
-from datasets import load_dataset
+from gptqmodel.utils.dataset_loader import load_dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel import CalibrationConfig, GPTQModel
@@ -64,7 +64,7 @@ def _device(value: str) -> torch.device:
 
 
 def _load_windows(tokenizer, split: str, rows: int, seq_len: int) -> torch.Tensor:
-    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, split=split)
+    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, local_only=False, split=split)
     text = "\n\n".join(row["text"] for row in dataset)
     tokens = tokenizer(
         text,

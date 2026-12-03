@@ -53,7 +53,7 @@ with one of the blocks in the next section; keep the rest of the workflow.
 import gc
 
 import torch
-from datasets import load_dataset
+from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization import GPTQConfig
 
@@ -70,6 +70,7 @@ if qcfg.requires_calibration_dataset():
     dataset = load_dataset(
         "allenai/c4",
         data_files="en/c4-train.00001-of-01024.json.gz",
+        local_only=False,
         split="train",
         streaming=True,
     )

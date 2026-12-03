@@ -15,7 +15,6 @@ import tempfile  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import torch  # noqa: E402
-from datasets import load_dataset  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
 from transformers import AutoTokenizer  # noqa: E402
 
@@ -26,6 +25,7 @@ from gptqmodel.nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear  # noqa
 from gptqmodel.nn_modules.qlinear.machete_awq import AwqMacheteLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.marlin_awq import AwqMarlinLinear  # noqa: E402
 from gptqmodel.quantization import FORMAT, METHOD, QUANT_CONFIG_FILENAME  # noqa: E402
+from gptqmodel.utils.dataset_loader import load_dataset  # noqa: E402
 
 
 PROMPT = "The capital city of France is named"

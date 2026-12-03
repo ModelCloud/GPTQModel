@@ -541,12 +541,13 @@ Use calibration text representative of your workload; the dataset and precision
 settings affect the quality of the resulting model.
 
 ```python
-from datasets import load_dataset
+from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel
 
 dataset = load_dataset(
     "allenai/c4",
     data_files="en/c4-train.00001-of-01024.json.gz",
+    local_only=False,
     split="train",
     streaming=True,
 )

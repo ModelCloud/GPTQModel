@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
-from datasets import load_dataset
+from gptqmodel.utils.dataset_loader import load_dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel import GPTQModel
@@ -116,7 +116,7 @@ def main() -> None:
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
     tokenizer = AutoTokenizer.from_pretrained(args.dense)
-    dataset = load_dataset("allenai/ai2_arc", "ARC-Easy", split="test")
+    dataset = load_dataset("allenai/ai2_arc", "ARC-Easy", local_only=False, split="test")
     rows = dataset.select(range(min(args.samples, len(dataset))))
 
     results = []

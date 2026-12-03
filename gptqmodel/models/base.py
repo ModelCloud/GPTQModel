@@ -212,18 +212,14 @@ from .writer import ModelWriter
 
 
 if TYPE_CHECKING:
+    from datashoal.hf_compat import Dataset as HFDatasetType
+    from datashoal.hf_compat import IterableDataset as HFIterableDatasetType
+
     from ..looper.checkpoint_store import CheckpointConfig
+    from ..looper.named_module import NamedModule
     from ..measure.config import MeasureConfig
     from ..measure.report import MeasurementReport
     from .fusion import FusionPlanner
-
-    try:
-        from datasets import Dataset as HFDatasetType
-        from datasets import IterableDataset as HFIterableDatasetType
-    except Exception:  # pragma: no cover - optional dependency
-        HFDatasetType = HFIterableDatasetType = object
-
-    from ..looper.named_module import NamedModule
 
 
 # Files a checkpoint uses to declare a processor. A checkpoint written before

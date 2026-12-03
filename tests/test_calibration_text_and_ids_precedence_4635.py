@@ -15,7 +15,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
 import torch
 
 from gptqmodel.utils.calibration import prepare_calibration_dataset
@@ -88,8 +87,7 @@ def test_a_columnar_mapping_with_text_and_input_ids_uses_the_provided_ids():
 
 
 def test_a_mapped_hf_dataset_keeps_the_truncated_ids():
-    pytest.importorskip("datasets")
-    from datasets import Dataset
+    from datashoal.hf_compat import Dataset
 
     tokenizer = _RecordingTokenizer()
     source = Dataset.from_dict({"text": ["a very long document " * 100] * 3})

@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 import torch.nn as nn
-from datasets import load_dataset
+from gptqmodel.utils.dataset_loader import load_dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel.quantization.nvfp4 import gptq_nvfp4_quantize
@@ -52,7 +52,7 @@ def _load_text(dataset: str, config: str | None, split: str) -> str:
         dataset,
         config,
         split=split,
-        download_mode="reuse_dataset_if_exists",
+        local_only=False,
     )
     return "\n".join(text for text in data["text"] if text.strip())
 

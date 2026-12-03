@@ -195,7 +195,7 @@ def test_build_token_rows_accepts_mapping_id_rows():
 
 
 def test_build_token_rows_accepts_hf_dataset_rows():
-    datasets = pytest.importorskip("datasets")
+    from datashoal import hf_compat as datasets
     tokenizer = _WordTokenizer({"hello": 11, "world": 12, "foo": 13, "bar": 14, "baz": 15})
     dataset = datasets.Dataset.from_dict({"text": ["hello world", "foo bar baz"]})
 

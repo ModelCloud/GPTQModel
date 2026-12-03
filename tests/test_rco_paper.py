@@ -340,10 +340,10 @@ def test_projection_materialization_packed_bytes_and_save_reload(tmp_path):
 
     # Exercise the real CLI wiring: cache the dense teacher, search, serialize,
     # materialize and reload, on a locally generated model and corpus.
-    from datasets import Dataset
-
-    Dataset.from_dict({'input_ids': [[1, 2, 3, 4], [3, 4, 5, 6], [5, 6, 7, 8]]}).save_to_disk(
-        str(tmp_path / 'corpus' / 'validation'))
+    corpus = tmp_path / 'corpus'
+    corpus.mkdir()
+    (corpus / 'validation.jsonl').write_text(''.join(
+        json.dumps({'input_ids': ids}) + '\n' for ids in ([1, 2, 3, 4], [3, 4, 5, 6], [5, 6, 7, 8])))
     root = Path(__file__).parents[1]
     env = dict(os.environ, PYTHONPATH=str(root), TOKENIZERS_PARALLELISM='false')
     command = [sys.executable, str(root / 'scripts/gsq_paper/rco_allocate.py'),

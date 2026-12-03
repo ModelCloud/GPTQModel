@@ -96,7 +96,7 @@ def _load_local_calibration_parquet():
 
 def load_nm_calibration(rows: int) -> list[dict[str, Any]]:
     try:
-        from datasets import load_dataset
+        from gptqmodel.utils.dataset_loader import load_dataset
     except Exception:
         dataset = _load_local_calibration_parquet()
     else:

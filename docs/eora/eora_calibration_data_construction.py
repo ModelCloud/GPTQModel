@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from datasets import load_dataset
+from gptqmodel.utils.dataset_loader import load_dataset
 
 
 def question_answering_format(question, answer):
@@ -18,15 +18,15 @@ def multiple_choices_question_answering_format(question, choices, answer):
 def construct_c4():
     calibration_dataset = load_dataset(
       "allenai/c4",
-      data_files="en/c4-train.00001-of-01024.json.gz",
-      split="train", download_mode="force_redownload"
+      local_only=False, data_files="en/c4-train.00001-of-01024.json.gz",
+      split="train"
     ).select(range(1024))["text"]
     return calibration_dataset
 
 def construct_ARC():
     nsamples = 1024
-    arc_easy_calibration_dataset = load_dataset('ai2_arc', 'ARC-Easy', split='train').select(range(nsamples))
-    arc_challenge_calibration_dataset = load_dataset('ai2_arc', 'ARC-Challenge', split='train').select(range(nsamples))
+    arc_easy_calibration_dataset = load_dataset('allenai/ai2_arc', 'ARC-Easy', local_only=False, split='train').select(range(nsamples))
+    arc_challenge_calibration_dataset = load_dataset('allenai/ai2_arc', 'ARC-Challenge', local_only=False, split='train').select(range(nsamples))
     dataset = []
 
     for example in arc_easy_calibration_dataset:
@@ -42,7 +42,7 @@ def construct_ARC():
     ## we recommend also include some examples from C4 to avoid overfitting to the downstream data
     c4_dataset = load_dataset(
         "allenai/c4",
-        data_files="en/c4-train.00001-of-01024.json.gz",
+        local_only=False, data_files="en/c4-train.00001-of-01024.json.gz",
         split="train"
     ).select(range(nsamples))["text"]
 
@@ -50,7 +50,7 @@ def construct_ARC():
 
 def construct_mmlu():
 
-    mmlu_calibration_dataset = load_dataset('cais/mmlu', 'all', split='validation')
+    mmlu_calibration_dataset = load_dataset('cais/mmlu', 'all', local_only=False, split='validation')
     dataset = []
     for example in mmlu_calibration_dataset:
         question = example['question']
@@ -61,7 +61,7 @@ def construct_mmlu():
     ## we recommend also include some examples from C4 to avoid overfitting to the downstream data
     c4_dataset = load_dataset(
         "allenai/c4",
-        data_files="en/c4-train.00001-of-01024.json.gz",
+        local_only=False, data_files="en/c4-train.00001-of-01024.json.gz",
         split="train"
     ).select(range(1024))["text"]
 

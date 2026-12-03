@@ -5,6 +5,7 @@
 
 import copy
 import random
+from collections.abc import Mapping, Sized
 from functools import partial
 from typing import Callable, Dict, List, Optional
 
@@ -272,7 +273,7 @@ def get_dataloader(
     :param label_col_name: str, see `make_data_block`
     :param tokenizer: str, see `make_data_block`
     :param load_fn: Optional[Callable], defaults to None, function used to load dataset, if not specified,
-        use `datasets.load_dataset`
+        use `gptqmodel.utils.dataset_loader.load_dataset`
     :param preprocess_fn: Optional[Callable], see `make_data_block`
     :param num_samples: int, defaults to 128, total samples used to evaluation
     :param sample_max_len: int, see `make_data_block`
@@ -281,7 +282,7 @@ def get_dataloader(
     :param truncate_prompt: bool, see `make_data_block`
     :param merge_prompt_label: bool, see `make_data_block`
     :param load_fn_kwargs: Optional[dict], defaults to None, keyword arguments used
-        for `load_fn` or `datasets.load_dataset`
+        for `load_fn` or `gptqmodel.utils.dataset_loader.load_dataset`
     :param preprocess_fn_kwargs: Optional[dict], defaults to None, keyword arguments used
         for `preprocess_fn`
     :param kwargs: additional keyword arguments will be passed to torch's `DataLoader` initialization,
@@ -292,7 +293,8 @@ def get_dataloader(
     supported because the sampling and packing pipeline needs random access and
     a known length; materialize the split before calling this helper.
     """
-    from datasets import DatasetDict, IterableDataset, IterableDatasetDict, load_dataset
+
+    from gptqmodel.utils.dataset_loader import load_dataset
 
     if not load_fn_kwargs:
         load_fn_kwargs = {}
@@ -304,7 +306,7 @@ def get_dataloader(
     else:
         ds = load_dataset(data_path_or_name, **load_fn_kwargs)
 
-    if isinstance(ds, (DatasetDict, IterableDatasetDict)):
+    if isinstance(ds, Mapping):
         if "evaluation" in ds:
             ds = ds["evaluation"]
         elif "test" in ds:
@@ -312,7 +314,7 @@ def get_dataloader(
         else:
             ds = ds["train"]
 
-    if isinstance(ds, IterableDataset):
+    if not isinstance(ds, Sized):
         raise TypeError(
             "get_dataloader does not support streaming/IterableDataset inputs "
             f"(got {type(ds).__name__}); materialize the split first, for example "

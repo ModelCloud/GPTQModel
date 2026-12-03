@@ -221,9 +221,9 @@ def load_calibration_data(
         elif path.is_dir() and (path / "calibration.parquet").exists():
             rows = _load_parquet(path / "calibration.parquet")
         else:
-            from datasets import load_dataset
+            from gptqmodel.utils.dataset_loader import load_dataset
 
-            dataset = load_dataset(str(path), dataset_name, split=dataset_split)
+            dataset = load_dataset(str(path), dataset_name, local_only=False, split=dataset_split)
             rows = [dict(row) for row in dataset.map(_add_text)]
     else:
         raise ValueError("One of --calibration-parquet or --dataset-path is required")

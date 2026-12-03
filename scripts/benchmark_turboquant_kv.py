@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 import torch.nn.functional as F
-from datasets import load_dataset
+from gptqmodel.utils.dataset_loader import load_dataset
 from transformers import AutoTokenizer, DynamicCache
 
 from gptqmodel import GPTQModel, TurboQuantConfig
@@ -65,7 +65,7 @@ def _policy(name: str) -> TurboQuantConfig | None:
 
 
 def _load_tokens(tokenizer, split: str, rows: int, seq_len: int) -> torch.Tensor:
-    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, split=split)
+    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, local_only=False, split=split)
     text = "\n\n".join(row["text"] for row in dataset)
     tokens = tokenizer(
         text,

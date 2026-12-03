@@ -102,7 +102,7 @@ def _env_optional_flag(*names: str) -> Optional[bool]:
 
 
 try:  # noqa: E402
-    from datasets import load_dataset as hf_load_dataset  # noqa: E402
+    from gptqmodel.utils.dataset_loader import load_dataset as hf_load_dataset  # noqa: E402
 except Exception as exc:  # pragma: no cover - depends on test environment
     hf_load_dataset = None
     DATASETS_IMPORT_ERROR = exc

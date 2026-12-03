@@ -165,8 +165,7 @@ def test_auto_batch_sizes_every_supported_input_form(name):
 
 
 def test_auto_batch_reads_an_hf_dataset_columnwise():
-    pytest.importorskip("datasets")
-    from datasets import Dataset
+    from datashoal.hf_compat import Dataset
 
     calibration = CalibrationConfig(
         dataset=Dataset.from_dict({"text": TEXTS}), batch_size=AUTO_BATCH_SIZE

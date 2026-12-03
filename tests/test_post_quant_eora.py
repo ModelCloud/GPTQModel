@@ -26,11 +26,11 @@ from typing import Optional  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
-from datasets import load_dataset
 from models.model_test import ModelTest  # noqa: E402
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel  # noqa: E402
 from gptqmodel.adapter.adapter import Lora  # noqa: E402
+from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel.utils.torch import torch_empty_cache  # noqa: E402
 from tests.eval import evaluate  # noqa: E402
 
