@@ -240,14 +240,14 @@ def fit_gaussian_table(
     seed: int = 0,
 ) -> torch.Tensor:
     """Fit an E2M5 codebook with damped Lloyd updates and held-out selection."""
-    from ..utils.cptc import native_ops
+    from ..utils.cptc import encoder_ops
 
     if sample_blocks < 1 or rounds < 0:
         raise ValueError("CPTC table fitting needs positive sample_blocks and nonnegative rounds")
     device = torch.device(device)
     indices = _indices(spec, device)
     table = _starting_table(spec, indices)
-    native = native_ops(device)
+    native = encoder_ops(device)
     rng = torch.Generator(device=device).manual_seed(seed)
     validation = torch.randn((512, spec.block_size), generator=rng, device=device) * _TABLE_STORAGE_SCALE
     best_loss = math.inf
@@ -345,7 +345,7 @@ def quantize_weight(
     devices, ``storage_device`` must be explicit. The payload requires
     materialized storage, so a meta target raises ``ValueError``.
     """
-    from ..utils.cptc import native_ops
+    from ..utils.cptc import encoder_ops
     from ..utils.torch import as_torch_device
 
     if weight.ndim != 2 or not weight.is_floating_point() or min(weight.shape) < 1:
@@ -368,8 +368,8 @@ def quantize_weight(
         raise ValueError("CPTC requires a finite E2M5 table with 2**table_q entries")
     decoded = _lookup(_indices(spec, device), decode_e2m5(table))
     limits = _codebook_limits(decoded)
-    native = native_ops(device)
-    if native is not None and spec.trellis_depth == 16:
+    native = encoder_ops(device)
+    if native is not None and device.type != "cpu" and spec.trellis_depth == 16:
         decoded = decoded.half()  # Exact E2M5 values for the register-cached GPU encoder.
     packed = torch.empty((out_features, blocks_per_row, spec.block_bytes), dtype=torch.uint8, device=storage_device)
     scales = torch.empty((out_features, blocks_per_row), dtype=torch.float32, device=storage_device)

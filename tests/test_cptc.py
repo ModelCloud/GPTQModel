@@ -493,7 +493,8 @@ def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, requ
             model.quantize()
         assert not encoder_calls
     model.quantize(calibration)
-    assert encoder_calls and set(encoder_calls) == {(pack_device, pack_on_gpu)}
+    expected_native = pack_on_gpu or (pack_device.type == "cpu" and cptc.cpu_ops() is not None)
+    assert encoder_calls and set(encoder_calls) == {(pack_device, expected_native)}
     model.save(str(quantized))
 
     load_options = {"placement": "cpu", "dtype": torch.bfloat16, "local_files_only": True}
@@ -611,3 +612,56 @@ def test_yaqa_tile_mma_matches_dense_oracle(cptc_gpu, bits, block_size, dtype):
         for rows in (1, 16, 17):
             actual = layer(inputs[:rows].to(device)).cpu()
             torch.testing.assert_close(actual, target[:rows], atol=2e-3, rtol=2e-3)
+
+
+@pytest.mark.parametrize("bits", range(1, 7))
+@pytest.mark.parametrize("block_size", (128, 256))
+def test_cpu_native_encoder_matches_torch_reference(bits, block_size):
+    assert hasattr(cptc, "cpu_ops"), "CPTC CPU encoder dispatch is missing"
+    ops = cptc.cpu_ops()
+    if ops is None:
+        pytest.skip("CPTC CPU encoder could not be built on this host")
+    assert ops.isa() in (0, 1, 2)
+
+    spec = CPTCSpec(bits=bits, block_size=block_size)
+    table = gaussian_table(spec, "cpu")
+    indices = state_indices(
+        torch.arange(1 << spec.trellis_depth), torch.tensor(spec.coefficients(), dtype=torch.int32), spec.shift
+    )
+    values = torch.tensor([_e2m5_oracle(code) for code in table.tolist()])
+    decoded = torch.cat((values, -values[:-1].flip(0)))[indices]
+    targets = torch.randn((4, block_size), generator=torch.Generator().manual_seed(900 + bits * 10 + block_size))
+
+    torch_path = viterbi_encode(targets, decoded, spec)
+    assert torch.equal(viterbi_encode(targets, decoded, spec, native=ops), torch_path)
+    # Every ISA computes the same discrete path; requesting one the host does
+    # not provide falls back to its best available path.
+    for isa in (0, 1, 2):
+        assert torch.equal(ops.encode(targets.contiguous(), decoded.contiguous(), bits, isa), torch_path)
+
+
+def test_cpu_native_encoder_is_selected_for_quantize_weight(monkeypatch):
+    assert hasattr(cptc, "cpu_ops"), "CPTC CPU encoder dispatch is missing"
+    ops = cptc.cpu_ops()
+    if ops is None:
+        pytest.skip("CPTC CPU encoder could not be built on this host")
+
+    spec = CPTCSpec(bits=4, trellis_depth=8, block_size=128)
+    table = gaussian_table(spec, "cpu")
+    weight = torch.randn((6, 257), generator=torch.Generator().manual_seed(811))
+    calls = []
+
+    class CountingOps:
+        def encode(self, *args):
+            calls.append(1)
+            return ops.encode(*args)
+
+    monkeypatch.setattr(cptc, "cpu_ops", lambda: CountingOps())
+    native = quantize_weight(weight, spec, device=torch.device("cpu"), table=table)
+    assert calls, "quantize_weight did not use the CPTC CPU encoder"
+
+    with monkeypatch.context() as fallback:
+        fallback.setattr(cptc, "encoder_ops", lambda device: None)
+        reference = quantize_weight(weight, spec, device=torch.device("cpu"), table=table)
+    for actual, expected in zip(native, reference, strict=True):
+        assert torch.equal(actual, expected)

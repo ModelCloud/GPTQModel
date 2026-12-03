@@ -111,6 +111,11 @@ _EXTENSION_SPECS = (
         resolve=lambda: _resolve_extension_attr("gptqmodel.utils.fitq_cpu", "_EXTENSION"),
     ),
     _ExtensionSpec(
+        name="cptc_cpu",
+        aliases=(),
+        resolve=lambda: _resolve_extension_attr("gptqmodel.utils.cptc_cpu", "_EXTENSION"),
+    ),
+    _ExtensionSpec(
         name="cptc",
         aliases=(),
         resolve=lambda: _resolve_extension_attr("gptqmodel.utils.cptc", "_EXTENSION"),

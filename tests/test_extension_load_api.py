@@ -15,6 +15,7 @@ import gptqmodel.extension as extension_api
 import gptqmodel.utils.awq as awq_utils
 import gptqmodel.utils.cpp as cpp_utils
 import gptqmodel.utils.cptc as cptc_utils
+import gptqmodel.utils.cptc_cpu as cptc_cpu_utils
 import gptqmodel.utils.cpu_features as cpu_features
 import gptqmodel.utils.exllamav2 as exllamav2_utils
 import gptqmodel.utils.fitq as fitq_utils
@@ -84,6 +85,7 @@ def _install_fake_extensions(monkeypatch):
         "cptc": _FakeExtension("CPTC"),
         "fitq": _FakeExtension("FITQ"),
         "fitq_cpu": _FakeExtension("FITQ CPU encoder"),
+        "cptc_cpu": _FakeExtension("CPTC CPU encoder"),
         "vptq": _FakeExtension("VPTQ CUDA"),
         "exllamav2": _FakeExtension("ExLlamaV2 GPTQ"),
         "exllamav2_awq": _FakeExtension("ExLlamaV2 AWQ"),
@@ -113,6 +115,7 @@ def _install_fake_extensions(monkeypatch):
     monkeypatch.setattr(fitq_utils, "_EXTENSION", fakes["fitq"])
     monkeypatch.setattr(fitq_utils, "host_supported", lambda: True)
     monkeypatch.setattr(fitq_cpu_utils, "_EXTENSION", fakes["fitq_cpu"])
+    monkeypatch.setattr(cptc_cpu_utils, "_EXTENSION", fakes["cptc_cpu"])
     monkeypatch.setattr(vptq_utils, "_VPTQ_TORCH_OPS_EXTENSION", fakes["vptq"])
     # VPTQ is CUDA-only; pin support so the test does not depend on the host GPU.
     monkeypatch.setattr(vptq_utils, "_validate_vptq_build_support", lambda: True)
