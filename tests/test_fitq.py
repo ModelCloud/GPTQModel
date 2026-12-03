@@ -76,6 +76,40 @@ def test_row_scale_refit_is_optimal_for_fixed_codes():
     assert bool((err(fit) <= err(fit * 0.99) + 1e-9).all())
 
 
+def test_row_scale_refit_does_not_saturate():
+    w = torch.full((2, 16), 70000.0, dtype=torch.float64)
+    codes = torch.ones_like(w)
+    s_row = torch.ones(2, dtype=torch.float16)
+    fit = refit_row_scales(w, codes, s_row, torch.eye(16, dtype=torch.float64))
+    assert not bool(torch.isfinite(fit).all())
+
+
+@pytest.mark.parametrize("weight", (65000.0, 100000.0, 1e6, 3e38))
+def test_row_scale_overflow_is_rejected(weight):
+    """A row scale beyond fp16 must fail, not silently saturate at 65504."""
+
+    torch.manual_seed(0)
+    lin = torch.nn.Linear(32, 32, bias=False)
+    lin.weight.data.fill_(weight)
+    x = torch.randn(64, 32)
+    q = FITQ(lin, FITQConfig(bits=4), bits=4)
+    q.add_batch(x)
+    with pytest.raises(ValueError, match="fp16 maximum"):
+        q.quantize()
+
+
+def test_representable_row_scale_stays_finite():
+    torch.manual_seed(0)
+    lin = torch.nn.Linear(32, 32, bias=False)
+    lin.weight.data.fill_(1.0)
+    x = torch.randn(64, 32)
+    q = FITQ(lin, FITQConfig(bits=4), bits=4)
+    q.add_batch(x)
+    result, _, loss = q.quantize()
+    assert bool(torch.isfinite(result.s_row.float()).all())
+    assert 0 < loss < 0.1
+
+
 def test_metadata_cache_follows_state_dict_loads():
     lin, x = _linear()
     q = FITQ(lin, FITQConfig(bits=3, keep=32), bits=3)

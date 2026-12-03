@@ -9,7 +9,9 @@ encoder is GPT-QModel's:
    block Hadamard on both sides, §7) and the Hessian into ``H~ = U H U^T``.
    The output rotation leaves ``tr(E H E^T)`` unchanged.
 2. Give every output row an fp16 scale ``s_row`` (its RMS times a factor
-   from ``scale_grid``).
+   from ``scale_grid``). A scale that does not fit fp16 is rejected: the
+   format stores fp16 row scales, so clamping one would silently distort
+   every weight in that row.
 3. Walk the input columns in 16-wide blocks (one column of tiles). Each tile
    is encoded with a tail-biting beam search (`fitq_codec` / native kernel),
    and the block's error is fed into the remaining columns through the
@@ -190,7 +192,10 @@ def refit_row_scales(
     den = (codes * ch).sum(1)
     refit = torch.where(den > 0, num / den.clamp_min(1e-300), s_row.to(torch.float64))
     refit = torch.where(refit > 0, refit, s_row.to(torch.float64))
-    refit = refit.clamp(2.0 ** -14, 65504.0).to(torch.float16)
+    # Do not clamp the upper end: a refit above the fp16 maximum is not
+    # representable in the stored format, and the caller must drop that
+    # candidate instead of accepting a silently saturated scale.
+    refit = refit.clamp_min(2.0 ** -14).to(torch.float16)
     return refit
 
 
@@ -270,25 +275,54 @@ class FITQ(Tetra):
         keep = int(qcfg.keep) if qcfg.keep is not None else code.default_keep
         unit = code.default_unit
         rms = weight_rot.square().mean(dim=1).sqrt()
+        fp16_max = float(torch.finfo(torch.float16).max)
+        candidates = []
+        rejected = []
+        for gamma in qcfg.scale_grid:
+            scaled = (rms * gamma).clamp_min(2.0 ** -14)
+            s_row = scaled.to(torch.float16)
+            if bool(torch.isfinite(s_row).all()):
+                candidates.append((gamma, s_row))
+            else:
+                rejected.append((gamma, float(scaled.max())))
+        if not candidates:
+            detail = "; ".join(
+                f"scale_grid factor {gamma:g} needs a row scale up to {peak:.6g}"
+                for gamma, peak in rejected
+            )
+            raise ValueError(
+                f"FITQ: `{self.name}` row scales exceed the fp16 maximum {fp16_max:g} "
+                f"({detail}). FITQ stores one fp16 scale per output row, so this layer "
+                "cannot be encoded; use a method with a wider scale format or keep it dense."
+            )
+        if rejected:
+            log.warn(
+                f"FITQ: `{self.name}` skipped {len(rejected)} scale_grid factor(s) whose row "
+                f"scales exceed the fp16 maximum {fp16_max:g}."
+            )
         best = None
         stream = _worker_stream(device)
         outer = torch.cuda.current_stream(device) if stream is not None else None
         if stream is not None:
             stream.wait_stream(outer)
         with torch.cuda.stream(stream) if stream is not None else _nullcontext():
-            for gamma in qcfg.scale_grid:
-                s_row = (rms * gamma).clamp_min(2.0 ** -14).to(torch.float16)
-                s_row = torch.where(torch.isfinite(s_row), s_row, torch.full_like(s_row, 65504.0))
+            for gamma, s_row in candidates:
                 streams, decoded = fitq_ldlq(weight_rot, factor, s_row, code, unit, keep)
                 err = hessian_error(weight_rot - decoded, hessian_metric, weight_rot)
                 if best is None or err < best[0]:
                     best = (err, gamma, s_row, streams, decoded)
                 if qcfg.refit_scales:
                     s_fit = refit_row_scales(weight_rot, decoded, s_row, hessian_metric)
-                    decoded_fit = decoded * (s_fit.to(torch.float32) / s_row.to(torch.float32)).unsqueeze(1)
-                    err_fit = hessian_error(weight_rot - decoded_fit, hessian_metric, weight_rot)
-                    if err_fit < best[0]:
-                        best = (err_fit, gamma, s_fit, streams, decoded_fit)
+                    if not bool(torch.isfinite(s_fit).all()):
+                        log.warn(
+                            f"FITQ: `{self.name}` skipped a row-scale refit that exceeds the "
+                            f"fp16 maximum {fp16_max:g}."
+                        )
+                    else:
+                        decoded_fit = decoded * (s_fit.to(torch.float32) / s_row.to(torch.float32)).unsqueeze(1)
+                        err_fit = hessian_error(weight_rot - decoded_fit, hessian_metric, weight_rot)
+                        if err_fit < best[0]:
+                            best = (err_fit, gamma, s_fit, streams, decoded_fit)
         if stream is not None:
             outer.wait_stream(stream)
         err, gamma, s_row, streams, decoded = best
