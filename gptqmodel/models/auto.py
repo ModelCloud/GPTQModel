@@ -287,351 +287,185 @@ from .definitions.qwen3_5_moe import Qwen3_5_MoeQModel  # noqa: E402
 from .definitions.qwen3_5_moe_text import Qwen3_5_MoeTextQModel  # noqa: E402
 from .definitions.qwen3_5_text import Qwen3_5TextQModel  # noqa: E402
 from .definitions.zdtaichu5 import ZDTaichu5QModel  # noqa: E402
-
-
-from .definitions.flex_olmo import FlexOlmoQModel  # noqa: E402
-
-
-from .definitions.granitemoeshared import GraniteMoeSharedQModel  # noqa: E402
-
-
-from .definitions.jais2 import Jais2QModel  # noqa: E402
-
-
-from .definitions.persimmon import PersimmonQModel  # noqa: E402
-
-
-from .definitions.xglm import XGLMQModel  # noqa: E402
-
-
-from .definitions.native_media_decoders import GotOcr2QModel  # noqa: E402
-
-
-from .definitions.native_media_decoders import Phi4MultimodalQModel  # noqa: E402
-
-
-from .definitions.mamba_ssm import MambaQModel  # noqa: E402
-
-
-from .definitions.mamba_ssm import Mamba2QModel  # noqa: E402
-
-
-from .definitions.biogpt import BioGptQModel  # noqa: E402
-
-
-from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
-
-
-from .definitions.bamba import BambaQModel  # noqa: E402
-
-
-from .definitions.exaone_moe import ExaoneMoeQModel  # noqa: E402
-
-
-from .definitions.mellum import MellumQModel  # noqa: E402
-
-
-from .definitions.cwm import CwmQModel  # noqa: E402
-
-
-from .definitions.hy_v4 import HYV4QModel  # noqa: E402
-
-
-from .definitions.nanochat import NanoChatQModel  # noqa: E402
-
-
-from .definitions.bert_decoders import BertDecoderQModel  # noqa: E402
-
-
-from .definitions.bert_decoders import BertGenerationQModel  # noqa: E402
-
-
-from .definitions.bert_decoders import RobertaDecoderQModel  # noqa: E402
-
-
-from .definitions.bert_decoders import CamembertDecoderQModel  # noqa: E402
-
-
-from .definitions.bert_decoders import XLMRobertaDecoderQModel  # noqa: E402
-
-
-from .definitions.bert_decoders import Data2VecTextDecoderQModel  # noqa: E402
-
-
-from .definitions.bert_decoders import ElectraDecoderQModel  # noqa: E402
-
-
-from .definitions.bert_decoders import ErnieDecoderQModel  # noqa: E402
-
-
-from .definitions.bert_decoders import BigBirdDecoderQModel  # noqa: E402
-
-
-from .definitions.bert_decoders import RoFormerDecoderQModel  # noqa: E402
-
-
+from .definitions.aria import AriaQModel  # noqa: E402
 from .definitions.aria_text import AriaTextQModel  # noqa: E402
-
-
-from .definitions.ctrl import CTRLQModel  # noqa: E402
-
-
-from .definitions.openai_gpt import OpenAIGPTQModel  # noqa: E402
-
-
-from .definitions.differential import DiffLlamaQModel  # noqa: E402
-
-
-from .definitions.differential import BitNetQModel  # noqa: E402
-
-
-from .definitions.seq_decoders import BigBirdPegasusQModel  # noqa: E402
-
-
-from .definitions.seq_decoders import BlenderbotQModel  # noqa: E402
-
-
-from .definitions.seq_decoders import BlenderbotSmallQModel  # noqa: E402
-
-
-from .definitions.seq_decoders import MarianQModel  # noqa: E402
-
-
-from .definitions.seq_decoders import MBartQModel  # noqa: E402
-
-
-from .definitions.seq_decoders import MvpQModel  # noqa: E402
-
-
-from .definitions.seq_decoders import PegasusQModel  # noqa: E402
-
-
-from .definitions.seq_decoders import PLBartQModel  # noqa: E402
-
-
-from .definitions.seq_decoders import TrOCRQModel  # noqa: E402
-
-
-from .definitions.seq_decoders import BartQModel  # noqa: E402
-
-
-from .definitions.seq_decoders import WhisperDecoderQModel  # noqa: E402
-
-
-from .definitions.fuyu import FuyuQModel  # noqa: E402
-
-
-from .definitions.emu3 import Emu3DecoderQModel  # noqa: E402
-
-
-from .definitions.modernbert_decoder import ModernBertDecoderQModel  # noqa: E402
-
-
-from .definitions.rwkv import RwkvQModel  # noqa: E402
-
-
+from .definitions.bamba import BambaQModel  # noqa: E402
 from .definitions.beam import BeamQModel  # noqa: E402
-
-
-from .definitions.doge import DogeQModel  # noqa: E402
-
-
-from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
-
-
-from .definitions.text_backbones import CohereCompassTextQModel  # noqa: E402
-
-
-from .definitions.text_backbones import Dots3NoteTextQModel  # noqa: E402
-
-
-from .definitions.text_backbones import InklingTextQModel  # noqa: E402
-
-
-from .definitions.text_backbones import Inkling2TextQModel  # noqa: E402
-
-
-from .definitions.text_backbones import Inkling2LoopTextQModel  # noqa: E402
-
-
-from .definitions.text_backbones import MiniMaxM3VLTextQModel  # noqa: E402
-
-
+from .definitions.bert_decoders import (  # noqa: E402
+    BertDecoderQModel,
+    BertGenerationQModel,
+    BigBirdDecoderQModel,
+    CamembertDecoderQModel,
+    Data2VecTextDecoderQModel,
+    ElectraDecoderQModel,
+    ErnieDecoderQModel,
+    MegatronBertDecoderQModel,
+    RemBertDecoderQModel,
+    RoCBertDecoderQModel,
+    RoFormerDecoderQModel,
+    RobertaDecoderQModel,
+    RobertaPreLayerNormDecoderQModel,
+    XLMRobertaDecoderQModel,
+    XLMRobertaXLDecoderQModel,
+    XmodDecoderQModel,
+)
+from .definitions.biogpt import BioGptQModel  # noqa: E402
+from .definitions.blt import BltQModel  # noqa: E402
 from .definitions.cpmant import CpmAntQModel  # noqa: E402
-
-
+from .definitions.ctrl import CTRLQModel  # noqa: E402
+from .definitions.cwm import CwmQModel  # noqa: E402
+from .definitions.decoder_variants import (  # noqa: E402
+    AXK1QModel,
+    ArceeQModel,
+    HyperCLOVAXQModel,
+    Kolibri1QModel,
+    MinistralQModel,
+    NemotronQModel,
+    VaultGemmaQModel,
+    YoutuQModel,
+)
+from .definitions.differential import BitNetQModel, DiffLlamaQModel  # noqa: E402
+from .definitions.doge import DogeQModel  # noqa: E402
+from .definitions.emu3 import Emu3DecoderQModel  # noqa: E402
+from .definitions.exaone_moe import ExaoneMoeQModel  # noqa: E402
+from .definitions.flex_olmo import FlexOlmoQModel  # noqa: E402
+from .definitions.fuyu import FuyuQModel  # noqa: E402
 from .definitions.git import GitQModel  # noqa: E402
-
-
-from .definitions.xlstm import xLSTMQModel  # noqa: E402
-
-
-from .definitions.decoder_variants import ArceeQModel  # noqa: E402
-
-
-from .definitions.decoder_variants import AXK1QModel  # noqa: E402
-
-
-from .definitions.decoder_variants import VaultGemmaQModel  # noqa: E402
-
-
-from .definitions.decoder_variants import MinistralQModel  # noqa: E402
-
-
-from .definitions.decoder_variants import YoutuQModel  # noqa: E402
-
-
-from .definitions.decoder_variants import Kolibri1QModel  # noqa: E402
-
-
-from .definitions.decoder_variants import HyperCLOVAXQModel  # noqa: E402
-
-
-from .definitions.decoder_variants import NemotronQModel  # noqa: E402
-
-
+from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
+from .definitions.granitemoeshared import GraniteMoeSharedQModel  # noqa: E402
+from .definitions.hy_v4 import HYV4QModel  # noqa: E402
+from .definitions.jais2 import Jais2QModel  # noqa: E402
 from .definitions.jetmoe import JetMoeQModel  # noqa: E402
-
-
-from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
-
-
+from .definitions.mamba_ssm import Mamba2QModel, MambaQModel  # noqa: E402
+from .definitions.mellum import MellumQModel  # noqa: E402
+from .definitions.modernbert_decoder import ModernBertDecoderQModel  # noqa: E402
 from .definitions.moshi import MoshiQModel  # noqa: E402
-
-
-from .definitions.bert_decoders import MegatronBertDecoderQModel  # noqa: E402
-
-
-from .definitions.bert_decoders import RobertaPreLayerNormDecoderQModel  # noqa: E402
-
-
-from .definitions.bert_decoders import XLMRobertaXLDecoderQModel  # noqa: E402
-
-
-from .definitions.bert_decoders import RemBertDecoderQModel  # noqa: E402
-
-
-from .definitions.bert_decoders import RoCBertDecoderQModel  # noqa: E402
-
-
-from .definitions.bert_decoders import XmodDecoderQModel  # noqa: E402
-
-
+from .definitions.moss_transcribe_diarize import MossTranscribeDiarizeQModel  # noqa: E402
+from .definitions.musicgen import MusicgenMelodyQModel, MusicgenQModel  # noqa: E402
+from .definitions.nanochat import NanoChatQModel  # noqa: E402
+from .definitions.native_media_decoders import GotOcr2QModel, Phi4MultimodalQModel  # noqa: E402
+from .definitions.openai_gpt import OpenAIGPTQModel  # noqa: E402
+from .definitions.persimmon import PersimmonQModel  # noqa: E402
+from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
+from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
+from .definitions.reformer import ReformerQModel  # noqa: E402
+from .definitions.rwkv import RwkvQModel  # noqa: E402
+from .definitions.seq_decoders import (  # noqa: E402
+    BartQModel,
+    BigBirdPegasusQModel,
+    BlenderbotQModel,
+    BlenderbotSmallQModel,
+    MBartQModel,
+    MarianQModel,
+    MvpQModel,
+    PLBartQModel,
+    PegasusQModel,
+    TrOCRQModel,
+    WhisperDecoderQModel,
+)
+from .definitions.text_backbones import (  # noqa: E402
+    CohereCompassTextQModel,
+    Dots3NoteTextQModel,
+    Inkling2LoopTextQModel,
+    Inkling2TextQModel,
+    InklingTextQModel,
+    MiniMaxM3VLTextQModel,
+)
+from .definitions.xglm import XGLMQModel  # noqa: E402
+from .definitions.xlm_causal import XLMDecoderQModel  # noqa: E402
+from .definitions.xlnet_decoder import XLNetDecoderQModel  # noqa: E402
+from .definitions.xlstm import xLSTMQModel  # noqa: E402
 from .definitions.zaya import ZayaQModel  # noqa: E402
 
 
-from .definitions.xlm_causal import XLMDecoderQModel  # noqa: E402
-
-
-from .definitions.reformer import ReformerQModel  # noqa: E402
-
-
-from .definitions.xlnet_decoder import XLNetDecoderQModel  # noqa: E402
-
-
-from .definitions.musicgen import MusicgenQModel  # noqa: E402
-
-
-from .definitions.musicgen import MusicgenMelodyQModel  # noqa: E402
-
-
-from .definitions.aria import AriaQModel  # noqa: E402
-
-
-from .definitions.moss_transcribe_diarize import MossTranscribeDiarizeQModel  # noqa: E402
-
-
-from .definitions.blt import BltQModel  # noqa: E402
-
-
 MODEL_MAP = {
-    "blt": BltQModel,
-    "moss_transcribe_diarize": MossTranscribeDiarizeQModel,
-    "aria": AriaQModel,
-    "musicgen_melody_decoder": MusicgenMelodyQModel,
-    "musicgen_decoder": MusicgenQModel,
-    "xlnet": XLNetDecoderQModel,
-    "reformer": ReformerQModel,
-    "xlm": XLMDecoderQModel,
-    "zaya": ZayaQModel,
-    "xmod": XmodDecoderQModel,
-    "roc_bert": RoCBertDecoderQModel,
-    "rembert": RemBertDecoderQModel,
-    "xlm-roberta-xl": XLMRobertaXLDecoderQModel,
-    "roberta-prelayernorm": RobertaPreLayerNormDecoderQModel,
-    "megatron-bert": MegatronBertDecoderQModel,
-    "moshi": MoshiQModel,
-    "recurrent_gemma": RecurrentGemmaQModel,
-    "jetmoe": JetMoeQModel,
-    "nemotron": NemotronQModel,
-    "hyperclovax": HyperCLOVAXQModel,
-    "kolibri1": Kolibri1QModel,
-    "youtu": YoutuQModel,
-    "ministral": MinistralQModel,
-    "vaultgemma": VaultGemmaQModel,
-    "axk1": AXK1QModel,
     "arcee": ArceeQModel,
-    "xlstm": xLSTMQModel,
-    "git": GitQModel,
+    "aria": AriaQModel,
+    "aria_text": AriaTextQModel,
+    "axk1": AXK1QModel,
+    "bamba": BambaQModel,
+    "bart": BartQModel,
+    "beam": BeamQModel,
+    "bert": BertDecoderQModel,
+    "bert-generation": BertGenerationQModel,
+    "big_bird": BigBirdDecoderQModel,
+    "bigbird_pegasus": BigBirdPegasusQModel,
+    "biogpt": BioGptQModel,
+    "bitnet": BitNetQModel,
+    "blenderbot": BlenderbotQModel,
+    "blenderbot-small": BlenderbotSmallQModel,
+    "blt": BltQModel,
+    "camembert": CamembertDecoderQModel,
+    "cohere_compass_text": CohereCompassTextQModel,
     "cpmant": CpmAntQModel,
-    "minimax_m3_vl_text": MiniMaxM3VLTextQModel,
+    "ctrl": CTRLQModel,
+    "cwm": CwmQModel,
+    "data2vec-text": Data2VecTextDecoderQModel,
+    "diffllama": DiffLlamaQModel,
+    "doge": DogeQModel,
+    "dots3_note_text": Dots3NoteTextQModel,
+    "electra": ElectraDecoderQModel,
+    "Emu3": Emu3DecoderQModel,
+    "emu3_text_model": Emu3DecoderQModel,
+    "ernie": ErnieDecoderQModel,
+    "exaone_moe": ExaoneMoeQModel,
+    "flex_olmo": FlexOlmoQModel,
+    "fuyu": FuyuQModel,
+    "git": GitQModel,
+    "got_ocr2": GotOcr2QModel,
+    "gpt-sw3": GPT2QModel,
+    "gpt_neox_japanese": GPTNeoXJapaneseQModel,
+    "granitemoeshared": GraniteMoeSharedQModel,
+    "hy_v4": HYV4QModel,
+    "hyperclovax": HyperCLOVAXQModel,
     "inkling2_loop_text": Inkling2LoopTextQModel,
     "inkling2_text": Inkling2TextQModel,
     "inkling_text": InklingTextQModel,
-    "dots3_note_text": Dots3NoteTextQModel,
-    "cohere_compass_text": CohereCompassTextQModel,
-    "prophetnet": ProphetNetQModel,
-    "doge": DogeQModel,
-    "beam": BeamQModel,
-    "rwkv": RwkvQModel,
-    "modernbert-decoder": ModernBertDecoderQModel,
-    "emu3_text_model": Emu3DecoderQModel,
-    "Emu3": Emu3DecoderQModel,
-    "fuyu": FuyuQModel,
-    "whisper": WhisperDecoderQModel,
-    "bart": BartQModel,
-    "trocr": TrOCRQModel,
-    "plbart": PLBartQModel,
-    "pegasus": PegasusQModel,
-    "mvp": MvpQModel,
-    "mbart": MBartQModel,
-    "marian": MarianQModel,
-    "blenderbot-small": BlenderbotSmallQModel,
-    "blenderbot": BlenderbotQModel,
-    "bigbird_pegasus": BigBirdPegasusQModel,
-    "bitnet": BitNetQModel,
-    "diffllama": DiffLlamaQModel,
-    "openai-gpt": OpenAIGPTQModel,
-    "ctrl": CTRLQModel,
-    "aria_text": AriaTextQModel,
-    "roformer": RoFormerDecoderQModel,
-    "big_bird": BigBirdDecoderQModel,
-    "ernie": ErnieDecoderQModel,
-    "electra": ElectraDecoderQModel,
-    "data2vec-text": Data2VecTextDecoderQModel,
-    "xlm-roberta": XLMRobertaDecoderQModel,
-    "camembert": CamembertDecoderQModel,
-    "roberta": RobertaDecoderQModel,
-    "bert-generation": BertGenerationQModel,
-    "bert": BertDecoderQModel,
-    "nanochat": NanoChatQModel,
-    "hy_v4": HYV4QModel,
-    "cwm": CwmQModel,
-    "mellum": MellumQModel,
-    "exaone_moe": ExaoneMoeQModel,
-    "bamba": BambaQModel,
-    "gpt_neox_japanese": GPTNeoXJapaneseQModel,
-    "biogpt": BioGptQModel,
-    "mamba2": Mamba2QModel,
-    "mamba": MambaQModel,
-    "phi4_multimodal": Phi4MultimodalQModel,
-    "got_ocr2": GotOcr2QModel,
-    "gpt-sw3": GPT2QModel,
-    "xglm": XGLMQModel,
-    "persimmon": PersimmonQModel,
     "jais2": Jais2QModel,
-    "granitemoeshared": GraniteMoeSharedQModel,
-    "flex_olmo": FlexOlmoQModel,
+    "jetmoe": JetMoeQModel,
+    "kolibri1": Kolibri1QModel,
+    "mamba": MambaQModel,
+    "mamba2": Mamba2QModel,
+    "marian": MarianQModel,
+    "mbart": MBartQModel,
+    "megatron-bert": MegatronBertDecoderQModel,
+    "mellum": MellumQModel,
+    "minimax_m3_vl_text": MiniMaxM3VLTextQModel,
+    "ministral": MinistralQModel,
+    "modernbert-decoder": ModernBertDecoderQModel,
+    "moshi": MoshiQModel,
+    "moss_transcribe_diarize": MossTranscribeDiarizeQModel,
+    "musicgen_decoder": MusicgenQModel,
+    "musicgen_melody_decoder": MusicgenMelodyQModel,
+    "mvp": MvpQModel,
+    "nanochat": NanoChatQModel,
+    "nemotron": NemotronQModel,
+    "openai-gpt": OpenAIGPTQModel,
+    "pegasus": PegasusQModel,
+    "persimmon": PersimmonQModel,
+    "phi4_multimodal": Phi4MultimodalQModel,
+    "plbart": PLBartQModel,
+    "prophetnet": ProphetNetQModel,
+    "recurrent_gemma": RecurrentGemmaQModel,
+    "reformer": ReformerQModel,
+    "rembert": RemBertDecoderQModel,
+    "roberta": RobertaDecoderQModel,
+    "roberta-prelayernorm": RobertaPreLayerNormDecoderQModel,
+    "roc_bert": RoCBertDecoderQModel,
+    "roformer": RoFormerDecoderQModel,
+    "rwkv": RwkvQModel,
+    "trocr": TrOCRQModel,
+    "vaultgemma": VaultGemmaQModel,
+    "whisper": WhisperDecoderQModel,
+    "xglm": XGLMQModel,
+    "xlm": XLMDecoderQModel,
+    "xlm-roberta": XLMRobertaDecoderQModel,
+    "xlm-roberta-xl": XLMRobertaXLDecoderQModel,
+    "xlnet": XLNetDecoderQModel,
+    "xlstm": xLSTMQModel,
+    "xmod": XmodDecoderQModel,
+    "youtu": YoutuQModel,
+    "zaya": ZayaQModel,
     "dots3_note": Dots3NoteQModel,
     "agnes": AgnesQModel,
     "apertus": ApertusQModel,

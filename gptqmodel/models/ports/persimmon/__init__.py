@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Persimmon causal decoder with per-head Q/K normalization and partial RoPE."""
 from torch import nn
+from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
@@ -95,13 +96,18 @@ class PersimmonModel(LlamaPreTrainedModel):
         self.post_init()
 
 
-class PersimmonForCausalLM(LlamaForCausalLM):
+class PersimmonForCausalLM(LlamaPreTrainedModel, GenerationMixin):
+    forward = LlamaForCausalLM.forward
+    _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
+    _tp_plan = LlamaForCausalLM._tp_plan
+    _pp_plan = LlamaForCausalLM._pp_plan
+    _fsdp_plan = LlamaForCausalLM._fsdp_plan
     config_class = PersimmonConfig
     _no_split_modules = PersimmonModel._no_split_modules
     _can_record_outputs = PersimmonModel._can_record_outputs
 
     def __init__(self, config):
-        LlamaPreTrainedModel.__init__(self, config)
+        super().__init__(config)
         self.model = PersimmonModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.vocab_size = config.vocab_size

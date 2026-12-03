@@ -3,6 +3,7 @@
 """FlexOlmo's independently trained experts with an OLMo 2 post-norm decoder."""
 
 from torch import nn
+from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.utils.output_capturing import OutputRecorder
 
@@ -63,13 +64,18 @@ class FlexOlmoModel(OlmoePreTrainedModel):
         self.post_init()
 
 
-class FlexOlmoForCausalLM(OlmoeForCausalLM):
+class FlexOlmoForCausalLM(OlmoePreTrainedModel, GenerationMixin):
+    forward = OlmoeForCausalLM.forward
+    _tied_weights_keys = OlmoeForCausalLM._tied_weights_keys
+    _tp_plan = OlmoeForCausalLM._tp_plan
+    _pp_plan = OlmoeForCausalLM._pp_plan
+    _fsdp_plan = OlmoeForCausalLM._fsdp_plan
     config_class = FlexOlmoConfig
     _no_split_modules = FlexOlmoModel._no_split_modules
     _can_record_outputs = FlexOlmoModel._can_record_outputs
 
     def __init__(self, config):
-        OlmoePreTrainedModel.__init__(self, config)
+        super().__init__(config)
         self.model = FlexOlmoModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.vocab_size = config.vocab_size

@@ -81,10 +81,24 @@ class ModernBertDecoderMLP(nn.Module):
         return self.Wo(self.drop(self.act(gate) * value))
 
 
-class ModernBertDecoderAttention(LlamaAttention):
+class ModernBertDecoderAttention(nn.Module):
+    forward = LlamaAttention.forward
+
     def __init__(self, config, index):
-        super().__init__(config, index)
-        self.Wo = self._modules.pop("o_proj")
+        super().__init__()
+        self.config = config
+        self.layer_idx = index
+        self.head_dim = config.hidden_size // config.num_attention_heads
+        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.scaling = self.head_dim ** -0.5
+        self.attention_dropout = config.attention_dropout
+        self.is_causal = True
+        size = config.hidden_size
+        kv_size = config.num_key_value_heads * self.head_dim
+        self.q_proj = nn.Linear(size, config.num_attention_heads * self.head_dim, bias=config.attention_bias)
+        self.k_proj = nn.Linear(size, kv_size, bias=config.attention_bias)
+        self.v_proj = nn.Linear(size, kv_size, bias=config.attention_bias)
+        self.Wo = nn.Linear(config.num_attention_heads * self.head_dim, size, bias=config.attention_bias)
 
     @property
     def o_proj(self):

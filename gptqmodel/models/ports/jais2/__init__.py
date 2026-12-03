@@ -3,6 +3,7 @@
 """JAIS 2 decoder with affine layer normalization and a squared-ReLU MLP."""
 from torch import nn
 from transformers.activations import ACT2FN
+from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 
 from ..native.llama.configuration_llama import LlamaConfig
@@ -71,13 +72,18 @@ class Jais2Model(LlamaPreTrainedModel):
         self.post_init()
 
 
-class Jais2ForCausalLM(LlamaForCausalLM):
+class Jais2ForCausalLM(LlamaPreTrainedModel, GenerationMixin):
+    forward = LlamaForCausalLM.forward
+    _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
+    _tp_plan = LlamaForCausalLM._tp_plan
+    _pp_plan = LlamaForCausalLM._pp_plan
+    _fsdp_plan = LlamaForCausalLM._fsdp_plan
     config_class = Jais2Config
     _no_split_modules = Jais2Model._no_split_modules
     _can_record_outputs = Jais2Model._can_record_outputs
 
     def __init__(self, config):
-        LlamaPreTrainedModel.__init__(self, config)
+        super().__init__(config)
         self.model = Jais2Model(config)
         self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
