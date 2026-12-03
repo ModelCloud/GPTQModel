@@ -140,8 +140,12 @@ def test_diffusion_gemma_processor_uses_declared_feature_extractor(tmp_path):
 @pytest.mark.parametrize("layout", ["preprocessor_config", "feature_extractor", "audio_processor"])
 def test_phi4_audio_processor_roundtrip(tmp_path, layout):
     pytest.importorskip("torchvision")
-    from gptqmodel.models.ports.native.phi4_multimodal.feature_extraction_phi4_multimodal import Phi4MultimodalFeatureExtractor
-    from gptqmodel.models.ports.native.phi4_multimodal.image_processing_phi4_multimodal import Phi4MultimodalImageProcessor
+    from gptqmodel.models.ports.native.phi4_multimodal.feature_extraction_phi4_multimodal import (
+        Phi4MultimodalFeatureExtractor,
+    )
+    from gptqmodel.models.ports.native.phi4_multimodal.image_processing_phi4_multimodal import (
+        Phi4MultimodalImageProcessor,
+    )
     from gptqmodel.models.ports.native.phi4_multimodal.processing_phi4_multimodal import Phi4MultimodalProcessor
 
     processor = Phi4MultimodalProcessor(
@@ -164,8 +168,8 @@ def test_phi4_audio_processor_roundtrip(tmp_path, layout):
     loaded = _load_through_definition("phi4_multimodal", tmp_path)
     assert type(loaded.audio_processor) is Phi4MultimodalFeatureExtractor
     assert loaded.audio_processor.audio_compression_rate == 4
-    inputs = dict(text=["a <|audio|> b"], audio=[torch.linspace(-1, 1, 16000).numpy()],
-                  sampling_rate=16000, return_tensors="pt")
+    inputs = {"text": ["a <|audio|> b"], "audio": [torch.linspace(-1, 1, 16000).numpy()],
+                  "sampling_rate": 16000, "return_tensors": "pt"}
     expected = processor(**inputs)
     actual = loaded(**inputs)
     assert actual.keys() == expected.keys()
