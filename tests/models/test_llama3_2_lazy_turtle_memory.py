@@ -72,7 +72,7 @@ class TestLlama3_2LazyTurtleMemory(ModelTest):
     def _largest_tensor_bytes(path: Path) -> int:
         from gptqmodel.weight_loader import CheckpointIndex
 
-        return max(ref.nbytes for ref in CheckpointIndex([str(path)]).refs.values())
+        return max(ref.wire_bytes for ref in CheckpointIndex([str(path)]).refs.values())
 
     @staticmethod
     def _count_file_mmaps(path: Path) -> int:
