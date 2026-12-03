@@ -108,17 +108,37 @@ class OmniASRProcessor(_SpeechProcessor):
                                    for row, flags in zip(ids, mask, strict=True)]
         return batch
 
+    def apply_chat_template(self, conversation, *args, **kwargs):
+        # Resolve ISO aliases before the checkpoint template formats its language token.
+        # Copy only message payloads we edit; input arrays and the caller's messages stay reusable.
+        batched = bool(conversation) and isinstance(conversation[0], (list, tuple))
+        dialogs = conversation if batched else [conversation]
+        normalized = []
+        for dialog in dialogs:
+            messages = []
+            for message in dialog:
+                content = message.get("content")
+                if isinstance(content, list):
+                    content = [self._language_item(item) if item.get("type") == "language" else item for item in content]
+                    message = {**message, "content": content}
+                messages.append(message)
+            normalized.append(messages)
+        return super().apply_chat_template(normalized if batched else normalized[0], *args, **kwargs)
+
+    def _language_item(self, item):
+        hint = item.get("language") or "auto"
+        code = LANGUAGE_HINTS.get(hint.lower(), hint.lower())
+        if "<|lang:" + code + "|>" not in self.tokenizer.get_added_vocab():
+            raise ValueError(f"Unknown transcription language {hint!r}")
+        return {**item, "language": code}
+
     def apply_transcription_request(self, audio, language=None, tokenize=True, **kwargs):
         batch = list(audio) if isinstance(audio, (list, tuple)) and len(audio) and not isinstance(audio[0], (float, int)) else [audio]
         hints = language if isinstance(language, (list, tuple)) else [language] * len(batch)
         conversations = []
         for clip, hint in zip(batch, hints, strict=True):
-            code = (hint or "auto").lower()
-            code = LANGUAGE_HINTS.get(code, code)
-            if "<|lang:" + code + "|>" not in self.tokenizer.get_added_vocab():
-                raise ValueError(f"Unknown transcription language {hint!r}")
             item = {"type": "audio", "audio": clip}
-            conversations.append([{"role": "user", "content": [item, {"type": "language", "language": code}]}])
+            conversations.append([{"role": "user", "content": [item, {"type": "language", "language": hint}]}])
         if tokenize:
             kwargs.setdefault("return_dict", True)
             kwargs.setdefault("return_tensors", "pt")

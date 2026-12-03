@@ -123,6 +123,20 @@ def test_processor_save_load_and_waveform_parity(tmp_path, ctc):
         assert torch.equal(batch.labels == -100, batch.attention_mask == 0)
 
 
+def test_direct_chat_template_and_transcription_hint_share_language_resolution():
+    processor = make_processor()
+    processor.tokenizer.add_special_tokens({"additional_special_tokens": ["<|lang:eng_latn|>"]})
+    processor.chat_template = "{{ messages[0].content[-1].language }}"
+    audio = np.ones(23, dtype=np.float32)
+    dialog = [{"role": "user", "content": [{"type": "audio", "audio": audio},
+                                           {"type": "language", "language": "en"}]}]
+    assert processor.apply_chat_template(dialog, tokenize=False) == "eng_latn"
+    assert processor.apply_transcription_request(audio, language="en", tokenize=False) == ["eng_latn"]
+    assert dialog[0]["content"][1]["language"] == "en"
+    with pytest.raises(ValueError, match="Unknown transcription language"):
+        processor.apply_transcription_request(audio, language="incorrect")
+
+
 def test_public_awq_audio_calibration_decoder_only_and_roundtrip(tmp_path, monkeypatch):
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
     from gptqmodel.looper import awq_processor
