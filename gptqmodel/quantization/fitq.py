@@ -42,6 +42,15 @@ log = setup_logger()
 MAX_ROT_IN = 4096
 MAX_ROT_OUT = 128
 
+# FP16's smallest normal value. ``s_row`` is stored as fp16, so a row whose
+# scaled RMS falls below this cannot be represented by the format; clamping the
+# scale up would amplify the decoded row instead of encoding it.
+_FP16_MIN_NORMAL = 2.0 ** -14
+# A record this far from its source weight is not a useful quantization. The
+# normal range is far below 1.0; exceeding it means the fp16 scale floor (or a
+# bad Hessian) dominated the result.
+_MAX_WEIGHT_RELATIVE_ERROR = 1.0
+
 _STREAMS = threading.local()
 
 
@@ -195,8 +204,10 @@ def refit_row_scales(
     refit = torch.where(refit > 0, refit, s_row.to(torch.float64))
     # Do not clamp the upper end: a refit above the fp16 maximum is not
     # representable in the stored format, and the caller must drop that
-    # candidate instead of accepting a silently saturated scale.
-    refit = refit.clamp_min(2.0 ** -14).to(torch.float16)
+    # candidate instead of accepting a silently saturated scale. fp16 also has
+    # no normal value below 2^-14; the caller validates the final relative
+    # error so a refit scale that the floor dominated cannot pass as useful.
+    refit = refit.clamp_min(_FP16_MIN_NORMAL).to(torch.float16)
     return refit
 
 
@@ -298,6 +309,38 @@ class FITQ(Tetra):
         rot_in, rot_out = fitq_rotation_blocks(rows, columns)
         sign_in = fitq_signs(columns, qcfg.rotation_seed, "in").to(device)
         sign_out = fitq_signs(rows, qcfg.rotation_seed, "out").to(device)
+        keep = int(qcfg.keep) if qcfg.keep is not None else code.default_keep
+        unit = code.default_unit
+
+        # An all-zero (or fully dead-column) weight has an exact zero record:
+        # any non-zero code would be amplified by the fp16 scale floor.
+        if not bool(torch.any(weight)):
+            tile_rows, tile_cols = rows // codec.TILE, columns // codec.TILE
+            return (
+                FITQQuantResult(
+                    code=code.name,
+                    unit=unit,
+                    streams=torch.zeros((tile_rows * tile_cols, code.W), dtype=torch.int32),
+                    s_row=torch.zeros(rows, dtype=torch.float16),
+                    sign_in=codec.pack_signs(sign_in).cpu(),
+                    sign_out=codec.pack_signs(sign_out).cpu(),
+                    rot_in=rot_in,
+                    rot_out=rot_out,
+                    quantized_weight=torch.zeros((rows, columns), dtype=target_dtype, device=device),
+                    stats={
+                        "fallback": self.fallback_used,
+                        "damp": 0.0,
+                        "keep": keep,
+                        "scale_factor": None,
+                        "hessian_relative_error": 0.0,
+                        "weight_relative_error": 0.0,
+                        "underflow_rows": rows,
+                        "encode_seconds": time.time() - started,
+                    },
+                ),
+                0.0,
+            )
+
         weight_rot = codec.to_rotated_basis(weight, sign_in, rot_in, sign_out, rot_out)
         h = codec.rotate(hessian, sign_in.to(torch.float64), rot_in)
         hessian_rot = codec.rotate(h.t(), sign_in.to(torch.float64), rot_in).t().contiguous()
@@ -316,14 +359,12 @@ class FITQ(Tetra):
         factor = factor.to(torch.float32)
         hessian_metric = hessian_rot.to(torch.float32)
 
-        keep = int(qcfg.keep) if qcfg.keep is not None else code.default_keep
-        unit = code.default_unit
         rms = weight_rot.square().mean(dim=1).sqrt()
         fp16_max = float(torch.finfo(torch.float16).max)
         candidates = []
         rejected = []
         for gamma in qcfg.scale_grid:
-            scaled = (rms * gamma).clamp_min(2.0 ** -14)
+            scaled = (rms * gamma).clamp_min(_FP16_MIN_NORMAL)
             s_row = scaled.to(torch.float16)
             if bool(torch.isfinite(s_row).all()):
                 candidates.append((gamma, s_row))
@@ -384,6 +425,23 @@ class FITQ(Tetra):
         delta = quantized.to(torch.float64) - weight64
         loss = float(delta.square().sum() / weight64.square().sum().clamp_min(1e-300))
         del weight64, delta
+        underflow_rows = int(((rms * gamma) < _FP16_MIN_NORMAL).sum())
+        if not math.isfinite(loss) or loss > _MAX_WEIGHT_RELATIVE_ERROR:
+            if underflow_rows:
+                detail = (
+                    f"{underflow_rows} of {rows} rows have an RMS below the fp16 scale floor "
+                    "2^-14, so FITQ cannot represent them without amplifying the weight. "
+                    "Prune or zero those rows, or use another quantization method."
+                )
+            else:
+                detail = (
+                    "The quantized weight is too far from the source weight; check the "
+                    "calibration Hessian or use another quantization method."
+                )
+            raise RuntimeError(
+                f"FITQ: `{self.name}` weight relative error {loss:.3g} exceeds "
+                f"{_MAX_WEIGHT_RELATIVE_ERROR:g}. {detail}"
+            )
         result = FITQQuantResult(
             code=code.name,
             unit=unit,
@@ -401,6 +459,7 @@ class FITQ(Tetra):
                 "scale_factor": gamma,
                 "hessian_relative_error": err,
                 "weight_relative_error": loss,
+                "underflow_rows": underflow_rows,
                 "encode_seconds": time.time() - started,
             },
         )

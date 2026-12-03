@@ -100,6 +100,11 @@ flowchart TD
   off by default: on Granite-3.1-1B-A400M t3 it lowered the layer proxy error
   about 4% but left the model's KL to BF16 unchanged and scored lower on
   GSM8K Platinum (17.2% vs 20.7%).
+* **Scale floor.** `s_row` is fp16, so its smallest normal value is `2^-14`.
+  An all-zero weight is stored as an exact zero record instead of decoding
+  floor-amplified noise. A non-zero record whose final relative weight error
+  exceeds `1.0` is rejected: the fp16 scale floor (or a bad Hessian) made the
+  quantization useless, and writing it would amplify the weight.
 
 ## Inference
 

@@ -276,3 +276,54 @@ def test_tiled_forward_matches_full_decode_across_tiles():
     assert len(calls) > 1
     assert not hasattr(module, "_weight_cache")
     torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-5)
+
+
+def _constant_linear(value, size=32):
+    lin = torch.nn.Linear(size, size, bias=False)
+    with torch.no_grad():
+        lin.weight.fill_(float(value))
+    return lin
+
+
+@pytest.mark.parametrize("bits,value", ((4, 1e-6), (4, 1e-8), (4, 1e-12), (3, 1e-6)))
+def test_constant_weight_below_scale_floor_is_rejected(bits, value):
+    # s_row is fp16; a row below 2^-14 would be clamped to the floor and its
+    # decoded values amplified far beyond the source weight. Reject it instead.
+    lin = _constant_linear(value)
+    q = FITQ(lin, FITQConfig(bits=bits, keep=32), bits=bits)
+    q.add_batch(torch.eye(32, dtype=torch.float32))
+    with pytest.raises(RuntimeError, match="fp16 scale floor"):
+        q.quantize()
+
+
+def test_constant_weight_below_scale_floor_is_rejected_with_refit():
+    lin = _constant_linear(1e-6)
+    q = FITQ(lin, FITQConfig(bits=4, keep=32, refit_scales=True), bits=4)
+    q.add_batch(torch.eye(32, dtype=torch.float32))
+    with pytest.raises(RuntimeError, match="fp16 scale floor"):
+        q.quantize()
+
+
+def test_constant_weight_above_scale_floor_stays_bounded():
+    value = 1e-4
+    lin = _constant_linear(value)
+    q = FITQ(lin, FITQConfig(bits=4, keep=32), bits=4)
+    q.add_batch(torch.eye(32, dtype=torch.float32))
+    result, _, loss = q.quantize()
+    assert 0 < loss < 1.0
+    assert result.quantized_weight.abs().max().item() < 10 * value
+
+
+def test_zero_weight_quantizes_to_an_exact_zero_record():
+    lin = _constant_linear(0.0)
+    q = FITQ(lin, FITQConfig(bits=4, keep=32), bits=4)
+    q.add_batch(torch.eye(32, dtype=torch.float32))
+    result, _, loss = q.quantize()
+    assert loss == 0.0
+    assert not bool(torch.count_nonzero(result.s_row))
+    assert not bool(torch.count_nonzero(result.quantized_weight))
+
+    module = FITQLinear(bits=4, in_features=32, out_features=32, bias=False)
+    module.pack(lin, fitq_result=result)
+    x = torch.randn(8, 32)
+    torch.testing.assert_close(module(x), torch.zeros_like(x))
