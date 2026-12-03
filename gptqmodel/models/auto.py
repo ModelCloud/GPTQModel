@@ -193,6 +193,7 @@ from .definitions.llava_onevision1_5 import LlavaOnevision15QModel  # noqa: E402
 from .definitions.kolibri1_1 import Kolibri1_1QModel  # noqa: E402
 from .definitions.dory import DoryQModel  # noqa: E402
 from .definitions.ergo import ErgoQModel  # noqa: E402
+from .definitions.hy_v4_vl import HYV4VLQModel  # noqa: E402
 from .definitions.language_variants import (  # noqa: E402
     InternLM3QModel,
     IQuestCoderQModel,
@@ -327,6 +328,7 @@ MODEL_MAP = {
     "kolibri1_1": Kolibri1_1QModel,
     "dory": DoryQModel,
     "ergo": ErgoQModel,
+    "hy_v4_vl": HYV4VLQModel,
     "llama": LlamaQModel,
     "smollm3": LlamaQModel,  # llama-compatible quantization module tree
     "smolvlm": SmolVLMQModel,
