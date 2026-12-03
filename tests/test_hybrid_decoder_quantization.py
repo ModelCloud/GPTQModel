@@ -64,10 +64,14 @@ def test_hybrid_decoder_public_float_quantization_and_packed_reload(tmp_path, fa
     samples = [{"input_ids": sample} for sample in (ids, ids.flip(-1))] * 2
     wrapper.quantize(CalibrationConfig(dataset=samples, min_length=1, batch_size=1), backend=BACKEND.TORCH)
     packed = {n for n, layer in wrapper.model.named_modules() if isinstance(layer, BaseQuantLinear)}
-    assert packed
-    if family == "reformer":
-        for index in range(config.num_hidden_layers):
-            assert f"reformer.encoder.layers.{index}.feed_forward.dense.dense" in packed
+    # Stabilizing time-step and exponential gate projections retain source precision.
+    dense_gates = {"dt_proj", "igate_preact", "fgate_preact", "ifgate_preact"}
+    expected_targets = {
+        name for name, layer in oracle.named_modules()
+        if isinstance(layer, torch.nn.Linear) and (".layers." in name or ".blocks." in name)
+        and name.rsplit(".", 1)[-1] not in dense_gates
+    }
+    assert packed == expected_targets
     destination = tmp_path / "packed"
     wrapper.save(str(destination))
     backend = BACKEND.AWQ_TORCH if recipe is AWQConfig else BACKEND.TORCH
