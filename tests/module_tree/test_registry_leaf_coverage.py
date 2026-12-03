@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -354,3 +355,42 @@ def test_every_decoder_leaf_is_declared_or_explicitly_excluded(model_type, tmp_p
         f"{model_type}: {len(undeclared)} decoder leaf(s) are neither declared "
         f"nor tagged :!/:? and stay in the source dtype: {summary}"
     )
+
+
+@pytest.mark.parametrize("backbone", ["llama", "qwen2", "qwen3_5_text", "qwen3_5", "qwen3_5_moe", "gemma4_text", "gemma4"])
+def test_jev_decoder_plan_owns_backbone_leaves(backbone):
+    from gptqmodel.models.ports.jev import JevConfig
+
+    composite = backbone in {"qwen3_5", "qwen3_5_moe", "gemma4"}
+    routed = backbone in {"qwen3_5_moe", "gemma4_text", "gemma4"}
+    text = dict(num_hidden_layers=2, hidden_size=64, intermediate_size=128,
+                num_attention_heads=4, num_key_value_heads=2, head_dim=16)
+    if backbone.startswith("qwen3"):
+        text["layer_types"] = ["linear_attention", "full_attention"]
+    if backbone.startswith("gemma"):
+        text.update(layer_types=["sliding_attention", "full_attention"], hidden_size_per_layer_input=0,
+                    num_kv_shared_layers=0, num_global_key_value_heads=2, enable_moe_block=True, top_k_experts=2)
+    if routed:
+        text.update(num_experts=4, moe_intermediate_size=16, num_experts_per_tok=2)
+    config = JevConfig(text_config={"model_type": backbone, **({"text_config": text} if composite else text)})
+    definition = MODEL_MAP["jev"]
+    with torch.device("meta"):
+        model = definition.loader.from_config(config)
+    _convert_model_with_defuser(definition, model, cleanup_original=False)
+    quantize_config = SimpleNamespace(method="gptq", dynamic=None)
+    tree = definition._resolve_effective_module_tree(model, quantize_config)
+    plan = ModulePlan.from_tree(tree)
+    with definition._module_tree_context(tree):
+        roots = definition.extract_layers_node()
+        assert roots == ["model.language_model.layers" if composite else "model.layers"]
+        planned = {name for block in definition.simple_layer_modules(config, quantize_config) for name in block}
+    layers, _ = get_layers_with_prefixes(model, roots)
+    assert len(layers) == 2
+    assert definition.get_num_experts(config) == (4 if routed else 0)
+    for layer in layers:
+        leaves = set(_leaf_paths(layer))
+        assert not {name for name in leaves if not _declared(plan, name)}
+        if routed:
+            prefix = "mlp.experts" if backbone == "qwen3_5_moe" else "experts"
+            expected = {f"{prefix}.{i}.{proj}_proj" for i in range(4) for proj in ("gate", "up", "down")}
+            assert expected <= leaves & planned

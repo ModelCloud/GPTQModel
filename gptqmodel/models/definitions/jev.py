@@ -28,6 +28,20 @@ class JevQModel(BaseQModel):
     lm_head = "proj"
     layer_modules_strict = False
     module_tree = Qwen3_5TextQModel.module_tree
+    defuser_generic_experts = True
+    dynamic_expert_index = "num_experts"
+
+    @classmethod
+    def get_num_experts(cls, model_config):
+        # JEV can wrap a text decoder directly or a multimodal backbone.
+        text = model_config.text_config.get_text_config()
+        count = getattr(text, cls.dynamic_expert_index, None)
+        return 0 if count is None else cls._coerce_expert_count(count)
+
+    @classmethod
+    def after_defuser_conversion(cls, model):
+        if model.config.text_config.model_type == "gemma4":
+            Gemma4ForConditionalGenerationGPTQ.after_defuser_conversion(model)
 
     def after_model_load(self, model, load_quantized_model):
         from ..ports.jev import JevConfig, _legacy_settings
@@ -55,6 +69,9 @@ class JevQModel(BaseQModel):
 
     @classmethod
     def _model_module_tree(cls, model, quantize_config, detector=None):
+        if not hasattr(model, "config"):
+            # Registry tooling inspects the canonical plan before loading a checkpoint.
+            return cls.module_tree
         kind = model.config.text_config.model_type
         definition = {
             "llama": LlamaQModel,
