@@ -88,3 +88,23 @@ def test_tile_order_matches_format():
     # Tile (0, 1): rows 0..15, columns 16..31; value p is row p // 16, column p % 16.
     assert tiles[1, 17].item() == m[1, 17].item()
     assert torch.equal(codec.tiles_to_matrix(tiles, 32, 48), m)
+
+
+@pytest.mark.parametrize("name", sorted(codec.CODES))
+def test_row_tiled_decode_matches_the_full_matrix(name):
+    code = codec.get_code(name)
+    torch.manual_seed(0)
+    rows, columns = 48, 64
+    tiles = (rows // codec.TILE) * (columns // codec.TILE)
+    streams = torch.randint(0, 2**32, (tiles, code.W), dtype=torch.int64)
+    s_row = torch.rand(rows, dtype=torch.float32).to(torch.float16)
+    full = codec.dequantize_rotated(streams, code, code.default_unit, s_row, rows, columns)
+
+    for start, end in ((0, 16), (16, 32), (0, rows), (32, 48)):
+        part = codec.dequantize_rotated_rows(
+            streams, code, code.default_unit, s_row, rows, columns, start, end
+        )
+        assert torch.equal(part, full[start:end])
+
+    with pytest.raises(ValueError):
+        codec.dequantize_rotated_rows(streams, code, code.default_unit, s_row, rows, columns, 4, 20)
