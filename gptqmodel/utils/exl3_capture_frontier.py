@@ -18,9 +18,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 import torch
-import xxhash
 from safetensors.torch import load_file as load_safetensors_file
 
+from ._xxh3 import xxh3_128_file as _xxh3_128_file
 from .exl3_router_candidates import routed_expert_identity, routed_expert_processor_layer
 from .safe import safetensors_save_file as save_safetensors_file
 
@@ -86,14 +86,6 @@ def canonical_json_bytes(value: Any) -> bytes:
 
 def _sha256_bytes(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
-
-
-def _xxh3_128_file(path: Path) -> str:
-    digest = xxhash.xxh3_128()
-    with path.open("rb") as source:
-        while block := source.read(32 * 1024 * 1024):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _fsync_directory(path: Path) -> None:
