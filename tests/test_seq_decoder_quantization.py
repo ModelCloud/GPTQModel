@@ -12,7 +12,7 @@ from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 
 
-@pytest.mark.parametrize("family", FAMILIES + ("bart", "whisper", "xglm"))
+@pytest.mark.parametrize("family", FAMILIES + ("bart", "whisper", "xglm", "prophetnet"))
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
 def test_decoder_quantization_reload(family, recipe, tmp_path):
     options = {"d_model": 32, "vocab_size": 64, "decoder_layers": 1, "decoder_attention_heads": 4,
@@ -20,6 +20,10 @@ def test_decoder_quantization_reload(family, recipe, tmp_path):
                    "eos_token_id": 2, "decoder_start_token_id": 2, "max_position_embeddings": 64, "attn_implementation": "eager"}
     if family == "xglm":
         options.update(num_layers=1, attention_heads=4, ffn_dim=64)
+    if family == "prophetnet":
+        for key in ("d_model", "decoder_layers", "decoder_attention_heads", "encoder_attention_heads"):
+            del options[key]
+        options.update(hidden_size=32, num_decoder_layers=1, num_decoder_attention_heads=4, num_encoder_attention_heads=4)
     source = AutoModelForCausalLM.from_config(AutoConfig.for_model(family, **options))
     path = tmp_path / "original"
     source.save_pretrained(path)
@@ -34,6 +38,10 @@ def test_decoder_quantization_reload(family, recipe, tmp_path):
     prefix = "model.layers.0." if family == "xglm" else "model.decoder.layers.0."
     packed = {prefix + name for name in ("fc1", "fc2", "self_attn.q_proj", "self_attn.k_proj",
                                           "self_attn.v_proj", "self_attn.out_proj")}
+    if family == "prophetnet":
+        packed = {"prophetnet.decoder.layers.0." + n for n in ("self_attn.query_proj", "self_attn.key_proj",
+                  "self_attn.value_proj", "self_attn.out_proj", "self_attn.relative_pos_embeddings",
+                  "feed_forward.intermediate", "feed_forward.output")}
     assert {n for n, m in model.model.named_modules() if isinstance(m, BaseQuantLinear)} == packed
     with torch.inference_mode():
         before = model.model(ids, use_cache=False).logits
