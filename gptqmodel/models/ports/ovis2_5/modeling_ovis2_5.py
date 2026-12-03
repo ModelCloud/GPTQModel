@@ -65,7 +65,17 @@ class Ovis2_5(PreTrainedModel, GenerationMixin):
             processor = self.processor
         return processor.preprocess_inputs(messages, **kwargs)
 
-    def merge_multimodal(self, input_ids, pixel_values=None, grid_thws=None):
+    def merge_multimodal(self, input_ids, pixel_values=None, grid_thws=None,
+                         image_grid_thw=None, pixel_values_videos=None, video_grid_thw=None):
+        if image_grid_thw is not None or video_grid_thw is not None:
+            from .native_ovis import merge_media
+
+            features = {}
+            for kind, pixels, grid in (("image", pixel_values, image_grid_thw), ("video", pixel_values_videos, video_grid_thw)):
+                if pixels is not None:
+                    features[kind] = self.vte(self.visual_tokenizer(pixels, grid))
+            embedding = self.get_wte()
+            return merge_media(self.config, input_ids, embedding(input_ids), embedding, features, self.vte.weight)
         invalid = (input_ids < 0) & ~torch.isin(input_ids, input_ids.new_tensor([VISUAL_ATOM_ID, *INDICATOR_IDS]))
         if invalid.any():
             raise ValueError("Ovis2.5 received an unexpanded or unknown negative visual placeholder")
@@ -90,11 +100,11 @@ class Ovis2_5(PreTrainedModel, GenerationMixin):
         return embeds
 
     def forward(self, input_ids=None, attention_mask=None, pixel_values=None, grid_thws=None,
-                labels=None, inputs_embeds=None, **kwargs):
+                labels=None, inputs_embeds=None, image_grid_thw=None, pixel_values_videos=None, video_grid_thw=None, **kwargs):
         if inputs_embeds is not None and input_ids is not None:
             raise ValueError("Specify input_ids or inputs_embeds, not both")
         if inputs_embeds is None:
-            inputs_embeds = self.merge_multimodal(input_ids, pixel_values, grid_thws)
+            inputs_embeds = self.merge_multimodal(input_ids, pixel_values, grid_thws, image_grid_thw, pixel_values_videos, video_grid_thw)
         return self.llm(inputs_embeds=inputs_embeds, attention_mask=attention_mask, labels=labels, **kwargs)
 
     @torch.no_grad()
@@ -116,11 +126,17 @@ class Ovis2_5(PreTrainedModel, GenerationMixin):
         inputs_embeds = self.merge_multimodal(
             input_ids=inputs,
             pixel_values=kwargs.pop('pixel_values', None),
-            grid_thws=kwargs.pop('grid_thws', None)
+            grid_thws=kwargs.pop('grid_thws', None),
+            image_grid_thw=kwargs.pop('image_grid_thw', None),
+            pixel_values_videos=kwargs.pop('pixel_values_videos', None),
+            video_grid_thw=kwargs.pop('video_grid_thw', None),
         )
         enable_thinking = kwargs.pop('enable_thinking', False)
         enable_thinking_budget = kwargs.pop('enable_thinking_budget', False)
         thinking_budget = kwargs.pop('thinking_budget', 1024)
+
+        if getattr(self.config, "native_media_inputs", False) and not enable_thinking_budget:
+            return self.llm.generate(input_ids=inputs, inputs_embeds=inputs_embeds, attention_mask=attention_mask, **kwargs)
 
         if enable_thinking and enable_thinking_budget:
             if (inputs.shape[0] != 1

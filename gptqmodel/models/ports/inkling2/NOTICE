@@ -1,0 +1,4 @@
+Inkling 2 Small is a model by Thinking Machines Lab. This GPT-QModel port is
+based on the public architecture description and checkpoint metadata in
+https://huggingface.co/thinkingmachines/Inkling-2-Small/tree/885d78bfca61a7e9a498e33cfa7ad35850533b8c .
+Its decoder and image encoder reuse GPT-QModel's local Inkling 2 components.

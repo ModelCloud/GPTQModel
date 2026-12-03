@@ -1,0 +1,9 @@
+These GPT-QModel configurations were written against published architecture descriptions,
+checkpoint metadata and the observable configuration API. They reuse the existing
+package-local Llama, GLM-4-MoE and DeepSeek-V3 decoder implementations.
+
+InternLM3: https://huggingface.co/internlm/internlm3-8b-instruct/tree/28c99415adaf61767bd1c619f4f99f308fdfd223
+IQuest-Coder: https://huggingface.co/IQuestLab/IQuest-Coder-V1-40B-Instruct/tree/265a7cba7dc0a9cec7a9e8f3f1f7dc873acee206
+Param-2: https://huggingface.co/bharatgenai/Param2-17B-A2.4B-Thinking/tree/a49618234cc317129db8c77778973d3b2bb0d6d1
+Sarvam: https://huggingface.co/sarvamai/sarvam-30b/tree/2784c524a2f2a08f597adc5530d13ec66079e347
+Sarvam MLA: https://huggingface.co/sarvamai/sarvam-105b/tree/abe264bdb8fb2244daadaa59ebc2020b3c139e89

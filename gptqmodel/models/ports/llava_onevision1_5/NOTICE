@@ -1,0 +1,8 @@
+LLaVA-OneVision-1.5 is described by the Deep-VLM project. This independent
+implementation uses the published patch, attention and merger architecture,
+checkpoint tensor layouts and a package-owned Qwen3 language decoder.
+
+Paper: https://arxiv.org/abs/2509.23661
+Architecture: https://huggingface.co/docs/transformers/v5.25.1/model_doc/llava_onevision1_5
+4B checkpoint: https://huggingface.co/Deep-VLM/LLaVA-OneVision-1.5-4B-Instruct-hf/tree/a0e80894787a0f0eb801dd4dfd5ad2a15a09902b
+8B checkpoint: https://huggingface.co/Deep-VLM/LLaVA-OneVision-1.5-8B-Instruct-hf/tree/b506cb01dc6110ec5436f28f86eacb3d067e3d6d

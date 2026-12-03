@@ -1,0 +1,3 @@
+Independent implementation of the architecture documented in the OpenBMB
+MiniCPM5-15B-A2.5B release: https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B .
+Reuses GPT-QModel's existing GLM routing, expert and residual blocks.

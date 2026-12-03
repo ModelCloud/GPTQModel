@@ -178,9 +178,10 @@ def test_inkling2_loop_public_loader_uses_local_code_and_checkpoint_keys(tmp_pat
     save_file(checkpoint, tmp_path / "model.safetensors", metadata={"format": "pt"})
 
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
+    upstream_mapping = repr(get_checkpoint_conversion_mapping("inkling2_loop"))
     wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=True)
     assert isinstance(wrapper.model, modeling.Inkling2LoopForConditionalGeneration)
-    assert get_checkpoint_conversion_mapping("inkling2_loop") is None
+    assert repr(get_checkpoint_conversion_mapping("inkling2_loop")) == upstream_mapping
     for name in ("model.language_model.embed_tokens.weight", "model.language_model.layers.1.attention_input.query"):
         torch.testing.assert_close(wrapper.model.state_dict()[name], source.state_dict()[name], rtol=0, atol=0)
     assert type(wrapper).awq_fold_declarations is not BaseQModel.awq_fold_declarations

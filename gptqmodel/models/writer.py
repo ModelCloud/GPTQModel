@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Union
 import pcre
 import torch
 from transformers import PreTrainedTokenizerFast, ProcessorMixin
+from transformers.decision.configuration_utils import DecisionConfig
 from transformers.dynamic_module_utils import custom_object_save
 
 from .._quant_methods import (
@@ -960,12 +961,15 @@ def _save_tokenizer_and_processor(owner, save_dir: str) -> None:
 
 
 def _save_live_generation_config(model, save_dir: str, *, require_can_generate: bool) -> None:
-    """Serialize the live ``model.generation_config`` (#5387).
+    """Serialize live generation parameters and decision labels/calibration.
 
     ``require_can_generate=True`` (config-only export) saves only when the model
     has a callable ``can_generate`` that returns True. Otherwise a missing
     ``can_generate`` does not block the save; only a False result does.
     """
+    decision_config = getattr(model, "decision_config", None)
+    if isinstance(decision_config, DecisionConfig):
+        decision_config.save_pretrained(save_dir)
     generation_config = getattr(model, "generation_config", None)
     if generation_config is None:
         return

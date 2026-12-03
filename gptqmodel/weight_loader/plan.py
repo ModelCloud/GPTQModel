@@ -47,6 +47,33 @@ __all__ = [
 ]
 
 
+@dataclass(frozen=True)
+class _CheckpointTranspose:
+    """One-to-one transpose carried in the resolver's fourth (layout) slot.
+
+    Keeping the marker with the selected name lets direct and grouped reads
+    share the operation, including square matrices and negative axes.
+    """
+
+    dim0: int
+    dim1: int
+    check_dims: bool
+
+
+class _SizedSplit(int):
+    """HF Split selects contiguous ranges sized by the destination parameters."""
+
+    def __new__(cls, dim: int, sizes: tuple[int, ...]):
+        value = super().__new__(cls, dim)
+        value.sizes = sizes
+        return value
+
+    def select(self, tensor: torch.Tensor, index: int, dim: int) -> Optional[torch.Tensor]:
+        if not -tensor.ndim <= dim < tensor.ndim or tensor.shape[dim] != sum(self.sizes):
+            return None
+        return tensor.narrow(dim, sum(self.sizes[:index]), self.sizes[index]).contiguous()
+
+
 class _SplitDimWithInterleave(int):
     """Integer split dimension carrying a preceding HF Interleave operation.
 
@@ -152,6 +179,7 @@ def slice_fused_mx_checkpoint_tensor(
 ) -> Optional[torch.Tensor]:
     """Select one expert/split from a fused MXFP4 blocks or scales tensor."""
 
+    sized_split = split_dim if isinstance(split_dim, _SizedSplit) else None
     if expert_index is not None:
         if tensor.shape[0] <= expert_index:
             return None
@@ -159,6 +187,8 @@ def slice_fused_mx_checkpoint_tensor(
         if split_dim is not None and split_dim > 0:
             split_dim -= 1
     if split_index is not None and split_dim is not None:
+        if sized_split is not None:
+            return sized_split.select(tensor, split_index, int(split_dim))
         if tensor.shape[split_dim] % 2:
             return None
         tensor = tensor.chunk(2, dim=split_dim)[split_index]
@@ -175,6 +205,17 @@ def transform_checkpoint_tensor(
     prefer_transposed: Optional[bool] = None,
 ) -> Optional[torch.Tensor]:
     """Slice fused checkpoint tensors into the tensor layout expected by the shell module."""
+
+    if isinstance(split_dim, _CheckpointTranspose):
+        # A square matrix gives no shape cue. An unconditional Transpose must
+        # still run once, while a shape-conditional one must preserve it.
+        if not split_dim.check_dims or (expected_shape is not None and tuple(tensor.shape) != expected_shape):
+            if not all(-tensor.ndim <= dim < tensor.ndim for dim in (split_dim.dim0, split_dim.dim1)):
+                return None
+            tensor = tensor.transpose(split_dim.dim0, split_dim.dim1)
+        if expected_shape is not None and tuple(tensor.shape) != expected_shape:
+            return None
+        return tensor.contiguous()
 
     interleave_dim = getattr(split_dim, "interleave_dim", None)
     interleave_inverse = bool(getattr(split_dim, "interleave_inverse", False))
@@ -219,6 +260,12 @@ def transform_checkpoint_tensor(
         tensor = apply_interleave(tensor, interleave_dim)
         if tensor is None:
             return None
+
+    if isinstance(split_dim, _SizedSplit):
+        tensor = split_dim.select(tensor, split_index, effective_split_dim)
+        if tensor is None or (expected_shape is not None and tuple(tensor.shape) != tuple(expected_shape)):
+            return None
+        return tensor
 
     if expected_shape is None:
         if split_index is not None:

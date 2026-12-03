@@ -115,6 +115,11 @@ class Ovis2_5QModel(BaseQModel):
         for batch in batched_conversations(conversations, batch_size, process_func=self.preprocess_dataset):
             for sample in batch:
                 sample = self.replace_image_with_pil(sample)
+                if getattr(self.model.config, "native_media_inputs", False):
+                    calib_data.append(dict(self.processor.apply_chat_template(
+                        sample, tokenize=True, return_dict=True, return_tensors="pt", add_generation_prompt=True,
+                    )))
+                    continue
                 input_ids, pixel_values, grid_thws = self.model.preprocess_inputs(
                     messages=sample,
                     add_generation_prompt=True,

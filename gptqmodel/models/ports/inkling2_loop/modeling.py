@@ -49,7 +49,7 @@ from transformers.modeling_utils import PreTrainedModel, slice_logits_to_keep
 from transformers.utils.deprecation import deprecate_kwarg
 
 from .configuration import Inkling2LoopConfig, Inkling2LoopTextConfig
-from .conversion import build_checkpoint_mapping
+from .conversion import build_checkpoint_mapping, dense_expert_conversions
 from .experts import Inkling2LoopExperts, build_experts
 from .vision import Inkling2LoopVisionModel
 
@@ -678,8 +678,11 @@ class Inkling2LoopMessageAttentionResidual(nn.Module):
         # them back into the four message slots.
         num_loop_layers = config.loop_layer_index_end - config.loop_layer_index_start
         shape = (2 * num_loop_layers, config.hidden_size)
-        self.query = nn.Parameter(torch.zeros(*shape, dtype=torch.float32))
-        self.kv_query = nn.Parameter(torch.zeros(*shape, dtype=torch.float32))
+        if config.fused_message_queries:
+            self.query = nn.Parameter(torch.zeros(num_loop_layers, 4, config.hidden_size, dtype=torch.float32))
+        else:
+            self.query = nn.Parameter(torch.zeros(*shape, dtype=torch.float32))
+            self.kv_query = nn.Parameter(torch.zeros(*shape, dtype=torch.float32))
         self.norm = Inkling2LoopUnweightedRMSNorm()
         self.config = config
 
@@ -692,10 +695,13 @@ class Inkling2LoopMessageAttentionResidual(nn.Module):
         stacked = torch.cat([block_states, partial_block_states.unsqueeze(-2)], dim=-2).float()
         stacked = self.norm(stacked)
         hidden_size = stacked.shape[-1]
-        query = self.query[2 * loop_layer_idx].float()
-        mlp_query = self.query[2 * loop_layer_idx + 1].float()
-        key_value = self.kv_query[2 * loop_layer_idx : 2 * loop_layer_idx + 2].float()
-        queries = torch.cat([query[None], key_value, mlp_query[None]], dim=0)
+        if self.config.fused_message_queries:
+            queries = self.query[loop_layer_idx].float()
+        else:
+            query = self.query[2 * loop_layer_idx].float()
+            mlp_query = self.query[2 * loop_layer_idx + 1].float()
+            key_value = self.kv_query[2 * loop_layer_idx : 2 * loop_layer_idx + 2].float()
+            queries = torch.cat([query[None], key_value, mlp_query[None]], dim=0)
         queries = queries.expand(*stacked.shape[:-2], -1, -1)
         attended = _attend(queries, stacked, stacked, None, hidden_size**-0.5)
         return attended.transpose(1, 2)
@@ -937,9 +943,12 @@ class Inkling2LoopPreTrainedModel(PreTrainedModel):
         # Transformers 5.23 exposes object-based conversion rules through the
         # load config. The released checkpoint needs indexed renames that the
         # string-only key_mapping argument cannot express.
+        mapping = build_checkpoint_mapping()
+        text_config = model.config.get_text_config()
+        mapping.extend(dense_expert_conversions(text_config))
         load_config = replace(
             load_config,
-            weight_mapping=[*build_checkpoint_mapping(), *(load_config.weight_mapping or ())],
+            weight_mapping=[*mapping, *(load_config.weight_mapping or ())],
         )
         return PreTrainedModel._load_pretrained_model(
             model, state_dict, checkpoint_files, load_config, expected_keys,
@@ -965,7 +974,7 @@ class Inkling2LoopPreTrainedModel(PreTrainedModel):
             module, (Inkling2LoopBlockAttentionResidual, Inkling2LoopMessageAttentionResidual)
         ):
             nn.init.zeros_(module.query)
-            if isinstance(module, Inkling2LoopMessageAttentionResidual):
+            if isinstance(module, Inkling2LoopMessageAttentionResidual) and hasattr(module, "kv_query"):
                 nn.init.zeros_(module.kv_query)
 
 
@@ -997,7 +1006,8 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
         self.norm = Inkling2LoopRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.gradient_checkpointing = False
         self.final_input = Inkling2LoopBlockAttentionResidual(config)
-        self.message_input = Inkling2LoopMessageAttentionResidual(config)
+        if config.loop_layer_index_end > config.loop_layer_index_start:
+            self.message_input = Inkling2LoopMessageAttentionResidual(config)
         self.post_init()
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")

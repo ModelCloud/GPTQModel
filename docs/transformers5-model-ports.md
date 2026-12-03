@@ -1,10 +1,64 @@
 # GPT-QModel Transformers 5 model ports
 
-GPT-QModel requires `transformers>=5.25.1` and Python 3.11+. The native ports
-are generated from the Transformers 5.25.1 sources and use its framework APIs.
+GPT-QModel requires `transformers>=5.25.1` and Python 3.11+. The code under `ports/native` tracks the Transformers 5.25.1 sources. Independent ports under `ports/<family>` implement published architectures using GPT-QModel components and Transformers framework APIs.
 When updating the source release, refresh the ports and their local patches with
 `scripts/vendor_transformers_ports.py --refresh`, regenerate the parity fixtures,
 and run the native parity, auto-registry and definition-loading tests.
+
+## Models introduced in Transformers 5.23 through 5.25.1
+
+Comparing the 5.22.2 distribution with 5.25.1 yields 26 new model families. This count includes config-only families that share an existing decoder. Text, vision and audio components within one composite model count as one family.
+
+| First release | Already present in GPT-QModel | Added to GPT-QModel |
+| --- | --- | --- |
+| 5.23 | dots3_note, lfm3, lfm3_vl | granite_docling, inkling2, internlm3, iquestcoder, jev |
+| 5.24 | apertus1p5, exaone, inkling2_loop | dory, hy_v4_vl, lara_mini, omniasr, omniasr_ctc, sarvam_mla, sarvam_moe, wavtokenizer |
+| 5.25 | ovis2_5 | ergo, kolibri1_1, llava_onevision1_5, minicpm5_moe, param2moe, pi05 |
+
+Two task mappings were also added for families that predate 5.23. Beam gained token classification. JEV decision checkpoints can identify themselves using their Gemma 4, Qwen2 or Qwen3.5 backbone and a decision-head sidecar.
+
+InternLM3 and the standard IQuest-Coder models use the local Llama decoder. Param-2 MoE and Sarvam-30B use the local GLM-4-MoE decoder. Sarvam-105B uses the local DeepSeek-V3 decoder. Each family retains its checkpoint configuration and model type. IQuest's looped architecture is a separate model.
+
+Use the task-specific class for continuous actions, audio codes, decisions or CTC transcription. For example, these calls load the WavTokenizer codec and PI0.5 policy into GPT-QModel classes:
+
+```python
+from gptqmodel.models.ports.pi05 import PI05ForConditionalGeneration
+from gptqmodel.models.ports.wavtokenizer import WavTokenizerModel
+
+codec = WavTokenizerModel.from_pretrained("swiss-ai/wavtokenizer-small-speech-40token")
+policy = PI05ForConditionalGeneration.from_pretrained("lerobot/pi05_base")
+```
+
+The GPTQ/AWQ entry point for supported decoder models is `GPTQModel.load`. The available task heads and quantization coverage are listed in [Supported models](supported-models.md).
+
+### How a checkpoint selects a local task
+
+A checkpoint's model type and the requested task select its model class. A speech encoder, CTC head and speech generation model can use different weights and output types. The locally declared task tables keep those choices explicit.
+
+```mermaid
+flowchart TD
+    A["GPTQModel.load"] --> B["load_model_config reads selected config.json"]
+    B --> C{"Backbone eligible for a JEV sidecar?"}
+    C -- yes --> D{"legacy_config finds decision metadata?"}
+    D -- yes --> E["JevConfig and JevQModel"]
+    C -- no --> F["local_model_loader_for_config"]
+    D -- no --> F
+    F --> G["Definition-owned LocalModelLoader"]
+    H["Explicit task loader, e.g. NativeForCTC"] --> I["NativeConfig reads the selected config"]
+    I --> J{"_NativeModel._model_class finds a local task entry?"}
+    J -- yes --> K["Load package-owned class and checkpoint weights"]
+    J -- no --> L["Raise unsupported task/model_type"]
+    G --> K
+    E --> K
+    classDef failure fill:#ffe3db,stroke:#a23e24,color:#241913
+    class L failure
+```
+
+| Operation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Look up a task class | `_registry` described generated families only. | `_local_registry` combines generated entries and independent model classes; each task has its own table. |
+| Load a decision checkpoint with a backbone model type | `load_model_config` selected the backbone's definition. | For supported backbone types it checks the selected revision and subfolder for a decision sidecar before selecting the definition. |
+| Load packed query, key and value projections from disk | Equal-sized chunks could assign the wrong rows to grouped-query attention projections. | `CheckpointTranslator` reads each destination shape; `_SizedSplit` uses the cumulative widths to select the correct rows. |
 
 ## Porting policy
 

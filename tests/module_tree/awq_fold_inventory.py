@@ -70,6 +70,12 @@ def _released(path, *key):
 # variant exists because a definition or the generic planner branches on that
 # field, or because the repository pins a released config for the definition.
 CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
+    # Jev selects the complete decoder tree from its decision backbone. Its default
+    # covers qwen3_5_text; the remaining supported task layouts have distinct owners.
+    "jev": {
+        kind: {"overrides": {"text_config": {"model_type": kind}}}
+        for kind in ("gemma4", "gemma4_text", "llama", "qwen2", "qwen3_5", "qwen3_5_moe")
+    },
     # Generic planner: the llm-awq GQA gate (`awq_scale_optimize_shape_dependent_modules`)
     # drops v_proj -> o_proj when v and o differ in shape; the default is MHA.
     "llama": {

@@ -38,6 +38,17 @@ from .configuration_apertus1p5 import Apertus1p5Config, Apertus1p5TextConfig, Ap
 from .modeling_wavtokenizer import WavTokenizerEncoderModel
 
 
+def _audio_arguments(input_features, feature_attention_mask, input_values, padding_mask):
+    if input_features is not None and input_values is not None:
+        raise ValueError("Supply one audio waveform argument: input_values or input_features")
+    if padding_mask is not None and feature_attention_mask is not None:
+        raise ValueError("Supply one audio mask argument: padding_mask or feature_attention_mask")
+    return (
+        input_values if input_features is None else input_features,
+        padding_mask if feature_attention_mask is None else feature_attention_mask,
+    )
+
+
 @auto_docstring
 @dataclass
 class Apertus1p5VisionTokenizerEncoderOutput(ModelOutput):
@@ -525,16 +536,25 @@ class Apertus1p5Model(Apertus1p5PreTrainedModel):
     @auto_docstring(custom_intro="Tokenizes audio and embeds its discrete codes with the text embedding layer.")
     def get_audio_features(
         self,
-        input_features: torch.Tensor,
-        feature_attention_mask: torch.Tensor,
+        input_features: torch.Tensor | None = None,
+        feature_attention_mask: torch.Tensor | None = None,
+        input_values: torch.Tensor | None = None,
+        padding_mask: torch.Tensor | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple | Apertus1p5AudioTokenizerModelOutput:
         r"""
         input_features (`torch.Tensor` of shape `(num_clips, 1, max_length)`):
             Mono 24 kHz waveforms, padded to a common length.
+        input_values (`torch.Tensor`, *optional*):
+            Waveform input under the Transformers audio API, equivalent to `input_features`.
+        padding_mask (`torch.Tensor`, *optional*):
+            Sample mask for `input_values` with one for valid samples and zero for right padding.
         feature_attention_mask (`torch.Tensor` of shape `(num_clips, max_length)`):
             Mask with 1 for valid samples and 0 for padding, as returned by the feature extractor.
         """
+        input_features, feature_attention_mask = _audio_arguments(
+            input_features, feature_attention_mask, input_values, padding_mask
+        )
         vocab_ids = self.get_audio_tokens(input_features, feature_attention_mask)
         split_sizes = self._get_audio_token_counts(feature_attention_mask)
         audio_embeddings = self.get_input_embeddings()(vocab_ids)
@@ -599,6 +619,8 @@ class Apertus1p5Model(Apertus1p5PreTrainedModel):
         inputs_embeds: torch.Tensor | None = None,
         use_cache: bool | None = None,
         mm_encoder_outputs: dict[str, BaseModelOutputWithPooling] | None = None,
+        input_values: torch.Tensor | None = None,
+        padding_mask: torch.Tensor | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple | BaseModelOutputWithPast:
         r"""
@@ -610,6 +632,10 @@ class Apertus1p5Model(Apertus1p5PreTrainedModel):
         input_features (`torch.Tensor` of shape `(num_clips, 1, max_length)`, *optional*):
             Processor-produced mono 24 kHz waveforms, peak-normalized and padded. Requires
             `feature_attention_mask`; rows must follow expanded audio-placeholder order.
+        input_values (`torch.Tensor`, *optional*):
+            Waveform input under the Transformers audio API, equivalent to `input_features`.
+        padding_mask (`torch.Tensor`, *optional*):
+            Sample mask for `input_values` with one for valid samples and zero for right padding.
         feature_attention_mask (`torch.Tensor` of shape `(num_clips, max_length)`, *optional*):
             Right-padded mask with 1 for valid samples and 0 for padding, required with `input_features`.
         inputs_embeds (`torch.Tensor` of shape `(batch_size, sequence_length, hidden_size)`, *optional*):
@@ -622,6 +648,9 @@ class Apertus1p5Model(Apertus1p5PreTrainedModel):
         """
         if pixel_values is not None and mm_encoder_outputs is not None:
             raise ValueError("You cannot specify both pixel_values and mm_encoder_outputs at the same time")
+        input_features, feature_attention_mask = _audio_arguments(
+            input_features, feature_attention_mask, input_values, padding_mask
+        )
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError(
                 "You cannot specify both input_ids and inputs_embeds at the same time, and must specify either one"
@@ -701,17 +730,23 @@ class Apertus1p5ForConditionalGeneration(Apertus1p5PreTrainedModel, GenerationMi
     @auto_docstring
     def get_audio_features(
         self,
-        input_features: torch.Tensor,
-        feature_attention_mask: torch.Tensor,
+        input_features: torch.Tensor | None = None,
+        feature_attention_mask: torch.Tensor | None = None,
+        input_values: torch.Tensor | None = None,
+        padding_mask: torch.Tensor | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple | Apertus1p5AudioTokenizerModelOutput:
         r"""
         input_features (`torch.Tensor` of shape `(num_clips, 1, max_length)`):
             Mono 24 kHz waveforms, padded to a common length.
+        input_values (`torch.Tensor`, *optional*):
+            Waveform input under the Transformers audio API, equivalent to `input_features`.
+        padding_mask (`torch.Tensor`, *optional*):
+            Sample mask for `input_values` with one for valid samples and zero for right padding.
         feature_attention_mask (`torch.Tensor` of shape `(num_clips, max_length)`):
             Mask with 1 for valid samples and 0 for padding, as returned by the feature extractor.
         """
-        return self.model.get_audio_features(input_features, feature_attention_mask, **kwargs)
+        return self.model.get_audio_features(input_features, feature_attention_mask, input_values, padding_mask, **kwargs)
 
     @can_return_tuple
     @auto_docstring
@@ -731,6 +766,8 @@ class Apertus1p5ForConditionalGeneration(Apertus1p5PreTrainedModel, GenerationMi
         labels: torch.LongTensor | None = None,
         logits_to_keep: int | torch.Tensor = 0,
         mm_encoder_outputs: dict[str, BaseModelOutputWithPooling] | None = None,
+        input_values: torch.Tensor | None = None,
+        padding_mask: torch.Tensor | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple | CausalLMOutputWithPast:
         r"""
@@ -740,6 +777,10 @@ class Apertus1p5ForConditionalGeneration(Apertus1p5PreTrainedModel, GenerationMi
             Unpadded `(height, width)` per image, required with `pixel_values`.
         input_features (`torch.Tensor` of shape `(num_clips, 1, max_length)`, *optional*):
             Padded, peak-normalized mono 24 kHz waveforms in audio-placeholder order. Requires `feature_attention_mask`.
+        input_values (`torch.Tensor`, *optional*):
+            Waveform input under the Transformers audio API, equivalent to `input_features`.
+        padding_mask (`torch.Tensor`, *optional*):
+            Sample mask for `input_values` with one for valid samples and zero for right padding.
         feature_attention_mask (`torch.Tensor` of shape `(num_clips, max_length)`, *optional*):
             Audio sample mask: 1 for valid samples, 0 for right padding. Required with `input_features`.
         inputs_embeds (`torch.Tensor` of shape `(batch_size, sequence_length, hidden_size)`, *optional*):
@@ -763,6 +804,8 @@ class Apertus1p5ForConditionalGeneration(Apertus1p5PreTrainedModel, GenerationMi
             image_sizes=image_sizes,
             input_features=input_features,
             feature_attention_mask=feature_attention_mask,
+            input_values=input_values,
+            padding_mask=padding_mask,
             attention_mask=attention_mask,
             position_ids=position_ids,
             past_key_values=cache,
@@ -796,6 +839,11 @@ class Apertus1p5ForConditionalGeneration(Apertus1p5PreTrainedModel, GenerationMi
         **model_kwargs,
     ) -> tuple[torch.LongTensor | None, dict[str, Any]]:
         """Expand audio clips by prompt; shared generation handles precomputed image features."""
+        if "input_values" in model_kwargs or "padding_mask" in model_kwargs:
+            model_kwargs["input_features"], model_kwargs["feature_attention_mask"] = _audio_arguments(
+                model_kwargs.get("input_features"), model_kwargs.get("feature_attention_mask"),
+                model_kwargs.pop("input_values", None), model_kwargs.pop("padding_mask", None),
+            )
         if expand_size == 1 or model_kwargs.get("input_features") is None:
             return super()._expand_inputs_for_generation(expand_size, is_encoder_decoder, input_ids, **model_kwargs)
 

@@ -5,9 +5,11 @@
 
 from ..base import AWQFoldDeclaration, BaseQModel
 from ..local import LocalModelLoader
+from ..ports.exaone.checkpoint import NATIVE_CHECKPOINT_ALIASES
 
 
 class ExaOneQModel(BaseQModel):
+    HF_CONVERSION_MAP_REVERSED = NATIVE_CHECKPOINT_ALIASES
     awq_groups_from_tree_order = True
 
     loader = LocalModelLoader(

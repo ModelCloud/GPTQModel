@@ -176,6 +176,7 @@ class Siglip2Attention(nn.Module):
         hidden_states: torch.Tensor,
         cu_seqlens: torch.Tensor,
         position_embeddings: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
+        output_attentions=False,
     ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
         """Input shape: Batch x Time x Channel"""
 
@@ -196,20 +197,24 @@ class Siglip2Attention(nn.Module):
             keys = keys.squeeze(0)
 
         outputs = []
+        weights = []
         cu = cu_seqlens.tolist()
         for start_idx, end_idx in zip(cu[:-1], cu[1:]):
             q_i, k_i, v_i = [x[start_idx:end_idx].transpose(0, 1).unsqueeze(0)
                              for x in (queries, keys, values)]
-            if self.config._attn_implementation == "eager":
+            if self.config._attn_implementation == "eager" or output_attentions:
                 scores = (q_i @ k_i.transpose(-1, -2)) * self.scale
-                output_i = scores.float().softmax(-1).to(v_i.dtype) @ v_i
+                probabilities = scores.float().softmax(-1).to(v_i.dtype)
+                output_i = probabilities @ v_i
+                if output_attentions:
+                    weights.append(probabilities)
             else:
                 output_i = F.scaled_dot_product_attention(q_i, k_i, v_i, dropout_p=0.0)
             outputs.append(output_i.transpose(1, 2).reshape(-1, self.embed_dim))
         attn_output = torch.cat(outputs, dim=0)
 
         attn_output = self.out_proj(attn_output)
-        return attn_output
+        return attn_output, weights
 
 class Siglip2MLP(nn.Module):
     def __init__(self, config):
@@ -239,15 +244,17 @@ class Siglip2EncoderLayer(GradientCheckpointingLayer):
         self,
         hidden_states: torch.Tensor,
         cu_seqlens: torch.Tensor,
-        position_embeddings: torch.Tensor
+        position_embeddings: torch.Tensor,
+        output_attentions=False,
     ) -> tuple[torch.FloatTensor]:
         residual = hidden_states
 
         hidden_states = self.layer_norm1(hidden_states)
-        hidden_states = self.self_attn(
+        hidden_states, _ = self.self_attn(
             hidden_states=hidden_states,
             cu_seqlens=cu_seqlens,
-            position_embeddings=position_embeddings
+            position_embeddings=position_embeddings,
+            output_attentions=output_attentions,
         )
         hidden_states = residual + hidden_states
 
@@ -258,27 +265,8 @@ class Siglip2EncoderLayer(GradientCheckpointingLayer):
 
         return hidden_states
 
-class Siglip2Encoder(nn.Module):
-    """
-    Transformer encoder consisting of `config.num_hidden_layers` self attention layers. Each layer is a
-    [`Siglip2EncoderLayer`].
-
-    Args:
-        config: Siglip2NavitConfig
-    """
-
-    def __init__(self, config: Siglip2NavitConfig):
-        super().__init__()
-        self.config = config
-        self.layers = nn.ModuleList([Siglip2EncoderLayer(config) for _ in range(config.num_hidden_layers)])
-
-        self.rotary_pos_emb = VisionRotaryEmbedding(config.hidden_size // config.num_attention_heads // 2)
-        self.patch_size = config.patch_size
-        self.hidden_stride = config.hidden_stride
-        self.window_size = config.window_size
-        self.spatial_merge_unit = config.hidden_stride * config.hidden_stride
-        self.fullatt_block_indexes = None if config.fullatt_block_indexes is None else ([int(i) for i in config.fullatt_block_indexes.split('|')] if isinstance(config.fullatt_block_indexes, str) else list(config.fullatt_block_indexes))
-
+class PackedVisionEncoder:
+    """Pack variable patch grids into full-frame or window attention blocks."""
 
     # copied from qwen2.5_vl
     def rot_pos_emb(self, grid_thw):
@@ -351,10 +339,11 @@ class Siglip2Encoder(nn.Module):
 
         return window_index, cu_window_seqlens
 
-    def forward(
+    def encode_patches(
         self,
         inputs_embeds,
         grid_thws: torch.Tensor,
+        output_attentions=False,
     ) -> torch.Tensor:
         rotary_pos_emb = self.rot_pos_emb(grid_thws)
         window_index, cu_window_seqlens = self.get_window_index(grid_thws)
@@ -393,12 +382,37 @@ class Siglip2Encoder(nn.Module):
                 cu_seqlens_tmp = cu_seqlens
             else:
                 cu_seqlens_tmp = cu_window_seqlens
-            hidden_states = block(hidden_states, cu_seqlens_tmp, position_embeddings)
+            hidden_states = block(hidden_states, cu_seqlens_tmp, position_embeddings, output_attentions=output_attentions)
         # tokens = self.post_trunk_norm(tokens)
         hidden_states = hidden_states.reshape(seq_len // self.spatial_merge_unit, self.spatial_merge_unit, -1)
         hidden_states = hidden_states[reverse_indices, :].reshape(seq_len, -1)
 
         return hidden_states
+
+class Siglip2Encoder(PackedVisionEncoder, nn.Module):
+    """
+    Transformer encoder consisting of `config.num_hidden_layers` self attention layers. Each layer is a
+    [`Siglip2EncoderLayer`].
+
+    Args:
+        config: Siglip2NavitConfig
+    """
+
+    def __init__(self, config: Siglip2NavitConfig):
+        super().__init__()
+        self.config = config
+        self.layers = nn.ModuleList([Siglip2EncoderLayer(config) for _ in range(config.num_hidden_layers)])
+
+        self.rotary_pos_emb = VisionRotaryEmbedding(config.hidden_size // config.num_attention_heads // 2)
+        self.patch_size = config.patch_size
+        self.hidden_stride = config.hidden_stride
+        self.window_size = config.window_size
+        self.spatial_merge_unit = config.hidden_stride * config.hidden_stride
+        self.fullatt_block_indexes = None if config.fullatt_block_indexes is None else ([int(i) for i in config.fullatt_block_indexes.split('|')] if isinstance(config.fullatt_block_indexes, str) else list(config.fullatt_block_indexes))
+
+
+    forward = PackedVisionEncoder.encode_patches
+
 
 class Siglip2VisionTransformer(nn.Module):
     def __init__(self, config: Siglip2NavitConfig):

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from typing import Optional
 
 from transformers.configuration_utils import PreTrainedConfig
@@ -131,6 +132,7 @@ class Inkling2LoopTextConfig(PreTrainedConfig):
     loop_layer_index_end: int = 18
     loop_num_passes: int = 3
     loop_gate_rank: int = 64
+    fused_message_queries: bool = False
     # ``"nvfp4"`` / ``"mxfp8"`` per layer for the routed experts, or None for a
     # dense (bf16) checkpoint. Filled from the checkpoint manifest on load.
     experts_formats: Optional[list[Optional[str]]] = None
@@ -164,7 +166,7 @@ class Inkling2LoopTextConfig(PreTrainedConfig):
 
         if self.loop_num_passes < 1:
             raise ValueError(f"`loop_num_passes` ({self.loop_num_passes}) must be at least 1")
-        if self.loop_layer_index_start <= 0:
+        if self.loop_layer_index_start <= 0 and (self.loop_layer_index_end != 0 or self.loop_num_passes != 1):
             raise ValueError("`loop_layer_index_start` must be greater than 0")
         for name in ("loop_layer_index_start", "loop_layer_index_end"):
             value = getattr(self, name)
@@ -220,11 +222,11 @@ class Inkling2LoopConfig(PreTrainedConfig):
         kwargs.pop("quantization_config", None)
         super().__post_init__(**kwargs)
         if isinstance(self.vision_config, dict):
-            self.vision_config = Inkling2LoopVisionConfig(
+            self.vision_config = self.sub_configs_defaults["vision_config"](
                 **{k: v for k, v in self.vision_config.items() if k != "model_type"}
             )
         if isinstance(self.text_config, dict):
-            self.text_config = Inkling2LoopTextConfig(
+            self.text_config = self.sub_configs_defaults["text_config"](
                 **{k: v for k, v in self.text_config.items() if k != "model_type"}
             )
         if self.vision_config.text_hidden_size != self.text_config.hidden_size:
@@ -245,6 +247,21 @@ class Inkling2LoopConfig(PreTrainedConfig):
     def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
         loaded = super().from_pretrained(pretrained_model_name_or_path, **kwargs)
         config = loaded[0] if isinstance(loaded, tuple) else loaded
+        if config.text_config.loop_layer_index_end > config.text_config.loop_layer_index_start:
+            root = Path(pretrained_model_name_or_path) / (kwargs.get("subfolder") or "")
+            index = root / "model.safetensors.index.json"
+            archive = root / "model.safetensors"
+            names = ()
+            if index.is_file():
+                names = json.loads(index.read_text())["weight_map"]
+            elif archive.is_file():
+                from safetensors import safe_open
+
+                with safe_open(archive, framework="pt") as tensors:
+                    names = tensors.keys()
+            message = "model.language_model.message_input."
+            if message + "query" in names:
+                config.text_config.fused_message_queries = message + "kv_query" not in names
         formats = read_expert_formats(
             pretrained_model_name_or_path,
             subfolder=kwargs.get("subfolder"),

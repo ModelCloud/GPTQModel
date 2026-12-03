@@ -169,10 +169,10 @@ class ExaoneSelfAttention(nn.Module):
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.q_proj = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=False)
-        self.k_proj = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=False)
-        self.out_proj = nn.Linear(self.num_heads * self.head_dim, config.hidden_size, bias=False)
+        self.q_proj = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=config.attention_bias)
+        self.k_proj = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.v_proj = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.out_proj = nn.Linear(self.num_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
 
     def forward(self, hidden_states, attention_mask=None, position_embeddings=None, past_key_values=None, **kwargs):
         if position_embeddings is None:
@@ -206,9 +206,9 @@ class ExaoneAttention(nn.Module):
 class ExaoneGatedMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.c_fc_0 = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.c_fc_1 = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.c_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+        self.c_fc_0 = nn.Linear(config.hidden_size, config.intermediate_size, bias=config.mlp_bias)
+        self.c_fc_1 = nn.Linear(config.hidden_size, config.intermediate_size, bias=config.mlp_bias)
+        self.c_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=config.mlp_bias)
         self.act = ACT2FN[config.activation_function]
 
     def forward(self, hidden_states):
@@ -238,6 +238,15 @@ class ExaonePreTrainedModel(PreTrainedModel):
     _supports_sdpa = True
     _supports_attention_backend = True
     _can_record_outputs = {"hidden_states": ExaoneBlock, "attentions": ExaoneSelfAttention}
+
+    @classmethod
+    def from_pretrained(cls, pretrained_model_name_or_path, *model_args, **kwargs):
+        from .checkpoint import checkpoint_key_mapping
+
+        aliases = checkpoint_key_mapping(native_to_release=True)
+        aliases.update(checkpoint_key_mapping(native_to_release=True, bare=True))
+        aliases.update(kwargs.pop("key_mapping", None) or {})
+        return super().from_pretrained(pretrained_model_name_or_path, *model_args, key_mapping=aliases, **kwargs)
 
     def _init_weights(self, module):
         super()._init_weights(module)
