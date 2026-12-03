@@ -407,8 +407,9 @@ def test_longllama_cache_batch_ownership_reset_and_crop_rejection():
         torch.testing.assert_close(
             model(token.flip(0), past_key_values=cache).logits,
             model(token, past_key_values=first).logits.flip(0),
-            atol=0,
-            rtol=0,
+            # Reordering a batch can change the final FP32 matmul rounding.
+            atol=torch.finfo(torch.float32).eps,
+            rtol=1e-6,
         )
         with pytest.raises(ValueError, match="cannot be rolled back"):
             cache.crop(1)

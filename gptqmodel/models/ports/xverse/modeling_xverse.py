@@ -195,7 +195,7 @@ class XverseAttention(nn.Module):
         if past_key_values is not None:
             k, v = past_key_values.update(k, v, self.layer_idx)
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+            "eager" if kwargs.get("output_attentions") else self.config._attn_implementation, eager_attention_forward
         )
         out, probabilities = attention_interface(
             self, q, k, v, attention_mask,
@@ -328,7 +328,7 @@ class XverseModel(XversePreTrainedModel):
             )
         x = self.norm(x)
         output_class = MoeModelOutputWithPast if self.config.num_experts else BaseModelOutputWithPast
-        return output_class(last_hidden_state=x, past_key_values=active_cache if use_cache else None)
+        return output_class(last_hidden_state=x, cache=active_cache if use_cache else None)
 
 
 class XverseForCausalLM(XversePreTrainedModel, GenerationMixin):
@@ -431,7 +431,7 @@ class XverseForCausalLM(XversePreTrainedModel, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,

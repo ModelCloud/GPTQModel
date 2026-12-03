@@ -50,16 +50,24 @@
      _supports_sdpa = True
      _supports_flex_attn = True
      _can_compile_fullgraph = True
-@@ -1206,6 +1206,8 @@
+@@ -1174,6 +1174,7 @@
+     def __init__(self, config: NemotronHConfig):
+         super().__init__(config)
+ 
++        self.has_cache_layers = any(kind not in {"mlp", "moe"} for kind in config.layer_types)
+         self.embeddings = nn.Embedding(config.vocab_size, config.hidden_size)
+         self.layers = nn.ModuleList([NemotronHBlock(config, layer_idx=idx) for idx in range(config.num_hidden_layers)])
+ 
+@@ -1206,6 +1207,8 @@
          if inputs_embeds is None:
              inputs_embeds = self.embeddings(input_ids)
  
-+        if use_cache and all(kind in {"mlp", "moe"} for kind in self.config.layer_types):
++        if use_cache and not self.has_cache_layers:
 +            raise ValueError("get_seq_length requires an Attention or recurrent layer to track cached tokens")
          if use_cache and cache is None:
              cache = DynamicCache(config=self.config)
  
-@@ -1326,7 +1328,7 @@
+@@ -1326,7 +1329,7 @@
          )
  
      def prepare_inputs_for_generation(self, input_ids, **kwargs):

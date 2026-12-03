@@ -448,7 +448,7 @@
   "status": "verbatim"
  },
  "falcon/modeling_falcon.py": {
-  "sha256": "a8dc2842f65029f2e4e19b38131ecb590288effb5f2c43cad8414357b4f55340",
+  "sha256": "6dfc371219285d605ce1ccb99d9a295856bc8dc7ab839f65f18da8814fbe2567",
   "status": "patched"
  },
  "falcon_h1/__init__.py": {
@@ -1540,7 +1540,7 @@
   "status": "patched"
  },
  "nemotron_h/modeling_nemotron_h.py": {
-  "sha256": "a2c4e253a8a1ce5c254316b5903be757feb45da99277433ebab20ad5f925c420",
+  "sha256": "2629af6a120e7c1c17e22f31b2f2a90902b48c6fae2e0e85f2482d0c4416fb7f",
   "status": "patched"
  },
  "nemotron_h_omni/__init__.py": {
