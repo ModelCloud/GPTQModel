@@ -70,11 +70,10 @@ class GitModel(RobertaPreTrainedModel):
         )
         self.encoder = nn.Module()
         self.encoder.layer = nn.ModuleList(RobertaLayer(config, i) for i in range(config.num_hidden_layers))
-        if config.num_image_with_embedding:
-            self.img_temporal_embedding = nn.ParameterList(
-                nn.Parameter(torch.zeros(1, 1, config.vision_config.hidden_size))
-                for _ in range(config.num_image_with_embedding)
-            )
+        self.img_temporal_embedding = nn.ParameterList(
+            nn.Parameter(torch.zeros(1, 1, config.vision_config.hidden_size))
+            for _ in range(config.num_image_with_embedding or 0)
+        )
         self.post_init()
 
     def get_input_embeddings(self):
