@@ -23,3 +23,16 @@ def test_reference_decoder_with_padding_cache_and_residual_dropout(training):
         results.append((result.logits, tail.logits))
     for actual, expected in zip(*results):
         torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.parametrize("payload", [
+    {"model_type": "emu3"},
+    {"architectures": ["Emu3ForConditionalGeneration"]},
+    {"text_config": {}, "vq_config": {}},
+])
+def test_composite_emu3_checkpoint_never_selects_standalone_decoder(tmp_path, payload):
+    import json
+
+    (tmp_path / "config.json").write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="standalone"):
+        Emu3TextConfig.from_pretrained(tmp_path)

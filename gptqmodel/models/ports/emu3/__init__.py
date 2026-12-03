@@ -29,7 +29,8 @@ class Emu3TextConfig(LlamaConfig):
     eos_token_id: int = 151850
 
     def __post_init__(self, **kwargs):
-        if "vq_config" in kwargs or "text_config" in kwargs:
+        if ("vq_config" in kwargs or "text_config" in kwargs or kwargs.get("model_type") == "emu3"
+                or "Emu3ForConditionalGeneration" in (self.architectures or ())):
             raise ValueError("The Emu3 decoder requires a standalone discrete-token checkpoint.")
         super().__post_init__(**kwargs)
 
