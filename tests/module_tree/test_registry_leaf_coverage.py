@@ -363,8 +363,10 @@ def test_jev_decoder_plan_owns_backbone_leaves(backbone):
 
     composite = backbone in {"qwen3_5", "qwen3_5_moe", "gemma4"}
     routed = backbone in {"qwen3_5_moe", "gemma4_text", "gemma4"}
-    text = dict(num_hidden_layers=2, hidden_size=64, intermediate_size=128,
-                num_attention_heads=4, num_key_value_heads=2, head_dim=16)
+    text = {
+        "num_hidden_layers": 2, "hidden_size": 64, "intermediate_size": 128,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 16,
+    }
     if backbone.startswith("qwen3"):
         text["layer_types"] = ["linear_attention", "full_attention"]
     if backbone.startswith("gemma"):
