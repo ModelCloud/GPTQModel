@@ -1,0 +1,5 @@
+Independent implementation of the JEV decision head, from the public decision model specification,
+question schemas and released checkpoint metadata. Original models and training by the Autotrust
+team (autotrust/JEV-9B, autotrust/GEV-26B-Decide); compatible readout schema from pplx-decider.
+References: https://huggingface.co/autotrust/JEV-9B and
+https://huggingface.co/docs/transformers/v5.25.1/en/model_doc/jev .

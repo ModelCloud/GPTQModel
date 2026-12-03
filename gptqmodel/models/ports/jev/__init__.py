@@ -1,0 +1,136 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+from dataclasses import dataclass
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+from transformers import PreTrainedConfig
+from transformers.decision import DecisionConfig, DecisionMixin, Question
+from transformers.utils import ModelOutput, can_return_tuple
+
+from ..native.auto import AutoConfig, AutoModel, NativePreTrainedModel, SubConfigSpec
+
+
+class JevConfig(PreTrainedConfig):
+    model_type = "jev"
+    sub_configs = {"text_config": SubConfigSpec(AutoConfig, model_type="qwen3_5_text")}
+    extra_files = ("head.safetensors", "readout.safetensors")
+    extra_config_files = ("judge_config.json", "calibration.json", "decision_config.json")
+
+    def __init__(self, text_config=None, hidden_size=4096, num_verbalizers=24, softcap=None,
+                 offsets=None, initializer_range=0.02, judge_config=None, decision_config=None,
+                 calibration=None, **kwargs):
+        if isinstance(text_config, dict) or text_config is None:
+            data = dict(text_config or {})
+            kind = data.pop("model_type", "qwen3_5_text")
+            text_config = AutoConfig.for_model(kind, **data)
+        if judge_config:
+            slots = judge_config["slots"]
+            hidden_size = judge_config["hidden_size"]
+            num_verbalizers = slots["num_slots"]
+            offsets = {kind: span[0] for kind, span in slots["ranges"].items()}
+            softcap = judge_config.get("softcap")
+        if decision_config:
+            num_verbalizers = len(decision_config["codes"])
+            hidden_size = text_config.get_text_config().hidden_size
+            offsets = dict.fromkeys(Question.questions_types, 0)
+            if decision_config.get("attention_mode") == "noncausal_full_attention":
+                text_config.get_text_config().is_causal = False
+        self.text_config = text_config
+        self.hidden_size = hidden_size
+        self.num_verbalizers = num_verbalizers
+        self.offsets = {"noul": 0, "score": 2, "choice": 8} if offsets is None else dict(offsets)
+        self.softcap = softcap
+        self.initializer_range = initializer_range
+        super().__init__(**kwargs)
+
+    @staticmethod
+    def decision_config(head_configs, text_config):
+        judge = head_configs.get("judge_config")
+        if judge:
+            slots = judge["slots"]
+            return DecisionConfig(
+                labels={kind: slots["verbalizers"][start:end] for kind, (start, end) in slots["ranges"].items()},
+                noul_options=slots["verbalizers"][slice(*slots["ranges"]["noul"])],
+                temperature=head_configs.get("calibration", {}).get("per_kind", {}),
+                adapter=judge.get("adapter_subfolder"),
+            )
+        readout = head_configs.get("decision_config")
+        if readout and "codes" in readout:
+            return DecisionConfig(labels=dict.fromkeys(Question.questions_types, readout["codes"]),
+                                  temperature=dict.fromkeys(Question.questions_types, readout.get("temperature", 1.0)),
+                                  noul_options=["false", "true"])
+        return None
+
+    @classmethod
+    def from_pretrained(cls, path, **kwargs):
+        data, _ = cls.get_config_dict(path, **kwargs)
+        if data.get("model_type") != cls.model_type:
+            config, _ = JevForDecision.checkpoint_config(path, **kwargs)
+            if config is None:
+                raise ValueError("Expected a JEV config or decision-head metadata")
+            return config
+        return super().from_pretrained(path, **kwargs)
+
+
+@dataclass
+class JevDecisionOutput(ModelOutput):
+    loss: torch.Tensor | None = None
+    logits: torch.Tensor | None = None
+
+
+class JevForDecision(DecisionMixin, NativePreTrainedModel):
+    config_class = JevConfig
+    base_model_prefix = "model"
+    _supports_sdpa = True
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = AutoModel.from_config(config.text_config)
+        self.proj = nn.Linear(config.hidden_size, config.num_verbalizers)
+        self.post_init()
+
+    @classmethod
+    def from_pretrained(cls, path, *args, config=None, decision_config=None, **kwargs):
+        # LocalModelLoader resolves the config first. Preserve legacy sidecar calibration in that path too.
+        if isinstance(config, JevConfig) and decision_config is None:
+            _, decision_config = cls.checkpoint_config(path, **kwargs)
+        return super().from_pretrained(path, *args, config=config, decision_config=decision_config, **kwargs)
+
+    @can_return_tuple
+    def forward(self, input_ids, marks, num_options, question_type_ids, labels=None,
+                loss_weights=None, num_items_in_batch=None, **kwargs):
+        hidden = self.model(input_ids=input_ids, return_dict=True, **kwargs).last_hidden_state
+        marks = marks.reshape(input_ids.shape[0], -1)
+        rows = hidden[torch.arange(hidden.shape[0], device=hidden.device)[:, None], marks - 1]
+        scores = self.proj(rows).float().reshape(-1, self.config.num_verbalizers)
+        if self.config.softcap:
+            scores = self.config.softcap * (scores / self.config.softcap).tanh()
+        counts, kinds = num_options.flatten(), question_type_ids.flatten()
+        starts = kinds.new_tensor([self.config.offsets[key] for key in Question.questions_types])[kinds]
+        columns = torch.arange(scores.shape[-1], device=scores.device)
+        logits = scores[(columns >= starts[:, None]) & (columns < (starts + counts)[:, None])]
+        if labels is None:
+            return JevDecisionOutput(logits=logits)
+        groups = logits.split(counts.tolist())
+        labels = labels.flatten()
+        distributions = labels.split(counts.tolist()) if labels.is_floating_point() else None
+        total_loss, valid = logits.sum() * 0, 0
+        for i, group in enumerate(groups):
+            if distributions is not None:
+                target = distributions[i]
+                if not target.any():
+                    continue
+            elif labels[i] == -100:
+                continue
+            else:
+                target = F.one_hot(labels[i], group.numel()).to(group.dtype)
+            loss = F.kl_div(group.log_softmax(-1), target, reduction="sum")
+            if kinds[i] == Question.questions_types.index("score") and group.numel() > 1:
+                difference = (group.softmax(-1) - target).cumsum(0)[:-1]
+                loss = loss + 0.5 * difference.square().mean()
+            total_loss = total_loss + loss * (loss_weights.flatten()[i] if loss_weights is not None else 1)
+            valid += 1
+        return JevDecisionOutput(loss=total_loss / (max(valid, 1) if num_items_in_batch is None else num_items_in_batch),
+                                 logits=logits)
