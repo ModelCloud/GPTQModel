@@ -10,6 +10,7 @@ from gptqmodel.models.ports.doge import DogeConfig, DogeForCausalLM
 from gptqmodel.models.ports.exaone_moe import ExaoneMoeConfig, ExaoneMoeForCausalLM
 from gptqmodel.models.ports.flex_olmo import FlexOlmoConfig, FlexOlmoForCausalLM
 from gptqmodel.models.ports.granitemoeshared import GraniteMoeSharedConfig, GraniteMoeSharedForCausalLM
+from gptqmodel.models.ports.jetmoe import JetMoeConfig, JetMoeForCausalLM
 from gptqmodel.models.ports.mellum import MellumConfig, MellumForCausalLM
 
 
@@ -19,6 +20,7 @@ from gptqmodel.models.ports.mellum import MellumConfig, MellumForCausalLM
     (AriaTextConfig, AriaTextForCausalLM, {"moe_num_experts": 4, "moe_topk": 2}),
     (DogeConfig, DogeForCausalLM, {"is_moe": False}),
     (DogeConfig, DogeForCausalLM, {"is_moe": True, "num_experts": 64}),
+    (JetMoeConfig, JetMoeForCausalLM, {"num_local_experts": 4, "kv_channels": 8}),
     (MellumConfig, MellumForCausalLM, {"num_local_experts": 4, "moe_intermediate_size": 16, "head_dim": 8,
                                      "layer_types": ["sliding_attention", "full_attention"], "sliding_window": 2,
                                      "mlp_layer_types": ["dense", "sparse"]}),
@@ -104,3 +106,22 @@ def test_doge_learned_mask_and_product_key_values():
         layer.post_attention_residual.uniform_(0.6, 1.1)
         model.load_state_dict(ref.state_dict())
         torch.testing.assert_close(model(ids).logits, ref(ids).logits, atol=1e-6, rtol=1e-5)
+
+
+def test_jetmoe_routed_attention_and_mlp_banks_defuse():
+    from gptqmodel.models.definitions.jetmoe import JetMoeQModel
+    from gptqmodel.models.loader import _convert_model_with_defuser
+
+    cfg = JetMoeConfig(vocab_size=64, hidden_size=32, intermediate_size=48, num_hidden_layers=1,
+                       num_key_value_heads=2, kv_channels=8, num_local_experts=3, attn_implementation="eager")
+    model = JetMoeForCausalLM(cfg).eval()
+    ids = torch.tensor([[4, 11, 20, 33]])
+    with torch.no_grad():
+        before = model(ids).logits
+        _convert_model_with_defuser(JetMoeQModel, model, cleanup_original=True)
+        torch.testing.assert_close(model(ids).logits, before, rtol=0, atol=0)
+    plan = JetMoeQModel(model=model, quantized=False, quantize_config=None).module_plan()
+    for name, module in model.model.layers[0].named_modules():
+        if list(module.parameters(recurse=False)):
+            assert plan.find(name) is not None, name
+            assert plan.find(name).quantize == (isinstance(module, torch.nn.Linear) and "router" not in name), name
