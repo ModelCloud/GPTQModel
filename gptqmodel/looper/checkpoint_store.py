@@ -16,7 +16,7 @@ from pathlib import Path
 from threading import get_ident
 from uuid import uuid4
 
-from filelock import FileLock, Timeout
+from .._file_lock import FileLock
 
 
 class CheckpointError(RuntimeError):
@@ -130,10 +130,10 @@ class CheckpointStore:
         self.root.mkdir(parents=True, exist_ok=True)
         for directory in reversed(missing):
             _sync_directory(directory.parent)
-        lease = FileLock(str(self.root / "writer.lock"), timeout=0)
+        lease = FileLock(self.root / "writer.lock", timeout=0)
         try:
             lease.acquire()
-        except Timeout as exc:
+        except TimeoutError as exc:
             raise CheckpointError(
                 "another writer owns this checkpoint directory"
             ) from exc

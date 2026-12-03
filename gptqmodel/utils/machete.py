@@ -20,8 +20,8 @@ from typing import List, Optional
 
 import pcre
 import torch
-from filelock import FileLock
 
+from .._file_lock import FileLock
 from .cache import gptqmodel_cache_dir
 from .cpp import (
     JitCacheWriteError,
@@ -133,7 +133,7 @@ def _sha256(path: Path) -> str:
 def _acquire_machete_cache_lock(name: str) -> FileLock:
     lock_path = _machete_cache_lock_path(name)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    return FileLock(str(lock_path), timeout=_MACHETE_CACHE_LOCK_TIMEOUT_SECONDS)
+    return FileLock(lock_path, timeout=_MACHETE_CACHE_LOCK_TIMEOUT_SECONDS)
 
 
 @contextmanager
