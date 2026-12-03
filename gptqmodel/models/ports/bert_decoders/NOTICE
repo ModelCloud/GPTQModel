@@ -1,0 +1,16 @@
+Independent decoder adapters for BERT, BERT Generation, ELECTRA, ERNIE, CamemBERT,
+RoBERTa, XLM-R and Data2Vec Text. GPT-QModel's existing RoBERTa core supplies
+the shared post-normalized attention and feed-forward blocks. Tensor names,
+configuration fields and decoder behavior were checked against checkpoint data
+and black-box Transformers 5.25.1 models. Sources include:
+
+BERT https://arxiv.org/abs/1810.04805
+RoBERTa https://arxiv.org/abs/1907.11692
+ELECTRA https://arxiv.org/abs/2003.10555
+ERNIE https://arxiv.org/abs/1904.09223
+BERT Generation https://arxiv.org/abs/1907.12461
+CamemBERT https://arxiv.org/abs/1911.03894
+XLM-R https://arxiv.org/abs/1911.02116
+data2vec https://arxiv.org/abs/2202.03555
+BigBird full causal attention https://arxiv.org/abs/2007.14062
+RoFormer https://arxiv.org/abs/2104.09864
