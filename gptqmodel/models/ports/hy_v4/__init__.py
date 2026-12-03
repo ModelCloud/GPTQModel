@@ -3,10 +3,11 @@ from dataclasses import replace
 
 from torch import nn
 from transformers import PreTrainedModel
+from transformers.utils import can_return_tuple
 
 from ..hy_v4_vl.checkpoint import checkpoint_mapping
 from ..hy_v4_vl.configuration import HYV4VLTextConfig
-from ..hy_v4_vl.modeling import HYV4VLTextModel
+from ..hy_v4_vl.modeling import HYV4VLTextModel, language_head_output
 from ..native.deepseek_v32.modeling_deepseek_v32 import (
     DeepseekV32ForCausalLM,
     DeepseekV32PreTrainedModel,
@@ -40,7 +41,7 @@ class HYV4Model(HYV4VLTextModel):
 
 class HYV4ForCausalLM(DeepseekV32ForCausalLM):
     config_class = HYV4Config
-    _keep_in_fp32_modules_strict = HYV4Model._keep_in_fp32_modules_strict
+    _keep_in_fp32_modules_strict = [*HYV4Model._keep_in_fp32_modules_strict, "lm_head"]
     _supports_sdpa = False
     _no_split_modules = HYV4Model._no_split_modules
     _can_record_outputs = {}
@@ -59,3 +60,10 @@ class HYV4ForCausalLM(DeepseekV32ForCausalLM):
         return PreTrainedModel._load_pretrained_model(
             model, state_dict, checkpoint_files, replace(load_config, weight_mapping=rules), expected_keys
         )
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
+                inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs):
+        output = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
+                            cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
+        return language_head_output(self, output, labels, logits_to_keep, kwargs)

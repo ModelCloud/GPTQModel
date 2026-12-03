@@ -484,6 +484,20 @@ class HYV4VLModel(PreTrainedModel):
         )
 
 
+def language_head_output(model, outputs, labels, logits_to_keep, kwargs):
+    indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
+    hidden = outputs.last_hidden_state[:, indices]
+    if isinstance(model.lm_head, nn.Linear):
+        hidden = hidden.to(model.lm_head.weight.dtype)
+    logits = model.lm_head(hidden)
+    loss = (
+        model.loss_function(logits=logits, labels=labels, vocab_size=logits.shape[-1], **kwargs)
+        if labels is not None
+        else None
+    )
+    return MoeCausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache)
+
+
 class HYV4VLForConditionalGeneration(PreTrainedModel, GenerationMixin):
     _keep_in_fp32_modules_strict = [*HYV4VLTextModel._keep_in_fp32_modules_strict, "lm_head"]
     config_class = HYV4VLConfig
@@ -534,17 +548,7 @@ class HYV4VLForConditionalGeneration(PreTrainedModel, GenerationMixin):
             mm_token_type_ids,
             **kwargs,
         )
-        indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
-        hidden = outputs.last_hidden_state[:, indices]
-        if isinstance(self.lm_head, nn.Linear):
-            hidden = hidden.to(self.lm_head.weight.dtype)
-        logits = self.lm_head(hidden)
-        loss = (
-            self.loss_function(logits=logits, labels=labels, vocab_size=logits.shape[-1], **kwargs)
-            if labels is not None
-            else None
-        )
-        return MoeCausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache)
+        return language_head_output(self, outputs, labels, logits_to_keep, kwargs)
 
     def _prepare_position_ids_for_generation(self, inputs_tensor, model_kwargs):
         if model_kwargs.get("mm_token_type_ids") is not None:

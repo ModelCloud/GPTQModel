@@ -52,3 +52,17 @@ def test_public_checkpoint_reload_and_cached_decode(tmp_path, family, original):
         expected_next = ref(ids[:, -1:], cache=expected.cache)
         torch.testing.assert_close(actual_next.logits, expected_next.logits, atol=1e-6, rtol=1e-5)
         torch.testing.assert_close(local(ids, use_cache=False).logits[:, -1:], actual_next.logits, atol=1e-6, rtol=1e-5)
+
+
+def test_text_hy_bfloat16_checkpoint_matches_release_precision(tmp_path):
+    data = tiny_config()["text_config"]
+    data.pop("rope_parameters")
+    opts = {"dtype": torch.bfloat16, "attn_implementation": "eager"}
+    with torch.random.fork_rng(), torch.inference_mode():
+        torch.manual_seed(41)
+        RefHYModel(RefHYConfig(**data)).save_pretrained(tmp_path)
+        ref = RefHYModel.from_pretrained(tmp_path, **opts)
+        local = HYV4QModel.loader.from_pretrained(tmp_path, **opts)
+        assert {k: v.dtype for k, v in ref.named_parameters()} == {k: v.dtype for k, v in local.named_parameters()}
+        ids = torch.tensor([[1, 2, 3, 4]])
+        torch.testing.assert_close(local(ids).logits, ref(ids).logits, atol=1e-3, rtol=1e-2)
