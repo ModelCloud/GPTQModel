@@ -47,6 +47,40 @@ class BitNetConfig(LlamaConfig):
     bos_token_id: int | None = 128000
     eos_token_id: int | list[int] | None = 128001
     default_theta = 500000.0
+    bitnet_online: bool = False
+
+    def __post_init__(self, **kwargs):
+        metadata = kwargs.get("quantization_config")
+        if isinstance(metadata, dict) and metadata.get("quant_method") == "bitnet":
+            if (metadata.get("quantization_mode") != "online" or metadata.get("linear_class") != "autobitlinear"
+                    or metadata.get("modules_to_not_convert") or metadata.get("use_rms_norm")):
+                raise ValueError("PTQ of a BitNet source requires dense online AutoBitLinear weights.")
+            self.bitnet_online = True
+            kwargs.pop("quantization_config")
+        super().__post_init__(**kwargs)
+
+
+def ternary_weights(weight):
+    scale = weight.float().abs().mean().clamp_min(1e-5).reciprocal()
+    return ((weight.float() * scale).round().clamp(-1, 1) / scale).to(weight.dtype)
+
+
+def bitnet_input(x, online):
+    if not online:
+        return x
+    value = x.float()
+    scale = 127 / value.abs().amax(-1, keepdim=True).clamp_min(1e-5)
+    rounded = ((value * scale).round().clamp(-128, 127) / scale).to(x.dtype)
+    return x + (rounded - x).detach() if torch.is_grad_enabled() and x.requires_grad else rounded
+
+
+def bitnet_linear(layer, x, online):
+    if not online or not isinstance(layer, nn.Linear) or getattr(layer, "_bitnet_prepared", False):
+        return layer(x)
+    rounded = ternary_weights(layer.weight)
+    if torch.is_grad_enabled() and layer.weight.requires_grad:
+        rounded = layer.weight + (rounded - layer.weight).detach()
+    return F.linear(x, rounded, layer.bias)
 
 
 class DifferentialAttention(LlamaAttention):
@@ -106,31 +140,36 @@ class DifferentialAttention(LlamaAttention):
 class BitNetMLP(LlamaMLP):
     def __init__(self, config):
         super().__init__(config)
+        self.online = config.bitnet_online
         self.ffn_sub_norm = LlamaRMSNorm(config.intermediate_size, config.rms_norm_eps)
 
     def forward(self, x):
-        x = self.act_fn(self.gate_proj(x)) * self.up_proj(x)
-        return self.down_proj(self.ffn_sub_norm(x))
+        x = bitnet_input(x, self.online)
+        x = self.act_fn(bitnet_linear(self.gate_proj, x, self.online)) * bitnet_linear(self.up_proj, x, self.online)
+        return bitnet_linear(self.down_proj, bitnet_input(self.ffn_sub_norm(x), self.online), self.online)
 
 
 class BitNetAttention(LlamaAttention):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
+        self.online = config.bitnet_online
         self.attn_sub_norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
         shape = (batch, length, -1, self.head_dim)
-        q = self.q_proj(hidden_states).view(shape).transpose(1, 2)
-        k = self.k_proj(hidden_states).view(shape).transpose(1, 2)
-        v = self.v_proj(hidden_states).view(shape).transpose(1, 2)
+        x = bitnet_input(hidden_states, self.online)
+        q = bitnet_linear(self.q_proj, x, self.online).view(shape).transpose(1, 2)
+        k = bitnet_linear(self.k_proj, x, self.online).view(shape).transpose(1, 2)
+        v = bitnet_linear(self.v_proj, x, self.online).view(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         context, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling,
                                      dropout=self.attention_dropout if self.training else 0.0, **kwargs)
-        return self.o_proj(self.attn_sub_norm(context.reshape(batch, length, -1))), weights
+        x = bitnet_input(self.attn_sub_norm(context.reshape(batch, length, -1)), self.online)
+        return bitnet_linear(self.o_proj, x, self.online), weights
 
 
 class DecoderBlock(LlamaDecoderLayer):

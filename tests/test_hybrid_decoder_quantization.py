@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Public float checkpoint -> PTQ -> packed checkpoint round trips."""
 
+import json
+
 import pytest
 import torch
 from test_llama_local_port import save_tokenizer
@@ -17,6 +19,7 @@ DECODERS = {
     "bamba": {"attn_layer_indices": [1], "mamba_n_heads": 8, "mamba_d_head": 8, "mamba_d_state": 8,
               "mamba_chunk_size": 4},
     "bitnet": {},
+    "bitnet_online": {},
     "diffllama": {},
     "mamba": {"state_size": 8, "time_step_rank": 16},
     "mamba2": {"num_heads": 8, "n_groups": 2, "head_dim": 8, "chunk_size": 4, "state_size": 8},
@@ -36,16 +39,24 @@ def test_hybrid_decoder_public_float_quantization_and_packed_reload(tmp_path, fa
     args = {"hidden_size": 32, "vocab_size": 64, "intermediate_size": 64, "num_hidden_layers": 2,
             "num_attention_heads": 4, "num_key_value_heads": 4, "max_position_embeddings": 64,
             "pad_token_id": 0, "bos_token_id": 1, "eos_token_id": 2, **DECODERS[family]}
-    config = AutoConfig.for_model(family, **args)
+    source_type = "bitnet" if family == "bitnet_online" else family
+    config = AutoConfig.for_model(source_type, **args)
     torch.manual_seed(729)
     oracle = AutoModelForCausalLM.from_config(config, attn_implementation="eager").eval().half()
     source = tmp_path / "original"
     oracle.save_pretrained(source)
     save_tokenizer(source)
+    if family == "bitnet_online":
+        path = source / "config.json"
+        metadata = json.loads(path.read_text())
+        metadata["quantization_config"] = {"quant_method": "bitnet", "linear_class": "autobitlinear",
+                                           "quantization_mode": "online"}
+        path.write_text(json.dumps(metadata))
+        oracle = AutoModelForCausalLM.from_pretrained(source, dtype=torch.float16, attn_implementation="eager").eval()
     quant = recipe(device="cpu", bits=4, group_size=16, offload_to_disk=False)
     wrapper = GPTQModel.load(str(source), quantize_config=quant, dtype=torch.float16,
                              backend=BACKEND.TORCH, attn_implementation="eager")
-    assert type(wrapper) is MODEL_MAP[family]
+    assert type(wrapper) is MODEL_MAP[source_type]
     ids = torch.tensor([[3, 7, 8, 11, 5, 13, 9, 2]])
     with torch.inference_mode():
         torch.testing.assert_close(wrapper.model(ids, use_cache=False).logits, oracle(ids, use_cache=False).logits,
