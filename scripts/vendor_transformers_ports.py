@@ -35,7 +35,7 @@ from pathlib import Path
 PATCHES = Path(__file__).resolve().parent / "vendor_patches"
 NATIVE_PARTS = ("gptqmodel", "models", "ports", "native")
 # Files under ports/native that the generator does not produce.
-HAND_WRITTEN = frozenset({"NOTICE", "__init__.py", "auto/__init__.py", "MANIFEST.json"})
+HAND_WRITTEN = frozenset({"NOTICE", "__init__.py", "auto/__init__.py", "auto/_local_registry.py", "MANIFEST.json"})
 SRC = MODELS = DEST = None
 
 

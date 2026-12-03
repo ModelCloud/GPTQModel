@@ -15,6 +15,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.configuration_utils import SubConfigSpec as _FrameworkSubConfigSpec
 from transformers.modeling_utils import PreTrainedModel
 
+from . import _local_registry as _local
 from . import _registry
 
 
@@ -76,9 +77,9 @@ class _LazyMapping(dict):
         return self._table.values()
 
 
-CONFIG_MAPPING = _LazyMapping(_registry.CONFIG, "config")
-MODEL_MAPPING = _LazyMapping(_registry.MODEL, "base model")
-MODEL_FOR_CAUSAL_LM_MAPPING = _LazyMapping(_registry.CAUSAL_LM, "causal LM")
+CONFIG_MAPPING = _LazyMapping(_local.CONFIG, "config")
+MODEL_MAPPING = _LazyMapping(_local.MODEL, "base model")
+MODEL_FOR_CAUSAL_LM_MAPPING = _LazyMapping(_local.CAUSAL_LM, "causal LM")
 
 
 class SubConfigSpec(_FrameworkSubConfigSpec):
@@ -103,6 +104,10 @@ def _model_from_config(mapping, config, **kwargs):
 
 class AutoModel:
     @staticmethod
+    def from_pretrained(model_id_or_path, **kwargs):
+        return NativeModel.from_pretrained(model_id_or_path, **kwargs)
+
+    @staticmethod
     def from_config(config, **kwargs):
         return _model_from_config(MODEL_MAPPING, config, **kwargs)
 
@@ -120,9 +125,10 @@ class AutoModelForCausalLM:
 
 _CLASS_INDEX = {}
 for _table in (
-    _registry.CONFIG, _registry.MODEL, _registry.CAUSAL_LM, _registry.IMAGE_TEXT_TO_TEXT,
-    _registry.MULTIMODAL_LM, _registry.PRETRAINING, _registry.TEXT_TO_WAVEFORM, _registry.PROCESSOR,
-    _registry.TOKENIZER, _registry.IMAGE_PROCESSOR, _registry.VIDEO_PROCESSOR, _registry.FEATURE_EXTRACTOR,
+    _local.CONFIG, _local.MODEL, _local.CAUSAL_LM, _local.IMAGE_TEXT_TO_TEXT,
+    _local.MULTIMODAL_LM, _local.PRETRAINING, _registry.TEXT_TO_WAVEFORM, _local.PROCESSOR,
+    _local.DECISION, _local.CTC, _local.AUDIO_TOKENIZATION, _local.SPEECH_SEQ2SEQ,
+    _registry.TOKENIZER, _local.IMAGE_PROCESSOR, _registry.VIDEO_PROCESSOR, _local.FEATURE_EXTRACTOR,
 ):
     for _module, _name in _table.values():
         _CLASS_INDEX.setdefault(_name, (_module, _name))
@@ -218,7 +224,7 @@ def _checkpoint_json(model_id_or_path, filename, **kwargs):
 def causal_lm_class_name(model_type):
     """Name of the vendored (Transformers) causal-LM class for ``model_type``, or None."""
 
-    entry = _registry.CAUSAL_LM.get(model_type)
+    entry = _local.CAUSAL_LM.get(model_type)
     return entry[1] if entry is not None else None
 
 
@@ -260,7 +266,10 @@ def _checkpoint_model_type(model_id_or_path, **kwargs):
 
 
 def _require_vendored_config(config):
-    if not type(config).__module__.startswith("gptqmodel.models.ports.native."):
+    if type(config).__module__.startswith("gptqmodel.models.ports.native."):
+        return
+    registered = CONFIG_MAPPING.get(getattr(config, "model_type", None))
+    if registered is None or not isinstance(config, registered):
         raise TypeError(
             f"{type(config).__name__} is not a vendored GPT-QModel config; load it with NativeConfig"
         )
@@ -318,29 +327,48 @@ class _NativeModel:
         return model_class._from_config(cls._task_config(model_class, config), **kwargs)
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, *, config, **kwargs):
+    def from_pretrained(cls, model_id_or_path, *, config=None, **kwargs):
+        if config is None:
+            selection = {k: v for k, v in kwargs.items() if k in _SELECTION_KEYS or k == "gguf_file"}
+            config = NativeConfig.from_pretrained(model_id_or_path, **selection)
         model_class = cls._model_class(config)
         return model_class.from_pretrained(model_id_or_path, config=cls._task_config(model_class, config), **kwargs)
 
 
 class NativeModel(_NativeModel):
-    _table, _kind = _registry.MODEL, "base model"
+    _table, _kind = _local.MODEL, "base model"
 
 
 class NativeForCausalLM(_NativeModel):
-    _table, _kind = _registry.CAUSAL_LM, "causal LM"
+    _table, _kind = _local.CAUSAL_LM, "causal LM"
 
 
 class NativeForImageTextToText(_NativeModel):
-    _table, _kind = _registry.IMAGE_TEXT_TO_TEXT, "image-text-to-text model"
+    _table, _kind = _local.IMAGE_TEXT_TO_TEXT, "image-text-to-text model"
 
 
 class NativeForMultimodalLM(_NativeModel):
-    _table, _kind = _registry.MULTIMODAL_LM, "multimodal LM"
+    _table, _kind = _local.MULTIMODAL_LM, "multimodal LM"
+
+
+class NativeForAudioTokenization(_NativeModel):
+    _table, _kind = _local.AUDIO_TOKENIZATION, "audio codec"
+
+
+class NativeForCTC(_NativeModel):
+    _table, _kind = _local.CTC, "CTC model"
+
+
+class NativeForSpeechSeq2Seq(_NativeModel):
+    _table, _kind = _local.SPEECH_SEQ2SEQ, "speech sequence-to-sequence model"
+
+
+class NativeForDecision(_NativeModel):
+    _table, _kind = _local.DECISION, "decision model"
 
 
 class NativeForPreTraining(_NativeModel):
-    _table, _kind = _registry.PRETRAINING, "pretraining model"
+    _table, _kind = _local.PRETRAINING, "pretraining model"
 
 
 class NativeForTextToWaveform(_NativeModel):
@@ -470,9 +498,9 @@ class NativeTokenizer:
 
 
 _SUB_PROCESSOR_TABLES = {
-    "image_processor": (_registry.IMAGE_PROCESSOR, "image processor"),
+    "image_processor": (_local.IMAGE_PROCESSOR, "image processor"),
     "video_processor": (_registry.VIDEO_PROCESSOR, "video processor"),
-    "feature_extractor": (_registry.FEATURE_EXTRACTOR, "feature extractor"),
+    "feature_extractor": (_local.FEATURE_EXTRACTOR, "feature extractor"),
 }
 
 def _sub_processor_framework(attribute):
@@ -616,7 +644,7 @@ class NativeProcessor:
                 break
         processor_class = _by_name(declared) if declared else None
         if processor_class is None:
-            processor_class = _resolve(_registry.PROCESSOR, model_type, "processor")
+            processor_class = _resolve(_local.PROCESSOR, model_type, "processor")
         arguments = []
         for attribute in processor_class.get_attributes():
             if "tokenizer" in attribute:
@@ -633,7 +661,11 @@ class NativeProcessor:
 __all__ = [
     "NativePreTrainedModel",
     "NativeConfig",
+    "NativeForAudioTokenization",
+    "NativeForCTC",
     "NativeForCausalLM",
+    "NativeForDecision",
+    "NativeForSpeechSeq2Seq",
     "NativeForImageTextToText",
     "NativeForMultimodalLM",
     "NativeForPreTraining",
