@@ -156,3 +156,22 @@ from .glm4v import Glm4vGPTQ
 from .glm4v_moe import Glm4vMoeQModel, Glm4vMoeTextQModel
 from .voxtral import VoxtralGPTQ
 from .glm4_moe_lite import Glm4MoeLiteQModel
+
+from .dory import DoryQModel
+from .ergo import ErgoQModel
+from .granite_docling import GraniteDoclingQModel
+from .hy_v4_vl import HYV4VLQModel
+from .inkling2 import Inkling2QModel
+from .jev import JevQModel
+from .kolibri1_1 import Kolibri1_1QModel
+from .language_variants import (
+    InternLM3QModel,
+    IQuestCoderQModel,
+    Param2MoeQModel,
+    SarvamMoEQModel,
+    SarvamMLAQModel,
+)
+from .lara_mini import LaraMiniQModel
+from .llava_onevision1_5 import LlavaOnevision15QModel
+from .minicpm5_moe import MiniCPM5MoeQModel
+from .omniasr import OmniASRQModel

@@ -183,17 +183,13 @@ from .definitions.lfm3 import LFM3QModel  # noqa: E402
 from .definitions.lfm3_omni import LFM3OmniQModel  # noqa: E402
 from .definitions.lfm3_vl import LFM3VLQModel  # noqa: E402
 from .definitions.llada2 import LLaDA2MoeQModel
-from .definitions.inkling2 import Inkling2QModel  # noqa: E402
-from .definitions.jev import JevQModel  # noqa: E402
-from .definitions.lara_mini import LaraMiniQModel  # noqa: E402
-from .definitions.minicpm5_moe import MiniCPM5MoeQModel  # noqa: E402
-from .definitions.omniasr import OmniASRQModel  # noqa: E402
-from .definitions.granite_docling import GraniteDoclingQModel  # noqa: E402
-from .definitions.llava_onevision1_5 import LlavaOnevision15QModel  # noqa: E402
-from .definitions.kolibri1_1 import Kolibri1_1QModel  # noqa: E402
 from .definitions.dory import DoryQModel  # noqa: E402
 from .definitions.ergo import ErgoQModel  # noqa: E402
+from .definitions.granite_docling import GraniteDoclingQModel  # noqa: E402
 from .definitions.hy_v4_vl import HYV4VLQModel  # noqa: E402
+from .definitions.inkling2 import Inkling2QModel  # noqa: E402
+from .definitions.jev import JevQModel  # noqa: E402
+from .definitions.kolibri1_1 import Kolibri1_1QModel  # noqa: E402
 from .definitions.language_variants import (  # noqa: E402
     InternLM3QModel,
     IQuestCoderQModel,
@@ -201,6 +197,10 @@ from .definitions.language_variants import (  # noqa: E402
     SarvamMoEQModel,
     SarvamMLAQModel,
 )
+from .definitions.lara_mini import LaraMiniQModel  # noqa: E402
+from .definitions.llava_onevision1_5 import LlavaOnevision15QModel  # noqa: E402
+from .definitions.minicpm5_moe import MiniCPM5MoeQModel  # noqa: E402
+from .definitions.omniasr import OmniASRQModel  # noqa: E402
 from .definitions.llama import LlamaQModel  # noqa: E402
 from .definitions.llava import LlavaQModel  # noqa: E402
 from .definitions.llama4 import Llama4QModel, Llama4TextQModel  # noqa: E402
