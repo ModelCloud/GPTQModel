@@ -303,6 +303,11 @@ def e2m_atq(
 
     Returns ``(trits, alpha, mu, reconstruction)`` with ``trits`` in
     ``{-1, 0, +1}`` and one ``alpha``/``mu`` per row.
+
+    ``weight`` must be finite.  Stage I widens to FP64 when an FP32
+    intermediate could overflow, and a row whose scale or shift is not
+    representable in FP32 raises ``ValueError`` instead of returning
+    non-finite metadata.
     """
 
     if weight.ndim != 2:
@@ -318,6 +323,18 @@ def e2m_atq(
 
     w = weight.detach().float()
     rows, cols = w.shape
+
+    if not bool(torch.isfinite(w).all()):
+        raise ValueError("e2m_atq requires finite weights")
+
+    # A finite row near the FP32 maximum can still overflow ``w.mean(dim=1)``
+    # and the centered difference.  Keep the common case in FP32 and widen the
+    # whole block when any element is large enough to make an intermediate
+    # overflow possible.  ``cols + 1`` covers the mean, centered difference,
+    # scale and reconstruction reductions with one conservative bound.
+    safe_limit = torch.finfo(torch.float32).max / float(cols + 1)
+    if bool(w.abs().amax() > safe_limit):
+        w = w.to(torch.float64)
 
     def support_aware_scale(centered: torch.Tensor, codes: torch.Tensor) -> torch.Tensor:
         support = codes.abs().sum(dim=1)
@@ -405,12 +422,29 @@ def e2m_atq(
             alpha_stage2 = torch.where(empty, torch.zeros_like(alpha_stage2), alpha_stage2)
             mu_stage2 = torch.where(empty, mu_empty, mu_stage2)
             valid = valid | empty
-        finite = torch.isfinite(alpha_stage2) & torch.isfinite(mu_stage2)
+        # The public metadata is FP32.  A finite FP64 solution can still
+        # overflow when narrowed, so validate the values that are actually
+        # returned and fall back to Stage I when they are not representable.
+        alpha_stage2_32 = alpha_stage2.to(torch.float32)
+        mu_stage2_32 = mu_stage2.to(torch.float32)
+        finite = torch.isfinite(alpha_stage2_32) & torch.isfinite(mu_stage2_32)
         use = valid & finite
-        alpha = torch.where(use, alpha_stage2.to(torch.float32), alpha)
-        mu = torch.where(use, mu_stage2.to(torch.float32), mu)
-        reconstruction = alpha[:, None] * trits + mu[:, None]
+        alpha = torch.where(use, alpha_stage2_32, alpha)
+        mu = torch.where(use, mu_stage2_32, mu)
 
+    trits = trits.to(torch.float32)
+    alpha = alpha.to(torch.float32)
+    mu = mu.to(torch.float32)
+    reconstruction = alpha[:, None] * trits + mu[:, None]
+    if not bool(
+        torch.isfinite(alpha).all()
+        & torch.isfinite(mu).all()
+        & torch.isfinite(reconstruction).all()
+    ):
+        raise ValueError(
+            "e2m_atq produced a non-finite row scale or shift in float32; "
+            "the weight block is outside the representable range"
+        )
     return trits, alpha, mu, reconstruction
 
 
