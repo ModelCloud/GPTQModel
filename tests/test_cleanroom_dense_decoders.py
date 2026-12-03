@@ -7,11 +7,11 @@ import torch
 from transformers import AutoConfig, AutoModelForCausalLM
 
 
-@pytest.mark.parametrize("model_type", ["biogpt", "gpt_neox_japanese", "modernbert-decoder", "ctrl", "openai-gpt", "nanochat", "jais2", "persimmon"])
+@pytest.mark.parametrize("model_type", ["moshi", "biogpt", "gpt_neox_japanese", "modernbert-decoder", "ctrl", "openai-gpt", "nanochat", "jais2", "persimmon"])
 def test_checkpoint_prefill_cache_and_local_reload(model_type, tmp_path):
     torch.manual_seed(397)
     config = AutoConfig.for_model(
-        model_type, vocab_size=64, hidden_size=32, intermediate_size=64,
+        model_type, ffn_dim=64, vocab_size=64, hidden_size=32, intermediate_size=64,
         num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=4,
         bos_token_id=0, pad_token_id=1, eos_token_id=2, attn_implementation="eager",
     )
