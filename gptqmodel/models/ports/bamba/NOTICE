@@ -1,0 +1,4 @@
+Bamba is IBM Research's hybrid selective-state-space and attention model.
+Architecture and checkpoint: https://huggingface.co/ibm-ai-platform/Bamba-9B-v2
+The port composes GPT-QModel's local Mamba2 mixer, partial rotary attention
+and gated feedforward modules. Reference behavior tested with Transformers 5.25.1.

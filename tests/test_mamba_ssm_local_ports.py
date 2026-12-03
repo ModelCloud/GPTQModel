@@ -4,12 +4,16 @@ import pytest
 import torch
 from transformers import AutoConfig, AutoModelForCausalLM
 
+from gptqmodel.models.definitions.bamba import BambaQModel
 from gptqmodel.models.definitions.mamba_ssm import Mamba2QModel, MambaQModel
 
 
-@pytest.mark.parametrize("model_type,definition", [("mamba", MambaQModel), ("mamba2", Mamba2QModel)])
+@pytest.mark.parametrize("model_type,definition", [("mamba", MambaQModel), ("mamba2", Mamba2QModel), ("bamba", BambaQModel)])
 def test_selective_decoder_checkpoint_prefill_and_cached_decode(tmp_path, model_type, definition):
     parameters = {"num_heads": 4, "n_groups": 2, "head_dim": 16, "chunk_size": 4} if model_type == "mamba2" else {}
+    if model_type == "bamba":
+        parameters.update(intermediate_size=64, num_attention_heads=4, num_key_value_heads=2, attn_layer_indices=[1],
+                          mamba_n_heads=4, mamba_d_head=16, mamba_d_state=4, mamba_chunk_size=4)
     config = AutoConfig.for_model(model_type, hidden_size=32, vocab_size=64, state_size=4,
                                   num_hidden_layers=2, **parameters)
     oracle = AutoModelForCausalLM.from_config(config).eval()
