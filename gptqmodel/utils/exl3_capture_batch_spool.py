@@ -16,10 +16,11 @@ from pathlib import Path
 from typing import Any
 
 import torch
-import xxhash
 from safetensors.torch import save as serialize_safetensors
 
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
+from ._xxh3 import xxh3_128_file as _xxh3_128_file
+from ._xxh3 import xxh3_128_hexdigest
 from .host import to_cpu
 
 
@@ -51,14 +52,6 @@ def canonical_json_bytes(value: Any) -> bytes:
 
 def _sha256(value: Any) -> str:
     return hashlib.sha256(canonical_json_bytes(value)).hexdigest()
-
-
-def _xxh3_128_file(path: Path) -> str:
-    digest = xxhash.xxh3_128()
-    with path.open("rb") as source:
-        while block := source.read(32 * 1024 * 1024):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _fsync_directory(path: Path) -> None:
@@ -340,7 +333,7 @@ class EXL3CaptureBatchSpool:
                     "batch_index": batch_index,
                     "file": filename,
                     "bytes": len(payload),
-                    "xxh3_128": xxhash.xxh3_128_hexdigest(payload),
+                    "xxh3_128": xxh3_128_hexdigest(payload),
                     "tensors": {
                         name: _tensor_spec(tensor)
                         for name, tensor in sorted(host.items())

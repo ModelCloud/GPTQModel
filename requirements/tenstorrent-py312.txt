@@ -50,7 +50,6 @@ tt-smi==6.8.1
 tt-tools-common==1.6.0
 tt-topology==1.2.20
 tt-umd==0.9.17
-xxhash==4.1.0
 
 # System packages, not installable by pip, are recorded in docs/tenstorrent.md:
 #   sfpi==7.69.0

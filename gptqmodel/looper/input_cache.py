@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import torch
 
+from ..utils._xxh3 import xxh3_128_file as _xxh3_128_file
 from ..utils.safe import safetensors_save_file as save_safetensors_file
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 
@@ -86,24 +87,6 @@ def _canonical_json(value: Any) -> bytes:
         ensure_ascii=False,
         allow_nan=False,
     ).encode("utf-8")
-
-
-def _xxh3_128_file(path: Path) -> str:
-    # Keep the hash dependency out of GPTQModel's ordinary import path. The
-    # disk-backed writer hashes every shard, so this is required by that
-    # feature (not only by the recovery path).
-    try:
-        import xxhash
-    except ImportError as error:
-        raise ImportError(
-            "disk-backed layer outputs require the `xxhash` package"
-        ) from error
-
-    digest = xxhash.xxh3_128()
-    with path.open("rb") as source:
-        while block := source.read(16 * 1024 * 1024):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _atomic_safetensors_file(

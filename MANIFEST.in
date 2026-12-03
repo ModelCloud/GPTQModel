@@ -59,3 +59,4 @@ prune gptqmodel_ext/ttbfp/tests
 prune gptqmodel_ext/ttbfp/tools
 prune tests/
 prune format/
+include gptqmodel/utils/_xxh3_blocks.cpp
