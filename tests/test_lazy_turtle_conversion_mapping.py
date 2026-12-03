@@ -1461,6 +1461,11 @@ _QWEN4_ROOT_ALIASES = {
 }
 # Hand-written expected rewrites per MODEL_MAP key; every other key rewrites nothing.
 _DECLARED_LAZY_ALIASES = {
+    "hy_v4_vl": {
+        "model.language_model.layers.2.attn_hc.fn": "model.layers.2.hc_attn_layer.hc_pre.hc_fn",
+        "model.language_model.layers.2.ffn_hc.scale": "model.layers.2.hc_mlp_layer.hc_pre.hc_scale",
+        "model.language_model.hc_head.hc_base": "model.hc_head.hc_head_base",
+    },
     "deepseek_v4": {
         "model.layers.0.self_attn.compressor.indexer.q_b_proj.weight":
             "model.layers.0.self_attn.indexer.compressor.wq_b.weight",
