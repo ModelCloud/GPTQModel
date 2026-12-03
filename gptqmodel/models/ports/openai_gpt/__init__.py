@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Original OpenAI GPT decoder using post-residual layer normalization."""
 from torch import nn
+from transformers.activations import ACT2FN
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 
@@ -25,6 +26,8 @@ class OpenAIGPTBlock(GradientCheckpointingLayer):
         super().__init__()
         self.attn = GPT2Attention(config, layer_idx=index)
         self.mlp = GPT2MLP(config.hidden_size * 4, config)
+        if config.afn == "gelu":
+            self.mlp.act = ACT2FN["gelu_new"]
         self.ln_1 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.ln_2 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
 

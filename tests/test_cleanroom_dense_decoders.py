@@ -16,6 +16,9 @@ def test_checkpoint_prefill_cache_and_local_reload(model_type, tmp_path):
         bos_token_id=0, pad_token_id=1, eos_token_id=2, attn_implementation="eager",
     )
     reference = AutoModelForCausalLM.from_config(config).eval()
+    if model_type == "openai-gpt":
+        with torch.no_grad():
+            reference.transformer.h[0].mlp.c_fc.weight.mul_(25)
     if model_type == "gpt_neox_japanese":
         with torch.no_grad():
             reference.gpt_neox_japanese.layers[-1].attention.dense_bias.normal_()
