@@ -91,3 +91,59 @@ def test_metadata_cache_follows_state_dict_loads():
     fresh.load_state_dict(packed.state_dict())
     assert (fresh.rot_in, fresh.rot_out, fresh.unit) == (packed.rot_in, packed.rot_out, packed.unit)
     torch.testing.assert_close(fresh(x[:8]), packed(x[:8]))
+
+
+def test_forward_keeps_no_decoded_weight_cache():
+    """The Torch path must not retain a dense decoded weight between calls."""
+
+    lin, x = _linear()
+    q = FITQ(lin, FITQConfig(bits=3, keep=32), bits=3)
+    q.add_batch(x)
+    result, _, _ = q.quantize()
+    module = FITQLinear(bits=3, in_features=128, out_features=64, bias=True)
+    module.pack(lin, fitq_result=result)
+
+    module(x[:8])
+    module(x[:8])
+
+    # A persistent dense W~ is forbidden; the packed tiles are the only weight.
+    assert not hasattr(module, "_weight_cache")
+    dense = [
+        name
+        for name, value in vars(module).items()
+        if isinstance(value, torch.Tensor)
+        and value.dim() == 2
+        and tuple(value.shape) == (module.out_features, module.in_features)
+    ]
+    assert dense == []
+    assert tuple(module.iter_runtime_weight_tensors()) == ()
+
+
+def test_tiled_forward_matches_full_decode_across_tiles():
+    """Tile-row decode must reproduce the full-matrix product, without a cache."""
+
+    module = FITQLinear(bits=3, in_features=512, out_features=1024, bias=False)
+    # Shrink the tile so the fixture crosses several boundaries cheaply.
+    module.DECODE_TILE_VALUES = 1 << 15
+    generator = torch.Generator().manual_seed(0)
+    module.fitq_streams.copy_(
+        torch.randint(-(2**31), 2**31 - 1, module.fitq_streams.shape, generator=generator, dtype=torch.int32)
+    )
+    module.fitq_s_row.copy_(torch.full((module.out_features,), 1.0, dtype=torch.float16).view(torch.int16))
+
+    calls = []
+    decode = module._rotated_rows
+
+    def record(start, end):
+        calls.append((start, end))
+        return decode(start, end)
+
+    module._rotated_rows = record
+    x = torch.randn(2, module.in_features)
+    expected = torch.nn.functional.linear(x, module.dequantize_weight())
+    actual = module(x)
+
+    # The fixture must cross a tile boundary, otherwise tiling is not exercised.
+    assert len(calls) > 1
+    assert not hasattr(module, "_weight_cache")
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-5)

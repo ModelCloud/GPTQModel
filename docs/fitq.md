@@ -105,10 +105,43 @@ flowchart TD
 
 | Kernel | Backend | Tokens | Path |
 | --- | --- | --- | --- |
-| `FITQLinear` | `fitq_torch` | any | Decode W~ once (cached), rotate x, `F.linear`, unrotate. CPU, CUDA, ROCm, MPS. |
+| `FITQLinear` | `fitq_torch` | any | Rotate x, decode one bounded row tile of W~ at a time, `F.linear` per tile, unrotate. No decoded weight is retained. CPU, CUDA, ROCm, MPS. |
 | `FITQCudaLinear` | `fitq_cuda` | 1-8 | GEMV: each warp decodes a tile row in registers; fp32 FMA with x~ staged in shared memory. |
 | | | 9-64 | Fused tile decode into shared memory as exact bf16 integers, then `mma.sync.m16n8k16` (SM80+) or `v_wmma_f32_16x16x16_bf16` (gfx1200/gfx1201). On GB10 the accumulator block is specialized to `ceil(M / 8)` token tiles instead of a fixed 64 tokens. |
 | | | > 64 | Decode to a bf16 workspace, vendor GEMM. |
+
+### Torch path weight lifetime
+
+`FITQLinear` never keeps a decoded weight matrix. Its forward rotates the
+activation, then decodes `W~` one row tile at a time, multiplies the tile, and
+releases it before decoding the next. A tile holds at most 2^22 FP32 values
+(~16 MiB), so the transient decode is bounded by the tile budget instead of
+`out_features x in_features`.
+
+| State | Before | After |
+| --- | --- | --- |
+| First forward | Decodes the full `W~` and stores it in `_weight_cache` | Decodes row tiles inside the call |
+| Repeated forward | Reuses the dense cache (8-16x the packed size at 2-4 bits) | Decodes row tiles again; no cache |
+| Device move / load / pack | `_apply` and `pack` clear the dense cache | `clear_weight_cache` drops only metadata and sign caches |
+| `iter_runtime_weight_tensors()` | Empty while a dense cache is resident | Empty and correct: the packed buffers are registered |
+
+```mermaid
+flowchart TD
+    A["FITQLinear.forward(x)"] --> B["rotate x to the FITQ basis"]
+    B --> C["row = 0"]
+    C --> D{"row < out_features?"}
+    D -- yes --> E["decode W~[row:row+tile] from fitq_streams"]
+    E --> F["F.linear(xr, tile)"]
+    F --> G["release tile"]
+    G --> H["row += tile"]
+    H --> D
+    D -- no --> I["unrotate + bias + cast"]
+    I --> J["output"]
+```
+
+The packed `fitq_streams`, `fitq_s_row` and sign buffers remain the only
+resident weight representation. `dequantize_weight()` still returns a dense
+matrix for explicit export, but the module never installs it as a cache.
 
 All `FITQCudaLinear` paths run as one `torch.ops.gptqmodel_fitq.forward` call:
 input rotation (register/shuffle/shared-memory FWHT), the matmul, and one

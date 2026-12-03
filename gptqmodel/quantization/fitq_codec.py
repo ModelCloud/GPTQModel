@@ -313,6 +313,40 @@ def dequantize_rotated(
     return ring_values(q, code, unit, s_row.reshape(rows, 1))
 
 
+def dequantize_rotated_rows(
+    streams: torch.Tensor,
+    code: FITQCode | str,
+    unit: float,
+    s_row: torch.Tensor,
+    rows: int,
+    columns: int,
+    row_start: int,
+    row_end: int,
+) -> torch.Tensor:
+    """Decode ``W~[row_start:row_end]`` from a packed record.
+
+    Tile rows are contiguous in the stream, so a range that starts and ends on
+    a ``TILE`` boundary decodes without materializing the full matrix. The
+    caller can therefore keep only a bounded FP32 scratch tile alive.
+    """
+
+    if row_start < 0 or row_end > rows or row_start >= row_end:
+        raise ValueError(f"FITQ: invalid row range [{row_start}, {row_end}) for {rows} rows")
+    if row_start % TILE or row_end % TILE:
+        raise ValueError(f"FITQ: row range [{row_start}, {row_end}) must align to the {TILE}-row tile")
+    tiles_per_row = columns // TILE
+    first = (row_start // TILE) * tiles_per_row
+    last = (row_end // TILE) * tiles_per_row
+    return dequantize_rotated(
+        streams[first:last],
+        code,
+        unit,
+        s_row[row_start:row_end],
+        row_end - row_start,
+        columns,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Rotation (§7)
 # ---------------------------------------------------------------------------
@@ -637,6 +671,7 @@ __all__ = [
     "decode_packed_q",
     "decode_rings",
     "dequantize_rotated",
+    "dequantize_rotated_rows",
     "encode_rings_reference",
     "from_rotated_basis",
     "get_code",

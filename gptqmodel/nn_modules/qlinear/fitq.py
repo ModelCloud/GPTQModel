@@ -11,8 +11,9 @@ Buffers (all integer, so no loader dtype cast can round them):
 * ``fitq_meta``    ``[4]`` int32 - code index, ``rot_in``, ``rot_out``, fp32 bits of ``unit``
 
 ``y = R_out^-1( W~ R_in(x) ) + b`` (§7.2). The Torch path decodes ``W~``
-once and caches it; the native path (``gptqmodel_ext/fitq``) decodes tiles
-inside the GEMM/GEMV.
+one bounded tile-row range at a time inside the forward and keeps no decoded
+weight; the native path (``gptqmodel_ext/fitq``) decodes tiles inside the
+GEMM/GEMV.
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ def _bits_f32(bits: int) -> float:
 
 
 class FITQLinear(WeightOnlyQuantLinear):
-    """FITQ linear with the portable Torch decode (dequantize once, cached)."""
+    """FITQ linear with the portable Torch decode (bounded tile rows, no cache)."""
 
     CHECKPOINT_REQUIRED_BUFFERS = (
         "fitq_streams",
@@ -76,6 +77,8 @@ class FITQLinear(WeightOnlyQuantLinear):
 
     REQUIRES_FORMAT_V2 = False
     QUANT_TYPE = "fitq"
+    # At most 2^22 FP32 values (~16 MiB) of decoded weight per tile.
+    DECODE_TILE_VALUES = 1 << 22
 
     def __init__(
         self,
@@ -108,7 +111,6 @@ class FITQLinear(WeightOnlyQuantLinear):
             **kwargs,
         )
         self.code = codec.get_code(self.fitq_code)
-        self._weight_cache: Optional[torch.Tensor] = None
         if register_buffers:
             self._allocate_buffers(bias=bias)
         elif not bias:
@@ -168,10 +170,18 @@ class FITQLinear(WeightOnlyQuantLinear):
         return self.fitq_s_row.view(torch.float16)
 
     def clear_weight_cache(self) -> None:
-        self._weight_cache = None
+        """Drop the host-side metadata and sign caches.
+
+        The packed tiles are decoded inside ``forward``; FITQ keeps no decoded
+        weight matrix. This stays part of the shared explicit-clear contract
+        for inference tensors, whose in-place writes do not bump ``_version``.
+        """
+
+        self.__dict__.pop("_meta_cache", None)
+        self.__dict__.pop("_signs_cache", None)
 
     def _apply(self, fn, recurse=True):
-        self._weight_cache = None
+        self.clear_weight_cache()
         return super()._apply(fn, recurse=recurse)
 
     # ------------------------------------------------------------------ packing
@@ -260,10 +270,39 @@ class FITQLinear(WeightOnlyQuantLinear):
             self.rot_out,
         )
 
-    def _cached_rotated(self) -> torch.Tensor:
-        if self._weight_cache is None or self._weight_cache.device != self.fitq_streams.device:
-            self._weight_cache = self.dequantize_rotated()
-        return self._weight_cache
+    def _rotated_rows(self, row_start: int, row_end: int) -> torch.Tensor:
+        """Decode ``W~[row_start:row_end]`` on demand; nothing is retained."""
+
+        return codec.dequantize_rotated_rows(
+            self.fitq_streams,
+            self.code,
+            self.unit,
+            self.s_row_f16(),
+            self.out_features,
+            self.in_features,
+            row_start,
+            row_end,
+        )
+
+    def _linear_rotated(self, xr: torch.Tensor) -> torch.Tensor:
+        """Rotated-basis GEMM over bounded row tiles.
+
+        Decoding the whole ``W~`` once and reusing it would retain a dense FP32
+        weight for the module's lifetime, which the storage contract forbids.
+        Tile rows are independent: every output column is the same FP32
+        reduction over ``K``, so the tiled product matches the full one while
+        only one tile is resident.
+        """
+
+        rows_per_tile = max(codec.TILE, self.DECODE_TILE_VALUES // self.in_features)
+        tile_rows = (rows_per_tile // codec.TILE) * codec.TILE
+        outputs = []
+        for start in range(0, self.out_features, tile_rows):
+            end = min(start + tile_rows, self.out_features)
+            weight = self._rotated_rows(start, end)
+            outputs.append(torch.nn.functional.linear(xr, weight))
+            del weight
+        return outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=-1)
 
     # ------------------------------------------------------------------ forward
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -279,7 +318,7 @@ class FITQLinear(WeightOnlyQuantLinear):
             xr = codec.rotate(
                 x.to(torch.float32), None if sign_in is None else sign_in.to(x.device), self.rot_in
             )
-            y = torch.nn.functional.linear(xr, self._cached_rotated())
+            y = self._linear_rotated(xr)
             y = codec.unrotate(y, None if sign_out is None else sign_out.to(x.device), self.rot_out)
             if self.bias is not None:
                 y = y + self.bias.float()
