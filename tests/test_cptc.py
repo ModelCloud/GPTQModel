@@ -640,6 +640,24 @@ def test_cpu_native_encoder_matches_torch_reference(bits, block_size):
         assert torch.equal(ops.encode(targets.contiguous(), decoded.contiguous(), bits, isa), torch_path)
 
 
+def test_cpu_scalar_quantization_skips_native_encoder(monkeypatch):
+    calls = []
+
+    def record_cpu_ops():
+        calls.append(True)
+        return None
+
+    monkeypatch.setattr(cptc, "cpu_ops", record_cpu_ops)
+    spec = CPTCSpec(bits=1, trellis_depth=1, table_q=1)
+    weight = torch.tensor([[-1.0, 1.0]]).repeat(1, spec.block_size // 2)
+    codebook = torch.tensor([0xA0, 0x20], dtype=torch.uint8)
+    packed, table, coeffs, scales = quantize_weight(weight, spec, device=torch.device("cpu"), table=codebook)
+
+    assert torch.equal(packed, torch.full((1, 1, spec.block_bytes), 0xAA, dtype=torch.uint8))
+    assert torch.equal(decode_weight(packed, table, coeffs, scales, spec, spec.block_size), weight)
+    assert not calls, "CPTC loaded a native encoder for independent symbols"
+
+
 def test_cpu_native_encoder_is_selected_for_quantize_weight(monkeypatch):
     assert hasattr(cptc, "cpu_ops"), "CPTC CPU encoder dispatch is missing"
     ops = cptc.cpu_ops()
@@ -661,7 +679,7 @@ def test_cpu_native_encoder_is_selected_for_quantize_weight(monkeypatch):
     assert calls, "quantize_weight did not use the CPTC CPU encoder"
 
     with monkeypatch.context() as fallback:
-        fallback.setattr(cptc, "encoder_ops", lambda device: None)
+        fallback.setattr(cptc, "cpu_ops", lambda: None)
         reference = quantize_weight(weight, spec, device=torch.device("cpu"), table=table)
     for actual, expected in zip(native, reference, strict=True):
         assert torch.equal(actual, expected)

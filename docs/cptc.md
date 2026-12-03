@@ -197,23 +197,24 @@ flowchart TD
 
 ## Encoder dispatch
 
-The quantizers resolve one encoder per device. CPU blocks use the
-`gptqmodel_cptc_cpu` JIT kernel; CUDA and ROCm use the existing
-`gptqmodel_cptc` kernel. Either path falls back to the FP32 Torch search only
-when its extension is unsupported or fails to build.
+For a CPU trellis with carry bits, the quantizer can load the
+`gptqmodel_cptc_cpu` JIT kernel from the packaged sources. CUDA and ROCm resolve
+`gptqmodel_cptc` for the selected device. When `trellis_depth == bits`, each
+symbol is independent and `viterbi_encode` selects the nearest codebook entry
+in Torch. CPU quantization skips the extension load for that geometry.
 
 ```mermaid
 flowchart TD
-    A["quantize_weight / fit_gaussian_table / quantize_calibrated_weight"] --> B["encoder_ops(device)"]
-    B -->|CPU| C["cptc_cpu.cpu_ops()"]
-    C -->|JIT ready| D["gptqmodel_cptc_cpu.encode"]
-    C -->|build failed| T["viterbi_encode Torch reference"]
+    A["quantize_weight / fit_gaussian_table / quantize_calibrated_weight"] --> B["encoder_ops(device, bits, trellis_depth)"]
+    B -->|CPU, depth equals bits| S["Return None before JIT"]
+    B -->|CPU, depth exceeds bits| C["cptc_cpu.cpu_ops()"]
     B -->|CUDA or ROCm| E["native_ops(device)"]
-    E -->|supported and JIT ready| F["gptqmodel_cptc.encode"]
-    E -->|unsupported or build failed| T
-    D --> G["pack_states and scales"]
-    F --> G
-    T --> G
+    S --> V{"viterbi_encode"}
+    C -->|JIT ready or build failed| V
+    E -->|JIT ready or unavailable| V
+    V -->|depth equals bits| I["Torch nearest codebook entries"]
+    V -->|carry bits and native ops| N["native.encode"]
+    V -->|carry bits and no native ops| T["_viterbi_reference"]
     classDef fallback fill:#fff1d6,color:#431,stroke:#b70
     class T fallback
 ```
@@ -235,7 +236,8 @@ flowchart LR
 
 | Encoder caller | Before | After |
 | --- | --- | --- |
-| CPU `quantize_weight` | `native_ops(cpu)` returned `None`; every block used the FP32 Torch search | `encoder_ops(cpu)` loads the CPU JIT kernel; Torch is only a build-failure fallback |
+| CPU `quantize_weight` with carry bits | `native_ops(cpu)` returned `None` before the CPU encoder was added | `encoder_ops` can load the CPU JIT kernel and falls back to the FP32 Torch search on build failure |
+| CPU `trellis_depth == bits` | `encoder_ops` attempted a JIT load before Torch selected each symbol independently | `encoder_ops` returns before the JIT load and Torch selects each symbol independently |
 | CPU `fit_gaussian_table` | Torch reference on CPU | CPU native kernel when available |
 | CPU YAQA `quantize_calibrated_weight` | Torch reference on CPU | CPU native kernel when available |
 | CUDA and ROCm | `native_ops(device)` selected the accelerator kernel | Unchanged |
