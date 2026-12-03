@@ -73,3 +73,29 @@ def test_small_matches_checkpoint_shape_logits_cache_and_reload(tmp_path, with_i
             model.save_pretrained(tmp_path)
             restored = Inkling2QModel.loader.from_pretrained(tmp_path, attn_implementation="eager")
             torch.testing.assert_close(restored(ids, **media).logits, actual.logits, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("original", [True, False])
+def test_loop_reloads_both_public_weight_layouts(tmp_path, original):
+    from transformers import Inkling2LoopConfig, Inkling2LoopForConditionalGeneration
+
+    from gptqmodel.models.definitions.inkling2_loop import Inkling2LoopQModel
+
+    cfg = tiny_config()
+    cfg["text_config"].update(
+        n_layers_per_attn_res_block=1,
+        loop_layer_index_start=1,
+        loop_layer_index_end=2,
+        loop_num_passes=2,
+        loop_gate_rank=8,
+    )
+    with torch.random.fork_rng(), torch.inference_mode():
+        torch.manual_seed(73)
+        reference = Inkling2LoopForConditionalGeneration(Inkling2LoopConfig(**cfg, attn_implementation="eager")).eval()
+        # Nonzero queries make the four independent residual controllers observable.
+        reference.model.language_model.message_input.query.normal_(std=0.08)
+        reference.save_pretrained(tmp_path, save_original_format=original)
+        model = Inkling2LoopQModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+        assert model.config.text_config.fused_message_queries == (not original)
+        ids = torch.tensor([[1, 4, 6, 7, 3]])
+        torch.testing.assert_close(model(ids).logits, reference(ids).logits, atol=3e-6, rtol=2e-5)

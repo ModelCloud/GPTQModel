@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-from transformers.core_model_loading import WeightRenaming
+from transformers.core_model_loading import ConversionOps, WeightConverter, WeightRenaming
 
 
 _INDEX_GROUP = r"(\d+)"
@@ -237,3 +237,41 @@ __all__ = [
     "CheckpointRename",
     "IndexShiftRename",
 ]
+
+
+class _ExpertRowOrder(ConversionOps):
+    """The released w13 matrix alternates gate/up rows. The dense decoder stores two contiguous halves."""
+
+    def __init__(self, interleave=False):
+        self.interleave = interleave
+
+    def convert(self, input_dict, source_patterns, target_patterns, **kwargs):
+        tensor = next(iter(input_dict.values()))
+        if isinstance(tensor, list):
+            tensor = tensor[0]
+        experts, rows, width = tensor.shape
+        shape = (experts, 2, rows // 2, width) if self.interleave else (experts, rows // 2, 2, width)
+        converted = tensor.reshape(shape).transpose(1, 2).reshape_as(tensor)
+        return {target_patterns[0]: converted}
+
+    @property
+    def reverse_op(self):
+        return _ExpertRowOrder(not self.interleave)
+
+
+def dense_expert_conversions(text_config):
+    mapping = []
+    for index in range(text_config.num_hidden_layers):
+        if text_config.experts_format(index) is not None:
+            continue
+        prefix = f"layers.{index}.mlp.experts."
+        mapping.append(WeightConverter(
+            source_patterns=prefix + "gate_up_weight",
+            target_patterns=prefix + "gate_up_proj",
+            operations=[_ExpertRowOrder()],
+        ))
+        mapping.append(CheckpointRename(
+            source_patterns=rf"\.layers\.{index}\.mlp\.experts\.down_weight$",
+            target_patterns=f".{prefix}down_proj",
+        ))
+    return mapping
