@@ -213,6 +213,16 @@ class NVFP4Linear(WeightOnlyQuantLinear):
             raise ValueError(
                 f"NVFP4Linear `{self.name}`: weight_scale_2 must be a scalar."
             )
+        invalid_scale = (self.weight_scale < 0) | (self.weight_scale > 126)
+        if bool(invalid_scale.any()):
+            invalid_codes = self.weight_scale[invalid_scale]
+            raise ValueError(
+                f"NVFP4Linear `{self.name}`: weight_scale contains "
+                f"{int(invalid_codes.numel())} invalid E4M3 code(s) outside the "
+                f"finite positive range 0..126 (first={int(invalid_codes[0])}); "
+                f"code 127 is NaN and codes 128..255 are sign-bit encodings, so "
+                f"neither is a valid positive block scale."
+            )
 
     # ------------------------------------------------------------------
     # packing

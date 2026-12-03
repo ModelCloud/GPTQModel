@@ -228,15 +228,40 @@ def nvfp4_global_scale(amax: torch.Tensor | float) -> torch.Tensor:
     return (amax / NVFP4_GLOBAL_DIVISOR).clamp_min(_MIN_GLOBAL_SCALE)
 
 
-def decode_e4m3_codes(codes: torch.Tensor) -> torch.Tensor:
-    """Map E4M3 code bytes 1..126 to their positive finite value.
+@lru_cache(maxsize=1)
+def _e4m3_decode_values_cpu() -> tuple[float, ...]:
+    """128-entry E4M3 code table indexed by the raw scale code byte.
 
-    Code 0 is the format's zero and is clamped to the smallest positive
-    scale: a stored zero block scale would erase the block.
+    Codes 1..126 are the positive finite values and code 0 is the format's
+    zero, which a stored block scale clamps to the smallest positive value so
+    the block is not erased. Code 127 is the format's NaN and stays NaN. This
+    is a positive-scale table, so the sign-bit codes 128..255 also decode to
+    NaN instead of clamping onto the largest finite scale.
     """
 
-    table = e4m3_positive_values(device=codes.device, dtype=torch.float32)
-    index = codes.to(torch.int64).clamp(1, table.numel()) - 1
+    positive = _e4m3_positive_values_cpu()
+    return (positive[0],) + positive + (float("nan"),)
+
+
+@lru_cache(maxsize=None)
+def _e4m3_decode_table(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """Read-only 128-entry E4M3 decode table, cached per device and dtype."""
+
+    return torch.tensor(_e4m3_decode_values_cpu(), dtype=dtype, device=device)
+
+
+def decode_e4m3_codes(codes: torch.Tensor) -> torch.Tensor:
+    """Map E4M3 scale code bytes to their positive finite value.
+
+    Codes 1..126 decode to the positive finite grid. Code 0 is the format's
+    zero and is clamped to the smallest positive scale: a stored zero block
+    scale would erase the block. Code 127 is the format's NaN and decodes to
+    NaN; the sign-bit codes above it are not positive block scales and also
+    decode to NaN instead of clamping onto 448.
+    """
+
+    table = _e4m3_decode_table(codes.device, torch.float32)
+    index = codes.to(torch.int64).clamp(0, table.numel() - 1)
     return table[index]
 
 

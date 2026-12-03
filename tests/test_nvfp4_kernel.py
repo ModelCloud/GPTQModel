@@ -108,6 +108,36 @@ def test_e4m3_code_roundtrip_covers_the_126_point_grid():
     assert torch.allclose(decode_e4m3_codes(codes) * global_scale, effective, atol=0, rtol=0)
 
 
+def test_e4m3_decode_keeps_code_127_nan_instead_of_clamping_to_448():
+    """E4M3 code 127 is NaN; 126 is the largest finite positive scale."""
+
+    smallest_positive = float(e4m3_positive_values()[0])
+    decoded = decode_e4m3_codes(torch.tensor([0, 1, 126, 127, 128, 255], dtype=torch.uint8))
+
+    assert float(decoded[0]) == smallest_positive
+    assert float(decoded[1]) == smallest_positive
+    assert float(decoded[2]) == 448.0
+    # 127 is the format's NaN, and a positive block scale cannot use the
+    # sign-bit codes either, so none of them may become a finite 448.
+    assert torch.isnan(decoded[3:]).all()
+
+
+@pytest.mark.parametrize("invalid_code", [127, 128, 255])
+def test_nvfp4_linear_rejects_invalid_scale_code_on_load(invalid_code):
+    """A corrupt checkpoint scale code must fail the load with the module name."""
+
+    module = nvfp4_module.NVFP4Linear(bits=4, in_features=32, out_features=2)
+    module.name = "model.layers.0.self_attn.q_proj"
+    module.weight_scale[0, 0] = invalid_code
+
+    with pytest.raises(ValueError, match="model.layers.0.self_attn.q_proj"):
+        module.post_init()
+
+    # The largest finite code is still accepted by the same module.
+    module.weight_scale[0, 0] = 126
+    module.post_init()
+
+
 def test_decode_reproduces_the_solver_reconstruction():
     _, result = _quantized()
     decoded = dequantize_nvfp4(result.packed, result.scale_codes, result.global_scale)
