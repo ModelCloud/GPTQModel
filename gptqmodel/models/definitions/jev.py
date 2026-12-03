@@ -1,5 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from pathlib import Path
+
+import torch
+from transformers.decision.configuration_utils import DecisionConfig
+
+from ...weight_loader.reader import safe_open
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from .gemma4 import Gemma4ForConditionalGenerationGPTQ, Gemma4TextQModel
@@ -17,9 +23,35 @@ class JevQModel(BaseQModel):
         tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
         processor_class="gptqmodel.models.ports.jev.JevProcessor",
     )
+    # Processor-prepared rows include the decision marks, option counts and question types.
+    calibration_inputs = "tensor_kwargs"
     lm_head = "proj"
     layer_modules_strict = False
     module_tree = Qwen3_5TextQModel.module_tree
+
+    def after_model_load(self, model, load_quantized_model):
+        from ..ports.jev import JevConfig, _legacy_settings
+
+        if self.model_local_path is None:
+            return model
+        folder = Path(self.model_local_path)
+        settings = _legacy_settings(folder, {})
+        if not settings:
+            model.decision_config = DecisionConfig.from_pretrained(folder)
+            return model
+        model.decision_config = JevConfig.decision_config(settings, model.config.text_config.to_dict())
+        if model.proj.weight.is_meta:
+            # Legacy releases store the small readout beside the decoder shards.
+            is_judge = "judge_config" in settings
+            filename = "head.safetensors" if is_judge else "readout.safetensors"
+            with safe_open(str(folder / filename), framework="pt", device="cpu") as weights:
+                weight = weights.get_tensor("proj.weight" if is_judge else "weight")
+                bias = weights.get_tensor("proj.bias") if is_judge else torch.zeros(weight.shape[0], dtype=weight.dtype)
+            model.proj.load_state_dict(
+                {"weight": weight.to(model.proj.weight.dtype), "bias": bias.to(model.proj.bias.dtype)},
+                assign=True,
+            )
+        return model
 
     @classmethod
     def _model_module_tree(cls, model, quantize_config, detector=None):
