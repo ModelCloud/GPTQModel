@@ -7,7 +7,7 @@ from torch.nn import functional as F
 from transformers.activations import ACT2FN
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.generation import GenerationMixin
+from transformers.generation import ClassifierFreeGuidanceLogitsProcessor, GenerationMixin, LogitsProcessorList
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPastAndCrossAttentions, CausalLMOutputWithCrossAttentions
@@ -124,6 +124,8 @@ class MusicgenModel(NativePreTrainedModel):
             inputs_embeds = sum(embedding(codes[:, i]) for i, embedding in enumerate(self.decoder.embed_tokens))
         if use_cache and cache is None:
             cache = EncoderDecoderCache(DynamicCache(config=self.config), DynamicCache(config=self.config))
+        if cache is not None and not isinstance(cache, EncoderDecoderCache) and encoder_hidden_states is not None:
+            cache = EncoderDecoderCache(cache, DynamicCache(config=self.config))
         past = cache.get_seq_length() if cache is not None else 0
         x = inputs_embeds
         if attention_mask is not None and attention_mask.shape[0] != x.shape[0]:
@@ -195,12 +197,16 @@ class MusicgenForCausalLM(NativePreTrainedModel, GenerationMixin):
         return pattern[:, :length].clone(), pattern
 
     def prepare_inputs_for_generation(self, input_ids, next_sequence_length=None, cache=None,
-                                      attention_mask=None, delay_pattern_mask=None, **kwargs):
+                                      attention_mask=None, delay_pattern_mask=None, codebook_guidance=False, **kwargs):
         if delay_pattern_mask is not None:
             fixed = delay_pattern_mask[:, :input_ids.shape[-1]]
             input_ids = torch.where(fixed < 0, input_ids, fixed)
         if next_sequence_length is not None:
             input_ids = input_ids[:, -next_sequence_length:]
+        if codebook_guidance:
+            input_ids = torch.cat([input_ids, input_ids])
+            if attention_mask is not None:
+                attention_mask = torch.cat([attention_mask, attention_mask])
         encoder = kwargs.get("encoder_hidden_states")
         encoder_mask = kwargs.get("encoder_attention_mask")
         if self.config.model_type == "musicgen_melody_decoder" and cache is not None and cache.get_seq_length():
@@ -219,9 +225,12 @@ class MusicgenForCausalLM(NativePreTrainedModel, GenerationMixin):
         ids = kwargs.pop("input_ids", inputs)
         pad = kwargs.get("decoder_start_token_id", config.decoder_start_token_id)
         pad = self.config.pad_token_id if pad is None else pad
+        guidance = kwargs.get("guidance_scale", config.guidance_scale)
         if ids is None:
             condition = kwargs.get("encoder_hidden_states")
             batch = 1 if condition is None else condition.shape[0]
+            if condition is not None and guidance is not None and guidance > 1:
+                batch //= 2
             ids = torch.full((batch * self.config.num_codebooks, 1), pad, device=self.device, dtype=torch.long)
         if kwargs.get("num_beams", config.num_beams) not in (None, 1):
             raise ValueError("MusicGen codebook generation supports greedy decoding and sampling.")
@@ -229,15 +238,27 @@ class MusicgenForCausalLM(NativePreTrainedModel, GenerationMixin):
         if repeats > 1:
             codes = ids.reshape(-1, self.config.num_codebooks, ids.shape[-1])
             ids = codes.repeat_interleave(repeats, dim=0).flatten(0, 1)
+            if kwargs.get("attention_mask") is not None:
+                masks = kwargs["attention_mask"]
+                kwargs["attention_mask"] = masks.reshape(codes.shape[0], -1, masks.shape[-1]).repeat_interleave(
+                    repeats, dim=0
+                ).flatten(0, 1)
             for name in ("encoder_hidden_states", "encoder_attention_mask"):
                 if kwargs.get(name) is not None:
                     kwargs[name] = kwargs[name].repeat_interleave(repeats, dim=0)
             kwargs["num_return_sequences"] = 1
+        if guidance is not None and guidance > 1:
+            condition = kwargs.get("encoder_hidden_states")
+            if condition is not None and condition.shape[0] != 2 * ids.shape[0] // self.config.num_codebooks:
+                raise ValueError("Guidance requires conditional and unconditional encoder states stacked in that order.")
+            processors = LogitsProcessorList(kwargs.pop("logits_processor", ()))
+            processors.append(ClassifierFreeGuidanceLogitsProcessor(guidance))
+            kwargs.update(logits_processor=processors, codebook_guidance=True, guidance_scale=1.0)
         maximum = kwargs.get("max_length", config.max_length)
         new = kwargs.get("max_new_tokens", config.max_new_tokens)
         maximum = ids.shape[1] + new if new is not None else (maximum or 20)
         prompt, pattern = self.build_delay_pattern_mask(ids, pad, maximum)
-        kwargs.setdefault("attention_mask", torch.ones_like(prompt))
+        kwargs.setdefault("attention_mask", ids.ne(pad).long())
         if kwargs.get("use_cache", config.use_cache) is not False and kwargs.get("cache") is None:
             kwargs["cache"] = EncoderDecoderCache(DynamicCache(config=self.config), DynamicCache(config=self.config))
         generated = super().generate(inputs=prompt, generation_config=generation_config, delay_pattern_mask=pattern, **kwargs)

@@ -116,3 +116,19 @@ def test_extract_decoder_from_composite_archive(tmp_path, family):
     assert set(local.state_dict()) == set(reference.state_dict())
     for name, value in reference.state_dict().items():
         torch.testing.assert_close(local.state_dict()[name], value, atol=0, rtol=0)
+
+
+def test_musicgen_conditional_and_unconditional_guidance(tmp_path):
+    torch.manual_seed(19)
+    reference = tiny_reference(False)
+    reference.save_pretrained(tmp_path)
+    local = musicgen.MusicgenForCausalLM.from_pretrained(tmp_path, attn_implementation="eager")
+    prompt = torch.full((2, 1), 32)
+    generation = {"decoder_start_token_id": 32, "num_return_sequences": 1, "num_beams": 1,
+                  "do_sample": False, "max_new_tokens": 7, "guidance_scale": 3.0,
+                  "encoder_hidden_states": torch.randn(2, 4, 32)}
+    # The reference standalone decoder needs distinct caches for the audio
+    # sequence and the conditioning sequence during guided generation.
+    cache = transformers.EncoderDecoderCache(transformers.DynamicCache(config=reference.config),
+                                             transformers.DynamicCache(config=reference.config))
+    torch.testing.assert_close(local.generate(prompt, **generation), reference.generate(prompt, cache=cache, **generation))
