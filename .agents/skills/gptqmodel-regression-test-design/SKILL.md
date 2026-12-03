@@ -259,6 +259,17 @@ reuse, different-stream ownership, growth/invalidation, and numerical parity
 under overlapping native work. For immutable shared data, verify readiness and
 lifetime instead of requiring unnecessary copies.
 
+For dense GB10 device-to-host transfers, correct bytes can arrive by a pageable
+copy. Exercise the caller (e.g. packing or Hessian factorization) on CUDA and
+observe the ATen copy destination with `TorchDispatchMode`. Assert that the
+device-to-host leg lands in pinned memory and the returned CPU tensor has the
+expected values, strides and ownership. Force the solver's OOM fallback and
+repeat the same assertions. Limit pinned allocations to force a smaller chunk,
+then deny them all and assert an explicit failure. Include an unaffected GPU
+route as a control. A simulated GB10 device name exercises policy selection.
+Hardware-specific claims need a GB10 run. See the
+[host-copy fixtures](../../../tests/test_exl3_block_ldl_pinned_host_copy.py).
+
 Exercise owner failure after publishing a future/handle but before completion;
 all waiters must finish or receive the error, and a same-key retry must work.
 Use bounded joins and an outer subprocess timeout so a regression cannot hang
@@ -299,6 +310,15 @@ and serialization/reload, not only construction or `to_dict()`. Cover enum and
 typed backend forms, inherited load policy versus explicit quantize override,
 and the default/AUTO control where applicable. Reuse the same config for two
 operations; derived runtime policy must not contaminate caller-owned settings.
+
+For a new checkpoint-capable processor, build the run plan from its real config
+and assert the selected steps and public `checkpoint_supported` result. A
+successful model save/reload never asks whether an interrupted quantization
+can resume. Exercise the processor lifecycle's role at adapter admission too.
+Include a method-level veto such as OSTQuant, whose GPTQ step supports resume
+but whose preceding fusion is absent from layer checkpoints. See the
+[Tetra admission test](../../../tests/test_tetra.py) and
+[OSTQuant plan control](../../../tests/test_ostquant_config.py).
 
 Warm caches before mutating a nested typed leaf in place, replacing it, and
 clearing an override. A fresh resolution must see the new content while an
@@ -468,6 +488,15 @@ processor actually packs it; a close replay tensor is not evidence.
   requires rejection, test the first invalid stored field and the last valid
   payload. For a scale that rounds to zero, include a genuinely zero row
   alongside a tiny nonzero row and inspect both scales and codes.
+  For a fitted shift as well as a scale, use a constant row to isolate the
+  shift and an alternating-sign row to isolate the scale. Check each wide
+  field before narrowing it. At the high end, put opposite finite extrema
+  in the **same group** so their span overflows FP32. Compute the expected
+  range in FP64 and check both reconstructed endpoints. Exercise the consumer
+  as well. A finite SINQ fit can still require explicit rejection by the
+  FP16 packer, while TWLA activation quantization must reconstruct finite
+  endpoints in the input dtype. See the [SINQ](../../../tests/test_sinq.py)
+  and [TWLA](../../../tests/test_twla.py) range tests.
 - **Refinement after fitting.** Give a hard candidate a better wide objective
   than a finite initializer but a reconstruction that overflows on replay.
   Prove both properties in the fixture. Check the returned replay tensor and
@@ -537,6 +566,13 @@ advertised, execute the compiled forward with `fullgraph=True` too.
   output neutrality. For SmoothQuant fold verification, pair distributed
   rounding drift with an isolated logit error that preserves argmax and passes
   global RMS. Run the acceptance and rejection controls per supported dtype.
+- For a fusion neutrality budget, measure the FP32 fusion against the unfused
+  reference. Round a copy of those fused weights once to the storage dtype
+  and measure its drift from the FP32 fusion on the same inputs. Compare native
+  low-precision fusion against its own unfused reference. Accumulate logit
+  norms in FP64. Use the measured cast error to bound ordinary drift, then
+  inject a weight error beyond the budget and check rejection and exact
+  rollback. See the [OSTQuant transform fixtures](../../../tests/test_ostquant_transforms.py).
 - Test contiguous, row-strided, and column-strided inputs, batched prefill and
   single-token calls. Assert fixture strides before calling the public wrapper;
   `.reshape()` can preserve the bad stride, especially at batch size one.
