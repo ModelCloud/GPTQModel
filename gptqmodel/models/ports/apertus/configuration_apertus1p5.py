@@ -238,6 +238,18 @@ class Apertus1p5Config(PreTrainedConfig):
     audio_token_offset: int = 262344
     tie_word_embeddings: bool = False
 
+    def __post_init__(self, **kwargs):
+        # The released multimodal config calls these encoder sections tokenizers.
+        legacy_vision = kwargs.pop("vision_tokenizer_config", None)
+        legacy_audio = kwargs.pop("audio_tokenizer_config", None)
+        if self.vision_config is None:
+            self.vision_config = legacy_vision
+        if self.audio_config is None and legacy_audio is not None:
+            self.audio_config = dict(legacy_audio)
+            if self.audio_config.get("model_type") == "wavtokenizer":
+                self.audio_config["model_type"] = "wavtokenizer_encoder"
+        super().__post_init__(**kwargs)
+
     def validate_architecture(self):
         super().validate_architecture()
         self.text_config._validate_output_vocab_size(tie_word_embeddings=self.tie_word_embeddings)
