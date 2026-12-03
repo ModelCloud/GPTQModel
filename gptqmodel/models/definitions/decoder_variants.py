@@ -18,6 +18,8 @@ def _loader(prefix):
 
 
 class _PlainAWQ:
+    awq_groups_from_tree_order = False
+
     def awq_fold_declarations(self, layer):
         # Quantize every eligible projection independently of residual multipliers,
         # partial RoPE, norm offsets and routing. No cross-module weight folds.

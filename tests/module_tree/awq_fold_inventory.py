@@ -260,6 +260,21 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     }}},
 }
 
+# Raw Qwen4 aliases select standalone text configs. Composite checkpoints declare qwen4_exp.
+CONFIG_VARIANTS["qwen4"] = {
+    "tiny": {"overrides": {
+        **CONFIG_VARIANTS["qwen4_exp"]["tiny"]["overrides"],
+        "model_type": "qwen4_exp", "architectures": ["Qwen4ExpForConditionalGeneration"],
+    }},
+}
+for _text_alias in (
+    "qwen4_text", "qwen4_dense", "qwen4_dense_text", "qwen4_moe", "qwen4_moe_text", "qwen4dense", "qwen4moe",
+):
+    CONFIG_VARIANTS[_text_alias] = {
+        "parity": {**CONFIG_VARIANTS["qwen4_exp_text"]["parity"], "overrides": {"model_type": _text_alias}},
+    }
+
+
 # Model types that cannot be built from any config the repository carries.
 UNBUILDABLE: dict[str, str] = {
     "dbrx": "registry sentinel: original DBRX has no module_tree; only defused dbrx_converted checkpoints quantize",
