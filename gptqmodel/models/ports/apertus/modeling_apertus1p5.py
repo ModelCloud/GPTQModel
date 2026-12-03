@@ -545,6 +545,10 @@ class Apertus1p5Model(Apertus1p5PreTrainedModel):
         r"""
         input_features (`torch.Tensor` of shape `(num_clips, 1, max_length)`):
             Mono 24 kHz waveforms, padded to a common length.
+        input_values (`torch.Tensor`, *optional*):
+            Waveform input under the Transformers audio API, equivalent to `input_features`.
+        padding_mask (`torch.Tensor`, *optional*):
+            Sample mask for `input_values` with one for valid samples and zero for right padding.
         feature_attention_mask (`torch.Tensor` of shape `(num_clips, max_length)`):
             Mask with 1 for valid samples and 0 for padding, as returned by the feature extractor.
         """
@@ -628,6 +632,10 @@ class Apertus1p5Model(Apertus1p5PreTrainedModel):
         input_features (`torch.Tensor` of shape `(num_clips, 1, max_length)`, *optional*):
             Processor-produced mono 24 kHz waveforms, peak-normalized and padded. Requires
             `feature_attention_mask`; rows must follow expanded audio-placeholder order.
+        input_values (`torch.Tensor`, *optional*):
+            Waveform input under the Transformers audio API, equivalent to `input_features`.
+        padding_mask (`torch.Tensor`, *optional*):
+            Sample mask for `input_values` with one for valid samples and zero for right padding.
         feature_attention_mask (`torch.Tensor` of shape `(num_clips, max_length)`, *optional*):
             Right-padded mask with 1 for valid samples and 0 for padding, required with `input_features`.
         inputs_embeds (`torch.Tensor` of shape `(batch_size, sequence_length, hidden_size)`, *optional*):
@@ -731,6 +739,10 @@ class Apertus1p5ForConditionalGeneration(Apertus1p5PreTrainedModel, GenerationMi
         r"""
         input_features (`torch.Tensor` of shape `(num_clips, 1, max_length)`):
             Mono 24 kHz waveforms, padded to a common length.
+        input_values (`torch.Tensor`, *optional*):
+            Waveform input under the Transformers audio API, equivalent to `input_features`.
+        padding_mask (`torch.Tensor`, *optional*):
+            Sample mask for `input_values` with one for valid samples and zero for right padding.
         feature_attention_mask (`torch.Tensor` of shape `(num_clips, max_length)`):
             Mask with 1 for valid samples and 0 for padding, as returned by the feature extractor.
         """
@@ -765,6 +777,10 @@ class Apertus1p5ForConditionalGeneration(Apertus1p5PreTrainedModel, GenerationMi
             Unpadded `(height, width)` per image, required with `pixel_values`.
         input_features (`torch.Tensor` of shape `(num_clips, 1, max_length)`, *optional*):
             Padded, peak-normalized mono 24 kHz waveforms in audio-placeholder order. Requires `feature_attention_mask`.
+        input_values (`torch.Tensor`, *optional*):
+            Waveform input under the Transformers audio API, equivalent to `input_features`.
+        padding_mask (`torch.Tensor`, *optional*):
+            Sample mask for `input_values` with one for valid samples and zero for right padding.
         feature_attention_mask (`torch.Tensor` of shape `(num_clips, max_length)`, *optional*):
             Audio sample mask: 1 for valid samples, 0 for right padding. Required with `input_features`.
         inputs_embeds (`torch.Tensor` of shape `(batch_size, sequence_length, hidden_size)`, *optional*):
