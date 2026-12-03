@@ -1,0 +1,6 @@
+Differential Transformer by Ye et al., https://arxiv.org/abs/2410.05258.
+BitNet b1.58 by Ma et al., https://arxiv.org/abs/2402.17764.
+The local decoders reuse the GPT-QModel Llama components and implement the
+published differential attention and BitNet subnormalization equations.
+The BitNet quantization source is a dense checkpoint such as
+https://huggingface.co/microsoft/bitnet-b1.58-2B-4T-bf16.
