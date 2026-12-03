@@ -3,3 +3,7 @@ question schemas and released checkpoint metadata. Original models and training 
 team (autotrust/JEV-9B, autotrust/GEV-26B-Decide); compatible readout schema from pplx-decider.
 References: https://huggingface.co/autotrust/JEV-9B and
 https://huggingface.co/docs/transformers/v5.25.1/en/model_doc/jev .
+
+The package renders legacy decision prompts for the Autotrust releases and the code-readout
+request formats published in https://huggingface.co/perplexity-ai/pplx-decider-v1.1-27b
+and https://huggingface.co/vllm-sr/d3.

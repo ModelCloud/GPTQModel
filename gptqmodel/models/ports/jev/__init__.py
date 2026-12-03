@@ -12,6 +12,7 @@ from transformers.decision import DecisionConfig, DecisionMixin, Question
 from transformers.utils import ModelOutput, cached_file, can_return_tuple
 
 from ..native.auto import AutoConfig, AutoModel, NativePreTrainedModel, NativeProcessor, SubConfigSpec
+from .templates import bare_template, readout_template
 
 
 class JevConfig(PreTrainedConfig):
@@ -53,6 +54,7 @@ class JevConfig(PreTrainedConfig):
         if judge:
             slots = judge["slots"]
             return DecisionConfig(
+                chat_template=bare_template(text_config.get("model_type")),
                 labels={kind: slots["verbalizers"][start:end] for kind, (start, end) in slots["ranges"].items()},
                 noul_options=slots["verbalizers"][slice(*slots["ranges"]["noul"])],
                 temperature=head_configs.get("calibration", {}).get("per_kind", {}),
@@ -61,6 +63,7 @@ class JevConfig(PreTrainedConfig):
         readout = head_configs.get("decision_config")
         if readout and "codes" in readout:
             return DecisionConfig(labels=dict.fromkeys(Question.questions_types, readout["codes"]),
+                                  chat_template=readout_template(readout.get("prompt")),
                                   temperature=dict.fromkeys(Question.questions_types, readout.get("temperature", 1.0)),
                                   noul_options=["false", "true"])
         return None
