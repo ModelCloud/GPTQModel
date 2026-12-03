@@ -46,6 +46,7 @@ from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import decode_dtype_for_scales
 from ._fused_train_state import QZEROS_FORMAT_BUFFER, _materialize_snapshot_entry
 from ._g_idx import canonical_g_idx
+from ._numerics import preserve_checkpoint_buffers
 from ._runtime_cache import tensor_cache_key
 
 
@@ -1091,7 +1092,9 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
             self._clear_runtime_weight_cache()
 
     def _apply(self, fn, recurse=True):
-        result = super()._apply(fn, recurse=recurse)
+        result = super()._apply(
+            preserve_checkpoint_buffers(self, fn), recurse=recurse
+        )
         self._clear_runtime_weight_cache()
         return result
 

@@ -117,7 +117,7 @@ class SinqLinear(TorchLinear):
 
     PACK_ARGS = ("scales", "zeros", "g_idx", "s_extra")
     CHECKPOINT_REQUIRED_BUFFERS = ("qweight", "scales", "qzeros", "sinq_scale")
-    CHECKPOINT_EXACT_DTYPE_BUFFERS = ("bias", "sinq_scale", "sinq_zero")
+    CHECKPOINT_EXACT_DTYPE_BUFFERS = ("scales", "bias", "sinq_scale", "sinq_zero")
 
     SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
     SUPPORTS_GRAPH_CAPTURE = False
