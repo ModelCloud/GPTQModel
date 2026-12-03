@@ -43,6 +43,7 @@ from gptqmodel.quantization.sinq import (
 )
 from gptqmodel.quantization.sinq_awq import (
     _awq_weight_mean,
+    _target_linears,
     awq_scale_candidates,
     capture_linear_inputs,
     compute_sinq_awq_scale,
@@ -2477,6 +2478,165 @@ def test_sinq_awq_scales_use_model_relative_module_names(monkeypatch):
     assert observed == {"in_features": 8, "rows": 4}
     assert result.samples == 1
     assert result.tokens == 4
+
+
+def test_sinq_awq_targets_include_conv1d():
+    from transformers import Conv1D
+
+    class ConvModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = Conv1D(16, 8)
+            self.head = nn.Linear(16, 4, bias=False)
+
+        def forward(self, x):
+            return self.head(self.proj(x))
+
+    targets = _target_linears(
+        ConvModel(),
+        lm_head=False,
+        qcfg=SINQConfig(bits=4, group_size=8, awq=True, offload_to_disk=False),
+    )
+
+    assert set(targets) == {"proj", "head"}
+    assert isinstance(targets["proj"], Conv1D)
+    assert isinstance(targets["head"], nn.Linear)
+
+
+def test_sinq_awq_conv1d_search_matches_transposed_linear():
+    from transformers import Conv1D
+
+    torch.manual_seed(0)
+    linear = nn.Linear(64, 32, bias=False, dtype=torch.float32)
+    with torch.no_grad():
+        linear.weight.copy_(torch.randn(32, 64) * 0.05)
+        linear.weight[:, :8] *= 8.0
+    conv = Conv1D(nf=32, nx=64)
+    with torch.no_grad():
+        conv.weight.copy_(linear.weight.t())
+        conv.bias.zero_()
+
+    activations = torch.randn(512, 64)
+    activations[:, :8] *= 25.0
+    qcfg = SINQConfig(
+        bits=4,
+        group_size=32,
+        kurtosis_threshold=None,
+        offload_to_disk=False,
+    )
+
+    conv_scale, conv_loss = compute_sinq_awq_scale(conv, activations, qcfg, grid=8)
+    linear_scale, linear_loss = compute_sinq_awq_scale(
+        linear, activations, qcfg, grid=8
+    )
+
+    assert conv_scale is not None
+    torch.testing.assert_close(conv_scale, linear_scale, rtol=0, atol=0)
+    assert conv_loss == pytest.approx(linear_loss, rel=1e-6, abs=1e-8)
+
+    # Conv1D stores ``[in, out]``, so the fitted column scale multiplies rows
+    # and the replay must reconstruct ``x @ weight``, not its transpose.
+    task = SINQ(conv, qcfg, awq_scale=conv_scale)
+    replay = task.quantize()[0]
+    effective = replay.t() * task.sinq_scale
+    reference = activations @ conv.weight
+    mse = (activations @ effective.t() - reference).square().mean().item()
+    assert mse == pytest.approx(conv_loss, rel=1e-5, abs=1e-8)
+
+
+def test_sinq_awq_warns_when_no_target_layers():
+    class EmbeddingOnly(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed = nn.Embedding(16, 8)
+
+        def forward(self, input_ids):
+            return self.embed(input_ids)
+
+    messages = []
+
+    class Logger:
+        def warn(self, message):
+            messages.append(message)
+
+    result = compute_sinq_awq_scales(
+        EmbeddingOnly(),
+        [{"input_ids": torch.tensor([[1, 2]])}],
+        SINQConfig(
+            bits=4,
+            group_size=8,
+            awq=True,
+            awq_samples=1,
+            awq_grid=2,
+            offload_to_disk=False,
+        ),
+        device=torch.device("cpu"),
+        max_samples=1,
+        logger=Logger(),
+    )
+
+    assert result.scales == {}
+    assert any(
+        "transformers.Conv1D" in message and "plain SINQ" in message
+        for message in messages
+    )
+
+
+@pytest.mark.slow
+def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path):
+    from transformers import Conv1D, GPT2Config, GPT2LMHeadModel
+
+    from tests.tiny_tokenizer import write_tiny_tokenizer
+
+    torch.manual_seed(0)
+    config = GPT2Config(
+        n_layer=1,
+        n_head=2,
+        n_embd=32,
+        n_positions=64,
+        vocab_size=64,
+        bos_token_id=0,
+        eos_token_id=2,
+        pad_token_id=0,
+    )
+    GPT2LMHeadModel(config).save_pretrained(tmp_path)
+    write_tiny_tokenizer(tmp_path, vocab_size=64)
+
+    qcfg = SINQConfig(
+        bits=4,
+        group_size=16,
+        awq=True,
+        awq_samples=1,
+        awq_grid=2,
+        offload_to_disk=False,
+        device="cpu",
+    )
+    model = GPTQModel.load(str(tmp_path), qcfg, dtype=torch.float32)
+    dense_targets = {
+        name: module
+        for name, module in model.model.named_modules()
+        if isinstance(module, (nn.Linear, Conv1D)) and name != "lm_head"
+    }
+    conv_names = {
+        name
+        for name, module in dense_targets.items()
+        if isinstance(module, Conv1D)
+    }
+    assert len(conv_names) == 4
+
+    text = "the quick brown fox jumps over the lazy dog " * 4
+    model.quantize(CalibrationConfig(dataset=[text], batch_size=1, min_length=0))
+
+    stats = model.sinq_awq_stats
+    assert stats is not None
+    assert stats.samples == 1
+    assert len(stats.scales) + len(stats.plain) + len(stats.skipped) == len(
+        dense_targets
+    )
+    assert conv_names <= set(stats.scales) | set(stats.plain)
+    assert stats.scales
+    for name in stats.scales:
+        assert isinstance(model.model.get_submodule(name), SinqLinear)
 
 
 def test_sinq_awq_config_round_trip_and_validation():
