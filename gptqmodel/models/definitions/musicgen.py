@@ -9,6 +9,7 @@ class MusicgenQModel(BaseQModel):
         config_class="gptqmodel.models.ports.musicgen.MusicgenDecoderConfig",
         model_class="gptqmodel.models.ports.musicgen.MusicgenForCausalLM",
     )
+    require_load_tokenizer = False
     calibration_inputs = "tensor_kwargs"
     lm_head = "lm_heads"
     pre_lm_head_norm_module = "model.decoder.layer_norm"

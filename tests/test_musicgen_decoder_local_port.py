@@ -53,7 +53,6 @@ def test_parallel_codebook_delay_pattern_and_generation(melody, tmp_path):
 @pytest.mark.parametrize("melody", [False, True])
 @pytest.mark.parametrize("awq", [False, True])
 def test_conditioned_public_4bit_round_trip(melody, awq, tmp_path):
-    from test_llama_local_port import save_tokenizer
 
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -62,7 +61,6 @@ def test_conditioned_public_4bit_round_trip(melody, awq, tmp_path):
     reference = tiny_reference(melody)
     src = tmp_path / "source"
     reference.save_pretrained(src)
-    save_tokenizer(src)
     quant = AWQConfig if awq else GPTQConfig
     wrapper = GPTQModel.load(str(src), quantize_config=quant(device="cpu", bits=4, group_size=16,
                                                              offload_to_disk_path=str(tmp_path / "offload")),
@@ -82,3 +80,39 @@ def test_conditioned_public_4bit_round_trip(melody, awq, tmp_path):
                               attn_implementation="eager")
     with torch.inference_mode():
         torch.testing.assert_close(before, restored.model(**samples[0]).logits, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("family", ["musicgen", "musicgen_melody", "moshi"])
+def test_extract_decoder_from_composite_archive(tmp_path, family):
+    import json
+
+    from safetensors.torch import save_file
+
+    from gptqmodel.models.ports.moshi import MoshiForCausalLM
+    from scripts.extract_audio_decoder import extract
+
+    if family == "moshi":
+        config = transformers.MoshiConfig(hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
+                                          num_key_value_heads=2, ffn_dim=64, vocab_size=32)
+        reference = transformers.MoshiForCausalLM(config)
+        raw = config.to_dict()
+        raw["architectures"] = ["MoshiForConditionalGeneration"]
+        port = MoshiForCausalLM
+    else:
+        reference = tiny_reference(family == "musicgen_melody")
+        raw = {"model_type": family, "decoder": reference.config.to_dict()}
+        port = getattr(musicgen, type(reference).__name__)
+    src = tmp_path / "composite"
+    src.mkdir()
+    (src / "config.json").write_text(json.dumps(raw))
+    weights = {"decoder." + k: v for k, v in reference.state_dict().items()}
+    weights["audio_encoder.layer.weight"] = torch.rand(3, 5)
+    if family != "moshi":
+        weights["decoder.model.decoder.embed_positions.weights"] = reference.model.decoder.embed_positions.weights
+    save_file(weights, src / "model.safetensors")
+    dst = tmp_path / "standalone"
+    extract(src, dst)
+    local = port.from_pretrained(dst)
+    assert set(local.state_dict()) == set(reference.state_dict())
+    for name, value in reference.state_dict().items():
+        torch.testing.assert_close(local.state_dict()[name], value, atol=0, rtol=0)
