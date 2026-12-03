@@ -99,8 +99,10 @@ class HYV4VLQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
         layer_input_kwargs["prev_topk_indices"] = move_to(layer_output[1], device=target_device)
         return layer_input_kwargs
 
+    decoder_path = "model.language_model"
+
     def lm_head_pre_quantize_generate_hook(self, inputs):
-        model = self.model.model.language_model
+        model = self.model.get_submodule(self.decoder_path)
         with torch.inference_mode():
             for batch in inputs:
                 for i, x in enumerate(batch):

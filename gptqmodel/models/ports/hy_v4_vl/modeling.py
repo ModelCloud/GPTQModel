@@ -127,12 +127,13 @@ class _IndexedAttention(nn.Module):
         self.scaling = self.qk_head_dim**-0.5
         self.sinks = nn.Parameter(torch.full((self.num_heads,), config.learnable_sink_init))
         self.q_a_proj = nn.Linear(config.hidden_size, config.q_lora_rank, bias=config.attention_bias)
-        self.q_a_layernorm = DeepseekV32RMSNorm(config.q_lora_rank, config.rms_norm_eps)
+        projection_eps = getattr(config, "projection_norm_eps", config.rms_norm_eps)
+        self.q_a_layernorm = DeepseekV32RMSNorm(config.q_lora_rank, projection_eps)
         self.q_b_proj = nn.Linear(config.q_lora_rank, self.num_heads * self.qk_head_dim, bias=False)
         self.kv_a_proj_with_mqa = nn.Linear(
             config.hidden_size, self.kv_lora_rank + self.qk_rope_head_dim, bias=config.attention_bias
         )
-        self.kv_a_layernorm = DeepseekV32RMSNorm(self.kv_lora_rank, config.rms_norm_eps)
+        self.kv_a_layernorm = DeepseekV32RMSNorm(self.kv_lora_rank, projection_eps)
         self.kv_b_proj = nn.Linear(
             self.kv_lora_rank, self.num_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
         )
@@ -234,6 +235,7 @@ class _DecoderLayer(nn.Module):
 
 
 class HYV4VLTextModel(DeepseekV32PreTrainedModel):
+    rotary_embedding_class = _RotaryEmbedding
     _keep_in_fp32_modules_strict = [
         "e_score_correction_bias",
         "gate.weight",
@@ -258,7 +260,7 @@ class HYV4VLTextModel(DeepseekV32PreTrainedModel):
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(_DecoderLayer(config, i) for i in range(config.num_hidden_layers))
         self.norm = DeepseekV32RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.rotary_emb = _RotaryEmbedding(config)
+        self.rotary_emb = self.rotary_embedding_class(config)
         self.hc_head = _HyperHead(config)
         self.post_init()
 
