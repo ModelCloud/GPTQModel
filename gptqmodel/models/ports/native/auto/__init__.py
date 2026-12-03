@@ -532,6 +532,7 @@ _SUB_PROCESSOR_TABLES = {
     "image_processor": (_local.IMAGE_PROCESSOR, "image processor"),
     "video_processor": (_local.VIDEO_PROCESSOR, "video processor"),
     "feature_extractor": (_local.FEATURE_EXTRACTOR, "feature extractor"),
+    "audio_processor": (_local.FEATURE_EXTRACTOR, "audio processor"),
 }
 
 def _sub_processor_framework(attribute):
