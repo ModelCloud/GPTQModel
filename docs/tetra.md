@@ -46,6 +46,11 @@ shape-gain scale) and a short shrink grid. `search_effort` selects the grid:
 | `balanced` (default) | `1.0, 1.14` | `1.0, 0.7` | 9.6% | ~20 us / block |
 | `paper` | `1.0, 1.14` | `1.0, 0.88, 0.7, 0.55` | 9.2% | ~38 us / block |
 
+The gain-centroid fit is deterministic: when a layer has more block gains than
+the sampling limit, it uses a stratified sample of the sorted gains instead of
+the global RNG, so re-quantizing the same weights and configuration produces
+bit-identical centroids.
+
 The rank repair is a two-stage batched local search: single-coordinate moves
 of up to two ranks and pairs of unit moves, then the same singles with pairs
 of two-rank moves. Every candidate of a stage is evaluated in one tensor, so
