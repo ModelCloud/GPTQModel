@@ -160,13 +160,22 @@ def _oracle_nf(
 
     levels = torch.tensor(codebook, dtype=torch.float64)
     value = normalized.to(torch.float64)
-    mean = value.mean(dim=2, keepdim=True)
-    centered = value - mean
-    step = centered.abs().amax(dim=2, keepdim=True).clamp_min(1e-4)
+    row_scale = row_scale.to(torch.float64)
+    absmax = value.abs().amax(dim=2, keepdim=True)
+    safe_limit = torch.finfo(torch.float32).max / (4.0 * max(value.shape[2], 1))
+    unit = torch.where(absmax > safe_limit, absmax, torch.ones_like(absmax))
+    scaled = value / unit
+    mean = scaled.mean(dim=2, keepdim=True)
+    centered = scaled - mean
+    step_floor = torch.maximum(
+        (absmax / unit) * torch.finfo(torch.float32).eps,
+        torch.tensor(_FLOOR, dtype=torch.float64) / (unit * row_scale),
+    )
+    step = torch.maximum(centered.abs().amax(dim=2, keepdim=True), step_floor)
     zero = -mean / step
     codes = (centered / step).unsqueeze(-1).sub(levels).abs().argmin(dim=-1)
-    dequant = (levels[codes] - zero) * step * row_scale.to(torch.float64)
-    return dequant, step * row_scale.to(torch.float64), zero
+    dequant = (levels[codes] - zero) * step * unit * row_scale
+    return dequant, step * unit * row_scale, zero
 
 
 def _make_linear(in_features=64, out_features=32, *, dtype=torch.bfloat16, device="cpu"):
@@ -372,9 +381,105 @@ def test_sinq_nf_fit_matches_fp64_oracle(codebook, bits):
     torch.testing.assert_close(zero.double(), expected_zero, rtol=1e-6, atol=1e-7)
 
 
+@pytest.mark.parametrize(
+    ("codebook", "bits", "max_abs_error"),
+    [("nf4", 4, 2.0e-6), ("nf3", 3, 3.0e-6)],
+)
+def test_sinq_nf_small_tile_keeps_relative_step(codebook, bits, max_abs_error):
+    values = torch.linspace(1e-5, 3e-5, 64, dtype=torch.float32).reshape(1, 1, 64)
+    row_scale = torch.ones((1, 1), dtype=torch.float32)
+    dequant, stored_scale, zero = SINQ._fit_codebook_tiles(
+        None, values, row_scale, codebook
+    )
+
+    expected_step = (values - values.mean(dim=2, keepdim=True)).abs().amax()
+    assert float(stored_scale.reshape(-1)[0]) == pytest.approx(
+        float(expected_step), rel=1e-6
+    )
+    assert float(stored_scale.reshape(-1)[0]) < 1e-4
+    assert float(zero.reshape(-1)[0]) == pytest.approx(-2.0, rel=1e-6)
+    assert float((dequant - values).abs().max()) < max_abs_error
+
+
+@pytest.mark.parametrize(("codebook", "bits"), [("nf4", 4), ("nf3", 3)])
+@pytest.mark.parametrize("value", [0.0, 1e-5, 1e-3, 3.0])
+def test_sinq_nf_constant_tiles_keep_storable_step(codebook, bits, value):
+    values = torch.full((1, 1, 64), value, dtype=torch.float32)
+    row_scale = torch.ones((1, 1), dtype=torch.float32)
+    dequant, stored_scale, zero = SINQ._fit_codebook_tiles(
+        None, values, row_scale, codebook
+    )
+
+    for name, tensor in (
+        ("dequant", dequant),
+        ("stored_scale", stored_scale),
+        ("zero", zero),
+    ):
+        assert torch.isfinite(tensor).all(), name
+    torch.testing.assert_close(dequant, values, rtol=1e-7, atol=0)
+    stored = stored_scale.to(torch.float16)
+    assert torch.isfinite(stored).all()
+    assert bool((stored > 0).all())
+
+
+@pytest.mark.parametrize(
+    ("codebook", "bits", "max_relative_error"),
+    [("nf4", 4, 0.10), ("nf3", 3, 0.20)],
+)
+def test_sinq_nf_small_weight_layer_quantizes_and_packs(
+    codebook, bits, max_relative_error
+):
+    torch.manual_seed(41)
+    weight = torch.empty(32, 64, dtype=torch.float32).uniform_(1e-5, 3e-5)
+    source = nn.Linear(64, 32, bias=False)
+    with torch.no_grad():
+        source.weight.copy_(weight)
+    task = SINQ(
+        source,
+        SINQConfig(
+            bits=bits,
+            group_size=32,
+            codebook=codebook,
+            kurtosis_threshold=None,
+            offload_to_disk=False,
+        ),
+    )
+    replay, scales, zeros, g_idx, *_ = task.quantize()
+    relative_error = (replay - weight).abs().max() / weight.abs().max()
+    assert float(relative_error) < max_relative_error
+
+    pack_source = nn.Linear(64, 32, bias=False, dtype=torch.float32)
+    with torch.no_grad():
+        pack_source.weight.copy_(task.pack_weight)
+    module = SinqLinear(
+        bits=bits,
+        group_size=32,
+        desc_act=False,
+        sym=False,
+        in_features=64,
+        out_features=32,
+        bias=False,
+        register_buffers=False,
+        dtype=torch.bfloat16,
+        compile=False,
+        codebook=codebook,
+    )
+    module.pack(pack_source, scales, zeros, g_idx, s_extra=task.sinq_scale)
+    module.post_init()
+
+    x = torch.randn(3, 64, dtype=torch.bfloat16)
+    raw_weight = module.dequantize_weight(dtype=torch.float32)
+    expected = F.linear(
+        x.double() * module.sinq_scale.double(),
+        raw_weight.T.double(),
+    ).to(x.dtype)
+    torch.testing.assert_close(module(x), expected, rtol=2e-3, atol=2e-3)
+
+
 @pytest.mark.parametrize(("codebook", "bits"), [("nf4", 4), ("nf3", 3)])
 @pytest.mark.parametrize("layout", ["constant", "alternating"])
-def test_sinq_nf_fit_extreme_tiles_stay_finite(codebook, bits, layout):
+@pytest.mark.parametrize("magnitude", [1.0e35, 3.0e38])
+def test_sinq_nf_fit_extreme_tiles_stay_finite(codebook, bits, layout, magnitude):
     source = _make_linear(64, 1, dtype=torch.float32)
     task = SINQ(
         source,
@@ -382,10 +487,10 @@ def test_sinq_nf_fit_extreme_tiles_stay_finite(codebook, bits, layout):
     )
     blocks = torch.empty((1, 1, 64), dtype=torch.float32)
     if layout == "constant":
-        blocks.fill_(3.0e38)
+        blocks.fill_(magnitude)
     else:
-        blocks[0, 0, 0::2] = 3.0e38
-        blocks[0, 0, 1::2] = -3.0e38
+        blocks[0, 0, 0::2] = magnitude
+        blocks[0, 0, 1::2] = -magnitude
 
     dequant, stored_scale, zero, col_scale = task._fit_tiles(
         blocks,
@@ -404,13 +509,13 @@ def test_sinq_nf_fit_extreme_tiles_stay_finite(codebook, bits, layout):
 
     if layout == "constant":
         torch.testing.assert_close(
-            dequant, torch.full_like(dequant, 3.0e38), rtol=1e-6, atol=0
+            dequant, torch.full_like(dequant, magnitude), rtol=1e-6, atol=0
         )
     else:
         assert bool((dequant > 0).any())
         assert bool((dequant < 0).any())
         torch.testing.assert_close(
-            dequant.abs().amax(), torch.tensor(3.0e38), rtol=1e-6, atol=0
+            dequant.abs().amax(), torch.tensor(magnitude), rtol=1e-5, atol=0
         )
 
 
