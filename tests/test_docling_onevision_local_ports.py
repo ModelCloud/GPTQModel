@@ -230,6 +230,16 @@ def test_public_plain_awq_pack_reload_multimodal_checkpoint(tmp_path, family):
 
         weights = {released_key(k): v for k, v in weights.items()}
     save_file(weights, src / "model.safetensors", metadata={"format": "pt"})
+    if not granite:
+        import json
+
+        config_file = src / "config.json"
+        metadata = json.loads(config_file.read_text())
+        metadata["vision_config"]["model_type"] = "rice_vit"
+        config_file.write_text(json.dumps(metadata))
+        original = cls.loader.from_pretrained(src, attn_implementation="eager")
+        for name, weight in model.state_dict().items():
+            torch.testing.assert_close(original.state_dict()[name], weight, rtol=0, atol=0)
     wrap = GPTQModel.load(
         str(src),
         quantize_config=AWQConfig(bits=4, group_size=16, device="cpu", fallback=None),
