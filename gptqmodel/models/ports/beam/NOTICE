@@ -1,0 +1,9 @@
+This GPT-QModel implementation is based on Reflection's published Beam
+architecture and checkpoint tensor metadata, and the Transformers 5.25.1
+public API and observable outputs. References:
+
+  https://reflection.ai/blog/introducing-beam
+  https://huggingface.co/docs/transformers/v5.25.1/model_doc/beam
+  https://huggingface.co/reflection/Iris-Content-Guard/tree/dea61b9be1cf3a32bbb6a9b7d9685810d58051e1
+
+The local port reuses GPT-QModel's existing Llama attention primitives and its LFM3 per-layer rotary embedding.
