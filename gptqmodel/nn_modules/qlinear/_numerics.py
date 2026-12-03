@@ -21,6 +21,43 @@ from ...utils.torch import dynamo_is_compiling
 _WIDE_REDUCE_DEVICES = ("cuda",)
 
 
+def preserve_checkpoint_buffers(module, fn):
+    """Wrap ``Module._apply``'s ``fn`` so declared checkpoint tensors keep their dtype.
+
+    ``Module.to(dtype)`` casts every floating parameter and buffer. Quantization
+    metadata must keep the precision the checkpoint stored even when the model
+    dtype changes before the first forward; otherwise a later save silently
+    narrows scales, shifts or rotation factors. The move runs on a ``uint8``
+    view, which ``Module.to`` does not cast, and the original dtype and shape
+    are restored afterwards.
+    """
+
+    preserved = {}
+    for name in getattr(module, "CHECKPOINT_EXACT_DTYPE_BUFFERS", ()):
+        tensor = module._buffers.get(name)
+        if isinstance(tensor, torch.Tensor):
+            preserved[id(tensor)] = (tensor.dtype, tensor.shape)
+    if not preserved:
+        return fn
+
+    def apply(tensor):
+        native = preserved.get(id(tensor))
+        if native is None:
+            return fn(tensor)
+        dtype, shape = native
+        raw = tensor.contiguous().reshape(-1).view(torch.uint8)
+        moved = fn(raw)
+        if not isinstance(moved, torch.Tensor) or moved.dtype != torch.uint8:
+            raise RuntimeError(
+                "checkpoint buffer move changed its storage representation"
+            )
+        if moved.numel() != raw.numel():
+            raise RuntimeError("checkpoint buffer move changed its byte count")
+        return moved.reshape(-1).view(dtype).reshape(shape)
+
+    return apply
+
+
 def _wants_fp32_reduce(x: torch.Tensor) -> bool:
     return (
         x.device.type in _WIDE_REDUCE_DEVICES
