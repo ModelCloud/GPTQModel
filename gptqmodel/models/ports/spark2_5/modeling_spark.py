@@ -31,6 +31,7 @@ from transformers.modeling_outputs import (
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple, logging
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -312,7 +313,7 @@ class Spark2_5PreTrainedModel(PreTrainedModel):
     supports_gradient_checkpointing = False
     _supports_sdpa = True
     _no_split_modules = ["Spark2_5DecoderLayer"]  # noqa: RUF012
-    _skip_keys_device_placement = ["past_key_values"]  # noqa: RUF012
+    _skip_keys_device_placement = ["cache"]  # noqa: RUF012
     _supports_attention_backend = True
     _can_record_outputs = {"hidden_states": Spark2_5DecoderLayer, "attentions": Spark2_5Attention}  # noqa: RUF012
 
@@ -355,20 +356,21 @@ class Spark2_5Model(Spark2_5PreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
         use_cache: bool | None = None,
         token_type_ids: torch.LongTensor | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> BaseModelOutputWithPast:
-        if past_key_values is not None and not isinstance(past_key_values, DynamicCache):
+        if cache is not None and not isinstance(cache, DynamicCache):
             raise TypeError("Spark2.5 supports native DynamicCache only")
-        if past_key_values is not None and not use_cache:
+        if cache is not None and not use_cache:
             raise ValueError("past_key_values requires use_cache=True")
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError(
@@ -378,11 +380,11 @@ class Spark2_5Model(Spark2_5PreTrainedModel):
         if inputs_embeds is None:
             inputs_embeds = self.embedding(input_ids)
 
-        if use_cache and past_key_values is None:
-            past_key_values = DynamicCache(config=self.config)
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
 
         # Upstream rotates by absolute cache slots, not by (possibly padding-adjusted) position_ids.
-        past_seen_tokens = past_key_values.get_seq_length() if past_key_values is not None else 0
+        past_seen_tokens = cache.get_seq_length() if cache is not None else 0
         cache_slots = torch.arange(
             past_seen_tokens, past_seen_tokens + inputs_embeds.shape[1], device=inputs_embeds.device
         )
@@ -394,7 +396,7 @@ class Spark2_5Model(Spark2_5PreTrainedModel):
                 "config": self.config,
                 "inputs_embeds": inputs_embeds,
                 "attention_mask": attention_mask,
-                "past_key_values": past_key_values,
+                "past_key_values": cache,
                 "position_ids": position_ids,
             }
             causal_mask_mapping = {
@@ -429,7 +431,7 @@ class Spark2_5Model(Spark2_5PreTrainedModel):
                 hidden_states,
                 position_embeddings=position_embeddings,
                 attention_mask=layer_attention_mask,
-                past_key_values=past_key_values,
+                past_key_values=cache,
                 position_ids=position_ids,
                 use_cache=use_cache,
                 **kwargs,
@@ -440,7 +442,7 @@ class Spark2_5Model(Spark2_5PreTrainedModel):
 
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=past_key_values if use_cache else None,
+            past_key_values=cache if use_cache else None,
         )
 
 
@@ -473,12 +475,13 @@ class Spark2_5ForCausalLM(Spark2_5PreTrainedModel, GenerationMixin):
         return self.model
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
         labels: torch.LongTensor | None = None,
         use_cache: bool | None = None,
@@ -490,7 +493,7 @@ class Spark2_5ForCausalLM(Spark2_5PreTrainedModel, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,

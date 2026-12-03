@@ -11,6 +11,7 @@ from torch import nn
 from transformers import initialization as init
 from transformers.activations import ACT2FN
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.utils.deprecation import deprecate_kwarg
 
 from ..native.minimax.modeling_minimax import (
     MiniMaxAttention,
@@ -103,7 +104,7 @@ def _partial_rotate(states, cos, sin):
 
 
 class MiniMaxText01Attention(MiniMaxAttention):
-    def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         input_shape = hidden_states.shape[:-1]
         hidden_shape = (*input_shape, -1, self.head_dim)
         query = self.q_proj(hidden_states).view(hidden_shape).transpose(1, 2)
@@ -111,8 +112,8 @@ class MiniMaxText01Attention(MiniMaxAttention):
         value = self.v_proj(hidden_states).view(hidden_shape).transpose(1, 2)
         cos, sin = position_embeddings
         query, key = _partial_rotate(query, cos, sin), _partial_rotate(key, cos, sin)
-        if past_key_values is not None:
-            key, value = past_key_values.update(key, value, self.layer_idx)
+        if cache is not None:
+            key, value = cache.update(key, value, self.layer_idx)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation or "eager", eager_attention_forward
         )
@@ -161,7 +162,7 @@ class MiniMaxText01DecoderLayer(MiniMaxDecoderLayer):
         position_embeddings=None,
         attention_mask=None,
         position_ids=None,
-        past_key_values=None,
+        cache=None,
         use_cache=False,
         **kwargs: Any,
     ):
@@ -174,7 +175,7 @@ class MiniMaxText01DecoderLayer(MiniMaxDecoderLayer):
             position_embeddings=position_embeddings,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             use_cache=use_cache,
             **kwargs,
         )
@@ -206,28 +207,29 @@ class MiniMaxText01Model(MiniMaxModel):
         self.gradient_checkpointing = False
         self.post_init()
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
         attention_mask=None,
         position_ids=None,
-        past_key_values=None,
+        cache=None,
         inputs_embeds=None,
         use_cache=None,
         **kwargs: Any,
     ):
         use_cache = self.config.use_cache if use_cache is None else use_cache
-        if past_key_values is not None and not isinstance(past_key_values, MiniMaxText01Cache):
+        if cache is not None and not isinstance(cache, MiniMaxText01Cache):
             raise ValueError("Original MiniMax requires MiniMaxText01Cache, not a foreign or M2 cache")
-        if use_cache and past_key_values is None:
-            past_key_values = MiniMaxText01Cache()
+        if use_cache and cache is None:
+            cache = MiniMaxText01Cache()
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Pass exactly one of input_ids or inputs_embeds")
         return super().forward(
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,

@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
@@ -43,7 +43,6 @@ class OlmoeConfig(PreTrainedConfig):
     """
 
     model_type = "olmoe"
-    keys_to_ignore_at_inference = ["past_key_values"]
     attribute_map = {"num_local_experts": "num_experts"}
 
     # Default tensor parallel plan for base model `Olmoe`
@@ -52,9 +51,6 @@ class OlmoeConfig(PreTrainedConfig):
         "layers.*.self_attn.k_proj": "colwise_gather_output",  # due to the norm, we have to gather
         "layers.*.self_attn.v_proj": "colwise_gather_output",  # due to the norm, we have to gather
         "layers.*.self_attn.o_proj": "rowwise_split_input",  # due to the norm, we have to gather
-        "layers.*.mlp.experts.gate_up_proj": "packed_colwise",
-        "layers.*.mlp.experts.down_proj": "rowwise",
-        "layers.*.mlp.experts": "moe_tp_experts",
     }
     base_model_ep_plan = {
         "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",

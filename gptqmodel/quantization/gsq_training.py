@@ -649,7 +649,7 @@ class LlamaGSQAttentionStage(torch.nn.Module):
         self.self_attn = decoder_layer.self_attn
 
     def forward(self, hidden_states, **kwargs):
-        if kwargs.get('use_cache', False) or kwargs.get('past_key_values') is not None:
+        if kwargs.get('use_cache', False) or kwargs.get('past_key_values') is not None or kwargs.get('cache') is not None:
             raise ValueError('GSQ reconstruction requires cache-free attention')
         output, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
         return hidden_states+output

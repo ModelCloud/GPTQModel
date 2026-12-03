@@ -88,7 +88,7 @@ class ZDTaichu5QModel(Qwen3_5TextQModel):
             return x, kwargs
         # Calibration is an uncached prefill; a recurrent cache would advance
         # on the reference and again on every candidate replay.
-        if any(kwargs.get(key) is not None for key in ("cache_params", "past_key_values")):
+        if any(kwargs.get(key) is not None for key in ("cache", "cache_params", "past_key_values")):
             raise NotImplementedError("ZDTaichu5 DeltaNet AWQ replay requires uncached calibration context")
         if x.ndim != 3:
             raise NotImplementedError("ZDTaichu5 DeltaNet AWQ replay requires batch/sequence/hidden inputs")

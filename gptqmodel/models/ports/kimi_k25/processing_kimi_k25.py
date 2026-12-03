@@ -40,7 +40,7 @@ class Kimi_K25Processor(NativeKimiProcessor):
         super().__init__(image_processor, tokenizer, video_processor, chat_template=chat_template, **kwargs)
 
     @classmethod
-    def _get_arguments_from_pretrained(cls, pretrained_model_name_or_path, processor_dict=None, **kwargs):
+    def _resolve_subprocessors(cls, pretrained_model_name_or_path, processor_dict, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         config = kwargs.pop("config", None)
@@ -72,4 +72,5 @@ class Kimi_K25Processor(NativeKimiProcessor):
                     image_processor = Kimi_K25ImageProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs)
                 if video_processor is None:
                     video_processor = Kimi_K25VideoProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs)
-        return [image_processor, tokenizer, video_processor]
+        processor_dict.update(image_processor=image_processor, tokenizer=tokenizer, video_processor=video_processor)
+        return processor_dict, kwargs

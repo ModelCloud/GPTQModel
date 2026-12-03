@@ -36,6 +36,7 @@ from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutpu
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 
 from ....utils.leapquant import (
     LeapQuantCacheMixin,
@@ -1039,12 +1040,13 @@ class KimiLinearModel(KimiPreTrainedModel):
         return linear_attn_mask
 
     # @auto_docstring
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
         use_cache: bool | None = None,
         **kwargs: Unpack[TransformersKwargs],
@@ -1053,22 +1055,22 @@ class KimiLinearModel(KimiPreTrainedModel):
 
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
-        if past_key_values is not None and not isinstance(past_key_values, KimiDynamicCache):
+        if cache is not None and not isinstance(cache, KimiDynamicCache):
             raise ValueError("Kimi K3 requires its package-owned KimiDynamicCache")
 
         # Get inputs_embeds
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
 
-        if use_cache and past_key_values is None:
-            past_key_values = KimiDynamicCache(
+        if use_cache and cache is None:
+            cache = KimiDynamicCache(
                 config=self.config,
                 state_quant=getattr(self, "_gptqmodel_state_quant", None),
             )
-        if past_key_values is not None and past_key_values.state_quant is not None:
+        if cache is not None and cache.state_quant is not None:
             validate_leapquant_inputs(attention_mask, kwargs)
 
-        past_seen_tokens = past_key_values.get_seq_length() if past_key_values is not None else 0
+        past_seen_tokens = cache.get_seq_length() if cache is not None else 0
         if position_ids is None:
             position_ids = torch.arange(
                 past_seen_tokens, past_seen_tokens + inputs_embeds.shape[1], device=inputs_embeds.device
@@ -1092,7 +1094,7 @@ class KimiLinearModel(KimiPreTrainedModel):
                 hidden_states, block_residual = decoder_layer(
                     hidden_states,
                     attention_mask=layer_mask,
-                    past_key_values=past_key_values,
+                    past_key_values=cache,
                     block_residual=block_residual,
                     **kwargs,
                 )
@@ -1100,7 +1102,7 @@ class KimiLinearModel(KimiPreTrainedModel):
                 hidden_states = decoder_layer(
                     hidden_states,
                     attention_mask=layer_mask,
-                    past_key_values=past_key_values,
+                    past_key_values=cache,
                     **kwargs,
                 )
 
@@ -1111,7 +1113,7 @@ class KimiLinearModel(KimiPreTrainedModel):
 
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=past_key_values,
+            past_key_values=cache,
         )
 
     def _apply_output_attn_res(self, hidden_states, block_residual):
@@ -1141,12 +1143,13 @@ class KimiLinearForCausalLM(KimiPreTrainedModel, GenerationMixin):
         self.post_init()
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: KimiDynamicCache | None = None,
+        cache: KimiDynamicCache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
         labels: torch.LongTensor | None = None,
         use_cache: bool | None = None,
@@ -1157,7 +1160,7 @@ class KimiLinearForCausalLM(KimiPreTrainedModel, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,

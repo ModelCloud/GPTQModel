@@ -2,15 +2,15 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 name: gptqmodel-model-porting
-description: Port a model's config and modeling code into gptqmodel/models/ports on the Transformers 5.23 ABI, with no transformers.models.* imports, no checkpoint Python and no backward-compatibility paths. Use when adding a model, alias or definition, or when editing any port.
+description: Port a model's config and modeling code into gptqmodel/models/ports on the Transformers 5.25 ABI, with no transformers.models.* imports, no checkpoint Python and no backward-compatibility paths. Use when adding a model, alias or definition, or when editing any port.
 ---
 
-# Model porting on the Transformers 5.23 ABI
+# Model porting on the Transformers 5.25 ABI
 
 ## The contract
 
 GPT-QModel quantizes, runs inference and trains **only** on the Transformers
-5.23 ABI (`transformers>=5.23.0,<5.24`; the vendored ABI is pinned per
+5.25 ABI (`transformers>=5.25.1`; the vendored sources are versioned per
 Transformers minor, so a bump means re-vendoring plus parity, see
 docs/transformers5-model-ports.md). Every supported model is selected by its definition's
 `LocalModelLoader` and runs GPT-QModel's own config and modeling code from
@@ -32,13 +32,13 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
    `feature_extraction_utils`, `utils`. **Nothing from `transformers.models.*`**:
    not a config, block, norm, MLP, attention, rotary, vision tower, processor
    or helper function. Copy what you need into the port.
-3. **5.23 conventions only, zero back-compat.** Write the port the way 5.23
+3. **5.25 conventions only, zero back-compat.** Write the port the way 5.25
    native models are written (read `models/qwen3/modeling_qwen3.py` and
-   `models/qwen3_5/modeling_qwen3_5.py` in the 5.23 source):
-   - positions from `position_ids` / `past_key_values.get_seq_length()`; no
+   `models/qwen3_5/modeling_qwen3_5.py` in the 5.25 source):
+   - positions from `position_ids` / `cache.get_seq_length()`; no
      `cache_position` parameters or bookkeeping;
-   - caches are `Cache` subclasses or 5.23 cache layers; kwarg
-     `past_key_values`; no tuple caches, `from_legacy_cache`,
+   - caches are `Cache` subclasses or 5.25 cache layers; kwarg
+     `cache`; no tuple caches, `from_legacy_cache`,
      `to_legacy_cache`, `get_usable_length`, `seen_tokens`, `_reorder_cache`;
    - masks from `masking_utils` (`create_causal_mask`,
      `create_sliding_window_causal_mask`, `create_bidirectional_mask`, ...);
@@ -67,11 +67,11 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
 5. **Checkpoint fidelity.** Keep the released checkpoint's state_dict keys,
    numerics and module names. A port reproducing a non-native original keeps
    that original's math; a port of a Transformers-native family must match
-   Transformers 5.23 exactly.
+   Transformers 5.25 exactly.
 
 ## Procedure
 
-1. **Source.** Start from the 5.23 implementation (native family) or the
+1. **Source.** Start from the 5.25 implementation (native family) or the
    pinned original release (non-native). Record the source path/revision in
    the port's `NOTICE`. Keep upstream copyright headers.
 2. **Vendor.** Create `gptqmodel/models/ports/<port>/` with `__init__.py`,
@@ -87,7 +87,7 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
 4. **Prove it.**
    - **Native-family oracle:** on a tiny random config, the port's logits,
      generated tokens (cached generation vs no-cache full forward) and
-     state_dict keys/shapes equal Transformers 5.23's native class exactly.
+     state_dict keys/shapes equal Transformers 5.25's native class exactly.
      The oracle may import `transformers.models.*` **in tests only**.
    - **Release inventory:** the full-size meta model's key/shape inventory
      matches the released checkpoint index (store a sha256, not the JSON).

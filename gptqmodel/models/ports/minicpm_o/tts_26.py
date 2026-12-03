@@ -450,7 +450,7 @@ class ConditionalChatTTSGenerationOutput(ModelOutput):
 
     new_ids: torch.LongTensor = None
     audio_input_ids: torch.LongTensor = None
-    past_key_values: Optional[Tuple[Tuple[torch.FloatTensor]]] = None
+    cache: Optional[Tuple[Tuple[torch.FloatTensor]]] = None
     finished: bool = None
 
 

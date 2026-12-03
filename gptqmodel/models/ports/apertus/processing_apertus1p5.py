@@ -32,7 +32,7 @@ class Apertus1p5Processor(ProcessorMixin):
         return super().from_pretrained(pretrained_model_name_or_path, **kwargs)
 
     @classmethod
-    def _get_arguments_from_pretrained(cls, pretrained_model_name_or_path, processor_dict=None, **kwargs):
+    def _resolve_subprocessors(cls, pretrained_model_name_or_path, processor_dict, **kwargs):
         from ....utils.hf import load_hf_tokenizer
         from .configuration_apertus1p5 import Apertus1p5Config
         from .feature_extraction_wavtokenizer import WavTokenizerFeatureExtractor
@@ -48,11 +48,12 @@ class Apertus1p5Processor(ProcessorMixin):
             tokenizer = load_hf_tokenizer(
                 str(pretrained_model_name_or_path), model_config=config, trust_remote_code=False, **kwargs
             )
-        return [
-            Apertus1p5ImageProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs),
-            WavTokenizerFeatureExtractor.from_pretrained(pretrained_model_name_or_path, **kwargs),
-            tokenizer,
-        ]
+        processor_dict.update(
+            image_processor=Apertus1p5ImageProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs),
+            feature_extractor=WavTokenizerFeatureExtractor.from_pretrained(pretrained_model_name_or_path, **kwargs),
+            tokenizer=tokenizer,
+        )
+        return processor_dict, kwargs
 
     def __init__(self, image_processor=None, feature_extractor=None, tokenizer=None, chat_template=None, **kwargs):
         self.image_token = tokenizer.image_token

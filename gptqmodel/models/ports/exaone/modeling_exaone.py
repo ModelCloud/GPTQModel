@@ -21,6 +21,7 @@ from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutpu
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -233,7 +234,7 @@ class ExaonePreTrainedModel(PreTrainedModel):
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
     _no_split_modules = ["ExaoneBlock"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _supports_sdpa = True
     _supports_attention_backend = True
     _can_record_outputs = {"hidden_states": ExaoneBlock, "attentions": ExaoneSelfAttention}
@@ -266,22 +267,23 @@ class ExaoneModel(ExaonePreTrainedModel):
     @_rollback_cache_on_error
     @merge_with_config_defaults
     @capture_outputs
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, past_key_values=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, use_cache=None, **kwargs) -> BaseModelOutputWithPast:
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        if past_key_values is not None and not isinstance(past_key_values, Cache):
+        if cache is not None and not isinstance(cache, Cache):
             raise TypeError("EXAONE requires a Transformers 5 Cache, not legacy tuple past_key_values")
         if inputs_embeds is None:
             inputs_embeds = self.wte(input_ids)
-        seen = past_key_values.get_seq_length() if past_key_values is not None else 0
+        seen = cache.get_seq_length() if cache is not None else 0
         if attention_mask is not None:
             batch, length = inputs_embeds.shape[:2]
             key_length = seen + length
             if attention_mask.ndim == 2:
                 valid = attention_mask.shape == (batch, key_length)
             elif attention_mask.ndim == 4:
-                key_length = past_key_values.get_mask_sizes(length, 0)[0] if past_key_values is not None else key_length
+                key_length = cache.get_mask_sizes(length, 0)[0] if cache is not None else key_length
                 valid = (attention_mask.shape[0] in (1, batch)
                          and attention_mask.shape[1] in (1, self.config.num_attention_heads)
                          and attention_mask.shape[-2:] == (length, key_length))
@@ -289,13 +291,13 @@ class ExaoneModel(ExaonePreTrainedModel):
                 valid = False
             if not valid:
                 raise ValueError("EXAONE attention_mask must cover the complete key sequence and current queries")
-        if use_cache and past_key_values is None:
-            past_key_values = DynamicCache(config=self.config)
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
         if position_ids is None:
             position_ids = (torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + seen).unsqueeze(0)
         causal_mask = create_causal_mask(
             config=self.config, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-            past_key_values=past_key_values, position_ids=position_ids,
+            past_key_values=cache, position_ids=position_ids,
             allow_is_causal_skip=False,
         )
         hidden_states = self.drop(inputs_embeds)
@@ -303,11 +305,11 @@ class ExaoneModel(ExaonePreTrainedModel):
         for block in self.h:
             hidden_states = block(
                 hidden_states, attention_mask=causal_mask, position_embeddings=position_embeddings,
-                past_key_values=past_key_values, use_cache=use_cache, **kwargs,
+                past_key_values=cache, use_cache=use_cache, **kwargs,
             )
         hidden_states = self.ln_f(hidden_states)
         return BaseModelOutputWithPast(
-            last_hidden_state=hidden_states, past_key_values=past_key_values if use_cache else None,
+            last_hidden_state=hidden_states, past_key_values=cache if use_cache else None,
         )
 
 
@@ -328,11 +330,12 @@ class ExaoneForCausalLM(ExaonePreTrainedModel, GenerationMixin):
 
     @_rollback_cache_on_error
     @can_return_tuple
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, past_key_values=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs) -> CausalLMOutputWithPast:
         outputs = self.transformer(
             input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-            past_key_values=past_key_values, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,
+            past_key_values=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,
         )
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(outputs.last_hidden_state[:, indices]).float()

@@ -52,6 +52,7 @@ from transformers.utils import (
     can_return_tuple,
     torch_compilable_check,
 )
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.import_utils import is_tracing
 
 from ..native.lfm2.modeling_lfm2 import Lfm2Model
@@ -159,7 +160,7 @@ class Lfm3OmniStreamingOutput(ModelOutput):
         Language-model states for this chunk, or `None` when no audio token was completed.
     """
 
-    past_key_values: Cache | None = None
+    cache: Cache | None = None
     encoder_cache: Lfm3OmniEncoderStreamingCache | None = None
     attention_mask: torch.LongTensor | None = None
     last_hidden_state: torch.FloatTensor | None = None
@@ -320,7 +321,7 @@ class Lfm3OmniPreTrainedModel(PreTrainedModel):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _no_split_modules = ["Lfm3OmniDepthDecoder"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _supports_flash_attn = True
     _supports_sdpa = True
     _supports_flex_attn = True
@@ -638,12 +639,13 @@ class Lfm3OmniModel(Lfm3OmniPreTrainedModel):
 
     @can_return_tuple
     @auto_docstring
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
         input_features: torch.FloatTensor | None = None,
         feature_attention_mask: torch.Tensor | None = None,
@@ -716,7 +718,7 @@ class Lfm3OmniModel(Lfm3OmniPreTrainedModel):
         outputs = self.language_model(
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -865,12 +867,13 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
 
     @can_return_tuple
     @auto_docstring
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
         input_features: torch.FloatTensor | None = None,
         feature_attention_mask: torch.Tensor | None = None,
@@ -915,7 +918,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             input_features=input_features,
             feature_attention_mask=feature_attention_mask,

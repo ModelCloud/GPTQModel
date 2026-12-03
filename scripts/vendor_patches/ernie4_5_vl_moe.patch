@@ -1,0 +1,20 @@
+--- a/ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py
++++ b/ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py
+@@ -25,7 +25,7 @@
+ from transformers.utils import auto_docstring, resolve_revision
+ from transformers.utils.deprecation import deprecate_attr
+ from transformers.video_utils import VideoInput
+-from ..auto import AutoVideoProcessor
++from .video_processing_ernie4_5_vl_moe import Ernie4_5_VLMoeVideoProcessor
+ 
+ 
+ @auto_docstring
+@@ -202,7 +202,7 @@
+         if "video_processor" not in original_kwargs:
+             # `VideoProcessor.from_dict()`` doesn't work for this model
+             # so load it `from_pretrained` unless user passes their own video-processor
+-            processor_dict["video_processor"] = AutoVideoProcessor.from_pretrained(
++            processor_dict["video_processor"] = Ernie4_5_VLMoeVideoProcessor.from_pretrained(
+                 pretrained_model_name_or_path, **original_kwargs
+             )
+         processor_dict, kwargs = cls._resolve_subprocessors(

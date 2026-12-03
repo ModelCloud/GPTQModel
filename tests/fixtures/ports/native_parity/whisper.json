@@ -58,7 +58,7 @@
   "scale_embedding": false,
   "suppress_tokens": null,
   "tie_word_embeddings": true,
-  "transformers_version": "5.23.0",
+  "transformers_version": "5.25.1",
   "use_cache": true,
   "use_weighted_layer_sum": false,
   "vocab_size": 51865

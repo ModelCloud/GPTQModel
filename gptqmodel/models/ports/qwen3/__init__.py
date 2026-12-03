@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Definition-scoped access to the vendored Transformers 5.23 Qwen3 classes."""
+"""Definition-scoped access to the vendored Transformers Qwen3 classes."""
 
 from ...local import LocalModelLoader
 

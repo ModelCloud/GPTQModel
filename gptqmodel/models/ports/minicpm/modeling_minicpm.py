@@ -24,6 +24,7 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -243,7 +244,7 @@ class MiniCPMPreTrainedModel(PreTrainedModel):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _no_split_modules = ["MiniCPMDecoderLayer"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _supports_sdpa = True
     _can_record_outputs = {
         "hidden_states": MiniCPMDecoderLayer,
@@ -281,27 +282,28 @@ class MiniCPMModel(MiniCPMPreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, past_key_values=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        if past_key_values is not None and (
-            not isinstance(past_key_values, DynamicCache) or getattr(past_key_values, "offloading", False)
+        if cache is not None and (
+            not isinstance(cache, DynamicCache) or getattr(cache, "offloading", False)
         ):
             raise ValueError("MiniCPM requires a non-offloaded DynamicCache")
-        if past_key_values is not None and not use_cache:
+        if cache is not None and not use_cache:
             raise ValueError("past_key_values requires use_cache=True")
-        if use_cache and past_key_values is None:
-            past_key_values = DynamicCache(config=self.config)
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids) * self.config.scale_emb
-        past_seen_tokens = past_key_values.get_seq_length() if past_key_values is not None else 0
+        past_seen_tokens = cache.get_seq_length() if cache is not None else 0
         if position_ids is None:
             position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_seen_tokens
             position_ids = position_ids.unsqueeze(0)
         causal_mask = create_causal_mask(
             config=self.config, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-            past_key_values=past_key_values, position_ids=position_ids,
+            past_key_values=cache, position_ids=position_ids,
         )
         hidden_states = inputs_embeds
         # Source eager attention keeps FP32 RoPE trig; SDPA uses the activation
@@ -316,10 +318,10 @@ class MiniCPMModel(MiniCPMPreTrainedModel):
         for layer in self.layers:
             hidden_states = layer(
                 hidden_states, attention_mask=causal_mask, position_ids=position_ids,
-                past_key_values=past_key_values, use_cache=use_cache,
+                past_key_values=cache, use_cache=use_cache,
                 position_embeddings=position_embeddings, **kwargs,
             )
-        return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden_states), past_key_values=past_key_values)
+        return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden_states), past_key_values=cache)
 
 
 class MiniCPMForCausalLM(MiniCPMPreTrainedModel, GenerationMixin):
@@ -351,10 +353,11 @@ class MiniCPMForCausalLM(MiniCPMPreTrainedModel, GenerationMixin):
         self.model = value
 
     @can_return_tuple
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, past_key_values=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs):
         outputs = self.model(input_ids, attention_mask=attention_mask, position_ids=position_ids,
-                             past_key_values=past_key_values, inputs_embeds=inputs_embeds, use_cache=use_cache,
+                             past_key_values=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,
                              **kwargs)
         hidden_states = slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep)
         # The original pretraining_tp branch intentionally omits dim_model_base scaling.

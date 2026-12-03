@@ -157,7 +157,7 @@ class LoopedLayerCaptureMixin:
                 for key, value in kwargs.items():
                     if key in ("hidden_states", "attention_mask", "position_ids"):
                         continue
-                    if key in ("past_key_values", "past_key_value"):
+                    if key in ("cache", "past_key_values", "past_key_value"):
                         continue
                     replay_kwargs[key] = nested_move_to(value, device=CPU)
                 extra_inputs = self.capture_looped_layer_invocation_inputs(

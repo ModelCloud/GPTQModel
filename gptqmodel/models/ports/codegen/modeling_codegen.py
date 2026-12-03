@@ -35,7 +35,7 @@ from ..native.codegen.modeling_codegen import (
 )
 from ..native.codegen.modeling_codegen import (
     CodeGenMLP,
-    apply_rotary_pos_emb,
+    CodeGenRotaryEmbedding,
 )
 from ..native.codegen.modeling_codegen import (
     CodeGenModel as NativeCodeGenModel,
@@ -47,33 +47,10 @@ from .configuration_codegen import CodeGenConfig
 
 
 class CodeGen2Attention(NativeCodeGenAttention):
-    def forward(self, hidden_states, layer_past=None, attention_mask=None, position_ids=None,
-                use_cache=False, output_attentions=False):
-        qkv = self.qkv_proj(hidden_states)
-        # Original TPU-v3 checkpoint rows are [Q_i, V_i, K_i] for i in 0..7.
-        # Shapes alone cannot distinguish them from native TPU-v4's four groups.
-        qkv = qkv.reshape(*qkv.shape[:-1], 8, 3, self.num_attention_heads // 8, self.head_dim)
-        query, value, key = qkv.unbind(dim=-3)
-        shape = (*hidden_states.shape[:-1], self.num_attention_heads, self.head_dim)
-        query, key, value = (x.reshape(shape) for x in (query, key, value))
-
-        sincos = self.embed_positions.to(position_ids.device)[position_ids]
-        sin, cos = sincos.chunk(2, dim=-1)
-        rotary_dim = self.rotary_dim
-        query = torch.cat((apply_rotary_pos_emb(query[..., :rotary_dim], sin, cos), query[..., rotary_dim:]), -1)
-        key = torch.cat((apply_rotary_pos_emb(key[..., :rotary_dim], sin, cos), key[..., rotary_dim:]), -1)
-        query, key, value = (x.permute(0, 2, 1, 3) for x in (query, key, value))
-        if layer_past is not None:
-            key, value = layer_past.update(key.to(hidden_states.dtype), value, self.layer_idx)
-
-        # Salesforce scales before the additive mask. Preserve that ordering for
-        # non-binary attention biases as well as ordinary causal/padding masks.
-        weights = torch.matmul(query.float(), key.float().transpose(-1, -2)) / self.scale_attn
-        if attention_mask is not None:
-            weights = weights + attention_mask
-        weights = self.attn_dropout(weights.softmax(-1).to(value.dtype))
-        output = torch.matmul(weights, value).transpose(1, 2).reshape(hidden_states.shape)
-        return self.resid_dropout(self.out_proj(output)), weights
+    def __init__(self, config, layer_idx):
+        super().__init__(config, layer_idx)
+        # TPU-v3 stores fused [Q, V, K] rows across eight model-parallel shards.
+        self.mp_num = 8
 
 
 class CodeGen2Block(NativeCodeGenBlock):
@@ -96,7 +73,7 @@ class CodeGen2Model(NativeCodeGenModel):
         self.drop = nn.Dropout(config.embd_pdrop)
         self.h = nn.ModuleList(CodeGen2Block(config, i) for i in range(config.n_layer))
         self.ln_f = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
-        self.rotary_dim = config.rotary_dim
+        self.rotary_emb = CodeGenRotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
 
@@ -120,14 +97,13 @@ class CodeGenForCausalLM(NativeCodeGenForCausalLM):
         # These nonpersistent buffers are derived state, not learned weights.
         # Recompute from an explicit FP32 base: .float() cannot recover values
         # rounded by .half()/.bfloat16() or a low-default-dtype construction.
-        for layer in self.transformer.h:
-            attention = layer.attn
-            target = attention.embed_positions.device
-            device = "meta" if target.type == "meta" else "cpu"
-            dim = attention.pos_embd_dim
-            inverse = 1.0 / (10000 ** (torch.arange(0, dim, 2, dtype=torch.float32, device=device) / dim))
-            angles = torch.arange(attention.max_positions, dtype=torch.float32, device=device)[:, None] * inverse
-            attention.embed_positions = torch.cat((angles.sin(), angles.cos()), dim=-1).to(target)
+        rotary = self.transformer.rotary_emb
+        target = rotary.embed_positions.device
+        device = "meta" if target.type == "meta" else "cpu"
+        dim = rotary.pos_embd_dim
+        inverse = 1.0 / (10000 ** (torch.arange(0, dim, 2, dtype=torch.float32, device=device) / dim))
+        angles = torch.arange(rotary.max_positions, dtype=torch.float32, device=device)[:, None] * inverse
+        rotary.embed_positions = torch.cat((angles.sin(), angles.cos()), dim=-1).to(target)
 
     def initialize_weights(self):
         # HF also calls this after materializing missing nonpersistent buffers

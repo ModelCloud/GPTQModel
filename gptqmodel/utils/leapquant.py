@@ -1098,7 +1098,7 @@ class LeapQuantGenerationMixin(GenerationMixin):
     def _prepare_cache_for_generation(
         self, generation_config, model_kwargs, generation_mode, batch_size, max_cache_length,
     ) -> None:
-        cache = model_kwargs.get("past_key_values")
+        cache = model_kwargs.get("cache")
         decoder = self.get_decoder()
         state_quant = getattr(decoder, "_gptqmodel_state_quant", None)
         create_packed = cache is None and generation_config.use_cache and state_quant is not None
@@ -1112,7 +1112,7 @@ class LeapQuantGenerationMixin(GenerationMixin):
             if create_packed:
                 if generation_config.cache_implementation not in (None, "dynamic"):
                     raise ValueError("LeapQuant requires a dynamic generation cache")
-                model_kwargs["past_key_values"] = make_leapquant_cache(decoder.config, state_quant)
+                model_kwargs["cache"] = make_leapquant_cache(decoder.config, state_quant)
                 return
 
         super()._prepare_cache_for_generation(

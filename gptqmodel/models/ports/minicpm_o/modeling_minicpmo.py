@@ -3991,7 +3991,7 @@ class MiniCPMTTSGenerationOutput(ModelOutput):
 
     new_ids: torch.LongTensor = None
     audio_input_ids: torch.LongTensor = None
-    past_key_values: Optional[Tuple[Tuple[torch.FloatTensor]]] = None
+    cache: Optional[Tuple[Tuple[torch.FloatTensor]]] = None
     past_input_ids: Optional[torch.LongTensor] = None
     finished: bool = None
 

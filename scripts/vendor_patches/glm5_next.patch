@@ -10,7 +10,7 @@
  from transformers.integrations import (
      use_experts_implementation,
      use_kernel_forward_from_hub,
-@@ -62,6 +61,12 @@
+@@ -64,6 +63,12 @@
  from transformers.utils.output_capturing import OutputRecorder, capture_outputs
  from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids
  from .configuration_glm5_next import Glm5NextConfig, Glm5NextTextConfig, Glm5NextVisionConfig
@@ -23,18 +23,18 @@
  
  
  @use_kernel_forward_from_hub("RMSNorm")
-@@ -676,6 +681,10 @@
+@@ -737,6 +742,10 @@
  
          # Set up dimensions for reshapes later
          batch_size, seq_len = hidden_states.shape[:2]
-+        quant_layer = cache_params.layers[self.layer_idx] if cache_params is not None else None
++        quant_layer = cache.layers[self.layer_idx] if cache is not None else None
 +        state_quant = getattr(quant_layer, "state_quant", None)
 +        if state_quant is not None:
 +            validate_leapquant_inputs(attention_mask, kwargs)
          hidden_shape = (batch_size, seq_len, -1, self.head_dim)
  
          mixed_qkv = torch.cat(
-@@ -737,7 +746,39 @@
+@@ -778,7 +787,39 @@
          beta = torch.sigmoid(self.b_proj(hidden_states))
  
          # KDA
@@ -75,16 +75,18 @@
              core_attn_out, last_recurrent_state = recurrent_kimi_delta_attention(
                  query,
                  key,
-@@ -762,7 +803,7 @@
-                 **kwargs,
+@@ -850,8 +891,8 @@
+                 else chunked_last_recurrent_state
              )
  
--        if cache_params is not None:
-+        if cache_params is not None and not quantized_decode:
-             cache_params.update_recurrent_state(last_recurrent_state.to(torch.float32), self.layer_idx)
+-        if cache is not None:
+-            cache.update_recurrent_state(last_recurrent_state, self.layer_idx)
++        if cache is not None and not quantized_decode:
++            cache.update_recurrent_state(last_recurrent_state.to(torch.float32), self.layer_idx)
  
          # Final gated norm and proj
-@@ -1437,6 +1478,9 @@
+         gate = self.g_b_proj(self.g_a_proj(hidden_states)).view(hidden_shape)
+@@ -1523,6 +1564,9 @@
  @auto_docstring
  class Glm5NextTextModel(Glm5NextPreTrainedModel):
      config: Glm5NextTextConfig
@@ -94,21 +96,21 @@
  
      def __init__(self, config: Glm5NextTextConfig):
          super().__init__(config)
-@@ -1471,7 +1515,12 @@
+@@ -1558,7 +1602,12 @@
              raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
  
-         if use_cache and past_key_values is None:
--            past_key_values = DynamicCache(config=self.config)
-+            past_key_values = make_leapquant_cache(
+         if use_cache and cache is None:
+-            cache = DynamicCache(config=self.config)
++            cache = make_leapquant_cache(
 +                self.config,
 +                getattr(self, "_gptqmodel_state_quant", None),
 +            )
-+        if isinstance(past_key_values, LeapQuantDynamicCache) and past_key_values.state_quant is not None:
++        if isinstance(cache, LeapQuantDynamicCache) and cache.state_quant is not None:
 +            validate_leapquant_inputs(attention_mask, kwargs)
  
          if inputs_embeds is None:
              inputs_embeds = self.embed_tokens(input_ids)
-@@ -2147,7 +2196,7 @@
+@@ -2230,7 +2279,7 @@
  
  
  @auto_docstring

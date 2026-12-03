@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
 # Copyright (C) 2026 THL A29 Limited, a Tencent company and the HuggingFace Inc. team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -128,8 +128,10 @@ class HunYuanVLProcessor(ProcessorMixin):
         """Compute the number of placeholder tokens needed for the given list of image sizes."""
         vision_data: dict = {}
         if image_sizes is not None:
-            images_kwargs = self._merge_kwargs(**kwargs)["images_kwargs"]
-            merge_size = images_kwargs.get("merge_size") or self.image_processor.merge_size
+            images_kwargs = self.image_processor._merge_and_standardize_kwargs(
+                **self._merge_kwargs(**kwargs)["images_kwargs"]
+            )
+            merge_size = images_kwargs["merge_size"]
 
             num_image_patches_size = [
                 self.image_processor.get_number_of_image_patches(*image_size, images_kwargs)

@@ -187,6 +187,7 @@ class MiniCPMVQModel(BaseQModel):
         # the decoder even with `use_cache=False`. Replaying the captured kwargs
         # would append to it on every AWQ scale-search forward of `self_attn`.
         layer_input_kwargs = super().capture_first_layer_input_kwargs(args, kwargs, batch_device, layer_input_kwargs)
-        if layer_input_kwargs.get("past_key_values") is not None:
-            layer_input_kwargs["past_key_values"] = None
+        for key in ("cache", "past_key_values"):
+            if layer_input_kwargs.get(key) is not None:
+                layer_input_kwargs[key] = None
         return layer_input_kwargs

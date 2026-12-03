@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import PreTrainedModel
 from transformers.generation import GenerationConfig, GenerationMixin
+from transformers.utils.deprecation import deprecate_kwarg
 
 from ..native.clip.modeling_clip import CLIPVisionModel
 from ..native.gemma2.modeling_gemma2 import Gemma2ForCausalLM
@@ -150,7 +151,7 @@ class Ovis(PreTrainedModel, GenerationMixin):
     base_model_prefix = "ovis"
     main_input_name = "input_ids"
     _no_split_modules = ["LlamaDecoderLayer", "Qwen2DecoderLayer", "Gemma2DecoderLayer", "SiglipEncoderLayer", "CLIPEncoderLayer"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _tied_weights_keys = {"llm.lm_head.weight": "llm.model.embed_tokens.weight"}
 
     @property
@@ -287,15 +288,16 @@ class Ovis(PreTrainedModel, GenerationMixin):
                 self.pad_truncate_sequence(labels, padding_value=IGNORE_ID, left_padding=left_padding),
                 self.pad_truncate_sequence(masks, padding_value=False, left_padding=left_padding))
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, labels=None, pixel_values=None, inputs_embeds=None,
-                past_key_values=None, **kwargs):
+                cache=None, **kwargs):
         if inputs_embeds is None:
-            cached = past_key_values is not None and past_key_values.get_seq_length() > 0
+            cached = cache is not None and cache.get_seq_length() > 0
             _, inputs_embeds, merged_labels, attention_mask = self.merge_multimodal(
                 input_ids, attention_mask, labels, pixel_values, with_kv_cache=cached)
             labels = merged_labels if labels is not None else None
         return self.llm(inputs_embeds=inputs_embeds, attention_mask=attention_mask, labels=labels,
-                        past_key_values=past_key_values, **kwargs)
+                        past_key_values=cache, **kwargs)
 
     @torch.no_grad()
     def generate(self, inputs=None, input_ids=None, attention_mask=None, pixel_values=None, **kwargs):

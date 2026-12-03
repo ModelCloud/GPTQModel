@@ -12,6 +12,7 @@ from torch.nn import functional as F
 from transformers import PreTrainedModel
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import CausalLMOutputWithPast
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple
 
 from .attention import DeepSeekV41FlashCache, V41Attention, V41AttentionState, V41DraftAttention
@@ -181,11 +182,12 @@ class DeepSeekV41FlashForCausalLM(PreTrainedModel, GenerationMixin):
 
     @can_return_tuple
     @torch.no_grad()
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
         attention_mask=None,
-        past_key_values=None,
+        cache=None,
         inputs_embeds=None,
         use_cache=None,
         pixel_values=None,
@@ -199,16 +201,16 @@ class DeepSeekV41FlashForCausalLM(PreTrainedModel, GenerationMixin):
         if attention_mask is not None and (attention_mask.ndim != 2 or not attention_mask.bool().all()):
             raise ValueError("DeepSeek V4.1 Flash currently requires unpadded sequences")
         use_cache = self.config.text_config.use_cache if use_cache is None else use_cache
-        if past_key_values is not None and (not use_cache or not isinstance(past_key_values, DeepSeekV41FlashCache)):
+        if cache is not None and (not use_cache or not isinstance(cache, DeepSeekV41FlashCache)):
             raise ValueError("DeepSeek V4.1 requires its own cache and use_cache=True")
-        cache = past_key_values or DeepSeekV41FlashCache(len(self.layers))
-        if len(cache.layers) != len(self.layers):
+        active_cache = cache or DeepSeekV41FlashCache(len(self.layers))
+        if len(active_cache.layers) != len(self.layers):
             raise ValueError("DeepSeek V4.1 cache depth differs from the decoder")
-        start = cache.length
+        start = active_cache.length
 
         hidden = self.embed(input_ids.to(self.device)) if input_ids is not None else inputs_embeds.to(self.embed.weight)
         batch, length, _ = hidden.shape
-        if cache.batch_size is not None and cache.batch_size != batch:
+        if active_cache.batch_size is not None and active_cache.batch_size != batch:
             raise ValueError("DeepSeek V4.1 cache batch size differs from the input")
         if length == 0 or start + length > self.config.text_config.max_position_embeddings:
             raise ValueError("Invalid DeepSeek V4.1 input length")
@@ -231,7 +233,7 @@ class DeepSeekV41FlashForCausalLM(PreTrainedModel, GenerationMixin):
             ids = input_ids if input_ids is not None else engram_input_ids
             if ids is None or ids.shape != (batch, length) or ids.dtype not in (torch.int32, torch.int64):
                 raise ValueError("DeepSeek V4.1 Engram requires token IDs for every input embedding")
-            engram_context, engram_tail = self.engram_hash.prepare(ids.to(self.device), cache.engram_tail, image_mask)
+            engram_context, engram_tail = self.engram_hash.prepare(ids.to(self.device), active_cache.engram_tail, image_mask)
 
         targets = self.config.text_config.dspark_target_layer_ids if output_mtp_features and self not in _CALIBRATION_MODELS.get() else ()
         taps = {}
@@ -240,7 +242,7 @@ class DeepSeekV41FlashForCausalLM(PreTrainedModel, GenerationMixin):
         pre[..., 0] = 1
         hidden = hidden.unsqueeze(-2).expand(-1, -1, streams, -1)
         positions = torch.arange(start, start + length, device=hidden.device)
-        histories = cache.stage() if past_key_values is not None else cache.layers
+        histories = active_cache.stage() if cache is not None else active_cache.layers
         for index, (layer, history) in enumerate(zip(self.layers, histories)):
             device = layer.attn_hc.fn.device
             positions = positions.to(device)
@@ -259,11 +261,11 @@ class DeepSeekV41FlashForCausalLM(PreTrainedModel, GenerationMixin):
         hidden = self.norm(hidden.to(self.norm.weight.device))
         logits = F.linear(hidden.to(self.head.weight), self.head.weight).to(self.device)
         features = torch.cat([taps[index] for index in targets], dim=-1) if targets else None
-        cache.layers = histories
-        cache.engram_tail = engram_tail
-        cache.length = start + length
-        cache.batch_size = batch
-        return V41CausalLMOutput(logits=logits, past_key_values=cache if use_cache else None, mtp_features=features)
+        active_cache.layers = histories
+        active_cache.engram_tail = engram_tail
+        active_cache.length = start + length
+        active_cache.batch_size = batch
+        return V41CausalLMOutput(logits=logits, past_key_values=active_cache if use_cache else None, mtp_features=features)
 
     @torch.no_grad()
     def forward_spec(self, input_ids, main_hidden, start_pos=0, *, cache, temperature=0.0):

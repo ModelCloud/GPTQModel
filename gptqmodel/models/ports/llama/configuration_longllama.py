@@ -24,7 +24,7 @@ from transformers.configuration_utils import PretrainedConfig
 
 class LongLlamaConfig(PretrainedConfig):
     model_type = "longllama"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     def __init__(
         self,

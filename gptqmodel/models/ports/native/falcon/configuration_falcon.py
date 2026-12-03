@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2023 the Falcon authors and HuggingFace Inc. team.  All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -63,7 +63,6 @@ class FalconConfig(PreTrainedConfig):
     ```"""
 
     model_type = "falcon"
-    keys_to_ignore_at_inference = ["past_key_values"]
 
     vocab_size: int = 65024
     hidden_size: int = 4544
@@ -95,6 +94,8 @@ class FalconConfig(PreTrainedConfig):
         n_embed = kwargs.pop("n_embed", None)
         self.hidden_size = self.hidden_size if n_embed is None else n_embed
         self.num_kv_heads = self.num_attention_heads if self.num_kv_heads is None else self.num_kv_heads
+        # Number of K/V heads the attention layers actually produce (and the KV cache stores)
+        self.num_key_value_heads = self.num_kv_heads if (self.new_decoder_architecture or not self.multi_query) else 1
         if self.ffn_hidden_size is None:
             self.ffn_hidden_size = self.hidden_size * 4
 

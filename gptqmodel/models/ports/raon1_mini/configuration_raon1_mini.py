@@ -26,7 +26,7 @@ class Raon1MiniConfig(PretrainedConfig):
     """
 
     model_type = "raon1_mini"
-    keys_to_ignore_at_inference: ClassVar[list[str]] = ["past_key_values"]
+    keys_to_ignore_at_inference: ClassVar[list[str]] = ["cache"]
 
     def __init__(
         self,

@@ -148,7 +148,7 @@ class InternS2PreviewConfig(PreTrainedConfig):
         "text_config": InternS2PreviewTextConfig,
         "ts_config": InternS2PreviewTimeSeriesConfig,
     }
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     def __init__(
         self,

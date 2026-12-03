@@ -10,7 +10,7 @@ from transformers import PretrainedConfig
 
 class BaichuanConfig(PretrainedConfig):
     model_type = "baichuan"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     def __init__(
         self, vocab_size=125696, hidden_size=4096, intermediate_size=11008,

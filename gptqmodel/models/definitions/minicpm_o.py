@@ -76,7 +76,7 @@ class MiniCPMOQModel(BaseQModel):
         # kwargs carry its DynamicCache. Layer replay already drops it; the AWQ
         # block replay must too, or every scored scale appends K/V to that cache
         # and the next replay attends over stale keys (mask/key length mismatch).
-        cache_keys = ("past_key_values", "past_key_value")
+        cache_keys = ("cache", "past_key_values", "past_key_value")
         if any(module_kwargs.get(key) is not None for key in cache_keys):
             module_kwargs = {key: None if key in cache_keys else value for key, value in module_kwargs.items()}
             if "use_cache" in module_kwargs:

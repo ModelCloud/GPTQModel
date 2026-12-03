@@ -56,7 +56,7 @@
     2
    ]
   ],
-  "transformers_version": "5.23.0",
+  "transformers_version": "5.25.1",
   "vocab_offset": 262272,
   "vocab_size": 128
  },

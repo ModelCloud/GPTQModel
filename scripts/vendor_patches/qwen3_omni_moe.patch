@@ -1,6 +1,6 @@
 --- a/qwen3_omni_moe/configuration_qwen3_omni_moe.py
 +++ b/qwen3_omni_moe/configuration_qwen3_omni_moe.py
-@@ -295,7 +295,6 @@
+@@ -290,7 +290,6 @@
      num_code_groups: int = 32
  
      def __post_init__(self, **kwargs):
@@ -8,7 +8,7 @@
          if self.num_key_value_heads is None:
              self.num_key_value_heads = self.num_attention_heads
  
-@@ -396,7 +395,6 @@
+@@ -387,7 +386,6 @@
      eos_token_id: int | list[int] | None = None
  
      def __post_init__(self, **kwargs):

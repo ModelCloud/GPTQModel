@@ -24,7 +24,7 @@ logger = logging.get_logger(__name__)
 
 class DreamConfig(PreTrainedConfig):
     model_type = "Dream"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     def __init__(
         self,

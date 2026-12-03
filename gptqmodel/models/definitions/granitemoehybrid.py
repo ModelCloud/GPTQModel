@@ -91,7 +91,7 @@ class GraniteMoeHybridQModel(BaseQModel):
         def granitemoehybrid_mamba_forward(
             layer_self,
             hidden_states,
-            cache_params=None,
+            cache=None,
             attention_mask=None,
             seq_idx=None,
             **kwargs,
@@ -107,14 +107,14 @@ class GraniteMoeHybridQModel(BaseQModel):
                 return original_forward(
                     layer_self,
                     hidden_states,
-                    cache_params=cache_params,
+                    cache=cache,
                     attention_mask=attention_mask,
                 )
 
             return original_forward(
                 layer_self,
                 hidden_states,
-                cache_params=cache_params,
+                cache=cache,
                 attention_mask=attention_mask,
                 seq_idx=seq_idx,
                 **kwargs,

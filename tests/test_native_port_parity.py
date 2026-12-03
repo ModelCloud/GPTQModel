@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Vendored Transformers 5.23 families must equal Transformers 5.23 exactly.
+"""Vendored Transformers 5.25 families must equal Transformers 5.25 exactly.
 
 Each fixture under tests/fixtures/ports/native_parity was dumped from
 Transformers' own model tester by scripts/generate_native_port_parity_fixtures.py.
@@ -143,12 +143,12 @@ def test_vendored_family_matches_transformers(family, tmp_path):
 def test_every_vendored_family_has_parity_coverage():
     native = Path(__file__).resolve().parents[1] / "gptqmodel" / "models" / "ports" / "native"
     families = {p.name for p in native.iterdir() if p.is_dir() and p.name not in {"auto", "__pycache__"}}
-    # No importable Transformers 5.23 model tester for these; hand-written parity tests below.
-    without_tester = {"bart", "llama4", "opt"}
+    # No importable Transformers 5.25 model tester for these; hand-written parity tests below.
+    without_tester = {"bart", "opt"}
     assert families - without_tester <= set(CASES), sorted(families - without_tester - set(CASES))
 
 
-# Llama4 has no Transformers 5.23 model tester, so its parity check is hand-written: tiny text-only and
+# Also exercise Llama4 with tiny text-only and
 # conditional-generation (vision + MoE text) configs, default dict outputs plus every optional output path.
 LLAMA4_TEXT = {
     "vocab_size": 99, "hidden_size": 32, "intermediate_size": 37, "intermediate_size_mlp": 64,
@@ -208,16 +208,6 @@ def test_vendored_llama4_matches_transformers(model_name, tmp_path):
 
     inputs = _llama4_inputs(model_name)
     _assert_hand_variants("llama4", native, vendored, model_name, inputs)
-    if model_name == "Llama4VisionModel":
-        # Native crashes on output_attentions alone (NATIVE_BUGS); its attentions with both flags set
-        # are the oracle for the vendored output_attentions-only call.
-        with torch.no_grad():
-            expected = native(**inputs, output_attentions=True, output_hidden_states=True)
-            actual = vendored(**inputs, output_attentions=True)
-        assert list(actual.keys()) == ["last_hidden_state", "attentions"]
-        _assert_same(expected.last_hidden_state, actual.last_hidden_state, "last_hidden_state")
-        _assert_same(expected.attentions, actual.attentions, "attentions")
-
     # A Transformers-saved checkpoint must load into the vendored class with identical outputs.
     checkpoint = tmp_path / model_name
     native.save_pretrained(checkpoint)
@@ -251,25 +241,17 @@ FORWARD_VARIANTS = {
     "return_dict_false": {"return_dict": False},
     "return_dict_false_all_outputs": {"return_dict": False, "output_hidden_states": True, "output_attentions": True},
 }
-# Variants native Transformers 5.23 itself raises on (the vendored class must raise the same type,
-# except for the NATIVE_BUGS where the vendored class must work and is checked separately).
+# Variants native Transformers 5.25 itself raises on (the vendored class must raise the same type,
+# including each unsupported output variant).
 # Absent capabilities (no `labels` argument, no cache returned, not a GenerationMixin) are not
 # listed: those variants do not exist for the class.
 NATIVE_UNSUPPORTED = {
-    "llama4": {
-        "Llama4VisionModel/output_attentions": (
-            "native 5.23 bug: with output_attentions alone Llama4VisionModel reads output[2] of a 2-tuple "
-            "(IndexError); the vendored class returns the attentions, checked against native's "
-            "output_hidden_states+output_attentions call"
-        ),
-    },
     "timm_wrapper": {
         f"{name}/{variant}": "timm models do not expose attention weights (native raises ValueError)"
         for name in ("TimmWrapperModel", "TimmWrapperForImageClassification")
         for variant in ("output_attentions", "return_dict_false_all_outputs")
     },
 }
-NATIVE_BUGS = {"llama4": frozenset({"Llama4VisionModel/output_attentions"})}
 CLASSIFICATION_SUFFIXES = ("ForSequenceClassification", "ForImageClassification", "ForAudioClassification", "ForMultipleChoice")
 # Step-2 inputs keep only text inputs: like generation, media inputs are consumed by the prefill.
 STEP_KEEP = {"input_ids", "attention_mask"}
@@ -327,8 +309,7 @@ def _describe(exc):
 class _Checker:
     """Collects mismatches (all of them, not just the first) and natively unsupported variants."""
 
-    def __init__(self, native_bugs=frozenset()):
-        self.native_bugs = native_bugs
+    def __init__(self):
         self.failures = []
         self.unsupported = {}
         self.compared = []
@@ -340,10 +321,7 @@ class _Checker:
         if native_error is not None:
             self.unsupported[label] = _describe(native_error)
             self.raised.append(label)
-            if label in self.native_bugs:
-                if vendored_error is not None:
-                    self.failures.append(f"{label}: documented native bug, but vendored raised {_describe(vendored_error)}")
-            elif vendored_error is None or type(vendored_error) is not type(native_error):
+            if vendored_error is None or type(vendored_error) is not type(native_error):
                 self.failures.append(f"{label}: native raised {_describe(native_error)}; vendored gave {vendored_error!r}")
             return None, None
         if vendored_error is not None:
@@ -380,7 +358,7 @@ def _label_kwargs(name, model_class, config, inputs):
     return None
 
 
-CACHE_KEYS = ("past_key_values", "cache_params")  # cache_params: Mamba-style families
+CACHE_KEYS = ("cache",)
 
 
 def _next_steps(inputs, output, config, cache_key, keep_mask=True):
@@ -437,14 +415,14 @@ def _build_pair(native_class, vendored_class, native_config, vendored_config, at
     return native, vendored
 
 
-def assert_variants_match(native, vendored, name, inputs, native_bugs=frozenset()):
+def assert_variants_match(native, vendored, name, inputs):
     """Run every call variant on an identically initialized (eager) native/vendored pair.
 
     Returns ({variant label: reason} for variants that do not apply or that Transformers itself
     does not support, the mismatches, the compared labels, the labels native raised on).
     """
 
-    check = _Checker(native_bugs)
+    check = _Checker()
     config = native.config
     for variant, kwargs in FORWARD_VARIANTS.items():
         check.compare(native, vendored, "forward", {**inputs, **kwargs}, f"{name}/{variant}")
@@ -526,7 +504,7 @@ def test_vendored_family_call_variants_match_transformers(family):
 
 def _assert_hand_variants(family, native, vendored, model_name, inputs):
     unsupported, failures, compared, raised = assert_variants_match(
-        native, vendored, model_name, inputs, NATIVE_BUGS.get(family, frozenset())
+        native, vendored, model_name, inputs
     )
     _record_report(family, unsupported, failures, compared)
     assert not failures, "\n".join(failures)
@@ -575,7 +553,7 @@ def _text_inputs(batch=2, length=9, eos=None, vocab=90, seed=0):
     return input_ids, attention_mask
 
 
-# BART and OPT: the Transformers 5.23 testers exist but cannot be imported here (they need the
+# BART and OPT: the Transformers 5.25 testers exist but cannot be imported here (they need the
 # `timeout_decorator` test dependency), so these tiny configs are hand-written.
 BART_CONFIG = {
     "vocab_size": 99, "d_model": 16, "encoder_layers": 2, "decoder_layers": 2, "encoder_attention_heads": 4,

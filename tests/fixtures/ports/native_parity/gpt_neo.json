@@ -47,7 +47,7 @@
   "resid_dropout": 0.0,
   "return_dict": true,
   "tie_word_embeddings": true,
-  "transformers_version": "5.23.0",
+  "transformers_version": "5.25.1",
   "use_cache": true,
   "vocab_size": 99,
   "window_size": 7

@@ -1,13 +1,13 @@
 --- a/llama4/modeling_llama4.py
 +++ b/llama4/modeling_llama4.py
 @@ -1,5 +1,6 @@
- # Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
- # Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
-+# GPT-QModel: modernized to Transformers 5.23 conventions (no legacy return paths).
+ # Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
+ # Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
++# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
  # Copyright 2025 The LLAMA4 and HuggingFace Inc. team. All rights reserved.
  #
  #
-@@ -850,14 +851,14 @@
+@@ -847,14 +848,14 @@
          hidden_state: torch.Tensor,
          freqs_ci: torch.Tensor,
          attention_mask: torch.Tensor | None = None,
@@ -25,7 +25,7 @@
              hidden_state,
              freqs_ci=freqs_ci,
              attention_mask=attention_mask,
-@@ -869,13 +870,7 @@
+@@ -866,13 +867,7 @@
          hidden_state = self.post_attention_layernorm(hidden_state)
          hidden_state = self.mlp(hidden_state)
          hidden_state = residual + hidden_state
@@ -40,7 +40,7 @@
  
  
  class Llama4VisionEncoder(nn.Module):
-@@ -899,65 +894,18 @@
+@@ -896,65 +891,18 @@
          hidden_states: torch.Tensor,
          freqs_ci: torch.Tensor,  # TODO move this to an attribute instead of keeping it around
          attention_mask: torch.Tensor | None = None,
@@ -113,7 +113,7 @@
  
  
  class Llama4UnfoldConvolution(nn.Module):
-@@ -1016,6 +964,10 @@
+@@ -1013,6 +961,10 @@
      input_modalities = ("image",)
      _no_split_modules = ["Llama4VisionEncoderLayer"]
      config: Llama4VisionConfig
@@ -124,10 +124,11 @@
  
      def __init__(self, config: Llama4VisionConfig):
          super().__init__(config)
-@@ -1048,15 +1000,13 @@
+@@ -1045,15 +997,13 @@
          """
          return self.patch_embedding
  
+-    @can_return_tuple
 +    @capture_outputs(tie_last_hidden_states=False)
      def forward(
          self,
@@ -135,7 +136,6 @@
          attention_mask: torch.Tensor | None = None,
 -        output_attentions: bool | None = None,
 -        output_hidden_states: bool | None = None,
--        return_dict: bool | None = None,
 -        **kwargs,
 -    ) -> BaseModelOutputWithPooling | tuple[torch.Tensor, ...]:
 +        **kwargs: Unpack[TransformersKwargs],
@@ -143,7 +143,7 @@
          r"""
  
          Example:
-@@ -1082,12 +1032,6 @@
+@@ -1079,11 +1029,6 @@
          torch.Size([1, 1, 4, 1025, 7680])
          ```
          """
@@ -151,12 +151,11 @@
 -        output_hidden_states = (
 -            output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
 -        )
--        return_dict = return_dict if return_dict is not None else self.config.return_dict
 -
          # num_concurrent_media and num_chunks are both currently 1
          batch_size_times_num_tiles, num_channels, height, width = pixel_values.shape
          num_concurrent_media = 1
-@@ -1115,13 +1059,7 @@
+@@ -1111,14 +1056,7 @@
          hidden_state = hidden_state.view(batch_size_times_num_tiles, -1, hidden_dim)
          freqs_ci = self.rotary_embedding(pixel_values)
  
@@ -166,24 +165,19 @@
 -            output_hidden_states=output_hidden_states,
 -            output_attentions=output_attentions,
 -            freqs_ci=freqs_ci,
+-            return_dict=True,
 -        )
 +        output = self.model(hidden_state, attention_mask=None, freqs_ci=freqs_ci)
  
          hidden_state = output.last_hidden_state
  
-@@ -1132,21 +1070,7 @@
+@@ -1129,15 +1067,7 @@
          # now, we use Llama4VisionPixelShuffle + mlp to project embeddings
          hidden_state = self.vision_adapter(hidden_state)
  
 -        hidden_states = output.hidden_states if output_hidden_states else None
 -
--        if output_attentions:
--            attentions = output[2]
--        else:
--            attentions = None
--
--        if not return_dict:
--            return tuple(v for v in [hidden_state, hidden_states, attentions] if v is not None)
+-        attentions = output.attentions if output_attentions else None
 -
 -        return BaseModelOutputWithPooling(
 -            last_hidden_state=hidden_state,
@@ -194,7 +188,7 @@
  
  
  class Llama4ForConditionalGeneration(Llama4PreTrainedModel, GenerationMixin):
-@@ -1229,11 +1153,10 @@
+@@ -1225,11 +1155,10 @@
          use_cache: bool | None = None,
          output_attentions: bool | None = None,
          output_hidden_states: bool | None = None,
@@ -207,7 +201,7 @@
          r"""
          Example:
  
-@@ -1263,7 +1186,6 @@
+@@ -1259,7 +1188,6 @@
          output_hidden_states = (
              output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
          )
@@ -215,7 +209,7 @@
  
          if (input_ids is None) ^ (inputs_embeds is not None):
              raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
-@@ -1281,7 +1203,7 @@
+@@ -1272,7 +1200,7 @@
  
          mm_encoder_outputs = mm_encoder_outputs if mm_encoder_outputs is not None else {}
          if mm_encoder_outputs.get("image") is None and pixel_values is not None:
@@ -223,8 +217,8 @@
 +            mm_encoder_outputs["image"] = self.get_image_features(pixel_values=pixel_values)
  
          if mm_encoder_outputs.get("image") is not None:
-             image_features = mm_encoder_outputs["image"].last_hidden_state
-@@ -1302,22 +1224,17 @@
+             image_features = mm_encoder_outputs["image"].pooler_output
+@@ -1292,22 +1220,17 @@
              use_cache=use_cache,
              output_attentions=output_attentions,
              output_hidden_states=output_hidden_states,

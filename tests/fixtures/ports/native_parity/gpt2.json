@@ -42,7 +42,7 @@
   "summary_type": "cls_index",
   "summary_use_proj": true,
   "tie_word_embeddings": false,
-  "transformers_version": "5.23.0",
+  "transformers_version": "5.25.1",
   "use_cache": true,
   "vocab_size": 99
  },

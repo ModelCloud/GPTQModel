@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2025 The HuggingFace Inc. team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -59,7 +59,6 @@ class ParakeetEncoderConfig(PreTrainedConfig):
     """
 
     model_type = "parakeet_encoder"
-    keys_to_ignore_at_inference = ["past_key_values"]
 
     hidden_size: int = 1024
     num_hidden_layers: int = 24

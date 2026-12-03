@@ -1037,7 +1037,7 @@ def _quantize_sequential(
                     {
                         k: v
                         for k, v in kwargs.items()
-                        if k not in ("hidden_states", "past_key_values", "past_key_value", "use_cache")
+                        if k not in ("hidden_states", "cache", "past_key_values", "past_key_value", "use_cache")
                     },
                 )
             )

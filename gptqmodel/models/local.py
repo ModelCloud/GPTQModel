@@ -97,6 +97,8 @@ class LocalModelLoader:
         kwargs.pop("code_revision", None)
         if kwargs.get("config") is None:
             kwargs["config"] = self.load_config(model_id_or_path, **kwargs)
+        # GPT-QModel supplies its own kernels. Keep Hub kernelization opt-in at load.
+        kwargs.setdefault("use_kernels", False)
         return _local_class(self.model_class).from_pretrained(model_id_or_path, **kwargs)
 
     def load_processor(self, model_id_or_path, **kwargs):

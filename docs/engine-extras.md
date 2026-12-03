@@ -11,7 +11,7 @@ engine release's published pins intersect `requirements.txt`.
 
 | Interpreter | Torch | Transformers |
 | --- | --- | --- |
-| Python 3.11 and later | `>=2.15.0` | `>=5.23.0,<5.24` |
+| Python 3.11 and later | `>=2.15.0` | `>=5.25.1` |
 
 ## Published engine pins
 
@@ -28,7 +28,7 @@ engine release's published pins intersect `requirements.txt`.
 ## Advertised extras
 
 The `vllm` and `sglang` extras are unavailable. A compatible engine release
-must support Torch 2.15 or newer and Transformers 5.23 on Python 3.11 or newer.
+must support Torch 2.15 or newer and Transformers 5.25.1 or newer on Python 3.11 or newer.
 
 ## Checking a combination
 

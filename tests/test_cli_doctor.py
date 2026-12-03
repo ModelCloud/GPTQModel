@@ -159,7 +159,7 @@ def test_out_of_range_dependency_is_a_warning(monkeypatch):
     monkeypatch.setattr(
         doctor,
         "_supported_specs",
-        lambda: {"transformers": [Requirement("transformers>=5.23.0,<5.24")]},
+        lambda: {"transformers": [Requirement("transformers>=5.25.1")]},
     )
     monkeypatch.setattr(
         doctor, "_module_version", lambda name: "5.24.0" if name == "transformers" else "1.0"
@@ -169,21 +169,21 @@ def test_out_of_range_dependency_is_a_warning(monkeypatch):
 
     row = next(check for check in checks if check.name == "transformers")
     assert row.status == doctor.WARN
-    assert "5.24.0" in row.detail and "<5.24" in row.detail
+    assert "5.24.0" in row.detail and ">=5.25.1" in row.detail
 
 
 def test_tokenicer_version_comes_from_metadata_without_importing_it(monkeypatch):
     real_version = doctor.importlib_metadata.version
 
     def version(distribution):
-        return "0.0.21" if distribution == "tokenicer" else real_version(distribution)
+        return "0.0.24" if distribution == "tokenicer" else real_version(distribution)
 
     monkeypatch.setattr(doctor.importlib_metadata, "version", version)
 
     row = next(check for check in doctor._dependency_checks() if check.name == "tokenicer")
 
     assert row.status == doctor.OK
-    assert row.detail == "0.0.21"
+    assert row.detail == "0.0.24"
 
 
 def test_extension_check_reports_the_torch_jit_cache(monkeypatch, tmp_path):

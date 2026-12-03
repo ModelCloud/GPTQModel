@@ -15,6 +15,7 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
 from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -148,7 +149,7 @@ class OuroPreTrainedModel(PreTrainedModel):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _no_split_modules = ["OuroDecoderLayer"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _supports_sdpa = True
     _can_record_outputs = {"hidden_states": OuroDecoderLayer, "attentions": OuroAttention}
 
@@ -167,13 +168,14 @@ class OuroModel(OuroPreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
         inputs_embeds=None,
         attention_mask=None,
         position_ids=None,
-        past_key_values=None,
+        cache=None,
         use_cache=None,
         **kwargs,
     ):
@@ -181,24 +183,24 @@ class OuroModel(OuroPreTrainedModel):
             raise ValueError("Specify exactly one of input_ids or inputs_embeds")
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
-        if past_key_values is not None and (
-            not isinstance(past_key_values, DynamicCache)
-            or past_key_values.offloading
-            or any(type(layer) is not DynamicLayer for layer in past_key_values.layers)
+        if cache is not None and (
+            not isinstance(cache, DynamicCache)
+            or cache.offloading
+            or any(type(layer) is not DynamicLayer for layer in cache.layers)
         ):
             raise ValueError("Ouro requires a full-history dynamic recurrent cache")
-        if past_key_values is not None and not use_cache:
+        if cache is not None and not use_cache:
             raise ValueError("past_key_values requires use_cache=True")
         if use_cache:
             depth = len(self.layers) * self.total_ut_steps
-            if past_key_values is None:
-                past_key_values = UniversalTransformerCache(depth)
-            if past_key_values.layer_class_to_replicate is None and len(past_key_values.layers) < depth:
-                if past_key_values.get_seq_length():
+            if cache is None:
+                cache = UniversalTransformerCache(depth)
+            if cache.layer_class_to_replicate is None and len(cache.layers) < depth:
+                if cache.get_seq_length():
                     raise ValueError("The supplied cache cannot store all Ouro recurrent slots")
-                past_key_values = UniversalTransformerCache(depth)
-            UniversalTransformerCache.validate_depth(past_key_values, depth)
-        past_length = past_key_values.get_seq_length() if past_key_values is not None else 0
+                cache = UniversalTransformerCache(depth)
+            UniversalTransformerCache.validate_depth(cache, depth)
+        past_length = cache.get_seq_length() if cache is not None else 0
         if position_ids is None:
             position_ids = torch.arange(
                 past_length, past_length + inputs_embeds.shape[1], device=inputs_embeds.device
@@ -210,7 +212,7 @@ class OuroModel(OuroPreTrainedModel):
                 "config": self.config,
                 "inputs_embeds": inputs_embeds,
                 "attention_mask": attention_mask,
-                "past_key_values": past_key_values,
+                "past_key_values": cache,
                 "position_ids": position_ids,
                 "allow_is_causal_skip": False,
             }
@@ -227,7 +229,7 @@ class OuroModel(OuroPreTrainedModel):
                     attention_mask=masks[layer.attention_type],
                     position_ids=position_ids,
                     position_embeddings=position_embeddings,
-                    past_key_values=past_key_values,
+                    past_key_values=cache,
                     current_ut=current_ut,
                     **kwargs,
                 )
@@ -236,7 +238,7 @@ class OuroModel(OuroPreTrainedModel):
             gates.append(self.early_exit_gate(hidden_states))
         return OuroModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             step_hidden_states=tuple(step_hidden),
             gate_logits=tuple(gates),
         )
@@ -258,12 +260,13 @@ class OuroForCausalLM(OuroPreTrainedModel, GenerationMixin):
         return False
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
         attention_mask=None,
         position_ids=None,
-        past_key_values=None,
+        cache=None,
         inputs_embeds=None,
         labels=None,
         use_cache=None,
@@ -277,7 +280,7 @@ class OuroForCausalLM(OuroPreTrainedModel, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             return_dict=True,

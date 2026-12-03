@@ -33,6 +33,7 @@ from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import can_return_tuple, logging
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
@@ -569,12 +570,13 @@ class LongLlamaModel(LongLlamaPreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[LongLlamaCache] = None,
+        cache: Optional[LongLlamaCache] = None,
         inputs_embeds: Optional[torch.FloatTensor] = None,
         use_cache: Optional[bool] = None,
         **kwargs,
@@ -583,14 +585,14 @@ class LongLlamaModel(LongLlamaPreTrainedModel):
         `None` when no layer holds state; the incoming cache is left untouched."""
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
-        if past_key_values is not None and not isinstance(past_key_values, LongLlamaCache):
+        if cache is not None and not isinstance(cache, LongLlamaCache):
             raise ValueError("LongLLaMA requires its own six-tensor memory/local cache")
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
         batch_size, seq_length = inputs_embeds.shape[:2]
-        past_length = past_key_values.get_local_length() if past_key_values is not None else 0
+        past_length = cache.get_local_length() if cache is not None else 0
         if position_ids is None:
-            position_ids = _prepare_pos_ids(past_key_values, batch_size, seq_length, inputs_embeds.device)
+            position_ids = _prepare_pos_ids(cache, batch_size, seq_length, inputs_embeds.device)
         else:
             position_ids = position_ids.view(-1, seq_length).long()
         if attention_mask is None:
@@ -604,7 +606,7 @@ class LongLlamaModel(LongLlamaPreTrainedModel):
             use_cache = False
         next_layers = []
         for idx, decoder_layer in enumerate(self.layers):
-            cache_layer = past_key_values.layers[idx] if past_key_values is not None else None
+            cache_layer = cache.layers[idx] if cache is not None else None
             if cache_layer is not None and cache_layer.memory is not None and idx not in self.mem_layers:
                 raise ValueError("Memory cache provided for a non-memory leayer")
             if (
@@ -752,12 +754,13 @@ class LongLlamaForCausalLM(LongLlamaPreTrainedModel, GenerationMixin):
         return self.model
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[LongLlamaCache] = None,
+        cache: Optional[LongLlamaCache] = None,
         inputs_embeds: Optional[torch.FloatTensor] = None,
         labels: Optional[torch.LongTensor] = None,
         use_cache: Optional[bool] = None,
@@ -775,7 +778,7 @@ class LongLlamaForCausalLM(LongLlamaPreTrainedModel, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             context_window_length=self.context_window_length,
@@ -796,10 +799,11 @@ class LongLlamaForCausalLM(LongLlamaPreTrainedModel, GenerationMixin):
             attentions=outputs.attentions,
         )
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def prepare_inputs_for_generation(
         self,
         input_ids,
-        past_key_values=None,
+        cache=None,
         attention_mask=None,
         inputs_embeds=None,
         last_context_length=None,
@@ -808,25 +812,25 @@ class LongLlamaForCausalLM(LongLlamaPreTrainedModel, GenerationMixin):
     ):
         # FoT positions continue the local window and the attention mask must span local cache + input, so the
         # generic slicing/position logic does not apply.
-        has_local = past_key_values is not None and past_key_values.get_local_length() != 0
+        has_local = cache is not None and cache.get_local_length() != 0
         if has_local:
             if next_sequence_length is not None:
                 input_ids = input_ids[:, -next_sequence_length:]
-            elif input_ids.shape[1] > past_key_values.get_seq_length():
-                input_ids = input_ids[:, past_key_values.get_seq_length() :]
+            elif input_ids.shape[1] > cache.get_seq_length():
+                input_ids = input_ids[:, cache.get_seq_length() :]
         position_ids = kwargs.get("position_ids", None)
         if attention_mask is not None and position_ids is None:
             position_ids = attention_mask.long().cumsum(-1) - 1
         if position_ids is not None:
             position_ids = position_ids[:, -input_ids.shape[1] :].expand(input_ids.shape[0], -1)
-        if inputs_embeds is not None and past_key_values is None:
+        if inputs_embeds is not None and cache is None:
             model_inputs = {"inputs_embeds": inputs_embeds}
         else:
             model_inputs = {"input_ids": input_ids}
         model_inputs.update(
             {
                 "position_ids": position_ids,
-                "past_key_values": past_key_values,
+                "cache": cache,
                 "use_cache": kwargs.get("use_cache"),
                 "attention_mask": attention_mask,
                 "last_context_length": last_context_length,

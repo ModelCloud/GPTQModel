@@ -16,6 +16,7 @@ from torch import nn
 from transformers.cache_utils import DynamicCache, DynamicLayer
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
+from transformers.utils.deprecation import deprecate_kwarg
 
 from ..native.deepseek_v2.modeling_deepseek_v2 import (
     DeepseekV2Attention,
@@ -48,6 +49,7 @@ from .configuration_deepseek_v2 import DeepseekV2Config
 class DeepseekV2TopkRouter(NativeDeepseekV2TopkRouter):
     def __init__(self, config):
         super().__init__(config)
+        self.weight = nn.Parameter(self.weight.to(dtype=torch.get_default_dtype()))
         self.norm_topk_prob = config.norm_topk_prob
 
     def forward(self, hidden_states):
@@ -173,6 +175,8 @@ class _NativeCheckpointLayout:
     # Cache rollback uses eager Python metadata snapshots; do not inherit the
     # native fullgraph/static-cache generation capability advertisement.
     _can_compile_fullgraph = False
+    # Legacy V2 checkpoints keep router weights in the requested checkpoint dtype.
+    _keep_in_fp32_modules_strict = []
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -197,14 +201,15 @@ class DeepseekV2Model(_NativeCheckpointLayout, NativeDeepseekV2Model):
         self.post_init()
 
     @wraps(NativeDeepseekV2Model.forward)
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self, input_ids=None, attention_mask=None, position_ids=None,
-        past_key_values=None, inputs_embeds=None, use_cache=None, **kwargs,
+        cache=None, inputs_embeds=None, use_cache=None, **kwargs,
     ):
-        with _cache_transaction(past_key_values, self.config.num_hidden_layers):
+        with _cache_transaction(cache, self.config.num_hidden_layers):
             return super().forward(
                 input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-                past_key_values=past_key_values, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,
+                cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,
             )
 
 
@@ -219,14 +224,15 @@ class DeepseekV2ForCausalLM(_NativeCheckpointLayout, NativeDeepseekV2ForCausalLM
         self.post_init()
 
     @wraps(NativeDeepseekV2ForCausalLM.forward)
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self, input_ids=None, attention_mask=None, position_ids=None,
-        past_key_values=None, inputs_embeds=None, labels=None, use_cache=None,
+        cache=None, inputs_embeds=None, labels=None, use_cache=None,
         logits_to_keep=0, **kwargs,
     ):
-        with _cache_transaction(past_key_values, self.config.num_hidden_layers):
+        with _cache_transaction(cache, self.config.num_hidden_layers):
             return super().forward(
                 input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-                past_key_values=past_key_values, inputs_embeds=inputs_embeds,
+                cache=cache, inputs_embeds=inputs_embeds,
                 labels=labels, use_cache=use_cache, logits_to_keep=logits_to_keep, **kwargs,
             )

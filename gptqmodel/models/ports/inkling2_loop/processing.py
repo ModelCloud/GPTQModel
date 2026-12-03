@@ -18,7 +18,7 @@ class Inkling2Processor(ProcessorMixin):
         return self.image_token * int(image_inputs["image_grid_thw"][image_idx].prod())
 
     @classmethod
-    def _get_arguments_from_pretrained(cls, pretrained_model_name_or_path, processor_dict=None, **kwargs):
+    def _resolve_subprocessors(cls, pretrained_model_name_or_path, processor_dict, **kwargs):
         from .image_processing import Inkling2ImageProcessor
 
         kwargs.pop("config", None)
@@ -28,4 +28,5 @@ class Inkling2Processor(ProcessorMixin):
         if tokenizer is None:
             tokenizer = NativeTokenizer.from_pretrained(pretrained_model_name_or_path, **kwargs)
         image_processor = Inkling2ImageProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs)
-        return [image_processor, tokenizer]
+        processor_dict.update(image_processor=image_processor, tokenizer=tokenizer)
+        return processor_dict, kwargs

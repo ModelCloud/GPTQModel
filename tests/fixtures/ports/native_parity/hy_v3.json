@@ -50,7 +50,7 @@
   },
   "router_scaling_factor": 2.826,
   "tie_word_embeddings": false,
-  "transformers_version": "5.23.0",
+  "transformers_version": "5.25.1",
   "use_cache": true,
   "vocab_size": 99
  },

@@ -28,7 +28,7 @@ def is_native_hybrid(values):
 
 class BailingConfig(PretrainedConfig):
     model_type = "bailing_moe"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     def __init__(
         self, vocab_size=157184, hidden_size=2048, intermediate_size=5120,

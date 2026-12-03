@@ -1,9 +1,9 @@
 --- a/timm_wrapper/modeling_timm_wrapper.py
 +++ b/timm_wrapper/modeling_timm_wrapper.py
 @@ -1,5 +1,6 @@
- # Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
- # Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
-+# GPT-QModel: modernized to Transformers 5.23 conventions (no legacy return paths).
+ # Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
+ # Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
++# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
  # Copyright 2024 The HuggingFace Inc. team. All rights reserved.
  #
  # Licensed under the Apache License, Version 2.0 (the "License");
@@ -21,7 +21,7 @@
  from .configuration_timm_wrapper import TimmWrapperConfig
  
  
-@@ -152,7 +152,14 @@
+@@ -151,7 +151,14 @@
          except Exception:
              return False
  
@@ -37,7 +37,7 @@
          self.timm_model.set_grad_checkpointing(enable)
  
      def get_input_embeddings(self):
-@@ -177,17 +184,17 @@
+@@ -176,17 +183,17 @@
          self.timm_model = _create_timm_model_with_error_handling(config, num_classes=0, **extra_init_kwargs)
          self.post_init()
  
@@ -57,7 +57,7 @@
          r"""
          output_attentions (`bool`, *optional*):
              Whether or not to return the attentions tensors of all attention layers. Not compatible with timm wrapped models.
-@@ -228,7 +235,6 @@
+@@ -227,7 +234,6 @@
          >>> last_hidden_state = outputs.last_hidden_state
          ```
          """
@@ -65,7 +65,7 @@
          output_hidden_states = (
              output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
          )
-@@ -268,11 +274,6 @@
+@@ -267,11 +273,6 @@
              else:
                  pooler_output = None
  
@@ -77,7 +77,7 @@
          return TimmWrapperModelOutput(
              last_hidden_state=last_hidden_state,
              pooler_output=pooler_output,
-@@ -303,6 +304,7 @@
+@@ -302,6 +303,7 @@
          self.num_labels = config.num_labels
          self.post_init()
  
@@ -85,7 +85,7 @@
      @auto_docstring
      def forward(
          self,
-@@ -310,17 +312,14 @@
+@@ -309,17 +311,14 @@
          labels: torch.LongTensor | None = None,
          output_attentions: bool | None = None,
          output_hidden_states: bool | list[int] | None = None,
@@ -105,7 +105,7 @@
              Additional keyword arguments passed along to the `timm` model forward.
  
          Examples:
-@@ -351,7 +350,6 @@
+@@ -350,7 +349,6 @@
          >>> top5_probabilities, top5_class_indices = torch.topk(logits.softmax(dim=1) * 100, k=5)
          ```
          """
@@ -113,7 +113,7 @@
          output_hidden_states = (
              output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
          )
-@@ -384,11 +382,6 @@
+@@ -383,11 +381,6 @@
          if labels is not None:
              loss = self.loss_function(labels, logits, self.config)
  

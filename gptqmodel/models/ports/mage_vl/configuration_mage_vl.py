@@ -68,7 +68,7 @@ class MageVLConfig(PreTrainedConfig):
     def sub_configs(cls):
         return {"vision_config": MageVLVisionConfig, "text_config": AutoConfig}
 
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     text_config: dict | PreTrainedConfig | None = None
     vision_config: dict | PreTrainedConfig | None = None

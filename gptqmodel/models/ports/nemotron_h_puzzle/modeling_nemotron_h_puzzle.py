@@ -19,6 +19,7 @@ from transformers.generation.utils import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -227,6 +228,7 @@ class NemotronHPuzzleBlock(GradientCheckpointingLayer):
 
 class NemotronHPuzzlePreTrainedModel(NemotronHPreTrainedModel):
     config_class = NemotronHPuzzleConfig
+    _keep_in_fp32_modules_strict = ["e_score_correction_bias"]
     _no_split_modules = ["NemotronHPuzzleBlock"]
     _supports_flash_attn = False
     _supports_flex_attn = False
@@ -260,7 +262,8 @@ class NemotronHPuzzleModel(NemotronHPuzzlePreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
-    def forward(self, input_ids=None, inputs_embeds=None, attention_mask=None, past_key_values=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, inputs_embeds=None, attention_mask=None, cache=None,
                 use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
@@ -268,13 +271,13 @@ class NemotronHPuzzleModel(NemotronHPuzzlePreTrainedModel):
             raise ValueError("Puzzle attention weights are not exposed by this port")
         if inputs_embeds is None:
             inputs_embeds = self.embeddings(input_ids)
-        if past_key_values is not None and not isinstance(past_key_values, NemotronHPuzzleCache):
+        if cache is not None and not isinstance(cache, NemotronHPuzzleCache):
             raise ValueError("Puzzle requires its own dynamic hybrid cache")
-        if not use_cache and past_key_values is not None:
+        if not use_cache and cache is not None:
             raise ValueError("Puzzle past_key_values requires use_cache=True")
-        if use_cache and past_key_values is None:
-            past_key_values = NemotronHPuzzleCache(self.config)
-        past_length = past_key_values.get_seq_length() if past_key_values is not None else 0
+        if use_cache and cache is None:
+            cache = NemotronHPuzzleCache(self.config)
+        past_length = cache.get_seq_length() if cache is not None else 0
         causal = _causal_mask(attention_mask, inputs_embeds, past_length)
         recurrent_mask = None
         if attention_mask is not None and attention_mask.ndim == 2:
@@ -282,11 +285,11 @@ class NemotronHPuzzleModel(NemotronHPuzzlePreTrainedModel):
         hidden_states = inputs_embeds
         for layer in self.layers:
             layer_mask = causal if layer.block_type == "attention" else recurrent_mask
-            hidden_states = layer(hidden_states, past_key_values=past_key_values, attention_mask=layer_mask)
+            hidden_states = layer(hidden_states, past_key_values=cache, attention_mask=layer_mask)
         hidden_states = self.norm_f(hidden_states)
-        if past_key_values is not None:
-            past_key_values.advance(inputs_embeds.shape[1])
-        return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=past_key_values)
+        if cache is not None:
+            cache.advance(inputs_embeds.shape[1])
+        return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=cache)
 
 
 class NemotronHPuzzleForCausalLM(NemotronHPuzzlePreTrainedModel, GenerationMixin):
@@ -312,10 +315,11 @@ class NemotronHPuzzleForCausalLM(NemotronHPuzzlePreTrainedModel, GenerationMixin
         return attention_mask
 
     @can_return_tuple
-    def forward(self, input_ids=None, attention_mask=None, inputs_embeds=None, past_key_values=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, attention_mask=None, inputs_embeds=None, cache=None,
                 labels=None, use_cache=None, logits_to_keep=0, **kwargs):
         outputs = self.model(input_ids=input_ids, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-                             past_key_values=past_key_values, use_cache=use_cache, **kwargs)
+                             past_key_values=cache, use_cache=use_cache, **kwargs)
         hidden_states = outputs.last_hidden_state
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(hidden_states[:, indices].to(self.lm_head.weight.dtype)).float()

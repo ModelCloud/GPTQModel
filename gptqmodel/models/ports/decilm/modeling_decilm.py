@@ -26,6 +26,7 @@ from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutpu
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -157,9 +158,10 @@ class DeciLMCache(Cache):
         super().__init__(layers=[_cache_layer(config.layer_config(i)) for i in range(config.num_hidden_layers)])
 
     def get_seq_length(self, layer_idx=0):
-        if not any(isinstance(layer, CacheLayerMixin) for layer in self.layers):
-            # Attention-free stacks hold no KV state; every token is independent.
-            return 0
+        if layer_idx == 0:
+            # A pruned first block has no KV length. Any live attention layer
+            # records the number of tokens consumed by the complete decoder.
+            return next((layer.get_seq_length() for layer in self.layers if isinstance(layer, CacheLayerMixin)), 0)
         return super().get_seq_length(layer_idx)
 
     def fork(self):
@@ -337,7 +339,7 @@ class DeciLMPreTrainedModel(PreTrainedModel):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _no_split_modules = ["DeciLMDecoderLayer"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _supports_sdpa = True
     _supports_flash_attn = False
     _supports_attention_backend = False
@@ -355,27 +357,28 @@ class DeciLMModel(DeciLMPreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, past_key_values=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        if past_key_values is not None and not isinstance(past_key_values, DeciLMCache):
+        if cache is not None and not isinstance(cache, DeciLMCache):
             raise TypeError("DeciLM requires its package-owned DeciLMCache")
-        cache = past_key_values
-        if cache is None and use_cache:
-            cache = DeciLMCache(self.config)
+        active_cache = cache
+        if active_cache is None and use_cache:
+            active_cache = DeciLMCache(self.config)
         # Publish no KV updates until every layer and the final norm complete.
-        working = cache.fork() if cache is not None else None
+        working = active_cache.fork() if active_cache is not None else None
         x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
         if position_ids is None:
-            seen = cache.get_seq_length() if cache is not None else 0
+            seen = active_cache.get_seq_length() if active_cache is not None else 0
             position_ids = torch.arange(seen, seen + x.shape[1], device=x.device)[None]
         for layer in self.layers:
             x = layer(x, attention_mask=attention_mask, position_ids=position_ids, past_key_values=working, **kwargs)
         x = self.norm(x)
         if use_cache:
-            cache.layers = working.layers
-        return BaseModelOutputWithPast(last_hidden_state=x, past_key_values=cache if use_cache else None)
+            active_cache.layers = working.layers
+        return BaseModelOutputWithPast(last_hidden_state=x, past_key_values=active_cache if use_cache else None)
 
 
 class DeciLMForCausalLM(DeciLMPreTrainedModel, GenerationMixin):
@@ -402,17 +405,18 @@ class DeciLMForCausalLM(DeciLMPreTrainedModel, GenerationMixin):
     def _prepare_cache_for_generation(self, generation_config, model_kwargs, *args, **kwargs):
         if generation_config.cache_implementation not in (None, "dynamic"):
             raise ValueError("DeciLM supports its dynamic heterogeneous cache only")
-        if generation_config.use_cache and model_kwargs.get("past_key_values") is None:
-            model_kwargs["past_key_values"] = DeciLMCache(self.config)
+        if generation_config.use_cache and model_kwargs.get("cache") is None:
+            model_kwargs["cache"] = DeciLMCache(self.config)
 
     @can_return_tuple
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, past_key_values=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs):
         # The decoder's transaction ends before LM projection/loss. Stage its
         # publication too, so a failure anywhere in this forward leaves the
         # caller's populated cache (including sinks) intact.
-        caller_cache = past_key_values if isinstance(past_key_values, DeciLMCache) else None
-        working_cache = caller_cache.fork() if caller_cache is not None else past_key_values
+        caller_cache = cache if isinstance(cache, DeciLMCache) else None
+        working_cache = caller_cache.fork() if caller_cache is not None else cache
         outputs = self.model(
             input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
             past_key_values=working_cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,

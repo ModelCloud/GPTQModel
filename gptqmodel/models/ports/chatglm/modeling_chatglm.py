@@ -15,6 +15,7 @@ from transformers import GenerationMixin, PreTrainedModel
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -28,7 +29,7 @@ class ChatGLMPreTrainedModel(PreTrainedModel):
     _no_split_modules = ["GLMBlock"]
     _supports_sdpa = True
     supports_gradient_checkpointing = True
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _can_record_outputs = {"hidden_states": [core.GLMBlock, core_glm4.GLMBlock]}
 
     def _init_weights(self, module):
@@ -111,9 +112,10 @@ class ChatGLMModel(ChatGLMPreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self, input_ids=None, position_ids=None, attention_mask=None,
-        full_attention_mask=None, past_key_values: Cache | None = None, inputs_embeds=None,
+        full_attention_mask=None, cache: Cache | None = None, inputs_embeds=None,
         use_cache=None, **kwargs,
     ) -> BaseModelOutputWithPast:
         if (input_ids is None) == (inputs_embeds is None):
@@ -129,17 +131,17 @@ class ChatGLMModel(ChatGLMPreTrainedModel):
         batch_size = inputs_embeds.shape[0 if self.batch_first else 1]
         seq_length = inputs_embeds.shape[1 if self.batch_first else 0]
         device = inputs_embeds.device
-        if use_cache and past_key_values is None:
-            past_key_values = DynamicCache(config=self.config)
-        past_length = past_key_values.get_seq_length() if past_key_values is not None else 0
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
+        past_length = cache.get_seq_length() if cache is not None else 0
         if self.pre_seq_len is not None:
             if not past_length:
                 prefix = self._prefix_cache(batch_size, device, inputs_embeds.dtype)
-                if past_key_values is None:
-                    past_key_values = prefix
+                if cache is None:
+                    cache = prefix
                 else:
                     for index, layer in enumerate(prefix.layers):
-                        past_key_values.update(layer.keys, layer.values, index)
+                        cache.update(layer.keys, layer.values, index)
                 past_length = self.pre_seq_len
             if attention_mask is not None:
                 attention_mask = torch.cat((
@@ -170,10 +172,10 @@ class ChatGLMModel(ChatGLMPreTrainedModel):
             rope = rope.transpose(0, 1).contiguous()
         hidden = self.encoder(
             inputs_embeds, full_attention_mask, rotary_pos_emb=rope,
-            past_key_values=past_key_values, use_cache=use_cache, **kwargs,
+            past_key_values=cache, use_cache=use_cache, **kwargs,
         )
         return BaseModelOutputWithPast(
-            last_hidden_state=hidden, past_key_values=past_key_values if use_cache else None
+            last_hidden_state=hidden, past_key_values=cache if use_cache else None
         )
 
 
@@ -199,8 +201,9 @@ class ChatGLMForConditionalGeneration(ChatGLMPreTrainedModel, GenerationMixin):
         self.transformer.output_layer = value
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
-        self, input_ids=None, position_ids=None, attention_mask=None, past_key_values: Cache | None = None,
+        self, input_ids=None, position_ids=None, attention_mask=None, cache: Cache | None = None,
         inputs_embeds=None, labels=None, use_cache=None, return_last_logit=False, logits_to_keep=0,
         **kwargs,
     ) -> CausalLMOutputWithPast:
@@ -208,7 +211,7 @@ class ChatGLMForConditionalGeneration(ChatGLMPreTrainedModel, GenerationMixin):
             raise ValueError("ChatGLM does not return attention probabilities")
         outputs = self.transformer(
             input_ids=input_ids, position_ids=position_ids, attention_mask=attention_mask,
-            past_key_values=past_key_values, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,
+            past_key_values=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,
         )
         hidden = outputs.last_hidden_state
         if not self.transformer.batch_first:

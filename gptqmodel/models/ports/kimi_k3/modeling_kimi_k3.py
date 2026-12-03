@@ -37,6 +37,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.generation import GenerationMixin
 from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 
 from ..native.llava.modeling_llava import LlavaCausalLMOutputWithPast
 from .checkpoint import KimiCheckpointMixin
@@ -996,6 +997,7 @@ class KimiK3ForConditionalGeneration(KimiK3PreTrainedModel, GenerationMixin):
         return image_features
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -1003,7 +1005,7 @@ class KimiK3ForConditionalGeneration(KimiK3PreTrainedModel, GenerationMixin):
         grid_thws: torch.Tensor | None = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: KimiDynamicCache | None = None,
+        cache: KimiDynamicCache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
         labels: torch.LongTensor | None = None,
         use_cache: bool | None = None,
@@ -1014,7 +1016,7 @@ class KimiK3ForConditionalGeneration(KimiK3PreTrainedModel, GenerationMixin):
             Next-token labels; positions where the merged attention mask is 0 are excluded from the loss.
         """
         input_mask = None
-        cached_mask = getattr(past_key_values, "multimodal_attention_mask", None)
+        cached_mask = getattr(cache, "multimodal_attention_mask", None)
         if (
             inputs_embeds is None
             and cached_mask is None
@@ -1029,10 +1031,10 @@ class KimiK3ForConditionalGeneration(KimiK3PreTrainedModel, GenerationMixin):
             ):
                 raise ValueError("image attention_mask must be a binary mask matching input_ids")
         if cached_mask is not None:
-            if cached_mask.shape[1] != past_key_values.get_seq_length():
+            if cached_mask.shape[1] != cache.get_seq_length():
                 raise ValueError("multimodal attention_mask does not match the cached prefix")
             query_length = inputs_embeds.shape[1] if inputs_embeds is not None else input_ids.shape[1]
-            raw_mask = past_key_values.multimodal_input_mask
+            raw_mask = cache.multimodal_input_mask
             if attention_mask is None:
                 suffix = cached_mask.new_ones(cached_mask.shape[0], query_length)
             else:
@@ -1081,7 +1083,7 @@ class KimiK3ForConditionalGeneration(KimiK3PreTrainedModel, GenerationMixin):
         outputs = self.language_model(
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             return_dict=True,
@@ -1112,23 +1114,24 @@ class KimiK3ForConditionalGeneration(KimiK3PreTrainedModel, GenerationMixin):
 
         return LlavaCausalLMOutputWithPast(loss=loss, logits=logits, past_key_values=outputs.past_key_values)
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def prepare_inputs_for_generation(
         self,
         input_ids,
-        past_key_values=None,
+        cache=None,
         inputs_embeds=None,
         pixel_values=None,
         grid_thws=None,
         attention_mask=None,
         **kwargs,
     ):
-        if getattr(past_key_values, "multimodal_input_mask", None) is not None:
-            processed = past_key_values.multimodal_input_mask.shape[1]
+        if getattr(cache, "multimodal_input_mask", None) is not None:
+            processed = cache.multimodal_input_mask.shape[1]
             if input_ids.shape[1] > processed:
                 input_ids = input_ids[:, processed:]
             pixel_values = grid_thws = None
-        elif past_key_values is not None:
-            past_length = past_key_values.get_seq_length()
+        elif cache is not None:
+            past_length = cache.get_seq_length()
             # Keep only unprocessed tokens (the K3 cache is unbounded, so the mask is never cropped).
             if attention_mask is not None and attention_mask.shape[1] > input_ids.shape[1]:
                 input_ids = input_ids[:, -(attention_mask.shape[1] - past_length) :]
@@ -1142,11 +1145,11 @@ class KimiK3ForConditionalGeneration(KimiK3PreTrainedModel, GenerationMixin):
             # create position_ids on the fly for batch generation
             position_ids = attention_mask.long().cumsum(-1) - 1
             position_ids.masked_fill_(attention_mask == 0, 1)
-            if past_key_values:
+            if cache:
                 position_ids = position_ids[:, -input_ids.shape[1] :]
 
         # if `inputs_embeds` are passed, we only want to use them in the 1st generation step
-        if inputs_embeds is not None and past_key_values is None:
+        if inputs_embeds is not None and cache is None:
             model_inputs = {"inputs_embeds": inputs_embeds}
         else:
             model_inputs = {"input_ids": input_ids}
@@ -1154,7 +1157,7 @@ class KimiK3ForConditionalGeneration(KimiK3PreTrainedModel, GenerationMixin):
         model_inputs.update(
             {
                 "position_ids": position_ids,
-                "past_key_values": past_key_values,
+                "cache": cache,
                 "use_cache": kwargs.get("use_cache"),
                 "attention_mask": attention_mask,
                 "pixel_values": pixel_values,

@@ -23,6 +23,7 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
@@ -208,7 +209,7 @@ class DbrxPreTrainedModel(PreTrainedModel):
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
     _no_split_modules = ["DbrxBlock"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _supports_flash_attn = True
     _supports_sdpa = True
     _supports_flex_attn = True
@@ -248,32 +249,33 @@ class DbrxModel(DbrxPreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
-        self, input_ids=None, attention_mask=None, position_ids=None, past_key_values=None,
+        self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
         inputs_embeds=None, use_cache=None, **kwargs,
     ):
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
-        if use_cache and past_key_values is None:
-            past_key_values = DynamicCache(config=self.config)
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
         if inputs_embeds is None:
             inputs_embeds = self.wte(input_ids)
         if position_ids is None:
-            past_seen_tokens = past_key_values.get_seq_length() if past_key_values is not None else 0
+            past_seen_tokens = cache.get_seq_length() if cache is not None else 0
             position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_seen_tokens
             position_ids = position_ids.unsqueeze(0)
         causal_mask = create_causal_mask(
             config=self.config, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-            past_key_values=past_key_values, position_ids=position_ids,
+            past_key_values=cache, position_ids=position_ids,
         )
         hidden_states = F.dropout(inputs_embeds, p=self.config.emb_pdrop, training=self.training)
         position_embeddings = self.rotary_emb(hidden_states, position_ids)
         for block in self.blocks:
             hidden_states = block(
                 hidden_states, attention_mask=causal_mask, position_embeddings=position_embeddings,
-                position_ids=position_ids, past_key_values=past_key_values, use_cache=use_cache, **kwargs,
+                position_ids=position_ids, past_key_values=cache, use_cache=use_cache, **kwargs,
             )
-        return MoeModelOutputWithPast(last_hidden_state=self.norm_f(hidden_states), past_key_values=past_key_values)
+        return MoeModelOutputWithPast(last_hidden_state=self.norm_f(hidden_states), past_key_values=cache)
 
 
 class DbrxForCausalLM(DbrxPreTrainedModel, GenerationMixin):
@@ -292,8 +294,9 @@ class DbrxForCausalLM(DbrxPreTrainedModel, GenerationMixin):
         return attention_mask
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
-        self, input_ids=None, attention_mask=None, position_ids=None, past_key_values=None,
+        self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
         inputs_embeds=None, labels=None, use_cache=None, output_router_logits=None, logits_to_keep=0, **kwargs,
     ):
         if output_router_logits is None:
@@ -303,13 +306,13 @@ class DbrxForCausalLM(DbrxPreTrainedModel, GenerationMixin):
             if attention_mask.ndim != 2:
                 raise ValueError("Router auxiliary loss requires a 2D padding mask.")
             # The padding mask spans cached + current (or static-capacity) positions; route only current ones.
-            start = past_key_values.get_seq_length() if past_key_values is not None else 0
+            start = cache.get_seq_length() if cache is not None else 0
             length = (input_ids if input_ids is not None else inputs_embeds).shape[1]
             positions = torch.arange(length, device=attention_mask.device) + start
             router_mask = attention_mask.index_select(1, positions)
         output = self.transformer(
             input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-            past_key_values=past_key_values, inputs_embeds=inputs_embeds, use_cache=use_cache,
+            past_key_values=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,
             output_router_logits=output_router_logits, **kwargs,
         )
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep

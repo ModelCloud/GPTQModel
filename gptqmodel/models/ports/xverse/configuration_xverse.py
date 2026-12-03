@@ -11,7 +11,7 @@ from transformers.utils.hub import cached_file
 
 class XverseConfig(PretrainedConfig):
     model_type = "xverse"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     def __init__(
         self,

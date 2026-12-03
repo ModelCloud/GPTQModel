@@ -26,6 +26,7 @@ from transformers import initialization as init
 from transformers.cache_utils import CacheLayerMixin, DynamicCache, LinearAttentionCacheLayerMixin
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
 from transformers.modeling_outputs import BaseModelOutputWithPast
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -222,6 +223,12 @@ class _VisitCache:
     def has_previous_state(self, layer_idx, *args, **kwargs):
         return self.cache.has_previous_state(self._slot(layer_idx), *args, **kwargs)
 
+    def get_recurrent_states_to_keep(self, layer_idx):
+        return self.cache.get_recurrent_states_to_keep(self._slot(layer_idx))
+
+    def increase_count(self, layer_idx, state_idx):
+        return self.cache.increase_count(self._slot(layer_idx), state_idx)
+
     def is_recording_past(self, layer_idx):
         return self.cache.is_recording_past(self._slot(layer_idx))
 
@@ -293,18 +300,19 @@ class SenseNovaLoopTextModel(Qwen3_5TextModel):
 
     @merge_with_config_defaults
     @capture_outputs
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, past_key_values=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
-        if use_cache or past_key_values is not None:
-            past_key_values = self._visit_cache(past_key_values)
+        if use_cache or cache is not None:
+            cache = self._visit_cache(cache)
 
         # Text, temporal, height and width rows, as in native Qwen3.5.
         if position_ids is None:
-            seen = past_key_values.get_seq_length() if past_key_values is not None else 0
+            seen = cache.get_seq_length() if cache is not None else 0
             position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + seen
             position_ids = position_ids.view(1, 1, -1).expand(4, inputs_embeds.shape[0], -1)
         elif position_ids.ndim == 2:
@@ -319,7 +327,7 @@ class SenseNovaLoopTextModel(Qwen3_5TextModel):
                 "config": self.config,
                 "inputs_embeds": inputs_embeds,
                 "attention_mask": attention_mask,
-                "past_key_values": past_key_values,
+                "past_key_values": cache,
                 "position_ids": text_position_ids,
             }
             masks = {
@@ -335,12 +343,12 @@ class SenseNovaLoopTextModel(Qwen3_5TextModel):
                 position_embeddings=position_embeddings,
                 attention_mask=masks[self.config.layer_types[physical]],
                 position_ids=text_position_ids,
-                past_key_values=None if past_key_values is None else _VisitCache(past_key_values, physical, visit),
+                past_key_values=None if cache is None else _VisitCache(cache, physical, visit),
                 use_cache=use_cache,
                 **kwargs,
             )
         hidden_states = self.norm(hidden_states)
-        return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=past_key_values)
+        return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=cache)
 
 
 class SenseNovaLoopModel(Qwen3_5Model):

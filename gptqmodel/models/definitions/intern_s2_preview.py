@@ -97,7 +97,7 @@ class InternS2PreviewQModel(BaseQModel):
         x, kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
         # Calibration is an uncached prefill; a mutable recurrent/KV cache would
         # advance on the reference and again on each candidate replay.
-        if any(kwargs.get(key) is not None for key in ("cache_params", "past_key_values")):
+        if any(kwargs.get(key) is not None for key in ("cache", "cache_params", "past_key_values")):
             raise NotImplementedError("Intern-S2 AWQ requires uncached calibration context")
         return x, kwargs
 

@@ -163,7 +163,7 @@ def _final_norm_forward(self, hidden_states: torch.Tensor | W4AActivation) -> to
 
 
 def _attention_forward(self, hidden_states: W4AActivation, position_embeddings=None,
-                       attention_mask=None, past_key_values=None, **kwargs):
+                       attention_mask=None, cache=None, **kwargs):
     from gptqmodel.models.ports.native.llama.modeling_llama import (
         ALL_ATTENTION_FUNCTIONS,
         apply_rotary_pos_emb,
@@ -182,8 +182,8 @@ def _attention_forward(self, hidden_states: W4AActivation, position_embeddings=N
     value_states = _decode(self.v_proj(hidden_states)).view(hidden_shape).transpose(1, 2)
     cos, sin = position_embeddings
     query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
-    if past_key_values is not None:
-        key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx)
+    if cache is not None:
+        key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
     attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
         self.config._attn_implementation, eager_attention_forward,
@@ -225,7 +225,7 @@ def _mlp_forward(self, x: W4AActivation) -> W4AActivation:
 
 
 def _layer_forward(self, hidden_states: torch.Tensor | W4AActivation,
-                   attention_mask=None, position_ids=None, past_key_values=None,
+                   attention_mask=None, position_ids=None, cache=None,
                    use_cache=False, position_embeddings=None, **kwargs) -> W4AActivation:
     if self._w4a_stream_require_input and not isinstance(hidden_states, W4AActivation):
         raise TypeError("A W4A decoder layer after another W4A layer must receive encoded activations and scales.")
@@ -236,7 +236,7 @@ def _layer_forward(self, hidden_states: torch.Tensor | W4AActivation,
     x = self.input_layernorm(x)
     x, _ = self.self_attn(
         hidden_states=x, attention_mask=attention_mask, position_ids=position_ids,
-        past_key_values=past_key_values, use_cache=use_cache,
+        cache=cache, use_cache=use_cache,
         position_embeddings=position_embeddings, **kwargs,
     )
     x = _add_stream(residual, x, owner=self, boundary="attention_residual")
@@ -307,8 +307,8 @@ def _bind_forward(module, function) -> None:
                 if "use_cache" in kwargs and kwargs["use_cache"]:
                     kwargs["use_cache"] = False
                 if not getattr(self, "_can_checkpoint_with_cache", False):
-                    if "past_key_values" in kwargs and kwargs["past_key_values"] is not None:
-                        kwargs["past_key_values"] = None
+                    if "cache" in kwargs and kwargs["cache"] is not None:
+                        kwargs["cache"] = None
                     if "layer_past" in kwargs and kwargs["layer_past"] is not None:
                         kwargs["layer_past"] = None
                 return self._gradient_checkpointing_func(

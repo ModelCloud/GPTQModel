@@ -98,8 +98,7 @@ class FalconQModel(RwgQModel):
     ``_model_module_tree`` selects it from the live config.
     """
 
-    # Canonical metadata keeps the exact native config. RoPE keeps the exact
-    # native model; ALiBi uses only the narrowly corrected native attention.
+    # Both ALiBi and RoPE use the vendored Falcon model.
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.rw.FalconConfig",
         model_class="gptqmodel.models.ports.rw.RWModelLoader",

@@ -112,7 +112,7 @@ def test_definition_owns_model_without_official_registration():
     assert QwenDriveQModel.loader.model_class == "gptqmodel.models.ports.qwen_drive.QwenDriveForConditionalGeneration"
     assert QwenDriveQModel.require_trust_remote_code is False
     assert QwenDriveQModel.fusable is None
-    for flag in ("_supports_sdpa", "_supports_flash_attn", "_is_stateful", "_no_split_modules", "input_modalities"):
+    for flag in ("_supports_sdpa", "_supports_flash_attn", "_no_split_modules", "input_modalities"):
         assert getattr(QwenDriveForConditionalGeneration, flag) == getattr(Qwen3_5ForConditionalGeneration, flag)
 
 

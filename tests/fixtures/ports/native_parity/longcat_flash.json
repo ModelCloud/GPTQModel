@@ -48,7 +48,7 @@
   },
   "routed_scaling_factor": 1.0,
   "tie_word_embeddings": false,
-  "transformers_version": "5.23.0",
+  "transformers_version": "5.25.1",
   "use_cache": true,
   "v_head_dim": 8,
   "vocab_size": 99,

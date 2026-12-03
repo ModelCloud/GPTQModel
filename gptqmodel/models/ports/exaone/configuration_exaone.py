@@ -11,7 +11,7 @@ from transformers import PretrainedConfig
 
 class ExaoneConfig(PretrainedConfig):
     model_type = "exaone"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
     attribute_map = {
         "num_hidden_layers": "num_layers",
         "hidden_act": "activation_function",

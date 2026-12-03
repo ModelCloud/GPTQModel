@@ -54,7 +54,7 @@ def tiny_config(**kwargs):
         "bos_token_id": 2,
         "eos_token_id": 3,
         "pad_token_id": 1,
-        "_attn_implementation": "eager",
+        "attn_implementation": "eager",
     }
     values.update(kwargs)
     return XverseConfig(**values)
