@@ -4,6 +4,7 @@ from .inkling2_loop import Inkling2LoopQModel
 
 
 class Inkling2QModel(Inkling2LoopQModel):
+    defuser_generic_experts = True
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.inkling2.Inkling2Config",
         model_class="gptqmodel.models.ports.inkling2.Inkling2ForConditionalGeneration",
