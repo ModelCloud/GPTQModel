@@ -191,6 +191,8 @@ from .definitions.omniasr import OmniASRQModel  # noqa: E402
 from .definitions.granite_docling import GraniteDoclingQModel  # noqa: E402
 from .definitions.llava_onevision1_5 import LlavaOnevision15QModel  # noqa: E402
 from .definitions.kolibri1_1 import Kolibri1_1QModel  # noqa: E402
+from .definitions.dory import DoryQModel  # noqa: E402
+from .definitions.ergo import ErgoQModel  # noqa: E402
 from .definitions.language_variants import (  # noqa: E402
     InternLM3QModel,
     IQuestCoderQModel,
@@ -323,6 +325,8 @@ MODEL_MAP = {
     "granite_docling": GraniteDoclingQModel,
     "llava_onevision1_5": LlavaOnevision15QModel,
     "kolibri1_1": Kolibri1_1QModel,
+    "dory": DoryQModel,
+    "ergo": ErgoQModel,
     "llama": LlamaQModel,
     "smollm3": LlamaQModel,  # llama-compatible quantization module tree
     "smolvlm": SmolVLMQModel,

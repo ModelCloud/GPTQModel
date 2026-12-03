@@ -137,6 +137,9 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 
 These entry points load safetensors locally with `from_pretrained`. WavTokenizer, PI0.5 and the standalone CTC model have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
 
+For Ergo, GPTQModel quantizes the supported linear projections and preserves the checkpoint's stacked expert weights, including MXFP4 experts. Kolibri 1.1 supports plain AWQ on the decoder, including its routed and shared experts. Lara Mini, MiniCPM5 MoE, Granite Docling and LLaVA-OneVision-1.5 also use plain AWQ. The vision-language definitions target decoder projections. GPU performance and long-context quality depend on the checkpoint and backend.
+
+
 
 Kimi K3 / Linear AttnRes checkpoints are not quantizable: the ordinary
 `GPTQModel.quantize()` looper cannot preserve AttnRes prefix/residual state and
