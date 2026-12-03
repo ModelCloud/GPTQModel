@@ -34,6 +34,7 @@ from ..utils.logger import setup_logger
 from .plan import (
     TensorPlan,
     _LazyCheckpointAssembly,
+    _SizedSplit,
     _SplitDimWithInterleave,
 )
 
@@ -339,6 +340,12 @@ class CheckpointTranslator:
         alias_items = self._normalize_runtime_to_checkpoint_renamings(conversion_aliases)
         self._runtime_to_checkpoint_renamings = tuple(alias_items)
         self._runtime_to_checkpoint_converters = self._normalize_runtime_to_checkpoint_converters(conversion_aliases)
+        # Split sizes come from the original shell. Packing replaces these parameters later.
+        has_sized_splits = any("Split" in converter.operation_names for converter in self._runtime_to_checkpoint_converters)
+        self._split_target_shapes = (
+            {name: tuple(parameter.shape) for name, parameter in target_model.named_parameters()}
+            if target_model is not None and has_sized_splits else {}
+        )
         # The checkpoint's tie snapshot. CheckpointSource fills it after the
         # snapshot is taken; until then the tie-partner fallback is inert (#5399).
         self.tied_weights_keys = None
@@ -1327,6 +1334,18 @@ class CheckpointTranslator:
                         resolved_expert_index = fused_expert_index
                         split_index = fused_split_index
                         split_dim = fused_split_dim
+
+                    if "Split" in converter.operation_names:
+                        op = next(op for op in converter.operations if type(op).__name__ == "Split")
+                        siblings = [
+                            _LazyWeightRenaming(runtime_pattern, pattern).rename_source_key(runtime_name)[0]
+                            for pattern in converter.source_patterns
+                        ]
+                        if any(name not in self._split_target_shapes for name in siblings):
+                            continue
+                        sizes = tuple(self._split_target_shapes[name][op.dim] for name in siblings)
+                        split_index = selected_source_index
+                        split_dim = _SizedSplit(op.dim, sizes)
 
                     chunk_operation = next(
                         (
