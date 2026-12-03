@@ -63,6 +63,11 @@ _APERTUS = {"apertus1p5": "Apertus1p5", "apertus1p5_text": "Apertus1p5Text",
             "apertus1p5_vision_tokenizer": "Apertus1p5VisionTokenizer"}
 
 CONFIG = vendored.CONFIG | _entries({
+    "blt_patcher": "blt.BltPatcherConfig",
+    "blt_local_encoder": "blt.BltLocalEncoderConfig",
+    "blt_local_decoder": "blt.BltLocalDecoderConfig",
+    "blt_global_transformer": "blt.BltGlobalTransformerConfig",
+    "blt": "blt.BltConfig",
     "moss_transcribe_diarize_audio": "moss_transcribe_diarize.MossTranscribeDiarizeAudioConfig",
     "moss_transcribe_diarize": "moss_transcribe_diarize.MossTranscribeDiarizeConfig",
     "aria": "aria.AriaConfig",
@@ -145,6 +150,7 @@ CONFIG = vendored.CONFIG | _entries({
     "exaone": "exaone.configuration_exaone.ExaoneConfig",
 })
 MODEL = vendored.MODEL | _entries({
+    "blt": "blt.BltModel",
     "moss_transcribe_diarize_audio": "moss_transcribe_diarize.MossTranscribeDiarizeAudioModel",
     "moss_transcribe_diarize": "moss_transcribe_diarize.MossTranscribeDiarizeModel",
     "aria": "aria.AriaModel",
@@ -197,6 +203,7 @@ MODEL = vendored.MODEL | _entries({
     "exaone": "exaone.modeling_exaone.ExaoneModel",
 }) | {key: vendored.MODEL[family] for key, (_, family) in _VARIANTS.items()}
 CAUSAL_LM = vendored.CAUSAL_LM | _entries({
+    "blt": "blt.BltForCausalLM",
     "moss_transcribe_diarize": "moss_transcribe_diarize.MossTranscribeDiarizeForConditionalGeneration",
     "musicgen_melody_decoder": "musicgen.MusicgenMelodyForCausalLM",
     "musicgen_decoder": "musicgen.MusicgenForCausalLM",

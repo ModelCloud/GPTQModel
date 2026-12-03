@@ -1,5 +1,7 @@
 {
   "models": {
+    "moss_transcribe_diarize": "MossTranscribeDiarizeQModel",
+    "blt": "BltQModel",
     "xlnet": "XLNetDecoderQModel",
     "reformer": "ReformerQModel",
     "musicgen_melody_decoder": "MusicgenMelodyQModel",
@@ -321,6 +323,28 @@
     "sarvam_moe": "SarvamMoEQModel"
   },
   "cases": {
+    "MossTranscribeDiarizeQModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
+        ["self_attn.o_proj"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate_proj", "mlp.up_proj"],
+        ["mlp.down_proj"]
+      ]
+    },
+    "BltQModel/gptq": {
+      "layers": ["model.global_transformer.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
+        ["self_attn.o_proj"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate_proj", "mlp.up_proj"],
+        ["mlp.down_proj"]
+      ]
+    },
     "XLNetDecoderQModel/gptq": {
       "layers": ["transformer.layer"],
       "blocks": [

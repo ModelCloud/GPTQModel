@@ -255,6 +255,15 @@
       }
     }
   },
+  "blt": {
+    "default": {
+      "layers": {
+        "model.global_transformer.layers": [
+        {"layers": "0-24", "groups": []}
+        ]
+      }
+    }
+  },
   "brumby": {
     "default": {
       "layers": {
@@ -2231,6 +2240,15 @@
       "layers": {
         "transformer.h": [
         {"layers": "0-27", "groups": [{"source": "ln_1", "targets": ["attn.qkv_proj", "mlp.fc_in"], "boundary": "attn", "feature": "attn.qkv_proj", "search": ["attn.qkv_proj"], "span_roots": true, "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "moss_transcribe_diarize": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-27", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], "boundary": "self_attn", "feature": "self_attn.q_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.gate_proj", "mlp.up_proj"], "boundary": "mlp", "feature": "mlp.gate_proj", "status": "ok"}, {"source": "mlp.up_proj", "targets": ["mlp.down_proj"], "boundary": null, "feature": "mlp.down_proj", "status": "ok"}]}
         ]
       }
     }

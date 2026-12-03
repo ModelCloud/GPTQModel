@@ -541,7 +541,11 @@ from .definitions.aria import AriaQModel  # noqa: E402
 from .definitions.moss_transcribe_diarize import MossTranscribeDiarizeQModel  # noqa: E402
 
 
+from .definitions.blt import BltQModel  # noqa: E402
+
+
 MODEL_MAP = {
+    "blt": BltQModel,
     "moss_transcribe_diarize": MossTranscribeDiarizeQModel,
     "aria": AriaQModel,
     "musicgen_melody_decoder": MusicgenMelodyQModel,
