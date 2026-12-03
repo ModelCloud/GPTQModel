@@ -64,7 +64,7 @@ class CheckpointSession:
             for filename in set(self.weight_map.values()):
                 parse_safetensors(self.shard_path(filename))
         elif checkpoint_file.endswith(".safetensors"):
-            keys = list(parse_safetensors(checkpoint_file).wire_tensors)
+            keys = list(parse_safetensors(checkpoint_file).wire.tensors)
             if not keys:
                 raise ValueError(f"No tensors found in safetensors file: {checkpoint_file}")
             self.weight_map = dict.fromkeys(keys, os.path.basename(checkpoint_file))
@@ -115,7 +115,7 @@ class CheckpointSession:
     def metadata(self, shard: Optional[str] = None) -> Optional[Dict[str, str]]:
         if shard is None:
             shard = next(iter(self.weight_map.values()))
-        metadata = parse_safetensors(self.shard_path(shard)).wire_metadata
+        metadata = parse_safetensors(self.shard_path(shard)).wire.metadata
         return None if metadata is None else dict(metadata)
 
     # -------------------------------------------------------------------- read

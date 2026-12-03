@@ -262,8 +262,8 @@ class _TensorRef:
 def _read_safetensors_header(path: str) -> Tuple[Dict[str, object], int]:
     from datashoal import SafeTensors
 
-    layout = SafeTensors.wire_layout(path)
-    return layout.wire_header(), layout.wire_data_start
+    layout = SafeTensors.wire.layout(path)
+    return layout.wire.header(), layout.wire.data_start
 
 
 def _resolve_source_input(from_model) -> Tuple[str, Optional[str]]:
@@ -660,8 +660,8 @@ def _plan_shards(entries: List[_TensorRef], max_shard_size: Optional[int]) -> Li
 def _write_safetensors(path: str, entries: List[_TensorRef], metadata: Dict[str, str]) -> int:
     from datashoal import SafeTensors
 
-    tensors = {entry.name: SafeTensors.wire_layout(entry.source_path).select(entry.name) for entry in entries}
-    SafeTensors.save(path, tensors, wire_metadata=metadata or None)
+    tensors = {entry.name: SafeTensors.wire.layout(entry.source_path).select(entry.name) for entry in entries}
+    SafeTensors.save(path, tensors, metadata=metadata or None)
     return os.path.getsize(path)
 
 

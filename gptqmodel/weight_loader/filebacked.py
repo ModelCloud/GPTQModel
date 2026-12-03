@@ -61,7 +61,7 @@ def write_safetensors(path, tensors, *, metadata=None, durable=False):
                     raise
                 flat = words.clone().reshape(-1).view(torch.uint8)
             values[name] = flat.reshape(*tensor.shape, tensor.element_size())
-    SafeTensors.save(path, values, wire_metadata=tags or None, durable=durable)
+    SafeTensors.save(path, values, metadata=tags or None, durable=durable)
 
 
 def _evict(path: str) -> None:
@@ -275,7 +275,7 @@ def back_module_with_source(
 def index_metadata(path: str) -> Optional[Dict[str, str]]:
     from .safety import parse_safetensors
 
-    metadata = parse_safetensors(path).wire_metadata
+    metadata = parse_safetensors(path).wire.metadata
     return None if metadata is None else dict(metadata)
 
 

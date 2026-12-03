@@ -4724,10 +4724,10 @@ def _write_safetensors_with_converted_header(
     """
     from datashoal import SafeTensors
 
-    layout = SafeTensors.wire_layout(source_path)
+    layout = SafeTensors.wire.layout(source_path)
     changed = False
     tensors = {}
-    for name, (_, shape, _, _) in layout.wire_tensors.items():
+    for name, (_, shape, _, _) in layout.wire.tensors.items():
         names = _converted_safetensors_names(name, key_converter)
         changed |= names != (name,)
         if len(names) > 1 and (not shape or shape[0] % len(names)):
@@ -4744,7 +4744,7 @@ def _write_safetensors_with_converted_header(
                 rows = i * step, (i + 1) * step
             tensors[target] = layout.select(name, rows=rows)
     if changed:
-        SafeTensors.save(target_path, tensors, wire_metadata=dict(layout.wire_metadata) if layout.wire_metadata is not None else None)
+        SafeTensors.save(target_path, tensors, metadata=dict(layout.wire.metadata) if layout.wire.metadata is not None else None)
     return changed
 
 
@@ -5943,10 +5943,10 @@ def _write_tensor_bytes(out, tensor: torch.Tensor) -> None:
 def _safetensors_header(entries: List[TensorSource], metadata: Dict[str, str]):
     from datashoal import SafeTensors
 
-    return SafeTensors.wire_encode_header(
+    return SafeTensors.wire.encode_header(
         ((entry.name, _torch_dtype_to_safetensors(entry.torch_dtype), entry.shape, entry.num_bytes)
          for entry in entries),
-        wire_metadata=metadata or None,
+        metadata=metadata or None,
     )
 
 

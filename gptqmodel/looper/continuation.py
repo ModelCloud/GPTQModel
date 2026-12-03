@@ -140,13 +140,13 @@ class ContinuationCodec:
     @staticmethod
     def dumps(state) -> bytes:
         tensors, metadata = ContinuationCodec._encode(state)
-        return st.dumps(tensors, wire_metadata=metadata)
+        return st.dumps(tensors, metadata=metadata)
 
     @staticmethod
     def dump_file(state, path):
         """Write the continuation straight to ``path`` without a second buffer."""
         tensors, metadata = ContinuationCodec._encode(state)
-        st.save(path, tensors, wire_metadata=metadata)
+        st.save(path, tensors, metadata=metadata)
 
     @staticmethod
     def sha256(state, directory) -> str:
@@ -172,7 +172,7 @@ class ContinuationCodec:
     @staticmethod
     def loads(data: bytes):
         with st.loads(data) as archive:
-            document = ContinuationCodec._document(archive.wire_metadata)
+            document = ContinuationCodec._document(archive.wire.metadata)
             return ContinuationCodec._decode(document["tree"], archive.torch)
 
     @staticmethod
