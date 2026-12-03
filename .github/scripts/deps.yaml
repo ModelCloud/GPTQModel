@@ -4,6 +4,17 @@ common:
   - swig # for models/tests
 
 tests:
+  # Reference engines for independent release-tokenizer ID comparisons.
+  test_qwen_local_port.py:
+    - tiktoken
+
+  test_kimi_k3_local_port.py:
+    - tiktoken
+
+  test_internvl_chat_local_port.py:
+    - sentencepiece>=0.2.3
+    - tiktoken
+
   test_awq_bitblas.py:
     - http://10.0.13.31/files/bitblas-0.1.0.post1+ubuntu.22.4.cu131-py3-none-any.whl
 
@@ -111,9 +122,6 @@ tests:
     - gguf>=0.19.0
 
 tests/models:
-  test_chatglm:
-    - sentencepiece
-
   test_cohere2:
     - jieba
 
@@ -129,7 +137,6 @@ tests/models:
   test_hymba.py:
     - http://10.0.13.31/files/causal_conv1d-1.6.0-cp313-cp313-linux_x86_64.whl
     - mamba_ssm
-    - tiktoken
     - attn_gym
 
   test_phi_4.py:
@@ -143,8 +150,6 @@ tests/models:
 
   test_internvl_chat.py:
     - timm
-    - sentencepiece
-    - tiktoken
 
   test_ling_2_6_flash_support:
     - flash-linear-attention

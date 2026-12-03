@@ -517,3 +517,20 @@ def test_checkpoint_tokenizer_rejects_hidden_command_instruction(tmp_path, owned
     )
     with pytest.raises(ValueError, match="Unsafe chat template"):
         load_hf_tokenizer(str(tmp_path), model_config=_config(), local_files_only=True)
+
+
+def test_siglip_uses_tokenicer_after_save_reload_and_pickle(tmp_path):
+    import pickle
+
+    from gptqmodel._tokenicer_import import SentencePieceProcessor
+    from gptqmodel.models.ports.native.siglip.tokenization_siglip import SiglipTokenizer
+
+    vocab = Path(__file__).parent / "fixtures/tokenizer_engines/interns1.model"
+    tokenizer = SiglipTokenizer(str(vocab), do_lower_case=False)
+    expected = tokenizer.encode("CCO")
+    tokenizer.save_pretrained(tmp_path)
+    restored = SiglipTokenizer.from_pretrained(tmp_path, local_files_only=True)
+    for candidate in (tokenizer, restored, pickle.loads(pickle.dumps(restored))):
+        assert isinstance(candidate.sp_model, SentencePieceProcessor)
+        assert candidate.encode("CCO") == expected
+        assert candidate.decode(expected, skip_special_tokens=True) == "CCO"

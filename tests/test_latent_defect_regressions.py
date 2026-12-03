@@ -12,13 +12,12 @@ port-local defects:
 """
 
 import gc
-import io
 import json
 import weakref
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import sentencepiece as spm
 
 from gptqmodel.models.ports.deepseek_vl_v2.processing_deepseek_vl_v2 import DeepseekVLV2Processor
 from gptqmodel.models.ports.interns1.tokenization_interns1 import InternS1Tokenizer, bytes_to_unicode
@@ -92,18 +91,9 @@ def test_reset_classifier_rejects_an_unknown_global_pool():
 def interns1_tokenizer_assets(tmp_path_factory):
     """Real byte-BPE vocab plus three SentencePiece domain models, offline."""
     root = tmp_path_factory.mktemp("interns1_tokenizer_assets")
-    buffer = io.BytesIO()
-    spm.SentencePieceTrainer.train(
-        sentence_iterator=iter(["CCO carbon acid MTEYKLVVVGAGGVGKSALTIQLIQNHFVDEYDPTIEDSY"] * 4),
-        model_writer=buffer,
-        vocab_size=32,
-        hard_vocab_limit=False,
-        num_threads=1,
-        minloglevel=2,
-        add_dummy_prefix=False,
-    )
+    model = (Path(__file__).parent / "fixtures/tokenizer_engines/interns1.model").read_bytes()
     for name in ("SMILES", "IUPAC", "FASTA"):
-        (root / f"tokenizer_{name}.model").write_bytes(buffer.getvalue())
+        (root / f"tokenizer_{name}.model").write_bytes(model)
     (root / "vocab.json").write_text(
         json.dumps({value: index for index, value in enumerate(bytes_to_unicode().values())})
     )

@@ -40,7 +40,7 @@ class Xing4_0Tokenizer(PreTrainedTokenizer):
             clean_up_tokenization_spaces=False,
             **kwargs,
     ):
-        import sentencepiece as spm
+        from gptqmodel._tokenicer_import import SentencePieceProcessor
 
         if vocab_file is None:
             raise ValueError("Xing4_0Tokenizer requires tokenizer.model")
@@ -48,7 +48,7 @@ class Xing4_0Tokenizer(PreTrainedTokenizer):
         bos_token = AddedToken(bos_token, lstrip=False, rstrip=False) if isinstance(bos_token, str) else bos_token
         eos_token = AddedToken(eos_token, lstrip=False, rstrip=False) if isinstance(eos_token, str) else eos_token
         pad_token = AddedToken(pad_token, lstrip=False, rstrip=False) if isinstance(pad_token, str) else pad_token
-        self.sp_model = spm.SentencePieceProcessor(**self.sp_model_kwargs)
+        self.sp_model = SentencePieceProcessor(**self.sp_model_kwargs)
         with open(vocab_file, "rb") as file:
             self._vocab_bytes = file.read()
         try:
@@ -75,10 +75,10 @@ class Xing4_0Tokenizer(PreTrainedTokenizer):
         return state
 
     def __setstate__(self, d):
-        import sentencepiece as spm
+        from gptqmodel._tokenicer_import import SentencePieceProcessor
 
         self.__dict__ = d
-        self.sp_model = spm.SentencePieceProcessor(**self.sp_model_kwargs)
+        self.sp_model = SentencePieceProcessor(**self.sp_model_kwargs)
         self.sp_model.LoadFromSerializedProto(self._vocab_bytes)
 
     @property

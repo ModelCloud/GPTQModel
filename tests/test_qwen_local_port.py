@@ -8,7 +8,6 @@ import unicodedata
 from pathlib import Path
 
 import pytest
-import tiktoken
 import torch
 from safetensors import SafetensorError
 from torch.nn import functional as F
@@ -397,6 +396,7 @@ def test_real_tokenizer_source_ids_decode_prompts_repair_retry(tmp_path):
     import base64
 
     ranks = {base64.b64decode(token): int(rank) for token, rank in (line.split() for line in data.splitlines())}
+    tiktoken = pytest.importorskip("tiktoken", reason="independent Qwen ID oracle")
     ref = tiktoken.Encoding("source", pat_str=PAT_STR, mergeable_ranks=ranks, special_tokens=SPECIAL_TOKENS)
     golden = json.loads((FIXTURES / "tokenizer_oracles.json").read_text())
     for item in golden["texts"]:

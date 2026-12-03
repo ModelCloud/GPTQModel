@@ -26,9 +26,10 @@ import os
 from shutil import copyfile
 from typing import Any, Dict, List, Optional, Tuple
 
-import sentencepiece as spm
 from transformers import AddedToken, PreTrainedTokenizer
 from transformers.utils import logging
+
+from gptqmodel._tokenicer_import import SentencePieceProcessor
 
 
 logger = logging.get_logger(__name__)
@@ -70,7 +71,7 @@ class BaichuanTokenizer(PreTrainedTokenizer):
         self.vocab_file = vocab_file
         self.add_bos_token = add_bos_token
         self.add_eos_token = add_eos_token
-        self.sp_model = spm.SentencePieceProcessor(**self.sp_model_kwargs)
+        self.sp_model = SentencePieceProcessor(**self.sp_model_kwargs)
         self.sp_model.Load(vocab_file)
 
         super().__init__(
@@ -102,7 +103,7 @@ class BaichuanTokenizer(PreTrainedTokenizer):
 
     def __setstate__(self, d):
         self.__dict__ = d
-        self.sp_model = spm.SentencePieceProcessor(**self.sp_model_kwargs)
+        self.sp_model = SentencePieceProcessor(**self.sp_model_kwargs)
         self.sp_model.Load(self.vocab_file)
 
     @property

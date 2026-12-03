@@ -3,6 +3,7 @@
 """Real local Intern-S2 loading, multimodal, cache and serialization regressions."""
 
 import json
+from pathlib import Path
 from shutil import copyfile
 
 import pytest
@@ -106,19 +107,11 @@ def tiny_processor():
 
 def tiny_scientific_tokenizer(path):
     """Real byte BPE + three distinct-offset SentencePiece domains, offline."""
-    import sentencepiece as spm
 
     path.mkdir(parents=True, exist_ok=True)
-    corpus = path / "corpus.txt"
-    corpus.write_text("CCO CCC NNC MKWVTFISLLFLFSSAYSRGVFRRDTHKSEIAHRFKDLGE ATCGATCGATCGATCGATCGATCGATCGATCG\n")
-    prefix = str(path / "tokenizer_SMILES")
-    spm.SentencePieceTrainer.train(
-        input=str(corpus), model_prefix=prefix, vocab_size=48, model_type="bpe",
-        bos_id=-1, eos_id=-1, pad_id=-1, add_dummy_prefix=False, minloglevel=2,
-        normalization_rule_name="identity", num_threads=1,
-    )
-    for domain in ("PROT", "XNA"):
-        copyfile(path / "tokenizer_SMILES.model", path / f"tokenizer_{domain}.model")
+    fixture = Path(__file__).parent / "fixtures/tokenizer_engines/intern_s2.model"
+    for domain in ("SMILES", "PROT", "XNA"):
+        copyfile(fixture, path / f"tokenizer_{domain}.model")
     special = ["<|endoftext|>", "<|im_start|>", "<|im_end|>", "<|image_pad|>", "<|video_pad|>",
                "<|vision_start|>", "<|vision_end|>", "<TS_CONTEXT>", "<|ts|>", "<|/ts|>"]
     domains = ["<SMILES>", "</SMILES>", "<protein>", "</protein>", "<dna>", "</dna>", "<rna>", "</rna>"]

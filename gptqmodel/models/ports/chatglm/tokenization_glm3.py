@@ -7,10 +7,11 @@ import os
 import re
 from typing import Dict, List, Optional, Union
 
-from sentencepiece import SentencePieceProcessor
 from transformers import PreTrainedTokenizer
 from transformers.tokenization_utils_base import BatchEncoding, EncodedInput
 from transformers.utils import PaddingStrategy, logging
+
+from gptqmodel._tokenicer_import import SentencePieceProcessor
 
 
 logger = logging.get_logger(__name__)

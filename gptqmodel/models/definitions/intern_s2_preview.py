@@ -10,7 +10,6 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
 class InternS2PreviewQModel(BaseQModel):
-    require_pkgs = ["sentencepiece>=0.2.0"]
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.intern_s2_preview.configuration_interns2_preview.InternS2PreviewConfig",

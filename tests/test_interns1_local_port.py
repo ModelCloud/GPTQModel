@@ -2,11 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Real tiny Intern-S1 models: policy, multimodal numerics, cache and serialization."""
 
-import io
 import json
+from pathlib import Path
 
 import pytest
-import sentencepiece as spm
 import torch
 from PIL import Image
 from torch.nn import functional as F
@@ -268,12 +267,9 @@ def test_image_features_match_manual_patch_shuffle_and_native_text(moe, attentio
 
 @pytest.fixture(name="tokenizer_assets")
 def tokenizer_assets(tmp_path):
-    buffer = io.BytesIO()
-    spm.SentencePieceTrainer.train(sentence_iterator=iter(["CCO carbon acid MTEYKLVVVGAGGVGKSALTIQLIQNHFVDEYDPTIEDSY"] * 4),
-                                 model_writer=buffer, vocab_size=32, hard_vocab_limit=False, num_threads=1,
-                                 minloglevel=2, add_dummy_prefix=False)
+    model = (Path(__file__).parent / "fixtures/tokenizer_engines/interns1.model").read_bytes()
     for name in ("SMILES", "IUPAC", "FASTA"):
-        (tmp_path / f"tokenizer_{name}.model").write_bytes(buffer.getvalue())
+        (tmp_path / f"tokenizer_{name}.model").write_bytes(model)
     vocab = {value: index for index, value in enumerate(bytes_to_unicode().values())}
     (tmp_path / "vocab.json").write_text(json.dumps(vocab))
     (tmp_path / "merges.txt").write_text("#version: 0.2\n")

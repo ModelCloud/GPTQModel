@@ -20,14 +20,14 @@ class GPTPanguTokenizer(PreTrainedTokenizer):
                 "The PanGu-α tokenizer requires jieba. Install it with pip install 'gptqmodel[pangu-alpha]'."
             ) from exc
 
-        import sentencepiece as spm
+        from gptqmodel._tokenicer_import import SentencePieceProcessor
 
         if vocab_file is None:
             raise RuntimeError("PanGu-α tokenizer requires vocab.model")
         self.vocab_file = str(vocab_file)
         try:
             self._vocab_bytes = Path(vocab_file).read_bytes()
-            self.sp = spm.SentencePieceProcessor(model_proto=self._vocab_bytes)
+            self.sp = SentencePieceProcessor(model_proto=self._vocab_bytes)
         except (OSError, RuntimeError, ValueError) as exc:
             raise RuntimeError(f"Cannot load PanGu-α vocab.model: {vocab_file}") from exc
         if not self.sp.get_piece_size():
