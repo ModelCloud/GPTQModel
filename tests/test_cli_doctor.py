@@ -176,14 +176,14 @@ def test_tokenicer_version_comes_from_metadata_without_importing_it(monkeypatch)
     real_version = doctor.importlib_metadata.version
 
     def version(distribution):
-        return "0.0.25" if distribution == "tokenicer" else real_version(distribution)
+        return "0.0.26" if distribution == "tokenicer" else real_version(distribution)
 
     monkeypatch.setattr(doctor.importlib_metadata, "version", version)
 
     row = next(check for check in doctor._dependency_checks() if check.name == "tokenicer")
 
     assert row.status == doctor.OK
-    assert row.detail == "0.0.25"
+    assert row.detail == "0.0.26"
 
 
 def test_extension_check_reports_the_torch_jit_cache(monkeypatch, tmp_path):
