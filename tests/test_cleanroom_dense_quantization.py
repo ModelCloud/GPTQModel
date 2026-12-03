@@ -9,13 +9,14 @@ from transformers.pytorch_utils import Conv1D
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
-from gptqmodel.quantization.config import GPTQConfig
+from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 
 
 @pytest.mark.parametrize("family", [
     "biogpt", "cpmant", "ctrl", "gpt_neox_japanese", "jais2", "modernbert-decoder", "nanochat", "openai-gpt", "persimmon",
 ])
-def test_public_dense_quantize_pack_reload(family, tmp_path):
+@pytest.mark.parametrize("recipe", [AWQConfig, GPTQConfig])
+def test_public_dense_quantize_pack_reload(family, recipe, tmp_path):
     dimensions = {"cpmant": {"dim_head": 8, "dim_ff": 64, "prompt_length": 3}, "ctrl": {"dff": 64}, "modernbert-decoder": {"cls_token_id": 0, "sep_token_id": 2}}
     config = AutoConfig.for_model(
         family, vocab_size=64, hidden_size=32, intermediate_size=64, num_attention_heads=4,
@@ -30,7 +31,7 @@ def test_public_dense_quantize_pack_reload(family, tmp_path):
     targets = {n for n, m in original.named_modules()
                if (".layers." in n or ".h." in n) and isinstance(m, (torch.nn.Linear, Conv1D))}
     wrapper = GPTQModel.load(
-        str(src), quantize_config=GPTQConfig(device="cpu", bits=4, group_size=16,
+        str(src), quantize_config=recipe(device="cpu", bits=4, group_size=16,
                                             offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")),
         backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager",
     )

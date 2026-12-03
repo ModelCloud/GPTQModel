@@ -57,3 +57,14 @@ def test_cpmant_prefix_prefill_and_cached_generation(tmp_path):
         actual = local(tokens, cache=actual.cache)
         torch.testing.assert_close(actual.logits, target.logits, atol=2e-5, rtol=2e-5)
         torch.testing.assert_close(local.generate(ids, max_new_tokens=3), reference.generate(ids, max_new_tokens=3))
+
+
+@pytest.mark.parametrize("key", ["biogpt", "cpmant", "ctrl", "gpt_neox_japanese", "jais2",
+                                  "modernbert-decoder", "nanochat", "openai-gpt", "persimmon"])
+def test_default_checkpoint_configuration(key):
+    expected = AutoConfig.for_model(key)
+    module = import_module("gptqmodel.models.ports." + key.replace("-", "_"))
+    local = getattr(module, type(expected).__name__)()
+    for field, value in expected.to_dict().items():
+        if field != "transformers_version":
+            assert getattr(local, field, None) == value, field

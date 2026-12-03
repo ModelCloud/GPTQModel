@@ -34,7 +34,7 @@ class GPTNeoXJapaneseConfig(GPTNeoXConfig):
     use_parallel_residual: bool = False
 
     def __post_init__(self, **kwargs):
-        kwargs.setdefault("partial_rotary_factor", 1.0)
+        kwargs.setdefault("rotary_pct", 1.0)
         self.intermediate_size = self.hidden_size * self.intermediate_multiple_size
         super().__post_init__(**kwargs)
 

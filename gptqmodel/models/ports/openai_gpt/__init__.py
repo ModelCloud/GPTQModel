@@ -7,7 +7,7 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 
 from ..absolute_decoder import AbsoluteDecoder
 from ..native.gpt2.configuration_gpt2 import GPT2Config
-from ..native.gpt2.modeling_gpt2 import GPT2Attention, GPT2LMHeadModel, GPT2MLP, GPT2PreTrainedModel
+from ..native.gpt2.modeling_gpt2 import GPT2MLP, GPT2Attention, GPT2LMHeadModel, GPT2PreTrainedModel
 
 
 class OpenAIGPTConfig(GPT2Config):
