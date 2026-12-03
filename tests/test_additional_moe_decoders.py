@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import pytest
+import torch
+from transformers import AutoConfig, AutoModelForCausalLM
+
+from gptqmodel.models.ports.flex_olmo import FlexOlmoConfig, FlexOlmoForCausalLM
+from gptqmodel.models.ports.granitemoeshared import GraniteMoeSharedConfig, GraniteMoeSharedForCausalLM
+
+
+@pytest.mark.parametrize(("config_cls", "model_cls", "extra"), [
+    (GraniteMoeSharedConfig, GraniteMoeSharedForCausalLM, {"num_local_experts": 3, "shared_intermediate_size": 20}),
+    (GraniteMoeSharedConfig, GraniteMoeSharedForCausalLM, {"num_local_experts": 3, "shared_intermediate_size": 0}),
+    (FlexOlmoConfig, FlexOlmoForCausalLM, {"num_experts": 3}),
+])
+def test_routed_decoder_logits_keys_and_cache(config_cls, model_cls, extra):
+    kwargs = dict(vocab_size=64, hidden_size=32, intermediate_size=48, num_hidden_layers=2, num_attention_heads=4,
+                  num_key_value_heads=2, num_experts_per_tok=2, pad_token_id=0, eos_token_id=2, **extra)
+    reference_config = AutoConfig.for_model(config_cls.model_type, **kwargs)
+    reference = AutoModelForCausalLM.from_config(reference_config, attn_implementation="eager").eval()
+    config = config_cls(**kwargs, attn_implementation="eager")
+    assert config.rope_parameters == reference_config.rope_parameters
+    model = model_cls(config).eval()
+    model.load_state_dict(reference.state_dict(), strict=True)
+    ids = torch.tensor([[3, 11, 5, 29]])
+    with torch.no_grad():
+        expected = reference(ids).logits
+        prefix = model(ids[:, :-1], use_cache=True)
+        actual = model(ids[:, -1:], cache=prefix.cache).logits
+        torch.testing.assert_close(model(ids).logits, expected, rtol=1e-5, atol=1e-6)
+        torch.testing.assert_close(actual, expected[:, -1:], rtol=1e-5, atol=1e-6)
+
+
+def test_shared_and_routed_decoder_plans():
+    from gptqmodel.models.definitions.flex_olmo import FlexOlmoQModel
+    from gptqmodel.models.definitions.granitemoeshared import GraniteMoeSharedQModel
+    from gptqmodel.models.loader import _convert_model_with_defuser
+
+    for definition, config_cls, model_cls, extras in [
+        (FlexOlmoQModel, FlexOlmoConfig, FlexOlmoForCausalLM, {"num_experts": 3}),
+        (GraniteMoeSharedQModel, GraniteMoeSharedConfig, GraniteMoeSharedForCausalLM,
+         {"num_local_experts": 3, "shared_intermediate_size": 20}),
+    ]:
+        with torch.device("meta"):
+            config = config_cls(hidden_size=32, intermediate_size=48, num_hidden_layers=1, num_attention_heads=4,
+                                num_experts_per_tok=2, **extras)
+            model = model_cls(config)
+        assert _convert_model_with_defuser(definition, model, cleanup_original=True)
+        plan = definition(model=model, quantized=False, quantize_config=None).module_plan()
+        for name, module in model.model.layers[0].named_modules():
+            if list(module.parameters(recurse=False)):
+                assert plan.find(name) is not None, name
+                assert plan.find(name).quantize == isinstance(module, torch.nn.Linear), name
