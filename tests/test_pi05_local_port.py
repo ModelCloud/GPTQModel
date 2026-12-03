@@ -196,3 +196,58 @@ def test_processor_camera_padding_state_bins_action_scaling_and_reload(tmp_path)
         actual = processor(**inputs)
         for key, value in expected.items():
             torch.testing.assert_close(actual[key], value, rtol=0, atol=0)
+
+
+def test_base_and_action_factories_accept_instantiated_subconfigs(tmp_path):
+    from transformers import PI05Model as ReferenceBase
+
+    from gptqmodel.models.ports.native.auto import NativeForImageTextToText, NativeModel
+    from gptqmodel.models.ports.pi05 import PI05Model
+
+    reference_config = ReferenceConfig(**tiny_config())
+    config = PI05Config(
+        vlm_config=reference_config.vlm_config, dit_config=reference_config.dit_config, max_action_dim=4, chunk_size=3
+    )
+    assert type(config.vlm_config).__module__.startswith("gptqmodel.")
+    assert type(config.vlm_config.text_config).__module__.startswith("gptqmodel.")
+    assert type(config.dit_config).__module__.startswith("gptqmodel.")
+    assert config.dit_config.vocab_size == reference_config.dit_config.vocab_size
+    base = NativeModel._from_config(config).eval()
+    assert type(base) is PI05Model
+    oracle = ReferenceBase(reference_config).eval()
+    base.load_state_dict(oracle.state_dict(), strict=True)
+    with torch.no_grad():
+        kwargs = {
+            "input_ids": torch.tensor([[4, 7]]),
+            "pixel_values": torch.randn(1, 1, 3, 8, 8),
+            "pixel_attention_mask": torch.ones(1, 1, dtype=torch.bool),
+            "action_embeds": torch.randn(1, 3, 12),
+            "timestep_embeds": torch.randn(1, 12),
+        }
+        torch.testing.assert_close(base(**kwargs).last_hidden_state, oracle(**kwargs).last_hidden_state)
+    base.save_pretrained(tmp_path / "base")
+    assert isinstance(NativeModel.from_pretrained(tmp_path / "base"), PI05Model)
+    action = NativeForImageTextToText._from_config(config)
+    action.save_pretrained(tmp_path / "policy")
+    assert isinstance(NativeForImageTextToText.from_pretrained(tmp_path / "policy"), PI05ForConditionalGeneration)
+
+
+def test_sparse_and_default_subconfigs_reproduce_published_dimensions():
+    for kwargs in (
+        {},
+        {"vlm_config": {}},
+        {
+            "vlm_config": {
+                "image_token_id": 123,
+                "text_config": {"vocab_size": 256},
+                "vision_config": {"image_size": 32, "patch_size": 4},
+            },
+            "dit_config": {},
+        },
+    ):
+        ref, local = ReferenceConfig(**kwargs), PI05Config(**kwargs)
+        assert ref.vlm_config.image_token_id == local.vlm_config.image_token_id
+        assert ref.vlm_config.vision_config.intermediate_size == local.vlm_config.vision_config.intermediate_size
+        assert ref.vlm_config.vision_config.vision_use_head == local.vlm_config.vision_config.vision_use_head
+        assert ref.vlm_config.text_config.num_image_tokens == local.vlm_config.text_config.num_image_tokens
+        assert ref.dit_config.vocab_size == local.dit_config.vocab_size

@@ -6,6 +6,14 @@ from ..native.gemma.configuration_gemma import GemmaConfig
 from ..native.siglip.configuration_siglip import SiglipVisionConfig
 
 
+def _local_config(value, config_class):
+    if isinstance(value, config_class):
+        return value
+    if isinstance(value, PretrainedConfig):
+        value = value.to_dict()
+    return config_class(**value)
+
+
 class PI05VisionLanguageConfig(PretrainedConfig):
     model_type = "paligemma"
     sub_configs = {"vision_config": SiglipVisionConfig, "text_config": GemmaConfig}
@@ -15,17 +23,19 @@ class PI05VisionLanguageConfig(PretrainedConfig):
         self,
         text_config=None,
         vision_config=None,
-        image_token_index=None,
+        image_token_index=256000,
         projection_dim=2048,
         hidden_size=2048,
         vocab_size=257152,
         **kwargs,
     ):
+        image_token_index = kwargs.pop("image_token_id", image_token_index)
+        pi05_defaults = kwargs.pop("_pi05_defaults", False)
         super().__init__(**kwargs)
         self.projection_dim = projection_dim
         self.hidden_size = hidden_size
         self.vocab_size = vocab_size
-        self.image_token_index = image_token_index if image_token_index is not None else vocab_size
+        self.image_token_index = image_token_index
         if text_config is None:
             text_config = {
                 "hidden_size": 2048,
@@ -34,23 +44,24 @@ class PI05VisionLanguageConfig(PretrainedConfig):
                 "num_attention_heads": 8,
                 "num_key_value_heads": 1,
                 "head_dim": 256,
-                "vocab_size": vocab_size,
+                "vocab_size": 257152,
             }
         if vision_config is None:
             vision_config = {
                 "hidden_size": 1152,
-                "intermediate_size": 4304,
+                "intermediate_size": 4304 if pi05_defaults else 4096,
+                "vision_use_head": False,
+                "vocab_size": 257152,
                 "num_hidden_layers": 27,
                 "num_attention_heads": 16,
                 "image_size": 224,
                 "patch_size": 14,
             }
-        self.text_config = text_config if isinstance(text_config, GemmaConfig) else GemmaConfig(**text_config)
-        self.vision_config = (
-            vision_config if isinstance(vision_config, SiglipVisionConfig) else SiglipVisionConfig(**vision_config)
-        )
+        self.text_config = _local_config(text_config, GemmaConfig)
+        self.vision_config = _local_config(vision_config, SiglipVisionConfig)
+        self.vision_config.projection_dim = projection_dim
+        self.text_config.num_image_tokens = (self.vision_config.image_size // self.vision_config.patch_size) ** 2
         self.text_config.use_bidirectional_attention = True
-        self.vision_config.vision_use_head = False
 
 
 class PI05Config(PretrainedConfig):
@@ -74,17 +85,9 @@ class PI05Config(PretrainedConfig):
         **kwargs,
     ):
         super().__init__(**kwargs)
-        if (
-            isinstance(vlm_config, dict)
-            and "image_token_index" not in vlm_config
-            and "image_token_id" not in vlm_config
-        ):
-            vlm_config = {"image_token_index": 256000, **vlm_config}
-        self.vlm_config = (
-            vlm_config
-            if isinstance(vlm_config, PI05VisionLanguageConfig)
-            else PI05VisionLanguageConfig(**(vlm_config or {}))
-        )
+        if vlm_config is None:
+            vlm_config = {"image_token_index": 257152, "_pi05_defaults": True}
+        self.vlm_config = _local_config(vlm_config, PI05VisionLanguageConfig)
         if dit_config is None:
             dit_config = {
                 "vocab_size": 257152,
@@ -95,7 +98,8 @@ class PI05Config(PretrainedConfig):
                 "head_dim": 256,
                 "num_key_value_heads": 1,
             }
-        self.dit_config = dit_config if isinstance(dit_config, GemmaConfig) else GemmaConfig(**dit_config)
+        self.dit_config = _local_config(dit_config, GemmaConfig)
+        self.dit_config.vocab_size = self.vlm_config.text_config.vocab_size
         self.dit_config.use_bidirectional_attention = True
         self.chunk_size = chunk_size
         self.max_action_dim = max_action_dim
