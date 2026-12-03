@@ -2,6 +2,7 @@
 from dataclasses import field
 
 from torch import nn
+from transformers import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 
 from ..native.llama.configuration_llama import LlamaConfig
@@ -81,13 +82,17 @@ class CwmModel(LlamaPreTrainedModel):
         self.post_init()
 
 
-class CwmForCausalLM(LlamaForCausalLM):
+class CwmForCausalLM(LlamaPreTrainedModel, GenerationMixin):
+    forward = LlamaForCausalLM.forward
+    _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
+    _tp_plan = LlamaForCausalLM._tp_plan
+    _pp_plan = LlamaForCausalLM._pp_plan
     _no_split_modules = CwmModel._no_split_modules
     _can_record_outputs = CwmModel._can_record_outputs
     config_class = CwmConfig
 
     def __init__(self, config):
-        LlamaPreTrainedModel.__init__(self, config)
+        super().__init__(config)
         self.model = CwmModel(config)
         self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
