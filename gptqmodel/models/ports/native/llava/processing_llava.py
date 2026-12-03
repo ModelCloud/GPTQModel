@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2023 The HuggingFace Inc. team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -85,8 +85,10 @@ class LlavaProcessor(ProcessorMixin):
 
         vision_data = {}
         if image_sizes is not None:
-            images_kwargs = self._merge_kwargs(**kwargs)["images_kwargs"]
-            crop_size = images_kwargs.get("crop_size", None) or self.image_processor.crop_size
+            images_kwargs = self.image_processor._merge_and_standardize_kwargs(
+                **self._merge_kwargs(**kwargs)["images_kwargs"]
+            )
+            crop_size = images_kwargs["crop_size"]
             resized_height, resized_width = crop_size["height"], crop_size["width"]
 
             num_image_tokens = (resized_height // self.patch_size) * (resized_width // self.patch_size)

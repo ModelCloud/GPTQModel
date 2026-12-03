@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
 # Copyright (c) 2025 Baidu, Inc. and HuggingFace Inc. team. All Rights Reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -42,6 +42,9 @@ class Ernie4_5_MoeConfig(PreTrainedConfig):
         The intervals between MoE layers to appear.
     moe_norm_min (`float`, *optional*, defaults to 1e-12):
         Minimum division value during routing normalization.
+    num_mtp_layers (`int`, *optional*):
+        Number of multi-token prediction (MTP) layers stored after the base model in the checkpoint, used for
+        speculative decoding with `generate(..., use_mtp=True)`. At most one is supported.
 
     Example:
 
@@ -59,8 +62,11 @@ class Ernie4_5_MoeConfig(PreTrainedConfig):
     ```"""
 
     model_type = "ernie4_5_moe"
-    keys_to_ignore_at_inference = ["past_key_values"]
-    attribute_map = {"num_experts": "moe_num_experts", "num_experts_per_tok": "moe_k"}
+    attribute_map = {
+        "num_experts": "moe_num_experts",
+        "num_experts_per_tok": "moe_k",
+        "num_mtp_layers": "num_nextn_predict_layers",
+    }
     default_theta = 500000.0
 
     # Default tensor parallel plan for base model `Ernie4_5_MoE`
@@ -69,9 +75,6 @@ class Ernie4_5_MoeConfig(PreTrainedConfig):
         "layers.*.self_attn.k_proj": "colwise",
         "layers.*.self_attn.v_proj": "colwise",
         "layers.*.self_attn.o_proj": "rowwise",
-        "layers.*.mlp.experts.gate_up_proj": "packed_colwise",
-        "layers.*.mlp.experts.down_proj": "rowwise",
-        "layers.*.mlp.experts": "moe_tp_experts",
         "layers.*.mlp.shared_experts.gate_proj": "colwise",
         "layers.*.mlp.shared_experts.up_proj": "colwise",
         "layers.*.mlp.shared_experts.down_proj": "rowwise",
@@ -117,12 +120,21 @@ class Ernie4_5_MoeConfig(PreTrainedConfig):
     moe_norm_min: float | None = 1e-12
     output_router_logits: bool | None = False
     router_aux_loss_coef: float | None = 0.001
+    num_mtp_layers: int | None = None
 
     def __post_init__(self, **kwargs):
         self.moe_layer_end_index = (
             self.num_hidden_layers - 1 if self.moe_layer_end_index == -1 else self.moe_layer_end_index
         )
         super().__post_init__(**kwargs)
+
+    def validate_architecture(self):
+        """Part of `@strict`-powered validation. Validates the architecture of the config."""
+        super().validate_architecture()
+        if self.num_mtp_layers is not None and self.num_mtp_layers > 1:
+            raise ValueError(
+                f"Ernie 4.5 MoE supports a single MTP layer, but got num_mtp_layers={self.num_mtp_layers}."
+            )
 
 
 __all__ = ["Ernie4_5_MoeConfig"]

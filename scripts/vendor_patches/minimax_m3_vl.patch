@@ -1,12 +1,12 @@
 --- a/minimax_m3_vl/modeling_minimax_m3_vl.py
 +++ b/minimax_m3_vl/modeling_minimax_m3_vl.py
 @@ -1,4 +1,5 @@
- # Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-+# GPT-QModel: modernized to Transformers 5.23 conventions (no legacy return paths).
- # Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+ # Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
++# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
+ # Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
  #                🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨
  #           This file was automatically generated from src/transformers/models/minimax_m3_vl/modular_minimax_m3_vl.py.
-@@ -119,13 +120,13 @@
+@@ -124,13 +125,13 @@
                  torch._dynamo.mark_static_address(self.idx_cumulative_length)
  
          kv_len = idx_k.shape[-2]

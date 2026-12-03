@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Package-local model registry for the vendored Transformers 5.23 families.
+"""Package-local model registry for the vendored Transformers families.
 
 Vendored composite models resolve sub-configs and sub-models by ``model_type``.
 Transformers does that through its global ``transformers.models.auto`` tables,
@@ -19,12 +19,12 @@ from . import _registry
 
 
 class NativePreTrainedModel(PreTrainedModel):
-    """Base for vendored Transformers 5.23 models.
+    """Base for vendored Transformers models.
 
     Transformers treats any class outside ``transformers.*`` as custom code and
     then skips its checkpoint conversion mappings (key renames, expert fusion),
     native weight-init and missing-key handling. Vendored classes are the
-    library's own 5.23 code, so they must behave exactly like it.
+    library's own model code, so they must behave exactly like it.
     """
 
     @classmethod
@@ -216,7 +216,7 @@ def _checkpoint_json(model_id_or_path, filename, **kwargs):
 
 
 def causal_lm_class_name(model_type):
-    """Name of the vendored (= Transformers 5.23) causal-LM class for ``model_type``, or None."""
+    """Name of the vendored (Transformers) causal-LM class for ``model_type``, or None."""
 
     entry = _registry.CAUSAL_LM.get(model_type)
     return entry[1] if entry is not None else None

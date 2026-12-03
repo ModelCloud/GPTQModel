@@ -374,8 +374,8 @@ def test_dynamic_lookup_guard_detects_violations(tmp_path):
     assert [hit.split(":")[0] for hit in hits] == ["4", "5", "6", "7", "8"], hits
 
 
-def test_transformers_requirement_is_pinned_to_the_vendored_minor():
-    """The vendored ABI is pinned per Transformers minor: bumping means re-vendoring."""
+def test_transformers_requirement_starts_at_the_vendored_release():
+    """Use the vendored source release as the minimum supported framework version."""
 
     from packaging.requirements import Requirement
     from packaging.version import Version
@@ -384,5 +384,5 @@ def test_transformers_requirement_is_pinned_to_the_vendored_minor():
     vendored = Version(re.search(r"transformers v(\d+\.\d+\.\d+)", header).group(1))
     lines = (PACKAGE.parent / "requirements.txt").read_text(encoding="utf-8").splitlines()
     (requirement,) = [Requirement(line) for line in lines if re.match(r"transformers\b", line.strip())]
-    assert str(requirement.specifier) == f"<{vendored.major}.{vendored.minor + 1},>={vendored}", requirement
+    assert str(requirement.specifier) == f">={vendored}", requirement
     assert Version(transformers.__version__) in requirement.specifier, transformers.__version__

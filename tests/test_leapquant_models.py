@@ -382,7 +382,7 @@ def test_generate_validates_new_cache_policy_and_honors_caller_cache():
     with eager_torch_ssm_kernels():
         with pytest.raises(ValueError, match="requires a dynamic"):
             model.generate(ids, max_new_tokens=2, cache_implementation="static")
-        with pytest.raises(ValueError, match="assisted generation is not supported"):
+        with pytest.raises(ValueError, match="does not support cache rollback"):
             model.generate(ids, max_new_tokens=2, prompt_lookup_num_tokens=2)
         cache = DynamicCache(config=model.config)
         output = model.generate(ids, max_new_tokens=2, past_key_values=cache, return_dict_in_generate=True)

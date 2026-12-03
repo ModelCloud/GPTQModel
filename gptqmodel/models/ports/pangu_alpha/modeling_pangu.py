@@ -16,6 +16,7 @@ from transformers import initialization as init
 from transformers.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
+from transformers.utils.deprecation import deprecate_kwarg
 
 from .configuration_pangu import GPTPanguConfig
 
@@ -167,10 +168,11 @@ class GPTPanguModel(GPTPanguPreTrainedModel):
     def set_input_embeddings(self, value):
         self.wte = value
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
-        past_key_values=None,
+        cache=None,
         attention_mask=None,
         token_type_ids=None,
         position_ids=None,
@@ -184,11 +186,11 @@ class GPTPanguModel(GPTPanguPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        if past_key_values is not None and not isinstance(past_key_values, DynamicCache):
+        if cache is not None and not isinstance(cache, DynamicCache):
             raise TypeError(
                 "GPT-Pangu supports only DynamicCache; legacy tuples/static/offloaded caches are unqualified"
             )
-        if past_key_values is not None and past_key_values.offloading:
+        if cache is not None and cache.offloading:
             raise ValueError("GPT-Pangu offloaded caches are not qualified")
         use_cache = self.config.use_cache if use_cache is None else use_cache
         output_attentions = self.config.output_attentions if output_attentions is None else output_attentions
@@ -198,7 +200,7 @@ class GPTPanguModel(GPTPanguPreTrainedModel):
         return_dict = self.config.return_dict if return_dict is None else return_dict
         inputs_embeds = self.wte(input_ids) if inputs_embeds is None else inputs_embeds
         batch, length = inputs_embeds.shape[:2]
-        past_length = past_key_values.get_seq_length() if past_key_values is not None else 0
+        past_length = cache.get_seq_length() if cache is not None else 0
         total = past_length + length
         if total > self.config.max_position_embeddings:
             raise ValueError("GPT-Pangu context exceeds max_position_embeddings")
@@ -231,8 +233,8 @@ class GPTPanguModel(GPTPanguPreTrainedModel):
                 head_mask = head_mask[:, None, :, None, None]
             else:
                 raise ValueError("head_mask must have shape [heads] or [layers, heads]")
-        if use_cache and past_key_values is None:
-            past_key_values = DynamicCache()
+        if use_cache and cache is None:
+            cache = DynamicCache()
         states = []
         attentions = []
         for i, block in enumerate(self.h):
@@ -243,7 +245,7 @@ class GPTPanguModel(GPTPanguPreTrainedModel):
                 states.append(hidden)
             outputs = block(
                 hidden,
-                layer_past=past_key_values,
+                layer_past=cache,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
                 head_mask=None if head_mask is None else head_mask[i],
@@ -258,7 +260,7 @@ class GPTPanguModel(GPTPanguPreTrainedModel):
             states.append(hidden)
         output = BaseModelOutputWithPast(
             last_hidden_state=hidden,
-            past_key_values=past_key_values if use_cache else None,
+            past_key_values=cache if use_cache else None,
             hidden_states=tuple(states) if output_hidden_states else None,
             attentions=tuple(attentions) if output_attentions else None,
         )
@@ -291,10 +293,11 @@ class GPTPanguForCausalLM(GPTPanguPreTrainedModel, GenerationMixin):
         mask = model_kwargs.get("attention_mask")
         return positions if mask is None else positions.masked_fill(mask == 0, 1)
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
-        past_key_values=None,
+        cache=None,
         attention_mask=None,
         token_type_ids=None,
         position_ids=None,
@@ -310,7 +313,7 @@ class GPTPanguForCausalLM(GPTPanguPreTrainedModel, GenerationMixin):
     ):
         outputs = self.transformer(
             input_ids=input_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             attention_mask=attention_mask,
             token_type_ids=token_type_ids,
             position_ids=position_ids,

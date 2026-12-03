@@ -16,6 +16,7 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.modeling_utils import slice_logits_to_keep
 from transformers.utils import can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -139,7 +140,7 @@ class TelechatPreTrainedModel(PreTrainedModel):
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
     _no_split_modules = ["TelechatBlock"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _supports_sdpa = True
     _can_record_outputs = {"hidden_states": TelechatBlock, "attentions": TelechatAttention}
 
@@ -171,21 +172,22 @@ class TelechatModel(TelechatPreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
-    def forward(self, input_ids=None, attention_mask=None, past_key_values=None, inputs_embeds=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, attention_mask=None, cache=None, inputs_embeds=None,
                 use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        if past_key_values is not None and not isinstance(past_key_values, DynamicCache):
+        if cache is not None and not isinstance(cache, DynamicCache):
             raise TypeError("TeleChat supports DynamicCache, not foreign or legacy tuple caches")
-        if past_key_values is not None and not use_cache:
+        if cache is not None and not use_cache:
             raise ValueError("A past_key_values cache requires use_cache=True")
-        if use_cache and past_key_values is None:
-            past_key_values = DynamicCache(config=self.config)
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config)
         hidden_states = self.word_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
         if self.config.embed_layernorm:
             hidden_states = self.word_embeddings_layernorm(hidden_states)
         batch, length, _ = hidden_states.shape
-        past_length = past_key_values.get_seq_length() if past_key_values is not None else 0
+        past_length = cache.get_seq_length() if cache is not None else 0
         key_length = past_length + length
         future = torch.arange(key_length, device=hidden_states.device) > (
             past_length + torch.arange(length, device=hidden_states.device)[:, None]
@@ -196,9 +198,9 @@ class TelechatModel(TelechatPreTrainedModel):
                 raise ValueError("attention_mask must cover the full cached and current sequence")
             mask = mask | ~attention_mask.to(device=hidden_states.device, dtype=torch.bool)[:, None, None, :]
         for block in self.h:
-            hidden_states = block(hidden_states, attention_mask=mask, past_key_values=past_key_values, **kwargs)
+            hidden_states = block(hidden_states, attention_mask=mask, past_key_values=cache, **kwargs)
         hidden_states = self.ln_f(hidden_states)
-        return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=past_key_values)
+        return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=cache)
 
 
 class Telechat2ForCausalLM(TelechatPreTrainedModel, GenerationMixin):
@@ -232,9 +234,10 @@ class Telechat2ForCausalLM(TelechatPreTrainedModel, GenerationMixin):
         self.lm_head = new_embeddings
 
     @can_return_tuple
-    def forward(self, input_ids=None, attention_mask=None, past_key_values=None, inputs_embeds=None,
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    def forward(self, input_ids=None, attention_mask=None, cache=None, inputs_embeds=None,
                 labels=None, use_cache=None, logits_to_keep=0, **kwargs):
-        output = self.transformer(input_ids=input_ids, attention_mask=attention_mask, past_key_values=past_key_values,
+        output = self.transformer(input_ids=input_ids, attention_mask=attention_mask, past_key_values=cache,
                                   inputs_embeds=inputs_embeds, use_cache=use_cache, return_dict=True,
                                   **kwargs)
         logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))

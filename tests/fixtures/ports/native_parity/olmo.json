@@ -40,7 +40,7 @@
    "rope_type": "default"
   },
   "tie_word_embeddings": false,
-  "transformers_version": "5.23.0",
+  "transformers_version": "5.25.1",
   "type_vocab_size": 16,
   "use_cache": true,
   "vocab_size": 99

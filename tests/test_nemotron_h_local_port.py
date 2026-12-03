@@ -300,7 +300,7 @@ def test_native_safetensors_two_roundtrips_assignment_and_failed_load_retry(tmp_
     source = native(moe_latent_size=latent).to(dtype)
     for module in source.modules():
         if hasattr(module, "e_score_correction_bias"):
-            module.e_score_correction_bias = module.e_score_correction_bias.float()
+            module.float()  # The 5.25 router keeps both its weight and correction bias in FP32.
     ids = torch.tensor([[1, 5, 8, 9, 12]])
     expected_state = {key: value.clone() for key, value in source.state_dict().items()}
     with torch.inference_mode():
@@ -366,7 +366,7 @@ def test_public_awq_packs_every_decoder_linear_and_reload_is_exact(tmp_path, off
         name for name in source.state_dict()
         if name.endswith(".norm.weight") and name.rsplit(".", 2)[0] in dense_layers
     }
-    dense = {name: value.clone() if "e_score_correction_bias" in name else value.half() for name, value in source.state_dict().items()
+    dense = {name: value.clone() if name.endswith((".gate.weight", ".e_score_correction_bias")) else value.half() for name, value in source.state_dict().items()
              if not any(name.startswith(root + ".") for root in expected_linears)
              and name not in fold_sources}
     qcfg = AWQConfig(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=offload,

@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Dump tiny configs and inputs from Transformers 5.23's own model testers.
+"""Dump tiny configs and inputs from Transformers 5.25's own model testers.
 
 Usage:
-    python scripts/generate_native_port_parity_fixtures.py <transformers-v5.23.0-checkout> [family ...]
+    python scripts/generate_native_port_parity_fixtures.py <transformers-v5.25.1-checkout> [family ...]
 
 For every vendored family under gptqmodel/models/ports/native that has a model
 tester in the Transformers checkout's ``tests/models/<family>``, writes

@@ -1,6 +1,6 @@
 --- a/qwen2_5_omni/modeling_qwen2_5_omni.py
 +++ b/qwen2_5_omni/modeling_qwen2_5_omni.py
-@@ -3722,6 +3722,10 @@
+@@ -3725,6 +3725,10 @@
          "Qwen2_5OmniTalkerForConditionalGeneration",
          "Qwen2_5OmniToken2WavModel",
      ]

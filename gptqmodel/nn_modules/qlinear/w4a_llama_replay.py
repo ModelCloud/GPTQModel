@@ -203,7 +203,7 @@ def _replay_norm(norm: torch.nn.Module, pristine: torch.Tensor, rounded: torch.T
 
 
 def _replay_layer_forward(self, hidden_states: torch.Tensor,
-                          attention_mask=None, position_ids=None, past_key_values=None,
+                          attention_mask=None, position_ids=None, cache=None,
                           use_cache=False, position_embeddings=None, **kwargs) -> torch.Tensor:
     mode = self._w4a_replay_mode
     recipe = self._w4a_replay_recipe
@@ -220,7 +220,7 @@ def _replay_layer_forward(self, hidden_states: torch.Tensor,
         x = self.input_layernorm(x)
         x, _ = self.self_attn(
             hidden_states=x, attention_mask=attention_mask, position_ids=position_ids,
-            past_key_values=past_key_values, use_cache=use_cache,
+            cache=cache, use_cache=use_cache,
             position_embeddings=position_embeddings, **kwargs,
         )
         x = residual + x
@@ -253,7 +253,7 @@ def _replay_layer_forward(self, hidden_states: torch.Tensor,
     )
     x, _ = self.self_attn(
         hidden_states=x, attention_mask=attention_mask, position_ids=position_ids,
-        past_key_values=past_key_values, use_cache=use_cache,
+        cache=cache, use_cache=use_cache,
         position_embeddings=position_embeddings, **kwargs,
     )
     summed = pristine + x.float()

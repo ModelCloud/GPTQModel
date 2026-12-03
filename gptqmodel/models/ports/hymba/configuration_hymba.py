@@ -9,7 +9,7 @@ from transformers import PreTrainedConfig
 
 class HymbaConfig(PreTrainedConfig):
     model_type = "hymba"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     def __init__(
         self, vocab_size=65536, hidden_size=4096, intermediate_size=14336,

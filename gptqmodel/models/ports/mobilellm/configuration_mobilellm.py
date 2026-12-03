@@ -18,7 +18,7 @@ def _positive_int(name, value):
 
 class MobileLLMConfig(PreTrainedConfig):
     model_type = "mobilellm"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     def __init__(
         self,

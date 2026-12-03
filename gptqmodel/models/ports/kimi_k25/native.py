@@ -3,14 +3,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native computation with temporal-pooling ownership and native-format saving."""
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import torch
 from torch import nn
-from transformers.modeling_outputs import BaseModelOutputWithPooling
 from transformers.utils.generic import can_return_tuple
-from transformers.utils.output_capturing import capture_outputs
-from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids
 
 from ..native.auto import AutoModel
 from ..native.kimi_k25.configuration_kimi_k25 import Kimi_K25Config
@@ -21,8 +18,8 @@ from ..native.kimi_k25.modeling_kimi_k25 import Kimi_K25Model as NativeKimiModel
 from ..native.kimi_k25.modeling_kimi_k25 import (
     Kimi_K25MultimodalProjection,
     Kimi_K25PreTrainedModel,
+    Kimi_K25VisionModel,
 )
-from ..native.kimi_k25.modeling_kimi_k25 import Kimi_K25VisionModel as NativeKimiVisionModel
 
 
 if TYPE_CHECKING:
@@ -38,26 +35,6 @@ def __getattr__(name):
         globals()[name] = Kimi_K25Processor
         return Kimi_K25Processor
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-class Kimi_K25VisionModel(NativeKimiVisionModel):
-    @capture_outputs
-    def forward(self, pixel_values, grid_thw, **kwargs: Any) -> Any:
-        hidden_states = self.patch_embed(pixel_values, grid_thw=grid_thw, **kwargs)
-        position_ids = get_vision_position_ids(grid_thw, spatial_merge_size=1, kwargs=kwargs)
-        position_embeddings = self.rotary_emb(hidden_states, position_ids)
-        cu_seqlens, max_seqlen = get_vision_attention_seqlens(
-            grid_thw, self.config, merge_temporal=True, kwargs=kwargs,
-        )
-        for block in self.layers:
-            hidden_states = block(
-                hidden_states, cu_seqlens=cu_seqlens, max_seqlen=max_seqlen,
-                position_embeddings=position_embeddings, **kwargs,
-            )
-        hidden_states = self.final_layernorm(hidden_states)
-        # Native ragged pooling supports a partial final video chunk; rectangular gather does not.
-        pooled_hidden_states = self.temporal_patch_merger(hidden_states, grid_thw)
-        return BaseModelOutputWithPooling(last_hidden_state=hidden_states, pooler_output=pooled_hidden_states)
 
 
 class Kimi_K25Model(NativeKimiModel):

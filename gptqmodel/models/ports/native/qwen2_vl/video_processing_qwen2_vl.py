@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2025 The Qwen team, Alibaba Group and the HuggingFace Inc. team. All rights reserved.
 #
 # This code is based on EleutherAI's GPT-NeoX library and the GPT-NeoX
@@ -245,6 +245,7 @@ class Qwen2VLVideoProcessor(BaseVideoProcessor):
         factor: int,
         temporal_factor: int = 2,
         cap_pixels_per_frame: bool | None = None,
+        max_video_tokens: int | None = None,
         **kwargs,
     ) -> "torch.Tensor":
         """Resize dynamically based on input video aspect ratio."""
@@ -255,7 +256,8 @@ class Qwen2VLVideoProcessor(BaseVideoProcessor):
         if cap_pixels_per_frame:
             # the per-frame cap (`size.longest_edge`) is bounded by an even share of the `max_video_tokens`
             num_frames = videos.shape[1]
-            total_pixels = int(self.max_video_tokens * factor * factor * 0.9)
+            max_video_tokens = self.max_video_tokens if max_video_tokens is None else max_video_tokens
+            total_pixels = int(max_video_tokens * factor * factor * 0.9)
             max_pixels = max(
                 min(max_pixels, total_pixels * temporal_factor // num_frames), int(size.shortest_edge * 1.05)
             )
@@ -330,6 +332,7 @@ class Qwen2VLVideoProcessor(BaseVideoProcessor):
         merge_size: int | None = None,
         cap_pixels_per_frame: bool | None = None,
         return_tensors: str | TensorType | None = None,
+        max_video_tokens: int | None = None,
         **kwargs,
     ):
         if cap_pixels_per_frame is None:
@@ -354,6 +357,7 @@ class Qwen2VLVideoProcessor(BaseVideoProcessor):
                     factor=patch_size * merge_size,
                     temporal_factor=temporal_patch_size,
                     cap_pixels_per_frame=cap_pixels_per_frame,
+                    max_video_tokens=max_video_tokens,
                 )
             resized_videos_grouped[shape] = stacked_videos
         resized_videos = reorder_videos(resized_videos_grouped, grouped_videos_index)
@@ -404,10 +408,11 @@ class Qwen2VLVideoProcessor(BaseVideoProcessor):
         Returns:
             `int`: Number of video patches per video.
         """
-        size = videos_kwargs.get("size", None) or self.size
-        patch_size = videos_kwargs.get("patch_size", None) or self.patch_size
-        merge_size = videos_kwargs.get("merge_size", None) or self.merge_size
-        temporal_patch_size = videos_kwargs.get("temporal_patch_size", None) or self.temporal_patch_size
+        videos_kwargs = self._merge_and_standardize_kwargs(**(videos_kwargs or {}))
+        size = videos_kwargs["size"]
+        patch_size = videos_kwargs["patch_size"]
+        merge_size = videos_kwargs["merge_size"]
+        temporal_patch_size = videos_kwargs["temporal_patch_size"]
 
         factor = patch_size * merge_size
         resized_height, resized_width = smart_resize(

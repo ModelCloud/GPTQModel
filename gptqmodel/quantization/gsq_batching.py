@@ -121,8 +121,8 @@ def collate_llama_documents(documents, *, device=None, implicit_causal=False):
                 or hidden.device != first.device):
             raise ValueError('GSQ document geometry, dtype or device mismatch')
         unknown = set(kwargs)-{'attention_mask', 'position_ids', 'position_embeddings', 'use_cache',
-                               'past_key_values'}
-        if unknown or kwargs.get('use_cache') or kwargs.get('past_key_values') is not None:
+                               'past_key_values', 'cache'}
+        if unknown or kwargs.get('use_cache') or kwargs.get('past_key_values') is not None or kwargs.get('cache') is not None:
             raise ValueError('Unsupported captured Llama metadata for GSQ batching')
         hidden_batch[index, :length].copy_(hidden[0], non_blocking=True)
         valid[index, :length] = True

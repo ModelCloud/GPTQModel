@@ -9,6 +9,7 @@ from contextvars import ContextVar
 import torch
 from torch import nn
 from torch.nn import functional as F
+from transformers.utils.deprecation import deprecate_kwarg
 
 from ..native.phi4_multimodal import modeling_phi4_multimodal as native
 from .configuration_phi4 import Phi4MMConfig
@@ -367,12 +368,13 @@ class Phi4MMForCausalLM(native.Phi4MultimodalForCausalLM):
         self.model.embed_tokens_extend = FeatureEmbedding(self.model.embed_tokens_extend)
         self.model.rotary_emb = RotaryEmbedding(config)
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
         attention_mask=None,
         position_ids=None,
-        past_key_values=None,
+        cache=None,
         inputs_embeds=None,
         input_image_embeds=None,
         image_sizes=None,
@@ -403,14 +405,14 @@ class Phi4MMForCausalLM(native.Phi4MultimodalForCausalLM):
             input_ids[(input_ids <= -10000) & (input_ids > -1000000000)] = self.config.audio_config.audio_token_id
         token = _INPUT_MODE.set(mode)
         length = input_ids.shape[1] if input_ids is not None else inputs_embeds.shape[1]
-        length += past_key_values.get_seq_length() if past_key_values is not None else 0
+        length += cache.get_seq_length() if cache is not None else 0
         sequence_token = _SEQUENCE_LENGTH.set(length)
         try:
             return super().forward(
                 input_ids=input_ids,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
-                past_key_values=past_key_values,
+                past_key_values=cache,
                 inputs_embeds=inputs_embeds,
                 image_pixel_values=input_image_embeds,
                 image_sizes=image_sizes,
@@ -428,11 +430,12 @@ class Phi4MMForCausalLM(native.Phi4MultimodalForCausalLM):
             _INPUT_MODE.reset(token)
             _SEQUENCE_LENGTH.reset(sequence_token)
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def prepare_inputs_for_generation(
-        self, input_ids, past_key_values=None, input_mode=0, input_image_embeds=None, input_audio_embeds=None, **kwargs
+        self, input_ids, cache=None, input_mode=0, input_image_embeds=None, input_audio_embeds=None, **kwargs
     ):
         result = super().prepare_inputs_for_generation(
-            input_ids, past_key_values=past_key_values, input_mode=input_mode, **kwargs
+            input_ids, past_key_values=cache, input_mode=input_mode, **kwargs
         )
         result["input_image_embeds"] = input_image_embeds
         result["input_audio_embeds"] = input_audio_embeds

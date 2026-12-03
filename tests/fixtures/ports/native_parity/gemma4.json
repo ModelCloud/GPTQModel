@@ -142,7 +142,7 @@
    "vocab_size_per_layer_input": 99
   },
   "tie_word_embeddings": true,
-  "transformers_version": "5.23.0",
+  "transformers_version": "5.25.1",
   "video_token_id": 10,
   "vision_config": null
  },

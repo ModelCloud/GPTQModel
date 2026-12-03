@@ -11,6 +11,7 @@ from transformers.cache_utils import Cache, DynamicCache
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -64,17 +65,18 @@ def _embed(model: nn.Module, input_ids, inputs_embeds, visual_features, image_to
 class LocateAnythingGenerationMixin:
     """Generation input preparation shared by both decoder variants (SPEC 6.5)."""
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def prepare_inputs_for_generation(
         self,
         input_ids,
-        past_key_values=None,
+        cache=None,
         attention_mask=None,
         inputs_embeds=None,
         **kwargs,
     ):
         del inputs_embeds
-        if past_key_values is not None:
-            cached = past_key_values.get_seq_length()
+        if cache is not None:
+            cached = cache.get_seq_length()
             if input_ids.shape[1] > cached:
                 input_ids = input_ids[:, cached:]
         position_ids = kwargs.get("position_ids")
@@ -85,7 +87,7 @@ class LocateAnythingGenerationMixin:
             position_ids = position_ids[:, -input_ids.shape[1] :]
         return {
             "input_ids": input_ids,
-            "past_key_values": past_key_values,
+            "cache": cache,
             "attention_mask": attention_mask,
             "position_ids": position_ids,
             "use_cache": kwargs.get("use_cache", True),
@@ -142,12 +144,13 @@ class LocateAnythingQwen2Model(Qwen2Model):
 
     @merge_with_config_defaults
     @capture_outputs
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         inputs_embeds: torch.Tensor | None = None,
         use_cache: bool | None = None,
         visual_features: torch.Tensor | None = None,
@@ -156,14 +159,14 @@ class LocateAnythingQwen2Model(Qwen2Model):
     ) -> BaseModelOutputWithPast:
         if input_ids is not None and inputs_embeds is not None:
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
-        if past_key_values is not None and not isinstance(past_key_values, DynamicCache):
+        if cache is not None and not isinstance(cache, DynamicCache):
             raise ValueError("LocateAnything supports past_key_values as a DynamicCache only")
         inputs_embeds = _embed(self, input_ids, inputs_embeds, visual_features, image_token_index)
 
-        if use_cache and past_key_values is None:
+        if use_cache and cache is None:
             # No config: the cache must keep the whole prefix (no sliding eviction).
-            past_key_values = DynamicCache()
-        past_len = past_key_values.get_seq_length() if past_key_values is not None else 0
+            cache = DynamicCache()
+        past_len = cache.get_seq_length() if cache is not None else 0
         if position_ids is None:
             position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_len
             position_ids = position_ids.unsqueeze(0)
@@ -179,14 +182,14 @@ class LocateAnythingQwen2Model(Qwen2Model):
                 attention_mask=mask,
                 position_embeddings=position_embeddings,
                 position_ids=position_ids,
-                past_key_values=past_key_values,
+                past_key_values=cache,
                 use_cache=use_cache,
                 **kwargs,
             )
         hidden_states = self.norm(hidden_states)
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=past_key_values if use_cache else None,
+            past_key_values=cache if use_cache else None,
         )
 
 
@@ -199,12 +202,13 @@ class LocateAnythingQwen2ForCausalLM(LocateAnythingGenerationMixin, Qwen2ForCaus
         self.post_init()
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         inputs_embeds: torch.Tensor | None = None,
         labels: torch.LongTensor | None = None,
         use_cache: bool | None = None,
@@ -217,7 +221,7 @@ class LocateAnythingQwen2ForCausalLM(LocateAnythingGenerationMixin, Qwen2ForCaus
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             labels=labels,
             use_cache=use_cache,
@@ -234,12 +238,13 @@ class LocateAnythingQwen3ForCausalLM(LocateAnythingGenerationMixin, Qwen3ForCaus
     """Native Qwen3 causal LM; only image injection is added (SPEC 6.6)."""
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         inputs_embeds: torch.Tensor | None = None,
         labels: torch.LongTensor | None = None,
         use_cache: bool | None = None,
@@ -255,7 +260,7 @@ class LocateAnythingQwen3ForCausalLM(LocateAnythingGenerationMixin, Qwen3ForCaus
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             labels=labels,
             use_cache=use_cache,

@@ -41,7 +41,7 @@ class K2HorizonConfig(PreTrainedConfig):
     """
 
     model_type = "k2_horizon"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     vocab_size: int = 151936
     hidden_size: int = 2048

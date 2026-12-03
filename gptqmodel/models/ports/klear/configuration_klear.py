@@ -10,7 +10,7 @@ from transformers.configuration_utils import PreTrainedConfig
 
 class KlearConfig(PreTrainedConfig):
     model_type = "Klear"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     def __init__(
         self, vocab_size=151936, hidden_size=2048, intermediate_size=6144,

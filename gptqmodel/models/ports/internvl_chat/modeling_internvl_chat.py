@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from transformers import GenerationMixin
 from transformers.modeling_utils import PreTrainedModel
+from transformers.utils.deprecation import deprecate_kwarg
 
 from ..native.llama.modeling_llama import LlamaForCausalLM
 from ..native.phi3.modeling_phi3 import Phi3ForCausalLM
@@ -94,8 +95,9 @@ class InternVLChatModel(PreTrainedModel, GenerationMixin):
         embeddings[selected] = features.to(device=embeddings.device, dtype=embeddings.dtype)
         return embeddings
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, pixel_values=None, input_ids=None, attention_mask=None, position_ids=None,
-                image_flags=None, past_key_values=None, labels=None, use_cache=None,
+                image_flags=None, cache=None, labels=None, use_cache=None,
                 inputs_embeds=None, **kwargs):
         if inputs_embeds is not None and (input_ids is not None or pixel_values is not None):
             raise ValueError("Supply inputs_embeds or input_ids/images, not both")
@@ -104,7 +106,7 @@ class InternVLChatModel(PreTrainedModel, GenerationMixin):
                 raise ValueError("input_ids or inputs_embeds is required")
             inputs_embeds = self._image_embeddings(input_ids, pixel_values, image_flags)
         return self.language_model(inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-                                   position_ids=position_ids, past_key_values=past_key_values, labels=labels,
+                                   position_ids=position_ids, past_key_values=cache, labels=labels,
                                    use_cache=use_cache, **kwargs)
 
     def pixel_shuffle(self, x, scale_factor=0.5):

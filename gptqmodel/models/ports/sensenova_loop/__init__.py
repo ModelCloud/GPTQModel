@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Package-owned SenseNova-Loop over the vendored Transformers 5.23 Qwen3.5 classes.
+"""Package-owned SenseNova-Loop over the vendored Transformers Qwen3.5 classes.
 
 The released processor and tokenizer are the native Qwen3-VL processor and
 Qwen2 tokenizer; they are re-exported so the definition's loader names them

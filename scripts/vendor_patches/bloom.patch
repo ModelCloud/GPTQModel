@@ -1,29 +1,31 @@
 --- a/bloom/modeling_bloom.py
 +++ b/bloom/modeling_bloom.py
 @@ -1,5 +1,6 @@
- # Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
- # Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
-+# GPT-QModel: modernized to Transformers 5.23 conventions (no legacy return paths).
+ # Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
+ # Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
++# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
  # Copyright 2022 HuggingFace Inc. team and BigScience workshop.
  #
  # Licensed under the Apache License, Version 2.0 (the "License");
-@@ -35,10 +36,15 @@
+@@ -35,11 +36,16 @@
  )
  from transformers.modeling_utils import PreTrainedModel, slice_logits_to_keep
  from ..auto import NativePreTrainedModel  # GPT-QModel: vendored classes are library code, not custom code
 +from transformers.processing_utils import Unpack
++from transformers.utils.deprecation import deprecate_kwarg
  from transformers.utils import (
 +    TransformersKwargs,
      auto_docstring,
 +    can_return_tuple,
      logging,
  )
+-from transformers.utils.deprecation import deprecate_kwarg
 +from transformers.utils.generic import merge_with_config_defaults
 +from transformers.utils.output_capturing import OutputRecorder, capture_outputs
  from .configuration_bloom import BloomConfig
  
  
-@@ -253,7 +259,6 @@
+@@ -254,7 +260,6 @@
          attention_mask: torch.Tensor,
          layer_past: Cache | None = None,
          use_cache: bool = False,
@@ -31,7 +33,7 @@
          **kwargs,
      ):
          batch_size, q_length, _ = hidden_states.shape
-@@ -366,9 +371,8 @@
+@@ -367,9 +372,8 @@
          attention_mask: torch.Tensor,
          layer_past: Cache | None = None,
          use_cache: bool = False,
@@ -42,7 +44,7 @@
          # hidden_states: [batch_size, seq_length, hidden_size]
  
          # Layer norm at the beginning of the transformer layer.
-@@ -381,14 +385,13 @@
+@@ -382,14 +386,13 @@
              residual = hidden_states
  
          # Self attention.
@@ -58,7 +60,7 @@
          )
  
          layernorm_output = self.post_attention_layernorm(attention_output)
-@@ -402,7 +405,7 @@
+@@ -403,7 +406,7 @@
          # MLP.
          output = self.mlp(layernorm_output, residual)
  
@@ -68,8 +70,8 @@
  
  @auto_docstring
 @@ -413,6 +416,10 @@
+     supports_gradient_checkpointing = True
      _no_split_modules = ["BloomBlock"]
-     _skip_keys_device_placement = ["past_key_values"]
      _can_compile_fullgraph = True
 +    _can_record_outputs = {
 +        "hidden_states": BloomBlock,
@@ -85,9 +87,9 @@
 +    @merge_with_config_defaults
 +    @capture_outputs
      @auto_docstring
+     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
      def forward(
-         self,
-@@ -455,11 +464,8 @@
+@@ -456,11 +465,8 @@
          attention_mask: torch.Tensor | None = None,
          inputs_embeds: torch.LongTensor | None = None,
          use_cache: bool | None = None,
@@ -100,8 +102,8 @@
 +    ) -> BaseModelOutputWithPastAndCrossAttentions:
          r"""
          input_ids (`torch.LongTensor` of shape `(batch_size, input_ids_length)`):
-             `input_ids_length` = `sequence_length` if `past_key_values` is `None` else `past_key_values.get_seq_length()`
-@@ -473,21 +479,8 @@
+             `input_ids_length` = `sequence_length` if `cache` is `None` else `cache.get_seq_length()`
+@@ -474,21 +480,8 @@
  
              [What are input IDs?](../glossary#input-ids)
          """
@@ -123,7 +125,7 @@
  
          if inputs_embeds is None:
              inputs_embeds = self.word_embeddings(input_ids)
-@@ -500,9 +493,6 @@
+@@ -501,9 +494,6 @@
          seq_length_with_past = seq_length + past_length
  
          hidden_states = self.word_embeddings_layernorm(inputs_embeds)
@@ -133,8 +135,8 @@
  
          # Compute alibi tensor: check build_alibi_tensor documentation
          if attention_mask is None:
-@@ -527,39 +517,21 @@
-             past_key_values=past_key_values,
+@@ -524,37 +514,21 @@
+             cache=cache,
          )
  
 -        for i, block in enumerate(self.h):
@@ -145,7 +147,7 @@
 +        for block in self.h:
 +            hidden_states = block(
                  hidden_states,
-                 layer_past=past_key_values,
+                 layer_past=cache,
                  attention_mask=causal_mask,
                  use_cache=use_cache,
 -                output_attentions=output_attentions,
@@ -163,27 +165,25 @@
 -            all_hidden_states = all_hidden_states + (hidden_states,)
 -
 -        if not return_dict:
--            return tuple(
--                v for v in [hidden_states, past_key_values, all_hidden_states, all_self_attentions] if v is not None
--            )
+-            return tuple(v for v in [hidden_states, cache, all_hidden_states, all_self_attentions] if v is not None)
  
          return BaseModelOutputWithPastAndCrossAttentions(
              last_hidden_state=hidden_states,
-             past_key_values=past_key_values,
+             cache=cache,
 -            hidden_states=all_hidden_states,
 -            attentions=all_self_attentions,
          )
  
  
-@@ -600,6 +572,7 @@
+@@ -596,6 +570,7 @@
              attention_mask = F.pad(attention_mask, (0, padding_length))
          return attention_mask
  
 +    @can_return_tuple
      @auto_docstring
+     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
      def forward(
-         self,
-@@ -609,12 +582,9 @@
+@@ -606,12 +581,9 @@
          inputs_embeds: torch.Tensor | None = None,
          labels: torch.Tensor | None = None,
          use_cache: bool | None = None,
@@ -197,8 +197,8 @@
 +    ) -> CausalLMOutputWithCrossAttentions:
          r"""
          input_ids (`torch.LongTensor` of shape `(batch_size, input_ids_length)`):
-             `input_ids_length` = `sequence_length` if `past_key_values` is `None` else `past_key_values.get_seq_length()`
-@@ -632,20 +602,16 @@
+             `input_ids_length` = `sequence_length` if `cache` is `None` else `cache.get_seq_length()`
+@@ -629,20 +601,16 @@
              `labels = input_ids` Indices are selected in `[-100, 0, ..., config.vocab_size]` All labels set to `-100`
              are ignored (masked), the loss is only computed for labels in `[0, ..., config.vocab_size]`
          """
@@ -206,7 +206,7 @@
 -
          transformer_outputs = self.transformer(
              input_ids,
-             past_key_values=past_key_values,
+             cache=cache,
              attention_mask=attention_mask,
              inputs_embeds=inputs_embeds,
              use_cache=use_cache,
@@ -223,7 +223,7 @@
          hidden_states = slice_logits_to_keep(hidden_states, logits_to_keep)
          logits = self.lm_head(hidden_states)
  
-@@ -658,10 +624,6 @@
+@@ -655,10 +623,6 @@
                  **kwargs,
              )
  
@@ -234,15 +234,15 @@
          return CausalLMOutputWithCrossAttentions(
              loss=loss,
              logits=logits,
-@@ -695,6 +657,7 @@
+@@ -692,6 +656,7 @@
          # Initialize weights and apply final processing
          self.post_init()
  
 +    @can_return_tuple
      @auto_docstring
+     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
      def forward(
-         self,
-@@ -704,11 +667,8 @@
+@@ -702,11 +667,8 @@
          inputs_embeds: torch.Tensor | None = None,
          labels: torch.Tensor | None = None,
          use_cache: bool | None = None,
@@ -255,8 +255,8 @@
 +    ) -> SequenceClassifierOutputWithPast:
          r"""
          input_ids (`torch.LongTensor` of shape `(batch_size, input_ids_length)`):
-             `input_ids_length` = `sequence_length` if `past_key_values` is `None` else `past_key_values.get_seq_length()`
-@@ -722,20 +682,16 @@
+             `input_ids_length` = `sequence_length` if `cache` is `None` else `cache.get_seq_length()`
+@@ -720,20 +682,16 @@
  
              [What are input IDs?](../glossary#input-ids)
          """
@@ -264,7 +264,7 @@
 -
          transformer_outputs = self.transformer(
              input_ids,
-             past_key_values=past_key_values,
+             cache=cache,
              attention_mask=attention_mask,
              inputs_embeds=inputs_embeds,
              use_cache=use_cache,
@@ -281,7 +281,7 @@
          logits = self.score(hidden_states)
  
          if input_ids is not None:
-@@ -783,10 +739,6 @@
+@@ -781,10 +739,6 @@
              elif self.config.problem_type == "multi_label_classification":
                  loss_fct = BCEWithLogitsLoss()
                  loss = loss_fct(pooled_logits, labels)
@@ -292,15 +292,15 @@
          return SequenceClassifierOutputWithPast(
              loss=loss,
              logits=pooled_logits,
-@@ -815,6 +767,7 @@
+@@ -813,6 +767,7 @@
          # Initialize weights and apply final processing
          self.post_init()
  
 +    @can_return_tuple
      @auto_docstring
+     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
      def forward(
-         self,
-@@ -824,11 +777,8 @@
+@@ -823,11 +778,8 @@
          inputs_embeds: torch.Tensor | None = None,
          labels: torch.Tensor | None = None,
          use_cache: bool | None = None,
@@ -313,8 +313,8 @@
 +    ) -> TokenClassifierOutput:
          r"""
          input_ids (`torch.LongTensor` of shape `(batch_size, input_ids_length)`):
-             `input_ids_length` = `sequence_length` if `past_key_values` is `None` else `past_key_values.get_seq_length()`
-@@ -846,20 +796,16 @@
+             `input_ids_length` = `sequence_length` if `cache` is `None` else `cache.get_seq_length()`
+@@ -845,20 +797,16 @@
              config.num_labels - 1]`. If `config.num_labels == 1` a regression loss is computed (Mean-Square loss), If
              `config.num_labels > 1` a classification loss is computed (Cross-Entropy).
          """
@@ -322,7 +322,7 @@
 -
          transformer_outputs = self.transformer(
              input_ids,
-             past_key_values=past_key_values,
+             cache=cache,
              attention_mask=attention_mask,
              inputs_embeds=inputs_embeds,
              use_cache=use_cache,
@@ -339,7 +339,7 @@
          hidden_states = self.dropout(hidden_states)
          logits = self.classifier(hidden_states)
  
-@@ -873,10 +819,6 @@
+@@ -872,10 +820,6 @@
                  logits.view(batch_size * seq_length, self.num_labels), labels.view(batch_size * seq_length)
              )
  
@@ -350,7 +350,7 @@
          return TokenClassifierOutput(
              loss=loss,
              logits=logits,
-@@ -895,6 +837,7 @@
+@@ -894,6 +838,7 @@
          # Initialize weights and apply final processing
          self.post_init()
  
@@ -358,7 +358,7 @@
      @auto_docstring
      def forward(
          self,
-@@ -903,11 +846,8 @@
+@@ -902,11 +847,8 @@
          inputs_embeds: torch.Tensor | None = None,
          start_positions: torch.LongTensor | None = None,
          end_positions: torch.LongTensor | None = None,
@@ -371,8 +371,8 @@
 +    ) -> QuestionAnsweringModelOutput:
          r"""
          input_ids (`torch.LongTensor` of shape `(batch_size, input_ids_length)`):
-             `input_ids_length` = `sequence_length` if `past_key_values` is `None` else `past_key_values.get_seq_length()`
-@@ -921,18 +861,14 @@
+             `input_ids_length` = `sequence_length` if `cache` is `None` else `cache.get_seq_length()`
+@@ -920,18 +862,14 @@
  
              [What are input IDs?](../glossary#input-ids)
          """
@@ -395,7 +395,7 @@
  
          logits = self.qa_outputs(sequence_output)
          start_logits, end_logits = logits.split(1, dim=-1)
-@@ -956,10 +892,6 @@
+@@ -955,10 +893,6 @@
              end_loss = loss_fct(end_logits, end_positions)
              total_loss = (start_loss + end_loss) / 2
  

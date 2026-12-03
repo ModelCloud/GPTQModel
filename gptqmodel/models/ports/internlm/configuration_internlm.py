@@ -7,7 +7,7 @@ from transformers import PreTrainedConfig
 
 class InternLMConfig(PreTrainedConfig):
     model_type = "internlm"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     def __init__(self, vocab_size=103168, hidden_size=4096, intermediate_size=11008,
                  num_hidden_layers=32, num_attention_heads=32, hidden_act="silu",

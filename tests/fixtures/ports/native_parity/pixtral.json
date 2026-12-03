@@ -35,7 +35,7 @@
    "rope_theta": 10000.0,
    "rope_type": "axial"
   },
-  "transformers_version": "5.23.0"
+  "transformers_version": "5.25.1"
  },
  "config_class": "PixtralVisionConfig",
  "config_module": "configuration_pixtral",

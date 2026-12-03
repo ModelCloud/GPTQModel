@@ -46,7 +46,7 @@ class AgnesTextConfig(PreTrainedConfig):
 
     model_type = "agnes_text"
     base_config_key = "text_config"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
     ignore_keys_at_rope_validation = {"mrope_section", "mrope_interleaved"}
 
     # core dimensions
@@ -180,7 +180,7 @@ class AgnesConfig(PreTrainedConfig):
 
     model_type = "agnes"
     sub_configs = {"text_config": AgnesTextConfig, "vision_config": AgnesVisionConfig}
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     text_config: dict | PreTrainedConfig | None = None
     vision_config: dict | PreTrainedConfig | None = None

@@ -37,6 +37,7 @@ from transformers.modeling_outputs import (
 )
 from transformers.modeling_utils import PreTrainedModel, slice_logits_to_keep
 from transformers.utils import TransformersKwargs, can_return_tuple, logging
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
@@ -706,7 +707,7 @@ class Raon1MiniPreTrainedModel(PreTrainedModel):
     base_model_prefix = "model"
     supports_gradient_checkpointing = False
     _no_split_modules: ClassVar[list[str]] = ["Raon1MiniDecoderLayer"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
     _supports_sdpa = True
     _supports_flash_attn = False
     _is_stateful = True
@@ -780,12 +781,13 @@ class Raon1MiniModel(Raon1MiniPreTrainedModel):
 
     @merge_with_config_defaults
     @capture_outputs
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Raon1MiniDynamicCache | None = None,
+        cache: Raon1MiniDynamicCache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
         use_cache: bool | None = None,
         **kwargs: Unpack[TransformersKwargs],
@@ -794,23 +796,23 @@ class Raon1MiniModel(Raon1MiniPreTrainedModel):
             raise ValueError("Pass exactly one of input_ids or inputs_embeds.")
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
-        if past_key_values is not None and not isinstance(past_key_values, Raon1MiniDynamicCache):
+        if cache is not None and not isinstance(cache, Raon1MiniDynamicCache):
             raise TypeError("Raon requires its own hybrid RDA/MLA cache.")
         length = inputs_embeds.shape[1]
-        past_length = past_key_values.get_seq_length() if past_key_values is not None else 0
+        past_length = cache.get_seq_length() if cache is not None else 0
         if attention_mask is not None and (
             attention_mask.ndim != 2 or attention_mask.shape != (inputs_embeds.shape[0], past_length + length)
         ):
             raise ValueError("Raon attention_mask must cover the complete cached key sequence.")
-        if past_key_values is not None and not use_cache:
-            past_key_values = copy.deepcopy(past_key_values)
-        if use_cache and past_key_values is None:
-            past_key_values = Raon1MiniDynamicCache(self.config)
+        if cache is not None and not use_cache:
+            cache = copy.deepcopy(cache)
+        if use_cache and cache is None:
+            cache = Raon1MiniDynamicCache(self.config)
         causal_mask = create_causal_mask(
             config=self.config,
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             position_ids=position_ids,
         )
         token_mask = None
@@ -826,12 +828,12 @@ class Raon1MiniModel(Raon1MiniPreTrainedModel):
                 stream,
                 attention_mask=causal_mask,
                 token_mask=token_mask,
-                cache=past_key_values,
+                cache=cache,
             )
         hidden = self.norm(self.stream_readout(stream))
         return BaseModelOutputWithPast(
             last_hidden_state=hidden,
-            past_key_values=past_key_values if use_cache else None,
+            past_key_values=cache if use_cache else None,
         )
 
 
@@ -901,12 +903,13 @@ class Raon1MiniForCausalLM(Raon1MiniPreTrainedModel, GenerationMixin):
         self.lm_head = value
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Raon1MiniDynamicCache | None = None,
+        cache: Raon1MiniDynamicCache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
         labels: torch.LongTensor | None = None,
         use_cache: bool | None = None,
@@ -917,7 +920,7 @@ class Raon1MiniForCausalLM(Raon1MiniPreTrainedModel, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            past_key_values=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,

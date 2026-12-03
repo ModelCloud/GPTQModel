@@ -5300,7 +5300,9 @@ class BaseQModel(nn.Module):
 
         from ..utils.turboquant import TurboQuantDynamicCache, make_turboquant_cache
 
-        existing = kwargs.get("past_key_values")
+        merged = dict(kwargs)
+        legacy_cache = merged.pop("past_key_values", None)
+        existing = merged.get("cache", legacy_cache)
         if existing is not None:
             if not isinstance(existing, TurboQuantDynamicCache):
                 raise ValueError(
@@ -5314,9 +5316,7 @@ class BaseQModel(nn.Module):
                     f"cache: model has {config}, cache has {existing.turbo_config}."
                 )
 
-        merged = dict(kwargs)
-        if existing is None:
-            merged["past_key_values"] = make_turboquant_cache(model_config, config)
+        merged["cache"] = existing if existing is not None else make_turboquant_cache(model_config, config)
         if cache_implementation == "dynamic":
             # Supplying a Cache object fulfills the dynamic-cache request.
             # Transformers rejects a cache object together with a selector.
@@ -6190,7 +6190,7 @@ class BaseQModel(nn.Module):
             "config": text_config,
             "inputs_embeds": hidden_states,
             "attention_mask": raw_attention_mask,
-            "past_key_values": None,
+            "cache": None,
             "position_ids": position_ids,
         }
         if getattr(text_config, "use_bidirectional_attention", False):

@@ -242,8 +242,9 @@ def test_generate_with_explicit_dynamic_cache_implementation(loaded_models, monk
     elif option_source == "call_config":
         options["generation_config"] = generation_config
     ids = _ids(batch=1)
-    cache = make_turboquant_cache(quant.model.config, quant.kv_quant)
-    for extra in ({}, {"past_key_values": cache}):
+    for name in (None, "cache", "past_key_values"):
+        cache = make_turboquant_cache(quant.model.config, quant.kv_quant)
+        extra = {name: cache} if name else {}
         output = quant.generate(
             ids, max_new_tokens=2, return_dict_in_generate=True, **options, **extra
         )

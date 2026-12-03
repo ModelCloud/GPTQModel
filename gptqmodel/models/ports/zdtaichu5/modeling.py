@@ -13,6 +13,7 @@ from transformers import PreTrainedModel
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.utils import logging
+from transformers.utils.deprecation import deprecate_kwarg
 
 from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 from .configuration import ZDTaichu5_0_Config
@@ -125,10 +126,11 @@ class ZDTaichu5_0_ForConditionalGeneration(PreTrainedModel, GenerationMixin):
             return torch.cat([text.unsqueeze(0), vision.expand(3, -1, -1)]), rope_deltas
         return torch.cat([text.unsqueeze(0), text.unsqueeze(0).expand(3, -1, -1)]), rope_deltas
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self, input_ids=None, pixel_values=None, pixel_values_videos=None,
         num_patches=None, image_flags=None, image_grid_thw=None, video_grid_thw=None,
-        mm_token_type_ids=None, attention_mask=None, position_ids=None, past_key_values=None,
+        mm_token_type_ids=None, attention_mask=None, position_ids=None, cache=None,
         labels=None, inputs_embeds=None, use_cache=None, rope_deltas=None, **kwargs,
     ):
         if inputs_embeds is None:
@@ -154,18 +156,18 @@ class ZDTaichu5_0_ForConditionalGeneration(PreTrainedModel, GenerationMixin):
             use_cache = False
         if use_cache and "full_attention" not in self.config.llm_config.layer_types:
             raise ValueError("Native Qwen3.5 cache requires at least one full-attention layer")
-        if use_cache and past_key_values is None:
-            past_key_values = DynamicCache(config=self.config.llm_config)
+        if use_cache and cache is None:
+            cache = DynamicCache(config=self.config.llm_config)
         if position_ids is None:
             position_ids, rope_deltas = self._positions(
-                input_ids, inputs_embeds, attention_mask, past_key_values,
+                input_ids, inputs_embeds, attention_mask, cache,
                 mm_token_type_ids, image_grid_thw, video_grid_thw, rope_deltas,
             )
         if use_cache and rope_deltas is not None:
-            setattr(past_key_values, _CACHE_DELTA, rope_deltas)
+            setattr(cache, _CACHE_DELTA, rope_deltas)
         return self.language_model(
             input_ids=None, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-            position_ids=position_ids.contiguous(), past_key_values=past_key_values,
+            position_ids=position_ids.contiguous(), past_key_values=cache,
             labels=labels, use_cache=use_cache, **kwargs,
         )
 
@@ -174,7 +176,7 @@ class ZDTaichu5_0_ForConditionalGeneration(PreTrainedModel, GenerationMixin):
         ids = model_kwargs.get("input_ids", inputs_tensor)
         embeds = torch.empty(*ids.shape[:2], 0, device=ids.device)
         positions, delta = self._positions(
-            ids, embeds, model_kwargs.get("attention_mask"), model_kwargs.get("past_key_values"),
+            ids, embeds, model_kwargs.get("attention_mask"), model_kwargs.get("cache"),
             model_kwargs.get("mm_token_type_ids"), model_kwargs.get("image_grid_thw"),
             model_kwargs.get("video_grid_thw"), model_kwargs.get("rope_deltas"),
         )

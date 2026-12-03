@@ -65,7 +65,7 @@ log = setup_logger()
 
 #: Keywords the block replay must not forward: a calibration cache cannot
 #: supply a consistent KV state, and passing one silently truncates the graph.
-_REPLAY_KWARG_BLOCKLIST = frozenset({"past_key_values", "past_key_value"})
+_REPLAY_KWARG_BLOCKLIST = frozenset({"cache", "past_key_values", "past_key_value"})
 
 #: Replay keys the executor always supplies from the cache, not from the
 #: captured per-batch kwargs.

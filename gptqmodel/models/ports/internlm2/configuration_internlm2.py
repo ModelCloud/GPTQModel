@@ -11,7 +11,7 @@ from transformers import PreTrainedConfig
 
 class InternLM2Config(PreTrainedConfig):
     model_type = "internlm2"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     def __init__(
         self, vocab_size=103168, hidden_size=4096, intermediate_size=11008,

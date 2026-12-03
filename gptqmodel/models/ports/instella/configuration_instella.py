@@ -27,7 +27,7 @@ def _rope_parameters(scaling, rope_theta):
 
 class InstellaConfig(PreTrainedConfig):
     model_type = "instella"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     def __init__(
         self,

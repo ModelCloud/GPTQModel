@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2026 the HuggingFace Team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -71,10 +71,10 @@ class UnlimitedOcrGenerationMixin(GenerationMixin):
     ):
         # A prefill can span several forward passes when chunked, which the cache layers cannot tell apart from
         # decode steps, so declare its length before the first one.
-        past_key_values = model_kwargs.get("past_key_values")
-        if past_key_values is not None and past_key_values.get_seq_length() == 0:
+        cache = model_kwargs.get("cache")
+        if cache is not None and cache.get_seq_length() == 0:
             prefill_length = self._get_prefill_length(input_ids, model_kwargs)
-            for layer in past_key_values.layers:
+            for layer in cache.layers:
                 if layer._layer_type == "reference_sliding_attention":
                     layer.set_prefill_length(prefill_length)
 

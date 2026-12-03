@@ -26,7 +26,7 @@ class MiniCPMVSliceConfig(PretrainedConfig):
 class MiniCPMVConfig(PretrainedConfig):
     model_type = "minicpmv"
     has_no_defaults_at_init = True
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
     sub_configs = {"vision_config": SiglipVisionConfig, "slice_config": MiniCPMVSliceConfig}
 
     def __init__(

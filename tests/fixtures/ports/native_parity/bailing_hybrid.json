@@ -8,6 +8,10 @@
   "chunk_size_feed_forward": 0,
   "dtype": null,
   "eos_token_id": 2,
+  "expert_swiglu_limit_list": [
+   0,
+   0
+  ],
   "first_k_dense_replace": 1,
   "head_dim": 16,
   "hidden_act": "silu",
@@ -57,6 +61,7 @@
   "pad_token_id": 0,
   "pretraining_tp": 1,
   "problem_type": null,
+  "q_lora_rank": null,
   "qk_head_dim": 48,
   "qk_nope_head_dim": 32,
   "qk_rope_head_dim": 16,
@@ -68,10 +73,14 @@
   },
   "rope_theta": 6000000.0,
   "routed_scaling_factor": 2.5,
+  "share_expert_swiglu_limit_list": [
+   0,
+   0
+  ],
   "short_conv_kernel_size": 2,
   "tie_word_embeddings": false,
   "topk_group": 1,
-  "transformers_version": "5.23.0",
+  "transformers_version": "5.25.1",
   "use_cache": true,
   "v_head_dim": 32,
   "vocab_size": 99

@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2024 HuggingFace Inc. team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -20,7 +20,7 @@ import numpy as np
 
 from transformers.image_processing_utils import BatchFeature
 from transformers.image_utils import ImageInput, get_image_size, is_valid_image
-from transformers.processing_utils import ImagesKwargs, ProcessingKwargs, ProcessorMixin, TextKwargs, Unpack
+from transformers.processing_utils import ImagesKwargs, MultiModalData, ProcessingKwargs, ProcessorMixin, TextKwargs, Unpack
 from transformers.tokenization_utils_base import PreTokenizedInput, TextInput
 from transformers.utils import auto_docstring, logging
 from transformers.utils.deprecation import deprecate_attr
@@ -110,7 +110,7 @@ def preprocess_box_annotation(box: list | tuple, image_size: tuple[int, int]) ->
     """
     Convert box annotation to the format [x1, y1, x2, y2] in the range [0, 1000].
     """
-    width, height = image_size
+    height, width = image_size
     if len(box) == 4:
         box[0] = int(box[0] / width * 1000)
         box[1] = int(box[1] / height * 1000)
@@ -354,6 +354,33 @@ class GotOcr2Processor(ProcessorMixin):
         current_patch_index = kwargs["patch_indices"][image_idx - 1] if image_idx > 0 else 0
         num_patches = sum(image_inputs["num_patches"][current_patch_index : current_patch_index + num_pages])
         return self.image_token * num_image_tokens * num_patches
+
+    def _get_num_multimodal_tokens(self, image_sizes=None, **kwargs):
+        """
+        Computes the number of placeholder tokens needed for multimodal inputs with the given sizes.
+
+        Args:
+            image_sizes (`list[list[int]]`, *optional*):
+                The input sizes formatted as (height, width) per each image.
+
+        Returns:
+            `MultiModalData`: A `MultiModalData` object holding number of tokens per each of the provided
+            input modalities, along with other useful data.
+        """
+        vision_data = {}
+        if image_sizes is not None:
+            merged_kwargs = self._merge_kwargs(**kwargs)
+            images_kwargs = merged_kwargs["images_kwargs"]
+            # `images_kwargs` has priority for backwards compatibility, as in `__call__`. Remove in v5.29.0.
+            num_image_tokens = images_kwargs.get("num_image_tokens", merged_kwargs["num_image_tokens"])
+
+            num_image_patches = [
+                self.image_processor.get_number_of_image_patches(*image_size, images_kwargs)
+                for image_size in image_sizes
+            ]
+            num_image_tokens = [num_image_tokens * num_patches for num_patches in num_image_patches]
+            vision_data.update({"num_image_tokens": num_image_tokens, "num_image_patches": num_image_patches})
+        return MultiModalData(**vision_data)
 
     @property
     def unused_input_names(self) -> list[str]:

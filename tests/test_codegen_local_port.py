@@ -274,7 +274,7 @@ def test_postconstruction_cast_save_public_reload_and_cast_back(tmp_path, partit
     config = tiny_config(partitions, n_embd=128, n_inner=192, rotary_dim=16,
                          n_positions=2048, n_ctx=2048, vocab_size=47, initializer_range=.1)
     model = CodeGenForCausalLM(config).eval()
-    original_tables = [layer.attn.embed_positions.clone() for layer in model.transformer.h]
+    original_table = model.transformer.rotary_emb.embed_positions.clone()
     original_weights = {name: tensor.clone() for name, tensor in model.state_dict().items()}
     model.half() if dtype == torch.float16 else model.bfloat16()
     ids = torch.tensor([[18, 14, 17]])
@@ -298,22 +298,19 @@ def test_postconstruction_cast_save_public_reload_and_cast_back(tmp_path, partit
         torch.testing.assert_close(public.model(ids, position_ids=positions, use_cache=False).logits,
                                    before, rtol=0, atol=0)
     assert not marker.exists()
-    for layer, original in zip(model.transformer.h, original_tables):
-        torch.testing.assert_close(layer.attn.embed_positions, original, rtol=0, atol=0)
+    torch.testing.assert_close(model.transformer.rotary_emb.embed_positions, original_table, rtol=0, atol=0)
     if partitions == 4:
         assert type(model.transformer) is VendoredCodeGenModel
     # Restoring only the derived FP32 tables is the independent reference: no
     # trained tensor may be replaced or widened to recover numerical parity.
-    for layer, original in zip(restored.transformer.h, original_tables):
-        layer.attn.embed_positions = original.clone()
+    restored.transformer.rotary_emb.embed_positions = original_table.clone()
     model.float()
     restored.float()
     with torch.inference_mode():
         torch.testing.assert_close(model(ids, position_ids=positions, use_cache=False).logits,
                                    restored(ids, position_ids=positions, use_cache=False).logits, rtol=0, atol=0)
     model.to(device="cpu", dtype=dtype)
-    for layer, original in zip(model.transformer.h, original_tables):
-        torch.testing.assert_close(layer.attn.embed_positions, original, rtol=0, atol=0)
+    torch.testing.assert_close(model.transformer.rotary_emb.embed_positions, original_table, rtol=0, atol=0)
     with torch.inference_mode():
         torch.testing.assert_close(model(ids, position_ids=positions, use_cache=False).logits, before, rtol=0, atol=0)
     model.save_pretrained(tmp_path / "second")
@@ -336,9 +333,8 @@ def test_low_dtype_construction_uses_original_fp32_rotary_math(partitions, dtype
     positions = torch.tensor([[1900, 1901, 1902]])
     with torch.inference_mode():
         actual = model(ids, position_ids=positions, use_cache=False).logits
-        for layer in model.transformer.h:
-            torch.testing.assert_close(layer.attn.embed_positions, original, rtol=0, atol=0)
-            layer.attn.embed_positions = original.clone()
+        torch.testing.assert_close(model.transformer.rotary_emb.embed_positions, original, rtol=0, atol=0)
+        model.transformer.rotary_emb.embed_positions = original.clone()
         expected = model(ids, position_ids=positions, use_cache=False).logits
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
@@ -349,18 +345,17 @@ def test_meta_move_materialization_rebuilds_fp32_rotary(partitions, assign):
     torch.manual_seed(2027)
     model = CodeGenForCausalLM(tiny_config(partitions, n_positions=2048)).eval().bfloat16()
     state = {name: tensor.clone() for name, tensor in model.state_dict().items()}
-    original = [layer.attn.embed_positions.clone() for layer in model.transformer.h]
+    original = model.transformer.rotary_emb.embed_positions.clone()
     ids = torch.tensor([[18, 14, 17]])
     positions = torch.tensor([[1900, 1901, 1902]])
     with torch.inference_mode():
         before = model(ids, position_ids=positions, use_cache=False).logits
     model.to("meta")
-    assert all(layer.attn.embed_positions.is_meta for layer in model.transformer.h)
+    assert model.transformer.rotary_emb.embed_positions.is_meta
     model.to_empty(device="cpu")
     model.load_state_dict(state, assign=assign, strict=True)
-    for layer, table in zip(model.transformer.h, original):
-        assert layer.attn.embed_positions.device.type == "cpu"
-        torch.testing.assert_close(layer.attn.embed_positions, table, rtol=0, atol=0)
+    assert model.transformer.rotary_emb.embed_positions.device.type == "cpu"
+    torch.testing.assert_close(model.transformer.rotary_emb.embed_positions, original, rtol=0, atol=0)
     with torch.inference_mode():
         torch.testing.assert_close(model(ids, position_ids=positions, use_cache=False).logits, before, rtol=0, atol=0)
     assert all("embed_positions" not in key for key in model.state_dict())
@@ -369,21 +364,20 @@ def test_meta_move_materialization_rebuilds_fp32_rotary(partitions, assign):
 @pytest.mark.parametrize("partitions", [4, 8])
 def test_failed_dtype_conversion_preserves_rotary_and_retry(partitions):
     model = CodeGenForCausalLM(tiny_config(partitions)).eval()
-    original = [layer.attn.embed_positions.clone() for layer in model.transformer.h]
+    original = model.transformer.rotary_emb.embed_positions.clone()
     tables_seen = []
 
     def interrupted_cast(tensor):
-        if tensor.shape == original[0].shape:
+        if tables_seen:
+            raise RuntimeError("injected failure after rotary table cast")
+        if tensor.shape == original.shape:
             tables_seen.append(tensor)
-            if len(tables_seen) == 2:
-                raise RuntimeError("injected failure after first rotary table cast")
         return tensor.bfloat16() if tensor.is_floating_point() else tensor
 
     with pytest.raises(RuntimeError, match="injected failure"):
         model._apply(interrupted_cast)
-    assert len(tables_seen) == 2
-    for layer, table in zip(model.transformer.h, original):
-        torch.testing.assert_close(layer.attn.embed_positions, table, rtol=0, atol=0)
+    assert len(tables_seen) == 1
+    torch.testing.assert_close(model.transformer.rotary_emb.embed_positions, original, rtol=0, atol=0)
     model.bfloat16()
     state = model.state_dict()
     reference = CodeGenForCausalLM._from_config(tiny_config(partitions), dtype=torch.bfloat16).eval()

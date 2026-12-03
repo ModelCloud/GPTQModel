@@ -1,20 +1,10 @@
 # GPT-QModel Transformers 5 model ports
 
-GPT-QModel requires `transformers>=5.23.0,<5.24` and Python 3.11+, and it
-quantizes, runs inference and trains **only** on the Transformers 5.23 ABI.
-
-The requirement is pinned to one Transformers minor release on purpose. The
-vendored families in `gptqmodel/models/ports/native/` are verbatim 5.23 sources
-that subclass and call Transformers' framework internals (`PreTrainedModel`,
-cache layers, masking, attention dispatch, conversion mappings, tokenizer and
-processor backends), and that framework ABI is only stable within a minor
-release. Supporting a new minor (for example 5.24) is a deliberate re-vendor,
-not a requirement bump: re-run `scripts/vendor_transformers_ports.py --refresh`
-against the new source, re-apply GPT-QModel's modernizations, regenerate the
-parity fixtures (`scripts/generate_native_port_parity_fixtures.py`), and pass
-`tests/test_native_port_parity.py`, `tests/test_native_auto_registry.py` and
-the `tests/test_native_definition_loading_*.py` suites before widening the pin
-in `requirements.txt`.
+GPT-QModel requires `transformers>=5.25.1` and Python 3.11+. The native ports
+are generated from the Transformers 5.25.1 sources and use its framework APIs.
+When updating the source release, refresh the ports and their local patches with
+`scripts/vendor_transformers_ports.py --refresh`, regenerate the parity fixtures,
+and run the native parity, auto-registry and definition-loading tests.
 
 ## Porting policy
 
@@ -29,7 +19,7 @@ in `requirements.txt`.
   attention-function registry, RoPE utilities, `GradientCheckpointingLayer`,
   `GenerationMixin`, outputs, initialization, processing/tokenization base
   classes, utils). They never import `transformers.models.*`.
-- **No backward compatibility.** Ports are written to the 5.23 conventions:
+- **No backward compatibility.** Ports are written to the 5.25 conventions:
   no `cache_position`, no tuple or legacy caches, no `rope_scaling` reads, no
   `return_dict` tuple plumbing, no version checks or import fallbacks for
   Transformers symbols. Released configs with old field names are converted
@@ -54,7 +44,7 @@ in `requirements.txt`.
   `trust_remote_code` and the safety bypass cannot replace a definition-owned
   loader. Checkpoint Python for an unsupported model still needs both
   `trust_remote_code=True` and `GPTQ_BYPASS_SAFETY_CHECKS=1`, and runs on
-  unmodified Transformers 5.23 without compatibility shims. See
+  unmodified Transformers 5.25 without compatibility shims. See
   [implementation selection](trust-remote-code-isolation.md).
 - **Enforced.** `tests/test_model_port_policy.py` fails on a definition
   without a `LocalModelLoader`, a `transformers.models.*` import (or top-level
@@ -77,7 +67,7 @@ repository's Apache-2.0 `LICENSE`.
 ## Vendored Transformers families
 
 `gptqmodel/models/ports/native/<family>` is generated from the Transformers
-5.23 sources by `scripts/vendor_transformers_ports.py`; the generator is the
+5.25.1 sources by `scripts/vendor_transformers_ports.py`; the generator is the
 source of truth. GPT-QModel's hand edits (5.23-convention rewrites such as
 `capture_outputs`/`can_return_tuple` instead of legacy return paths) are
 recorded as `scripts/vendor_patches/<family>.patch` and applied after copying,

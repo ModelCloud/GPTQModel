@@ -79,7 +79,8 @@ _REPO_ROOT = _TESTS_DIR.parent
 for path in (_REPO_ROOT, _TESTS_DIR, _MODELS_TESTS_DIR):
     path_str = str(path)
     if path_str not in sys.path:
-        sys.path.insert(0, path_str)
+        # Local helpers such as tests/kernels must follow installed dependencies.
+        sys.path.append(path_str)
 
 
 _OPT_IN_MARKERS = (

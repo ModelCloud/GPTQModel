@@ -81,7 +81,7 @@ class MiniCPMV4_6QModel(BaseQModel):
         x, kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
         # Calibration is an uncached prefill. A mutable recurrent/KV cache
         # would advance on the reference and again on each candidate replay.
-        if any(kwargs.get(key) is not None for key in ("cache_params", "past_key_values")):
+        if any(kwargs.get(key) is not None for key in ("cache", "cache_params", "past_key_values")):
             raise NotImplementedError("MiniCPM-V 4.6 AWQ requires uncached calibration context")
         if getattr(module, "layer_type", None) == "linear_attention":
             if x.ndim != 3:

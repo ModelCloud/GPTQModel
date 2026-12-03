@@ -154,7 +154,7 @@
    "use_mamba_kernels": true,
    "vocab_size": 99
   },
-  "transformers_version": "5.23.0",
+  "transformers_version": "5.25.1",
   "video_pruning_rate": 0.0,
   "video_temporal_patch_size": 2,
   "video_token_id": null,

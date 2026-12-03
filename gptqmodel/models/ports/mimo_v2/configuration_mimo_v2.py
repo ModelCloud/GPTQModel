@@ -66,7 +66,7 @@ def _to_plain_dict(value):
 class MiMoV2Config(PretrainedConfig):
 
     model_type = "mimo_v2"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     base_model_tp_plan = _MIMOV2_SPLIT_TP_PLAN
     base_model_pp_plan = _MIMOV2_PP_PLAN

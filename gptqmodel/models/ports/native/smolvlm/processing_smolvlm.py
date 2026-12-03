@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.23.0 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.23 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
 # Copyright 2025 The HuggingFace Inc. team.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -20,7 +20,7 @@ Processor class for SmolVLM.
 from datetime import timedelta
 
 from transformers.image_utils import make_nested_list_of_images
-from transformers.processing_utils import ProcessingKwargs, ProcessorMixin
+from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin
 from transformers.utils import auto_docstring, is_num2words_available, logging
 from transformers.utils.deprecation import deprecate_attr
 
@@ -44,7 +44,7 @@ else:
 
 
 # The correct chat template to be used for videos after #38105
-DEFAULT_CHAT_TEMPLATE = "<|im_start|>{% for message in messages %}{{message['role'] | capitalize}}{% if message['content'][0]['type'] == 'image' %}{{':'}}{% else %}{{': '}}{% endif %}{% for line in message['content'] %}{% if line['type'] == 'text' %}{{line['text']}}{% elif line['type'] == 'image' %}{{ '<image>' }}{% elif line['type'] == 'video' %}{{ '<video>' }}{% endif %}{% endfor %}<end_of_utterance>\n{% endfor %}{% if add_generation_prompt %}{{ 'Assistant:' }}{% endif %}"
+DEFAULT_CHAT_TEMPLATE = "<|im_start|>{% for message in messages %}{{message['role'] | capitalize}}{% if message['content'] is string %}{{': ' + message['content']}}{% else %}{% if message['content'][0]['type'] == 'image' %}{{':'}}{% else %}{{': '}}{% endif %}{% for line in message['content'] %}{% if line['type'] == 'text' %}{{line['text']}}{% elif line['type'] == 'image' %}{{ '<image>' }}{% elif line['type'] == 'video' %}{{ '<video>' }}{% endif %}{% endfor %}{% endif %}<end_of_utterance>\n{% endfor %}{% if add_generation_prompt %}{{ 'Assistant:' }}{% endif %}"
 
 
 def _prompt_split_image(
@@ -167,7 +167,6 @@ class SmolVLMProcessor(ProcessorMixin):
         )
 
     def replace_video_token(self, video_inputs: dict, video_idx: int, **kwargs) -> str:
-        num_frames = video_inputs["pixel_values"].shape[1]
         metadata = video_inputs["video_metadata"][video_idx]
         if metadata.fps is None:
             logger.warning_once(
@@ -177,6 +176,7 @@ class SmolVLMProcessor(ProcessorMixin):
             )
             metadata.fps = 24
         timestamps = [(int(second // 60), int(second % 60)) for second in metadata.timestamps]
+        num_frames = len(timestamps)
         duration = int(metadata.duration) if metadata.duration is not None else int(metadata.timestamps[-1])
         duration_td = timedelta(seconds=int(duration))
         prompt = DEFAULT_VIDEO_INTRO.format(frame_count=num2words(num_frames), video_duration=str(duration_td))
@@ -232,12 +232,8 @@ class SmolVLMProcessor(ProcessorMixin):
                 The Jinja template to use for formatting the conversation. If not provided, the tokenizer's
                 chat template is used.
         """
-        if isinstance(conversation, (list, tuple)) and (
-            isinstance(conversation[0], (list, tuple)) or hasattr(conversation[0], "content")
-        ):
-            conversations = conversation
-        else:
-            conversations = [conversation]
+        # We only normalize here to look for videos. The original conversation is what we pass on below.
+        conversations, _ = self._normalize_conversations(conversation)
 
         has_video = any(
             (isinstance(content, dict) and content["type"] == "video")
@@ -277,6 +273,42 @@ class SmolVLMProcessor(ProcessorMixin):
     @property
     def unused_input_names(self) -> list[str]:
         return ["rows", "cols", "video_metadata"]
+
+    def _get_num_multimodal_tokens(self, image_sizes=None, video_sizes=None, **kwargs):
+        """
+        Computes the number of placeholder tokens needed for multimodal inputs with the given sizes.
+
+        Args:
+            image_sizes (`list[list[int]]`, *optional*):
+                The input sizes formatted as (height, width) per each image.
+            video_sizes (`list[list[int]]`, *optional*):
+                The input sizes formatted as (num_frames, height, width) per each video.
+
+        Returns:
+            `MultiModalData`: A `MultiModalData` object holding number of tokens per each of the provided
+            input modalities, along with other useful data.
+        """
+
+        vision_data = {}
+        if image_sizes is not None:
+            images_kwargs = self._merge_kwargs(**kwargs)["images_kwargs"]
+
+            num_image_tokens = []
+            num_image_patches = []
+            for image_size in image_sizes:
+                _, num_rows, num_cols = self.image_processor.get_number_of_image_patches(*image_size, images_kwargs)
+                # Each split crop plus the global image
+                num_crops = num_rows * num_cols + 1
+                num_image_tokens.append(self.image_seq_len * num_crops)
+                num_image_patches.append(num_crops)
+
+            vision_data.update({"num_image_tokens": num_image_tokens, "num_image_patches": num_image_patches})
+
+        if video_sizes is not None:
+            # Videos are always processed without image splitting, one global view per frame
+            vision_data["num_video_tokens"] = [num_frames * self.image_seq_len for num_frames, _, _ in video_sizes]
+
+        return MultiModalData(**vision_data)
 
 
 __getattr__ = deprecate_attr(__name__, rename={"SmolVLMProcessorKwargs": (ProcessingKwargs, "5.29.0")})

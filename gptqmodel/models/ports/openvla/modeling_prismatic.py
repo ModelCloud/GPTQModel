@@ -16,6 +16,7 @@ from torch import nn
 from transformers import GenerationMixin, PreTrainedModel
 from transformers.cache_utils import DynamicCache
 from transformers.modeling_outputs import CausalLMOutputWithPast
+from transformers.utils.deprecation import deprecate_kwarg
 
 from .configuration_prismatic import OpenVLAConfig, PrismaticConfig
 
@@ -101,7 +102,7 @@ class PrismaticForConditionalGeneration(PreTrainedModel, GenerationMixin):
     main_input_name = "input_ids"
     _supports_sdpa = True
     _no_split_modules = ["PrismaticProjector", "LlamaDecoderLayer", "MistralDecoderLayer", "PhiDecoderLayer"]
-    _skip_keys_device_placement = ["past_key_values"]
+    _skip_keys_device_placement = ["cache"]
 
     def __init__(self, config):
         super().__init__(config)
@@ -199,19 +200,20 @@ class PrismaticForConditionalGeneration(PreTrainedModel, GenerationMixin):
             )
         raise ValueError("OpenVLA cached attention mask does not match the cached sequence")
 
+    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, pixel_values=None, labels=None,
-                inputs_embeds=None, past_key_values=None, use_cache=None, output_attentions=None,
+                inputs_embeds=None, cache=None, use_cache=None, output_attentions=None,
                 output_hidden_states=None, output_projector_features=None, return_dict=None,
                 position_ids=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("OpenVLA requires exactly one of input_ids and inputs_embeds")
-        if past_key_values is not None and not isinstance(past_key_values, DynamicCache):
+        if cache is not None and not isinstance(cache, DynamicCache):
             raise ValueError("OpenVLA currently supports native DynamicCache only")
-        cached = past_key_values is not None and past_key_values.get_seq_length() > 0
+        cached = cache is not None and cache.get_seq_length() > 0
         features = None
         if cached:
             length = input_ids.shape[1] if input_ids is not None else inputs_embeds.shape[1]
-            attention_mask = self._cached_mask(attention_mask, past_key_values, length)
+            attention_mask = self._cached_mask(attention_mask, cache, length)
         elif pixel_values is not None:
             inputs_embeds, attention_mask, labels, position_ids, features = self._multimodal_inputs(
                 input_ids, inputs_embeds, pixel_values, attention_mask, labels, position_ids,
@@ -219,7 +221,7 @@ class PrismaticForConditionalGeneration(PreTrainedModel, GenerationMixin):
             input_ids = None
         result = self.language_model(
             input_ids=input_ids, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-            labels=labels, past_key_values=past_key_values, position_ids=position_ids,
+            labels=labels, past_key_values=cache, position_ids=position_ids,
             use_cache=(self.config.text_config.use_cache if use_cache is None else use_cache) and not self.training,
             output_attentions=output_attentions, output_hidden_states=output_hidden_states, return_dict=True,
             **kwargs,

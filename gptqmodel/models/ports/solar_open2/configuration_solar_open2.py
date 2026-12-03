@@ -64,7 +64,7 @@ class SolarOpen2Config(PreTrainedConfig):
     """
 
     model_type = "solar_open2"
-    keys_to_ignore_at_inference = ["past_key_values"]
+    keys_to_ignore_at_inference = ["cache"]
 
     # Routed experts are a per-expert ModuleList (released checkpoint layout), not fused
     # `gate_up_proj` tensors, so no packed/grouped-GEMM expert plans apply.
