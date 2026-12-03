@@ -322,29 +322,36 @@ def _definition(name):
     return next(cls for cls in _all_definitions() if cls.__name__ == name)
 
 
-# What each definition passed to `processor.apply_chat_template` when it still
-# owned a `prepare_inputs_for_conversations` copy, written out independently of
-# the `chat_template_kwargs` data that replaced those copies.
+# Pin each shared processor call independently of the definition it exercises.
 _TEMPLATE = {"tokenize": True, "add_generation_prompt": True, "return_dict": True, "return_tensors": "pt"}
 _PADDING = {**_TEMPLATE, "padding": True}
 _PROCESSOR_PADDING = {**_TEMPLATE, "processor_kwargs": {"padding": True}}
-REPLACED_CHAT_TEMPLATE_CALLS = {
+EXPECTED_CHAT_TEMPLATE_CALLS = {
     "Apertus1p5QModel": {**_TEMPLATE, "add_generation_prompt": False, "processor_kwargs": {"padding": True}},
+    "AriaQModel": _TEMPLATE,
     "CohereCompassQModel": _PADDING,
     "DeepSeekVLQModel": _TEMPLATE,
     "DiffusionGemmaQModel": _TEMPLATE,
+    "FuyuQModel": _TEMPLATE,
     "Gemma3ForConditionalGenerationGPTQ": _TEMPLATE,
+    "GitQModel": _TEMPLATE,
+    "GraniteDoclingQModel": _TEMPLATE,
+    "HYV4VLQModel": _TEMPLATE,
     "HunYuanVLQModel": _PROCESSOR_PADDING,
-    "InklingMMQModel": {**_PADDING, "reasoning_effort": "medium"},
     "Inkling2LoopQModel": _PADDING,
+    "Inkling2QModel": _PADDING,
+    "InklingMMQModel": {**_PADDING, "reasoning_effort": "medium"},
     "InternS2PreviewQModel": _PROCESSOR_PADDING,
     "InternVLQModel": _TEMPLATE,
     "LFM2VLQModel": _PADDING,
     "LFM3OmniQModel": _PADDING,
     "LFM3VLQModel": _PADDING,
+    "LlavaOnevision15QModel": _TEMPLATE,
     "LlavaQModel": _PADDING,
     "LlavaQwen2QModel": _PADDING,
+    "MossTranscribeDiarizeQModel": _PADDING,
     "MuseGlimmerQModel": _TEMPLATE,
+    "OmniASRQModel": _PADDING,
     "SmolVLMQModel": _PADDING,
 }
 
@@ -373,10 +380,10 @@ def test_every_base_chat_template_definition_is_pinned():
         if cls.conversation_calibration and cls.prepare_inputs_for_conversations.__func__ is base_template
     }
 
-    assert on_base_path == set(REPLACED_CHAT_TEMPLATE_CALLS)
+    assert on_base_path == set(EXPECTED_CHAT_TEMPLATE_CALLS)
 
 
-@pytest.mark.parametrize("name", sorted(REPLACED_CHAT_TEMPLATE_CALLS))
+@pytest.mark.parametrize("name", sorted(EXPECTED_CHAT_TEMPLATE_CALLS))
 def test_chat_template_kwargs_reproduce_the_replaced_calls(name, monkeypatch):
     cls = _definition(name)
     declared = copy.deepcopy(dict(cls.chat_template_kwargs))
@@ -391,7 +398,7 @@ def test_chat_template_kwargs_reproduce_the_replaced_calls(name, monkeypatch):
         batches = model.prepare_dataset(conversations, batch_size=2)
         assert len(batches) == 1
 
-    assert processor.calls == [REPLACED_CHAT_TEMPLATE_CALLS[name]] * 2
+    assert processor.calls == [EXPECTED_CHAT_TEMPLATE_CALLS[name]] * 2
     assert dict(cls.chat_template_kwargs) == declared
 
 
@@ -405,7 +412,7 @@ class _ShortBatchProcessor:
         }
 
 
-@pytest.mark.parametrize("name", sorted(REPLACED_CHAT_TEMPLATE_CALLS))
+@pytest.mark.parametrize("name", sorted(EXPECTED_CHAT_TEMPLATE_CALLS))
 def test_conversation_min_length_applies_only_when_requested(name, monkeypatch):
     """Unset `min_length` keeps short conversation batches, as the per-model overrides did."""
 
