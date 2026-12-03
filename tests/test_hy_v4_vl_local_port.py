@@ -74,7 +74,7 @@ def test_native_weight_formats_real_checkpoint_paths_and_defused_experts(tmp_pat
         model.eval()
         ids = torch.tensor([[1, 3, 7, 9, 8, 12]])
         expected = reference(ids).logits
-        torch.testing.assert_close(model(ids).logits,expected,atol=2e-6,rtol=2e-5)
+        torch.testing.assert_close(model(ids).logits, expected, atol=2e-6, rtol=2e-5)
         assert _convert_model_with_defuser(HYV4VLQModel, model, False)
         assert isinstance(
             model.model.language_model.layers[1].mlp.experts.get_submodule("3.gate_proj"), torch.nn.Linear

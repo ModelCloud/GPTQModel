@@ -21,6 +21,7 @@ from ..native.deepseek_v32.modeling_deepseek_v32 import (
     DeepseekV32MoE,
     DeepseekV32PreTrainedModel,
     DeepseekV32RMSNorm,
+    DeepseekV32RotaryEmbedding,
     DeepseekV32TopkRouter,
     apply_rotary_pos_emb_interleave,
 )
@@ -64,16 +65,16 @@ class _HyperHead(nn.Module):
         return (streams * gates.unsqueeze(-1)).sum(-2).to(streams.dtype)
 
 
-class _Rotary(nn.Module):
+class _RotaryEmbedding(DeepseekV32RotaryEmbedding):
     def __init__(self, config):
-        super().__init__()
-        dim = config.qk_rope_head_dim
-        self.register_buffer(
-            "inv_freq",
-            config.rope_parameters["rope_theta"] ** (-torch.arange(0, dim, 2).float() / dim),
-            persistent=False,
-        )
+        super().__init__(config)
         self.sections = config.rope_parameters["mrope_section"]
+
+    @staticmethod
+    def compute_default_rope_parameters(config, **kwargs):
+        dim = config.qk_rope_head_dim
+        exponent = -torch.arange(0, dim, 2, dtype=torch.float32) / dim
+        return config.rope_parameters["rope_theta"] ** exponent, 1.0
 
     def forward(self, x, positions):
         positions = positions.expand(3, -1, -1)
@@ -234,7 +235,7 @@ class HYV4VLTextModel(DeepseekV32PreTrainedModel):
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(_DecoderLayer(config, i) for i in range(config.num_hidden_layers))
         self.norm = DeepseekV32RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.rotary_emb = _Rotary(config)
+        self.rotary_emb = _RotaryEmbedding(config)
         self.hc_head = _HyperHead(config)
         self.post_init()
 

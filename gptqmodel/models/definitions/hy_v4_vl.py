@@ -36,6 +36,20 @@ class HYV4VLQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
     awq_hand_declared_folds = True
     out_of_model_tensors = {"prefixes": ["model.dfly", "model.mtp"]}
 
+    # The released Tencent index stores the stream controls under a different
+    # nesting order from the HF original-format serializer.
+    lazy_checkpoint_aliases = (
+        (
+            r"^model\.language_model\.layers\.(\d+)\.attn_hc\.(fn|scale|base)$",
+            r"model.layers.\1.hc_attn_layer.hc_pre.hc_\2",
+        ),
+        (
+            r"^model\.language_model\.layers\.(\d+)\.ffn_hc\.(fn|scale|base)$",
+            r"model.layers.\1.hc_mlp_layer.hc_pre.hc_\2",
+        ),
+        (r"^model\.language_model\.hc_head\.hc_(fn|scale|base)$", r"model.hc_head.hc_head_\1"),
+    )
+
     module_tree = [
         "model",
         "language_model",
