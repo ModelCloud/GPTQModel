@@ -6,6 +6,7 @@ import torch
 from transformers import AutoConfig, AutoModelForCausalLM
 
 from gptqmodel.models.ports.aria_text import AriaTextConfig, AriaTextForCausalLM
+from gptqmodel.models.ports.doge import DogeConfig, DogeForCausalLM
 from gptqmodel.models.ports.exaone_moe import ExaoneMoeConfig, ExaoneMoeForCausalLM
 from gptqmodel.models.ports.flex_olmo import FlexOlmoConfig, FlexOlmoForCausalLM
 from gptqmodel.models.ports.granitemoeshared import GraniteMoeSharedConfig, GraniteMoeSharedForCausalLM
@@ -16,6 +17,8 @@ from gptqmodel.models.ports.mellum import MellumConfig, MellumForCausalLM
     (GraniteMoeSharedConfig, GraniteMoeSharedForCausalLM, {"num_local_experts": 3, "shared_intermediate_size": 20}),
     (GraniteMoeSharedConfig, GraniteMoeSharedForCausalLM, {"num_local_experts": 3, "shared_intermediate_size": 0}),
     (AriaTextConfig, AriaTextForCausalLM, {"moe_num_experts": 4, "moe_topk": 2}),
+    (DogeConfig, DogeForCausalLM, {"is_moe": False}),
+    (DogeConfig, DogeForCausalLM, {"is_moe": True, "num_experts": 64}),
     (MellumConfig, MellumForCausalLM, {"num_local_experts": 4, "moe_intermediate_size": 16, "head_dim": 8,
                                      "layer_types": ["sliding_attention", "full_attention"], "sliding_window": 2,
                                      "mlp_layer_types": ["dense", "sparse"]}),
@@ -38,7 +41,9 @@ def test_routed_decoder_logits_keys_and_cache(config_cls, model_cls, extra):
         prefix = model(ids[:, :-1], use_cache=True)
         actual = model(ids[:, -1:], cache=prefix.cache).logits
         torch.testing.assert_close(model(ids).logits, expected, rtol=1e-5, atol=1e-6)
-        torch.testing.assert_close(actual, expected[:, -1:], rtol=1e-5, atol=1e-6)
+        expected_prefix = reference(ids[:, :-1], use_cache=True)
+        expected_token = reference(ids[:, -1:], cache=expected_prefix.cache).logits
+        torch.testing.assert_close(actual, expected_token, rtol=1e-5, atol=1e-6)
 
 
 def test_shared_and_routed_decoder_plans():
@@ -83,3 +88,19 @@ def test_aria_transposed_experts_retain_logits_after_defusion():
         assert _convert_model_with_defuser(AriaTextQModel, model, cleanup_original=True)
         after = model(ids).logits
     torch.testing.assert_close(after, before, rtol=1e-5, atol=1e-6)
+
+
+def test_doge_learned_mask_and_product_key_values():
+    options = {"vocab_size": 64, "hidden_size": 32, "intermediate_size": 48, "num_hidden_layers": 1,
+               "num_attention_heads": 4, "num_key_value_heads": 2, "is_moe": True, "num_experts": 64,
+               "num_experts_per_tok": 3, "keep_window_size": 3, "norm_topk_prob": True}
+    ref = AutoModelForCausalLM.from_config(AutoConfig.for_model("doge", **options), attn_implementation="eager").eval()
+    model = DogeForCausalLM(DogeConfig(**options, attn_implementation="eager")).eval()
+    ids = torch.tensor([[8, 4, 9, 13, 7], [31, 12, 4, 18, 6]])
+    with torch.no_grad():
+        layer = ref.model.layers[0]
+        layer.self_attn.A.copy_(torch.tensor([0.4, -0.8]))
+        layer.input_residual.uniform_(0.6, 1.1)
+        layer.post_attention_residual.uniform_(0.6, 1.1)
+        model.load_state_dict(ref.state_dict())
+        torch.testing.assert_close(model(ids).logits, ref(ids).logits, atol=1e-6, rtol=1e-5)
