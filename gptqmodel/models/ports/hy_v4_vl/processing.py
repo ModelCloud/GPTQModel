@@ -3,6 +3,7 @@
 
 import torch
 from transformers.feature_extraction_utils import BatchFeature
+from transformers.image_utils import SizeDict
 from transformers.processing_utils import ProcessingKwargs, ProcessorMixin
 from transformers.video_processing_utils import BaseVideoProcessor
 
@@ -32,15 +33,24 @@ class HYV4VLVideoProcessor(BaseVideoProcessor):
     image_mean = [0.5] * 3
     image_std = [0.5] * 3
     size = {"shortest_edge": 4096, "longest_edge": 33554432}
+    max_image_size = {"longest_edge": 1024**2}
 
-    def _preprocess(self, videos, size, patch_size=None, merge_size=None, return_tensors=None, **kwargs):
+    def _preprocess(
+        self,
+        videos,
+        size,
+        patch_size=None,
+        merge_size=None,
+        do_resize=True,
+        resample=None,
+        return_tensors=None,
+        **kwargs,
+    ):
         patch = patch_size or self.patch_size
         merge = merge_size or self.merge_size
         options = {
             key: kwargs[key]
             for key in (
-                "do_resize",
-                "resample",
                 "do_rescale",
                 "rescale_factor",
                 "do_normalize",
@@ -49,19 +59,33 @@ class HYV4VLVideoProcessor(BaseVideoProcessor):
             )
             if key in kwargs
         }
+        processor = HYV4VLImageProcessor(patch_size=patch, merge_size=merge, do_resize=False, **options)
+        factor = patch * merge
         patches, grids = [], []
         for frames in videos:
-            frame_count = len(frames)
-            frame_budget = max(
-                size.shortest_edge,
-                min(size.longest_edge // frame_count, getattr(self, "video_max_image_size", 768) ** 2),
-            )
-            processor = HYV4VLImageProcessor(
-                patch_size=patch,
-                merge_size=merge,
-                size={"shortest_edge": size.shortest_edge, "longest_edge": frame_budget},
-                **options,
-            )
+            frame_count, _, height, width = frames.shape
+            if do_resize:
+                # Every merged patch row ends with a newline token. Count those
+                # tokens against the video budget, alongside the actual patches.
+                max_area = self.max_image_size["longest_edge"]
+                max_tokens = size.longest_edge // (frame_count * factor**2)
+                longest = max(height, width)
+
+                def grid(edge):
+                    divisor = longest * factor
+                    return max(1, height * edge // divisor), max(1, width * edge // divisor)
+
+                low, high = 0, longest
+                while low < high:
+                    midpoint = (low + high + 1) // 2
+                    rows, cols = grid(midpoint)
+                    if rows * cols * factor**2 <= max_area and rows * (cols + 1) <= max_tokens:
+                        low = midpoint
+                    else:
+                        high = midpoint - 1
+                rows, cols = grid(low)
+                output = SizeDict(height=rows * factor, width=cols * factor)
+                frames = self.resize(frames, size=output, resample=resample)
             batch = processor(list(frames), return_tensors="pt")
             patches.append(batch.pixel_values)
             grids.append([frame_count, *batch.image_grid_thw[0, 1:].tolist()])

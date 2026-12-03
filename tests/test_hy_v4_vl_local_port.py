@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import pytest
 import torch
+from safetensors.torch import load_file, save_file
 from transformers import HYV4VLConfig as ReferenceConfig
 from transformers import HYV4VLForConditionalGeneration as ReferenceModel
 from transformers import HYV4VLImageProcessor as ReferenceImageProcessor
@@ -59,12 +60,23 @@ def tiny_config():
     }
 
 
-@pytest.mark.parametrize("original", [True, False])
+@pytest.mark.parametrize("original", ["canonical", "hf_original", "tencent"])
 def test_native_weight_formats_real_checkpoint_paths_and_defused_experts(tmp_path, original):
     with torch.random.fork_rng(), torch.inference_mode():
         torch.manual_seed(156)
         reference = ReferenceModel(ReferenceConfig(**tiny_config())).eval()
-        reference.save_pretrained(tmp_path, save_original_format=original)
+        reference.save_pretrained(tmp_path, save_original_format=original != "canonical")
+        if original == "tencent":
+            file = tmp_path / "model.safetensors"
+            raw = {
+                name.replace(".hc_pre.hc_attn_layer.", ".hc_attn_layer.hc_pre.")
+                .replace(".hc_pre.hc_mlp_layer.", ".hc_mlp_layer.hc_pre.")
+                .replace(".hc_head.hc_pre.", ".hc_head."): value
+                for name, value in load_file(file).items()
+            }
+            assert "model.layers.0.hc_attn_layer.hc_pre.hc_fn" in raw
+            assert "model.hc_head.hc_head_scale" in raw
+            save_file(raw, file)
         model, info = HYV4VLQModel.loader.from_pretrained(
             tmp_path, attn_implementation="eager", output_loading_info=True
         )
@@ -131,3 +143,20 @@ def test_raster_processor_matches_public_oracle(video):
     for key, value in expected.items():
         if isinstance(value, torch.Tensor):
             torch.testing.assert_close(actual[key], value, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("shape", [(2, 48, 64), (5, 49, 96), (2, 64, 224)])
+def test_video_resizes_each_frame_under_a_shared_pixel_budget(shape):
+    t, h, w = shape
+    pixels = torch.arange(t * 3 * h * w).view(t, 3, h, w).byte()
+    options = {
+        "size": {"shortest_edge": 1024, "longest_edge": 16384},
+        "patch_size": 16,
+        "merge_size": 2,
+        "resample": 1,
+        "video_max_image_size": 128,
+    }
+    expected = ReferenceVideoProcessor(**options)(pixels, return_tensors="pt")
+    actual = HYV4VLVideoProcessor(**options)(pixels, return_tensors="pt")
+    torch.testing.assert_close(actual.video_grid_thw, expected.video_grid_thw)
+    torch.testing.assert_close(actual.pixel_values_videos, expected.pixel_values_videos, atol=0, rtol=0)
