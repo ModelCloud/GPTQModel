@@ -7,6 +7,8 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
+from transformers import GenerationMixin
+from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from ..native.llama.configuration_llama import LlamaConfig
@@ -172,16 +174,19 @@ class BitNetAttention(LlamaAttention):
         return bitnet_linear(self.o_proj, x, self.online), weights
 
 
-class DecoderBlock(LlamaDecoderLayer):
+class DecoderBlock(GradientCheckpointingLayer):
+    forward = LlamaDecoderLayer.forward
+
     def __init__(self, config, index, attention, mlp):
-        nn.Module.__init__(self)
+        super().__init__()
         self.self_attn = attention(config, index)
         self.mlp = mlp(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
-class DiffLlamaModel(LlamaModel):
+class DiffLlamaModel(LlamaPreTrainedModel):
+    forward = LlamaModel.forward
     config_class = DiffLlamaConfig
     _supports_flash_attn = False
     _supports_flex_attn = False
@@ -190,7 +195,7 @@ class DiffLlamaModel(LlamaModel):
     _no_split_modules = ["DecoderBlock"]
 
     def __init__(self, config):
-        LlamaPreTrainedModel.__init__(self, config)
+        super().__init__(config)
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(DecoderBlock(config, i, self.attention, self.mlp) for i in range(config.num_hidden_layers))
         self.norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -205,7 +210,11 @@ class BitNetModel(DiffLlamaModel):
     mlp = BitNetMLP
 
 
-class DiffLlamaForCausalLM(LlamaForCausalLM):
+class DiffLlamaForCausalLM(LlamaPreTrainedModel, GenerationMixin):
+    forward = LlamaForCausalLM.forward
+    _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
+    _tp_plan = LlamaForCausalLM._tp_plan
+    _pp_plan = LlamaForCausalLM._pp_plan
     config_class = DiffLlamaConfig
     _supports_flash_attn = False
     _supports_flex_attn = False
@@ -213,7 +222,7 @@ class DiffLlamaForCausalLM(LlamaForCausalLM):
     _no_split_modules = ["DecoderBlock"]
 
     def __init__(self, config):
-        LlamaPreTrainedModel.__init__(self, config)
+        super().__init__(config)
         self.model = self.backbone(config)
         self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)

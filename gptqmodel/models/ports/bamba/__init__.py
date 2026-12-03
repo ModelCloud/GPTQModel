@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import torch
 from torch import nn
+from transformers import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 
 from ..native.granitemoehybrid.modeling_granitemoehybrid import (
@@ -76,13 +77,13 @@ class BambaBlock(GradientCheckpointingLayer):
         return x + self.feed_forward(self.pre_ff_layernorm(x))
 
 
-class BambaModel(GraniteMoeHybridModel):
+class BambaModel(GraniteMoeHybridPreTrainedModel):
     config_class = BambaConfig
     _no_split_modules = ["BambaBlock"]
     embedding_multiplier = 1.0
 
     def __init__(self, config):
-        GraniteMoeHybridPreTrainedModel.__init__(self, config)
+        super().__init__(config)
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(BambaBlock(config, i) for i in range(config.num_hidden_layers))
         self.final_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -95,7 +96,7 @@ class BambaModel(GraniteMoeHybridModel):
         if position_ids is None:
             inputs = input_ids if inputs_embeds is None else inputs_embeds
             position_ids = torch.arange(inputs.shape[1], device=inputs.device)[None, :]
-        return super().forward(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
+        return GraniteMoeHybridModel.forward(self, input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
                                cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
 
     @property
@@ -103,13 +104,17 @@ class BambaModel(GraniteMoeHybridModel):
         return self.final_layernorm
 
 
-class BambaForCausalLM(LlamaForCausalLM):
+class BambaForCausalLM(LlamaPreTrainedModel, GenerationMixin):
+    forward = LlamaForCausalLM.forward
+    _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
+    _tp_plan = LlamaForCausalLM._tp_plan
+    _pp_plan = LlamaForCausalLM._pp_plan
     config_class = BambaConfig
     _no_split_modules = ["BambaBlock"]
     _is_stateful = True
 
     def __init__(self, config):
-        LlamaPreTrainedModel.__init__(self, config)
+        super().__init__(config)
         self.model = BambaModel(config)
         self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)

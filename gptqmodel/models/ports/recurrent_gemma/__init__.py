@@ -7,7 +7,7 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import DynamicCache
+from transformers import DynamicCache, GenerationMixin
 from transformers.activations import ACT2FN
 from transformers.masking_utils import create_sliding_window_causal_mask
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
@@ -188,12 +188,15 @@ class RecurrentGemmaModel(LlamaPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=x, hidden_states=tuple(hiddens) or None, cache=cache)
 
 
-class RecurrentGemmaForCausalLM(LlamaForCausalLM):
+class RecurrentGemmaForCausalLM(LlamaPreTrainedModel, GenerationMixin):
+    _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
+    _tp_plan = LlamaForCausalLM._tp_plan
+    _pp_plan = LlamaForCausalLM._pp_plan
     config_class = RecurrentGemmaConfig
     _no_split_modules = ["GriffinLayer"]
 
     def __init__(self, config):
-        LlamaPreTrainedModel.__init__(self, config)
+        super().__init__(config)
         self.model = RecurrentGemmaModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.post_init()

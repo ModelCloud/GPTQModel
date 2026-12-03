@@ -7,8 +7,10 @@ from types import SimpleNamespace
 
 import torch
 from torch import nn
+from transformers import GenerationMixin
 from transformers import initialization as init
 from transformers.modeling_layers import GradientCheckpointingLayer
+from transformers.utils.output_capturing import OutputRecorder
 
 from ..native.falcon_mamba.configuration_falcon_mamba import FalconMambaConfig
 from ..native.falcon_mamba.modeling_falcon_mamba import (
@@ -92,22 +94,31 @@ class Mamba2Mixer(Zamba2MambaMixer):
             self.conv1d.register_parameter("bias", None)
 
 
-class MambaBlock(FalconMambaBlock):
+class MambaBlock(GradientCheckpointingLayer):
+    forward = FalconMambaBlock.forward
+
     def __init__(self, config, index, mixer):
-        GradientCheckpointingLayer.__init__(self)
+        super().__init__()
         self.residual_in_fp32 = config.residual_in_fp32
         self.norm = FalconMambaRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.mixer = mixer(config, index)
 
 
-class MambaModel(FalconMambaModel):
+class MambaModel(FalconMambaPreTrainedModel):
+    forward = FalconMambaModel.forward
+    get_input_embeddings = FalconMambaModel.get_input_embeddings
+    set_input_embeddings = FalconMambaModel.set_input_embeddings
     config_class = MambaConfig
     _keep_in_fp32_modules_strict = ["A_log"]
     mixer = MambaMixer
     _no_split_modules = ["MambaBlock"]
+    _can_record_outputs = {"hidden_states": [
+        OutputRecorder(MambaBlock, capture_initial_hidden_state=False),
+        OutputRecorder(FalconMambaRMSNorm, layer_name="norm_f", capture_initial_hidden_state=False),
+    ]}
 
     def __init__(self, config):
-        FalconMambaPreTrainedModel.__init__(self, config)
+        super().__init__(config)
         self.embeddings = nn.Embedding(config.vocab_size, config.hidden_size)
         self.layers = nn.ModuleList(MambaBlock(config, index, self.mixer) for index in range(config.num_hidden_layers))
         self.norm_f = FalconMambaRMSNorm(config.hidden_size, config.layer_norm_epsilon)
@@ -128,17 +139,30 @@ class Mamba2Model(MambaModel):
     mixer = Mamba2Mixer
 
 
-class MambaForCausalLM(FalconMambaForCausalLM):
+class MambaForCausalLM(FalconMambaPreTrainedModel, GenerationMixin):
+    forward = FalconMambaForCausalLM.forward
+    get_input_embeddings = FalconMambaForCausalLM.get_input_embeddings
+    set_input_embeddings = FalconMambaForCausalLM.set_input_embeddings
+    _tied_weights_keys = FalconMambaForCausalLM._tied_weights_keys
+    _can_record_outputs = MambaModel._can_record_outputs
     config_class = MambaConfig
     _keep_in_fp32_modules_strict = ["A_log"]
     backbone_class = MambaModel
     _no_split_modules = ["MambaBlock"]
 
     def __init__(self, config):
-        FalconMambaPreTrainedModel.__init__(self, config)
+        super().__init__(config)
         self.backbone = self.backbone_class(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.post_init()
+
+    def prepare_inputs_for_generation(self, input_ids, *, cache=None, attention_mask=None, use_cache=None,
+                                      is_first_iteration=False, **kwargs):
+        inputs = super().prepare_inputs_for_generation(input_ids, cache=cache, attention_mask=attention_mask,
+                                                       use_cache=use_cache, is_first_iteration=is_first_iteration, **kwargs)
+        if use_cache and not is_first_iteration:
+            inputs["attention_mask"] = None
+        return inputs
 
 
 class Mamba2ForCausalLM(MambaForCausalLM):
