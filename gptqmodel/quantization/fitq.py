@@ -21,6 +21,7 @@ encoder is GPT-QModel's:
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from contextlib import nullcontext as _nullcontext
@@ -287,7 +288,9 @@ class FITQ(Tetra):
                 rejected.append((gamma, float(scaled.max())))
         if not candidates:
             detail = "; ".join(
-                f"scale_grid factor {gamma:g} needs a row scale up to {peak:.6g}"
+                f"scale_grid factor {gamma:g} produced a non-finite row scale"
+                if not math.isfinite(peak)
+                else f"scale_grid factor {gamma:g} needs a row scale up to {peak:.6g}"
                 for gamma, peak in rejected
             )
             raise ValueError(

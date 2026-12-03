@@ -94,8 +94,11 @@ def test_row_scale_overflow_is_rejected(weight):
     x = torch.randn(64, 32)
     q = FITQ(lin, FITQConfig(bits=4), bits=4)
     q.add_batch(x)
-    with pytest.raises(ValueError, match="fp16 maximum"):
+    with pytest.raises(ValueError, match="fp16 maximum") as excinfo:
         q.quantize()
+    if weight == 3e38:
+        # The rotated RMS overflows before it can be compared with the fp16 limit.
+        assert "non-finite" in str(excinfo.value)
 
 
 def test_representable_row_scale_stays_finite():
