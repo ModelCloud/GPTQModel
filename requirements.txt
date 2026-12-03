@@ -1,6 +1,5 @@
 torch>=2.15.0
 safetensors>=0.8.0
-filelock>=4.2.4
 transformers>=5.25.1
 threadpoolctl>=3.8.0
 packaging>=26.3
