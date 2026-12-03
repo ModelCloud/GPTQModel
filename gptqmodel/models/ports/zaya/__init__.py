@@ -115,8 +115,8 @@ class ZayaQKNorm(nn.Module):
 
     def forward(self, q, k):
         def normalize(x):
-            norm = torch.linalg.vector_norm(x.float(), dim=-1, keepdim=True)
-            return (x * (self.scale / norm.clamp_min(torch.finfo(torch.float32).eps))).to(x.dtype)
+            norm = torch.linalg.vector_norm(x, dim=-1, keepdim=True)
+            return x * (self.scale / norm.clamp_min(torch.finfo(x.dtype).eps))
         return normalize(q), normalize(k) * self.temp.view(1, 1, -1, 1)
 
 
@@ -133,8 +133,8 @@ class ZayaAttention(nn.Module):
         self.is_causal = True
         self.sliding_window = config.sliding_window if config.layer_types[idx] == "hybrid_sliding" else None
 
-    def forward(self, x, attention_mask, position_embeddings, cache, **kwargs):
-        q, k, v = self.qkv_proj(x, attention_mask["conv"], cache)
+    def forward(self, x, attention_mask, position_embeddings, cache=None, conv_mask=None, **kwargs):
+        q, k, v = self.qkv_proj(x, conv_mask, cache)
         q, k = self.qk_norm(q, k)
         q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
         rotary_width = position_embeddings[0].shape[-1]
@@ -144,7 +144,7 @@ class ZayaAttention(nn.Module):
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = interface(self, q, k, v, attention_mask["causal"], scaling=self.scaling,
+        context, weights = interface(self, q, k, v, attention_mask, scaling=self.scaling,
                                      sliding_window=self.sliding_window,
                                      dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
         return self.o_proj(context.flatten(2)), weights
@@ -179,11 +179,11 @@ class ZayaRouter(nn.Module):
         if previous is not None:
             state = state + previous * self.router_states_scale
         logits = self.router_mlp(state).flatten(0, -2)
-        probs = logits.float().softmax(-1)
-        indices = (probs + self.balancing_biases).argmax(-1, keepdim=True)
+        probs = logits.softmax(-1)
+        indices = (probs.float() + self.balancing_biases).topk(1, dim=-1).indices
         weights = probs.gather(-1, indices).to(x.dtype)
         discard = indices == self.num_experts
-        return logits, indices.masked_fill(discard, 0), weights.masked_fill(discard, 0), state
+        return logits, weights.masked_fill(discard, 0), indices.masked_fill(discard, 0), state
 
 
 class ZayaSparseMoE(nn.Module):
@@ -193,7 +193,7 @@ class ZayaSparseMoE(nn.Module):
         self.experts = Qwen3MoeExperts(config)
 
     def forward(self, x, previous):
-        _, indices, weights, state = self.gate(x, previous)
+        _, weights, indices, state = self.gate(x, previous)
         return self.experts(x.flatten(0, -2), indices, weights).view_as(x), state
 
 
@@ -220,9 +220,9 @@ class ZayaDecoderLayer(GradientCheckpointingLayer):
         self.post_mlp_residual_scale = ZayaResidualScale(config)
 
     def forward(self, hidden_states, router_states=None, **kwargs):
-        branch, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
+        branch, _ = self.self_attn(self.input_layernorm(hidden_states.to(self.input_layernorm.weight.dtype)), **kwargs)
         x = self.post_attention_residual_scale(branch, hidden_states)
-        branch, state = self.mlp(self.post_attention_layernorm(x), router_states)
+        branch, state = self.mlp(self.post_attention_layernorm(x.to(self.post_attention_layernorm.weight.dtype)), router_states)
         return self.post_mlp_residual_scale(branch, x), state
 
 
@@ -265,12 +265,12 @@ class ZayaModel(MellumPreTrainedModel):
                  for kind in kinds}
         conv_mask = create_recurrent_attention_mask(**opts)
         rotary = {kind: self.rotary_emb(x, position_ids, kind) for kind in kinds}
-        x = (x + self.input_hidden_states_bias) * self.input_hidden_states_scale
+        x = ((x + self.input_hidden_states_bias) * self.input_hidden_states_scale).float()
         state = None
         for kind, layer in zip(self.config.layer_types, self.layers, strict=True):
-            x, state = layer(x, router_states=state, attention_mask={"causal": masks[kind], "conv": conv_mask},
+            x, state = layer(x, router_states=state, attention_mask=masks[kind], conv_mask=conv_mask,
                              position_embeddings=rotary[kind], cache=cache, **kwargs)
-        return MoeModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
+        return MoeModelOutputWithPast(last_hidden_state=self.norm(x.to(self.norm.weight.dtype)), cache=cache)
 
 
 class ZayaForCausalLM(Qwen3MoeForCausalLM, MellumPreTrainedModel):

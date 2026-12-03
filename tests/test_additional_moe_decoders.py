@@ -127,14 +127,16 @@ def test_jetmoe_routed_attention_and_mlp_banks_defuse():
             assert plan.find(name).quantize == (isinstance(module, torch.nn.Linear) and "router" not in name), name
 
 
-def test_zaya_learned_temperature_recurrence_and_gating():
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_zaya_learned_temperature_recurrence_and_gating(dtype):
     from gptqmodel.models.ports.zaya import ZayaConfig, ZayaForCausalLM
 
     options = {"hidden_size": 32, "num_hidden_layers": 2, "vocab_size": 64, "head_dim": 8,
                "num_attention_heads": 4, "num_key_value_heads": 2, "moe_intermediate_size": 32,
-               "num_experts": 4, "router_hidden_size": 16}
-    reference = AutoModelForCausalLM.from_config(AutoConfig.for_model("zaya", **options), attn_implementation="eager").eval()
-    model = ZayaForCausalLM(ZayaConfig(**options, attn_implementation="eager")).eval()
+               "num_experts": 4, "router_hidden_size": 16, "layer_types": ["hybrid", "hybrid_sliding"],
+               "sliding_window": 2}
+    reference = AutoModelForCausalLM.from_config(AutoConfig.for_model("zaya", **options), attn_implementation="eager").eval().to(dtype)
+    model = ZayaForCausalLM(ZayaConfig(**options, attn_implementation="eager")).eval().to(dtype)
     ids = torch.tensor([[0, 3, 8, 9], [4, 11, 35, 8]])
     mask = ids.ne(0).long()
     with torch.no_grad():
@@ -142,8 +144,9 @@ def test_zaya_learned_temperature_recurrence_and_gating():
             if name.endswith(("qk_norm.temp", "_scale", "_bias")):
                 param.uniform_(0.15, 0.9)
         model.load_state_dict(reference.state_dict(), strict=True)
+        tolerance = {"rtol": 1e-5, "atol": 1e-6} if dtype == torch.float32 else {"rtol": 0.003, "atol": 0.0005}
         expected = reference(ids, attention_mask=mask).logits
-        torch.testing.assert_close(model(ids, attention_mask=mask).logits, expected, rtol=1e-5, atol=1e-6)
+        torch.testing.assert_close(model(ids, attention_mask=mask).logits, expected, **tolerance)
         cache = model(ids[:, :-1], attention_mask=mask[:, :-1], use_cache=True).cache
         torch.testing.assert_close(model(ids[:, -1:], attention_mask=mask, cache=cache).logits, expected[:, -1:],
-                                   rtol=1e-5, atol=1e-6)
+                                   **tolerance)
