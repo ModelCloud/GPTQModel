@@ -35,11 +35,14 @@ class HYV4Config(HYV4VLTextConfig):
 
 
 class HYV4Model(HYV4VLTextModel):
+    # The expert dispatcher is defined in the module that provides the reused expert bank.
+    _can_set_experts_implementation = HYV4VLTextModel._can_set_experts_implementation
     config_class = HYV4Config
     rotary_embedding_class = DeepseekV32RotaryEmbedding
 
 
 class HYV4ForCausalLM(DeepseekV32ForCausalLM):
+    _can_set_experts_implementation = HYV4VLTextModel._can_set_experts_implementation
     config_class = HYV4Config
     _keep_in_fp32_modules_strict = [*HYV4Model._keep_in_fp32_modules_strict, "lm_head"]
     _supports_sdpa = False

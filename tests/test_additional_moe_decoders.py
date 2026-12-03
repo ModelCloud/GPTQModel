@@ -10,8 +10,10 @@ from gptqmodel.models.ports.doge import DogeConfig, DogeForCausalLM
 from gptqmodel.models.ports.exaone_moe import ExaoneMoeConfig, ExaoneMoeForCausalLM
 from gptqmodel.models.ports.flex_olmo import FlexOlmoConfig, FlexOlmoForCausalLM
 from gptqmodel.models.ports.granitemoeshared import GraniteMoeSharedConfig, GraniteMoeSharedForCausalLM
+from gptqmodel.models.ports.hy_v4 import HYV4ForCausalLM
 from gptqmodel.models.ports.jetmoe import JetMoeConfig, JetMoeForCausalLM
 from gptqmodel.models.ports.mellum import MellumConfig, MellumForCausalLM
+from gptqmodel.models.ports.zaya import ZayaForCausalLM
 
 
 @pytest.mark.parametrize(("config_cls", "model_cls", "extra"), [
@@ -150,3 +152,11 @@ def test_zaya_learned_temperature_recurrence_and_gating(dtype):
         cache = model(ids[:, :-1], attention_mask=mask[:, :-1], use_cache=True).cache
         torch.testing.assert_close(model(ids[:, -1:], attention_mask=mask, cache=cache).logits, expected[:, -1:],
                                    **tolerance)
+
+
+@pytest.mark.parametrize("model_class", [GraniteMoeSharedForCausalLM, HYV4ForCausalLM, ZayaForCausalLM])
+def test_shared_expert_implementation_supports_grouped_mm(model_class):
+    config = model_class.config_class(num_hidden_layers=1, experts_implementation="grouped_mm")
+    with torch.device("meta"):
+        model = model_class(config)
+    assert model.model.config._experts_implementation == "grouped_mm"

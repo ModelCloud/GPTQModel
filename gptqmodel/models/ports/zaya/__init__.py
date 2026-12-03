@@ -227,6 +227,8 @@ class ZayaDecoderLayer(GradientCheckpointingLayer):
 
 
 class ZayaModel(MellumPreTrainedModel):
+    # The expert dispatcher is defined in the module that provides the reused expert bank.
+    _can_set_experts_implementation = Qwen3MoeForCausalLM._can_set_experts_implementation
     config_class = ZayaConfig
     _no_split_modules = ["ZayaDecoderLayer"]
     _can_record_outputs = {
@@ -274,6 +276,7 @@ class ZayaModel(MellumPreTrainedModel):
 
 
 class ZayaForCausalLM(Qwen3MoeForCausalLM, MellumPreTrainedModel):
+    _can_set_experts_implementation = Qwen3MoeForCausalLM._can_set_experts_implementation
     config_class = ZayaConfig
     _no_split_modules = ZayaModel._no_split_modules
     _can_record_outputs = ZayaModel._can_record_outputs

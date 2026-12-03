@@ -30,6 +30,8 @@ class GraniteMoeSharedDecoderLayer(GraniteMoeDecoderLayer):
 
 
 class GraniteMoeSharedModel(GraniteMoePreTrainedModel):
+    # The expert dispatcher is defined in the module that provides the reused expert bank.
+    _can_set_experts_implementation = GraniteMoeModel._can_set_experts_implementation
     config_class = GraniteMoeSharedConfig
     forward = GraniteMoeModel.forward
 
@@ -45,6 +47,7 @@ class GraniteMoeSharedModel(GraniteMoePreTrainedModel):
 
 
 class GraniteMoeSharedForCausalLM(GraniteMoeForCausalLM):
+    _can_set_experts_implementation = GraniteMoeModel._can_set_experts_implementation
     config_class = GraniteMoeSharedConfig
 
     def __init__(self, config):
