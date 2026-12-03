@@ -47,7 +47,8 @@ class _AbsoluteEmbeddings(nn.Module):
 
     def forward(self, input_ids, inputs_embeds, position_ids, token_type_ids, task_type_ids):
         hidden = self.word_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
-        hidden = hidden * self.scale
+        if self.scale != 1.0:
+            hidden = hidden * self.scale
         for name, ids in (("token_type_embeddings", token_type_ids), ("task_type_embeddings", task_type_ids)):
             bank = getattr(self, name, None)
             if bank is not None:
@@ -107,9 +108,12 @@ class _Backbone(RobertaPreTrainedModel):
             "xmod",
         }
         width = getattr(config, "input_embedding_size", getattr(config, "embedding_size", config.hidden_size))
-        self.embeddings = RobertaEmbeddings(config) if self.relative_to_pad else _AbsoluteEmbeddings(config, width)
-        if config.model_type == "roc_bert":
+        if self.relative_to_pad:
+            self.embeddings = RobertaEmbeddings(config)
+        elif config.model_type == "roc_bert":
             self.embeddings = _CharacterEmbeddings(config)
+        else:
+            self.embeddings = _AbsoluteEmbeddings(config, width)
         if width != config.hidden_size and config.model_type != "rembert":
             self.embeddings_project = nn.Linear(width, config.hidden_size)
         self.final_norm = {

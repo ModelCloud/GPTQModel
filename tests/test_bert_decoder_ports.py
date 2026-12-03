@@ -122,3 +122,8 @@ def test_conditioned_decoder_cross_attention(family):
     with torch.inference_mode():
         expected = ref(**values).logits
         torch.testing.assert_close(local(**values).logits, expected, atol=1e-6, rtol=1e-5)
+
+
+def test_default_decoder_vocabularies_agree_with_transformers():
+    for cls in (modeling.XmodConfig, modeling.MegatronBertConfig, modeling.RoCBertConfig, modeling.XLMRobertaXLConfig):
+        assert cls().vocab_size == AutoConfig.for_model(cls.model_type).vocab_size

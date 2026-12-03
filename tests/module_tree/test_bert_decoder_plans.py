@@ -62,3 +62,40 @@ def test_decoder_quantization_plan(definition_name):
         assert plan.find(name).quantize == expected
         assert (name in quantized) == expected
     assert len(quantized) == 6
+
+
+@pytest.mark.parametrize(
+    ("model_class", "options", "expected_digest"),
+    [
+        (
+            modeling.ElectraForCausalLM,
+            {"vocab_size": 32000, "embedding_size": 768},
+            "acbd39af180f3cdf33f9685aefe649097fda7c6169e50f3df5dfdcc37789d2dd",
+        ),
+        (
+            modeling.CamembertForCausalLM,
+            {
+                "vocab_size": 32005,
+                "max_position_embeddings": 514,
+                "type_vocab_size": 1,
+                "layer_norm_eps": 1e-5,
+                "bos_token_id": 5,
+                "eos_token_id": 6,
+            },
+            "0880d8b3e1f65a3da852b536beaddb1725b67dd978cc52144d1e229ccab3ceaf",
+        ),
+    ],
+)
+def test_trained_checkpoint_tensor_inventory(model_class, options, expected_digest):
+    import hashlib
+    import json
+
+    with torch.device("meta"):
+        model = model_class(model_class.config_class(is_decoder=True, **options))
+    # The publisher stores one tensor per tied group in safetensors.
+    parameters = model.state_dict()
+    for alias, source in model._tied_weights_keys.items():
+        assert model.get_parameter(alias) is model.get_parameter(source)
+        del parameters[alias]
+    shapes = sorted((k, list(v.shape)) for k, v in parameters.items())
+    assert hashlib.sha256(json.dumps(shapes).encode()).hexdigest() == expected_digest

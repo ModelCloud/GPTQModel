@@ -134,6 +134,7 @@ class RoCBertConfig(BertConfig):
 
 class XmodConfig(RobertaConfig):
     model_type = "xmod"
+    vocab_size: int = 30522
     pre_norm: bool = False
     adapter_reduction_factor: int = 2
     adapter_layer_norm: bool = False

@@ -19,3 +19,7 @@ RemBERT https://arxiv.org/abs/2010.12821
 XLM-R XL https://arxiv.org/abs/2105.00572
 X-MOD https://arxiv.org/abs/2205.06266
 RoCBert https://arxiv.org/abs/2210.15162
+
+Trained safetensors used for numerical and tensor-inventory checks:
+https://huggingface.co/Gan1108/electraForCausalLM/tree/ad1eae28502833160326d7765ca4c241ec6cd529
+https://huggingface.co/huanghe/camemBERT_v2.0/tree/a0d36bd398ce592a7dcd917927be223cbbace383
