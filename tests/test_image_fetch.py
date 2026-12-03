@@ -198,13 +198,15 @@ def test_load_image_from_url_uses_bounded_timeout(image_server, monkeypatch):
     assert observed["kwargs"]["timeout"] is not None
 
     # Check the network side of the subprocess boundary independently too.
-    original_get = image_utils.requests.get
+    import requests
+
+    original_get = requests.get
 
     def spy_get(url, **kwargs):
         observed["request"] = kwargs
         return original_get(url, **kwargs)
 
-    monkeypatch.setattr(image_utils.requests, "get", spy_get)
+    monkeypatch.setattr(requests, "get", spy_get)
     image_utils._download_image_bytes_in_worker(
         f"{base}/ok", timeout=(1.0, 2.0), max_bytes=1024,
         deadline=time.monotonic() + 10, total_timeout=10,
@@ -584,3 +586,17 @@ def test_local_image_paths_apply_the_pixel_limit(tmp_path, monkeypatch):
         fetch_image({"image": str(path)})
     with pytest.raises(ImageFetchError, match="pixel limit"):
         fetch_image({"image": f"file://{path}"})
+
+
+def test_remote_media_install_hint_without_requests(tmp_path, monkeypatch):
+    # The fetch worker starts a fresh interpreter and honors PYTHONPATH.
+    (tmp_path / "requests.py").write_text(
+        "raise ModuleNotFoundError('No module named requests', name='requests')"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    local_image = tmp_path / "local.png"
+    local_image.write_bytes(PNG)
+    assert fetch_image({"image": str(local_image)}).size == (8, 8)
+    with pytest.raises(ImageFetchError, match=r"pip install 'gptqmodel\[remote-media\]'") as error:
+        load_image_from_url("https://example.invalid/calibration.png", attempts=3)
+    assert "attempt(s)" not in error.value.reason
