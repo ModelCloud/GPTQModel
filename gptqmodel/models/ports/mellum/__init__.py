@@ -4,8 +4,7 @@
 
 from torch import nn
 
-from ..native.laguna.modeling_laguna import LagunaModel
-from ..native.olmo3.modeling_olmo3 import Olmo3RotaryEmbedding
+from ..native.laguna.modeling_laguna import LagunaModel, LagunaRotaryEmbedding
 from ..native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from ..native.qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeDecoderLayer,
@@ -58,7 +57,7 @@ class MellumModel(Qwen3MoePreTrainedModel):
             if kind == "full_attention":
                 layer.self_attn.sliding_window = None
         self.norm = Qwen3MoeRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.rotary_emb = Olmo3RotaryEmbedding(config)
+        self.rotary_emb = LagunaRotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
 
