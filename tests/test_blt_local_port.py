@@ -1,0 +1,85 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+import hashlib
+import json
+
+import pytest
+import torch
+from transformers import BltConfig as ReferenceConfig
+from transformers import BltForCausalLM as Reference
+
+from gptqmodel.models.ports.blt import BltConfig, BltForCausalLM
+
+
+def tiny():
+    base = {
+        "hidden_size": 16,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 4,
+        "intermediate_size": 32,
+        "vocab_size": 260,
+        "head_dim": 4,
+        "max_position_embeddings": 64,
+    }
+    return {
+        "vocab_size": 260,
+        "local_attention_window_len": 3,
+        "patch_size": 3,
+        "encoder_hash_byte_group_nb_functions": 2,
+        "encoder_hash_byte_group_size": [2, 3],
+        "encoder_hash_byte_group_vocab": 113,
+        "attn_implementation": "eager",
+        "encoder_config": base | {"hidden_size_global": 32, "sliding_window": 3},
+        "decoder_config": base | {"hidden_size_global": 32},
+        "global_config": base | {"hidden_size": 32, "head_dim": 8},
+        "patcher_config": base | {"sliding_window": 3},
+    }
+
+
+@pytest.mark.parametrize("patches", [None, torch.tensor([[1, 3, 2, 2]])])
+def test_explicit_and_entropy_patched_logits(patches):
+    torch.manual_seed(19)
+    reference = Reference(ReferenceConfig(**tiny())).eval()
+    port = BltForCausalLM(BltConfig(**tiny())).eval()
+    port.load_state_dict(reference.state_dict(), strict=True)
+    ids = torch.tensor([[7, 9, 2, 11, 4, 19, 22, 5]])
+    with torch.inference_mode():
+        expected = reference(ids, patch_lengths=patches, use_cache=False).logits
+        actual = port(ids, patch_lengths=patches, use_cache=False).logits
+        torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+
+
+def test_masked_batched_byte_sequences_cross_attention_and_generation():
+    attrs = tiny()
+    attrs["encoder_config"]["cross_attn_all_layers"] = True
+    attrs["decoder_config"]["cross_attn_all_layers"] = False
+    attrs["global_config"]["hidden_size"] = 48
+    attrs["global_config"]["head_dim"] = 12
+    attrs["global_config"]["encoder_cross_output_size"] = 32
+    attrs["decoder_config"]["hidden_size_global"] = 48
+    torch.manual_seed(53)
+    ref = Reference(ReferenceConfig(**attrs)).eval()
+    port = BltForCausalLM(BltConfig(**attrs)).eval()
+    port.load_state_dict(ref.state_dict(), strict=True)
+    ids = torch.tensor([[1, 17, 9, 4, 18, 7, 11, 2], [1, 7, 4, 19, 3, 11, 5, 7]])
+    valid = torch.tensor([[1, 1, 1, 1, 1, 1, 1, 1], [1, 1, 1, 1, 1, 0, 0, 0]])
+    patches = torch.tensor([[1, 3, 4], [1, 6, 1]])
+    with torch.inference_mode():
+        expected = ref(ids, attention_mask=valid, patch_lengths=patches, use_cache=False).logits
+        actual = port(ids, attention_mask=valid, patch_lengths=patches, use_cache=False).logits
+        torch.testing.assert_close(actual, expected, atol=2e-5, rtol=1e-5)
+        expected = ref.generate(ids[:1], max_new_tokens=3, do_sample=False, use_cache=False)
+        actual = port.generate(ids[:1], max_new_tokens=3, do_sample=False)
+        torch.testing.assert_close(actual, expected)
+
+
+def test_published_one_billion_parameter_checkpoint_header():
+    # Range-read tensor names and shapes from itazap/blt-1b-hf/model.safetensors.
+    config = BltConfig(encoder_config={"intermediate_size": 2816})
+    with torch.device("meta"):
+        model = BltForCausalLM(config)
+    inventory = sorted((name, list(weight.shape)) for name, weight in model.state_dict().items())
+    assert len(inventory) == 510
+    fingerprint = hashlib.sha256(json.dumps(inventory, separators=(",", ":")).encode()).hexdigest()
+    assert fingerprint == "dcf11022a57166fc51e7f364d2e6a077c1a96c84c47172e8516b3f79d122c507"
