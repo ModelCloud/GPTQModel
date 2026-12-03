@@ -200,6 +200,13 @@ class Inkling2LoopTextConfig(PreTrainedConfig):
             return None
         return formats[layer_idx]
 
+    @classmethod
+    def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
+        loaded = super().from_pretrained(pretrained_model_name_or_path, **kwargs)
+        config = loaded[0] if isinstance(loaded, tuple) else loaded
+        _read_text_layout(config, pretrained_model_name_or_path, kwargs.get("subfolder"), "model")
+        return loaded
+
 
 class Inkling2LoopConfig(PreTrainedConfig):
     """Wrapper config: a vision backbone plus the looped language model."""
@@ -247,29 +254,33 @@ class Inkling2LoopConfig(PreTrainedConfig):
     def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
         loaded = super().from_pretrained(pretrained_model_name_or_path, **kwargs)
         config = loaded[0] if isinstance(loaded, tuple) else loaded
-        if config.text_config.loop_layer_index_end > config.text_config.loop_layer_index_start:
-            root = Path(pretrained_model_name_or_path) / (kwargs.get("subfolder") or "")
-            index = root / "model.safetensors.index.json"
-            archive = root / "model.safetensors"
-            names = ()
-            if index.is_file():
-                names = json.loads(index.read_text())["weight_map"]
-            elif archive.is_file():
-                from safetensors import safe_open
-
-                with safe_open(archive, framework="pt") as tensors:
-                    names = tensors.keys()
-            message = "model.language_model.message_input."
-            if message + "query" in names:
-                config.text_config.fused_message_queries = message + "kv_query" not in names
-        formats = read_expert_formats(
-            pretrained_model_name_or_path,
-            subfolder=kwargs.get("subfolder"),
-            num_layers=config.text_config.num_hidden_layers,
-        )
-        if formats is not None and config.text_config.experts_formats is None:
-            config.text_config.experts_formats = formats
+        _read_text_layout(config.text_config, pretrained_model_name_or_path, kwargs.get("subfolder"), "model.language_model")
         return loaded
+
+
+def _read_text_layout(config, pretrained_model_name_or_path, subfolder, prefix):
+    if config.loop_layer_index_end > config.loop_layer_index_start:
+        root = Path(pretrained_model_name_or_path) / (subfolder or "")
+        index = root / "model.safetensors.index.json"
+        archive = root / "model.safetensors"
+        names = ()
+        if index.is_file():
+            names = json.loads(index.read_text())["weight_map"]
+        elif archive.is_file():
+            from ....weight_loader import safe_open
+
+            with safe_open(archive, framework="pt") as tensors:
+                names = tensors.keys()
+        message = f"{prefix}.message_input."
+        if message + "query" in names:
+            config.fused_message_queries = message + "kv_query" not in names
+    formats = read_expert_formats(
+        pretrained_model_name_or_path,
+        subfolder=subfolder,
+        num_layers=config.num_hidden_layers,
+    )
+    if formats is not None and config.experts_formats is None:
+        config.experts_formats = formats
 
 
 def _manifest_path(model_path: str, subfolder: Optional[str] = None) -> Optional[str]:

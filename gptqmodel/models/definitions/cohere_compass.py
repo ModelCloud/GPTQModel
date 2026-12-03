@@ -184,6 +184,11 @@ class CohereCompassQModel(BaseQModel):
 
         return prepared_kwargs
 
+    def _resolve_layer_type_replay_rotary(self):
+        # Cohere builds rotary embeddings from three-axis positions only on the
+        # layer types with RoPE. _prepare_layer_forward_kwargs handles both cases.
+        return None
+
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         """Keep isolated decoder replay aligned with Cohere's outer text loop."""
 
