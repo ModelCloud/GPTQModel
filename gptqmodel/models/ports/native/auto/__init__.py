@@ -242,6 +242,7 @@ def get_tokenizer_config(model_id_or_path, **kwargs):
 # aliases are the names llama.cpp/Qwen use before Transformers registers a
 # dedicated model type; they all normalize to the vendored text config.
 _MODEL_TYPE_ALIASES = {
+    "gpt-sw3": "gpt2",
     "qwen4": "qwen4_exp_text",
     "qwen4_text": "qwen4_exp_text",
     "qwen4_moe": "qwen4_exp_text",
@@ -264,6 +265,10 @@ def _checkpoint_model_type(model_id_or_path, **kwargs):
     selection = {key: kwargs[key] for key in ("revision", "subfolder", "token", "cache_dir", "local_files_only", "gguf_file") if key in kwargs}
     payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **selection)
     # LeRobot's published PI05 policy uses `type` as its discriminator.
+    from ....local import is_legacy_ministral
+
+    if is_legacy_ministral(payload):
+        return "ministral"
     # An explicit Transformers model_type always takes precedence.
     if "model_type" not in payload and payload.get("type") == "pi05":
         return "pi05"
@@ -344,6 +349,16 @@ class _NativeModel:
             selection = {k: v for k, v in kwargs.items() if k in _SELECTION_KEYS or k == "gguf_file"}
             config = NativeConfig.from_pretrained(model_id_or_path, **selection)
         model_class = cls._model_class(config)
+        if cls._table is _local.CAUSAL_LM:
+            from ....auto import MODEL_MAP
+            from ....local import LocalModelLoader
+
+            definition = MODEL_MAP.get(_canonical_model_type(config.model_type))
+            loader = getattr(definition, "loader", None)
+            if isinstance(loader, LocalModelLoader) and loader.model_class.rsplit(".", 1)[-1] in (
+                "NativeForCausalLM", model_class.__name__,
+            ):
+                loader.validate_checkpoint(config)
         return model_class.from_pretrained(model_id_or_path, config=cls._task_config(model_class, config), **kwargs)
 
 
@@ -517,6 +532,7 @@ _SUB_PROCESSOR_TABLES = {
     "image_processor": (_local.IMAGE_PROCESSOR, "image processor"),
     "video_processor": (_local.VIDEO_PROCESSOR, "video processor"),
     "feature_extractor": (_local.FEATURE_EXTRACTOR, "feature extractor"),
+    "audio_processor": (_local.FEATURE_EXTRACTOR, "audio processor"),
 }
 
 def _sub_processor_framework(attribute):

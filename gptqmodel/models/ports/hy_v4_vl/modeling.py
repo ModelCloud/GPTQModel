@@ -127,12 +127,13 @@ class _IndexedAttention(nn.Module):
         self.scaling = self.qk_head_dim**-0.5
         self.sinks = nn.Parameter(torch.full((self.num_heads,), config.learnable_sink_init))
         self.q_a_proj = nn.Linear(config.hidden_size, config.q_lora_rank, bias=config.attention_bias)
-        self.q_a_layernorm = DeepseekV32RMSNorm(config.q_lora_rank, config.rms_norm_eps)
+        projection_eps = getattr(config, "projection_norm_eps", config.rms_norm_eps)
+        self.q_a_layernorm = DeepseekV32RMSNorm(config.q_lora_rank, projection_eps)
         self.q_b_proj = nn.Linear(config.q_lora_rank, self.num_heads * self.qk_head_dim, bias=False)
         self.kv_a_proj_with_mqa = nn.Linear(
             config.hidden_size, self.kv_lora_rank + self.qk_rope_head_dim, bias=config.attention_bias
         )
-        self.kv_a_layernorm = DeepseekV32RMSNorm(self.kv_lora_rank, config.rms_norm_eps)
+        self.kv_a_layernorm = DeepseekV32RMSNorm(self.kv_lora_rank, projection_eps)
         self.kv_b_proj = nn.Linear(
             self.kv_lora_rank, self.num_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
         )
@@ -234,6 +235,7 @@ class _DecoderLayer(nn.Module):
 
 
 class HYV4VLTextModel(DeepseekV32PreTrainedModel):
+    rotary_embedding_class = _RotaryEmbedding
     _keep_in_fp32_modules_strict = [
         "e_score_correction_bias",
         "gate.weight",
@@ -258,7 +260,7 @@ class HYV4VLTextModel(DeepseekV32PreTrainedModel):
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(_DecoderLayer(config, i) for i in range(config.num_hidden_layers))
         self.norm = DeepseekV32RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.rotary_emb = _RotaryEmbedding(config)
+        self.rotary_emb = self.rotary_embedding_class(config)
         self.hc_head = _HyperHead(config)
         self.post_init()
 
@@ -482,6 +484,20 @@ class HYV4VLModel(PreTrainedModel):
         )
 
 
+def language_head_output(model, outputs, labels, logits_to_keep, kwargs):
+    indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
+    hidden = outputs.last_hidden_state[:, indices]
+    if isinstance(model.lm_head, nn.Linear):
+        hidden = hidden.to(model.lm_head.weight.dtype)
+    logits = model.lm_head(hidden)
+    loss = (
+        model.loss_function(logits=logits, labels=labels, vocab_size=logits.shape[-1], **kwargs)
+        if labels is not None
+        else None
+    )
+    return MoeCausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache)
+
+
 class HYV4VLForConditionalGeneration(PreTrainedModel, GenerationMixin):
     _keep_in_fp32_modules_strict = [*HYV4VLTextModel._keep_in_fp32_modules_strict, "lm_head"]
     config_class = HYV4VLConfig
@@ -532,17 +548,7 @@ class HYV4VLForConditionalGeneration(PreTrainedModel, GenerationMixin):
             mm_token_type_ids,
             **kwargs,
         )
-        indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
-        hidden = outputs.last_hidden_state[:, indices]
-        if isinstance(self.lm_head, nn.Linear):
-            hidden = hidden.to(self.lm_head.weight.dtype)
-        logits = self.lm_head(hidden)
-        loss = (
-            self.loss_function(logits=logits, labels=labels, vocab_size=logits.shape[-1], **kwargs)
-            if labels is not None
-            else None
-        )
-        return MoeCausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache)
+        return language_head_output(self, outputs, labels, logits_to_keep, kwargs)
 
     def _prepare_position_ids_for_generation(self, inputs_tensor, model_kwargs):
         if model_kwargs.get("mm_token_type_ids") is not None:

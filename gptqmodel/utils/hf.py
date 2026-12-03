@@ -1094,9 +1094,15 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
     else:
         regex_fix = True
     load_kwargs.setdefault("fix_mistral_regex", regex_fix)
-    tokenizer = NativeTokenizer.from_pretrained(
-        path, model_type=getattr(config, "model_type", None), config=config, **load_kwargs
-    )
+    from tokenicer.legacy import load_legacy_tokenizer
+    from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+    provider = NativeTokenizer.tokenizer_class(path, model_type=getattr(config, "model_type", None), config=config, **load_kwargs)
+    if provider is TokenizersBackend:
+        legacy = load_legacy_tokenizer(path, model_config=config, **load_kwargs)
+        if legacy is not None:
+            return legacy
+    tokenizer = provider.from_pretrained(path, **load_kwargs)
     _register_vendored_tokenizer(tokenizer)
     return Tokenicer._resolve_serialized_tokenizer(
         path, tokenizer, load_kwargs, prefer_serialized_tokenizer=prefer_serialized_tokenizer

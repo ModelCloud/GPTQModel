@@ -1,0 +1,4 @@
+Independent implementation of the Moshi temporal autoregressive decoder.
+Published model description and checkpoint schema:
+https://arxiv.org/abs/2410.00037
+https://huggingface.co/docs/transformers/model_doc/moshi

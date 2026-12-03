@@ -1,0 +1,3 @@
+Independent implementation of the causal XLM architecture and its multilingual embedding inputs.
+Cross-lingual Language Model Pretraining, Lample and Conneau, https://arxiv.org/abs/1901.07291
+The published XLM configuration can also select bidirectional masked language modeling.

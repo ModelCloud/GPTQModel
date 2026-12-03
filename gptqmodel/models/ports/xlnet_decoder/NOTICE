@@ -1,0 +1,4 @@
+Independent implementation from XLNet: Generalized Autoregressive Pretraining
+for Language Understanding, Yang et al., https://arxiv.org/abs/1906.08237, and
+Transformer-XL, Dai et al., https://arxiv.org/abs/1901.02860.
+Tensor layouts and forward outputs compared against Transformers 5.25.1.

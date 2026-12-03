@@ -168,8 +168,8 @@
   "status": "verbatim"
  },
  "cohere_compass/configuration_cohere_compass.py": {
-  "sha256": "2d43d21ee83d0425070e811e3656e6146ad7c3452ba615534b63e3c601ca40ef",
-  "status": "verbatim"
+  "sha256": "ba225139c6314152936ed169a5ae0cc5789f65d06de57ec5520ccdf3ecd04adc",
+  "status": "patched"
  },
  "cohere_compass/image_processing_cohere_compass.py": {
   "sha256": "64aa321db65424e0c20d4081d96f1263243782ad40bee16363602754bf4dabcc",
@@ -352,8 +352,8 @@
   "status": "verbatim"
  },
  "dots3_note/modeling_dots3_note.py": {
-  "sha256": "ddee5f9dfac0716ddac38ae45185994498078d32f7f14d1d47fda34ed869f737",
-  "status": "verbatim"
+  "sha256": "e4108857c28d714b569fe3d01db0ee94031bf3b2d3a41c56d5d698fe222cd086",
+  "status": "patched"
  },
  "dots3_note/processing_dots3_note.py": {
   "sha256": "cae8b3b7481e547b924b0537646f7eb136a178c00346f707507b83ecd50d53df",

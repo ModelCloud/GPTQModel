@@ -4,14 +4,16 @@
 from ..inkling2_loop.conversion import CheckpointRename
 
 
-def checkpoint_mapping():
-    names = {
-        r"^vit\.layers\.(\d+)\.input_layernorm\.": r"model.vision_tower.layers.\1.layer_norm1.",
-        r"^vit\.layers\.(\d+)\.post_attention_layernorm\.": r"model.vision_tower.layers.\1.layer_norm2.",
-        r"^vit\.": "model.vision_tower.",
-    }
-    for owner in ("layers", "norm", "embed_tokens", "hc_head"):
-        names[rf"^model\.{owner}\."] = f"model.language_model.{owner}."
+def checkpoint_mapping(*, multimodal=True):
+    names = {}
+    if multimodal:
+        names.update({
+            r"^vit\.layers\.(\d+)\.input_layernorm\.": r"model.vision_tower.layers.\1.layer_norm1.",
+            r"^vit\.layers\.(\d+)\.post_attention_layernorm\.": r"model.vision_tower.layers.\1.layer_norm2.",
+            r"^vit\.": "model.vision_tower.",
+        })
+        for owner in ("layers", "norm", "embed_tokens", "hc_head"):
+            names[rf"^model\.{owner}\."] = f"model.language_model.{owner}."
     for src, dst in (("hc_attn_layer", "attn_hc"), ("hc_mlp_layer", "ffn_hc")):
         for field in ("fn", "base", "scale"):
             names[rf"\.hc_pre\.{src}\.hc_{field}$"] = f".{dst}.{field}"

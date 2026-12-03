@@ -125,6 +125,7 @@ class Attention(nn.Module):
         self.scaling = c.head_dim**-0.5
         self.num_key_value_groups = c.num_attention_heads // c.num_key_value_heads
         self.indexed = c.layer_types[i] == "indexed_attention"
+        self.apply_rope = c.layer_types[i] == "sliding_attention"
         self.source = c.kv_source_layers[i]
         self.q_proj = nn.Linear(c.hidden_size, c.num_attention_heads * c.head_dim, bias=False)
         self.q_norm = Qwen3RMSNorm(c.head_dim, c.rms_norm_eps)
@@ -143,7 +144,7 @@ class Attention(nn.Module):
         q = self.q_norm(heads(self.q_proj))
         if self.source == self.layer_idx:
             k, v = self.k_norm(heads(self.k_proj)), heads(self.v_proj)
-            if not self.indexed:
+            if self.apply_rope:
                 q, k = apply_rotary_pos_emb(q, k, *rope)
             if cache is not None:
                 k, v = cache.update(k, v, self.layer_idx)
@@ -257,6 +258,8 @@ class Kolibri1_1Model(KolibriPreTrainedModel):
                 "indexed_attention": create_causal_mask(**args),
                 "sliding_attention": create_sliding_window_causal_mask(**args),
             }
+            if "full_attention" in self.config.layer_types:
+                masks["full_attention"] = masks["indexed_attention"]
         shared, pools = {}, {}
         for i, layer in enumerate(self.layers):
             x = layer(

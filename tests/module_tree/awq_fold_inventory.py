@@ -70,6 +70,16 @@ def _released(path, *key):
 # variant exists because a definition or the generic planner branches on that
 # field, or because the repository pins a released config for the definition.
 CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
+    "xlnet": {"default": {"overrides": {"attn_type": "uni"}}},
+    "reformer": {"default": {"overrides": {"is_decoder": True, "local_num_chunks_after": 0, "lsh_num_chunks_after": 0}}},
+    "xlm": {"default": {"overrides": {"causal": True}}},
+    **{family: {"default": {"overrides": {"architectures": [arch]}}}
+       for family, arch in json.loads((FIXTURE.parent / "standalone_decoder_architectures.json").read_text()).items()},
+    **{family: {"default": {"overrides": {"is_decoder": True}}} for family in (
+        "megatron-bert", "roberta-prelayernorm", "xlm-roberta-xl", "rembert", "roc_bert", "xmod",
+        "bert", "bert-generation", "camembert", "data2vec-text", "electra", "ernie", "roberta", "roformer", "xlm-roberta",
+    )},
+    "big_bird": {"default": {"overrides": {"is_decoder": True, "attention_type": "original_full"}}},
     # Jev selects the complete decoder tree from its decision backbone. Its default
     # covers qwen3_5_text; the remaining supported task layouts have distinct owners.
     "jev": {
@@ -249,6 +259,21 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         "mhc": {"end": 28, "fixed_identity": False, "iterations": 20, "pre_scale": 1.0, "start": 4, "streams": 2},
     }}},
 }
+
+# Raw Qwen4 aliases select standalone text configs. Composite checkpoints declare qwen4_exp.
+CONFIG_VARIANTS["qwen4"] = {
+    "tiny": {"overrides": {
+        **CONFIG_VARIANTS["qwen4_exp"]["tiny"]["overrides"],
+        "model_type": "qwen4_exp", "architectures": ["Qwen4ExpForConditionalGeneration"],
+    }},
+}
+for _text_alias in (
+    "qwen4_text", "qwen4_dense", "qwen4_dense_text", "qwen4_moe", "qwen4_moe_text", "qwen4dense", "qwen4moe",
+):
+    CONFIG_VARIANTS[_text_alias] = {
+        "parity": {**CONFIG_VARIANTS["qwen4_exp_text"]["parity"], "overrides": {"model_type": _text_alias}},
+    }
+
 
 # Model types that cannot be built from any config the repository carries.
 UNBUILDABLE: dict[str, str] = {

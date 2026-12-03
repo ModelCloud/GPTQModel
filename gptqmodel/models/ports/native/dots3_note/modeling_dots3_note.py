@@ -272,7 +272,12 @@ class Dots3NoteTextIndexer(nn.Module):
         scores = F.relu(scores)
 
         # Weight per head and sum across heads: [B, S, 1, H] @ [B, S, H, T] → [B, S, T]
-        weights = self.weights_proj(hidden_states.to(self.weights_proj.weight.dtype)).float() * (self.n_heads**-0.5)
+        # Dense checkpoints can keep this projection in FP32. Packed kernels
+        # own their compute dtype and accept the activation directly.
+        projection_input = hidden_states
+        if isinstance(self.weights_proj, nn.Linear):
+            projection_input = projection_input.to(self.weights_proj.weight.dtype)
+        weights = self.weights_proj(projection_input).float() * (self.n_heads**-0.5)
         index_scores = torch.matmul(weights.unsqueeze(-2), scores).squeeze(-2)
 
         # Causality needs to be taken into account when computing scores so padding tokens don't affect computation

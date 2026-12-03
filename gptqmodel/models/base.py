@@ -1855,6 +1855,7 @@ class BaseQModel(nn.Module):
     # (`prepare_inputs_for_conversations`) under the shared #4228 contract in
     # `definitions/_vlm_calibration.py`; token rows keep the text path.
     conversation_calibration: bool = False
+    accept_processor_calibration_rows: bool = False
 
     # Extra keyword arguments for the base `prepare_inputs_for_conversations`
     # call to `processor.apply_chat_template`; entries override its defaults.
@@ -2997,6 +2998,7 @@ class BaseQModel(nn.Module):
                 batch_size=batch_size,
                 options=options,
                 preprocess_func=self.preprocess_dataset,
+                accept_processor_rows=self.accept_processor_calibration_rows,
             )
         return prepare_calibration_dataset(
             self, calibration_dataset=calibration_dataset, batch_size=batch_size, logger=log, **options

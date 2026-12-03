@@ -61,6 +61,17 @@ _DEFAULT_CONFIG_DEFINITIONS = {"kimi_linear": KimiLinearNativeQModel}
 _HYBRID_CONV_LAYERS = ["conv", "full_attention", "conv", "full_attention"]
 _ROPE_DEFAULT = {"rope_type": "default", "rope_theta": 10000.0}
 CONFIG_PAYLOADS = {
+    "xlnet": {"attn_type": "uni"},
+    "reformer": {"is_decoder": True, "local_num_chunks_after": 0, "lsh_num_chunks_after": 0},
+    "xlm": {"causal": True},
+    **{family: {"architectures": [arch]} for family, arch in json.loads(
+        (Path(__file__).parent / "fixtures" / "standalone_decoder_architectures.json").read_text()
+    ).items()},
+    **{family: {"is_decoder": True, "add_cross_attention": True} for family in (
+        "megatron-bert", "roberta-prelayernorm", "xlm-roberta-xl", "rembert", "roc_bert", "xmod",
+        "bert", "bert-generation", "camembert", "data2vec-text", "electra", "ernie", "roberta", "roformer", "xlm-roberta",
+    )},
+    "big_bird": {"is_decoder": True, "attention_type": "original_full", "add_cross_attention": True},
     # Per-layer-type RoPE (NoPE on full-attention layers), as in North-Micro.
     "cohere_compass": {
         "text_config": {

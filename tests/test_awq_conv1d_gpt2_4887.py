@@ -13,6 +13,7 @@ and a tiny end-to-end GPT-2 AWQ round trip on CPU.
 """
 
 import gc
+import json
 
 import pytest
 import torch
@@ -86,8 +87,13 @@ def _inputs() -> tuple:
 
 @pytest.mark.cpu
 @pytest.mark.integration
-def test_awq_gpt2_conv1d_quantize_save_reload(tmp_path):
+@pytest.mark.parametrize("model_type", ["gpt2", "gpt-sw3"])
+def test_awq_gpt2_conv1d_quantize_save_reload(tmp_path, model_type):
     model_dir, reference_model = _tiny_gpt2(tmp_path)
+    config_path = model_dir / "config.json"
+    config = json.loads(config_path.read_text())
+    config["model_type"] = model_type
+    config_path.write_text(json.dumps(config))
     input_ids, attention_mask = _inputs()
     with torch.inference_mode():
         reference = reference_model(

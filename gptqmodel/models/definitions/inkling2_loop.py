@@ -322,6 +322,10 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
         self._inkling2_loop_final_block_banks = {}
         super().pre_quantize_generate_hook_start()
 
+    @property
+    def _language_model(self):
+        return self.model.model.language_model
+
     def lm_head_pre_quantize_generate_hook(
         self, inputs: List[List[torch.Tensor]]
     ) -> List[List[torch.Tensor]]:
@@ -341,7 +345,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
         if not inputs:
             return inputs
 
-        language_model = self.model.model.language_model
+        language_model = self._language_model
         banks = getattr(self, "_inkling2_loop_final_block_banks", None) or {}
         final_input = self.pre_quantize(language_model.final_input)
         resolved = self._resolved_pre_lm_head_norm_candidates()
@@ -426,7 +430,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
         batch_index = getattr(self, "_looped_capture_batch_index", None)
         if (
             batch_index is not None
-            and layer_idx == len(self.model.model.language_model.layers) - 1
+            and layer_idx == len(self._language_model.layers) - 1
         ):
             # Keep the batch's capture position with its own invocation so the
             # final bank does not follow the replay submission order.
@@ -463,7 +467,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
                 additional_inputs["messages"] = move_to(
                     captured_messages, device=target_device
                 )
-            if layer_idx == len(self.model.model.language_model.layers) - 1:
+            if layer_idx == len(self._language_model.layers) - 1:
                 # ``final_input`` consumes the bank after the final decoder
                 # layer appends its input. Record it here because the lm_head
                 # stage runs after every layer replay.
@@ -533,7 +537,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
                     dim=-2,
                 )
             carry.layer = layer
-        if layer_idx == len(self.model.model.language_model.layers) - 1:
+        if layer_idx == len(self._language_model.layers) - 1:
             # ``final_input`` consumes the bank after the final decoder layer.
             # The lm_head stage runs once per batch set, so keep one bank per
             # captured batch.

@@ -1,0 +1,5 @@
+The Byte Latent Transformer architecture is described in "Byte Latent Transformer:
+Patches Scale Better Than Tokens" by Artidoro Pagnoni et al.
+https://arxiv.org/abs/2412.09871
+The published checkpoint layout is available at https://huggingface.co/itazap/blt-1b-hf.
+GPT-QModel implements the architecture independently with local transformer blocks.

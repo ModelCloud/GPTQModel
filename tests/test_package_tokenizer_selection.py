@@ -135,3 +135,23 @@ def test_checkpoint_python_tokenizer_is_refused_without_the_remote_path(tmp_path
     (tmp_path / "ckpt" / "tok_evil.py").write_text("raise SystemExit('checkpoint python ran')\n")
     with pytest.raises(ValueError, match="checkpoint Python"):
         load_hf_tokenizer(path, model_config=load_model_config(path), trust_remote_code=True)
+
+
+def test_legacy_decoder_uses_tokenicer_without_checkpoint_code(tmp_path):
+    from gptqmodel.models.ports.prophetnet import ProphetNetConfig
+    from gptqmodel.utils.hf import _load_package_tokenizer
+
+    (tmp_path / "config.json").write_text('{"model_type": "prophetnet"}')
+    (tmp_path / "prophetnet.tokenizer").write_text("[PAD]\n[SEP]\n[UNK]\n[MASK]\n[X_SEP]\nhi\n!\n")
+    tokenizer = _load_package_tokenizer(str(tmp_path), ProphetNetConfig(), local_files_only=True)
+    assert type(tokenizer).__module__.startswith("tokenicer.")
+    assert tokenizer("Hi", "!")["input_ids"] == [5, 1, 6, 1]
+
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({
+        "tokenizer_class": "PrivateTokenizer", "auto_map": {"AutoTokenizer": ["custom.PrivateTokenizer", None]},
+    }))
+    marker = tmp_path / "ran"
+    (tmp_path / "custom.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()")
+    with pytest.raises(ValueError, match="PrivateTokenizer"):
+        _load_package_tokenizer(str(tmp_path), ProphetNetConfig(), local_files_only=True)
+    assert not marker.exists()

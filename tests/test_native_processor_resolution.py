@@ -137,6 +137,47 @@ def test_diffusion_gemma_processor_uses_declared_feature_extractor(tmp_path):
     assert type(processor.video_processor) is Gemma4VideoProcessor
 
 
+@pytest.mark.parametrize("layout", ["preprocessor_config", "feature_extractor", "audio_processor"])
+def test_phi4_audio_processor_roundtrip(tmp_path, layout):
+    pytest.importorskip("torchvision")
+    from gptqmodel.models.ports.native.phi4_multimodal.feature_extraction_phi4_multimodal import (
+        Phi4MultimodalFeatureExtractor,
+    )
+    from gptqmodel.models.ports.native.phi4_multimodal.image_processing_phi4_multimodal import (
+        Phi4MultimodalImageProcessor,
+    )
+    from gptqmodel.models.ports.native.phi4_multimodal.processing_phi4_multimodal import Phi4MultimodalProcessor
+
+    processor = Phi4MultimodalProcessor(
+        image_processor=Phi4MultimodalImageProcessor(),
+        audio_processor=Phi4MultimodalFeatureExtractor(audio_compression_rate=4),
+        tokenizer=_tokenizer({"image_token": "<|image|>", "audio_token": "<|audio|>"}),
+    )
+    processor.save_pretrained(tmp_path)
+    _write_config(tmp_path, "phi4_multimodal")
+    config_path = tmp_path / "processor_config.json"
+    nested = json.loads(config_path.read_text())
+    audio = nested.pop("audio_processor")
+    if layout == "preprocessor_config":
+        # JacobLinCool/phi-4-audio stores the extractor in the legacy shared file.
+        (tmp_path / "preprocessor_config.json").write_text(json.dumps(audio))
+    else:
+        nested[layout] = audio
+    config_path.write_text(json.dumps(nested))
+
+    loaded = _load_through_definition("phi4_multimodal", tmp_path)
+    assert type(loaded.audio_processor) is Phi4MultimodalFeatureExtractor
+    assert loaded.audio_processor.audio_compression_rate == 4
+    inputs = {"text": ["a <|audio|> b"], "audio": [torch.linspace(-1, 1, 16000).numpy()],
+                  "sampling_rate": 16000, "return_tensors": "pt"}
+    expected = processor(**inputs)
+    actual = loaded(**inputs)
+    assert actual.keys() == expected.keys()
+    assert actual["audio_input_features"].shape[-1] == 80
+    for key, tensor in expected.items():
+        torch.testing.assert_close(actual[key], tensor, rtol=0, atol=0)
+
+
 def test_declared_model_family_class_is_never_selected(tmp_path):
     """A declared name outside the package resolves to nothing, not to Transformers."""
 
@@ -223,6 +264,7 @@ def test_sub_processor_classes_resolve_package_locally(model_type, tmp_path):
             "image_processor": _registry.IMAGE_PROCESSOR,
             "video_processor": _registry.VIDEO_PROCESSOR,
             "feature_extractor": _registry.FEATURE_EXTRACTOR,
+            "audio_processor": _registry.FEATURE_EXTRACTOR,
         }[attribute]
         if model_type not in table and getattr(processor_class, f"{attribute}_class", None) is None:
             # Resolved only from the checkpoint's declared type; prove the
@@ -235,7 +277,7 @@ def test_sub_processor_classes_resolve_package_locally(model_type, tmp_path):
             )
             assert sibling is not None, f"{model_type}.{attribute}: no vendored class to declare"
             key = {"image_processor": "image_processor_type", "video_processor": "video_processor_type",
-                   "feature_extractor": "feature_extractor_type"}[attribute]
+                   "feature_extractor": "feature_extractor_type", "audio_processor": "feature_extractor_type"}[attribute]
             (tmp_path / "processor_config.json").write_text(json.dumps({attribute: {key: sibling}}))
         try:
             resolved = NativeProcessor.sub_processor_class(
