@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Optional, Tuple, Union
 from urllib.parse import urljoin, urlsplit
 
-import requests
 from PIL import Image
 
 
@@ -38,23 +37,6 @@ _IMAGE_FETCH_MAX_PIXELS_ENV = "GPTQMODEL_IMAGE_FETCH_MAX_PIXELS"
 
 # HTTP statuses that are worth retrying: rate limiting and server-side errors.
 _RETRYABLE_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
-
-# requests exceptions caused by the URL itself; retrying cannot help.
-_PERMANENT_REQUEST_ERRORS = tuple(
-    exc
-    for exc in (
-        getattr(requests.exceptions, name, None)
-        for name in (
-            "MissingSchema",
-            "InvalidSchema",
-            "InvalidURL",
-            "URLRequired",
-            "InvalidHeader",
-            "TooManyRedirects",
-        )
-    )
-    if exc is not None
-)
 
 
 class ImageFetchError(RuntimeError):
@@ -203,6 +185,21 @@ def _download_image_bytes_in_worker(
     allow_private_addresses: bool = False,
     max_redirects: int = DEFAULT_IMAGE_FETCH_MAX_REDIRECTS,
 ) -> bytes:
+    try:
+        import requests
+    except ModuleNotFoundError as exc:
+        if exc.name != "requests":
+            raise
+        raise _FetchFailure(
+            "Remote media downloads require requests. Install it with pip install 'gptqmodel[remote-media]'.",
+            retryable=False,
+        ) from exc
+
+    errors = requests.exceptions
+    permanent_errors = (
+        errors.MissingSchema, errors.InvalidSchema, errors.InvalidURL,
+        errors.URLRequired, errors.InvalidHeader, errors.TooManyRedirects,
+    )
     current_url = url
     redirects = 0
     while True:
@@ -234,7 +231,7 @@ def _download_image_bytes_in_worker(
             # A stall on one attempt usually means the origin is unreachable; do
             # not multiply the wall-clock cost by retrying it.
             raise _FetchFailure(f"timed out after {timeout} seconds ({exc})", retryable=False) from exc
-        except _PERMANENT_REQUEST_ERRORS as exc:
+        except permanent_errors as exc:
             raise _FetchFailure(f"request failed ({exc})", retryable=False) from exc
         except requests.RequestException as exc:
             raise _FetchFailure(f"request failed ({exc})", retryable=True) from exc
