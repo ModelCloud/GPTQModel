@@ -18,6 +18,7 @@ GEMM/GEMV.
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, Optional
 
 import torch
@@ -32,6 +33,7 @@ from ...utils.backend import BACKEND
 from . import WeightOnlyQuantLinear
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
+from ._runtime_cache import tensor_cache_key
 
 
 CODE_ORDER = ("t2", "t2p5", "t3", "t3p5", "t4", "t5", "t6")
@@ -48,6 +50,7 @@ def _bits_f32(bits: int) -> float:
 class FITQLinear(WeightOnlyQuantLinear):
     """FITQ linear with the portable Torch decode (bounded tile rows, no cache)."""
 
+    CHECKPOINT_EXACT_DTYPE_BUFFERS = ("bias",)
     CHECKPOINT_REQUIRED_BUFFERS = (
         "fitq_streams",
         "fitq_s_row",
@@ -146,11 +149,13 @@ class FITQLinear(WeightOnlyQuantLinear):
         """
 
         meta = self.fitq_meta
-        key = (meta._version, meta.data_ptr(), meta.device)
+        key = tensor_cache_key(meta)
         cached = getattr(self, "_meta_cache", None)
         if cached is None or cached[0] != key:
             code_index, rot_in, rot_out, unit_bits = (int(v) for v in meta.tolist())
-            cached = (key, (code_index, rot_in, rot_out, _bits_f32(unit_bits)))
+            unit = _bits_f32(unit_bits)
+            self._validate_meta_fields(code_index, rot_in, rot_out, unit)
+            cached = (key, (code_index, rot_in, rot_out, unit))
             self._meta_cache = cached
         return cached[1]
 
@@ -223,7 +228,13 @@ class FITQLinear(WeightOnlyQuantLinear):
 
     # ------------------------------------------------------------------ decode
     def validate_meta(self) -> None:
-        code_index, rot_in, rot_out, _ = self._host_meta()
+        self._host_meta()
+
+    def _validate_meta_fields(self, code_index: int, rot_in: int, rot_out: int, unit: float) -> None:
+        if not 0 <= code_index < len(CODE_ORDER):
+            raise ValueError(f"FITQLinear `{self.name}`: invalid checkpoint code index {code_index}.")
+        if not math.isfinite(unit) or unit <= 0:
+            raise ValueError(f"FITQLinear `{self.name}`: unit must be positive and finite, got {unit}.")
         if CODE_ORDER[code_index] != self.fitq_code:
             raise ValueError(
                 f"FITQLinear `{self.name}`: checkpoint code `{CODE_ORDER[code_index]}` != config `{self.fitq_code}`."
@@ -241,7 +252,7 @@ class FITQLinear(WeightOnlyQuantLinear):
         bits = self.fitq_sign_in if side == "in" else self.fitq_sign_out
         width = self.in_features if side == "in" else self.out_features
         cache = self.__dict__.setdefault("_signs_cache", {})
-        key = (bits._version, bits.data_ptr(), bits.device)
+        key = tensor_cache_key(bits)
         hit = cache.get(side)
         if hit is None or hit[0] != key:
             hit = (key, codec.unpack_signs(bits, width))

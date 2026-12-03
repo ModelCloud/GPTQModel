@@ -103,11 +103,13 @@ def qwen4_35b_text_config(**overrides: Any):
     interval = int(kwargs.pop("full_attention_interval", QWEN4_35B_FULL_ATTENTION_INTERVAL))
     if "layer_types" not in overrides:
         num_hidden_layers = int(kwargs["num_hidden_layers"])
+        if interval < 1:
+            raise ValueError(f"full_attention_interval must be positive, got {interval}")
         if num_hidden_layers % interval:
             raise ValueError(
                 f"num_hidden_layers ({num_hidden_layers}) must be divisible by full_attention_interval ({interval})"
             )
-        kwargs["layer_types"] = list(QWEN4_35B_LAYER_PATTERN) * (num_hidden_layers // interval)
+        kwargs["full_attention_interval"] = interval
     return Qwen4ExpTextConfig(**kwargs)
 
 

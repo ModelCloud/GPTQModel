@@ -70,12 +70,13 @@ def test_nvfp4_quantize_save_reload(tmp_path, device):
 
     qcfg = QuantizeConfig(
         method="nvfp4",
+        device=device,
         bits=4,
         group_size=16,
         desc_act=False,
         offload_to_disk=False,
     )
-    model = GPTQModel.load(str(source), qcfg, device=device, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), qcfg, dtype=torch.bfloat16)
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
