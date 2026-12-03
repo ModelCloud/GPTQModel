@@ -360,7 +360,7 @@
         ["attention.self_attention.query", "attention.self_attention.key", "attention.self_attention.query_key", "attention.self_attention.value"],
         ["attention.output.dense"],
         ["feed_forward.layer_norm:!"],
-        ["feed_forward.dense"],
+        ["feed_forward.dense.dense"],
         ["feed_forward.output.dense"]
       ]
     },

@@ -65,6 +65,9 @@ def test_hybrid_decoder_public_float_quantization_and_packed_reload(tmp_path, fa
     wrapper.quantize(CalibrationConfig(dataset=samples, min_length=1, batch_size=1), backend=BACKEND.TORCH)
     packed = {n for n, layer in wrapper.model.named_modules() if isinstance(layer, BaseQuantLinear)}
     assert packed
+    if family == "reformer":
+        for index in range(config.num_hidden_layers):
+            assert f"reformer.encoder.layers.{index}.feed_forward.dense.dense" in packed
     destination = tmp_path / "packed"
     wrapper.save(str(destination))
     backend = BACKEND.AWQ_TORCH if recipe is AWQConfig else BACKEND.TORCH

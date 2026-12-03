@@ -20,7 +20,7 @@ class ReformerQModel(BaseQModel):
         },
         "feed_forward": {
             "layer_norm": ("layer_norm:!",),
-            "dense": ("dense:0",),
+            "dense.dense": ("dense:0",),
             "output": ("dense:1",),
         },
     }]
