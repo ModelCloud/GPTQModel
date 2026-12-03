@@ -997,7 +997,8 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
         self.norm = Inkling2LoopRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.gradient_checkpointing = False
         self.final_input = Inkling2LoopBlockAttentionResidual(config)
-        self.message_input = Inkling2LoopMessageAttentionResidual(config)
+        if config.loop_layer_index_end > config.loop_layer_index_start:
+            self.message_input = Inkling2LoopMessageAttentionResidual(config)
         self.post_init()
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
