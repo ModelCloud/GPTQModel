@@ -9,6 +9,7 @@ uses AVX-512 or AVX2 when the CPU has them (scalar otherwise). The ``encode``
 op takes the same arguments as ``torch.ops.gptqmodel_fitq.encode``.
 """
 
+import sys
 from pathlib import Path
 
 from .cpp import TorchOpsJitExtension, _jit_cxx_standard, default_torch_ops_build_root
@@ -34,8 +35,11 @@ _EXTENSION = TorchOpsJitExtension(
     default_build_root=lambda: default_torch_ops_build_root("fitq_cpu"),
     display_name="FITQ CPU encoder",
     # -ffp-contract=off keeps the scalar and SIMD costs bit-identical.
-    extra_cflags=lambda: ["-O3", f"-std={_jit_cxx_standard()}", "-fopenmp", "-ffp-contract=off"],
-    extra_ldflags=["-fopenmp"],
+    extra_cflags=lambda: [
+        "-O3", f"-std={_jit_cxx_standard()}", "-ffp-contract=off",
+        *(["-Xpreprocessor", "-fopenmp"] if sys.platform == "darwin" else ["-fopenmp"]),
+    ],
+    extra_ldflags=["-lomp"] if sys.platform == "darwin" else ["-fopenmp"],
     verbose_env="GPTQMODEL_EXT_VERBOSE",
     requires_cuda=False,
     python_abi_dependent=False,
