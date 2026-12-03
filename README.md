@@ -275,9 +275,9 @@ describes packed execution for the Tenstorrent weight layouts.
 ## Model Support 🤖
 
 Support spans dense, mixture-of-experts (MoE), vision-language, and audio-language
-families. The compact list below keeps model coverage visible; the
-[complete registry](https://github.com/ModelCloud/GPTQModel/blob/main/docs/supported-models.md) lists exact model-type aliases and
-model-specific limitations. See the [5.23–5.25 model additions](docs/transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251) for language, vision, speech and action models.
+families. The [complete registry](docs/supported-models.md) lists model types and aliases.
+For architectures shared by encoders and decoders, see [choosing a decoder checkpoint](docs/supported-models.md#choosing-a-decoder-checkpoint).
+The [5.23–5.25 release inventory](docs/transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251) also covers vision, speech and action models.
 
 | Families | Supported models and variants |
 | --- | --- |

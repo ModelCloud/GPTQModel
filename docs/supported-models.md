@@ -177,7 +177,9 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 
 ### Choosing a decoder checkpoint
 
-The same Transformers model type can describe several tasks. Check the checkpoint's `config.json` before calling `GPTQModel.load`.
+Of the 200 model types in the Transformers 5.25.1 causal-LM registry, GPT-QModel recognizes 196 directly. MusicGen and MusicGen Melody use the two standalone decoder types listed below. The two Gemma 4 speculative assistants require a parent model's embeddings and KV cache during inference.
+
+The same model type can describe several tasks. Check the checkpoint's `config.json` before calling `GPTQModel.load`.
 
 | Checkpoint family | Quantization scope |
 | --- | --- |
