@@ -21,6 +21,14 @@ from gptqmodel.utils.backend import BACKEND
 
 
 DTYPES = (torch.float16, torch.bfloat16, torch.float32)
+FLOAT_BUFFERS = (
+    "row_scales",
+    "gain_centroids",
+    "rotation_signs",
+    "rotation_small",
+    "tail",
+    "bias",
+)
 
 
 def _device():
@@ -91,6 +99,47 @@ def test_forward_dtype_and_bias_epilogue(dtype):
     out2 = module(x)
     torch.testing.assert_close(out2, out, rtol=0, atol=0)
     assert torch.equal(module.codes, before)
+
+
+@pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float16))
+@pytest.mark.parametrize("in_features", (120, 125))
+def test_whole_module_dtype_cast_before_first_forward(dtype, in_features):
+    device = _device()
+    linear, result, _ = _quantize(in_features=in_features, out_features=8)
+    module = _build(linear, result, dtype)
+    stored = {
+        name: getattr(module, name).clone()
+        for name in FLOAT_BUFFERS
+        if getattr(module, name, None) is not None
+    }
+
+    # This is the whole-model cast a BF16/FP16 load performs before the first
+    # kernel forward. Tetra decodes, rotates and adds the bias in FP32, so the
+    # cast may move the storage but must not narrow it.
+    module = module.to(device=device, dtype=dtype)
+    for name, expected in stored.items():
+        actual = getattr(module, name)
+        assert actual.dtype == expected.dtype, name
+        assert torch.equal(actual.cpu(), expected), name
+
+    x = torch.randn(4, in_features, device=device, dtype=dtype)
+    out = module(x)
+    assert out.dtype == dtype
+    reference = torch.nn.functional.linear(
+        x.float(),
+        result.quantized_weight.float().to(device),
+        linear.bias.float().to(device),
+    ).to(dtype)
+    torch.testing.assert_close(out, reference, rtol=2e-3, atol=2e-3)
+
+
+def test_whole_module_dtype_cast_after_first_forward_is_rejected():
+    module = TetraLinear(bits=2, in_features=25, out_features=2, bias=False)
+    module(torch.zeros(1, 25, dtype=torch.float32))
+    with pytest.raises(RuntimeError, match="frozen after the first forward"):
+        module.to(torch.bfloat16)
+    # The lock is checked before any buffer changes dtype.
+    assert module.rotation_small.dtype == torch.float32
 
 
 @pytest.mark.parametrize(

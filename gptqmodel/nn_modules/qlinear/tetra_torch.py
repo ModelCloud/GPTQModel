@@ -47,6 +47,19 @@ class TetraLinear(WeightOnlyQuantLinear):
         "bias",
     )
 
+    # Tetra rotates, decodes and adds the bias in FP32. Every floating buffer
+    # is storage precision, not an activation-side operand, so a model dtype
+    # cast must not narrow it.
+    MODEL_DTYPE_BUFFERS = ()
+    CHECKPOINT_EXACT_DTYPE_BUFFERS = (
+        "row_scales",
+        "gain_centroids",
+        "rotation_signs",
+        "rotation_small",
+        "tail",
+        "bias",
+    )
+
     SUPPORTS_BACKENDS = [BACKEND.TETRA_TORCH]
     SUPPORTS_METHODS = [METHOD.TETRA]
     SUPPORTS_FORMATS = {FORMAT.TETRA: 100}
@@ -218,6 +231,32 @@ class TetraLinear(WeightOnlyQuantLinear):
             self._tables = tetra_tables(device)
             self._tables_device = device
         return self._tables
+
+    def _apply(self, fn, recurse=True):
+        # Module.to()/half()/bfloat16() normally casts every floating buffer.
+        # The FP32 decode and rotation state and the wide-epilogue bias are
+        # storage precision; move their bytes without changing their dtypes.
+        preserve = {
+            id(self._buffers[name])
+            for name in self.CHECKPOINT_EXACT_DTYPE_BUFFERS
+            if isinstance(self._buffers.get(name), torch.Tensor)
+        }
+
+        def preserve_storage(tensor):
+            if id(tensor) not in preserve:
+                return fn(tensor)
+            dtype = tensor.dtype
+            shape = tensor.shape
+            raw = tensor.contiguous().reshape(-1).view(torch.uint8)
+            moved = fn(raw)
+            if moved.dtype != torch.uint8:
+                raise RuntimeError(
+                    f"TetraLinear `{self.name}`: a module cast changed a "
+                    f"{dtype} buffer's byte representation."
+                )
+            return moved.reshape(-1).view(dtype).reshape(shape)
+
+        return super()._apply(preserve_storage, recurse=recurse)
 
     def clear_weight_cache(self) -> None:
         """No decoded-weight cache is retained; the tables are read-only metadata."""
