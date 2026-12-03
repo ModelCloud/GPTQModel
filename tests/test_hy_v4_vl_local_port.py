@@ -117,6 +117,10 @@ def test_image_video_text_oracle_prefill_decode_and_generation(modality):
             features = model.model.vision_tower(pixels, grid)
             expected = reference.model.vision_tower(pixels, grid)
             torch.testing.assert_close(features.pooler_output, expected.pooler_output, atol=1e-6, rtol=2e-5)
+            public_features = getattr(model.model, f"get_{modality}_features")(pixels, grid)
+            cached_inputs = {key: value for key, value in inputs.items() if not key.startswith("pixel_values")}
+            reused = model(**cached_inputs, mm_encoder_outputs={modality: public_features})
+            torch.testing.assert_close(reused.logits, reference(**inputs).logits, atol=2e-6, rtol=2e-5)
         x = model(**inputs, use_cache=True)
         y = reference(**inputs, use_cache=True)
         torch.testing.assert_close(x.logits, y.logits, atol=2e-6, rtol=2e-5)
@@ -160,3 +164,17 @@ def test_video_resizes_each_frame_under_a_shared_pixel_budget(shape):
     actual = HYV4VLVideoProcessor(**options)(pixels, return_tensors="pt")
     torch.testing.assert_close(actual.video_grid_thw, expected.video_grid_thw)
     torch.testing.assert_close(actual.pixel_values_videos, expected.pixel_values_videos, atol=0, rtol=0)
+
+
+def test_bfloat16_checkpoint_preserves_fp32_controls_and_head(tmp_path):
+    with torch.random.fork_rng(), torch.inference_mode():
+        torch.manual_seed(156)
+        ReferenceModel(ReferenceConfig(**tiny_config())).save_pretrained(tmp_path)
+        options = {"dtype": torch.bfloat16, "attn_implementation": "eager"}
+        model = HYV4VLQModel.loader.from_pretrained(tmp_path, **options)
+        reference = ReferenceModel.from_pretrained(tmp_path, **options)
+        assert {k: v.dtype for k, v in model.named_parameters()} == {
+            k: v.dtype for k, v in reference.named_parameters()
+        }
+        ids = torch.tensor([[3, 15, 7, 6, 2, 14]])
+        torch.testing.assert_close(model(ids).logits, reference(ids).logits, atol=1.5e-3, rtol=1e-2)

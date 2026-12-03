@@ -10,7 +10,12 @@ from torch.nn import functional as F
 from transformers import DynamicCache, GenerationMixin, PreTrainedModel
 from transformers.integrations import use_experts_implementation
 from transformers.masking_utils import create_causal_mask
-from transformers.modeling_outputs import BaseModelOutputWithPooling, MoeCausalLMOutputWithPast, MoeModelOutputWithPast
+from transformers.modeling_outputs import (
+    BaseModelOutputWithPooling,
+    MoeCausalLMOutputWithPast,
+    MoeModelOutputWithPast,
+    MultimodalMoeBaseModelOutputWithPast,
+)
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 
 from ..native.deepseek_v32.modeling_deepseek_v32 import (
@@ -91,7 +96,7 @@ class _Indexer(DeepseekV32Indexer):
     def forward(self, hidden_states, q_resid, embedding, mask, positions, cache=None):
         b, t, _ = hidden_states.shape
         query = self.wq_b(q_resid).view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
-        keys = self.k_norm(self.wk(hidden_states)).unsqueeze(1)
+        keys = self.k_norm(self.wk(hidden_states).to(self.k_norm.weight.dtype)).to(query.dtype).unsqueeze(1)
         q0, qr = query.split((self.head_dim - self.qk_rope_head_dim, self.qk_rope_head_dim), -1)
         k0, kr = keys.split((self.head_dim - self.qk_rope_head_dim, self.qk_rope_head_dim), -1)
         qr, kr = apply_rotary_pos_emb_interleave(qr, kr, *embedding)
@@ -100,7 +105,9 @@ class _Indexer(DeepseekV32Indexer):
         if cache is not None:
             keys = cache.update_indexer(keys, self.layer_idx)
         dot = (query.float() @ keys.float().transpose(-2, -1).unsqueeze(1)).relu()
-        scores = (dot * self.weights_proj(hidden_states).transpose(1, 2).unsqueeze(-1)).sum(1)
+        scores = (
+            dot * self.weights_proj(hidden_states.to(self.weights_proj.weight.dtype)).transpose(1, 2).unsqueeze(-1)
+        ).sum(1)
         return (scores + mask).topk(min(self.index_topk, keys.shape[1]), -1).indices
 
 
@@ -224,6 +231,19 @@ class _DecoderLayer(nn.Module):
 
 
 class HYV4VLTextModel(DeepseekV32PreTrainedModel):
+    _keep_in_fp32_modules_strict = [
+        "e_score_correction_bias",
+        "gate.weight",
+        "k_norm",
+        "weights_proj",
+        "sinks",
+        "fn",
+        "scale",
+        "base",
+        "hc_fn",
+        "hc_scale",
+        "hc_base",
+    ]
     _supports_sdpa = False
     _can_record_outputs = {}
     _no_split_modules = ["_DecoderLayer"]
@@ -350,10 +370,14 @@ class HYV4VLModel(PreTrainedModel):
         return self.language_model.embed_tokens
 
     def get_image_features(self, pixel_values, image_grid_thw, **kwargs):
-        return self.vision_tower(pixel_values, image_grid_thw, **kwargs)
+        encoded = self.vision_tower(pixel_values, image_grid_thw, **kwargs)
+        merge = self.config.vision_config.spatial_merge_size
+        counts = [(t * (h // merge) * (w // merge + 1)) for t, h, w in image_grid_thw.tolist()]
+        encoded.pooler_output = encoded.pooler_output.squeeze(0).split(counts)
+        return encoded
 
     def get_video_features(self, pixel_values_videos, video_grid_thw, **kwargs):
-        return self.vision_tower(pixel_values_videos, video_grid_thw, **kwargs)
+        return self.get_image_features(pixel_values_videos, video_grid_thw, **kwargs)
 
     def get_rope_index(
         self, input_ids, mm_token_type_ids, image_grid_thw=None, video_grid_thw=None, attention_mask=None, **kwargs
@@ -407,15 +431,19 @@ class HYV4VLModel(PreTrainedModel):
         image_grid_thw=None,
         video_grid_thw=None,
         mm_token_type_ids=None,
+        mm_encoder_outputs=None,
         **kwargs,
     ):
         x = self.get_input_embeddings()(input_ids) if inputs_embeds is None else inputs_embeds
-        for pixels, grid, token in (
-            (pixel_values, image_grid_thw, self.config.image_token_id),
-            (pixel_values_videos, video_grid_thw, self.config.video_token_id),
+        media = dict(mm_encoder_outputs or {})
+        for modality, pixels, grid, token in (
+            ("image", pixel_values, image_grid_thw, self.config.image_token_id),
+            ("video", pixel_values_videos, video_grid_thw, self.config.video_token_id),
         ):
-            if pixels is not None:
-                features = self.vision_tower(pixels, grid).pooler_output.reshape(-1, x.shape[-1])
+            if modality not in media and pixels is not None:
+                media[modality] = self.get_image_features(pixels, grid)
+            if modality in media:
+                features = torch.cat(media[modality].pooler_output)
                 slots = (
                     input_ids.eq(token)
                     if input_ids is not None
@@ -426,7 +454,11 @@ class HYV4VLModel(PreTrainedModel):
                 x = x.masked_scatter(slots.unsqueeze(-1), features.to(x))
         if position_ids is None and mm_token_type_ids is not None and (cache is None or cache.get_seq_length() == 0):
             position_ids, deltas = self.get_rope_index(
-                input_ids, mm_token_type_ids, image_grid_thw, video_grid_thw, attention_mask
+                mm_token_type_ids if input_ids is None else input_ids,
+                mm_token_type_ids,
+                image_grid_thw,
+                video_grid_thw,
+                attention_mask,
             )
         else:
             deltas = None
@@ -442,10 +474,13 @@ class HYV4VLModel(PreTrainedModel):
         )
         if deltas is not None and output.cache is not None:
             output.cache.rope_deltas = deltas
-        return output
+        return MultimodalMoeBaseModelOutputWithPast(
+            **output, image_outputs=media.get("image"), video_outputs=media.get("video")
+        )
 
 
 class HYV4VLForConditionalGeneration(PreTrainedModel, GenerationMixin):
+    _keep_in_fp32_modules_strict = [*HYV4VLTextModel._keep_in_fp32_modules_strict, "lm_head"]
     config_class = HYV4VLConfig
     input_modalities = ("text", "image", "video")
 
@@ -495,7 +530,10 @@ class HYV4VLForConditionalGeneration(PreTrainedModel, GenerationMixin):
             **kwargs,
         )
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
-        logits = self.lm_head(outputs.last_hidden_state[:, indices])
+        hidden = outputs.last_hidden_state[:, indices]
+        if isinstance(self.lm_head, nn.Linear):
+            hidden = hidden.to(self.lm_head.weight.dtype)
+        logits = self.lm_head(hidden)
         loss = (
             self.loss_function(logits=logits, labels=labels, vocab_size=logits.shape[-1], **kwargs)
             if labels is not None
