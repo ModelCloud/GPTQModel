@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import torch
 from torch import nn
+from transformers import initialization as init
 from transformers.modeling_layers import GradientCheckpointingLayer
 
 from ..native.falcon_mamba.configuration_falcon_mamba import FalconMambaConfig
@@ -118,7 +119,7 @@ class MambaModel(FalconMambaModel):
             bias = module.dt_proj.bias if isinstance(module, MambaMixer) else module.dt_bias
             dt = torch.empty_like(bias).uniform_(math.log(self.config.time_step_min), math.log(self.config.time_step_max))
             dt = dt.exp().clamp_min(self.config.time_step_floor)
-            bias.copy_(dt + (-dt).expm1().neg().log())
+            init.copy_(bias, dt + (-dt).expm1().neg().log())
 
 
 class Mamba2Model(MambaModel):

@@ -16,6 +16,8 @@ def test_selective_decoder_checkpoint_prefill_and_cached_decode(tmp_path, model_
     oracle.save_pretrained(tmp_path)
     local = definition.loader.from_pretrained(tmp_path).eval()
     assert set(local.state_dict()) == set(oracle.state_dict())
+    for name, value in local.state_dict().items():
+        torch.testing.assert_close(value, oracle.state_dict()[name], msg=name)
     prompt = torch.tensor([[2, 5, 3, 7, 1], [0, 0, 5, 6, 1]])
     mask = prompt.ne(0).long()
     with torch.inference_mode():
