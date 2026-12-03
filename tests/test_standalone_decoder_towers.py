@@ -63,7 +63,7 @@ def test_standalone_checkpoint_decoder_and_plan(tmp_path, family):
 
 
 @pytest.mark.parametrize(("family", "packed_count"), [
-    ("cohere_compass", 14), ("dots3_note", 33), ("inkling", 13),
+    ("cohere_compass", 14), ("dots3_note", 33), ("inkling", 61),
     ("inkling2", 51), ("inkling2_loop", 102), ("minimax_m3_vl", 26),
 ])
 def test_text_decoder_awq_roundtrip(tmp_path, family, packed_count):
@@ -82,7 +82,16 @@ def test_text_decoder_awq_roundtrip(tmp_path, family, packed_count):
         if width and width < 16:
             setattr(cfg, name, 16)
     src, out = tmp_path / "source", tmp_path / "packed"
-    AutoModelForCausalLM.from_config(cfg).save_pretrained(src, save_original_format=False)
+    reference = AutoModelForCausalLM.from_config(cfg)
+    # Each original expert bank must become three separately packed linears per expert.
+    expected_experts = {
+        f"{name.removesuffix('.down_proj')}.{expert}.{projection}"
+        for name, weight in reference.named_parameters() if name.endswith(".experts.down_proj")
+        for expert in range(weight.shape[0])
+        for projection in ("gate_proj", "up_proj", "down_proj")
+    }
+    reference.save_pretrained(src, save_original_format=False)
+    del reference
     save_tokenizer(src)
     qcfg = AWQConfig(device="cpu", bits=4, group_size=16, offload_to_disk=True,
                      offload_to_disk_path=str(tmp_path / "offload"))
@@ -97,6 +106,12 @@ def test_text_decoder_awq_roundtrip(tmp_path, family, packed_count):
         return {name for name, layer in model.named_modules() if isinstance(layer, BaseQuantLinear)}
 
     packed = packed_names(wrapper.model)
+    assert {name for name in packed if ".experts." in name} == expected_experts
+    if family == "inkling":
+        expected_attention = {f"model.layers.{layer}.self_attn.{projection}_proj"
+                              for layer in range(2) for projection in ("q", "k", "v", "r", "o")}
+        expected_dense = {f"model.layers.0.mlp.{projection}_proj" for projection in ("gate", "up", "down")}
+        assert packed == expected_attention | expected_dense | expected_experts
     assert len(packed) == packed_count
     with torch.inference_mode():
         expected = wrapper.model(ids, use_cache=False).logits
