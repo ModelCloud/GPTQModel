@@ -38,6 +38,9 @@ class Ovis2_5Processor(ProcessorMixin):
         selected = {k: kwargs[k] for k in ("cache_dir", "revision", "token", "local_files_only", "subfolder", "force_download")
                     if k in kwargs}
         config = config or Ovis2_5_Config.from_pretrained(model_id_or_path, **selected)
+        if getattr(config, "native_media_inputs", False):
+            from ..native.auto import NativeProcessor
+            return NativeProcessor.from_pretrained(model_id_or_path, config=config, tokenizer=tokenizer, **selected)
         if tokenizer is None:
             from ....utils.hf import load_hf_tokenizer
             tokenizer = load_hf_tokenizer(model_id_or_path, trust_remote_code=False, config=config, **selected)

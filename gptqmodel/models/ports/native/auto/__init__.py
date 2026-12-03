@@ -91,6 +91,10 @@ class SubConfigSpec(_FrameworkSubConfigSpec):
 
 class AutoConfig:
     @staticmethod
+    def from_pretrained(model_id_or_path, **kwargs):
+        return NativeConfig.from_pretrained(model_id_or_path, **kwargs)
+
+    @staticmethod
     def for_model(model_type, *args, **kwargs):
         return CONFIG_MAPPING[model_type](*args, **kwargs)
 
@@ -127,8 +131,8 @@ _CLASS_INDEX = {}
 for _table in (
     _local.CONFIG, _local.MODEL, _local.CAUSAL_LM, _local.IMAGE_TEXT_TO_TEXT,
     _local.MULTIMODAL_LM, _local.PRETRAINING, _registry.TEXT_TO_WAVEFORM, _local.PROCESSOR,
-    _local.DECISION, _local.CTC, _local.AUDIO_TOKENIZATION, _local.SPEECH_SEQ2SEQ,
-    _registry.TOKENIZER, _local.IMAGE_PROCESSOR, _registry.VIDEO_PROCESSOR, _local.FEATURE_EXTRACTOR,
+    _local.TOKEN_CLASSIFICATION, _local.DECISION, _local.CTC, _local.AUDIO_TOKENIZATION, _local.SPEECH_SEQ2SEQ,
+    _local.TOKENIZER, _local.IMAGE_PROCESSOR, _local.VIDEO_PROCESSOR, _local.FEATURE_EXTRACTOR,
 ):
     for _module, _name in _table.values():
         _CLASS_INDEX.setdefault(_name, (_module, _name))
@@ -327,6 +331,10 @@ class _NativeModel:
         return model_class._from_config(cls._task_config(model_class, config), **kwargs)
 
     @classmethod
+    def from_config(cls, config, **kwargs):
+        return cls._from_config(config, **kwargs)
+
+    @classmethod
     def from_pretrained(cls, model_id_or_path, *, config=None, **kwargs):
         if config is None:
             selection = {k: v for k, v in kwargs.items() if k in _SELECTION_KEYS or k == "gguf_file"}
@@ -361,6 +369,10 @@ class NativeForCTC(_NativeModel):
 
 class NativeForSpeechSeq2Seq(_NativeModel):
     _table, _kind = _local.SPEECH_SEQ2SEQ, "speech sequence-to-sequence model"
+
+
+class NativeForTokenClassification(_NativeModel):
+    _table, _kind = _local.TOKEN_CLASSIFICATION, "token classification model"
 
 
 class NativeForDecision(_NativeModel):
@@ -437,9 +449,9 @@ class NativeTokenizer:
         model_type = _canonical_model_type(model_type) if model_type is not None else None
         model_name = getattr(config, "model_name", None)
         overridden = model_type in _registry.TOKENIZER_HUB_CLASS_OVERRIDES or model_name in _registry.TOKENIZER_HUB_CLASS_OVERRIDES
-        entry = _registry.TOKENIZER.get(model_type)
+        entry = _local.TOKENIZER.get(model_type)
         registered_name = entry[1] if entry is not None else None
-        registered = _resolve(_registry.TOKENIZER, model_type, "tokenizer") if entry is not None else None
+        registered = _resolve(_local.TOKENIZER, model_type, "tokenizer") if entry is not None else None
         if registered_name is None and model_type in _registry.TOKENIZER_HUB_CLASS_OVERRIDES:
             # 5.23 maps known-wrong-hub model types without an entry to the backend.
             registered_name, registered = "TokenizersBackend", TokenizersBackend
@@ -499,7 +511,7 @@ class NativeTokenizer:
 
 _SUB_PROCESSOR_TABLES = {
     "image_processor": (_local.IMAGE_PROCESSOR, "image processor"),
-    "video_processor": (_registry.VIDEO_PROCESSOR, "video processor"),
+    "video_processor": (_local.VIDEO_PROCESSOR, "video processor"),
     "feature_extractor": (_local.FEATURE_EXTRACTOR, "feature extractor"),
 }
 
@@ -634,9 +646,12 @@ class NativeProcessor:
     @classmethod
     def from_pretrained(cls, model_id_or_path, *, config=None, tokenizer=None, **kwargs):
         kwargs.pop("trust_remote_code", None)
-        backend = _resolve_backend(kwargs.pop("backend", None), kwargs.pop("use_fast", None))
         model_type = getattr(config, "model_type", None) or _checkpoint_model_type(model_id_or_path, **kwargs)
         model_type = _canonical_model_type(model_type)
+        if model_type in _local.PROCESSOR_LOADERS:
+            processor = _resolve(_local.PROCESSOR_LOADERS, model_type, "processor")
+            return processor.from_pretrained(model_id_or_path, config=config, tokenizer=tokenizer, **kwargs)
+        backend = _resolve_backend(kwargs.pop("backend", None), kwargs.pop("use_fast", None))
         declared = None
         for filename in ("processor_config.json", "preprocessor_config.json", "tokenizer_config.json"):
             declared = _checkpoint_json(model_id_or_path, filename, **kwargs).get("processor_class")
@@ -670,6 +685,7 @@ __all__ = [
     "NativeForMultimodalLM",
     "NativeForPreTraining",
     "NativeForTextToWaveform",
+    "NativeForTokenClassification",
     "NativeModel",
     "NativeProcessor",
     "NativeTokenizer",

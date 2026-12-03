@@ -17,3 +17,9 @@ vocabulary and visual-token ordering; input validation; derived-buffer lifecycle
 standalone processor serialization; conservative plain-AWQ decoder quantization.
 
 No AIDC-AI checkpoint Python executes at load time.
+
+Ovis community schema and positive media placeholders
+https://huggingface.co/ovis-community/Ovis2.5-2B/tree/da59606320c7e77f3c167c4ac6436f9f3d4f75c4
+https://arxiv.org/abs/2508.11737
+The package-owned model accepts the community config, processor and weight
+schema. Both formats share local NaViT computation and the Qwen3 decoder.
