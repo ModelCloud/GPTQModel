@@ -251,3 +251,60 @@ def test_sparse_and_default_subconfigs_reproduce_published_dimensions():
         assert ref.vlm_config.vision_config.vision_use_head == local.vlm_config.vision_config.vision_use_head
         assert ref.vlm_config.text_config.num_image_tokens == local.vlm_config.text_config.num_image_tokens
         assert ref.dit_config.vocab_size == local.dit_config.vocab_size
+
+
+def test_lerobot_processor_external_tokenizer_and_explicit_override(tmp_path):
+    # lerobot/pi05_base's release stores a preprocessing recipe rather than a processor_config.json.
+    policy = tmp_path / "policy"
+    folder = policy / "robot"
+    folder.mkdir(parents=True)
+    (folder / "config.json").write_text(
+        json.dumps(
+            {
+                "type": "pi05",
+                "image_resolution": [224, 224],
+                "max_state_dim": 12,
+                "chunk_size": 20,
+            }
+        )
+    )
+    recipe = folder / "policy_preprocessor.json"
+
+    def write_recipe(source):
+        recipe.write_text(
+            json.dumps(
+                {
+                    "steps": [
+                        {
+                            "registry_name": "tokenizer_processor",
+                            "config": {"tokenizer_name": source, "max_length": 200},
+                        },
+                    ]
+                }
+            )
+        )
+
+    write_recipe("google/paligemma-3b-pt-224")
+    repo_revision = "35e4f46485b4d07967e7e9935bc3786aad50687c"
+    cache = tmp_path / "cache"
+    selector = {"subfolder": "robot", "cache_dir": cache, "local_files_only": True}
+    with pytest.raises(OSError, match="google/paligemma-3b-pt-224.*tokenizer="):
+        PI05Processor.from_pretrained(policy, **selector)
+    source = Tokenizer(models.WordLevel({"<bos>": 0, "<unk>": 1}, unk_token="<unk>"))
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=source, bos_token="<bos>", unk_token="<unk>")
+    # Simulate an authorized snapshot available in an isolated Hub cache. No network or auth needed.
+    snapshot = cache / "models--google--paligemma-3b-pt-224" / "snapshots" / repo_revision
+    tokenizer.save_pretrained(snapshot)
+    loaded = PI05Processor.from_pretrained(policy, **selector)
+    assert (loaded.max_state_dim, loaded.chunk_size, loaded.image_seq_length) == (12, 20, 256)
+    for processor in (loaded, PI05Processor.from_pretrained(policy, tokenizer=tokenizer, **selector)):
+        assert processor.image_token_id != processor.tokenizer.unk_token_id
+        assert processor.tokenizer.convert_tokens_to_ids("<seg127>") != processor.tokenizer.unk_token_id
+    write_recipe("example/untrusted")
+    with pytest.raises(ValueError, match="Pass tokenizer="):
+        PI05Processor.from_pretrained(policy, **selector)
+    assert PI05Processor.from_pretrained(policy, tokenizer=tokenizer, **selector).tokenizer is tokenizer
+    tokenizer.save_pretrained(folder)
+    assert PI05Processor.from_pretrained(policy, **selector).image_token_id == tokenizer.convert_tokens_to_ids(
+        "<image>"
+    )
