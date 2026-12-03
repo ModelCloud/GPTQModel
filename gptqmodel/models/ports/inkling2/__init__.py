@@ -2,7 +2,13 @@
 """Inkling 2 Small uses a single traversal of the block-attention-residual decoder."""
 
 from ..inkling2_loop.configuration import Inkling2LoopConfig, Inkling2LoopTextConfig, Inkling2LoopVisionConfig
-from ..inkling2_loop.modeling import Inkling2LoopForCausalLM, Inkling2LoopForConditionalGeneration
+from ..inkling2_loop.modeling import (
+    Inkling2LoopForCausalLM,
+    Inkling2LoopForConditionalGeneration,
+    Inkling2LoopModel,
+    Inkling2LoopTextModel,
+)
+from ..inkling2_loop.vision import Inkling2LoopVisionModel
 
 
 class Inkling2VisionConfig(Inkling2LoopVisionConfig):
@@ -32,6 +38,18 @@ class Inkling2TextConfig(Inkling2LoopTextConfig):
 class Inkling2Config(Inkling2LoopConfig):
     model_type = "inkling2"
     sub_configs_defaults = {"text_config": Inkling2TextConfig, "vision_config": Inkling2VisionConfig}
+
+
+class Inkling2TextModel(Inkling2LoopTextModel):
+    config_class = Inkling2TextConfig
+
+
+class Inkling2VisionModel(Inkling2LoopVisionModel):
+    config_class = Inkling2VisionConfig
+
+
+class Inkling2Model(Inkling2LoopModel):
+    config_class = Inkling2Config
 
 
 class Inkling2ForConditionalGeneration(Inkling2LoopForConditionalGeneration):
