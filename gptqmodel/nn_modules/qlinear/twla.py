@@ -254,6 +254,13 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
             tensor = getattr(self, name, None)
             if not isinstance(tensor, torch.Tensor) or tensor.numel() != 1:
                 raise ValueError(f"{type(self).__name__} `{self.name}`: `{name}` must be a scalar.")
+        for name in ("scales", "shifts", "twla_l", "twla_r", "act_clip"):
+            tensor = getattr(self, name)
+            if not bool(torch.isfinite(tensor).all()):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: buffer `{name}` contains "
+                    "non-finite values."
+                )
         if self.dim_l * self.dim_r != self.in_features:
             raise ValueError(
                 f"{type(self).__name__} `{self.name}`: rotation factors do not span in_features."

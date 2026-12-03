@@ -159,6 +159,59 @@ class TetraLinear(WeightOnlyQuantLinear):
             else:
                 self.bias = None
 
+    def _validate_loaded_state(self) -> None:
+        expected = {
+            "codes": (self.out_features, self.nblocks, 6),
+            "row_scales": (self.out_features,),
+            "gain_centroids": (2,),
+            "rotation_signs": (self.in_features,),
+            "rotation_small": (self.rotation_k, self.rotation_k),
+        }
+        if self.tail_len:
+            expected["tail"] = (self.out_features, self.tail_len)
+        for name, shape in expected.items():
+            tensor = getattr(self, name, None)
+            if not isinstance(tensor, torch.Tensor):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: missing buffer `{name}`."
+                )
+            if tuple(tensor.shape) != shape:
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: buffer `{name}` has shape "
+                    f"{tuple(tensor.shape)}, expected {shape}."
+                )
+        if self.rotation_m * self.rotation_k != self.in_features:
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: rotation factors do not span in_features."
+            )
+        for name in ("row_scales", "gain_centroids"):
+            tensor = getattr(self, name)
+            if not bool((torch.isfinite(tensor) & (tensor > 0)).all()):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: buffer `{name}` must be "
+                    "finite and positive."
+                )
+        signs = self.rotation_signs
+        if not bool((torch.isfinite(signs) & ((signs == 1.0) | (signs == -1.0))).all()):
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: buffer `rotation_signs` must "
+                "contain only finite +1/-1 values."
+            )
+        small = self.rotation_small
+        if not bool((torch.isfinite(small) & (small.abs() <= 1.0 + 1e-5)).all()):
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: buffer `rotation_small` must be "
+                "finite with entries in [-1, 1]."
+            )
+        if self.tail_len and not bool(torch.isfinite(self.tail).all()):
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: buffer `tail` contains non-finite values."
+            )
+
+    def post_init(self, **kwargs):
+        self._validate_loaded_state()
+        super().post_init(**kwargs)
+
     def _get_tables(self):
         device = self.codes.device
         if self._tables is None or self._tables_device != device:
@@ -210,6 +263,7 @@ class TetraLinear(WeightOnlyQuantLinear):
                     f"TetraLinear `{self.name}`: bias values cannot be stored exactly as float32."
                 )
             self.bias.data.copy_(stored)
+        self._validate_loaded_state()
         self.clear_weight_cache()
 
     def _unpack_words(self) -> torch.Tensor:

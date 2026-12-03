@@ -16,7 +16,7 @@ import torch.nn as nn
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
 from gptqmodel.quantization.config import METHOD, TetraConfig
-from gptqmodel.quantization.tetra import Tetra
+from gptqmodel.quantization.tetra import Tetra, TetraQuantResult
 from gptqmodel.utils.backend import BACKEND
 
 
@@ -54,6 +54,16 @@ def _build(linear, result, dtype):
     )
     module.pack(linear=linear, tetra_result=result)
     return module
+
+
+def _minimal_module(in_features=50, out_features=2):
+    return TetraLinear(
+        bits=2,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        backend=BACKEND.TETRA_TORCH,
+    )
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
@@ -176,6 +186,67 @@ def test_checkpoint_state_dict_round_trip(in_features):
     twin.load_state_dict(state)
     x = torch.randn(3, linear.in_features, device=device, dtype=torch.float16)
     torch.testing.assert_close(twin(x), module(x), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    "buffer_name",
+    ("row_scales", "gain_centroids", "rotation_signs", "rotation_small", "tail"),
+)
+@pytest.mark.parametrize("bad", (float("nan"), float("inf"), float("-inf")))
+def test_post_init_rejects_non_finite_metadata(buffer_name, bad):
+    module = _minimal_module()
+    module.post_init()
+
+    getattr(module, buffer_name).view(-1)[0] = bad
+    with pytest.raises(ValueError, match=rf"buffer `{buffer_name}`"):
+        module.post_init()
+
+
+@pytest.mark.parametrize(
+    "buffer_name,value",
+    (
+        ("row_scales", 0.0),
+        ("row_scales", -1.0),
+        ("gain_centroids", 0.0),
+        ("gain_centroids", -1.0),
+        ("rotation_signs", 0.0),
+        ("rotation_signs", 2.0),
+        ("rotation_small", 2.0),
+        ("rotation_small", -2.0),
+    ),
+)
+def test_post_init_rejects_out_of_range_metadata(buffer_name, value):
+    module = _minimal_module()
+    getattr(module, buffer_name).view(-1)[0] = value
+    with pytest.raises(ValueError, match=rf"buffer `{buffer_name}`"):
+        module.post_init()
+
+
+def test_checkpoint_load_rejects_non_finite_row_scale():
+    module = _minimal_module()
+    state = {key: value.clone() for key, value in module.state_dict().items()}
+    state["row_scales"][0] = float("nan")
+
+    twin = _minimal_module()
+    twin.load_state_dict(state)
+    with pytest.raises(ValueError, match="buffer `row_scales`"):
+        twin.post_init()
+
+
+def test_pack_rejects_non_finite_metadata():
+    module = _minimal_module(in_features=48, out_features=4)
+    result = TetraQuantResult(
+        codes=torch.zeros((4, 2, 6), dtype=torch.uint8),
+        row_scales=torch.full((4,), float("nan")),
+        gain_centroids=torch.ones(2),
+        tail=torch.zeros((4, 0)),
+        rotation_signs=torch.ones(48),
+        rotation_small=torch.eye(3),
+        rotation_m=16,
+        rotation_k=3,
+    )
+    with pytest.raises(ValueError, match="buffer `row_scales`"):
+        module.pack(linear=None, tetra_result=result)
 
 
 def test_declares_expected_device_families():

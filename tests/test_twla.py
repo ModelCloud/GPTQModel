@@ -823,6 +823,48 @@ def test_kernel_checkpoint_roundtrip(tmp_path):
         torch.testing.assert_close(getattr(restored, key), getattr(source, key), rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("buffer_name", ("scales", "shifts", "twla_l", "twla_r"))
+@pytest.mark.parametrize("bad", (float("nan"), float("inf"), float("-inf")))
+def test_kernel_post_init_rejects_non_finite_metadata(buffer_name, bad):
+    kernel = _make_kernel(in_features=32, out_features=4, group_size=32, dtype=torch.float16)
+    kernel._allocate_buffers(bias=True)
+    kernel.post_init()
+
+    getattr(kernel, buffer_name).view(-1)[0] = bad
+    with pytest.raises(ValueError, match=rf"buffer `{buffer_name}`"):
+        kernel.post_init()
+
+
+def test_kernel_checkpoint_load_rejects_non_finite_metadata():
+    trits, _scales, _shifts, _g_idx, linear, left, right = _synthetic_layer(
+        32, 4, group_size=32, seed=29
+    )
+    g_idx = torch.zeros(32, dtype=torch.int32)
+    scales = torch.randn(1, 4, generator=torch.Generator().manual_seed(30)) * 0.05
+    shifts = torch.randn(1, 4, generator=torch.Generator().manual_seed(31)) * 0.01
+    source = _make_kernel(in_features=32, out_features=4, group_size=-1, dtype=torch.float16)
+    _pack_kernel(source, linear, trits, scales, shifts, g_idx, left, right)
+
+    state = {key: value.clone() for key, value in source.state_dict().items()}
+    state["shifts"][0, 0] = float("nan")
+    restored = _make_kernel(in_features=32, out_features=4, group_size=-1, dtype=torch.float16)
+    restored._allocate_buffers(bias=True)
+    restored.load_state_dict(state)
+    with pytest.raises(ValueError, match="buffer `shifts`"):
+        restored.post_init()
+
+
+def test_kernel_pack_rejects_metadata_that_overflows_fp16():
+    trits, _scales, _shifts, g_idx, linear, left, right = _synthetic_layer(
+        32, 4, group_size=32, seed=32
+    )
+    scales = torch.full((1, 4), 1.0e6, dtype=torch.float32)
+    shifts = torch.zeros((1, 4), dtype=torch.float32)
+    kernel = _make_kernel(in_features=32, out_features=4, group_size=-1, dtype=torch.float16)
+    with pytest.raises(ValueError, match="buffer `scales`"):
+        _pack_kernel(kernel, linear, trits, scales, shifts, g_idx, left, right)
+
+
 def test_kernel_declares_expected_contract():
     assert TwlaTorchLinear.SUPPORTS_METHODS == [METHOD.TWLA]
     assert TwlaTorchLinear.SUPPORTS_FORMATS == {FORMAT.TWLA: 100}
