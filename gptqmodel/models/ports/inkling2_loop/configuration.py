@@ -132,7 +132,8 @@ class Inkling2LoopTextConfig(PreTrainedConfig):
     loop_layer_index_end: int = 18
     loop_num_passes: int = 3
     loop_gate_rank: int = 64
-    fused_message_queries: bool = False
+    fused_message_queries: bool = True
+    lm_head_size: int | None = None
     # ``"nvfp4"`` / ``"mxfp8"`` per layer for the routed experts, or None for a
     # dense (bf16) checkpoint. Filled from the checkpoint manifest on load.
     experts_formats: Optional[list[Optional[str]]] = None
@@ -140,6 +141,7 @@ class Inkling2LoopTextConfig(PreTrainedConfig):
     def __post_init__(self, **kwargs):
         loop_config = kwargs.pop("loop_config", None)
         if isinstance(loop_config, dict):
+            self.fused_message_queries = False
             self.loop_layer_index_start = int(
                 loop_config.get("core_start", self.loop_layer_index_start)
             )
@@ -147,6 +149,8 @@ class Inkling2LoopTextConfig(PreTrainedConfig):
             self.loop_num_passes = int(loop_config.get("num_passes", self.loop_num_passes))
             self.loop_gate_rank = int(loop_config.get("gate_rank", self.loop_gate_rank))
 
+        if self.lm_head_size is None:
+            self.lm_head_size = self.unpadded_vocab_size
         if self.head_dim is None:
             self.head_dim = self.hidden_size // self.num_attention_heads
         if self.swa_num_attention_heads is None:
@@ -259,21 +263,29 @@ class Inkling2LoopConfig(PreTrainedConfig):
 
 
 def _read_text_layout(config, pretrained_model_name_or_path, subfolder, prefix):
-    if config.loop_layer_index_end > config.loop_layer_index_start:
-        root = Path(pretrained_model_name_or_path) / (subfolder or "")
-        index = root / "model.safetensors.index.json"
-        archive = root / "model.safetensors"
-        names = ()
-        if index.is_file():
-            names = json.loads(index.read_text())["weight_map"]
-        elif archive.is_file():
-            from ....weight_loader import safe_open
+    from ....weight_loader import safe_open
 
-            with safe_open(archive, framework="pt") as tensors:
-                names = tensors.keys()
+    root = Path(pretrained_model_name_or_path) / (subfolder or "")
+    index = root / "model.safetensors.index.json"
+    archive = root / "model.safetensors"
+    if index.is_file():
+        shards = json.loads(index.read_text())["weight_map"]
+    elif archive.is_file():
+        with safe_open(archive) as tensors:
+            shards = dict.fromkeys(tensors.keys(), archive.name)
+    else:
+        shards = {}
+    if config.loop_layer_index_end > config.loop_layer_index_start:
         message = f"{prefix}.message_input."
-        if message + "query" in names:
-            config.fused_message_queries = message + "kv_query" not in names
+        if message + "query" in shards:
+            config.fused_message_queries = message + "kv_query" not in shards
+        elif "model.llm.middle_cycle_cross_pass_kv_queries" in shards:
+            config.fused_message_queries = False
+    for name in ("lm_head.weight", "model.llm.unembed.weight"):
+        if name in shards and (root / shards[name]).is_file():
+            with safe_open(root / shards[name]) as tensors:
+                config.lm_head_size = tensors.get_slice(name).get_shape()[0]
+            break
     formats = read_expert_formats(
         pretrained_model_name_or_path,
         subfolder=subfolder,

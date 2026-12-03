@@ -107,3 +107,27 @@ def test_text_decoder_awq_roundtrip(tmp_path, family, packed_count):
     assert packed_names(restored.model) == packed
     with torch.inference_mode():
         torch.testing.assert_close(restored.model(ids, use_cache=False).logits, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("family", ["inkling2", "inkling2_loop"])
+def test_default_standalone_meta_schema(family, tmp_path):
+    cfg = AutoConfig.for_model(family + "_text")
+    cfg.save_pretrained(tmp_path)
+    loader = DEFINITIONS[family].loader
+    with torch.device("meta"):
+        reference = AutoModelForCausalLM.from_config(cfg)
+        local = loader.from_config(loader.load_config(tmp_path))
+    assert {k: v.shape for k, v in reference.state_dict().items()} == {
+        k: v.shape for k, v in local.state_dict().items()
+    }
+
+
+def test_compass_bare_config_builds_released_attention_pattern(tmp_path):
+    cfg = AutoConfig.for_model("cohere_compass_text", num_hidden_layers=2,
+                               layer_types=["full_attention", "sliding_attention"])
+    cfg.save_pretrained(tmp_path)
+    loader = CohereCompassTextQModel.loader
+    with torch.device("meta"):
+        model = loader.from_config(loader.load_config(tmp_path))
+    assert model.config.rope_parameters["full_attention"] is None
+    assert model.config.rope_parameters["sliding_attention"]["rope_theta"] == 50000

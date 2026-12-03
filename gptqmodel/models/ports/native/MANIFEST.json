@@ -168,8 +168,8 @@
   "status": "verbatim"
  },
  "cohere_compass/configuration_cohere_compass.py": {
-  "sha256": "2d43d21ee83d0425070e811e3656e6146ad7c3452ba615534b63e3c601ca40ef",
-  "status": "verbatim"
+  "sha256": "ba225139c6314152936ed169a5ae0cc5789f65d06de57ec5520ccdf3ecd04adc",
+  "status": "patched"
  },
  "cohere_compass/image_processing_cohere_compass.py": {
   "sha256": "64aa321db65424e0c20d4081d96f1263243782ad40bee16363602754bf4dabcc",

@@ -1147,7 +1147,7 @@ class Inkling2LoopForCausalLM(Inkling2LoopPreTrainedModel, GenerationMixin):
         super().__init__(config)
         self.model = Inkling2LoopTextModel(config)
         self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.lm_head_size, bias=False)
         self.logit_softcap = Inkling2LoopSoftcap(config.final_logit_softcapping)
         self.post_init()
 
@@ -1305,7 +1305,7 @@ class Inkling2LoopForConditionalGeneration(Inkling2LoopPreTrainedModel, Generati
         super().__init__(config)
         self.model = Inkling2LoopModel(config)
         self.lm_head = nn.Linear(
-            config.text_config.hidden_size, config.text_config.vocab_size, bias=False
+            config.text_config.hidden_size, config.text_config.lm_head_size, bias=False
         )
         self.logit_softcap = Inkling2LoopSoftcap(config.text_config.final_logit_softcapping)
         self.post_init()
