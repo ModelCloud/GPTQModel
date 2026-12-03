@@ -7,8 +7,8 @@ from ..local import LocalModelLoader
 def _expert_pair():
     return {
         "router": ("layer:!",),
-        "input_linear": {"#": ("projection:0",)},
-        "output_linear": {"#": ("projection:1",)},
+        "input_linear": {"#": ("linear:0",)},
+        "output_linear": {"#": ("linear:1",)},
     }
 
 
@@ -32,8 +32,10 @@ class JetMoeQModel(BaseQModel):
 
     @staticmethod
     def after_defuser_conversion(model):
+        from defuser.modeling.runtime_defusion import patch_parallel_experts
+
         from ..ports.jetmoe import JetMoeExpertLinear
 
         for module in list(model.modules()):
             if isinstance(module, JetMoeExpertLinear):
-                module.defuse()
+                patch_parallel_experts(module)

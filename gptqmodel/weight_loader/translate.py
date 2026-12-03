@@ -1058,7 +1058,7 @@ class CheckpointTranslator:
         # JetMoE stores each bank of routed query/output and feed-forward
         # projections as a single [experts, output, input] checkpoint tensor.
         if (len(parts) >= 4 and parts[-4] in {"input_linear", "output_linear"}
-                and parts[-3].isdigit() and parts[-2:] == ["projection", "weight"]):
+                and parts[-3].isdigit() and parts[-2:] == ["linear", "weight"]):
             return [(".".join([*parts[:-3], "weight"]), int(parts[-3]), None, None)]
 
         for expert_pos, part in enumerate(parts):

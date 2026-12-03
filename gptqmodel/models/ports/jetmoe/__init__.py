@@ -48,32 +48,23 @@ class JetMoeExpertLinear(nn.Module):
 
     def __init__(self, count, width_in, width_out):
         super().__init__()
-        self.width_out = width_out
+        self.num_experts = count
+        self.input_size = width_in
+        self.output_size = width_out
         self.weight = nn.Parameter(torch.empty(count, width_out, width_in))
 
-    def defuse(self):
-        if "weight" not in self._parameters:
-            return
-        weights = self.weight
-        for idx, matrix in enumerate(weights.unbind()):
-            projection = nn.Linear(matrix.shape[1], matrix.shape[0], bias=False, device="meta", dtype=matrix.dtype)
-            projection.weight = nn.Parameter(matrix, requires_grad=weights.requires_grad)
-            expert = nn.Module()
-            expert.add_module("projection", projection)
-            self.add_module(str(idx), expert)
-        del self.weight
+    def forward(self, tokens, counts):
+        return torch.cat([F.linear(chunk, weight) for chunk, weight in zip(tokens.split(counts), self.weight, strict=True)])
 
-    def forward(self, x, indices):
-        output = x.new_zeros((*indices.shape, self.width_out))
-        for i in indices.unique().tolist():
-            rows, slots = torch.where(indices == i)
-            selected = x[rows] if x.ndim == 2 else x[rows, slots]
-            if "weight" in self._parameters:
-                result = F.linear(selected, self.weight[i])
-            else:
-                result = self.get_submodule(str(i)).projection(selected)
-            output[rows, slots] = result
-        return output
+    def apply_routes(self, x, indices):
+        # Execute contiguous token groups using the same ABI before and after Defuser
+        # installs callable per-expert linears. Keep route order for the weighted sum.
+        slots = indices.flatten().argsort(stable=True)
+        rows = slots // indices.shape[-1]
+        grouped = x[rows] if x.ndim == 2 else x.flatten(0, 1)[slots]
+        counts = indices.flatten().bincount(minlength=self.num_experts).tolist()
+        projected = self(grouped, counts)
+        return projected[slots.argsort()].view(*indices.shape, self.output_size)
 
 
 class JetMoeRouter(nn.Module):
@@ -97,7 +88,7 @@ class JetMoeExpertPair(nn.Module):
         self.bias = nn.Parameter(torch.zeros(config.hidden_size))
 
     def combine(self, features, indices, weights):
-        projected = self.output_linear(features, indices)
+        projected = self.output_linear.apply_routes(features, indices)
         return (weights.unsqueeze(-1) * projected).sum(1) + self.bias
 
 
@@ -109,7 +100,7 @@ class JetMoeMLP(JetMoeExpertPair):
     def forward(self, x):
         tokens = x.flatten(0, -2)
         _, indices, weights = self.router(tokens)
-        gate, up = self.input_linear(tokens, indices).chunk(2, dim=-1)
+        gate, up = self.input_linear.apply_routes(tokens, indices).chunk(2, dim=-1)
         return self.combine(self.activation(gate) * up, indices, weights).view_as(x)
 
 
@@ -130,7 +121,7 @@ class JetMoeAttention(nn.Module):
         b, t, _ = x.shape
         tokens = x.flatten(0, -2)
         _, indices, weights = self.experts.router(tokens)
-        q = self.experts.input_linear(tokens, indices).view(b, t, -1, self.head_dim).transpose(1, 2)
+        q = self.experts.input_linear.apply_routes(tokens, indices).view(b, t, -1, self.head_dim).transpose(1, 2)
         k, v = [part.reshape(b, t, -1, self.head_dim).transpose(1, 2) for part in self.kv_proj(x).chunk(2, -1)]
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
