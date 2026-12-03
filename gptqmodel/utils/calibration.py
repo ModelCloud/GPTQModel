@@ -1822,7 +1822,7 @@ def load_calibration_records(
         elif source.endswith(".parquet"):
             from datashoal import read_parquet
 
-            records = list(read_parquet(source))
+            records = read_parquet(source).collect()
         else:
             raise ValueError(f"unsupported calibration file type: {source}")
     else:

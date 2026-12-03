@@ -73,7 +73,7 @@ def _load_local_calibration_parquet():
 
     from datashoal import read_parquet
 
-    return list(read_parquet(_NM_CALIBRATION_PARQUET))
+    return read_parquet(_NM_CALIBRATION_PARQUET).collect()
 
 
 def load_nm_calibration(rows: int) -> list[dict[str, Any]]:
