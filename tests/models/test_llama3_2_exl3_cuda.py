@@ -43,15 +43,14 @@ def _local_directory(variable):
 
 
 def _calibration_rows(data_dir, tokenizer):
-    import pyarrow as pa
+    from datashoal.arrow import sample_arrow_ipc
 
     shards = sorted(data_dir.glob("c4-train-*.arrow"))
     assert shards, f"No C4 train Arrow shards in {data_dir}"
-    corpus = pa.concat_tables([pa.ipc.open_stream(pa.memory_map(str(path))).read_all().select(["text"]) for path in shards])
     rng = random.Random(_CALIBRATION_SEED)
     rows = []
-    for index in rng.sample(range(len(corpus)), min(8192, len(corpus))):
-        text = corpus["text"][index].as_py()
+    for record in sample_arrow_ipc(shards, 8192, rng=rng, columns=["text"]):
+        text = record["text"]
         if len(text) < _CALIBRATION_LENGTH:
             continue
         tokens = tokenizer.encode(text, add_special_tokens=False)
@@ -177,7 +176,7 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
     if torch.cuda.get_device_capability(device)[0] < 8:
         pytest.skip("requires NVIDIA Ampere or newer")
 
-    import pyarrow as pa
+    from datashoal import read_arrow_ipc
     from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
 
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
@@ -193,7 +192,7 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
     tokenizer = AutoTokenizer.from_pretrained(source, local_files_only=True)
     tokenizer.pad_token = tokenizer.pad_token or tokenizer.eos_token
     eos_ids = GenerationConfig.from_pretrained(source, local_files_only=True).eos_token_id
-    wiki_text = "\n\n".join(pa.ipc.open_stream(pa.memory_map(str(data_dir / "wikitext-test.arrow"))).read_all()["text"].to_pylist())
+    wiki_text = "\n\n".join(row["text"] for row in read_arrow_ipc(data_dir / "wikitext-test.arrow", columns=["text"]))
     wiki_tokens = tokenizer.encode(wiki_text, add_special_tokens=False)
     assert len(wiki_tokens) == 289_076
     examples = [json.loads(line) for line in (data_dir / "gsm8k-test.jsonl").read_text(encoding="utf-8").splitlines()]

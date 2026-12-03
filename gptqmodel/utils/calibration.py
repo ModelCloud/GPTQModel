@@ -1792,8 +1792,7 @@ def load_calibration_records(
     Resolution order mirrors ``tests/models/model_test.py`` so the TT path and the
     GPTQ path calibrate on the same records: an explicit ``source``, then
     ``$GPTQMODEL_CALIBRATION_PARQUET``, then the local ``nm-calibration`` parquet,
-    then the ``nm-calibration`` dataset repo. Parquet needs ``pyarrow``; the JSON
-    and JSONL forms do not.
+    then the ``nm-calibration`` dataset repo.
     """
 
     source = (
@@ -1821,14 +1820,9 @@ def load_calibration_records(
             with open(source) as handle:
                 records = json.load(handle)
         elif source.endswith(".parquet"):
-            try:
-                import pyarrow.parquet as pq
-            except ImportError as exc:  # pragma: no cover - depends on environment
-                raise ImportError(
-                    f"reading {source} needs pyarrow; install a numpy-compatible "
-                    "build or export the records as JSONL"
-                ) from exc
-            records = pq.read_table(source).to_pylist()
+            from datashoal import read_parquet
+
+            records = list(read_parquet(source))
         else:
             raise ValueError(f"unsupported calibration file type: {source}")
     else:

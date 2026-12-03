@@ -191,17 +191,9 @@ def _add_text(example: dict[str, Any]) -> dict[str, Any]:
 
 
 def _load_parquet(path: Path) -> list[dict[str, Any]]:
-    import pandas as pd
+    from datashoal import read_parquet
 
-    frame = pd.read_parquet(path)
-    if "messages" not in frame.columns:
-        raise ValueError(
-            f"Calibration parquet must contain a 'messages' column: {path}"
-        )
-    return [
-        _add_text({"messages": list(messages)})
-        for messages in frame["messages"].tolist()
-    ]
+    return [_add_text(row) for row in read_parquet(path, columns=["messages"])]
 
 
 def load_calibration_data(
