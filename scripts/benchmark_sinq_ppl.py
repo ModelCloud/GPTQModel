@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 
 import torch
-from gptqmodel.utils.dataset_loader import load_dataset
+from datashoal.hf_compat import load_dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel import CalibrationConfig, GPTQModel

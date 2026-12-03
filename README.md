@@ -541,7 +541,7 @@ Use calibration text representative of your workload; the dataset and precision
 settings affect the quality of the resulting model.
 
 ```python
-from gptqmodel.utils.dataset_loader import load_dataset
+from datashoal.hf_compat import load_dataset
 from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel
 
 dataset = load_dataset(

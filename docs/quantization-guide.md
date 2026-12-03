@@ -53,7 +53,7 @@ with one of the blocks in the next section; keep the rest of the workflow.
 import gc
 
 import torch
-from gptqmodel.utils.dataset_loader import load_dataset
+from datashoal.hf_compat import load_dataset
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization import GPTQConfig
 

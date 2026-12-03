@@ -32,7 +32,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
-from gptqmodel.utils.dataset_loader import load_dataset
+from datashoal.hf_compat import load_dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel import CalibrationConfig, GPTQModel

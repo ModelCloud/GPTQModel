@@ -5,7 +5,7 @@
 
 from pathlib import Path
 
-from gptqmodel.utils.dataset_loader import load_dataset
+from datashoal.hf_compat import load_dataset
 
 
 # 20-row imdb-shaped (text, label) sample: keeps the loader check hermetic.

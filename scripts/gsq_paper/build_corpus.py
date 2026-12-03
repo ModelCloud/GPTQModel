@@ -30,7 +30,7 @@ from pathlib import Path
 from itertools import islice
 
 import numpy as np
-from gptqmodel.utils.dataset_loader import load_dataset
+from datashoal.hf_compat import load_dataset
 from transformers import AutoTokenizer
 
 SEQUENCE_LENGTH = 4096

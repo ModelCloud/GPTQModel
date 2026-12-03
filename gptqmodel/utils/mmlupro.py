@@ -12,10 +12,9 @@ from pathlib import Path
 
 import pcre
 import torch
+from datashoal.hf_compat import load_dataset
 from torch.utils.data import DataLoader
 from transformers import PreTrainedModel, PreTrainedTokenizerBase
-
-from gptqmodel.utils.dataset_loader import load_dataset
 
 from ..utils.logger import setup_logger
 

@@ -293,7 +293,7 @@ def _wikitext_articles(rows, *, max_words: int):
 
 
 def prepare(output: Path, *, fit_rows=512, selection_rows=64, seed=787, max_words=4096) -> dict:
-    from gptqmodel.utils.dataset_loader import load_dataset
+    from datashoal.hf_compat import load_dataset
 
     if output.exists():
         raise FileExistsError(output)

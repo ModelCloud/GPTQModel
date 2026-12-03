@@ -47,7 +47,7 @@ non-finite), so a never-invoked module is never silently zeroed.
 ## Example: Llama 3.2 1B Instruct
 
 ```py
-from gptqmodel.utils.dataset_loader import load_dataset
+from datashoal.hf_compat import load_dataset
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization import VPTQConfig
 

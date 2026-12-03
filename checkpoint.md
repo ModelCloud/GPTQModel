@@ -21,7 +21,7 @@ restart:
 ```python
 from pathlib import Path
 
-from gptqmodel.utils.dataset_loader import load_dataset
+from datashoal.hf_compat import load_dataset
 
 from gptqmodel import CalibrationConfig, CheckpointConfig, CheckpointStopped, GPTQConfig, GPTQModel
 

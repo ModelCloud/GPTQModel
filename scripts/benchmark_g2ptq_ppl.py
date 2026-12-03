@@ -21,7 +21,7 @@ import math
 import time
 
 import torch
-from gptqmodel.utils.dataset_loader import load_dataset
+from datashoal.hf_compat import load_dataset
 from transformers import AutoTokenizer
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
