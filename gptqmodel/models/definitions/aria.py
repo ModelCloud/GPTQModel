@@ -13,6 +13,7 @@ class AriaQModel(AriaTextQModel):
     )
     require_load_processor = True
     conversation_calibration = True
+    accept_processor_calibration_rows = True
     calibration_vision_module = "model.vision_tower"
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     pre_lm_head_norm_module = "model.language_model.norm"
