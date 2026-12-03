@@ -20,8 +20,8 @@ from shutil import which
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 import torch
-from filelock import FileLock
 
+from .._file_lock import FileLock
 from ..utils.logger import setup_logger
 from .cache import gptqmodel_cache_dir
 from .cpp import (
@@ -160,7 +160,7 @@ def _marlin_generation_lock() -> FileLock:
     lock_path = _marlin_cache_dir() / "locks" / "marlin-generated.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     return FileLock(
-        str(lock_path),
+        lock_path,
         timeout=_MARLIN_GENERATED_CACHE_LOCK_TIMEOUT_SECONDS,
     )
 

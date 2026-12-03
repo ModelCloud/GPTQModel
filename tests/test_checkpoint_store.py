@@ -332,11 +332,13 @@ def test_path_traversal_rejected(tmp_path):
 # Import the storage module directly: subprocess fault injection should not
 # initialize CUDA, transformers, or the quantization worker pool.
 DRIVER = r"""
-import importlib.util, json, os, signal, sys, uuid
-spec = importlib.util.spec_from_file_location("checkpoint_store", sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = module
-spec.loader.exec_module(module)
+import json, os, signal, sys, types, uuid
+from pathlib import Path
+# Import the storage module and its stdlib lock without running gptqmodel.__init__.
+package = types.ModuleType("gptqmodel")
+package.__path__ = [str(Path(sys.argv[1]).resolve().parents[1])]
+sys.modules["gptqmodel"] = package
+from gptqmodel.looper import checkpoint_store as module
 if hasattr(sys, "_is_gil_enabled"):
     if os.environ.get("PYTHON_GIL") == "0":
         assert not sys._is_gil_enabled()
@@ -390,3 +392,16 @@ def test_process_death_at_publication(tmp_path, when, expected, sig):
         )
         store.collect()
         assert not list((tmp_path / "objects").glob(".*.tmp"))
+
+
+def test_file_lock_deadline_then_reacquire(tmp_path):
+    from gptqmodel._file_lock import FileLock
+
+    path = tmp_path / "writer.lock"
+    contender = FileLock(path, timeout=0.05)
+    with FileLock(path, timeout=0):
+        with pytest.raises(TimeoutError):
+            contender.acquire()
+        original = path.stat()
+    with contender:
+        assert os.path.samestat(original, path.stat())
