@@ -282,6 +282,76 @@ def test_e2m_handles_zero_weight():
     torch.testing.assert_close(recon, torch.zeros_like(recon))
 
 
+def test_e2m_handles_bf16_max_rows():
+    """A finite BF16 row at the dtype limit must not overflow the row mean."""
+
+    weight = torch.full((2, 32), 3.0e38, dtype=torch.bfloat16)
+    trits, alpha, mu, recon = e2m_atq(weight, None, iters=15)
+    expected = weight[:, 0].float()
+    assert torch.equal(trits, torch.zeros_like(trits))
+    assert torch.equal(alpha, torch.zeros_like(alpha))
+    torch.testing.assert_close(mu, expected, rtol=0, atol=0)
+    torch.testing.assert_close(recon, weight.float(), rtol=0, atol=0)
+
+
+def test_e2m_handles_bf16_symmetric_extremes():
+    """Opposite finite BF16 extrema fit because the row scale stays in range."""
+
+    weight = torch.cat(
+        (torch.full((1, 16), 3.0e38), torch.full((1, 16), -3.0e38)), dim=1
+    ).to(torch.bfloat16)
+    trits, alpha, mu, recon = e2m_atq(weight, None, iters=15)
+    assert torch.isfinite(alpha).all()
+    assert torch.isfinite(mu).all()
+    assert torch.isfinite(recon).all()
+    assert int((trits != 0).sum()) == 32
+    torch.testing.assert_close(recon, weight.float(), rtol=0, atol=0)
+
+
+def test_e2m_rejects_unrepresentable_row_scale():
+    """A row whose FP64 scale exceeds FP32 must fail instead of returning inf."""
+
+    weight = torch.full((1, 32), 3.0e38, dtype=torch.bfloat16)
+    weight[0, 0] = -3.0e38
+    with pytest.raises(ValueError, match="non-finite row scale or shift"):
+        e2m_atq(weight, None, iters=15)
+
+
+def test_e2m_rejects_non_finite_weights():
+    weight = torch.zeros((1, 16))
+    weight[0, 0] = float("inf")
+    with pytest.raises(ValueError, match="finite weights"):
+        e2m_atq(weight, None, iters=1)
+
+
+def test_twla_block_quantize_handles_bf16_max_rows():
+    """The block entry point stays finite without metadata and rejects FP16."""
+
+    weight = torch.full((2, 32), 3.0e38, dtype=torch.bfloat16)
+    result = twla_block_quantize(
+        weight,
+        None,
+        None,
+        group_size=32,
+        blocksize=32,
+        e2m_iters=15,
+    )
+    assert torch.isfinite(result["reconstruction"]).all()
+    assert torch.isfinite(result["scales"]).all()
+    assert torch.isfinite(result["shifts"]).all()
+    torch.testing.assert_close(result["reconstruction"], weight.float(), rtol=0, atol=0)
+    with pytest.raises(ValueError, match="overflowed the metadata dtype"):
+        twla_block_quantize(
+            weight,
+            None,
+            None,
+            group_size=32,
+            blocksize=32,
+            e2m_iters=15,
+            metadata_dtype=torch.float16,
+        )
+
+
 def test_twla_block_quantize_rounds_metadata_before_reconstruction():
     generator = torch.Generator(device="cpu").manual_seed(14)
     weight = torch.randn(4, 32, generator=generator)
