@@ -1,15 +1,17 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+import json
 from dataclasses import dataclass
+from pathlib import Path
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import PreTrainedConfig
 from transformers.decision import DecisionConfig, DecisionMixin, Question
-from transformers.utils import ModelOutput, can_return_tuple
+from transformers.utils import ModelOutput, cached_file, can_return_tuple
 
-from ..native.auto import AutoConfig, AutoModel, NativePreTrainedModel, SubConfigSpec
+from ..native.auto import AutoConfig, AutoModel, NativePreTrainedModel, NativeProcessor, SubConfigSpec
 
 
 class JevConfig(PreTrainedConfig):
@@ -67,7 +69,9 @@ class JevConfig(PreTrainedConfig):
     def from_pretrained(cls, path, **kwargs):
         data, _ = cls.get_config_dict(path, **kwargs)
         if data.get("model_type") != cls.model_type:
-            config, _ = JevForDecision.checkpoint_config(path, **kwargs)
+            from ....utils.hf import get_config_selection_kwargs
+
+            config = legacy_config(path, data, get_config_selection_kwargs(kwargs))
             if config is None:
                 raise ValueError("Expected a JEV config or decision-head metadata")
             return config
@@ -78,6 +82,28 @@ class JevConfig(PreTrainedConfig):
 class JevDecisionOutput(ModelOutput):
     loss: torch.Tensor | None = None
     logits: torch.Tensor | None = None
+
+
+def _read_sidecar(path, name, selection):
+    found = cached_file(path, name, _raise_exceptions_for_missing_entries=False, _raise_exceptions_for_connection_errors=False, **selection)
+    return json.loads(Path(found).read_text(encoding="utf-8")) if found else None
+
+
+def _legacy_settings(path, selection):
+    judge = _read_sidecar(path, "judge_config.json", selection)
+    if judge and "slots" in judge:
+        return {"judge_config": judge, "calibration": _read_sidecar(path, "calibration.json", selection) or {}}
+    codes = _read_sidecar(path, "decision_config.json", selection)
+    if codes and "codes" in codes and "attention_mode" in codes:
+        return {"decision_config": codes}
+    return None
+
+
+def legacy_config(path, payload, selection):
+    settings = _legacy_settings(path, selection)
+    if settings:
+        return JevConfig(text_config=payload, **settings)
+    return None
 
 
 class JevForDecision(DecisionMixin, NativePreTrainedModel):
@@ -93,9 +119,23 @@ class JevForDecision(DecisionMixin, NativePreTrainedModel):
 
     @classmethod
     def from_pretrained(cls, path, *args, config=None, decision_config=None, **kwargs):
-        # LocalModelLoader resolves the config first. Preserve legacy sidecar calibration in that path too.
-        if isinstance(config, JevConfig) and decision_config is None:
-            _, decision_config = cls.checkpoint_config(path, **kwargs)
+        from ....utils.hf import get_config_selection_kwargs
+
+        selection = get_config_selection_kwargs(kwargs)
+        payload, _ = PreTrainedConfig.get_config_dict(path, **selection)
+        if payload.get("model_type") != "jev":
+            settings = _legacy_settings(path, selection)
+            if settings is None:
+                raise ValueError("Missing decision-head settings")
+            if not isinstance(config, JevConfig):
+                config = JevConfig(text_config=payload, **settings)
+            if decision_config is None:
+                decision_config = JevConfig.decision_config(settings, payload)
+        else:
+            if config is None:
+                config = JevConfig.from_dict(payload)
+            if decision_config is None:
+                decision_config = DecisionConfig.from_pretrained(path, **selection)
         return super().from_pretrained(path, *args, config=config, decision_config=decision_config, **kwargs)
 
     @can_return_tuple
@@ -134,3 +174,11 @@ class JevForDecision(DecisionMixin, NativePreTrainedModel):
             valid += 1
         return JevDecisionOutput(loss=total_loss / (max(valid, 1) if num_items_in_batch is None else num_items_in_batch),
                                  logits=logits)
+
+
+class JevProcessor:
+    @classmethod
+    def from_pretrained(cls, path, *, config=None, **kwargs):
+        if config is None:
+            config = JevConfig.from_pretrained(path, **kwargs)
+        return NativeProcessor.from_pretrained(path, config=config.text_config, **kwargs)

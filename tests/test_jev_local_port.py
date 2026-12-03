@@ -57,3 +57,36 @@ def test_legacy_sidecars_keep_weights_and_calibration(tmp_path):
         torch.testing.assert_close(restored.state_dict()[key], expected)
     assert restored.decision_config.temperature["score"] == 1.5
     assert restored.decision_config.labels["choice"] == labels[8:]
+
+
+def test_normal_entrypoint_selects_only_the_legacy_decision_subfolder(tmp_path):
+    from gptqmodel.utils.hf import load_model_config
+
+    # A task sidecar is meaningful only alongside its own backbone config.
+    backbone = {"model_type": "qwen3_5_text", "hidden_size": 16, "num_hidden_layers": 1,
+                "num_attention_heads": 2, "num_key_value_heads": 2, "layer_types": ["full_attention"]}
+    (tmp_path / "config.json").write_text(json.dumps(backbone))
+    folder = tmp_path / "judge"
+    folder.mkdir()
+    (folder / "config.json").write_text(json.dumps(backbone))
+    (folder / "decision_config.json").write_text(json.dumps({"codes": ["A", "B", "C"], "temperature": 1.2,
+                                                            "attention_mode": "noncausal_full_attention"}))
+    for trusted in (False, True):
+        cfg = load_model_config(tmp_path, subfolder="judge", local_files_only=True, trust_remote_code=trusted)
+        assert type(cfg) is JevConfig
+        assert cfg.num_verbalizers == 3
+        assert cfg.text_config.is_causal is False
+        ordinary = load_model_config(tmp_path, local_files_only=True, trust_remote_code=trusted)
+        assert ordinary.model_type == "qwen3_5_text" and not isinstance(ordinary, JevConfig)
+
+
+def test_hub_task_probe_requests_only_selected_metadata(monkeypatch):
+    from gptqmodel.models.ports import jev
+
+    calls = []
+    monkeypatch.setattr(jev, "cached_file", lambda path, name, **kwargs: calls.append((name, kwargs)))
+    assert jev.legacy_config("org/model", {"model_type": "gemma4"}, {"revision": "pinned", "subfolder": "sub",
+                                                                    "local_files_only": True}) is None
+    assert [name for name, _ in calls] == ["judge_config.json", "decision_config.json"]
+    assert all(opts["revision"] == "pinned" and opts["subfolder"] == "sub" and opts["local_files_only"]
+               for _, opts in calls)

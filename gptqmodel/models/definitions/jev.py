@@ -12,6 +12,8 @@ class JevQModel(BaseQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.jev.JevConfig",
         model_class="gptqmodel.models.ports.jev.JevForDecision",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+        processor_class="gptqmodel.models.ports.jev.JevProcessor",
     )
     lm_head = "proj"
     layer_modules_strict = False
