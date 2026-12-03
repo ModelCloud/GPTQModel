@@ -53,7 +53,7 @@ flowchart TD
 | Internal loaders returned a normalized native tokenizer, and the constructor normalized it again | Internal calls request the wrapper; the constructor retains it | `utils/hf.py:2802-2845`, `models/loader.py` calls with `return_tokenicer=True`, `models/base.py:1054-1056` |
 | A generic processor fixture inherited a release-specific tokenizer binding | Explicitly declare the fixture's generic tokenizer; retain separate real-release source tests | `tests/test_local_processor_loading.py`, `tests/test_internlm_tokenizers_local_port.py` |
 
-GPT-QModel requires `tokenicer>=0.0.26` to read original decoder vocabularies and the Emu3 visual token set. Tokenicer supplies the SentencePiece and tiktoken engines. For original XLM or BioGPT vocabularies, install `tokenicer[moses]` for the Moses text processing used by those checkpoints.
+GPT-QModel requires `tokenicer>=0.0.27` to read original decoder vocabularies and the Emu3 visual token set. Tokenicer supplies the SentencePiece and tiktoken engines and reads SentencePiece model files without the Python protobuf package. For original XLM or BioGPT vocabularies, install `tokenicer[moses]` for the Moses text processing used by those checkpoints.
 
 Version 0.0.21 added
 `register_transformers_equivalent` ([Tokenicer PR #68](https://github.com/ModelCloud/Tokenicer/pull/68)):

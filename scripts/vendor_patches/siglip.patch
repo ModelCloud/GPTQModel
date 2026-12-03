@@ -14,8 +14,9 @@
  
  if TYPE_CHECKING:
      from transformers.tokenization_utils_base import TextInput
- from transformers.utils import logging, requires_backends
+-from transformers.utils import logging, requires_backends
 -from transformers.utils.import_utils import requires
++from transformers.utils import logging
  
  
  logger = logging.get_logger(__name__)
@@ -27,7 +28,16 @@
  class SiglipTokenizer(SentencePieceBackend):
      """
      Construct a Siglip tokenizer. Based on [SentencePiece](https://github.com/google/sentencepiece).
-@@ -240,7 +237,7 @@
+@@ -99,8 +96,6 @@
+         do_lower_case=True,
+         **kwargs,
+     ) -> None:
+-        requires_backends(self, "protobuf")
+-
+         pad_token = (
+             AddedToken(pad_token, rstrip=True, lstrip=True, normalized=False, special=True)
+             if isinstance(pad_token, str)
+@@ -240,7 +235,7 @@
          if not hasattr(self, "sp_model_kwargs"):
              self.sp_model_kwargs = {}
  

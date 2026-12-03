@@ -28,14 +28,13 @@ ninja==1.13.2
 numpy==1.26.4
 packaging==26.3
 pjrt-plugin-tt==1.5.0.dev20260831000501
-protobuf==7.36.2
 pyluwen==0.10.0
 pypcre==0.6.6
 PyYAML==6.0.3
 pyarrow==26.0.1
 safetensors==0.8.0
 threadpoolctl==3.8.0
-tokenicer==0.0.26
+tokenicer==0.0.27
 torch==2.11.0+cpu
 torchao==0.18.0
 torch-xla==2.9.0+gited8a445

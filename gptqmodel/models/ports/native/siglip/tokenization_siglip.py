@@ -29,7 +29,7 @@ from gptqmodel._tokenicer_import import SentencePieceBackend, SentencePieceProce
 
 if TYPE_CHECKING:
     from transformers.tokenization_utils_base import TextInput
-from transformers.utils import logging, requires_backends
+from transformers.utils import logging
 
 
 logger = logging.get_logger(__name__)
@@ -96,8 +96,6 @@ class SiglipTokenizer(SentencePieceBackend):
         do_lower_case=True,
         **kwargs,
     ) -> None:
-        requires_backends(self, "protobuf")
-
         pad_token = (
             AddedToken(pad_token, rstrip=True, lstrip=True, normalized=False, special=True)
             if isinstance(pad_token, str)
