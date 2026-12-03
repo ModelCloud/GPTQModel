@@ -12,6 +12,7 @@ class MossTranscribeDiarizeQModel(Qwen3QModel):
     )
     require_load_processor = True
     conversation_calibration = True
+    accept_processor_calibration_rows = True
     chat_template_kwargs = {"padding": True}
     module_tree = ["model", "language_model", *Qwen3QModel.module_tree[1:]]
     rotary_embedding = "model.language_model.rotary_emb"

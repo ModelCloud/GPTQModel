@@ -11,7 +11,10 @@ class GitQModel(BaseQModel):
         processor_class="gptqmodel.models.ports.git.processing.GitProcessor",
         tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
     )
+    conversation_calibration = True
+    accept_processor_calibration_rows = True
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
+    calibration_vision_module = "git.image_encoder"
     lm_head = "output"
     calibration_device_modules = ("git.embeddings", "git.image_encoder", "git.visual_projection",
                                   "git.img_temporal_embedding")

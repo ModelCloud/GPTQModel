@@ -11,6 +11,8 @@ class FuyuQModel(PersimmonQModel):
         processor_class="gptqmodel.models.ports.fuyu.processing.FuyuProcessor",
         tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
     )
+    conversation_calibration = True
+    accept_processor_calibration_rows = True
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     module_tree = ["model", "language_model", *PersimmonQModel.module_tree[1:]]
     pre_lm_head_norm_module = "model.language_model.final_layernorm"

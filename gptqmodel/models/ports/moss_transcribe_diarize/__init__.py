@@ -78,7 +78,26 @@ class MossTranscribeDiarizeLMOutput(CausalLMOutputWithPast):
     audio_hidden_states: torch.Tensor | None = None
 
 
-class MossTranscribeDiarizeModel(NativePreTrainedModel):
+_RELEASE_PREFIXES = (
+    ("whisper_encoder", "audio_tower"),
+    ("vq_adaptor.layers.0", "multi_modal_projector.linear_1"),
+    ("vq_adaptor.layers.2", "multi_modal_projector.linear_2"),
+    ("vq_adaptor.layers.3", "multi_modal_projector.norm"),
+)
+
+
+class _MossPreTrainedModel(NativePreTrainedModel):
+    @classmethod
+    def from_pretrained(cls, pretrained_model_name_or_path, *args, **kwargs):
+        mapping = {
+            "^" + (prefix + source + ".").replace(".", r"\."): prefix + target + "."
+            for prefix in ("", "model.") for source, target in _RELEASE_PREFIXES
+        }
+        mapping.update(kwargs.pop("key_mapping", None) or {})
+        return super().from_pretrained(pretrained_model_name_or_path, *args, key_mapping=mapping, **kwargs)
+
+
+class MossTranscribeDiarizeModel(_MossPreTrainedModel):
     config_class = MossTranscribeDiarizeConfig
     base_model_prefix = "model"
     _supports_sdpa = True
@@ -125,7 +144,7 @@ class MossTranscribeDiarizeModel(NativePreTrainedModel):
         return MossTranscribeDiarizeModelOutput(**out, audio_hidden_states=audio)
 
 
-class MossTranscribeDiarizeForConditionalGeneration(NativePreTrainedModel, GenerationMixin):
+class MossTranscribeDiarizeForConditionalGeneration(_MossPreTrainedModel, GenerationMixin):
     config_class = MossTranscribeDiarizeConfig
     base_model_prefix = "model"
     _supports_sdpa = True
