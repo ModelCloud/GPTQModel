@@ -33,6 +33,7 @@ from ..models.module_plan import iter_variants, split_aliases
 from ..utils.logger import setup_logger
 from .plan import (
     TensorPlan,
+    _CheckpointTranspose,
     _LazyCheckpointAssembly,
     _SizedSplit,
     _SplitDimWithInterleave,
@@ -1334,6 +1335,14 @@ class CheckpointTranslator:
                         resolved_expert_index = fused_expert_index
                         split_index = fused_split_index
                         split_dim = fused_split_dim
+
+                    # A declared physical transpose has precedence over shape
+                    # heuristics only for this matched checkpoint spelling.
+                    if (converter.operation_names == ("Transpose",) and len(converter.source_patterns) == 1
+                            and len(converter.target_patterns) == 1 and resolved_expert_index is None
+                            and split_index is None):
+                        op = converter.operations[0]
+                        split_dim = _CheckpointTranspose(op.dim0, op.dim1, getattr(op, "check_dims", False))
 
                     if "Split" in converter.operation_names:
                         op = next(op for op in converter.operations if type(op).__name__ == "Split")

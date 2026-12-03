@@ -21,6 +21,12 @@ from .checkpoint import weight_mapping
 from .configuration_ergo import ErgoConfig
 
 
+def projection_dtype(projection):
+    # Packed projections expose floating-point scales in place of a dense weight.
+    weight = getattr(projection, "weight", None)
+    return weight.dtype if weight is not None else projection.scales.dtype
+
+
 class ErgoRMSNorm(nn.Module):
     def __init__(self, width, eps):
         super().__init__()
@@ -47,7 +53,6 @@ class ErgoAttention(nn.Module):
         super().__init__()
         self.config = c
         self.layer_idx = layer_idx
-        self.register_buffer("compute_anchor", torch.empty(0), persistent=False)
         self.head_dim = c.hidden_size // c.num_attention_heads
         self.num_key_value_groups = c.num_attention_heads // c.num_key_value_heads
         self.kv_width = c.num_key_value_heads * self.head_dim
@@ -59,7 +64,7 @@ class ErgoAttention(nn.Module):
         self.is_causal = True
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
-        packed = self.qkv_proj(hidden_states.to(self.compute_anchor.dtype))
+        packed = self.qkv_proj(hidden_states.to(projection_dtype(self.qkv_proj)))
         q, k, v = packed.split([self.config.hidden_size, self.kv_width, self.kv_width], -1)
         shape = (*packed.shape[:-1], -1, self.head_dim)
         q = self.q_norm(q.reshape(shape)).transpose(1, 2).to(packed.dtype)
@@ -84,12 +89,11 @@ class ErgoAttention(nn.Module):
 class ErgoMLP(nn.Module):
     def __init__(self, c, intermediate):
         super().__init__()
-        self.register_buffer("compute_anchor", torch.empty(0), persistent=False)
         self.up_proj = nn.Linear(c.hidden_size, intermediate, bias=False)
         self.down_proj = nn.Linear(intermediate, c.hidden_size, bias=False)
 
     def forward(self, x):
-        return self.down_proj(self.up_proj(x.to(self.compute_anchor.dtype)).relu().square())
+        return self.down_proj(self.up_proj(x.to(projection_dtype(self.up_proj))).relu().square())
 
 
 class ErgoSharedExpert(ErgoMLP):
@@ -184,13 +188,12 @@ class ErgoTopkRouter(nn.Module):
 class ErgoMoE(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.register_buffer("compute_anchor", torch.empty(0), persistent=False)
         self.gate = ErgoTopkRouter(c)
         self.experts = ErgoExperts(c)
         self.shared_experts = ErgoSharedExpert(c)
 
     def forward(self, x):
-        x = x.to(self.compute_anchor.dtype)
+        x = x.to(projection_dtype(self.shared_experts.up_proj))
         _, weights, selected = self.gate(x)
         routed = self.experts(x.reshape(-1, x.shape[-1]), selected, weights)
         return routed.reshape_as(x) + self.shared_experts(x)

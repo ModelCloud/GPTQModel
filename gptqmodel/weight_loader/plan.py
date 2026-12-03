@@ -47,6 +47,19 @@ __all__ = [
 ]
 
 
+@dataclass(frozen=True)
+class _CheckpointTranspose:
+    """One-to-one transpose carried in the resolver's fourth (layout) slot.
+
+    Keeping the marker with the selected name lets direct and grouped reads
+    share the operation, including square matrices and negative axes.
+    """
+
+    dim0: int
+    dim1: int
+    check_dims: bool
+
+
 class _SizedSplit(int):
     """HF Split selects contiguous ranges sized by the destination parameters."""
 
@@ -192,6 +205,17 @@ def transform_checkpoint_tensor(
     prefer_transposed: Optional[bool] = None,
 ) -> Optional[torch.Tensor]:
     """Slice fused checkpoint tensors into the tensor layout expected by the shell module."""
+
+    if isinstance(split_dim, _CheckpointTranspose):
+        # A square matrix gives no shape cue. An unconditional Transpose must
+        # still run once, while a shape-conditional one must preserve it.
+        if not split_dim.check_dims or (expected_shape is not None and tuple(tensor.shape) != expected_shape):
+            if not all(-tensor.ndim <= dim < tensor.ndim for dim in (split_dim.dim0, split_dim.dim1)):
+                return None
+            tensor = tensor.transpose(split_dim.dim0, split_dim.dim1)
+        if expected_shape is not None and tuple(tensor.shape) != expected_shape:
+            return None
+        return tensor.contiguous()
 
     interleave_dim = getattr(split_dim, "interleave_dim", None)
     interleave_inverse = bool(getattr(split_dim, "interleave_inverse", False))

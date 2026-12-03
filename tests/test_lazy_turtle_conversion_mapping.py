@@ -721,6 +721,30 @@ def test_lazy_turtle_applies_one_to_one_weight_converter_aliases(tmp_path):
     )
 
 
+@pytest.mark.parametrize("conditional", [False, True])
+@pytest.mark.parametrize("canonical", [False, True])
+def test_square_transpose_conversion_uses_selected_checkpoint_spelling(tmp_path, conditional, canonical):
+    from transformers.core_model_loading import Transpose as MatrixTranspose
+
+    from gptqmodel.weight_loader.plan import execute
+
+    source = torch.arange(16, dtype=torch.float32).reshape(4, 4)
+    runtime_key = "decoder.block.shared.weight"
+    checkpoint_key = runtime_key if canonical else "backbone.block.expert_weight"
+    turtle = _build_lazy_turtle(
+        tmp_path, {checkpoint_key: source},
+        hf_conversion_map_reversed=[
+            SimpleNamespace(source_patterns=[r"^decoder\."], target_patterns=["backbone."], operations=[]),
+            _WeightConverterStub(source_patterns=r"shared\.weight", target_patterns="expert_weight",
+                                 operations=[MatrixTranspose(-1, -2, check_dims=conditional)]),
+        ],
+    )
+    plan = turtle.translator.plan_tensor("decoder.block.shared", "weight", phase="test", kind="param",
+                                         target_shape=(4, 4))
+    expected = source if canonical or conditional else source.T
+    torch.testing.assert_close(execute(plan, turtle.session), expected, atol=0, rtol=0)
+
+
 def test_lazy_turtle_keeps_split_gate_leaf_name_before_resolving_fused_converter_source(tmp_path):
     reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [

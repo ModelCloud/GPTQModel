@@ -5,7 +5,4 @@ from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 
 class ErgoTokenizer(TokenizersBackend):
-    bos_token = "<bos>"
-    eos_token = "<ctrl100>"
-    pad_token = "<pad>"
-    unk_token = "<unk>"
+    """The release ships its full byte-level BPE and special tokens in tokenizer.json."""

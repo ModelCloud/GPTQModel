@@ -121,18 +121,26 @@ def test_mxfp4_experts_decode_signed_nibbles_and_scales():
     torch.testing.assert_close(w[:4, 1], torch.tensor([-4., -6., -4., -6.]))
 
 
+@pytest.mark.parametrize("offload", [False, True])
 @pytest.mark.parametrize("family", ["dory", "ergo"])
-def test_plain_awq_public_pack_and_reload(tmp_path, family):
+def test_plain_awq_public_pack_and_reload(tmp_path, family, offload):
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization import FORMAT, METHOD
 
     source = tmp_path / "source"
-    save_release(source, family)
+    reference = save_release(source, family)
     settings = QuantizeConfig(bits=4, group_size=16, device="cpu", desc_act=False, method=METHOD.AWQ,
-                              format=FORMAT.GEMM, fallback=None, offload_to_disk=False)
+                              format=FORMAT.GEMM, fallback=None, offload_to_disk=offload,
+                              offload_to_disk_path=str(tmp_path / "offload"))
     wrapper = GPTQModel.load(str(source), quantize_config=settings, backend=BACKEND.TORCH,
                              attn_implementation="eager", dtype=torch.float16)
+    if offload:
+        from gptqmodel.weight_loader.source import materialize_all_meta_from_source
+
+        materialize_all_meta_from_source(wrapper.model, wrapper.checkpoint_source)
+        for name, weight in wrapper.model.state_dict().items():
+            torch.testing.assert_close(weight, reference.state_dict()[name].to(weight), atol=0, rtol=0)
     plan = wrapper.module_plan()
     for layer in wrapper.model.model.layers:
         for name, _ in layer.named_parameters():
