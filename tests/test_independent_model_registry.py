@@ -37,3 +37,34 @@ def test_independent_audio_checkpoint_dispatch(tmp_path, monkeypatch):
             torch.testing.assert_close(actual(waveform).audio_values, expected(waveform).audio_values)
     with pytest.raises(ValueError, match="causal LM"):
         auto.NativeForCausalLM.from_pretrained(tmp_path)
+
+
+def test_lerobot_policy_type_selection_preserves_explicit_model_type(tmp_path):
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps({"type": "pi05"}))
+    assert auto._checkpoint_model_type(tmp_path) == "pi05"
+    config_path.write_text(json.dumps({"type": "pi05", "model_type": "qwen2"}))
+    assert auto._checkpoint_model_type(tmp_path) == "qwen2"
+    config_path.write_text(json.dumps({"type": "pi05", "model_type": ""}))
+    with pytest.raises(ValueError, match="model_type"):
+        auto._checkpoint_model_type(tmp_path)
+
+
+def test_processor_resolves_audio_only_and_text_only_checkpoints(tmp_path):
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.wavtokenizer import WavTokenizerFeatureExtractor
+
+    audio_path = tmp_path / "audio"
+    WavTokenizerConfig().save_pretrained(audio_path)
+    WavTokenizerFeatureExtractor().save_pretrained(audio_path)
+    assert type(auto.NativeProcessor.from_pretrained(audio_path)) is WavTokenizerFeatureExtractor
+
+    text_path = tmp_path / "text"
+    auto.AutoConfig.for_model("qwen3_5_text").save_pretrained(text_path)
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=Tokenizer(models.WordLevel({"hello": 0})))
+    tokenizer.save_pretrained(text_path)
+    local = auto.NativeProcessor.from_pretrained(text_path)
+    assert not type(local).__module__.startswith("transformers.models.")
+    assert local.encode("hello") == [0]

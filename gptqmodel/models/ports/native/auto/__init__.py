@@ -263,6 +263,10 @@ def _checkpoint_model_type(model_id_or_path, **kwargs):
     # loader will read.
     selection = {key: kwargs[key] for key in ("revision", "subfolder", "token", "cache_dir", "local_files_only", "gguf_file") if key in kwargs}
     payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **selection)
+    # LeRobot's published PI05 policy uses `type` as its discriminator.
+    # An explicit Transformers model_type always takes precedence.
+    if "model_type" not in payload and payload.get("type") == "pi05":
+        return "pi05"
     model_type = payload.get("model_type")
     if not model_type:
         raise ValueError(f"{model_id_or_path}: config.json has no model_type")
@@ -659,6 +663,12 @@ class NativeProcessor:
                 break
         processor_class = _by_name(declared) if declared else None
         if processor_class is None:
+            if model_type not in _local.PROCESSOR and model_type in CONFIG_MAPPING:
+                if model_type in _local.FEATURE_EXTRACTOR:
+                    extractor = _resolve(_local.FEATURE_EXTRACTOR, model_type, "feature extractor")
+                    return extractor.from_pretrained(model_id_or_path, **kwargs)
+                if _checkpoint_json(model_id_or_path, "tokenizer_config.json", **kwargs):
+                    return tokenizer if tokenizer is not None else NativeTokenizer.from_pretrained(model_id_or_path, **kwargs)
             processor_class = _resolve(_local.PROCESSOR, model_type, "processor")
         arguments = []
         for attribute in processor_class.get_attributes():
