@@ -40,17 +40,18 @@ def test_gb10_gemv_splits_target_stream_latency(monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: SimpleNamespace(multi_processor_count=48))
     monkeypatch.setattr(fitq_module, "cuda_capability", lambda device: (12, 1))
-    module = FITQCudaLinear(bits=3, in_features=8192, out_features=8192, bias=False)
+    # Split selection uses geometry only. No packed weights or GPU runtime are needed.
+    geometry = SimpleNamespace(in_features=8192, out_features=8192)
 
     # 512 K tiles: 32 per split for a single row, 16 per split once the fp32
     # activation slice is re-read for every row.
-    assert module._splits({}, torch.device("cuda", 0), 1) == 16
-    assert module._splits({}, torch.device("cuda", 0), 8) == 32
+    assert FITQCudaLinear._splits(geometry, {}, torch.device("cuda", 0), 1) == 16
+    assert FITQCudaLinear._splits(geometry, {}, torch.device("cuda", 0), 8) == 32
 
     # The same shape on Ada keeps the original two-in-flight formula.
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: SimpleNamespace(multi_processor_count=128))
     monkeypatch.setattr(fitq_module, "cuda_capability", lambda device: (8, 9))
-    assert module._splits({}, torch.device("cuda", 0), 1) == 2
+    assert FITQCudaLinear._splits(geometry, {}, torch.device("cuda", 0), 1) == 2
 
 
 def test_fitq_adds_native_sm121_for_gb10(monkeypatch):
