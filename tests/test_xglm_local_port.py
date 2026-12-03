@@ -21,9 +21,12 @@ def test_decoder_prefill_cache_and_padding(cross):
     extra = {"encoder_hidden_states": torch.randn(2, 3, 32),
              "encoder_attention_mask": torch.tensor([[1, 1, 0], [1, 1, 1]])} if cross else {}
     with torch.no_grad():
-        a = reference(ids, attention_mask=mask, use_cache=True, **extra)
-        b = local(ids, attention_mask=mask, use_cache=True, **extra)
+        a = reference(ids, attention_mask=mask, labels=ids, output_hidden_states=True, use_cache=True, **extra)
+        b = local(ids, attention_mask=mask, labels=ids, output_hidden_states=True, use_cache=True, **extra)
         torch.testing.assert_close(b.logits, a.logits)
+        torch.testing.assert_close(b.loss, a.loss)
+        for h, ref_h in zip(b.hidden_states, a.hidden_states, strict=True):
+            torch.testing.assert_close(h, ref_h)
         mask = torch.cat([mask, torch.ones_like(mask[:, :1])], dim=1)
         a = reference(ids[:, -1:], attention_mask=mask, cache=a.cache, **extra)
         b = local(ids[:, -1:], attention_mask=mask, cache=b.cache, **extra)

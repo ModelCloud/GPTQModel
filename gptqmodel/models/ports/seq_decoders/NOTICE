@@ -12,3 +12,6 @@ TrOCR (Li et al.) https://arxiv.org/abs/2109.10282
 
 Only the standalone causal decoder configurations are accepted by the
 quantization loaders; complete encoder-decoder checkpoints require their own tasks.
+
+Trained PLBART standalone checkpoint used for numerical comparison:
+https://huggingface.co/FBogaerts/plbart-multi_task-python-Finetuned/tree/9608bab14758891c11b78371ee9ea31ca7fd51b1

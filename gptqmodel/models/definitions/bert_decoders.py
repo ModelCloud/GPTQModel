@@ -80,3 +80,51 @@ class RoFormerDecoderQModel(BertDecoderQModel):
 
     # Rotating the projected values mixes channels after their projection.
     awq_folds = ()
+
+
+def _pre_norm_tree(prefix, attention_norm, ffn_norm):
+    tree = _tree(prefix)
+    tree[-1] = {
+        "attention": (attention_norm + ":!:nosrc",),
+        "attention.self": ("query:0:in=x", "key:0:in=x", "value:0:in=x"),
+        "attention.output": ("dense:0",),
+        "crossattention": (attention_norm + ":!:nosrc",),
+        "crossattention.self": ("query:!", "key:!", "value:!"),
+        "crossattention.output": ("dense:!",),
+        ffn_norm: (ffn_norm + ":!:nosrc",),
+        "intermediate": ("dense:0:nosrc",),
+        "output": ("dense:0",),
+    }
+    return tree
+
+
+class MegatronBertDecoderQModel(BertDecoderQModel):
+    loader = _loader("MegatronBertConfig", "MegatronBertForCausalLM")
+    module_tree = _pre_norm_tree("bert", "ln", "ln")
+
+
+class RobertaPreLayerNormDecoderQModel(RobertaDecoderQModel):
+    loader = _loader("RobertaPreLayerNormConfig", "RobertaPreLayerNormForCausalLM")
+    module_tree = _pre_norm_tree("roberta_prelayernorm", "LayerNorm", "intermediate.LayerNorm")
+
+
+class XLMRobertaXLDecoderQModel(RobertaDecoderQModel):
+    loader = _loader("XLMRobertaXLConfig", "XLMRobertaXLForCausalLM")
+    module_tree = _pre_norm_tree("roberta", "self_attn_layer_norm", "LayerNorm")
+
+
+class RemBertDecoderQModel(BertDecoderQModel):
+    loader = _loader("RemBertConfig", "RemBertForCausalLM")
+    module_tree = _tree("rembert")
+
+
+class RoCBertDecoderQModel(BertDecoderQModel):
+    loader = _loader("RoCBertConfig", "RoCBertForCausalLM")
+    module_tree = _tree("roc_bert")
+
+
+class XmodDecoderQModel(RobertaDecoderQModel):
+    loader = _loader("XmodConfig", "XmodForCausalLM")
+    module_tree = _tree("roberta")
+    # Different language routes see disjoint calibration samples.
+    module_tree[-1]["output"] += ("adapter_modules:!", "adapter_layer_norm:!")

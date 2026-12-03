@@ -10,9 +10,11 @@ from transformers import initialization as init
 from transformers.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.core_model_loading import Concatenate, MergeModulelist, WeightConverter
+from transformers.generation import GenerationMixin
+from transformers.integrations import use_experts_implementation
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import MoeModelOutputWithPast, TokenClassifierOutput
+from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast, TokenClassifierOutput
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
 from transformers.utils import can_return_tuple
 from transformers.utils.generic import merge_with_config_defaults
@@ -56,7 +58,7 @@ class BeamAttention(nn.Module):
         self.q_norm = BeamRMSNorm(c.head_dim, eps=c.rms_norm_eps)
         self.k_norm = BeamRMSNorm(c.head_dim, eps=c.rms_norm_eps)
 
-    def forward(self, x, mask, positions, cache, **kwargs):
+    def forward(self, x, attention_mask, positions, cache=None, **kwargs):
         b, t, _ = x.shape
 
         def heads(linear):
@@ -73,7 +75,7 @@ class BeamAttention(nn.Module):
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        attended, weights = fn(self, q, k, v, mask, scaling=self.scaling, sliding_window=self.sliding_window,
+        attended, weights = fn(self, q, k, v, attention_mask, scaling=self.scaling, sliding_window=self.sliding_window,
                                dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
         gate = self.gate_proj(x).view_as(attended) + self.gate_bias[:, None]
         return self.o_proj((attended * gate.sigmoid()).reshape(b, t, -1)), weights
@@ -115,22 +117,32 @@ class Router(nn.Module):
         return logits, weights, indices
 
 
+@use_experts_implementation
 class Experts(nn.Module):
     def __init__(self, c):
         super().__init__()
+        self.num_experts = c.num_experts
         self.gate_up_proj = nn.Parameter(torch.empty(c.num_experts, 2 * c.moe_intermediate_size, c.hidden_size))
         self.down_proj = nn.Parameter(torch.empty(c.num_experts, c.hidden_size, c.moe_intermediate_size))
         self.act_fn = ACT2FN[c.hidden_act]
 
-    def forward(self, x, indices, weights):
+    def _forward_routed(self, x, indices, weights):
         out = torch.zeros_like(x, dtype=torch.float32)
         for expert in indices.unique():
             token, slot = (indices == expert).nonzero(as_tuple=True)
-            gate, up = F.linear(x[token], self.gate_up_proj[expert]).chunk(2, -1)
+            block = self._modules.get(str(expert.item()))
+            if block is None:
+                gate, up = F.linear(x[token], self.gate_up_proj[expert]).chunk(2, -1)
+            else:
+                gate, up = block.gate_proj(x[token]), block.up_proj(x[token])
             product = self.act_fn(gate.float()) * up.float()
-            projected = F.linear(product.to(x.dtype), self.down_proj[expert])
+            product = product.to(x.dtype)
+            projected = F.linear(product, self.down_proj[expert]) if block is None else block.down_proj(product)
             out.index_add_(0, token, projected.float() * weights[token, slot, None])
         return out.to(x.dtype)
+
+
+    forward = _forward_routed
 
 
 class SparseMLP(nn.Module):
@@ -143,7 +155,8 @@ class SparseMLP(nn.Module):
     def forward(self, x):
         flat = x.reshape(-1, x.size(-1))
         _, weights, indices = self.gate(flat)
-        return self.experts(flat, indices, weights).reshape_as(x) * self.scale
+        # Beam accumulates contributions in FP32 in both fused and per-expert layouts.
+        return self.experts._forward_routed(flat, indices, weights).reshape_as(x) * self.scale
 
 
 class BeamLayer(GradientCheckpointingLayer):
@@ -161,8 +174,8 @@ class BeamLayer(GradientCheckpointingLayer):
     def add_contribution(stream, update, count):
         return stream * math.sqrt((count - 1) / count) + update * (1 / math.sqrt(count))
 
-    def forward(self, x, mask, positions, cache, **kwargs):
-        attn, _ = self.self_attn(self.input_layernorm(x), mask, positions, cache, **kwargs)
+    def forward(self, x, attention_mask, positions, cache=None, **kwargs):
+        attn, _ = self.self_attn(self.input_layernorm(x), attention_mask, positions, cache, **kwargs)
         count = 2 + self.index * 2
         x = self.add_contribution(x, self.post_attention_layernorm(attn), count)
         update = self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(x)))
@@ -254,7 +267,7 @@ class BeamModel(BeamPreTrainedModel):
             else:
                 positions[kind] = (1 + (position_ids[:, None, :, None].float() + 1) / 2048) ** 0.1
         for layer, kind in zip(self.layers, self.config.layer_types, strict=True):
-            x = layer(x, masks[kind], positions[kind], cache, **kwargs)
+            x = layer(x, attention_mask=masks[kind], positions=positions[kind], cache=cache, **kwargs)
         return MoeModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
 
 
@@ -277,3 +290,27 @@ class BeamForTokenClassification(BeamPreTrainedModel):
         logits = self.score(self.dropout(out.last_hidden_state))
         loss = self.loss_function(logits, labels, self.config) if labels is not None else None
         return TokenClassifierOutput(logits=logits, loss=loss, hidden_states=out.hidden_states, attentions=out.attentions)
+
+class BeamForCausalLM(BeamPreTrainedModel, GenerationMixin):
+    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = BeamModel(config)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
+                labels=None, use_cache=None, logits_to_keep=0, **kwargs):
+        out = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids, cache=cache,
+                         inputs_embeds=inputs_embeds, use_cache=use_cache, return_dict=True, **kwargs)
+        rows = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
+        logits = self.lm_head(out.last_hidden_state[:, rows]).float()
+        cap = self.config.final_logit_softcapping
+        if cap:
+            logits = (logits / cap).tanh() * cap
+        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size,
+                                  **kwargs) if labels is not None else None
+        return MoeCausalLMOutputWithPast(loss=loss, logits=logits, cache=out.cache, hidden_states=out.hidden_states,
+                                         attentions=out.attentions, router_logits=out.router_logits)

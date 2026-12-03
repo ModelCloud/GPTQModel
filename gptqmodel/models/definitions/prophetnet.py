@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-from .seq_decoders import SeqDecoderQModel, StandaloneDecoderLoader
+from .seq_decoders import BartQModel, StandaloneDecoderLoader
 
 
-class ProphetNetQModel(SeqDecoderQModel):
+class ProphetNetQModel(BartQModel):
     loader = StandaloneDecoderLoader(config_class="gptqmodel.models.ports.prophetnet.ProphetNetConfig",
                                      model_class="gptqmodel.models.ports.prophetnet.ProphetNetForCausalLM")
     module_tree = ["prophetnet", "decoder", "layers", "#", {

@@ -55,11 +55,39 @@
       }
     }
   },
+  "arcee": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
+  "aria": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], "boundary": "self_attn", "feature": "self_attn.q_proj", "status": "ok"}, {"source": "self_attn.v_proj", "targets": ["self_attn.o_proj"], "boundary": null, "feature": "self_attn.o_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": [{"#": [0, 7], "each": ["mlp.experts.#.gate_proj", "mlp.experts.#.up_proj"]}, "mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"], "consumers": ["mlp.router"], "boundary": "mlp", "feature": "mlp", "status": "ok"}, {"#": [0, 7], "each": [{"source": "mlp.experts.#.up_proj", "targets": ["mlp.experts.#.down_proj"], "boundary": null, "feature": "mlp.experts.#.down_proj", "status": "ok"}]}, {"source": "mlp.shared_experts.up_proj", "targets": ["mlp.shared_experts.down_proj"], "boundary": null, "feature": "mlp.shared_experts.down_proj", "status": "ok"}]}
+        ]
+      }
+    }
+  },
   "aria_text": {
     "default": {
       "layers": {
         "model.layers": [
         {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], "boundary": "self_attn", "feature": "self_attn.q_proj", "status": "ok"}, {"source": "self_attn.v_proj", "targets": ["self_attn.o_proj"], "boundary": null, "feature": "self_attn.o_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": [{"#": [0, 7], "each": ["mlp.experts.#.gate_proj", "mlp.experts.#.up_proj"]}, "mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"], "consumers": ["mlp.router"], "boundary": "mlp", "feature": "mlp", "status": "ok"}, {"#": [0, 7], "each": [{"source": "mlp.experts.#.up_proj", "targets": ["mlp.experts.#.down_proj"], "boundary": null, "feature": "mlp.experts.#.down_proj", "status": "ok"}]}, {"source": "mlp.shared_experts.up_proj", "targets": ["mlp.shared_experts.down_proj"], "boundary": null, "feature": "mlp.shared_experts.down_proj", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "axk1": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"], "boundary": "self_attn", "feature": "self_attn.q_a_proj", "status": "ok"}, {"source": "self_attn.kv_a_proj_with_mqa", "targets": ["self_attn.q_b_proj"], "boundary": null, "feature": "self_attn.q_b_proj", "status": "drop:width"}, {"source": "self_attn.kv_b_proj", "targets": ["self_attn.o_proj"], "boundary": null, "feature": "self_attn.o_proj", "status": "drop:width"}, {"source": "post_attention_layernorm", "targets": ["mlp.gate_proj", "mlp.up_proj"], "boundary": "mlp", "feature": "mlp.gate_proj", "status": "ok"}, {"source": "mlp.up_proj", "targets": ["mlp.down_proj"], "boundary": null, "feature": "mlp.down_proj", "status": "ok"}]},
+        {"layers": "1-60", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"], "boundary": "self_attn", "feature": "self_attn.q_a_proj", "status": "ok"}, {"source": "self_attn.kv_a_proj_with_mqa", "targets": ["self_attn.q_b_proj"], "boundary": null, "feature": "self_attn.q_b_proj", "status": "drop:width"}, {"source": "self_attn.kv_b_proj", "targets": ["self_attn.o_proj"], "boundary": null, "feature": "self_attn.o_proj", "status": "drop:width"}, {"source": "post_attention_layernorm", "targets": [{"#": [0, 191], "each": ["mlp.experts.#.gate_proj", "mlp.experts.#.up_proj"]}, "mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"], "consumers": ["mlp.gate"], "boundary": "mlp", "feature": "mlp", "status": "ok"}, {"#": [0, 191], "each": [{"source": "mlp.experts.#.up_proj", "targets": ["mlp.experts.#.down_proj"], "boundary": null, "feature": "mlp.experts.#.down_proj", "status": "ok"}]}, {"source": "mlp.shared_experts.up_proj", "targets": ["mlp.shared_experts.down_proj"], "boundary": null, "feature": "mlp.shared_experts.down_proj", "status": "ok"}]}
         ]
       }
     }
@@ -115,10 +143,19 @@
   },
   "bart": {
     "default": {
-      "spec": {"overrides": {"is_decoder": true, "is_encoder_decoder": false}},
+      "spec": {"overrides": {"architectures": ["BartForCausalLM"]}},
       "layers": {
         "model.decoder.layers": [
         {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "beam": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-51", "groups": []}
         ]
       }
     }
@@ -155,7 +192,7 @@
   },
   "bigbird_pegasus": {
     "default": {
-      "spec": {"overrides": {"is_decoder": true, "is_encoder_decoder": false}},
+      "spec": {"overrides": {"architectures": ["BigBirdPegasusForCausalLM"]}},
       "layers": {
         "model.decoder.layers": [
         {"layers": "0-15", "groups": []}
@@ -183,7 +220,7 @@
   },
   "blenderbot": {
     "default": {
-      "spec": {"overrides": {"is_decoder": true, "is_encoder_decoder": false}},
+      "spec": {"overrides": {"architectures": ["BlenderbotForCausalLM"]}},
       "layers": {
         "model.decoder.layers": [
         {"layers": "0-23", "groups": []}
@@ -193,7 +230,7 @@
   },
   "blenderbot-small": {
     "default": {
-      "spec": {"overrides": {"is_decoder": true, "is_encoder_decoder": false}},
+      "spec": {"overrides": {"architectures": ["BlenderbotSmallForCausalLM"]}},
       "layers": {
         "model.decoder.layers": [
         {"layers": "0-7", "groups": []}
@@ -332,6 +369,24 @@
         "model.language_model.layers": [
         {"layers": "0", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "mlp.gate_proj", "mlp.up_proj"], "boundary": "self_attn", "feature": "self_attn.q_proj", "search": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], "span_roots": true, "status": "ok"}, {"source": "mlp.up_proj", "targets": ["mlp.down_proj"], "boundary": null, "feature": "mlp.down_proj", "status": "ok"}]},
         {"layers": "1", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "mlp.gate_proj", "mlp.up_proj"], "boundary": "self_attn", "feature": "self_attn.q_proj", "search": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], "span_roots": true, "kwargs": {"feature": "self_attn.q_proj", "keys": ["position_embeddings"]}, "status": "ok"}, {"source": "mlp.up_proj", "targets": ["mlp.down_proj"], "boundary": null, "feature": "mlp.down_proj", "kwargs": {"feature": "mlp.down_proj", "keys": ["position_embeddings"]}, "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "cohere_compass_text": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-39", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "mlp.gate_proj", "mlp.up_proj"], "boundary": "self_attn", "feature": "self_attn.q_proj", "search": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], "span_roots": true, "kwargs": {"feature": "self_attn.q_proj", "keys": ["position_embeddings"]}, "status": "ok"}, {"source": "self_attn.v_proj", "targets": ["self_attn.o_proj"], "boundary": null, "feature": "self_attn.o_proj", "kwargs": {"feature": "self_attn.o_proj", "keys": ["position_embeddings"]}, "status": "ok"}, {"source": "mlp.up_proj", "targets": ["mlp.down_proj"], "boundary": null, "feature": "mlp.down_proj", "kwargs": {"feature": "mlp.down_proj", "keys": ["position_embeddings"]}, "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "cpmant": {
+    "default": {
+      "layers": {
+        "cpmant.encoder.layers": [
+        {"layers": "0-47", "groups": []}
         ]
       }
     }
@@ -523,6 +578,15 @@
       }
     }
   },
+  "doge": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], "consumers": ["self_attn.dt_proj"], "boundary": "self_attn", "feature": "self_attn.q_proj", "status": "ok"}, {"source": "self_attn.v_proj", "targets": ["self_attn.o_proj"], "boundary": null, "feature": "self_attn.o_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.gate_proj", "mlp.up_proj"], "boundary": "mlp", "feature": "mlp.gate_proj", "status": "ok"}, {"source": "mlp.up_proj", "targets": ["mlp.down_proj"], "boundary": null, "feature": "mlp.down_proj", "status": "ok"}]}
+        ]
+      }
+    }
+  },
   "dory": {
     "default": {
       "layers": {
@@ -546,6 +610,17 @@
     }
   },
   "dots3_note": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.g_proj", "self_attn.indexer.wk", "self_attn.indexer.weights_proj"], "boundary": "self_attn", "feature": "self_attn.q_a_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.gate_proj", "mlp.up_proj"], "boundary": "mlp", "feature": "mlp.gate_proj", "status": "ok"}, {"source": "mlp.up_proj", "targets": ["mlp.down_proj"], "boundary": null, "feature": "mlp.down_proj", "status": "ok"}]},
+        {"layers": "1,5,9,13,17,21,25,29,33,37,41,45", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.g_proj", "self_attn.indexer.wk", "self_attn.indexer.weights_proj"], "boundary": "self_attn", "feature": "self_attn.q_a_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": [{"#": [0, 255], "each": ["mlp.experts.#.gate_proj", "mlp.experts.#.up_proj"]}, "mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"], "consumers": ["mlp.gate"], "boundary": "mlp", "feature": "mlp", "status": "ok"}, {"#": [0, 255], "each": [{"source": "mlp.experts.#.up_proj", "targets": ["mlp.experts.#.down_proj"], "boundary": null, "feature": "mlp.experts.#.down_proj", "status": "ok"}]}, {"source": "mlp.shared_experts.up_proj", "targets": ["mlp.shared_experts.down_proj"], "boundary": null, "feature": "mlp.shared_experts.down_proj", "status": "ok"}]},
+        {"layers": "2-4,6-8,10-12,14-16,18-20,22-24,26-28,30-32,34-36,38-40,42-44", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.g_proj"], "boundary": "self_attn", "feature": "self_attn.q_a_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": [{"#": [0, 255], "each": ["mlp.experts.#.gate_proj", "mlp.experts.#.up_proj"]}, "mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"], "consumers": ["mlp.gate"], "boundary": "mlp", "feature": "mlp", "status": "ok"}, {"#": [0, 255], "each": [{"source": "mlp.experts.#.up_proj", "targets": ["mlp.experts.#.down_proj"], "boundary": null, "feature": "mlp.experts.#.down_proj", "status": "ok"}]}, {"source": "mlp.shared_experts.up_proj", "targets": ["mlp.shared_experts.down_proj"], "boundary": null, "feature": "mlp.shared_experts.down_proj", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "dots3_note_text": {
     "default": {
       "layers": {
         "model.layers": [
@@ -880,6 +955,15 @@
       "layers": {
         "model.layers": [
         {"layers": "0-29", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], "boundary": "self_attn", "feature": "self_attn.q_proj", "status": "ok"}, {"source": "pre_feedforward_layernorm", "targets": ["mlp.gate_proj", "mlp.up_proj"], "boundary": "mlp", "feature": "mlp.gate_proj", "status": "ok"}, {"source": "mlp.up_proj", "targets": ["mlp.down_proj"], "boundary": null, "feature": "mlp.down_proj", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "git": {
+    "default": {
+      "layers": {
+        "git.encoder.layer": [
+        {"layers": "0-5", "groups": []}
         ]
       }
     }
@@ -1258,6 +1342,15 @@
       }
     }
   },
+  "hyperclovax": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
   "inkling2": {
     "default": {
       "layers": {
@@ -1276,11 +1369,38 @@
       }
     }
   },
+  "inkling2_loop_text": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-23", "groups": [{"#": [0, 127], "each": [{"source": "mlp.experts.#.up_proj", "targets": ["mlp.experts.#.down_proj"], "boundary": null, "feature": "mlp.experts.#.down_proj", "status": "ok"}]}]}
+        ]
+      }
+    }
+  },
+  "inkling2_text": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-47", "groups": [{"#": [0, 383], "each": [{"source": "mlp.experts.#.up_proj", "targets": ["mlp.experts.#.down_proj"], "boundary": null, "feature": "mlp.experts.#.down_proj", "status": "ok"}]}]}
+        ]
+      }
+    }
+  },
   "inkling_mm_model": {
     "default": {
       "layers": {
         "model.language_model.layers": [
         {"layers": "0-65", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.r_proj"], "boundary": "self_attn", "feature": "self_attn.q_proj", "status": "ok"}, {"#": [0, 255], "each": [{"source": "mlp.experts.#.up_proj", "targets": ["mlp.experts.#.down_proj"], "boundary": null, "feature": "mlp.experts.#.down_proj", "status": "ok"}]}]}
+        ]
+      }
+    }
+  },
+  "inkling_text": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-65", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.r_proj"], "boundary": "self_attn", "feature": "self_attn.q_proj", "status": "ok"}]}
         ]
       }
     }
@@ -1392,6 +1512,15 @@
         {"layers": "0,2,6,8,10,14,16,18,22,24,26,30", "groups": [{"source": "input_layernorm", "targets": ["mamba.in_proj"], "boundary": "mamba", "feature": "mamba.in_proj", "status": "ok"}, {"source": "pre_ff_layernorm", "targets": ["feed_forward.gate_proj", "feed_forward.up_proj"], "boundary": "feed_forward", "feature": "feed_forward.gate_proj", "status": "ok"}, {"source": "feed_forward.up_proj", "targets": ["feed_forward.down_proj"], "boundary": null, "feature": "feed_forward.down_proj", "status": "ok"}]},
         {"layers": "1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31", "groups": [{"source": "input_layernorm", "targets": ["mamba.in_proj"], "boundary": "mamba", "feature": "mamba.in_proj", "status": "ok"}, {"source": "pre_ff_layernorm", "targets": [{"#": [0, 15], "each": ["feed_forward.experts.#.gate_proj", "feed_forward.experts.#.up_proj"]}], "consumers": ["feed_forward.router"], "boundary": "feed_forward", "feature": "feed_forward", "status": "ok"}, {"#": [0, 15], "each": [{"source": "feed_forward.experts.#.up_proj", "targets": ["feed_forward.experts.#.down_proj"], "boundary": null, "feature": "feed_forward.experts.#.down_proj", "status": "ok"}]}]},
         {"layers": "4,12,20,28", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], "boundary": "self_attn", "feature": "self_attn.q_proj", "status": "ok"}, {"source": "pre_ff_layernorm", "targets": ["feed_forward.gate_proj", "feed_forward.up_proj"], "boundary": "feed_forward", "feature": "feed_forward.gate_proj", "status": "ok"}, {"source": "feed_forward.up_proj", "targets": ["feed_forward.down_proj"], "boundary": null, "feature": "feed_forward.down_proj", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "jetmoe": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-11", "groups": [{"source": "input_layernorm", "targets": ["self_attention.kv_proj"], "boundary": "self_attention", "feature": "self_attention.kv_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": [{"#": [0, 7], "each": ["mlp.input_linear.#.linear"]}], "consumers": ["mlp.router.layer"], "boundary": "mlp", "feature": "mlp.input_linear.0.linear", "status": "ok"}]}
         ]
       }
     }
@@ -1539,6 +1668,15 @@
       "layers": {
         "model.layers": [
         {"layers": "0-23", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], "boundary": "self_attn", "feature": "self_attn.q_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": [{"#": [0, 127], "each": ["mlp.experts.#.gate_proj", "mlp.experts.#.up_proj"]}, "mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"], "consumers": ["mlp.gate", "mlp.coefficient"], "boundary": "mlp", "feature": "mlp", "status": "ok"}, {"#": [0, 127], "each": [{"source": "mlp.experts.#.up_proj", "targets": ["mlp.experts.#.down_proj"], "boundary": null, "feature": "mlp.experts.#.down_proj", "status": "ok"}]}, {"source": "mlp.shared_experts.up_proj", "targets": ["mlp.shared_experts.down_proj"], "boundary": null, "feature": "mlp.shared_experts.down_proj", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "kolibri1": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-49", "groups": []}
         ]
       }
     }
@@ -1799,7 +1937,7 @@
   },
   "marian": {
     "default": {
-      "spec": {"overrides": {"is_decoder": true, "is_encoder_decoder": false}},
+      "spec": {"overrides": {"architectures": ["MarianForCausalLM"]}},
       "layers": {
         "model.decoder.layers": [
         {"layers": "0-11", "groups": []}
@@ -1822,10 +1960,20 @@
   },
   "mbart": {
     "default": {
-      "spec": {"overrides": {"is_decoder": true, "is_encoder_decoder": false}},
+      "spec": {"overrides": {"architectures": ["MBartForCausalLM"]}},
       "layers": {
         "model.decoder.layers": [
         {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "megatron-bert": {
+    "default": {
+      "spec": {"overrides": {"is_decoder": true}},
+      "layers": {
+        "bert.encoder.layer": [
+        {"layers": "0-23", "groups": [{"source": "attention.self.value", "targets": ["attention.output.dense"], "boundary": null, "feature": "attention.output.dense", "status": "ok"}]}
         ]
       }
     }
@@ -1977,6 +2125,24 @@
       }
     }
   },
+  "minimax_m3_vl_text": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-59", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], "boundary": "self_attn", "feature": "self_attn.q_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.shared_experts.gate_up_proj", {"#": [0, 127], "each": ["mlp.experts.#.gate_proj", "mlp.experts.#.up_proj"]}], "consumers": ["mlp.gate"], "boundary": "mlp", "feature": "mlp", "status": "ok"}, {"source": "mlp.shared_experts.gate_up_proj", "targets": ["mlp.shared_experts.down_proj"], "boundary": null, "feature": "mlp.shared_experts.down_proj", "status": "drop:width"}, {"#": [0, 127], "each": [{"source": "mlp.experts.#.up_proj", "targets": ["mlp.experts.#.down_proj"], "boundary": null, "feature": "mlp.experts.#.down_proj", "status": "ok"}]}]}
+        ]
+      }
+    }
+  },
+  "ministral": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
   "ministral3": {
     "default": {
       "layers": {
@@ -2042,6 +2208,24 @@
       }
     }
   },
+  "modernbert-decoder": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-21", "groups": []}
+        ]
+      }
+    }
+  },
+  "moshi": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
   "moss": {
     "default": {
       "layers": {
@@ -2069,9 +2253,27 @@
       }
     }
   },
+  "musicgen_decoder": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "musicgen_melody_decoder": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "mvp": {
     "default": {
-      "spec": {"overrides": {"is_decoder": true, "is_encoder_decoder": false}},
+      "spec": {"overrides": {"architectures": ["MvpForCausalLM"]}},
       "layers": {
         "model.decoder.layers": [
         {"layers": "0-11", "groups": []}
@@ -2109,6 +2311,15 @@
       "layers": {
         "model.layers": [
         {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "nemotron": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-31", "groups": []}
         ]
       }
     }
@@ -2358,7 +2569,7 @@
   },
   "pegasus": {
     "default": {
-      "spec": {"overrides": {"is_decoder": true, "is_encoder_decoder": false}},
+      "spec": {"overrides": {"architectures": ["PegasusForCausalLM"]}},
       "layers": {
         "model.decoder.layers": [
         {"layers": "0-11", "groups": []}
@@ -2430,10 +2641,20 @@
   },
   "plbart": {
     "default": {
-      "spec": {"overrides": {"is_decoder": true, "is_encoder_decoder": false}},
+      "spec": {"overrides": {"architectures": ["PLBartForCausalLM"]}},
       "layers": {
         "model.decoder.layers": [
         {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
+  "prophetnet": {
+    "default": {
+      "spec": {"overrides": {"architectures": ["ProphetNetForCausalLM"]}},
+      "layers": {
+        "prophetnet.decoder.layers": [
+        {"layers": "0-11", "groups": []}
         ]
       }
     }
@@ -2676,6 +2897,15 @@
       }
     }
   },
+  "recurrent_gemma": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-25", "groups": []}
+        ]
+      }
+    }
+  },
   "refinedWeb": {
     "default": {
       "layers": {
@@ -2718,6 +2948,26 @@
       }
     }
   },
+  "reformer": {
+    "default": {
+      "spec": {"overrides": {"is_decoder": true, "local_num_chunks_after": 0, "lsh_num_chunks_after": 0}},
+      "layers": {
+        "reformer.encoder.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
+  "rembert": {
+    "default": {
+      "spec": {"overrides": {"is_decoder": true}},
+      "layers": {
+        "rembert.encoder.layer": [
+        {"layers": "0-31", "groups": [{"source": "attention.self.value", "targets": ["attention.output.dense"], "boundary": null, "feature": "attention.output.dense", "status": "ok"}]}
+        ]
+      }
+    }
+  },
   "ricursive": {
     "default": {
       "layers": {
@@ -2745,12 +2995,41 @@
       }
     }
   },
+  "roberta-prelayernorm": {
+    "default": {
+      "spec": {"overrides": {"is_decoder": true}},
+      "layers": {
+        "roberta_prelayernorm.encoder.layer": [
+        {"layers": "0-11", "groups": [{"source": "attention.self.value", "targets": ["attention.output.dense"], "boundary": null, "feature": "attention.output.dense", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "roc_bert": {
+    "default": {
+      "spec": {"overrides": {"is_decoder": true}},
+      "layers": {
+        "roc_bert.encoder.layer": [
+        {"layers": "0-11", "groups": [{"source": "attention.self.value", "targets": ["attention.output.dense"], "boundary": null, "feature": "attention.output.dense", "status": "ok"}]}
+        ]
+      }
+    }
+  },
   "roformer": {
     "default": {
       "spec": {"overrides": {"is_decoder": true}},
       "layers": {
         "roformer.encoder.layer": [
         {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "rwkv": {
+    "default": {
+      "layers": {
+        "rwkv.blocks": [
+        {"layers": "0-31", "groups": []}
         ]
       }
     }
@@ -2932,7 +3211,7 @@
   },
   "trocr": {
     "default": {
-      "spec": {"overrides": {"is_decoder": true, "is_encoder_decoder": false}},
+      "spec": {"overrides": {"architectures": ["TrOCRForCausalLM"]}},
       "layers": {
         "model.decoder.layers": [
         {"layers": "0-11", "groups": []}
@@ -2960,6 +3239,15 @@
       }
     }
   },
+  "vaultgemma": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-25", "groups": []}
+        ]
+      }
+    }
+  },
   "voxtral": {
     "default": {
       "layers": {
@@ -2971,7 +3259,7 @@
   },
   "whisper": {
     "default": {
-      "spec": {"overrides": {"is_decoder": true, "is_encoder_decoder": false}},
+      "spec": {"overrides": {"architectures": ["WhisperForCausalLM"]}},
       "layers": {
         "model.decoder.layers": [
         {"layers": "0-3", "groups": []}
@@ -2998,7 +3286,56 @@
       }
     }
   },
+  "xlm": {
+    "default": {
+      "spec": {"overrides": {"causal": true}},
+      "layers": {
+        "transformer.layers": [
+        {"layers": "0-11", "groups": [{"source": "attentions.v_lin", "targets": ["attentions.out_lin"], "boundary": null, "feature": "attentions.out_lin", "status": "ok"}]}
+        ]
+      }
+    }
+  },
   "xlm-roberta": {
+    "default": {
+      "spec": {"overrides": {"is_decoder": true}},
+      "layers": {
+        "roberta.encoder.layer": [
+        {"layers": "0-11", "groups": [{"source": "attention.self.value", "targets": ["attention.output.dense"], "boundary": null, "feature": "attention.output.dense", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "xlm-roberta-xl": {
+    "default": {
+      "spec": {"overrides": {"is_decoder": true}},
+      "layers": {
+        "roberta.encoder.layer": [
+        {"layers": "0-35", "groups": [{"source": "attention.self.value", "targets": ["attention.output.dense"], "boundary": null, "feature": "attention.output.dense", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "xlnet": {
+    "default": {
+      "spec": {"overrides": {"attn_type": "uni"}},
+      "layers": {
+        "transformer.layer": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "xlstm": {
+    "default": {
+      "layers": {
+        "backbone.blocks": [
+        {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
+  "xmod": {
     "default": {
       "spec": {"overrides": {"is_decoder": true}},
       "layers": {
@@ -3026,6 +3363,15 @@
       }
     }
   },
+  "youtu": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
   "zamba": {
     "default": {
       "layers": {
@@ -3042,6 +3388,15 @@
         "model.layers": [
         {"layers": "0-5,7-11,13-17,19-23,25-29,31-35,37-41,43-46,48-50,52-53", "groups": [{"source": "input_layernorm", "targets": ["mamba.in_proj"], "boundary": "mamba", "feature": "mamba.in_proj", "status": "ok"}]},
         {"layers": "6,12,18,24,30,36,42,47,51", "groups": [{"source": "mamba_decoder.input_layernorm", "targets": ["mamba_decoder.mamba.in_proj"], "boundary": null, "feature": "mamba_decoder.mamba.in_proj", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "zaya": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-39", "groups": []}
         ]
       }
     }

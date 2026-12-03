@@ -20,8 +20,14 @@ from .configuration import (
     Data2VecTextConfig,
     ElectraConfig,
     ErnieConfig,
+    MegatronBertConfig,
+    RemBertConfig,
+    RobertaPreLayerNormConfig,
+    RoCBertConfig,
     RoFormerConfig,
     XLMRobertaConfig,
+    XLMRobertaXLConfig,
+    XmodConfig,
 )
 
 
@@ -51,15 +57,84 @@ class _AbsoluteEmbeddings(nn.Module):
         return self.dropout(self.LayerNorm(hidden))
 
 
+class _CharacterEmbeddings(_AbsoluteEmbeddings):
+    def __init__(self, config):
+        super().__init__(config, config.hidden_size)
+        self.config = config
+        self.shape_embed = nn.Embedding(
+            config.shape_vocab_size, config.shape_embed_dim, padding_idx=config.pad_token_id
+        )
+        self.pronunciation_embed = nn.Embedding(
+            config.pronunciation_vocab_size, config.pronunciation_embed_dim, padding_idx=config.pad_token_id
+        )
+        if config.concat_input:
+            width = (
+                config.hidden_size
+                + config.enable_shape * config.shape_embed_dim
+                + config.enable_pronunciation * config.pronunciation_embed_dim
+            )
+            self.map_inputs_layer = nn.Linear(width, config.hidden_size)
+
+    def forward(self, input_ids, inputs_embeds, position_ids, token_type_ids, task_type_ids, shape_ids, sound_ids):
+        chars = self.word_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
+        auxiliary = []
+        for enabled, bank, indices in (
+            (self.config.enable_shape, self.shape_embed, shape_ids),
+            (self.config.enable_pronunciation, self.pronunciation_embed, sound_ids),
+        ):
+            if enabled and (indices is not None or self.config.concat_input):
+                if indices is None:
+                    indices = torch.zeros(chars.shape[:2], dtype=torch.long, device=chars.device)
+                auxiliary.append(bank(indices))
+        if self.config.concat_input:
+            chars = self.map_inputs_layer(torch.cat([chars, *auxiliary], dim=-1))
+        hidden = super().forward(None, chars, position_ids, token_type_ids, task_type_ids)
+        return (
+            hidden if self.config.concat_input or not auxiliary else (hidden + sum(auxiliary)) / (1 + len(auxiliary))
+        )
+
+
 class _Backbone(RobertaPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.relative_to_pad = config.model_type in {"roberta", "camembert", "xlm-roberta", "data2vec-text"}
-        width = getattr(config, "embedding_size", config.hidden_size)
+        self.relative_to_pad = config.model_type in {
+            "roberta",
+            "camembert",
+            "xlm-roberta",
+            "data2vec-text",
+            "roberta-prelayernorm",
+            "xlm-roberta-xl",
+            "xmod",
+        }
+        width = getattr(config, "input_embedding_size", getattr(config, "embedding_size", config.hidden_size))
         self.embeddings = RobertaEmbeddings(config) if self.relative_to_pad else _AbsoluteEmbeddings(config, width)
-        if width != config.hidden_size:
+        if config.model_type == "roc_bert":
+            self.embeddings = _CharacterEmbeddings(config)
+        if width != config.hidden_size and config.model_type != "rembert":
             self.embeddings_project = nn.Linear(width, config.hidden_size)
-        self.encoder = RobertaEncoder(config)
+        self.final_norm = {
+            "megatron-bert": "encoder.ln",
+            "roberta-prelayernorm": "LayerNorm",
+            "xlm-roberta-xl": "encoder.LayerNorm",
+        }.get(config.model_type)
+        if config.model_type == "xmod":
+            from .adapters import AdapterEncoder
+
+            self.encoder = AdapterEncoder(config)
+            if config.pre_norm:
+                self.final_norm = "encoder.LayerNorm"
+                self.encoder.LayerNorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        elif self.final_norm:
+            from .prenorm import PreNormEncoder
+
+            self.encoder = PreNormEncoder(config)
+            self.set_submodule(self.final_norm, nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps))
+            if config.model_type != "roberta-prelayernorm":
+                self.embeddings.LayerNorm = nn.Identity()
+        else:
+            self.encoder = RobertaEncoder(config)
+        if config.model_type == "rembert":
+            self.encoder.embedding_hidden_mapping_in = nn.Linear(width, config.hidden_size)
         if config.model_type == "big_bird":
             self.pooler = nn.Linear(config.hidden_size, config.hidden_size)
             if not config.use_bias:
@@ -117,9 +192,22 @@ class _Backbone(RobertaPreTrainedModel):
         else:
             if position_ids is None:
                 position_ids = torch.arange(inputs.shape[1], device=inputs.device)[None] + offset
-            hidden = self.embeddings(input_ids, inputs_embeds, position_ids, token_type_ids, task_type_ids)
+            if self.config.model_type == "roc_bert":
+                hidden = self.embeddings(
+                    input_ids,
+                    inputs_embeds,
+                    position_ids,
+                    token_type_ids,
+                    task_type_ids,
+                    kwargs.pop("input_shape_ids", None),
+                    kwargs.pop("input_pronunciation_ids", None),
+                )
+            else:
+                hidden = self.embeddings(input_ids, inputs_embeds, position_ids, token_type_ids, task_type_ids)
         if hasattr(self, "embeddings_project"):
             hidden = self.embeddings_project(hidden)
+        if hasattr(self.encoder, "embedding_hidden_mapping_in"):
+            hidden = self.encoder.embedding_hidden_mapping_in(hidden)
         mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
         if encoder_attention_mask is not None:
             encoder_attention_mask = create_bidirectional_mask(
@@ -138,7 +226,10 @@ class _Backbone(RobertaPreTrainedModel):
             **kwargs,
         )
         return BaseModelOutputWithPastAndCrossAttentions(
-            last_hidden_state=outputs.last_hidden_state, cache=outputs.cache
+            last_hidden_state=self.get_submodule(self.final_norm)(outputs.last_hidden_state)
+            if self.final_norm
+            else outputs.last_hidden_state,
+            cache=outputs.cache,
         )
 
 
@@ -151,6 +242,15 @@ class _PredictionTransform(nn.Module):
 
     def forward(self, hidden):
         return self.LayerNorm(self.activation(self.dense(hidden)))
+
+
+class _RemBertHead(_PredictionTransform):
+    def __init__(self, config):
+        super().__init__(config, config.output_embedding_size)
+        self.decoder = nn.Linear(config.output_embedding_size, config.vocab_size)
+
+    def forward(self, hidden):
+        return self.decoder(super().forward(hidden))
 
 
 class _PredictionHead(nn.Module):
@@ -184,7 +284,11 @@ class _Decoder(RobertaPreTrainedModel, GenerationMixin):
         setattr(self, self.base_model_prefix, self.backbone_class(config))
         if self.head_path == "cls.predictions":
             self.cls = nn.Module()
-            self.cls.predictions = _PredictionHead(config, with_transform=True)
+            self.cls.predictions = (
+                _RemBertHead(config)
+                if config.model_type == "rembert"
+                else _PredictionHead(config, with_transform=True)
+            )
         elif self.head_path == "generator_lm_head":
             self.generator_predictions = _PredictionTransform(config, config.embedding_size)
             self.generator_lm_head = nn.Linear(config.embedding_size, config.vocab_size)
@@ -310,3 +414,39 @@ class RoFormerForCausalLM(BertLMHeadModel):
         **BertLMHeadModel._tied_weights_keys,
         "cls.predictions.decoder.weight": "roformer.embeddings.word_embeddings.weight",
     }
+
+
+class RemBertForCausalLM(BertLMHeadModel):
+    config_class = RemBertConfig
+    base_model_prefix = "rembert"
+    _tied_weights_keys = {}
+
+
+class MegatronBertForCausalLM(BertLMHeadModel):
+    config_class = MegatronBertConfig
+
+
+class RobertaPreLayerNormForCausalLM(_Decoder):
+    config_class = RobertaPreLayerNormConfig
+    base_model_prefix = "roberta_prelayernorm"
+    _tied_weights_keys = {
+        **_Decoder._tied_weights_keys,
+        "lm_head.decoder.weight": "roberta_prelayernorm.embeddings.word_embeddings.weight",
+    }
+
+
+class XLMRobertaXLForCausalLM(_Decoder):
+    config_class = XLMRobertaXLConfig
+
+
+class RoCBertForCausalLM(BertLMHeadModel):
+    config_class = RoCBertConfig
+    base_model_prefix = "roc_bert"
+    _tied_weights_keys = {
+        **BertLMHeadModel._tied_weights_keys,
+        "cls.predictions.decoder.weight": "roc_bert.embeddings.word_embeddings.weight",
+    }
+
+
+class XmodForCausalLM(_Decoder):
+    config_class = XmodConfig

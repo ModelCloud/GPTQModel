@@ -427,7 +427,159 @@ from .definitions.emu3 import Emu3DecoderQModel  # noqa: E402
 from .definitions.modernbert_decoder import ModernBertDecoderQModel  # noqa: E402
 
 
+from .definitions.rwkv import RwkvQModel  # noqa: E402
+
+
+from .definitions.beam import BeamQModel  # noqa: E402
+
+
+from .definitions.doge import DogeQModel  # noqa: E402
+
+
+from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
+
+
+from .definitions.text_backbones import CohereCompassTextQModel  # noqa: E402
+
+
+from .definitions.text_backbones import Dots3NoteTextQModel  # noqa: E402
+
+
+from .definitions.text_backbones import InklingTextQModel  # noqa: E402
+
+
+from .definitions.text_backbones import Inkling2TextQModel  # noqa: E402
+
+
+from .definitions.text_backbones import Inkling2LoopTextQModel  # noqa: E402
+
+
+from .definitions.text_backbones import MiniMaxM3VLTextQModel  # noqa: E402
+
+
+from .definitions.cpmant import CpmAntQModel  # noqa: E402
+
+
+from .definitions.git import GitQModel  # noqa: E402
+
+
+from .definitions.xlstm import xLSTMQModel  # noqa: E402
+
+
+from .definitions.decoder_variants import ArceeQModel  # noqa: E402
+
+
+from .definitions.decoder_variants import AXK1QModel  # noqa: E402
+
+
+from .definitions.decoder_variants import VaultGemmaQModel  # noqa: E402
+
+
+from .definitions.decoder_variants import MinistralQModel  # noqa: E402
+
+
+from .definitions.decoder_variants import YoutuQModel  # noqa: E402
+
+
+from .definitions.decoder_variants import Kolibri1QModel  # noqa: E402
+
+
+from .definitions.decoder_variants import HyperCLOVAXQModel  # noqa: E402
+
+
+from .definitions.decoder_variants import NemotronQModel  # noqa: E402
+
+
+from .definitions.jetmoe import JetMoeQModel  # noqa: E402
+
+
+from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
+
+
+from .definitions.moshi import MoshiQModel  # noqa: E402
+
+
+from .definitions.bert_decoders import MegatronBertDecoderQModel  # noqa: E402
+
+
+from .definitions.bert_decoders import RobertaPreLayerNormDecoderQModel  # noqa: E402
+
+
+from .definitions.bert_decoders import XLMRobertaXLDecoderQModel  # noqa: E402
+
+
+from .definitions.bert_decoders import RemBertDecoderQModel  # noqa: E402
+
+
+from .definitions.bert_decoders import RoCBertDecoderQModel  # noqa: E402
+
+
+from .definitions.bert_decoders import XmodDecoderQModel  # noqa: E402
+
+
+from .definitions.zaya import ZayaQModel  # noqa: E402
+
+
+from .definitions.xlm_causal import XLMDecoderQModel  # noqa: E402
+
+
+from .definitions.reformer import ReformerQModel  # noqa: E402
+
+
+from .definitions.xlnet_decoder import XLNetDecoderQModel  # noqa: E402
+
+
+from .definitions.musicgen import MusicgenQModel  # noqa: E402
+
+
+from .definitions.musicgen import MusicgenMelodyQModel  # noqa: E402
+
+
+from .definitions.aria import AriaQModel  # noqa: E402
+
+
+from .definitions.moss_transcribe_diarize import MossTranscribeDiarizeQModel  # noqa: E402
+
+
 MODEL_MAP = {
+    "moss_transcribe_diarize": MossTranscribeDiarizeQModel,
+    "aria": AriaQModel,
+    "musicgen_melody_decoder": MusicgenMelodyQModel,
+    "musicgen_decoder": MusicgenQModel,
+    "xlnet": XLNetDecoderQModel,
+    "reformer": ReformerQModel,
+    "xlm": XLMDecoderQModel,
+    "zaya": ZayaQModel,
+    "xmod": XmodDecoderQModel,
+    "roc_bert": RoCBertDecoderQModel,
+    "rembert": RemBertDecoderQModel,
+    "xlm-roberta-xl": XLMRobertaXLDecoderQModel,
+    "roberta-prelayernorm": RobertaPreLayerNormDecoderQModel,
+    "megatron-bert": MegatronBertDecoderQModel,
+    "moshi": MoshiQModel,
+    "recurrent_gemma": RecurrentGemmaQModel,
+    "jetmoe": JetMoeQModel,
+    "nemotron": NemotronQModel,
+    "hyperclovax": HyperCLOVAXQModel,
+    "kolibri1": Kolibri1QModel,
+    "youtu": YoutuQModel,
+    "ministral": MinistralQModel,
+    "vaultgemma": VaultGemmaQModel,
+    "axk1": AXK1QModel,
+    "arcee": ArceeQModel,
+    "xlstm": xLSTMQModel,
+    "git": GitQModel,
+    "cpmant": CpmAntQModel,
+    "minimax_m3_vl_text": MiniMaxM3VLTextQModel,
+    "inkling2_loop_text": Inkling2LoopTextQModel,
+    "inkling2_text": Inkling2TextQModel,
+    "inkling_text": InklingTextQModel,
+    "dots3_note_text": Dots3NoteTextQModel,
+    "cohere_compass_text": CohereCompassTextQModel,
+    "prophetnet": ProphetNetQModel,
+    "doge": DogeQModel,
+    "beam": BeamQModel,
+    "rwkv": RwkvQModel,
     "modernbert-decoder": ModernBertDecoderQModel,
     "emu3_text_model": Emu3DecoderQModel,
     "Emu3": Emu3DecoderQModel,

@@ -14,3 +14,8 @@ XLM-R https://arxiv.org/abs/1911.02116
 data2vec https://arxiv.org/abs/2202.03555
 BigBird full causal attention https://arxiv.org/abs/2007.14062
 RoFormer https://arxiv.org/abs/2104.09864
+Megatron-LM https://arxiv.org/abs/1909.08053
+RemBERT https://arxiv.org/abs/2010.12821
+XLM-R XL https://arxiv.org/abs/2105.00572
+X-MOD https://arxiv.org/abs/2205.06266
+RoCBert https://arxiv.org/abs/2210.15162

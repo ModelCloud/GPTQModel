@@ -70,11 +70,13 @@ def _released(path, *key):
 # variant exists because a definition or the generic planner branches on that
 # field, or because the repository pins a released config for the definition.
 CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
-    **{family: {"default": {"overrides": {"is_decoder": True, "is_encoder_decoder": False}}} for family in (
-        "bart", "bigbird_pegasus", "blenderbot", "blenderbot-small", "marian", "mbart",
-        "mvp", "pegasus", "plbart", "trocr", "whisper",
-    )},
+    "xlnet": {"default": {"overrides": {"attn_type": "uni"}}},
+    "reformer": {"default": {"overrides": {"is_decoder": True, "local_num_chunks_after": 0, "lsh_num_chunks_after": 0}}},
+    "xlm": {"default": {"overrides": {"causal": True}}},
+    **{family: {"default": {"overrides": {"architectures": [arch]}}}
+       for family, arch in json.loads((FIXTURE.parent / "standalone_decoder_architectures.json").read_text()).items()},
     **{family: {"default": {"overrides": {"is_decoder": True}}} for family in (
+        "megatron-bert", "roberta-prelayernorm", "xlm-roberta-xl", "rembert", "roc_bert", "xmod",
         "bert", "bert-generation", "camembert", "data2vec-text", "electra", "ernie", "roberta", "roformer", "xlm-roberta",
     )},
     "big_bird": {"default": {"overrides": {"is_decoder": True, "attention_type": "original_full"}}},

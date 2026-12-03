@@ -23,7 +23,9 @@ def _loader(family):
     return StandaloneDecoderLoader(config_class=prefix + family + "Config", model_class=prefix + family + "ForCausalLM")
 
 
-class SeqDecoderQModel(BaseQModel):
+class BartQModel(BaseQModel):
+    loader = StandaloneDecoderLoader(config_class="gptqmodel.models.ports.native.bart.configuration_bart.BartConfig",
+                                     model_class="gptqmodel.models.ports.native.bart.modeling_bart.BartForCausalLM")
     module_tree = ["model", "decoder", "layers", "#", {
         "self_attn_layer_norm:!": (), "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "out_proj:1"),
         "encoder_attn_layer_norm:!": (), "encoder_attn:!": (),
@@ -36,50 +38,45 @@ class SeqDecoderQModel(BaseQModel):
         return []
 
 
-class BartQModel(SeqDecoderQModel):
-    loader = StandaloneDecoderLoader(config_class="gptqmodel.models.ports.native.bart.configuration_bart.BartConfig",
-                                     model_class="gptqmodel.models.ports.native.bart.modeling_bart.BartForCausalLM")
-
-
-class WhisperDecoderQModel(SeqDecoderQModel):
+class WhisperDecoderQModel(BartQModel):
     loader = StandaloneDecoderLoader(config_class="gptqmodel.models.ports.native.whisper.configuration_whisper.WhisperConfig",
                                      model_class="gptqmodel.models.ports.native.whisper.modeling_whisper.WhisperForCausalLM")
     pre_lm_head_norm_module = "model.decoder.layer_norm"
     lm_head = "proj_out"
 
 
-class BigBirdPegasusQModel(SeqDecoderQModel):
+class BigBirdPegasusQModel(BartQModel):
     loader = _loader("BigBirdPegasus")
 
 
-class BlenderbotQModel(SeqDecoderQModel):
+class BlenderbotQModel(BartQModel):
     loader = _loader("Blenderbot")
 
 
-class BlenderbotSmallQModel(SeqDecoderQModel):
+class BlenderbotSmallQModel(BartQModel):
     loader = _loader("BlenderbotSmall")
 
 
-class MarianQModel(SeqDecoderQModel):
+class MarianQModel(BartQModel):
     loader = _loader("Marian")
 
 
-class MBartQModel(SeqDecoderQModel):
+class MBartQModel(BartQModel):
     loader = _loader("MBart")
 
 
-class MvpQModel(SeqDecoderQModel):
+class MvpQModel(BartQModel):
     loader = _loader("Mvp")
 
 
-class PegasusQModel(SeqDecoderQModel):
+class PegasusQModel(BartQModel):
     loader = _loader("Pegasus")
 
 
-class PLBartQModel(SeqDecoderQModel):
+class PLBartQModel(BartQModel):
     loader = _loader("PLBart")
 
 
-class TrOCRQModel(SeqDecoderQModel):
+class TrOCRQModel(BartQModel):
     loader = _loader("TrOCR")
     lm_head = "output_projection"

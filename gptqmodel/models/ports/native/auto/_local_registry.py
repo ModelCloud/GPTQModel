@@ -63,6 +63,39 @@ _APERTUS = {"apertus1p5": "Apertus1p5", "apertus1p5_text": "Apertus1p5Text",
             "apertus1p5_vision_tokenizer": "Apertus1p5VisionTokenizer"}
 
 CONFIG = vendored.CONFIG | _entries({
+    "moss_transcribe_diarize_audio": "moss_transcribe_diarize.MossTranscribeDiarizeAudioConfig",
+    "moss_transcribe_diarize": "moss_transcribe_diarize.MossTranscribeDiarizeConfig",
+    "aria": "aria.AriaConfig",
+    "musicgen_melody_decoder": "musicgen.MusicgenMelodyDecoderConfig",
+    "musicgen_decoder": "musicgen.MusicgenDecoderConfig",
+    "xlnet": "xlnet_decoder.XLNetConfig",
+    "reformer": "reformer.ReformerConfig",
+    "xlm": "xlm_causal.XLMConfig",
+    "zaya": "zaya.ZayaConfig",
+    "xmod": "bert_decoders.modeling.XmodConfig",
+    "roc_bert": "bert_decoders.modeling.RoCBertConfig",
+    "rembert": "bert_decoders.modeling.RemBertConfig",
+    "xlm-roberta-xl": "bert_decoders.modeling.XLMRobertaXLConfig",
+    "roberta-prelayernorm": "bert_decoders.modeling.RobertaPreLayerNormConfig",
+    "megatron-bert": "bert_decoders.modeling.MegatronBertConfig",
+    "moshi": "moshi.MoshiConfig",
+    "recurrent_gemma": "recurrent_gemma.RecurrentGemmaConfig",
+    "jetmoe": "jetmoe.JetMoeConfig",
+    "nemotron": "decoder_variants.configuration.NemotronConfig",
+    "hyperclovax": "decoder_variants.configuration.HyperCLOVAXConfig",
+    "kolibri1": "decoder_variants.configuration.Kolibri1Config",
+    "youtu": "decoder_variants.configuration.YoutuConfig",
+    "ministral": "decoder_variants.configuration.MinistralConfig",
+    "vaultgemma": "decoder_variants.configuration.VaultGemmaConfig",
+    "axk1": "decoder_variants.configuration.AXK1Config",
+    "arcee": "decoder_variants.configuration.ArceeConfig",
+    "git_vision_model": "git.GitVisionConfig",
+    "xlstm": "xlstm.xLSTMConfig",
+    "git": "git.GitConfig",
+    "cpmant": "cpmant.CpmAntConfig",
+    "prophetnet": "prophetnet.ProphetNetConfig",
+    "doge": "doge.DogeConfig",
+    "rwkv": "rwkv.RwkvConfig",
     "modernbert-decoder": "modernbert_decoder.ModernBertDecoderConfig",
     "emu3_text_model": "emu3.Emu3TextConfig",
     "Emu3": "emu3.Emu3TextConfig",
@@ -112,6 +145,29 @@ CONFIG = vendored.CONFIG | _entries({
     "exaone": "exaone.configuration_exaone.ExaoneConfig",
 })
 MODEL = vendored.MODEL | _entries({
+    "moss_transcribe_diarize_audio": "moss_transcribe_diarize.MossTranscribeDiarizeAudioModel",
+    "moss_transcribe_diarize": "moss_transcribe_diarize.MossTranscribeDiarizeModel",
+    "aria": "aria.AriaModel",
+    "musicgen_melody_decoder": "musicgen.MusicgenMelodyModel",
+    "musicgen_decoder": "musicgen.MusicgenModel",
+    "reformer": "reformer.ReformerModel",
+    "zaya": "zaya.ZayaModel",
+    "moshi": "moshi.MoshiModel",
+    "recurrent_gemma": "recurrent_gemma.RecurrentGemmaModel",
+    "jetmoe": "jetmoe.JetMoeModel",
+    "nemotron": "decoder_variants.modeling.NemotronModel",
+    "hyperclovax": "decoder_variants.modeling.HyperCLOVAXModel",
+    "kolibri1": "decoder_variants.modeling.Kolibri1Model",
+    "youtu": "decoder_variants.modeling.YoutuModel",
+    "ministral": "decoder_variants.modeling.MinistralModel",
+    "vaultgemma": "decoder_variants.modeling.VaultGemmaModel",
+    "axk1": "decoder_variants.modeling.AXK1Model",
+    "arcee": "decoder_variants.modeling.ArceeModel",
+    "xlstm": "xlstm.xLSTMModel",
+    "git": "git.GitModel",
+    "cpmant": "cpmant.CpmAntModel",
+    "doge": "doge.DogeModel",
+    "rwkv": "rwkv.RwkvModel",
     "modernbert-decoder": "modernbert_decoder.ModernBertDecoderModel",
     "emu3_text_model": "emu3.Emu3TextModel",
     "Emu3": "emu3.Emu3TextModel",
@@ -141,6 +197,37 @@ MODEL = vendored.MODEL | _entries({
     "exaone": "exaone.modeling_exaone.ExaoneModel",
 }) | {key: vendored.MODEL[family] for key, (_, family) in _VARIANTS.items()}
 CAUSAL_LM = vendored.CAUSAL_LM | _entries({
+    "moss_transcribe_diarize": "moss_transcribe_diarize.MossTranscribeDiarizeForConditionalGeneration",
+    "musicgen_melody_decoder": "musicgen.MusicgenMelodyForCausalLM",
+    "musicgen_decoder": "musicgen.MusicgenForCausalLM",
+    "xlnet": "xlnet_decoder.XLNetLMHeadModel",
+    "reformer": "reformer.ReformerModelWithLMHead",
+    "xlm": "xlm_causal.XLMWithLMHeadModel",
+    "zaya": "zaya.ZayaForCausalLM",
+    "xmod": "bert_decoders.modeling.XmodForCausalLM",
+    "roc_bert": "bert_decoders.modeling.RoCBertForCausalLM",
+    "rembert": "bert_decoders.modeling.RemBertForCausalLM",
+    "xlm-roberta-xl": "bert_decoders.modeling.XLMRobertaXLForCausalLM",
+    "roberta-prelayernorm": "bert_decoders.modeling.RobertaPreLayerNormForCausalLM",
+    "megatron-bert": "bert_decoders.modeling.MegatronBertForCausalLM",
+    "moshi": "moshi.MoshiForCausalLM",
+    "recurrent_gemma": "recurrent_gemma.RecurrentGemmaForCausalLM",
+    "jetmoe": "jetmoe.JetMoeForCausalLM",
+    "nemotron": "decoder_variants.modeling.NemotronForCausalLM",
+    "hyperclovax": "decoder_variants.modeling.HyperCLOVAXForCausalLM",
+    "kolibri1": "decoder_variants.modeling.Kolibri1ForCausalLM",
+    "youtu": "decoder_variants.modeling.YoutuForCausalLM",
+    "ministral": "decoder_variants.modeling.MinistralForCausalLM",
+    "vaultgemma": "decoder_variants.modeling.VaultGemmaForCausalLM",
+    "axk1": "decoder_variants.modeling.AXK1ForCausalLM",
+    "arcee": "decoder_variants.modeling.ArceeForCausalLM",
+    "xlstm": "xlstm.xLSTMForCausalLM",
+    "git": "git.GitForCausalLM",
+    "cpmant": "cpmant.CpmAntForCausalLM",
+    "prophetnet": "prophetnet.ProphetNetForCausalLM",
+    "doge": "doge.DogeForCausalLM",
+    "beam": "beam.BeamForCausalLM",
+    "rwkv": "rwkv.RwkvForCausalLM",
     "modernbert-decoder": "modernbert_decoder.ModernBertDecoderForCausalLM",
     "emu3_text_model": "emu3.Emu3ForCausalLM",
     "Emu3": "emu3.Emu3ForCausalLM",
@@ -191,6 +278,8 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
     "inkling2_text": "inkling2.Inkling2ForCausalLM",
 }) | {key: vendored.CAUSAL_LM[family] for key, (_, family) in _VARIANTS.items()}
 _CONDITIONAL = _entries({
+    "aria": "aria.AriaForConditionalGeneration",
+    "git": "git.GitForCausalLM",
     "fuyu": "fuyu.FuyuForCausalLM",
     **{key: _FAMILIES[key] + "ForConditionalGeneration"
        for key in ("granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "llava_onevision1_5", "ovis2_5", "pi05")},
@@ -198,7 +287,9 @@ _CONDITIONAL = _entries({
 })
 IMAGE_TEXT_TO_TEXT = vendored.IMAGE_TEXT_TO_TEXT | _CONDITIONAL
 SPEECH_SEQ2SEQ = _entries({"omniasr": "omniasr.OmniASRForConditionalGeneration"})
-MULTIMODAL_LM = vendored.MULTIMODAL_LM | _CONDITIONAL | SPEECH_SEQ2SEQ
+MULTIMODAL_LM = vendored.MULTIMODAL_LM | _CONDITIONAL | SPEECH_SEQ2SEQ | {
+    "moss_transcribe_diarize": CAUSAL_LM["moss_transcribe_diarize"],
+}
 PRETRAINING = vendored.PRETRAINING | {k: _CONDITIONAL[k] for k in ("inkling2", "inkling2_loop")} | SPEECH_SEQ2SEQ
 AUDIO_TOKENIZATION = {"wavtokenizer": MODEL["wavtokenizer"]}
 CTC = _entries({"omniasr_ctc": "omniasr.OmniASRForCTC"})
@@ -206,6 +297,9 @@ DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwe
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeProcessor",
+    "aria": "aria.processing.AriaProcessor",
+    "git": "git.processing.GitProcessor",
     "fuyu": "fuyu.processing.FuyuProcessor",
     "apertus1p5": "apertus.processing_apertus1p5.Apertus1p5Processor",
     "granite_docling": "granite_docling.GraniteDoclingProcessor",
@@ -230,9 +324,11 @@ VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "ovis2_5": "ovis2_5.native_processor.Ovis2_5VideoProcessor",
 })
 TOKENIZER = vendored.TOKENIZER | _entries({
-    "ergo": "ergo.ErgoTokenizer", "Emu3": "emu3.tokenization.Emu3Tokenizer",
-})
+    "ergo": "ergo.ErgoTokenizer",
+}) | {"Emu3": ("tokenicer.emu3", "Emu3Tokenizer")}
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
+    "aria": "aria.processing.AriaImageProcessor",
+    "git": "native.clip.image_processing_clip.CLIPImageProcessor",
     "fuyu": "fuyu.processing.FuyuImageProcessor",
     "ovis2_5": "ovis2_5.native_processor.Ovis2_5ImageProcessor",
     "apertus1p5": "apertus.image_processing_apertus1p5.Apertus1p5ImageProcessor",
@@ -242,6 +338,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "inkling2_loop": "inkling2_loop.image_processing.Inkling2ImageProcessor",
 })
 FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
+    "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeFeatureExtractor",
     "omniasr": "omniasr.OmniASRFeatureExtractor",
     "omniasr_audio": "omniasr.OmniASRFeatureExtractor",
     "omniasr_ctc": "omniasr.OmniASRFeatureExtractor",

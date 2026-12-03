@@ -1553,10 +1553,10 @@ def _maybe_print_module_tree(model) -> None:
         print_module_tree(model=model)
 
 
-# Defuser 0.0.33 adds Inkling 2 Mini expert conversion. It also includes the
+# Defuser 0.0.34 registers the routed decoder families for expert conversion. It includes the
 # Afmoe/Flint/GraniteMoeSWA fused-expert conversion, the GLM-4.x router tuple
 # fix and the device-scoped accelerator cache flush from 0.0.32 (#5105).
-DEFUSER_MIN_VERSION = "0.0.33"
+DEFUSER_MIN_VERSION = "0.0.34"
 _defuser_version_warning_emitted = False
 
 

@@ -12,7 +12,7 @@ from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 
 
-@pytest.mark.parametrize("family", FAMILIES + ("bart", "whisper", "xglm", "prophetnet"))
+@pytest.mark.parametrize("family", FAMILIES + ("bart", "whisper", "xglm", "prophetnet", "xlm"))
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
 def test_decoder_quantization_reload(family, recipe, tmp_path):
     options = {"d_model": 32, "vocab_size": 64, "decoder_layers": 1, "decoder_attention_heads": 4,
@@ -20,6 +20,8 @@ def test_decoder_quantization_reload(family, recipe, tmp_path):
                    "eos_token_id": 2, "decoder_start_token_id": 2, "max_position_embeddings": 64, "attn_implementation": "eager"}
     if family == "xglm":
         options.update(num_layers=1, attention_heads=4, ffn_dim=64)
+    if family == "xlm":
+        options = {"vocab_size": 64, "emb_dim": 32, "n_layers": 1, "n_heads": 4, "causal": True}
     if family == "prophetnet":
         for key in ("d_model", "decoder_layers", "decoder_attention_heads", "encoder_attention_heads"):
             del options[key]
@@ -42,6 +44,9 @@ def test_decoder_quantization_reload(family, recipe, tmp_path):
         packed = {"prophetnet.decoder.layers.0." + n for n in ("self_attn.query_proj", "self_attn.key_proj",
                   "self_attn.value_proj", "self_attn.out_proj", "self_attn.relative_pos_embeddings",
                   "feed_forward.intermediate", "feed_forward.output")}
+    if family == "xlm":
+        packed = {"transformer.layers.0." + n for n in ("attentions.q_lin", "attentions.k_lin", "attentions.v_lin",
+                                                        "attentions.out_lin", "ffns.lin1", "ffns.lin2")}
     assert {n for n, m in model.model.named_modules() if isinstance(m, BaseQuantLinear)} == packed
     with torch.inference_mode():
         before = model.model(ids, use_cache=False).logits

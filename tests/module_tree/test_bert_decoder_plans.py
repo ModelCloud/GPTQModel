@@ -13,6 +13,12 @@ from gptqmodel.models.ports.bert_decoders import modeling
 @pytest.mark.parametrize(
     "definition_name",
     [
+        "XmodDecoderQModel",
+        "RoCBertDecoderQModel",
+        "MegatronBertDecoderQModel",
+        "RobertaPreLayerNormDecoderQModel",
+        "XLMRobertaXLDecoderQModel",
+        "RemBertDecoderQModel",
         "BigBirdDecoderQModel",
         "RoFormerDecoderQModel",
         "BertDecoderQModel",
@@ -47,6 +53,10 @@ def test_decoder_quantization_plan(definition_name):
     layer = model.base_model.encoder.layer[0]
     for name, submodule in layer.named_modules():
         if not list(submodule.parameters(recurse=False)):
+            continue
+        if name.startswith("output.adapter_modules."):
+            assert not plan.find("output.adapter_modules").quantize
+            assert name not in quantized
             continue
         expected = isinstance(submodule, torch.nn.Linear) and not name.startswith("crossattention")
         assert plan.find(name).quantize == expected

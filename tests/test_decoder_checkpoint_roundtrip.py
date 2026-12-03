@@ -14,6 +14,12 @@ from gptqmodel.quantization import AWQConfig
 
 DECODERS = {
     "bamba": {"attn_layer_indices": [1], "mamba_n_heads": 8, "mamba_d_head": 8, "mamba_d_state": 8, "mamba_chunk_size": 4},
+    "jetmoe": {"kv_channels": 8, "num_local_experts": 2, "num_experts_per_tok": 2},
+    "aria_text": {"moe_num_experts": 2, "moe_topk": 2, "moe_num_shared_experts": 1},
+    "doge": {"num_experts": 2, "head_dim": 8},
+    "beam": {"num_experts": 2, "num_experts_per_tok": 2, "n_group": 1, "topk_group": 1, "head_dim": 8,
+             "moe_intermediate_size": 32, "layer_types": ["sliding_attention", "full_attention"],
+             "mlp_layer_types": ["dense", "sparse"]},
     "biogpt": {},
     "exaone_moe": {"num_experts": 4, "num_experts_per_tok": 2, "moe_intermediate_size": 32,
                    "layer_types": ["sliding_attention", "full_attention"], "sliding_window": 4},
@@ -27,6 +33,7 @@ DECODERS = {
                "mlp_layer_types": ["dense", "sparse"], "layer_types": ["sliding_attention", "full_attention"], "sliding_window": 4},
     "nanochat": {},
     "persimmon": {},
+    "zaya": {"num_experts_per_tok": 1, "num_experts": 2, "router_hidden_size": 16, "head_dim": 8, "moe_intermediate_size": 32},
     "xglm": {"d_model": 32, "num_layers": 2, "attention_heads": 4, "ffn_dim": 64},
 }
 
