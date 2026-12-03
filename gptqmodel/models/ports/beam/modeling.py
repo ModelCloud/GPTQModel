@@ -291,10 +291,14 @@ class BeamForTokenClassification(BeamPreTrainedModel):
         loss = self.loss_function(logits, labels, self.config) if labels is not None else None
         return TokenClassifierOutput(logits=logits, loss=loss, hidden_states=out.hidden_states, attentions=out.attentions)
 
+
 class BeamForCausalLM(BeamPreTrainedModel, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
 
     def __init__(self, config):
+        if config.architectures and "BeamForCausalLM" not in config.architectures:
+            declared = ", ".join(config.architectures)
+            raise ValueError(f"Beam causal loading requires a BeamForCausalLM checkpoint. This checkpoint declares {declared}.")
         super().__init__(config)
         self.model = BeamModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
