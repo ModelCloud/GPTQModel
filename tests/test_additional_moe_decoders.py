@@ -5,13 +5,20 @@ import pytest
 import torch
 from transformers import AutoConfig, AutoModelForCausalLM
 
+from gptqmodel.models.ports.exaone_moe import ExaoneMoeConfig, ExaoneMoeForCausalLM
 from gptqmodel.models.ports.flex_olmo import FlexOlmoConfig, FlexOlmoForCausalLM
 from gptqmodel.models.ports.granitemoeshared import GraniteMoeSharedConfig, GraniteMoeSharedForCausalLM
+from gptqmodel.models.ports.mellum import MellumConfig, MellumForCausalLM
 
 
 @pytest.mark.parametrize(("config_cls", "model_cls", "extra"), [
     (GraniteMoeSharedConfig, GraniteMoeSharedForCausalLM, {"num_local_experts": 3, "shared_intermediate_size": 20}),
     (GraniteMoeSharedConfig, GraniteMoeSharedForCausalLM, {"num_local_experts": 3, "shared_intermediate_size": 0}),
+    (MellumConfig, MellumForCausalLM, {"num_local_experts": 4, "moe_intermediate_size": 16, "head_dim": 8,
+                                     "layer_types": ["sliding_attention", "full_attention"], "sliding_window": 2,
+                                     "mlp_layer_types": ["dense", "sparse"]}),
+    (ExaoneMoeConfig, ExaoneMoeForCausalLM, {"num_experts": 4, "moe_intermediate_size": 16,
+                                            "layer_types": ["sliding_attention", "full_attention"], "sliding_window": 2}),
     (FlexOlmoConfig, FlexOlmoForCausalLM, {"num_experts": 3}),
 ])
 def test_routed_decoder_logits_keys_and_cache(config_cls, model_cls, extra):
@@ -33,22 +40,27 @@ def test_routed_decoder_logits_keys_and_cache(config_cls, model_cls, extra):
 
 
 def test_shared_and_routed_decoder_plans():
+    from gptqmodel.models.definitions.exaone_moe import ExaoneMoeQModel
     from gptqmodel.models.definitions.flex_olmo import FlexOlmoQModel
     from gptqmodel.models.definitions.granitemoeshared import GraniteMoeSharedQModel
+    from gptqmodel.models.definitions.mellum import MellumQModel
     from gptqmodel.models.loader import _convert_model_with_defuser
 
     for definition, config_cls, model_cls, extras in [
+        (MellumQModel, MellumConfig, MellumForCausalLM,
+         {"num_local_experts": 4, "head_dim": 8, "moe_intermediate_size": 16, "mlp_layer_types": ["dense", "sparse"]}),
+        (ExaoneMoeQModel, ExaoneMoeConfig, ExaoneMoeForCausalLM, {"num_experts": 4, "moe_intermediate_size": 16}),
         (FlexOlmoQModel, FlexOlmoConfig, FlexOlmoForCausalLM, {"num_experts": 3}),
         (GraniteMoeSharedQModel, GraniteMoeSharedConfig, GraniteMoeSharedForCausalLM,
          {"num_local_experts": 3, "shared_intermediate_size": 20}),
     ]:
         with torch.device("meta"):
-            config = config_cls(hidden_size=32, intermediate_size=48, num_hidden_layers=1, num_attention_heads=4,
+            config = config_cls(hidden_size=32, intermediate_size=48, num_hidden_layers=2, num_attention_heads=4,
                                 num_experts_per_tok=2, **extras)
             model = model_cls(config)
         assert _convert_model_with_defuser(definition, model, cleanup_original=True)
         plan = definition(model=model, quantized=False, quantize_config=None).module_plan()
-        for name, module in model.model.layers[0].named_modules():
+        for name, module in (item for layer in model.model.layers for item in layer.named_modules()):
             if list(module.parameters(recurse=False)):
                 assert plan.find(name) is not None, name
                 assert plan.find(name).quantize == isinstance(module, torch.nn.Linear), name

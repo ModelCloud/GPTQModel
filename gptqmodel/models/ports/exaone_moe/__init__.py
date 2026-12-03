@@ -1,0 +1,93 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""EXAONE's hybrid local-RoPE/global-NoPE decoder with shared experts."""
+
+from torch import nn
+from transformers.modeling_layers import GradientCheckpointingLayer
+from transformers.utils.output_capturing import OutputRecorder
+
+from ..native.cohere2_moe.modeling_cohere2_moe import Cohere2MoeModel
+from ..native.deepseek_v3.modeling_deepseek_v3 import (
+    DeepseekV3MLP,
+    DeepseekV3MoE,
+    DeepseekV3PreTrainedModel,
+    DeepseekV3TopkRouter,
+)
+from ..native.exaone4.configuration_exaone4 import Exaone4Config
+from ..native.exaone4.modeling_exaone4 import Exaone4Attention, Exaone4RMSNorm, Exaone4RotaryEmbedding
+from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeDecoderLayer, Qwen3MoeForCausalLM
+
+
+class ExaoneMoeConfig(Exaone4Config):
+    model_type = "exaone_moe"
+    attribute_map = {"num_local_experts": "num_experts", "n_shared_experts": "num_shared_experts"}
+    bos_token_id: int | None = 1
+    eos_token_id: int | list[int] | None = 53
+    pad_token_id: int | None = 0
+    first_k_dense_replace: int = 1
+    mlp_layer_types: list[str] | None = None
+    moe_intermediate_size: int = 1024
+    num_experts: int = 64
+    num_shared_experts: int = 1
+    num_experts_per_tok: int = 8
+    routed_scaling_factor: float = 2.5
+    norm_topk_prob: bool = True
+    n_group: int = 1
+    topk_group: int = 1
+    output_router_logits: bool = False
+
+    def __post_init__(self, **kwargs):
+        if self.mlp_layer_types is None:
+            self.mlp_layer_types = [
+                "dense" if i < self.first_k_dense_replace else "sparse" for i in range(self.num_hidden_layers)
+            ]
+        if self.layer_types is None and self.sliding_window is None:
+            self.layer_types = ["full_attention"] * self.num_hidden_layers
+        super().__post_init__(**kwargs)
+
+
+class ExaoneMoeDecoderLayer(GradientCheckpointingLayer):
+    forward = Qwen3MoeDecoderLayer.forward
+
+    def __init__(self, config, idx):
+        super().__init__()
+        self.self_attn = Exaone4Attention(config, idx)
+        self.input_layernorm = Exaone4RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attention_layernorm = Exaone4RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.mlp = DeepseekV3MLP(config) if config.mlp_layer_types[idx] == "dense" else DeepseekV3MoE(config)
+
+
+class ExaoneMoeModel(DeepseekV3PreTrainedModel):
+    config_class = ExaoneMoeConfig
+    forward = Cohere2MoeModel.forward
+    _no_split_modules = ["ExaoneMoeDecoderLayer"]
+    _can_record_outputs = {
+        "router_logits": OutputRecorder(DeepseekV3TopkRouter, index=0),
+        "hidden_states": ExaoneMoeDecoderLayer,
+        "attentions": Exaone4Attention,
+    }
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(ExaoneMoeDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.norm = Exaone4RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.rotary_emb = Exaone4RotaryEmbedding(config)
+        self.gradient_checkpointing = False
+        self.post_init()
+
+
+class ExaoneMoeForCausalLM(Qwen3MoeForCausalLM):
+    config_class = ExaoneMoeConfig
+    _no_split_modules = ExaoneMoeModel._no_split_modules
+    _can_record_outputs = ExaoneMoeModel._can_record_outputs
+
+    def __init__(self, config):
+        super(Qwen3MoeForCausalLM, self).__init__(config)
+        self.model = ExaoneMoeModel(config)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab_size
+        self.router_aux_loss_coef = 0.0
+        self.num_experts = config.num_experts
+        self.num_experts_per_tok = config.num_experts_per_tok
+        self.post_init()
