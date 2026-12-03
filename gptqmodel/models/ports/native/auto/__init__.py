@@ -242,6 +242,7 @@ def get_tokenizer_config(model_id_or_path, **kwargs):
 # aliases are the names llama.cpp/Qwen use before Transformers registers a
 # dedicated model type; they all normalize to the vendored text config.
 _MODEL_TYPE_ALIASES = {
+    "gpt-sw3": "gpt2",
     "qwen4": "qwen4_exp_text",
     "qwen4_text": "qwen4_exp_text",
     "qwen4_moe": "qwen4_exp_text",

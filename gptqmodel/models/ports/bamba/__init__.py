@@ -33,7 +33,6 @@ class BambaConfig(LlamaConfig):
     mamba_conv_bias: bool = True
     mamba_proj_bias: bool = False
     time_step_limit: tuple = (0.0, float("inf"))
-    num_logits_to_keep: int = 1
     z_loss_coefficient: float = 0.0
     qk_layernorm = False
 

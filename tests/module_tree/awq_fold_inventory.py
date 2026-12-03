@@ -70,6 +70,14 @@ def _released(path, *key):
 # variant exists because a definition or the generic planner branches on that
 # field, or because the repository pins a released config for the definition.
 CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
+    **{family: {"default": {"overrides": {"is_decoder": True, "is_encoder_decoder": False}}} for family in (
+        "bart", "bigbird_pegasus", "blenderbot", "blenderbot-small", "marian", "mbart",
+        "mvp", "pegasus", "plbart", "trocr", "whisper",
+    )},
+    **{family: {"default": {"overrides": {"is_decoder": True}}} for family in (
+        "bert", "bert-generation", "camembert", "data2vec-text", "electra", "ernie", "roberta", "roformer", "xlm-roberta",
+    )},
+    "big_bird": {"default": {"overrides": {"is_decoder": True, "attention_type": "original_full"}}},
     # Jev selects the complete decoder tree from its decision backbone. Its default
     # covers qwen3_5_text; the remaining supported task layouts have distinct owners.
     "jev": {

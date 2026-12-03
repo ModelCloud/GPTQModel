@@ -61,6 +61,14 @@ _DEFAULT_CONFIG_DEFINITIONS = {"kimi_linear": KimiLinearNativeQModel}
 _HYBRID_CONV_LAYERS = ["conv", "full_attention", "conv", "full_attention"]
 _ROPE_DEFAULT = {"rope_type": "default", "rope_theta": 10000.0}
 CONFIG_PAYLOADS = {
+    **{family: {"is_decoder": True, "is_encoder_decoder": False} for family in (
+        "bart", "bigbird_pegasus", "blenderbot", "blenderbot-small", "marian", "mbart",
+        "mvp", "pegasus", "plbart", "trocr", "whisper",
+    )},
+    **{family: {"is_decoder": True, "add_cross_attention": True} for family in (
+        "bert", "bert-generation", "camembert", "data2vec-text", "electra", "ernie", "roberta", "roformer", "xlm-roberta",
+    )},
+    "big_bird": {"is_decoder": True, "attention_type": "original_full", "add_cross_attention": True},
     # Per-layer-type RoPE (NoPE on full-attention layers), as in North-Micro.
     "cohere_compass": {
         "text_config": {
