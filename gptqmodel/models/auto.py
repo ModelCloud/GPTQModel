@@ -183,6 +183,11 @@ from .definitions.lfm3 import LFM3QModel  # noqa: E402
 from .definitions.lfm3_omni import LFM3OmniQModel  # noqa: E402
 from .definitions.lfm3_vl import LFM3VLQModel  # noqa: E402
 from .definitions.llada2 import LLaDA2MoeQModel
+from .definitions.inkling2 import Inkling2QModel  # noqa: E402
+from .definitions.jev import JevQModel  # noqa: E402
+from .definitions.lara_mini import LaraMiniQModel  # noqa: E402
+from .definitions.minicpm5_moe import MiniCPM5MoeQModel  # noqa: E402
+from .definitions.omniasr import OmniASRQModel  # noqa: E402
 from .definitions.language_variants import (  # noqa: E402
     InternLM3QModel,
     IQuestCoderQModel,
@@ -307,6 +312,11 @@ MODEL_MAP = {
     "param2moe": Param2MoeQModel,
     "sarvam_moe": SarvamMoEQModel,
     "sarvam_mla": SarvamMLAQModel,
+    "inkling2": Inkling2QModel,
+    "jev": JevQModel,
+    "lara_mini": LaraMiniQModel,
+    "minicpm5_moe": MiniCPM5MoeQModel,
+    "omniasr": OmniASRQModel,
     "llama": LlamaQModel,
     "smollm3": LlamaQModel,  # llama-compatible quantization module tree
     "smolvlm": SmolVLMQModel,

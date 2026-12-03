@@ -22,6 +22,14 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | DeciLM | `deci` |
 | Decision Transformer | `decision_transformer` |
 | DeepSeek V2 / V3 / V3.2 / V4 / VL / VL2 / OCR2 | `deepseek_v2`, `deepseek_v3`, `deepseek_v32`, `deepseek_v4`, `deepseek_vl`, `deepseek_vl_v2`, `deepseek_ocr2` |
+| Dory | `dory` |
+| Ergo | `ergo` |
+| Granite Docling | `granite_docling` |
+| HY-V4-VL | `hy_v4_vl` |
+| Inkling 2 Small | `inkling2` |
+| IQuest-Coder | `iquestcoder` |
+| JEV decision models | `jev` |
+| Kolibri 1.1 | `kolibri1_1` |
 | KRAFTON Raon-1 mini | `raon1_mini` |
 | DiffusionGemma | `diffusion_gemma` |
 | Dots1 / Dots3 Note | `dots1`, `dots3_note` |
@@ -29,6 +37,11 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | ERNIE 4.5 / MoE / VL MoE | `ernie4_5`, `ernie4_5_moe`, `ernie4_5_moe_vl`, `ernie4_5_vl_moe` |
 | EXAONE 3 / 4 / 4.5 | `exaone`, `exaone4`, `exaone4_5`, `exaone4_5_text` |
 | Falcon / Falcon H1 / Falcon Mamba | `falcon`, `falcon_h1`, `falcon_mamba` |
+| Lara Mini | `lara_mini` |
+| LLaVA-OneVision-1.5 | `llava_onevision1_5` |
+| MiniCPM5 MoE | `minicpm5_moe` |
+| OmniASR encoder-decoder | `omniasr` |
+| Param-2 MoE | `param2moe` |
 | RecursiveSI Flint | `flint` |
 | Gemma 1-4 / 3n / Unified | `gemma`, `gemma2`, `gemma3`, `gemma3_text`, `gemma3n`, `gemma3n_text`, `gemma4`, `gemma4_text`, `gemma4_unified`, `gemma4_unified_text` |
 | GLM / GLM4 / GLM4V / GLM5 / OCR / ASR | `glm`, `glm4`, `glm4_moe`, `glm4_moe_lite`, `glm4v`, `glm4v_moe`, `glm4v_moe_text`, `glm5_next`, `glm_moe_dsa`, `glm_ocr`, `glmasr` |
@@ -48,7 +61,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Inkling 2 Mini | `inkling2_loop` |
 | Instella | `instella` |
 | Intern S1 / S2 Preview | `interns1`, `intern_s2_preview` |
-| InternLM 1 / 2 / 2.5 | `internlm`, `internlm2` |
+| InternLM 1 / 2 / 2.5 / 3 | `internlm`, `internlm2`, `internlm3` |
 | InternVL 3 / InternVL Chat | `internvl`, `internvl_chat` |
 | Jamba / Jamba2 | `jamba` |
 | K2-Horizon (Dense / MoVA) | `k2_horizon` |
@@ -93,6 +106,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Qwen-Drive 1.0 | `qwen_drive` |
 | RefinedWeb | `refinedWeb`, `refinedWebModel` |
 | [Ricursive Ripple](https://huggingface.co/ricursiveAI/Ripple-65B-Preview) ([cached generation](ricursive-cached-generation.md)) | `ricursive` |
+| Sarvam MoE / MLA | `sarvam_moe`, `sarvam_mla` |
 | Seed-OSS | `seed_oss` |
 | [SenseNova-Loop 9B](https://github.com/OpenSenseNova/SenseNova-Loop) | `sensenova_loop` |
 | SmolLM3 | `smollm3` |
@@ -110,6 +124,19 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Zamba / Zamba2 | `zamba`, `zamba2` |
 | ZDTaichu 5.0 | `zdtaichu5_0` |
 <!-- model-types:end -->
+
+### Task-specific ports
+
+| Checkpoint task | GPT-QModel entry point |
+| --- | --- |
+| Continuous robot actions | `gptqmodel.models.ports.pi05.PI05ForConditionalGeneration` |
+| Audio encoding and reconstruction | `gptqmodel.models.ports.wavtokenizer.WavTokenizerModel` |
+| CTC speech recognition | `gptqmodel.models.ports.omniasr.OmniASRForCTC` |
+| Speech encoding | `gptqmodel.models.ports.omniasr.OmniASRAudioModel` |
+| Decision scores | `gptqmodel.models.ports.jev.JevForDecision` |
+
+These entry points load safetensors locally with `from_pretrained`. WavTokenizer, PI0.5 and the standalone CTC model have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
+
 
 Kimi K3 / Linear AttnRes checkpoints are not quantizable: the ordinary
 `GPTQModel.quantize()` looper cannot preserve AttnRes prefix/residual state and
