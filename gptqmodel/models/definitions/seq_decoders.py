@@ -1,21 +1,15 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 from ..base import BaseQModel
-from ..local import LocalModelLoader
+from ..local import DecoderCheckpointLoader
 
 
-class StandaloneDecoderLoader(LocalModelLoader):
-    def load_config(self, model_id_or_path, **kwargs):
-        config = super().load_config(model_id_or_path, **kwargs)
-        architectures = tuple(config.architectures or ())
-        task_class = self.model_class.rsplit(".", 1)[-1]
-        if architectures:
-            standalone = architectures == (task_class,)
-        else:
-            standalone = getattr(config, "is_decoder", False) and not config.is_encoder_decoder
-        if not standalone:
-            raise ValueError(f"This quantization definition requires a standalone {task_class} checkpoint.")
-        return config
+class StandaloneDecoderLoader(DecoderCheckpointLoader):
+    def validate_checkpoint(self, config):
+        super().validate_checkpoint(config)
+        if not config.architectures and (not getattr(config, "is_decoder", False) or config.is_encoder_decoder):
+            task = self.model_class.rsplit(".", 1)[-1]
+            raise ValueError(f"This quantization definition requires a standalone {task} checkpoint.")
 
 
 def _loader(family):

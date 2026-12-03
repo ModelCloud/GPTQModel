@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 from ..base import AWQFoldDeclaration, BaseQModel
-from ..local import LocalModelLoader
+from ..local import DecoderCheckpointLoader
 
 
 def _loader(config, model):
     package = "gptqmodel.models.ports.bert_decoders."
-    return LocalModelLoader(config_class=package + "modeling." + config, model_class=package + "modeling." + model)
+    return DecoderCheckpointLoader(config_class=package + "modeling." + config, model_class=package + "modeling." + model)
 
 
 def _tree(prefix):

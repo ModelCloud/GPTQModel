@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 from ..base import BaseQModel
-from ..local import LocalModelLoader
+from ..local import DecoderCheckpointLoader
 
 
 class MoshiQModel(BaseQModel):
-    loader = LocalModelLoader(
+    loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.moshi.MoshiConfig",
         model_class="gptqmodel.models.ports.moshi.MoshiForCausalLM",
     )

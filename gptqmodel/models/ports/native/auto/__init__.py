@@ -349,6 +349,16 @@ class _NativeModel:
             selection = {k: v for k, v in kwargs.items() if k in _SELECTION_KEYS or k == "gguf_file"}
             config = NativeConfig.from_pretrained(model_id_or_path, **selection)
         model_class = cls._model_class(config)
+        if cls._table is _local.CAUSAL_LM:
+            from ....auto import MODEL_MAP
+            from ....local import LocalModelLoader
+
+            definition = MODEL_MAP.get(_canonical_model_type(config.model_type))
+            loader = getattr(definition, "loader", None)
+            if isinstance(loader, LocalModelLoader) and loader.model_class.rsplit(".", 1)[-1] in (
+                "NativeForCausalLM", model_class.__name__,
+            ):
+                loader.validate_checkpoint(config)
         return model_class.from_pretrained(model_id_or_path, config=cls._task_config(model_class, config), **kwargs)
 
 

@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 from ..base import AWQFoldDeclaration, BaseQModel
-from ..local import LocalModelLoader
+from ..local import DecoderCheckpointLoader
 from ..ports.xlm_causal import release_names
 
 
 class XLMDecoderQModel(BaseQModel):
-    loader = LocalModelLoader(
+    loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.xlm_causal.XLMConfig",
         model_class="gptqmodel.models.ports.xlm_causal.XLMWithLMHeadModel",
     )
