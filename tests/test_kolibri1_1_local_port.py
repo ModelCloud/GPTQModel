@@ -128,3 +128,37 @@ def test_public_quantization_replays_producer_and_pool(tmp_path, offload):
     loaded.save(str(tmp_path / "packed"))
     reloaded = GPTQModel.load(str(tmp_path / "packed"), backend=BACKEND.AWQ_TORCH, device="cpu", dtype=torch.float16)
     torch.testing.assert_close(reloaded.model(ids).logits, expected, rtol=0, atol=0)
+
+
+def test_chunked_indexer_keeps_query_specific_pool(monkeypatch):
+    from gptqmodel.models.ports.kolibri1_1 import modeling
+
+    cfg = Kolibri1_1Config(**tiny())
+    model = Kolibri1_1QModel.loader.from_config(cfg, attn_implementation="eager").eval()
+    ids = torch.tensor([[3, 2, 1, 6, 7, 1, 4, 8]])
+    with torch.no_grad():
+        reference = model(ids, output_attentions=True)
+        monkeypatch.setattr(modeling, "_MAX_INDEX_LOGITS", 1)
+        chunked = model(ids, output_attentions=True)
+    for full, rows in zip(reference.attentions, chunked.attentions, strict=True):
+        torch.testing.assert_close(rows, full)
+    torch.testing.assert_close(chunked.logits, reference.logits)
+
+
+def test_release_metadata_and_multilingual_tokenizer():
+    from transformers import AutoTokenizer
+
+    repo = "Aleph-Alpha/Kolibri-1.1"
+    revision = "bfc33150d363f55a86cd4f0f7f79711deb9e0361"
+    ref_config = ReferenceConfig.from_pretrained(repo, revision=revision)
+    port_config = Kolibri1_1QModel.loader.load_config(repo, revision=revision)
+    with torch.device("meta"):
+        reference = ReferenceModel(ref_config)
+        local = Kolibri1_1QModel.loader.from_config(port_config)
+    shapes = {name: value.shape for name, value in local.state_dict().items()}
+    assert shapes == {name: value.shape for name, value in reference.state_dict().items()}
+    assert len(shapes) == 827
+    tokenizer = Kolibri1_1QModel.loader.load_tokenizer(repo, revision=revision)
+    oracle = AutoTokenizer.from_pretrained(repo, revision=revision, trust_remote_code=False)
+    texts = ["Hallo, Welt!", "🤝שלום\n", "die frühe Eröffnung"]
+    assert tokenizer(texts).input_ids == oracle(texts).input_ids

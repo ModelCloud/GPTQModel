@@ -77,28 +77,44 @@ def _pick(scores, available, n):
     return torch.zeros_like(available).scatter_(-1, indices, True) & available
 
 
+# Bound the transient per-head routing logits for long prefill. Only the two boolean
+# masks (the chosen candidates and the final attention mask) span all query rows.
+_MAX_INDEX_LOGITS = 16 * 1024 * 1024
+
+
+@torch.no_grad()
 def _sparse_mask(q, k, allowed, pool, c):
-    if k.shape[-2] <= min(c.index_topk, c.index_pool_size):
+    length = k.shape[-2]
+    if length <= min(c.index_topk, c.index_pool_size):
         return allowed.unsqueeze(1), allowed
+
     q = _round_nvfp4(q[:, : c.index_num_heads])
     k = k[:, :1]
-    length = k.shape[-2]
-    ranks = allowed.cumsum(-1)
-    fixed = (ranks <= c.index_num_sink_tokens) | (ranks > ranks[..., -1:] - c.index_num_local_tokens)
-    if pool is None:
-        if length <= c.index_pool_size:
-            pool = allowed
-        else:
-            block = c.index_compression
-            grouped = F.pad(k, (0, 0, 0, (-length) % block)).unflatten(-2, (-1, block)).mean(-2)
+    compressed = pool is None and length > c.index_pool_size
+    if compressed:
+        block = c.index_compression
+        grouped = F.pad(k, (0, 0, 0, (-length) % block)).unflatten(-2, (-1, block)).mean(-2)
+        grouped = _round_nvfp4(grouped)
+        ends = (torch.arange(grouped.shape[-2], device=k.device) + 1) * block - 1
+    k = _round_nvfp4(k)
+    assigned_pool = pool if pool is not None else (torch.empty_like(allowed) if compressed else allowed)
+    keep = torch.empty_like(allowed)
+    chunk_size = max(1, _MAX_INDEX_LOGITS // (q.shape[0] * q.shape[1] * length))
+    for start in range(0, q.shape[-2], chunk_size):
+        rows = slice(start, start + chunk_size)
+        queries, valid = q[:, :, rows], allowed[:, rows]
+        ranks = valid.cumsum(-1)
+        count = ranks[..., -1:]
+        fixed = (ranks <= c.index_num_sink_tokens) | (ranks > count - c.index_num_local_tokens)
+        if compressed:
             # A completed block becomes eligible only at its final key.
-            ends = (torch.arange(grouped.shape[-2], device=k.device) + 1) * block - 1
-            complete = (ends < length) & allowed[..., ends.clamp(max=length - 1)]
-            chosen = _pick(_scores(q, _round_nvfp4(grouped)), complete, c.index_pool_size // block)
-            pool = chosen.repeat_interleave(block, -1)[..., :length] & allowed
-            pool = torch.where((allowed.sum(-1) <= c.index_pool_size)[..., None], allowed, pool)
-    choices = _pick(_scores(q, _round_nvfp4(k)), pool & ~fixed, c.index_topk)
-    return ((fixed | choices) & allowed).unsqueeze(1), pool
+            complete = (ends < length) & valid[..., ends.clamp(max=length - 1)]
+            chosen = _pick(_scores(queries, grouped), complete, c.index_pool_size // block)
+            proposed = chosen.repeat_interleave(block, -1)[..., :length] & valid
+            assigned_pool[:, rows] = torch.where(count <= c.index_pool_size, valid, proposed)
+        choices = _pick(_scores(queries, k), assigned_pool[:, rows] & ~fixed, c.index_topk)
+        keep[:, rows] = (fixed | choices) & valid
+    return keep.unsqueeze(1), assigned_pool
 
 
 class Attention(nn.Module):
