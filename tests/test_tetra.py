@@ -65,6 +65,22 @@ def test_gain_centroids_are_sorted_and_positive():
     assert float(centroids[0]) <= float(centroids[1])
 
 
+def test_gain_centroids_are_reproducible_above_sample_limit():
+    torch.manual_seed(0)
+    weight = torch.randn(64, 2400)
+    row_scales = torch.sqrt((weight * weight).sum(dim=1) / 100.0)
+    sample_limit = 128
+    # 64 * (2400 // 24) = 6400 gains, so the fit must take the sample branch.
+    assert weight.numel() // 24 > sample_limit
+
+    first = fit_gain_centroids(weight, row_scales, sample_limit=sample_limit)
+    # A different global RNG state must not change a deterministic fit.
+    torch.manual_seed(1234)
+    second = fit_gain_centroids(weight, row_scales, sample_limit=sample_limit)
+
+    assert torch.equal(first, second)
+
+
 def test_quantize_weight_shapes_and_tail():
     width, height = 120, 32
     layer = nn.Linear(width, height, bias=False)

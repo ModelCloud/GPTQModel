@@ -146,7 +146,12 @@ def fit_gain_centroids(
     iters: int = 10,
     sample_limit: int = 262144,
 ) -> torch.Tensor:
-    """Two-level Lloyd-Max fit of block norms relative to the row scale."""
+    """Two-level Lloyd-Max fit of block norms relative to the row scale.
+
+    The fit is deterministic: when there are more gains than ``sample_limit``,
+    it uses a stratified sample of the sorted gains instead of a random
+    permutation, so repeated fits on the same weights are bit-identical.
+    """
 
     rows, columns = weight.shape
     nblocks = columns // block
@@ -158,10 +163,14 @@ def fit_gain_centroids(
     gains = gains[torch.isfinite(gains) & (gains > 0)]
     if gains.numel() == 0:
         return torch.ones(2, dtype=torch.float32, device=weight.device)
-    if gains.numel() > sample_limit:
-        index = torch.randperm(gains.numel(), device=gains.device)[:sample_limit]
-        gains = gains[index]
     gains, _ = torch.sort(gains)
+    if gains.numel() > sample_limit:
+        # One gain from the centre of each equal-width order-statistic bin.
+        index = (
+            (2 * torch.arange(sample_limit, dtype=torch.int64, device=gains.device) + 1)
+            * gains.numel()
+        ) // (2 * sample_limit)
+        gains = gains[index]
     centroids = torch.stack(
         (
             gains[gains.numel() // 4],
