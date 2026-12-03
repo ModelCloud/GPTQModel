@@ -183,6 +183,13 @@ from .definitions.lfm3 import LFM3QModel  # noqa: E402
 from .definitions.lfm3_omni import LFM3OmniQModel  # noqa: E402
 from .definitions.lfm3_vl import LFM3VLQModel  # noqa: E402
 from .definitions.llada2 import LLaDA2MoeQModel
+from .definitions.language_variants import (  # noqa: E402
+    InternLM3QModel,
+    IQuestCoderQModel,
+    Param2MoeQModel,
+    SarvamMoEQModel,
+    SarvamMLAQModel,
+)
 from .definitions.llama import LlamaQModel  # noqa: E402
 from .definitions.llava import LlavaQModel  # noqa: E402
 from .definitions.llama4 import Llama4QModel, Llama4TextQModel  # noqa: E402
@@ -295,6 +302,11 @@ MODEL_MAP = {
     # Decision Transformer wraps a GPT-2 decoder under `encoder` and has no
     # tokenizer; see definitions/decision_transformer.py.
     "decision_transformer": DecisionTransformerQModel,
+    "internlm3": InternLM3QModel,
+    "iquestcoder": IQuestCoderQModel,
+    "param2moe": Param2MoeQModel,
+    "sarvam_moe": SarvamMoEQModel,
+    "sarvam_mla": SarvamMLAQModel,
     "llama": LlamaQModel,
     "smollm3": LlamaQModel,  # llama-compatible quantization module tree
     "smolvlm": SmolVLMQModel,
