@@ -7,7 +7,7 @@ import torch
 from transformers import AutoConfig, AutoModelForCausalLM
 
 
-@pytest.mark.parametrize("model_type", ["biogpt", "gpt_neox_japanese", "nanochat", "jais2", "persimmon"])
+@pytest.mark.parametrize("model_type", ["biogpt", "gpt_neox_japanese", "ctrl", "openai-gpt", "nanochat", "jais2", "persimmon"])
 def test_checkpoint_prefill_cache_and_local_reload(model_type, tmp_path):
     torch.manual_seed(397)
     config = AutoConfig.for_model(
@@ -31,6 +31,9 @@ def test_checkpoint_prefill_cache_and_local_reload(model_type, tmp_path):
         torch.testing.assert_close(actual.logits[mask], target.logits[mask], atol=2e-6, rtol=1e-5)
         mask = torch.cat([mask, mask[:, -1:]], dim=-1)
         continuation = ids[:, -1:]
-        target = reference(continuation, attention_mask=mask, cache=target.cache)
+        if model_type == "openai-gpt":
+            target = reference(torch.cat([ids, continuation], dim=1), attention_mask=mask)
+        else:
+            target = reference(continuation, attention_mask=mask, cache=target.cache)
         actual = local(continuation, attention_mask=mask, cache=actual.cache)
-        torch.testing.assert_close(actual.logits, target.logits, atol=2e-6, rtol=1e-5)
+        torch.testing.assert_close(actual.logits, target.logits[:, -1:], atol=2e-6, rtol=1e-5)
