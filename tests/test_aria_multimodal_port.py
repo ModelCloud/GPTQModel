@@ -105,7 +105,8 @@ def test_real_image_generation_and_checkpoint_layout(tmp_path, original):
         assert not torch.equal(actual[:, -1], local(**other).logits[:, -1])
 
 
-def test_image_calibration_packs_decoder_and_reloads(tmp_path):
+@pytest.mark.parametrize("processor_rows", [False, True], ids=["conversation", "mixed_processor_rows"])
+def test_image_calibration_packs_decoder_and_reloads(tmp_path, processor_rows):
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization import AWQConfig
@@ -134,6 +135,8 @@ def test_image_calibration_packs_decoder_and_reloads(tmp_path):
         ]
         for text in ("4 5 6 7", "7 6 5 4")
     ]
+    if processor_rows:
+        samples = [dict(batch), {"input_ids": torch.tensor([[4, 5, 6, 7]])}]
     wrapper.quantize(CalibrationConfig(dataset=samples, min_length=1, batch_size=1), backend=BACKEND.TORCH)
     packed = {k for k, m in wrapper.model.named_modules() if isinstance(m, BaseQuantLinear)}
     assert len(packed) == 38
