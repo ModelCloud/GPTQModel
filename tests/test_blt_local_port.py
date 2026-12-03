@@ -83,3 +83,13 @@ def test_published_one_billion_parameter_checkpoint_header():
     assert len(inventory) == 510
     fingerprint = hashlib.sha256(json.dumps(inventory, separators=(",", ":")).encode()).hexdigest()
     assert fingerprint == "dcf11022a57166fc51e7f364d2e6a077c1a96c84c47172e8516b3f79d122c507"
+
+
+def test_entropy_boundaries_for_mixed_rows_and_patch_length_cap():
+    from gptqmodel.models.ports.blt import BltPatcher
+
+    entropy = torch.tensor([[0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]])
+    expected = [[1, 2, 5], [1, 7, 0]]
+    assert BltPatcher.patch_lengths_from_entropies(entropy, 8, 3, 1.0).tolist() == expected
+    bounded = BltPatcher.patch_lengths_from_entropies(entropy, 8, 3, 1.0, max_patch_length=2)
+    assert bounded.tolist() == [[1, 2, 2, 2, 1], [1, 2, 2, 2, 1]]
