@@ -1,0 +1,198 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+import hashlib
+import json
+
+import pytest
+import torch
+from safetensors.torch import save_file
+from tokenizers import Tokenizer, models, pre_tokenizers
+from transformers import PI0ImageProcessor, PreTrainedTokenizerFast
+from transformers import PI05Config as ReferenceConfig
+from transformers import PI05ForConditionalGeneration as ReferenceModel
+from transformers import PI05Processor as ReferenceProcessor
+
+from gptqmodel.models.ports.pi05 import PI05Config, PI05ForConditionalGeneration, PI05Processor
+from gptqmodel.models.ports.pi05.processing_pi05 import PI05ImageProcessor
+
+
+def tiny_config():
+    text = {
+        "model_type": "gemma",
+        "vocab_size": 32,
+        "hidden_size": 16,
+        "intermediate_size": 24,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 1,
+        "head_dim": 8,
+    }
+    vision = {
+        "model_type": "siglip_vision_model",
+        "hidden_size": 12,
+        "intermediate_size": 18,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 3,
+        "image_size": 8,
+        "patch_size": 4,
+        "vision_use_head": False,
+    }
+    return {
+        "vlm_config": {
+            "vision_config": vision,
+            "text_config": text,
+            "hidden_size": 16,
+            "projection_dim": 16,
+            "image_token_index": 32,
+        },
+        "dit_config": {**text, "hidden_size": 12},
+        "chunk_size": 3,
+        "max_action_dim": 4,
+    }
+
+
+@pytest.mark.parametrize("implementation", ["sdpa", "eager"])
+@pytest.mark.parametrize("masked", [True, False])
+def test_action_velocity_loss_and_euler_trajectory(implementation, masked):
+    torch.manual_seed(123)
+    setup = {**tiny_config(), "attn_implementation": implementation}
+    oracle = ReferenceModel(ReferenceConfig(**setup)).eval()
+    local = PI05ForConditionalGeneration(PI05Config(**setup)).eval()
+    with torch.no_grad():
+        # Adaptive residual gates start at zero. Exercise the learned cross-modal path.
+        for parameter in oracle.parameters():
+            parameter.uniform_(-0.25, 0.25)
+    local.load_state_dict(oracle.state_dict(), strict=True)
+    ids = torch.tensor([[32] * 4 + [2, 20] + [0] * 4, [32] * 8 + [2, 9]])
+    camera_mask = torch.tensor([[False, True], [True, True]])
+    inputs = {
+        "input_ids": ids,
+        "pixel_values": torch.randn(2, 2, 3, 8, 8),
+        "pixel_attention_mask": camera_mask,
+        "noise": torch.randn(2, 3, 4),
+    }
+    if masked:
+        inputs["attention_mask"] = ids.ne(0)
+    actions = torch.randn_like(inputs["noise"])
+    timestep = torch.tensor([0.125, 0.72])
+    with torch.no_grad():
+        actual = local(**inputs, actions=actions, timestep=timestep)
+        expected = oracle(**inputs, actions=actions, timestep=timestep)
+        assert actual.logits.shape == (2, 3, 4)
+        torch.testing.assert_close(actual.logits, expected.logits, atol=8e-7, rtol=1e-5)
+        torch.testing.assert_close(actual.loss, expected.loss)
+        for left, right in zip(actual.cache.layers, expected.cache.layers, strict=True):
+            torch.testing.assert_close(left.keys, right.keys)
+            torch.testing.assert_close(left.values, right.values)
+        torch.testing.assert_close(
+            local.sample_actions(**inputs, num_steps=3),
+            oracle.sample_actions(**inputs, num_steps=3),
+            atol=8e-7,
+            rtol=1e-5,
+        )
+
+
+def release_key(key):
+    if key == "model.vlm.language_model.embed_tokens.weight":
+        return "paligemma_with_expert.paligemma.lm_head.weight"
+    return (
+        key.removeprefix("embed_action_time.")
+        .replace("model.vlm.", "paligemma_with_expert.paligemma.model.")
+        .replace("vision_tower.", "vision_tower.vision_model.")
+        .replace("model.dit.", "paligemma_with_expert.gemma_expert.model.")
+    )
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_lerobot_checkpoint_and_native_resave(tmp_path, wrapped):
+    model = PI05ForConditionalGeneration(PI05Config(**tiny_config())).eval()
+    model.config.save_pretrained(tmp_path)
+    config_file = tmp_path / "config.json"
+    cfg = json.loads(config_file.read_text())
+    cfg["auto_map"] = {"AutoModel": "malicious.Model"}
+    config_file.write_text(json.dumps(cfg))
+    weights = {("model." if wrapped else "") + release_key(key): value for key, value in model.state_dict().items()}
+    save_file(weights, tmp_path / "model.safetensors")
+    loaded = PI05ForConditionalGeneration.from_pretrained(tmp_path)
+    folder = tmp_path / "native"
+    loaded.save_pretrained(folder)
+    native = PI05ForConditionalGeneration.from_pretrained(folder)
+    for key, tensor in native.state_dict().items():
+        torch.testing.assert_close(tensor, model.state_dict()[key], atol=0, rtol=0)
+
+
+def test_base_policy_meta_inventory_matches_published_checkpoint():
+    # lerobot/pi05_base@22c30e5b34f9e7ab738b1b34fc2fc5ecfe2d28f0
+    # Model tensor names and shapes from its safetensors header, expressed in local names.
+    # The release also stores a vocabulary head for the action expert; flow inference never reads it.
+    with torch.device("meta"):
+        policy = PI05ForConditionalGeneration(PI05Config())
+    actual = {key: list(tensor.shape) for key, tensor in policy.state_dict().items()}
+    assert len(actual) == 811
+    payload = json.dumps(actual, sort_keys=True, separators=(",", ":")).encode()
+    assert hashlib.sha256(payload).hexdigest() == "1ae074704f30ec50cd67cf074105b061da33479bf9dff35aa23e26845855ddf4"
+
+
+def test_processor_camera_padding_state_bins_action_scaling_and_reload(tmp_path):
+    vocab = {
+        word: i
+        for i, word in enumerate(
+            [
+                "<pad>",
+                "<bos>",
+                "<unk>",
+                "<image>",
+                "Task",
+                "State",
+                "Action",
+                ":",
+                ";",
+                ",",
+                "close",
+                "gripper",
+                "-1",
+                "0",
+                "128",
+                "192",
+                "255",
+            ]
+        )
+    }
+    source = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
+    source.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=source,
+        pad_token="<pad>",
+        bos_token="<bos>",
+        unk_token="<unk>",
+        additional_special_tokens=["<image>"],
+    )
+    image_options = {
+        "image_seq_length": 4,
+        "size": {"max_height": 8, "max_width": 8},
+        "pad_size": {"height": 8, "width": 8},
+    }
+    stats = {
+        "state_q01": [-1.0, -1.0],
+        "state_q99": [1.0, 1.0],
+        "actions_mean": [1.0, 2.0],
+        "actions_std": [2.0, 3.0],
+        "max_state_dim": 4,
+        "chunk_size": 3,
+    }
+    reference = ReferenceProcessor(PI0ImageProcessor(**image_options), tokenizer, **stats)
+    local = PI05Processor(PI05ImageProcessor(**image_options), tokenizer, **stats)
+    image = torch.arange(3 * 6 * 4, dtype=torch.uint8).reshape(3, 6, 4)
+    inputs = {
+        "images": [[image], [image.transpose(1, 2), 255 - image]],
+        "text": ["close_gripper", "close gripper"],
+        "state": [[0.0, 0.5], [-1.0, 1.0]],
+        "actions": torch.rand(2, 3, 2),
+        "return_tensors": "pt",
+    }
+    expected = reference(**inputs)
+    local.save_pretrained(tmp_path)
+    for processor in [local, PI05Processor.from_pretrained(tmp_path)]:
+        actual = processor(**inputs)
+        for key, value in expected.items():
+            torch.testing.assert_close(actual[key], value, rtol=0, atol=0)
