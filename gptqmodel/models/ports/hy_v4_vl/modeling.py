@@ -111,9 +111,12 @@ class _Indexer(DeepseekV32Indexer):
         return (scores + mask).topk(min(self.index_topk, keys.shape[1]), -1).indices
 
 
-class _IndexedAttention(DeepseekV32Attention):
+class _IndexedAttention(nn.Module):
+    # HY layers exchange selected token indices and share the DeepSeek MLA expansion.
+    expand_kv = DeepseekV32Attention.expand_kv
+
     def __init__(self, config, idx):
-        nn.Module.__init__(self)
+        super().__init__()
         self.layer_idx = idx
         self.num_heads = config.num_attention_heads
         self.qk_nope_head_dim = config.qk_nope_head_dim
