@@ -202,11 +202,13 @@ def test_public_plain_awq_pack_reload_multimodal_checkpoint(tmp_path, family):
         }
         proc = LlavaOnevision15Processor(
             image_processor=Qwen2VLImageProcessor(**args),
-            video_processor=Qwen2VLVideoProcessor(**args),
+            video_processor=Qwen2VLVideoProcessor(**args, fps=7.0),
             tokenizer=tok,
             chat_template=template,
         )
     proc.save_pretrained(src)
+    if not granite:
+        assert cls.loader.load_processor(src, config=config).video_processor.fps == 7.0
     from safetensors.torch import load_file, save_file
 
     weights = load_file(src / "model.safetensors")
