@@ -29,7 +29,7 @@ import torch
 import transformers
 
 from .config import SINQConfig
-from .quantizer import FitLimits, narrowing_loses_codes
+from .quantizer import SCALE_STORAGE_FLOOR, FitLimits, narrowing_loses_codes
 from .rtn import RTN
 
 
@@ -457,6 +457,11 @@ class SINQ(RTN):
         The stored zero is the continuous ``-mean / step`` shift; the
         inference kernel subtracts it before applying the stored step.
 
+        The step floor follows the tile magnitude and the checkpoint's FP16
+        scale storage instead of an absolute value, so a small tile keeps its
+        own resolution. A constant row still receives a positive step and a
+        finite zero point.
+
         A tile whose magnitude can overflow the FP32 centering step is first
         divided by its largest magnitude. The nearest-code search is
         scale-invariant, so the division keeps the mean, centered spread, and
@@ -472,20 +477,23 @@ class SINQ(RTN):
         )
         width = normalized.shape[2]
         absmax = normalized.abs().amax(dim=2, keepdim=True)
-        # Keep the ordinary FP32 path bit-identical: only scale when the row
-        # maximum can overflow the sum/centering below, or when the 1e-4 step
-        # floor would push ``-mean / step`` outside FP32.
-        step_floor = 1e-4
+        # Only scale when the row maximum can overflow the mean sum below.
         max_float = torch.finfo(torch.float32).max
-        safe_limit = min(
-            max_float / (4.0 * max(width, 1)),
-            max_float * step_floor,
-        )
+        safe_limit = max_float / (4.0 * max(width, 1))
         unit = torch.where(absmax > safe_limit, absmax, torch.ones_like(absmax))
         scaled = normalized / unit
         mean = scaled.mean(dim=2, keepdim=True)
         centered = scaled - mean
-        step = centered.abs().amax(dim=2, keepdim=True).clamp_min(step_floor)
+        # The floor is relative to the tile magnitude and to the FP16 scale
+        # the checkpoint can store. An absolute floor would coarsen every
+        # small-magnitude tile, including A-SINQ tiles shrunk by the fold.
+        step_floor = torch.maximum(
+            (absmax / unit) * torch.finfo(scaled.dtype).eps,
+            SCALE_STORAGE_FLOOR / (unit * row_scale),
+        )
+        step = torch.maximum(
+            centered.abs().amax(dim=2, keepdim=True), step_floor
+        )
         zero = -mean / step
         if not bool(torch.isfinite(step).all() and torch.isfinite(zero).all()):
             raise ValueError(

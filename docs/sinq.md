@@ -165,9 +165,11 @@ code   = argmin(abs((row - center) / step - codebook[code]))
 weight = (codebook[code] - zero) * step * row_scale
 ```
 
-The step is floored at `1e-4`, matching the reference implementation, so a
-constant row still produces finite parameters. The stored `scales` tensor
-holds `step * row_scale`; `sinq_zero` holds the continuous `zero` shift; and
+The step is floored relative to the tile magnitude (`tile_amax * eps`) and the
+checkpoint's FP16 scale storage (`2**-24`), not by an absolute constant. A
+constant row still produces finite parameters, while a small-magnitude row
+keeps its own resolution. The stored `scales` tensor holds
+`step * row_scale`; `sinq_zero` holds the continuous `zero` shift; and
 `qweight` holds the codebook index. The uniform path continues to store its
 integer zero points in `qzeros`.
 
