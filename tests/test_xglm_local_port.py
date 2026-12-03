@@ -10,8 +10,8 @@ from gptqmodel.models.ports.xglm import XGLMConfig, XGLMForCausalLM
 
 @pytest.mark.parametrize("cross", [False, True])
 def test_decoder_prefill_cache_and_padding(cross):
-    options = dict(vocab_size=64, d_model=32, num_layers=2, attention_heads=4, ffn_dim=64,
-                   max_position_embeddings=16, add_cross_attention=cross, attn_implementation="eager")
+    options = {"vocab_size": 64, "d_model": 32, "num_layers": 2, "attention_heads": 4, "ffn_dim": 64,
+                   "max_position_embeddings": 16, "add_cross_attention": cross, "attn_implementation": "eager"}
     torch.manual_seed(194)
     reference = Oracle(OracleConfig(**options)).eval()
     local = XGLMForCausalLM(XGLMConfig(**options)).eval()

@@ -1,0 +1,14 @@
+Independent standalone decoder ports. Architectural layouts and variants are
+specified in the following papers, public checkpoint configurations and schemas.
+
+BigBird-Pegasus (Zaheer et al.) https://arxiv.org/abs/2007.14062
+BlenderBot (Roller et al.) https://arxiv.org/abs/2004.13637
+Marian (Junczys-Dowmunt et al.) https://arxiv.org/abs/1804.00344
+mBART (Liu et al.) https://arxiv.org/abs/2001.08210
+MVP (Tang et al.) https://huggingface.co/RUCAIBox/mvp
+PEGASUS (Zhang et al.) https://arxiv.org/abs/1912.08777
+PLBART (Ahmad et al.) https://arxiv.org/abs/2103.06333
+TrOCR (Li et al.) https://arxiv.org/abs/2109.10282
+
+Only the standalone causal decoder configurations are accepted by the
+quantization loaders; complete encoder-decoder checkpoints require their own tasks.

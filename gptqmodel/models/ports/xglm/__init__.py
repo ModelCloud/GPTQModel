@@ -47,18 +47,21 @@ class XGLMConfig(PreTrainedConfig):
 
 
 class XGLMDecoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config, idx):
+    def __init__(self, config, idx, *, ffn_dim=None, cross_attention=None, bias=True):
         super().__init__()
         width = config.d_model
-        options = dict(embed_dim=width, num_heads=config.attention_heads, dropout=config.attention_dropout,
-                       is_decoder=True, config=config, layer_idx=idx)
+        options = {"embed_dim": width, "num_heads": config.num_attention_heads, "dropout": config.attention_dropout,
+                       "is_decoder": True, "bias": bias, "config": config, "layer_idx": idx}
         self.self_attn = BartAttention(**options, is_causal=True)
         self.self_attn_layer_norm = nn.LayerNorm(width)
-        if config.add_cross_attention:
+        if cross_attention is None:
+            cross_attention = config.add_cross_attention
+        if cross_attention:
             self.encoder_attn = BartAttention(**options)
             self.encoder_attn_layer_norm = nn.LayerNorm(width)
-        self.fc1 = nn.Linear(width, config.ffn_dim)
-        self.fc2 = nn.Linear(config.ffn_dim, width)
+        ffn_dim = config.ffn_dim if ffn_dim is None else ffn_dim
+        self.fc1 = nn.Linear(width, ffn_dim)
+        self.fc2 = nn.Linear(ffn_dim, width)
         self.final_layer_norm = nn.LayerNorm(width)
         self.activation = ACT2FN[config.activation_function]
         self.activation_dropout = nn.Dropout(config.activation_dropout)
