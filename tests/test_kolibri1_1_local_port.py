@@ -162,3 +162,11 @@ def test_release_metadata_and_multilingual_tokenizer():
     oracle = AutoTokenizer.from_pretrained(repo, revision=revision, trust_remote_code=False)
     texts = ["Hallo, Welt!", "🤝שלום\n", "die frühe Eröffnung"]
     assert tokenizer(texts).input_ids == oracle(texts).input_ids
+
+
+
+def test_default_config_meta_builds_without_external_checkpoint():
+    with torch.device("meta"):
+        model = Kolibri1_1QModel.loader.from_config(Kolibri1_1Config())
+    assert model.model.embed_tokens.padding_idx is None
+    assert len(model.model.layers) == 50
