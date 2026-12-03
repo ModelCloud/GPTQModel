@@ -118,6 +118,23 @@ class JevForDecision(DecisionMixin, NativePreTrainedModel):
         self.post_init()
 
     @classmethod
+    def _from_config(cls, config, **kwargs):
+        if not isinstance(config, JevConfig):
+            config = JevConfig(text_config=config, hidden_size=config.get_text_config().hidden_size)
+        return super()._from_config(config, **kwargs)
+
+    @classmethod
+    def checkpoint_config(cls, path, **kwargs):
+        from ....utils.hf import get_config_selection_kwargs
+
+        selection = get_config_selection_kwargs(kwargs)
+        payload, _ = PreTrainedConfig.get_config_dict(path, **selection)
+        settings = _legacy_settings(path, selection) if payload.get("model_type") != "jev" else None
+        if settings is None:
+            return None, None
+        return JevConfig(text_config=payload, **settings), JevConfig.decision_config(settings, payload)
+
+    @classmethod
     def from_pretrained(cls, path, *args, config=None, decision_config=None, **kwargs):
         from ....utils.hf import get_config_selection_kwargs
 

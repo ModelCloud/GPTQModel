@@ -905,7 +905,9 @@ def load_model_config(model_id_or_path, *, trust_remote_code: bool = False, **kw
     payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **kwargs)
     # Historical decision checkpoints declare the backbone in config.json. Only their
     # task metadata distinguishes them from ordinary text or multimodal checkpoints.
-    if kwargs.get("gguf_file") is None and payload.get("model_type") in {"qwen3_5", "qwen3_5_text", "gemma4"}:
+    if kwargs.get("gguf_file") is None and payload.get("model_type") in {
+        "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text",
+    }:
         from ..models.ports.jev import legacy_config
 
         decision = legacy_config(model_id_or_path, payload, get_config_selection_kwargs(kwargs))

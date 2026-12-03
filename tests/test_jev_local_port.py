@@ -90,3 +90,37 @@ def test_hub_task_probe_requests_only_selected_metadata(monkeypatch):
     assert [name for name, _ in calls] == ["judge_config.json", "decision_config.json"]
     assert all(opts["revision"] == "pinned" and opts["subfolder"] == "sub" and opts["local_files_only"]
                for _, opts in calls)
+
+
+def test_public_loads_decision_head_without_checkpoint_code(tmp_path):
+    from tokenizers import Tokenizer, models, pre_tokenizers, trainers
+    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel import GPTQModel
+
+    folder = tmp_path / "selected"
+    folder.mkdir()
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "not_the_selected_model"}))
+    params = config()
+    params["text_config"]["model_type"] = "qwen2"
+    original = JevForDecision(JevConfig(**params)).eval()
+    original.model.config.save_pretrained(folder)
+    settings = {"codes": [str(i) for i in range(24)], "attention_mode": "causal", "temperature": 1.0}
+    (folder / "decision_config.json").write_text(json.dumps(settings))
+    save_file({f"model.{key}": value.contiguous() for key, value in original.model.state_dict().items()},
+              str(folder / "model.safetensors"))
+    save_file({"weight": original.proj.weight.detach()}, str(folder / "readout.safetensors"))
+    tokenizer = Tokenizer(models.BPE(unk_token="<pad>"))
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tokenizer.train_from_iterator(["hello world", "The capital of France is Paris."],
+                                  trainer=trainers.BpeTrainer(vocab_size=32, special_tokens=["<pad>"]))
+    PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="<pad>").save_pretrained(folder)
+    raw = json.loads((folder / "config.json").read_text())
+    raw["auto_map"] = {"AutoModel": "remote.Hostile"}
+    (folder / "config.json").write_text(json.dumps(raw))
+    (folder / "remote.py").write_text("raise RuntimeError('checkpoint code executed')")
+    loaded = GPTQModel.load(str(tmp_path), subfolder="selected", local_files_only=True, device="cpu",
+                            dtype=torch.float32, trust_remote_code=True)
+    assert isinstance(loaded, JevQModel)
+    assert isinstance(loaded.model, JevForDecision)
+    torch.testing.assert_close(loaded.model.proj.weight, original.proj.weight)
