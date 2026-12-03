@@ -31,6 +31,35 @@ policy = PI05ForConditionalGeneration.from_pretrained("lerobot/pi05_base")
 
 The GPTQ/AWQ entry point for supported decoder models is `GPTQModel.load`. The available task heads and quantization coverage are listed in [Supported models](supported-models.md).
 
+### How a checkpoint selects a local task
+
+A checkpoint's model type and the requested task select its model class. A speech encoder, CTC head and speech generation model can use different weights and output types. The locally declared task tables keep those choices explicit.
+
+```mermaid
+flowchart TD
+    A["GPTQModel.load"] --> B["load_model_config reads selected config.json"]
+    B --> C{"Backbone eligible for a JEV sidecar?"}
+    C -- yes --> D{"legacy_config finds decision metadata?"}
+    D -- yes --> E["JevConfig and JevQModel"]
+    C -- no --> F["local_model_loader_for_config"]
+    D -- no --> F
+    F --> G["Definition-owned LocalModelLoader"]
+    H["Explicit task loader, e.g. NativeForCTC"] --> I["NativeConfig reads the selected config"]
+    I --> J{"_NativeModel._model_class finds a local task entry?"}
+    J -- yes --> K["Load package-owned class and checkpoint weights"]
+    J -- no --> L["Raise unsupported task/model_type"]
+    G --> K
+    E --> K
+    classDef failure fill:#ffe3db,stroke:#a23e24,color:#241913
+    class L failure
+```
+
+| Operation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Look up a task class | `_registry` described generated families only. | `_local_registry` combines generated entries and independent model classes; each task has its own table. |
+| Load a decision checkpoint with a backbone model type | `load_model_config` selected the backbone's definition. | For supported backbone types it checks the selected revision and subfolder for a decision sidecar before selecting the definition. |
+| Load packed query, key and value projections from disk | Equal-sized chunks could assign the wrong rows to grouped-query attention projections. | `CheckpointTranslator` reads each destination shape; `_SizedSplit` uses the cumulative widths to select the correct rows. |
+
 ## Porting policy
 
 - **Every supported model is ported.** Each `MODEL_MAP` definition selects its
