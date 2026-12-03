@@ -69,6 +69,9 @@ class TestLlama3_2_BitsAndBytes(ModelTest):
     KERNEL_INFERENCE = {BitsAndBytesLinear}
     BNB_BLOCK_SIZE = 64
     BNB_COMPRESS_STATISTICS = False
+    # Fast mode quantizes the last layers by default; this test inspects layer 0,
+    # so pin the quantized prefix to the first layers instead.
+    MODEL_COMPAT_FAST_LAYER_POSITION = "first"
 
 
     def test_llama3_2_bitsandbytes(self):
@@ -78,9 +81,15 @@ class TestLlama3_2_BitsAndBytes(ModelTest):
 
         module = self.model.model.model.layers[0].self_attn.q_proj
         assert isinstance(module, BitsAndBytesLinear)
-        for name in ("weight", "weight_scb"):
+        # 4-bit BnB stores a packed uint8 payload plus the vendor quant-state
+        # buffers; `weight_scb` only exists on the 8-bit INT8 path.
+        for name in ("weight", "weight_absmax", "weight_quant_map", "weight_quant_state"):
             assert hasattr(module, name), f"missing `{name}`"
-        assert tuple(module.weight.shape) == (24, 48)
-        assert tuple(module.weight_scb.shape) == (24,)
-        assert module.weight.dtype == torch.int8
-        assert module.weight_scb.dtype == torch.float32
+        assert not hasattr(module, "weight_scb")
+        elements = module.in_features * module.out_features
+        assert tuple(module.weight.shape) == (elements // 2, 1)
+        assert module.weight.dtype == torch.uint8
+        assert tuple(module.weight_absmax.shape) == (elements // self.BNB_BLOCK_SIZE,)
+        assert module.weight_absmax.dtype == torch.float32
+        assert tuple(module.weight_quant_map.shape) == (16,)
+        assert module.weight_quant_state.dtype == torch.uint8
