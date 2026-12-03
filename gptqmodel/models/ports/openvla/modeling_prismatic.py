@@ -39,7 +39,7 @@ class PrismaticVisionBackbone(nn.Module):
             from timm.layers import LayerScale
         except ImportError as exc:
             raise ImportError(
-                "OpenVLA vision requires timm; install with `pip install 'gptqmodel[vision]'` "
+                "OpenVLA vision requires timm; install with `pip install 'gptqmodel[media]'` "
                 "using a torchvision build compatible with your PyTorch installation."
             ) from exc
 

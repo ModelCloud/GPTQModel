@@ -24,7 +24,7 @@ from gptqmodel.utils.security import BYPASS_ENV, RemoteCodeSecurityError
 
 
 @pytest.mark.parametrize("dependency", ["einops", "timm"])
-def test_deepseek_vl_v2_optional_dependency_points_to_vision_extra(monkeypatch, dependency):
+def test_deepseek_vl_v2_optional_dependency_points_to_media_extra(monkeypatch, dependency):
     from gptqmodel.models import local
 
     loader = MODEL_MAP_CASEFOLD["deepseek_vl_v2"].loader
@@ -37,7 +37,7 @@ def test_deepseek_vl_v2_optional_dependency_points_to_vision_extra(monkeypatch, 
         return original(path)
 
     monkeypatch.setattr(local, "import_module", import_without_optional_dep)
-    with pytest.raises(ImportError, match=rf"{dependency}.*gptqmodel\[vision\]"):
+    with pytest.raises(ImportError, match=rf"{dependency}.*gptqmodel\[media\]"):
         loader.from_config(SimpleNamespace())
 
 

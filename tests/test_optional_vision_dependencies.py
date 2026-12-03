@@ -49,9 +49,10 @@ def _run(source, blocked="timm,torchvision"):
 def test_core_requirements_do_not_install_vision_backends():
     core = [Requirement(line.strip()) for line in (ROOT / "requirements.txt").read_text().splitlines()
             if line.strip() and not line.lstrip().startswith("#")]
-    assert not {"timm", "torchvision"}.intersection(req.name.lower() for req in core)
+    assert not {"pillow", "requests", "timm", "torchvision", "einops"}.intersection(req.name.lower() for req in core)
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    assert "timm>=1.0.22" in project["project"]["optional-dependencies"]["vision"]
+    extras = project["project"]["optional-dependencies"]
+    assert {"requests>=2.34.2", "pillow>=13.0.0", "timm>=1.0.22", "torchvision>=0.29.2", "einops>=0.8.1"} <= set(extras["media"])
 
 
 def test_core_import_and_real_cpu_text_forward_without_vision_backends():
@@ -71,7 +72,16 @@ def test_core_import_and_real_cpu_text_forward_without_vision_backends():
         assert logits.shape == (1, 3, 32)
         assert torch.isfinite(logits).all()
         assert not blocked.intersection(name.split('.')[0] for name in sys.modules)
-    """)
+    """, blocked="PIL,timm,torchvision")
+
+
+@pytest.mark.parametrize("source", [
+    "from gptqmodel.utils.image import fetch_image; fetch_image({'image': 'local.png'})",
+    "from gptqmodel.utils.image import load_image_from_url; load_image_from_url('https://example.invalid/image')",
+    "from gptqmodel.models.definitions.deepseek_vl_v2 import DeepSeekVLV2QModel; DeepSeekVLV2QModel.loader.load_processor('.')",
+], ids=["local", "remote", "deepseek_processor"])
+def test_missing_pillow_at_image_boundary(source):
+    _missing_boundary(source, "PIL,timm,torchvision")
 
 
 def test_lazy_port_imports_do_not_require_vision_backends():
@@ -117,8 +127,10 @@ def _missing_boundary(source, blocked):
     _run("import torch\ntry:\n" + textwrap.indent(source, "    ") + """
 except ImportError as exc:
     assert "pip install" in str(exc), str(exc)
-    assert "gptqmodel[vision]" in str(exc), str(exc)
+    assert "gptqmodel[media]" in str(exc), str(exc)
     assert exc.__cause__ is not None
+    if "PIL" in blocked:
+        assert exc.__cause__.name == "PIL"
 else:
     raise AssertionError('The missing dependency boundary was not reached')
 """, blocked=blocked)

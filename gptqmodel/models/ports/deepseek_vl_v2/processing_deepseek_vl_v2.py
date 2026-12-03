@@ -111,7 +111,7 @@ class ImageTransform(object):
             import torchvision.transforms as T
         except ImportError as exc:
             raise ImportError(
-                "DeepSeek-VL2 image processing requires torchvision; install with `pip install 'gptqmodel[vision]'` "
+                "DeepSeek-VL2 image processing requires torchvision; install with `pip install 'gptqmodel[media]'` "
                 "using a torchvision build compatible with your PyTorch installation."
             ) from exc
         self.mean = mean

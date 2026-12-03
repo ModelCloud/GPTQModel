@@ -21,7 +21,7 @@ class Phi4MMGPTQ(BaseQModel):
     # `speech_conformer_encoder` imported `backoff` and the remote sample code
     # pulled `optimum`, but nothing on this path imports either package now.
     # The port's optional torchvision/scipy imports are reported by
-    # `LocalModelLoader` with the `gptqmodel[vision]`/`gptqmodel[audio]`
+    # `LocalModelLoader` with the `gptqmodel[media]`/`gptqmodel[audio]`
     # install hint, so there is no load-time package version to check here.
     require_pkgs = []
     require_load_processor = True

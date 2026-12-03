@@ -3,11 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from __future__ import annotations
+
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import torch
-from PIL import Image
 
 from ...utils.image import extract_vision_info, fetch_image
 from ...utils.model import MODALITY, move_to
@@ -15,6 +16,10 @@ from ...weight_loader.translate import CheckpointTranslator
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ._vlm_calibration import prepare_text_template_batch
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 class BaseQwen2VLGPTQ(BaseQModel):

@@ -6,11 +6,11 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import torch
-from PIL import Image
 from transformers import GenerationConfig
+from transformers.image_utils import is_pil_image
 
 from ...utils.calibration import batched_conversations
 from ...utils.image import fetch_image
@@ -25,6 +25,10 @@ from ._vlm_calibration import (
     pop_conversation_calibration_options,
     split_calibration_dataset,
 )
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
@@ -136,8 +140,8 @@ class InternVLChatQModel(BaseQModel):
             if exc.name != "torchvision":
                 raise
             raise ImportError(
-                "InternVL image preprocessing requires torchvision. Install a "
-                "torchvision version compatible with your PyTorch installation."
+                "InternVL image preprocessing requires torchvision. Run "
+                "`pip install 'gptqmodel[media]'` with a torchvision build compatible with your PyTorch installation."
             ) from exc
 
         return T.Compose(
@@ -239,7 +243,7 @@ class InternVLChatQModel(BaseQModel):
             if isinstance(item, str):
                 parts.append(item)
                 continue
-            if isinstance(item, Image.Image):
+            if is_pil_image(item):
                 parts.append("<image>")
                 continue
             if not isinstance(item, dict):
@@ -313,7 +317,7 @@ class InternVLChatQModel(BaseQModel):
                 continue
 
             for item in content:
-                if isinstance(item, Image.Image):
+                if is_pil_image(item):
                     image = item
                 elif isinstance(item, dict) and (
                     item.get("type") in {"image", "image_url"} or "image" in item or "image_url" in item

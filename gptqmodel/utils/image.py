@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from __future__ import annotations
+
 import base64
 import ipaddress
 import json
@@ -14,10 +16,12 @@ import time
 import warnings
 from io import BytesIO
 from pathlib import Path
-from typing import Optional, Tuple, Union
+from typing import TYPE_CHECKING, Optional, Tuple, Union
 from urllib.parse import urljoin, urlsplit
 
-from PIL import Image
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 # Bounds for fetching remote images (multimodal calibration data).  Without
@@ -37,6 +41,16 @@ _IMAGE_FETCH_MAX_PIXELS_ENV = "GPTQMODEL_IMAGE_FETCH_MAX_PIXELS"
 
 # HTTP statuses that are worth retrying: rate limiting and server-side errors.
 _RETRYABLE_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+
+def _require_pillow():
+    try:
+        from PIL import Image
+    except ModuleNotFoundError as exc:
+        if exc.name != "PIL":
+            raise
+        raise ImportError("Image decoding requires Pillow. Install it with pip install 'gptqmodel[media]'.") from exc
+    return Image
 
 
 class ImageFetchError(RuntimeError):
@@ -191,7 +205,7 @@ def _download_image_bytes_in_worker(
         if exc.name != "requests":
             raise
         raise _FetchFailure(
-            "Remote media downloads require requests. Install it with pip install 'gptqmodel[remote-media]'.",
+            "Remote media downloads require requests. Install it with pip install 'gptqmodel[media]'.",
             retryable=False,
         ) from exc
 
@@ -560,6 +574,7 @@ def load_image_from_url(
     if not isinstance(url, str) or not url:
         raise ImageFetchError(str(url), "image URL must be a non-empty string")
 
+    Image = _require_pillow()
     max_pixels = _resolve_max_pixels(max_pixels)
     options = _resolve_fetch_options(
         timeout=timeout,
@@ -626,6 +641,7 @@ def extract_vision_info(conversations: list[dict] | list[list[dict]]) -> list[di
 def _open_local_image(source, *, label: str, max_pixels: int) -> Image.Image:
     """Open a local/data image and reject it before a huge bitmap is allocated."""
 
+    Image = _require_pillow()
     try:
         image = Image.open(source)
     except Image.DecompressionBombError as exc:
@@ -649,6 +665,7 @@ def fetch_image(
     # Some multimodal model adapters forward image-related kwargs here even
     # though local image loading does not need them.
     del image_patch_size
+    Image = _require_pillow()
     if "image" in ele:
         image = ele["image"]
     else:

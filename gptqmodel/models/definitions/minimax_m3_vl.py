@@ -3,9 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Optional
+from __future__ import annotations
 
-from PIL import Image
+from typing import TYPE_CHECKING, Optional
+
 from transformers import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
@@ -16,6 +17,10 @@ from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 from ._vlm_calibration import prepare_vlm_calibration_dataset
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 class MiniMaxM3VLGPTQ(BaseQModel):

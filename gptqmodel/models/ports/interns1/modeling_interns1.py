@@ -363,7 +363,7 @@ class InternS1DropPath(nn.Module):
             from timm.layers import drop_path
         except ImportError as exc:
             raise ImportError(
-                "InternS1 vision stochastic depth requires timm; install with `pip install 'gptqmodel[vision]'` "
+                "InternS1 vision stochastic depth requires timm; install with `pip install 'gptqmodel[media]'` "
                 "using a torchvision build compatible with your PyTorch installation."
             ) from exc
 
