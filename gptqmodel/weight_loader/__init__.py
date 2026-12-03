@@ -61,7 +61,7 @@ from .loader import (
 from .placement import Placement, PlacementError, Target
 from .plan import TensorPlan, execute
 from .planner import placement_units, plan_auto, plan_budget, plan_layers
-from .reader import CheckpointIndex, SafetensorsHandle, TensorRef, mapped_bytes, read_tensors, safe_open
+from .reader import CheckpointIndex, TensorRef, mapped_bytes, safe_open
 from .safety import UnsafeCheckpointError, ensure_safe_checkpoint, validate_gguf, validate_safetensors
 from .session import CheckpointSession
 from .store import (
@@ -90,12 +90,10 @@ __all__ = [
     "TensorPlan",
     "execute",
     "CheckpointIndex",
-    "SafetensorsHandle",
     "safe_open",
     "TensorRef",
     "mapped_bytes",
     "read_checkpoint",
-    "read_tensors",
     "ACCEL",
     "accelerator_count",
     "accelerator_device",

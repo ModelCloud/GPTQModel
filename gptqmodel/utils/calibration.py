@@ -1820,9 +1820,9 @@ def load_calibration_records(
             with open(source) as handle:
                 records = json.load(handle)
         elif source.endswith(".parquet"):
-            from datashoal import read_parquet
+            from datashoal import Parquet
 
-            records = read_parquet(source).collect()
+            records = Parquet.load(source).collect()
         else:
             raise ValueError(f"unsupported calibration file type: {source}")
     else:

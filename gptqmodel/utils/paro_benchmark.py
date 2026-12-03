@@ -71,9 +71,9 @@ def _load_local_calibration_parquet():
     if not _NM_CALIBRATION_PARQUET.exists():
         raise FileNotFoundError(f"Calibration parquet not found at {_NM_CALIBRATION_PARQUET}")
 
-    from datashoal import read_parquet
+    from datashoal import Parquet
 
-    return read_parquet(_NM_CALIBRATION_PARQUET).collect()
+    return Parquet.load(_NM_CALIBRATION_PARQUET).collect()
 
 
 def load_nm_calibration(rows: int) -> list[dict[str, Any]]:

@@ -46,7 +46,7 @@ from .device import DeviceLike
 from .hooks import AlignDevicesHook, add_hook_to_module, attach_align_device_hook
 from .placement import DISK, Placement, PlacementError, Target
 from .planner import placement_units
-from .reader import CheckpointIndex, TensorRef, read_tensors
+from .reader import CheckpointIndex, TensorRef
 from .safety import UnsafeCheckpointError, ensure_safe_checkpoint
 from .store import OffloadedWeightsLoader, load_offloaded_weight, offload_weight, save_offload_index
 from .tensors import find_tied_parameters, named_module_tensors, recursive_getattr, set_module_tensor_to_device
@@ -124,7 +124,7 @@ def load_state_dict(checkpoint_file: str, device: Optional[DeviceLike] = None) -
 
     index = CheckpointIndex(_safe([os.fspath(checkpoint_file)]))
     target = torch.device("cpu") if device is None else torch.device(device)
-    return {ref.name: tensor for ref, tensor in read_tensors(index.refs.values(), device=target)}
+    return {ref.name: tensor for ref, tensor in index.load(device=target)}
 
 
 def read_checkpoint(
@@ -146,10 +146,9 @@ def read_checkpoint(
     missing = [name for name in wanted if name not in index]
     if missing:
         raise KeyError(f"tensors not in checkpoint: {missing[:8]}")
-    refs = [index[name] for name in wanted]
     return {
         ref.name: tensor
-        for ref, tensor in read_tensors(refs, device=torch.device(device), dtype=dtype, granularity=granularity)
+        for ref, tensor in index.load(wanted, device=torch.device(device), dtype=dtype, granularity=granularity)
     }
 
 
@@ -301,8 +300,8 @@ class WeightLoader:
                 granularity = self.granularity
                 if granularity == "layer":
                     granularity = lambda _ref, _unit=unit: _unit  # noqa: E731
-                for ref, value in read_tensors(
-                    [entry[0] for entry in entries],
+                for ref, value in index.load(
+                    [entry[0].name for entry in entries],
                     device=lambda r: torch.device("cpu") if by_source[r.name][2] == DISK else torch.device(by_source[r.name][2]),
                     # Disk entries keep the checkpoint's stored bytes and dtype
                     # in the offload file; only the meta slot takes the final

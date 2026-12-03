@@ -28,7 +28,7 @@ from typing import Dict, List, Optional, Tuple
 import torch
 from torch import nn
 
-from .reader import CheckpointIndex, read_tensors
+from .reader import CheckpointIndex
 
 
 __all__ = ["FILE_BACKED_ATTR", "back_module_with_source", "file_back_module", "is_file_backed", "write_safetensors"]
@@ -222,7 +222,7 @@ def file_back_module(
     # ``torch.inference_mode`` (finalizer threads), or later autograd /
     # version-counter users break (#4572).
     with torch.inference_mode(False):
-        by_name = {ref.name: view for ref, view in read_tensors(list(index.refs.values()), granularity=group)}
+        by_name = {ref.name: view for ref, view in index.load(granularity=group)}
     for name, dtype in raw.items():
         words = by_name[name]
         by_name[name] = words.reshape(-1).view(dtype).reshape(words.shape[:-1])

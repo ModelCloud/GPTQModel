@@ -191,9 +191,9 @@ def _add_text(example: dict[str, Any]) -> dict[str, Any]:
 
 
 def _load_parquet(path: Path) -> list[dict[str, Any]]:
-    from datashoal import read_parquet
+    from datashoal import Parquet
 
-    return [_add_text(row) for row in read_parquet(path, columns=["messages"])]
+    return [_add_text(row) for row in Parquet.load(path, columns=["messages"])]
 
 
 def load_calibration_data(

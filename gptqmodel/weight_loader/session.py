@@ -19,12 +19,11 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Dict, Iterable, Optional
+from typing import Dict, Iterable, List, Optional
 
 import torch
-from datashoal.torch_ranges import read_one
 
-from .reader import CheckpointIndex, TensorRef, read_tensors
+from .reader import CheckpointIndex, TensorRef
 from .safety import UnsafeCheckpointError, parse_safetensors
 
 
@@ -122,7 +121,7 @@ class CheckpointSession:
     def read_one(self, name: str, *, device="cpu") -> torch.Tensor:
         """One tensor through its own targeted window (zero-copy CPU view when >= 1 MiB)."""
 
-        return read_one(self.ref(name), torch.device(device))
+        return self.ref(name).load(device=torch.device(device))
 
     def read(
         self,
@@ -131,5 +130,17 @@ class CheckpointSession:
         device="cpu",
         dtype: Optional[torch.dtype] = None,
     ) -> Dict[str, torch.Tensor]:
-        refs = [self.ref(name) for name in names]
-        return {ref.name: tensor for ref, tensor in read_tensors(refs, device=torch.device(device), dtype=dtype)}
+        names = list(names)
+        by_shard: Dict[str, List[str]] = {}
+        for name in names:
+            shard = self.weight_map.get(name)
+            if shard is None:
+                raise KeyError(name)
+            by_shard.setdefault(shard, []).append(name)
+        loaded: Dict[str, torch.Tensor] = {}
+        for shard, group in by_shard.items():
+            loaded.update(
+                (ref.name, tensor)
+                for ref, tensor in self._index(shard).load(group, device=torch.device(device), dtype=dtype)
+            )
+        return {name: loaded[name] for name in names}

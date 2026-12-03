@@ -1565,9 +1565,9 @@ class ModelTest(unittest.TestCase):
         if not parquet_path.exists():
             raise FileNotFoundError(f"Calibration parquet not found at {parquet_path}")
 
-        from datashoal import read_parquet
+        from datashoal import Parquet
 
-        records = read_parquet(parquet_path)
+        records = Parquet.load(parquet_path)
         return ModelTest._LocalCalibrationDataset(records.take(rows) if rows > 0 else records)
 
     class _LocalCalibrationDataset:
