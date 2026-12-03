@@ -35,7 +35,7 @@ from typing import Dict, Iterable, Tuple
 
 from datashoal.tensor_layout import TensorLayout as SafetensorsHeader
 from datashoal.tensor_layout import UnsafeCheckpointError
-from datashoal.tensor_layout import layout as parse_safetensors
+from datashoal.tensor_layout import wire_layout as parse_safetensors
 
 
 __all__ = [

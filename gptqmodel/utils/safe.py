@@ -204,7 +204,7 @@ def safetensors_save_file(tensors, filename, metadata=None):
     """Publish a tensor dictionary as one atomic DataShoal checkpoint."""
     from datashoal import SafeTensors
 
-    SafeTensors.save(filename, tensors, metadata=metadata)
+    SafeTensors.save(filename, tensors, wire_metadata=metadata)
 
 
 def safetensors_load_file(filename, device="cpu"):

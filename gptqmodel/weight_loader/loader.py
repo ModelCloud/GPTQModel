@@ -295,7 +295,7 @@ class WeightLoader:
 
         try:
             # File order across units keeps the I/O sequential.
-            for unit in sorted(plan, key=lambda u: min((e[0].path, e[0].begin) for e in plan[u])):
+            for unit in sorted(plan, key=lambda u: min((e[0].path, e[0].wire_begin) for e in plan[u])):
                 entries = plan[unit]
                 by_source = {entry[0].name: entry for entry in entries}
                 granularity = self.granularity

@@ -625,8 +625,8 @@ def _module_has_tensors(module: nn.Module) -> bool:
 def _read_safetensors_header(path: str) -> tuple[int, dict]:
     from datashoal import SafeTensors
 
-    layout = SafeTensors.layout(path)
-    return layout.data_start, layout.header()
+    layout = SafeTensors.wire_layout(path)
+    return layout.wire_data_start, layout.wire_header()
 
 
 def _source_checkpoint_tensor_map(

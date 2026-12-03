@@ -487,7 +487,7 @@ class EXL3ProjectionCheckpointStore:
         payload = tensor_path.read_bytes()
         try:
             with st.loads(payload) as archive:
-                tensors = {name: archive.torch(name) for name in archive.tensors}
+                tensors = {name: archive.torch(name) for name in archive.wire_tensors}
         except Exception as error:
             raise ValueError(
                 "cannot decode EXL3 projection checkpoint tensors"
