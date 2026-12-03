@@ -327,3 +327,36 @@ def test_zero_weight_quantizes_to_an_exact_zero_record():
     module.pack(lin, fitq_result=result)
     x = torch.randn(8, 32)
     torch.testing.assert_close(module(x), torch.zeros_like(x))
+
+
+def test_fitq_inference_checkpoint_assignment_and_reload():
+    layer = FITQLinear(bits=3, in_features=16, out_features=16)
+    with torch.inference_mode():
+        state = {key: tensor.clone() for key, tensor in layer.state_dict().items()}
+        state["fitq_meta"][1:3] = 16
+        state["fitq_s_row"].view(torch.float16).fill_(1)
+        layer.load_state_dict(state, assign=True)
+        x = torch.eye(16)
+        before = layer(x)
+        updated = {key: tensor.clone() for key, tensor in state.items()}
+        updated["fitq_sign_in"].bitwise_not_()
+        layer.load_state_dict(updated)
+        torch.testing.assert_close(layer(x), -before)
+        assert before.abs().max() > 0
+
+
+def test_fitq_preserves_checkpoint_bias_through_pre_forward_cast():
+    layer = FITQLinear(bits=3, in_features=16, out_features=16, bias=True)
+    layer.bias.fill_(1.001)
+    expected = layer.bias.clone()
+    layer.bfloat16()
+    torch.testing.assert_close(layer.state_dict()["bias"], expected, rtol=0, atol=0)
+    torch.testing.assert_close(layer(torch.zeros(1, 16)), expected[None], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("field,value", [(0, -1), (0, 99), (1, 3), (3, 0x7FC00000)])
+def test_fitq_checkpoint_metadata_checked_by_first_forward(field, value):
+    layer = FITQLinear(bits=6, in_features=16, out_features=16)
+    layer.fitq_meta[field] = value
+    with pytest.raises(ValueError, match="FITQLinear"):
+        layer(torch.ones(1, 16))
