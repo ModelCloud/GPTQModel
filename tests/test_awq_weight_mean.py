@@ -198,15 +198,23 @@ def _legacy_awq_best_scale(
     try:
         for ratio_index in range(20):
             ratio = ratio_index / 20
+            wide_x = x_mean.to(torch.float64)
             if processor.duo_scaling:
+                dtype = torch.result_type(x_mean, w_mean)
                 scales = (
-                    x_mean.pow(ratio) / (w_mean.pow(1 - ratio) + 1e-4)
+                    wide_x.pow(ratio) / (w_mean.to(torch.float64).pow(1 - ratio) + 1e-4)
                 ).clamp(min=1e-4)
             else:
-                scales = x_mean.pow(ratio).clamp(min=1e-4).view(-1)
+                dtype = x_mean.dtype
+                scales = wide_x.pow(ratio).clamp(min=1e-4).view(-1)
             scales = scales / (scales.max() * scales.min()).sqrt()
+            scales = scales.to(dtype)
+            scales = torch.where(
+                torch.isfinite(scales) & (scales > 0),
+                scales,
+                torch.ones_like(scales),
+            )
             scales_view = scales.view(1, -1).to(device)
-            scales.nan_to_num_(nan=1.0, posinf=1.0, neginf=1.0)
             candidates.append(scales.clone())
 
             for linear in linears2scale:
