@@ -265,6 +265,10 @@ def _checkpoint_model_type(model_id_or_path, **kwargs):
     selection = {key: kwargs[key] for key in ("revision", "subfolder", "token", "cache_dir", "local_files_only", "gguf_file") if key in kwargs}
     payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **selection)
     # LeRobot's published PI05 policy uses `type` as its discriminator.
+    from ....local import is_legacy_ministral
+
+    if is_legacy_ministral(payload):
+        return "ministral"
     # An explicit Transformers model_type always takes precedence.
     if "model_type" not in payload and payload.get("type") == "pi05":
         return "pi05"

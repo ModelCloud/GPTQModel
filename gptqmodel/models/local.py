@@ -128,6 +128,14 @@ def local_model_loader(model_type):
     return loader if isinstance(loader, LocalModelLoader) else None
 
 
+def is_legacy_ministral(payload):
+    # The original Ministral 2410 config used the Mistral model type but explicitly
+    # alternated full-context and sliding-window layers.
+    schedule = payload.get("layer_types")
+    return (payload.get("model_type") == "mistral" and isinstance(schedule, list)
+            and "full_attention" in schedule and "sliding_attention" in schedule)
+
+
 def local_model_loader_for_config(payload):
     """Select trusted package metadata without executing checkpoint code.
 
@@ -136,6 +144,8 @@ def local_model_loader_for_config(payload):
     package-declared loader; partial matches and conflicting declarations fail
     before either trust handling or a Transformers dynamic-module lookup.
     """
+    if is_legacy_ministral(payload):
+        return local_model_loader("ministral")
     if "model_type" in payload:
         return local_model_loader(payload["model_type"])
     architectures = payload.get("architectures")
