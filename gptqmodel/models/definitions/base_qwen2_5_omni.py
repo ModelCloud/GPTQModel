@@ -3,11 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from __future__ import annotations
+
 import os
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import torch
-from PIL import Image
 
 from ...utils.audio import process_audio_info
 from ...utils.image import extract_vision_info, fetch_image
@@ -19,6 +20,10 @@ from ..local import LocalModelLoader
 from ._omni_thinker_layout import OmniThinkerCheckpointLayoutMixin
 from ._thinker_embeddings import ThinkerEmbeddingsMixin
 from ._vlm_calibration import prepare_text_template_batch
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 _THINKER_LAYER_MODULES = {

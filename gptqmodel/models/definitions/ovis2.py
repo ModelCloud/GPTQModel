@@ -3,9 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Optional
+from __future__ import annotations
 
-from PIL import Image
+from typing import TYPE_CHECKING, Optional
+
 from transformers import ProcessorMixin
 
 from ...utils.image import extract_vision_info, fetch_image
@@ -15,6 +16,10 @@ from ..fusable import FusableConfig
 from ..local import LocalModelLoader
 from ._vlm_calibration import prepare_text_template_batch
 from .qwen2 import Qwen2QModel
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 class Ovis2QModel(BaseQModel):

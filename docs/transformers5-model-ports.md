@@ -141,7 +141,7 @@ native tuple semantics stays verbatim, with an exact
 
 | Extra | Packages | Used by |
 | --- | --- | --- |
-| `vision` | `timm`, `einops` (torchvision must match the installed torch) | DeepSeek-VL2, LLaVA-Qwen2, legacy MiniCPM-V, OpenVLA, ZDTaichu5, InternS1 stochastic depth |
+| `vision` | Pillow (image decoding), `timm`, `einops` (torchvision must match the installed torch) | DeepSeek-VL2, LLaVA-Qwen2, legacy MiniCPM-V, OpenVLA, ZDTaichu5, InternS1 stochastic depth |
 | `minicpm-o` | `vector-quantize-pytorch` | MiniCPM-o 2.6 TTS codec |
 | `pangu-alpha` | `jieba` | PanGu-α tokenizer |
 

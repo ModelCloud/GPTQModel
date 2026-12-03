@@ -3,9 +3,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from copy import deepcopy
+from __future__ import annotations
 
-from PIL import Image
+from copy import deepcopy
+from typing import TYPE_CHECKING
+
 from transformers import ProcessorMixin
 
 from ...utils.calibration import batched_conversations
@@ -18,6 +20,10 @@ from ._vlm_calibration import (
     pop_conversation_calibration_options,
     split_calibration_dataset,
 )
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 class MiniCPMVQModel(BaseQModel):

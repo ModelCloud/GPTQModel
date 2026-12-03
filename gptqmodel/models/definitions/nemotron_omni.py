@@ -3,9 +3,8 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-from PIL import Image
 from torch import nn
 from transformers import ProcessorMixin
 
@@ -15,6 +14,10 @@ from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ._vlm_calibration import prepare_vlm_calibration_dataset
 from .nemotron_h import NEMOTRON_H_LAYER_MODULES, NemotronHQModel
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 class NemotronOmniQModel(NemotronHQModel):

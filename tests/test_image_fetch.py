@@ -348,7 +348,8 @@ def test_header_drip_is_bounded_by_total_timeout(image_server):
     with pytest.raises(ImageFetchError) as excinfo:
         load_image_from_url(
             f"{base}/header-drip",
-            timeout=(0.1, 0.1),
+            # Exercise the total deadline even when the worker starts quickly.
+            timeout=(1.0, 1.0),
             total_timeout=0.2,
             attempts=1, allow_private_addresses=True,
         )
@@ -419,13 +420,13 @@ def test_fetch_worker_is_reaped_on_caller_interrupt(image_server, monkeypatch):
 
 def test_decode_time_is_bounded_by_total_timeout(image_server, monkeypatch):
     base, _ = image_server
-    original_open = image_utils.Image.open
+    original_open = Image.open
 
     def slow_open(*args, **kwargs):
         time.sleep(0.4)
         return original_open(*args, **kwargs)
 
-    monkeypatch.setattr(image_utils.Image, "open", slow_open)
+    monkeypatch.setattr(Image, "open", slow_open)
     started = time.monotonic()
     with pytest.raises(ImageFetchError) as excinfo:
         load_image_from_url(f"{base}/ok", total_timeout=0.2, attempts=1, allow_private_addresses=True)
@@ -600,3 +601,11 @@ def test_remote_media_install_hint_without_requests(tmp_path, monkeypatch):
     with pytest.raises(ImageFetchError, match=r"pip install 'gptqmodel\[remote-media\]'") as error:
         load_image_from_url("https://example.invalid/calibration.png", attempts=3)
     assert "attempt(s)" not in error.value.reason
+
+
+
+def test_raw_download_worker_without_pillow(image_server, tmp_path, monkeypatch):
+    (tmp_path / "PIL.py").write_text("raise AssertionError('raw download imported Pillow')")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    base, _ = image_server
+    assert image_utils.load_bytes_from_url(f"{base}/ok", allow_private_addresses=True) == PNG

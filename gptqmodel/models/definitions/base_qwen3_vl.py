@@ -3,12 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from __future__ import annotations
+
 import itertools
 from collections.abc import Mapping, Sized
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import torch
-from PIL import Image
 from transformers import ProcessorMixin
 
 from ...utils.calibration import _frame_columns, batched_conversations
@@ -20,6 +21,10 @@ from ._vlm_calibration import (
     finalize_conversation_batches,
     pop_conversation_calibration_options,
 )
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 QWEN_VL_UTILS_INSTALL_HINT = (

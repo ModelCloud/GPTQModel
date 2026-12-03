@@ -7,6 +7,7 @@ from importlib import import_module
 
 
 _OPTIONAL_MODULE_EXTRAS = {
+    "PIL": "vision",
     "torchvision": "vision",
     "timm": "vision",
     "einops": "vision",

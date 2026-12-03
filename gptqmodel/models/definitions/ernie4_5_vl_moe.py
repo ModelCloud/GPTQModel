@@ -5,10 +5,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import torch
-from PIL import Image
 from transformers.masking_utils import create_causal_mask
 
 from ...utils.image import extract_vision_info, fetch_image
@@ -20,6 +19,10 @@ from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 from ._vlm_calibration import prepare_text_template_batch
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 class Ernie4_5_VLMoeQModel(BaseQModel):

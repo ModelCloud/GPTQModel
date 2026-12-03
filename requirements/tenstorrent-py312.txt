@@ -27,7 +27,6 @@ maturin==1.16.0
 ninja==1.13.2
 numpy==1.26.4
 packaging==26.3
-pillow==13.0.0
 pjrt-plugin-tt==1.5.0.dev20260831000501
 protobuf==7.36.2
 pyluwen==0.10.0

@@ -3,10 +3,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from typing import Optional
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Optional
 
 import torch
-from PIL import Image
 from torch import nn
 
 from ...utils.calibration import batched_conversations
@@ -18,6 +19,10 @@ from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 from ._vlm_calibration import prepare_vlm_calibration_dataset
+
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 class DeepSeekVLV2QModel(BaseQModel):
@@ -152,10 +157,7 @@ class DeepSeekVLV2QModel(BaseQModel):
         image_inputs = []
         for message in conversation:
             for image in message.get("images", []) or []:
-                if isinstance(image, Image.Image):
-                    image_inputs.append(image.convert("RGB"))
-                else:
-                    image_inputs.append(fetch_image({"image": image}).convert("RGB"))
+                image_inputs.append(fetch_image({"image": image}).convert("RGB"))
         return image_inputs or None
 
     def _prepare_calibration_batches(self, conversations):
