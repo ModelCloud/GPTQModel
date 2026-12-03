@@ -7,7 +7,7 @@ import torch
 from transformers import AutoConfig, AutoModelForCausalLM
 
 
-@pytest.mark.parametrize("model_type", ["biogpt", "jais2", "persimmon"])
+@pytest.mark.parametrize("model_type", ["biogpt", "gpt_neox_japanese", "jais2", "persimmon"])
 def test_checkpoint_prefill_cache_and_local_reload(model_type, tmp_path):
     torch.manual_seed(397)
     config = AutoConfig.for_model(
@@ -16,6 +16,9 @@ def test_checkpoint_prefill_cache_and_local_reload(model_type, tmp_path):
         bos_token_id=0, pad_token_id=1, eos_token_id=2, attn_implementation="eager",
     )
     reference = AutoModelForCausalLM.from_config(config).eval()
+    if model_type == "gpt_neox_japanese":
+        with torch.no_grad():
+            reference.gpt_neox_japanese.layers[-1].attention.dense_bias.normal_()
     reference.save_pretrained(tmp_path)
     port = import_module("gptqmodel.models.ports." + model_type.replace("-", "_"))
     local = getattr(port, type(reference).__name__).from_pretrained(tmp_path, attn_implementation="eager")
