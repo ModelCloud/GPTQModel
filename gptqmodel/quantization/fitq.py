@@ -200,10 +200,53 @@ def refit_row_scales(
     return refit
 
 
+def _pow2_exponent(value: torch.Tensor) -> int:
+    """Exponent of a power of two at least ``value``'s peak magnitude.
+
+    ``0`` means the operand has no finite nonzero value, so it is used as-is.
+    """
+
+    if value.numel() == 0:
+        return 0
+    peak = value.abs().amax()
+    if not bool(torch.isfinite(peak)) or not bool(peak):
+        return 0
+    _, exponent = torch.frexp(peak)
+    return int(exponent)
+
+
+def _scale_by_pow2(value: torch.Tensor, exponent: int) -> torch.Tensor:
+    """Divide ``value`` by ``2 ** exponent`` exactly."""
+
+    if exponent == 0:
+        return value
+    return torch.ldexp(
+        value, torch.tensor(-exponent, dtype=torch.int32, device=value.device)
+    )
+
+
 def hessian_error(error: torch.Tensor, hessian: torch.Tensor, reference: torch.Tensor) -> float:
-    num = ((error @ hessian) * error).sum()
-    den = ((reference @ hessian) * reference).sum().clamp_min(1e-30)
-    return float(num / den)
+    """Hessian-weighted relative error that does not overflow the work dtype.
+
+    ``error`` and ``reference`` are FP32 weight-sized tensors.  Squaring a
+    finite value above ``sqrt(float32 max)`` (~1.8e19) overflows, and the
+    ``inf / inf`` ratio becomes NaN.  Each operand is divided by an exact power
+    of two before the quadratic forms, and the divisors are folded back into
+    the ratio in float64.  The divisor is global per operand: a per-row divisor
+    would change the relative weight of rows in the summed form.
+    """
+
+    error_exp = _pow2_exponent(error)
+    reference_exp = _pow2_exponent(reference)
+    hessian_exp = _pow2_exponent(hessian)
+    error_scaled = _scale_by_pow2(error, error_exp)
+    reference_scaled = _scale_by_pow2(reference, reference_exp)
+    hessian_scaled = _scale_by_pow2(hessian, hessian_exp)
+    num = ((error_scaled @ hessian_scaled) * error_scaled).sum()
+    den = ((reference_scaled @ hessian_scaled) * reference_scaled).sum()
+    num_scale = math.ldexp(1.0, 2 * error_exp + hessian_exp)
+    den_scale = math.ldexp(1.0, 2 * reference_exp + hessian_exp)
+    return (float(num) * num_scale) / max(float(den) * den_scale, 1e-30)
 
 
 class FITQ(Tetra):
@@ -329,6 +372,12 @@ class FITQ(Tetra):
         if stream is not None:
             outer.wait_stream(stream)
         err, gamma, s_row, streams, decoded = best
+        # A NaN error makes the strict ``<`` comparison keep the first candidate.
+        if not math.isfinite(err):
+            raise RuntimeError(
+                f"FITQ: `{self.name}` produced a non-finite Hessian error; "
+                "the scale grid cannot be ranked."
+            )
         quantized = codec.from_rotated_basis(decoded, sign_in, rot_in, sign_out, rot_out)
 
         weight64 = weight.to(torch.float64)

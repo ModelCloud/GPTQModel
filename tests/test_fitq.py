@@ -1,13 +1,16 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import math
+
 import pytest
 import torch
 
 from gptqmodel import FITQConfig
 from gptqmodel.nn_modules.qlinear.fitq import FITQLinear
+from gptqmodel.quantization import fitq as fitq_quant
 from gptqmodel.quantization.config import METHOD, fitq_code_name
-from gptqmodel.quantization.fitq import FITQ, refit_row_scales
+from gptqmodel.quantization.fitq import FITQ, hessian_error, refit_row_scales
 
 
 def test_config_maps_rates_to_code_types():
@@ -111,6 +114,95 @@ def test_representable_row_scale_stays_finite():
     result, _, loss = q.quantize()
     assert bool(torch.isfinite(result.s_row.float()).all())
     assert 0 < loss < 0.1
+
+
+def _float64_hessian_error(error, hessian, reference):
+    error64 = error.double()
+    hessian64 = hessian.double()
+    reference64 = reference.double()
+    num = ((error64 @ hessian64) * error64).sum()
+    den = ((reference64 @ hessian64) * reference64).sum().clamp_min(1e-30)
+    return float(num / den)
+
+
+@pytest.mark.parametrize("scale", (1e18, 1.9e19, 1e25))
+def test_hessian_error_stays_finite_for_large_operands(scale):
+    torch.manual_seed(0)
+    error = torch.randn(16, 32) * scale
+    reference = torch.randn(16, 32) * scale
+    a = torch.randn(32, 32)
+    hessian = a @ a.t() + torch.eye(32)
+    value = hessian_error(error, hessian, reference)
+    expected = _float64_hessian_error(error, hessian, reference)
+    assert math.isfinite(value)
+    assert value == pytest.approx(expected, rel=1e-5)
+
+
+def _record_hessian_errors(monkeypatch):
+    records = []
+    original = fitq_quant.hessian_error
+
+    def wrapped(error, hessian, reference):
+        value = original(error, hessian, reference)
+        records.append((value, _float64_hessian_error(error, hessian, reference)))
+        return value
+
+    monkeypatch.setattr(fitq_quant, "hessian_error", wrapped)
+    return records
+
+
+@pytest.mark.parametrize("calibration_scale", (1e17, 1e18, 1e19))
+def test_scale_grid_evaluates_every_candidate_with_overflowing_hessian(
+    monkeypatch, calibration_scale
+):
+    weight_scale = 1e4
+    lin = torch.nn.Linear(32, 32, bias=False)
+    with torch.no_grad():
+        lin.weight.fill_(weight_scale)
+    q = FITQ(
+        lin,
+        FITQConfig(bits=3, keep=32, scale_grid=(1.0, 2.0), refit_scales=False),
+        bits=3,
+    )
+    # The weight row scales fit fp16, but these Hessians overflow the raw FP32
+    # quadratic forms.
+    q.add_batch(torch.eye(32) * calibration_scale)
+    records = _record_hessian_errors(monkeypatch)
+    result, _, loss = q.quantize()
+    assert len(records) == 2
+    assert all(math.isfinite(value) for value, _ in records)
+    assert math.isfinite(result.stats["hessian_relative_error"])
+    assert math.isfinite(loss)
+
+
+def test_scale_grid_selects_the_finite_best_candidate(monkeypatch):
+    weight_scale = 1e4
+    calibration_scale = 1e17
+    grid = (0.5, 1.0)
+    lin = torch.nn.Linear(32, 32, bias=False)
+    with torch.no_grad():
+        lin.weight.fill_(weight_scale)
+    q = FITQ(
+        lin,
+        FITQConfig(bits=3, keep=32, scale_grid=grid, refit_scales=False),
+        bits=3,
+    )
+    # The raw FP32 quadratic forms overflow on this Hessian even though the
+    # weights themselves are representable.
+    q.add_batch(torch.eye(32) * calibration_scale)
+    records = _record_hessian_errors(monkeypatch)
+    result, _, loss = q.quantize()
+    assert len(records) == len(grid)
+    actual = [value for value, _ in records]
+    expected = [value for _, value in records]
+    assert all(math.isfinite(value) for value in actual)
+    assert len(set(expected)) == len(grid)
+    best = min(range(len(grid)), key=expected.__getitem__)
+    # The finite winner is the second candidate; the NaN path selected the first.
+    assert best == 1
+    assert result.stats["scale_factor"] == grid[best]
+    assert result.stats["hessian_relative_error"] == pytest.approx(expected[best], rel=1e-5)
+    assert math.isfinite(loss)
 
 
 def test_metadata_cache_follows_state_dict_loads():
