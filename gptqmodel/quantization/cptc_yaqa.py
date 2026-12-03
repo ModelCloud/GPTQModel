@@ -10,9 +10,9 @@ import zlib
 
 import torch
 
-from ..utils.cptc import native_ops
+from ..utils.cptc import encoder_ops
 from ..utils.hadamard import hadamard_available, hadamard_transform
-from ..utils.torch import tf32_high_precision_guard
+from ..utils.torch import as_torch_device, tf32_high_precision_guard
 from .cptc import (
     _block_scales,
     _codebook_limits,
@@ -108,6 +108,7 @@ def _wavefront_tiles(weight, input_feedback, output_feedback, tile_rows, encode)
 def quantize_calibrated_weight(weight, spec, sketch, *, device, seed, name, damping=0.01, loading=0.9):
     """Return rotated tile streams and two Rademacher sign vectors."""
     n, k = weight.shape
+    device = as_torch_device(device)
     tile_rows = validate_tile_shape(k, n, spec.block_size)
     generator = torch.Generator(device=device).manual_seed(seed + zlib.crc32(name.encode()))
     input_signs = torch.randint(0, 2, (k,), generator=generator, dtype=torch.int8, device=device).mul_(2).sub_(1)
@@ -117,8 +118,8 @@ def quantize_calibrated_weight(weight, spec, sketch, *, device, seed, name, damp
     decoded = _lookup(_indices(spec, device), decode_e2m5(table))
     limits = _codebook_limits(decoded)
     loading = decoded.square().mean().sqrt() * loading
-    native = native_ops(device)
-    if native is not None and spec.trellis_depth == 16:
+    native = encoder_ops(device)
+    if native is not None and device.type != "cpu" and spec.trellis_depth == 16:
         decoded = decoded.half()
 
     shape = (n // tile_rows, k // TILE_COLUMNS)

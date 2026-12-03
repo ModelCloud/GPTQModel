@@ -31,6 +31,11 @@ can change the bit rate or exclude layers. For the installed PyTorch runtime,
 `cuda:0` is the execution device on both NVIDIA and AMD. Use `device="cpu"`
 for CPU quantization. A shallower trellis reduces the encoder's state count.
 
+On CPU the encoder runs the same two-pass search in a native C++ kernel.
+Blocks are independent and run in parallel; the branch loop uses AVX2 or
+AVX-512 when the host provides it and a portable scalar path otherwise. The
+FP32 Torch search remains the fallback when the extension cannot build.
+
 Load CPTC safetensors checkpoints with `GPTQModel.load`.
 
 ## YAQA calibration
@@ -190,6 +195,51 @@ flowchart TD
 | Accelerator weight, different encoder device | Payload returned on the weight's accelerator after implicit copies | `ValueError` unless `storage_device` is explicit |
 | `CPTCLinear.pack_original` (direct) | Payload allocated on `weight.device`, then moved to the layer target | Allocates regular tensors on the resolved layer target for direct registration, including when called inside inference mode |
 
+## Encoder dispatch
+
+The quantizers resolve one encoder per device. CPU blocks use the
+`gptqmodel_cptc_cpu` JIT kernel; CUDA and ROCm use the existing
+`gptqmodel_cptc` kernel. Either path falls back to the FP32 Torch search only
+when its extension is unsupported or fails to build.
+
+```mermaid
+flowchart TD
+    A["quantize_weight / fit_gaussian_table / quantize_calibrated_weight"] --> B["encoder_ops(device)"]
+    B -->|CPU| C["cptc_cpu.cpu_ops()"]
+    C -->|JIT ready| D["gptqmodel_cptc_cpu.encode"]
+    C -->|build failed| T["viterbi_encode Torch reference"]
+    B -->|CUDA or ROCm| E["native_ops(device)"]
+    E -->|supported and JIT ready| F["gptqmodel_cptc.encode"]
+    E -->|unsupported or build failed| T
+    D --> G["pack_states and scales"]
+    F --> G
+    T --> G
+    classDef fallback fill:#fff1d6,color:#431,stroke:#b70
+    class T fallback
+```
+
+Inside the CPU kernel, blocks run in parallel and each branch step is selected
+once from the host ISA. Requesting an ISA the host lacks falls back to its best
+available path, and all paths return the same discrete windows.
+
+```mermaid
+flowchart LR
+    A["cptc_cpu.encode with isa"] --> B["resolve_isa"]
+    B -->|AVX-512 available| C["AVX-512 branch step"]
+    B -->|AVX2 available| D["AVX2 branch step"]
+    B -->|neither| E["scalar branch step"]
+    C --> F["same path bits"]
+    D --> F
+    E --> F
+```
+
+| Encoder caller | Before | After |
+| --- | --- | --- |
+| CPU `quantize_weight` | `native_ops(cpu)` returned `None`; every block used the FP32 Torch search | `encoder_ops(cpu)` loads the CPU JIT kernel; Torch is only a build-failure fallback |
+| CPU `fit_gaussian_table` | Torch reference on CPU | CPU native kernel when available |
+| CPU YAQA `quantize_calibrated_weight` | Torch reference on CPU | CPU native kernel when available |
+| CUDA and ROCm | `native_ops(device)` selected the accelerator kernel | Unchanged |
+
 ## Inference dispatch
 
 ```mermaid
@@ -254,6 +304,17 @@ with the register-cached E2M5 codebook. The generic FP32-codebook search
 reached 0.31 and 0.13 million values/s on the same devices. The timings cover
 the two passes and the backtrace. Test runtimes were PyTorch `2.15.0+cu132`
 and `2.16.0.dev20261025+rocm10.1` respectively.
+
+The CPU encoder keeps the same discrete outputs as the Torch search. An
+8-thread run of the 4-bit, depth-16, 128-value fixture measured medians of
+5 native and 1 Torch sample:
+
+| Weight shape | Blocks | Torch reference | Native CPU | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| 128 × 128 | 128 | 2.78 s | 87 ms | 32× |
+| 512 × 512 | 2,048 | 48.6 s | 1.52 s | 32× |
+
+Reproduce with `python scripts/benchmark_cptc_cpu.py --threads 8`.
 
 Run `python -m pytest tests/test_cptc.py` on each GPU runtime and on CPU.
 GPU cases skip on other architectures and fail when a supported device
