@@ -129,6 +129,14 @@ def _vptq():
     return module
 
 
+def _tetra():
+    from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
+
+    return TetraLinear(
+        bits=2, in_features=125, out_features=8, bias=True, register_buffers=True,
+    )
+
+
 def _bitsandbytes(bits):
     from gptqmodel.nn_modules.qlinear.bitsandbytes import (
         BITSANDBYTES_AVAILABLE,
@@ -153,6 +161,7 @@ FACTORIES = {
     "paro": _paro,
     "macaq": _macaq,
     "vptq": _vptq,
+    "tetra": _tetra,
     "bitsandbytes_4bit": lambda: _bitsandbytes(4),
     "bitsandbytes_8bit": lambda: _bitsandbytes(8),
 }
