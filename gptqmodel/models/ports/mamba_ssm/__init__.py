@@ -1,0 +1,143 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Selective state-space decoders using the local convolution and scan primitives."""
+
+import math
+from types import SimpleNamespace
+
+import torch
+from torch import nn
+from transformers.modeling_layers import GradientCheckpointingLayer
+
+from ..native.falcon_mamba.configuration_falcon_mamba import FalconMambaConfig
+from ..native.falcon_mamba.modeling_falcon_mamba import (
+    FalconMambaBlock,
+    FalconMambaForCausalLM,
+    FalconMambaModel,
+    FalconMambaPreTrainedModel,
+    FalconMambaRMSNorm,
+    apply_mask_to_padding_states,
+    causal_conv1d_forward,
+    mamba_scan_forward,
+)
+from ..native.zamba2.modeling_zamba2 import Zamba2MambaMixer
+
+
+class MambaConfig(FalconMambaConfig):
+    model_type = "mamba"
+
+
+class Mamba2Config(MambaConfig):
+    model_type = "mamba2"
+    vocab_size: int = 32768
+    hidden_size: int = 4096
+    num_hidden_layers: int = 64
+    state_size: int = 128
+    num_heads: int = 128
+    head_dim: int = 64
+    n_groups: int = 8
+    chunk_size: int = 256
+    pad_token_id: int | None = 1
+    eos_token_id: int | list[int] | None = 2
+    tie_word_embeddings: bool = False
+    time_step_limit: tuple = (0.0, float("inf"))
+
+
+class MambaMixer(nn.Module):
+    def __init__(self, config, index):
+        super().__init__()
+        self.layer_idx = index
+        self.ssm_state_size = config.state_size
+        self.intermediate_size = width = config.intermediate_size
+        self.time_step_rank = rank = config.time_step_rank
+        self.use_mambapy = config.use_mambapy
+        self.use_associative_scan = config.use_associative_scan
+        self.activation = config.hidden_act
+        self.in_proj = nn.Linear(config.hidden_size, 2 * width, bias=config.use_bias)
+        self.out_proj = nn.Linear(width, config.hidden_size, bias=config.use_bias)
+        self.conv1d = nn.Conv1d(width, width, config.conv_kernel, groups=width,
+                                padding=config.conv_kernel - 1, bias=config.use_conv_bias)
+        self.x_proj = nn.Linear(width, rank + 2 * config.state_size, bias=False)
+        self.dt_proj = nn.Linear(rank, width)
+        self.D = nn.Parameter(torch.ones(width))
+        spectrum = torch.arange(1, config.state_size + 1, dtype=torch.float32).log()
+        self.A_log = nn.Parameter(spectrum.expand(width, -1).clone())
+
+    def forward(self, hidden_states, cache=None, attention_mask=None):
+        inputs = apply_mask_to_padding_states(hidden_states, attention_mask)
+        signal, gate = self.in_proj(inputs).transpose(1, 2).chunk(2, dim=1)
+        signal = causal_conv1d_forward(self.conv1d, signal, cache, self.layer_idx, activation=self.activation)
+        signal = apply_mask_to_padding_states(signal.transpose(1, 2), attention_mask)
+        dt, b, c = self.x_proj(signal).split((self.time_step_rank, self.ssm_state_size, self.ssm_state_size), dim=-1)
+        dt = nn.functional.linear(dt, self.dt_proj.weight).transpose(1, 2)
+        result = mamba_scan_forward(self, signal.transpose(1, 2), dt, b, c, gate, cache)
+        return self.out_proj(result.transpose(1, 2).to(hidden_states.dtype))
+
+
+class Mamba2Mixer(Zamba2MambaMixer):
+    def __init__(self, config, index):
+        parameters = SimpleNamespace(
+            n_mamba_heads=config.num_heads, hidden_size=config.hidden_size, mamba_d_state=config.state_size,
+            mamba_d_conv=config.conv_kernel, mamba_expand=config.expand, use_conv_bias=config.use_conv_bias,
+            mamba_ngroups=config.n_groups, mamba_headdim=config.head_dim, chunk_size=config.chunk_size,
+            time_step_min=config.time_step_min, add_bias_linear=config.use_bias, layer_types=config.layer_types,
+            use_mamba_kernels=True,
+        )
+        super().__init__(parameters, index)
+        self.time_step_limit = tuple(config.time_step_limit)
+        self.activation = config.hidden_act
+        self.norm.variance_epsilon = config.layer_norm_epsilon
+        if not config.use_conv_bias:
+            self.conv1d.register_parameter("bias", None)
+
+
+class MambaBlock(FalconMambaBlock):
+    def __init__(self, config, index, mixer):
+        GradientCheckpointingLayer.__init__(self)
+        self.residual_in_fp32 = config.residual_in_fp32
+        self.norm = FalconMambaRMSNorm(config.hidden_size, config.layer_norm_epsilon)
+        self.mixer = mixer(config, index)
+
+
+class MambaModel(FalconMambaModel):
+    config_class = MambaConfig
+    mixer = MambaMixer
+    _no_split_modules = ["MambaBlock"]
+
+    def __init__(self, config):
+        FalconMambaPreTrainedModel.__init__(self, config)
+        self.embeddings = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.layers = nn.ModuleList(MambaBlock(config, index, self.mixer) for index in range(config.num_hidden_layers))
+        self.norm_f = FalconMambaRMSNorm(config.hidden_size, config.layer_norm_epsilon)
+        self.gradient_checkpointing = False
+        self.post_init()
+
+    def _init_weights(self, module):
+        super()._init_weights(module)
+        if isinstance(module, (MambaMixer, Mamba2Mixer)):
+            bias = module.dt_proj.bias if isinstance(module, MambaMixer) else module.dt_bias
+            dt = torch.empty_like(bias).uniform_(math.log(self.config.time_step_min), math.log(self.config.time_step_max))
+            dt = dt.exp().clamp_min(self.config.time_step_floor)
+            bias.copy_(dt + (-dt).expm1().neg().log())
+
+
+class Mamba2Model(MambaModel):
+    config_class = Mamba2Config
+    mixer = Mamba2Mixer
+
+
+class MambaForCausalLM(FalconMambaForCausalLM):
+    config_class = MambaConfig
+    backbone_class = MambaModel
+    _no_split_modules = ["MambaBlock"]
+
+    def __init__(self, config):
+        FalconMambaPreTrainedModel.__init__(self, config)
+        self.backbone = self.backbone_class(config)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.post_init()
+
+
+class Mamba2ForCausalLM(MambaForCausalLM):
+    config_class = Mamba2Config
+    backbone_class = Mamba2Model
