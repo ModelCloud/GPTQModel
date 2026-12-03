@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+from ..base import BaseQModel
+from ..local import LocalModelLoader
+
+
+class CpmAntQModel(BaseQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.cpmant.CpmAntConfig",
+        model_class="gptqmodel.models.ports.cpmant.CpmAntForCausalLM",
+    )
+    pre_lm_head_norm_module = "cpmant.encoder.output_layernorm"
+    module_tree = ["cpmant", "encoder", "layers", "#", {
+        "self_att": {
+            "layernorm_before_attention": ("layernorm_before_attention:!:norm",),
+            "self_attention": ("project_q:0", "project_k:0", "project_v:0", "attention_out:1"),
+        },
+        "ffn": {
+            "layernorm_before_ffn": ("layernorm_before_ffn:!:norm",),
+            "ffn": {"w_in": ("w_0:0", "w_1:0"), "w_out": ("w_out:1",)},
+        },
+    }]
+
+    def awq_fold_declarations(self, layer):
+        return []

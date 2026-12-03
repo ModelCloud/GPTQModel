@@ -1,0 +1,4 @@
+Independent CPM-Ant prompt-conditioned autoregressive decoder implementation.
+Model description, configuration and safetensors layout:
+https://huggingface.co/openbmb/cpm-ant-10b
+https://huggingface.co/docs/transformers/model_doc/cpmant

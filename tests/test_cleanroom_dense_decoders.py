@@ -37,3 +37,23 @@ def test_checkpoint_prefill_cache_and_local_reload(model_type, tmp_path):
             target = reference(continuation, attention_mask=mask, cache=target.cache)
         actual = local(continuation, attention_mask=mask, cache=actual.cache)
         torch.testing.assert_close(actual.logits, target.logits[:, -1:], atol=2e-6, rtol=1e-5)
+
+
+def test_cpmant_prefix_prefill_and_cached_generation(tmp_path):
+    from gptqmodel.models.ports.cpmant import CpmAntForCausalLM
+    torch.manual_seed(23)
+    config = AutoConfig.for_model("cpmant", hidden_size=32, dim_ff=64, num_attention_heads=4,
+                                  dim_head=8, num_hidden_layers=2, vocab_size=48, prompt_length=3)
+    reference = AutoModelForCausalLM.from_config(config).eval()
+    reference.save_pretrained(tmp_path)
+    local = CpmAntForCausalLM.from_pretrained(tmp_path)
+    assert local.state_dict().keys() == reference.state_dict().keys()
+    ids = torch.tensor([[2, 3, 4, 7], [0, 0, 4, 8]])
+    with torch.inference_mode():
+        target, actual = reference(ids), local(ids)
+        torch.testing.assert_close(actual.logits, target.logits, atol=2e-5, rtol=2e-5)
+        tokens = torch.cat([ids, ids[:, -1:]], dim=-1)
+        target = reference(tokens, cache=target.cache)
+        actual = local(tokens, cache=actual.cache)
+        torch.testing.assert_close(actual.logits, target.logits, atol=2e-5, rtol=2e-5)
+        torch.testing.assert_close(local.generate(ids, max_new_tokens=3), reference.generate(ids, max_new_tokens=3))

@@ -13,10 +13,10 @@ from gptqmodel.quantization.config import GPTQConfig
 
 
 @pytest.mark.parametrize("family", [
-    "biogpt", "ctrl", "gpt_neox_japanese", "jais2", "modernbert-decoder", "nanochat", "openai-gpt", "persimmon",
+    "biogpt", "cpmant", "ctrl", "gpt_neox_japanese", "jais2", "modernbert-decoder", "nanochat", "openai-gpt", "persimmon",
 ])
 def test_public_dense_quantize_pack_reload(family, tmp_path):
-    dimensions = {"ctrl": {"dff": 64}, "modernbert-decoder": {"cls_token_id": 0, "sep_token_id": 2}}
+    dimensions = {"cpmant": {"dim_head": 8, "dim_ff": 64, "prompt_length": 3}, "ctrl": {"dff": 64}, "modernbert-decoder": {"cls_token_id": 0, "sep_token_id": 2}}
     config = AutoConfig.for_model(
         family, vocab_size=64, hidden_size=32, intermediate_size=64, num_attention_heads=4,
         num_key_value_heads=4, num_hidden_layers=2, bos_token_id=0, eos_token_id=2, pad_token_id=1,
