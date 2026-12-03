@@ -118,7 +118,7 @@ def quantize_calibrated_weight(weight, spec, sketch, *, device, seed, name, damp
     decoded = _lookup(_indices(spec, device), decode_e2m5(table))
     limits = _codebook_limits(decoded)
     loading = decoded.square().mean().sqrt() * loading
-    native = encoder_ops(device)
+    native = encoder_ops(device, bits=spec.bits, trellis_depth=spec.trellis_depth)
     if native is not None and device.type != "cpu" and spec.trellis_depth == 16:
         decoded = decoded.half()
 

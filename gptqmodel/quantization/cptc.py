@@ -247,7 +247,7 @@ def fit_gaussian_table(
     device = torch.device(device)
     indices = _indices(spec, device)
     table = _starting_table(spec, indices)
-    native = encoder_ops(device)
+    native = encoder_ops(device, bits=spec.bits, trellis_depth=spec.trellis_depth)
     rng = torch.Generator(device=device).manual_seed(seed)
     validation = torch.randn((512, spec.block_size), generator=rng, device=device) * _TABLE_STORAGE_SCALE
     best_loss = math.inf
@@ -368,7 +368,7 @@ def quantize_weight(
         raise ValueError("CPTC requires a finite E2M5 table with 2**table_q entries")
     decoded = _lookup(_indices(spec, device), decode_e2m5(table))
     limits = _codebook_limits(decoded)
-    native = encoder_ops(device)
+    native = encoder_ops(device, bits=spec.bits, trellis_depth=spec.trellis_depth)
     if native is not None and device.type != "cpu" and spec.trellis_depth == 16:
         decoded = decoded.half()  # Exact E2M5 values for the register-cached GPU encoder.
     packed = torch.empty((out_features, blocks_per_row, spec.block_bytes), dtype=torch.uint8, device=storage_device)

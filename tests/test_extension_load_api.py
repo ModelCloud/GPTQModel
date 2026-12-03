@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 import torch
@@ -144,6 +147,26 @@ def _install_fake_extensions(monkeypatch):
 
 def test_package_root_exports_extension_module():
     assert gptqmodel.extension is extension_api
+
+
+def test_package_source_manifest_includes_cptc_cpu_encoder(tmp_path):
+    project_root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "setup.py", "egg_info", "--egg-base", str(tmp_path)],
+        cwd=project_root,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    manifest = next(tmp_path.glob("*.egg-info/SOURCES.txt"))
+    packaged = set(manifest.read_text(encoding="utf-8").splitlines())
+    required = {
+        "gptqmodel_ext/cptc_cpu/cptc_cpu_encode.cpp",
+        "gptqmodel_ext/cptc_cpu/cptc_cpu_ops.cpp",
+        "gptqmodel_ext/cptc_cpu/cptc_cpu_viterbi.h",
+    }
+    assert required <= packaged, f"Missing CPTC CPU JIT sources: {sorted(required - packaged)}"
 
 
 def test_extension_api_locks_are_initialized_eagerly():
