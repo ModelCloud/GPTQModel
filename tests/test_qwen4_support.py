@@ -326,3 +326,16 @@ def test_synthetic_qwen4_35b_a3b_quantizes_and_round_trips(tmp_path: Path):
     )
     assert output.shape == (1, input_ids.shape[1] + 2)
     assert torch.isfinite(output.float()).all()
+
+
+def test_custom_attention_interval_survives_config_roundtrip(tmp_path):
+    config = qwen4_35b_a3b_text_config(num_hidden_layers=6, full_attention_interval=3)
+    config.save_pretrained(tmp_path)
+    restored = Qwen4ExpTextConfig.from_pretrained(tmp_path)
+    assert restored.layer_types == ["linear_attention", "linear_attention", "indexed_attention"] * 2
+
+
+@pytest.mark.parametrize("interval", [0, -2])
+def test_invalid_attention_interval_rejected(interval):
+    with pytest.raises(ValueError, match="full_attention_interval"):
+        qwen4_35b_a3b_text_config(full_attention_interval=interval)
