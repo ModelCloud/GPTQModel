@@ -33,7 +33,7 @@ class MiniCPM5MoeQModel(BaseQModel):
         },
     ]
 
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
+    def awq_fold_declarations(self, layer):
         # Plain AWQ. The mixed query/gate projection and shared router input
         # require dedicated neutral-fold qualification before enabling scaling.
         return []

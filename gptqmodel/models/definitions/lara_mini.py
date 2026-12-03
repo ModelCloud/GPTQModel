@@ -44,7 +44,7 @@ class LaraMiniQModel(BaseQModel):
         },
     ]
 
-    def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
+    def awq_fold_declarations(self, layer):
         # Plain AWQ preserves the GDN projections, recurrent state and router
         # input without folding channels across nonlinear boundaries.
         return []
