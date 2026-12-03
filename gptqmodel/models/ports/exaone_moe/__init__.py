@@ -15,7 +15,7 @@ from ..native.deepseek_v3.modeling_deepseek_v3 import (
 )
 from ..native.exaone4.configuration_exaone4 import Exaone4Config
 from ..native.exaone4.modeling_exaone4 import Exaone4Attention, Exaone4RMSNorm, Exaone4RotaryEmbedding
-from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeDecoderLayer, Qwen3MoeForCausalLM
+from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeDecoderLayer, Qwen3MoeForCausalLM, Qwen3MoePreTrainedModel
 
 
 class ExaoneMoeConfig(Exaone4Config):
@@ -83,7 +83,7 @@ class ExaoneMoeForCausalLM(Qwen3MoeForCausalLM):
     _can_record_outputs = ExaoneMoeModel._can_record_outputs
 
     def __init__(self, config):
-        super(Qwen3MoeForCausalLM, self).__init__(config)
+        Qwen3MoePreTrainedModel.__init__(self, config)
         self.model = ExaoneMoeModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.vocab_size = config.vocab_size
