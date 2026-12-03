@@ -162,10 +162,7 @@ class _ShardReader:
 
     @classmethod
     def open(cls, model_dir: str) -> "_ShardReader":
-        try:
-            from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
-        except Exception as exc:  # pragma: no cover - safetensors is a base dependency
-            raise MissingDependencyError("package(): reading a checkpoint needs `safetensors`.") from exc
+        from ..weight_loader import safe_open
 
         weight_map = _read_weight_map(model_dir)
         stack = ExitStack()

@@ -20,7 +20,7 @@ import unittest
 from pathlib import Path
 
 import torch
-from safetensors.torch import save_file
+from gptqmodel.utils.safe import safetensors_save_file as save_file
 
 
 REPO = Path(__file__).resolve().parents[1]

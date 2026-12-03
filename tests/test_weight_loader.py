@@ -331,7 +331,8 @@ def test_accelerator_copies_map_each_tensor_once(tmp_path, monkeypatch):
     bytes, which made a 64-expert MoE load take 13 minutes. Each accelerator
     copy now gets a one-shot mapping.
     """
-    from gptqmodel.weight_loader import reader as reader_module
+    from datashoal import torch_ranges as reader_module
+
     from gptqmodel.weight_loader.filebacked import write_safetensors
 
     values = {
@@ -805,7 +806,7 @@ def test_safe_open_small_tensors_are_copies(tmp_path):
 
 def test_safe_open_falls_back_to_copy_when_mmap_fails(tmp_path, monkeypatch):
     path = _layer_shard(tmp_path / "s.safetensors", layers=1)
-    from gptqmodel.weight_loader import reader
+    from datashoal import torch_ranges as reader
 
     real = reader.mmap.mmap
     calls = {"n": 0}

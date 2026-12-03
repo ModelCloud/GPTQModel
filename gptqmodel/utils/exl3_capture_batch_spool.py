@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
-from safetensors.torch import save as serialize_safetensors
+from datashoal import SafeTensors as st
 
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 from ._xxh3 import xxh3_128_file as _xxh3_128_file
@@ -316,7 +316,7 @@ class EXL3CaptureBatchSpool:
                 name: to_cpu(tensor.detach()).contiguous()
                 for name, tensor in tensors.items()
             }
-            payload = serialize_safetensors(host)
+            payload = st.dumps(host)
             filename = f"batch-{batch_index:09d}.safetensors"
             destination = self.directory / filename
             descriptor, temporary_name = tempfile.mkstemp(

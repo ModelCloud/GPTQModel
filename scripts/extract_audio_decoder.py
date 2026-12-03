@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import torch
-from safetensors.torch import save_file
+from gptqmodel.utils.safe import safetensors_save_file as save_file
 
 from gptqmodel.models.ports.moshi import MoshiConfig, MoshiForCausalLM
 from gptqmodel.models.ports.musicgen import (

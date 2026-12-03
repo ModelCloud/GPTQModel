@@ -4707,47 +4707,6 @@ def _converted_safetensors_names(name: str, key_converter) -> tuple[str, ...]:
     return (converted,) if isinstance(converted, str) else converted
 
 
-def _split_safetensors_tensor_info(name, info, parts):
-    """Split equal contiguous groups of rows without changing the payload bytes."""
-    if parts == 1:
-        return (info,)
-    rows, *columns = info["shape"]
-    start, end = info["data_offsets"]
-    if rows % parts or (end - start) % parts:
-        raise ValueError(f"Checkpoint tensor {name!r} cannot be split into {parts} equal row groups")
-    rows_per_part = rows // parts
-    bytes_per_part = (end - start) // parts
-    return tuple(
-        {**info, "shape": [rows_per_part, *columns],
-         "data_offsets": [start + index * bytes_per_part, start + (index + 1) * bytes_per_part]}
-        for index in range(parts)
-    )
-
-
-def _convert_safetensors_header_keys(
-    header: dict, key_converter, exclude_names=frozenset(),
-) -> Tuple[dict, bool, bool]:
-    converted_header = {}
-    changed = False
-    excluded = False
-    for name, tensor_info in header.items():
-        if name == "__metadata__":
-            converted_header[name] = tensor_info
-            continue
-        names = _converted_safetensors_names(name, key_converter)
-        changed |= names != (name,)
-        for converted_name, info in zip(names, _split_safetensors_tensor_info(name, tensor_info, len(names))):
-            if converted_name in exclude_names:
-                # The restore pass reads owned buffers from the source.
-                changed = True
-                excluded = True
-                continue
-            if converted_name in converted_header:
-                raise ValueError(f"Checkpoint key conversion produced duplicate tensor name: {converted_name}")
-            converted_header[converted_name] = info
-    return converted_header, changed, excluded
-
-
 # Loader scratch written next to a checkpoint by the copy fallback. Never
 # checkpoint content, and never left behind by a clean load (#5584).
 _REMAP_TEMP_PREFIX = REMAP_SCRATCH_PREFIX
@@ -4763,58 +4722,30 @@ def _write_safetensors_with_converted_header(
     payload with fresh offsets; without one the data section is copied
     verbatim. Returns whether the file changed.
     """
-    with open(source_path, "rb") as source:
-        header_size_bytes = source.read(8)
-        if len(header_size_bytes) != 8:
-            return False
-        header_size = struct.unpack("<Q", header_size_bytes)[0]
-        header = json.loads(source.read(header_size))
-        data_offset = 8 + header_size
+    from datashoal import SafeTensors
 
-    converted_header, changed, excluded = _convert_safetensors_header_keys(
-        header, key_converter, exclude_names,
-    )
-    if not changed:
-        return False
-
-    if not excluded:
-        encoded_header = json.dumps(converted_header, separators=(",", ":")).encode("utf-8")
-        encoded_header += b" " * ((-len(encoded_header)) % 8)
-        with open(target_path, "wb") as target, open(source_path, "rb") as source:
-            target.write(struct.pack("<Q", len(encoded_header)))
-            target.write(encoded_header)
-            source.seek(data_offset)
-            shutil.copyfileobj(source, target, length=32 * 1024 * 1024)
-        return True
-
-    # Compact the kept tensors so their offsets stay contiguous from zero.
-    kept = []
-    offset = 0
-    for name, tensor_info in converted_header.items():
-        if name == "__metadata__":
-            continue
-        start, end = tensor_info["data_offsets"]
-        kept.append((start, end))
-        tensor_info["data_offsets"] = [offset, offset + (end - start)]
-        offset += end - start
-    encoded_header = json.dumps(converted_header, separators=(",", ":")).encode("utf-8")
-    encoded_header += b" " * ((-len(encoded_header)) % 8)
-    buffer = bytearray(4 * 1024 * 1024)
-    view = memoryview(buffer)
-    with open(target_path, "wb") as target, open(source_path, "rb") as source:
-        target.write(struct.pack("<Q", len(encoded_header)))
-        target.write(encoded_header)
-        for start, end in kept:
-            source.seek(data_offset + start)
-            remaining = end - start
-            while remaining > 0:
-                chunk = min(len(buffer), remaining)
-                read = source.readinto(view[:chunk])
-                if not read:
-                    raise IOError(f"Unexpected EOF while copying {source_path}")
-                target.write(view[:read])
-                remaining -= read
-    return True
+    layout = SafeTensors.layout(source_path)
+    changed = False
+    tensors = {}
+    for name, (_, shape, _, _) in layout.tensors.items():
+        names = _converted_safetensors_names(name, key_converter)
+        changed |= names != (name,)
+        if len(names) > 1 and (not shape or shape[0] % len(names)):
+            raise ValueError(f"Checkpoint tensor {name!r} cannot be split into {len(names)} equal row groups")
+        for i, target in enumerate(names):
+            if target in exclude_names:
+                changed = True
+                continue
+            if target in tensors:
+                raise ValueError(f"Checkpoint key conversion produced duplicate tensor name: {target}")
+            rows = None
+            if len(names) > 1:
+                step = shape[0] // len(names)
+                rows = i * step, (i + 1) * step
+            tensors[target] = layout.select(name, rows=rows)
+    if changed:
+        SafeTensors.save(target_path, tensors, metadata=dict(layout.metadata) if layout.metadata is not None else None)
+    return changed
 
 
 def _remap_safetensors_index(
@@ -6009,29 +5940,14 @@ def _write_tensor_bytes(out, tensor: torch.Tensor) -> None:
     out.write(buffer)
 
 
-def _safetensors_header(
-    entries: List[TensorSource], metadata: Dict[str, str]
-) -> tuple[Dict[str, Any], bytes, int]:
-    header: Dict[str, Any] = {}
-    if metadata:
-        header["__metadata__"] = metadata
+def _safetensors_header(entries: List[TensorSource], metadata: Dict[str, str]):
+    from datashoal import SafeTensors
 
-    offset = 0
-    for entry in entries:
-        header[entry.name] = {
-            "dtype": _torch_dtype_to_safetensors(entry.torch_dtype),
-            "shape": list(entry.shape),
-            "data_offsets": [offset, offset + entry.num_bytes],
-        }
-        offset += entry.num_bytes
-
-    header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
-    # Safetensors pads the JSON header to an 8-byte boundary.
-    # Without that padding, some readers reject the file as malformed.
-    header_padding = (-len(header_bytes)) % 8
-    if header_padding:
-        header_bytes += b" " * header_padding
-    return header, header_bytes, offset
+    return SafeTensors.encode_header(
+        ((entry.name, _torch_dtype_to_safetensors(entry.torch_dtype), entry.shape, entry.num_bytes)
+         for entry in entries),
+        metadata=metadata or None,
+    )
 
 
 class _Sha256Writer:
@@ -6085,7 +6001,7 @@ def _existing_shard_matches(
 ) -> bool:
     if not os.path.isfile(path) or os.path.islink(path):
         return False
-    _, expected_header_bytes, payload_size = _safetensors_header(entries, metadata)
+    expected_header_bytes, payload_size = _safetensors_header(entries, metadata)
     expected_size = 8 + len(expected_header_bytes) + payload_size
     try:
         if os.path.getsize(path) != expected_size:
@@ -6173,7 +6089,7 @@ def _atomic_shard_file(path: str):
 
 
 def _write_shard_file(path: str, entries: List[TensorSource], metadata: Dict[str, str]) -> int:
-    _, header_bytes, _ = _safetensors_header(entries, metadata)
+    header_bytes, _ = _safetensors_header(entries, metadata)
 
     with _atomic_shard_file(path) as out:
         out.write(struct.pack("<Q", len(header_bytes)))

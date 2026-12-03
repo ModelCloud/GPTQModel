@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 import torch
-from safetensors import safe_open
+from gptqmodel.weight_loader import safe_open
 
 from gptqmodel.utils.nf12_tenstorrent import (
     LINEAR_PACKED_BUFFER_DEPTH,

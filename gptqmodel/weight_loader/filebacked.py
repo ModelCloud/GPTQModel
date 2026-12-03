@@ -22,17 +22,12 @@ zero-copy.
 
 from __future__ import annotations
 
-import json
-import mmap
 import os
-import struct
 from typing import Dict, List, Optional, Tuple
 
 import torch
 from torch import nn
 
-from ..utils.fd_limit import map_file_window
-from ..utils.host import to_cpu
 from .reader import CheckpointIndex, read_tensors
 
 
@@ -41,161 +36,32 @@ __all__ = ["FILE_BACKED_ATTR", "back_module_with_source", "file_back_module", "i
 # Set on a module after ``file_back_module``: path of the file backing it.
 FILE_BACKED_ATTR = "_gptqmodel_file_backed"
 
-# torch dtype -> (safetensors dtype, logical elements per stored element)
-_SAFETENSORS_NAMES: Dict[torch.dtype, Tuple[str, int]] = {
-    torch.bool: ("BOOL", 1),
-    torch.uint8: ("U8", 1),
-    torch.int8: ("I8", 1),
-    torch.int16: ("I16", 1),
-    torch.uint16: ("U16", 1),
-    torch.float16: ("F16", 1),
-    torch.bfloat16: ("BF16", 1),
-    torch.int32: ("I32", 1),
-    torch.uint32: ("U32", 1),
-    torch.float32: ("F32", 1),
-    torch.int64: ("I64", 1),
-    torch.uint64: ("U64", 1),
-    torch.float64: ("F64", 1),
-    torch.complex64: ("C64", 1),
-}
-for _attr, _name, _per in (
-    ("float8_e5m2", "F8_E5M2", 1),
-    ("float8_e4m3fn", "F8_E4M3", 1),
-    ("float8_e8m0fnu", "F8_E8M0", 1),
-    ("float4_e2m1fn_x2", "F4", 2),
-):
-    if hasattr(torch, _attr):
-        _SAFETENSORS_NAMES[getattr(torch, _attr)] = (_name, _per)
-
-
-# Metadata key prefix recording the real dtype of tensors stored as raw U8 words
-# because safetensors has no name for them (e.g. the FNUZ float8 variants).
+# GPT-QModel preserves model-specific dtypes without a wire representation as raw words.
 RAW_DTYPE_META = "gptqmodel.raw_dtype."
 
 
-def _viewable(tensor: torch.Tensor) -> torch.Tensor:
-    """Return ``tensor`` (detached) in a form that accepts view operations.
+def write_safetensors(path, tensors, *, metadata=None, durable=False):
+    from datashoal import SafeTensors
+    from datashoal.torch_ranges import supports_dtype
 
-    A tensor created under ``inference_mode`` and later rebound with
-    ``param.data = ...`` reports ``is_inference() == False`` but has no version
-    counter, so ``reshape``/``view`` raise "Inference tensors do not track
-    version counter" (#4572). Weight-only finalize hands such tensors to the
-    writer; copy them once instead of failing.
-    """
-
-    tensor = tensor.detach()
-    try:
-        tensor._version  # noqa: SLF001 - the counter itself is what views need
-    except RuntimeError:
-        with torch.inference_mode(False):
-            tensor = tensor.clone()
-    return tensor
-
-
-def _host_bytes(tensor: torch.Tensor) -> torch.Tensor:
-    flat = _viewable(to_cpu(tensor.detach()).contiguous()).reshape(-1)
-    return flat.view(torch.uint8) if flat.numel() else torch.empty(0, dtype=torch.uint8)
-
-
-def write_safetensors(
-    path: str,
-    tensors: Dict[str, torch.Tensor],
-    *,
-    metadata: Optional[Dict[str, str]] = None,
-    durable: bool = False,
-) -> None:
-    """Write an exact-tiling, naturally aligned safetensors file atomically (no NumPy).
-
-    The rename makes a partial file invisible. ``durable=True`` also flushes
-    the mapping and fsyncs before the rename (for files that must survive a
-    crash); in-session backing files need neither, and a sync per module
-    costs seconds per layer on a busy disk.
-    """
-
-    entries = []
-    raw_dtypes: Dict[str, str] = {}
+    values = dict(tensors)
+    tags = dict(metadata or {})
     for name, tensor in tensors.items():
-        spec = _SAFETENSORS_NAMES.get(tensor.dtype)
-        if spec is None:
-            # No safetensors name: store the words as U8 and record the dtype.
-            if tensor.dtype.is_complex or tensor.element_size() < 1:
-                raise TypeError(f"Cannot store tensor {name!r} of dtype {tensor.dtype} in safetensors.")
-            raw_dtypes[RAW_DTYPE_META + name] = str(tensor.dtype).split(".", 1)[1]
-            words = _viewable(tensor.contiguous())
-            words = words.reshape(-1).view(torch.uint8).reshape(*tensor.shape, tensor.element_size()) if words.numel() else torch.empty(
-                (*tensor.shape, tensor.element_size()), dtype=torch.uint8
-            )
-            entries.append((tensor.element_size(), name, "U8", list(words.shape), words))
+        if supports_dtype(tensor.dtype):
             continue
-        st_dtype, per_element = spec
-        shape = list(tensor.shape)
-        if per_element != 1 and shape:
-            shape[-1] *= per_element
-        entries.append((tensor.element_size(), name, st_dtype, shape, tensor))
-    if raw_dtypes:
-        metadata = {**(metadata or {}), **raw_dtypes}
-    # Largest element size first: every offset stays a multiple of its itemsize.
-    entries.sort(key=lambda entry: (-entry[0], entry[1]))
-
-    header: Dict[str, object] = {}
-    if metadata:
-        header["__metadata__"] = dict(metadata)
-    offset = 0
-    for itemsize, name, st_dtype, shape, tensor in entries:
-        nbytes = tensor.numel() * tensor.element_size()
-        header[name] = {"dtype": st_dtype, "shape": shape, "data_offsets": [offset, offset + nbytes]}
-        offset += nbytes
-    blob = json.dumps(header, separators=(",", ":")).encode("utf-8")
-    # Data starts on an 8-byte boundary (header padded with spaces, per spec).
-    blob += b" " * (-(8 + len(blob)) % 8)
-    total = 8 + len(blob) + offset
-
-    tmp = f"{path}.tmp-{os.getpid()}"
-    fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        if total:
-            # Reserve the blocks before writing through a mapping: a full disk
-            # must raise OSError here, not SIGBUS on a mapped page later.
-            fallocate = getattr(os, "posix_fallocate", None)
-            if fallocate is not None:
-                try:
-                    fallocate(fd, 0, total)
-                except OSError as exc:
-                    if exc.errno not in (95, 22):  # EOPNOTSUPP / EINVAL: fs cannot preallocate
-                        raise
-                    os.ftruncate(fd, total)
-            else:
-                os.ftruncate(fd, total)
-            window = map_file_window(
-                fd, total, access=mmap.ACCESS_WRITE
-            )
+        if tensor.dtype.is_complex or tensor.element_size() < 1:
+            raise TypeError(f"Cannot store tensor {name!r} of dtype {tensor.dtype}.")
+        tags[RAW_DTYPE_META + name] = str(tensor.dtype).split(".", 1)[1]
+        with torch.inference_mode(False):
+            words = tensor.detach().contiguous()
             try:
-                window[:8] = struct.pack("<Q", len(blob))
-                window[8 : 8 + len(blob)] = blob
-                target = torch.frombuffer(window, dtype=torch.uint8)
-                cursor = 8 + len(blob)
-                for _itemsize, _name, _dtype, _shape, tensor in entries:
-                    nbytes = tensor.numel() * tensor.element_size()
-                    if nbytes:
-                        target[cursor : cursor + nbytes].copy_(_host_bytes(tensor))
-                    cursor += nbytes
-                del target
-                # The page cache is the source of truth for every reader of
-                # this file (Linux's cache is unified, so a later mmap or read
-                # sees these bytes without a sync), and the kernel writes the
-                # dirty pages back on its own. An msync here blocked the
-                # caller on the disk once per offloaded module, which made
-                # disk offload several times slower than the quantization it
-                # serves. Only a durable write needs the data on disk now.
-                if durable:
-                    window.flush()
-            finally:
-                window.close()
-        if durable:
-            os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
+                flat = words.reshape(-1).view(torch.uint8)
+            except RuntimeError as exc:
+                if "version counter" not in str(exc):
+                    raise
+                flat = words.clone().reshape(-1).view(torch.uint8)
+            values[name] = flat.reshape(*tensor.shape, tensor.element_size())
+    SafeTensors.save(path, values, metadata=tags or None, durable=durable)
 
 
 def _evict(path: str) -> None:
@@ -409,7 +275,8 @@ def back_module_with_source(
 def index_metadata(path: str) -> Optional[Dict[str, str]]:
     from .safety import parse_safetensors
 
-    return parse_safetensors(path).metadata
+    metadata = parse_safetensors(path).metadata
+    return None if metadata is None else dict(metadata)
 
 
 def is_file_backed(module: nn.Module) -> bool:

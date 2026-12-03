@@ -1362,7 +1362,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
 
         # save inputs_embeds to file
         if output_tts_inputs_embeds_path:
-            from safetensors.torch import save_file
+            from gptqmodel.utils.safe import safetensors_save_file as save_file
 
             save_file({"inputs_embeds": inputs_embeds.contiguous()}, output_tts_inputs_embeds_path)
 

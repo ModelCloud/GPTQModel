@@ -17,8 +17,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import torch
-from safetensors.torch import load as load_safetensors
-from safetensors.torch import save as save_safetensors
+from datashoal import SafeTensors as st
 
 from .host import to_cpu
 from .tensor import tensor_buffer
@@ -487,7 +486,8 @@ class EXL3ProjectionCheckpointStore:
             raise ValueError("EXL3 projection checkpoint failed content validation")
         payload = tensor_path.read_bytes()
         try:
-            tensors = load_safetensors(payload)
+            with st.loads(payload) as archive:
+                tensors = {name: archive.torch(name) for name in archive.tensors}
         except Exception as error:
             raise ValueError(
                 "cannot decode EXL3 projection checkpoint tensors"
@@ -546,7 +546,7 @@ class EXL3ProjectionCheckpointStore:
         }
         if not host_tensors:
             raise ValueError("EXL3 projection checkpoint cannot commit no tensors")
-        tensor_payload = save_safetensors(host_tensors)
+        tensor_payload = st.dumps(host_tensors)
         clean_result = _finite_json_value(result, "result")
         manifest = {
             "schema": CHECKPOINT_SCHEMA,

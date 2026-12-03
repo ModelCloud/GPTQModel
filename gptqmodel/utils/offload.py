@@ -9,7 +9,6 @@ import hashlib
 import json
 import os
 import shutil
-import struct
 import uuid
 import weakref
 from typing import Iterable, List, Optional, Set, Tuple
@@ -624,25 +623,10 @@ def _module_has_tensors(module: nn.Module) -> bool:
 
 
 def _read_safetensors_header(path: str) -> tuple[int, dict]:
-    """Return ``(data_base, header)`` for one safetensors file."""
+    from datashoal import SafeTensors
 
-    size = os.path.getsize(path)
-    if size < 8:
-        raise ValueError(f"safetensors file is too short: {path}")
-    with open(path, "rb") as handle:
-        prefix = handle.read(8)
-        if len(prefix) != 8:
-            raise ValueError(f"safetensors file has no complete header: {path}")
-        header_size = struct.unpack("<Q", prefix)[0]
-        if header_size <= 0 or header_size > size - 8:
-            raise ValueError(f"safetensors file has an invalid header size: {path}")
-        try:
-            header = json.loads(handle.read(header_size).decode("utf-8"))
-        except (UnicodeError, json.JSONDecodeError) as error:
-            raise ValueError(f"safetensors file has invalid JSON: {path}") from error
-    if not isinstance(header, dict):
-        raise ValueError(f"safetensors header is not an object: {path}")
-    return 8 + header_size, header
+    layout = SafeTensors.layout(path)
+    return layout.data_start, layout.header()
 
 
 def _source_checkpoint_tensor_map(

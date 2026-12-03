@@ -273,20 +273,15 @@ def test_root_alias_walk_survives_concurrent_sibling_finalizers(tmp_path):
     assert root.tied_head.weight is target.q.weight
 
 
-def _spy_mmap_flush(monkeypatch):
-    """Record ``flush`` (msync) calls made through ``filebacked.mmap.mmap``."""
-
-    from gptqmodel.weight_loader import filebacked
-
+def _spy_fsync(monkeypatch):
     calls = []
-    real_mmap = filebacked.mmap.mmap
+    real = os.fsync
 
-    class Spy(real_mmap):
-        def flush(self, *args):
-            calls.append(args)
-            return super().flush(*args)
+    def sync(fd):
+        calls.append(fd)
+        return real(fd)
 
-    monkeypatch.setattr(filebacked.mmap, "mmap", Spy)
+    monkeypatch.setattr(os, "fsync", sync)
     return calls
 
 
@@ -296,7 +291,7 @@ def test_in_session_backing_write_does_not_block_on_msync(tmp_path, monkeypatch,
     # module blocked quantization on the disk (RTN on Qwen2.5-0.5B: 12.4 s,
     # 7.6 s of it in 168 mmap.flush calls). The page cache already serves
     # every reader, so only a durable write may sync.
-    calls = _spy_mmap_flush(monkeypatch)
+    calls = _spy_fsync(monkeypatch)
     tensors = {"w": torch.randn(64, 32), "b": torch.arange(32, dtype=torch.int32)}
     path = str(tmp_path / "m.safetensors")
     write_safetensors(path, tensors, durable=durable)
@@ -313,7 +308,7 @@ def test_file_back_module_skips_msync_and_keeps_values(tmp_path, monkeypatch):
     layer = Layer(64)
     x = torch.randn(4, 64)
     expected = layer(x)
-    calls = _spy_mmap_flush(monkeypatch)
+    calls = _spy_fsync(monkeypatch)
     file_back_module(layer, str(tmp_path / "layer.safetensors"))
     assert calls == []
     assert is_file_backed(layer)

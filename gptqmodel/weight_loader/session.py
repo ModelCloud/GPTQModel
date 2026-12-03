@@ -22,8 +22,9 @@ import os
 from typing import Dict, Iterable, Optional
 
 import torch
+from datashoal.torch_ranges import read_one
 
-from .reader import CheckpointIndex, TensorRef, _read_one, read_tensors
+from .reader import CheckpointIndex, TensorRef, read_tensors
 from .safety import UnsafeCheckpointError, parse_safetensors
 
 
@@ -114,13 +115,14 @@ class CheckpointSession:
     def metadata(self, shard: Optional[str] = None) -> Optional[Dict[str, str]]:
         if shard is None:
             shard = next(iter(self.weight_map.values()))
-        return parse_safetensors(self.shard_path(shard)).metadata
+        metadata = parse_safetensors(self.shard_path(shard)).metadata
+        return None if metadata is None else dict(metadata)
 
     # -------------------------------------------------------------------- read
     def read_one(self, name: str, *, device="cpu") -> torch.Tensor:
         """One tensor through its own targeted window (zero-copy CPU view when >= 1 MiB)."""
 
-        return _read_one(self.ref(name), torch.device(device))
+        return read_one(self.ref(name), torch.device(device))
 
     def read(
         self,
