@@ -98,14 +98,29 @@ def candidate_scales(
 
     for ratio in range(n_grid):
         ratio = ratio / n_grid
+        # Build the grid in float64. In the activation dtype, `max * min`
+        # overflows for ordinary AWQ grids (FP16 saturates at 65504) and the
+        # quotient then collapses every channel to zero. The wide temporary
+        # also keeps an extreme BF16 channel from saturating before the
+        # normalization, and a per-channel vector is tiny next to the replay.
+        wide_x = x_mean.to(torch.float64)
         if duo_scaling:
+            dtype = torch.result_type(x_mean, w_mean)
             scales = (
-                x_mean.pow(ratio) / (w_mean.pow(1 - ratio) + 1e-4)
+                wide_x.pow(ratio) / (w_mean.to(torch.float64).pow(1 - ratio) + 1e-4)
             ).clamp(min=1e-4)
         else:
-            scales = x_mean.pow(ratio).clamp(min=1e-4).view(-1)
+            dtype = x_mean.dtype
+            scales = wide_x.pow(ratio).clamp(min=1e-4).view(-1)
         scales = scales / (scales.max() * scales.min()).sqrt()
-        scales.nan_to_num_(nan=1.0, posinf=1.0, neginf=1.0)
+        scales = scales.to(dtype)
+        # Underflow or a non-finite value from the cast must still leave a
+        # usable positive scale; `nan_to_num_` alone leaves zero alone.
+        scales = torch.where(
+            torch.isfinite(scales) & (scales > 0),
+            scales,
+            torch.ones_like(scales),
+        )
         yield scales
 
 

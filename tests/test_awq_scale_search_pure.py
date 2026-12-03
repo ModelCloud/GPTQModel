@@ -124,13 +124,16 @@ def test_candidate_scales_match_closed_form(duo_scaling):
     )
 
     assert len(candidates) == 5
+    wide_x = x_mean.to(torch.float64)
+    wide_w = w_mean.to(torch.float64)
     for index, actual in enumerate(candidates):
         ratio = index / 5
         if duo_scaling:
-            expected = (x_mean.pow(ratio) / (w_mean.pow(1 - ratio) + 1e-4)).clamp(min=1e-4)
+            expected = (wide_x.pow(ratio) / (wide_w.pow(1 - ratio) + 1e-4)).clamp(min=1e-4)
         else:
-            expected = x_mean.pow(ratio).clamp(min=1e-4).view(-1)
+            expected = wide_x.pow(ratio).clamp(min=1e-4).view(-1)
         expected = expected / (expected.max() * expected.min()).sqrt()
+        expected = expected.to(x_mean.dtype)
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
@@ -196,3 +199,59 @@ def test_search_raises_when_every_loss_is_non_finite():
 
     assert len(excinfo.value.history) == 3
     assert all(not torch.isfinite(loss) for loss in excinfo.value.history)
+
+
+@pytest.mark.parametrize(
+    "dtype,value",
+    [
+        (torch.float16, 1.0),
+        (torch.bfloat16, 1.0),
+        (torch.bfloat16, 3e38),
+    ],
+    ids=["fp16-unit", "bf16-unit", "bf16-max"],
+)
+@pytest.mark.parametrize("duo_scaling", [True, False])
+def test_candidate_scales_stay_finite_and_positive(dtype, value, duo_scaling):
+    """A dead weight row must not overflow the geometric-mean normalization.
+
+    ``max * min`` reaches 1e8 for FP16 and more for BF16, so normalizing in the
+    activation dtype divided every channel by infinity and yielded zeros.
+    """
+
+    x_mean = torch.full((4,), value, dtype=dtype)
+    w_mean = torch.zeros(4, dtype=dtype)
+
+    candidates = list(candidate_scales(x_mean, w_mean, duo_scaling=duo_scaling))
+
+    assert len(candidates) == AWQ_SCALE_GRID
+    for scales in candidates:
+        assert scales.dtype == dtype
+        assert bool(torch.isfinite(scales).all())
+        assert bool((scales > 0).all())
+
+
+def test_scale_search_survives_a_dead_layer_in_fp16():
+    """The next consumer must not see an all-zero grid for a dead weight row."""
+
+    weight = torch.zeros((4, 4), dtype=torch.float16)
+    activation = torch.ones((2, 4), dtype=torch.float16)
+    reference = activation @ weight.t()
+
+    def objective(scales):
+        # Nearest rounding stands in for the AWQ quantizer; ``W * s / s`` is
+        # undefined when the candidate scale collapses to zero.
+        replay = activation @ ((weight * scales).round() / scales).t()
+        return (replay - reference).square().mean().double()
+
+    best, best_error, history = search(
+        objective,
+        candidate_scales(
+            torch.ones(4, dtype=torch.float16),
+            torch.zeros(4, dtype=torch.float16),
+        ),
+    )
+
+    assert best_error == 0.0
+    assert bool(torch.isfinite(best).all())
+    assert bool((best > 0).all())
+    assert all(bool(torch.isfinite(loss)) for loss in history)

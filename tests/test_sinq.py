@@ -2369,10 +2369,13 @@ def test_sinq_awq_scale_candidates_match_awq_grid():
     x_mean = torch.tensor([0.5, 2.0, 8.0, 1.0])
     w_mean = torch.tensor([0.1, 0.2, 0.4, 0.8])
 
+    wide_x = x_mean.to(torch.float64)
+    wide_w = w_mean.to(torch.float64)
     for index, actual in enumerate(awq_scale_candidates(x_mean, w_mean, n_grid=5)):
         ratio = index / 5
-        expected = (x_mean.pow(ratio) / (w_mean.pow(1 - ratio) + 1e-4)).clamp(min=1e-4)
+        expected = (wide_x.pow(ratio) / (wide_w.pow(1 - ratio) + 1e-4)).clamp(min=1e-4)
         expected = expected / (expected.max() * expected.min()).sqrt()
+        expected = expected.to(x_mean.dtype)
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
