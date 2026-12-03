@@ -24,12 +24,17 @@ from typing import Dict, Iterable, List, Optional
 
 import torch
 import torch.nn as nn
+import transformers
 
 from ..utils.model import find_modules
 from .awq.search import AWQ_SCALE_GRID, weight_mean
 from .awq.search import candidate_scales as awq_scale_candidates
 from .config import SINQConfig
 from .sinq import SINQ, _kurtosis, apply_sinq_scale
+
+
+# A-SINQ calibrates both projection layouts the weight-only looper quantizes.
+_TARGET_TYPES = (nn.Linear, transformers.Conv1D)
 
 
 @dataclass
@@ -93,24 +98,28 @@ def _awq_weight_mean(weight: torch.Tensor, group_size: int) -> torch.Tensor:
 
 @torch.inference_mode()
 def compute_sinq_awq_scale(
-    linear: nn.Linear,
+    linear: nn.Linear | transformers.Conv1D,
     activations: torch.Tensor,
     qcfg: SINQConfig,
     *,
     grid: int = AWQ_SCALE_GRID,
 ) -> tuple[Optional[torch.Tensor], float]:
-    """Search one linear's A-SINQ scale and return it with the best loss.
+    """Search one projection's A-SINQ scale and return it with the best loss.
 
     ``None`` means the identity candidate (plain SINQ) won, so the module
     keeps its calibration-free path.
     """
 
-    if not isinstance(linear, nn.Linear):
+    if not isinstance(linear, _TARGET_TYPES):
         raise TypeError(
-            "A-SINQ requires an nn.Linear target, got "
+            "A-SINQ requires an nn.Linear or transformers.Conv1D target, got "
             f"{type(linear).__name__}."
         )
     weight = linear.weight.detach().float()
+    if isinstance(linear, transformers.Conv1D):
+        # ``Conv1D`` stores ``[in_features, out_features]`` and computes
+        # ``x @ weight``; the search and the SINQ fit use ``[out, in]``.
+        weight = weight.t().contiguous()
     in_features = weight.shape[1]
     flat = activations.reshape(-1, activations.shape[-1]).float().to(weight.device)
     if flat.shape[-1] != in_features:
@@ -160,18 +169,18 @@ def _target_linears(
     *,
     lm_head: bool,
     qcfg: SINQConfig,
-) -> Dict[str, nn.Linear]:
-    """Return the quantizable ``nn.Linear`` modules by model-relative name.
+) -> Dict[str, nn.Module]:
+    """Return the quantizable projections by model-relative name.
 
     A module excluded by the per-layer dynamic configuration is not quantized,
     so calibrating it would only waste capture memory and search time.
     """
 
-    modules = find_modules(model, layers=(nn.Linear,))
+    modules = find_modules(model, layers=_TARGET_TYPES)
     targets = {
         name: module
         for name, module in modules.items()
-        if isinstance(module, nn.Linear)
+        if isinstance(module, _TARGET_TYPES)
         and qcfg.dynamic_get(layer_name=name) is not False
     }
     if not lm_head:
@@ -183,7 +192,7 @@ def _target_linears(
 def capture_linear_inputs(
     model: nn.Module,
     batches: Iterable[Dict[str, torch.Tensor]],
-    targets: Dict[str, nn.Linear],
+    targets: Dict[str, nn.Module],
     *,
     device: torch.device,
     max_samples: int,
@@ -269,6 +278,11 @@ def compute_sinq_awq_scales(
     result = SinqAwqCalibration(grid=grid)
     targets = _target_linears(model, lm_head=bool(qcfg.lm_head), qcfg=qcfg)
     if not targets:
+        if logger is not None:
+            logger.warn(
+                "A-SINQ: no `nn.Linear` or `transformers.Conv1D` modules to "
+                "calibrate; every layer will use plain SINQ."
+            )
         return result
 
     if device.type == "cuda":
