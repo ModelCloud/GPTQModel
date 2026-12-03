@@ -121,7 +121,7 @@ class RwkvBlock(nn.Module):
         self.rescale_every = config.rescale_every
         self.index = index
 
-    def forward(self, hidden_states, state=None):
+    def forward(self, hidden_states, state=None, **kwargs):
         if hasattr(self, "pre_ln"):
             hidden_states = self.pre_ln(hidden_states)
         scale = 1.0

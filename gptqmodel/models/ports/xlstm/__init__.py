@@ -92,7 +92,6 @@ class MatrixMemory(nn.Module):
         self.values = int(d * config.v_dim_factor)
         self.limit = config.gate_soft_cap
         self.eps = config.eps
-        self.state_dtype = getattr(torch, config.inference_state_dtype)
         self.fused = config.weight_mode == "fused"
         if self.fused:
             self.qkv_opreact = nn.Linear(d, 2 * (self.qk + self.values), bias=config.use_bias)
@@ -114,9 +113,9 @@ class MatrixMemory(nn.Module):
         else:
             q, k, v, o = self.q(x), self.k(x), self.v(x), self.ogate_preact(x)
             i, f = self.igate_preact(x), self.fgate_preact(x)
-        q, k, v = (t.to(self.state_dtype).unflatten(-1, (self.heads, -1)) for t in (q, k, v))
-        i = soft_cap(i.to(self.state_dtype), self.limit)
-        f = F.logsigmoid(soft_cap(f.to(self.state_dtype), self.limit))
+        q, k, v = (t.float().unflatten(-1, (self.heads, -1)) for t in (q, k, v))
+        i = soft_cap(i, self.limit).float()
+        f = F.logsigmoid(soft_cap(f, self.limit).float())
         if state is None:
             batch = x.shape[0]
             mat = q.new_zeros(batch, self.heads, q.shape[-1], v.shape[-1])
@@ -169,7 +168,7 @@ class xLSTMBlock(nn.Module):
         self.norm_ffn = Norm(config.embedding_dim, config)
         self.ffn = FeedForward(config)
 
-    def forward(self, x, state=None):
+    def forward(self, x, state=None, **kwargs):
         y, state = self.mlstm_layer(self.norm_mlstm(x), state)
         x = x + y
         return x + self.ffn(self.norm_ffn(x)), state
@@ -223,6 +222,6 @@ class xLSTMForCausalLM(NativePreTrainedModel, GenerationMixin):
     def forward(self, input_ids=None, inputs_embeds=None, cache=None, use_cache=None, labels=None, logits_to_keep=0, **kwargs):
         out = self.backbone(input_ids, inputs_embeds=inputs_embeds, cache=cache, use_cache=use_cache, **kwargs)
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
-        logits = soft_cap(self.lm_head(out.last_hidden_state[:, indices]), self.config.output_logit_soft_cap)
+        logits = soft_cap(self.lm_head(out.last_hidden_state[:, indices]).float(), self.config.output_logit_soft_cap)
         loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size) if labels is not None else None
         return CausalLMOutputWithPast(logits=logits, loss=loss, cache=out.cache)

@@ -300,7 +300,7 @@ class ReformerLayer(nn.Module):
         self.attention = AttentionBlock(config, kind)
         self.feed_forward = ReformerFeedForward(config)
 
-    def forward(self, hidden_states, attention_mask, num_hashes=None, cache=None, layer_idx=0, valid_length=None):
+    def forward(self, hidden_states, attention_mask, num_hashes=None, cache=None, layer_idx=0, valid_length=None, **kwargs):
         a, b = hidden_states.chunk(2, dim=-1)
         a = a + self.attention(b, attention_mask, num_hashes, cache, layer_idx, valid_length)
         b = b + self.feed_forward(a)
