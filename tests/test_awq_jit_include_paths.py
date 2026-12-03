@@ -42,4 +42,6 @@ def test_awq_include_paths_skip_wheel_headers_when_local_cuda_has_required_heade
 
     include_paths = awq_module._awq_include_paths()
 
-    assert include_paths == [str(root)]
+    # The stable-ABI compat header ships in ``gptqmodel_ext`` and every kernel
+    # includes it, so the loader always appends that directory (#3857).
+    assert include_paths == [str(root), cpp_module.torch_stable_compat_include_path()]

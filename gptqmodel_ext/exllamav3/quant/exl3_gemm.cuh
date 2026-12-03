@@ -1,6 +1,6 @@
 #pragma once
+#include "../../torch_stable_compat.h"
 
-#include <ATen/Tensor.h>
 
 // Folded FP16/BF16 input-range guard (#5942). When set, the GEMM reduces each
 // row's bound in its input-Hadamard pass, applies the row's power-of-two scale
