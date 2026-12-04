@@ -45,7 +45,8 @@ integration bug.
 
 | Behavior | Likely upstream repository |
 | --- | --- |
-| GPT-QModel's quantization, packing, loading, kernel dispatch, or other project behavior | [ModelCloud/GPTQModel](https://github.com/ModelCloud/GPTQModel) |
+| Quantization, packing, checkpoint key mappings, weight placement, kernel dispatch, or other GPT-QModel policy | [ModelCloud/GPTQModel](https://github.com/ModelCloud/GPTQModel) |
+| Dataset loading and streaming, SafeTensors validation and serialization, and reusable model-weight indexing, range reads, or shard I/O | [ModelCloud/DataShoal](https://github.com/ModelCloud/DataShoal) |
 | Tokenizer loading, normalization, or template compatibility | [ModelCloud/Tokenicer](https://github.com/ModelCloud/Tokenicer). Follow the [tokenizer skill](../gptqmodel-tokenizer-normalization/SKILL.md). |
 | Defusing model structures for use by the quantization pipeline | [ModelCloud/Defuser](https://github.com/ModelCloud/Defuser) |
 | Logger or progress API behavior | [ModelCloud/LogBar](https://github.com/ModelCloud/LogBar) |
@@ -61,6 +62,11 @@ blocker.
 For any required GPT-QModel integration, link the owning PR, consume the
 upstream release when it is available, and verify the affected GPT-QModel entry
 point. Keep reusable logic in the owning library.
+
+For a mixed change, upstream the reusable data or weight I/O behavior to
+DataShoal when possible. Keep model-specific names, placement, and quantization
+policy in GPT-QModel. If the upstream release is pending, link the DataShoal PR
+from the integration and record any temporary downstream code.
 
 ## Open a draft, then mark it ready
 
