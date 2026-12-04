@@ -265,17 +265,34 @@ def decode_e4m3_codes(codes: torch.Tensor) -> torch.Tensor:
     return table[index]
 
 
+def _finite_e4m3_scale_inputs(
+    scale: torch.Tensor,
+    global_scale: torch.Tensor,
+    operation: str,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Cast E4M3 scale inputs to float32 and reject values without a code."""
+
+    scale = scale.to(torch.float32)
+    if not bool(torch.isfinite(scale).all()):
+        raise ValueError(f"NVFP4 E4M3 {operation} requires finite scales")
+    global_scale = global_scale.to(device=scale.device, dtype=torch.float32)
+    if not bool(torch.isfinite(global_scale).all()):
+        raise ValueError(f"NVFP4 E4M3 {operation} requires a finite global scale")
+    return scale, global_scale
+
+
 def encode_e4m3_codes(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.Tensor:
     """Map effective scales onto the E4M3 code grid (1..126).
 
     ``scale`` must already be a member of the grid times ``global_scale``;
     callers that start from a continuous estimate use
-    :func:`project_e4m3_scale` first.
+    :func:`project_e4m3_scale` first.  Non-finite scales have no nearest code
+    and are rejected.
     """
 
-    global_scale = global_scale.to(device=scale.device, dtype=torch.float32)
+    scale, global_scale = _finite_e4m3_scale_inputs(scale, global_scale, "encoding")
     grid = e4m3_positive_values(device=scale.device) * global_scale
-    return (_nearest_grid_index(scale.to(torch.float32), grid) + 1).to(torch.uint8)
+    return (_nearest_grid_index(scale, grid) + 1).to(torch.uint8)
 
 
 def e2m1_codes(values: torch.Tensor) -> torch.Tensor:
@@ -358,11 +375,14 @@ def _nearest_grid_index(values: torch.Tensor, grid: torch.Tensor) -> torch.Tenso
 
 
 def project_e4m3_scale(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.Tensor:
-    """Project effective scales onto the exportable E4M3 grid."""
+    """Project effective scales onto the exportable E4M3 grid.
 
-    global_scale = global_scale.to(device=scale.device, dtype=torch.float32)
+    Non-finite scales have no nearest grid value and are rejected.
+    """
+
+    scale, global_scale = _finite_e4m3_scale_inputs(scale, global_scale, "projection")
     grid = e4m3_positive_values(device=scale.device) * global_scale
-    return grid[_nearest_grid_index(scale.to(torch.float32), grid)]
+    return grid[_nearest_grid_index(scale, grid)]
 
 
 def max_scale_per_block(
