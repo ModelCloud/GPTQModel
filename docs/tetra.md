@@ -70,17 +70,43 @@ the fused kernel has a measured model-level decode win.
 ### Portable decoder
 
 ```mermaid
-flowchart LR
-    A[x in activation dtype] --> B[Cast to FP32 and rotate: Q x]
-    B --> C{codes present?}
-    C -- yes --> D[Decode 48-bit words to a temporary FP32 tile]
-    C -- no --> E[Zero block contribution]
-    D --> F[F.linear over the rotated block columns]
-    E --> F
-    F --> G[Add the rotated tail columns]
-    G --> H[Add bias once in FP32]
-    H --> I[Cast to the input dtype]
+flowchart TD
+    A["x in activation dtype"] --> B["Cast to FP32 and rotate: Q x"]
+    B --> C{"codes present?"}
+    C -- no --> E["Zero block contribution"]
+    C -- yes --> D{"CPU and threads at most 8?"}
+    D -- no --> F["Decode the whole layer once"]
+    F --> G["F.linear over full layer"]
+    D -- yes --> H["Decode bounded row tile"]
+    H --> I["F.linear over tile"]
+    I --> J{"more rows?"}
+    J -- yes --> H
+    J -- no --> K["Concatenate tile outputs"]
+    E --> L["Add rotated tail columns"]
+    G --> L
+    K --> L
+    L --> M["Add bias once in FP32"]
+    M --> N["Cast to the input dtype"]
 ```
+
+On CPU, `forward` decodes bounded row tiles rather than the whole layer.
+`DECODE_TILE_VALUES` bounds a tile to about one million FP32 values (4 MiB),
+so a 4,096-wide layer decodes 257 rows per tile and releases the tile after
+its `F.linear`. The full-layer decode remains for non-CPU devices and for CPU
+thread pools wider than `DECODE_TILE_MAX_THREADS` (8), where per-tile parallel
+setup measured slower than one wide decode. `tetra_decode_weights` builds the
+24-wide lattice points once and fuses the gain and row scale into one
+multiply; it matches `tetra_decode_words` within one rounding step.
+
+| Aspect (4,096 x 4,096 layer) | Before | After |
+| --- | ---: | ---: |
+| Decoded FP32 scratch per forward | 63.7 MiB | 4.0 MiB |
+| Decode passes per forward | 1 full layer | 16 bounded tiles |
+| batch=1 forward, 8 torch threads | 396.6 ms | 198.6 ms |
+| prefill 512 rows, 8 torch threads | 395.9 ms | 225.1 ms |
+
+Timings are medians of three interleaved runs on a shared CPU host with
+synthetic packed codes; absolute values vary with host load.
 
 ### Fused Triton decoder
 
@@ -116,7 +142,7 @@ The table records what the fused kernel replaces:
 | Stage | Portable `TetraLinear` | Fused `TetraTritonLinear` |
 | --- | --- | --- |
 | Activation rotation | `_rotate_activations` materializes a `Q x` tensor | signs, WHT and small block run in registers inside the launch |
-| Weight reconstruction | `_decode_weights` materializes a dense FP32 tile | each 48-bit word is decoded into a 32-wide register tile per block |
+| Weight reconstruction | `_decode_rows` materializes one bounded FP32 row tile per CPU GEMM (`_decode_weights` on the full-layer path) | each 48-bit word is decoded into a 32-wide register tile per block |
 | Reduction | `F.linear` over the dense tile | FP32 `tl.dot` accumulation over the same 24-wide blocks |
 | Retained state | packed buffers only | packed buffers only |
 
