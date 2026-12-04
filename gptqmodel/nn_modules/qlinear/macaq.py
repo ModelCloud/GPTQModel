@@ -269,6 +269,18 @@ class MacaqLinear(WeightOnlyQuantLinear):
             raise ValueError(f"MacaqLinear `{self.name}`: unexpected pre_scale shape.")
         if self.BH is not None and tuple(self.BH.shape) != (self.had_block, self.had_block):
             raise ValueError(f"MacaqLinear `{self.name}`: unexpected BH shape.")
+        # E8M0 0xFF is the format's NaN code, not a usable exponent: every
+        # weight in the block decodes to NaN. The buffer holds raw uint8 bytes.
+        if bool((self.W_scales == 255).any()):
+            raise ValueError(
+                f"MacaqLinear `{self.name}`: W_scales contains the reserved E8M0 NaN code 255."
+            )
+        if self.pre_scale is not None and not bool(torch.isfinite(self.pre_scale).all()):
+            raise ValueError(f"MacaqLinear `{self.name}`: pre_scale must be finite.")
+        if self.BH is not None and not bool(torch.isfinite(self.BH).all()):
+            raise ValueError(f"MacaqLinear `{self.name}`: BH must be finite.")
+        if self.bias is not None and not bool(torch.isfinite(self.bias).all()):
+            raise ValueError(f"MacaqLinear `{self.name}`: bias must be finite.")
 
     def post_init(self):
         self._validate_loaded_state()
