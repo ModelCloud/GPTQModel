@@ -223,6 +223,7 @@ from .definitions.mistral3 import Mistral3GPTQ
 from .definitions.mixtral import MixtralQModel  # noqa: E402
 from .definitions.mllama import MLlamaQModel, MLlamaTextQModel  # noqa: E402
 from .definitions.mobilellm import MobileLLMQModel  # noqa: E402
+from .definitions.molmo3 import Molmo3QModel  # noqa: E402
 from .definitions.moss import MossQModel  # noqa: E402
 from .definitions.mpt import MptQModel  # noqa: E402
 from .definitions.muse_glimmer import MuseGlimmerQModel  # noqa: E402
@@ -261,6 +262,8 @@ from .definitions.qwen3_omni_moe import Qwen3OmniMoeGPTQ
 from .definitions.qwen3_vl import Qwen3_VLQModel, Qwen3_VL_MoeQModel
 from .definitions.qwen_drive import QwenDriveQModel  # noqa: E402
 from .definitions.qwen4 import (  # noqa: E402
+    Qwen4MoeQModel,
+    Qwen4MoeTextQModel,
     Qwen4QModel,
     Qwen4TextQModel,
     is_qwen4_text_only_config,
@@ -498,6 +501,7 @@ MODEL_MAP = {
     "jev": JevQModel,
     "lara_mini": LaraMiniQModel,
     "minicpm5_moe": MiniCPM5MoeQModel,
+    "molmo3": Molmo3QModel,
     "omniasr": OmniASRQModel,
     "granite_docling": GraniteDoclingQModel,
     "llava_onevision1_5": LlavaOnevision15QModel,
@@ -605,12 +609,12 @@ MODEL_MAP = {
     "qwen4_exp_text": Qwen4ExpTextQModel,
     "qwen4": Qwen4QModel,
     "qwen4_text": Qwen4TextQModel,
-    "qwen4_moe": Qwen4TextQModel,
-    "qwen4_moe_text": Qwen4TextQModel,
-    "qwen4_dense": Qwen4TextQModel,
+    "qwen4_moe": Qwen4MoeQModel,
+    "qwen4_moe_text": Qwen4MoeTextQModel,
+    "qwen4_dense": Qwen4QModel,
     "qwen4_dense_text": Qwen4TextQModel,
-    "qwen4moe": Qwen4TextQModel,
-    "qwen4dense": Qwen4TextQModel,
+    "qwen4moe": Qwen4MoeQModel,
+    "qwen4dense": Qwen4QModel,
     "dbrx": DbrxQModel,
     "dbrx_converted": DbrxConvertedQModel,
     "deepseek_v2": DeepSeekV2QModel,
@@ -950,23 +954,12 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "kimi_linear" and not is_kimi_k3_config(config):
         return KimiLinearNativeQModel
 
-    # Qwen4-35B-A3B nests its decoder under `text_config` but keeps the
-    # composite `qwen4_exp` model type. Load it as a causal LM instead of
-    # instantiating a vision tower the checkpoint does not ship.
     if model_type == "qwen4_exp" and is_qwen4_text_only_config(config):
+        return Qwen4ExpTextQModel
+    if model_type in {"qwen4", "qwen4_dense", "qwen4dense"} and is_qwen4_text_only_config(config):
         return Qwen4TextQModel
-    if model_type in {
-        "qwen4_text",
-        "qwen4_moe",
-        "qwen4_moe_text",
-        "qwen4_dense",
-        "qwen4_dense_text",
-        "qwen4moe",
-        "qwen4dense",
-    }:
-        return Qwen4TextQModel
-    if model_type == "qwen4":
-        return Qwen4TextQModel if is_qwen4_text_only_config(config) else Qwen4QModel
+    if model_type in {"qwen4_moe", "qwen4moe"} and is_qwen4_text_only_config(config):
+        return Qwen4MoeTextQModel
 
     return definition
 

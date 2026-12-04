@@ -23,6 +23,12 @@ incidentally; the rule applies if it becomes a published artifact.
 
 ## Write and validate
 
+Send reusable SafeTensors parsing, indexing, range-read, serialization, and
+shard I/O changes to [ModelCloud/DataShoal](https://github.com/ModelCloud/DataShoal)
+whenever possible. Keep the model's checkpoint keys, quantization metadata,
+and placement policy in GPT-QModel. Follow the
+[upstream workflow](../gptqmodel-agent-workflow/SKILL.md#contribute-fixes-and-features-upstream).
+
 1. Use DataShoal’s `SafeTensors.save` with contiguous tensors; apply
    `.contiguous()` to views, including sliced, transposed or packed data.
    Store the dtype inference actually loads; do not rely on loader-side casts.

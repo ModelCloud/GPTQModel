@@ -70,7 +70,13 @@ when you close them.
    independent expected values and real target devices: mocks, CPU doubles,
    unexecuted branches, collection failures and skips are not native evidence.
    Report every skip and what remains unverified.
-5. **Publish.** Use the PR template: exact commands, red/green evidence and
+5. **Reimplement new models independently.** Use the original model config,
+   checkpoint, and upstream modeling as behavioral references. Write original
+   GPT-QModel modeling code with existing package primitives. Do not copy,
+   translate, or mechanically adapt external modeling source, including
+   Hugging Face Transformers. Follow the
+   [model-porting skill](.agents/skills/gptqmodel-model-porting/SKILL.md).
+6. **Publish.** Use the PR template: exact commands, red/green evidence and
    skips. Open every PR as a draft; include `Fixes #<issue-number>` for each
    issue resolved. Mark ready after review and confirmation that the pushed
    head merges cleanly into the current remote base. For claimed issues,
@@ -132,6 +138,13 @@ fix snippets where applicable. See the audit and review skill for the procedure.
   lives in package-owned code (`gptqmodel.weight_loader`,
   `gptqmodel.utils.triton_jit.jit`) or on its own model instances; GPT-QModel
   checkpoints load through `GPTQModel.load`.
+- **Upstream reusable data and weight I/O changes to DataShoal.** Take fixes
+  and improvements to dataset loading, SafeTensors parsing and serialization,
+  and model-weight indexing, streaming, or shard I/O to
+  [ModelCloud/DataShoal](https://github.com/ModelCloud/DataShoal) whenever the
+  behavior can be shared. GPT-QModel owns calibration policy, checkpoint key
+  mappings, quantization formats, and weight placement. Follow the
+  [ownership guide](.agents/skills/gptqmodel-agent-workflow/SKILL.md#contribute-fixes-and-features-upstream).
 - **Weights load through `gptqmodel.weight_loader` only.** GPT-QModel does not
   depend on Accelerate and never passes `device_map` to Transformers'
   `from_pretrained` (Transformers requires Accelerate for any `device_map`).
@@ -169,7 +182,7 @@ for the procedure.
 | Kernel, dispatch, or pack/load/fusion changes that can affect linear bias. Preserve the canonical checkpoint bias and add it once to the wide reduction before output rounding. | [Linear bias in the Torch oracle skill](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md#linear-bias) |
 | Device selection, placement and kernel support: declare actual families (`DEVICE.CUDA` = NVIDIA, `DEVICE.ROCM` = AMD); preserve ordinals, never infer capability from a fixed index | [gptqmodel-device-families](.agents/skills/gptqmodel-device-families/SKILL.md) |
 | Threaded PyTorch, streams or P2P: multi-GPU runs with `PYTHON_GIL=0`; APIs absent from `pytorch_gil_0_compat.md` are unverified. Never call `torch.cuda.comm.*` on worker threads | [gptqmodel-pytorch-gil0](.agents/skills/gptqmodel-pytorch-gil0/SKILL.md) |
-| Any model, alias, definition or port: config and modeling live in `gptqmodel/models/ports/` on the Transformers 5.25 ABI, with no `transformers.models.*` imports and no backward-compatibility code | [gptqmodel-model-porting](.agents/skills/gptqmodel-model-porting/SKILL.md) |
+| Any model, alias, definition or port: independently implement config and modeling in `gptqmodel/models/ports/` on the Transformers 5.25 ABI | [gptqmodel-model-porting](.agents/skills/gptqmodel-model-porting/SKILL.md) |
 | Model types, aliases, definitions, module plans or fusion eligibility: `module_tree` accounts for every checkpoint-owned weight; new models need module-plan tests | [gptqmodel-model-plan-tests](.agents/skills/gptqmodel-model-plan-tests/SKILL.md) |
 | New models, definitions or AWQ grouping/search/replay/folding: state an explicit AWQ policy | [gptqmodel-awq-model-onboarding](.agents/skills/gptqmodel-awq-model-onboarding/SKILL.md) |
 | Writers, converters, exports or uploads: all published tensor payloads are safetensors unless the user explicitly requests otherwise. Pickle is legacy, read-only | [gptqmodel-checkpoint-serialization](.agents/skills/gptqmodel-checkpoint-serialization/SKILL.md) |

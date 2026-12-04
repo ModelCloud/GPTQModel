@@ -452,6 +452,8 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 
 </details>
 
+See the [Qwen4 port notes](docs/qwen4.md) for the released dense and MoE layouts. GPT-QModel also supports the Molmo3 vision-language decoder (`molmo3`).
+
 For release-specific coverage, see the [Transformers 5.23–5.25 model additions](docs/transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251) and the [DeepSeek V4.1 Flash module inventory](docs/deepseek-v41-module-inventory.md).
 
 For multimodal checkpoints, support may target the language decoder rather than

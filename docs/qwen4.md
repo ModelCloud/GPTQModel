@@ -1,96 +1,53 @@
-# Qwen4 / Qwen4-35B-A3B
+# Qwen4 in GPT-QModel
 
-Qwen4-35B-A3B is the checkpoint described by a withdrawn AMD/SGLang pull
-request (`sgl-project/sgl-amd-mono#227`, commit `2a72a84`). The checkpoint is
-not public, so this page documents the architecture support and the synthetic
-checkpoint used to test it. There are no accuracy claims here.
+[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) declares
+`qwen4_moe` with text and vision subconfigs. Its pinned BF16 checkpoint
+contains 33 SafeTensors shards totaling 113.6 GB. The decoder has 40 layers,
+256 routed experts per MoE block, and a sharded n-gram embedding for PLE.
 
-## What the leaked spec says
+The Qwen4 dense and MoE models use an independent implementation verified
+against [Transformers main at `c7dbc44`](https://github.com/huggingface/transformers/commit/c7dbc44b01662fbf53f9e39bd0ab1902f3e4a20c).
+GPT-QModel runs them on the Transformers 5.25 framework ABI. The published
+Qwen4 tokenizer is available in the checkpoint's `tokenizer-compat` directory.
+The local loader reads that serialized bundle, and Tokenicer handles normalization.
+The multimodal processor uses the bundle's chat template when the checkpoint
+does not provide a processor template.
 
-The checkpoint is Qwen4-Exp (`qwen4_exp` / `qwen4_exp_text`) at 35B-A3B
-geometry. The `text_config` values are:
+| Checkpoint type | Definition | Decoder path |
+| --- | --- | --- |
+| `qwen4` | `Qwen4QModel` | `model.language_model.layers` |
+| `qwen4_text` | `Qwen4TextQModel` | `model.layers` |
+| `qwen4_moe` | `Qwen4MoeQModel` | `model.language_model.layers` |
+| `qwen4_moe_text` | `Qwen4MoeTextQModel` | `model.layers` |
+| `qwen4_exp` and `qwen4_exp_text` | Experimental Qwen4 definitions | Determined by the experimental config |
 
-| Field | Value |
-|---|---|
-| hidden size | 2,048 |
-| layers | 40 |
-| attention heads / KV heads / head dim | 16 / 2 / 256 |
-| partial rotary factor | 0.25 |
-| RMSNorm epsilon | 1e-6 |
-| routed experts / top-k | 256 / 8 |
-| expert and shared-expert width | 512 |
-| layer pattern | 3 Gated DeltaNet, then 1 Qwen Sparse Attention, repeated 10x |
-| QSA indexer | 4 heads x 128, 4-token blocks, 2,048-token budget |
-| PLE | layer 2, width 2,048, conv kernel 4, n-gram 3, 8 heads per n-gram |
-| context | 1,048,576 |
-| vocabulary | 248,320 |
-| EOS token id | 248,044 |
-| BF16 weights | ~105 GB, TP 1 |
+The aliases `qwen4_dense`, `qwen4_dense_text`, `qwen4dense`, and `qwen4moe`
+resolve to their corresponding released classes. Composite checkpoints that
+explicitly select causal-LM or language-only operation use the text definition.
 
-The constants live in
-[`gptqmodel/models/definitions/qwen4.py`](../gptqmodel/models/definitions/qwen4.py)
-as `QWEN4_35B_A3B_TEXT_CONFIG` and `QWEN4_35B_A3B_INDEXER_CONFIG`.
-
-## Model types
-
-The checkpoint keeps the Transformers Qwen4-Exp model types:
-
-- `qwen4_exp` — composite / multimodal layout (`model.language_model.*`)
-- `qwen4_exp_text` — standalone text layout (`model.layers.*`)
-
-GPT-QModel also accepts these aliases, normalized to the vendored text config:
-`qwen4`, `qwen4_text`, `qwen4_moe`, `qwen4_moe_text`, `qwen4_dense`,
-`qwen4_dense_text`, `qwen4moe`, `qwen4dense`.
-
-Qwen4-35B-A3B nests its decoder under `text_config` while shipping no vision
-tower. A `qwen4_exp` checkpoint whose declared architecture is
-`Qwen4ExpForCausalLM` is therefore loaded through the causal-LM path instead
-of instantiating a vision tower. The exact leaked 35B-A3B `text_config` is
-also recognized, so a checkpoint that declares the composite
-`Qwen4ExpForConditionalGeneration` class but has that shape still loads as
-text. Other conditional-generation checkpoints keep the multimodal path.
-
-## Quantizing
-
-Once the checkpoint is available, the ordinary GPTQ entry point works:
-
-```python
-from gptqmodel import GPTQModel, QuantizeConfig
-
-model = GPTQModel.load(
-    "Qwen/Qwen4-35B-A3B-1118",
-    quantize_config=QuantizeConfig(bits=4, group_size=128),
-)
-model.quantize()
-model.save("Qwen4-35B-A3B-GPTQ-4bit")
+```mermaid
+flowchart TD
+    Load["GPTQModel.load"] --> Config["NativeConfig reads model_type"]
+    Config --> Selection["select_model_definition"]
+    Selection -->|qwen4| Dense["Qwen4 dense"]
+    Selection -->|qwen4_moe| MoE["Qwen4 MoE"]
+    Selection -->|qwen4_exp| Exp["Qwen4-Exp"]
+    Dense --> Runtime["Local model and decoder plan"]
+    MoE --> Runtime
+    Exp --> Runtime
 ```
 
-The definition quantizes QSA projections (`q/k/v/o`), Gated DeltaNet
-projections (`in_proj_qkv`, `in_proj_z`, `out_proj`), the shared expert and all
-routed experts. PLE, hyper-connections, the router gate, the QSA indexer and
-the MTP draft stay in the checkpoint dtype.
+| Decision | Prior behavior | Current behavior |
+| --- | --- | --- |
+| `qwen4_moe` | Experimental causal-LM alias | Released MoE class with the checkpoint's vision tower |
+| `qwen4` | Experimental architecture alias | Released dense class with dense FFNs |
+| Sparse decoder replay | Experimental mask layout | Compression counts carried independently of the token mask |
 
-## Simulating the weights
+QSA attention projections, Gated DeltaNet projections, and dense or routed
+FFN weights are in the quantization plan. The indexer, routers, hyper-connections,
+PLE, and vision tower stay dense. AWQ uses plain quantization with empty fold
+declarations. The port uses a dynamic sparse KV cache. Auxiliary MTP tensors
+stay outside the generation graph.
 
-The real BF16 checkpoint is ~105 GB and not downloadable. `tools/qwen4_synth.py`
-writes a random-weight checkpoint with the same topology:
-
-```bash
-# tiny fixture: 3 GDN + 1 QSA, PLE at layer 2, 8 experts top-2
-python tools/qwen4_synth.py --output /tmp/qwen4-tiny
-
-# print the exact 40-layer / 256-expert config without allocating weights
-python tools/qwen4_synth.py --preset leaked --dry-run
-```
-
-`tests/test_qwen4_support.py` builds the same tiny fixture and runs a full
-4-bit GPTQ quantize / save / reload / generate round trip on CPU.
-
-## Limits
-
-- The public Transformers port implements the sparse-MoE decoder only. Dense
-  Qwen4 sizes (4B / 27B) are not registered until that port gains a dense FFN
-  branch.
-- The leaked PR refuses quantized checkpoints; this support starts from the
-  BF16 checkpoint and produces a GPT-QModel checkpoint.
-- No benchmark or accuracy result is implied by the leaked kernel numbers.
+The tests compare tiny-model logits and cached generation against the pinned
+Transformers revision. `tools/qwen4_synth.py` produces experimental Qwen4 fixtures.

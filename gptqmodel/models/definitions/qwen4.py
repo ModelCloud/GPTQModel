@@ -3,33 +3,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-"""Qwen4 support for the Qwen4-Exp architecture.
-
-Qwen4-35B-A3B is the checkpoint described by the withdrawn AMD/SGLang pull
-request (sgl-project/sgl-amd-mono#227, commit 2a72a84). The checkpoint keeps
-the Qwen4-Exp network and its ``qwen4_exp`` / ``qwen4_exp_text`` model types;
-``qwen4``, ``qwen4_text``, ``qwen4_moe`` and ``qwen4_dense`` are accepted as
-convenience aliases. The constants below are the leaked
-``Qwen/Qwen4-35B-A3B-1118`` ``text_config`` values, not guesses:
-
-* hidden 2,048, 40 layers, 16 Q heads / 2 KV heads, head_dim 256
-* 3 Gated DeltaNet layers then 1 Qwen Sparse Attention layer, repeated 10x
-* 256 routed experts, top-8, 512-wide expert and shared-expert FFNs
-* one PLE layer at one-indexed layer 2 (embedding width 2,048)
-* QSA indexer: 4 heads x 128, 4-token blocks, 2,048-token (512-block) budget
-* 1,048,576 positions and a 248,320-row embedding table
-
-The public Transformers port implements the sparse-MoE decoder only. Dense
-Qwen4 sizes (4B / 27B) are therefore not registered here until the port gains
-the dense FFN branch.
-"""
+"""Released Qwen4 dense and sparse decoders, and the experimental 35B fixture."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from ..fusable import FusableConfig, LlamaFusableConfig
-from .qwen4_exp import Qwen4ExpQModel, Qwen4ExpTextQModel
+from ..base import BaseQModel
+from ..local import LocalModelLoader
+from .qwen4_exp import Qwen4ExpQModel
 
 
 # ``Qwen/Qwen4-35B-A3B-1118 config.json`` -> ``text_config``.
@@ -79,7 +61,7 @@ QWEN4_35B_PARTIAL_ROTARY_FACTOR = 0.25
 
 
 def qwen4_35b_text_config(**overrides: Any):
-    """Build the leaked Qwen4-35B-A3B text config.
+    """Build the original experimental Qwen4-35B-A3B fixture.
 
     No checkpoint is required. ``overrides`` is useful for tiny synthetic
     models that keep the leaked topology (layer pattern, PLE placement, QSA
@@ -142,18 +124,11 @@ def is_qwen4_35b_config(config: Any) -> bool:
 
 
 def is_qwen4_text_only_config(config: Any) -> bool:
-    """Whether a Qwen4 checkpoint should be loaded as a text-only causal LM.
-
-    Qwen4-35B-A3B nests its decoder under ``text_config`` while shipping no
-    vision tower. The checkpoint's declared architecture is the reliable
-    signal; a missing architecture falls back to the model type.
-    """
-
-    # Qwen4-35B-A3B is a text checkpoint even when the family config declares
-    # the composite generation class (the leaked SGLang fixture does). The
-    # exact leaked shape is the strongest signal, so check it before the
-    # architecture hint.
-    if is_qwen4_35b_config(config):
+    """Select a causal LM only when the checkpoint explicitly declares text-only use."""
+    model_type = str(getattr(config, "model_type", "") or "").lower()
+    if getattr(config, "language_model_only", False):
+        return True
+    if model_type == "qwen4_exp" and is_qwen4_35b_config(config):
         return True
 
     architectures = getattr(config, "architectures", None) or ()
@@ -165,44 +140,105 @@ def is_qwen4_text_only_config(config: Any) -> bool:
     if any("ConditionalGeneration" in name for name in names):
         return False
 
-    model_type = str(getattr(config, "model_type", "") or "").lower()
     return model_type in {
-        "qwen4",
         "qwen4_text",
-        "qwen4_moe",
         "qwen4_moe_text",
-        "qwen4_dense",
         "qwen4_dense_text",
-        "qwen4moe",
-        "qwen4dense",
         "qwen4_exp_text",
     }
 
 
-class Qwen4QModel(Qwen4ExpQModel):
-    """Qwen4 composite / multimodal checkpoints (Qwen4-Exp layout)."""
+_COMPOSITE_LOADER = LocalModelLoader(
+    config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+    model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
+    processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
+    tokenizer_class="gptqmodel.models.ports.qwen4.tokenization_qwen4.Qwen4Tokenizer",
+)
+_TEXT_LOADER = LocalModelLoader(
+    config_class="gptqmodel.models.ports.native.auto.NativeConfig",
+    model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
+    tokenizer_class="gptqmodel.models.ports.qwen4.tokenization_qwen4.Qwen4Tokenizer",
+)
 
-    fusable = FusableConfig(("qwen4", "qwen4_exp")).merge(
-        LlamaFusableConfig(),
-        profiles=("qkv",),
-    )
+_HYPER_CONNECTION = (
+    "block_inject_weight:!", "hc_norm:!", "input_mix_weight_down:!", "input_mix_weight_up:!",
+)
+_PLE = (
+    "conv1d:!", "key_proj:!", "norm_conv:!", "norm_key:!", "norm_query:!",
+    "ple_embedding:!", "ple_embedding.ngram_embedding:!", "value_proj:!",
+)
+_EXPERIMENTAL_BLOCKS = Qwen4ExpQModel.module_tree[-1]
+_ATTENTION_BLOCKS = {
+    "attn_hyper_connection:!": _HYPER_CONNECTION,
+    "self_attn": _EXPERIMENTAL_BLOCKS["self_attn"],
+    "linear_attn:!": _EXPERIMENTAL_BLOCKS["linear_attn"],
+    "mlp_hyper_connection:!": _HYPER_CONNECTION,
+}
 
 
-class Qwen4TextQModel(Qwen4ExpTextQModel):
-    """Qwen4 text-only checkpoints, including Qwen4-35B-A3B."""
+class _PlainQwen4AWQ:
+    def awq_fold_declarations(self, layer):
+        # The output of attention enters a gated residual and the next mixer.
+        # Leave source folding unqualified on the released checkpoints.
+        return []
 
-    fusable = FusableConfig(
-        (
-            "qwen4_text",
-            "qwen4_moe",
-            "qwen4_moe_text",
-            "qwen4_dense",
-            "qwen4_dense_text",
-            "qwen4moe",
-            "qwen4dense",
-            "qwen4_exp_text",
-        )
-    ).merge(LlamaFusableConfig(), profiles=("qkv",))
+
+class Qwen4QModel(_PlainQwen4AWQ, BaseQModel):
+    """Released dense Qwen4 with its vision tower."""
+
+    loader = _COMPOSITE_LOADER
+    require_load_processor = True
+    layer_modules_strict = False
+    pre_lm_head_norm_module = "model.language_model.hyper_connection_mixer"
+    rotary_embedding = "model.language_model.rotary_emb"
+    out_of_model_tensors = {"prefixes": ["mtp"]}
+    hf_conversion_model_type_alias = "qwen3_5_text"
+
+    module_tree = [
+        "model", "language_model", "layers", "#",
+        {
+            **_ATTENTION_BLOCKS,
+            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+        },
+    ]
+
+
+class Qwen4TextQModel(Qwen4QModel):
+    """Released dense Qwen4 text decoder."""
+
+    loader = _TEXT_LOADER
+    require_load_processor = False
+    pre_lm_head_norm_module = "model.hyper_connection_mixer"
+    rotary_embedding = "model.rotary_emb"
+    module_tree = ["model", "layers", "#", Qwen4QModel.module_tree[-1]]
+
+
+class Qwen4MoeQModel(_PlainQwen4AWQ, Qwen4ExpQModel):
+    """Released Qwen4 MoE with its vision tower and layer-local PLE."""
+
+    fusable = None
+    loader = _COMPOSITE_LOADER
+    defuser_generic_experts = True
+    lazy_checkpoint_aliases = ()
+    lazy_zero_pad_row_suffixes = ()
+    module_tree = [
+        "model", "language_model", "layers", "#",
+        {
+            "ple:!": _PLE,
+            **_ATTENTION_BLOCKS,
+            "mlp:moe": _EXPERIMENTAL_BLOCKS["mlp:moe"],
+        },
+    ]
+
+
+class Qwen4MoeTextQModel(Qwen4MoeQModel):
+    """Released Qwen4 MoE text decoder."""
+
+    loader = _TEXT_LOADER
+    require_load_processor = False
+    pre_lm_head_norm_module = "model.hyper_connection_mixer"
+    rotary_embedding = "model.rotary_emb"
+    module_tree = ["model", "layers", "#", Qwen4MoeQModel.module_tree[-1]]
 
 
 # Descriptive aliases for callers that spell the model size out.
@@ -224,6 +260,8 @@ __all__ = [
     "QWEN4_35B_MAX_POSITION_EMBEDDINGS",
     "QWEN4_35B_TEXT_CONFIG",
     "QWEN4_35B_VOCAB_SIZE",
+    "Qwen4MoeQModel",
+    "Qwen4MoeTextQModel",
     "Qwen4QModel",
     "Qwen4TextQModel",
     "is_qwen4_35b_a3b_config",
