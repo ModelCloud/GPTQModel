@@ -39,6 +39,11 @@ WORD_BITS = 48
 WORD_MASK = (1 << WORD_BITS) - 1
 LABEL_MASK = (1 << LABEL_BITS) - 1
 
+# Rows per vectorized block in the canonical-point decode.  The block keeps
+# the ``[B, 3, 8]`` gather index tensors cache-resident; a single whole-vector
+# gather was slower on CPU at the sizes the runtime decodes.
+_DECODE_POINT_BLOCK = 1024
+
 # QR generator of the (24, 12, 8) Golay code.  The parity bit is bit 23.
 GOLAY_GENERATOR = 0xC75
 # Three disjoint octads covering all 24 coordinates (paper section 3.2).
@@ -451,6 +456,32 @@ def tetra_word_fields(word: torch.Tensor) -> Dict[str, torch.Tensor]:
     }
 
 
+def _word_patterns_and_rows(
+    words: torch.Tensor,
+    tables: TetraTables,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return ``(parity, patterns [N, 3], rows [N, 3], gains [N])``."""
+
+    fields = tetra_word_fields(words)
+    p = fields["p"]
+    r = fields["r"]
+    prefix = tables.prefixes[fields["s8"], fields["b1"]]
+    branch = tables.branches[fields["s8"], fields["b2"]]
+    c2 = branch & 0xFF
+    s16 = (branch >> 8) & 63
+    c3 = tables.suffixes[s16, fields["b3"]]
+
+    row1 = tables.rows[r * CLASS_ROWS + fields["i1"]]
+    mid = fields["i2"] < N0
+    row2 = tables.rows[torch.where(mid, fields["i2"], 808 + fields["i2"])]
+    r3 = p ^ r ^ (~mid).to(p.dtype)
+    row3 = tables.rows[r3 * CLASS_ROWS + fields["i3"]]
+
+    patterns = torch.stack((prefix, c2, c3), dim=1)
+    rows = torch.stack((row1, row2, row3), dim=1)
+    return p, patterns, rows, fields["gain"]
+
+
 def _decode_points(
     words: torch.Tensor,
     tables: TetraTables,
@@ -458,49 +489,32 @@ def _decode_points(
     """Return ``(points [N, 24] float32, gains [N])`` in canonical order.
 
     Every lattice coordinate is a small integer, so the float32 matrix is
-    exact.  Building it one section at a time with int32 lookup indices keeps
-    the scratch bounded: the former ``[N, 3, 8]`` int64 offset/rank tensors
-    were several times the size of the decoded block matrix itself.
+    exact.  The gather is vectorized over bounded row blocks: this keeps the
+    ``[B, 3, 8]`` index tensors cache-resident and avoids the three full-vector
+    passes of the former section loop.  The block size is tuned for CPU
+    inference, where the tiled runtime decode calls this function.
     """
 
-    device = words.device
-    fields = tetra_word_fields(words)
-    p = fields["p"]
-    r = fields["r"]
-    s8 = fields["s8"]
-    b1 = fields["b1"]
-    i1 = fields["i1"]
-    b2 = fields["b2"]
-    i2 = fields["i2"]
-    b3 = fields["b3"]
-    i3 = fields["i3"]
-    gain = fields["gain"]
-
-    prefix = tables.prefixes[s8, b1]
-    branch = tables.branches[s8, b2]
-    c2 = branch & 0xFF
-    s16 = (branch >> 8) & 63
-    c3 = tables.suffixes[s16, b3]
-
-    row1 = tables.rows[r * CLASS_ROWS + i1]
-    mid = i2 < N0
-    row2 = tables.rows[torch.where(mid, i2, 808 + i2)]
-    r3 = p ^ r ^ (~mid).to(p.dtype)
-    row3 = tables.rows[r3 * CLASS_ROWS + i3]
-
-    patterns = torch.stack((prefix, c2, c3), dim=1)
-    rows = torch.stack((row1, row2, row3), dim=1)
-
     count = words.numel()
+    device = words.device
+    p, patterns, rows, gain = _word_patterns_and_rows(words, tables)
     coords = torch.arange(SECTION, device=device, dtype=torch.int64)
     values = tables.values.to(torch.float32).reshape(-1)
-    order = tables.order.reshape(SECTIONS, SECTION)
+    order = tables.order.reshape(-1)
     point = torch.empty((count, DIM), dtype=torch.float32, device=device)
-    for section in range(SECTIONS):
-        bits = (patterns[:, section].unsqueeze(1) >> coords) & 1
-        ranks = (rows[:, section].unsqueeze(1) >> (4 * coords)) & 0xF
-        index = ((p.unsqueeze(1) + 2 * bits) * SECTION + ranks).to(torch.int32)
-        point[:, order[section]] = values[index]
+    for start in range(0, count, _DECODE_POINT_BLOCK):
+        end = min(start + _DECODE_POINT_BLOCK, count)
+        size = end - start
+        bits = (patterns[start:end].unsqueeze(-1) >> coords) & 1
+        ranks = (rows[start:end].unsqueeze(-1) >> (4 * coords)) & 0xF
+        index = (
+            (p[start:end].unsqueeze(-1).unsqueeze(-1) + 2 * bits) * SECTION + ranks
+        ).to(torch.int32)
+        point[start:end].scatter_(
+            1,
+            order.unsqueeze(0).expand(size, -1),
+            values[index].reshape(size, DIM),
+        )
     return point, gain
 
 
@@ -513,32 +527,7 @@ def tetra_decode_words(
     """Decode ``[N]`` words into ``(weights [N, 24], points [N, 24])``."""
 
     device = words.device
-    fields = tetra_word_fields(words)
-    p = fields["p"]
-    r = fields["r"]
-    s8 = fields["s8"]
-    b1 = fields["b1"]
-    i1 = fields["i1"]
-    b2 = fields["b2"]
-    i2 = fields["i2"]
-    b3 = fields["b3"]
-    i3 = fields["i3"]
-    gain = fields["gain"]
-
-    prefix = tables.prefixes[s8, b1]
-    branch = tables.branches[s8, b2]
-    c2 = branch & 0xFF
-    s16 = (branch >> 8) & 63
-    c3 = tables.suffixes[s16, b3]
-
-    row1 = tables.rows[r * CLASS_ROWS + i1]
-    mid = i2 < N0
-    row2 = tables.rows[torch.where(mid, i2, 808 + i2)]
-    r3 = p ^ r ^ (~mid).to(p.dtype)
-    row3 = tables.rows[r3 * CLASS_ROWS + i3]
-
-    patterns = torch.stack((prefix, c2, c3), dim=1)
-    rows = torch.stack((row1, row2, row3), dim=1)
+    p, patterns, rows, gain = _word_patterns_and_rows(words, tables)
 
     coords = torch.arange(SECTION, device=device, dtype=torch.int64)
     bits = (patterns.unsqueeze(-1) >> coords) & 1
