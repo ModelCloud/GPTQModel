@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -39,6 +40,7 @@ from gptqmodel.quantization.sinq import (
     _kurtosis,
     _kurtosis_tiles,
     _sinkhorn_scales,
+    apply_sinq_scale,
     normalize_sinq_codebook,
 )
 from gptqmodel.quantization.sinq_awq import (
@@ -1019,6 +1021,70 @@ def test_sinq_2d_pack_and_forward_match_effective_weight(
     torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
     assert actual.dtype == x.dtype
     torch.testing.assert_close(module.effective_weight(), expanded32, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    ("out_features", "tile_rows"),
+    [(64, 16), (70, 16), (64, 24), (70, 24)],
+)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_sinq_apply_scale_2d_matches_per_tile_reference(out_features, tile_rows, dtype):
+    """The vectorized 2D fold is exact for complete and partial row tiles."""
+
+    replay = torch.randn(out_features, 24, dtype=dtype)
+    scale = torch.rand(
+        (out_features + tile_rows - 1) // tile_rows, 24, dtype=torch.float32
+    ) + 0.5
+    expected = torch.empty_like(replay)
+    for row_tile in range(scale.shape[0]):
+        start = row_tile * tile_rows
+        stop = min(start + tile_rows, out_features)
+        expected[start:stop] = replay[start:stop] * scale[row_tile]
+
+    actual = apply_sinq_scale(replay, scale, tile_rows)
+
+    assert actual.dtype == replay.dtype
+    if dtype is torch.float32:
+        assert torch.equal(actual, expected)
+    else:
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    ("start", "stop"),
+    [(0, 8), (3, 19), (3, 40), (7, 9), (16, 40), (0, 40)],
+)
+def test_sinq_apply_column_scale_2d_matches_per_block_reference(start, stop):
+    """A decoded column tile crosses one, two or many output-row blocks."""
+
+    module = SinqLinear(
+        bits=4,
+        group_size=8,
+        desc_act=False,
+        sym=False,
+        in_features=8,
+        out_features=40,
+        bias=False,
+        register_buffers=False,
+        dtype=torch.bfloat16,
+        compile=False,
+        tiling_mode="2d",
+    )
+    module.sinq_scale = (
+        torch.arange(1, 6, dtype=torch.float32).reshape(5, 1).repeat(1, 8) + 0.5
+    )
+    weight = torch.randn(8, stop - start)
+    expected = weight.clone()
+    pos = start
+    while pos < stop:
+        block = pos // 8
+        end = min((block + 1) * 8, stop)
+        expected[:, pos - start : end - start] *= module.sinq_scale[block].unsqueeze(-1)
+        pos = end
+
+    actual = module._apply_column_scale(weight.clone(), start, stop)
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 def test_sinq_2d_post_init_rejects_mismatched_scale_layout():
@@ -2680,6 +2746,114 @@ def test_sinq_awq_search_folds_2d_scale_per_output_row_tile(out_features):
         torch.testing.assert_close(scale, expected_scale, rtol=0, atol=0)
 
 
+def test_sinq_awq_two_stage_matches_full_grid(monkeypatch):
+    """The proxy's top four candidates contain the full-grid winner."""
+
+    torch.manual_seed(0)
+    linear = nn.Linear(256, 256, bias=False)
+    activations = torch.randn(64, 256)
+    qcfg = SINQConfig(bits=4, group_size=128, offload_to_disk=False)
+
+    mode = {"name": "full"}
+    counts = {"full": 0, "two-stage": 0}
+    original = SINQ._quantize_tensor
+
+    def counted(self, *args, **kwargs):
+        counts[mode["name"]] += 1
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(SINQ, "_quantize_tensor", counted)
+
+    started = time.perf_counter()
+    full_scale, full_error = compute_sinq_awq_scale(
+        linear, activations, qcfg, grid=20, search="full"
+    )
+    full_seconds = time.perf_counter() - started
+
+    mode["name"] = "two-stage"
+    started = time.perf_counter()
+    two_scale, two_error = compute_sinq_awq_scale(
+        linear, activations, qcfg, grid=20, search="two-stage", topk=4
+    )
+    two_seconds = time.perf_counter() - started
+
+    print(
+        f"full={full_seconds:.3f}s ({counts['full']} fits), "
+        f"two-stage={two_seconds:.3f}s ({counts['two-stage']} fits)"
+    )
+    assert counts["full"] == 21
+    assert counts["two-stage"] == 5
+    assert abs(two_error - full_error) < 1e-5
+    assert (two_scale is None) == (full_scale is None)
+    if two_scale is not None:
+        assert torch.equal(two_scale, full_scale)
+
+
+def test_sinq_awq_two_stage_keeps_structured_gain():
+    torch.manual_seed(0)
+    linear = nn.Linear(64, 32, bias=False, dtype=torch.float32)
+    with torch.no_grad():
+        linear.weight.copy_(torch.randn(32, 64) * 0.05)
+        linear.weight[:, :8] *= 8.0
+    activations = torch.randn(512, 64)
+    activations[:, :8] *= 25.0
+    qcfg = SINQConfig(
+        bits=4,
+        group_size=32,
+        kurtosis_threshold=None,
+        offload_to_disk=False,
+    )
+
+    plain = SINQ(linear, qcfg)
+    plain_replay = plain.quantize()[0]
+    plain_effective = plain_replay * plain.sinq_scale
+    reference = activations @ linear.weight.T
+    plain_mse = (activations @ plain_effective.T - reference).square().mean().item()
+
+    full_scale, full_error = compute_sinq_awq_scale(
+        linear, activations, qcfg, grid=8, search="full"
+    )
+    two_scale, two_error = compute_sinq_awq_scale(
+        linear, activations, qcfg, grid=8, search="two-stage", topk=4
+    )
+
+    assert abs(two_error - full_error) < 1e-5
+    assert two_scale is not None
+    assert torch.equal(two_scale, full_scale)
+    assert two_error < plain_mse * 0.85
+
+
+@pytest.mark.parametrize(
+    ("tiling_mode", "codebook", "bits"),
+    [("2d", "uniform", 4), ("1d", "nf4", 4)],
+)
+def test_sinq_awq_two_stage_falls_back_to_full_grid(tiling_mode, codebook, bits):
+    """The step proxy only ranks 1D uniform SINQ; other layouts keep the full grid."""
+
+    linear = _make_linear(64, 32, dtype=torch.float32)
+    activations = torch.randn(128, 64)
+    qcfg = SINQConfig(
+        bits=bits,
+        group_size=32,
+        tiling_mode=tiling_mode,
+        codebook=codebook,
+        kurtosis_threshold=None,
+        offload_to_disk=False,
+    )
+
+    full_scale, full_error = compute_sinq_awq_scale(
+        linear, activations, qcfg, grid=4, search="full"
+    )
+    two_scale, two_error = compute_sinq_awq_scale(
+        linear, activations, qcfg, grid=4, search="two-stage", topk=2
+    )
+
+    assert two_error == full_error
+    assert (two_scale is None) == (full_scale is None)
+    if two_scale is not None:
+        assert torch.equal(two_scale, full_scale)
+
+
 class _TinyCaptureModel(nn.Module):
     def __init__(self):
         super().__init__()
@@ -2727,9 +2901,12 @@ def test_sinq_awq_scales_use_model_relative_module_names(monkeypatch):
 
     observed = {}
 
-    def fake_search(linear, activations, qcfg, *, grid=20):
+    def fake_search(linear, activations, qcfg, *, grid=20, search="full", topk=4):
         observed["in_features"] = linear.in_features
         observed["rows"] = activations.shape[0]
+        observed["grid"] = grid
+        observed["search"] = search
+        observed["topk"] = topk
         return torch.ones(linear.in_features), 0.0
 
     monkeypatch.setattr(
@@ -2742,11 +2919,18 @@ def test_sinq_awq_scales_use_model_relative_module_names(monkeypatch):
         SINQConfig(bits=4, group_size=8, awq=True, awq_samples=1, awq_grid=4),
         device=torch.device("cpu"),
         max_samples=1,
+        grid=4,
     )
 
     assert set(result.scales) == {"proj"}
     torch.testing.assert_close(result.scales["proj"], torch.ones(8))
-    assert observed == {"in_features": 8, "rows": 4}
+    assert observed == {
+        "in_features": 8,
+        "rows": 4,
+        "grid": 4,
+        "search": "two-stage",
+        "topk": 4,
+    }
     assert result.samples == 1
     assert result.tokens == 4
 
@@ -2917,6 +3101,8 @@ def test_sinq_awq_config_round_trip_and_validation():
         awq=True,
         awq_samples=8,
         awq_grid=12,
+        awq_search="full",
+        awq_topk=3,
         offload_to_disk=False,
     )
     payload = config.to_dict()
@@ -2924,16 +3110,28 @@ def test_sinq_awq_config_round_trip_and_validation():
     assert payload["awq"] is True
     assert payload["awq_samples"] == 8
     assert payload["awq_grid"] == 12
+    assert payload["awq_search"] == "full"
+    assert payload["awq_topk"] == 3
     reloaded = QuantizeConfig.from_quant_config(payload)
     assert isinstance(reloaded, SINQConfig)
     assert reloaded.awq is True
     assert reloaded.awq_samples == 8
     assert reloaded.awq_grid == 12
+    assert reloaded.awq_search == "full"
+    assert reloaded.awq_topk == 3
+
+    defaults = SINQConfig(bits=4, group_size=64, awq=True)
+    assert defaults.awq_search == "two-stage"
+    assert defaults.awq_topk == 4
 
     with pytest.raises(ValueError, match="awq_samples"):
         SINQConfig(awq_samples=0)
     with pytest.raises(ValueError, match="awq_grid"):
         SINQConfig(awq_grid=1)
+    with pytest.raises(ValueError, match="awq_search"):
+        SINQConfig(awq_search="probe")
+    with pytest.raises(ValueError, match="awq_topk"):
+        SINQConfig(awq_topk=0)
     with pytest.raises(TypeError, match="awq"):
         SINQConfig(awq="yes")
 

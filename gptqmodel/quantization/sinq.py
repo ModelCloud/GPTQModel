@@ -77,12 +77,17 @@ def apply_sinq_scale(
             f"{expected_rows} rows for {out_features} output channels in tiles "
             f"of {tile_rows}, got {sinq_scale.shape[0]}."
         )
-    effective = torch.empty_like(replay)
-    for row_tile in range(expected_rows):
-        start = row_tile * tile_rows
-        stop = min(start + tile_rows, out_features)
-        effective[start:stop] = replay[start:stop] * sinq_scale[row_tile]
-    return effective
+    if out_features % tile_rows == 0:
+        effective = (
+            replay.reshape(-1, tile_rows, replay.shape[1])
+            * sinq_scale.reshape(sinq_scale.shape[0], 1, sinq_scale.shape[1])
+        ).reshape(replay.shape)
+    else:
+        # Repeat each block's scale over its rows, then trim the final
+        # partial block. One broadcast replaces the per-tile Python loop.
+        scale_rows = sinq_scale.repeat_interleave(tile_rows, dim=0)[:out_features]
+        effective = replay * scale_rows
+    return effective.to(replay.dtype) if effective.dtype != replay.dtype else effective
 
 
 #: NormalFloat codebooks used by the SINQ paper's NF4/NF3 variants.  The
