@@ -27,6 +27,7 @@ from gptqmodel.quantization.tetra_codec import (
     _python_tables,
     _rank_class,
     _unpack_rank,
+    tetra_decode_weights,
     tetra_decode_words,
     tetra_encode_blocks,
     tetra_tables,
@@ -138,6 +139,30 @@ def test_decode_random_words_lands_in_the_leech_lattice(tables):
     shell = norm2 / 16.0
     expected_scale = centroids.gather(0, tetra_word_fields(words)["gain"]) / torch.sqrt(16.0 * shell)
     assert torch.allclose(weights, points.float() * expected_scale.unsqueeze(1), atol=1e-5)
+
+
+def test_runtime_decode_matches_the_reference_weights(tables):
+    torch.manual_seed(7)
+    count = 4096
+    words = torch.randint(0, 1 << 48, (count,), dtype=torch.int64)
+    # Zero, the smallest word, a gain-set word and the largest word.
+    words[:4] = torch.tensor([0, 1, 1 << 47, (1 << 48) - 1])
+    scales = torch.rand(count) * 4 + 0.01
+    centroids = torch.tensor([0.6, 1.4])
+
+    reference, _ = tetra_decode_words(words, scales, centroids, tables)
+    actual = tetra_decode_weights(words, scales, centroids, tables)
+    assert actual.dtype == torch.float32
+    # The runtime path fuses the gain and row scale, so allow one rounding
+    # step while still pinning the decoded lattice values exactly.
+    torch.testing.assert_close(actual, reference, rtol=1e-6, atol=1e-6)
+
+    # A zero block stays zero even if a caller supplies an unusable scale.
+    zero = torch.zeros(3, dtype=torch.int64)
+    zero_weights = tetra_decode_weights(
+        zero, torch.full((3,), float("inf")), centroids, tables
+    )
+    assert torch.equal(zero_weights, torch.zeros_like(zero_weights))
 
 
 def test_decode_matches_pure_python_oracle(tables):
