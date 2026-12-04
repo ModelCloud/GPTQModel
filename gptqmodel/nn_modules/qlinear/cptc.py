@@ -21,6 +21,7 @@ from ...utils.backend import BACKEND
 from ...utils.cptc import native_ops
 from ...utils.torch import as_torch_device
 from . import COMPILE_LEVEL, WeightOnlyQuantLinear
+from ._checkpoint_layout import cptc_tensor_rules
 from ._numerics import linear_wide_bias
 
 
@@ -49,6 +50,10 @@ class CPTCLinear(WeightOnlyQuantLinear):
     YAQA_BUFFERS = ("cptc_input_signs", "cptc_output_signs")
     MODEL_DTYPE_BUFFERS = ()
     CHECKPOINT_EXACT_DTYPE_BUFFERS = ("bias",)
+
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        return cptc_tensor_rules(module_config)
 
     def __init__(
         self,
