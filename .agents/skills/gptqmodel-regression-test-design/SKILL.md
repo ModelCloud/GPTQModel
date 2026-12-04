@@ -128,6 +128,25 @@ and [RTN round trip](../../../tests/test_weight_only_counterless_offload_6539.py
   where supported; a buffer-only fixture misses Parameter casts. Use values
   that would change on narrowing. Compare tensor contents, not container-file
   byte identity (headers/sharding may legitimately differ).
+- For a pre-forward whole-model cast, list the expected exact fields and
+  activation-side fields from the format and its consumers. Reading the
+  kernel's preservation tuple as the oracle would hide an omitted field.
+  Seed a wide scale or bias with a value that rounds in the activation dtype.
+  Cast the parent of a fresh layer, compare the exact fields' dtype and bytes
+  and check an activation-side control (e.g. TWLA bias) against its rounded
+  value. Choose an input whose first forward exposes the rounding. Use a
+  separate instance per activation dtype and assert the lock rejects a
+  dtype-changing cast after first use. See the [cross-format cast cases](../../../tests/test_checkpoint_quant_buffer_dtypes_4458.py)
+  and the [NVFP4 cancellation fixture](../../../tests/test_nvfp4_kernel.py).
+- An encoder round trip only produces legal metadata. Start with a valid
+  checkpoint and change one stored field while preserving its dtype and
+  shape. For NVFP4, pair E4M3 scale byte 126 (448) with 127 (NaN) and a
+  sign-bit byte. For FITQ, a negative code index can silently select the
+  last code, and an integer unit field can encode FP32 NaN. Exercise the
+  load path through its validation boundary (`post_init` or first forward)
+  and assert the offending field or module is identified. Decode the valid
+  neighbour as a control. See the [NVFP4 scale codes](../../../tests/test_nvfp4_kernel.py)
+  and [FITQ first-use cases](../../../tests/test_fitq.py).
 - Include mixed quantized/dense or pruned MoE entries and a real tiny model
   requiring Defuser when changing shell reconstruction. Assert all experts'
   payloads survive and nonzero fixtures stay nonzero. Removing a required
@@ -497,6 +516,14 @@ processor actually packs it; a close replay tensor is not evidence.
   FP16 packer, while TWLA activation quantization must reconstruct finite
   endpoints in the input dtype. See the [SINQ](../../../tests/test_sinq.py)
   and [TWLA](../../../tests/test_twla.py) range tests.
+- **Scale floors.** A finite positive stored scale can still swamp a small
+  signal. Pack and decode a tiny varying tile whose step fits storage but
+  lies below a hard-coded floor. Measure error relative to the source
+  magnitude so a loose absolute tolerance cannot accept a collapsed tile.
+  For formats with a real floor, bracket it with an encodable control and
+  a nonzero input whose reconstruction violates the format's error budget.
+  Check the specified rejection and the exact-zero input separately. See
+  the [SINQ small tiles](../../../tests/test_sinq.py) and [FITQ row-scale cases](../../../tests/test_fitq.py).
 - **Refinement after fitting.** Give a hard candidate a better wide objective
   than a finite initializer but a reconstruction that overflows on replay.
   Prove both properties in the fixture. Check the returned replay tensor and
@@ -527,6 +554,14 @@ processor actually packs it; a close replay tensor is not evidence.
   recipe, then rank the candidates independently using the rounded inputs
   each path actually received. For affine fitting, exercise the main fit,
   shrink search and fallback wherever they compute their own span.
+  For Hessian-weighted scores, keep the payload encodable while making the
+  unscaled FP32 quadratic form overflow (e.g. increase calibration magnitude
+  for FITQ). Check the score as well as the winner. With fixed Hessian and
+  residuals and weights scaled by the same power of two, a relative error is
+  invariant and an absolute quadratic score scales by the square of that
+  factor. Compare a non-default winner and its payload to an independent
+  wide ranking or an ordinary-scale control. See the [FITQ scale-grid](../../../tests/test_fitq.py)
+  and [NVFP4 Schur Replay](../../../tests/test_nvfp4_schur_replay.py) fixtures.
 - **Exact selections.** For nearest-centroid search, place the exact match
   second beside a one-storage-ULP neighbour, then reverse them. Check the
   index and residual against direct FP64 differences. For one-hot mixing,
