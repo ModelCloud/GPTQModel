@@ -9,7 +9,7 @@ import torch
 from gptqmodel import FITQConfig
 from gptqmodel.nn_modules.qlinear.fitq import FITQLinear
 from gptqmodel.quantization import fitq as fitq_quant
-from gptqmodel.quantization.config import METHOD, fitq_code_name
+from gptqmodel.quantization.config import FITQ_VALID_BITS, METHOD, fitq_code_name
 from gptqmodel.quantization.fitq import FITQ, hessian_error, refit_row_scales
 
 
@@ -27,6 +27,13 @@ def test_config_maps_rates_to_code_types():
         FITQConfig(keep=0)
     with pytest.raises(ValueError):
         FITQConfig(scale_grid=(1.0, -1.0))
+
+
+@pytest.mark.parametrize("bits", FITQ_VALID_BITS)
+def test_supported_bit_widths_reports_every_valid_rate(bits):
+    config = FITQConfig(bits=bits)
+    assert config.bits == bits
+    assert config.supported_bit_widths() == FITQ_VALID_BITS
 
 
 def test_dynamic_overrides_only_bits():

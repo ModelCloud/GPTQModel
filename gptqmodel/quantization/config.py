@@ -10458,7 +10458,7 @@ class FITQConfig(GPTQConfig):
         super().__post_init__()
 
     def supported_bit_widths(self) -> Tuple[int | float, ...]:
-        return (2, 3, 4, 5, 6)
+        return FITQ_VALID_BITS
 
     def _normalize_bits_field(self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"):
         del checkpoint_format
