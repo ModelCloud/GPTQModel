@@ -213,6 +213,12 @@ class NVFP4Linear(WeightOnlyQuantLinear):
             raise ValueError(
                 f"NVFP4Linear `{self.name}`: weight_scale_2 must be a scalar."
             )
+        scale_2 = self.weight_scale_2.to(torch.float32)
+        if not bool((torch.isfinite(scale_2) & (scale_2 > 0)).all()):
+            raise ValueError(
+                f"NVFP4Linear `{self.name}`: weight_scale_2 must be finite and "
+                f"positive, got {float(scale_2)}."
+            )
         invalid_scale = (self.weight_scale < 0) | (self.weight_scale > 126)
         if bool(invalid_scale.any()):
             invalid_codes = self.weight_scale[invalid_scale]
