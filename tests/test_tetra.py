@@ -9,7 +9,6 @@ import pytest
 import torch
 import torch.nn as nn
 
-import gptqmodel.quantization.tetra as tetra_quant
 from gptqmodel.quantization.config import (
     FORMAT,
     METHOD,
@@ -22,6 +21,7 @@ from gptqmodel.quantization.tetra import (
     TetraRotation,
     _pack_codes,
     fit_gain_centroids,
+    recover_damped_hessian_factor,
 )
 
 
@@ -174,13 +174,13 @@ def test_fallback_threshold_skips_hessian_compensation(monkeypatch):
     task.nsamples = 1
 
     calls = []
-    original = tetra_quant.recover_damped_hessian_factor
+    original = recover_damped_hessian_factor
 
     def record(*args, **kwargs):
         calls.append(1)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(tetra_quant, "recover_damped_hessian_factor", record)
+    monkeypatch.setattr("gptqmodel.quantization.tetra.recover_damped_hessian_factor", record)
     result, loss = task.quantize_weight(layer.weight.data.float(), _spd(width, 13))
 
     assert result.stats["fallback"] is True
@@ -208,13 +208,13 @@ def test_fallback_threshold_keeps_hessian_path_when_covered(monkeypatch):
     task.nsamples = 9000
 
     calls = []
-    original = tetra_quant.recover_damped_hessian_factor
+    original = recover_damped_hessian_factor
 
     def record(*args, **kwargs):
         calls.append(1)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(tetra_quant, "recover_damped_hessian_factor", record)
+    monkeypatch.setattr("gptqmodel.quantization.tetra.recover_damped_hessian_factor", record)
     result, loss = task.quantize_weight(layer.weight.data.float(), _spd(width, 13))
 
     assert result.stats["fallback"] is False
