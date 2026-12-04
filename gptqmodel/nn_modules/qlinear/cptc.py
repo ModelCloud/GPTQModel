@@ -8,7 +8,7 @@ import torch
 from ...adapter.adapter import Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
-from ...quantization.cptc import CPTCSpec, decode_weight, quantize_weight
+from ...quantization.cptc import CPTCSpec, decode_e2m5, decode_weight, quantize_weight
 from ...quantization.cptc_yaqa import (
     TILE_COLUMNS,
     hadamard,
@@ -119,7 +119,42 @@ class CPTCLinear(WeightOnlyQuantLinear):
             tensor = self._buffers.get(name)
             if tensor is None or tensor.shape != shape or tensor.dtype != dtype or not tensor.is_contiguous():
                 raise ValueError(f"CPTCLinear `{self.name}` requires contiguous `{name}` with shape {shape} and {dtype}")
+        self._validate_loaded_state()
         super().post_init()
+
+    def _validate_loaded_state(self) -> None:
+        scales = self.cptc_scale_bits.view(torch.float32)
+        valid = torch.isfinite(scales) & (scales >= 0)
+        if not bool(valid.all()):
+            index = tuple(int(value) for value in (~valid).nonzero()[0].tolist())
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: buffer `cptc_scale_bits` must contain "
+                f"finite non-negative scales (first invalid at {index})."
+            )
+        table = decode_e2m5(self.cptc_table)
+        if not bool(torch.isfinite(table).all()):
+            index = int((~torch.isfinite(table)).nonzero()[0].item())
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: buffer `cptc_table` contains the "
+                f"reserved non-finite E2M5 code at index {index}."
+            )
+        expected = self.spec.coefficients()
+        actual = tuple(int(value) for value in self.cptc_coeffs.tolist())
+        if actual != expected:
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: buffer `cptc_coeffs` must be "
+                f"{expected}, got {actual}."
+            )
+        if self.yaqa:
+            for name in self.YAQA_BUFFERS:
+                signs = getattr(self, name)
+                invalid = (signs != 1) & (signs != -1)
+                if bool(invalid.any()):
+                    index = int(invalid.nonzero()[0].item())
+                    raise ValueError(
+                        f"{type(self).__name__} `{self.name}`: buffer `{name}` must contain "
+                        f"only +1/-1 values (first invalid at index {index})."
+                    )
 
     def _weight_to_matrix(self, linear):
         return weight_to_matrix(linear)
