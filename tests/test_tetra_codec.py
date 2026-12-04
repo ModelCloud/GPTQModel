@@ -15,6 +15,7 @@ import pytest
 import torch
 
 from gptqmodel.quantization.tetra_codec import (
+    _DECODE_POINT_BLOCK,
     ALPHA,
     CLASS_ROWS,
     DIM,
@@ -23,6 +24,7 @@ from gptqmodel.quantization.tetra_codec import (
     ROWS,
     SECTION,
     WORD_MASK,
+    _decode_points,
     _nearest_rank,
     _python_tables,
     _rank_class,
@@ -163,6 +165,42 @@ def test_runtime_decode_matches_the_reference_weights(tables):
         zero, torch.full((3,), float("inf")), centroids, tables
     )
     assert torch.equal(zero_weights, torch.zeros_like(zero_weights))
+
+
+def test_decode_points_matches_reference_across_block_boundaries(tables):
+    """The blockwise gather must reproduce the vectorized point matrix exactly."""
+
+    torch.manual_seed(11)
+    block = _DECODE_POINT_BLOCK
+    for count in (0, 1, 2, block - 1, block, block + 1, 2 * block + 3):
+        words = torch.randint(0, 1 << 48, (count,), dtype=torch.int64)
+        if count >= 4:
+            # Zero, the smallest word, a gain-set word and the largest word.
+            words[:4] = torch.tensor([0, 1, 1 << 47, WORD_MASK])
+        points, gains = _decode_points(words, tables)
+        _, reference = tetra_decode_words(
+            words, torch.ones(count), torch.tensor([0.6, 1.4]), tables
+        )
+        assert points.dtype == torch.float32
+        assert points.shape == (count, DIM)
+        assert torch.equal(points, reference.to(torch.float32))
+        assert torch.equal(gains, tetra_word_fields(words)["gain"])
+
+
+@pytest.mark.parametrize(
+    "count", (1, _DECODE_POINT_BLOCK - 1, _DECODE_POINT_BLOCK, _DECODE_POINT_BLOCK + 1)
+)
+def test_runtime_decode_matches_reference_at_block_boundaries(tables, count):
+    torch.manual_seed(13)
+    words = torch.randint(0, 1 << 48, (count,), dtype=torch.int64)
+    scales = torch.rand(count) * 4 + 0.01
+    centroids = torch.tensor([0.6, 1.4])
+
+    reference, _ = tetra_decode_words(words, scales, centroids, tables)
+    actual = tetra_decode_weights(words, scales, centroids, tables)
+    # The runtime path fuses the gain and row scale, so allow one rounding
+    # step while still pinning the decoded lattice values exactly.
+    torch.testing.assert_close(actual, reference, rtol=1e-6, atol=1e-6)
 
 
 def test_decode_matches_pure_python_oracle(tables):
