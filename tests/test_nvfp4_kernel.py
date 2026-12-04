@@ -173,6 +173,28 @@ def test_nvfp4_linear_rejects_invalid_scale_code_on_load(invalid_code):
     module.post_init()
 
 
+@pytest.mark.parametrize(
+    "scale_2",
+    [float("nan"), float("inf"), float("-inf"), 0.0, -1.0],
+)
+def test_nvfp4_linear_rejects_invalid_weight_scale_2_on_load(scale_2):
+    """A corrupt per-tensor multiplier must fail the load with the module name."""
+
+    module = nvfp4_module.NVFP4Linear(bits=4, in_features=32, out_features=2)
+    module.name = "model.layers.0.self_attn.q_proj"
+    module.weight_scale_2.fill_(scale_2)
+
+    with pytest.raises(
+        ValueError, match="weight_scale_2 must be finite and positive"
+    ) as excinfo:
+        module.post_init()
+    assert "model.layers.0.self_attn.q_proj" in str(excinfo.value)
+
+    # A finite positive multiplier is accepted by the same module.
+    module.weight_scale_2.fill_(1.0)
+    module.post_init()
+
+
 def test_decode_reproduces_the_solver_reconstruction():
     _, result = _quantized()
     decoded = dequantize_nvfp4(result.packed, result.scale_codes, result.global_scale)
