@@ -4,12 +4,15 @@
 
 from __future__ import annotations
 
+from unittest import mock
+
 import pytest
 import torch
 
 import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
 from gptqmodel.quantization.nvfp4 import (
     NVFP4_BLOCK,
+    _e2m1_levels,
     decode_e4m3_codes,
     dequantize_nvfp4,
     e2m1_codes,
@@ -253,6 +256,37 @@ def test_forward_is_stable_and_keeps_packed_storage():
     assert tuple(module.weight_scale.shape) == (32, 64 // NVFP4_BLOCK)
     assert module.weight_scale_2.dtype == torch.float32
     assert not any(shape == (32, 64) for shape in dense_shapes.values())
+
+
+_E2M1_LEVELS = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
+
+
+def test_repeated_forwards_reuse_the_cached_e2m1_table():
+    """Three forwards must not rebuild the E2M1 codebook for every tile."""
+
+    _, result = _quantized(rows=8, columns=32, seed=7, selector="max")
+    module = nvfp4_module.NVFP4Linear(bits=4, in_features=32, out_features=8)
+    module.pack(nvfp4_result=result)
+    x = torch.randn(3, 32)
+    expected = _oracle(result, x)
+
+    _e2m1_levels.cache_clear()
+    original_tensor = torch.tensor
+    constructions = []
+
+    def counting_tensor(data, *args, **kwargs):
+        if isinstance(data, tuple) and tuple(data) == _E2M1_LEVELS:
+            constructions.append(1)
+        return original_tensor(data, *args, **kwargs)
+
+    with mock.patch.object(torch, "tensor", counting_tensor):
+        outputs = [module(x) for _ in range(3)]
+
+    # The first forward populates the process-wide cache; later forwards reuse it.
+    assert len(constructions) == 1
+    assert torch.equal(outputs[0], outputs[1])
+    assert torch.equal(outputs[1], outputs[2])
+    torch.testing.assert_close(outputs[0], expected, rtol=1e-6, atol=1e-6)
 
 
 def test_load_quant_result_cannot_repack_a_used_kernel():

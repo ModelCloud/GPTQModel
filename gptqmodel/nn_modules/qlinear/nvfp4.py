@@ -24,8 +24,7 @@ from ...models._const import DEVICE, PLATFORM
 from ...quantization.config import FORMAT, METHOD
 from ...quantization.nvfp4 import (
     NVFP4_BLOCK,
-    decode_e4m3_codes,
-    unpack_e2m1_codes,
+    dequantize_nvfp4,
 )
 from ...utils.backend import BACKEND
 from ...utils.nvfp4_triton import nvfp4_w4a16_available, nvfp4_w4a16_linear
@@ -60,9 +59,9 @@ class NVFP4Linear(WeightOnlyQuantLinear):
     SUPPORTS_PACK_DTYPES = [torch.uint8, torch.int32]
     SUPPORTS_ADAPTERS = []
     SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
-    # Declared as documented in docs/kernel-compile-matrix.md. An eager
-    # ``torch.cuda.graph`` capture fails: ``_decode_tile`` builds its E2M1
-    # lookup table from host memory on every call.
+    # Declared as documented in docs/kernel-compile-matrix.md. The E2M1
+    # codebook is cached per device and dtype; graph capture remains
+    # unverified for this kernel.
     SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
     SUPPORTS_GRAPH_CAPTURE = False
 
@@ -273,25 +272,18 @@ class NVFP4Linear(WeightOnlyQuantLinear):
     # ------------------------------------------------------------------
     # decode / forward
     # ------------------------------------------------------------------
-    def _effective_scale(self, rows: slice) -> torch.Tensor:
-        return decode_e4m3_codes(self.weight_scale[rows]) * self.weight_scale_2.to(
-            torch.float32
-        )
-
     def _decode_tile(self, start: int, stop: int) -> torch.Tensor:
-        """Decode output channels ``[start, stop)`` to FP32."""
+        """Decode output channels ``[start, stop)`` to FP32.
 
-        packed = self.weight[start:stop]
-        codes = unpack_e2m1_codes(packed)
-        values = torch.tensor(
-            (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0),
-            dtype=torch.float32,
-            device=packed.device,
-        )[(codes & 0x07).to(torch.int64)]
-        values = torch.where((codes & 0x08) != 0, -values, values)
-        scale = self._effective_scale(slice(start, stop))
-        blocks = values.view(values.shape[0], -1, NVFP4_BLOCK)
-        return (blocks * scale.unsqueeze(-1)).reshape(values.shape[0], -1)
+        The shared decoder owns the E2M1 codebook and caches it per device
+        and dtype, so a forward never rebuilds the table.
+        """
+
+        return dequantize_nvfp4(
+            self.weight[start:stop],
+            self.weight_scale[start:stop],
+            self.weight_scale_2,
+        )
 
     def _wide_forward(self, x: torch.Tensor, bias: Optional[torch.Tensor]) -> torch.Tensor:
         """Multiply, add the stored bias, and round once to ``x.dtype``."""
