@@ -2,7 +2,17 @@
 
 [Project overview](../../README.md) · [Older releases](archive.md)
 
-Full highlights for 7.8.0–7.11.0. The homepage keeps only short summaries.
+Release highlights from 7.8.0 onward.
+
+## 7.15.0
+
+Unreleased.
+
+  * **Models** gain independent Qwen4 dense, Qwen4 MoE, and Molmo3 ports, alongside broader Transformers 5.23–5.25 coverage. Transformers 5.25.1 is the new minimum. [Qwen4](../qwen4.md) · [Model ports](../transformers5-model-ports.md)
+  * **FITQ** adds seven trellis formats from 2 to 6 bits, with native CPU encoding and decoding, CUDA and RDNA4 inference, and Apple silicon tuning. [FITQ](../fitq.md)
+  * **Kernels** add fused W4A16 NVFP4 inference for FP16/BF16, native CUDA and ROCm EXL3 R4NX encoding, and bounded SINQ and Tetra decode. [NVFP4](../nvfp4.md) · [EXL3](../exl3-native-decode.md)
+  * **Dependencies** move dataset and SafeTensors I/O to DataShoal and SentencePiece and tiktoken loading to Tokenicer. Install `gptqmodel[media]` for optional vision and remote media support. [Weight loader](../weight-loader.md)
+  * **Checkpoint validation** rejects invalid codes, scales, and packed buffers across several quantizers. FITQ and Tetra now honor the configured fallback threshold for low-coverage modules.
 
 ## 7.11.0
 
