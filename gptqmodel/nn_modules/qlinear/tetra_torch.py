@@ -21,6 +21,7 @@ from ...quantization.tetra_codec import (
 )
 from ...utils.backend import BACKEND
 from . import WeightOnlyQuantLinear
+from ._checkpoint_layout import tetra_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
 
@@ -105,6 +106,10 @@ class TetraLinear(WeightOnlyQuantLinear):
     # so they take the single full decode instead.
     DECODE_TILE_VALUES = 1 << 20
     DECODE_TILE_MAX_THREADS = 8
+
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        return tetra_tensor_rules(module_config)
 
     @classmethod
     def validate(

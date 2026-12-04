@@ -19,6 +19,7 @@ GEMM/GEMV.
 from __future__ import annotations
 
 import math
+import struct
 from typing import Any, Dict, Optional
 
 import torch
@@ -31,6 +32,7 @@ from ...quantization.config import fitq_code_name
 from ...utils.arch import cuda_capability
 from ...utils.backend import BACKEND
 from . import WeightOnlyQuantLinear
+from ._checkpoint_layout import fitq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
 from ._runtime_cache import tensor_cache_key
@@ -40,11 +42,11 @@ CODE_ORDER = ("t2", "t2p5", "t3", "t3p5", "t4", "t5", "t6")
 
 
 def _f32_bits(value: float) -> int:
-    return int(torch.tensor([value], dtype=torch.float32).view(torch.int32).item())
+    return struct.unpack("<i", struct.pack("<f", float(value)))[0]
 
 
 def _bits_f32(bits: int) -> float:
-    return float(torch.tensor([bits], dtype=torch.int32).view(torch.float32).item())
+    return struct.unpack("<f", struct.pack("<i", int(bits)))[0]
 
 
 class FITQLinear(WeightOnlyQuantLinear):
@@ -82,6 +84,10 @@ class FITQLinear(WeightOnlyQuantLinear):
     QUANT_TYPE = "fitq"
     # At most 2^22 FP32 values (~16 MiB) of decoded weight per tile.
     DECODE_TILE_VALUES = 1 << 22
+
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        return fitq_tensor_rules(module_config)
 
     def __init__(
         self,

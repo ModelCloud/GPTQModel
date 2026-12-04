@@ -29,6 +29,7 @@ from ...utils.backend import BACKEND
 from ..forward_dtype_lock import require_no_forward
 from ..qlinear._numerics import fp32_epilogue_context
 from . import WeightOnlyQuantLinear
+from ._checkpoint_layout import twla_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 
 
@@ -87,6 +88,10 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
     CHECKPOINT_EXACT_DTYPE_BUFFERS = ("scales", "shifts", "twla_l", "twla_r", "act_clip")
     # Class-level default for modules reinterpreted with ``__class__`` swaps.
     _bias_expected = None
+
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        return twla_tensor_rules(module_config)
 
     def __init__(
         self,
