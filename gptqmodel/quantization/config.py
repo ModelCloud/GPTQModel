@@ -10298,6 +10298,11 @@ class TetraConfig(GPTQConfig):
     and asymmetric quantization do not apply.  ``search_effort`` trades
     encoder time for quality: ``fast`` searches one trial scale, ``balanced``
     two trial scales, and ``paper`` two scales with a wider shrink grid.
+
+    The input width must leave an odd rotation factor ``k = width /
+    lowbit(width)`` of at most 255.  The rotation stores that factor as a
+    dense ``k x k`` checkpoint matrix, so wider odd factors are rejected
+    instead of paying O(k^3) construction and O(k^2) memory per layer.
     """
 
     method: METHOD = field(default=METHOD.TETRA)

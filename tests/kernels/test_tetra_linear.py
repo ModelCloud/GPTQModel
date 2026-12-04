@@ -368,3 +368,25 @@ def test_declares_expected_device_families():
     assert DEVICE.ROCM in TetraLinear.SUPPORTS_DEVICES
     assert TetraLinear.SUPPORTS_BITS == [2]
     assert TetraLinear.SUPPORTS_METHODS == [METHOD.TETRA]
+
+
+def test_validate_rejects_an_oversized_odd_rotation_factor():
+    ok, error = TetraLinear.validate(
+        bits=2, in_features=257, out_features=2, pack_dtype=torch.int32
+    )
+    assert not ok
+    assert isinstance(error, NotImplementedError)
+    assert "odd rotation factor" in str(error)
+
+    ok, error = TetraLinear.validate(
+        bits=2, in_features=255, out_features=2, pack_dtype=torch.int32
+    )
+    assert ok, error
+
+    # Construction validates before allocating the dense rotation payload.
+    with pytest.raises(NotImplementedError, match="odd rotation factor"):
+        TetraLinear(bits=2, in_features=257, out_features=2, bias=False)
+
+    module = TetraLinear(bits=2, in_features=255, out_features=2, bias=False)
+    assert module.rotation_k == 255
+    assert module.rotation_small.shape == (255, 255)
