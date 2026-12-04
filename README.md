@@ -33,6 +33,13 @@
 
 ## Latest News 🗞️🚀
 
+**7.15.0** · Unreleased
+
+- **Models** now include Qwen4 dense, Qwen4 MoE (including 35B-A3B), and Molmo3. Transformers 5.25.1 is the new minimum. [Model ports](docs/transformers5-model-ports.md)
+- **FITQ** adds 2–6-bit trellis quantization with CPU encoding and accelerated inference. [FITQ](docs/fitq.md)
+- **Kernels** gain fused FP16/BF16 NVFP4 inference and native EXL3 R4NX encoding on CUDA and ROCm. [NVFP4](docs/nvfp4.md) · [EXL3](docs/exl3-native-decode.md)
+- **DataShoal** handles calibration datasets and SafeTensors I/O. The `media` extra replaces `vision`. [7.15.0 changelog](docs/changelog/recent.md#7150)
+
 **7.14.0**
 
 - **New quantizers:** [SINQ](docs/sinq.md) (calibration-free, or calibrated A-SINQ with `SINQConfig(awq=True)`; NF4/NF3 codebooks and opt-in 2D tiling), [TWLA](docs/twla.md) ternary weights with optional low-bit activations, [Tetra](docs/tetra.md) 2-bit Leech-lattice blocks, [NVFP4](docs/nvfp4.md) weight-only with Schur Replay, an [OSTQuant](docs/ostquant.md) W4A16 stage, [JointQ](docs/jointq.md), [ADMM-Q](docs/admmq.md), [MoEQuant](docs/moequant.md) EBSS/AGQ calibration for MoE models, [G2PTQ](docs/g2ptq.md), [LeapQuant](docs/leapquant.md) recurrent-state quantization, and [CPTC](docs/cptc.md) trellis coding with two-sided YAQA calibration.
