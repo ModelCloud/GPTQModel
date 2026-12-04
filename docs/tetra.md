@@ -17,24 +17,28 @@ reference source was copied.
 
 ```mermaid
 flowchart TD
-    A[GPTQModel.load with TetraConfig] --> B[TetraProcessor]
-    B --> C[Calibration capture: H = mean x^T x per module]
-    C --> D[Shared-input dedup: sibling projections adopt one Hessian]
-    D --> E[Tetra.quantize_weight]
-    E --> F[Build rotation Q = Q_odd x H_m x D]
-    F --> G[Rotate W and H]
-    G --> H[Row scale = RMS block norm]
-    H --> I[Fit two gain centroids by Lloyd-Max]
-    I --> J[Damped inverse-Cholesky factor U, H^-1 = U^T U]
-    J --> K{24-column block loop}
-    K --> L[Encode block: two trial scales, shrink grid, both parities, trellis join, rank repair]
-    L --> M[Decode the chosen word and form the block error]
-    M --> N[Compensate: W_rest -= E U_QQ^-1 U_Qq]
-    N --> K
-    K --> O[Tail columns left unquantized and compensated]
-    O --> P[TetraQuantResult: codes, row_scales, gain_centroids, tail, rotation]
-    P --> Q[TetraLinear.pack]
-    Q --> R[Save checkpoint]
+    A["GPTQModel.load with TetraConfig"] --> B["TetraProcessor"]
+    B --> C["Calibration capture: H = mean x^T x per module"]
+    C --> D["Shared-input dedup: sibling projections adopt one Hessian"]
+    D --> E["Tetra.quantize_weight"]
+    E --> F{"should_use_fallback(fallback, nsamples, expected_nsamples)?"}
+    F -- yes --> G["Rotate W; fit row scales and gain centroids"]
+    G --> H["Encode each 24-column block independently"]
+    H --> P
+    F -- no --> I["Build rotation Q = Q_odd x H_m x D"]
+    I --> J["Rotate W and H"]
+    J --> K["Row scale = RMS block norm"]
+    K --> L["Fit two gain centroids by Lloyd-Max"]
+    L --> M["Damped inverse-Cholesky factor U, H^-1 = U^T U"]
+    M --> N{"24-column block loop"}
+    N --> O["Encode block: two trial scales, shrink grid, both parities, trellis join, rank repair"]
+    O --> Q["Decode the chosen word and form the block error"]
+    Q --> R["Compensate: W_rest -= E U_QQ^-1 U_Qq"]
+    R --> N
+    N --> S["Tail columns left unquantized and compensated"]
+    S --> P["TetraQuantResult: codes, row_scales, gain_centroids, tail, rotation"]
+    P --> T["TetraLinear.pack"]
+    T --> U["Save checkpoint"]
 ```
 
 The encoder searches two trial scales (`1.0` and `1.14` times the
@@ -169,6 +173,41 @@ under autocast and round once after the bias add.
   requests `BACKEND.TETRA_TRITON` on a CPU-only host is rejected by the
   device contract instead of silently running another method's kernel.
 
+### Calibration-coverage fallback
+
+`Tetra.quantize_weight` checks the module's configured `Fallback.threshold`
+against the calibration tokens it actually saw (`nsamples`) and the run's
+total (`expected_nsamples`) before it converts, rotates or factors the
+Hessian. A module below the threshold takes the data-independent path: the
+weight is still rotated and encoded with the same 24-column codec, but the
+Hessian is neither rotated nor factored and a block's error is not fed into
+later blocks. Tetra has no separate scalar grid, so this per-block path is
+its RTN strategy; other `FallbackStrategy` values do not change the codec.
+The decision is recorded in `fallback_used` and
+`TetraQuantResult.stats["fallback"]`; `stats["damp"]` is `0.0`.
+
+```mermaid
+flowchart TD
+    A["Tetra.quantize_weight(W, H)"] --> B{"should_use_fallback(fallback, nsamples, expected_nsamples)?"}
+    B -- yes --> C["Rotate W; fit row scales and gain centroids"]
+    C --> D["Encode each 24-column block independently"]
+    D --> E["fallback_used = True; stats.fallback = True; damp = 0.0"]
+    B -- no --> F{"H usable?"}
+    F -- no --> G["H = identity; fallback_used = True"]
+    F -- yes --> H["Rotate H; fallback_used = False"]
+    G --> I["Damped inverse-Cholesky factor"]
+    H --> I
+    I --> J["Encode blocks with error feedback"]
+    J --> K["stats.fallback = fallback_used"]
+```
+
+| Aspect | Before | After |
+| --- | --- | --- |
+| Threshold | Read into `self.fallback`, never evaluated by `quantize_weight` | Evaluated before the Hessian path with `should_use_fallback` |
+| Low-coverage module | Identity Hessian, Hessian rotation, damped factor and block error feedback still ran | No Hessian rotation, factor or error feedback; blocks encoded independently |
+| Zero-coverage module | Same Hessian work on an identity Hessian | Threshold path applies with the default `0.5%` threshold |
+| Reporting | `fallback_used` set only for an unusable Hessian | `fallback_used` and `stats["fallback"]` cover both threshold and unusable-Hessian cases |
+
 ## Checkpoint lifecycle
 
 ```mermaid
@@ -203,8 +242,11 @@ config = TetraConfig(
 Tetra is a fixed 2-bit, 24-weight-block format. `bits != 2`, `group_size != -1`,
 `desc_act=True` and `sym=False` are rejected at construction instead of being
 silently ignored. Set Tetra options globally and use `dynamic` rules to
-exclude projections. The quantizer needs a calibration Hessian. A module
-with no usable Hessian falls back to the identity and records `fallback_used`.
+exclude projections. The quantizer uses the calibration Hessian for block
+error feedback. Modules below `fallback.threshold` (the default `Fallback()`
+uses `0.5%`) skip the Hessian rotation, factor and feedback and encode each
+block independently; a module with no usable Hessian instead substitutes the
+identity Hessian. Both cases record `fallback_used`.
 
 ## Failure contracts
 

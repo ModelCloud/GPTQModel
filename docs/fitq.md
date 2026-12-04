@@ -45,15 +45,20 @@ Matrix dimensions must be multiples of 16.
 
 ```mermaid
 flowchart TD
-    A[FITQProcessor: H = mean x^T x per module, shared-input dedup] --> B[Rotate: W~ = V W U^T, H~ = U H U^T]
-    B --> C[s_row = RMS of each W~ row]
-    C --> D[Damped inverse-Cholesky factor of H~]
-    D --> E{16-column block loop}
-    E --> F[Encode the block's tiles: tail-biting beam search, native kernel]
-    F --> G[Feed the block error into the remaining columns]
-    G --> E
-    E --> H[Optional: closed-form row-scale refit for the chosen codes]
-    H --> I[FITQLinear.pack]
+    A["FITQProcessor: H = mean x^T x per module, shared-input dedup"] --> B{"should_use_fallback(fallback, nsamples, expected_nsamples)?"}
+    B -- yes --> C["Rotate W only: W~ = V W U^T"]
+    C --> D["s_row = RMS of each W~ row"]
+    D --> E["Encode each 16-column block independently (compensate=False)"]
+    E --> M
+    B -- no --> F["Rotate W and H: W~ = V W U^T, H~ = U H U^T"]
+    F --> G["s_row = RMS of each W~ row"]
+    G --> H["Damped inverse-Cholesky factor of H~"]
+    H --> J{"16-column block loop"}
+    J --> K["Encode the block's tiles: tail-biting beam search, native kernel"]
+    K --> L["Feed the block error into the remaining columns"]
+    L --> J
+    J --> I["Optional: closed-form row-scale refit for the chosen codes"]
+    I --> M["FITQLinear.pack"]
 ```
 
 * **Rotation** follows the format's converter rule (§7.2): `rot_in` is the
@@ -105,6 +110,42 @@ flowchart TD
   floor-amplified noise. A non-zero record whose final relative weight error
   exceeds `1.0` is rejected: the fp16 scale floor (or a bad Hessian) made the
   quantization useless, and writing it would amplify the weight.
+
+### Calibration-coverage fallback
+
+`FITQ.quantize_weight` evaluates `Fallback.threshold` against the module's
+captured tokens (`nsamples`) and the run total (`expected_nsamples`) before it
+touches the Hessian. A module below the threshold still rotates the weight and
+uses the same tile encoder, but it skips the Hessian rotation, the damped
+factor and block error feedback: `fitq_ldlq` runs with `compensate=False`, so
+each 16-column block is encoded independently. Row-scale refit is skipped on
+this path. FITQ has no separate scalar grid, so this per-block path is its RTN
+strategy; other `FallbackStrategy` values do not change the codec. The
+decision is recorded in `fallback_used` and `FITQQuantResult.stats["fallback"]`;
+`stats["damp"]` is `0.0`.
+
+```mermaid
+flowchart TD
+    A["FITQ.quantize_weight(W, H)"] --> B{"should_use_fallback(fallback, nsamples, expected_nsamples)?"}
+    B -- yes --> C["Rotate W; s_row = RMS of each W~ row"]
+    C --> D["fitq_ldlq(compensate=False): encode each 16-column block independently"]
+    D --> E["fallback_used = True; stats.fallback = True; damp = 0.0"]
+    B -- no --> F{"H usable?"}
+    F -- no --> G["H = identity; fallback_used = True"]
+    F -- yes --> H["Rotate H; fallback_used = False"]
+    G --> I["Damped inverse-Cholesky factor"]
+    H --> I
+    I --> J["fitq_ldlq(compensate=True): encode blocks with error feedback"]
+    J --> K["Optional row-scale refit"]
+    K --> L["stats.fallback = fallback_used"]
+```
+
+| Aspect | Before | After |
+| --- | --- | --- |
+| Threshold | Read into `self.fallback`, never evaluated by `quantize_weight` | Evaluated before the Hessian path with `should_use_fallback` |
+| Low-coverage module | Identity Hessian, Hessian rotation, damped factor, error feedback and refit still ran | No Hessian rotation, factor, feedback or refit; blocks encoded independently |
+| Zero-coverage module | Same Hessian work on an identity Hessian | Threshold path applies with the default `0.5%` threshold |
+| Reporting | `fallback_used` set only for an unusable Hessian | `fallback_used` and `stats["fallback"]` cover both threshold and unusable-Hessian cases |
 
 ## Inference
 

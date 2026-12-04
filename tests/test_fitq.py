@@ -9,7 +9,7 @@ import torch
 from gptqmodel import FITQConfig
 from gptqmodel.nn_modules.qlinear.fitq import FITQLinear
 from gptqmodel.quantization import fitq as fitq_quant
-from gptqmodel.quantization.config import FITQ_VALID_BITS, METHOD, fitq_code_name
+from gptqmodel.quantization.config import FITQ_VALID_BITS, METHOD, Fallback, fitq_code_name
 from gptqmodel.quantization.fitq import FITQ, hessian_error, refit_row_scales
 
 
@@ -65,6 +65,64 @@ def test_quantize_and_module_forward_agree(bits):
     # Integer buffers keep the fp16 row scales and the fp32 unit bit-exact.
     assert torch.equal(module.s_row_f16(), result.s_row)
     assert module.unit == result.unit
+
+
+def test_fallback_threshold_skips_hessian_compensation(monkeypatch):
+    lin, _ = _linear(n=32, k=64, seed=5)
+    q = FITQ(lin, FITQConfig(bits=3, keep=16), bits=3)
+    q.fallback = Fallback()
+    q.expected_nsamples = 10000.0
+    q.nsamples = 1
+
+    calls = []
+    original = fitq_quant.recover_damped_hessian_factor
+
+    def record(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(fitq_quant, "recover_damped_hessian_factor", record)
+    result, err = q.quantize_weight(
+        lin.weight.data.float(), torch.eye(64, dtype=torch.float64)
+    )
+
+    assert result.stats["fallback"] is True
+    assert q.fallback_used is True
+    assert calls == []
+    assert math.isfinite(err)
+    assert float(result.quantized_weight.abs().max()) > 0
+
+    # The fallback payload must still pack into the FITQ runtime.
+    module = FITQLinear(bits=3, in_features=64, out_features=32, bias=True)
+    module.pack(lin, fitq_result=result)
+    x = torch.randn(4, 64)
+    expected = torch.nn.functional.linear(x, result.quantized_weight.float(), lin.bias)
+    torch.testing.assert_close(module(x), expected, rtol=1e-5, atol=1e-5)
+
+
+def test_fallback_threshold_keeps_hessian_path_when_covered(monkeypatch):
+    lin, _ = _linear(n=32, k=64, seed=5)
+    q = FITQ(lin, FITQConfig(bits=3, keep=16), bits=3)
+    q.fallback = Fallback()
+    q.expected_nsamples = 10000.0
+    q.nsamples = 9000
+
+    calls = []
+    original = fitq_quant.recover_damped_hessian_factor
+
+    def record(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(fitq_quant, "recover_damped_hessian_factor", record)
+    result, err = q.quantize_weight(
+        lin.weight.data.float(), torch.eye(64, dtype=torch.float64)
+    )
+
+    assert result.stats["fallback"] is False
+    assert q.fallback_used is False
+    assert len(calls) == 1
+    assert math.isfinite(err)
 
 
 def test_row_scale_refit_is_optimal_for_fixed_codes():

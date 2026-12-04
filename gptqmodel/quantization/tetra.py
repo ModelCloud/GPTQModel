@@ -23,6 +23,7 @@ import transformers
 
 from ..looper.named_module import NamedModule
 from ..quantization.config import TetraConfig
+from ..utils.fallback import should_use_fallback
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
 from .gptq import recover_damped_hessian_factor
@@ -399,25 +400,41 @@ class Tetra:
         nblocks = columns // DIM
         tail = columns % DIM
 
-        hessian = hessian.to(device=device, dtype=torch.float32)
-        if not owns_hessian:
-            hessian = hessian.clone()
-        if not self._hessian_is_usable(hessian):
-            log.warn(
-                f"Tetra: `{self.name}` has no usable Hessian (samples={self.nsamples}); "
-                "using the identity Hessian."
-            )
-            hessian = torch.eye(columns, dtype=torch.float32, device=device)
+        self.fallback_used = False
+        fallback_requested = should_use_fallback(
+            self.fallback, float(self.nsamples), self.expected_nsamples
+        )
+        if fallback_requested:
             self.fallback_used = True
+            log.warn(
+                f"Tetra: `{self.name}` observed {self.nsamples} calibration tokens, below the "
+                f"configured fallback {self.fallback!r}; encoding each block independently "
+                "without Hessian compensation."
+            )
+            factor = None
+            used_damp = 0.0
+            weight = weight.clone().float()
+        else:
+            hessian = hessian.to(device=device, dtype=torch.float32)
+            if not owns_hessian:
+                hessian = hessian.clone()
+            if not self._hessian_is_usable(hessian):
+                log.warn(
+                    f"Tetra: `{self.name}` has no usable Hessian (samples={self.nsamples}); "
+                    "using the identity Hessian."
+                )
+                hessian = torch.eye(columns, dtype=torch.float32, device=device)
+                self.fallback_used = True
 
-        dead = torch.diagonal(hessian) == 0
-        hessian.diagonal().masked_fill_(dead, 1.0)
-        weight = weight.clone().float()
-        weight.masked_fill_(dead.unsqueeze(0), 0.0)
+            dead = torch.diagonal(hessian) == 0
+            hessian.diagonal().masked_fill_(dead, 1.0)
+            weight = weight.clone().float()
+            weight.masked_fill_(dead.unsqueeze(0), 0.0)
 
         rotation = TetraRotation(columns, int(qcfg.rotation_seed)).to(device)
         weight_rot = rotation.apply_rows(weight)
-        hessian_rot = rotation.rotate_hessian(hessian)
+        if not fallback_requested:
+            hessian_rot = rotation.rotate_hessian(hessian)
 
         if nblocks == 0:
             codes = torch.zeros((rows, 0, 6), dtype=torch.uint8, device=device)
@@ -450,17 +467,18 @@ class Tetra:
             raise ValueError(f"Tetra: row scales for {self.name!r} cannot be stored as finite float32 values.")
         centroids = fit_gain_centroids(weight_rot, row_scales)
 
-        factor, used_damp = recover_damped_hessian_factor(
-            hessian_rot,
-            damp_percent=float(qcfg.percdamp),
-            damp_auto_increment=float(qcfg.damp_auto_increment),
-            name=self.name,
-        )
-        if factor is None:
-            raise RuntimeError(
-                f"Tetra: Hessian for `{self.name}` is not positive definite; "
-                "increase `percdamp` or provide more calibration data."
+        if not fallback_requested:
+            factor, used_damp = recover_damped_hessian_factor(
+                hessian_rot,
+                damp_percent=float(qcfg.percdamp),
+                damp_auto_increment=float(qcfg.damp_auto_increment),
+                name=self.name,
             )
+            if factor is None:
+                raise RuntimeError(
+                    f"Tetra: Hessian for `{self.name}` is not positive definite; "
+                    "increase `percdamp` or provide more calibration data."
+                )
 
         tables = tetra_tables(device)
         search = _TETRA_SEARCH.get(qcfg.search_effort, _TETRA_SEARCH["balanced"])
@@ -487,7 +505,7 @@ class Tetra:
             error = block - decoded
             # The untouched columns include the exact tail: it is unquantized,
             # so it can absorb the block error without adding any of its own.
-            if end < columns:
+            if factor is not None and end < columns:
                 block_factor = factor[start:end, start:end]
                 scaled = torch.linalg.solve_triangular(
                     block_factor.t(), error.t(), upper=False
