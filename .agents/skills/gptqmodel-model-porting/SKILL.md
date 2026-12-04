@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 name: gptqmodel-model-porting
-description: Port a model's config and modeling code into gptqmodel/models/ports on the Transformers 5.25 ABI, with no transformers.models.* imports, no checkpoint Python and no backward-compatibility paths. Use when adding a model, alias or definition, or when editing any port.
+description: Independently implement a model in gptqmodel/models/ports on the Transformers 5.25 ABI. Use external modeling only as a behavioral reference. Apply when adding a model, alias or definition, or when editing any port.
 ---
 
 # Model porting on the Transformers 5.25 ABI
@@ -31,10 +31,10 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
    `tokenization_utils_*`/`TokenizersBackend`, `image_processing_utils*`,
    `feature_extraction_utils`, `utils`. **Nothing from `transformers.models.*`**:
    not a config, block, norm, MLP, attention, rotary, vision tower, processor
-   or helper function. Copy what you need into the port.
-3. **5.25 conventions only, zero back-compat.** Write the port the way 5.25
-   native models are written (read `models/qwen3/modeling_qwen3.py` and
-   `models/qwen3_5/modeling_qwen3_5.py` in the 5.25 source):
+   or helper function. Reuse an existing GPT-QModel primitive or implement
+   the required behavior in GPT-QModel.
+3. **5.25 conventions only, zero back-compat.** Follow existing GPT-QModel
+   implementations such as `ports/ergo` and `ports/exaone`:
    - positions from `position_ids` / `cache.get_seq_length()`; no
      `cache_position` parameters or bookkeeping;
    - caches are `Cache` subclasses or 5.25 cache layers; kwarg
@@ -64,30 +64,32 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
    safetensors, huggingface_hub), not even temporarily or scoped. GPT-QModel
    checkpoints load through `GPTQModel.load`.
    `tests/test_transformers_unpatched.py` enforces this.
-5. **Checkpoint fidelity.** Keep the released checkpoint's state_dict keys,
-   numerics and module names. A port reproducing a non-native original keeps
-   that original's math; a port of a Transformers-native family must match
-   Transformers 5.25 exactly.
+5. **Checkpoint fidelity.** Preserve the released checkpoint's tensor owners,
+   shapes, and numerics. Compare against the pinned reference implementation,
+   including when the reference uses a newer Transformers framework.
+6. **Independent implementation.** Do not copy, translate, or mechanically
+   adapt external source, including Hugging Face Transformers modeling,
+   configuration, or processor modules. The release and reference specify
+   the behavior. The GPT-QModel implementation owns the code and structure.
 
 ## Procedure
 
-1. **Source.** Start from the 5.25 implementation (native family) or the
-   pinned original release (non-native). Record the source path/revision in
-   the port's `NOTICE`. Keep upstream copyright headers.
-2. **Vendor.** Create `gptqmodel/models/ports/<port>/` with `__init__.py`,
-   `configuration_<port>.py`, `modeling_<port>.py` (plus processor/tokenizer
-   modules if the definition loads them). Rewrite relative imports to the
-   allowed framework modules above; replace every `transformers.models.*`
-   import with local code (cross-family pieces such as a SigLIP tower are
-   copied into the port that uses them, or into a shared port that both
-   import).
+1. **Derive the contract.** Read the original configuration, checkpoint
+   inventory, and reference forward pass. Record tensor names, equations,
+   shape transformations, cache semantics, and input/output behavior.
+   Record the reference paths and revisions in the port's `NOTICE`.
+2. **Implement.** Start from empty package files and follow existing
+   GPT-QModel modeling patterns. Reuse package primitives across families
+   where the contracts match. Use the derived contract and the tests to drive
+   the new code. Review the diff for external source or mechanically
+   translated implementations before publishing.
 3. **Bind.** Give the definition a `LocalModelLoader(config_class=...,
    model_class=..., processor_class=..., tokenizer_class=...)`; set
    `config_architectures` only for released configs that omit `model_type`.
 4. **Prove it.**
    - **Native-family oracle:** on a tiny random config, the port's logits,
      generated tokens (cached generation vs no-cache full forward) and
-     state_dict keys/shapes equal Transformers 5.25's native class exactly.
+     state_dict keys/shapes match the pinned reference class.
      The oracle may import `transformers.models.*` **in tests only**.
    - **Release inventory:** the full-size meta model's key/shape inventory
      matches the released checkpoint index (store a sha256, not the JSON).
