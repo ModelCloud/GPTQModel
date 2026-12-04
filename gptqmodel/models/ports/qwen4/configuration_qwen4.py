@@ -22,7 +22,7 @@ class Qwen4TextConfig(PreTrainedConfig):
         hidden_act="silu", output_gate_type=None, rms_norm_eps=1e-6, attention_bias=False,
         attention_dropout=0.0, rope_parameters=None, max_position_embeddings=32768,
         full_attention_interval=4, layer_types=None, initializer_range=0.02, use_cache=True,
-        tie_word_embeddings=False, **kwargs,
+        tie_word_embeddings=False, pad_token_id=None, bos_token_id=None, eos_token_id=None, **kwargs,
     ):
         self.vocab_size, self.hidden_size, self.intermediate_size = vocab_size, hidden_size, intermediate_size
         self.num_hidden_layers = num_hidden_layers
@@ -56,7 +56,10 @@ class Qwen4TextConfig(PreTrainedConfig):
             raise ValueError("Qwen4 requires one index key head and a whole number of compression groups in its budget")
         if hc_count < 2 or (output_gate_type or hidden_act) not in ("sigmoid", "silu"):
             raise ValueError("Invalid Qwen4 residual stream count or output gate")
-        super().__init__(tie_word_embeddings=tie_word_embeddings, **kwargs)
+        super().__init__(
+            tie_word_embeddings=tie_word_embeddings, pad_token_id=pad_token_id,
+            bos_token_id=bos_token_id, eos_token_id=eos_token_id, **kwargs,
+        )
 
 
 class Qwen4VisionConfig(Qwen4ExpVisionConfig):
