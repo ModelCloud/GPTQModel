@@ -231,6 +231,23 @@ class FITQLinear(WeightOnlyQuantLinear):
         self._host_meta()
 
     def _validate_loaded_state(self) -> None:
+        tiles = (self.out_features // codec.TILE) * (self.in_features // codec.TILE)
+        expected = {
+            "fitq_streams": ((tiles, self.code.W), torch.int32),
+            "fitq_s_row": ((self.out_features,), torch.int16),
+            "fitq_sign_in": ((-(-self.in_features // 32),), torch.int32),
+            "fitq_sign_out": ((-(-self.out_features // 32),), torch.int32),
+            "fitq_meta": ((4,), torch.int32),
+        }
+        for name, (shape, dtype) in expected.items():
+            tensor = getattr(self, name, None)
+            if not isinstance(tensor, torch.Tensor):
+                raise ValueError(f"{type(self).__name__} `{self.name}`: missing buffer `{name}`.")
+            if tuple(tensor.shape) != shape or tensor.dtype != dtype:
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: buffer `{name}` must be "
+                    f"{dtype} {shape}, got {tensor.dtype} {tuple(tensor.shape)}."
+                )
         s_row = self.s_row_f16()
         valid = torch.isfinite(s_row) & (s_row >= 0)
         if not bool(valid.all()):
@@ -241,8 +258,8 @@ class FITQLinear(WeightOnlyQuantLinear):
             )
 
     def post_init(self, **kwargs):
-        self.validate_meta()
         self._validate_loaded_state()
+        self.validate_meta()
         super().post_init(**kwargs)
 
     def _validate_meta_fields(self, code_index: int, rot_in: int, rot_out: int, unit: float) -> None:

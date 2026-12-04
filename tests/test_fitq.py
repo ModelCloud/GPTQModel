@@ -410,3 +410,49 @@ def test_fitq_checkpoint_metadata_checked_at_post_init(field, value):
     layer.fitq_meta[field] = value
     with pytest.raises(ValueError, match="FITQLinear"):
         layer.post_init()
+
+
+@pytest.mark.parametrize(
+    "name,bad",
+    [
+        ("fitq_streams", lambda layer: layer.fitq_streams[:1]),
+        ("fitq_streams", lambda layer: layer.fitq_streams.to(torch.int64)),
+        ("fitq_s_row", lambda layer: layer.fitq_s_row[:-1]),
+        ("fitq_s_row", lambda layer: layer.fitq_s_row.to(torch.int32)),
+        ("fitq_sign_in", lambda layer: layer.fitq_sign_in[:1]),
+        ("fitq_sign_in", lambda layer: layer.fitq_sign_in.to(torch.float32)),
+        ("fitq_sign_out", lambda layer: layer.fitq_sign_out[:1]),
+        ("fitq_sign_out", lambda layer: layer.fitq_sign_out.to(torch.float32)),
+        ("fitq_meta", lambda layer: layer.fitq_meta[:3]),
+        ("fitq_meta", lambda layer: layer.fitq_meta.to(torch.float32)),
+    ],
+    ids=[
+        "streams-shape",
+        "streams-dtype",
+        "s-row-shape",
+        "s-row-dtype",
+        "sign-in-shape",
+        "sign-in-dtype",
+        "sign-out-shape",
+        "sign-out-dtype",
+        "meta-shape",
+        "meta-dtype",
+    ],
+)
+def test_post_init_rejects_invalid_buffer_layout(name, bad):
+    layer = FITQLinear(bits=3, in_features=64, out_features=64)
+    setattr(layer, name, bad(layer))
+    with pytest.raises(ValueError, match=rf"buffer `{name}`"):
+        layer.post_init()
+
+
+def test_post_init_rejects_buffer_dtype_after_assign_load():
+    source = FITQLinear(bits=3, in_features=64, out_features=64)
+    state = {key: value.clone() for key, value in source.state_dict().items()}
+    state["fitq_streams"] = state["fitq_streams"].to(torch.int64)
+
+    restored = FITQLinear(bits=3, in_features=64, out_features=64)
+    restored.load_state_dict(state, assign=True)
+    assert restored.fitq_streams.dtype == torch.int64
+    with pytest.raises(ValueError, match="buffer `fitq_streams`"):
+        restored.post_init()
