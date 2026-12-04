@@ -7,7 +7,8 @@ The checkpoint stores ordinary GPTQ-shaped ``qweight`` / ``qzeros`` /
 stored affine scale already includes SINQ's output-row scale. The 1D affine
 forward passes the column scale into the shared GPTQ Torch fast paths (fused
 GEMV, small-M GEMM and streaming decoder); 2D tiling and the codebook paths
-fold it into the dense wide reduction.
+decode bounded output-column tiles and reduce each one in wide precision, so
+no forward materializes the full-layer weight.
 
 With one-dimensional tiling ``sinq_scale`` is ``[in_features]``. With
 two-dimensional tiling it is ``[ceil(out_features / group_size),
@@ -30,7 +31,6 @@ from ._checkpoint_layout import TensorRule, _effective_group_size, gptq_tensor_r
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import decode_dtype_for_scales
 from ._g_idx import canonical_g_idx
-from ._numerics import linear_wide_bias
 from .torch import TorchLinear
 
 
@@ -114,6 +114,9 @@ class SinqLinear(TorchLinear):
 
     REQUIRES_FORMAT_V2 = True
     QUANT_TYPE = "sinq"
+
+    # At most 2^20 FP32 values (~4 MiB) of decoded weight per forward tile.
+    DECODE_TILE_VALUES = 1 << 20
 
     PACK_ARGS = ("scales", "zeros", "g_idx", "s_extra")
     CHECKPOINT_REQUIRED_BUFFERS = ("qweight", "scales", "qzeros", "sinq_scale")
@@ -579,16 +582,129 @@ class SinqLinear(TorchLinear):
         if self.codebook != "uniform" or self.sinq_scale.ndim != 1:
             # The affine fused/streaming decoders do not understand codebook
             # indices, and their input-column scale is one value per input
-            # channel. Keep the portable gather and the wide reduction, which
-            # applies a 2D scale per output-row block.
-            return linear_wide_bias(
-                x, self.effective_weight().T.to(device=x.device), self.bias
-            ).reshape(out_shape)
+            # channel. Decode bounded output-column tiles instead of building
+            # the full-layer weight, which the wide reduction would only read
+            # once.
+            return self._forward_tiled(x, out_shape)
         # SINQ checkpoints carry no online rotation; skip the identity
         # Hadamard transform and the eager-path indirection.
         if self._streaming_enabled and self._should_use_streaming(x):
             return self._forward_streaming(x, out_shape)
         return self._forward_eager(x, out_shape)
+
+    def _decode_tile_cols(self) -> int:
+        """Output columns decoded into one transient weight tile.
+
+        The tile is the unit of scratch: ``DECODE_TILE_VALUES`` bounds the FP32
+        weight it produces, and a final tile may be narrower. Nothing decoded
+        here outlives the reduction that consumes it.
+        """
+
+        budget = max(1, self.DECODE_TILE_VALUES // max(self.in_features, 1))
+        return min(self.out_features, budget)
+
+    def _decode_weight_tile(
+        self,
+        start: int,
+        stop: int,
+        g_idx: torch.Tensor,
+        zeros: torch.Tensor | None,
+    ) -> torch.Tensor:
+        """Decode output columns ``[start, stop)`` into one FP32 weight tile.
+
+        Only those columns are unpacked and gathered, so the transient weight
+        is bounded by the tile instead of the full layer. The stored affine
+        factors are applied here; the SINQ column scale is folded by
+        :meth:`_apply_column_scale`.
+        """
+
+        device = self.qweight.device
+        dtype = torch.float32
+        codes = self._unpack_weight_codes(columns=(start, stop))[: self.in_features]
+        if self.codebook != "uniform":
+            levels = codebook_tensor(self.codebook, device=device, dtype=dtype)
+            zero = self.sinq_zero[:, start:stop].to(device=device, dtype=dtype)
+            scale = self.scales[:, start:stop].to(device=device, dtype=dtype)
+            indices = codes.to(torch.int64).clamp_(0, levels.numel() - 1)
+            weight = (levels[indices] - zero[g_idx]) * scale[g_idx]
+            del indices
+        else:
+            zeros = zeros[:, start:stop].to(device=device)
+            scales = self.scales[:, start:stop].to(device=device)
+            # Match `_dequantize_from_codes`: widen the integer lanes only when
+            # the stored scale is not already FP32.
+            if scales.dtype != dtype:
+                scales = scales.to(dtype=dtype)
+                zeros = zeros.to(dtype=dtype)
+                codes = codes.to(dtype=dtype)
+            weight = scales[g_idx] * (codes - zeros[g_idx])
+        del codes
+        return self._apply_column_scale(weight, start, stop)
+
+    def _apply_column_scale(
+        self,
+        weight: torch.Tensor,
+        start: int,
+        stop: int,
+    ) -> torch.Tensor:
+        """Fold ``sinq_scale`` into one decoded tile.
+
+        A 1D scale is one value per input channel. A 2D scale is one such row
+        per output-row block, so a tile that crosses a block boundary applies
+        each block's row to its own columns. The multiply stays on the FP32
+        tile; a half-precision activation would round the product.
+        """
+
+        scale = self.sinq_scale.to(device=weight.device, dtype=weight.dtype)
+        if scale.ndim == 1:
+            weight *= scale.unsqueeze(-1)
+            return weight
+        rows = self.sinq_tile_rows
+        pos = start
+        while pos < stop:
+            block = pos // rows
+            end = min((block + 1) * rows, stop)
+            weight[:, pos - start:end - start] *= scale[block].unsqueeze(-1)
+            pos = end
+        return weight
+
+    def _forward_tiled(self, x: torch.Tensor, out_shape) -> torch.Tensor:
+        """Reduce one bounded weight tile at a time.
+
+        Each tile decodes in FP32, multiplies in the same wide reduction, and
+        is released before the next tile. The stored bias is added once to the
+        complete reduction and the visible output is rounded once, exactly as
+        the previous full-layer path did.
+        """
+
+        compute_dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
+        tile = self._decode_tile_cols()
+        flat_x = x.reshape(-1, x.shape[-1]).to(compute_dtype)
+        bias = self.bias
+        # Decode metadata once per forward, not once per tile.
+        g_idx = self.g_idx.to(device=self.qweight.device).long()
+        zeros = None if self.codebook != "uniform" else self.unpack_zero_points()
+        # Autocast would narrow the FP32 operands again, which is the round
+        # this path exists to defer.
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            pieces = []
+            for start in range(0, self.out_features, tile):
+                stop = min(start + tile, self.out_features)
+                weight = self._decode_weight_tile(start, stop, g_idx, zeros)
+                if weight.device != flat_x.device:
+                    weight = weight.to(device=flat_x.device)
+                if weight.dtype != compute_dtype:
+                    weight = weight.to(dtype=compute_dtype)
+                pieces.append(torch.mm(flat_x, weight))
+                del weight
+            # Concatenate the tile products rather than writing into a
+            # preallocated buffer: an in-place copy from a differentiable
+            # product would not track a gradient with respect to the input.
+            output = pieces[0] if len(pieces) == 1 else torch.cat(pieces, dim=-1)
+            output = output.reshape(out_shape)
+            if bias is not None:
+                output = output + bias.to(device=output.device, dtype=compute_dtype)
+            return output.to(x.dtype)
 
     def _should_use_streaming(self, x: torch.Tensor) -> bool:
         if self.codebook != "uniform" or self.sinq_scale.ndim != 1:
