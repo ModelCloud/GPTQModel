@@ -54,6 +54,8 @@ class TetraTritonLinear(TetraLinear):
     SUPPORTS_GRAPH_CAPTURE = False
     SUPPORTS_COMPILE_EAGER_REASON = ""
     SUPPORTS_AUTO_PADDING = True
+    # Any width is divisible by 1; the inherited `validate` bounds the odd
+    # rotation factor (see TetraLinear).
     SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
     SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
     SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM]

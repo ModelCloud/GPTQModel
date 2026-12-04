@@ -33,6 +33,7 @@ from .tetra_codec import (
     tetra_decode_words,
     tetra_encode_blocks,
     tetra_tables,
+    validate_tetra_rotation_width,
 )
 
 
@@ -67,15 +68,15 @@ class TetraRotation:
 
     ``m`` is the largest power of two dividing the width and ``k = n / m``.
     ``D`` is a random sign diagonal, ``H_m`` is the scaled Walsh-Hadamard
-    transform, and ``Q_odd`` is a small dense orthogonal block.
+    transform, and ``Q_odd`` is a small dense orthogonal block.  ``Q_odd`` is
+    stored as a ``k x k`` matrix and built with a QR decomposition, so widths
+    whose odd factor exceeds ``TETRA_MAX_ROTATION_K`` are rejected instead
+    of paying O(k^3) construction and O(k^2) payload per layer.
     """
 
     def __init__(self, n: int, seed: int):
-        if n <= 0:
-            raise ValueError("Tetra rotation needs a positive width")
         self.n = int(n)
-        self.m = self.n & -self.n
-        self.k = self.n // self.m
+        self.m, self.k = validate_tetra_rotation_width(self.n, context="TetraRotation")
         generator = torch.Generator(device="cpu").manual_seed(int(seed))
         signs = torch.where(torch.randn(self.n, generator=generator) < 0, -1.0, 1.0)
         if self.k > 1:
@@ -217,6 +218,9 @@ class Tetra:
             self.rows, self.columns = weight.shape[1], weight.shape[0]
         else:
             self.rows, self.columns = weight.shape[0], weight.shape[1]
+        # The rotation's dense odd factor is paid once per layer at quantization
+        # time, so reject an oversized width here instead of after calibration.
+        validate_tetra_rotation_width(self.columns, context=f"Tetra: `{self.name}`")
         self.dev = weight.device
         self.nsamples = 0
         self.fwd_counter = 0

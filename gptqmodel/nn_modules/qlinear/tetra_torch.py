@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -16,6 +16,7 @@ from ...quantization.tetra_codec import (
     DIM,
     tetra_decode_weights,
     tetra_decode_words,
+    tetra_rotation_width_error,
     tetra_tables,
 )
 from ...utils.backend import BACKEND
@@ -77,6 +78,9 @@ class TetraLinear(WeightOnlyQuantLinear):
     SUPPORTS_GRAPH_CAPTURE = False
     SUPPORTS_COMPILE_EAGER_REASON = "Tetra uses eager generation pending a static-cache generation benchmark."
     SUPPORTS_AUTO_PADDING = True
+    # Any width is divisible by 1.  `validate` additionally bounds the odd
+    # rotation factor (TETRA_MAX_ROTATION_K), because `rotation_small` is a
+    # dense k x k checkpoint payload.
     SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
     SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
     SUPPORTS_DEVICES = [
@@ -101,6 +105,46 @@ class TetraLinear(WeightOnlyQuantLinear):
     # so they take the single full decode instead.
     DECODE_TILE_VALUES = 1 << 20
     DECODE_TILE_MAX_THREADS = 8
+
+    @classmethod
+    def validate(
+        cls,
+        bits: int,
+        group_size: int = -1,
+        desc_act: bool = False,
+        sym: bool = True,
+        in_features: int = None,
+        out_features: int = None,
+        pack_dtype: torch.dtype = None,
+        dtype: Optional[torch.dtype] = None,
+        dynamic: Optional[dict] = None,
+        device: Optional[DEVICE | torch.device] = None,
+        trainable: Optional[bool] = None,
+        adapter=None,
+    ) -> Tuple[bool, Optional[Exception]]:
+        """Reject a width whose dense odd rotation factor would be oversized."""
+
+        ok, error = super().validate(
+            bits=bits,
+            group_size=group_size,
+            desc_act=desc_act,
+            sym=sym,
+            in_features=in_features,
+            out_features=out_features,
+            pack_dtype=pack_dtype,
+            dtype=dtype,
+            dynamic=dynamic,
+            device=device,
+            trainable=trainable,
+            adapter=adapter,
+        )
+        if not ok:
+            return ok, error
+        if in_features is not None:
+            error = tetra_rotation_width_error(in_features, context=cls.__name__)
+            if error is not None:
+                return False, NotImplementedError(error)
+        return True, None
 
     def __init__(
         self,

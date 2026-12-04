@@ -23,6 +23,10 @@ from gptqmodel.quantization.tetra import (
     fit_gain_centroids,
     recover_damped_hessian_factor,
 )
+from gptqmodel.quantization.tetra_codec import (
+    TETRA_MAX_ROTATION_K,
+    tetra_rotation_factors,
+)
 
 
 def _spd(width: int, seed: int) -> torch.Tensor:
@@ -55,6 +59,55 @@ def test_rotation_shape_and_power_of_two_split():
     assert rotation.small.shape == (9, 9)
     rotation = TetraRotation(24, seed=1)
     assert rotation.m == 8 and rotation.k == 3
+
+
+@pytest.mark.parametrize("width", (1, 2, 3, 5, 7, 24, 576, 1008))
+def test_rotation_supported_widths_stay_small(width):
+    m, k = tetra_rotation_factors(width)
+    assert width == m * k
+    assert k <= TETRA_MAX_ROTATION_K
+
+    rotation = TetraRotation(width, seed=11)
+    assert (rotation.m, rotation.k) == (m, k)
+    assert rotation.small.shape == (k, k)
+
+
+def test_rotation_factors_bound_the_odd_part():
+    # 4080 = 16 * 255 is the largest odd factor the rotation accepts; 4096 is
+    # a power of two and needs no dense factor at all.
+    assert TETRA_MAX_ROTATION_K == 255
+    assert tetra_rotation_factors(4080) == (16, 255)
+    assert tetra_rotation_factors(4096) == (4096, 1)
+
+
+def test_rotation_accepts_the_maximum_odd_factor():
+    rotation = TetraRotation(255, seed=3)
+    assert (rotation.m, rotation.k) == (1, 255)
+    assert rotation.small.shape == (255, 255)
+    identity = torch.eye(255)
+    forward = rotation.apply_rows(identity)
+    torch.testing.assert_close(forward @ forward.t(), identity, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("width", (257, 511, 1023, 4095))
+def test_rotation_rejects_an_oversized_odd_factor(width):
+    with pytest.raises(ValueError, match=rf"in_features={width} has odd rotation factor k="):
+        TetraRotation(width, seed=7)
+
+
+def test_rejected_rotation_never_runs_qr(monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("TetraRotation ran QR for a rejected width")
+
+    monkeypatch.setattr(torch.linalg, "qr", fail)
+    with pytest.raises(ValueError, match="odd rotation factor"):
+        TetraRotation(4095, seed=7)
+
+
+def test_quantizer_rejects_an_oversized_odd_factor_before_calibration():
+    layer = nn.Linear(4095, 4, bias=False)
+    with pytest.raises(ValueError, match=r"Tetra: `Linear`.*odd rotation factor"):
+        Tetra(layer, TetraConfig(search_effort="fast", offload_to_disk=False))
 
 
 def test_gain_centroids_are_sorted_and_positive():

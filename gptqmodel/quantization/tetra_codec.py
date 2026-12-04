@@ -23,7 +23,7 @@ from __future__ import annotations
 import itertools
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
 
@@ -48,6 +48,57 @@ TRIO = (0x00149F, 0x0F6840, 0xF08320)
 # scales are ALPHA*||x||/sqrt(24) and RATIO times it.
 ALPHA = 0.3218
 RATIO = 1.14
+
+# Tetra's rotation is Q = (Q_odd (x) H_m) D, where m is the largest power of
+# two dividing the width and k = width / m is odd.  Q_odd is a dense k x k
+# orthogonal factor built with a QR decomposition: building it costs O(k^3)
+# and the checkpoint payload costs O(k^2) per layer.  Bound the odd factor so
+# a width such as 4095 (k=4095) cannot silently spend tens of seconds and
+# 64 MiB per layer.  k is odd, so 255 is the largest accepted value.
+TETRA_MAX_ROTATION_K = 255
+
+
+def tetra_rotation_factors(width: int) -> Tuple[int, int]:
+    """Return ``(m, k)`` with ``m`` the largest power of two dividing ``width``."""
+
+    width = int(width)
+    if width <= 0:
+        raise ValueError("Tetra rotation needs a positive width")
+    m = width & -width
+    return m, width // m
+
+
+def _tetra_rotation_width_message(width: int, k: int, context: str) -> str:
+    return (
+        f"{context}: in_features={width} has odd rotation factor k={k}, above the "
+        f"supported maximum {TETRA_MAX_ROTATION_K}. The Tetra rotation stores a "
+        f"k x k orthogonal factor per layer, so building it costs O(k^3) and the "
+        f"checkpoint payload costs O(k^2). Quantize a width whose odd factor is at "
+        f"most {TETRA_MAX_ROTATION_K}, or pad the input width to a "
+        f"power-of-two-friendly size."
+    )
+
+
+def tetra_rotation_width_error(width: int, *, context: str = "Tetra") -> Optional[str]:
+    """Return why ``width`` cannot use the dense rotation factor, or ``None``."""
+
+    try:
+        _, k = tetra_rotation_factors(width)
+    except ValueError as exc:
+        return f"{context}: {exc}."
+    if k <= TETRA_MAX_ROTATION_K:
+        return None
+    return _tetra_rotation_width_message(width, k, context)
+
+
+def validate_tetra_rotation_width(width: int, *, context: str = "Tetra") -> Tuple[int, int]:
+    """Return ``(m, k)``, rejecting a width whose dense odd factor is too large."""
+
+    m, k = tetra_rotation_factors(width)
+    if k > TETRA_MAX_ROTATION_K:
+        raise ValueError(_tetra_rotation_width_message(width, k, context))
+    return m, k
+
 
 _RANK_CLASS_BITS = (0, 1, 1, 0, 0, 1, 1, 0)
 _RANK_WEIGHTS = tuple((2 * rank + 1) ** 2 for rank in range(8))
