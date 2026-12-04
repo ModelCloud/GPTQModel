@@ -17,6 +17,7 @@ from gptqmodel.quantization.nvfp4 import (
     encode_e4m3_codes,
     gptq_nvfp4_quantize,
     pack_e2m1_codes,
+    project_e4m3_scale,
     round_e2m1,
     unpack_e2m1_codes,
 )
@@ -106,6 +107,40 @@ def test_e4m3_code_roundtrip_covers_the_126_point_grid():
     assert codes.dtype == torch.uint8
     assert int(codes.min()) == 1 and int(codes.max()) == 126
     assert torch.allclose(decode_e4m3_codes(codes) * global_scale, effective, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("non_finite", [float("inf"), float("-inf"), float("nan")])
+def test_e4m3_encode_rejects_non_finite_scales(non_finite):
+    """A non-finite scale has no nearest E4M3 code and must be rejected."""
+
+    with pytest.raises(ValueError, match="finite scales"):
+        encode_e4m3_codes(torch.tensor([1.0, non_finite]), torch.tensor(1.0))
+
+
+@pytest.mark.parametrize("non_finite", [float("inf"), float("-inf"), float("nan")])
+def test_e4m3_encode_rejects_non_finite_global_scale(non_finite):
+    with pytest.raises(ValueError, match="finite global scale"):
+        encode_e4m3_codes(torch.tensor([1.0]), torch.tensor(non_finite))
+
+
+def test_e4m3_encode_rejects_float64_scale_that_overflows_float32():
+    """Validation must see the float32 values that reach the grid search."""
+
+    with pytest.raises(ValueError, match="finite scales"):
+        encode_e4m3_codes(torch.tensor([1e300], dtype=torch.float64), torch.tensor(1.0))
+
+
+def test_e4m3_encode_keeps_finite_saturation():
+    """Finite values at and above the maximum still saturate to code 126."""
+
+    codes = encode_e4m3_codes(torch.tensor([448.0, 1e9]), torch.tensor(1.0))
+    assert codes.tolist() == [126, 126]
+
+
+@pytest.mark.parametrize("non_finite", [float("inf"), float("-inf"), float("nan")])
+def test_e4m3_projection_rejects_non_finite_scales(non_finite):
+    with pytest.raises(ValueError, match="finite scales"):
+        project_e4m3_scale(torch.tensor([non_finite]), torch.tensor(1.0))
 
 
 def test_e4m3_decode_keeps_code_127_nan_instead_of_clamping_to_448():
