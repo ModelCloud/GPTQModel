@@ -97,6 +97,7 @@ class BACKEND(str, Enum):
 
     # FITQ trellis kernels
     FITQ_TORCH = "fitq_torch"
+    FITQ_CPU = "fitq_cpu"
     FITQ_CUDA = "fitq_cuda"
 
     # NF12 (NyoomFloat12) lossless 12-bit BF16 weights

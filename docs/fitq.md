@@ -24,7 +24,7 @@ model = GPTQModel.load("ibm-granite/granite-3.1-1b-a400m-instruct", FITQConfig(b
 model.quantize(CalibrationConfig(dataset=calibration, batch_size=4))
 model.save("granite-fitq-t3")
 
-model = GPTQModel.load("granite-fitq-t3")  # AUTO: native kernels on CUDA/ROCm
+model = GPTQModel.load("granite-fitq-t3")  # AUTO: native kernels on CUDA/ROCm, native CPU decoder
 ```
 
 | `bits` | Code type | Family | Default beam (`keep`) |
@@ -111,6 +111,7 @@ flowchart TD
 | Kernel | Backend | Tokens | Path |
 | --- | --- | --- | --- |
 | `FITQLinear` | `fitq_torch` | any | Rotate x, decode one bounded row tile of W~ at a time, `F.linear` per tile, unrotate. No decoded weight is retained. CPU, CUDA, ROCm, MPS. |
+| `FITQCpuLinear` | `fitq_cpu` | any | Rotate x, decode one bounded row tile of W~ with the native CPU op, `F.linear` per tile, unrotate. No decoded weight is retained; falls back to the Torch decode when the extension cannot be built. |
 | `FITQCudaLinear` | `fitq_cuda` | 1-8 | GEMV: each warp decodes a tile row in registers; fp32 FMA with x~ staged in shared memory. |
 | | | 9-64 | Fused tile decode into shared memory as exact bf16 integers, then `mma.sync.m16n8k16` (SM80+) or `v_wmma_f32_16x16x16_bf16` (gfx1200/gfx1201). On GB10 the accumulator block is specialized to `ceil(M / 8)` token tiles instead of a fixed 64 tokens. |
 | | | > 64 | Decode to a bf16 workspace, vendor GEMM. |
@@ -147,6 +148,52 @@ flowchart TD
 The packed `fitq_streams`, `fitq_s_row` and sign buffers remain the only
 resident weight representation. `dequantize_weight()` still returns a dense
 matrix for explicit export, but the module never installs it as a cache.
+
+### CPU native decode
+
+`FITQCpuLinear` replaces the Torch tile decode with
+`torch.ops.gptqmodel_fitq_cpu.dequant_rows`, a C++ port of the CUDA
+`dequant_kernel`/`step_word` helpers
+(`gptqmodel_ext/fitq_cpu/fitq_cpu_decode.cpp`). The op decodes only the
+requested `[row_start, row_end)` tile-row range into FP32; `_linear_rotated`
+multiplies that tile, releases it, and decodes the next one. It is bit-exact
+with `fitq_codec.dequantize_rotated_rows` on all seven codes, so the CPU path
+and the Torch path produce identical outputs. The op parallelizes over tiles
+with `at::parallel_for` and allocates no workspace beyond the returned tile.
+
+The extension is JIT-built on first use like the CPU encoder. If it cannot be
+built, `_rotated_rows` falls back to the Torch decode, so a checkpoint still
+loads and runs.
+
+| Tokens | `FITQLinear` (Torch decode) | `FITQCpuLinear` (native decode) | Speedup |
+| ---: | ---: | ---: | ---: |
+| 1 | 1371 ms | 22.5 ms | 61x |
+| 8 | 1431 ms | 66.1 ms | 22x |
+| 64 | 1826 ms | 493 ms | 3.7x |
+| 512 | 1791 ms | 498 ms | 3.6x |
+
+Single 4096 x 4096 t3 layer, FP32 activations, 24 intra-op threads, best of
+11 interleaved runs on a shared 24-core x86-64 host. These are layer timings,
+not end-to-end decode. The Torch path is decode-bound; at 512 tokens the
+native path is dominated by the FP32 GEMM.
+
+```mermaid
+flowchart TD
+    A["GPTQModel.load: METHOD.FITQ"] --> B{"device family"}
+    B -- "CUDA / ROCm" --> C["FITQCudaLinear"]
+    B -- CPU --> D["FITQCpuLinear"]
+    B -- other --> E["FITQLinear"]
+    D --> F{"gptqmodel_fitq_cpu.dequant_rows available?"}
+    F -- yes --> G["decode one bounded row tile with the native op"]
+    F -- no --> H["decode the tile with fitq_codec.dequantize_rotated_rows"]
+    G --> I["F.linear(xr, tile)"]
+    H --> I
+    I --> J["release tile; advance to the next row tile"]
+    J --> K["unrotate + bias + cast"]
+```
+
+The decoded tile is the only FP32 weight storage: the packed buffers remain
+the resident weight representation, and no dense matrix survives the forward.
 
 All `FITQCudaLinear` paths run as one `torch.ops.gptqmodel_fitq.forward` call:
 input rotation (register/shuffle/shared-memory FWHT), the matmul, and one
@@ -198,9 +245,10 @@ a 48-SM GB10 (24 MiB L2, 273 GB/s):
 "Before" is the generic kernel with the SM80-era two-blocks-per-SM split
 formula. These are matrix-level numbers, not full-model decode.
 
-AUTO selects `FITQCudaLinear` on CUDA and ROCm and `FITQLinear` elsewhere;
-`backend="fitq_torch"` forces the portable path. When the native extension
-cannot be built, `FITQCudaLinear` falls back to the Torch path.
+AUTO selects `FITQCudaLinear` on CUDA and ROCm, `FITQCpuLinear` on CPU, and
+`FITQLinear` elsewhere. `backend="fitq_torch"` forces the portable path and
+`backend="fitq_cpu"` forces the native CPU decoder. When the native extension
+cannot be built, both native classes fall back to the Torch path.
 
 ### Apple Silicon (MLX Metal)
 
