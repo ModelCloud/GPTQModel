@@ -390,6 +390,68 @@ class FITQLinear(WeightOnlyQuantLinear):
         return True, None
 
 
+class FITQCpuLinear(FITQLinear):
+    """FITQ linear decoded by the native CPU extension (``gptqmodel_fitq_cpu``).
+
+    The decode op fills one bounded FP32 tile-row block at a time and BLAS
+    multiplies it, so the module never retains a decoded weight matrix. It
+    reproduces :meth:`FITQLinear._rotated_rows` bit for bit and falls back to
+    the portable Torch decode when the extension cannot be built.
+    """
+
+    SUPPORTS_BACKENDS = [BACKEND.FITQ_CPU]
+    SUPPORTS_METHODS = [METHOD.FITQ]
+    SUPPORTS_FORMATS = {FORMAT.FITQ: 105}
+    SUPPORTS_BITS = [2, 2.5, 3, 3.5, 4, 5, 6]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_GRAPH_CAPTURE = False
+    SUPPORTS_COMPILE_EAGER_REASON = "FITQ CPU decode is an opaque torch.ops call."
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [16]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [16]
+    SUPPORTS_DEVICES = [DEVICE.CPU]
+    SUPPORTS_PLATFORM = [PLATFORM.ALL]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    QUANT_TYPE = "fitq_cpu"
+
+    def __init__(self, *args, backend: BACKEND = BACKEND.FITQ_CPU, **kwargs):
+        super().__init__(*args, backend=backend, **kwargs)
+
+    def _cpu_decode_ops(self):
+        from ...utils import fitq_cpu
+
+        return fitq_cpu.cpu_ops()
+
+    def _rotated_rows(self, row_start: int, row_end: int) -> torch.Tensor:
+        """Decode ``W~[row_start:row_end]`` with the native CPU op."""
+
+        ops = self._cpu_decode_ops()
+        if ops is None:
+            return super()._rotated_rows(row_start, row_end)
+        code = self.code
+        family = 0 if not code.split else (1 if code.is_q2 else 2)
+        return ops.dequant_rows(
+            self.fitq_streams,
+            self.s_row_f16(),
+            code.L,
+            code.trellis_kS,
+            family,
+            code.sc,
+            code.delta,
+            code.f_bits,
+            code.centre,
+            self.unit,
+            self.out_features,
+            self.in_features,
+            row_start,
+            row_end,
+        )
+
+
 GEMV_MAX_TOKENS = 8
 # Fused decode + tensor-core GEMM up to this many tokens; above it the decoded bf16
 # matrix is amortized over enough token tiles that dequant + vendor GEMM wins
