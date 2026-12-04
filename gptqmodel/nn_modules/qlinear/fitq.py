@@ -230,6 +230,21 @@ class FITQLinear(WeightOnlyQuantLinear):
     def validate_meta(self) -> None:
         self._host_meta()
 
+    def _validate_loaded_state(self) -> None:
+        s_row = self.s_row_f16()
+        valid = torch.isfinite(s_row) & (s_row >= 0)
+        if not bool(valid.all()):
+            index = int((~valid).nonzero()[0].item())
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: buffer `fitq_s_row` must contain "
+                f"finite non-negative fp16 row scales (first invalid at index {index})."
+            )
+
+    def post_init(self, **kwargs):
+        self.validate_meta()
+        self._validate_loaded_state()
+        super().post_init(**kwargs)
+
     def _validate_meta_fields(self, code_index: int, rot_in: int, rot_out: int, unit: float) -> None:
         if not 0 <= code_index < len(CODE_ORDER):
             raise ValueError(f"FITQLinear `{self.name}`: invalid checkpoint code index {code_index}.")

@@ -360,3 +360,46 @@ def test_fitq_checkpoint_metadata_checked_by_first_forward(field, value):
     layer.fitq_meta[field] = value
     with pytest.raises(ValueError, match="FITQLinear"):
         layer(torch.ones(1, 16))
+
+
+@pytest.mark.parametrize("bad", (float("nan"), float("inf"), float("-inf")))
+def test_post_init_rejects_non_finite_row_scale(bad):
+    layer = FITQLinear(bits=3, in_features=16, out_features=16)
+    layer.post_init()
+
+    layer.fitq_s_row.view(torch.float16)[0] = bad
+    with pytest.raises(ValueError, match="buffer `fitq_s_row`"):
+        layer.post_init()
+
+
+def test_post_init_rejects_negative_row_scale():
+    layer = FITQLinear(bits=3, in_features=16, out_features=16)
+    layer.fitq_s_row.view(torch.float16)[0] = -1.0
+    with pytest.raises(ValueError, match="buffer `fitq_s_row`"):
+        layer.post_init()
+
+
+def test_post_init_accepts_zero_row_scale():
+    layer = FITQLinear(bits=3, in_features=16, out_features=16)
+    assert torch.equal(layer.s_row_f16(), torch.zeros(16, dtype=torch.float16))
+    layer.post_init()
+    assert bool(torch.isfinite(layer(torch.ones(1, 16))).all())
+
+
+def test_checkpoint_load_rejects_non_finite_row_scale():
+    source = FITQLinear(bits=3, in_features=16, out_features=16)
+    state = {key: value.clone() for key, value in source.state_dict().items()}
+    state["fitq_s_row"].view(torch.float16)[0] = float("nan")
+
+    restored = FITQLinear(bits=3, in_features=16, out_features=16)
+    restored.load_state_dict(state)
+    with pytest.raises(ValueError, match="buffer `fitq_s_row`"):
+        restored.post_init()
+
+
+@pytest.mark.parametrize("field,value", [(0, -1), (0, 99), (1, 3), (3, 0x7FC00000)])
+def test_fitq_checkpoint_metadata_checked_at_post_init(field, value):
+    layer = FITQLinear(bits=6, in_features=16, out_features=16)
+    layer.fitq_meta[field] = value
+    with pytest.raises(ValueError, match="FITQLinear"):
+        layer.post_init()

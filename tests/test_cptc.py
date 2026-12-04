@@ -717,3 +717,72 @@ def test_cpu_native_encoder_is_selected_for_quantize_weight(monkeypatch):
         reference = quantize_weight(weight, spec, device=torch.device("cpu"), table=table)
     for actual, expected in zip(native, reference, strict=True):
         assert torch.equal(actual, expected)
+
+
+def _valid_cptc_layer(*, bits=4, in_features=16, out_features=4, yaqa=False):
+    layer = CPTCLinear(bits, in_features, out_features, yaqa=yaqa)
+    layer.cptc_table.copy_(gaussian_table(layer.spec, "cpu"))
+    layer.cptc_coeffs.copy_(torch.tensor(layer.spec.coefficients(), dtype=torch.int32))
+    if yaqa:
+        layer.cptc_input_signs.fill_(1)
+        layer.cptc_output_signs.fill_(1)
+    return layer
+
+
+@pytest.mark.parametrize("bad", (float("nan"), float("inf"), float("-inf")))
+def test_post_init_rejects_non_finite_scale(bad):
+    layer = _valid_cptc_layer()
+    layer.post_init()
+
+    layer.cptc_scale_bits.view(torch.float32)[0, 0] = bad
+    with pytest.raises(ValueError, match="buffer `cptc_scale_bits`"):
+        layer.post_init()
+
+
+def test_post_init_rejects_negative_scale():
+    layer = _valid_cptc_layer()
+    layer.cptc_scale_bits.view(torch.float32)[0, 0] = -1.0
+    with pytest.raises(ValueError, match="buffer `cptc_scale_bits`"):
+        layer.post_init()
+
+
+@pytest.mark.parametrize("code", (127, 255))
+def test_post_init_rejects_reserved_table_code(code):
+    layer = _valid_cptc_layer()
+    layer.cptc_table[0] = code
+    with pytest.raises(ValueError, match="buffer `cptc_table`"):
+        layer.post_init()
+
+
+def test_post_init_rejects_non_canonical_coefficients():
+    layer = _valid_cptc_layer()
+    layer.cptc_coeffs[0] = int(layer.cptc_coeffs[0]) ^ 1
+    with pytest.raises(ValueError, match="buffer `cptc_coeffs`"):
+        layer.post_init()
+
+
+@pytest.mark.parametrize("name", CPTCLinear.YAQA_BUFFERS)
+@pytest.mark.parametrize("bad", (0, 2))
+def test_post_init_rejects_non_pm1_yaqa_signs(name, bad):
+    layer = _valid_cptc_layer(in_features=32, out_features=32, yaqa=True)
+    getattr(layer, name)[0] = bad
+    with pytest.raises(ValueError, match=rf"buffer `{name}`"):
+        layer.post_init()
+
+
+def test_post_init_accepts_valid_zero_scale_payload():
+    layer = _valid_cptc_layer()
+    assert torch.count_nonzero(layer.cptc_scale_bits) == 0
+    layer.post_init()
+    assert bool(torch.isfinite(layer(torch.ones(1, 16))).all())
+
+
+def test_cptc_checkpoint_load_rejects_non_finite_scale():
+    source = _valid_cptc_layer()
+    state = {key: value.clone() for key, value in source.state_dict().items()}
+    state["cptc_scale_bits"].view(torch.float32)[0, 0] = float("nan")
+
+    restored = _valid_cptc_layer()
+    restored.load_state_dict(state)
+    with pytest.raises(ValueError, match="buffer `cptc_scale_bits`"):
+        restored.post_init()
