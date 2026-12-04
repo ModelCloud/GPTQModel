@@ -31,6 +31,7 @@ from typing import Any, Dict, Optional, Tuple
 import torch
 
 from ..quantization.config import FITQConfig, fitq_code_name
+from ..utils.fallback import should_use_fallback
 from ..utils.logger import setup_logger
 from . import fitq_codec as codec
 from .gptq import recover_damped_hessian_factor
@@ -148,13 +149,23 @@ def encode_tiles(
 @torch.no_grad()
 def fitq_ldlq(
     weight_rot: torch.Tensor,
-    factor: torch.Tensor,
+    factor: Optional[torch.Tensor],
     s_row: torch.Tensor,
     code: codec.FITQCode,
     unit: float,
     keep: int,
+    *,
+    compensate: bool = True,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Block LDLQ in the rotated basis. Returns (streams int32 [tiles, W], decoded W~q fp32)."""
+    """Block LDLQ in the rotated basis. Returns (streams int32 [tiles, W], decoded W~q fp32).
+
+    ``compensate=False`` encodes each 16-column block independently and ignores
+    ``factor``; it is the data-independent fallback used when calibration
+    coverage is below the configured threshold.
+    """
+
+    if compensate and factor is None:
+        raise ValueError("fitq_ldlq: `factor` is required when compensation is enabled.")
 
     rows, columns = weight_rot.shape
     tile_rows, tile_cols = rows // codec.TILE, columns // codec.TILE
@@ -173,7 +184,7 @@ def fitq_ldlq(
         streams[:, j] = words
         dq = ((q.reshape(rows, codec.TILE).to(torch.float32) - centre) * unit_t) * s32
         decoded[:, start:end] = dq
-        if end < columns:
+        if compensate and end < columns:
             error = block - dq
             scaled = torch.linalg.solve_triangular(factor[start:end, start:end].t(), error.t(), upper=False).t()
             working[:, end:] -= scaled @ factor[start:end, end:]
@@ -292,19 +303,35 @@ class FITQ(Tetra):
                 "dimensions to be multiples of 16."
             )
         started = time.time()
-        hessian = hessian.to(device=device, dtype=torch.float64)
-        if not owns_hessian:
-            hessian = hessian.clone()
-        if not self._hessian_is_usable(hessian):
-            log.warn(
-                f"FITQ: `{self.name}` has no usable Hessian (samples={self.nsamples}); using the identity."
-            )
-            hessian = torch.eye(columns, dtype=torch.float64, device=device)
+        self.fallback_used = False
+        fallback_requested = should_use_fallback(
+            self.fallback, float(self.nsamples), self.expected_nsamples
+        )
+        if fallback_requested:
             self.fallback_used = True
-        dead = torch.diagonal(hessian) == 0
-        hessian.diagonal().masked_fill_(dead, 1.0)
-        weight = weight.to(torch.float32).clone()
-        weight.masked_fill_(dead.unsqueeze(0), 0.0)
+            log.warn(
+                f"FITQ: `{self.name}` observed {self.nsamples} calibration tokens, below the "
+                f"configured fallback {self.fallback!r}; encoding each block independently "
+                "without Hessian compensation."
+            )
+            factor = None
+            used_damp = 0.0
+            hessian_metric = torch.eye(columns, dtype=torch.float32, device=device)
+            weight = weight.to(torch.float32).clone()
+        else:
+            hessian = hessian.to(device=device, dtype=torch.float64)
+            if not owns_hessian:
+                hessian = hessian.clone()
+            if not self._hessian_is_usable(hessian):
+                log.warn(
+                    f"FITQ: `{self.name}` has no usable Hessian (samples={self.nsamples}); using the identity."
+                )
+                hessian = torch.eye(columns, dtype=torch.float64, device=device)
+                self.fallback_used = True
+            dead = torch.diagonal(hessian) == 0
+            hessian.diagonal().masked_fill_(dead, 1.0)
+            weight = weight.to(torch.float32).clone()
+            weight.masked_fill_(dead.unsqueeze(0), 0.0)
 
         rot_in, rot_out = fitq_rotation_blocks(rows, columns)
         sign_in = fitq_signs(columns, qcfg.rotation_seed, "in").to(device)
@@ -342,22 +369,23 @@ class FITQ(Tetra):
             )
 
         weight_rot = codec.to_rotated_basis(weight, sign_in, rot_in, sign_out, rot_out)
-        h = codec.rotate(hessian, sign_in.to(torch.float64), rot_in)
-        hessian_rot = codec.rotate(h.t(), sign_in.to(torch.float64), rot_in).t().contiguous()
-        del h
+        if not fallback_requested:
+            h = codec.rotate(hessian, sign_in.to(torch.float64), rot_in)
+            hessian_rot = codec.rotate(h.t(), sign_in.to(torch.float64), rot_in).t().contiguous()
+            del h
 
-        factor, used_damp = recover_damped_hessian_factor(
-            hessian_rot.to(torch.float32),
-            damp_percent=float(qcfg.percdamp),
-            damp_auto_increment=float(qcfg.damp_auto_increment),
-            name=self.name,
-        )
-        if factor is None:
-            raise RuntimeError(
-                f"FITQ: Hessian for `{self.name}` is not positive definite; increase `percdamp`."
+            factor, used_damp = recover_damped_hessian_factor(
+                hessian_rot.to(torch.float32),
+                damp_percent=float(qcfg.percdamp),
+                damp_auto_increment=float(qcfg.damp_auto_increment),
+                name=self.name,
             )
-        factor = factor.to(torch.float32)
-        hessian_metric = hessian_rot.to(torch.float32)
+            if factor is None:
+                raise RuntimeError(
+                    f"FITQ: Hessian for `{self.name}` is not positive definite; increase `percdamp`."
+                )
+            factor = factor.to(torch.float32)
+            hessian_metric = hessian_rot.to(torch.float32)
 
         rms = weight_rot.square().mean(dim=1).sqrt()
         fp16_max = float(torch.finfo(torch.float16).max)
@@ -394,11 +422,19 @@ class FITQ(Tetra):
             stream.wait_stream(outer)
         with torch.cuda.stream(stream) if stream is not None else _nullcontext():
             for gamma, s_row in candidates:
-                streams, decoded = fitq_ldlq(weight_rot, factor, s_row, code, unit, keep)
+                streams, decoded = fitq_ldlq(
+                    weight_rot,
+                    factor,
+                    s_row,
+                    code,
+                    unit,
+                    keep,
+                    compensate=factor is not None,
+                )
                 err = hessian_error(weight_rot - decoded, hessian_metric, weight_rot)
                 if best is None or err < best[0]:
                     best = (err, gamma, s_row, streams, decoded)
-                if qcfg.refit_scales:
+                if qcfg.refit_scales and factor is not None:
                     s_fit = refit_row_scales(weight_rot, decoded, s_row, hessian_metric)
                     if not bool(torch.isfinite(s_fit).all()):
                         log.warn(

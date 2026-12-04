@@ -9,10 +9,12 @@ import pytest
 import torch
 import torch.nn as nn
 
+import gptqmodel.quantization.tetra as tetra_quant
 from gptqmodel.quantization.config import (
     FORMAT,
     METHOD,
     TETRA_EXPORT_FORMATS,
+    Fallback,
     TetraConfig,
 )
 from gptqmodel.quantization.tetra import (
@@ -160,6 +162,64 @@ def test_dead_hessian_falls_back_to_identity():
         layer.weight.data.float(), torch.zeros(width, width)
     )
     assert task.fallback_used
+    assert math.isfinite(loss)
+
+
+def test_fallback_threshold_skips_hessian_compensation(monkeypatch):
+    width, height = 48, 8
+    layer = nn.Linear(width, height, bias=False)
+    task = Tetra(layer, TetraConfig(search_effort="fast"))
+    task.fallback = Fallback()
+    task.expected_nsamples = 10000.0
+    task.nsamples = 1
+
+    calls = []
+    original = tetra_quant.recover_damped_hessian_factor
+
+    def record(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(tetra_quant, "recover_damped_hessian_factor", record)
+    result, loss = task.quantize_weight(layer.weight.data.float(), _spd(width, 13))
+
+    assert result.stats["fallback"] is True
+    assert task.fallback_used is True
+    assert calls == []
+    assert math.isfinite(loss)
+    assert float(result.quantized_weight.abs().max()) > 0
+
+    # The fallback payload must still pack into the Tetra runtime.
+    from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
+
+    module = TetraLinear(bits=2, in_features=width, out_features=height, bias=False)
+    module.pack(layer, tetra_result=result)
+    x = torch.randn(4, width)
+    expected = torch.nn.functional.linear(x, result.quantized_weight.float())
+    torch.testing.assert_close(module(x), expected, rtol=1e-5, atol=1e-5)
+
+
+def test_fallback_threshold_keeps_hessian_path_when_covered(monkeypatch):
+    width, height = 48, 8
+    layer = nn.Linear(width, height, bias=False)
+    task = Tetra(layer, TetraConfig(search_effort="fast"))
+    task.fallback = Fallback()
+    task.expected_nsamples = 10000.0
+    task.nsamples = 9000
+
+    calls = []
+    original = tetra_quant.recover_damped_hessian_factor
+
+    def record(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(tetra_quant, "recover_damped_hessian_factor", record)
+    result, loss = task.quantize_weight(layer.weight.data.float(), _spd(width, 13))
+
+    assert result.stats["fallback"] is False
+    assert task.fallback_used is False
+    assert len(calls) == 1
     assert math.isfinite(loss)
 
 
