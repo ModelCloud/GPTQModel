@@ -1,8 +1,9 @@
 # WeightLoader and the placement language
 
 GPT-QModel does not depend on Accelerate. Weight loading, device placement,
-execution hooks and offload are handled by `gptqmodel.weight_loader`, which
-depends only on `torch` and `safetensors`. The guiding rule is that placement is
+execution hooks and offload are handled by `gptqmodel.weight_loader`. DataShoal
+validates and indexes SafeTensors shards, maps tensor ranges, streams copies and writes checkpoints.
+GPT-QModel supplies the model-specific grouping, device placement and dtype policies. The guiding rule is that placement is
 **explicit**: every tensor resolves to exactly one rule, or the load fails.
 
 ## Breaking changes

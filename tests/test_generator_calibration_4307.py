@@ -114,9 +114,9 @@ def test_reusable_calibration_dataset_materializes_only_one_shot_inputs():
 
 
 def test_reusable_calibration_dataset_keeps_hf_iterable_dataset_lazy():
-    datasets = pytest.importorskip("datasets")
+    from datashoal import hf_compat as datasets
 
-    stream = datasets.IterableDataset.from_generator(
+    stream = datasets.IterableDataset(
         lambda: ({"text": text} for text in ("a", "b"))
     )
 

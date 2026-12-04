@@ -18,7 +18,7 @@ from pathlib import Path
 
 import torch
 import transformers
-from safetensors.torch import save
+from datashoal import SafeTensors as st
 
 from ..adapter.adapter import Lora
 from ..quantization.config import METHOD, resolve_model_rotation
@@ -455,7 +455,7 @@ class QuantizationCheckpointAdapter:
                     bundle_tensor_schema(bundle)
                 )
             else:
-                artifacts[name] = save(
+                artifacts[name] = st.dumps(
                     {
                         key: to_cpu(value.detach()).contiguous()
                         for key, value in module.state_dict().items()

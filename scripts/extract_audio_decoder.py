@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import torch
-from safetensors.torch import save_file
+from gptqmodel.utils.safe import safetensors_save_file as save_file
 
 from gptqmodel.models.ports.moshi import MoshiConfig, MoshiForCausalLM
 from gptqmodel.models.ports.musicgen import (
@@ -64,12 +64,12 @@ def extract(source: Path, destination: Path):
     batch = []
     size = 0
     for ref in refs.values():
-        if batch and size + ref.nbytes > 256 * 1024**2:
+        if batch and size + ref.wire.nbytes > 256 * 1024**2:
             groups.append(batch)
             batch = []
             size = 0
         batch.append(ref)
-        size += ref.nbytes
+        size += ref.wire.nbytes
     groups.append(batch)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent) as temp:
@@ -84,7 +84,7 @@ def extract(source: Path, destination: Path):
             mapping.update(dict.fromkeys(tensors, file))
             del tensors
         if len(groups) > 1:
-            total = sum(ref.nbytes for ref in refs.values())
+            total = sum(ref.wire.nbytes for ref in refs.values())
             (output / "model.safetensors.index.json").write_text(json.dumps(
                 {"metadata": {"total_size": total}, "weight_map": mapping}, indent=2
             ) + "\n")

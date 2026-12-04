@@ -23,7 +23,7 @@ incidentally; the rule applies if it becomes a published artifact.
 
 ## Write and validate
 
-1. Use `safetensors.torch.save_file` with contiguous tensors; apply
+1. Use DataShoal’s `SafeTensors.save` with contiguous tensors; apply
    `.contiguous()` to views, including sliced, transposed or packed data.
    Store the dtype inference actually loads; do not rely on loader-side casts.
 2. Write `format` and method dispatch fields (`bits`, `block`, `version`, etc.)

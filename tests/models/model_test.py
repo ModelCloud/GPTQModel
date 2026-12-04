@@ -102,7 +102,7 @@ def _env_optional_flag(*names: str) -> Optional[bool]:
 
 
 try:  # noqa: E402
-    from datasets import load_dataset as hf_load_dataset  # noqa: E402
+    from gptqmodel.utils.dataset_loader import load_dataset as hf_load_dataset  # noqa: E402
 except Exception as exc:  # pragma: no cover - depends on test environment
     hf_load_dataset = None
     DATASETS_IMPORT_ERROR = exc
@@ -1565,36 +1565,10 @@ class ModelTest(unittest.TestCase):
         if not parquet_path.exists():
             raise FileNotFoundError(f"Calibration parquet not found at {parquet_path}")
 
-        if rows > 0:
-            try:
-                import pyarrow.parquet as pq
-            except ImportError:
-                pass
-            else:
-                parquet = pq.ParquetFile(parquet_path)
-                first_batch = next(parquet.iter_batches(batch_size=rows), None)
-                records = [] if first_batch is None else first_batch.to_pylist()
-                return ModelTest._LocalCalibrationDataset(records)
+        from datashoal import Parquet
 
-        try:
-            import pandas as pd
-        except ImportError:  # pragma: no cover - depends on test environment
-            pd = None
-
-        if pd is not None:
-            records = pd.read_parquet(parquet_path).to_dict(orient="records")
-            return ModelTest._LocalCalibrationDataset(records)
-
-        try:
-            import pyarrow.parquet as pq
-        except ImportError as err:
-            raise RuntimeError(
-                "Neither pandas nor pyarrow is available to load calibration parquet"
-            ) from err
-
-        table = pq.read_table(parquet_path)
-        records = table.to_pylist()
-        return ModelTest._LocalCalibrationDataset(records)
+        records = Parquet.load(parquet_path)
+        return ModelTest._LocalCalibrationDataset(records.take(rows) if rows > 0 else records)
 
     class _LocalCalibrationDataset:
         __slots__ = ("_records",)

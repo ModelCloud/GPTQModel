@@ -7,7 +7,8 @@ import logging
 from typing import List, Union
 
 import torch
-from datasets import load_dataset
+
+from gptqmodel.utils.dataset_loader import load_dataset
 
 
 def get_calib_dataset(
@@ -20,9 +21,9 @@ def get_calib_dataset(
 ):
     if isinstance(data, str):
         if data == "pileval":
-            dataset = load_dataset("mit-han-lab/pile-val-backup", split="validation")
+            dataset = load_dataset("mit-han-lab/pile-val-backup", split="validation", local_only=False)
         else:
-            dataset = load_dataset(data, split=split)
+            dataset = load_dataset(data, split=split, local_only=False)
 
         dataset = dataset.shuffle(seed=42)
 

@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 import torch
-from safetensors.torch import load, save, save_file
+from datashoal import SafeTensors as st
 
 from ..utils.device_telemetry import emit_device_telemetry
 from ..utils.host import to_cpu
@@ -140,13 +140,13 @@ class ContinuationCodec:
     @staticmethod
     def dumps(state) -> bytes:
         tensors, metadata = ContinuationCodec._encode(state)
-        return save(tensors, metadata=metadata)
+        return st.dumps(tensors, metadata=metadata)
 
     @staticmethod
     def dump_file(state, path):
         """Write the continuation straight to ``path`` without a second buffer."""
         tensors, metadata = ContinuationCodec._encode(state)
-        save_file(tensors, path, metadata=metadata)
+        st.save(path, tensors, metadata=metadata)
 
     @staticmethod
     def sha256(state, directory) -> str:
@@ -171,15 +171,9 @@ class ContinuationCodec:
 
     @staticmethod
     def loads(data: bytes):
-        # safetensors exposes metadata through safe_open for files, but this
-        # codec operates on verified bytes, so parse its length-prefixed header.
-        header_size = int.from_bytes(data[:8], "little")
-        if header_size > len(data) - 8 or header_size < 2:
-            raise ValueError("invalid continuation header")
-        header = json.loads(data[8 : 8 + header_size])
-        document = ContinuationCodec._document(header["__metadata__"])
-        tensors = load(data)
-        return ContinuationCodec._decode(document["tree"], tensors.__getitem__)
+        with st.loads(data) as archive:
+            document = ContinuationCodec._document(archive.wire.metadata)
+            return ContinuationCodec._decode(document["tree"], archive.torch)
 
     @staticmethod
     def load_file(path):

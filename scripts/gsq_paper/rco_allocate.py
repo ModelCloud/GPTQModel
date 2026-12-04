@@ -20,6 +20,9 @@ from tempfile import TemporaryDirectory
 
 import torch
 
+from gptqmodel.utils.dataset_loader import load_calibration_documents as documents
+
+
 
 DEFAULT_BATCH_SIZE = 4
 DEFAULT_BATCH_TOKENS = 2048
@@ -42,15 +45,6 @@ def resolve_batch_size(requested, backend, sequence_length, batch_tokens):
     if backend != 'mlx':
         return DEFAULT_BATCH_SIZE
     return max(1, batch_tokens // max(1, sequence_length))
-
-
-def documents(corpus, split, count):
-    from datasets import load_from_disk
-
-    dataset = load_from_disk(str(Path(corpus) / split))
-    if count > len(dataset):
-        raise ValueError(f'{split} holds {len(dataset)} sequences, {count} requested')
-    return [{'input_ids': dataset[index]['input_ids']} for index in range(count)]
 
 
 def parse_args(argv=None):

@@ -1509,7 +1509,7 @@ def _load_blockfloat_payload(checkpoint_dir: str) -> dict:
 
     safetensors_path = os.path.join(checkpoint_dir, BLOCKFLOAT_PAYLOAD)
     if os.path.isfile(safetensors_path):
-        from safetensors.torch import load_file
+        from gptqmodel.utils.safe import safetensors_load_file as load_file
 
         return load_file(safetensors_path)
 
@@ -1797,8 +1797,7 @@ def load_hf_state_dict(checkpoint_dir: str) -> dict:
 
     import os
 
-    from safetensors import SafetensorError
-    from safetensors.torch import load_file
+    from gptqmodel.utils.safe import safetensors_load_file as load_file
 
     weight_map = read_hf_weight_map(checkpoint_dir)
     by_shard: dict = {}
@@ -1816,7 +1815,7 @@ def load_hf_state_dict(checkpoint_dir: str) -> dict:
             )
         try:
             tensors = load_file(path)
-        except SafetensorError as exc:
+        except ValueError as exc:
             raise ValueError(
                 f"{checkpoint_dir}: {shard!r} is not a readable safetensors file "
                 f"({exc}). A truncated download is the usual cause."

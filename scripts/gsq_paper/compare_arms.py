@@ -21,7 +21,8 @@ import json
 from pathlib import Path
 
 import torch
-from datasets import load_from_disk
+
+from gptqmodel.utils.dataset_loader import load_calibration_documents as documents
 
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.utils.torch import resolve_torch_device, torch_empty_cache
@@ -114,10 +115,7 @@ def parse_args():
 
 def main():
     args = parse_args()
-    dataset = load_from_disk(str(Path(args.corpus) / 'validation'))
-    if args.n > len(dataset):
-        raise ValueError(f'validation holds {len(dataset)} sequences, {args.n} requested')
-    ids_by_document = {index: dataset[index]['input_ids'] for index in range(args.n)}
+    ids_by_document = {i: row['input_ids'] for i, row in enumerate(documents(args.corpus, 'validation', args.n))}
     devices = [device for device in args.devices.split(',') if device]
     dtype = getattr(torch, args.dtype)
 

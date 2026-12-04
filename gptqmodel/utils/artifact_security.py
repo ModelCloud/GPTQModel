@@ -7,10 +7,10 @@ import re
 import unicodedata
 from pathlib import Path
 
+from datashoal import SafeTensors
 from jinja2 import TemplateError, nodes
 from jinja2.ext import Extension
 from jinja2.sandbox import ImmutableSandboxedEnvironment
-from safetensors import SafetensorError, safe_open
 
 from .checkpoint_paths import assert_source_read_allowed, validate_relative_checkpoint_path
 
@@ -247,9 +247,9 @@ def validate_safetensors_file(root, path):
     if not path.is_file():
         raise UnsafeModelArtifactError(f"Unsafe safetensors file {str(path)!r}: expected a regular file")
     try:
-        with safe_open(str(path), framework="pt", device="cpu", backend="pread"):
+        with SafeTensors.load(path):
             pass
-    except SafetensorError:
+    except ValueError:
         raise UnsafeModelArtifactError(f"Unsafe safetensors file {str(path)!r}: invalid header or data bounds") from None
 
 

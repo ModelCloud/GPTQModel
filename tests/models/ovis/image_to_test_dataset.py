@@ -207,10 +207,10 @@ def format_qwen2_5_omni_dataset(image, assistant):
 
 
 def prepare_dataset(format_func, n_sample: int = 20) -> list[list[dict]]:
-    from datasets import load_dataset
+    from gptqmodel.utils.dataset_loader import load_dataset
 
     dataset = load_dataset(
-        "laion/220k-GPT4Vision-captions-from-LIVIS", split=f"train[:{n_sample}]"
+        "laion/220k-GPT4Vision-captions-from-LIVIS", local_only=False, split=f"train[:{n_sample}]"
     )
     return [
         format_func(sample["url"], sample["caption"])

@@ -30,12 +30,13 @@ import time
 from pathlib import Path
 
 import torch
-from datasets import load_from_disk
+
 
 
 # Direct script execution must use this checkout, including isolated worktrees.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from gptqmodel.utils.dataset_loader import load_calibration_documents as documents
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.looper.gsq_training_model import (
     finalize_llama_gsq_wrapper,
@@ -51,12 +52,6 @@ from gptqmodel.utils.torch import (
 
 ZERO_SHOT_TASKS = ['arc_easy', 'arc_challenge', 'hellaswag', 'winogrande', 'piqa']
 
-
-def documents(corpus, split, count):
-    dataset = load_from_disk(str(Path(corpus) / split))
-    if count > len(dataset):
-        raise ValueError(f'{split} holds {len(dataset)} sequences, {count} requested')
-    return [{'input_ids': dataset[index]['input_ids']} for index in range(count)]
 
 
 def load_assignment(path):

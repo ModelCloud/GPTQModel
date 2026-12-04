@@ -11,55 +11,30 @@ import json
 import numbers
 import os
 import random
+import sys
 from collections.abc import Mapping
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Union
 
 import torch
+from datashoal import Dataset as RowStream
+from datashoal.hf_compat import Dataset as HFDataset
+from datashoal.hf_compat import IterableDataset as HFIterableDataset
 
 from .attn_mask import normalize_seq_mask
 from .data import collate_data
 from .logger import setup_logger
 
 
-_HF_DATASET_TYPES: Optional[tuple] = None
-_HF_DATASET_ATTRS = ("HFDataset", "HFIterableDataset")
-
-
 def _hf_dataset_types() -> tuple:
-    """Return the HF ``datasets`` classes, or ``()`` when it is not installed.
-
-    Resolved on first use: importing ``datasets`` drags in ``pyarrow`` and
-    ``pandas`` (about 0.4 s of process startup) and the classes are only needed
-    to recognise HF dataset objects handed in as calibration input.
-    """
-
-    global _HF_DATASET_TYPES
-    if _HF_DATASET_TYPES is None:
-        try:
-            from datasets import Dataset, IterableDataset
-        except Exception:  # pragma: no cover - optional dependency
-            _HF_DATASET_TYPES = ()
-        else:
-            _HF_DATASET_TYPES = (Dataset, IterableDataset)
-    return _HF_DATASET_TYPES
+    """Recognize DataShoal rows and any HF dataset already supplied by the caller."""
+    types = (RowStream, HFDataset, HFIterableDataset)
+    module = sys.modules.get("datasets")
+    if module is not None:
+        types += tuple(cls for name in ("Dataset", "IterableDataset")
+                       if isinstance(cls := getattr(module, name, None), type))
+    return types
 
 
-def __getattr__(name: str):
-    """Keep ``HFDataset``/``HFIterableDataset`` importable without eager import."""
-
-    # Answer unknown names (the import system probes `__path__` on every
-    # submodule import) before touching the optional dependency.
-    if name not in _HF_DATASET_ATTRS:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-    types = _hf_dataset_types()
-    if not types:
-        return None
-    return types[0] if name == "HFDataset" else types[1]
-
-
-# `HFDataset`/`HFIterableDataset` are forward references resolved lazily by
-# `__getattr__` above, so annotating does not import the optional dependency.
 CalibrationInputType = Union[
     List[Dict[str, Union[List[int], torch.LongTensor]]],
     List[str],
@@ -1817,8 +1792,7 @@ def load_calibration_records(
     Resolution order mirrors ``tests/models/model_test.py`` so the TT path and the
     GPTQ path calibrate on the same records: an explicit ``source``, then
     ``$GPTQMODEL_CALIBRATION_PARQUET``, then the local ``nm-calibration`` parquet,
-    then the ``nm-calibration`` dataset repo. Parquet needs ``pyarrow``; the JSON
-    and JSONL forms do not.
+    then the ``nm-calibration`` dataset repo.
     """
 
     source = (
@@ -1846,14 +1820,9 @@ def load_calibration_records(
             with open(source) as handle:
                 records = json.load(handle)
         elif source.endswith(".parquet"):
-            try:
-                import pyarrow.parquet as pq
-            except ImportError as exc:  # pragma: no cover - depends on environment
-                raise ImportError(
-                    f"reading {source} needs pyarrow; install a numpy-compatible "
-                    "build or export the records as JSONL"
-                ) from exc
-            records = pq.read_table(source).to_pylist()
+            from datashoal import Parquet
+
+            records = Parquet.load(source).collect()
         else:
             raise ValueError(f"unsupported calibration file type: {source}")
     else:
@@ -1863,7 +1832,8 @@ def load_calibration_records(
                 "local file or a Hub dataset repo id instead"
             )
         # Treat it as a Hub dataset repo and fetch the JSON payload it ships.
-        from huggingface_hub import hf_hub_download, list_repo_files
+        from datashoal.hf_compat import hf_hub_download
+        from huggingface_hub import list_repo_files
 
         files = list(list_repo_files(source, repo_type="dataset"))
         preferred = [
@@ -1873,7 +1843,7 @@ def load_calibration_records(
         if not preferred:
             raise ValueError(f"{source} ships no JSON or parquet calibration file")
         local = hf_hub_download(
-            source, preferred[0], repo_type="dataset"
+            source, preferred[0], repo_type="dataset", local_files_only=False
         )
         return load_calibration_records(local, rows=rows)
 

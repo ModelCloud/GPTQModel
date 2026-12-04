@@ -26,11 +26,11 @@ import time
 from pathlib import Path
 
 import torch
-from datasets import load_dataset
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear
 from gptqmodel.quantization import MacaqConfig, QuantizeConfig

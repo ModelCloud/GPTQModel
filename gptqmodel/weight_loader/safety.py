@@ -28,12 +28,14 @@ Everything else is rejected, most importantly pickle-based ``.bin`` / ``.pt``
 
 from __future__ import annotations
 
-import json
 import os
 import struct
 import threading
-from dataclasses import dataclass
-from typing import Dict, Iterable, Optional, Tuple
+from typing import Dict, Iterable, Tuple
+
+from datashoal.tensor_layout import TensorLayout as SafetensorsHeader
+from datashoal.tensor_layout import UnsafeCheckpointError
+from datashoal.wire import layout as parse_safetensors
 
 
 __all__ = [
@@ -45,31 +47,11 @@ __all__ = [
     "validate_safetensors",
 ]
 
-# safetensors refuses headers above 100 MB; so do we.
-_MAX_HEADER_BYTES = 100 * 1024 * 1024
 _ZERO_CHECK_CHUNK = 1 << 20
-
-# dtype -> bits per element (safetensors dtype names).
-_SAFETENSORS_BITS = {
-    "BOOL": 8, "U8": 8, "I8": 8,
-    "F8_E5M2": 8, "F8_E4M3": 8, "F8_E8M0": 8,
-    "F8_E5M2FNUZ": 8, "F8_E4M3FNUZ": 8,
-    "F4": 4, "F6_E2M3": 6, "F6_E3M2": 6,
-    "I16": 16, "U16": 16, "F16": 16, "BF16": 16,
-    "I32": 32, "U32": 32, "F32": 32,
-    "I64": 64, "U64": 64, "F64": 64,
-    "C64": 64,
-}
-_TENSOR_KEYS = frozenset({"dtype", "shape", "data_offsets"})
 _PICKLE_SUFFIXES = (".bin", ".pt", ".pth", ".ckpt", ".pkl", ".pickle")
 
 _validated: Dict[Tuple[str, int, int], str] = {}
-_headers: Dict[Tuple[str, int, int], "SafetensorsHeader"] = {}
 _validated_lock = threading.Lock()
-
-
-class UnsafeCheckpointError(ValueError):
-    """A checkpoint file that ``WeightLoader`` refuses to read."""
 
 
 def _fingerprint(path: str) -> Tuple[str, int, int]:
@@ -77,120 +59,10 @@ def _fingerprint(path: str) -> Tuple[str, int, int]:
     return os.path.realpath(path), stat.st_size, stat.st_mtime_ns
 
 
-def _no_duplicate_keys(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise UnsafeCheckpointError(f"duplicate header key {key!r}")
-        result[key] = value
-    return result
-
-
-def _is_int(value) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-@dataclass(frozen=True)
-class SafetensorsHeader:
-    """A validated safetensors header: absolute byte range of every tensor."""
-
-    path: str
-    data_start: int
-    # name -> (safetensors dtype, shape, absolute begin, absolute end)
-    tensors: Dict[str, Tuple[str, Tuple[int, ...], int, int]]
-    metadata: Optional[Dict[str, str]]
-
-
-def parse_safetensors(path: str) -> SafetensorsHeader:
-    """Validate ``path`` (see module docs) and return its tensor layout; cached per file version."""
-
-    key = _fingerprint(path)
-    with _validated_lock:
-        cached = _headers.get(key)
-    if cached is not None:
-        return cached
-    header = _parse_safetensors(path)
-    with _validated_lock:
-        _headers[key] = header
-        _validated[key] = "validate_safetensors"
-    return header
-
-
 def validate_safetensors(path: str) -> None:
     """Raise :class:`UnsafeCheckpointError` unless ``path`` is a strictly valid safetensors file."""
 
     parse_safetensors(path)
-
-
-def _parse_safetensors(path: str) -> SafetensorsHeader:
-    size = os.path.getsize(path)
-    if size < 8:
-        raise UnsafeCheckpointError(f"{path}: too small to be a safetensors file ({size} bytes).")
-    with open(path, "rb") as handle:
-        (header_len,) = struct.unpack("<Q", handle.read(8))
-        if header_len > _MAX_HEADER_BYTES or 8 + header_len > size:
-            raise UnsafeCheckpointError(f"{path}: invalid safetensors header length {header_len}.")
-        raw = handle.read(header_len)
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        raise UnsafeCheckpointError(f"{path}: safetensors header is not UTF-8.") from None
-    stripped = text.rstrip(" ")
-    if not stripped.startswith("{") or not stripped.endswith("}"):
-        raise UnsafeCheckpointError(f"{path}: safetensors header is not a single JSON object.")
-    try:
-        header = json.loads(stripped, object_pairs_hook=_no_duplicate_keys)
-    except UnsafeCheckpointError as exc:
-        raise UnsafeCheckpointError(f"{path}: {exc}") from None
-    except ValueError as exc:
-        raise UnsafeCheckpointError(f"{path}: safetensors header is not valid JSON: {exc}") from None
-
-    metadata = header.pop("__metadata__", None)
-    if metadata is not None:
-        if not isinstance(metadata, dict) or not all(
-            isinstance(k, str) and isinstance(v, str) for k, v in metadata.items()
-        ):
-            raise UnsafeCheckpointError(f"{path}: __metadata__ must map strings to strings.")
-
-    spans = []
-    layout: Dict[str, Tuple[str, Tuple[int, ...], int, int]] = {}
-    for name, entry in header.items():
-        if not isinstance(entry, dict) or set(entry) != _TENSOR_KEYS:
-            raise UnsafeCheckpointError(f"{path}: header entry {name!r} is not a tensor descriptor.")
-        dtype, shape, offsets = entry["dtype"], entry["shape"], entry["data_offsets"]
-        bits = _SAFETENSORS_BITS.get(dtype)
-        if bits is None:
-            raise UnsafeCheckpointError(f"{path}: tensor {name!r} has unknown dtype {dtype!r}.")
-        if not isinstance(shape, list) or not all(_is_int(d) and d >= 0 for d in shape):
-            raise UnsafeCheckpointError(f"{path}: tensor {name!r} has an invalid shape {shape!r}.")
-        if (
-            not isinstance(offsets, list) or len(offsets) != 2
-            or not all(_is_int(o) for o in offsets) or not 0 <= offsets[0] <= offsets[1]
-        ):
-            raise UnsafeCheckpointError(f"{path}: tensor {name!r} has invalid data_offsets {offsets!r}.")
-        numel = 1
-        for dim in shape:
-            numel *= dim
-        if (numel * bits) % 8 or offsets[1] - offsets[0] != numel * bits // 8:
-            raise UnsafeCheckpointError(
-                f"{path}: tensor {name!r} spans {offsets[1] - offsets[0]} bytes, "
-                f"but {dtype}{shape} needs {numel * bits / 8:g}."
-            )
-        spans.append((offsets[0], offsets[1], name))
-        layout[name] = (dtype, tuple(shape), 8 + header_len + offsets[0], 8 + header_len + offsets[1])
-
-    data_size = size - 8 - header_len
-    cursor = 0
-    for begin, end, name in sorted(spans):
-        if begin != cursor:
-            kind = "overlaps the previous tensor" if begin < cursor else f"leaves {begin - cursor} unused bytes before it"
-            raise UnsafeCheckpointError(f"{path}: tensor {name!r} {kind}.")
-        cursor = end
-    if cursor != data_size:
-        if cursor > data_size:
-            raise UnsafeCheckpointError(f"{path}: tensors extend {cursor - data_size} bytes past end-of-file.")
-        raise UnsafeCheckpointError(f"{path}: {data_size - cursor} unused bytes after the last tensor.")
-    return SafetensorsHeader(path, 8 + header_len, layout, metadata)
 
 
 def _require_zero(handle, start: int, end: int, path: str, where: str) -> None:

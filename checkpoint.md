@@ -21,7 +21,7 @@ restart:
 ```python
 from pathlib import Path
 
-from datasets import load_dataset
+from datashoal.hf_compat import load_dataset
 
 from gptqmodel import CalibrationConfig, CheckpointConfig, CheckpointStopped, GPTQConfig, GPTQModel
 
@@ -32,6 +32,7 @@ checkpoint_path = Path("checkpoints/Llama-3.2-1B-Instruct-gptqmodel-4bit")
 calibration_dataset = load_dataset(
     "allenai/c4",
     data_files="en/c4-train.00001-of-01024.json.gz",
+    local_only=False,
     split="train",
 ).select(range(1024))["text"]
 

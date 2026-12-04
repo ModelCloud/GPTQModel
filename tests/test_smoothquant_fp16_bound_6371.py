@@ -286,11 +286,12 @@ def _cached(model_id: str) -> bool:
 
 
 def _real_fold(model_id: str, pattern: str) -> tuple[torch.Tensor, torch.Tensor]:
-    from datasets import load_dataset
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
+    from gptqmodel.utils.dataset_loader import load_dataset
+
     try:
-        dataset = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", split="train")
+        dataset = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", local_only=False, split="train")
     except Exception as exc:  # pragma: no cover - offline dataset guard
         pytest.skip(f"wikitext-2 is not available offline: {exc}")
     tokenizer = AutoTokenizer.from_pretrained(model_id, local_files_only=True)

@@ -17,7 +17,6 @@ Covers five defects:
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import pytest
 import torch
 
 from gptqmodel.looper import loop_processor as loop_processor_module
@@ -64,7 +63,7 @@ def _qmodel(tokenizer=None, *, max_positions=128):
 def test_datasets_column_mapping_is_unpacked_into_rows():
     """Defect 1: ``datasets`` ``Column`` objects must be read as columns."""
 
-    datasets = pytest.importorskip("datasets")
+    from datashoal import hf_compat as datasets
     tds = datasets.Dataset.from_dict(
         {
             "input_ids": [[11, 12, 13], [21, 22, 23]],

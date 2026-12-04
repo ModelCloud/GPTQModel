@@ -15,7 +15,7 @@
 # docs/torch-runtime-safety-gate.md.
 
 click==8.3.1
-datasets==5.2.0
+datashoal==0.1.0
 defuser==0.0.34
 device-smi==0.5.7
 dill==0.4.1
@@ -31,8 +31,6 @@ pjrt-plugin-tt==1.5.0.dev20260831000501
 pyluwen==0.10.0
 pypcre==0.6.6
 PyYAML==6.0.3
-pyarrow==26.0.1
-safetensors==0.8.0
 threadpoolctl==3.8.0
 tokenicer==0.0.27
 torch==2.11.0+cpu

@@ -71,7 +71,7 @@ token_path_before = str(hf_constants.HF_TOKEN_PATH)
 import gptqmodel  # noqa: F401 - the import under test
 
 after = snapshot()
-import datasets.config as datasets_config
+from datashoal import hub as datashoal_hub
 
 child_code = '''
 import json
@@ -94,7 +94,7 @@ Path(sys.argv[1]).write_text(json.dumps({
     "hub_cache_before": hub_cache_before,
     "token_path_before": token_path_before,
     "parent_hub_cache_after": str(hf_constants.HF_HUB_CACHE),
-    "datasets_cache": str(datasets_config.HF_DATASETS_CACHE),
+    "datasets_cache": str(Path(os.environ.get("HF_DATASETS_CACHE", datashoal_hub._home() / "datasets"))),
     "child": json.loads(child.stdout) if child.returncode == 0 else None,
     "child_rc": child.returncode,
     "child_stderr": child.stderr[-2000:],

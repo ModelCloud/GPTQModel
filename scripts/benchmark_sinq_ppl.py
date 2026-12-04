@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 
 import torch
-from datasets import load_dataset
+from datashoal.hf_compat import load_dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel import CalibrationConfig, GPTQModel
@@ -40,7 +40,7 @@ from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig, RTNCon
 
 
 def token_chunks(tokenizer, split, seqlen, limit):
-    dataset = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", split=split)
+    dataset = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", local_only=False, split=split)
     text = "\n\n".join(row for row in dataset["text"] if row.strip())
     ids = tokenizer(text, add_special_tokens=False, return_tensors="pt").input_ids[0]
     chunks = []

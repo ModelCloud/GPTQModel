@@ -58,10 +58,10 @@ def _resolve_model() -> str:
 
 
 def _wikitext_windows(tokenizer, split: str, rows: int, seq_len: int) -> torch.Tensor:
-    datasets = pytest.importorskip("datasets", reason="WikiText-2 needs `datasets`")
+    from gptqmodel.utils.dataset_loader import load_dataset
     try:
-        dataset = datasets.load_dataset(
-            "Salesforce/wikitext", "wikitext-2-raw-v1", split=split
+        dataset = load_dataset(
+            "Salesforce/wikitext", "wikitext-2-raw-v1", local_only=False, split=split
         )
     except Exception as exc:  # pragma: no cover - offline cache guard
         pytest.skip(f"WikiText-2 is not available locally: {exc}")

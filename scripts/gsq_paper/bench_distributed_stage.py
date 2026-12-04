@@ -164,7 +164,7 @@ def _build_layer(args, device):
     layer.to_empty(device=device)
     with torch.no_grad():
         if args.model:
-            from safetensors import safe_open
+            from gptqmodel.weight_loader import safe_open
 
             folder = Path(args.model)
             index = folder / 'model.safetensors.index.json'
