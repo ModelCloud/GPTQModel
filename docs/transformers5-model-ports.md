@@ -1,7 +1,7 @@
 # GPT-QModel Transformers 5 model ports
 
 GPT-QModel requires `transformers>=5.25.1` and Python 3.11+. The code under `ports/native` tracks the Transformers 5.25.1 sources. Independent ports under `ports/<family>` implement published architectures using GPT-QModel components and Transformers framework APIs.
-When updating the source release, refresh the ports and their local patches with
+When updating the source release for the existing generated bundle, refresh it and its local patches with
 `scripts/vendor_transformers_ports.py --refresh`, regenerate the parity fixtures,
 and run the native parity, auto-registry and definition-loading tests.
 
@@ -65,9 +65,9 @@ flowchart TD
 - **Every supported model is ported.** Each `MODEL_MAP` definition selects its
   implementation through a `LocalModelLoader` (`gptqmodel/models/local.py`)
   whose config and modeling code live in `gptqmodel/models/ports/<port>/`.
-  This includes models that Transformers implements natively: GPT-QModel
-  carries its own copy so a Transformers upgrade cannot change its math,
-  module names or checkpoint keys.
+  Each new family uses an independent GPT-QModel implementation. The original
+  configuration, checkpoint tensors, and reference implementation specify its
+  math and checkpoint contract.
 - **Framework infrastructure only.** Ports may import Transformers' framework
   layer (`PreTrainedModel`, configs, `cache_utils`, `masking_utils`, the
   attention-function registry, RoPE utilities, `GradientCheckpointingLayer`,
@@ -114,9 +114,8 @@ flowchart TD
   without GPT-QModel patching Transformers. The porting procedure is in the
   [model-porting skill](../.agents/skills/gptqmodel-model-porting/SKILL.md).
 
-Ports keep the copyright headers of the sources they derive from. Port
-directories carry `NOTICE` files and any license text that differs from the
-repository's Apache-2.0 `LICENSE`.
+Independent ports record their behavioral references in `NOTICE` files.
+The existing generated bundle retains its upstream notices and licenses.
 
 ## Vendored Transformers families
 

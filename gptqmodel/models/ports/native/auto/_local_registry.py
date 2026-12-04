@@ -49,6 +49,12 @@ _FAMILIES = {
     "ovis2_5": "ovis2_5.native_ovis.Ovis2_5",
     "ovis2_5_vision": "ovis2_5.native_ovis.Ovis2_5Vision",
     "pi05": "pi05.PI05",
+    "qwen4": "qwen4.Qwen4",
+    "qwen4_text": "qwen4.Qwen4Text",
+    "qwen4_vision": "qwen4.Qwen4Vision",
+    "qwen4_moe": "qwen4_moe.Qwen4Moe",
+    "qwen4_moe_text": "qwen4_moe.Qwen4MoeText",
+    "qwen4_moe_vision": "qwen4_moe.Qwen4MoeVision",
     "wavtokenizer": "wavtokenizer.WavTokenizer",
     "wavtokenizer_encoder": "wavtokenizer.WavTokenizerEncoder",
 }
@@ -153,6 +159,10 @@ CONFIG = vendored.CONFIG | _entries({
     **{key: "apertus.configuration_apertus1p5." + name + "Config" for key, name in _APERTUS.items()},
     "jev": "jev.JevConfig",
     "exaone": "exaone.configuration_exaone.ExaoneConfig",
+    "molmo3": "molmo3.configuration_molmo3.Molmo3Config",
+    "molmo3_adapter": "molmo3.configuration_molmo3.Molmo3AdapterConfig",
+    "molmo3_text": "molmo3.configuration_molmo3.Molmo3TextConfig",
+    "molmo3_vision": "molmo3.configuration_molmo3.Molmo3VisionConfig",
 })
 MODEL = vendored.MODEL | _entries({
     **{key: path + "Model" for key, path in _DECODERS.items()},
@@ -177,6 +187,9 @@ MODEL = vendored.MODEL | _entries({
     **{key: path + "Model" for key, path in _FAMILIES.items()},
     **{key: "apertus.modeling_apertus1p5." + name + "Model" for key, name in _APERTUS.items()},
     "exaone": "exaone.modeling_exaone.ExaoneModel",
+    "molmo3": "molmo3.modeling_molmo3.Molmo3Model",
+    "molmo3_text": "molmo3.modeling_molmo3.Molmo3TextModel",
+    "molmo3_vision": "molmo3.modeling_molmo3.Molmo3VisionModel",
 }) | {key: vendored.MODEL[family] for key, (_, family) in _VARIANTS.items()}
 CAUSAL_LM = vendored.CAUSAL_LM | _entries({
     **{key: path + "ForCausalLM" for key, path in _DECODERS.items()},
@@ -226,6 +239,10 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
     "bert-generation": "bert_decoders.modeling.BertGenerationDecoder",
     "bert": "bert_decoders.modeling.BertLMHeadModel",
     **{key: _FAMILIES[key] + "ForCausalLM" for key in ("dory", "ergo", "kolibri1_1", "lara_mini", "minicpm5_moe")},
+    "qwen4": "qwen4.Qwen4ForCausalLM",
+    "qwen4_text": "qwen4.Qwen4ForCausalLM",
+    "qwen4_moe": "qwen4_moe.Qwen4MoeForCausalLM",
+    "qwen4_moe_text": "qwen4_moe.Qwen4MoeForCausalLM",
     "exaone": "exaone.modeling_exaone.ExaoneForCausalLM",
     "apertus1p5_text": "apertus.modeling_apertus1p5.Apertus1p5TextForCausalLM",
     "inkling2_loop_text": "inkling2_loop.Inkling2LoopForCausalLM",
@@ -236,8 +253,9 @@ _CONDITIONAL = _entries({
     "git": "git.GitForCausalLM",
     "fuyu": "fuyu.FuyuForCausalLM",
     **{key: _FAMILIES[key] + "ForConditionalGeneration"
-       for key in ("granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "llava_onevision1_5", "ovis2_5", "pi05")},
+       for key in ("granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "llava_onevision1_5", "ovis2_5", "pi05", "qwen4", "qwen4_moe")},
     "apertus1p5": "apertus.modeling_apertus1p5.Apertus1p5ForConditionalGeneration",
+    "molmo3": "molmo3.modeling_molmo3.Molmo3ForConditionalGeneration",
 })
 IMAGE_TEXT_TO_TEXT = vendored.IMAGE_TEXT_TO_TEXT | _CONDITIONAL
 SPEECH_SEQ2SEQ = _entries({"omniasr": "omniasr.OmniASRForConditionalGeneration"})
@@ -266,6 +284,9 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "pi05": "pi05.PI05Processor",
     "ovis2_5": "ovis2_5.native_processor.Ovis2_5Processor",
     "llava_onevision1_5": "llava_onevision1_5.processing.LlavaOnevision15Processor",
+    "molmo3": "molmo3.processing_molmo3.Molmo3Processor",
+    "qwen4": "qwen4.processing_qwen4.Qwen4VLProcessor",
+    "qwen4_moe": "qwen4.processing_qwen4.Qwen4VLProcessor",
 })
 # These processors own checkpoint-specific component selection, e.g. a video
 # processor inferred from the release's image metadata or JEV's nested backbone.
@@ -276,7 +297,8 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "hy_v4_vl": "hy_v4_vl.processing.HYV4VLVideoProcessor",
     "ovis2_5": "ovis2_5.native_processor.Ovis2_5VideoProcessor",
-})
+    "molmo3": "molmo3.video_processing_molmo3.Molmo3VideoProcessor",
+}) | {key: vendored.VIDEO_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")}
 TOKENIZER = vendored.TOKENIZER | _entries({
     "ergo": "ergo.ErgoTokenizer",
 }) | {"Emu3": ("tokenicer.emu3", "Emu3Tokenizer")}
@@ -290,7 +312,8 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "hy_v4_vl": "hy_v4_vl.processing.HYV4VLImageProcessor",
     "inkling2": "inkling2_loop.image_processing.Inkling2ImageProcessor",
     "inkling2_loop": "inkling2_loop.image_processing.Inkling2ImageProcessor",
-})
+    "molmo3": "molmo3.image_processing_molmo2.Molmo2ImageProcessor",
+}) | {key: vendored.IMAGE_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")}
 FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeFeatureExtractor",
     "omniasr": "omniasr.OmniASRFeatureExtractor",

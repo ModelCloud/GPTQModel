@@ -3,9 +3,7 @@
 
 """Qwen4 / Qwen4-35B-A3B support.
 
-The real checkpoint is not public. These tests build random-weight synthetic
-checkpoints with the leaked topology so model selection, the module tree and a
-full GPTQ round trip can be exercised without the 105 GB BF16 weights.
+These tests cover the experimental checkpoint layout that predated the public Qwen4 release.
 """
 
 from __future__ import annotations
@@ -31,6 +29,7 @@ from gptqmodel.models.definitions.qwen4 import (
     QWEN4_35B_EOS_TOKEN_ID,
     QWEN4_35B_MAX_POSITION_EMBEDDINGS,
     QWEN4_35B_VOCAB_SIZE,
+    Qwen4MoeQModel,
     Qwen4QModel,
     Qwen4TextQModel,
     is_qwen4_35b_a3b_config,
@@ -184,8 +183,8 @@ def test_leaked_35b_a3b_config_builds_without_weights():
 def test_qwen4_aliases_and_text_only_dispatch():
     assert auto.MODEL_MAP["qwen4"] is Qwen4QModel
     assert auto.MODEL_MAP["qwen4_text"] is Qwen4TextQModel
-    assert auto.MODEL_MAP["qwen4_moe"] is Qwen4TextQModel
-    assert auto.MODEL_MAP["qwen4_dense"] is Qwen4TextQModel
+    assert auto.MODEL_MAP["qwen4_moe"] is Qwen4MoeQModel
+    assert auto.MODEL_MAP["qwen4_dense"] is Qwen4QModel
 
     text_config = SimpleNamespace(
         model_type="qwen4_exp",
@@ -199,9 +198,9 @@ def test_qwen4_aliases_and_text_only_dispatch():
     )
     assert is_qwen4_text_only_config(multimodal_config) is False
 
-    assert auto.select_model_definition("qwen4_exp", text_config) is Qwen4TextQModel
+    assert auto.select_model_definition("qwen4_exp", text_config) is Qwen4ExpTextQModel
     assert auto.select_model_definition("qwen4_exp", multimodal_config) is Qwen4ExpQModel
-    assert auto.select_model_definition("qwen4", SimpleNamespace(model_type="qwen4")) is Qwen4TextQModel
+    assert auto.select_model_definition("qwen4", SimpleNamespace(model_type="qwen4")) is Qwen4QModel
     assert (
         auto.select_model_definition("qwen4_exp_text", SimpleNamespace(model_type="qwen4_exp_text"))
         is Qwen4ExpTextQModel
@@ -215,11 +214,11 @@ def test_qwen4_aliases_and_text_only_dispatch():
         architectures=["Qwen4ExpForConditionalGeneration"],
     )
     assert is_qwen4_text_only_config(leaked_composite) is True
-    assert auto.select_model_definition("qwen4_exp", leaked_composite) is Qwen4TextQModel
+    assert auto.select_model_definition("qwen4_exp", leaked_composite) is Qwen4ExpTextQModel
 
 
 def test_qwen4_module_tree_covers_gdn_qsa_and_256_experts():
-    modules = Qwen4TextQModel.simple_layer_modules(
+    modules = Qwen4ExpTextQModel.simple_layer_modules(
         SimpleNamespace(num_experts=256),
         SimpleNamespace(dynamic=None),
     )
@@ -242,7 +241,7 @@ def test_qwen4_module_tree_covers_gdn_qsa_and_256_experts():
 
     captured = {
         name
-        for block in Qwen4TextQModel.full_layer_modules(
+        for block in Qwen4ExpTextQModel.full_layer_modules(
             SimpleNamespace(num_experts=256),
             include_capture_only=True,
         )
@@ -280,7 +279,7 @@ def test_composite_text_config_selects_and_loads_causal_lm(tmp_path: Path):
         if source.exists():
             (composite_dir / name).write_bytes(source.read_bytes())
 
-    assert auto.check_and_get_model_definition(str(composite_dir)) is Qwen4TextQModel
+    assert auto.check_and_get_model_definition(str(composite_dir)) is Qwen4ExpTextQModel
 
     tokenizer = PreTrainedTokenizerFast.from_pretrained(str(tokenizer_dir))
     model = GPTQModel.load(str(composite_dir), backend=BACKEND.TORCH, device="cpu", tokenizer=tokenizer)

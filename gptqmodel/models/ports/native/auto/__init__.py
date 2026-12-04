@@ -238,19 +238,12 @@ def get_tokenizer_config(model_id_or_path, **kwargs):
     return _checkpoint_json(model_id_or_path, "tokenizer_config.json", **kwargs)
 
 
-# Qwen4 checkpoints are published under the Qwen4-Exp architecture. The
-# aliases are the names llama.cpp/Qwen use before Transformers registers a
-# dedicated model type; they all normalize to the vendored text config.
 _MODEL_TYPE_ALIASES = {
     "gpt-sw3": "gpt2",
-    "qwen4": "qwen4_exp_text",
-    "qwen4_text": "qwen4_exp_text",
-    "qwen4_moe": "qwen4_exp_text",
-    "qwen4_moe_text": "qwen4_exp_text",
-    "qwen4_dense": "qwen4_exp_text",
-    "qwen4_dense_text": "qwen4_exp_text",
-    "qwen4moe": "qwen4_exp_text",
-    "qwen4dense": "qwen4_exp_text",
+    "qwen4_dense": "qwen4",
+    "qwen4_dense_text": "qwen4_text",
+    "qwen4moe": "qwen4_moe",
+    "qwen4dense": "qwen4",
 }
 
 

@@ -120,7 +120,7 @@ from .qwen3 import Qwen3QModel
 from .qwen3_moe import Qwen3MoeQModel
 from .qwen_drive import QwenDriveQModel
 from .qwen3_vl import Qwen3_VLQModel, Qwen3_VL_MoeQModel
-from .qwen4 import Qwen4QModel, Qwen4TextQModel
+from .qwen4 import Qwen4MoeQModel, Qwen4MoeTextQModel, Qwen4QModel, Qwen4TextQModel
 from .qwen4_exp import Qwen4ExpQModel, Qwen4ExpTextQModel
 from .rw import RwgQModel
 from .smolvlm import SmolVLMQModel

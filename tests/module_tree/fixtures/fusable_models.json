@@ -3743,6 +3743,10 @@
       "definition": "MobileLLMQModel",
       "reason": "Package-owned MobileLLM shared embedding/repeated-decoder cache port; fusion executor has not been qualified."
     },
+    "molmo3": {
+      "definition": "Molmo3QModel",
+      "reason": "Molmo3 decoder and multimodal replay lack native fused-parent qualification."
+    },
     "moss": {
       "definition": "MossQModel",
       "reason": "Package-owned MOSS Moon-003 four-way packed Q/V/K and parallel attention/MLP; fusion executor has not been qualified."
@@ -5391,6 +5395,18 @@
         }
       ]
     },
+    "qwen4": {
+      "definition": "Qwen4QModel",
+      "reason": "Qwen sparse attention and packed projection replay lack native fused-parent qualification."
+    },
+    "qwen4_dense": {
+      "definition": "Qwen4QModel",
+      "reason": "Qwen sparse attention and packed projection replay lack native fused-parent qualification."
+    },
+    "qwen4_dense_text": {
+      "definition": "Qwen4TextQModel",
+      "reason": "Qwen sparse attention and packed projection replay lack native fused-parent qualification."
+    },
     "qwen4_exp": {
       "definition": "Qwen4ExpQModel",
       "profiles": {
@@ -5514,6 +5530,26 @@
           "parent_type": "transformers.models.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextAttention"
         }
       ]
+    },
+    "qwen4_moe": {
+      "definition": "Qwen4MoeQModel",
+      "reason": "Qwen sparse attention and packed projection replay lack native fused-parent qualification."
+    },
+    "qwen4_moe_text": {
+      "definition": "Qwen4MoeTextQModel",
+      "reason": "Qwen sparse attention and packed projection replay lack native fused-parent qualification."
+    },
+    "qwen4_text": {
+      "definition": "Qwen4TextQModel",
+      "reason": "Qwen sparse attention and packed projection replay lack native fused-parent qualification."
+    },
+    "qwen4dense": {
+      "definition": "Qwen4QModel",
+      "reason": "Qwen sparse attention and packed projection replay lack native fused-parent qualification."
+    },
+    "qwen4moe": {
+      "definition": "Qwen4MoeQModel",
+      "reason": "Qwen sparse attention and packed projection replay lack native fused-parent qualification."
     },
     "qwen_drive": {
       "definition": "QwenDriveQModel",
