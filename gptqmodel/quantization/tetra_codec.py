@@ -400,6 +400,59 @@ def tetra_word_fields(word: torch.Tensor) -> Dict[str, torch.Tensor]:
     }
 
 
+def _decode_points(
+    words: torch.Tensor,
+    tables: TetraTables,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Return ``(points [N, 24] float32, gains [N])`` in canonical order.
+
+    Every lattice coordinate is a small integer, so the float32 matrix is
+    exact.  Building it one section at a time with int32 lookup indices keeps
+    the scratch bounded: the former ``[N, 3, 8]`` int64 offset/rank tensors
+    were several times the size of the decoded block matrix itself.
+    """
+
+    device = words.device
+    fields = tetra_word_fields(words)
+    p = fields["p"]
+    r = fields["r"]
+    s8 = fields["s8"]
+    b1 = fields["b1"]
+    i1 = fields["i1"]
+    b2 = fields["b2"]
+    i2 = fields["i2"]
+    b3 = fields["b3"]
+    i3 = fields["i3"]
+    gain = fields["gain"]
+
+    prefix = tables.prefixes[s8, b1]
+    branch = tables.branches[s8, b2]
+    c2 = branch & 0xFF
+    s16 = (branch >> 8) & 63
+    c3 = tables.suffixes[s16, b3]
+
+    row1 = tables.rows[r * CLASS_ROWS + i1]
+    mid = i2 < N0
+    row2 = tables.rows[torch.where(mid, i2, 808 + i2)]
+    r3 = p ^ r ^ (~mid).to(p.dtype)
+    row3 = tables.rows[r3 * CLASS_ROWS + i3]
+
+    patterns = torch.stack((prefix, c2, c3), dim=1)
+    rows = torch.stack((row1, row2, row3), dim=1)
+
+    count = words.numel()
+    coords = torch.arange(SECTION, device=device, dtype=torch.int64)
+    values = tables.values.to(torch.float32).reshape(-1)
+    order = tables.order.reshape(SECTIONS, SECTION)
+    point = torch.empty((count, DIM), dtype=torch.float32, device=device)
+    for section in range(SECTIONS):
+        bits = (patterns[:, section].unsqueeze(1) >> coords) & 1
+        ranks = (rows[:, section].unsqueeze(1) >> (4 * coords)) & 0xF
+        index = ((p.unsqueeze(1) + 2 * bits) * SECTION + ranks).to(torch.int32)
+        point[:, order[section]] = values[index]
+    return point, gain
+
+
 def tetra_decode_words(
     words: torch.Tensor,
     row_scales: torch.Tensor,
@@ -453,6 +506,29 @@ def tetra_decode_words(
     weights = scaled_point * row_scales.unsqueeze(1)
     weights = torch.where(norm_sq.unsqueeze(1) > 0, weights, 0.0)
     return weights, point
+
+
+def tetra_decode_weights(
+    words: torch.Tensor,
+    row_scales: torch.Tensor,
+    gain_centroids: torch.Tensor,
+    tables: TetraTables,
+) -> torch.Tensor:
+    """Decode ``[N]`` words into ``weights [N, 24]`` for inference.
+
+    The canonical point matrix is built once and scaled in place, so the
+    runtime path does not allocate the int64 point copy or the separate
+    scaled-point tensor.  The gain and row scale are fused into one multiply;
+    the result therefore differs from :func:`tetra_decode_words` by at most
+    one floating-point rounding step.
+    """
+
+    point, gain = _decode_points(words, tables)
+    norm_sq = point.square().sum(dim=1)
+    norm = torch.sqrt(norm_sq.clamp_min(1.0))
+    scale = (gain_centroids[gain] / norm) * row_scales
+    scale = torch.where(norm_sq > 0, scale, torch.zeros_like(scale))
+    return point.mul_(scale.unsqueeze(1))
 
 
 def _nearest_rank(target: torch.Tensor, offset: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
