@@ -14,9 +14,8 @@ from ..utils.cptc import encoder_ops
 from ..utils.hadamard import hadamard_available, hadamard_transform
 from ..utils.torch import as_torch_device, tf32_high_precision_guard
 from .cptc import (
-    _block_scales,
     _codebook_limits,
-    _encode_scaled_blocks,
+    _encode_block_batch,
     _indices,
     _lookup,
     decode_e2m5,
@@ -129,9 +128,10 @@ def quantize_calibrated_weight(weight, spec, sketch, *, device, seed, name, damp
 
     def encode(target, rows, cols):
         blocks = target.flatten(1)
-        scale, finite = _block_scales(blocks, spec.block_size, loading, limits)
+        scale, paths, finite = _encode_block_batch(
+            blocks, spec.block_size, loading, limits, decoded, spec, native
+        )
         valid.logical_and_(finite)
-        paths = _encode_scaled_blocks(blocks, scale, decoded, spec, native)
         packed[rows, cols] = pack_states(paths, spec)
         scales[rows, cols] = scale
         return (decoded[paths.long()].float() * scale[:, None]).reshape_as(target)

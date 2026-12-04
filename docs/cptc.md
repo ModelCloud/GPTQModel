@@ -88,8 +88,10 @@ flowchart TD
     A -->|Invalid| E["Raise ValueError"]
     B --> C["CPTCLinear.pack_original on assigned quantization device"]
     C --> D["quantize_weight normalizes blocks and calls viterbi_encode"]
-    D -->|Finite weights| P["pack_states and save_quantized write the CPTC payload"]
+    D -->|Finite weights| Q{"Decoded block values finite?"}
     D -->|Nonfinite weights| E
+    Q -->|Yes| P["pack_states and save_quantized write the CPTC payload"]
+    Q -->|No| E
     P --> L["GPTQModel.load creates CPTCLinear"]
     L -->|Complete payload| F["CPTCLinear.post_init checks layout"]
     L -->|Missing packed fields| E
@@ -114,7 +116,9 @@ The default depth and tap width use fitted Gaussian E2M5 tables from
 `fit_gaussian_table`. Other geometries initialize their tables from Gaussian
 conditional means. Direct weight encoding starts from a per-block RMS
 scale. Before Viterbi, it raises the scale as needed to bring the block's
-positive and negative extremes into the reachable codebook range.
+positive and negative extremes into the reachable codebook range. If the RMS
+scale would make a decoded code overflow FP32, the block is rejected instead of
+silently clamping the scale below the codebook range.
 
 | Tensor | Checkpoint representation |
 | --- | --- |

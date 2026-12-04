@@ -292,7 +292,7 @@ def _block_scales(blocks, count, loading, limits):
     rms = (normalized.square().sum(dim=-1) / count).sqrt() * maximum
     negative_limit, positive_limit = limits
     range_scale = torch.maximum(-low / negative_limit, high / positive_limit)
-    scale = torch.maximum(rms / loading, range_scale).clamp_max(torch.finfo(torch.float32).max / 8)
+    scale = torch.maximum(rms / loading, range_scale)
     return scale, torch.isfinite(maximum).all()
 
 
@@ -307,6 +307,29 @@ def _encode_scaled_blocks(blocks, scales, decoded, spec, native):
     # invalid source values to the caller's end-of-pack validation.
     targets = torch.nan_to_num(targets, nan=0, posinf=2048, neginf=-2048).clamp(-2048, 2048)
     return viterbi_encode(targets, decoded, spec, native=native)
+
+
+def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native):
+    """Encode a batch of blocks without letting a decoded code overflow FP32.
+
+    The RMS scale is a codebook loading heuristic; it can exceed the scale
+    that keeps the block's extremes in the codebook. Clamping it back to that
+    range scale would either truncate the block or, for blocks near the FP32
+    limit, still leave the decoded values unrepresentable. Reject the block
+    instead of emitting silently distorted weights.
+    """
+    scale, finite = _block_scales(blocks, count, loading, limits)
+    paths = _encode_scaled_blocks(blocks, scale, decoded, spec, native)
+    if bool(finite):
+        decoded_values = scale.unsqueeze(-1) * decoded[paths.long()]
+        if not bool(torch.isfinite(decoded_values).all()):
+            peak = decoded_values.abs().max()
+            raise ValueError(
+                f"CPTC cannot encode this weight: a decoded block value reaches {float(peak):.6g}, "
+                "which exceeds the float32 range; use a method with a wider scale format or keep "
+                "the layer dense"
+            )
+    return scale, paths, finite
 
 
 def _resolve_storage_device(weight_device, device, storage_device):
@@ -385,11 +408,18 @@ def quantize_weight(
         blocks = torch.nn.functional.pad(rows, (0, padding)).view(-1, blocks_per_row, spec.block_size)
         # Gaussian RMS loading can put an outlier beyond every reachable
         # trellis value. Reserve its range before running the path search.
-        scale, finite = _block_scales(blocks, counts, _TABLE_STORAGE_SCALE, limits)
+        scale, path, finite = _encode_block_batch(
+            blocks.flatten(0, 1),
+            counts.repeat(end - start),
+            _TABLE_STORAGE_SCALE,
+            limits,
+            decoded,
+            spec,
+            native,
+        )
         invalid |= ~finite
-        path = _encode_scaled_blocks(blocks.flatten(0, 1), scale.flatten(), decoded, spec, native)
-        packed[start:end].copy_(pack_states(path, spec).view(-1, blocks_per_row, spec.block_bytes))
-        scales[start:end].copy_(scale)
+        packed[start:end].copy_(pack_states(path, spec).view(end - start, blocks_per_row, spec.block_bytes))
+        scales[start:end].copy_(scale.view(end - start, blocks_per_row))
     if bool(invalid):
         raise ValueError("CPTC cannot encode non-finite weights")
     return packed, table.to(storage_device).contiguous(), coeffs, scales

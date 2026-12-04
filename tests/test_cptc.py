@@ -303,6 +303,40 @@ def test_quantize_weight_rejects_meta_storage_device():
     torch.testing.assert_close(decoded, weight, rtol=0.1, atol=0)
 
 
+@pytest.mark.parametrize("value", (1e38, 3e38))
+def test_block_scale_does_not_saturate_extreme_weights(value, monkeypatch):
+    """The RMS scale must not be clamped below the codebook range."""
+    monkeypatch.setattr("gptqmodel.utils.cptc.encoder_ops", lambda *args, **kwargs: None)
+    spec = CPTCSpec(bits=4, trellis_depth=16, block_size=128)
+    weight = torch.full((16, 128), value, dtype=torch.float32)
+
+    packed, table, coeffs, scales = quantize_weight(weight, spec, device=torch.device("cpu"))
+    decoded = decode_weight(packed, table, coeffs, scales, spec, weight.shape[1])
+
+    assert bool(torch.isfinite(decoded).all())
+    assert (decoded - weight).abs().div(weight).max().item() < 0.1
+    assert scales.max().item() > torch.finfo(torch.float32).max / 8
+
+
+def test_block_scale_rejects_weights_that_overflow_fp32(monkeypatch):
+    monkeypatch.setattr("gptqmodel.utils.cptc.encoder_ops", lambda *args, **kwargs: None)
+    spec = CPTCSpec(bits=4, trellis_depth=16, block_size=128)
+    weight = torch.zeros((1, 128), dtype=torch.float32)
+    weight[0, 0] = torch.finfo(torch.float32).max
+
+    with pytest.raises(ValueError, match="float32 range"):
+        quantize_weight(weight, spec, device=torch.device("cpu"))
+
+
+def test_block_scale_rejects_unrepresentable_codebook_range():
+    spec = CPTCSpec(bits=1, trellis_depth=1, table_q=1)
+    table = torch.tensor([1, 0], dtype=torch.uint8)
+    weight = torch.full((1, 128), 3e38, dtype=torch.float32)
+
+    with pytest.raises(ValueError, match="float32 range"):
+        quantize_weight(weight, spec, device=torch.device("cpu"), table=table)
+
+
 def test_quantize_weight_payload_survives_custom_table_reuse():
     spec = CPTCSpec(bits=4, trellis_depth=4)
     table = gaussian_table(spec, "cpu")
