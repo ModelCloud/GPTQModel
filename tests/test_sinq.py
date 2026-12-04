@@ -178,13 +178,26 @@ def _oracle_nf(
     return dequant, step * unit * row_scale, zero
 
 
-def _make_linear(in_features=64, out_features=32, *, dtype=torch.bfloat16, device="cpu"):
+def _make_linear(
+    in_features=64,
+    out_features=32,
+    *,
+    dtype=torch.bfloat16,
+    device="cpu",
+    bias=False,
+):
     torch.manual_seed(1234)
-    linear = nn.Linear(in_features, out_features, bias=False, dtype=dtype, device=device)
+    linear = nn.Linear(in_features, out_features, bias=bias, dtype=dtype, device=device)
     with torch.no_grad():
         linear.weight.copy_(
             torch.randn(out_features, in_features, dtype=dtype, device=device) * 0.02
         )
+        if bias:
+            # Keep a wide bias: the epilogue must add it in FP32 before the
+            # single rounding to the activation dtype.
+            linear.bias = nn.Parameter(
+                torch.randn(out_features, dtype=torch.float32, device=device) * 0.5
+            )
     return linear
 
 
@@ -199,8 +212,11 @@ def _quantize_and_pack(
     device="cpu",
     kurtosis_threshold=5.0,
     tiling_mode="1d",
+    bias=False,
 ):
-    source = _make_linear(in_features, out_features, dtype=dtype, device=device)
+    source = _make_linear(
+        in_features, out_features, dtype=dtype, device=device, bias=bias
+    )
     qcfg = SINQConfig(
         bits=bits,
         group_size=group_size,
@@ -214,12 +230,14 @@ def _quantize_and_pack(
     pack_source = nn.Linear(
         in_features,
         out_features,
-        bias=False,
+        bias=bias,
         dtype=torch.float32 if codebook != "uniform" else dtype,
         device=device,
     )
     with torch.no_grad():
         pack_source.weight.copy_(getattr(task, "pack_weight", replay))
+        if bias:
+            pack_source.bias = nn.Parameter(source.bias.detach().clone())
 
     module = SinqLinear(
         bits=bits,
@@ -228,7 +246,7 @@ def _quantize_and_pack(
         sym=False,
         in_features=in_features,
         out_features=out_features,
-        bias=False,
+        bias=bias,
         register_buffers=False,
         dtype=dtype,
         compile=False,
@@ -1058,6 +1076,151 @@ def test_sinq_2d_codebook_pack_and_forward_match_effective_weight(codebook, bits
     actual = module(x)
     torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
     assert actual.dtype == x.dtype
+
+
+def _dense_wide_reference(module, x):
+    """The pre-fix dense path: full-layer decode, wide reduction, one rounding."""
+
+    from gptqmodel.nn_modules.qlinear._numerics import linear_wide_bias
+
+    return linear_wide_bias(
+        x,
+        module.effective_weight().T.to(device=x.device),
+        module.bias,
+    ).reshape(x.shape[:-1] + (module.out_features,))
+
+
+@pytest.mark.parametrize(
+    ("codebook", "bits", "tiling_mode", "bias", "in_features", "out_features"),
+    [
+        ("uniform", 4, "2d", False, 40, 33),
+        ("uniform", 4, "2d", True, 40, 33),
+        ("nf4", 4, "2d", False, 40, 33),
+        # 3-bit packing needs both axes 32-aligned.
+        ("nf3", 3, "2d", False, 64, 64),
+        ("nf4", 4, "1d", False, 40, 33),
+        ("nf3", 3, "1d", True, 64, 64),
+    ],
+)
+def test_sinq_tiled_forward_matches_dense_wide_path(
+    codebook, bits, tiling_mode, bias, in_features, out_features
+):
+    """The tiled decode must reproduce the previous full-layer wide reduction."""
+
+    # One activation dtype per module: compare the wide and narrow runs on
+    # separately packed copies of the same layer.
+    _, _, wide_module = _quantize_and_pack(
+        in_features=in_features,
+        out_features=out_features,
+        group_size=8,
+        bits=bits,
+        codebook=codebook,
+        tiling_mode=tiling_mode,
+        bias=bias,
+    )
+    _, _, narrow_module = _quantize_and_pack(
+        in_features=in_features,
+        out_features=out_features,
+        group_size=8,
+        bits=bits,
+        codebook=codebook,
+        tiling_mode=tiling_mode,
+        bias=bias,
+    )
+
+    # Force narrow tiles so the parity run crosses 2D row-block boundaries and
+    # ends on a partial tile.
+    for module in (wide_module, narrow_module):
+        module.DECODE_TILE_VALUES = 7 * module.in_features
+
+    torch.manual_seed(7)
+    x = torch.randn(2, 5, in_features, dtype=torch.float32)
+    expected = _dense_wide_reference(wide_module, x)
+    torch.testing.assert_close(wide_module(x), expected, rtol=1e-5, atol=1e-5)
+
+    narrow = x.to(torch.bfloat16)
+    narrow_expected = _dense_wide_reference(narrow_module, narrow)
+    actual = narrow_module(narrow)
+    assert actual.dtype == narrow.dtype
+    torch.testing.assert_close(actual, narrow_expected, rtol=2e-2, atol=2e-2)
+
+
+def test_sinq_tiled_forward_decodes_bounded_columns():
+    """The forward decodes tiles instead of rebuilding the full-layer weight."""
+
+    _, _, module = _quantize_and_pack(
+        in_features=32,
+        out_features=37,
+        group_size=16,
+        bits=4,
+        tiling_mode="2d",
+    )
+    torch.manual_seed(11)
+    x = torch.randn(3, 32, dtype=torch.float32)
+    expected = _dense_wide_reference(module, x)
+
+    module.DECODE_TILE_VALUES = 3 * module.in_features
+    seen = []
+    unpack = module._unpack_weight_codes
+
+    def record(columns=None):
+        seen.append(columns)
+        return unpack(columns=columns)
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("the tiled forward must not build the full-layer weight")
+
+    module._unpack_weight_codes = record
+    module.effective_weight = fail
+    module.dequantize_weight = fail
+
+    actual = module(x)
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-5)
+    assert seen
+    assert all(value is not None for value in seen)
+    widths = [stop - start for start, stop in seen]
+    assert max(widths) <= 3
+    assert sum(widths) == module.out_features
+    covered = []
+    for start, stop in seen:
+        covered.extend(range(start, stop))
+    assert covered == list(range(module.out_features))
+
+
+def test_sinq_tiled_forward_tracks_input_gradient():
+    _, _, module = _quantize_and_pack(
+        in_features=32,
+        out_features=33,
+        group_size=8,
+        bits=4,
+        tiling_mode="2d",
+    )
+    torch.manual_seed(19)
+    x = torch.randn(2, 32, dtype=torch.float32, requires_grad=True)
+    module(x).sum().backward()
+    actual = x.grad
+
+    reference_x = x.detach().clone().requires_grad_(True)
+    _dense_wide_reference(module, reference_x).sum().backward()
+    assert actual is not None
+    torch.testing.assert_close(actual, reference_x.grad, rtol=1e-5, atol=1e-5)
+
+
+def test_sinq_tiled_forward_keeps_wide_precision_for_fp64_input():
+    _, _, module = _quantize_and_pack(
+        in_features=32,
+        out_features=33,
+        group_size=8,
+        bits=4,
+        codebook="nf4",
+        tiling_mode="2d",
+    )
+    torch.manual_seed(13)
+    x = torch.randn(2, 32, dtype=torch.float64)
+    expected = _dense_wide_reference(module, x)
+    actual = module(x)
+    assert actual.dtype is torch.float64
+    torch.testing.assert_close(actual, expected, rtol=1e-6, atol=1e-9)
 
 
 def test_sinq_2d_conv1d_pack_and_forward_match_effective_weight():

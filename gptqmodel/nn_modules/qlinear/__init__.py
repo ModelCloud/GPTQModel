@@ -2929,12 +2929,23 @@ class PackableQuantLinear(GPTQQuantLinear):
             dim=2,
         ).reshape(self.scales.shape)
 
-    def _unpack_weight_codes(self) -> t.Tensor:
-        """Unpack the integer weight codes without applying scales or zeros."""
+    def _unpack_weight_codes(
+        self,
+        columns: tuple[int, int] | None = None,
+    ) -> t.Tensor:
+        """Unpack the integer weight codes without applying scales or zeros.
+
+        ``columns`` restricts the unpack to ``qweight[:, start:stop]`` so a
+        tiled decoder only materializes the output columns it is about to
+        consume. Rows still cover every input feature; the caller slices them
+        when a partial final packing word overhangs ``in_features``.
+        """
 
         if self.planar:
-            return planar_unpack_rows(self.qweight, self.bits)
+            packed = self.qweight if columns is None else self.qweight[:, columns[0]:columns[1]]
+            return planar_unpack_rows(packed, self.bits)
 
+        qweight = self.qweight if columns is None else self.qweight[:, columns[0]:columns[1]]
         wf_neg_one = getattr(self, "wf_unsqueeze_neg_one", None)
         if wf_neg_one is None:
             raise RuntimeError(
@@ -2945,13 +2956,13 @@ class PackableQuantLinear(GPTQQuantLinear):
         if self.bits in [2, 4, 8]:
             weight = t.bitwise_and(
                 _torch_right_shift(
-                    t.unsqueeze(self.qweight, 1).expand(-1, self.pack_factor, -1),
+                    t.unsqueeze(qweight, 1).expand(-1, self.pack_factor, -1),
                     wf_neg_one  # self.wf.unsqueeze(-1)
                 ).to(self.dequant_dtype),
                 self.maxq
             )
         elif self.bits == 3:
-            weight = self.qweight.reshape(self.qweight.shape[0] // 3, 3, 1, self.qweight.shape[1]).expand(
+            weight = qweight.reshape(qweight.shape[0] // 3, 3, 1, qweight.shape[1]).expand(
                 -1, -1, 12, -1
             )
             weight = _torch_right_shift(weight, wf_neg_one) & 0x7  # self.wf.unsqueeze(-1)
