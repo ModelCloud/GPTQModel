@@ -48,6 +48,7 @@ class SinqAwqCalibration:
     search_seconds: float = 0.0
     peak_mib: float = 0.0
     grid: int = AWQ_SCALE_GRID
+    search: str = "full"
     skipped: List[str] = field(default_factory=list)
     plain: List[str] = field(default_factory=list)
 
@@ -62,7 +63,7 @@ class SinqAwqCalibration:
         return (
             f"A-SINQ: calibrated {calibrated} linear layers "
             f"({self.samples} samples, {self.tokens} tokens, "
-            f"{self.grid} grid points) in "
+            f"{self.grid} grid points, {self.search} search) in "
             f"{self.capture_seconds + self.search_seconds:.1f}s "
             f"(capture {self.capture_seconds:.1f}s, search {self.search_seconds:.1f}s, "
             f"peak {self.peak_mib:.0f} MiB{suffix})"
@@ -96,6 +97,61 @@ def _awq_weight_mean(weight: torch.Tensor, group_size: int) -> torch.Tensor:
     return normalized.mean(dim=0)
 
 
+def _candidate_step_error(
+    weight: torch.Tensor,
+    x_mean: torch.Tensor,
+    scale: torch.Tensor,
+    group_size: int,
+    maxq: int,
+) -> float:
+    """Rank one A-SINQ candidate without running the affine fit.
+
+    The proxy is the AWQ activation-weighted quantization-step variance.  It
+    folds the candidate scale, measures the affine grid step of every group,
+    unfolds the step back into the weight domain, and weights it by the
+    captured per-channel activation magnitude.  It is only a ranking
+    heuristic: the selected candidates are always scored with the real
+    quantizer before one is chosen.
+    """
+
+    folded = weight * scale.unsqueeze(0)
+    out_features, in_features = folded.shape
+    full_groups, remainder = divmod(in_features, group_size)
+    steps = []
+    if full_groups:
+        blocks = folded[:, : full_groups * group_size].reshape(
+            out_features, full_groups, group_size
+        )
+        step = (blocks.amax(dim=2) - blocks.amin(dim=2)) / maxq
+        steps.append(step.repeat_interleave(group_size, dim=1))
+    if remainder:
+        block = folded[:, full_groups * group_size :]
+        step = ((block.amax(dim=1) - block.amin(dim=1)) / maxq).unsqueeze(1)
+        steps.append(step.repeat_interleave(remainder, dim=1))
+    step = torch.cat(steps, dim=1) / scale.unsqueeze(0)
+    return float(
+        (step.square() * x_mean.square().unsqueeze(0)).mean() / 12.0
+    )
+
+
+def _top_candidates(
+    weight: torch.Tensor,
+    x_mean: torch.Tensor,
+    candidates: List[torch.Tensor],
+    group_size: int,
+    maxq: int,
+    topk: int,
+) -> List[int]:
+    """Return the ascending grid indices of the proxy's top ``topk`` candidates."""
+
+    ranked = [
+        (_candidate_step_error(weight, x_mean, scale, group_size, maxq), index)
+        for index, scale in enumerate(candidates)
+    ]
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    return sorted(index for _, index in ranked[: min(topk, len(candidates))])
+
+
 @torch.inference_mode()
 def compute_sinq_awq_scale(
     linear: nn.Linear | transformers.Conv1D,
@@ -103,11 +159,19 @@ def compute_sinq_awq_scale(
     qcfg: SINQConfig,
     *,
     grid: int = AWQ_SCALE_GRID,
+    search: str = "full",
+    topk: int = 4,
 ) -> tuple[Optional[torch.Tensor], float]:
     """Search one projection's A-SINQ scale and return it with the best loss.
 
     ``None`` means the identity candidate (plain SINQ) won, so the module
     keeps its calibration-free path.
+
+    ``search="full"`` evaluates every grid candidate with the real quantizer.
+    ``search="two-stage"`` first ranks the grid with a cheap step proxy and
+    only fully evaluates its top ``topk`` candidates.  The two-stage mode is
+    limited to 1D uniform SINQ; 2D tiling and the NF4/NF3 codebooks keep the
+    full grid because the proxy does not model their fit.
     """
 
     if not isinstance(linear, _TARGET_TYPES):
@@ -151,11 +215,37 @@ def compute_sinq_awq_scale(
         del tiles, effective
         return float(error.item())
 
+    if search not in ("full", "two-stage"):
+        raise ValueError(
+            f"A-SINQ search must be 'full' or 'two-stage', got {search!r}."
+        )
+    if type(topk) is not int or topk <= 0:
+        raise ValueError(f"A-SINQ topk must be a positive integer, got {topk!r}.")
+
+    candidates = list(awq_scale_candidates(x_mean, w_mean, n_grid=grid))
+    if (
+        search == "two-stage"
+        and topk < len(candidates)
+        and qcfg.tiling_mode == "1d"
+        and qcfg.codebook == "uniform"
+    ):
+        selected = _top_candidates(
+            weight,
+            x_mean,
+            candidates,
+            group_size,
+            2**qcfg.bits - 1,
+            topk,
+        )
+    else:
+        selected = list(range(len(candidates)))
+
     # Plain SINQ is a candidate so the calibration pass can never pick a
     # scale that scores worse than the calibration-free path.
     best_error = score(None)
     best_scale: Optional[torch.Tensor] = None
-    for scale in awq_scale_candidates(x_mean, w_mean, n_grid=grid):
+    for index in selected:
+        scale = candidates[index]
         value = score(scale)
         if value < best_error:
             best_error = value
@@ -275,7 +365,7 @@ def compute_sinq_awq_scales(
     if grid < 2:
         raise ValueError(f"A-SINQ grid must be at least 2, got {grid}.")
 
-    result = SinqAwqCalibration(grid=grid)
+    result = SinqAwqCalibration(grid=grid, search=qcfg.awq_search)
     targets = _target_linears(model, lm_head=bool(qcfg.lm_head), qcfg=qcfg)
     if not targets:
         if logger is not None:
@@ -316,6 +406,8 @@ def compute_sinq_awq_scales(
                 activation,
                 qcfg,
                 grid=grid,
+                search=qcfg.awq_search,
+                topk=qcfg.awq_topk,
             )
         except ValueError as exc:
             # A layout the search cannot represent (for example a fused module

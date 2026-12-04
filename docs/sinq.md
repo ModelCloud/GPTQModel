@@ -310,15 +310,18 @@ flowchart LR
 
 ### 6. A-SINQ calibration (optional)
 
-`SINQConfig(awq=True, awq_samples=16, awq_grid=20)` runs one calibration
-pre-pass before the weight-only looper mutates any layer:
+`SINQConfig(awq=True, awq_samples=16, awq_grid=20, awq_search="two-stage", awq_topk=4)`
+runs one calibration pre-pass before the weight-only looper mutates any layer:
 
 1. Capture each target linear's native input rows from `CalibrationConfig.dataset`.
 2. Compute the AWQ per-channel weight mean and the activation magnitude mean.
-3. Score the same twenty `x_mean ** alpha / w_mean ** (1 - alpha)` candidates
-   the AWQ search uses, plus the calibration-free plain-SINQ result, each
-   through SINQ's own affine fit on the folded weight.
-4. Select the candidate with the smallest dense-output reconstruction error.
+3. Rank the `awq_grid` `x_mean ** alpha / w_mean ** (1 - alpha)` candidates
+   the AWQ search uses with a cheap activation-weighted affine-step proxy.
+   In the default `awq_search="two-stage"` mode, score only the proxy's top
+   `awq_topk` candidates through SINQ's own affine fit on the folded weight.
+   `awq_search="full"` scores every candidate, as earlier releases did.
+4. Select the candidate with the smallest dense-output reconstruction error,
+   including the calibration-free plain-SINQ result as a baseline.
 5. Fold that scale into the weight and store its inverse in `sinq_scale`.
 
 The scale is folded before the affine fit:
@@ -341,6 +344,51 @@ for example) keeps plain SINQ, and so does a module whose best candidate is the
 calibration-free result. The pre-pass moves the dense model to the calibration
 device for the capture, so A-SINQ requires the model to fit on that device; the
 weight-only quantization itself still streams layer by layer.
+
+#### Search strategy
+
+The two-stage mode changes only which candidates reach the real affine fit; it
+does not replace that fit with the proxy. The proxy folds each candidate
+scale, measures the affine grid step of every weight group, unfolds the step
+back into the weight domain, and weights it by the captured activation
+magnitude. The default keeps the top four candidates. 2D tiling and the
+NF4/NF3 codebooks use the full grid because their fit is not the 1D uniform
+affine step the proxy models.
+
+Old flow:
+
+```mermaid
+flowchart TD
+    A["grid candidate"] --> B["fold s into W"]
+    B --> C["SINQ affine fit"]
+    C --> D["effective weight"]
+    D --> E["reconstruction error"]
+    E --> F{"more candidates?"}
+    F -- "yes" --> A
+    F -- "no" --> G["best candidate or plain"]
+```
+
+New flow:
+
+```mermaid
+flowchart TD
+    A["A-SINQ calibration"] --> B["rank awq_grid with step proxy"]
+    B --> C{"awq_search"}
+    C -- "full" --> D["score every candidate"]
+    C -- "two-stage" --> E{"1D uniform?"}
+    E -- "yes" --> F["score top awq_topk candidates"]
+    E -- "no" --> D
+    F --> G["best candidate or plain"]
+    D --> G
+```
+
+| Area | Before | After |
+| --- | --- | --- |
+| Default search | Every `awq_grid` candidate through the SINQ affine fit | Proxy ranks all candidates; only the top `awq_topk` reach the affine fit |
+| Full grid | Always | `awq_search="full"` |
+| 2D tiling and NF4/NF3 | Full grid | Unchanged full grid |
+| Fits per layer at `awq_grid=20` | 21 (plain plus every candidate) | 5 with `awq_topk=4` (plain plus four candidates) |
+| Accuracy on the fixed 256x256 regression fixture | Full-grid best | Same selected scale and error; the two-stage error is within `1e-5` of the full grid |
 ## Checkpoint layout
 
 | Tensor | Shape | Purpose |
@@ -452,19 +500,22 @@ flowchart TD
     A["SINQConfig(awq=True)"] --> B["prepare calibration batches"]
     B --> C["move dense model to calibration device"]
     C --> D["capture native linear inputs"]
-    D --> E["AWQ scale grid: 20 candidates"]
-    E --> F["fold s into W, affine fake quant"]
-    F --> G{"best reconstruction error?"}
-    G -- yes --> H["store per-linear scale"]
-    G -- no --> E
-    H --> I["move model back"]
-    I --> J["WeightOnlyLooper"]
-    J --> K["SINQ.quantize with awq_scale"]
-    K --> L["fold s before the affine fit"]
-    L --> M["sinq_scale = 1 / s"]
-    M --> N["existing SinqLinear forward"]
-    D -. missing rows .-> O["plain SINQ fallback"]
-    style O fill:#fff3cd,stroke:#997404
+    D --> E["awq_grid candidates"]
+    E --> F["rank with step proxy"]
+    F --> G{"two-stage and 1D uniform?"}
+    G -- "yes" --> H["score top awq_topk with the affine fit"]
+    G -- "no" --> I["score every candidate with the affine fit"]
+    H --> J["best candidate or plain"]
+    I --> J
+    J --> K["store per-linear scale"]
+    K --> L["move model back"]
+    L --> M["WeightOnlyLooper"]
+    M --> N["SINQ.quantize with awq_scale"]
+    N --> O["fold s before the affine fit"]
+    O --> P["sinq_scale = 1 / s"]
+    P --> Q["existing SinqLinear forward"]
+    D -. missing rows .-> R["plain SINQ fallback"]
+    style R fill:#fff3cd,stroke:#997404
 ```
 
 ### Before and after
@@ -513,6 +564,8 @@ quantize_config = SINQConfig(
     awq=True,
     awq_samples=16,
     awq_grid=20,
+    awq_search="two-stage",  # or "full" to score every grid point
+    awq_topk=4,
 )
 
 model = GPTQModel.load("Qwen/Qwen2.5-0.5B-Instruct", quantize_config)

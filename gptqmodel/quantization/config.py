@@ -11719,6 +11719,8 @@ def _normalize_sinq_kwargs(payload: Dict[str, Any]) -> Dict[str, Any]:
             "awq",
             "awq_samples",
             "awq_grid",
+            "awq_search",
+            "awq_topk",
         ):
             if key in weight_only and key not in normalized:
                 normalized[key] = weight_only[key]
@@ -11742,7 +11744,11 @@ class SINQConfig(RTNConfig):
     quantizer captures calibration activations, searches the project's AWQ
     activation-aware per-input-channel scale, and folds it into the weight
     before the affine fit.  A-SINQ requires ``CalibrationConfig.dataset`` at
-    ``quantize()`` time.
+    ``quantize()`` time.  ``awq_search="two-stage"`` (the default) ranks the
+    grid with a cheap quantization-step proxy and fully evaluates only its
+    ``awq_topk`` best candidates; ``awq_search="full"`` evaluates every grid
+    point.  Two-stage ranking is limited to 1D uniform SINQ; 2D tiling and
+    the NF4/NF3 codebooks use the full grid.
 
     The native checkpoint reuses GPT-QModel's GPTQ-shaped packing
     (``qweight`` / ``qzeros`` / ``scales`` / ``g_idx``) plus ``sinq_scale``.
@@ -11766,6 +11772,8 @@ class SINQConfig(RTNConfig):
     awq: bool = field(default=False)
     awq_samples: int = field(default=16)
     awq_grid: int = field(default=20)
+    awq_search: str = field(default="two-stage", metadata={"choices": ["two-stage", "full"]})
+    awq_topk: int = field(default=4)
 
     _METHOD = METHOD.SINQ
     _EXPORT_FORMATS = SINQ_EXPORT_FORMATS
@@ -11903,6 +11911,17 @@ class SINQConfig(RTNConfig):
             raise ValueError(
                 f"SINQConfig: `awq_grid` must be an integer >= 2, got {self.awq_grid!r}."
             )
+        self.awq_search = str(self.awq_search).strip().lower()
+        if self.awq_search not in ("two-stage", "full"):
+            raise ValueError(
+                "SINQConfig: `awq_search` must be 'two-stage' or 'full', "
+                f"got {self.awq_search!r}."
+            )
+        if type(self.awq_topk) is not int or self.awq_topk <= 0:
+            raise ValueError(
+                "SINQConfig: `awq_topk` must be a positive integer, "
+                f"got {self.awq_topk!r}."
+            )
 
     def _normalize_dynamic_layer_config(
         self,
@@ -11939,6 +11958,8 @@ class SINQConfig(RTNConfig):
                 "awq",
                 "awq_samples",
                 "awq_grid",
+                "awq_search",
+                "awq_topk",
             ):
                 raise ValueError(
                     f"SINQConfig: dynamic override `{key}` is not supported for layer `{layer_name}`."
@@ -11964,6 +11985,8 @@ class SINQConfig(RTNConfig):
                 awq=True,
                 awq_samples=self.awq_samples,
                 awq_grid=self.awq_grid,
+                awq_search=self.awq_search,
+                awq_topk=self.awq_topk,
             )
         meta_payload["weight_only"] = weight_only
 
@@ -11981,6 +12004,8 @@ class SINQConfig(RTNConfig):
             out["awq"] = True
             out["awq_samples"] = self.awq_samples
             out["awq_grid"] = self.awq_grid
+            out["awq_search"] = self.awq_search
+            out["awq_topk"] = self.awq_topk
 
 
 @dataclass

@@ -660,12 +660,29 @@ class SinqLinear(TorchLinear):
             weight *= scale.unsqueeze(-1)
             return weight
         rows = self.sinq_tile_rows
-        pos = start
-        while pos < stop:
-            block = pos // rows
-            end = min((block + 1) * rows, stop)
-            weight[:, pos - start:end - start] *= scale[block].unsqueeze(-1)
-            pos = end
+        first = start // rows
+        last = (stop - 1) // rows
+        if first == last:
+            weight *= scale[first].unsqueeze(-1)
+            return weight
+
+        first_end = min((first + 1) * rows, stop)
+        weight[:, : first_end - start] *= scale[first].unsqueeze(-1)
+        last_start = max(start, last * rows)
+        weight[:, last_start - start :] *= scale[last].unsqueeze(-1)
+        if first + 1 < last:
+            # The complete blocks between the two partial edges share one
+            # broadcast; only the first and last blocks need a scalar loop.
+            mid_start = first_end
+            mid_stop = last_start
+            blocks = (mid_stop - mid_start) // rows
+            mid = weight[:, mid_start - start : mid_stop - start]
+            scaled = mid.reshape(weight.shape[0], blocks, rows) * scale[
+                first + 1 : last
+            ].T.unsqueeze(-1)
+            weight[:, mid_start - start : mid_stop - start] = scaled.reshape(
+                weight.shape[0], mid_stop - mid_start
+            )
         return weight
 
     def _forward_tiled(self, x: torch.Tensor, out_shape) -> torch.Tensor:
