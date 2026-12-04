@@ -10,6 +10,8 @@ before adding the bias returns inf; a correct one returns the FP16-rounded
 65216.
 """
 
+import sys
+
 import pytest
 import torch
 import torch.nn as nn
@@ -18,6 +20,7 @@ from compile_state_utils import under_compile
 from gptqmodel.looper.linear_mode import LinearMode
 from gptqmodel.nn_modules.qlinear._numerics import matmul_fp32_reduce
 from gptqmodel.quantization import FORMAT
+from gptqmodel.utils.cpu_features import has_avx512_bf16
 
 
 K = 128
@@ -515,9 +518,28 @@ _AWQ_OVERFLOW_ACTIVATION_DTYPES = {
 }
 
 
+_AWQ_OVERFLOW_AVX512_CLASS = "TorchCpuAvx512AwqLinear"
+
+
+def _awq_overflow_skip_reason(cls_name):
+    """Return why this host cannot run ``cls_name``, or ``None`` when it can."""
+
+    if cls_name == _AWQ_OVERFLOW_AVX512_CLASS and not has_avx512_bf16():
+        return f"{_AWQ_OVERFLOW_AVX512_CLASS} requires AVX512-BF16"
+    return None
+
+
+def _require_awq_overflow_case(cls_name):
+    reason = _awq_overflow_skip_reason(cls_name)
+    if reason is not None:
+        pytest.skip(reason)
+
+
 @pytest.mark.parametrize("cls_name", list(_AWQ_OVERFLOW_ACTIVATION_DTYPES))
 def test_cpu_awq_fallback_decodes_overflowing_fp16_scale(cls_name):
     """The dense fallback must decode in a dtype that holds the real weight."""
+
+    _require_awq_overflow_case(cls_name)
 
     out_features = 32 if cls_name == "TorchCpuAvx512AwqLinear" else 16
 
@@ -560,12 +582,30 @@ def test_cpu_awq_fallback_decodes_overflowing_fp16_scale(cls_name):
 def test_cpu_awq_fallback_compiled_decode_matches_eager(cls_name):
     """A traced fallback must read the same precomputed range answer."""
 
+    _require_awq_overflow_case(cls_name)
+
     out_features = 32 if cls_name == "TorchCpuAvx512AwqLinear" else 16
     module = _awq_overflow_fixture(_cpu_awq_class(cls_name), out_features=out_features)
     assert module._decode_dtype_for_activation(torch.float16) is torch.float32
 
     with under_compile():
         assert module._decode_dtype_for_activation(torch.float16) is torch.float32
+
+
+def test_cpu_awq_overflow_avx512_case_skips_without_hardware(monkeypatch):
+    """The AVX512 parameter must skip, not fail, on an unsupported host."""
+
+    monkeypatch.setattr(sys.modules[__name__], "has_avx512_bf16", lambda: False)
+
+    assert _awq_overflow_skip_reason("TorchFusedAwqLinear") is None
+    assert _awq_overflow_skip_reason("TorchAtenAwqLinear") is None
+    with pytest.raises(pytest.skip.Exception):
+        test_cpu_awq_fallback_decodes_overflowing_fp16_scale(_AWQ_OVERFLOW_AVX512_CLASS)
+    with pytest.raises(pytest.skip.Exception):
+        test_cpu_awq_fallback_compiled_decode_matches_eager(_AWQ_OVERFLOW_AVX512_CLASS)
+
+    monkeypatch.setattr(sys.modules[__name__], "has_avx512_bf16", lambda: True)
+    assert _awq_overflow_skip_reason(_AWQ_OVERFLOW_AVX512_CLASS) is None
 
 
 # Issue #5577: the #5495 fix covered only the checkpoint-layout AWQ decode.
