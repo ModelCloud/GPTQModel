@@ -254,6 +254,18 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
             tensor = getattr(self, name, None)
             if not isinstance(tensor, torch.Tensor) or tensor.numel() != 1:
                 raise ValueError(f"{type(self).__name__} `{self.name}`: `{name}` must be a scalar.")
+        # A 2-bit lane holds the unused code 3 only when both of its bits are
+        # set. Inspect the packed words instead of decoding the full [out, in]
+        # matrix, so corrupt external checkpoints fail here without adding a
+        # device synchronization to the forward path.
+        invalid_words = (self.qweight & (self.qweight >> 1) & 0x55555555) != 0
+        if bool(invalid_words.any()):
+            row, column = invalid_words.nonzero()[0].tolist()
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: buffer `qweight` stores the unused "
+                f"ternary code 3 (first at word [{row}, {column}]); TWLA checkpoints must "
+                "use codes 0..2 only."
+            )
         for name in ("scales", "shifts", "twla_l", "twla_r", "act_clip"):
             tensor = getattr(self, name)
             if not bool(torch.isfinite(tensor).all()):

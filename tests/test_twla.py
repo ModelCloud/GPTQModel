@@ -854,6 +854,36 @@ def test_kernel_checkpoint_load_rejects_non_finite_metadata():
         restored.post_init()
 
 
+@pytest.mark.parametrize(
+    ("word", "lane"),
+    (
+        (3, 0),
+        # 0xC0000000: code 3 in lane 15, the word's sign bit.
+        (-1073741824, 15),
+    ),
+)
+def test_kernel_checkpoint_load_rejects_unused_trit_code(word, lane):
+    trits, _scales, _shifts, _g_idx, linear, left, right = _synthetic_layer(
+        32, 4, group_size=32, seed=33
+    )
+    g_idx = torch.zeros(32, dtype=torch.int32)
+    scales = torch.randn(1, 4, generator=torch.Generator().manual_seed(34)) * 0.05
+    shifts = torch.randn(1, 4, generator=torch.Generator().manual_seed(35)) * 0.01
+    source = _make_kernel(in_features=32, out_features=4, group_size=-1, dtype=torch.float16)
+    _pack_kernel(source, linear, trits, scales, shifts, g_idx, left, right)
+
+    state = {key: value.clone() for key, value in source.state_dict().items()}
+    # Code 3 is unused; decoding would silently map it to 2 and inflate the
+    # weight by one scale, so a checkpoint carrying it must fail at load time.
+    state["qweight"][0, 0] = word
+    assert ((int(state["qweight"][0, 0]) >> (2 * lane)) & 3) == 3
+    restored = _make_kernel(in_features=32, out_features=4, group_size=-1, dtype=torch.float16)
+    restored._allocate_buffers(bias=True)
+    restored.load_state_dict(state)
+    with pytest.raises(ValueError, match="unused ternary code 3"):
+        restored.post_init()
+
+
 def test_kernel_pack_rejects_metadata_that_overflows_fp16():
     trits, _scales, _shifts, g_idx, linear, left, right = _synthetic_layer(
         32, 4, group_size=32, seed=32
