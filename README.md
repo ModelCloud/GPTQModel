@@ -38,6 +38,7 @@
 - **Models** now include Qwen4 dense, Qwen4 MoE (including 35B-A3B), and Molmo3. Transformers 5.25.1 is the new minimum. [Model ports](docs/transformers5-model-ports.md)
 - **FITQ** adds 2–6-bit trellis quantization with CPU encoding and accelerated inference. [FITQ](docs/fitq.md)
 - **Kernels** gain fused FP16/BF16 NVFP4 inference and native EXL3 R4NX encoding on CUDA and ROCm. [NVFP4](docs/nvfp4.md) · [EXL3](docs/exl3-native-decode.md)
+- **EXL3 quantization** uses a persistent Viterbi encoder with smaller scratch buffers for integer bit rates and speeds up LDLQ. It fixes tail-biting state selection and keeps tensors alive across CUDA streams. ReLU² layers use bounded output scales and input-scale-weighted Hessians, and workers can finalize their private Hessians concurrently. [Kernel scratch lifecycle](docs/kernel-scratch-lifecycle.md) · [EXL3 numerical diagnostics](docs/exl3-numerical-diagnostics.md)
 - **DataShoal** handles calibration datasets and SafeTensors I/O. The `media` extra replaces `vision`. [7.15.0 changelog](docs/changelog/recent.md#7150)
 
 **7.14.0**
