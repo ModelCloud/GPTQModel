@@ -330,9 +330,9 @@ def _codebook(codebook):
 def _torch_oracle(source, bits, codebook):
     """Independent arithmetic for the native FP32 search with FP16 cost storage.
 
-    Preserve native tail-state selection from the penultimate cost buffer and
-    the strict-less-than shuffle tree's tie order; neither is changed by the
-    compact LDS layout. FP64 multiply/add followed by FP32 models its FMA.
+    Select the tail-biting anchor from the final cost buffer (step i=255) and
+    preserve the strict-less-than shuffle tree's tie order; neither is changed
+    by the compact LDS layout. FP64 multiply/add followed by FP32 models its FMA.
     """
     weights = source.cpu().half().float()
     count = len(weights)
@@ -345,7 +345,6 @@ def _torch_oracle(source, bits, codebook):
 
     def forward(roll, fixed=None):
         costs = None
-        previous = None
         for step in range(256):
             ri = (step + roll) % 256
             delta = (decoded[None] - weights[:, ri, None, None]).double()
@@ -356,13 +355,13 @@ def _torch_oracle(source, bits, codebook):
                 candidates.masked_fill_(incoming[None] != fixed[:, None, None], torch.inf)
             best, symbols = candidates.float().min(dim=1)
             history[:, ri] = incoming.gather(0, symbols).to(torch.int16)
-            previous, costs = costs, best.half()
-        return previous
+            costs = best.half()
+        return costs
 
-    previous = forward(128)
+    final_costs = forward(128)
     # Each thread first scans its strided edges, then two descending-offset
     # shuffle trees reduce lanes and warps. Ties retain the left operand.
-    local_costs, groups = previous.reshape(count, -1, 1024).min(dim=1)
+    local_costs, groups = final_costs.reshape(count, -1, 1024).min(dim=1)
     order = torch.tensor([int(f"{i:010b}"[::-1], 2) for i in range(1024)])
     thread = order[local_costs[:, order].argmin(dim=1)]
     edge = groups.gather(1, thread[:, None]).squeeze(1) * 1024 + thread
