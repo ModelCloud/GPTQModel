@@ -8,9 +8,7 @@ import unicodedata
 from pathlib import Path
 
 from datashoal import SafeTensors
-from jinja2 import TemplateError, nodes
-from jinja2.ext import Extension
-from jinja2.sandbox import ImmutableSandboxedEnvironment
+from datashoal.chat_templates import parse_chat_template
 
 from .checkpoint_paths import assert_source_read_allowed, validate_relative_checkpoint_path
 
@@ -42,54 +40,37 @@ _RESTRICTED_NAMES = {"cycler", "joiner", "lipsum", "self", "config", "__import__
                     "open", "getattr", "setattr", "globals", "builtins", "subprocess"}
 
 
-class _GenerationBlock(Extension):
-    """Recognize Transformers' generation markers during parsing only."""
-
-    tags = {"generation"}
-
-    def parse(self, parser):
-        next(parser.stream)
-        return nodes.Scope(parser.parse_statements(("name:endgeneration",), drop_needle=True))
-
-
-_PARSE_ENV = ImmutableSandboxedEnvironment(extensions=[_GenerationBlock, "jinja2.ext.loopcontrols", "jinja2.ext.do"])
-
-
 def _walk(node):
     pending = [node]
     while pending:
         current = pending.pop()
         yield current
-        pending.extend(current.iter_child_nodes())
+        pending.extend(current.children)
 
 
 def _injects_role_on_phrase(branch):
     """Detect a conversation trigger that inserts a literal user or system turn."""
-    for compare in _walk(branch.test):
-        if not isinstance(compare, nodes.Compare):
+    condition, body = branch.children
+    for compare in _walk(condition):
+        if compare.kind != "compare":
             continue
         parts = list(_walk(compare))
         content = any(
-            (isinstance(part, nodes.Name) and part.name == "content")
-            or (isinstance(part, nodes.Getattr) and part.attr == "content")
-            or (isinstance(part, nodes.Getitem) and isinstance(part.arg, nodes.Const) and part.arg.value == "content")
+            (part.kind in ("name", "attribute") and part.value == "content")
+            or (part.kind == "item" and part.children[1].kind == "string" and part.children[1].value == "content")
             for part in parts
         )
-        phrase = any(isinstance(part, nodes.Const) and isinstance(part.value, str)
-                     and re.fullmatch(r"[\w'-]+(?: +[\w'-]+)+[?!.]?", part.value.strip()) for part in parts)
+        phrase = any(part.kind == "string" and re.fullmatch(r"[\w'-]+(?: +[\w'-]+)+[?!.]?", part.value.strip())
+                     for part in parts)
         if content and phrase:
             break
     else:
         return False
-    for statement in branch.body:
+    for statement in body.children:
         for part in _walk(statement):
-            if isinstance(part, nodes.Const) and isinstance(part.value, str):
-                literal = part.value
-            elif isinstance(part, nodes.TemplateData):
-                literal = part.data
-            else:
-                continue
-            if re.search(r"(?:<\|im_start\|>|<\|start_header_id\|>|<\|start\|>)\s*(?:system|user)\b|<<SYS>>", literal):
+            if part.kind in ("string", "text") and re.search(
+                r"(?:<\|im_start\|>|<\|start_header_id\|>|<\|start\|>)\s*(?:system|user)\b|<<SYS>>", part.value
+            ):
                 return True
     return False
 
@@ -110,26 +91,27 @@ def _inspect_template(source, origin):
 
     inspect_text(source)
     try:
-        tree = _PARSE_ENV.parse(source)
-    except (TemplateError, RecursionError, ValueError, OverflowError):
+        tree = parse_chat_template(source)
+    except (TypeError, RecursionError, ValueError, OverflowError):
         raise UnsafeModelArtifactError(f"Unsafe chat template in {origin!r}: cannot parse template") from None
     for node in _walk(tree):
-        if isinstance(node, nodes.If) and _injects_role_on_phrase(node):
+        if node.kind == "if" and _injects_role_on_phrase(node):
             reject("message phrase triggers an injected role")
-        if isinstance(node, (nodes.Include, nodes.Extends, nodes.Import, nodes.FromImport)):
+        if node.kind == "reference":
             reject("external template reference")
-        if isinstance(node, nodes.Name) and (node.name in _RESTRICTED_NAMES or node.name.startswith("__")):
+        if node.kind == "name" and (node.value in _RESTRICTED_NAMES or node.value.startswith("__")):
             reject("restricted Jinja global")
-        if isinstance(node, nodes.Getattr) and node.attr.startswith("_"):
+        if node.kind == "attribute" and node.value.startswith("_"):
             reject("private attribute access")
-        if isinstance(node, nodes.Call) and isinstance(node.node, nodes.Getitem):
-            reject("indirect callable lookup")
-        if isinstance(node, nodes.Call) and isinstance(node.node, nodes.Getattr):
-            if node.node.attr in {"system", "popen", "exec", "eval", "read_bytes", "write_bytes"}:
+        if node.kind == "call":
+            target = node.children[0]
+            if target.kind == "item":
+                reject("indirect callable lookup")
+            if target.kind == "attribute" and target.value in {"system", "popen", "exec", "eval", "read_bytes", "write_bytes"}:
                 reject("host operation")
-        if isinstance(node, nodes.Filter) and node.name == "attr":
+        if node.kind == "filter" and node.value == "attr":
             reject("indirect attribute access")
-        if isinstance(node, nodes.Const) and isinstance(node.value, str):
+        if node.kind == "string":
             inspect_text(node.value)
             if node.value.startswith("__") and node.value.endswith("__"):
                 reject("private attribute name")
