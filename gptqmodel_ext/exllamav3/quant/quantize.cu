@@ -2,6 +2,7 @@
 #include "quantize.cuh"
 #include <c10/cuda/CUDAGuard.h>
 #include <ATen/cuda/CUDAContext.h>
+#include <ATen/ops/empty.h>
 #include "../util.h"
 #include "../util.cuh"
 #include "codebook.cuh"
@@ -256,14 +257,16 @@ struct StreamStatusCache
     struct Entry
     {
         std::mutex launch_mtx;
+        at::Tensor flag_tensor;
         int* d_flag = nullptr;
     };
 
     std::mutex mtx;
     std::unordered_map<uint64_t, std::unique_ptr<Entry>> entries[MAX_DEVICES];
 
-    Entry* get_entry(int device, cudaStream_t stream)
+    Entry* get_entry(int device, c10::cuda::CUDAStream cuda_stream)
     {
+        const cudaStream_t stream = cuda_stream.stream();
         const uint64_t key = (uint64_t) (uintptr_t) stream;
         thread_local int tls_device = -1;
         thread_local uint64_t tls_key = 0;
@@ -286,21 +289,24 @@ struct StreamStatusCache
             tls_entry = entry;
             return entry;
         }
-        int* d_flag = nullptr;
-        cudaError_t err = cudaMalloc(&d_flag, sizeof(int));
+        // Allocate the 4-byte status flag through PyTorch's caching allocator on
+        // this exact (device, stream) so zero-free-VRAM states reuse or trigger
+        // PyTorch's cached-block reclaim instead of dying in raw cudaMalloc().
+        c10::cuda::CUDAStreamGuard stream_guard(cuda_stream);
+        at::Tensor flag_tensor = at::empty(
+            {1},
+            at::TensorOptions().dtype(at::kInt).device(at::kCUDA, device)
+        );
+        int* d_flag = flag_tensor.data_ptr<int>();
+        TORCH_CHECK(d_flag != nullptr, "EXL3 quantize_tiles allocated null status_flag tensor");
+        cudaError_t err = cudaMemsetAsync(d_flag, 0, sizeof(int), stream);
         if (err != cudaSuccess)
         {
-            (void) cudaGetLastError();
-            TORCH_CHECK(false, "EXL3 quantize_tiles cudaMalloc(status_flag) failed: ", cudaGetErrorString(err));
-        }
-        err = cudaMemsetAsync(d_flag, 0, sizeof(int), stream);
-        if (err != cudaSuccess)
-        {
-            (void) cudaFree(d_flag);
             (void) cudaGetLastError();
             TORCH_CHECK(false, "EXL3 quantize_tiles cudaMemsetAsync(status_flag) failed: ", cudaGetErrorString(err));
         }
         auto owned = std::make_unique<Entry>();
+        owned->flag_tensor = std::move(flag_tensor);
         owned->d_flag = d_flag;
         Entry* entry = owned.get();
         table.emplace(key, std::move(owned));
@@ -1542,7 +1548,8 @@ void quantize_tiles
 )
 {
     const at::cuda::OptionalCUDAGuard device_guard(input_tiles.device());
-    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
+    const c10::cuda::CUDAStream cuda_stream = at::cuda::getCurrentCUDAStream();
+    cudaStream_t stream = cuda_stream.stream();
 
     TORCH_CHECK(K >= 1 && K <= 8, "EXL3 quantize_tiles requires K in 1..8, got ", K);
     TORCH_CHECK_DIM(input_tiles, 2);
@@ -1625,7 +1632,7 @@ void quantize_tiles
     const int attr_slot = compact ? (24 + cb) : kernel_idx;
     cache.ensure_dynamic_shmem(device, attr_slot, (const void*) quantize_tiles_kernel_fn, shmem);
 
-    auto* status_entry = quantize_stream_status_cache().get_entry(device, stream);
+    auto* status_entry = quantize_stream_status_cache().get_entry(device, cuda_stream);
     {
         // Serialize the host-side [fast, rescaled] launch pair on this (device, stream)
         // so concurrent threads sharing a CUDA stream never interleave across *d_flag.

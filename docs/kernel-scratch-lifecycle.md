@@ -612,7 +612,10 @@ flowchart TD
 - The status flag and the launch-pair mutex are per `(device, stream)`, so
   threads sharing the quantization stream cannot interleave a fast launch with
   another thread's fallback launch. Launch attributes are cached per device and
-  kernel with atomic publication.
+  kernel with atomic publication. The 4-byte flag is a tensor from PyTorch's
+  caching allocator, allocated on its own stream and kept for the life of the
+  process, so a first launch on a new stream reuses cached blocks when the
+  driver reports no free memory instead of failing in `cudaMalloc`.
 - `quantize_tiles`, `ldlq` and `g_scale_gss` raise `RuntimeError` when a NaN/Inf
   input poisons a tile, instead of returning a silently wrong encoding.
 - The two flags are independent. When one launch sets both, the fallback first

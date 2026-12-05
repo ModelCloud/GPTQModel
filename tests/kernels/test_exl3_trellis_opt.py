@@ -99,6 +99,19 @@ def test_quantize_cu_shared_stream_pair_and_poison_guards():
     assert text.count("out_idx[ri] = 0;") >= 3
 
 
+def test_stream_status_flag_uses_pytorch_caching_allocator_contract():
+    """The per-(device, stream) status flag is an Entry-owned tensor from PyTorch's
+    caching allocator on that stream, never a raw cudaMalloc/cudaFree."""
+    repo_root = Path(__file__).resolve().parents[2]
+    cu_text = (repo_root / "gptqmodel_ext" / "exllamav3" / "quant" / "quantize.cu").read_text(encoding="utf-8")
+    cu_code = "\n".join(line.split("//", 1)[0] for line in cu_text.splitlines())
+    assert "at::Tensor flag_tensor;" in cu_code
+    assert "c10::cuda::CUDAStreamGuard stream_guard(cuda_stream);" in cu_code
+    assert "at::empty(" in cu_code
+    assert "cudaMalloc(" not in cu_code
+    assert "cudaFree(" not in cu_code
+
+
 def test_edge_row_bytes_compact_sizing():
     assert exl3_q._edge_row_bytes(1) == 16384
     assert exl3_q._edge_row_bytes(2) == 8192
@@ -757,3 +770,166 @@ def test_compact_edge_scratch_is_keyed_apart_from_half_rate_scratch():
     assert tuple(compact.shape) == (2, 256, exl3_q._edge_row_bytes(4))
     assert legacy.dtype == torch.int16
     assert tuple(legacy.shape) == (2, 256, 65536 >> 4)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA/HIP")
+@pytest.mark.parametrize("alloc_conf", ["expandable_segments:False", "expandable_segments:True"])
+def test_stream_status_cache_zero_free_vram_uses_pytorch_allocator(alloc_conf: str):
+    """When CUDA driver free VRAM is exhausted (cuda_free == 0) while PyTorch's caching
+    allocator holds cached-free blocks, StreamStatusCache::get_entry on a brand-new
+    CUDA stream must succeed via PyTorch's allocator instead of failing raw cudaMalloc."""
+    if getattr(torch.cuda.get_device_properties(0), "is_integrated", False):
+        pytest.skip("integrated GPU shares host RAM: draining free device memory to 0 would drain the host")
+    worker_script = """
+import torch
+from gptqmodel.exllamav3.ext import exllamav3_ext, prewarm_exllamav3_extension
+from gptqmodel.exllamav3.modules.quant.exl3_lib import quantize as exl3_q
+
+assert prewarm_exllamav3_extension()
+torch.cuda.set_device(0)
+
+K = 4
+edges = 65536 >> K
+row_bytes = exl3_q._edge_row_bytes(K)
+src = torch.randn((4, 256), generator=torch.Generator().manual_seed(30501), dtype=torch.float32).cuda()
+ref_out, ref_idx = exl3_q.quantize_tiles(src, {"K": K, "mul1": True})
+torch.cuda.synchronize()
+
+# Preallocate Sub-test 1 tensors on stream S2 (with a cached small-pool block on S2)
+s2 = torch.cuda.Stream(device=0)
+with torch.cuda.stream(s2):
+    out2 = torch.empty_like(src)
+    idx2 = torch.empty_like(src, dtype=torch.int16)
+    costs2 = torch.empty((4, 2, edges), device="cuda:0", dtype=torch.float16)
+    hist2 = torch.empty((4, 256, row_bytes), device="cuda:0", dtype=torch.uint8)
+    s2_cached = torch.empty((1024 * 1024,), device="cuda:0", dtype=torch.uint8)
+
+# Preallocate Sub-test 2 tensors on DEFAULT stream so brand-new stream S3 starts with
+# a completely empty PyTorch per-stream allocator pool!
+out3 = torch.empty_like(src)
+idx3 = torch.empty_like(src, dtype=torch.int16)
+costs3 = torch.empty((4, 2, edges), device="cuda:0", dtype=torch.float16)
+hist3 = torch.empty((4, 256, row_bytes), device="cuda:0", dtype=torch.uint8)
+torch.cuda.synchronize()
+
+# Sub-test 1: Same-stream cached small-pool reuse (proves flag_tensor is tracked by
+# PyTorch's caching allocator with 0 new reserved driver memory).
+del s2_cached
+s2_alloc_before = torch.cuda.memory_allocated(0)
+s2_res_before = torch.cuda.memory_reserved(0)
+with torch.cuda.stream(s2):
+    exllamav3_ext.quantize_tiles(src, out2, idx2, costs2, hist2, K, False, True)
+s2.synchronize()
+s2_alloc_after = torch.cuda.memory_allocated(0)
+s2_res_after = torch.cuda.memory_reserved(0)
+s2_flag_alloc_delta = s2_alloc_after - s2_alloc_before
+assert s2_flag_alloc_delta > 0, (
+    f"Expected StreamStatusCache::Entry::flag_tensor in PyTorch memory_allocated "
+    f"(before={s2_alloc_before}, after={s2_alloc_after})"
+)
+assert s2_res_after == s2_res_before, (
+    f"Expected zero driver reservation growth when stream pool has cached block "
+    f"(before={s2_res_before}, after={s2_res_after})"
+)
+assert torch.equal(out2, ref_out)
+assert torch.equal(idx2, ref_idx)
+
+# Sub-test 2: Drain CUDA driver free VRAM to 0 while holding a 64 MiB cached-free
+# block in PyTorch's caching allocator on the default stream, then instantiate a
+# brand-new stream S3 (empty per-stream allocator pool) and run quantize_tiles on S3.
+# Raw cudaMalloc would OOM; PyTorch's caching allocator reclaims cached VRAM and succeeds.
+reclaimable = torch.empty((64 * 1024 * 1024,), device="cuda:0", dtype=torch.uint8)
+pinned = []
+for chunk_mb in (2048, 512, 128, 32, 8, 2, 1):
+    chunk_bytes = chunk_mb * 1024 * 1024
+    while True:
+        free_b, _ = torch.cuda.mem_get_info(0)
+        if free_b < chunk_bytes:
+            break
+        try:
+            pinned.append(torch.empty((chunk_bytes,), device="cuda:0", dtype=torch.uint8))
+        except torch.OutOfMemoryError:
+            break
+for chunk_kb in (512, 256, 64, 16, 4):
+    chunk_bytes = chunk_kb * 1024
+    while True:
+        free_b, _ = torch.cuda.mem_get_info(0)
+        if free_b == 0:
+            break
+        try:
+            pinned.append(torch.empty((chunk_bytes,), device="cuda:0", dtype=torch.uint8))
+        except torch.OutOfMemoryError:
+            break
+
+# Release the 64 MiB block back into PyTorch's caching allocator ONLY (do not empty_cache)
+del reclaimable
+free_before_s3, total_b = torch.cuda.mem_get_info(0)
+cached_free_b = torch.cuda.memory_reserved(0) - torch.cuda.memory_allocated(0)
+assert cached_free_b >= 64 * 1024 * 1024, f"expected >= 64 MiB cached in PyTorch, got {cached_free_b}"
+if free_before_s3 != 0:
+    print(
+        f"ZERO_VRAM_SKIP free_before_s3={free_before_s3} total={total_b} "
+        f"cached_free_mib={cached_free_b / (1024**2):.1f}"
+    )
+    raise SystemExit(77)
+
+assert free_before_s3 == 0, f"expected free_before_s3 == 0, got {free_before_s3}"
+s3_alloc_before = torch.cuda.memory_allocated(0)
+s3_res_before = torch.cuda.memory_reserved(0)
+# Cap PyTorch's caching allocator at its current reservation so drivers with
+# host-memory oversubscription (e.g., WSL2/WDDM) cannot mask allocator reclaim
+# by spilling a fresh 2 MiB segment past dedicated VRAM.
+if 0 < s3_res_before < total_b:
+    torch.cuda.set_per_process_memory_fraction(s3_res_before / total_b, 0)
+s3 = torch.cuda.Stream(device=0)
+with torch.cuda.stream(s3):
+    exllamav3_ext.quantize_tiles(src, out3, idx3, costs3, hist3, K, False, True)
+s3.synchronize()
+s3_alloc_after = torch.cuda.memory_allocated(0)
+s3_res_after = torch.cuda.memory_reserved(0)
+s3_alloc_delta = s3_alloc_after - s3_alloc_before
+s3_reserved_delta = s3_res_after - s3_res_before
+assert s3_alloc_delta > 0, (
+    f"Expected s3 StreamStatusCache::Entry::flag_tensor in PyTorch memory_allocated "
+    f"(before={s3_alloc_before}, after={s3_alloc_after})"
+)
+assert s3_reserved_delta <= 0, (
+    f"Expected s3 at cuda_free == 0 to reuse/reclaim cached PyTorch blocks without growing "
+    f"driver reservation (before={s3_res_before}, after={s3_res_after})"
+)
+assert torch.equal(out3, ref_out)
+assert torch.equal(idx3, ref_idx)
+print(
+    f"ZERO_VRAM_OK free_before_s3={free_before_s3} total={total_b} "
+    f"cached_free_mib={cached_free_b / (1024**2):.1f} "
+    f"s2_flag_alloc_delta={s2_flag_alloc_delta} "
+    f"s3_alloc_delta={s3_alloc_delta} "
+    f"s3_reserved_delta={s3_reserved_delta}"
+)
+"""
+    env = os.environ.copy()
+    env["PYTORCH_CUDA_ALLOC_CONF"] = alloc_conf
+    env["PYTORCH_ALLOC_CONF"] = alloc_conf
+    repo_root = Path(__file__).resolve().parents[2]
+    proc = subprocess.run(
+        [sys.executable, "-c", worker_script],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    if proc.returncode == 77 and "ZERO_VRAM_SKIP" in proc.stdout:
+        skip_line = next(
+            (line for line in proc.stdout.splitlines() if "ZERO_VRAM_SKIP" in line),
+            "unable to exhaust CUDA driver free VRAM to exact 0 bytes",
+        )
+        pytest.skip(f"[{alloc_conf}] {skip_line}")
+    assert proc.returncode == 0, f"zero-free-VRAM test ({alloc_conf}) failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "ZERO_VRAM_OK" in proc.stdout, f"missing ZERO_VRAM_OK ({alloc_conf}):\n{proc.stdout}\n{proc.stderr}"
+    assert "free_before_s3=0 " in proc.stdout, (
+        f"expected free_before_s3=0 ({alloc_conf}):\n{proc.stdout}\n{proc.stderr}"
+    )
+    for line in proc.stdout.splitlines():
+        if "ZERO_VRAM_OK" in line:
+            print(f"[{alloc_conf}] {line}")
