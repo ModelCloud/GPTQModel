@@ -568,6 +568,71 @@ and each device's slice is enqueued under `torch.cuda.device(device)`.
 pinned buffers, the quantization-stream records and bit-exact results from
 concurrent `quantize_exl3` calls.
 
+### Integer-rate Viterbi launch and edge history
+
+The integer-rate tile encoder (`quantize_tiles` in
+`gptqmodel_ext/exllamav3/quant/quantize.cu`, `K = 1..8`) used one CTA per tile
+and an `int16` edge history of `256 x (65536 >> K)` entries per scratch slot.
+`_quantize_tiles_with_workspace` split any tile set larger than the slot count
+into several launches. The half-rate (`quantize_tiles_frac`), Q4NX and R4NX
+encoders are unchanged.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before"]
+        O1["_quantize_tiles_with_workspace"] --> O2["_stream_temp_buffers(device, K, stream, batch)<br/>int16 history, 65536 >> K per step"]
+        O2 --> O3["for each batch of <= slots tiles:<br/>quantize_tiles_kernel<<<tiles, 1024>>>"]
+    end
+    subgraph NEW["After"]
+        N1["_quantize_tiles_with_workspace"] --> N2["_stream_temp_buffers(..., compact_edges=True)<br/>uint8 history: K-bit symbol per edge"]
+        N2 --> N3{"KernelConfig.exl3_tile_batch set?"}
+        N3 -- "No" --> N4["one launch<br/>grid = min(tiles, slots, SMs), CTAs loop over tiles"]
+        N3 -- "Yes" --> N5["split into exl3_tile_batch launches"]
+        N4 --> N6["quantize_tiles_rescaled_kernel<<<1, 1024>>><br/>exits at once when the stream status flag is 0"]
+        N5 --> N6
+        N6 -. "flag: NONFINITE" .-> P["affected tiles poisoned: NaN weights, zero indices<br/>Python raises RuntimeError"]
+        P -. "flag: SATURATED as well" .-> R
+        N6 -. "flag: SATURATED" .-> R["re-solve flagged tiles with a bounded<br/>rescaled cost, then clear the flag"]
+        style P fill:#fee,stroke:#b22
+        style R fill:#fff4e5,stroke:#c77700
+    end
+```
+
+- The history stores only the winning `K`-bit symbol per edge (two per byte for
+  `K <= 4`), and the first pass skips history steps the backward walk never
+  reads. The previous edge is rebuilt as `((k << (16 - K)) | edge) >> K`. The
+  kernel still accepts the legacy `int16` history.
+- A persistent grid of `min(tiles, scratch_slots, SMs)` CTAs keeps the active
+  history L2-resident and removes tail waves. `KernelConfig.exl3_tile_batch`
+  still forces host-side splitting.
+- On SM80+ CUDA, transition costs accumulate in native `half2`; ROCm and older
+  CUDA keep FP32 accumulation. The anchor argmin breaks ties by a fixed edge key,
+  so results are deterministic for a given device class but are not bit-identical
+  to the previous kernel.
+- The status flag and the launch-pair mutex are per `(device, stream)`, so
+  threads sharing the quantization stream cannot interleave a fast launch with
+  another thread's fallback launch. Launch attributes are cached per device and
+  kernel with atomic publication. The 4-byte flag is a tensor from PyTorch's
+  caching allocator, allocated on its own stream and kept for the life of the
+  process, so a first launch on a new stream reuses cached blocks when the
+  driver reports no free memory instead of failing in `cudaMalloc`.
+- `quantize_tiles`, `ldlq` and `g_scale_gss` raise `RuntimeError` when a NaN/Inf
+  input poisons a tile, instead of returning a silently wrong encoding.
+- The two flags are independent. When one launch sets both, the fallback first
+  poisons the non-finite tiles and then still re-solves the saturated finite
+  tiles, so their encoding matches a launch without the non-finite tile.
+
+On the single-device path `ldlq` permutes each 16-row span straight into a
+reusable tile buffer and writes indices into the `encoded` slice, `block_ldl`
+applies the diagonal-block inverses with batched GEMMs bounded to 64 MiB of
+temporaries, and the `prod_cache` update only touches rows that a later span
+still reads.
+
+`tests/kernels/test_exl3_trellis_opt.py` and
+`tests/kernels/test_exllamav3_quantize_tiles.py` cover compact vs legacy
+history parity, persistent wrap-around, the Torch oracle for `K = 1..8`,
+poisoning, concurrent first use and the LDLQ/`block_ldl` rewrites.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -590,4 +655,7 @@ concurrent `quantize_exl3` calls.
 - A caller-stream tensor that EXL3 quantization reads on its own stream is
   recorded on that stream before it is released. Multi-GPU pinned staging
   buffers are owned by one thread.
+- The integer-rate EXL3 tile scratch uses a compact `uint8` history and is
+  cached under its own key, so it is never handed to the half-rate encoder,
+  which still requires `int16` histories.
 - FP8 checkpoint-load peak (item 3 of #4387) is not addressed by this change.
