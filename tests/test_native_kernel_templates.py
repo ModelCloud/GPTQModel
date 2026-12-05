@@ -24,6 +24,7 @@ class BlockJinja(importlib.abc.MetaPathFinder):
             raise ModuleNotFoundError("Jinja2 is blocked for this generator")
         return None
 
+assert not any(name == "jinja2" or name.startswith("jinja2.") for name in sys.modules)
 sys.meta_path.insert(0, BlockJinja())
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
@@ -37,10 +38,12 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 def test_native_kernel_sources_match_jinja2_baseline(tmp_path, generator, count, expected_sha256):
     env = os.environ.copy()
     if generator.startswith("machete/"):
-        cutlass_dir = Path(env["GPTQMODEL_CUTLASS_DIR"]) if "GPTQMODEL_CUTLASS_DIR" in env else _cutlass_cache_dir()
+        # The golden digest uses the pinned source archive. Local CUTLASS
+        # overrides can change the output while retaining the same version.
+        cutlass_dir = _cutlass_cache_dir()
         if not cutlass_dir.is_dir():
-            pytest.skip("A local CUTLASS checkout is required to verify Machete source generation")
-        _validate_cutlass_checkout(cutlass_dir)
+            pytest.skip("The pinned CUTLASS source cache is required to verify Machete source generation")
+        _validate_cutlass_checkout(cutlass_dir, require_marker=True)
         env["GPTQMODEL_CUTLASS_DIR"] = str(cutlass_dir)
 
     result = subprocess.run(
