@@ -363,15 +363,26 @@ def get_quant_stream(device):
         return stream
 
 
-pinned_tiles: torch.Tensor | None = None
-pinned_q_tiles: torch.Tensor | None = None
-pinned_q_idx: torch.Tensor | None = None
+_pinned_tls = threading.local()
+
+
 def get_pinned(num_tiles: int):
-    global pinned_tiles, pinned_q_tiles, pinned_q_idx
+    """Return this thread's pinned host staging buffers for multi-GPU tile splits.
+
+    Projection workers run concurrently (including under ``PYTHON_GIL=0``). A
+    process-global buffer let one worker reallocate or overwrite another
+    worker's in-flight DMA staging, so each thread owns its own buffers.
+    """
+    pinned_tiles = getattr(_pinned_tls, "tiles", None)
+    pinned_q_tiles = getattr(_pinned_tls, "q_tiles", None)
+    pinned_q_idx = getattr(_pinned_tls, "q_idx", None)
     if pinned_tiles is None or pinned_tiles.shape[0] < num_tiles:
         pinned_tiles = torch.empty((num_tiles, 256), device = "cpu", dtype = torch.float, pin_memory = True)
         pinned_q_tiles = torch.empty((num_tiles, 256), device = "cpu", dtype = torch.float, pin_memory = True)
         pinned_q_idx = torch.empty((num_tiles, 256), device = "cpu", dtype = torch.int16, pin_memory = True)
+        _pinned_tls.tiles = pinned_tiles
+        _pinned_tls.q_tiles = pinned_q_tiles
+        _pinned_tls.q_idx = pinned_q_idx
     return pinned_tiles[:num_tiles, :], pinned_q_tiles[:num_tiles, :], pinned_q_idx[:num_tiles, :]
 
 
@@ -416,7 +427,7 @@ def quantize_tiles_multigpu(tiles, quant_args: dict):
     for i, device in enumerate(devices):
 
         stream = get_quant_stream(device)
-        with torch.cuda.stream(stream):
+        with torch.cuda.device(device), torch.cuda.stream(stream):
 
             # Wait for input in host memory
             if i > 0:
@@ -654,6 +665,13 @@ def ldlq(
     # this stream, and a device sync would convoy them.
     outer_stream = torch.cuda.current_stream(devices[0])
     main_stream.wait_stream(outer_stream)
+    if main_stream != outer_stream:
+        # ``weight`` and ``L`` were allocated on the caller's stream; keep their
+        # blocks out of that stream's free pool until this stream's work drains.
+        if weight.is_cuda and weight.device == torch.device(devices[0]):
+            weight.record_stream(main_stream)
+        if L.is_cuda and L.device == torch.device(devices[0]):
+            L.record_stream(main_stream)
     with torch.cuda.stream(main_stream):
 
         devices = quant_args["devices"]
@@ -776,6 +794,8 @@ def fallback_quant(
     main_stream = get_quant_stream(devices[0])
     outer_stream = torch.cuda.current_stream(devices[0])
     main_stream.wait_stream(outer_stream)
+    if main_stream != outer_stream and weight.is_cuda and weight.device == torch.device(devices[0]):
+        weight.record_stream(main_stream)
     with torch.cuda.stream(main_stream):
 
         devices = quant_args["devices"]
@@ -1208,6 +1228,8 @@ def g_scale_gss(
     main_stream = get_quant_stream(devices[0])
     outer_stream = torch.cuda.current_stream(devices[0])
     main_stream.wait_stream(outer_stream)
+    if main_stream != outer_stream and tiles.is_cuda and tiles.device == torch.device(devices[0]):
+        tiles.record_stream(main_stream)
     # TODO: Figure out why Torch always initializes cuda:0 when exiting this CM, even when it's not used
     with torch.cuda.stream(main_stream):
 
@@ -1592,6 +1614,15 @@ def quantize_exl3(
     quant_stream = get_quant_stream(device)
     outer_stream = torch.cuda.current_stream(device)
     quant_stream.wait_stream(outer_stream)
+    if quant_stream != outer_stream:
+        # The weight and the captured Hessian come from the caller's stream.
+        # ``finalize_capture_H`` reuses H's storage for ``L`` and the body frees
+        # both while quant-stream kernels may still read them.
+        if weight.is_cuda and weight.device == device:
+            weight.record_stream(quant_stream)
+        h_tensor = H_data.get("H")
+        if isinstance(h_tensor, torch.Tensor) and h_tensor.is_cuda and h_tensor.device == device:
+            h_tensor.record_stream(quant_stream)
     with torch.cuda.stream(quant_stream):
         try:
             return _quantize_exl3_body(
@@ -1722,6 +1753,8 @@ def _quantize_exl3_body(
         # Quantize
         if not q_fallback:
             weight_q, encoded_q = ldlq(weight_r, L, quant_args, pb)  #zxc
+            if L.is_cuda:
+                L.record_stream(torch.cuda.current_stream(L.device))
             del L
         else:
             weight_q, encoded_q = fallback_quant(weight_r, device, quant_args, pb)  # zxc
