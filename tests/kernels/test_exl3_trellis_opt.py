@@ -40,13 +40,9 @@ def test_quantize_cu_rocm_and_compact_guards_clean():
     for lineno, raw_line in enumerate(text.splitlines(), start=1):
         stripped = raw_line.strip()
         if stripped.startswith("#if"):
-            excludes_rocm = (
-                "!defined(__HIP_PLATFORM_AMD__)" in stripped
-                and "!defined(USE_ROCM)" in stripped
-            )
+            excludes_rocm = "!defined(__HIP_PLATFORM_AMD__)" in stripped and "!defined(USE_ROCM)" in stripped
             is_rocm_only = (
-                "defined(__HIP_PLATFORM_AMD__)" in stripped
-                and "!defined(__HIP_PLATFORM_AMD__)" not in stripped
+                "defined(__HIP_PLATFORM_AMD__)" in stripped and "!defined(__HIP_PLATFORM_AMD__)" not in stripped
             )
             if excludes_rocm:
                 guard_stack.append("cuda_only")
@@ -69,8 +65,7 @@ def test_quantize_cu_rocm_and_compact_guards_clean():
             if tok in raw_line:
                 found[tok] += 1
                 assert "cuda_only" in guard_stack, (
-                    f"CUDA-only {tok} at quantize.cu:{lineno} is not guarded against HIP/ROCm "
-                    f"(stack={guard_stack})"
+                    f"CUDA-only {tok} at quantize.cu:{lineno} is not guarded against HIP/ROCm (stack={guard_stack})"
                 )
 
     for tok, count in found.items():
@@ -237,15 +232,15 @@ def test_quantize_tiles_extreme_outliers_packed_and_tail_biting_consistent(K: in
     gen = torch.Generator().manual_seed(4242 + K * 17 + {"3inst": 0, "mcg": 1, "mul1": 2}[codebook])
     # 8 tiles = 16x128 block so native pack_trellis + reconstruct runs directly.
     src = torch.randn((8, 256), generator=gen, dtype=torch.float32).cuda()
-    src[1] *= 15.0             # severe outlier (~50)
-    src[2].fill_(25.0)         # cumulative 256-step saturation (256 * 625 = 160k > 65504)
-    src[3, ::8] = 300.0        # single-step FP16 saturation including ri=0 (constrained i=0)
-    src[4, 0] = -500.0         # single-step negative saturation at ri=0
-    src[4, 128] = 500.0        # single-step positive saturation at ri=128 (Pass-1 start)
-    src[4, 255] = -500.0       # single-step negative saturation at ri=255 (Pass-2 end)
-    src[5].fill_(500.0)        # extreme all-positive saturation
-    src[6].fill_(-500.0)       # extreme all-negative saturation
-    src[7, 42] = 1.0e6         # beyond FP16 max (65504) input magnitude
+    src[1] *= 15.0  # severe outlier (~50)
+    src[2].fill_(25.0)  # cumulative 256-step saturation (256 * 625 = 160k > 65504)
+    src[3, ::8] = 300.0  # single-step FP16 saturation including ri=0 (constrained i=0)
+    src[4, 0] = -500.0  # single-step negative saturation at ri=0
+    src[4, 128] = 500.0  # single-step positive saturation at ri=128 (Pass-1 start)
+    src[4, 255] = -500.0  # single-step negative saturation at ri=255 (Pass-2 end)
+    src[5].fill_(500.0)  # extreme all-positive saturation
+    src[6].fill_(-500.0)  # extreme all-negative saturation
+    src[7, 42] = 1.0e6  # beyond FP16 max (65504) input magnitude
 
     q_args = {"K": K}
     if codebook == "mcg":
@@ -290,11 +285,9 @@ def test_quantize_tiles_nonfinite_inputs_fail_closed_cleanly(K: int, bad_val: fl
         exl3_q.quantize_tiles(bad_src, {"K": K, "mul1": True})
 
     # Direct async C++ op boundary must fail closed by poisoning every non-finite
-    # (and unresolved saturated) tile with all-qNaN weights and zeroed indices
-    # (never leaking pre-filled sentinels or stale finite values) and clearing
-    # stream status cleanly.
+    # tile with all-qNaN weights and zeroed indices (never leaking pre-filled
+    # sentinels or stale finite values) and clearing stream status cleanly.
     bad_mixed = bad_src.clone()
-    bad_mixed[2].fill_(500.0)
     edges = 65536 >> K
     out = torch.full_like(bad_mixed, 123.0)
     idx = torch.full_like(bad_mixed, -123, dtype=torch.int16)
@@ -304,13 +297,63 @@ def test_quantize_tiles_nonfinite_inputs_fail_closed_cleanly(K: int, bad_val: fl
     torch.cuda.synchronize()
     assert torch.isnan(out[1]).all(), f"Expected all-NaN fail-closed output on bad tile K={K}"
     assert (idx[1] == 0).all(), f"Expected zeroed indices on bad tile K={K}"
-    assert torch.isnan(out[2]).all(), f"Expected all-NaN fail-closed output on saturated tile in bad batch K={K}"
-    assert (idx[2] == 0).all(), f"Expected zeroed indices on saturated tile in bad batch K={K}"
+    assert torch.isfinite(out[[0, 2]]).all(), f"Expected finite output on finite tiles in bad batch K={K}"
 
     # Subsequent valid launch in the same process must succeed cleanly.
     ok_out, ok_idx = exl3_q.quantize_tiles(src, {"K": K, "mul1": True})
     torch.cuda.synchronize()
     _assert_tail_biting_and_packed_consistency(ok_out, ok_idx, K, "mul1")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA/HIP")
+@pytest.mark.parametrize("K", [2, 4, 8])
+@pytest.mark.parametrize("codebook", ["3inst", "mcg", "mul1"])
+@pytest.mark.parametrize("compact", [True, False], ids=["uint8_history", "int16_history"])
+def test_quantize_tiles_nonfinite_and_saturated_tiles_in_one_launch(K: int, codebook: str, compact: bool):
+    """A launch that holds both a non-finite tile and a finite tile whose FP16
+    costs saturate must still re-solve the saturated tile with the rescaled
+    fallback, exactly as a launch without the non-finite tile would. Only the
+    non-finite tile is poisoned, and the Python wrapper still raises."""
+    from gptqmodel.exllamav3.ext import exllamav3_ext
+
+    edges = 65536 >> K
+
+    def launch(src: torch.Tensor):
+        out = torch.full_like(src, 123.0)
+        idx = torch.full_like(src, -123, dtype=torch.int16)
+        costs = torch.empty((2, 2, edges), device="cuda", dtype=torch.float16)
+        if compact:
+            hist = torch.empty((2, 256, exl3_q._edge_row_bytes(K)), device="cuda", dtype=torch.uint8)
+        else:
+            hist = torch.empty((2, 256, edges), device="cuda", dtype=torch.int16)
+        exllamav3_ext.quantize_tiles(src, out, idx, costs, hist, K, codebook == "mcg", codebook == "mul1")
+        torch.cuda.synchronize()
+        return out, idx
+
+    gen = torch.Generator().manual_seed(1210 + K)
+    clean = torch.randn((5, 256), generator=gen, dtype=torch.float32).cuda()
+    clean[3, 17] = 3.0e4  # one step far past the FP16 cost range
+    mixed = clean.clone()
+    mixed[4, 9] = float("nan")
+
+    ref_out, ref_idx = launch(clean)
+    assert torch.isfinite(ref_out).all(), f"outlier-only launch must re-solve every tile K={K}"
+
+    out, idx = launch(mixed)
+    assert torch.isnan(out[4]).all(), f"non-finite tile must be all qNaN K={K}"
+    assert (idx[4] == 0).all(), f"non-finite tile must have zeroed indices K={K}"
+    assert torch.isfinite(out[:4]).all(), f"finite tiles must be re-solved next to a non-finite tile K={K}"
+    assert torch.equal(out[:4], ref_out[:4])
+    assert torch.equal(idx[:4], ref_idx[:4])
+    _assert_tail_biting_and_packed_consistency(out[:4], idx[:4], K, codebook)
+
+    q_args = {"K": K}
+    if codebook == "mcg":
+        q_args["mcg"] = True
+    elif codebook == "mul1":
+        q_args["mul1"] = True
+    with pytest.raises(RuntimeError, match="non-finite"):
+        exl3_q.quantize_tiles(mixed, q_args)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA/HIP")
@@ -495,6 +538,7 @@ with torch.cuda.stream(setup_stream):
     ]
     ref_direct_outlier = tuple(x.cpu() for x in exl3_q.quantize_tiles(direct_outlier, make_q_args(*direct_outlier_cfg)))
     ref_direct_tile0 = tuple(x.cpu() for x in exl3_q.quantize_tiles(direct_mixed[0:1], make_q_args(*direct_outlier_cfg)))
+    ref_direct_tile2 = tuple(x.cpu() for x in exl3_q.quantize_tiles(direct_mixed[2:3], make_q_args(*direct_outlier_cfg)))
 setup_stream.synchronize()
 
 for mode in ("default_stream", "explicit_shared_stream"):
@@ -575,8 +619,8 @@ for mode in ("default_stream", "explicit_shared_stream"):
                         assert torch.equal(qi_m[0:1].cpu(), ref_direct_tile0[1]), f"{mode} t7 mixed tile0 idx mismatch"
                         assert torch.isnan(out_m[1]).all(), f"{mode} t7 mixed NaN tile not poisoned"
                         assert (qi_m[1] == 0).all(), f"{mode} t7 mixed NaN indices not zeroed"
-                        assert torch.isnan(out_m[2]).all(), f"{mode} t7 mixed sat tile not poisoned"
-                        assert (qi_m[2] == 0).all(), f"{mode} t7 mixed sat indices not zeroed"
+                        assert torch.equal(out_m[2:3].cpu(), ref_direct_tile2[0]), f"{mode} t7 mixed sat tile out mismatch"
+                        assert torch.equal(qi_m[2:3].cpu(), ref_direct_tile2[1]), f"{mode} t7 mixed sat tile idx mismatch"
         except BaseException as exc:
             errors.append((mode, tid, repr(exc)))
             barrier.abort()

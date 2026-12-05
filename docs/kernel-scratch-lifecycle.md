@@ -591,6 +591,7 @@ flowchart TD
         N4 --> N6["quantize_tiles_rescaled_kernel<<<1, 1024>>><br/>exits at once when the stream status flag is 0"]
         N5 --> N6
         N6 -. "flag: NONFINITE" .-> P["affected tiles poisoned: NaN weights, zero indices<br/>Python raises RuntimeError"]
+        P -. "flag: SATURATED as well" .-> R
         N6 -. "flag: SATURATED" .-> R["re-solve flagged tiles with a bounded<br/>rescaled cost, then clear the flag"]
         style P fill:#fee,stroke:#b22
         style R fill:#fff4e5,stroke:#c77700
@@ -614,6 +615,9 @@ flowchart TD
   kernel with atomic publication.
 - `quantize_tiles`, `ldlq` and `g_scale_gss` raise `RuntimeError` when a NaN/Inf
   input poisons a tile, instead of returning a silently wrong encoding.
+- The two flags are independent. When one launch sets both, the fallback first
+  poisons the non-finite tiles and then still re-solves the saturated finite
+  tiles, so their encoding matches a launch without the non-finite tile.
 
 On the single-device path `ldlq` permutes each 16-row span straight into a
 reusable tile buffer and writes indices into the `encoded` slice, `block_ldl`

@@ -1227,8 +1227,9 @@ void quantize_tiles_rescaled_kernel
 
     const int thread = threadIdx.x;
     // If any tile in the batch had non-finite (NaN/Inf) inputs, poison every
-    // non-finite tile with qNaN weights and zeroed indices (fail-closed)
-    // and clear the stream flag for the next call.
+    // non-finite tile with qNaN weights and zeroed indices (fail-closed). A batch
+    // can also contain finite tiles whose FP16 costs saturated, so fall through to
+    // the rescaled pass below instead of returning; it skips non-finite tiles.
     if ((flags & EXL3_STATUS_NONFINITE) != 0)
     {
         for (int tile_idx = 0; tile_idx < num_tiles; ++tile_idx)
@@ -1246,8 +1247,6 @@ void quantize_tiles_rescaled_kernel
                 __syncthreads();
             }
         }
-        if (thread == 0) *status_flags = 0;
-        return;
     }
     if ((flags & EXL3_STATUS_SATURATED) == 0)
     {
@@ -1276,6 +1275,9 @@ void quantize_tiles_rescaled_kernel
 
         const float* input_tile = input_tiles_ptr + (size_t) 256 * tile_idx;
         uint16_t* output_indices = output_indices_ptr + (size_t) 256 * tile_idx;
+
+        // Poisoned for non-finite input: stays poisoned, never re-solved.
+        if (__syncthreads_or((thread < 256) ? !isfinite(input_tile[thread]) : 0)) continue;
 
         double m_val = 0.0;
         if (thread < 256)
