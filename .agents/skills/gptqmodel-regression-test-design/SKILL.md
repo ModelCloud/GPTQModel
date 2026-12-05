@@ -95,7 +95,13 @@ or populated escape-table length). Restore into a fresh target and materialize
 through the offload hook. Compare every persistent key, shape, dtype and value
 with the pre-capture module. Pair the default-layout case with a bundle whose
 one changed field contradicts the saved metadata and assert rejection before
-module replacement.
+module replacement. Also try a descriptor and bundle that **agree** on a
+layout the kernel forbids. This reaches the kernel's tensor rules even when
+the header comparison passes. For a legal control, keep the global config
+at its defaults and capture a module with a different constructor layout
+(e.g. CPTC with YAQA and a non-default block size). Rebuild the meta template
+from the saved options and compare the materialized tensors with the source.
+See the [descriptor restore cases](../../../tests/test_checkpoint_tensor_schema_6200.py).
 
 When a packer is split or its decorators move, run each affected public
 `pack_impl` inside an outer `torch.inference_mode()`. Construct the destination
@@ -143,10 +149,21 @@ and [RTN round trip](../../../tests/test_weight_only_counterless_offload_6539.py
   shape. For NVFP4, pair E4M3 scale byte 126 (448) with 127 (NaN) and a
   sign-bit byte. For FITQ, a negative code index can silently select the
   last code, and an integer unit field can encode FP32 NaN. Exercise the
-  load path through its validation boundary (`post_init` or first forward)
-  and assert the offending field or module is identified. Decode the valid
-  neighbour as a control. See the [NVFP4 scale codes](../../../tests/test_nvfp4_kernel.py)
-  and [FITQ first-use cases](../../../tests/test_fitq.py).
+  load path and assert the offending field or module is identified. When the
+  loader promises validation at `post_init`, assert the error there. For
+  first-use validation, run the forward. Decode the valid neighbour as a control.
+- Vary storage layout and payload values independently. For FITQ, change
+  only the stream dtype, load with `assign=True`, and assert the destination
+  actually holds that dtype before `post_init` rejects it. A copy into an
+  existing int32 buffer can erase the evidence. For TWLA, keep the int32
+  layout and set the reserved two-bit code 3 in lane 0 and lane 15 in
+  separate cases. Check the offending lane by shifting and masking before
+  load. For NVFP4, keep every block code legal and vary the separate
+  `weight_scale_2` multiplier through zero, NaN and a valid positive value.
+  Require rejection at load for each invalid case and run the valid control.
+  See the [FITQ assignment](../../../tests/test_fitq.py),
+  [TWLA packed lanes](../../../tests/test_twla.py) and
+  [NVFP4 multiplier](../../../tests/test_nvfp4_kernel.py) cases.
 - Include mixed quantized/dense or pruned MoE entries and a real tiny model
   requiring Defuser when changing shell reconstruction. Assert all experts'
   payloads survive and nonzero fixtures stay nonzero. Removing a required
@@ -329,6 +346,19 @@ and serialization/reload, not only construction or `to_dict()`. Cover enum and
 typed backend forms, inherited load policy versus explicit quantize override,
 and the default/AUTO control where applicable. Reuse the same config for two
 operations; derived runtime policy must not contaminate caller-owned settings.
+
+For Hessian-based solvers with low-coverage fallback, supply a usable Hessian
+and a **positive** sample count. Zero samples or a failed inverse can
+select recovery even when the threshold is ignored. With 10,000 expected
+tokens and the default 0.5% threshold, 49 should take the low-coverage path
+and exactly 50 the calibrated path. Hold weights and Hessian fixed. Observe
+factorization on the covered run and its absence on the low-coverage run.
+Check the reported decision and pack the fallback result for a fixed-input
+forward against its reconstructed weight. When changing processor wiring,
+pass a per-module override that reverses the global decision through
+`preprocess`. FITQ overrides Tetra's solve, so run both
+[FITQ](../../../tests/test_fitq.py) and [Tetra](../../../tests/test_tetra.py)
+threshold fixtures.
 
 For a new checkpoint-capable processor, build the run plan from its real config
 and assert the selected steps and public `checkpoint_supported` result. A
