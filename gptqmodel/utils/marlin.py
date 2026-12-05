@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.metadata
 import json
 import math
 import os
@@ -144,14 +143,12 @@ def _marlin_generated_dir(fingerprint: str | None = None) -> Path:
 def _marlin_generation_fingerprint(generator: Path) -> str:
     """Fingerprint the inputs that determine the generated kernel sources."""
 
-    try:
-        jinja2_version = importlib.metadata.version("jinja2")
-    except importlib.metadata.PackageNotFoundError:  # pragma: no cover - generation itself requires jinja2
-        jinja2_version = "missing"
+    from datashoal.templates import renderer_fingerprint
+
     payload = {
         "cache_version": _MARLIN_GENERATED_CACHE_VERSION,
         "generator_sha256": hashlib.sha256(generator.read_bytes()).hexdigest(),
-        "jinja2_version": jinja2_version,
+        "renderer_sha256": renderer_fingerprint(),
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 

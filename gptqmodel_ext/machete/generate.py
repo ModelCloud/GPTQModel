@@ -5,15 +5,15 @@ import argparse
 import itertools
 import math
 import os
+import sys
 from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import dataclass, fields
 from functools import reduce
 from pathlib import Path
 
-import jinja2
+from datashoal.templates import Template
 
-import sys
 
 _ROOT = Path(__file__).resolve().parents[2]
 _CUTLASS_EXT_DIR = _ROOT / "gptqmodel_ext" / "cutlass_extensions"
@@ -66,6 +66,7 @@ from vllm_cutlass_library_extension import (  # noqa: E402
     VLLMKernelScheduleTag,
 )
 
+
 #
 #   Generator templating
 #
@@ -76,27 +77,26 @@ DISPATCH_TEMPLATE = """
 namespace machete {
 
 {% for impl_config in impl_configs %}
-{% set type_sig = gen_type_sig(impl_config.types) -%}
 {% for s in impl_config.schedules %}
-extern torch::Tensor impl_{{type_sig}}_sch_{{gen_sch_sig(s)}}(MMArgs);
+extern torch::Tensor impl_{{ impl_config.type_sig }}_sch_{{ s.signature }}(MMArgs);
 {%- endfor %}
 
-torch::Tensor mm_dispatch_{{type_sig}}(MMArgs args) {
+torch::Tensor mm_dispatch_{{ impl_config.type_sig }}(MMArgs args) {
   [[maybe_unused]] auto M = args.A.size(0);
   [[maybe_unused]] auto N = args.B.size(1);
   [[maybe_unused]] auto K = args.A.size(1);
     
   if (!args.maybe_schedule) {
-    {%- for cond, s in impl_config.heuristic %}
-    {%if cond is not none%}if ({{cond}})
+    {%- for option in impl_config.heuristic %}
+    {% if option.has_condition %}if ({{ option.condition }})
     {%- else %}else
     {%- endif %}
-        return impl_{{type_sig}}_sch_{{ gen_sch_sig(s) }}(args);{% endfor %}
+        return impl_{{ impl_config.type_sig }}_sch_{{ option.signature }}(args);{% endfor %}
   }
 
   {%- for s in impl_config.schedules %}
-  if (*args.maybe_schedule == "{{ gen_sch_sig(s) }}")
-    return impl_{{type_sig}}_sch_{{ gen_sch_sig(s) }}(args);
+  if (*args.maybe_schedule == "{{ s.signature }}")
+    return impl_{{ impl_config.type_sig }}_sch_{{ s.signature }}(args);
   {%- endfor %}
   TORCH_CHECK_NOT_IMPLEMENTED(false, "machete_gemm(..) is not implemented for "
                                      "schedule = ", *args.maybe_schedule);
@@ -122,25 +122,23 @@ torch::Tensor mm_dispatch(MMArgs args) {
   auto maybe_tok_scales_type = maybe_scalartype(args.maybe_token_scales);
 
   {% for impl_config in impl_configs %}
-  {% set t = impl_config.types -%}
-  {% set type_sig = gen_type_sig(t) -%}
-  if (args.b_type == {{VLLMScalarTypeTag[t.b]}}
-      && a_type == {{TorchTypeTag[t.a]}}
-      && out_type == {{TorchTypeTag[t.out]}}
-      && {%if t.b_group_scale != void -%}
-      maybe_g_scales_type == {{TorchTypeTag[t.b_group_scale]}}
+  if (args.b_type == {{ impl_config.b_scalar }}
+      && a_type == {{ impl_config.a_torch }}
+      && out_type == {{ impl_config.out_torch }}
+      && {% if impl_config.b_group_scale -%}
+      maybe_g_scales_type == {{ impl_config.b_group_scale }}
       {%- else %}!maybe_g_scales_type{%endif%}
-      && {%if t.b_group_zeropoint != void -%}
-      maybe_g_zeros_type == {{TorchTypeTag[t.b_group_zeropoint]}}
+      && {% if impl_config.b_group_zeropoint -%}
+      maybe_g_zeros_type == {{ impl_config.b_group_zeropoint }}
       {%- else %}!maybe_g_zeros_type{%endif%}
-      && {%if t.b_channel_scale != void -%}
-      maybe_ch_scales_type == {{TorchTypeTag[t.b_channel_scale]}}
+      && {% if impl_config.b_channel_scale -%}
+      maybe_ch_scales_type == {{ impl_config.b_channel_scale }}
       {%- else %}!maybe_ch_scales_type{%endif%}
-      && {%if t.a_token_scale != void -%}
-      maybe_tok_scales_type == {{TorchTypeTag[t.a_token_scale]}}
+      && {% if impl_config.a_token_scale -%}
+      maybe_tok_scales_type == {{ impl_config.a_token_scale }}
       {%- else %}!maybe_tok_scales_type{%endif%}
   ) {
-      return mm_dispatch_{{type_sig}}(args);
+      return mm_dispatch_{{ impl_config.type_sig }}(args);
   }
   {%- endfor %}
   
@@ -159,8 +157,7 @@ torch::Tensor mm_dispatch(MMArgs args) {
         ? toString(*maybe_tok_scales_type) : "None",
     "; implemented types are: \\n",
     {%- for impl_config in impl_configs %}
-    {% set t = impl_config.types -%}
-    "\\t{{gen_type_option_name(t)}}\\n",
+    "\\t{{ impl_config.type_option }}\\n",
     {%- endfor %}
     "");
 }
@@ -170,21 +167,19 @@ std::vector<std::string> supported_schedules_dispatch(
     auto out_type = args.maybe_out_type.value_or(args.a_type);
     
     {% for impl_config in impl_configs %}
-    {% set t = impl_config.types -%}
-    {% set schs = impl_config.schedules -%}
-    if (args.b_type == {{VLLMScalarTypeTag[t.b]}}
-        && args.a_type == {{TorchTypeTag[t.a]}}
-        && out_type == {{TorchTypeTag[t.out]}}
-        && {%if t.b_group_scale != void -%}
-        args.maybe_group_scales_type == {{TorchTypeTag[t.b_group_scale]}}
+    if (args.b_type == {{ impl_config.b_scalar }}
+        && args.a_type == {{ impl_config.a_torch }}
+        && out_type == {{ impl_config.out_torch }}
+        && {% if impl_config.b_group_scale -%}
+        args.maybe_group_scales_type == {{ impl_config.b_group_scale }}
         {%- else %}!args.maybe_group_scales_type{%endif%}
-        && {%if t.b_group_zeropoint != void-%}
-        args.maybe_group_zeros_type == {{TorchTypeTag[t.b_group_zeropoint]}}
+        && {% if impl_config.b_group_zeropoint -%}
+        args.maybe_group_zeros_type == {{ impl_config.b_group_zeropoint }}
         {%- else %}!args.maybe_group_zeros_type{%endif%}
     ) {
         return {
             {%- for s in impl_config.schedules %}
-            "{{gen_sch_sig(s)}}"{% if not loop.last %},{% endif %}
+            "{{ s.signature }}"{% if not loop.last %},{% endif %}
             {%- endfor %}
         };
     }
@@ -201,44 +196,36 @@ IMPL_TEMPLATE = """
 
 namespace machete {
     
-{% for sch in unique_schedules(impl_configs) %}
-{% set sch_sig = gen_sch_sig(sch) -%}
-struct sch_{{sch_sig}} {
-  using TileShapeNM = Shape<{{
-      to_cute_constant(sch.tile_shape_mn)|join(', ')}}>;
-  using ClusterShape = Shape<{{
-      to_cute_constant(sch.cluster_shape_mnk)|join(', ')}}>;
+{% for sch in schedules %}
+struct sch_{{ sch.signature }} {
+  using TileShapeNM = Shape<{{ sch.tile_shape }}>;
+  using ClusterShape = Shape<{{ sch.cluster_shape }}>;
   // TODO: Reimplement
-  // using KernelSchedule   = {{KernelScheduleTag[sch.kernel_schedule]}};
-  using EpilogueSchedule = {{EpilogueScheduleTag[sch.epilogue_schedule]}};
-  using TileScheduler    = {{TileSchedulerTag[sch.tile_scheduler]}};
+  // using KernelSchedule   = {{ sch.kernel_schedule }};
+  using EpilogueSchedule = {{ sch.epilogue_schedule }};
+  using TileScheduler    = {{ sch.tile_scheduler }};
   using EpilogueTileType = cutlass::epilogue::collective::EpilogueTileAuto;
 };
 {% endfor %}
     
 {% for impl_config in impl_configs %}
-{% set t = impl_config.types -%}
-{% set schs = impl_config.schedules -%}
-{% set type_sig = gen_type_sig(t) -%}
-
 template<typename Sch>
-using Kernel_{{type_sig}} = MacheteKernelTemplate<
-  {{DataTypeTag[t.a]}},  // ElementA
-  {{DataTypeTag[t.b]}},  // ElementB
-  {{DataTypeTag[t.out]}},  // ElementD
-  {{DataTypeTag[t.accumulator]}}, // Accumulator
-  {{DataTypeTag[t.b_group_scale]}}, // GroupScaleT
-  {{DataTypeTag[t.b_group_zeropoint]}}, // GroupZeroT
-  {{DataTypeTag[t.b_channel_scale]}}, // ChannelScaleT
-  {{DataTypeTag[t.a_token_scale]}}, // TokenScaleT
+using Kernel_{{ impl_config.type_sig }} = MacheteKernelTemplate<
+  {{ impl_config.a }},  // ElementA
+  {{ impl_config.b }},  // ElementB
+  {{ impl_config.out }},  // ElementD
+  {{ impl_config.accumulator }}, // Accumulator
+  {{ impl_config.b_group_scale }}, // GroupScaleT
+  {{ impl_config.b_group_zeropoint }}, // GroupZeroT
+  {{ impl_config.b_channel_scale }}, // ChannelScaleT
+  {{ impl_config.a_token_scale }}, // TokenScaleT
   cutlass::gemm::KernelTmaWarpSpecializedCooperative,
   Sch>;
 
-{% for sch in schs %}
-{% set sch_sig = gen_sch_sig(sch) -%}
+{% for sch in impl_config.schedules %}
 torch::Tensor 
-impl_{{type_sig}}_sch_{{sch_sig}}(MMArgs args) {
-  return run_impl<Kernel_{{type_sig}}<sch_{{sch_sig}}>>(args);
+impl_{{ impl_config.type_sig }}_sch_{{ sch.signature }}(MMArgs args) {
+  return run_impl<Kernel_{{ impl_config.type_sig }}<sch_{{ sch.signature }}>>(args);
 }
 {%- endfor %}
 {%- endfor %}
@@ -254,16 +241,16 @@ namespace machete {
 torch::Tensor prepack_B_dispatch(PrepackBArgs args) {
   auto convert_type = args.maybe_group_scales_type.value_or(args.a_type);
   {%- for t in types %}
-  {% set b_type = unsigned_type_with_bitwidth(t.b_num_bits) %}
-  if (args.a_type == {{TorchTypeTag[t.a]}}
-      && args.b_type.size_bits() == {{t.b_num_bits}} 
-      && convert_type == {{TorchTypeTag[t.convert]}}) {
+  {# Preserve the empty line in the generated source. #}
+  if (args.a_type == {{ t.a_torch }}
+      && args.b_type.size_bits() == {{ t.b_num_bits }}\x20
+      && convert_type == {{ t.convert_torch }}) {
     return prepack_impl<
       PrepackedLayoutBTemplate<
-        {{DataTypeTag[t.a]}}, // ElementA
-        {{DataTypeTag[b_type]}}, // ElementB
-        {{DataTypeTag[t.convert]}}, // ElementConvert
-        {{DataTypeTag[t.accumulator]}}, // Accumulator
+        {{ t.a_tag }}, // ElementA
+        {{ t.b_tag }}, // ElementB
+        {{ t.convert_tag }}, // ElementConvert
+        {{ t.accumulator_tag }}, // Accumulator
         cutlass::layout::ColumnMajor,
         cutlass::gemm::KernelTmaWarpSpecializedCooperative>
     >(args.B); 
@@ -416,32 +403,65 @@ def unsigned_type_with_bitwidth(num_bits):
     }[num_bits]
 
 
-template_globals = {
-    "void": DataType.void,
-    "DataTypeTag": VLLMDataTypeTag,
-    "VLLMScalarTypeTag": VLLMDataTypeVLLMScalarTypeTag,
-    "TorchTypeTag": VLLMDataTypeTorchDataTypeTag,
-    "KernelScheduleTag": VLLMKernelScheduleTag,
-    "EpilogueScheduleTag": EpilogueScheduleTag,
-    "TileSchedulerTag": TileSchedulerTag,
-    "to_cute_constant": to_cute_constant,
-    "gen_sch_sig": generate_terse_sch_sig,
-    "gen_type_sig": generate_type_signature,
-    "unique_schedules": unique_schedules,
-    "unsigned_type_with_bitwidth": unsigned_type_with_bitwidth,
-    "gen_type_option_name": generate_type_option_name,
-}
+def _schedule_signature(schedule):
+    return {"signature": generate_terse_sch_sig(schedule)}
 
 
-def create_template(template_str):
-    template = jinja2.Template(template_str)
-    template.globals.update(template_globals)
-    return template
+def _dispatch_context(config):
+    types = config.types
+    optional_torch_types = {
+        name: None if (dtype := getattr(types, name)) == DataType.void else VLLMDataTypeTorchDataTypeTag[dtype]
+        for name in ("b_group_scale", "b_group_zeropoint", "b_channel_scale", "a_token_scale")
+    }
+    return dict(
+        type_sig=generate_type_signature(types),
+        type_option=generate_type_option_name(types),
+        b_scalar=VLLMDataTypeVLLMScalarTypeTag[types.b],
+        a_torch=VLLMDataTypeTorchDataTypeTag[types.a],
+        out_torch=VLLMDataTypeTorchDataTypeTag[types.out],
+        schedules=[_schedule_signature(schedule) for schedule in config.schedules],
+        heuristic=[
+            dict(has_condition=condition is not None, condition=condition, **_schedule_signature(schedule))
+            for condition, schedule in config.heuristic
+        ],
+        **optional_torch_types,
+    )
 
 
-mm_dispatch_template = create_template(DISPATCH_TEMPLATE)
-mm_impl_template = create_template(IMPL_TEMPLATE)
-prepack_dispatch_template = create_template(PREPACK_TEMPLATE)
+def _prepack_context(types):
+    return {
+        "b_num_bits": types.b_num_bits,
+        "a_torch": VLLMDataTypeTorchDataTypeTag[types.a],
+        "convert_torch": VLLMDataTypeTorchDataTypeTag[types.convert],
+        "b_tag": VLLMDataTypeTag[unsigned_type_with_bitwidth(types.b_num_bits)],
+        "a_tag": VLLMDataTypeTag[types.a],
+        "convert_tag": VLLMDataTypeTag[types.convert],
+        "accumulator_tag": VLLMDataTypeTag[types.accumulator],
+    }
+
+
+def _implementation_context(config):
+    return dict(
+        type_sig=generate_type_signature(config.types),
+        schedules=[_schedule_signature(schedule) for schedule in config.schedules],
+        **{field.name: VLLMDataTypeTag[getattr(config.types, field.name)] for field in fields(config.types)},
+    )
+
+
+def _implementation_schedule(schedule):
+    return dict(
+        tile_shape=", ".join(to_cute_constant(schedule.tile_shape_mn)),
+        cluster_shape=", ".join(to_cute_constant(schedule.cluster_shape_mnk)),
+        kernel_schedule=VLLMKernelScheduleTag[schedule.kernel_schedule],
+        epilogue_schedule=EpilogueScheduleTag[schedule.epilogue_schedule],
+        tile_scheduler=TileSchedulerTag[schedule.tile_scheduler],
+        **_schedule_signature(schedule),
+    )
+
+
+mm_dispatch_template = Template(DISPATCH_TEMPLATE)
+mm_impl_template = Template(IMPL_TEMPLATE)
+prepack_dispatch_template = Template(PREPACK_TEMPLATE)
 
 
 def create_sources(impl_configs: list[ImplConfig], num_impl_files=8):
@@ -450,7 +470,7 @@ def create_sources(impl_configs: list[ImplConfig], num_impl_files=8):
     sources.append(
         (
             "machete_mm_dispatch",
-            mm_dispatch_template.render(impl_configs=impl_configs),
+            mm_dispatch_template.render(impl_configs=[_dispatch_context(config) for config in impl_configs]),
         )
     )
 
@@ -488,7 +508,7 @@ def create_sources(impl_configs: list[ImplConfig], num_impl_files=8):
         (
             "machete_prepack",
             prepack_dispatch_template.render(
-                types=unique_prepack_types,
+                types=[_prepack_context(types) for types in unique_prepack_types],
             ),
         )
     )
@@ -527,7 +547,10 @@ def create_sources(impl_configs: list[ImplConfig], num_impl_files=8):
         sources.append(
             (
                 f"machete_mm_impl_part{part + 1}",
-                mm_impl_template.render(impl_configs=file_impls),
+                mm_impl_template.render(
+                    impl_configs=[_implementation_context(config) for config in file_impls],
+                    schedules=[_implementation_schedule(schedule) for schedule in unique_schedules(file_impls)],
+                ),
             )
         )
 

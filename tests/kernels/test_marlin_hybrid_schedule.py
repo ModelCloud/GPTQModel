@@ -141,10 +141,7 @@ def test_hybrid_kernel_is_prefill_only_in_sources():
 
     spec = importlib.util.spec_from_file_location("_marlin_generate_kernels", root / "generate_kernels.py")
     generator = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(generator)
-    except ModuleNotFoundError as exc:  # jinja2 is a build-time dependency
-        pytest.skip(f"generator unavailable: {exc}")
+    spec.loader.exec_module(generator)
     # Marlin<scalar, w, s, threads, m_blocks, n_blocks, k_blocks, m8, stages, group, zp_float, hybrid>
     pattern = re.compile(r"Marlin<[^,]+, [^,]+, [^,]+, \d+, (\d+), \d+, \d+, (?:true|false), "
                          r"pipe_stages, -?\d+, (?:true|false), (true|false)>")
