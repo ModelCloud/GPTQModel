@@ -6,6 +6,7 @@
 # Portions of this file are adapted from turboderp-org/exllamav3.
 # Credits: TurboDerp / ExLlamaV3 contributors.
 
+import contextlib
 import math
 import threading
 from functools import lru_cache
@@ -24,7 +25,6 @@ from ....r4nx import (
 )
 from ....trellis import HALF_RATE_MASK, trellis_rate, validate_trellis_k
 from ....util.hadamard import get_hadamard_dt
-from ....util.memory import free_mem
 from ....util.progress import ProgressBar
 from ....util.tensor import save_tensor_image
 
@@ -586,6 +586,37 @@ def blockwise_preapply_had_r_(x: torch.Tensor, had_dim):
         x[:, start:end] = block_transformed
 
 
+_cuda_linalg_init_lock = threading.Lock()
+_cuda_linalg_initialized = False
+
+
+def _ensure_cuda_linalg_initialized(device: torch.device) -> None:
+    """Serialize PyTorch's one-time lazy load of libtorch_cuda_linalg.so.
+
+    PyTorch lazily loads its CUDA linalg library via a non-thread-safe
+    dispatcher wrapper; concurrent first calls from worker threads fail with
+    ``RuntimeError: lazy wrapper should be called at most once``. Running a
+    tiny 1x1 probe once under a process-wide lock avoids the cold-start race
+    with zero steady-state contention.
+
+    ``_cuda_linalg_initialized`` is only set to ``True`` after both
+    ``cholesky_ex`` and ``inv_ex`` probes succeed and synchronize; if either
+    fails (e.g., ``OutOfMemoryError`` under low VRAM), it stays ``False``.
+    """
+    global _cuda_linalg_initialized
+    if _cuda_linalg_initialized:
+        return
+    with _cuda_linalg_init_lock:
+        if _cuda_linalg_initialized:
+            return
+        with torch.cuda.device(device):
+            eye = torch.eye(1, device=device, dtype=torch.float32)
+            _ = torch.linalg.cholesky_ex(eye)
+            _ = torch.linalg.inv_ex(eye.unsqueeze(0))
+            torch.cuda.current_stream(device).synchronize()
+        _cuda_linalg_initialized = True
+
+
 def block_ldl(H: torch.Tensor, b: int, verbose: bool):
 
     n, _ = H.shape
@@ -596,6 +627,8 @@ def block_ldl(H: torch.Tensor, b: int, verbose: bool):
     # Try on GPU first
     try:
         retry_cpu = False
+        if H.is_cuda:
+            _ensure_cuda_linalg_initialized(H.device)
         L = torch.linalg.cholesky(H)
         # H is not needed after this, move to CPU. Then overwrite H's GPU storage with L, since we can't otherwise
         # free up that VRAM as the tensor is referenced by the parent frame
@@ -618,32 +651,42 @@ def block_ldl(H: torch.Tensor, b: int, verbose: bool):
             raise e
     if retry_cpu:
         print(f" !! Out of memory on {str(H.device)}, trying CPU fallback")
-        free_mem()
+        # No global free_mem() (gc.collect() + torch.cuda.empty_cache()) here: single_use
+        # Hessians reach block_ldl concurrently on several worker streams, where a
+        # stop-the-world GC can run finalizers under a lock and empty_cache() stalls peer
+        # streams. PyTorch's caching allocator already frees cached blocks and retries
+        # before it raises OOM, and H.copy_(L_cpu) below reuses H's GPU buffer in place.
         H_cpu = to_cpu(H)
         L_cpu = torch.linalg.cholesky(H_cpu)
-        # This is ugly, but overwrite H in VRAM to avoid allocating a new tensor, then replace reference with CPU copy
+        # Also invert diagonal blocks on CPU so the OOM fallback never invokes
+        # CUDA linalg (which may still be uninitialized if the cold probe OOMed,
+        # or OOM again in cuSOLVER/hipSOLVER workspace allocation).
+        DL_cpu = torch.diagonal(L_cpu.reshape(m, b, m, b), dim1 = 0, dim2 = 2).permute(2, 0, 1).contiguous()
+        DL = torch.linalg.inv(DL_cpu).to(H.device)
+        del DL_cpu
+        # Overwrite H in VRAM to avoid allocating a new tensor, then replace reference with CPU copy
         H.copy_(L_cpu)
         del L_cpu
         L = H
         H = H_cpu
+    else:
+        # Get blocks along diagonal of L: DL.shape = (m, b, b)
+        DL = torch.diagonal(L.reshape(m, b, m, b), dim1 = 0, dim2 = 2).permute(2, 0, 1)
 
-    # Get blocks along diagonal of L: DL.shape = (m, b, b)
-    DL = torch.diagonal(L.reshape(m, b, m, b), dim1 = 0, dim2 = 2).permute(2, 0, 1)
+        # Compute D as D[i] = DL[i] @ DL[i].T for each diagonal block i (don't actually end up needing this)
+        # D = DL @ DL.transpose(1, 2)
 
-    # Compute D as D[i] = DL[i] @ DL[i].T for each diagonal block i (don't actually end up needing this)
-    # D = DL @ DL.transpose(1, 2)
+        # Invert each diagonal block
+        try:
+            DL = torch.linalg.inv(DL)
+        except Exception as e:
+            from .....quantization.gptq import _is_memory_allocation_failure
 
-    # Invert each diagonal block
-    try:
-        DL = torch.linalg.inv(DL)
-    except Exception as e:
-        from .....quantization.gptq import _is_memory_allocation_failure
-
-        if not _is_memory_allocation_failure(e):
-            raise
-        # The diagonal blocks are tiny; a solver handle allocation failure
-        # here should not abort the run either.
-        DL = torch.linalg.inv(to_cpu(DL)).to(device=DL.device)
+            if not _is_memory_allocation_failure(e):
+                raise
+            # The diagonal blocks are tiny; a solver handle allocation failure
+            # here should not abort the run either.
+            DL = torch.linalg.inv(to_cpu(DL)).to(device=DL.device)
 
     # Multiply each block's column with its inverse using bounded batched GEMM
     # chunks (caps combined src + prod temporaries at <= 64 MiB, excluding
@@ -921,6 +964,11 @@ def fallback_quant(
 finalize_capture_H_mutex = threading.Lock()
 
 
+def _capture_H_lock(H_data: dict):
+    """Serialize shared H_data transitions while letting private single_use Hessians run concurrently."""
+    return contextlib.nullcontext() if H_data.get("single_use") else finalize_capture_H_mutex
+
+
 @torch.no_grad()
 def restore_hessian_symmetry_(
     H: torch.Tensor,
@@ -1064,7 +1112,8 @@ def _prepare_capture_H_locked(
 ) -> None:
     """Normalize raw captured H into H_mean, diagonal stats, and input signs.
 
-    Must be called while holding ``finalize_capture_H_mutex``. Separated from
+    Must be called while holding ``finalize_capture_H_mutex`` for shared
+    ``H_data``, or on a private ``single_use`` ``H_data``. Separated from
     the FP64 congruence + block-LDL factorization so ``quantize_exl3`` can run
     ``regularize()`` first and supply channel magnitudes ``D_u = |su|`` when
     building ``H_t`` and ``L``.
@@ -1133,7 +1182,7 @@ def prepare_capture_H(
     generator: torch.Generator | None = None,
 ):
     """Prepare H_data before ``regularize()`` without finalizing ``H_t``/``L``."""
-    with finalize_capture_H_mutex:
+    with _capture_H_lock(H_data):
         _prepare_capture_H_locked(H_data, quant_args, verbose, generator=generator)
         raw_diag = H_data.get("raw_diag", H_data["diag"])
         raw_q_fallback = bool(H_data.get("raw_q_fallback", H_data["q_fallback"]))
@@ -1184,7 +1233,7 @@ def finalize_capture_H(
     generator: torch.Generator | None = None,
     su_scale: torch.Tensor | None = None,
 ):
-    with finalize_capture_H_mutex:
+    with _capture_H_lock(H_data):
         _prepare_capture_H_locked(H_data, quant_args, verbose, generator=generator)
         raw_q_fallback = bool(H_data.get("raw_q_fallback", H_data["q_fallback"]))
 

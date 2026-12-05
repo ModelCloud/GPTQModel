@@ -633,6 +633,48 @@ still reads.
 history parity, persistent wrap-around, the Torch oracle for `K = 1..8`,
 poisoning, concurrent first use and the LDLQ/`block_ldl` rewrites.
 
+### Concurrent single_use Hessian finalization
+
+`prepare_capture_H` and `finalize_capture_H` used to hold the process-wide
+`finalize_capture_H_mutex` for every module, so per-device quantization workers
+finalized their Hessians one at a time. A `single_use` `H_data` belongs to one
+module and one worker, so only shared `H_data` still needs the mutex.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before"]
+        O1["prepare_capture_H / finalize_capture_H"] --> O2["finalize_capture_H_mutex<br/>(every H_data)"]
+        O2 --> O3["block_ldl: cholesky, then free_mem() on OOM"]
+        O3 --> O4["get_hadamard_dt: lru_cache, tensor published<br/>before its H2D copy finished"]
+    end
+    subgraph NEW["After"]
+        N1["prepare_capture_H / finalize_capture_H"] --> N2{"H_data single_use?"}
+        N2 -- "No (shared)" --> N3["finalize_capture_H_mutex"]
+        N2 -- "Yes" --> N4["no lock: runs on the worker's stream"]
+        N3 --> N5
+        N4 --> N5["block_ldl: one-time CUDA linalg init under a lock,<br/>inside the OOM try-block"]
+        N5 -- "OOM" --> N6["CPU cholesky and CPU diagonal-block inverse<br/>no gc.collect / empty_cache"]
+        N5 --> N7["get_hadamard_dt: locked cache keyed by<br/>(n, device with index, dtype, scale);<br/>creating stream synchronized before publish"]
+        N6 --> N7
+        style N6 fill:#fff4e5,stroke:#c77700
+    end
+```
+
+- PyTorch loads its CUDA linalg library lazily, and two threads making the
+  first linalg call at the same time fail with `lazy wrapper should be called
+  at most once`. A 1x1 `cholesky_ex`/`inv_ex` probe runs once under a lock.
+  If the probe itself hits OOM the flag stays unset, `block_ldl` takes the CPU
+  path, and the next call retries the probe.
+- The CPU OOM path no longer calls `free_mem()`. PyTorch's caching allocator
+  already frees cached blocks and retries before it raises OOM, while a global
+  `gc.collect()` or `empty_cache()` from one worker stalls the other workers'
+  streams.
+- Hadamard matrices are read-only and shared by every worker stream, so the
+  cache never evicts: an evicted tensor could still be in use by a kernel on
+  another stream. It holds one entry per Hadamard size, device, dtype and scale.
+- `DevCtx::get_num_sms` is called on every kernel launch; after the first query
+  per device it reads an atomic instead of taking the `DevCtx` mutex.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
