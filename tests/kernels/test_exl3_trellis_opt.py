@@ -112,6 +112,41 @@ def test_stream_status_flag_uses_pytorch_caching_allocator_contract():
     assert "cudaFree(" not in cu_code
 
 
+def test_concurrent_hessian_finalize_contracts():
+    """CPU-side source contracts for concurrent single_use Hessian finalization:
+    1. DevCtx::get_num_sms reads a lock-free std::atomic<int> cache.
+    2. prepare_capture_H / finalize_capture_H skip finalize_capture_H_mutex for single_use H_data.
+    3. block_ldl runs the one-time CUDA linalg init inside its OOM try-block and its
+       CPU OOM fallback does not call global free_mem()/gc.collect()/empty_cache().
+    4. The Hadamard cache normalizes an indexless cuda device to current_device()."""
+    repo_root = Path(__file__).resolve().parents[2]
+    devctx_h = (repo_root / "gptqmodel_ext" / "exllamav3" / "quant" / "exl3_devctx.cuh").read_text(encoding="utf-8")
+    devctx_cu = (repo_root / "gptqmodel_ext" / "exllamav3" / "quant" / "exl3_devctx.cu").read_text(encoding="utf-8")
+    py_text = (repo_root / "gptqmodel" / "exllamav3" / "modules" / "quant" / "exl3_lib" / "quantize.py").read_text(
+        encoding="utf-8"
+    )
+
+    assert "std::atomic<int> num_sms[MAX_DEVICES];" in devctx_h
+    assert "num_sms[device].load(std::memory_order_acquire)" in devctx_cu
+    assert "num_sms[device].store(count, std::memory_order_release)" in devctx_cu
+
+    assert 'contextlib.nullcontext() if H_data.get("single_use") else finalize_capture_H_mutex' in py_text
+    assert py_text.count("with _capture_H_lock(H_data):") == 2
+    assert "_ensure_cuda_linalg_initialized(" in py_text
+
+    block_ldl_start = py_text.index("def block_ldl(")
+    block_ldl_end = py_text.index("def ldlq(", block_ldl_start)
+    block_ldl_code = "\n".join(line.split("#", 1)[0] for line in py_text[block_ldl_start:block_ldl_end].splitlines())
+    assert block_ldl_code.index("try:") < block_ldl_code.index("_ensure_cuda_linalg_initialized(")
+    assert "free_mem(" not in block_ldl_code
+    assert "gc.collect(" not in block_ldl_code
+    assert "empty_cache(" not in block_ldl_code
+
+    had_text = (repo_root / "gptqmodel" / "exllamav3" / "util" / "hadamard.py").read_text(encoding="utf-8")
+    assert 'dev.type == "cuda" and dev.index is None' in had_text
+    assert 'torch.device("cuda", torch.cuda.current_device())' in had_text
+
+
 def test_edge_row_bytes_compact_sizing():
     assert exl3_q._edge_row_bytes(1) == 16384
     assert exl3_q._edge_row_bytes(2) == 8192
@@ -933,3 +968,270 @@ print(
     for line in proc.stdout.splitlines():
         if "ZERO_VRAM_OK" in line:
             print(f"[{alloc_conf}] {line}")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA/HIP")
+def test_block_ldl_cpu_oom_fallback_avoids_free_mem(monkeypatch):
+    """block_ldl CPU OOM fallback must match GPU block_ldl without calling gc.collect or empty_cache."""
+    import gc
+
+    torch.backends.cuda.matmul.allow_tf32 = False
+    gen = torch.Generator(device="cuda").manual_seed(778)
+    n, b = 512, 16
+    A = torch.randn((n, n), device="cuda", generator=gen, dtype=torch.float32)
+    H = (A @ A.T) / n + 0.05 * torch.eye(n, device="cuda", dtype=torch.float32)
+    H = (H + H.T) * 0.5
+
+    L_gpu, H_gpu_cpu = exl3_q.block_ldl(H.clone(), b, verbose=False)
+    torch.cuda.synchronize()
+
+    real_cholesky = torch.linalg.cholesky
+    gc_calls = []
+    empty_cache_calls = []
+
+    def fail_cuda_cholesky(tensor, *args, **kwargs):
+        if tensor.is_cuda:
+            raise torch.OutOfMemoryError("CUDA out of memory (simulated)")
+        return real_cholesky(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.linalg, "cholesky", fail_cuda_cholesky)
+    monkeypatch.setattr(gc, "collect", lambda *args, **kwargs: gc_calls.append(1) or 0)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: empty_cache_calls.append(1))
+
+    L_fb, H_fb_cpu = exl3_q.block_ldl(H.clone(), b, verbose=False)
+    torch.cuda.synchronize()
+
+    assert not gc_calls, "block_ldl OOM fallback must not call gc.collect()"
+    assert not empty_cache_calls, "block_ldl OOM fallback must not call torch.cuda.empty_cache()"
+    assert H_fb_cpu.device.type == "cpu"
+    assert torch.equal(H_fb_cpu, H_gpu_cpu)
+    rel_err = (L_fb - L_gpu).norm().item() / L_gpu.norm().item()
+    max_abs = (L_fb - L_gpu).abs().max().item()
+    assert rel_err < 1e-6, f"fallback block_ldl rel_err={rel_err}"
+    assert max_abs < 1e-6, f"fallback block_ldl max_abs={max_abs}"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA/HIP")
+@pytest.mark.parametrize("fail_op", ["cholesky_ex", "inv_ex"])
+def test_block_ldl_cold_linalg_init_oom_fallback(monkeypatch, fail_op: str):
+    """Injecting OOM inside cold _ensure_cuda_linalg_initialized must fall back to CPU
+    cleanly and leave _cuda_linalg_initialized False until a subsequent init succeeds."""
+    torch.backends.cuda.matmul.allow_tf32 = False
+    gen = torch.Generator(device="cuda").manual_seed(779)
+    n, b = 512, 16
+    A = torch.randn((n, n), device="cuda", generator=gen, dtype=torch.float32)
+    H = (A @ A.T) / n + 0.05 * torch.eye(n, device="cuda", dtype=torch.float32)
+    H = (H + H.T) * 0.5
+
+    L_gpu, H_gpu_cpu = exl3_q.block_ldl(H.clone(), b, verbose=False)
+    torch.cuda.synchronize()
+
+    # Simulate a cold process where _ensure_cuda_linalg_initialized OOMs on fail_op
+    monkeypatch.setattr(exl3_q, "_cuda_linalg_initialized", False)
+    real_fail_op = getattr(torch.linalg, fail_op)
+    real_cholesky = torch.linalg.cholesky
+    real_inv = torch.linalg.inv
+    should_oom = [True]
+    probe_oom_calls = []
+    cuda_linalg_calls = []
+
+    def fail_probe_once(tensor, *args, **kwargs):
+        if should_oom[0] and tensor.is_cuda:
+            probe_oom_calls.append(fail_op)
+            raise torch.cuda.OutOfMemoryError(f"CUDA out of memory (simulated in {fail_op})")
+        return real_fail_op(tensor, *args, **kwargs)
+
+    def guarded_cholesky(tensor, *args, **kwargs):
+        if should_oom[0] and tensor.is_cuda:
+            cuda_linalg_calls.append("cholesky")
+        return real_cholesky(tensor, *args, **kwargs)
+
+    def guarded_inv(tensor, *args, **kwargs):
+        if should_oom[0] and tensor.is_cuda:
+            cuda_linalg_calls.append("inv")
+        return real_inv(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.linalg, fail_op, fail_probe_once)
+    monkeypatch.setattr(torch.linalg, "cholesky", guarded_cholesky)
+    monkeypatch.setattr(torch.linalg, "inv", guarded_inv)
+
+    L_fb, H_fb_cpu = exl3_q.block_ldl(H.clone(), b, verbose=False)
+    torch.cuda.synchronize()
+
+    assert probe_oom_calls == [fail_op], f"expected OOM inside cold {fail_op} probe, got {probe_oom_calls}"
+    assert not cuda_linalg_calls, f"CPU fallback must not invoke CUDA linalg after probe OOM: {cuda_linalg_calls}"
+    assert exl3_q._cuda_linalg_initialized is False, f"_cuda_linalg_initialized must remain False when {fail_op} OOMs"
+    assert H_fb_cpu.device.type == "cpu"
+    assert torch.equal(H_fb_cpu, H_gpu_cpu)
+    rel_err = (L_fb - L_gpu).norm().item() / L_gpu.norm().item()
+    max_abs = (L_fb - L_gpu).abs().max().item()
+    assert rel_err < 1e-6, f"cold probe-OOM fallback block_ldl rel_err={rel_err}"
+    assert max_abs < 1e-6, f"cold probe-OOM fallback block_ldl max_abs={max_abs}"
+
+    # Once VRAM pressure clears, the next call retries init and marks it initialized
+    should_oom[0] = False
+    L_recovered, H_rec_cpu = exl3_q.block_ldl(H.clone(), b, verbose=False)
+    torch.cuda.synchronize()
+    assert exl3_q._cuda_linalg_initialized is True
+    assert torch.equal(H_rec_cpu, H_gpu_cpu)
+    assert torch.equal(L_recovered, L_gpu)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA/HIP")
+def test_hadamard_dt_cache_normalizes_generic_cuda_device():
+    """Generic torch.device('cuda') must normalize to current_device() so 'cuda'
+    and 'cuda:<cur>' share one cache entry without duplicate allocations."""
+    from gptqmodel.exllamav3.util import hadamard as exl3_had
+
+    cur = torch.cuda.current_device()
+    scale = 0.25
+    h_str = exl3_had.get_hadamard_dt(16, "cuda", torch.float32, scale)
+    h_dev = exl3_had.get_hadamard_dt(16, torch.device("cuda"), torch.float32, scale)
+    h_idx_str = exl3_had.get_hadamard_dt(16, f"cuda:{cur}", torch.float32, scale)
+    h_idx_dev = exl3_had.get_hadamard_dt(16, torch.device("cuda", cur), torch.float32, scale)
+
+    assert h_str is h_dev is h_idx_str is h_idx_dev
+    assert h_str.device == torch.device("cuda", cur)
+    assert (16, torch.device("cuda"), torch.float32, float(scale)) not in exl3_had._hadamard_dt_cache
+    assert (16, torch.device("cuda", cur), torch.float32, float(scale)) in exl3_had._hadamard_dt_cache
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA/HIP")
+def test_finalize_capture_H_single_use_concurrent_and_shared_serialization():
+    """Verify 4-thread concurrent prepare/finalize_capture_H(single_use=True) on cold
+    Hadamard cache matches sequential bit-for-bit, while shared H_data (single_use=False)
+    remains safely serialized under finalize_capture_H_mutex."""
+    worker_script = """
+import threading
+from concurrent.futures import ThreadPoolExecutor
+import torch
+from gptqmodel.exllamav3.modules.quant.exl3_lib import quantize as exl3_q
+
+torch.backends.cuda.matmul.allow_tf32 = False
+n = 512
+num_threads = 4
+
+def make_H(seed):
+    gen = torch.Generator(device="cuda:0").manual_seed(seed)
+    A = torch.randn((n, 128), device="cuda:0", generator=gen, dtype=torch.float32)
+    H = (A @ A.T) / 128.0
+    H.diagonal().add_(0.025 * H.diagonal().mean())
+    return ((H + H.T) * 0.5 * 32.0).contiguous()
+
+raw_H = [make_H(9000 + i * 29) for i in range(num_threads)]
+su_scales = []
+for i in range(num_threads):
+    g = torch.Generator(device="cuda:0").manual_seed(9500 + i)
+    signs = (torch.randn((n, 1), device="cuda:0", generator=g).sign() + 1e-5).sign()
+    mags = 0.5 + torch.rand((n, 1), device="cuda:0", generator=g)
+    su_scales.append((signs * mags).to(torch.float32))
+init_event = torch.cuda.Event()
+init_event.record(torch.cuda.current_stream(0))
+torch.cuda.current_stream(0).synchronize()
+
+# 1. Cold-cache 4-thread concurrent single_use=True (do NOT prewarm hadamard cache)
+streams = [torch.cuda.Stream(device=0) for _ in range(num_threads)]
+barrier = threading.Barrier(num_threads)
+par_results = [None] * num_threads
+errors = []
+
+def worker_single_use(tid):
+    try:
+        torch.cuda.set_device(0)
+        q_args = {"sigma_reg": 0.025}
+        gen = torch.Generator(device="cuda:0").manual_seed(9900 + tid)
+        s = streams[tid]
+        s.wait_event(init_event)
+        with torch.cuda.stream(s):
+            # Clone per-worker inputs on the consuming stream to preserve stream ordering.
+            h_data = {"H": raw_H[tid].clone(), "count": 32, "finalized": False, "single_use": True}
+            su_scale_local = su_scales[tid].clone()
+        barrier.wait()
+        with torch.cuda.stream(s):
+            exl3_q.prepare_capture_H(h_data, q_args, verbose=False, generator=gen)
+            qf, H_cpu, L, su, diag = exl3_q.finalize_capture_H(
+                h_data, q_args, verbose=False, generator=gen, su_scale=su_scale_local
+            )
+            L_cpu = L.cpu()
+            su_cpu = su.cpu()
+            diag_cpu = diag.cpu()
+        s.synchronize()
+        par_results[tid] = (qf, H_cpu.clone(), L_cpu, su_cpu, diag_cpu)
+    except BaseException as exc:
+        errors.append(("single_use", tid, repr(exc)))
+        barrier.abort()
+
+with ThreadPoolExecutor(max_workers=num_threads) as pool:
+    list(pool.map(worker_single_use, range(num_threads)))
+assert not errors, f"concurrent single_use errors: {errors}"
+
+# Compare bit-identically against sequential single-threaded reference
+for tid in range(num_threads):
+    h_data = {"H": raw_H[tid].clone(), "count": 32, "finalized": False, "single_use": True}
+    q_args = {"sigma_reg": 0.025}
+    gen = torch.Generator(device="cuda:0").manual_seed(9900 + tid)
+    exl3_q.prepare_capture_H(h_data, q_args, verbose=False, generator=gen)
+    rqf, rH, rL, rsu, rdiag = exl3_q.finalize_capture_H(
+        h_data, q_args, verbose=False, generator=gen, su_scale=su_scales[tid]
+    )
+    torch.cuda.current_stream(0).synchronize()
+    qf, H_cpu, L_cpu, su_cpu, diag_cpu = par_results[tid]
+    assert qf == rqf
+    assert torch.equal(H_cpu, rH), f"single_use H mismatch tid={tid}"
+    assert torch.equal(L_cpu, rL.cpu()), f"single_use L mismatch tid={tid}"
+    assert torch.equal(su_cpu, rsu.cpu()), f"single_use su mismatch tid={tid}"
+    assert torch.equal(diag_cpu, rdiag.cpu()), f"single_use diag mismatch tid={tid}"
+
+# 2. Shared H_data (single_use=False) across 4 concurrent threads stays serialized & consistent
+shared_H = {"H": raw_H[0].clone(), "count": 32, "finalized": False}
+shared_init_event = torch.cuda.Event()
+shared_init_event.record(torch.cuda.current_stream(0))
+torch.cuda.current_stream(0).synchronize()
+shared_barrier = threading.Barrier(num_threads)
+shared_results = [None] * num_threads
+
+def worker_shared(tid):
+    try:
+        torch.cuda.set_device(0)
+        q_args = {"sigma_reg": 0.025}
+        gen = torch.Generator(device="cuda:0").manual_seed(9950)
+        s = streams[tid]
+        s.wait_event(shared_init_event)
+        with torch.cuda.stream(s):
+            su_scale_local = su_scales[0].clone()
+        shared_barrier.wait()
+        with torch.cuda.stream(s):
+            exl3_q.prepare_capture_H(shared_H, q_args, verbose=False, generator=gen)
+            qf, H_cpu, L, su, diag = exl3_q.finalize_capture_H(
+                shared_H, q_args, verbose=False, generator=gen, su_scale=su_scale_local
+            )
+            L_cpu = L.cpu()
+            su_cpu = su.cpu()
+            diag_cpu = diag.cpu()
+        s.synchronize()
+        shared_results[tid] = (qf, H_cpu.clone(), L_cpu, su_cpu, diag_cpu)
+    except BaseException as exc:
+        errors.append(("shared", tid, repr(exc)))
+        shared_barrier.abort()
+
+with ThreadPoolExecutor(max_workers=num_threads) as pool:
+    list(pool.map(worker_shared, range(num_threads)))
+assert not errors, f"concurrent shared errors: {errors}"
+for tid in range(1, num_threads):
+    assert shared_results[tid][0] == shared_results[0][0]
+    for a, b in zip(shared_results[tid][1:], shared_results[0][1:]):
+        assert torch.equal(a, b), f"shared H_data mismatch between tid=0 and tid={tid}"
+"""
+    env = os.environ.copy()
+    env["PYTHON_GIL"] = "0"
+    repo_root = Path(__file__).resolve().parents[2]
+    for trial in range(2):
+        proc = subprocess.run(
+            [sys.executable, "-c", worker_script],
+            cwd=repo_root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert proc.returncode == 0, f"trial={trial} failed:\n{proc.stdout}\n{proc.stderr}"
