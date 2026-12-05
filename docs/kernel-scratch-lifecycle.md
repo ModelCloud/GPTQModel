@@ -524,6 +524,50 @@ mark. The quantized `state_dict()` is bit-identical between the two full runs
 one-stream/one-scratch allocation count and the concurrent packed-result
 parity.
 
+### Caller-stream tensors read on the quantization stream
+
+`quantize_exl3` receives the weight and the captured Hessian from the caller's
+stream and reads them on the quantization stream. `finalize_capture_H` reuses
+H's storage for the LDL factor `L` (`block_ldl` copies `L` into `H` to avoid a
+second `k x k` buffer), and the body drops `weight`, `H` and `L` while
+quantization-stream kernels can still read them. The caching allocator returns a
+freed block to the pool of the stream that allocated it, so without
+`record_stream` another worker allocating on the caller's stream could reuse
+those blocks before the quantization stream finished with them.
+
+```mermaid
+flowchart TD
+    C["caller stream: weight, H_data['H']"] --> E["quantize_exl3<br/>quant_stream.wait_stream(outer_stream)"]
+    E --> R["weight.record_stream(quant_stream)<br/>H.record_stream(quant_stream)"]
+    R --> F["finalize_capture_H<br/>block_ldl: L reuses H storage"]
+    F --> Q["ldlq(weight_r, L)<br/>records weight and L when called from another stream"]
+    Q --> D["L.record_stream(current) then del L"]
+    D --> O["outer_stream.wait_stream(quant_stream)"]
+    F -. "old: no record_stream, del L / weight" .-> X["block returned to the caller stream's pool<br/>while quant-stream kernels still read it"]
+    style X fill:#fee,stroke:#b22
+```
+
+`ldlq`, `fallback_quant` and `g_scale_gss` record their caller-stream inputs the
+same way when they are called from a stream other than the quantization stream.
+Nested calls from `quantize_exl3` already run on that stream, so those records
+are skipped.
+
+`quantize_tiles_multigpu` stages tiles through pinned host buffers. Those
+buffers were module globals, so two projection workers splitting tiles at the
+same time (including under `PYTHON_GIL=0`) could reallocate or overwrite each
+other's in-flight DMA staging. They are now owned per thread (`_pinned_tls`),
+and each device's slice is enqueued under `torch.cuda.device(device)`.
+
+| Before | After |
+| --- | --- |
+| `pinned_tiles`/`pinned_q_tiles`/`pinned_q_idx` module globals (`quantize.py`, `get_pinned`) | `_pinned_tls = threading.local()` per worker thread |
+| Multi-GPU slice loop entered only `torch.cuda.stream(stream)` | `torch.cuda.device(device), torch.cuda.stream(stream)` |
+| `weight`, `H`/`L`, GSS `tiles` freed without `record_stream` | Recorded on the quantization stream before release |
+
+`tests/kernels/test_exl3_quant_stream_lifetime.py` checks the per-thread
+pinned buffers, the quantization-stream records and bit-exact results from
+concurrent `quantize_exl3` calls.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -543,4 +587,7 @@ parity.
   freed only when no kernel, plan, or Torch tensor references it.
 - An EXL3 quantization stream is process-wide per device. The tile scratch is
   keyed by that stream, so one device never holds more than one scratch pair.
+- A caller-stream tensor that EXL3 quantization reads on its own stream is
+  recorded on that stream before it is released. Multi-GPU pinned staging
+  buffers are owned by one thread.
 - FP8 checkpoint-load peak (item 3 of #4387) is not addressed by this change.
