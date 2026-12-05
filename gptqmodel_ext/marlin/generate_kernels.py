@@ -2,9 +2,10 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import argparse
 import itertools
+from functools import cache
 from pathlib import Path
 
-import jinja2
+from datashoal.templates import Template
 
 
 FILE_HEAD = """
@@ -19,20 +20,30 @@ namespace MARLIN_NAMESPACE_NAME {
 
 FILE_TAIL = "}\n"
 
-TEMPLATE = ("template __global__ void Marlin<"
-            "{{scalar_t}}, "
-            "{{w_type_id}}, "
-            "{{s_type_id}}, "
-            "{{threads}}, "
-            "{{thread_m_blocks}}, "
-            "{{thread_n_blocks}}, "
-            "{{thread_k_blocks}}, "
-            "{{'true' if m_block_size_8 else 'false'}}, "
-            "{{stages}}, "
-            "{{group_blocks}}, "
-            "{{'true' if is_zp_float else 'false'}}, "
-            "{{'true' if hybrid else 'false'}}>"
-            "( MARLIN_KERNEL_PARAMS );")
+TEMPLATE = (
+    "{% for kernel in kernels %}"
+    "template __global__ void Marlin<"
+    "{{ kernel.scalar_t }}, "
+    "{{ kernel.w_type_id }}, "
+    "{{ kernel.s_type_id }}, "
+    "{{ kernel.threads }}, "
+    "{{ kernel.thread_m_blocks }}, "
+    "{{ kernel.thread_n_blocks }}, "
+    "{{ kernel.thread_k_blocks }}, "
+    "{{ kernel.m_block_size_8 }}, "
+    "pipe_stages, "
+    "{{ kernel.group_blocks }}, "
+    "{{ kernel.is_zp_float }}, "
+    "{{ kernel.hybrid }}>"
+    "( MARLIN_KERNEL_PARAMS );\n"
+    "{% endfor %}"
+)
+
+
+@cache
+def _kernel_template():
+    return Template(TEMPLATE)
+
 
 SCALAR_TYPES = [
     # AWQ uint8 uses asymmetric zero-points (kU8); GPTQ uint8 uses kU8B128,
@@ -177,24 +188,22 @@ def render_templates_for_combo(scalar_type: str, dtype: str) -> list[str]:
         # a hybrid variant.
         hybrid_list = [False, True] if m_blocks == 4 else [False]
         for is_zp_float, hybrid in itertools.product(is_zp_float_list, hybrid_list):
-            template_str = jinja2.Template(TEMPLATE).render(
-                scalar_t=c_dtype,
-                w_type_id=scalar_type + ".id()",
-                s_type_id=s_type + ".id()",
-                threads=threads,
-                thread_m_blocks=max(m_blocks, 1),
-                thread_n_blocks=n_blocks,
-                thread_k_blocks=k_blocks,
-                m_block_size_8=m_blocks == 0.5,
-                stages="pipe_stages",
-                group_blocks=group_blocks,
-                is_zp_float=is_zp_float,
-                hybrid=hybrid,
-            )
+            results.append({
+                "scalar_t": c_dtype,
+                "w_type_id": scalar_type + ".id()",
+                "s_type_id": s_type + ".id()",
+                "threads": threads,
+                "thread_m_blocks": max(m_blocks, 1),
+                "thread_n_blocks": n_blocks,
+                "thread_k_blocks": k_blocks,
+                "m_block_size_8": "true" if m_blocks == 0.5 else "false",
+                "group_blocks": group_blocks,
+                "is_zp_float": "true" if is_zp_float else "false",
+                "hybrid": "true" if hybrid else "false",
+            })
 
-            results.append(template_str)
+    return _kernel_template().render(kernels=results).splitlines()
 
-    return results
 
 
 def generate_new_kernels(root: Path | None = None) -> None:

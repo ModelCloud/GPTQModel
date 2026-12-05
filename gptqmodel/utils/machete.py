@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.metadata
 import json
 import os
 import shutil
@@ -444,11 +443,13 @@ def _cutlass_python_binding_inputs(cutlass_root: Path) -> list[Path]:
 
 
 def _machete_generation_signature(cutlass_root: Path) -> str:
+    from datashoal.templates import renderer_fingerprint
+
     payload = {
         "cache_version": _MACHETE_GENERATION_CACHE_VERSION,
         "cutlass_version": _CUTLASS_VERSION,
         "cutlass_archive_sha256": _CUTLASS_ARCHIVE_SHA256,
-        "jinja2_version": importlib.metadata.version("jinja2"),
+        "renderer_sha256": renderer_fingerprint(),
         "inputs": [],
     }
     for index, path in enumerate(_machete_generator_inputs(cutlass_root)):
