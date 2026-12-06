@@ -785,7 +785,7 @@ class ParoMlxQuantLinear(_MlxLinearContract, ParoLinear):
             return False
         pairs = module.pairs.detach().to("cpu", torch.int64).reshape(module.krot, groups, module.group_size)
         expected = torch.arange(module.group_size).expand(module.krot, groups, -1)
-        return torch.equal(pairs.sort(dim=-1).values, expected)
+        return torch.equal(pairs.sort(dim=-1, stable=True).values, expected)
 
 
 class QQQMlxQuantLinear(_MlxLinearContract, QQQTorchLinear):

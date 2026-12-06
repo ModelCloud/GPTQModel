@@ -615,6 +615,9 @@ def gptq_nvfp4_quantize(
     rows, columns = work.shape
     groups = columns // NVFP4_BLOCK
 
+    # A calibration-null column cannot contribute to the output, but can
+    # consume the shared E4M3 grid before Schur replay can select a scale.
+    work.masked_fill_((hessian.diagonal() == 0).to(work.device).unsqueeze(0), 0)
     amax = work.abs().amax()
     global_scale = nvfp4_global_scale(amax)
     initial_scales = max_scale_per_block(work, global_scale)

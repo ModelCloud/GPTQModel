@@ -465,11 +465,11 @@ class G2PTQ(GPTQ):
         global_perm = None
         if self.qcfg.desc_act:
             ordering_source = input_energy
-            perm = torch.argsort(ordering_source, descending=True)
+            perm = torch.argsort(ordering_source, descending=True, stable=True)
             W = W[:, perm]
             hessians = hessians[:, perm][:, :, perm]
             gradient = gradient[:, :, perm]
-            invperm = torch.argsort(perm)
+            invperm = torch.argsort(perm, stable=True)
         elif self.qcfg.act_group_aware:
             ordering_source = input_energy
             local_perms, local_values = compute_local_perms(

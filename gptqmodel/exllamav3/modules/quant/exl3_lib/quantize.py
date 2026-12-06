@@ -118,7 +118,7 @@ def tensor_core_perm(device):
 
 @lru_cache
 def tensor_core_perm_i(device):
-    return torch.argsort(tensor_core_perm(device))
+    return torch.argsort(tensor_core_perm(device), stable=True)
 
 
 def tile_core_permute(rows: torch.Tensor, tiles_n: int) -> torch.Tensor:
@@ -1019,6 +1019,21 @@ def restore_hessian_symmetry_(
     quant_args["hessian_symmetry_correction_max_abs"] = correction_max_abs
 
 
+def _hessian_sigma(quant_args):
+    sigma_reg = quant_args.get("sigma_reg", 0.025)
+    if (
+        isinstance(sigma_reg, bool)
+        or not isinstance(sigma_reg, (int, float))
+        or not math.isfinite(float(sigma_reg))
+        or float(sigma_reg) < 0.0
+    ):
+        raise ValueError(
+            "EXL3 Hessian regularization sigma must be finite and non-negative"
+        )
+
+    return float(sigma_reg)
+
+
 @torch.no_grad()
 def regularize_and_transform_hessian_(
     H: torch.Tensor,
@@ -1050,16 +1065,7 @@ def regularize_and_transform_hessian_(
     ):
         raise ValueError("EXL3 FP64 Hessian congruence received invalid input")
 
-    sigma_reg = quant_args.get("sigma_reg", 0.025)
-    if (
-        isinstance(sigma_reg, bool)
-        or not isinstance(sigma_reg, (int, float))
-        or not math.isfinite(float(sigma_reg))
-        or float(sigma_reg) < 0.0
-    ):
-        raise ValueError(
-            "EXL3 Hessian regularization sigma must be finite and non-negative"
-        )
+    sigma_reg = _hessian_sigma(quant_args)
 
     regularization = float(sigma_reg) * float(diag_mean.item())
     transformed = H.to(dtype=torch.float64)
@@ -1118,6 +1124,7 @@ def _prepare_capture_H_locked(
     ``regularize()`` first and supply channel magnitudes ``D_u = |su|`` when
     building ``H_t`` and ``L``.
     """
+    sigma = _hessian_sigma(quant_args)
     if "H_swap_device" in H_data:
         H_data["H"] = H_data["H"].to(H_data["H_swap_device"])
         del H_data["H_swap_device"]
@@ -1144,7 +1151,7 @@ def _prepare_capture_H_locked(
     # and the regularized original-channel diagonal (retained for callers of
     # finalize_capture_H).
     raw_diag = H.diagonal().clone()
-    regularization = quant_args.get("sigma_reg", 0.025) * diag_mean
+    regularization = sigma * diag_mean
     diag = raw_diag + regularization
 
     if verbose:
@@ -1186,7 +1193,10 @@ def prepare_capture_H(
         _prepare_capture_H_locked(H_data, quant_args, verbose, generator=generator)
         raw_diag = H_data.get("raw_diag", H_data["diag"])
         raw_q_fallback = bool(H_data.get("raw_q_fallback", H_data["q_fallback"]))
-        return raw_q_fallback, H_data["su"], raw_diag, H_data["diag"]
+        diagonal = H_data["diag"]
+        if "diag_mean" in H_data:
+            diagonal = raw_diag + quant_args.get("sigma_reg", 0.025) * H_data["diag_mean"]
+        return raw_q_fallback, H_data["su"], raw_diag, diagonal
 
 
 _HESSIAN_META_KEYS = (
@@ -1233,77 +1243,52 @@ def finalize_capture_H(
     generator: torch.Generator | None = None,
     su_scale: torch.Tensor | None = None,
 ):
+    """Return the legacy five-field result for direct callers."""
+    return _finalize_projection(H_data, quant_args, verbose, generator, su_scale, consume=False)[:5]
+
+
+def _finalize_projection(H_data, quant_args, verbose, generator, su_scale, *, consume):
+    """Bind factor residency, damping metadata and metric domain to a single lookup."""
     with _capture_H_lock(H_data):
         _prepare_capture_H_locked(H_data, quant_args, verbose, generator=generator)
         raw_q_fallback = bool(H_data.get("raw_q_fallback", H_data["q_fallback"]))
 
+        sigma = _hessian_sigma(quant_args)
+        cached_sigma = H_data.get("_factor_sigma", 0.025)
+        single_use = bool(H_data.get("single_use"))
         if H_data["finalized"]:
-            cached_q_fallback = bool(H_data.get("_cached_q_fallback", H_data["q_fallback"]))
             cached_scale = H_data.get("su_scale")
-
-            if su_scale is None:
-                if cached_scale is None or "H_mean" not in H_data:
-                    _restore_hessian_meta(H_data, quant_args)
-                    return cached_q_fallback, H_data["H"], H_data["L"], H_data["su"], H_data["diag"]
-
-                su_for_H = H_data["su"]
-                H_work = H_data["H_mean"].to(
-                    device=su_for_H.device,
-                    dtype=torch.float32,
-                    copy=True,
-                )
-                diag_mean = H_data["diag_mean"].to(device=H_work.device)
-                regularize_and_transform_hessian_(
-                    H_work,
-                    su=su_for_H,
-                    diag_mean=diag_mean,
-                    quant_args=quant_args,
-                )
-                if raw_q_fallback:
-                    L = None
-                else:
-                    L, H_work = block_ldl(H_work, 16, verbose)
-                    L.diagonal().zero_()
-                H_work = to_cpu(H_work)
-                return raw_q_fallback, H_work, L, H_data["su"], H_data["diag"]
-
-            su_scale_cpu = su_scale.detach().cpu()
-            if cached_scale is not None and torch.equal(cached_scale, su_scale_cpu):
+            same_scale = (cached_scale is None and su_scale is None) or (
+                cached_scale is not None and su_scale is not None
+                and torch.equal(cached_scale, su_scale.detach().cpu())
+            )
+            # Older pre-finalized sign-only inputs carry no raw covariance.
+            legacy_factor = "_factor_sigma" not in H_data and "H_mean" not in H_data
+            if single_use and H_data.get("_factor_consumed"):
+                raise ValueError("The private EXL3 Hessian factor has already been consumed")
+            if sigma == cached_sigma and (same_scale or legacy_factor):
                 _restore_hessian_meta(H_data, quant_args)
-                return cached_q_fallback, H_data["H"], H_data["L"], H_data["su"], H_data["diag"]
-
-            if "H_mean" in H_data:
-                H_work = H_data["H_mean"].to(
-                    device=su_scale.device,
-                    dtype=torch.float32,
-                    copy=True,
+                factor = H_data["L"]
+                if consume and single_use:
+                    H_data["L"] = None
+                    H_data["_factor_consumed"] = True
+                return (
+                    H_data.get("_cached_q_fallback", raw_q_fallback), H_data["H"], factor,
+                    H_data["su"], H_data["diag"], same_scale and su_scale is not None,
                 )
-                su_for_H = su_scale.to(device=H_work.device, dtype=torch.float32)
-                eff_diag_mean = (
-                    H_work.diagonal().to(dtype=torch.float64)
-                    * su_for_H.squeeze(1).to(dtype=torch.float64).square()
-                ).mean()
-                q_fallback = raw_q_fallback or eff_diag_mean.item() < 1e-20
-                regularize_and_transform_hessian_(
-                    H_work,
-                    su=su_for_H,
-                    diag_mean=eff_diag_mean,
-                    quant_args=quant_args,
-                )
-                if q_fallback:
-                    L = None
-                else:
-                    L, H_work = block_ldl(H_work, 16, verbose)
-                    L.diagonal().zero_()
-                H_work = to_cpu(H_work)
-                return q_fallback, H_work, L, H_data["su"], H_data["diag"]
-
-            _restore_hessian_meta(H_data, quant_args)
-            return cached_q_fallback, H_data["H"], H_data["L"], H_data["su"], H_data["diag"]
-
-        H = H_data["H"]
+            if "H_mean" not in H_data:
+                raise ValueError("Changing EXL3 scales or damping requires a reusable capture")
+            device = H_data["su"].device if su_scale is None else su_scale.device
+            H = H_data["H_mean"].to(device=device, dtype=torch.float32, copy=True)
+        elif H_data.pop("_retry_from_capture", False):
+            device = H_data["H"].device
+            H = H_data["H_mean"].to(device=device, copy=True)
+        else:
+            H = H_data["H"]
+        if not single_use and not H_data["finalized"]:
+            H_data["_retry_from_capture"] = True
+        diag = H_data["raw_diag"] + sigma * H_data["diag_mean"]
         su = H_data["su"]
-        diag = H_data["diag"]
         q_fallback = raw_q_fallback
 
         if su_scale is not None:
@@ -1334,24 +1319,35 @@ def finalize_capture_H(
             L, H = block_ldl(H, 16, verbose)
             L.diagonal().zero_()
 
-        H_data["L"] = L
+        cached_factor = L
+        if single_use and consume:
+            cached_factor = None
+        elif not single_use and L is not None:
+            cached_factor = to_cpu(L)
 
         # H is no longer needed except to compute proxy error so move to CPU
         H = to_cpu(H)
         H_data["H"] = H
+        H_data["L"] = cached_factor
+        H_data["diag"] = diag
 
-        single_use = bool(H_data.get("single_use"))
-        H_data["su_scale"] = None if (single_use or su_scale is None) else su_for_H.detach().cpu()
+        H_data["_factor_sigma"] = sigma
+        H_data["_factor_consumed"] = single_use and consume
+        H_data["su_scale"] = (
+            None if H_data["_factor_consumed"] or su_scale is None
+            else su_for_H.detach().to("cpu", copy=True)
+        )
         if not single_use:
             H_data["_hessian_meta"] = _snapshot_hessian_meta(quant_args)
 
+        H_data.pop("_retry_from_capture", None)
         H_data["finalized"] = True
         H_data["raw_q_fallback"] = raw_q_fallback
         H_data["_cached_q_fallback"] = q_fallback
         # Keep raw capture fallback isolated from projection-specific effective-energy
         # fallbacks so a degenerate first projection cannot poison shared H_data.
         H_data["q_fallback"] = q_fallback if (single_use or su_scale is None) else raw_q_fallback
-        return q_fallback, H, L, su, diag
+        return q_fallback, H, L, su, diag, su_scale is not None
 
 
 def pack_trellis(encoded: torch.Tensor, quant_args: dict) -> torch.Tensor:
@@ -1881,7 +1877,7 @@ def regularize(
     # by 1/sqrt(k) and erroneously enables out_scales on highly skewed inputs.
     if not q_fallback and H_diag is not None:
         diag = H_diag.to(dtype=torch.float64).clamp_min(0.0)
-        diag, _ = torch.sort(diag, descending = True)
+        diag, _ = torch.sort(diag, descending = True, stable=True)
         cutoff = max(1, diag.shape[0] // 50)
         total_energy = diag.sum()
         if total_energy.item() > 0.0:
@@ -2163,36 +2159,14 @@ def _quantize_exl3_body(
         # Phase 3: Build D_u-conjugated H_t and block-LDL L using unit-RMS su_norm
         # so LDLQ optimizes true post-dequant output error (D_u S_u Q_k E Q_n S_v D_v).
         su_norm, su_rms = _normalize_su_for_hessian(su, su_signs)
-        had_unfinalized_or_hmean = (not H_data["finalized"]) or ("H_mean" in H_data)
-        cached_scale_before = H_data.get("su_scale")
-        cached_scale_matches = (
-            cached_scale_before is not None
-            and torch.equal(cached_scale_before, su_norm.detach().cpu())
+        q_fallback, H, L, _su_cached, _H_diag, hessian_uses_su_scale = _finalize_projection(
+            H_data, quant_args, verbose, generator, su_norm, consume=True,
         )
-        q_fallback, H, L, _su_cached, _H_diag = finalize_capture_H(
-            H_data,
-            quant_args,
-            verbose,
-            generator=generator,
-            su_scale=su_norm,
-        )
-        hessian_uses_su_scale = had_unfinalized_or_hmean or cached_scale_matches
         if H.is_cuda:
             H = H.to(device)
         if L is not None and L.is_cuda:
             L = L.to(device)
 
-        # ``finalize_capture_H`` returns the very tensor it cached in ``H_data``, so the
-        # working copy below aliases the caller's stored reference. Replacing the cached
-        # entry (rather than only rebinding the local) is what lets ``del L`` further
-        # down release the device buffer. A single-use dict never reads the cache again,
-        # so drop the reference instead of duplicating ``L`` onto the host; reusable
-        # dicts keep a host copy so they stay cheap to re-quantize.
-        if H_data.get("L") is not None:
-            if H_data.get("single_use"):
-                H_data["L"] = None
-            elif H_data["L"].is_cuda:
-                H_data["L"] = to_cpu(H_data["L"])
         if L is not None:
             L = L.to(device)
 

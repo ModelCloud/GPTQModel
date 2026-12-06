@@ -877,7 +877,7 @@ def _transform_param(layer: torch.nn.Module, name: Optional[str],
 
 def marlin_sort_g_idx(
         g_idx: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-    g_idx_sort_indices = torch.argsort(g_idx).to(torch.int)
+    g_idx_sort_indices = torch.argsort(g_idx, stable=True).to(torch.int)
     return g_idx[g_idx_sort_indices], g_idx_sort_indices
 
 

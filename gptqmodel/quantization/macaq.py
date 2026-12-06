@@ -988,6 +988,7 @@ class Macaq:
         duration = time.time() - start
         result.stats.update(
             loss=loss,
+            loss_status="ok" if math.isfinite(loss) else "unreliable_energy",
             nsamples=self.nsamples,
             duration=duration,
             fallback=fallback_used,
@@ -1022,6 +1023,7 @@ class Macaq:
         denominator = (weight.to(torch.float64) @ metric * weight.to(torch.float64)).sum()
         # Divide by the reference energy itself: an absolute floor turned
         # total signal loss on a small reference into a near-zero error (#5635).
-        return relative_error_from_energies(
-            float(error.item()), float(denominator.item())
-        )
+        numerator, reference = float(error), float(denominator)
+        if not all(math.isfinite(value) and value >= 0 for value in (numerator, reference)):
+            return math.inf
+        return relative_error_from_energies(numerator, reference)

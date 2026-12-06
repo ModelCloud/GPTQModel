@@ -17,6 +17,7 @@ the text, or close the issue or PR.
 | --- | --- | --- |
 | Kernel / module | [Forward dtype](kernel/forward-dtype.md) | Kernel modules use one input dtype (output dtype = input dtype), and their weight dtypes are frozen after the first forward. Quantization may rewrite source weight values in their existing dtype, but never casts live modules. A violation is a caller bug and must raise. |
 | Model / container | [Re-fusion](model/refusion.md) | A fused checkpoint tensor holds one quantization: only modules with an identical quantization signature may be re-fused into it, and never a quantized kernel module. A violation raises before any tensor is created. |
+| Quantization | [Deterministic ordering](quantization/deterministic-ordering.md) | Equal keys resolve by position on every device: every in-scope sort is `stable=True` and top-k uses `deterministic_topk`; a raw `topk` needs a reviewed reason in `tests/test_sort_determinism_contract.py`. |
 
 ## Rules for agents and contributors
 

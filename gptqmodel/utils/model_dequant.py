@@ -64,7 +64,6 @@ _UNDECODABLE_METHODS = frozenset(
         "macaq",
         "gguf",
         "gptqmodel_gguf",
-        "qqq",
         "nf12",
         "vptq",
         "tetra",
@@ -839,6 +838,11 @@ def detect_format(model_path: Path, config: dict) -> str:
         if not any(key.endswith(".qweight") for key in keys):
             raise ValueError("SINQ dense export requires a GPT-QModel SINQ checkpoint with qweight tensors.")
         return FORMAT.SINQ.value
+
+    if method == FORMAT.QQQ.value or format_name == FORMAT.QQQ.value:
+        # QQQ stores its own 4-bit nibble layout; `B`, `s_group` and
+        # `s_channel` carry everything the kernel decodes.
+        return FORMAT.QQQ.value
 
     if method in _UNDECODABLE_METHODS:
         # A GPT-QModel method owns its packed layout, and its `format` is a
@@ -2082,6 +2086,101 @@ def convert_awq_file(
     return tensors
 
 
+def convert_qqq_file(
+    path: Path,
+    target_dtype: torch.dtype,
+    config: dict,
+    device: str,
+    *,
+    ignored_layers: Iterable[str] = (),
+    tensor_lookup: Optional["_ShardTensorLookup"] = None,
+) -> Dict[str, torch.Tensor]:
+    """Decode a QQQ shard to dense ``[out, in]`` weights.
+
+    QQQ's checkpoint is the kernel's own layout: ``B`` holds permuted 4-bit
+    nibbles, ``s_group`` the FP16 group scales and ``s_channel`` the FP32
+    channel scales. The packed kernel owns the only complete decoder, so build
+    one from the stored tensors and reuse ``_dequantize_weight_for_torch``
+    rather than duplicating the permutation here.
+    """
+
+    from ..nn_modules.qlinear.qqq import QQQTorchLinear
+
+    tensors: Dict[str, torch.Tensor] = {}
+    module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
+    with safe_open(path, framework="pt", device=device) as reader:
+        for key in reader.keys():
+            tensor = reader.get_tensor(key)
+            ignored_tensor = _handle_ignored_tensor(key, tensor, target_dtype, ignored_layers)
+            if ignored_tensor is not None:
+                tensors[key] = ignored_tensor
+                continue
+            if _tensor_key_matches_ignored_layer(key, ignored_layers):
+                continue
+            if key.endswith(".B"):
+                module_buffers[key[:-len(".B")]]["B"] = tensor
+            elif key.endswith(".s_group"):
+                module_buffers[key[:-len(".s_group")]]["s_group"] = tensor
+            elif key.endswith(".s_channel"):
+                module_buffers[key[:-len(".s_channel")]]["s_channel"] = tensor
+            elif key.endswith(".bias"):
+                # A bias is already dense state; keep it unless the owning
+                # quantized module needs it for the decoder handoff below.
+                tensors[key] = finalize_for_save(tensor, target_dtype)
+            else:
+                tensors[key] = finalize_for_save(tensor, target_dtype)
+
+    default_bits = int((config or {}).get("bits", 4))
+    default_group_size = int((config or {}).get("group_size", -1))
+    for prefix, buf in module_buffers.items():
+        owns_module = "B" in buf
+        buf = _complete_module_buffers(prefix, buf, ("B", "s_group", "s_channel", "bias"), tensor_lookup)
+        if not owns_module:
+            continue
+        if "B" not in buf or "s_channel" not in buf:
+            missing = {name for name in ("B", "s_channel") if name not in buf}
+            raise KeyError(f"Incomplete QQQ buffers for module {prefix}: missing {missing}")
+
+        packed = buf["B"]
+        in_features = int(packed.shape[0]) * 16
+        out_features = int(packed.shape[1]) // 2
+        bits = _awq_module_int(config, prefix, "bits", default_bits)
+        group_size = _awq_module_int(config, prefix, "group_size", default_group_size)
+        effective_group_size = in_features if group_size == -1 else group_size
+        groups = in_features // effective_group_size
+        s_group = buf.get("s_group")
+        if effective_group_size != in_features:
+            if s_group is None or int(s_group.numel()) == 0:
+                raise KeyError(f"Incomplete QQQ group scales for module {prefix}: missing s_group")
+            if int(s_group.shape[0]) != groups:
+                raise ValueError(
+                    f"QQQ module {prefix} has {int(s_group.shape[0])} groups but "
+                    f"in_features={in_features} and group_size={group_size} need {groups}."
+                )
+
+        module = QQQTorchLinear(
+            bits=bits,
+            group_size=group_size,
+            desc_act=False,
+            sym=True,
+            in_features=in_features,
+            out_features=out_features,
+            bias="bias" in buf,
+            register_buffers=True,
+        )
+        module.B.copy_(packed)
+        module.s_channel.copy_(buf["s_channel"])
+        if effective_group_size != in_features:
+            module.s_group.copy_(s_group)
+        plane, channel = module._dequantize_weight_for_torch()
+        weight = (plane * channel.reshape(1, -1)).t().contiguous()
+        tensors[prefix + ".weight"] = finalize_for_save(weight.to(target_dtype), target_dtype)
+        if "bias" in buf:
+            tensors[prefix + ".bias"] = finalize_for_save(buf["bias"].to(target_dtype), target_dtype)
+
+    return tensors
+
+
 def convert_gptq_file(
     path: Path,
     target_dtype: torch.dtype,
@@ -2510,7 +2609,7 @@ def dequantize_model(
             device=open_device,
             weight_map=index.get("weight_map", {}) if isinstance(index, dict) else None,
         )
-        if fmt in {"fp8", "nvfp8", "nvfp4", "mxfp4", "mxfp8", "mixed-mx", "gptq", "awq", "sinq"}
+        if fmt in {"fp8", "nvfp8", "nvfp4", "mxfp4", "mxfp8", "mixed-mx", "gptq", "awq", "sinq", "qqq"}
         else None
     )
 
@@ -2611,6 +2710,15 @@ def dequantize_model(
                         tensor_lookup=tensor_lookup,
                         ignored_layers=ignored_layers,
                     )
+            elif fmt == "qqq":
+                tensors = convert_qqq_file(
+                    path,
+                    target_dtype,
+                    quant_cfg,
+                    open_device,
+                    ignored_layers=ignored_layers,
+                    tensor_lookup=tensor_lookup,
+                )
             elif fmt == "awq":
                 tensors = convert_awq_file(
                     path,

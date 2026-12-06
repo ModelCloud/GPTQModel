@@ -27,6 +27,7 @@ from ..utils.fallback import should_use_fallback
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
 from .gptq import recover_damped_hessian_factor
+from .quantizer import _neutralize_dead_columns
 from .tetra_codec import (
     DIM,
     RATIO,
@@ -165,7 +166,7 @@ def fit_gain_centroids(
     gains = gains[torch.isfinite(gains) & (gains > 0)]
     if gains.numel() == 0:
         return torch.ones(2, dtype=torch.float32, device=weight.device)
-    gains, _ = torch.sort(gains)
+    gains, _ = torch.sort(gains, stable=True)
     if gains.numel() > sample_limit:
         # One gain from the centre of each equal-width order-statistic bin.
         index = (
@@ -185,7 +186,7 @@ def fit_gain_centroids(
             mask = assignment == index
             if bool(mask.any()):
                 centroids[index] = gains[mask].mean()
-        centroids, _ = torch.sort(centroids)
+        centroids, _ = torch.sort(centroids, stable=True)
     return centroids.to(torch.float32)
 
 
@@ -430,10 +431,8 @@ class Tetra:
                 hessian = torch.eye(columns, dtype=torch.float32, device=device)
                 self.fallback_used = True
 
-            dead = torch.diagonal(hessian) == 0
-            hessian.diagonal().masked_fill_(dead, 1.0)
             weight = weight.clone().float()
-            weight.masked_fill_(dead.unsqueeze(0), 0.0)
+            _neutralize_dead_columns(hessian, weight)
 
         rotation = TetraRotation(columns, int(qcfg.rotation_seed)).to(device)
         weight_rot = rotation.apply_rows(weight)
