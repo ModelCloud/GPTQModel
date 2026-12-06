@@ -146,6 +146,30 @@ def quantize(x, scale, zero, maxq, sym, groupsize, *, code_lo=None, code_hi=None
         return scale * q
 
 
+def _recoverable_code_bounds(zero, maxq_value: int, bits: int, sym: bool, grouped: bool):
+    """Inclusive code range the packed QQQ layout can recover from ``Q``.
+
+    Grouped QQQ stores ``round(Q / scale) + (maxq + 1) // 2`` clamped to
+    ``[0, maxq]``; channelwise stores the signed code clamped to
+    ``[-2**(bits-1), 2**(bits-1)-1]``. Neither stores the fitted zero point, so
+    an asymmetric grid whose ``zero`` differs from the layout's fixed bias
+    would saturate one end of the range after packing. Intersect the grid with
+    the codes the layout can actually recover.
+    """
+
+    if grouped:
+        bias = (maxq_value + 1) // 2
+        low, high = zero - bias, zero - bias + maxq_value
+        natural_low, natural_high = 0, maxq_value
+    else:
+        limit = 1 << (bits - 1)
+        low, high = zero - limit, zero + limit - 1
+        natural_low, natural_high = (-maxq_value, maxq_value) if sym else (0, maxq_value)
+    low = torch.clamp(low, natural_low, natural_high)
+    high = torch.clamp(high, natural_low, natural_high)
+    return low, high
+
+
 class Quantizer(nn.Module):
     def __init__(self, qcfg: Optional[QuantizeConfig] = None, shape=1):
         super(Quantizer, self).__init__()
@@ -193,6 +217,7 @@ class Quantizer(nn.Module):
         if trits:
             self.maxq = torch.tensor(-1)
         self._maxq_value = int(self.maxq)
+        self.bits = bits
 
     def find_params(self, x, weight=False, *, value_limit=None):
         """Fit the grid; ``value_limit`` bounds codes to a finite dtype range.
@@ -314,6 +339,25 @@ class Quantizer(nn.Module):
             self.groupsize == -1 and self.sym,
             value_limit,
         )
+        if self._maxq_value >= 0 and not self.sym:
+            # Symmetric grids use the layout's fixed bias (grouped: 8,
+            # channelwise: 0), so their natural range is already recoverable
+            # and nothing new is materialized (#6370 keeps that answer as
+            # `None`). Asymmetric grids need the intersection computed here;
+            # the comparison stays on the device.
+            pack_lo, pack_hi = _recoverable_code_bounds(
+                self.zero,
+                self._maxq_value,
+                self.bits,
+                self.sym,
+                self.groupsize != -1,
+            )
+            if self.code_lo is None:
+                self.code_lo, self.code_hi = pack_lo, pack_hi
+            else:
+                self.code_lo = torch.maximum(self.code_lo, pack_lo)
+                self.code_hi = torch.minimum(self.code_hi, pack_hi)
+            self.code_hi = torch.maximum(self.code_hi, self.code_lo)
         if not self.perchannel:
             if weight:
                 tmp = shape[0]
