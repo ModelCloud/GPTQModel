@@ -575,12 +575,12 @@ class FOEM(GPTQ):
                 groups.append(quantizer)
 
         if self.qcfg.desc_act:
-            perm = torch.argsort(torch.diag(H), descending=True)
+            perm = torch.argsort(torch.diag(H), descending=True, stable=True)
             W = W[:, perm]
             H = H[perm][:, perm]
             if self.gptaq:
                 self.dXXT = self.dXXT[perm][:, perm]
-            invperm = torch.argsort(perm)
+            invperm = torch.argsort(perm, stable=True)
         elif self.qcfg.act_group_aware:
             diag_h = torch.diag(H)
             local_perms, local_values = compute_local_perms(

@@ -166,7 +166,7 @@ def fit_gain_centroids(
     gains = gains[torch.isfinite(gains) & (gains > 0)]
     if gains.numel() == 0:
         return torch.ones(2, dtype=torch.float32, device=weight.device)
-    gains, _ = torch.sort(gains)
+    gains, _ = torch.sort(gains, stable=True)
     if gains.numel() > sample_limit:
         # One gain from the centre of each equal-width order-statistic bin.
         index = (
@@ -186,7 +186,7 @@ def fit_gain_centroids(
             mask = assignment == index
             if bool(mask.any()):
                 centroids[index] = gains[mask].mean()
-        centroids, _ = torch.sort(centroids)
+        centroids, _ = torch.sort(centroids, stable=True)
     return centroids.to(torch.float32)
 
 

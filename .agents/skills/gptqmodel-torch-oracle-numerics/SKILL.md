@@ -156,6 +156,26 @@ For reductions use same-sign extremal terms so cancellation cannot hide wrap;
 check the scaled public output as well as the [raw sum](../../../tests/test_qqq_jit.py).
 For offsets, probe the index arithmetic without allocating an oversized tensor.
 
+## Deterministic ordering
+
+Follow the [deterministic ordering contract](../../../contracts/quantization/deterministic-ordering.md)
+for any column permutation, `g_idx` layout, candidate pool or beam search:
+
+- Write `torch.sort(..., stable=True)` / `torch.argsort(..., stable=True)`,
+  including value-only sorts and permutation inverses. Never use `torch.topk`
+  for a quantization decision; use `deterministic_topk`. It equals a stable
+  sort's first `k` on every device and costs about one extra candidate over
+  native `topk`.
+- Do not break ties with `eps * index` or jitter. Zero ties survive scaling,
+  and a float offset can reorder nearly equal values.
+- Test with ties: all-equal, few levels, `0.0`/`-0.0`, `inf` masks, and for
+  top-k, ties straddling position `k`. Compare CPU and CUDA indices with
+  `torch.equal`. Random-only inputs do not test this.
+- Report the speed against the replaced call. If a deterministic path costs
+  more than a few percent of the enclosing quantization step, change the
+  approach (for example, redo only the rows that have ties) instead of
+  accepting the slowdown.
+
 ## Running and reporting
 
 Use representative sizes and supported dtypes. Synchronize asynchronous

@@ -250,7 +250,7 @@ class MacheteLinear(GPTQQuantLinear):
 
         perm = None
         if self.desc_act:
-            perm = torch.argsort(self.g_idx).to(torch.int32)
+            perm = torch.argsort(self.g_idx, stable=True).to(torch.int32)
             sorted_g_idx = self.g_idx[perm]
 
         qweight_unpacked = unpack_quantized_values_into_int32(

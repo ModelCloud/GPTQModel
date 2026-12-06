@@ -2394,7 +2394,7 @@ class AWQProcessor(LoopProcessor):
                             budget_cap,
                             largest=False,
                         ).indices
-                        order, _ = torch.sort(order)
+                        order, _ = torch.sort(order, stable=True)
                     carried = (
                         buffer[:previous_used].index_select(0, order).clone(),
                         entry["reservoir_priorities"][:previous_used].index_select(0, order).clone(),

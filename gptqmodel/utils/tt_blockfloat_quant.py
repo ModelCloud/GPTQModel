@@ -682,7 +682,7 @@ def _gptq_solve_blockfloat_out(
     _neutralize_dead_columns(h, w)
     perm = None
     if act_order:
-        perm = torch.argsort(torch.diag(h), descending=True)
+        perm = torch.argsort(torch.diag(h), descending=True, stable=True)
         w = w[:, perm]
         h = h[perm][:, perm]
     h += torch.eye(in_features, dtype=h.dtype) * (damp * torch.mean(torch.diag(h)))
@@ -712,7 +712,7 @@ def _gptq_solve_blockfloat_out(
         if i2 < in_features:
             w[:, i2:] -= err1 @ hinv[i1:i2, i2:]
     if perm is not None:
-        q = q[:, torch.argsort(perm)]
+        q = q[:, torch.argsort(perm, stable=True)]
     return q
 
 

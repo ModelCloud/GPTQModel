@@ -68,3 +68,7 @@ and link any corresponding repository issues.
   existing checkpoints, model variants, and eager or compiled execution.
   Follow the [regression-test skill](../gptqmodel-regression-test-design/SKILL.md)
   for red/green evidence and a control case that preserves valid behavior.
+- Treat an unstable `sort`/`argsort` or a raw `topk` on a quantization path as a
+  bug, not a style issue: ties then pick different columns or survivors on CPU
+  and CUDA. See the
+  [deterministic ordering contract](../../../contracts/quantization/deterministic-ordering.md).

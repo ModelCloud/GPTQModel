@@ -118,7 +118,7 @@ def tensor_core_perm(device):
 
 @lru_cache
 def tensor_core_perm_i(device):
-    return torch.argsort(tensor_core_perm(device))
+    return torch.argsort(tensor_core_perm(device), stable=True)
 
 
 def tile_core_permute(rows: torch.Tensor, tiles_n: int) -> torch.Tensor:
@@ -1877,7 +1877,7 @@ def regularize(
     # by 1/sqrt(k) and erroneously enables out_scales on highly skewed inputs.
     if not q_fallback and H_diag is not None:
         diag = H_diag.to(dtype=torch.float64).clamp_min(0.0)
-        diag, _ = torch.sort(diag, descending = True)
+        diag, _ = torch.sort(diag, descending = True, stable=True)
         cutoff = max(1, diag.shape[0] // 50)
         total_energy = diag.sum()
         if total_energy.item() > 0.0:
