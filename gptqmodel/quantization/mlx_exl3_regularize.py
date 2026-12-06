@@ -50,9 +50,9 @@ def _exl3_regularize_kernel():
                 float normalized_rms = HAS_MEAN
                     ? root_mean_square / mean[0]
                     : root_mean_square;
-                zero_channel = metal::abs(normalized_rms) < 1.0e-30f;
+                zero_channel = root_mean_square <= 1.0e-30f;
                 if (APPLY_OUTPUT_SCALES) {
-                    float effective_rms = zero_channel ? 0.1f : normalized_rms;
+                    float effective_rms = zero_channel ? 0.1f : metal::max(0.1f, normalized_rms);
                     scale = signs[channel] * effective_rms + 1.0e-10f;
                 } else {
                     scale = signs[channel];
@@ -228,12 +228,16 @@ def exl3_regularize_transforms_mlx(
             )
 
     if not fallback and hessian_diagonal is not None:
-        diagonal = mx.sort(mx.sqrt(hessian_diagonal))[::-1]
-        cutoff = diagonal.shape[0] // 50
-        skew = mx.sum(diagonal[:cutoff]) / mx.sum(diagonal)
-        mx.eval(skew)
+        # This small reduction controls a discrete decision at the cutoff.
+        # Widen before summing, as in the Torch regularizer.
+        import numpy as np
+
+        diagonal = np.sort(np.asarray(hessian_diagonal, dtype=np.float64))[::-1]
+        total = diagonal.sum()
+        cutoff = max(1, diagonal.size // 50)
+        skew = diagonal[:cutoff].sum() / total if total > 0 else 0.0
         apply_output_scales = (
-            float(skew.item()) < _EXL3_OUTPUT_SKEW_THRESHOLD
+            bool(skew < _EXL3_OUTPUT_SKEW_THRESHOLD)
             if force_output_scales is None
             else force_output_scales
         )
@@ -242,10 +246,14 @@ def exl3_regularize_transforms_mlx(
             True if force_output_scales is None else force_output_scales
         )
     if fallback:
-        apply_output_scales = force_output_scales
+        apply_output_scales = bool(force_output_scales)
 
     output_rms = exl3_block_rms_mlx(weight, axis=0)
-    output_mean_array = mx.mean(output_rms)
+    peak = mx.max(output_rms)
+    relative = output_rms / mx.where(peak > 0, peak, 1.0)
+    reference = mx.sum(relative * relative) / mx.maximum(mx.sum(relative), 1.0)
+    live = relative >= 0.10 * reference
+    output_mean_array = peak * (mx.sum(mx.where(live, relative, 0)) / mx.sum(live))
     mx.eval(output_mean_array)
     output_mean = float(output_mean_array.item())
     if output_mean <= _EXL3_ZERO_THRESHOLD and force_output_scales is not None:

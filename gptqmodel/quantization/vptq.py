@@ -43,6 +43,7 @@ from ..utils.vptq import (
     vptq_index_bits,
     vptq_outlier_enabled,
 )
+from .quantizer import _neutralize_dead_columns
 
 
 log = setup_logger()
@@ -920,10 +921,8 @@ class VPTQ:
             hessian = torch.eye(columns, dtype=_HESSIAN_DTYPE, device=device)
             self.fallback_used = True
 
-        dead = torch.diagonal(hessian) == 0
-        hessian.diagonal().masked_fill_(dead, 1.0)
         weight_original = weight.clone()
-        weight_original.masked_fill_(dead.unsqueeze(0), 0.0)
+        dead = _neutralize_dead_columns(hessian, weight_original)
         weight = weight_original
 
         mean_diag = torch.diagonal(hessian).mean()
@@ -946,17 +945,11 @@ class VPTQ:
             weight_scale = scale
             weight_bias = weight_min
 
-        kmeans_weight = None
-        if qcfg.kmeans_mode == "hessian":
-            kmeans_weight = torch.diagonal(hessian).to(weight.dtype).unsqueeze(0).expand(rows, columns).contiguous()
-
         perm = None
         if qcfg.enable_perm:
             perm = torch.argsort(torch.diagonal(hessian), descending=True, stable=True)
             weight = weight[:, perm]
             hessian = hessian[perm][:, perm]
-            if kmeans_weight is not None:
-                kmeans_weight = kmeans_weight[:, perm]
 
         # ``norm_dim=0`` divides each input channel by its own scale, so the
         # error in the original weight space is ``D * e`` with
@@ -968,6 +961,16 @@ class VPTQ:
             channel_scale = weight_scale[perm] if perm is not None else weight_scale
             channel_scale = channel_scale.to(dtype=hessian.dtype, device=hessian.device)
             pass_hessian = hessian * channel_scale.unsqueeze(0) * channel_scale.unsqueeze(1)
+
+        kmeans_weight = None
+        if qcfg.kmeans_mode == "hessian":
+            # Lloyd trains shared centroids in the normalized coordinates.
+            # Its diagonal objective uses the same basis as error feedback.
+            ordered_dead = dead if perm is None else dead[perm]
+            importance = pass_hessian.diagonal().masked_fill(ordered_dead, 0.0)
+            if qcfg.enable_norm and int(qcfg.norm_dim) == 0:
+                importance = importance / importance.max().clamp_min(torch.finfo(importance.dtype).tiny)
+            kmeans_weight = importance.to(weight.dtype).expand(rows, columns)
 
         group_bounds = [(0, outlier_size)] + [
             (
@@ -1073,6 +1076,8 @@ class VPTQ:
                 quantized.float() * scale.unsqueeze(norm_dim) + bias.unsqueeze(norm_dim)
             ).to(dtype=torch.float32)
 
+        # Remove the solve-only placeholder before scoring calibration outputs.
+        hessian.diagonal().masked_fill_(dead, 0.0)
         loss = self.hessian_weighted_error(
             weight_original=weight_original, quantized=quantized, hessian=hessian
         )

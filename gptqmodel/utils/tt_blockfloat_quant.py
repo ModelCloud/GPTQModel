@@ -62,6 +62,7 @@ from typing import List, Optional, Sequence, Tuple, Union
 
 import torch
 
+from ..quantization.quantizer import _neutralize_dead_columns
 from .calibration import iter_calibration_windows
 
 
@@ -564,9 +565,7 @@ def gptq_solve_blockfloat(
 
     h = hessian.detach().to(torch.float32).clone()
     # Damp as GPTQ does, so a rank-deficient Hessian still inverts.
-    dead = torch.diag(h) == 0
-    h[dead, dead] = 1.0
-    w[:, dead] = 0.0
+    _neutralize_dead_columns(h, w)
     mean = torch.mean(torch.diag(h))
     h += torch.eye(in_features, dtype=h.dtype) * (damp * mean)
 
@@ -680,9 +679,7 @@ def _gptq_solve_blockfloat_out(
     # float64 for the factorisation: an 8192-wide damped Hessian loses enough in
     # float32 that the Cholesky of its inverse can fail on real activations.
     h = hessian.detach().to(torch.float64).clone()
-    dead = torch.diag(h) == 0
-    h[dead, dead] = 1.0
-    w[:, dead] = 0.0
+    _neutralize_dead_columns(h, w)
     perm = None
     if act_order:
         perm = torch.argsort(torch.diag(h), descending=True, stable=True)
