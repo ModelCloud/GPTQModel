@@ -124,3 +124,23 @@ rows; "held-out" is the BF16 direct output NMSE on held-out rows.
 - `reconstruction.domain` stays `"regularized_exl3_search_space"`.
 - Serialized EXL3 tensors and all EXL3 inference kernels are unchanged, so
   existing checkpoints load as before.
+
+### Reusing a capture across damping policies
+
+| Transition | Previous behavior | Current behavior |
+|---|---|---|
+| Same signed input scales, different `sigma_reg` | Reused the first factor and its diagnostic addend | Rebuilds the factor and regularized diagonal from the retained covariance |
+| Different signed scales on a reusable capture | Recomputed the factor without updating the cache | Replaces the single cached projection result under the capture lock |
+| Private factor consumed by quantization | Caller inspected and cleared the cached factor | Finalization transfers the working factor directly to its consumer |
+
+```mermaid
+flowchart LR
+    A[prepare_capture_H] --> B[regularize weights and normalize input scales]
+    B --> C{Matching scales and damping?}
+    C -->|Reusable cache hit| D[Return cached factor and metric metadata]
+    C -->|Miss| E[Transform normalized covariance and factorize]
+    E -->|Reusable| F[Publish one host-backed result]
+    E -->|Private| G[Transfer factor to LDLQ]
+```
+
+The MLX projection pipeline applies the live-channel scale floor and energy skew test before factorization. For calibrated projections it uses the shared host FP64 congruence before MLX block LDL. Its proxy measures FP64 quadratic forms on the reconstruction in the original coordinates. An invalid trace raises a diagnostic error.

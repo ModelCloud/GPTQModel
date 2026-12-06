@@ -33,8 +33,10 @@ import torch
 from ..quantization.config import FITQConfig, fitq_code_name
 from ..utils.fallback import should_use_fallback
 from ..utils.logger import setup_logger
+from ..utils.quant_metrics import relative_error_from_energies
 from . import fitq_codec as codec
 from .gptq import recover_damped_hessian_factor
+from .quantizer import _neutralize_dead_columns
 from .tetra import Tetra
 
 
@@ -222,53 +224,20 @@ def refit_row_scales(
     return refit
 
 
-def _pow2_exponent(value: torch.Tensor) -> int:
-    """Exponent of a power of two at least ``value``'s peak magnitude.
-
-    ``0`` means the operand has no finite nonzero value, so it is used as-is.
-    """
-
-    if value.numel() == 0:
-        return 0
-    peak = value.abs().amax()
-    if not bool(torch.isfinite(peak)) or not bool(peak):
-        return 0
-    _, exponent = torch.frexp(peak)
-    return int(exponent)
-
-
-def _scale_by_pow2(value: torch.Tensor, exponent: int) -> torch.Tensor:
-    """Divide ``value`` by ``2 ** exponent`` exactly."""
-
-    if exponent == 0:
-        return value
-    return torch.ldexp(
-        value, torch.tensor(-exponent, dtype=torch.int32, device=value.device)
-    )
-
-
 def hessian_error(error: torch.Tensor, hessian: torch.Tensor, reference: torch.Tensor) -> float:
-    """Hessian-weighted relative error that does not overflow the work dtype.
-
-    ``error`` and ``reference`` are FP32 weight-sized tensors.  Squaring a
-    finite value above ``sqrt(float32 max)`` (~1.8e19) overflows, and the
-    ``inf / inf`` ratio becomes NaN.  Each operand is divided by an exact power
-    of two before the quadratic forms, and the divisors are folded back into
-    the ratio in float64.  The divisor is global per operand: a per-row divisor
-    would change the relative weight of rows in the summed form.
-    """
-
-    error_exp = _pow2_exponent(error)
-    reference_exp = _pow2_exponent(reference)
-    hessian_exp = _pow2_exponent(hessian)
-    error_scaled = _scale_by_pow2(error, error_exp)
-    reference_scaled = _scale_by_pow2(reference, reference_exp)
-    hessian_scaled = _scale_by_pow2(hessian, hessian_exp)
-    num = ((error_scaled @ hessian_scaled) * error_scaled).sum()
-    den = ((reference_scaled @ hessian_scaled) * reference_scaled).sum()
-    num_scale = math.ldexp(1.0, 2 * error_exp + hessian_exp)
-    den_scale = math.ldexp(1.0, 2 * reference_exp + hessian_exp)
-    return (float(num) * num_scale) / max(float(den) * den_scale, 1e-30)
+    """Score a candidate in FP64. An invalid energy cannot win the grid search."""
+    metric = hessian.double()
+    energies = []
+    for matrix in (error, reference):
+        energy = metric.new_zeros(())
+        for block in matrix.split(max(1, (1 << 20) // matrix.shape[1])):
+            wide = block.double()
+            energy += ((wide @ metric) * wide).sum()
+        energies.append(float(energy))
+    numerator, denominator = energies
+    if not all(math.isfinite(value) and value >= 0 for value in energies):
+        return math.inf
+    return relative_error_from_energies(numerator, denominator)
 
 
 class FITQ(Tetra):
@@ -328,10 +297,8 @@ class FITQ(Tetra):
                 )
                 hessian = torch.eye(columns, dtype=torch.float64, device=device)
                 self.fallback_used = True
-            dead = torch.diagonal(hessian) == 0
-            hessian.diagonal().masked_fill_(dead, 1.0)
             weight = weight.to(torch.float32).clone()
-            weight.masked_fill_(dead.unsqueeze(0), 0.0)
+            _neutralize_dead_columns(hessian, weight)
 
         rot_in, rot_out = fitq_rotation_blocks(rows, columns)
         sign_in = fitq_signs(columns, qcfg.rotation_seed, "in").to(device)
@@ -385,7 +352,7 @@ class FITQ(Tetra):
                     f"FITQ: Hessian for `{self.name}` is not positive definite; increase `percdamp`."
                 )
             factor = factor.to(torch.float32)
-            hessian_metric = hessian_rot.to(torch.float32)
+            hessian_metric = hessian_rot
 
         rms = weight_rot.square().mean(dim=1).sqrt()
         fp16_max = float(torch.finfo(torch.float16).max)
