@@ -21,6 +21,7 @@ import torch
 
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.qqq import Quantizer
+from gptqmodel.quantization.quantizer import FitLimits
 
 
 def _fit(weight, *, sym, groupsize):
@@ -111,3 +112,54 @@ def test_a_zero_cell_bounds_does_not_invert():
 
     assert (quantizer.code_lo <= quantizer.code_hi).all()
     assert torch.isfinite(quantizer.quantize(weight)).all()
+
+
+def _endpoint_weight(magnitude, dtype):
+    """Rows with positive-only, negative-only and centered endpoint ranges."""
+
+    columns = 256
+    base = torch.linspace(0.0, magnitude, columns)
+    weight = torch.empty(128, columns)
+    weight[:43] = base
+    weight[43:86] = -base
+    weight[86:] = torch.linspace(-magnitude / 2, magnitude / 2, columns)
+    # ``torch.linspace`` on +/-max would overflow the FP32 endpoint
+    # subtraction; each row stays inside one half-range and is exactly
+    # representable, so the narrowed tensor is finite.
+    weight = weight.to(dtype)
+    assert bool(torch.isfinite(weight).all())
+    return weight
+
+
+@pytest.mark.parametrize(
+    "dtype,magnitudes",
+    [
+        (torch.float16, [50000.0, 61408.0, 61440.0, 65248.0, 65504.0]),
+        (torch.bfloat16, [3.0e38, 3.3e38]),
+    ],
+    ids=["fp16", "bf16"],
+)
+@pytest.mark.parametrize("groupsize", [128, -1], ids=["grouped", "channelwise"])
+@pytest.mark.parametrize("sym", [True, False], ids=["sym", "asym"])
+def test_replay_and_pack_stay_finite_at_the_replay_dtype_endpoints(
+    dtype, magnitudes, groupsize, sym
+):
+    limit = FitLimits.for_dtype(dtype).max_abs_value
+    for magnitude in magnitudes:
+        weight = _endpoint_weight(magnitude, dtype)
+        quantizer = Quantizer(
+            qcfg=QuantizeConfig(bits=4, group_size=groupsize, sym=sym)
+        )
+        quantizer.configure(4, perchannel=True, sym=sym, groupsize=groupsize)
+        quantizer.find_params(weight, weight=True, value_limit=limit)
+
+        quantized = quantizer.quantize(weight)
+        assert bool(torch.isfinite(quantized).all()), magnitude
+
+        if groupsize != -1:
+            stored = (torch.round(quantized / quantizer.scale) + 8).clamp(0, 15)
+            rebuilt = (stored - 8) * quantizer.scale
+        else:
+            stored = torch.round(quantized / quantizer.scale).clamp(-8, 7)
+            rebuilt = stored * quantizer.scale
+        assert torch.equal(rebuilt, quantized), magnitude
