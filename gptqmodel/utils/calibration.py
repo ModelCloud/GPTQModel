@@ -13,13 +13,16 @@ import os
 import random
 import sys
 from collections.abc import Mapping
+from functools import partial
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Union
 
 import torch
 from datashoal import Dataset as RowStream
 from datashoal.hf_compat import Dataset as HFDataset
 from datashoal.hf_compat import IterableDataset as HFIterableDataset
+from datashoal.templates import Template
 
+from .._tokenicer_import import render_chat
 from .attn_mask import normalize_seq_mask
 from .data import collate_data
 from .logger import setup_logger
@@ -861,7 +864,7 @@ def _message_template(tokenizer):
                 except Exception:
                     chat_template = None
         if chat_template is not None:
-            return apply_chat_fn, "apply_chat_template"
+            return partial(render_chat, tokenizer, compile_template=Template), "apply_chat_template"
 
     return None, None
 
