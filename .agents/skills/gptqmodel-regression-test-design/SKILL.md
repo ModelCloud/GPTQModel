@@ -295,6 +295,25 @@ reuse, different-stream ownership, growth/invalidation, and numerical parity
 under overlapping native work. For immutable shared data, verify readiness and
 lifetime instead of requiring unnecessary copies.
 
+When work moves to a CUDA stream, test **ordering and storage lifetime**
+separately. In EXL3, allocate the weight and captured Hessian on the caller
+stream. Track each storage on the consuming stream, including when the
+factor reuses the Hessian's storage. A wait orders kernels but cannot by
+itself protect an input freed inside the worker. If spying on `record_stream`,
+match each storage pointer and stream so two calls on the same input cannot
+satisfy the check. Run distinguishable projections concurrently and compare
+each packed result to its seeded serial control. For pinned DMA staging,
+keep both workers' buffers live across a barrier, grow one worker's request
+and check the other's contents. See the [EXL3 lifetime fixtures](../../../tests/kernels/test_exl3_quant_stream_lifetime.py).
+
+For a change to the Hessian finalization lock, start independent single-use
+captures together in a fresh process, before any serial baseline warms the
+Hadamard cache or CUDA linalg. Observe overlap inside private finalization
+and compare factors to serial controls. Exercise two readers of the same
+reusable capture separately. If a cold linalg probe can fail, inject OOM
+there, verify the CPU factorization and check that the next GPU attempt
+retries initialization. See the [EXL3 cold-start and fallback fixtures](../../../tests/kernels/test_exl3_trellis_opt.py).
+
 For dense GB10 device-to-host transfers, correct bytes can arrive by a pageable
 copy. Exercise the caller (e.g. packing or Hessian factorization) on CUDA and
 observe the ATen copy destination with `TorchDispatchMode`. Assert that the
@@ -592,6 +611,25 @@ processor actually packs it; a close replay tensor is not evidence.
   factor. Compare a non-default winner and its payload to an independent
   wide ranking or an ordinary-scale control. See the [FITQ scale-grid](../../../tests/test_fitq.py)
   and [NVFP4 Schur Replay](../../../tests/test_nvfp4_schur_replay.py) fixtures.
+- **Hessian error after channel scaling.** Use activations `X` with one
+  high-energy channel and weights `W` with near-dead output columns. Decode
+  `Wq` independently from the EXL3 payload. In FP64 compute
+  `sum((X @ (W - Wq))²) / sum((X @ W)²)` and compare with the reported
+  dequantized-weight-space proxy, allowing for the final FP16 scale cast.
+  For shared captures, force the first projection into effective-energy
+  fallback while the raw covariance remains usable. Give the second
+  projection different input scales and compare its path, metric domain
+  and packed tensors with a fresh capture prepared at the same RNG phase.
+  See the [direct GEMM and capture reuse fixtures](../../../tests/kernels/test_exl3_out_scales_hessian_oracle.py).
+- **Terminal step of a trellis.** Express the tail-biting anchor in the
+  reference as the minimum cost after the last transition. Copying the
+  encoder's ping-pong buffer choice into the oracle hid an off-by-one error.
+  Keep the rounding and tie order fixed and change only the reference step
+  from 255 to 254 as a negative control. For EXL3's FP32-cost Torch oracle,
+  the first 256-value tile of `torch.randn((2, 256), generator=torch.Generator().manual_seed(3528))`
+  distinguishes the two at K=3 with the `mul1` codebook. Compare exact
+  traceback indices and decoded values on the native path against the
+  final-step oracle. See the [tile encoder fixtures](../../../tests/kernels/test_exllamav3_quantize_tiles.py).
 - **Exact selections.** For nearest-centroid search, place the exact match
   second beside a one-storage-ULP neighbour, then reverse them. Check the
   index and residual against direct FP64 differences. For one-hot mixing,
