@@ -339,7 +339,7 @@ class Quantizer(nn.Module):
             self.groupsize == -1 and self.sym,
             value_limit,
         )
-        if self._maxq_value >= 0 and not self.sym:
+        if weight and self._maxq_value >= 0 and not self.sym:
             # Symmetric grids use the layout's fixed bias (grouped: 8,
             # channelwise: 0), so their natural range is already recoverable
             # and nothing new is materialized (#6370 keeps that answer as
