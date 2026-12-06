@@ -110,3 +110,17 @@ def test_mlx_original_frame_score_matches_direct_outputs():
     assert _reconstruction_error(w.numpy(), q.numpy(), (x.T @ x).numpy(), chunk_columns=2) == pytest.approx(direct)
     with pytest.raises(ValueError, match="reference energy"):
         _reconstruction_error(w.numpy(), q.numpy(), torch.zeros(6, 6).numpy())
+
+
+def test_fitq_candidate_score_uses_observed_channels():
+    rng = torch.Generator().manual_seed(17)
+    weight = torch.randn(32, 64, generator=rng)
+    x = torch.randn(80, 64, generator=rng).double()
+    x[:, ::2] = 0
+    layer = torch.nn.Linear(64, 32, bias=False)
+    task = FITQ(layer, FITQConfig(keep=16), bits=3)
+    task.fallback = None
+    result, _ = task.quantize_weight(weight, x.T @ x)
+    delta = weight.double() - result.quantized_weight.double()
+    expected = ((x @ delta.T).square().sum() / (x @ weight.double().T).square().sum()).item()
+    assert result.stats["hessian_relative_error"] == pytest.approx(expected, rel=1e-5)

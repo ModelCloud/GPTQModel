@@ -224,6 +224,11 @@ def refit_row_scales(
     return refit
 
 
+def _rotate_input_hessian(hessian: torch.Tensor, signs: torch.Tensor, block: int) -> torch.Tensor:
+    right = codec.rotate(hessian, signs, block)
+    return codec.rotate(right.T, signs, block).T.contiguous()
+
+
 def hessian_error(error: torch.Tensor, hessian: torch.Tensor, reference: torch.Tensor) -> float:
     """Score a candidate in FP64. An invalid energy cannot win the grid search."""
     metric = hessian.double()
@@ -298,7 +303,7 @@ class FITQ(Tetra):
                 hessian = torch.eye(columns, dtype=torch.float64, device=device)
                 self.fallback_used = True
             weight = weight.to(torch.float32).clone()
-            _neutralize_dead_columns(hessian, weight)
+            dead = _neutralize_dead_columns(hessian, weight)
 
         rot_in, rot_out = fitq_rotation_blocks(rows, columns)
         sign_in = fitq_signs(columns, qcfg.rotation_seed, "in").to(device)
@@ -337,9 +342,8 @@ class FITQ(Tetra):
 
         weight_rot = codec.to_rotated_basis(weight, sign_in, rot_in, sign_out, rot_out)
         if not fallback_requested:
-            h = codec.rotate(hessian, sign_in.to(torch.float64), rot_in)
-            hessian_rot = codec.rotate(h.t(), sign_in.to(torch.float64), rot_in).t().contiguous()
-            del h
+            signs = sign_in.to(torch.float64)
+            hessian_rot = _rotate_input_hessian(hessian, signs, rot_in)
 
             factor, used_damp = recover_damped_hessian_factor(
                 hessian_rot.to(torch.float32),
@@ -352,7 +356,14 @@ class FITQ(Tetra):
                     f"FITQ: Hessian for `{self.name}` is not positive definite; increase `percdamp`."
                 )
             factor = factor.to(torch.float32)
-            hessian_metric = hessian_rot
+            if bool(dead.any()):
+                # The live-mean placeholder stabilizes LDLQ. It carries no
+                # observed energy in either the scale refit or candidate score.
+                del hessian_rot
+                hessian.diagonal().masked_fill_(dead, 0.0)
+                hessian_metric = _rotate_input_hessian(hessian, signs, rot_in)
+            else:
+                hessian_metric = hessian_rot
 
         rms = weight_rot.square().mean(dim=1).sqrt()
         fp16_max = float(torch.finfo(torch.float16).max)

@@ -63,7 +63,7 @@ def _pipeline_oracle(
     force_output_scales=None,
 ):
     diagonal = np.diag(hessian) / max(1, sample_count)
-    fallback = not sample_count or diagonal.mean() < 1e-20
+    fallback = not sample_count or bool(diagonal.mean() < 1e-20)
     apply_output_scales, regularized, input_scales, output_scales = (
         _torch_regularize_transforms_oracle(
             weight,
