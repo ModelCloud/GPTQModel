@@ -415,7 +415,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
                     f"[0, {self.outlier_num_centroids}): got min={low} max={high}."
                 )
         if self.enable_perm:
-            self.inverse_perm.copy_(torch.argsort(self.perm.to(torch.int64)).to(torch.int32))
+            self.inverse_perm.copy_(torch.argsort(self.perm.to(torch.int64), stable=True).to(torch.int32))
 
     # ------------------------------------------------------------------
     # packing API
@@ -537,7 +537,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
             if perm is None:
                 raise ValueError(f"VPTQLinear `{self.name}`: missing permutation.")
             self.perm.data.copy_(perm.to(device=device, dtype=torch.int32))
-            self.inverse_perm.copy_(torch.argsort(self.perm.to(torch.int64)).to(torch.int32))
+            self.inverse_perm.copy_(torch.argsort(self.perm.to(torch.int64), stable=True).to(torch.int32))
 
         if bias is not None:
             if getattr(self, "bias", None) is None:

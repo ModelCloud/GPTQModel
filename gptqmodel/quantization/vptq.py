@@ -952,7 +952,7 @@ class VPTQ:
 
         perm = None
         if qcfg.enable_perm:
-            perm = torch.argsort(torch.diagonal(hessian), descending=True)
+            perm = torch.argsort(torch.diagonal(hessian), descending=True, stable=True)
             weight = weight[:, perm]
             hessian = hessian[perm][:, perm]
             if kmeans_weight is not None:
@@ -1059,7 +1059,7 @@ class VPTQ:
             )
 
         if perm is not None:
-            inverse_perm = torch.argsort(perm)
+            inverse_perm = torch.argsort(perm, stable=True)
             quantized = quantized[:, inverse_perm]
             hessian = hessian[inverse_perm][:, inverse_perm]
 

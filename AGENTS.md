@@ -46,6 +46,16 @@ when you close them.
   - **Never add:** per-activation-dtype caches, dtype-change invalidation, or
     "call-local" re-casts kept only to survive a dtype switch.
 
+- **Deterministic ordering**
+  ([contract](contracts/quantization/deterministic-ordering.md)):
+  equal keys must never be ordered by the device. In
+  `gptqmodel/{quantization,looper,utils,nn_modules,exllamav3}`, every
+  `sort`/`argsort` passes `stable=True` and top-k uses
+  `gptqmodel.utils.deterministic_order.deterministic_topk`. A raw `topk` is
+  allowed only with a reviewed reason in
+  `tests/test_sort_determinism_contract.py`. Test with tie-heavy inputs on CPU
+  and CUDA.
+
 ## Working on a change
 
 1. **Isolate.** Each agent and sub-agent starts in its own remote clone on a
@@ -179,6 +189,7 @@ for the procedure.
 | Choosing, screening, claiming, handing off or releasing issue work | [gptqmodel-issue-claims](.agents/skills/gptqmodel-issue-claims/SKILL.md) |
 | Any bug fix or behaviour-changing refactor: test the transition, not just construction | [gptqmodel-regression-test-design](.agents/skills/gptqmodel-regression-test-design/SKILL.md) |
 | Quantization math, packers, kernels, dispatch, fusion or MLX: no dense, dequantized or expanded weight copy (including INT4 → INT8) may outlive its operation, even on fallback or compiled paths | [gptqmodel-torch-oracle-numerics](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md) |
+| Sorting, ranking, permutations or top-k selection in quantization code: ties resolve by position on every device (`stable=True`, `deterministic_topk`) | [Deterministic ordering in the Torch oracle skill](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md#deterministic-ordering) |
 | Kernel, dispatch, or pack/load/fusion changes that can affect linear bias. Preserve the canonical checkpoint bias and add it once to the wide reduction before output rounding. | [Linear bias in the Torch oracle skill](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md#linear-bias) |
 | Device selection, placement and kernel support: declare actual families (`DEVICE.CUDA` = NVIDIA, `DEVICE.ROCM` = AMD); preserve ordinals, never infer capability from a fixed index | [gptqmodel-device-families](.agents/skills/gptqmodel-device-families/SKILL.md) |
 | Threaded PyTorch, streams or P2P: multi-GPU runs with `PYTHON_GIL=0`; APIs absent from `pytorch_gil_0_compat.md` are unverified. Never call `torch.cuda.comm.*` on worker threads | [gptqmodel-pytorch-gil0](.agents/skills/gptqmodel-pytorch-gil0/SKILL.md) |

@@ -1120,10 +1120,10 @@ class QQQ:
                 groups.append(quantizer)
 
         if actorder:
-            perm = torch.argsort(torch.diag(H), descending=True)
+            perm = torch.argsort(torch.diag(H), descending=True, stable=True)
             W = W[:, perm]
             H = H[perm][:, perm]
-            invperm = torch.argsort(perm)
+            invperm = torch.argsort(perm, stable=True)
 
         threshold_raw, is_percent = resolve_threshold(self.fallback, self.expected_nsamples)
         fallback_configured = threshold_raw is not None

@@ -204,10 +204,12 @@ def learned_router_ranked_choices(
                 sorted=False,
             ).indices.to(torch.int64),
             dim=-1,
+            stable=True,
         ).values
         actual = torch.sort(
             selected_indices,
             dim=-1,
+            stable=True,
         ).values
         if not torch.equal(expected, actual):
             raise RuntimeError(
@@ -224,6 +226,7 @@ def learned_router_ranked_choices(
             selected_scores,
             dim=-1,
             descending=True,
+            stable=True,
         )
         selected_indices = selected_indices.gather(1, selected_order)
         candidate_count = rank_max - selected_count

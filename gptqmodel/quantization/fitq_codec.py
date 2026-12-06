@@ -21,6 +21,8 @@ from typing import Dict, Optional, Tuple
 
 import torch
 
+from ..utils.deterministic_order import deterministic_topk
+
 
 _U32 = 0xFFFFFFFF
 
@@ -565,7 +567,10 @@ def _beam_pass(
             total = total.masked_fill(bad.unsqueeze(1), float("inf"))
         flat = total.reshape(rings, -1)
         width = min(keep, flat.shape[1])
-        best, index = torch.topk(flat, width, dim=1, largest=False, sorted=True)
+        # Equal path costs are common (masked branches, dead weights), and plain
+        # ``topk`` keeps a device-specific subset of them, so CPU and CUDA would
+        # encode different rings. Resolve ties by candidate index instead.
+        best, index = deterministic_topk(flat, width, dim=1, largest=False)
         parent = index // (1 << kS)
         branch = index % (1 << kS)
         states = new_states.reshape(rings, -1).gather(1, index)

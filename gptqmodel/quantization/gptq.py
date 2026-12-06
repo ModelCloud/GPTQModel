@@ -2007,7 +2007,7 @@ class GPTQ:
         norms = self._sink_row_norms(matrix, chunk_size, feature_dim=feature_dim)
         # One device sort serves both quantiles: two ``kthvalue`` calls cost
         # ~1.5x more and are the only per-batch work the cap still adds.
-        ordered = torch.sort(norms).values
+        ordered = torch.sort(norms, stable=True).values
         median = ordered[(rows + 1) // 2 - 1]
         rank = max(1, min(rows, math.ceil(SINK_ROW_CAP_PERCENTILE / 100.0 * rows)))
         percentile = ordered[rank - 1]
@@ -3190,8 +3190,8 @@ class GPTQ:
         if self.qcfg.static_groups:
             pass
         elif self.qcfg.desc_act:
-            permutation = torch.argsort(diag, descending=True)
-            inverse_permutation = torch.argsort(permutation)
+            permutation = torch.argsort(diag, descending=True, stable=True)
+            inverse_permutation = torch.argsort(permutation, stable=True)
             weight = weight[:, permutation]
         elif self.qcfg.act_group_aware:
             local_perms, local_values = compute_local_perms(
@@ -3491,7 +3491,7 @@ class GPTQ:
                 groups.append(quantizer)
 
         if self.qcfg.desc_act and use_hessian:
-            perm = torch.argsort(torch.diag(self.H), descending=True)
+            perm = torch.argsort(torch.diag(self.H), descending=True, stable=True)
             try:
                 # Gather H before W: H needs two ``cols x cols`` temporaries
                 # and is the allocation most likely to exhaust the device.
@@ -3523,7 +3523,7 @@ class GPTQ:
                 # keep the full fp32 Hessian resident through the block pass
                 # (#5717).
                 del H_permuted, W_permuted
-            invperm = torch.argsort(perm)
+            invperm = torch.argsort(perm, stable=True)
 
         elif self.qcfg.act_group_aware and use_hessian:
             diag_h = torch.diag(self.H)

@@ -874,10 +874,10 @@ class ADMMQ(GPTQ):
             )
             _neutralize_dead_columns(hessian, weight)
             if self.qcfg.desc_act:
-                permutation = torch.argsort(hessian.diagonal(), descending=True)
+                permutation = torch.argsort(hessian.diagonal(), descending=True, stable=True)
                 hessian = hessian[permutation[:, None], permutation]
                 weight = weight[:, permutation]
-                inverse_permutation = torch.argsort(permutation)
+                inverse_permutation = torch.argsort(permutation, stable=True)
 
             quantized, grids = self._admm_weight_solve(weight, hessian)
             loss = self._objective(weight, quantized, hessian) / max(1, self.nsamples)
