@@ -3,6 +3,7 @@
 
 import json
 import struct
+from pathlib import Path
 
 import pytest
 import torch
@@ -50,6 +51,21 @@ def test_chat_formatting_macros_tools_and_generation_are_accepted():
         "{% for m in messages %}{{ label(m) }}: {% generation %}{{ m['content'] }}{% endgeneration %}{% endfor %}"
         "{% if tools %}{{ tools | tojson }}{% endif %}", "control",
     )
+
+
+_CHAT_FIXTURE_PATHS = sorted(
+    path for path in (Path(__file__).parent / "fixtures").rglob("*chat_template.*")
+    if path.suffix in {".jinja", ".json"}
+)
+
+
+@pytest.mark.parametrize("path", _CHAT_FIXTURE_PATHS, ids=lambda path: str(path.relative_to(Path(__file__).parent)))
+def test_released_chat_template_syntax_is_accepted(path):
+    source = path.read_text(encoding="utf-8")
+    if path.suffix == ".json":
+        data = json.loads(source)
+        source = data.get("chat_template", data)
+    validate_chat_template(source, str(path))
 
 
 def test_selected_nested_template_cannot_follow_external_symlink(tmp_path):

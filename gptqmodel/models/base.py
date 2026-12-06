@@ -35,7 +35,7 @@ from transformers import (  # Auto*: unsupported-model fallback only (see BaseQM
 
 from .. import DEVICE_THREAD_POOL
 from .._accelerate_isolation import isolate as _isolate_from_accelerate
-from .._tokenicer_import import Tokenicer
+from .._tokenicer_import import Tokenicer, render_chat
 from ..adapter.adapter import Adapter
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
@@ -3020,7 +3020,8 @@ class BaseQModel(nn.Module):
         """Build one calibration batch with the processor's chat template."""
         # Copy per call: `apply_chat_template` fills nested dicts such as
         # `processor_kwargs` in place, which must not leak into the class attribute.
-        return processor.apply_chat_template(
+        return render_chat(
+            processor,
             conversations,
             **{
                 "tokenize": True,

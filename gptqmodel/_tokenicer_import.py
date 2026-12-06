@@ -71,7 +71,14 @@ def preserved_hf_cache_env() -> Iterator[dict[str, str | None]]:
 # This is the first import of tokenicer during ``import gptqmodel``
 # (``gptqmodel/models/base.py``). Keep it inside the restore window.
 with preserved_hf_cache_env():
-    from tokenicer import Encoding, SentencePieceBackend, SentencePieceProcessor, Tokenicer, load_tiktoken_bpe
+    from tokenicer import (
+        Encoding,
+        SentencePieceBackend,
+        SentencePieceProcessor,
+        Tokenicer,
+        load_tiktoken_bpe,
+        render_chat,
+    )
 
 
 __all__ = [
@@ -82,6 +89,7 @@ __all__ = [
     "Tokenicer",
     "load_tiktoken_bpe",
     "preserved_hf_cache_env",
+    "render_chat",
     "restore_hf_cache_env",
     "snapshot_hf_cache_env",
 ]
