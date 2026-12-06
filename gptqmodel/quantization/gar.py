@@ -57,13 +57,13 @@ def compute_local_perms(
 
     H = diag_H[: num_groups * groupsize].view(num_groups, groupsize)
 
-    # CUDA `topk` outperforms `argsort`/`sort` for the typical
-    # group sizes (<=192) used by GPT-QModel while keeping identical ordering.
-    use_topk = diag_H.is_cuda and groupsize <= 192 and groupsize > 0
-    if use_topk:
-        values, indices = torch.topk(H, k=groupsize, dim=1, largest=True, sorted=True)
-    else:
-        values, indices = torch.sort(H, dim=1, descending=True)
+    # A stable descending sort keeps equal diagonal entries in their original
+    # column order on every device. CUDA `topk` used to serve the typical
+    # group sizes (<=192), but its tie order is unspecified: a tie-heavy
+    # diagonal (dead or equally important columns) produced a different
+    # group-aware permutation on CPU and CUDA, so the same calibration data
+    # quantized to different checkpoints on the two devices.
+    values, indices = torch.sort(H, dim=1, descending=True, stable=True)
 
     indices = indices.to(dtype=torch.long)
     if return_values:
