@@ -104,6 +104,7 @@ INDEPENDENT_FAMILIES = {
     "hunyuan_vl",
     "hy_v3",
     "idefics2",
+    "inkling",
     "internvl",
     "jamba",
     "kimi_k25",

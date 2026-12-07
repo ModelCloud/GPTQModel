@@ -6,7 +6,13 @@ import torch
 from transformers.utils.output_capturing import OutputRecorder
 
 from ..deepseek_v3 import modeling_deepseek_v3 as moe
-from ..llama.modeling_llama import LlamaAttention, apply_rotary_pos_emb, eager_attention_forward, repeat_kv, rotate_half
+from ..llama.modeling_llama import (
+    LlamaAttention,
+    apply_rotary_pos_emb,
+    eager_attention_forward,
+    repeat_kv,
+    rotate_half,
+)
 from ..mistral.modeling_mistral import MistralDecoderLayer
 from .configuration_solar_open import SolarOpenConfig
 
@@ -61,8 +67,11 @@ class SolarOpenDecoderLayer(MistralDecoderLayer):
 class SolarOpenPreTrainedModel(moe.DeepseekV3PreTrainedModel):
     config_class = SolarOpenConfig
     _no_split_modules = ["SolarOpenDecoderLayer"]
-    _can_record_outputs = {"hidden_states": SolarOpenDecoderLayer, "attentions": SolarOpenAttention,
-                           "router_logits": OutputRecorder(SolarOpenTopkRouter, index=0)}
+    _can_record_outputs = {
+        "hidden_states": SolarOpenDecoderLayer,
+        "attentions": SolarOpenAttention,
+        "router_logits": OutputRecorder(SolarOpenTopkRouter, index=0),
+    }
 
 
 class SolarOpenModel(SolarOpenPreTrainedModel, moe.DeepseekV3Model):

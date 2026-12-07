@@ -823,10 +823,6 @@
   "sha256": "70262214d4c100877ee539c0dbb7d4ad2d11eae6cfda8f80c999070878cb1983",
   "status": "verbatim"
  },
- "inkling/modeling_inkling.py": {
-  "sha256": "d38ddd2407ef6459f93b41f97c7249be685b726936c119b1d0470bdaa5d77b5b",
-  "status": "verbatim"
- },
  "inkling/processing_inkling.py": {
   "sha256": "6f0e7d383541da164a0ca6ea623a99a82c185e9df4c6a2660a75d2a5eeb39d63",
   "status": "verbatim"
