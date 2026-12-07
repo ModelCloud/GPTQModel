@@ -553,6 +553,180 @@ def test_pairswap_reconstructs_exact_grid_values_from_selected_codes():
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
+def _pairswap_reference(solver, weight, quantized, hessian, grids):
+    """Host-decision form of pair-swap, kept as an independent oracle.
+
+    It draws one CPU permutation per batch, selects the pair on the host and
+    counts flips on the host, matching the solver's original loop. The
+    batched-transfer implementation must reproduce it exactly for one seed.
+    """
+
+    cfg = solver.qcfg
+    device = quantized.device
+    columns = solver.columns
+    scale = torch.cat([grid.scale for grid in grids], dim=1)
+    zero = torch.cat([grid.zero for grid in grids], dim=1)
+    group_size = columns if int(cfg.group_size) <= 0 else int(cfg.group_size)
+    group_of_column = torch.arange(columns, device=device) // group_size
+    column_scale = scale[:, group_of_column]
+    column_zero = zero[:, group_of_column]
+    code_lo = torch.cat(
+        [
+            grid.code_lo.expand(-1, grid.end - grid.start)
+            if grid.code_lo is not None
+            else torch.zeros((quantized.shape[0], grid.end - grid.start), device=device, dtype=quantized.dtype)
+            for grid in grids
+        ],
+        dim=1,
+    )
+    code_hi = torch.cat(
+        [
+            grid.code_hi.expand(-1, grid.end - grid.start)
+            if grid.code_hi is not None
+            else torch.full((quantized.shape[0], grid.end - grid.start), float(grid.maxq), device=device, dtype=quantized.dtype)
+            for grid in grids
+        ],
+        dim=1,
+    )
+    code = torch.round(quantized / column_scale) + column_zero
+    generator = torch.Generator(device="cpu").manual_seed(int(cfg.pairswap_seed))
+    gradient = (weight - quantized) @ hessian
+    pairs_per_batch = max(1, int(cfg.pairswap_pairs))
+    batches_per_round = max(1, int(cfg.pairswap_batch))
+    flips = 0
+
+    for _ in range(int(cfg.pairswap_rounds)):
+        applied_any = False
+        for _ in range(batches_per_round):
+            available = columns // 2
+            if available < 1:
+                break
+            count = min(pairs_per_batch, available)
+            order = torch.randperm(columns, generator=generator)[: 2 * count]
+            pairs = order.reshape(count, 2).to(device)
+            first = pairs[:, 0]
+            second = pairs[:, 1]
+            deltas = pairswap_delta(
+                gradient[:, first],
+                gradient[:, second],
+                hessian[first, first].unsqueeze(0),
+                hessian[second, second].unsqueeze(0),
+                hessian[first, second].unsqueeze(0),
+                column_scale[:, first],
+                column_scale[:, second],
+            )
+            up_first = code[:, first] < code_hi[:, first]
+            down_first = code[:, first] > code_lo[:, first]
+            up_second = code[:, second] < code_hi[:, second]
+            down_second = code[:, second] > code_lo[:, second]
+            valid = (
+                up_first & up_second,
+                up_first & down_second,
+                down_first & up_second,
+                down_first & down_second,
+            )
+            zero_delta = torch.zeros_like(deltas[0])
+            masked = [torch.where(ok, delta, zero_delta) for ok, delta in zip(valid, deltas)]
+            best_delta, best_combo = torch.stack(masked, dim=0).min(dim=0)
+            gain = (-best_delta).relu().sum(dim=0)
+            chosen_pair = int(gain.argmax().item())
+            if float(gain[chosen_pair]) <= 0.0:
+                continue
+
+            improving = best_delta[:, chosen_pair] < 0.0
+            combo = best_combo[:, chosen_pair]
+            sign_first = torch.where((combo == 0) | (combo == 1), 1.0, -1.0)
+            sign_second = torch.where((combo == 0) | (combo == 2), 1.0, -1.0)
+            first_column = int(first[chosen_pair].item())
+            second_column = int(second[chosen_pair].item())
+            code[:, first_column] += torch.where(improving, sign_first, 0.0)
+            code[:, second_column] += torch.where(improving, sign_second, 0.0)
+            new_first = column_scale[:, first_column] * (code[:, first_column] - column_zero[:, first_column])
+            new_second = column_scale[:, second_column] * (code[:, second_column] - column_zero[:, second_column])
+            shift_first = new_first - quantized[:, first_column]
+            shift_second = new_second - quantized[:, second_column]
+            quantized[:, first_column] = new_first
+            quantized[:, second_column] = new_second
+            gradient.addr_(shift_first, hessian[first_column], alpha=-1.0)
+            gradient.addr_(shift_second, hessian[second_column], alpha=-1.0)
+            flips += int(improving.sum().item())
+            applied_any = True
+        if not applied_any:
+            break
+
+    return quantized, flips
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_pairswap_batched_pairs_match_host_decision_reference(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+
+    torch.manual_seed(11)
+    weight = (torch.randn(OUT_FEATURES, IN_FEATURES) * 0.2).to(device)
+    x = _calibration().to(device)
+    hessian = _damped_hessian(x, 0.01)
+    config = _small_config(
+        group_size=-1,
+        pairswap_mode="always",
+        pairswap_rounds=3,
+        pairswap_batch=4,
+        pairswap_pairs=3,
+        pairswap_seed=17,
+    )
+    solver = ADMMQ(_make_layer(weight.cpu()).to(device), qcfg=config)
+    solver.quantizer.configure(perchannel=True)
+    solver.add_batch(x, None)
+    grids = solver._fit_grids(weight)
+    initial = solver._project(weight, grids)
+
+    expected, expected_flips = _pairswap_reference(solver, weight, initial.clone(), hessian, grids)
+    with torch.device(device):
+        actual, flips = solver._pairswap(weight, initial.clone(), hessian, grids)
+
+    assert flips == expected_flips
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("improves", [False, True], ids=["no-gain", "tied-gains"])
+def test_pairswap_bounds_host_reads_per_batch(device, improves):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+
+    # Every pair has the same gain. With a positive gain, only the first
+    # pair in the seeded order should move, and only once per output row.
+    weight = torch.full((1, 4), 0.75 if improves else 0.0, device=device)
+    initial = torch.zeros_like(weight)
+    hessian = torch.eye(4, device=device)
+    scale = torch.ones((1, 1), device=device)
+    grid = _Grid(0, 4, scale, torch.zeros_like(scale), None, None, 7)
+    config = _small_config(
+        group_size=-1,
+        pairswap_mode="always",
+        pairswap_rounds=1,
+        pairswap_batch=1,
+        pairswap_pairs=2,
+        pairswap_seed=17,
+    )
+    solver = ADMMQ(_make_layer(weight.cpu()).to(device), qcfg=config)
+    expected = initial.clone()
+    if improves:
+        generator = torch.Generator(device="cpu").manual_seed(config.pairswap_seed)
+        first_pair = torch.randperm(4, generator=generator, device="cpu")[:2].to(device)
+        expected[:, first_pair] = 1.0
+
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        actual, flips = solver._pairswap(weight, initial, hessian, [grid])
+
+    assert flips == int(improves)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    # The dispatcher also exposes the implicit scalar conversions made by
+    # indexing a tensor with a 0-D tensor. A Python item() wrapper misses them.
+    reads = sum(event.count for event in profile.key_averages() if event.key == "aten::_local_scalar_dense")
+    assert reads == 2  # One gain per batch and one flip count per solve.
+
+
 def test_projection_objective_is_squared_frobenius_norm():
     target = torch.tensor([[1.0, -2.0], [3.0, 0.5]])
     projected = torch.tensor([[1.5, -2.0], [2.0, 1.5]])
