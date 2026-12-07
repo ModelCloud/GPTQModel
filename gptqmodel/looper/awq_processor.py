@@ -23,6 +23,14 @@ from torch import nn
 from torch.nn import Module
 
 from gptqmodel_torch.awq_quantize import _awq_affine_qparams, _awq_bound_affine_codes, _quantize_affine_groups
+from gptqmodel_torch.awq_search import (
+    ScaleSearchError,
+    activation_mean,
+    candidate_scales,
+    replay_mse,
+    search,
+    weight_mean,
+)
 
 from .._alloc_conf import clamp_budget_below_allocator_split
 from ..looper.loop_processor import (
@@ -62,13 +70,6 @@ from ..nn_modules.qlinear.gemv_fast_awq import (
 from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
 from ..quantization.awq.fold_rules import DROP, OK, RAISE, check_layer, check_replay
 from ..quantization.awq.quantize.scale import apply_clip, apply_scale
-from ..quantization.awq.search import (
-    ScaleSearchError,
-    activation_mean,
-    candidate_scales,
-    search,
-    weight_mean,
-)
 from ..quantization.awq.utils.module import append_str_prefix, get_op_by_name, get_op_name
 from ..quantization.awq.utils.packing_utils import source_weight_out_in
 from ..quantization.config import (
@@ -6248,26 +6249,7 @@ class AWQProcessor(LoopProcessor):
                 )
                 fc.weight.div_(scales_view.to(fc.weight.device))
 
-            # W * X: the running sum stays on the device in float64 and is read
-            # once per ratio; accumulating in float64 keeps the reduction
-            # bit-identical to the previous host-side sum.
-            sq_sum = None
-            total_elements = 0
-            for ref_chunk, int_w_output in replay_pairs():
-                diff = (ref_chunk - int_w_output).float()
-                chunk_sq = diff.pow(2).sum().double()
-                sq_sum = chunk_sq if sq_sum is None else sq_sum + chunk_sq
-                total_elements += diff.numel()
-            if sq_sum is None:
-                sq_sum = torch.zeros((), dtype=torch.float64, device=device)
-            # A Python scalar denominator selects a CUDA division path that rounds
-            # one ULP away from host IEEE division. A float64 device denominator
-            # keeps the legacy loss exact.
-            return sq_sum / torch.tensor(
-                max(total_elements, denominator_floor),
-                dtype=torch.float64,
-                device=sq_sum.device,
-            )
+            return replay_mse(replay_pairs(), device=device, denominator_floor=denominator_floor)
 
         try:
             best_scales, best_error, _history = search(

@@ -8,12 +8,14 @@ from __future__ import annotations
 import copy
 import json
 import time
+import weakref
 from types import SimpleNamespace
 
 import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel._quant_methods import (
@@ -919,6 +921,152 @@ def test_sinq_2d_chunking_does_not_change_results(monkeypatch):
         torch.testing.assert_close(actual_tensor, expected_tensor, rtol=0, atol=0)
 
 
+def test_sinq_2d_full_tiles_batch_across_output_row_blocks(monkeypatch):
+    """A chunk spans several output-row tiles and still matches per-tile fits."""
+
+    linear = _make_linear(80, 96, dtype=torch.float32)
+    qcfg = SINQConfig(
+        bits=4,
+        group_size=16,
+        tiling_mode="2d",
+        kurtosis_threshold=None,
+    )
+    task = SINQ(linear, qcfg)
+    batch_sizes = []
+    fit_batch = task._fit_tile_batch
+
+    def recording_fit(blocks, **kwargs):
+        batch_sizes.append(int(blocks.shape[0]))
+        return fit_batch(blocks, **kwargs)
+
+    monkeypatch.setattr(task, "_fit_tile_batch", recording_fit)
+    expected = task.quantize()
+
+    # 96x80 at group 16 is a 6x5 grid of full tiles. The default chunk budget
+    # fits the whole grid, so the old one-row-block-at-a-time loop is what the
+    # assertion rules out; every tile is still fitted exactly once.
+    assert max(batch_sizes) > 80 // 16
+    assert sum(batch_sizes) == (96 // 16) * (80 // 16)
+
+    monkeypatch.setattr("gptqmodel.quantization.sinq._SINKHORN_CHUNK_ELEMENTS", 1)
+    actual = SINQ(linear, qcfg).quantize()
+    for expected_tensor, actual_tensor in zip(expected[:4], actual[:4]):
+        torch.testing.assert_close(actual_tensor, expected_tensor, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("activation_aware", [False, True])
+def test_sinq_2d_partial_edges_respect_chunk_budget(monkeypatch, activation_aware):
+    tile = 16
+    budget = 2 * tile * tile
+    width, height = 5 * tile + 15, 7 * tile + 13
+    linear = _make_linear(width, height, dtype=torch.float32)
+    qcfg = SINQConfig(bits=4, group_size=tile, tiling_mode="2d", kurtosis_threshold=None)
+    awq_scale = torch.linspace(0.5, 2.0, width) if activation_aware else None
+
+    monkeypatch.setattr("gptqmodel.quantization.sinq._SINKHORN_CHUNK_ELEMENTS", 1)
+    oracle = SINQ(linear, qcfg, awq_scale=awq_scale)
+    expected = oracle.quantize()
+
+    monkeypatch.setattr("gptqmodel.quantization.sinq._SINKHORN_CHUNK_ELEMENTS", budget)
+    task = SINQ(linear, qcfg, awq_scale=awq_scale)
+    fit_batch = task._fit_tile_batch
+    batches = []
+
+    def recording_fit(blocks, **kwargs):
+        storage_elements = blocks.untyped_storage().nbytes() // blocks.element_size()
+        batches.append((blocks.shape, storage_elements))
+        return fit_batch(blocks, **kwargs)
+
+    monkeypatch.setattr(task, "_fit_tile_batch", recording_fit)
+    actual = task.quantize()
+
+    assert sum(shape[0] for shape, _ in batches) == 8 * 6
+    assert any(shape == (2, tile, tile) for shape, _ in batches)
+    # The partial row uses packed scratch. Each batch must materialize only
+    # its own tiles, even when the complete edge is wider than the budget.
+    row_edge_storage = [
+        size for shape, size in batches if shape[1:] == (13, tile)
+    ]
+    assert len(row_edge_storage) > 1
+    largest_fit = max(shape.numel() for shape, _ in batches)
+    largest_row_copy = max(row_edge_storage)
+    assert max(largest_fit, largest_row_copy) <= budget, (largest_fit, largest_row_copy)
+    for actual_tensor, expected_tensor in zip(actual[:4], expected[:4]):
+        torch.testing.assert_close(actual_tensor, expected_tensor, rtol=0, atol=0)
+    torch.testing.assert_close(task.sinq_scale, oracle.sinq_scale, rtol=0, atol=0)
+    assert task.sinkhorn_stats == oracle.sinkhorn_stats
+
+
+def test_sinq_2d_releases_replay_scratch_before_next_fit(monkeypatch):
+    monkeypatch.setattr(
+        "gptqmodel.quantization.sinq._SINKHORN_CHUNK_ELEMENTS", 2 * 16 * 16
+    )
+    linear = _make_linear(64, 32, dtype=torch.float32)
+    task = SINQ(linear, SINQConfig(bits=4, group_size=16, tiling_mode="2d"))
+    fit_batch = task._fit_tile_batch
+    replay_refs = []
+
+    def recording_fit(blocks, **kwargs):
+        assert all(ref() is None for ref in replay_refs)
+        result = fit_batch(blocks, **kwargs)
+        replay_refs.append(weakref.ref(result[0]))
+        return result
+
+    monkeypatch.setattr(task, "_fit_tile_batch", recording_fit)
+    task.quantize()
+    assert len(replay_refs) == 4
+
+
+@pytest.mark.parametrize(("codebook", "bits", "levels"), [("nf3", 3, 8), ("nf4", 4, 16)])
+def test_sinq_2d_bounds_codebook_distance_workspace(monkeypatch, codebook, bits, levels):
+    linear = _make_linear(64, 32, dtype=torch.float32)
+    # A zero-mean row with unit peak makes the midpoint between zero and
+    # the first positive level an exact distance tie. Its neighbors split.
+    first_positive = NF3_CODEBOOK[4] if codebook == "nf3" else NF4_CODEBOOK[8]
+    midpoint = torch.tensor(first_positive) / 2
+    below = torch.nextafter(midpoint, torch.tensor(0.0))
+    above = torch.nextafter(midpoint, torch.tensor(1.0))
+    with torch.no_grad():
+        linear.weight[0, :16].zero_()
+        linear.weight[0, :6] = torch.stack((below, -below, midpoint, -midpoint, above, -above))
+        linear.weight[0, 6:8] = torch.tensor([1.0, -1.0])
+    config = SINQConfig(
+        bits=bits, group_size=16, tiling_mode="2d", codebook=codebook,
+        kurtosis_threshold=0.1, gate_scope="module",
+    )
+    oracle = SINQ(linear, config)
+    expected = oracle.quantize()
+    task = SINQ(linear, config)
+    budget = 512
+    # raising=False lets the test replay against the previous unbounded fit.
+    monkeypatch.setattr("gptqmodel.quantization.sinq._CODEBOOK_CHUNK_ELEMENTS", budget, raising=False)
+
+    class RecordDistances(TorchDispatchMode):
+        def __init__(self):
+            self.sizes = []
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func in (torch.ops.aten.argmin.default, torch.ops.aten.argmin.out):
+                distances = args[0]
+                if distances.shape[-1] == levels:
+                    self.sizes.append(distances.numel())
+            return func(*args, **(kwargs or {}))
+
+    with RecordDistances() as distances:
+        actual = task.quantize()
+
+    assert sum(distances.sizes) == linear.weight.numel() * levels
+    assert max(distances.sizes) <= budget
+    assert task.sinkhorn_stats["applied_tiles"] == 0
+    torch.testing.assert_close(
+        actual[0][0, [0, 2, 4]], torch.tensor([0.0, 0.0, first_positive]),
+        rtol=0, atol=0,
+    )
+    for actual_tensor, expected_tensor in zip(actual[:4], expected[:4]):
+        torch.testing.assert_close(actual_tensor, expected_tensor, rtol=0, atol=0)
+    torch.testing.assert_close(task.sinq_scale, oracle.sinq_scale, rtol=0, atol=0)
+
+
 def test_sinq_2d_group_gate_applies_only_low_kurtosis_tiles():
     linear = nn.Linear(16, 16, bias=False)
     with torch.no_grad():
@@ -1705,14 +1853,133 @@ def test_sinq_scaled_decode_range_gate_rejects_activation_overflow():
     assert not module._decoded_weight_fits(torch.float16)
 
 
-def test_sinq_dense_fallback_decodes_in_activation_dtype(monkeypatch):
+@pytest.mark.parametrize(
+    ("factor", "fits"),
+    [
+        (0.25, False),
+        (0.5, False),
+        (0.5 + 2.0**-24, False),
+        (1.0, False),
+        (512 - 2.0**-15, False),
+        (512.0, True),
+    ],
+)
+def test_sinq_batch_path_at_fp16_scaled_weight_floor(factor, fits):
+    """Cover half the smallest subnormal and the conservative dispatch floor."""
+
+    in_features = out_features = 2048
+    group_size = 128
+    stored_scale = 2.0**-24
+    source = nn.Linear(
+        in_features, out_features, bias=False, dtype=torch.float32
+    )
+    with torch.no_grad():
+        source.weight.fill_(stored_scale)
+    scales = torch.full(
+        (out_features, in_features // group_size), stored_scale
+    )
+    zeros = torch.full(
+        (out_features, in_features // group_size), 8, dtype=torch.int32
+    )
+    g_idx = torch.arange(in_features, dtype=torch.int32) // group_size
+    column_scale = torch.full((in_features,), factor)
+    module = SinqLinear(
+        bits=4,
+        group_size=group_size,
+        desc_act=False,
+        sym=False,
+        in_features=in_features,
+        out_features=out_features,
+        register_buffers=False,
+        dtype=torch.float16,
+        compile=False,
+    )
+    hf_pack_layer(
+        module,
+        source,
+        scales=scales,
+        zeros=zeros,
+        g_idx=g_idx,
+        scales_extra=column_scale,
+    )
+    module.eval()
+    module.post_init()
+
+    # 2**-25 is the round-to-zero boundary. The range gate uses 2**-15
+    # to also limit the relative error when rounding a nonzero subnormal.
+    assert module._scaled_decode_fits(torch.float32)
+    assert module._decoded_weight_fits(torch.float16) is fits
+
+    row = torch.full((1, in_features), 512, dtype=torch.float16)
+    expected_value = (source.weight[0, :].double() * factor).sum() * 512
+    expected = torch.full(
+        (1, out_features), expected_value.item(), dtype=torch.float16
+    )
+    for batch in (1, 2, 8):
+        actual = module(row.repeat(batch, 1))
+        torch.testing.assert_close(
+            actual, expected.expand(batch, out_features), rtol=0, atol=0
+        )
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["dense", "streaming-tile"])
+@pytest.mark.parametrize(
+    ("affine_weight", "factor"),
+    [
+        pytest.param(2.0**-22, 2.0**16, id="column-overflow"),
+        pytest.param(2.0**13, 2.0**-26, id="column-underflow"),
+    ],
+)
+def test_sinq_folds_column_scale_before_fp16_cast(affine_weight, factor, streaming):
+    weight = torch.zeros(3, 8)
+    weight[:, 0] = affine_weight
+    column_scale = torch.full((8,), factor)
+    module = _pack_known_sinq_weight(weight, None, column_scale)
+    x = torch.eye(8, dtype=torch.float16)
+    expected = F.linear(x.double(), weight.double() * column_scale.double()).half()
+
+    assert module._decoded_weight_fits(x.dtype)
+    if streaming:
+        tile = torch.empty_like(expected)
+        module._stream_dequantize_tile(
+            tile, module._stream_decode_qzeros(), module._stream_g_idx_long(),
+            0, module.out_features, x.dtype, input_scale=module.sinq_scale,
+        )
+        actual = tile
+    else:
+        actual = module(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    ("affine_weight", "factor", "activation"),
+    [
+        pytest.param(16.0, 2.0**126, 2.0**-10, id="folded-overflow"),
+        pytest.param(2.0**-22, 2.0**-128, 2.0**40, id="folded-underflow"),
+    ],
+)
+def test_sinq_dense_fallback_keeps_folded_weight_outside_fp32_range(
+    affine_weight, factor, activation
+):
+    weight = torch.zeros(3, 8)
+    weight[:, 0] = affine_weight
+    column_scale = torch.full((8,), factor)
+    module = _pack_known_sinq_weight(weight, None, column_scale, dtype=torch.bfloat16)
+    x = torch.zeros(2, 8, dtype=torch.bfloat16)
+    x[:, 0] = torch.tensor([activation, -activation])
+    expected = F.linear(x.double(), weight.double() * column_scale.double()).to(x.dtype)
+
+    torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
+    assert not module._decoded_weight_fits(torch.float32)
+    torch.testing.assert_close(module.dequantize_weight(dtype=torch.float32), weight.T)
+
+
+def test_sinq_dense_fallback_casts_folded_weight_to_activation_dtype(monkeypatch):
     _, _, module = _quantize_and_pack(dtype=torch.bfloat16)
     x = torch.randn(2, 64, dtype=torch.bfloat16)
     raw_weight = type(module).dequantize_weight(module, dtype=torch.float64)
-    expected = F.linear(
-        x.double() * module.sinq_scale.double(),
-        raw_weight.double().T,
-    ).to(x.dtype)
+    folded = (raw_weight * module.sinq_scale.double().unsqueeze(1)).to(x.dtype)
+    expected = F.linear(x.double(), folded.double().T).to(x.dtype)
     calls = []
     original = module.dequantize_weight
 
@@ -1723,11 +1990,9 @@ def test_sinq_dense_fallback_decodes_in_activation_dtype(monkeypatch):
     monkeypatch.setattr(module, "dequantize_weight", wrapped)
     actual = module(x)
 
-    # The CPU forward has no fused kernel; the scaled dense fallback still
-    # decodes in the activation dtype when the folded weight fits it.
-    assert calls == [torch.bfloat16]
-    assert actual.dtype == x.dtype
-    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    assert module._decoded_weight_fits(x.dtype)
+    assert calls == [torch.float32]
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 def test_sinq_dense_fallback_keeps_wide_decode_when_scaled_weight_overflows(monkeypatch):

@@ -326,6 +326,22 @@ def _linear() -> nn.Linear:
     return nn.Linear(HIDDEN, 4, bias=False, dtype=torch.float32).eval()
 
 
+@pytest.mark.parametrize("exclude", [False, True])
+def test_llvq_hessian_uses_attended_non_sink_rows(exclude):
+    from gptqmodel.looper.llvq_processor import LLVQ, LLVQProcessor
+
+    layer = _linear()
+    task = LLVQ(layer)
+    processor = _flagged_processor(LLVQProcessor, exclude=exclude, tasks={"proj": task})
+    x = _inputs()
+    _bind_masks(processor, x)
+    _wrapped_hook(processor, "proj")(layer, (x,), layer(x))
+    rows = (_retained_rows(x) if exclude else x[_batch()[1].bool()]).double()
+    assert task.nsamples == len(rows)
+    hessian = task.materialize_hessian(torch.device("cpu"))
+    torch.testing.assert_close(hessian.double(), rows.T @ rows / len(rows), rtol=1e-6, atol=1e-7)
+
+
 def test_gptq_hessian_matches_float64_oracle_on_retained_rows():
     layer = _linear()
     task = GPTQ(layer, qcfg=QuantizeConfig(bits=4, group_size=4))

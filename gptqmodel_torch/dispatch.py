@@ -329,6 +329,8 @@ class ContinuousDispatch:
                 if self.conditional is None:
                     raise ValueError("This dispatcher accepts token IDs only")
                 context = self.conditional.new_context(processor_inputs)
+                if hasattr(self.conditional, "prepare_prompt"):
+                    tokens = self.conditional.prepare_prompt(tokens, context)
             elif not self.replay_prefix and getattr(self.conditional, "requires_rotary_context", False):
                 context = self.conditional.new_context()
                 context.text_forward = self.forward
@@ -409,7 +411,7 @@ class ContinuousDispatch:
             logits = self.forward(input_ids=ids, attention_mask=mask, cache=cache, use_cache=True).logits
         else:
             pos = torch.tensor(positions, device=device)[:, None]
-            if self.sliding_window is None and (self.layer_windows is None or length == 1):
+            if self.sliding_window is None and length == 1:
                 valid = torch.arange(max(positions) + 1, device=device) <= pos
                 mask = torch.zeros(valid.shape, device=device, dtype=self.dtype)
                 mask.masked_fill_(~valid, torch.finfo(mask.dtype).min)
@@ -440,7 +442,7 @@ class ContinuousDispatch:
                 group = (
                     "text",
                     req.position if self.model_masks or self.replay_prefix else None,
-                    req.prompt_length if self.full_prefill or (self.replay_prefix and req.position == 0) else None,
+                    req.prompt_length if (self.full_prefill or self.replay_prefix) and req.position == 0 else None,
                 )
             groups[group].append((ident, req))
         choices = {}

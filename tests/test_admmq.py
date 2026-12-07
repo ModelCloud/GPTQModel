@@ -8,12 +8,16 @@ weights, so it is independent of the solver's internal bookkeeping.
 """
 
 import math
+import weakref
 from dataclasses import replace
+from time import time
+from types import SimpleNamespace
 
 import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
 from gptqmodel.quantization.admmq import (
     ADMMQ,
     _Grid,
@@ -166,6 +170,36 @@ def test_admmq_config_defaults():
     assert cfg.pairswap_mode == "always"
     assert cfg.static_groups is False
     assert cfg.act_group_aware is False
+    assert cfg.grid_search == "fallback"
+
+
+def test_admmq_grid_search_config_roundtrip_and_validation():
+    cfg = ADMMQConfig(bits=4, group_size=128, grid_search="off")
+    assert cfg.grid_search == "off"
+
+    payload = cfg.to_dict()
+    assert payload["meta"]["grid_search"] == "off"
+    restored = QuantizeConfig(**payload)
+    assert isinstance(restored, ADMMQConfig)
+    assert restored.grid_search == "off"
+
+    with pytest.raises((TypeError, ValueError), match="grid_search"):
+        ADMMQConfig(bits=4, group_size=128, grid_search="sometimes")
+
+
+@pytest.mark.parametrize("policy", ["off", "bad", True])
+def test_admmq_dynamic_grid_search_validates_and_applies(policy):
+    dynamic = {"proj": {"grid_search": policy}}
+    if policy != "off":
+        with pytest.raises(ValueError, match=r"dynamic\['proj'\]\.grid_search"):
+            ADMMQConfig(dynamic=dynamic)
+        return
+
+    cfg = ADMMQConfig(grid_search="always", dynamic=dynamic)
+    restored = QuantizeConfig(**cfg.to_dict())
+    layer_config = clone_gptq_config_for_module(restored, "proj")
+    assert layer_config.grid_search == "off"
+    assert restored.grid_search == "always"
 
 
 @pytest.mark.parametrize(
@@ -209,7 +243,7 @@ def test_admmq_three_bit_default_uses_the_mse_grid():
     weight = torch.randn(OUT_FEATURES, IN_FEATURES) * 0.2
     x = _calibration()
 
-    def solve(mse):
+    def solve(mse, grid_search):
         layer = _make_layer(weight)
         cfg = ADMMQConfig(
             bits=3,
@@ -219,13 +253,16 @@ def test_admmq_three_bit_default_uses_the_mse_grid():
             pairswap_mode="off",
             offload_to_disk=False,
             mse=mse,
+            grid_search=grid_search,
         )
         _, result = _run_solver(ADMMQ, layer, cfg, x)
         return result
 
-    default = solve(None)
-    disabled = solve(0.0)
-    enabled = solve(MSEConfig(norm=2.0))
+    # Isolate the bit-adaptive `mse` default from the grid selector, which
+    # intentionally compares both standard grids when it is enabled.
+    default = solve(None, grid_search="off")
+    disabled = solve(0.0, grid_search="off")
+    enabled = solve(MSEConfig(norm=2.0), grid_search="off")
 
     assert torch.equal(default[0], enabled[0])
     assert torch.equal(default[1], enabled[1])
@@ -553,6 +590,180 @@ def test_pairswap_reconstructs_exact_grid_values_from_selected_codes():
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
+def _pairswap_reference(solver, weight, quantized, hessian, grids):
+    """Host-decision form of pair-swap, kept as an independent oracle.
+
+    It draws one CPU permutation per batch, selects the pair on the host and
+    counts flips on the host, matching the solver's original loop. The
+    batched-transfer implementation must reproduce it exactly for one seed.
+    """
+
+    cfg = solver.qcfg
+    device = quantized.device
+    columns = solver.columns
+    scale = torch.cat([grid.scale for grid in grids], dim=1)
+    zero = torch.cat([grid.zero for grid in grids], dim=1)
+    group_size = columns if int(cfg.group_size) <= 0 else int(cfg.group_size)
+    group_of_column = torch.arange(columns, device=device) // group_size
+    column_scale = scale[:, group_of_column]
+    column_zero = zero[:, group_of_column]
+    code_lo = torch.cat(
+        [
+            grid.code_lo.expand(-1, grid.end - grid.start)
+            if grid.code_lo is not None
+            else torch.zeros((quantized.shape[0], grid.end - grid.start), device=device, dtype=quantized.dtype)
+            for grid in grids
+        ],
+        dim=1,
+    )
+    code_hi = torch.cat(
+        [
+            grid.code_hi.expand(-1, grid.end - grid.start)
+            if grid.code_hi is not None
+            else torch.full((quantized.shape[0], grid.end - grid.start), float(grid.maxq), device=device, dtype=quantized.dtype)
+            for grid in grids
+        ],
+        dim=1,
+    )
+    code = torch.round(quantized / column_scale) + column_zero
+    generator = torch.Generator(device="cpu").manual_seed(int(cfg.pairswap_seed))
+    gradient = (weight - quantized) @ hessian
+    pairs_per_batch = max(1, int(cfg.pairswap_pairs))
+    batches_per_round = max(1, int(cfg.pairswap_batch))
+    flips = 0
+
+    for _ in range(int(cfg.pairswap_rounds)):
+        applied_any = False
+        for _ in range(batches_per_round):
+            available = columns // 2
+            if available < 1:
+                break
+            count = min(pairs_per_batch, available)
+            order = torch.randperm(columns, generator=generator)[: 2 * count]
+            pairs = order.reshape(count, 2).to(device)
+            first = pairs[:, 0]
+            second = pairs[:, 1]
+            deltas = pairswap_delta(
+                gradient[:, first],
+                gradient[:, second],
+                hessian[first, first].unsqueeze(0),
+                hessian[second, second].unsqueeze(0),
+                hessian[first, second].unsqueeze(0),
+                column_scale[:, first],
+                column_scale[:, second],
+            )
+            up_first = code[:, first] < code_hi[:, first]
+            down_first = code[:, first] > code_lo[:, first]
+            up_second = code[:, second] < code_hi[:, second]
+            down_second = code[:, second] > code_lo[:, second]
+            valid = (
+                up_first & up_second,
+                up_first & down_second,
+                down_first & up_second,
+                down_first & down_second,
+            )
+            zero_delta = torch.zeros_like(deltas[0])
+            masked = [torch.where(ok, delta, zero_delta) for ok, delta in zip(valid, deltas)]
+            best_delta, best_combo = torch.stack(masked, dim=0).min(dim=0)
+            gain = (-best_delta).relu().sum(dim=0)
+            chosen_pair = int(gain.argmax().item())
+            if float(gain[chosen_pair]) <= 0.0:
+                continue
+
+            improving = best_delta[:, chosen_pair] < 0.0
+            combo = best_combo[:, chosen_pair]
+            sign_first = torch.where((combo == 0) | (combo == 1), 1.0, -1.0)
+            sign_second = torch.where((combo == 0) | (combo == 2), 1.0, -1.0)
+            first_column = int(first[chosen_pair].item())
+            second_column = int(second[chosen_pair].item())
+            code[:, first_column] += torch.where(improving, sign_first, 0.0)
+            code[:, second_column] += torch.where(improving, sign_second, 0.0)
+            new_first = column_scale[:, first_column] * (code[:, first_column] - column_zero[:, first_column])
+            new_second = column_scale[:, second_column] * (code[:, second_column] - column_zero[:, second_column])
+            shift_first = new_first - quantized[:, first_column]
+            shift_second = new_second - quantized[:, second_column]
+            quantized[:, first_column] = new_first
+            quantized[:, second_column] = new_second
+            gradient.addr_(shift_first, hessian[first_column], alpha=-1.0)
+            gradient.addr_(shift_second, hessian[second_column], alpha=-1.0)
+            flips += int(improving.sum().item())
+            applied_any = True
+        if not applied_any:
+            break
+
+    return quantized, flips
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_pairswap_batched_pairs_match_host_decision_reference(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+
+    torch.manual_seed(11)
+    weight = (torch.randn(OUT_FEATURES, IN_FEATURES) * 0.2).to(device)
+    x = _calibration().to(device)
+    hessian = _damped_hessian(x, 0.01)
+    config = _small_config(
+        group_size=-1,
+        pairswap_mode="always",
+        pairswap_rounds=3,
+        pairswap_batch=4,
+        pairswap_pairs=3,
+        pairswap_seed=17,
+    )
+    solver = ADMMQ(_make_layer(weight.cpu()).to(device), qcfg=config)
+    solver.quantizer.configure(perchannel=True)
+    solver.add_batch(x, None)
+    grids = solver._fit_grids(weight)
+    initial = solver._project(weight, grids)
+
+    expected, expected_flips = _pairswap_reference(solver, weight, initial.clone(), hessian, grids)
+    with torch.device(device):
+        actual, flips = solver._pairswap(weight, initial.clone(), hessian, grids)
+
+    assert flips == expected_flips
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("improves", [False, True], ids=["no-gain", "tied-gains"])
+def test_pairswap_bounds_host_reads_per_batch(device, improves):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+
+    # Every pair has the same gain. With a positive gain, only the first
+    # pair in the seeded order should move, and only once per output row.
+    weight = torch.full((1, 4), 0.75 if improves else 0.0, device=device)
+    initial = torch.zeros_like(weight)
+    hessian = torch.eye(4, device=device)
+    scale = torch.ones((1, 1), device=device)
+    grid = _Grid(0, 4, scale, torch.zeros_like(scale), None, None, 7)
+    config = _small_config(
+        group_size=-1,
+        pairswap_mode="always",
+        pairswap_rounds=1,
+        pairswap_batch=1,
+        pairswap_pairs=2,
+        pairswap_seed=17,
+    )
+    solver = ADMMQ(_make_layer(weight.cpu()).to(device), qcfg=config)
+    expected = initial.clone()
+    if improves:
+        generator = torch.Generator(device="cpu").manual_seed(config.pairswap_seed)
+        first_pair = torch.randperm(4, generator=generator, device="cpu")[:2].to(device)
+        expected[:, first_pair] = 1.0
+
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        actual, flips = solver._pairswap(weight, initial, hessian, [grid])
+
+    assert flips == int(improves)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    # The dispatcher also exposes the implicit scalar conversions made by
+    # indexing a tensor with a 0-D tensor. A Python item() wrapper misses them.
+    reads = sum(event.count for event in profile.key_averages() if event.key == "aten::_local_scalar_dense")
+    assert reads == 2  # One gain per batch and one flip count per solve.
+
+
 def test_projection_objective_is_squared_frobenius_norm():
     target = torch.tensor([[1.0, -2.0], [3.0, 0.5]])
     projected = torch.tensor([[1.5, -2.0], [2.0, 1.5]])
@@ -572,6 +783,9 @@ def _small_config(**overrides):
         "max_iter": 40,
         "switch_iter": 10,
         "pairswap_mode": "off",
+        # Solver-mechanics fixtures run one grid so the refresh and failure
+        # paths stay deterministic; the grid selector has dedicated tests.
+        "grid_search": "off",
         # Solver-mechanics fixtures are tuned without the shrink grid; the
         # bit-adaptive default is covered separately.
         "mse": 0.0,
@@ -640,6 +854,245 @@ def test_admmq_projection_stays_exactly_on_the_fitted_grid():
 
     # The solver must not retain dense Hessian/workspace state after the solve.
     assert solver.H is None
+
+
+def test_admmq_grid_search_keeps_the_best_standard_start():
+    """A rounding-level amax shift must not lock the solve into a worse basin.
+
+    The fixture is a small deterministic layer whose amax grid lands in a
+    local solution more than three times worse than the standard MSE grid.
+    Running both standard starts and keeping the lower final objective must
+    recover the MSE result instead of returning the amax one.
+    """
+
+    x = _calibration()
+    generator = torch.Generator().manual_seed(107)
+    weight = torch.randn(OUT_FEATURES, IN_FEATURES, generator=generator) * 0.2
+
+    def solve(grid_search):
+        cfg = ADMMQConfig(
+            bits=3,
+            group_size=4,
+            sym=False,
+            max_iter=40,
+            switch_iter=10,
+            pairswap_mode="off",
+            offload_to_disk=False,
+            mse=MSEConfig(norm=0.0),
+            grid_search=grid_search,
+        )
+        solver, result = _run_solver(ADMMQ, _make_layer(weight), cfg, x)
+        return solver, result
+
+    amax_solver, amax_result = solve("off")
+    guard_solver, guard_result = solve("always")
+    amax = amax_solver.admmq_diagnostics
+    guard = guard_solver.admmq_diagnostics
+
+    assert amax["grid_candidates"] == [0.0]
+    assert guard["grid_candidates"] == [0.0, 2.0]
+    assert guard["grid_selected"] == 2.0
+    assert guard["grid_mse_norm"] == 2.0
+    assert guard["grid_final_objectives"][2.0] <= guard["grid_final_objectives"][0.0]
+    assert guard["final_objective"] == pytest.approx(guard["grid_final_objectives"][2.0])
+    assert guard["final_objective"] < amax["final_objective"] * 0.5
+    assert guard["grid_selection_gain"] > 0.5
+    assert not torch.equal(guard_result[0], amax_result[0])
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("primary_norm", [0.0, 2.0])
+def test_admmq_grid_search_preserves_zero_objectives_and_primary_ties(device, primary_norm):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    weight = torch.zeros(OUT_FEATURES, IN_FEATURES, device=device)
+    config = _small_config(max_iter=2, grid_search="always", mse=primary_norm)
+
+    solver, result = _run_solver(ADMMQ, _make_layer(weight).to(device), config, _calibration().to(device))
+
+    torch.testing.assert_close(result[0], weight, rtol=0, atol=0)
+    diagnostics = solver.admmq_diagnostics
+    assert diagnostics["grid_final_objectives"] == {0.0: 0.0, 2.0: 0.0}
+    assert diagnostics["grid_selected"] == primary_norm
+    assert diagnostics["grid_selection_gain"] == 0.0
+
+
+@pytest.mark.parametrize("primary_norm", [0.0, 2.0, 1.5])
+def test_admmq_grid_search_preserves_mse_workspace_budget(monkeypatch, primary_norm):
+    weight = torch.ones(OUT_FEATURES, IN_FEATURES)
+    config = _small_config(
+        max_iter=1, grid_search="always", mse=MSEConfig(norm=primary_norm, grid_budget=0)
+    )
+    budgets = set()
+    fit_weight = Quantizer.fit_weight
+
+    def record_budget(quantizer, weight, limits):
+        budgets.add((quantizer.qcfg.mse.norm, quantizer.qcfg.mse.grid_budget))
+        return fit_weight(quantizer, weight, limits)
+
+    monkeypatch.setattr(Quantizer, "fit_weight", record_budget)
+    _run_solver(ADMMQ, _make_layer(weight), config, _calibration())
+
+    expected_norms = {0.0, 2.0} if primary_norm in (0.0, 2.0) else {primary_norm}
+    assert budgets == {(norm, 0) for norm in expected_norms}
+    assert config.mse.norm == primary_norm
+
+
+@pytest.mark.parametrize("retry_succeeds", [True, False])
+def test_admmq_grid_search_releases_failed_start_workspace(monkeypatch, retry_succeeds):
+    weight = torch.randn(OUT_FEATURES, IN_FEATURES, generator=torch.Generator().manual_seed(107))
+    x = _calibration()
+    config = _small_config(max_iter=1, grid_search="fallback")
+    _, expected = _run_solver(ADMMQ, _make_layer(weight), replace(config, mse=2.0, grid_search="off"), x)
+    eigh = torch.linalg.eigh
+    failed_matrix = None
+
+    def fail_first_eigh(matrix):
+        nonlocal failed_matrix
+        if failed_matrix is None:
+            failed_matrix = weakref.ref(matrix)
+            raise torch._C._LinAlgError("injected primary factorization failure")
+        assert failed_matrix() is None
+        if not retry_succeeds:
+            raise torch._C._LinAlgError("injected alternate factorization failure")
+        return eigh(matrix)
+
+    monkeypatch.setattr(torch.linalg, "eigh", fail_first_eigh)
+    solver, actual = _run_solver(ADMMQ, _make_layer(weight), config, x)
+
+    diagnostics = solver.admmq_diagnostics
+    assert diagnostics["grid_candidates"] == [0.0, 2.0]
+    assert diagnostics["grid_failed_starts"][0] == {"mse_norm": 0.0, "reason": "eigh_failure"}
+    if retry_succeeds:
+        assert diagnostics["grid_selected"] == 2.0
+        assert summarize_admmq_diagnostics({"proj": diagnostics})["grid_selected_layers"] == ["proj"]
+        for tensor, reference in zip(actual[:4], expected[:4]):
+            torch.testing.assert_close(tensor, reference, rtol=0, atol=0)
+        assert actual[5] == pytest.approx(expected[5], rel=1e-6)
+    else:
+        assert diagnostics["grid_failed_starts"][1] == {"mse_norm": 2.0, "reason": "eigh_failure"}
+        assert diagnostics["grid_final_objectives"] == {}
+        assert diagnostics["fallback_reason"] == "eigh_failure"
+        assert diagnostics["fallback_to_rtn"] is True
+        torch.testing.assert_close(actual[0], _rtn_grid_projection(weight, config, solver.module), rtol=0, atol=0)
+
+
+def test_admmq_grid_search_discards_non_finite_primary_objective(monkeypatch):
+    weight = torch.randn(OUT_FEATURES, IN_FEATURES, generator=torch.Generator().manual_seed(107))
+    x = _calibration()
+    config = _small_config(max_iter=1, update_iter=2, grid_search="fallback")
+    reference, expected = _run_solver(ADMMQ, _make_layer(weight), replace(config, mse=2.0, grid_search="off"), x)
+    solver = ADMMQ(_make_layer(weight), qcfg=config)
+    solver.quantizer.configure(perchannel=True)
+    solver.add_batch(x, None)
+    objective = solver._objective
+    # Inject overflow in both the primary grid's RTN baseline and final score.
+    primary_scores = iter([float("nan"), float("nan")])
+
+    def fail_primary_score(*args):
+        value = next(primary_scores, None)
+        return weight.new_tensor(value) if value is not None else objective(*args)
+
+    monkeypatch.setattr(solver, "_objective", fail_primary_score)
+    actual = solver.quantize()
+    diagnostics = solver.admmq_diagnostics
+    assert diagnostics["grid_selected"] == 2.0
+    assert diagnostics["grid_final_objectives"] == {2.0: reference.admmq_diagnostics["final_objective"]}
+    assert diagnostics["grid_failed_starts"] == [{"mse_norm": 0.0, "reason": "non_finite_loss"}]
+    for tensor, reference_tensor in zip(actual[:4], expected[:4]):
+        torch.testing.assert_close(tensor, reference_tensor, rtol=0, atol=0)
+    assert actual[5] == pytest.approx(expected[5], rel=1e-6)
+
+
+def test_admmq_grid_search_can_keep_the_amax_start():
+    """The selector is not an unconditional MSE switch."""
+
+    x = _calibration()
+    generator = torch.Generator().manual_seed(183)
+    weight = torch.randn(OUT_FEATURES, IN_FEATURES, generator=generator) * 0.2
+
+    cfg = ADMMQConfig(
+        bits=3,
+        group_size=4,
+        sym=False,
+        max_iter=40,
+        switch_iter=10,
+        pairswap_mode="off",
+        offload_to_disk=False,
+        mse=MSEConfig(norm=0.0),
+        grid_search="always",
+    )
+    solver, _ = _run_solver(ADMMQ, _make_layer(weight), cfg, x)
+    diagnostics = solver.admmq_diagnostics
+
+    assert diagnostics["grid_candidates"] == [0.0, 2.0]
+    assert diagnostics["grid_selected"] == 0.0
+    assert diagnostics["grid_final_objectives"][0.0] <= diagnostics["grid_final_objectives"][2.0]
+    assert diagnostics["grid_selection_gain"] == pytest.approx(0.0)
+
+
+def test_admmq_grid_search_fallback_retries_a_stuck_start():
+    """The default policy retries the alternate grid when the primary falls back."""
+
+    x = _calibration()
+    generator = torch.Generator().manual_seed(107)
+    weight = torch.randn(OUT_FEATURES, IN_FEATURES, generator=generator) * 0.2
+
+    def solve(grid_search):
+        cfg = ADMMQConfig(
+            bits=3,
+            group_size=4,
+            sym=False,
+            max_iter=40,
+            switch_iter=10,
+            pairswap_mode="off",
+            offload_to_disk=False,
+            mse=MSEConfig(norm=0.0),
+            grid_search=grid_search,
+        )
+        solver, result = _run_solver(ADMMQ, _make_layer(weight), cfg, x)
+        return solver, result
+
+    off_solver, off_result = solve("off")
+    fallback_solver, fallback_result = solve("fallback")
+    off = off_solver.admmq_diagnostics
+    fallback = fallback_solver.admmq_diagnostics
+
+    assert off["fallback_to_rtn"] is True
+    assert fallback["grid_candidates"] == [0.0, 2.0]
+    assert fallback["grid_selected"] == 2.0
+    assert fallback["final_objective"] < off["final_objective"] * 0.5
+    assert fallback["grid_selection_gain"] > 0.5
+    assert not torch.equal(fallback_result[0], off_result[0])
+
+
+def test_admmq_grid_search_fallback_leaves_a_healthy_start_alone():
+    """The default policy does not spend a second solve on a healthy primary."""
+
+    x = _calibration()
+    generator = torch.Generator().manual_seed(183)
+    weight = torch.randn(OUT_FEATURES, IN_FEATURES, generator=generator) * 0.2
+
+    cfg = ADMMQConfig(
+        bits=3,
+        group_size=4,
+        sym=False,
+        max_iter=40,
+        switch_iter=10,
+        pairswap_mode="off",
+        offload_to_disk=False,
+        mse=MSEConfig(norm=0.0),
+        grid_search="fallback",
+    )
+    solver, _ = _run_solver(ADMMQ, _make_layer(weight), cfg, x)
+    diagnostics = solver.admmq_diagnostics
+
+    assert diagnostics["fallback_to_rtn"] is False
+    assert diagnostics["grid_candidates"] == [0.0]
+    assert diagnostics["grid_selected"] == 0.0
+    assert diagnostics["grid_final_objectives"][0.0] == pytest.approx(
+        diagnostics["final_objective"]
+    )
 
 
 def test_admmq_beats_rtn_and_is_competitive_with_gptq_on_ill_conditioned_fixture():
@@ -919,6 +1372,7 @@ def test_admmq_fallback_reports_retry_instead_of_discarded_attempt(monkeypatch):
     assert diagnostics["iterations"] == 0
     assert diagnostics["condition_number"] is None
     assert diagnostics["pairswap_ran"] is False
+    assert diagnostics["eigh_seconds"] > first_attempt["eigh_seconds"]
 
 
 @pytest.mark.parametrize(
@@ -1037,6 +1491,9 @@ def test_admmq_diagnostics_summary_names_stop_reasons_and_distributions():
             "pairswap_flips": 3,
             "fallback_to_rtn": False,
             "fallback_reason": None,
+            "grid_candidates": [0.0, 2.0],
+            "grid_selected": 2.0,
+            "grid_selection_gain": 0.1,
         },
         "b": {
             "status": "solved",
@@ -1102,6 +1559,8 @@ def test_admmq_diagnostics_summary_names_stop_reasons_and_distributions():
     assert summary["condition_number"] == {"min": 10.0, "median": 20.0, "max": 30.0}
     assert summary["condition_number_nonfinite"] == 1
     assert summary["iterations"] == {"min": 5.0, "median": 10.0, "max": 10.0}
+    assert summary["grid_selected_layers"] == ["a"]
+    assert summary["grid_selection_gain"] == {"min": 0.1, "median": 0.1, "max": 0.1}
 
     alert = admmq_diagnostics_alert(summary)
     assert alert is not None
@@ -1244,9 +1703,9 @@ def test_admmq_unqualified_device_restarts_the_solve_on_the_host(monkeypatch, de
     solve = solver._admm_weight_solve
     seen = []
 
-    def record_solve(weight, hessian):
+    def record_solve(weight, hessian, *, eigh_durations):
         seen.append((weight.device.type, hessian.device.type))
-        return solve(weight, hessian)
+        return solve(weight, hessian, eigh_durations=eigh_durations)
 
     monkeypatch.setattr(solver, "_admm_weight_solve", record_solve)
     actual = solver.quantize()
@@ -1300,7 +1759,7 @@ def _penalty_schedule_fixture(correlation: float, **overrides):
     )
     solver = ADMMQ(_make_layer(weight), qcfg=config)
     solver.quantizer.configure(perchannel=True)
-    solver._admm_weight_solve(weight, hessian)
+    solver._admm_weight_solve(weight, hessian, eigh_durations=[])
     return solver.admmq_diagnostics
 
 
@@ -1348,6 +1807,133 @@ def test_admmq_adaptive_penalty_can_be_disabled_for_an_ablation():
     assert diagnostics["rho_update"] == pytest.approx(1.1)
     expected = admm_rho_at(diagnostics["iterations"] - 1, 0.1, 1.1, 1)
     assert diagnostics["rho_final"] == pytest.approx(expected)
+
+
+def _float32_threshold_fixture(correlation_a: float, correlation_b: float):
+    """Run the solver on a float32 correlation matrix that straddles a gate."""
+
+    hessian = torch.tensor(
+        [
+            [1.0, correlation_a, correlation_b],
+            [correlation_a, 1.0, correlation_a],
+            [correlation_b, correlation_a, 1.0],
+        ],
+        dtype=torch.float32,
+    )
+    weight = torch.tensor(
+        [
+            [0.7, -0.2, 0.4],
+            [0.1, 0.4, -0.3],
+            [-0.3, 0.8, 0.2],
+            [0.2, -0.6, 0.5],
+        ],
+        dtype=torch.float32,
+    )
+    config = ADMMQConfig(
+        bits=3,
+        group_size=-1,
+        sym=True,
+        damp_percent=1e-12,
+        max_iter=3,
+        update_iter=1,
+        switch_iter=2,
+        pairswap_mode="auto",
+        mse=0,
+        rho=0.1,
+        rho_update=1.1,
+    )
+    solver = ADMMQ(_make_layer(weight), qcfg=config)
+    solver.quantizer.configure(perchannel=True)
+    solver._admm_weight_solve(weight, hessian, eigh_durations=[])
+    return solver.admmq_diagnostics
+
+
+@pytest.mark.parametrize(
+    ("correlation_a", "correlation_b", "threshold", "expected_rho"),
+    [
+        # The float64 spectrum is 50000.0004 while the float32 cast is
+        # 49999.9977, so the cast would keep the configured schedule.
+        (0.89428591728210449, 0.59962975978851318, 5e4, 0.05),
+        # The float64 spectrum is 300000.0035 while the float32 cast is
+        # 299999.9797, so the cast would select the moderate 0.05 branch.
+        (0.9192969799041748, 0.69023799896240234, 3e5, 0.01),
+    ],
+)
+def test_admmq_condition_number_uses_the_float64_spectrum(
+    correlation_a, correlation_b, threshold, expected_rho
+):
+    hessian = torch.tensor(
+        [
+            [1.0, correlation_a, correlation_b],
+            [correlation_a, 1.0, correlation_a],
+            [correlation_b, correlation_a, 1.0],
+        ],
+        dtype=torch.float32,
+    )
+    eigenvalues64 = torch.linalg.eigh(hessian.double()).eigenvalues.clamp_min(0)
+    condition64 = float(eigenvalues64[-1].item()) / float(eigenvalues64[0].item())
+    eigenvalues32 = eigenvalues64.to(torch.float32)
+    condition32 = float(eigenvalues32[-1].item()) / float(eigenvalues32[0].item())
+    # The fixture must cross the gate only after the float32 cast; otherwise
+    # the regression would not distinguish the two implementations.
+    assert condition64 > threshold
+    assert condition32 <= threshold
+
+    diagnostics = _float32_threshold_fixture(correlation_a, correlation_b)
+    assert diagnostics["condition_number"] == pytest.approx(condition64, rel=1e-12)
+    assert diagnostics["ill_conditioned"] is True
+    assert diagnostics["rho_initial"] == pytest.approx(expected_rho)
+    assert diagnostics["rho_update"] == pytest.approx(1.05)
+    assert diagnostics["pairswap_ran"] is True
+    assert diagnostics["fallback_to_rtn"] is False
+
+
+@pytest.mark.parametrize(
+    ("grid_search", "failed_starts", "durations"),
+    [
+        pytest.param("off", 0, [1.25], id="one-grid"),
+        pytest.param("always", 0, [1.25, 2.5], id="two-grids"),
+        pytest.param("always", 1, [1.25, 2.5], id="failed-primary"),
+        pytest.param("always", 2, [1.25, 2.5], id="all-failed"),
+    ],
+)
+def test_admmq_diagnostics_report_the_float64_eigh_cost(
+    monkeypatch, grid_search, failed_starts, durations
+):
+    elapsed = 0.0
+    attempts = 0
+    eigh = torch.linalg.eigh
+
+    def timed_eigh(matrix):
+        nonlocal elapsed, attempts
+        elapsed += durations[attempts]
+        attempts += 1
+        if attempts <= failed_starts:
+            raise torch._C._LinAlgError("injected factorization failure")
+        return eigh(matrix)
+
+    monkeypatch.setattr(
+        "gptqmodel.quantization.admmq.time",
+        SimpleNamespace(time=time, perf_counter=lambda: elapsed),
+    )
+    monkeypatch.setattr(torch.linalg, "eigh", timed_eigh)
+    config = _small_config(max_iter=1, grid_search=grid_search)
+    weight = torch.ones(OUT_FEATURES, IN_FEATURES)
+    solver, result = _run_solver(ADMMQ, _make_layer(weight), config, _calibration())
+    diagnostics = solver.admmq_diagnostics
+
+    assert attempts == len(durations)
+    assert len(diagnostics.get("grid_failed_starts", ())) == failed_starts
+    torch.testing.assert_close(result[0], weight, rtol=0, atol=0)
+    assert diagnostics["eigh_seconds"] == sum(durations)
+
+    summary = summarize_admmq_diagnostics({
+        "proj": diagnostics,
+        "untimed": {"eigh_seconds": None},
+        "nonfinite": {"eigh_seconds": float("nan")},
+    })
+    assert summary["eigh_seconds"] == dict.fromkeys(("min", "median", "max"), sum(durations))
+    assert summary["eigh_seconds_total"] == sum(durations)
 
 
 def test_admmq_auto_pairswap_refines_rank_deficient_calibration():

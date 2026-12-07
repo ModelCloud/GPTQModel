@@ -6,7 +6,6 @@ from dataclasses import replace
 
 import torch
 from torch import nn
-from transformers.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
@@ -15,6 +14,8 @@ from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..layer_rotary import LayerRotaryEmbedding
 from ..native.llama.modeling_llama import LlamaForCausalLM, apply_rotary_pos_emb, eager_attention_forward

@@ -116,9 +116,9 @@ that scale.
 GPTQ with both techniques:
 
 ```python
-from gptqmodel import EBSSConfig, GPTQModel, MoEQuantConfig, QuantizeConfig
+from gptqmodel import EBSSConfig, GPTQModel, MoEQuantConfig, GPTQConfig
 
-qcfg = QuantizeConfig(
+qcfg = GPTQConfig(
     bits=4,
     group_size=128,
     desc_act=False,
@@ -136,13 +136,12 @@ model.quantize()  # EBSS generates the calibration data
 AWQ with EBSS:
 
 ```python
-from gptqmodel import EBSSConfig, GPTQModel, MoEQuantConfig, QuantizeConfig
-from gptqmodel.quantization import FORMAT, METHOD
+from gptqmodel import EBSSConfig, GPTQModel, MoEQuantConfig, AWQConfig
+from gptqmodel.quantization import FORMAT
 
-qcfg = QuantizeConfig(
+qcfg = AWQConfig(
     bits=4,
     group_size=128,
-    method=METHOD.AWQ,
     format=FORMAT.GEMM,
     offload_to_disk=False,
     moequant=MoEQuantConfig(
@@ -164,7 +163,7 @@ moequant={"agq": True, "ebss": {"num_sentences": 64, "seq_len": 256}}
 - EBSS replaces `CalibrationConfig.dataset`. Passing both raises; the search
   never silently appends to or ignores caller data.
 - EBSS requires materialized weights. A lazy checkpoint shell raises before the
-  search; load with `QuantizeConfig(offload_to_disk=False)` or materialize the
+  search; load with `GPTQConfig(offload_to_disk=False)` or materialize the
   model first.
 - The search runs on the quantization device (`device=` or
   `QuantizeConfig.device`). The full model is staged there when it fits and

@@ -9,8 +9,9 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import GenerationMixin, PreTrainedConfig
-from transformers.activations import ACT2FN
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..native.auto import NativePreTrainedModel
 

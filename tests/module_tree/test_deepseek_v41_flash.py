@@ -511,8 +511,9 @@ def test_v41_cuda_load_runs_packed_projections(v41_checkpoint, monkeypatch):
     def dense_decode(*args, **kwargs):
         pytest.fail("A CUDA projection decoded the entire packed weight")
 
-    monkeypatch.setattr(layers, "dequantize_fp8", dense_decode)
-    monkeypatch.setattr(layers, "dequantize_deepseek_v4_fp4_expert", dense_decode)
+    from gptqmodel_torch.deepseek_v41 import layers as torch_layers
+
+    monkeypatch.setattr(torch_layers, "decode_weight", dense_decode)
     names = ("attn.wq_a", "attn.wo_a", "attn.indexer.wq_b", "ffn.experts.0.w1")
     generator = torch.Generator().manual_seed(13)
     fp4_levels = torch.tensor([0, .5, 1, 1.5, 2, 3, 4, 6, 0, -.5, -1, -1.5, -2, -3, -4, -6]).double()

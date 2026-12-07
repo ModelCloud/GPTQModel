@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Autoregressive ModernBERT with interleaved full and sliding-window layers."""
 from torch import nn
-from transformers.activations import ACT2FN
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.modeling_utils import slice_logits_to_keep
 from transformers.utils import can_return_tuple
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..native.gemma2.modeling_gemma2 import Gemma2Model
 from ..native.gemma3.modeling_gemma3 import Gemma3PreTrainedModel, Gemma3RotaryEmbedding

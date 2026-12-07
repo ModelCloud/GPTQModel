@@ -60,7 +60,9 @@ FP32 output, the scale is applied to that FP32 product, and the result is
 rounded once. No decoded weight exists, and no transpose copy is made.
 The FP32 output is required because the codes carry the inverse scale: the
 unscaled product can exceed the activation dtype's finite range even when the
-decoded weight is in range.
+decoded weight is in range. The BF16 row/tensor GEMM sees only FP8 codes, so
+the scaled output can remain finite even when an individual decoded weight
+exceeds the FP32 range.
 
 Block scales vary per `(block_row, block_col)` and cannot be factored out of
 the reduction. Those cast the exact codes to the activation dtype and divide
@@ -73,7 +75,7 @@ temporary or the transpose copy.
 flowchart TD
     A["TorchFP8Linear.forward"] --> B["_forward_dequant_matmul"]
     B --> C{"_lean_epilogue_eligible"}
-    C -- "range-safe row or tensor" --> D["_forward_lean_scaled_matmul<br/>cast codes, mm on .t(),<br/>FP32 output scale"]
+    C -- "row or tensor, BF16 or range-safe FP16" --> D["_forward_lean_scaled_matmul<br/>cast codes, mm on .t(),<br/>FP32 output scale"]
     C -- "range-safe block" --> E["cast codes, in-place FP32-opmath divide,<br/>mm on .t()"]
     C -- "native cast not bit-exact, E8M0,<br/>autocast, zero scale, padded block,<br/>autograd, not range-safe" --> F["dequantize_weight<br/>reference path"]
     D --> G["FP32 product + bias,<br/>round once to activation dtype"]
@@ -97,7 +99,7 @@ flowchart TD
 
 | Situation | Behaviour |
 | --- | --- |
-| Decoded weight outside the activation dtype's finite range | reference FP32 dequant + FP32 matmul |
+| Decoded weights exceed the finite range for FP16 or for BF16 block scales | reference FP32 dequant + FP32 matmul |
 | Zero inverse scale | reference path; the epilogue cannot reproduce `0/0` rows |
 | Block scale shape does not match the weight | reference path; padded/cropped scales keep `_expanded_scale_inv` |
 | `float8_e8m0fnu` | reference path; its CUDA cast produces NaNs |

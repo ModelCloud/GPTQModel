@@ -42,6 +42,7 @@ from ..utils.p2p import P2PConfig
 from ..utils.vptq import vptq_index_bits
 from .cptc import CPTCSpec
 from .gsq_training_config import GSQTrainingConfig
+from .nvfp4 import _validate_half_window
 
 
 log = setup_logger()
@@ -171,6 +172,7 @@ class FORMAT(str, Enum):
     EXL3 = "exl3"
     VPTQ = "vptq"
     TETRA = "tetra"
+    LLVQ = "llvq"
     NF12 = "nf12"
     CPTC = "cptc"
     # FITQ trellis tiles (https://github.com/Morrowmake/fitq), stored per module.
@@ -229,6 +231,7 @@ class METHOD(str, Enum):
     PARO = "paro"
     VPTQ = "vptq"
     TETRA = "tetra"
+    LLVQ = "llvq"
     FITQ = "fitq"
     MACAQ = "macaq"
     # NVFP4 weight-only: GPTQ's sequential error-feedback solve with
@@ -310,6 +313,7 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.VPTQ: (1, 2, 3, 4, 5, 6, 7, 8),
     # Tetra is a fixed 48-bit / 24-weight codebook: exactly 2 bits/weight.
     METHOD.TETRA: (2,),
+    METHOD.LLVQ: (2,),
     # FITQ code types t2, t2p5, t3, t3p5, t4, t5, t6.
     METHOD.FITQ: (2, 2.5, 3, 3.5, 4, 5, 6),
     # MACaQ packs OCP MXFP4: E2M1 values plus one E8M0 scale per 32 values.
@@ -3250,6 +3254,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.TETRA: {
         FORMAT.TETRA,
     },
+    METHOD.LLVQ: {
+        FORMAT.LLVQ,
+    },
     METHOD.FITQ: {
         FORMAT.FITQ,
     },
@@ -3381,6 +3388,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.TWLA: METHOD.TWLA,
     FORMAT.VPTQ: METHOD.VPTQ,
     FORMAT.TETRA: METHOD.TETRA,
+    FORMAT.LLVQ: METHOD.LLVQ,
     FORMAT.FITQ: METHOD.FITQ,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
     FORMAT.MXFP4: METHOD.MACAQ,
@@ -5783,6 +5791,14 @@ _DYNAMIC_INTEGER_BOUNDS: Dict[str, Tuple[int, Optional[int], bool, bool, str]] =
 #: PairSwap activation policy accepted by ``ADMMQConfig``.
 _ADMMQ_PAIRSWAP_MODES = ("always", "auto", "off")
 
+#: Grid-start policy accepted by ``ADMMQConfig``.
+_ADMMQ_GRID_SEARCH_MODES = ("off", "fallback", "always")
+
+_ADMMQ_DYNAMIC_CHOICES = {
+    "pairswap_mode": _ADMMQ_PAIRSWAP_MODES,
+    "grid_search": _ADMMQ_GRID_SEARCH_MODES,
+}
+
 
 def _coerce_dynamic_integer(owner_name: str, label: str, value: Any, range_text: str) -> int:
     """Coerce one dynamic integer the way the top-level ``int()`` path does."""
@@ -5873,10 +5889,11 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
             if number not in (4, 8):
                 raise ValueError(f"{owner_name}: `{label}` must be 4 or 8, got {value!r}.")
             continue
-        if canonical == "pairswap_mode":
-            if not isinstance(value, str) or value not in _ADMMQ_PAIRSWAP_MODES:
+        choices = _ADMMQ_DYNAMIC_CHOICES.get(canonical)
+        if choices is not None:
+            if not isinstance(value, str) or value not in choices:
                 raise ValueError(
-                    f"{owner_name}: `{label}` must be one of {list(_ADMMQ_PAIRSWAP_MODES)}, got {value!r}."
+                    f"{owner_name}: `{label}` must be one of {list(choices)}, got {value!r}."
                 )
             continue
         integer_bounds = _DYNAMIC_INTEGER_BOUNDS.get(canonical)
@@ -6210,7 +6227,11 @@ _ADMMQ_SOLVER_FIELDS = (
     "max_iter", "rho", "rho_update", "update_iter", "switch_iter", "early_stop_tol", "adaptive_penalty",
     "stagnation_window", "stagnation_tol", "refresh_on_stagnation", "refresh_accept_rel", "pairswap_mode",
     "pairswap_rounds", "pairswap_pairs", "pairswap_batch", "pairswap_seed", "pairswap_condition_threshold",
+    "grid_search",
 )
+# OSTQuant teacher top-k cache placement. The cache only changes calibration
+# time and host/device memory, so it is runtime-only and is not serialized.
+OST_TEACHER_CACHE_MODES = ("auto", "cpu", "device", "none")
 # OSTQuant transformation schedule, written to `meta` in this order
 # (`_META_FIELDS`). The exported tensors are already fused, so these are
 # calibration settings that never change inference.
@@ -6509,6 +6530,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.PARO,
         METHOD.VPTQ,
         METHOD.TETRA,
+        METHOD.LLVQ,
         METHOD.MACAQ,
         METHOD.TWLA,
         METHOD.EXL3,
@@ -7034,7 +7056,7 @@ def _drop_unapplied_options(payload: Dict[str, Any], target_cls: type) -> Dict[s
         changed = False
         for pattern, override in dynamic.items():
             if isinstance(override, Mapping):
-                if method is METHOD.TETRA and override:
+                if method in (METHOD.TETRA, METHOD.LLVQ) and override:
                     # Keep the original rule match while discarding its unused values.
                     cleaned[pattern] = {}
                     changed = True
@@ -9100,7 +9122,9 @@ class ADMMQConfig(GPTQConfig):
     # measured 4-bit WikiText-2 rows are better with the search off, while the
     # paper and the low-bit measurement favor it. ``None`` therefore selects
     # the bit-adaptive default: on for 3 bits, off for 4-8 bits. Any explicit
-    # value, including 0, overrides it.
+    # value, including 0, overrides it as the primary grid. With
+    # ``grid_search`` enabled, the solver may still run from the other
+    # standard grid and keep the better result.
     mse: Optional[Union[MSEConfig, Dict[str, Any], int, float]] = field(
         default=None,
         metadata={
@@ -9125,6 +9149,14 @@ class ADMMQConfig(GPTQConfig):
     stagnation_tol: float = field(default=1e-3)
     refresh_on_stagnation: bool = field(default=True)
     refresh_accept_rel: float = field(default=0.0)
+
+    # Grid-start policy. ``"fallback"`` (the default) keeps the configured
+    # start and retries the other standard grid only when it falls back to RTN
+    # or fails numerically. ``"always"`` runs both standard starts and keeps
+    # the lower final objective; it improves the layer objective but can move
+    # model perplexity, so it is opt-in. ``"off"`` runs only the configured
+    # grid. An explicit non-standard `mse` is a single start.
+    grid_search: str = field(default="fallback")
 
     # PairSwap local search over adjacent grid cells.
     pairswap_mode: str = field(default="always")
@@ -9210,6 +9242,14 @@ class ADMMQConfig(GPTQConfig):
                 f"{owner}: `pairswap_mode` must be one of {list(_ADMMQ_PAIRSWAP_MODES)}, "
                 f"got {self.pairswap_mode!r}."
             )
+        if (
+            not isinstance(self.grid_search, str)
+            or self.grid_search not in _ADMMQ_GRID_SEARCH_MODES
+        ):
+            raise ValueError(
+                f"{owner}: `grid_search` must be one of {list(_ADMMQ_GRID_SEARCH_MODES)}, "
+                f"got {self.grid_search!r}."
+            )
 
     def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
         super()._update_meta_payload(meta_payload)
@@ -9286,6 +9326,22 @@ class OstQuantConfig(GPTQConfig):
         metadata={
             "help": "Calibration rows per forward/backward micro-batch. Lower values reduce "
                     "peak memory; must not exceed `ost_batch_size`."
+        },
+    )
+    ost_teacher_cache: str = field(
+        default="auto",
+        metadata={
+            "help": "Where to cache the teacher's per-row top-k logits: 'auto' uses host "
+                    "memory within `ost_teacher_cache_max_mb`. Use 'cpu' or 'device' to select "
+                    "placement explicitly or 'none' to disable caching. Caching requires single-row "
+                    "micro-batches and fixed RoPE."
+        },
+    )
+    ost_teacher_cache_max_mb: int = field(
+        default=2048,
+        metadata={
+            "help": "Cache tensor budget in MiB for `ost_teacher_cache='auto'`. "
+                    "Explicit placement modes use this budget only for warnings."
         },
     )
     ost_seed: int = field(default=42, metadata={"help": "Seed for WOMI initialization and batch order"})
@@ -9431,6 +9487,20 @@ class OstQuantConfig(GPTQConfig):
             raise ValueError(
                 f"{owner}: `ost_micro_batch_size` ({self.ost_micro_batch_size}) must not exceed "
                 f"`ost_batch_size` ({self.ost_batch_size})."
+            )
+        if not isinstance(self.ost_teacher_cache, str) or self.ost_teacher_cache not in OST_TEACHER_CACHE_MODES:
+            raise ValueError(
+                f"{owner}: `ost_teacher_cache` must be one of {list(OST_TEACHER_CACHE_MODES)}, "
+                f"got {self.ost_teacher_cache!r}."
+            )
+        if (
+            isinstance(self.ost_teacher_cache_max_mb, bool)
+            or not isinstance(self.ost_teacher_cache_max_mb, int)
+            or self.ost_teacher_cache_max_mb < 1
+        ):
+            raise ValueError(
+                f"{owner}: `ost_teacher_cache_max_mb` must be an integer >= 1, "
+                f"got {self.ost_teacher_cache_max_mb!r}."
             )
         if isinstance(self.ost_seed, bool) or not isinstance(self.ost_seed, int) or self.ost_seed < 0:
             raise ValueError(f"{owner}: `ost_seed` must be an integer >= 0, got {self.ost_seed!r}.")
@@ -10285,28 +10355,9 @@ TETRA_SEARCH_EFFORTS: Tuple[str, ...] = ("fast", "balanced", "paper")
 
 
 @dataclass
-class TetraConfig(GPTQConfig):
-    """Configuration for Tetra (arXiv:2609.35465) 2-bit weight quantization.
+class _LatticeConfig(GPTQConfig):
+    """Shared rotation and Hessian settings for fixed two-bit lattice formats."""
 
-    Tetra stores a 24-weight block in one 48-bit word: a 47-bit Golay/trellis
-    label plus one gain bit.  The weights are rotated into an incoherent
-    basis, a per-row scale fixes the block magnitude, and a GPTQ-style pass
-    compensates the block error into the remaining columns.  The tail columns
-    that do not fill a 24-wide block are kept exact.
-
-    The format is fixed at 2 bits per weight; ``group_size``, ``desc_act``
-    and asymmetric quantization do not apply.  ``search_effort`` trades
-    encoder time for quality: ``fast`` searches one trial scale, ``balanced``
-    two trial scales, and ``paper`` two scales with a wider shrink grid.
-
-    The input width must leave an odd rotation factor ``k = width /
-    lowbit(width)`` of at most 255.  The rotation stores that factor as a
-    dense ``k x k`` checkpoint matrix, so wider odd factors are rejected
-    instead of paying O(k^3) construction and O(k^2) memory per layer.
-    """
-
-    method: METHOD = field(default=METHOD.TETRA)
-    format: FORMAT = field(default=FORMAT.TETRA)
     bits: int = field(default=2, metadata={"choices": list(TETRA_VALID_BITS)})
     group_size: int = field(default=-1)
     desc_act: Optional[bool] = field(default=False)
@@ -10314,16 +10365,8 @@ class TetraConfig(GPTQConfig):
     # Deterministic rotation seed.  The sign vector and the small orthogonal
     # factor are stored in the checkpoint, so a reload never needs the seed.
     rotation_seed: int = field(default=1234)
-    search_effort: str = field(default="balanced", metadata={"choices": list(TETRA_SEARCH_EFFORTS)})
     percdamp: float = field(default=0.01)
     damp_auto_increment: float = field(default=0.0)
-
-    _METHOD = METHOD.TETRA
-    _EXPORT_FORMATS = TETRA_EXPORT_FORMATS
-    _FACTORY_FORMATS = TETRA_EXPORT_FORMATS
-    _OUTPUT_FIELDS = (
-        "rotation_seed", "search_effort", "percdamp", "damp_auto_increment",
-    )
 
     def __post_init__(self):
         if int(self.bits) != 2:
@@ -10334,11 +10377,6 @@ class TetraConfig(GPTQConfig):
             raise ValueError("TetraConfig: `desc_act` is not supported.")
         if not bool(self.sym):
             raise ValueError("TetraConfig: Tetra is symmetric; `sym` must be True.")
-        if self.search_effort not in TETRA_SEARCH_EFFORTS:
-            raise ValueError(
-                f"TetraConfig: `search_effort` must be one of {TETRA_SEARCH_EFFORTS}, "
-                f"got {self.search_effort!r}."
-            )
         self.rotation_seed = _validate_smooth_int(
             "TetraConfig", "rotation_seed", self.rotation_seed
         )
@@ -10367,9 +10405,94 @@ class TetraConfig(GPTQConfig):
         return {
             "kernel": resolve_kernel_config(self),
             "rotation_seed": int(self.rotation_seed),
-            "search_effort": self.search_effort,
+            "search_effort": self._search_preset,
             "percdamp": float(self.percdamp),
         }
+
+
+@dataclass
+class TetraConfig(_LatticeConfig):
+    """Configuration for Tetra (arXiv:2609.35465) 2-bit weight quantization.
+
+    Tetra stores a 24-weight block in one 48-bit word: a 47-bit Golay/trellis
+    label plus one gain bit.  The weights are rotated into an incoherent
+    basis, a per-row scale fixes the block magnitude, and a GPTQ-style pass
+    compensates the block error into the remaining columns.  The tail columns
+    that do not fill a 24-wide block are kept exact.
+
+    The format is fixed at 2 bits per weight; ``group_size``, ``desc_act``
+    and asymmetric quantization do not apply.  ``search_effort`` trades
+    encoder time for quality: ``fast`` searches one trial scale, ``balanced``
+    two trial scales, and ``paper`` two scales with a wider shrink grid.
+
+    The input width must leave an odd rotation factor ``k = width /
+    lowbit(width)`` of at most 255.  The rotation stores that factor as a
+    dense ``k x k`` checkpoint matrix, so wider odd factors are rejected
+    instead of paying O(k^3) construction and O(k^2) memory per layer.
+    """
+
+    method: METHOD = field(default=METHOD.TETRA)
+    format: FORMAT = field(default=FORMAT.TETRA)
+    search_effort: str = field(default="balanced", metadata={"choices": list(TETRA_SEARCH_EFFORTS)})
+
+    @property
+    def _search_preset(self):
+        return self.search_effort
+
+    _SEARCH_EFFORTS = TETRA_SEARCH_EFFORTS
+    _METHOD = METHOD.TETRA
+    _EXPORT_FORMATS = TETRA_EXPORT_FORMATS
+    _FACTORY_FORMATS = TETRA_EXPORT_FORMATS
+    _OUTPUT_FIELDS = (
+        "rotation_seed", "search_effort", "percdamp", "damp_auto_increment",
+    )
+
+    def __post_init__(self):
+        if self._search_preset not in self._SEARCH_EFFORTS:
+            raise ValueError(
+                f"{type(self).__name__}: `search_effort` must be one of {self._SEARCH_EFFORTS}, "
+                f"got {self.search_effort!r}."
+            )
+        super().__post_init__()
+
+
+@dataclass(frozen=True)
+class CodeBookSearchConfig:
+    """LLVQ codebook direction search over Leech-lattice shells."""
+
+    preset: str = "balanced"
+
+    def __post_init__(self):
+        if self.preset not in ("fast", "balanced", "all_shells"):
+            raise ValueError(f"Unknown LLVQ search preset {self.preset!r}. Choose fast, balanced, or all_shells.")
+
+
+@dataclass
+class LLVQConfig(_LatticeConfig):
+    """Two-bit Leech lattice shell shape-gain quantization."""
+
+    method: METHOD = field(default=METHOD.LLVQ)
+    format: FORMAT = field(default=FORMAT.LLVQ)
+    codebook_search: CodeBookSearchConfig = field(default_factory=CodeBookSearchConfig)
+    _METHOD = METHOD.LLVQ
+    _EXPORT_FORMATS = (FORMAT.LLVQ,)
+    _FACTORY_FORMATS = (FORMAT.LLVQ,)
+    _OUTPUT_FIELDS = ("rotation_seed", "percdamp", "damp_auto_increment")
+
+    @property
+    def _search_preset(self):
+        return self.codebook_search.preset
+
+    def __post_init__(self):
+        if isinstance(self.codebook_search, dict):
+            self.codebook_search = CodeBookSearchConfig(**self.codebook_search)
+        if not isinstance(self.codebook_search, CodeBookSearchConfig):
+            raise TypeError("LLVQConfig.codebook_search requires a CodeBookSearchConfig or its serialized dictionary.")
+        super().__post_init__()
+
+    def _update_output_payload(self, out: Dict[str, Any]) -> None:
+        super()._update_output_payload(out)
+        out["codebook_search"] = {"preset": self.codebook_search.preset}
 
 
 FITQ_VALID_BITS: Tuple[int | float, ...] = (2, 2.5, 3, 3.5, 4, 5, 6)
@@ -10812,12 +10935,10 @@ class NVFP4Config(PreProcessorConfig):
                 f"{list(NVFP4_SCALE_SELECTORS)}, got {self.scale_selector!r}."
             )
         self.block_size = int(self.block_size)
-        self.half_window = int(self.half_window)
         self.iterations = int(self.iterations)
         if self.block_size != 16:
             raise ValueError("NVFP4Config: the format fixes `block_size=16`.")
-        if not 0 <= self.half_window <= 32:
-            raise ValueError("NVFP4Config: `half_window` must be between 0 and 32.")
+        self.half_window = _validate_half_window(self.half_window)
         if self.iterations < 1:
             raise ValueError("NVFP4Config: `iterations` must be at least 1.")
         self.damp_percent = _validate_finite_float(
@@ -12291,6 +12412,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.PARO, FORMAT.PARO, ParoConfig),
     (METHOD.VPTQ, FORMAT.VPTQ, VPTQConfig),
     (METHOD.TETRA, FORMAT.TETRA, TetraConfig),
+    (METHOD.LLVQ, FORMAT.LLVQ, LLVQConfig),
     (METHOD.FITQ, FORMAT.FITQ, FITQConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
     (METHOD.NVFP4, FORMAT.NVFP4, NVFP4Config),
@@ -12395,7 +12517,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, FITQConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig,
+    TetraConfig, LLVQConfig, FITQConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )
 

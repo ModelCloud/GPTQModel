@@ -11,7 +11,7 @@ import time
 
 import torch
 
-from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.quantization.config import GPTQConfig
 from gptqmodel.quantization.gptq import GPTQ
 
 
@@ -42,7 +42,7 @@ def measure_full_quantize(size: int):
     """Report the full quantization peak, which may occur outside inversion."""
     torch.manual_seed(431)
     layer = torch.nn.Linear(size, size, bias=False, device="cuda")
-    config = QuantizeConfig(bits=4, group_size=128, act_group_aware=True)
+    config = GPTQConfig(bits=4, group_size=128, act_group_aware=True)
     task = GPTQ(layer, qcfg=config)
     task.quantizer.configure(perchannel=True)
     inputs = torch.randn(1, 256, size, device="cuda")
@@ -79,7 +79,7 @@ def main():
     if args.full_quantize:
         measure_full_quantize(args.size)
 
-    config = QuantizeConfig(bits=4, group_size=128, damp_percent=0.05)
+    config = GPTQConfig(bits=4, group_size=128, damp_percent=0.05)
     layer = torch.nn.Linear(args.size, 1, bias=False, device="cuda")
     task = GPTQ(layer, qcfg=config)
     base = torch.full((args.size, args.size), 0.001, device="cuda", dtype=torch.float32)

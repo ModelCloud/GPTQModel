@@ -3,6 +3,7 @@
 """Continuous greedy transcription of Parakeet RNN-T and TDT utterances."""
 
 from collections import OrderedDict
+from collections.abc import Mapping
 from concurrent.futures import Future
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -14,6 +15,32 @@ import torch
 
 
 SPEECH_MODEL_TYPES = frozenset({"parakeet_rnnt", "parakeet_tdt"})
+
+
+@dataclass
+class TranscriptionOutput(Mapping):
+    """Greedy Parakeet output with token IDs and per-token frame advances."""
+
+    sequences: torch.Tensor
+    durations: torch.Tensor
+    attentions = None
+    hidden_states = None
+
+    def __iter__(self):
+        return iter(("sequences", "durations"))
+
+    def __len__(self):
+        return 2
+
+    def __getitem__(self, key):
+        if isinstance(key, (int, slice)):
+            return self.to_tuple()[key]
+        if key in ("sequences", "durations"):
+            return getattr(self, key)
+        raise KeyError(key)
+
+    def to_tuple(self):
+        return self.sequences, self.durations
 
 
 @dataclass
@@ -68,7 +95,8 @@ class SpeechDispatch:
     and frame pointer per utterance. Each transducer step emits one greedy symbol.
     """
 
-    def __init__(self, model, *, max_batch_size=8, forward_context=nullcontext):
+    def __init__(self, model, *, max_batch_size=8, forward_context=nullcontext, result_factory=TranscriptionOutput):
+        self.result_factory = result_factory
         self.forward_context = forward_context
         self.model = model
         self.kind = model.config.model_type
@@ -164,8 +192,6 @@ class SpeechDispatch:
         return [None] * len(group)
 
     def _decode(self, group):
-        from gptqmodel.models.ports.native.parakeet.generation_parakeet import ParakeetRNNTGenerateOutput
-
         frames = torch.stack([req.encoded[req.frame] for req in group])[:, None]
         ids = torch.tensor([[req.tokens[-1]] for req in group], device=frames.device)
         cache = _PredictorCache([req.predictor for req in group])
@@ -188,7 +214,7 @@ class SpeechDispatch:
             req.tokens.append(token)
             req.durations.append(advance)
             if req.frame >= req.valid_length or len(req.tokens) - 1 >= req.limit or token in req.eos:
-                outputs.append(ParakeetRNNTGenerateOutput(
+                outputs.append(self.result_factory(
                     sequences=ids.new_tensor([req.tokens]), durations=ids.new_tensor([req.durations])
                 ))
             else:

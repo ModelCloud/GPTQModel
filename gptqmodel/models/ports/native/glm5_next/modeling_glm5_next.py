@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
-from transformers.activations import ACT2FN
+from gptqmodel_torch.activations import ACT2FN
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin, make_leapquant_cache, validate_leapquant_inputs
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.generation import GenerationMixin

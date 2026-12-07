@@ -244,9 +244,9 @@ those partial-model checkpoints.
 ```python
 import torch
 from gptqmodel import CalibrationConfig, GPTQModel
-from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.quantization.config import GPTQConfig
 
-qcfg = QuantizeConfig(
+qcfg = GPTQConfig(
     bits=4, group_size=128, sym=True, desc_act=False,
     activation="w4afp8",  # or "w4a_nvfp4"
     offload_to_disk=False,
@@ -370,9 +370,9 @@ activation="w4a_nvfp4"  # {"mode": "w4a_nvfp4", "recipe": "least_squares"}
 The full form, showing every supported field:
 
 ```python
-from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.quantization.config import GPTQConfig
 
-qcfg = QuantizeConfig(
+qcfg = GPTQConfig(
     bits=4, group_size=128, sym=True, desc_act=False, lm_head=False,
     pack_dtype="int32", rotation="hadamard", offload_to_disk=False,
     activation={

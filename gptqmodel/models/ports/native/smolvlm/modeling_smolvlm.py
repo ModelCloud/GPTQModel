@@ -1,20 +1,22 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-from math import isqrt
-
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast
 
-from ..clip.modeling_clip import CLIPAttention, CLIPMLP
+from gptqmodel_torch.vision_patches import merge_square_patches
+
+from ..clip.modeling_clip import CLIPMLP, CLIPAttention
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder
 from ..idefics2.modeling_idefics2 import (
+    Idefics2Encoder,
+    Idefics2EncoderLayer,
     Idefics2ForConditionalGeneration,
     Idefics2Model,
-    Idefics2VisionEmbeddings, Idefics2Encoder, Idefics2EncoderLayer,
     Idefics2PreTrainedModel,
+    Idefics2VisionEmbeddings,
     Idefics2VisionTransformer,
 )
 from .configuration_smolvlm import SmolVLMConfig, SmolVLMVisionConfig
@@ -85,11 +87,7 @@ class SmolVLMConnector(nn.Module):
         self.modality_projection = SmolVLMSimpleMLP(config)
 
     def pixel_shuffle(self, features, scale_factor):
-        b, n, d = features.shape
-        size = isqrt(n)
-        side = size // scale_factor
-        blocks = features.reshape(b, side, scale_factor, side, scale_factor, d)
-        return blocks.transpose(2, 3).reshape(b, side * side, -1)
+        return merge_square_patches(features, scale_factor)
 
     def forward(self, image_hidden_states):
         return self.modality_projection(self.pixel_shuffle(image_hidden_states, self.scale_factor))

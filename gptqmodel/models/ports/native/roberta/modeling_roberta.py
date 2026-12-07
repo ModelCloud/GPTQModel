@@ -5,7 +5,8 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.activations import ACT2FN
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.nn import positions_from_nonpadding_ids
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_bidirectional_mask, create_causal_mask
@@ -51,8 +52,7 @@ class RobertaEmbeddings(nn.Module):
             if input_ids is None:
                 position_ids = self.position_ids[:, : inputs_embeds.size(1)] + self.padding_idx + 1
             else:
-                valid = input_ids.ne(self.padding_idx)
-                position_ids = (valid.cumsum(-1) + cache_length) * valid + self.padding_idx
+                position_ids = positions_from_nonpadding_ids(input_ids, self.padding_idx, cache_length)
         if token_type_ids is None:
             token_type_ids = torch.zeros_like(position_ids)
         hidden = inputs_embeds + self.token_type_embeddings(token_type_ids)

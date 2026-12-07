@@ -1,0 +1,253 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import pytest
+import torch
+
+from gptqmodel import CodeBookSearchConfig, LLVQConfig
+from gptqmodel.nn_modules.qlinear.llvq_torch import LLVQLinear
+from gptqmodel.quantization.llvq_codec import (
+    GAIN_BIT,
+    LLVQ_SEARCH,
+    RADIUS_SQUARED,
+    SHAPE_COUNT,
+    _walk,
+    llvq_decode_words,
+    llvq_encode_blocks,
+    llvq_tables,
+)
+
+
+DEVICES = (
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")),
+)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_llvq_shell_indices(device):
+    t = llvq_tables(torch.device(device))
+    random = torch.randint(SHAPE_COUNT, (512,), generator=torch.Generator().manual_seed(47)).to(device)
+    ranks = torch.cat((t.offsets[:-1], t.offsets[1:] - 1, random))
+    coset = torch.searchsorted(t.offsets[1:], ranks, right=True)
+    points = _walk(t, coset, rank=ranks - t.offsets[coset])
+    assert (points.square().sum(1) <= RADIUS_SQUARED).all()
+    residue = (coset // 4096)[:, None] + 2 * t.golay[coset % 4096].long()
+    assert ((points - residue) % 4 == 0).all()
+    assert ((((points - residue) // 4).sum(1) % 2) == coset // 4096).all()
+    assert torch.equal(_walk(t, coset, points=points), ranks)
+    # Extreme legal coordinate sequences in the all-zero and all-one Golay cosets.
+    assert points[0].tolist() == [-12, -4, -4, -4] + [0] * 20
+    all_ones = int(t.golay.sum(1).argmax())
+    assert points[8192 + 4096 + all_ones].tolist() == [11, 7] + [-1] * 22
+
+    blocks = torch.randn(257, 24, generator=torch.Generator().manual_seed(15)).to(device)
+    blocks[0].zero_()
+    scales = blocks.new_full((257,), 5.)
+    gains = blocks.new_tensor([0.8, 1.2])
+    words, _, _ = llvq_encode_blocks(blocks, scales, gains, t, **LLVQ_SEARCH["fast"])
+    decoded, gain = llvq_decode_words(words, scales, gains, t)
+    assert torch.equal(decoded[0], blocks[0])
+    assert gain.unique().numel() == 2
+    assert (blocks - decoded).square().sum() < 0.3 * blocks.square().sum()
+
+
+def test_llvq_rejects_reserved_shape_index():
+    layer = LLVQLinear(bits=2, in_features=24, out_features=1)
+    word = SHAPE_COUNT | GAIN_BIT
+    layer.codes[0, 0] = torch.tensor(list(word.to_bytes(6, "little")))
+    with pytest.raises(ValueError, match="invalid shell index"):
+        layer.post_init()
+
+
+def test_shell_counts_match_leech_theta_series():
+    # Coefficients of Theta_Leech(q) = E4(q)^3 - 720 Delta(q), m=0..12.
+    # These include the origin; Table 1's cumulative counts exclude it.
+    expected = [
+        1, 0, 196_560, 16_773_120, 398_034_000, 4_629_381_120, 34_417_656_000,
+        187_489_935_360, 814_879_774_800, 2_975_551_488_000, 9_486_551_299_680,
+        27_052_945_920_000, 70_486_236_999_360,
+    ]
+    tables = llvq_tables(torch.device("cpu"))
+    # Extended Golay weight enumerator, one copy in each parity coset.
+    multiplicity = torch.tensor([1, 759, 2576, 759, 1] * 2)
+    groups = torch.arange(10)
+    balls = tables.cumulative[groups, 0, :, groups // 5, -1].T @ multiplicity
+    shells = balls.diff(prepend=torch.zeros(1, dtype=torch.long))
+    assert shells[::16].tolist() == expected
+    assert int(shells.sum()) == sum(expected) == SHAPE_COUNT
+
+
+@pytest.mark.parametrize("effort", ["balanced", "all_shells"])
+@pytest.mark.parametrize("device", DEVICES)
+def test_gaussian_rate_distortion_against_table_8(device, effort, record_property):
+    import math
+
+    from gptqmodel.quantization.tetra import fit_gain_centroids
+
+    # Unit Gaussian eval vectors, independent of gain fitting. A common RMS
+    # scale prevents per-vector norm information leaking into this comparison.
+    rng = torch.Generator().manual_seed(2603)
+    blocks = torch.randn(4096, 24, generator=rng).to(device)
+    fit = torch.randn(1, 8192 * 24, generator=rng).to(device)
+    scales = blocks.new_full((len(blocks),), math.sqrt(24))
+    gains = fit_gain_centroids(fit, scales[:1])
+    t = llvq_tables(blocks.device)
+    words, _, _ = llvq_encode_blocks(blocks, scales, gains, t, **LLVQ_SEARCH[effort])
+    reconstructed, _ = llvq_decode_words(words, scales, gains, t)
+    errors = (blocks - reconstructed).square().mean(dim=1)
+    mse = errors.mean().item()
+    record_property("gaussian_mse", mse)
+    record_property("gaussian_mse_se", errors.std().item() / math.sqrt(len(blocks)))
+    record_property("sqnr_bits", -0.5 * math.log2(mse))
+    # Table 8 reports 0.078, rounded, on a different draw. Allow 0.002
+    # absolute degradation for the bounded search and empirical gain fit.
+    assert mse <= 0.080
+
+
+def test_block_hessian_feedback_solves_tail_normal_equations():
+    from gptqmodel.looper.llvq_processor import LLVQ
+    from gptqmodel.quantization.tetra import TetraRotation
+
+    rng = torch.Generator().manual_seed(83)
+    width = 53
+    layer = torch.nn.Linear(width, 8, bias=False)
+    weight = torch.randn(8, width, generator=rng)
+    weight[:, 7] *= 0.04
+    samples = torch.randn(width * 2, width, generator=rng)
+    hessian = samples.T @ samples / len(samples) + torch.eye(width)
+    config = LLVQConfig(codebook_search=CodeBookSearchConfig("fast"), percdamp=0.0)
+    task = LLVQ(layer, config)
+    task.nsamples = len(samples)
+    result, _ = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
+    rotation = TetraRotation(width, config.rotation_seed)
+    # d/dW_tail trace((Wq-W) H (Wq-W)^T) = 0 at the Euclidean GPTQ
+    # optimum, conditional on the two packed blocks. Evaluate the gradient
+    # in the original basis first, independently of the inverse-Cholesky loop.
+    gradient = (result.quantized_weight - weight) @ hessian
+    multipliers = result.rotation_signs.abs()
+    assert 0 < multipliers[7] < 1
+    torch.testing.assert_close(rotation.apply_rows(gradient * multipliers)[:, 48:], torch.zeros(8, 5), atol=3e-5, rtol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_exact_directions_on_every_supported_shell(device):
+    # Construct legal directions independently of the indexer, in two cosets.
+    # Odd coset: replace 2m-3 ones by -3. Even coset: start with eight
+    # twos on a Golay octad and add m-2 fours outside it. Flip a two if
+    # needed to make sum(k) even. Both constructions have squared norm 16m.
+    messages_first_octad = 0xC75 | (1 << 23)
+    octad = [i for i in range(24) if (messages_first_octad >> i) & 1]
+    outside = [i for i in range(24) if i not in octad]
+    points = []
+    for shell in range(2, 13):
+        odd = torch.ones(24)
+        odd[:2 * shell - 3] = -3
+        even = torch.zeros(24)
+        even[octad] = 2
+        even[outside[:shell - 2]] = 4
+        if shell % 2:
+            even[octad[0]] = -2
+        assert odd.square().sum() == even.square().sum() == 16 * shell
+        points.extend((odd, even))
+    targets = torch.nn.functional.normalize(torch.stack(points).to(device), dim=1)
+    scales = targets.new_ones(len(points))
+    gains = targets.new_tensor([1., 2.])
+    tables = llvq_tables(targets.device)
+    words, _, _ = llvq_encode_blocks(targets, scales, gains, tables, **LLVQ_SEARCH["all_shells"])
+    actual, _ = llvq_decode_words(words, scales, gains, tables)
+    torch.testing.assert_close(actual, targets, atol=1e-6, rtol=0)
+
+
+def test_sparse_input_column_survives_rotation_pack_and_reload():
+    from gptqmodel.looper.llvq_processor import LLVQ
+    from gptqmodel.quantization.tetra import Tetra
+
+    # Most output rows barely use column 37, while several carry a strong
+    # signal. A large activation there amplifies noise mixed in from other
+    # columns. The calibration Hessian has no such activation spike.
+    rng = torch.Generator().manual_seed(603)
+    weight = torch.randn(128, 256, generator=rng) * 0.02
+    weight[:, 37] *= 0.015
+    weight[:4, 37] = torch.tensor([0.2, -0.17, 0.19, -0.14])
+    layer = torch.nn.Linear(256, 128, bias=False)
+    config = LLVQConfig(codebook_search=CodeBookSearchConfig())
+    hessian = torch.eye(256)
+
+    class UnequalizedLLVQ(LLVQ):
+        _prepare_rotation = Tetra._prepare_rotation
+
+    def encode(task_type):
+        task = task_type(layer, config)
+        task.nsamples = 256
+        result, loss = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
+        mse = (result.quantized_weight.double() - weight.double()).square().sum() / weight.double().square().sum()
+        assert loss == pytest.approx(mse.item(), rel=1e-6)
+        return result
+
+    old = encode(UnequalizedLLVQ)
+    new = encode(LLVQ)
+    assert new.rotation_signs[37].abs() < 0.1
+    assert (old.rotation_signs.abs() == 1).all()
+
+    def reload(result):
+        packed = LLVQLinear(bits=2, in_features=256, out_features=128)
+        packed.pack(layer, tetra_result=result)
+        loaded = LLVQLinear(bits=2, in_features=256, out_features=128)
+        loaded.load_state_dict(packed.state_dict())
+        loaded.post_init()
+        return loaded
+
+    x = torch.zeros(3, 256)
+    x[:, 37] = torch.tensor([1000., -500., 1500.])
+    reference = x @ weight.T
+    old_output = reload(old)(x)
+    new_output = reload(new)(x)
+    torch.testing.assert_close(new_output, x @ new.quantized_weight.T, atol=1e-4, rtol=1e-5)
+    assert (new_output - reference).square().sum() < 0.5 * (old_output - reference).square().sum()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or not torch.version.cuda, reason="NVIDIA CUDA required")
+def test_cuda_indexing_and_shortlist_match_reference(monkeypatch):
+    pytest.importorskip("triton")
+    from gptqmodel.quantization import llvq_codec as codec
+
+    tables = llvq_tables(torch.device("cuda"))
+    kernels = codec._kernels(tables.offsets)
+    # Cover both boundaries of every coset and a partial final GPU warp.
+    words = torch.cat([tables.offsets[:-1], tables.offsets[1:] - 1, tables.offsets[:1]])
+    cosets = torch.searchsorted(tables.offsets[1:], words, right=True)
+    points = _walk(tables, cosets, rank=words - tables.offsets[cosets])
+    assert torch.equal(kernels.walk(words | GAIN_BIT, None, tables), points)
+    assert torch.equal(kernels.walk(points, cosets, tables), words)
+
+    # Many ties cross the shortlist boundary, including a row of equal costs.
+    rng = torch.Generator(device="cuda").manual_seed(6851)
+    costs = torch.randint(-3, 4, (17, 4096), generator=rng, device="cuda").float()
+    costs[0].zero_()
+    expected = costs.argsort(dim=-1, stable=True)[:, :8]
+    assert torch.equal(kernels.shortlist(costs, 8), expected)
+
+    blocks = torch.randn(259, 24, generator=rng, device="cuda")
+    blocks[0].zero_()
+    scales = blocks.norm(dim=1).clamp_min(1e-12)
+    gains = blocks.new_tensor([0.8, 1.2])
+    optimized = [llvq_encode_blocks(blocks, scales, gains, tables, **search)[0] for search in LLVQ_SEARCH.values()]
+    monkeypatch.setattr(codec, "_kernels", lambda _: None)
+    for result, search in zip(optimized, LLVQ_SEARCH.values()):
+        assert torch.equal(result, llvq_encode_blocks(blocks, scales, gains, tables, **search)[0])
+
+
+def test_all_shells_config_round_trip():
+    from gptqmodel import QuantizeConfig
+
+    assert LLVQConfig().codebook_search == CodeBookSearchConfig()
+    with pytest.raises(TypeError, match="search_effort"):
+        LLVQConfig(codebook_search=CodeBookSearchConfig(), search_effort="fast")
+    config = LLVQConfig(codebook_search=CodeBookSearchConfig("all_shells"))
+    payload = config.to_dict()
+    assert payload["codebook_search"] == {"preset": "all_shells"}
+    assert "search_effort" not in payload
+    restored = QuantizeConfig.from_quant_config(payload)
+    assert type(restored) is LLVQConfig
+    assert restored.codebook_search == config.codebook_search

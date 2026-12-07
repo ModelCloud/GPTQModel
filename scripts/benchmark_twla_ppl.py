@@ -37,8 +37,7 @@ from gptqmodel.looper.twla_processor import apply_ila_amp
 from gptqmodel.nn_modules.qlinear.twla import TwlaTorchLinear
 from gptqmodel.quantization.config import (
     FORMAT,
-    METHOD,
-    QuantizeConfig,
+    GPTQConfig,
     RTNConfig,
     TWLAConfig,
 )
@@ -89,7 +88,7 @@ def _build_config(name: str, args: argparse.Namespace):
     if name == "rtn":
         return RTNConfig(**common)
     if name == "gptq":
-        return QuantizeConfig(method=METHOD.GPTQ, format=FORMAT.GPTQ, **common)
+        return GPTQConfig(format=FORMAT.GPTQ, **common)
     if name == "twla-a16":
         return TWLAConfig(
             **common,

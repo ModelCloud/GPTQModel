@@ -60,8 +60,6 @@ RAW_TOPK_ALLOWED = {
         "MoE router forward; must match the model forward",
     ("gptqmodel/utils/ebss.py", "_sample_ebss_sequences"):
         "beam scores come from model logits, which already differ by device; no structural ties",
-    ("gptqmodel/quantization/ost/train.py", "kl_top_loss"):
-        "training loss over teacher logits; sorted=False set, no checkpoint ordering",
     ("gptqmodel/exllamav3/modules/quant/exl3_lib/quantize.py", "reconstruction_error_metrics"):
         "diagnostic report only",
     ("gptqmodel/utils/linalg_warmup.py", "_run_quantize_prewarm"):

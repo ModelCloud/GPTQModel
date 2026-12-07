@@ -160,6 +160,10 @@ def local_model_loader_for_config(payload):
     package-declared loader; partial matches and conflicting declarations fail
     before either trust handling or a Transformers dynamic-module lookup.
     """
+    if payload.get("model_type") == "whisper":
+        from .definitions.seq_decoders import whisper_definition
+
+        return whisper_definition(payload.get("architectures")).loader
     if is_legacy_ministral(payload):
         return local_model_loader("ministral")
     if "model_type" in payload:

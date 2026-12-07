@@ -1,6 +1,6 @@
 # Rotation model support
 
-Model-wide rotation (`QuantizeConfig(rotation="hadamard" | "random")`)
+Model-wide rotation (`GPTQConfig(rotation="hadamard" | "random")`)
 fuses decoder norms into the adjacent projections and rotates the residual
 stream. The fold is only an identity transform for a specific decoder layout,
 so the feature is an explicit per-model-type opt-in rather than a check on the
@@ -37,7 +37,7 @@ own opt-in.
 
 ```mermaid
 flowchart TD
-    A["QuantizeConfig(rotation=...)"] --> B{"resolve_model_rotation(qcfg)"}
+    A["GPTQConfig(rotation=...)"] --> B{"resolve_model_rotation(qcfg)"}
     B -->|"None"| Z["no rotation"]
     B -->|"hadamard / random"| C["validate_rotation_format(qcfg)"]
     C -->|"non-GPTQ format"| E0["ValueError: config, format,<br/>supported layouts<br/>no weights modified"]

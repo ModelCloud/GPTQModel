@@ -68,6 +68,8 @@ def test_ostquant_config_defaults():
     assert config.ost_kl_top == 1000
     assert config.ost_batch_size == 8
     assert config.ost_micro_batch_size == 1
+    assert config.ost_teacher_cache == "auto"
+    assert config.ost_teacher_cache_max_mb == 2048
     assert config.ost_seed == 42
     assert config.ost_womi is True
     assert config.ost_neutrality_tol == pytest.approx(1e-2)
@@ -124,6 +126,9 @@ def test_ostquant_factory_and_serialization_roundtrip():
     assert payload["meta"]["ost"]["ost_batch_size"] == 4
     assert payload["meta"]["ost"]["ost_micro_batch_size"] == 2
     assert payload["meta"]["ost"]["version"] == 1
+    # The teacher cache is a runtime choice; it must not enter the checkpoint.
+    assert "ost_teacher_cache" not in payload["meta"]["ost"]
+    assert "ost_teacher_cache_max_mb" not in payload["meta"]["ost"]
 
     restored = QuantizeConfig.from_quant_config(payload)
     assert isinstance(restored, OstQuantConfig)
@@ -250,6 +255,10 @@ def test_ostquant_rejects_incompatible_options(kwargs):
         {"ost_micro_batch_size": 0},
         {"ost_batch_size": True},
         {"ost_micro_batch_size": 1.5},
+        {"ost_teacher_cache": "gpu"},
+        {"ost_teacher_cache": 1},
+        {"ost_teacher_cache_max_mb": 0},
+        {"ost_teacher_cache_max_mb": True},
         {"ost_seed": -1},
         {"ost_learning_rate": 0.0},
         {"ost_scaling_learning_rate": -1.0},

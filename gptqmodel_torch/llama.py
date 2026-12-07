@@ -1,16 +1,22 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""PyTorch Llama, Mistral and Qwen2 inference with asymmetric AWQ GEMM projection weights."""
+"""Standalone PyTorch decoder inference with asymmetric AWQ GEMM projection weights."""
 
 import math
-from dataclasses import dataclass
+from functools import partial
+from importlib import import_module
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .attention import repeat_kv, split_heads
 from .awq import awq_linear
 from .dispatch import ContinuousBatcher, ContinuousDispatch
+from .llama_layers import GatedMLP, LlamaRMSNorm
+from .nn import apply_rotary as _rotate
+from .nn import rotary_cos_sin
+from .outputs import DecoderOutput
 
 
 def _positive_int(value, name):
@@ -36,7 +42,10 @@ def _rope_config(config):
     kind = scaling.get("rope_type", scaling.get("type", "default"))
     if "type" in scaling and scaling["type"] != kind:
         raise ValueError("Conflicting rotary type declarations")
-    if kind not in ("default", "llama3") and not (config["model_type"] == "qwen2" and kind == "yarn"):
+    mla = config["model_type"] in ("deepseek_v2", "deepseek_v3", "deepseek_v32", "kimi_k2")
+    if kind not in ("default", "llama3") and not (
+        kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3", "olmo3", "exaone", "exaone4"))
+    ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
     fields = {"type", "rope_type", "rope_theta", "partial_rotary_factor"}
     if kind == "llama3":
@@ -45,9 +54,14 @@ def _rope_config(config):
         fields.update(
             ("factor", "original_max_position_embeddings", "attention_factor", "beta_fast", "beta_slow", "truncate")
         )
+    if kind == "yarn" and (mla or config["model_type"] == "ministral3"):
+        fields.update(("mscale", "mscale_all_dim"))
     if scaling.keys() - fields:
         raise ValueError(f"Unsupported rotary fields {sorted(scaling.keys() - fields)}")
-    if scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1:
+    if (
+        config["model_type"] not in ("nemotron", "stablelm", "glm", "glm4", "bamba")
+        and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
+    ):
         raise ValueError("Llama requires full-head rotary embeddings")
     rope = {
         "type": kind,
@@ -56,7 +70,9 @@ def _rope_config(config):
     if kind == "llama3":
         for name in ("factor", "low_freq_factor", "high_freq_factor", "original_max_position_embeddings"):
             rope[name] = _positive_float(scaling.get(name), name)
-        if rope["factor"] < 1 or rope["high_freq_factor"] <= rope["low_freq_factor"]:
+        low = rope["low_freq_factor"]
+        high = rope["high_freq_factor"]
+        if rope["factor"] < 1 or high < low or (high == low and config.get("model_type") != "llama4_text"):
             raise ValueError("Invalid Llama 3 rotary scaling factors")
     if kind == "yarn":
         maximum = config.get("max_position_embeddings", 32768)
@@ -69,7 +85,14 @@ def _rope_config(config):
         factor = _positive_float(factor, "factor")
         amplitude = scaling.get("attention_factor")
         if amplitude is None:
-            amplitude = 1 + 0.1 * math.log(factor)
+            correction = 0.1 * math.log(factor)
+            mscale, mscale_all = scaling.get("mscale"), scaling.get("mscale_all_dim")
+            if mscale is not None and mscale_all is not None and not (mla and (mscale == 0 or mscale_all == 0)):
+                numerator = 1 + correction * _positive_float(mscale, "mscale")
+                denominator = 1 + correction * _positive_float(mscale_all, "mscale_all_dim")
+                amplitude = numerator / denominator
+            else:
+                amplitude = 1 + correction
         rope.update(
             factor=factor,
             original=original,
@@ -81,7 +104,8 @@ def _rope_config(config):
         if (
             factor < 1
             or rope["theta"] <= 1
-            or rope["beta_fast"] <= rope["beta_slow"]
+            or rope["beta_fast"] < rope["beta_slow"]
+            or (not mla and rope["beta_fast"] == rope["beta_slow"])
             or type(rope["truncate"]) is not bool
         ):
             raise ValueError("Invalid YaRN scaling parameters")
@@ -107,30 +131,50 @@ def _qwen_windows(config):
         or len(types) != count
         or any(t not in ("sliding_attention", "full_attention") for t in types)
     ):
-        raise ValueError("layer_types must declare full or sliding attention for each Qwen2 layer")
+        raise ValueError("layer_types must declare full or sliding attention for each Qwen layer")
     if "sliding_attention" in types and window is None:
-        raise ValueError("Qwen2 sliding layers require use_sliding_window and a positive sliding_window")
+        raise ValueError("Qwen sliding layers require use_sliding_window and a positive sliding_window")
     return tuple(window if t == "sliding_attention" else None for t in types)
 
 
 def _validate(config, family):
-    title = family.capitalize()
+    title = {
+        "apertus1p5_text": "Apertus1p5Text",
+        "minicpm": "MiniCPM",
+        "falcon_h1": "FalconH1",
+        "llama4_text": "Llama4",
+        "mllama_text_model": "Mllama",
+        "deepseek_v2": "DeepseekV2",
+        "deepseek_v3": "DeepseekV3",
+        "deepseek_v32": "DeepseekV32",
+        "kimi_k2": "DeepseekV3",
+        "qwen2_moe": "Qwen2Moe",
+        "qwen3_moe": "Qwen3Moe",
+        "cohere2_moe": "Cohere2Moe",
+        "hyperclovax": "HyperCLOVAX",
+        "stablelm": "StableLm",
+        "seed_oss": "SeedOss",
+        "cohere_compass_text": "CohereCompass",
+        "granitemoe": "GraniteMoe",
+        "granitemoeshared": "GraniteMoeShared",
+    }.get(family, family.capitalize())
+    is_qwen = family in ("qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
     if config.get("architectures") and config["architectures"] != [title + "ForCausalLM"]:
         raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
-    if config.get("hidden_act", "silu") != "silu":
+    if family not in ("starcoder2", "ministral3", "phimoe", "arcee", "nemotron", "apertus", "apertus1p5_text", "minicpm") and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
-    if family == "llama" and window is not None:
-        raise ValueError("StandaloneLlama requires full causal attention")
-    if family != "qwen2" and window is not None:
+    if family in ("llama", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text", "minicpm") and window is not None:
+        raise ValueError(f"Standalone{title} requires full causal attention")
+    if not is_qwen and window is not None:
         _positive_int(window, "sliding_window")
-    if family == "qwen2" and any(
+    if family in ("qwen2", "qwen3") and any(
         config.get(key) for key in ("mlp_bias", "num_experts", "num_local_experts", "vision_config")
     ):
-        raise ValueError("StandaloneQwen2 requires the dense text decoder")
-    if family == "mistral" and any(
+        raise ValueError(f"Standalone{title} requires the dense text decoder")
+    if family in ("mistral", "ministral3") and any(
         config.get(k)
         for k in (
             "attention_bias",
@@ -141,12 +185,15 @@ def _validate(config, family):
             "interleaved_sliding_window",
         )
     ):
-        raise ValueError("StandaloneMistral requires the standard bias-free dense decoder")
+        raise ValueError(f"Standalone{title} requires the standard bias-free dense decoder")
     if (
         config.get("is_encoder_decoder")
         or config.get("rope_interleaved")
         or config.get("add_cross_attention")
-        or config.get("use_qk_norm")
+        or (
+            config.get("use_qk_norm")
+            and family not in ("llama4_text", "qwen3", "qwen3_moe", "cohere", "cohere2", "cohere2_moe", "cohere_compass_text")
+        )
         or config.get("attention_logit_softcapping")
         or config.get("final_logit_softcapping")
     ):
@@ -159,24 +206,43 @@ def _validate(config, family):
         if name in config and type(config[name]) is not bool:
             raise ValueError(f"{name} must be a boolean")
     hidden, heads = config["hidden_size"], config["num_attention_heads"]
-    configured_kv = config.get("num_key_value_heads", {"mistral": 8, "qwen2": 32}.get(family, heads))
+    configured_kv = config.get("num_key_value_heads", {"mistral": 8, "qwen2": 32, "qwen3": 32}.get(family, heads))
     kv_heads = _positive_int(heads if configured_kv is None else configured_kv, "num_key_value_heads")
     if heads % kv_heads:
         raise ValueError("num_attention_heads must be divisible by num_key_value_heads")
-    if config.get("head_dim") is None and hidden % heads:
+    head_dim = config.get("head_dim", 128 if family == "qwen3" else None)
+    if head_dim is None and hidden % heads:
         raise ValueError("hidden_size must be divisible by num_attention_heads without an explicit head_dim")
-    head_dim = _positive_int(hidden // heads if config.get("head_dim") is None else config["head_dim"], "head_dim")
+    head_dim = _positive_int(hidden // heads if head_dim is None else head_dim, "head_dim")
     if head_dim % 2:
         raise ValueError("head_dim must be even for rotary embeddings")
+    uniform_attention = "sliding_attention" if window else "full_attention"
+    if family == "deepseek_v32":
+        uniform_attention = "indexed_attention"
     if (
-        family != "qwen2"
+        not is_qwen
+        and family not in ("cohere2", "cohere2_moe", "cohere_compass_text")
         and config.get("layer_types") is not None
         and config["layer_types"]
-        != ["sliding_attention" if window else "full_attention"] * config["num_hidden_layers"]
+        != [uniform_attention] * config["num_hidden_layers"]
     ):
         raise ValueError(f"Standalone{title} requires a uniform attention schedule matching sliding_window")
-    _positive_float(config.get("rms_norm_eps", 1e-6), "rms_norm_eps")
+    if family != "cohere2_moe" or config.get("rms_norm_eps") is not None:
+        _positive_float(config.get("rms_norm_eps", 1e-6), "rms_norm_eps")
+    group = packed_group_size(config)
+    windows = _qwen_windows(config) if is_qwen else (window,) * config["num_hidden_layers"]
+    if family in ("cohere2", "cohere2_moe", "cohere_compass_text"):
+        windows = tuple(window if kind == "sliding_attention" else None for kind in config["layer_types"])
+    return heads, kv_heads, head_dim, group, _rope_config(config), windows
+
+
+def packed_group_size(config):
+    """Validate the checkpoint quantization metadata and return its group size."""
     quant = config.get("quantization_config")
+    if isinstance(quant, dict) and str(quant.get("quant_method") or quant.get("method")).lower() == "gptq":
+        from .gptq import validate_gptq_config
+
+        return validate_gptq_config(quant)
     if (
         not isinstance(quant, dict)
         or type(quant.get("bits")) is not int
@@ -184,7 +250,7 @@ def _validate(config, family):
         or quant.get("sym", False)
         or quant.get("zero_point", True) is not True
     ):
-        raise ValueError(f"Standalone{title} requires asymmetric 4-bit AWQ with zero points")
+        raise ValueError("Expected asymmetric 4-bit AWQ with zero points or a supported GPTQ configuration")
     if not (quant.get("quant_method") or quant.get("method")):
         raise ValueError("The checkpoint must declare the AWQ quantization method")
     for name, expected in (
@@ -199,8 +265,18 @@ def _validate(config, family):
     group = quant.get("group_size")
     if type(group) is not int or (group <= 0 and group != -1):
         raise ValueError("AWQ group_size must be positive or -1")
-    windows = _qwen_windows(config) if family == "qwen2" else (window,) * config["num_hidden_layers"]
-    return heads, kv_heads, head_dim, group, _rope_config(config), windows
+    return group
+
+
+def packed_linear(config, in_features, out_features, group_size, bias):
+    """Construct a projection with the checkpoint's packed tensor layout."""
+    quant = config["quantization_config"]
+    if str(quant.get("quant_method") or quant.get("method")).lower() == "gptq":
+        from .gptq import GPTQLinear
+
+        checkpoint_format = str(quant.get("checkpoint_format") or quant.get("format") or "gptq").lower()
+        return GPTQLinear(in_features, out_features, group_size, bias, checkpoint_format=checkpoint_format)
+    return _AWQLinear(in_features, out_features, group_size, bias)
 
 
 class _AWQLinear(nn.Module):
@@ -211,6 +287,8 @@ class _AWQLinear(nn.Module):
             raise ValueError(
                 f"Projection {in_features} x {out_features} cannot use this INT4 AWQ layout and group size"
             )
+        self.in_features = in_features
+        self.out_features = out_features
         self.group_size = group_size
         self.register_buffer("qweight", torch.empty(in_features, out_features // 8, dtype=torch.int32))
         self.register_buffer("qzeros", torch.empty(in_features // group, out_features // 8, dtype=torch.int32))
@@ -223,26 +301,34 @@ class _AWQLinear(nn.Module):
         )
 
 
-class _RMSNorm(nn.Module):
+class _RMSNorm(LlamaRMSNorm):
     def __init__(self, width, eps):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(width))
-        self.eps = eps
+        super().__init__(width, eps)
+
+    @property
+    def eps(self):
+        return self.variance_epsilon
+
+    @eps.setter
+    def eps(self, value):
+        self.variance_epsilon = value
 
     def forward(self, hidden):
-        x = hidden.float()
-        return self.weight * (x * torch.rsqrt(x.square().mean(-1, keepdim=True) + self.eps)).to(hidden.dtype)
+        return super().forward(hidden)
 
 
-def _rotary(position_ids, head_dim, rope, dtype):
+def _rotary(position_ids, head_dim, rope, dtype, *, interleaved=False):
     exponent = torch.arange(0, head_dim, 2, device=position_ids.device, dtype=torch.float32) / head_dim
     inv = 1.0 / rope["theta"] ** exponent
     if rope["type"] == "llama3":
         # Interpolate original and scaled frequencies across the medium wavelength band.
         cycles = rope["original_max_position_embeddings"] * inv / (2 * math.pi)
-        smooth = ((cycles - rope["low_freq_factor"]) / (rope["high_freq_factor"] - rope["low_freq_factor"])).clamp(
-            0, 1
-        )
+        bandwidth = rope["high_freq_factor"] - rope["low_freq_factor"]
+        if bandwidth == 0:
+            # Scout Instruct's two cutoffs coincide, giving a step instead of an interpolation band.
+            smooth = (cycles >= rope["low_freq_factor"]).to(inv.dtype)
+        else:
+            smooth = ((cycles - rope["low_freq_factor"]) / bandwidth).clamp(0, 1)
         scaled = inv / rope["factor"]
         inv = scaled * (1 - smooth) + inv * smooth
     if rope["type"] == "yarn":
@@ -255,68 +341,85 @@ def _rotary(position_ids, head_dim, rope, dtype):
         band = torch.arange(head_dim // 2, device=position_ids.device)
         ramp = ((band - lower) / (upper - lower if upper != lower else 0.001)).clamp(0, 1)
         inv = inv * (1 - ramp) + (inv / rope["factor"]) * ramp
-    angles = position_ids.float()[..., None] * inv
-    angles = torch.cat((angles, angles), dim=-1).unsqueeze(1)
-    cos, sin = angles.cos(), angles.sin()
-    if rope["type"] == "yarn":
-        cos, sin = cos * rope["attention_factor"], sin * rope["attention_factor"]
-    return cos.to(dtype), sin.to(dtype)
-
-
-def _rotate(x, cos, sin):
-    left, right = x.chunk(2, dim=-1)
-    return x * cos + torch.cat((-right, left), dim=-1) * sin
+    cos, sin = rotary_cos_sin(position_ids, inv, dtype, rope.get("attention_factor", 1.0), interleaved=interleaved)
+    return cos.unsqueeze(1), sin.unsqueeze(1)
 
 
 class _Attention(nn.Module):
+    output_projection_name = "o_proj"
+
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.index = index
         self.head_dim = head_dim
+        self.scale = None
         self.repeats = heads // kv_heads
         width = config["hidden_size"]
-        qwen = config["model_type"] == "qwen2"
-        bias = qwen or config.get("attention_bias", False)
-        self.q_proj = _AWQLinear(width, heads * head_dim, group, bias)
-        self.k_proj = _AWQLinear(width, kv_heads * head_dim, group, bias)
-        self.v_proj = _AWQLinear(width, kv_heads * head_dim, group, bias)
-        self.o_proj = _AWQLinear(heads * head_dim, width, group, bias and not qwen)
+        qwen2 = config["model_type"] in ("qwen2", "qwen2_moe")
+        bias = qwen2 or config.get("attention_bias", False)
+        self.q_proj = packed_linear(config, width, heads * head_dim, group, bias)
+        self.k_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
+        self.v_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
+        out_bias = config.get("attention_out_bias", False) if config["model_type"] == "seed_oss" else (
+            bias and not qwen2 and config["model_type"] not in ("helium", "stablelm", "glm", "glm4")
+        )
+        self.add_module(self.output_projection_name, packed_linear(config, heads * head_dim, width, group, out_bias))
+        self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe", "apertus", "apertus1p5_text")
+        if self.per_head_qk_norm:
+            self.q_norm = _RMSNorm(head_dim, config.get("rms_norm_eps", 1e-6))
+            self.k_norm = _RMSNorm(head_dim, config.get("rms_norm_eps", 1e-6))
+
+    def project_qkv(self, x):
+        return self.q_proj(x), self.k_proj(x), self.v_proj(x)
+
+    def position_qk(self, q, k, rotations):
+        if rotations is None:
+            return q, k
+        return _rotate(q, *rotations), _rotate(k, *rotations)
 
     def forward(self, x, rotations, mask, cache):
-        shape = (*x.shape[:2], -1, self.head_dim)
-        q = _rotate(self.q_proj(x).reshape(shape).transpose(1, 2), *rotations)
-        k = _rotate(self.k_proj(x).reshape(shape).transpose(1, 2), *rotations)
-        v = self.v_proj(x).reshape(shape).transpose(1, 2)
+        q, k, v = (split_heads(projection, self.head_dim) for projection in self.project_qkv(x))
+        if self.per_head_qk_norm:
+            q, k = self.q_norm(q), self.k_norm(k)
+        q, k = self.position_qk(q.transpose(1, 2), k.transpose(1, 2), rotations)
+        v = v.transpose(1, 2)
         if cache is not None:
             k, v = cache.update(k, v, self.index)
-        if self.repeats != 1:
-            k = k.repeat_interleave(self.repeats, dim=1)
-            v = v.repeat_interleave(self.repeats, dim=1)
-        y = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=mask is None and q.shape[2] > 1)
-        return self.o_proj(y.transpose(1, 2).reshape(*x.shape[:2], -1))
+        y = self.attend(q, k, v, mask)
+        return getattr(self, self.output_projection_name)(y.transpose(1, 2).reshape(*x.shape[:2], -1))
+
+    def attend(self, q, k, v, mask):
+        k = repeat_kv(k, self.repeats)
+        v = repeat_kv(v, self.repeats)
+        return F.scaled_dot_product_attention(
+            q, k, v, attn_mask=mask, is_causal=mask is None and q.shape[2] > 1, scale=self.scale
+        )
 
 
-class _MLP(nn.Module):
-    def __init__(self, config, group):
-        super().__init__()
-        width, inner = config["hidden_size"], config["intermediate_size"]
-        bias = config.get("mlp_bias", False)
-        self.gate_proj = _AWQLinear(width, inner, group, bias)
-        self.up_proj = _AWQLinear(width, inner, group, bias)
-        self.down_proj = _AWQLinear(inner, width, group, bias)
+class _MLP(GatedMLP):
+    activation = staticmethod(F.silu)
+    def __init__(self, config, group, *, linear=None):
+        super().__init__(
+            config["hidden_size"], config["intermediate_size"], bias=config.get("mlp_bias", False),
+            linear=linear or partial(packed_linear, config, group_size=group),
+        )
 
     def forward(self, x):
-        return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
+        return super().forward(x, self.activation)
 
 
 class _Layer(nn.Module):
+    attention_class = _Attention
+    mlp_class = _MLP
+    norm_class = _RMSNorm
+
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
-        self.self_attn = _Attention(config, index, heads, kv_heads, head_dim, group)
-        self.mlp = _MLP(config, group)
+        self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
+        self.mlp = self.mlp_class(config, group)
         width, epsilon = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
-        self.input_layernorm = _RMSNorm(width, epsilon)
-        self.post_attention_layernorm = _RMSNorm(width, epsilon)
+        self.input_layernorm = self.norm_class(width, epsilon)
+        self.post_attention_layernorm = self.norm_class(width, epsilon)
 
     def forward(self, x, rotations, mask, cache):
         x = x + self.self_attn(self.input_layernorm(x), rotations, mask, cache)
@@ -324,16 +427,19 @@ class _Layer(nn.Module):
 
 
 class _AppendCache:
-    def __init__(self, windows):
+    def __init__(self, windows, *, first_layer=0):
+        self.first_layer = first_layer
         self.layers = {}
         self.seen = 0
         self.windows = windows
 
-    def get_seq_length(self):
+    def get_seq_length(self, layer_idx=None):
+        if layer_idx is not None and layer_idx not in self.layers:
+            return 0
         return self.seen
 
     def update(self, key, value, index):
-        if index == 0:
+        if index == self.first_layer:
             self.seen += key.size(2)
         if index in self.layers:
             old_key, old_value = self.layers[index]
@@ -350,7 +456,7 @@ class _AppendCache:
         return key, value
 
 
-def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx):
+def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx, *, chunked=False):
     # Window distances use physical cache slots. RoPE position_ids can be
     # renumbered independently, for example when prompts contain left padding.
     starts = torch.arange(length, device=x.device)
@@ -375,6 +481,12 @@ def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx):
         keys = torch.arange(first_key, end, device=x.device)[None, :]
     distance = queries[:, :, None] - keys[:, None, :]
     allowed = ((distance >= 0) & (distance < window))[:, None, :, :]
+    if chunked:
+        padding = 0
+        if attention_mask is not None and attention_mask.ndim == 2:
+            padding = (attention_mask.cumsum(-1) == 0).sum(-1, keepdim=True)
+        blocks = (queries - padding) // window
+        allowed = allowed & (blocks[:, :, None] == ((keys - padding) // window)[:, None, :])[:, None]
     if attention_mask is None:
         return allowed
     if attention_mask.ndim not in (2, 4) or attention_mask.size(0) not in (1, x.size(0)):
@@ -400,14 +512,15 @@ def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx):
     return attention_mask.masked_fill(~allowed, float("-inf"))
 
 
-@dataclass
-class _Output:
-    logits: torch.Tensor
-    cache: object
-
-
 class _StandaloneDecoder(nn.Module):
+    extra_input_tokens = 0
     family: str
+    dispatch_model_masks = False
+    final_norm_name = "norm"
+    layer_class = _Layer
+    norm_class = _RMSNorm
+    chunked_attention = False
+    backbone_only = False
 
     def __init__(self, config: dict):
         super().__init__()
@@ -415,37 +528,88 @@ class _StandaloneDecoder(nn.Module):
         self.mixed_windows = len(set(self.layer_windows)) > 1
         self.window = None if self.mixed_windows else self.layer_windows[0]
         self.config = config.copy()
-        self.model = nn.Module()
+        backbone = self if self.backbone_only else nn.Module()
         width = config["hidden_size"]
-        self.model.embed_tokens = nn.Embedding(config["vocab_size"], width)
-        self.model.layers = nn.ModuleList(
-            _Layer(config, i, heads, kv_heads, self.head_dim, group) for i in range(config["num_hidden_layers"])
+        backbone.embed_tokens = nn.Embedding(config["vocab_size"] + self.extra_input_tokens, width)
+        backbone.layers = nn.ModuleList(
+            self.layer_class(config, i, heads, kv_heads, self.head_dim, group)
+            for i in range(config["num_hidden_layers"])
         )
-        self.model.norm = _RMSNorm(width, config.get("rms_norm_eps", 1e-6))
-        self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
-        self.tie_weights()
+        backbone.add_module(self.final_norm_name, self.norm_class(width, config.get("rms_norm_eps", 1e-6)))
+        if not self.backbone_only:
+            self.add_module("model", backbone)
+            self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
+            self.tie_weights()
         self.eval()
 
+    @property
+    def text_backbone(self):
+        return self if self.backbone_only else self.model
+
     def tie_weights(self):
-        if self.config.get("tie_word_embeddings", False):
-            self.lm_head.weight = self.model.embed_tokens.weight
+        if not self.backbone_only and self.config.get("tie_word_embeddings", False):
+            self.lm_head.weight = self.text_backbone.embed_tokens.weight
 
     @property
     def device(self):
-        return self.model.embed_tokens.weight.device
+        return self.text_backbone.embed_tokens.weight.device
 
     @property
     def dtype(self):
-        return self.model.embed_tokens.weight.dtype
+        return self.text_backbone.embed_tokens.weight.dtype
 
-    def forward(self, input_ids, position_ids=None, attention_mask=None, cache=None, use_cache=False):
-        if input_ids.ndim != 2 or not input_ids.size(1):
-            raise ValueError("input_ids must be a nonempty matrix of token IDs")
-        x = self.model.embed_tokens(input_ids)
+    def embed(self, input_ids):
+        return self.text_backbone.embed_tokens(input_ids)
+
+    def prepare_embeddings(self, hidden):
+        return hidden
+
+    def add_position_embeddings(self, hidden, position_ids):
+        return hidden
+
+    def project_logits(self, hidden):
+        return self.lm_head(hidden)
+
+    def validate_position_ids(self, position_ids, batch, length):
+        if position_ids.ndim != 2 or position_ids.size(-1) != length or position_ids.size(0) not in (1, batch):
+            raise ValueError("position_ids must match the input sequence and batch")
+
+    def rotary_embeddings(self, position_ids, dtype):
+        return _rotary(position_ids, self.head_dim, self.rope, dtype)
+
+    def rotary_embeddings_for_step(self, position_ids, dtype, cache):
+        return self.rotary_embeddings(position_ids, dtype)
+
+    def forward(
+        self,
+        input_ids=None,
+        position_ids=None,
+        attention_mask=None,
+        cache=None,
+        use_cache=False,
+        *,
+        inputs_embeds=None,
+        **layer_inputs,
+    ):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("Supply exactly one of input_ids or inputs_embeds")
+        if input_ids is not None:
+            if input_ids.ndim != 2 or not input_ids.size(1):
+                raise ValueError("input_ids must be a nonempty matrix of token IDs")
+            x = self.embed(input_ids)
+        else:
+            if (
+                inputs_embeds.ndim != 3
+                or not inputs_embeds.size(1)
+                or inputs_embeds.size(-1) != self.config["hidden_size"]
+            ):
+                raise ValueError("inputs_embeds must have shape [batch, sequence, hidden_size]")
+            x = inputs_embeds
+        x = self.prepare_embeddings(x)
         if use_cache and cache is None:
             cache = _AppendCache(self.layer_windows)
         offset = cache.get_seq_length() if cache is not None else 0
-        length = input_ids.shape[1]
+        length = x.shape[1]
         timeline = torch.arange(length, device=x.device) + offset
         if position_ids is None:
             if getattr(cache, "is_paged_dispatch_cache", False):
@@ -453,16 +617,39 @@ class _StandaloneDecoder(nn.Module):
                 position_ids = torch.arange(length, device=x.device) + offsets[:, None]
             else:
                 position_ids = timeline[None, :]
-        if position_ids.ndim != 2 or position_ids.size(-1) != length or position_ids.size(0) not in (1, x.size(0)):
-            raise ValueError("position_ids must match the input sequence and batch")
-        rotations = _rotary(position_ids, self.head_dim, self.rope, x.dtype)
+        self.validate_position_ids(position_ids, x.size(0), length)
+        x = self.add_position_embeddings(x, position_ids)
+        rotations = self.rotary_embeddings_for_step(position_ids, x.dtype, cache)
         masks = {}
         for i, window in enumerate(self.layer_windows):
             if window in masks:
                 continue
             mask = attention_mask
-            if window is not None:
-                mask = _window_mask(mask, cache, offset, length, window, x, i)
+            if isinstance(mask, dict):
+                # Vision-prefill masks already encode both causality and any
+                # bidirectional image segments for each layer type.
+                kind = "full_attention"
+                if window is not None:
+                    kind = "chunked_attention" if self.chunked_attention else "sliding_attention"
+                mask = mask.get(kind)
+                if getattr(cache, "is_paged_dispatch_cache", False):
+                    starts = cache.key_offsets_for_layer(i)
+                    keys = max(req.position - start for req, start in zip(cache.requests, starts)) + length
+                else:
+                    past = min(offset, window - 1) if window is not None and isinstance(cache, _AppendCache) else offset
+                    keys = past + length
+                if (
+                    not isinstance(mask, torch.Tensor)
+                    or mask.ndim != 4
+                    or mask.size(0) not in (1, x.size(0))
+                    or mask.size(1) not in (1, self.config["num_attention_heads"])
+                    or mask.shape[-2:] != (length, keys)
+                ):
+                    raise ValueError(f"Expected a complete 4-D {kind} mask for the supplied queries")
+                if mask.dtype != torch.bool and not mask.is_floating_point():
+                    raise ValueError("A complete attention mask must be boolean or additive floating-point")
+            elif window is not None:
+                mask = _window_mask(mask, cache, offset, length, window, x, i, chunked=self.chunked_attention)
             elif mask is None or mask.ndim == 2:
                 if mask is not None and mask.shape != (x.size(0), offset + length):
                     raise ValueError("2-D attention_mask must cover the current and all cached tokens")
@@ -472,9 +659,16 @@ class _StandaloneDecoder(nn.Module):
             elif mask.ndim != 4:
                 raise ValueError("attention_mask must be a 2-D padding mask or 4-D attention mask")
             masks[window] = mask
-        for layer, window in zip(self.model.layers, self.layer_windows):
+        x = self.run_layers(x, input_ids, rotations, masks, cache, **layer_inputs)
+        return self.decoder_output(getattr(self.text_backbone, self.final_norm_name)(x), cache)
+
+    def decoder_output(self, hidden, cache):
+        return DecoderOutput(self.project_logits(hidden), cache)
+
+    def run_layers(self, x, input_ids, rotations, masks, cache):
+        for layer, window in zip(self.text_backbone.layers, self.layer_windows):
             x = layer(x, rotations, masks[window], cache)
-        return _Output(self.lm_head(self.model.norm(x)), cache)
+        return x
 
     def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
         if self.training or self.device.type not in {"cuda", "cpu"}:
@@ -483,11 +677,12 @@ class _StandaloneDecoder(nn.Module):
             self,
             device=self.device,
             dtype=self.dtype,
-            vocab_size=self.config["vocab_size"],
-            layer_count=len(self.model.layers),
+            vocab_size=self.config["vocab_size"] + self.extra_input_tokens,
+            layer_count=len(self.layer_windows),
             page_size=page_size,
             max_batch_size=max_batch_size,
             max_prefix_pages=max_prefix_pages,
+            model_masks=self.dispatch_model_masks,
             sliding_window=self.window,
             layer_windows=self.layer_windows if self.mixed_windows else None,
         )
@@ -514,15 +709,159 @@ class StandaloneQwen2(_StandaloneDecoder):
     family = "qwen2"
 
 
+class StandaloneQwen3(_StandaloneDecoder):
+    """Dense Qwen3 causal decoder with per-head query and key normalization."""
+
+    family = "qwen3"
+
+
+_DECODERS = {
+    "apertus": (".apertus", "StandaloneApertus"),
+    "apertus1p5_text": (".apertus", "StandaloneApertus1p5Text"),
+    "arcee": (".decoder_variants", "StandaloneArcee"),
+    "whisper": (".whisper", "whisper_decoder_class"),
+    "bart": (".bart", "StandaloneBart"),
+    "bert": (".bert", "StandaloneBert"),
+    "roformer": (".bert", "StandaloneBert"),
+    "camembert": (".bert", "StandaloneBert"),
+    "data2vec-text": (".bert", "StandaloneBert"),
+    "roberta": (".bert", "StandaloneBert"),
+    "xlm-roberta": (".bert", "StandaloneBert"),
+    "bert-generation": (".bert", "StandaloneBert"),
+    "biogpt": (".xglm", "StandaloneBioGPT"),
+    "xglm": (".xglm","StandaloneXGLM"),
+    "bloom": (".bloom", "StandaloneBloom"),
+    "deepseek_v2": (".deepseek", "StandaloneDeepseekV2"),
+    "deepseek_v3": (".deepseek", "StandaloneDeepseekV3"),
+    "deepseek_v32": (".deepseek_v32", "StandaloneDeepseekV32"),
+    "deepseek_v4": (".deepseek_v4", "StandaloneDeepseekV4"),
+    "kimi_k2": (".deepseek", "StandaloneKimiK2"),
+    "codegen": (".classic_gpt", "StandaloneCodeGen"),
+    "cohere": (".cohere", "StandaloneCohere"),
+    "cohere2": (".cohere2", "StandaloneCohere2"),
+    "cohere2_moe": (".cohere2_moe", "StandaloneCohere2Moe"),
+    "cohere_compass_text": (".cohere_compass", "StandaloneCohereCompassText"),
+    "dbrx": (".dbrx", "StandaloneDbrx"),
+    "dbrx_converted": (".dbrx", "StandaloneDbrxConverted"),
+    "deepseek_vl": (".deepseek_vl", "StandaloneDeepseekVL"),
+    "ernie": (".bert", "StandaloneBert"),
+    "exaone": (".exaone", "StandaloneExaone"),
+    "exaone4": (".exaone", "StandaloneExaone4"),
+    "exaone4_5_text": (".exaone", "StandaloneExaone4"),
+    "gemma": (".gemma", "StandaloneGemma"),
+    "gemma2": (".gemma", "StandaloneGemma2"),
+    "gemma3": (".gemma3_vision", "StandaloneGemma3"),
+    "gemma3_text": (".gemma", "StandaloneGemma3Text"),
+    "gemma3n": (".gemma3n_composite", "StandaloneGemma3n"),
+    "gemma3n_text": (".gemma3n", "StandaloneGemma3nText"),
+    "gemma4_text": (".gemma4", "StandaloneGemma4Text"),
+    "gemma4": (".gemma4_composite", "StandaloneGemma4"),
+    "gemma4_unified": (".gemma4_unified", "StandaloneGemma4Unified"),
+    "gemma4_unified_text": (".gemma4", "StandaloneGemma4UnifiedText"),
+    "gpt-sw3": (".gpt2", "StandaloneGPT2"),
+    "gpt_bigcode": (".classic_gpt", "StandaloneGPTBigCode"),
+    "gpt_neo": (".classic_gpt", "StandaloneGPTNeo"),
+    "gpt2": (".gpt2", "StandaloneGPT2"),
+    "gptj": (".gptj", "StandaloneGPTJ"),
+    "falcon": (".falcon", "StandaloneFalcon"),
+    "refinedWeb": (".falcon", "StandaloneFalcon"),
+    "refinedWebModel": (".falcon", "StandaloneFalcon"),
+    "bamba": (".bamba", "StandaloneBamba"),
+    "falcon_h1": (".falcon_h1", "StandaloneFalconH1"),
+    "falcon_mamba": (".mamba", "StandaloneFalconMamba"),
+    "gpt_neox": (".gpt_neox", "StandaloneGPTNeoX"),
+    "gpt_neox_japanese": (".gpt_neox", "StandaloneGPTNeoXJapanese"),
+    "granite": (".granite", "StandaloneGranite"),
+    "granitemoe": (".granitemoe", "StandaloneGraniteMoe"),
+    "granitemoeshared": (".granitemoe", "StandaloneGraniteMoeShared"),
+    "helium": (".native_dense", "StandaloneHelium"),
+    "glm": (".glm", "StandaloneGlm"),
+    "glm4": (".glm", "StandaloneGlm4"),
+    "hyperclovax": (".decoder_variants", "StandaloneHyperCLOVAX"),
+    "internlm3": (".llama_variants", "StandaloneInternLM3"),
+    "iquestcoder": (".llama_variants", "StandaloneIQuestCoder"),
+    "llama": StandaloneLlama,
+    "llama4": (".llama4", "StandaloneLlama4"),
+    "llama4_text": (".llama4", "StandaloneLlama4Text"),
+    "llava": (".llava", "StandaloneLlava"),
+    "mamba": (".mamba", "StandaloneMamba"),
+    "mamba2": (".mamba2", "StandaloneMamba2"),
+    "minicpm": (".minicpm", "StandaloneMiniCPM"),
+    "ministral": (".ministral3", "StandaloneMinistral"),
+    "ministral3": (".ministral3", "StandaloneMinistral3"),
+    "mistral": StandaloneMistral,
+    "mixtral": (".mixtral", "StandaloneMixtral"),
+    "mllama": (".mllama", "StandaloneMllama"),
+    "mllama_text_model": (".mllama", "StandaloneMllamaText"),
+    "modernbert-decoder": (".modernbert_decoder", "StandaloneModernBertDecoder"),
+    "nemotron": (".decoder_variants", "StandaloneNemotron"),
+    "olmo": (".olmo", "StandaloneOlmo"),
+    "olmo2": (".olmo2", "StandaloneOlmo2"),
+    "olmo3": (".olmo", "StandaloneOlmo3"),
+    "olmoe": (".olmoe", "StandaloneOlmoe"),
+    "openai-gpt": (".classic_gpt", "StandaloneOpenAIGPT"),
+    "opt": (".opt", "StandaloneOPT"),
+    "persimmon": (".phi", "StandalonePersimmon"),
+    "phi": (".phi", "StandalonePhi"),
+    "phi3": (".phi3", "StandalonePhi3"),
+    "phimoe": (".phimoe", "StandalonePhimoe"),
+    "qwen": (".qwen", "StandaloneQwen"),
+    "qwen2": StandaloneQwen2,
+    "qwen2_5_vl": (".qwen2_vl", "StandaloneQwen25VL"),
+    "qwen2_audio": (".qwen2_audio", "StandaloneQwen2Audio"),
+    "qwen2_moe": (".qwen2_moe", "StandaloneQwen2Moe"),
+    "qwen2_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),
+    "qwen2_5_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),
+    "qwen2_vl": (".qwen2_vl", "StandaloneQwen2VL"),
+    "qwen3_vl_moe": (".qwen3_vl", "StandaloneQwen3VLMoe"),
+    "qwen3_vl": (".qwen3_vl", "StandaloneQwen3VL"),
+    "qwen3": StandaloneQwen3,
+    "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
+    "qwen3_next": (".qwen_hybrid", "StandaloneQwenHybrid"),
+    "qwen3_5_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
+    "qwen4_moe_text": (".qwen4", "StandaloneQwen4"),
+    "qwen4_exp_text": (".qwen4", "StandaloneQwen4"),
+    "qwen4_text": (".qwen4", "StandaloneQwen4"),
+    "qwen4_dense_text": (".qwen4", "StandaloneQwen4"),
+    "qwen3_5_moe_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
+    "rwkv": (".rwkv", "StandaloneRWKV"),
+    "seed_oss": (".native_dense", "StandaloneSeedOss"),
+    "smollm3": (".smollm3", "StandaloneSmolLM3"),
+    "smolvlm": (".smolvlm", "StandaloneSmolVLM"),
+    "stablelm": (".native_dense", "StandaloneStableLm"),
+    "stablelm_epoch": (".native_dense", "StandaloneStableLmEpoch"),
+    "starcoder2": (".starcoder2", "StandaloneStarcoder2"),
+    "vaultgemma": (".decoder_variants", "StandaloneVaultGemma"),
+    "xlstm": (".xlstm", "StandaloneXLSTM"),
+    "yi": (".yi", "StandaloneYi"),
+    "deepseek_v41": (".deepseek_v41.model", "StandaloneDeepseekV41"),
+}
+
+
+_RW_MODEL_TYPES = {"refinedweb": "refinedWeb", "refinedwebmodel": "refinedWebModel"}
+
+
+def supported_model_types():
+    """Return registered checkpoint model types without importing their implementations."""
+    return tuple(_DECODERS)
+
+
 def decoder_class(config, *, required_family=None):
-    """Select the standalone causal decoder defined by a checkpoint config."""
+    """Resolve a trusted local implementation for the checkpoint model type."""
     family = config.get("model_type") if isinstance(config, dict) else None
+    if isinstance(family, str):
+        family = _RW_MODEL_TYPES.get(family.casefold(), family)
+    if isinstance(required_family, str):
+        required_family = _RW_MODEL_TYPES.get(required_family.casefold(), required_family)
+    if family == "Yi":
+        family = "yi"
     if required_family is not None and family != required_family:
         raise ValueError(f"Expected model_type={required_family!r}, found {family!r}")
-    if family == "llama":
-        return StandaloneLlama
-    if family == "mistral":
-        return StandaloneMistral
-    if family == "qwen2":
-        return StandaloneQwen2
-    raise ValueError(f"Unsupported standalone decoder model_type={family!r}")
+    entry = _DECODERS.get(family) if isinstance(family, str) else None
+    if entry is None:
+        raise ValueError(f"Unsupported standalone decoder model_type={family!r}")
+    if isinstance(entry, tuple):
+        module, name = entry
+        entry = getattr(import_module(module, package=__package__), name)
+    # Some checkpoint families publish multiple generation heads under one model type.
+    return entry if isinstance(entry, type) else entry(config)

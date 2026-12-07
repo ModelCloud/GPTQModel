@@ -9,6 +9,14 @@ from types import SimpleNamespace
 import torch
 
 
+def create_speech_dispatch(model, **kwargs):
+    from gptqmodel_torch.speech_dispatch import SpeechDispatch
+
+    from .ports.native.parakeet.generation_parakeet import ParakeetRNNTGenerateOutput
+
+    return SpeechDispatch(model, result_factory=ParakeetRNNTGenerateOutput, **kwargs)
+
+
 def is_dispatch_cache(cache):
     return getattr(cache, "is_paged_dispatch_cache", False) is True
 
