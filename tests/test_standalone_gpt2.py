@@ -75,7 +75,7 @@ def test_gpt2_packed_logits_and_interleaved_greedy(gpt2_checkpoint, device, tmp_
 def test_conv1d_conversion_transposes_every_packed_projection(monkeypatch, tmp_path):
     from transformers import GPT2Config, GPT2LMHeadModel
 
-    from gptqmodel_torch import checkpoint, gpt2
+    from gptqmodel_torch import checkpoint
     from gptqmodel_torch.awq_quantize import quantize_awq_weight
 
     source, target = tmp_path / "dense", tmp_path / "packed"
@@ -84,7 +84,6 @@ def test_conv1d_conversion_transposes_every_packed_projection(monkeypatch, tmp_p
     model.half().save_pretrained(source)
     # Keep both the converter's output tiles and each Conv1D source row read small.
     monkeypatch.setattr(checkpoint, "_TILE_BYTES", 1024)
-    monkeypatch.setattr(gpt2, "_TILE_BYTES", 1024)
     checkpoint.quantize_checkpoint(source, target, group_size=16)
     state = load_file(target / "model.safetensors")
     for name in ("attn.c_attn", "attn.c_proj", "mlp.c_fc", "mlp.c_proj"):

@@ -4,13 +4,13 @@
 
 import math
 import re
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .checkpoint import CheckpointIndexView
+from .checkpoint import CheckpointIndexView, TransposedCheckpointWeight
 from .llama import _Attention, _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
 from .mixtral import apply_experts
 from .nn import dbrx_topk
@@ -106,30 +106,6 @@ class _Backbone(nn.Module):
     @property
     def norm(self):
         return self.norm_f
-
-
-@dataclass(frozen=True)
-class _TransposedExpert:
-    """Transpose only the selected expert and requested output tile for packing w2."""
-
-    name: str
-    source: object
-
-    @property
-    def shape(self):
-        return self.source.shape[::-1]
-
-    @property
-    def wire(self):
-        return self.source.wire
-
-    @property
-    def dtype(self):
-        return self.source.dtype
-
-    def load(self, *, rows=None):
-        transposed = self.source.load().T
-        return transposed if rows is None else transposed[slice(*rows)]
 
 
 class StandaloneDbrxConverted(_StandaloneDecoder):
@@ -248,6 +224,6 @@ class StandaloneDbrx(StandaloneDbrxConverted):
             for key, rows in pieces:
                 end = begin + rows * width * ref.dtype.itemsize
                 view = replace(ref, wire=ref.wire._replace(begin=begin, end=end, shape=(rows, width)))
-                insert(key, _TransposedExpert(key, view) if expert and expert[2] == "w2" else view)
+                insert(key, TransposedCheckpointWeight(key, view) if expert and expert[2] == "w2" else view)
                 begin = end
         return CheckpointIndexView(refs)

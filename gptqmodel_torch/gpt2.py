@@ -2,48 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Standalone GPT-2 inference and Conv1D checkpoint orientation."""
 
-from dataclasses import dataclass
-
-import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .checkpoint import _TILE_BYTES, CheckpointIndexView
+from .checkpoint import CheckpointIndexView, TransposedCheckpointWeight
 from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
-
-
-@dataclass(frozen=True)
-class _Conv1DWeight:
-    """Read GPT-2's [input, output] safetensors as ordinary [output, input] tiles."""
-
-    name: str
-    source: object
-
-    @property
-    def shape(self):
-        return self.source.shape[::-1]
-
-    @property
-    def dtype(self):
-        return self.source.dtype
-
-    @property
-    def wire(self):
-        return self.source.wire
-
-    def load(self, *, rows=None):
-        if rows is None:
-            return self.source.load().T
-        start, stop = rows
-        inputs, outputs = self.source.shape
-        result = torch.empty((stop - start, inputs), dtype=self.dtype)
-        # datashoal verifies contiguous source rows. Only retain the requested
-        # output tile when traversing columns of the on-disk matrix.
-        stride = max(1, _TILE_BYTES // (outputs * result.element_size()))
-        for lo in range(0, inputs, stride):
-            hi = min(inputs, lo + stride)
-            result[:, lo:hi].copy_(self.source.load(rows=(lo, hi))[:, start:stop].T)
-        return result
 
 
 class _Attention(nn.Module):
@@ -190,5 +153,5 @@ class StandaloneGPT2(_StandaloneDecoder):
                 if key in refs:
                     if len(refs[key].shape) != 2:
                         raise ValueError(f"Expected a Conv1D matrix at {key}")
-                    refs[key] = _Conv1DWeight(key, refs[key])
+                    refs[key] = TransposedCheckpointWeight(key, refs[key])
         return CheckpointIndexView(refs)
