@@ -53,8 +53,11 @@ mean back at readout:
 1. The first non-empty prefill chunk computes `mu_k` as the mean over its
    tokens, with one vector per batch item and KV head, and stores it as FP32.
 2. The estimate is frozen. Every later chunk subtracts the same `mu_k`, and
-   only the residual is packed.
-3. `materialize()` adds `mu_k` back before the dtype clamp.
+   only the residual is packed. Large residual vectors are scaled by ½ to
+   leave headroom for FP32 arithmetic. The sign of the stored key RMS
+   records that scale.
+3. `materialize()` adds `mu_k` in the residual's units before returning to
+   the original units and clamping to the cache dtype.
 
 Because the same `mu_k` is added to every key of the cache, it is constant
 across the softmax denominator and cancels in exact arithmetic. Centering is
@@ -68,11 +71,11 @@ flowchart LR
     A["first key chunk"] --> B{"length >= center_min_tokens"}
     B -->|yes| C["mu_k = token mean<br/>FP32, frozen"]
     B -->|no| D["centering disabled"]
-    C --> E["keys - mu_k"]
-    D --> E
-    E --> F["rotate, quantize, pack residual"]
+    C --> E["subtract the mean<br/>rescale large residuals"]
+    D --> F
+    E --> F["rotate, quantize, pack"]
     F --> G["materialize"]
-    G --> H["residual + mu_k"]
+    G --> H["restore the mean<br/>undo residual scaling"]
     H --> I["dtype clamp and attention"]
 ```
 

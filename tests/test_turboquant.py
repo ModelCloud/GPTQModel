@@ -524,6 +524,58 @@ def test_cache_centered_keys_stay_finite_at_large_finite_values(dtype, level):
     torch.testing.assert_close(actual, reference, rtol=1e-6, atol=0)
 
 
+def test_cache_key_mean_preserves_signal_after_large_values_cancel():
+    tokens = torch.tensor([1e38, -1e38, 2.0**-30, 0.0], dtype=torch.float32).repeat(4)
+    key = tokens.view(1, 1, 16, 1).expand(1, 1, 16, 8)
+    cache = _make_cache()
+    _materialize(cache, key, torch.zeros_like(key))
+
+    mean = cache.layers[0]._mu_k
+    expected = math.fsum(tokens.tolist()) / tokens.numel()
+    torch.testing.assert_close(mean, torch.full_like(mean, expected), rtol=1e-6, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("use_qjl", [False, True])
+def test_cache_centered_decode_preserves_the_range_of_the_residual(dtype, use_qjl):
+    dim = 8
+    limit = torch.finfo(dtype).max
+    prefill = torch.full((1, 1, 16, dim), -limit, dtype=dtype)
+    decode = torch.full((1, 1, 3, dim), limit, dtype=dtype)
+    decode[..., 1, :] *= 0.75
+    decode[..., 2, :] = -limit * (1.0 - 2.0**-7)
+    policy = TurboQuantConfig(use_qjl=use_qjl)
+
+    cache = make_turboquant_cache(_config(), policy)
+    _materialize(cache, prefill, torch.zeros_like(prefill))
+    keys, _ = _materialize(cache, decode, torch.zeros_like(decode))
+
+    # A binary rescaling preserves the rotation and code selection. At this
+    # amplitude the reference can reconstruct and restore the mean in FP32
+    # with the ordinary RMS. Widen before rescaling back.
+    factor = 2.0**-10
+    reference_cache = make_turboquant_cache(_config(), policy)
+    _materialize(
+        reference_cache, prefill.float() * factor, torch.zeros_like(prefill, dtype=torch.float32)
+    )
+    reference, _ = _materialize(
+        reference_cache, decode.float() * factor, torch.zeros_like(decode, dtype=torch.float32)
+    )
+    expected = (reference.double() / factor).clamp(-limit, limit).to(dtype)
+
+    # The first two vectors exceed FP32's range with distinct magnitudes.
+    # The third uses the ordinary RMS in the same chunk.
+    centered = decode.double() - prefill.double().mean(dim=-2, keepdim=True)
+    assert centered[..., :2, :].min() > torch.finfo(torch.float32).max
+    assert centered[..., 2, :].abs().max() < torch.finfo(torch.float32).max / (8 * dim)
+    torch.testing.assert_close(keys, expected, rtol=1e-6, atol=0)
+    query = torch.full((1, 1, 1, dim), 0.125, dtype=torch.float64)
+    actual_logits = query @ keys[..., -3:, :].double().transpose(-1, -2)
+    expected_logits = query @ expected[..., -3:, :].double().transpose(-1, -2)
+    assert expected_logits[..., 0] > expected_logits[..., 1]
+    torch.testing.assert_close(actual_logits, expected_logits, rtol=1e-6, atol=0)
+
+
 def test_cache_centered_keys_stay_finite_when_centering_exceeds_fp32_range():
     # The frozen mean of 15 negative and one positive BF16 maximum is negative;
     # subtracting it from the positive maximum exceeds the FP32 finite range.
