@@ -119,7 +119,7 @@ class _DeepStackText(_MultimodalPositions):
 
 
 class _Text(_DeepStackText, StandaloneQwen3):
-    pass
+    run_layers = _DeepStackText.run_layers
 
 
 class _MoeLayer(_Qwen3MoeLayer):
@@ -130,6 +130,7 @@ class _MoeLayer(_Qwen3MoeLayer):
 
 class _MoeText(_DeepStackText, StandaloneQwen3Moe):
     layer_class = _MoeLayer
+    run_layers = _DeepStackText.run_layers
 
     def __init__(self, config):
         config = dict(config)
