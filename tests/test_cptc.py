@@ -120,6 +120,46 @@ def test_e2m5_bytes_and_rounding_boundaries():
     assert snap_e2m5(extremes).tolist() == [254, 254, 128, 0, 126, 126]
 
 
+def test_snap_e2m5_reuses_cached_grid(monkeypatch):
+    """Repeated rounding builds the constant E2M5 grid once per dtype.
+
+    ``snap_e2m5`` used to allocate and decode a fresh 127-entry grid on every
+    call, which table fitting repeated for each candidate. Count the decodes
+    while checking the rounded codes against the expected E2M5 codes.
+    """
+    from gptqmodel.quantization import cptc as cptc_module
+
+    # Clear the cache when the fix is present; the unfixed code has no cache.
+    grid_builder = getattr(cptc_module, "_e2m5_grid", None)
+    if grid_builder is not None:
+        grid_builder.cache_clear()
+
+    decoded_codes = []
+    original_decode = cptc_module.decode_e2m5
+
+    def counting_decode(codes):
+        decoded_codes.append(codes.detach().clone())
+        return original_decode(codes)
+
+    monkeypatch.setattr(cptc_module, "decode_e2m5", counting_decode)
+
+    points = torch.tensor(
+        [-7.75, -1.0, -0.03125, -0.0, 0.0, 0.03125, 0.5, 1.0, 7.75, 100000.0],
+        dtype=torch.float32,
+    )
+    expected = torch.tensor([254, 160, 129, 128, 0, 1, 16, 32, 126, 126], dtype=torch.uint8)
+    for _ in range(3):
+        assert torch.equal(snap_e2m5(points), expected)
+    assert len(decoded_codes) == 1
+    assert torch.equal(decoded_codes[0].cpu(), torch.arange(127, dtype=torch.uint8))
+
+    half_points = points.half()
+    assert torch.equal(snap_e2m5(half_points), expected)
+    assert torch.equal(snap_e2m5(half_points), expected)
+    # A different dtype owns its own grid, so exactly one more build happens.
+    assert len(decoded_codes) == 2
+
+
 @pytest.mark.parametrize("bits", range(1, 7))
 @pytest.mark.parametrize("block_size", (128, 256))
 def test_packing_and_decoder_match_independent_oracle(bits, block_size):

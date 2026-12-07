@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 
 import torch
 
@@ -101,9 +102,23 @@ def decode_e2m5(codes: torch.Tensor) -> torch.Tensor:
     return torch.where(codes >= 128, -value, value)
 
 
+@lru_cache(maxsize=None)
+def _e2m5_grid(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """Read-only positive finite E2M5 grid, cached per device and dtype.
+
+    ``decode_e2m5`` allocates and fills a fresh 127-entry tensor on every call.
+    Table fitting invokes ``snap_e2m5`` repeatedly, so build the constant
+    codebook once. Every finite E2M5 value is exact in the supported float
+    dtypes, so casting the cached grid preserves the tie boundaries. Callers
+    must not modify the returned tensor.
+    """
+    codes = torch.arange(127, dtype=torch.uint8, device=device)
+    return decode_e2m5(codes).to(dtype)
+
+
 def snap_e2m5(values: torch.Tensor) -> torch.Tensor:
     """Round to the closest finite code, with half-way ties to even."""
-    grid = decode_e2m5(torch.arange(127, dtype=torch.uint8, device=values.device))
+    grid = _e2m5_grid(values.device, values.dtype)
     magnitude = values.abs().contiguous()
     upper = torch.searchsorted(grid, magnitude).clamp(1, 126)
     lower = upper - 1
