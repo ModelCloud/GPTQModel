@@ -61,6 +61,32 @@ def test_internlm_packed_and_paged(packed, device, tmp_path):
     compare_decoding(packed, tmp_path, device)
 
 
+@torch.inference_mode()
+def test_internlm_retries_rejected_step(packed):
+    from gptqmodel_torch import load_checkpoint
+
+    model = load_checkpoint(packed)
+    tokens = torch.tensor([[1, 2, 3]])
+    cache = model(tokens[:, :2], use_cache=True).cache
+    previous = cache.positions
+    layers = cache.layers
+    with pytest.raises(ValueError, match="2-D attention_mask must cover"):
+        model(tokens[:, 2:], attention_mask=torch.ones(1, 1), cache=cache, use_cache=True)
+    # This gets as far as the attention call after the new key and value have
+    # been produced, which exercises rollback after a layer starts.
+    with pytest.raises(RuntimeError):
+        model(tokens[:, 2:], attention_mask=torch.ones(1, 1, 1, 4, dtype=torch.bool), cache=cache, use_cache=True)
+    assert cache.get_seq_length() == 2
+    assert cache.positions is previous
+    assert cache.layers is layers
+    result = model(tokens[:, 2:], attention_mask=torch.ones_like(tokens), cache=cache, use_cache=True)
+    assert result.cache is cache
+    assert cache.get_seq_length() == 3
+    fresh = model(tokens[:, :2], use_cache=True).cache
+    expected = model(tokens[:, 2:], attention_mask=torch.ones_like(tokens), cache=fresh, use_cache=True).logits
+    torch.testing.assert_close(result.logits, expected, rtol=0, atol=0)
+
+
 def test_internlm_release_inventory():
     from gptqmodel_torch.calibration import calibration_plan
     from gptqmodel_torch.llama import decoder_class

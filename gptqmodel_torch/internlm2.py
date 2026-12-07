@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed dense InternLM, InternLM2 and InternLM2.5 decoders."""
 
+from copy import copy
+
 import torch
 from torch import nn
 
@@ -88,6 +90,21 @@ class StandaloneInternLM(_StandaloneDecoder):
             raise ValueError("InternLM requires an even head dimension of at least four that divides hidden_size")
         if config.get("num_key_value_heads") not in (None, heads):
             raise ValueError("InternLM requires one key/value head per attention head")
+
+    def forward(self, input_ids=None, position_ids=None, attention_mask=None, cache=None, use_cache=False, **inputs):
+        staged = cache
+        if isinstance(cache, _InternLMCache):
+            # Cache appends replace the tensors, so only the layer mapping
+            # needs to be copied to keep an unsuccessful step retryable.
+            staged = copy(cache)
+            staged.layers = cache.layers.copy()
+        output = super().forward(input_ids, position_ids, attention_mask, staged, use_cache, **inputs)
+        if staged is not cache:
+            cache.positions = staged.positions
+            cache.layers = staged.layers
+            cache.seen = staged.seen
+            output.cache = cache
+        return output
 
     def rotary_embeddings(self, position_ids, dtype):
         return self.rotary_embeddings_for_step(position_ids, dtype, None)
