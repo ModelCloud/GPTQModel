@@ -947,10 +947,6 @@
   "sha256": "8e433756e528b03e7ce1a90dbc300edbbe5ed277b36a12e9ae3c531709bf70a0",
   "status": "verbatim"
  },
- "lfm3_vl/modeling_lfm3_vl.py": {
-  "sha256": "9a9ff472d3b6c237290b523bad4aceb5dfdaa0da08904f631998c4edf1a8e15d",
-  "status": "verbatim"
- },
  "lfm3_vl/processing_lfm3_vl.py": {
   "sha256": "9a180a4a3f2f6822c423ab2190f7f9ba1b24ed1e0f0347516f6e895af448b920",
   "status": "verbatim"
@@ -1165,10 +1161,6 @@
  },
  "muse_glimmer/image_processing_muse_glimmer.py": {
   "sha256": "417d56cf5665a5ff3114b872c3996f4c2c873f65935648725cd79686bfa8b801",
-  "status": "verbatim"
- },
- "muse_glimmer/modeling_muse_glimmer.py": {
-  "sha256": "c56085fa957a75e6d58e8363863c3230b2bd1e02cfd24830da41784146c52946",
   "status": "verbatim"
  },
  "muse_glimmer/processing_muse_glimmer.py": {
