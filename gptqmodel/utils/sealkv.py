@@ -62,6 +62,28 @@ def _encode(rows, bits, book):
     return _pack_codes(torch.cat(paths).reshape_as(rows), bits)
 
 
+def _codec_tables(width, seed, codebook):
+    generator = torch.Generator(device="cpu").manual_seed(seed % (2**63))
+    permutation = torch.randperm(width, generator=generator, device="cpu")
+    signs = ((permutation < width // 2).float() * 2 - 1)
+    windows = torch.arange(1024, device="cpu")
+    if codebook == "1mad":
+        hashed = windows * 34038481 + 76625530
+        byte_sum = sum((hashed >> shift) & 255 for shift in (0, 8, 16, 24))
+        book = (byte_sum - 510) * (2 / 147.800537109375)
+    else:
+        # CPTC Algorithm 1, Table 6 (L=10, default K=4 pair). Construct
+        # the Gaussian conditional-mean table from Eq. 2 on the CPU.
+        taps = [((windows * a) & 0xFFFF) >> 10 for a in (0x39C0, 0x4E00)]
+        indices = taps[0] + taps[1]
+        counts = torch.bincount(indices, minlength=127).double()
+        edges = torch.cat((counts.new_zeros(1), counts.cumsum(0))) / len(windows)
+        density = torch.exp(-0.5 * torch.special.ndtri(edges).square()) / (2 * torch.pi) ** 0.5
+        table = -2 * density.diff() * len(windows) / counts.clamp_min(1)
+        book = table[indices]
+    return signs, book.bfloat16().float()
+
+
 class SealKVLayer(TurboQuantLayer):
     sink_size = 128
     window = 256
@@ -73,25 +95,9 @@ class SealKVLayer(TurboQuantLayer):
         self._arena_used = 0
 
     def _prepare(self):
-        generator = torch.Generator(device="cpu").manual_seed(self.state.config.seed % (2**63))
-        permutation = torch.randperm(self.head_dim, generator=generator, device="cpu")
-        self.signs = ((permutation < self.head_dim // 2).float() * 2 - 1).to(self.device)
-        windows = torch.arange(1024, device="cpu")
-        if self.state.config.codebook == "1mad":
-            hashed = windows * 34038481 + 76625530
-            byte_sum = sum((hashed >> shift) & 255 for shift in (0, 8, 16, 24))
-            book = (byte_sum - 510) * (2 / 147.800537109375)
-        else:
-            # CPTC Algorithm 1, Table 6 (L=10, default K=4 pair). Construct
-            # the Gaussian conditional-mean table from Eq. 2 on the CPU.
-            taps = [((windows * a) & 0xFFFF) >> 10 for a in (0x39C0, 0x4E00)]
-            indices = taps[0] + taps[1]
-            counts = torch.bincount(indices, minlength=127).double()
-            edges = torch.cat((counts.new_zeros(1), counts.cumsum(0))) / len(windows)
-            density = torch.exp(-0.5 * torch.special.ndtri(edges).square()) / (2 * torch.pi) ** 0.5
-            table = -2 * density.diff() * len(windows) / counts.clamp_min(1)
-            book = table[indices]
-        self.book = book.bfloat16().to(device=self.device, dtype=torch.float32)
+        signs, book = _codec_tables(self.head_dim, self.state.config.seed, self.state.config.codebook)
+        self.signs = signs.to(self.device)
+        self.book = book.to(self.device)
         self.cuda_backend = None
         if self.device.type == "cuda":
             from . import sealkv_cuda

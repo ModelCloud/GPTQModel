@@ -12,6 +12,7 @@ import warnings
 from .._accelerate_isolation import isolate as _isolate_from_accelerate
 from .._alloc_conf import apply_default_alloc_conf
 from ..utils.logger import setup_logger
+from ..utils.engram import EngramConfig, quantize_engrams
 from ..utils.leapquant import LeapQuantConfig
 from ..utils.sealkv import SealKVConfig
 from ..utils.turboquant import TurboQuantConfig
@@ -1222,6 +1223,7 @@ class GPTQModel:
             state_quant: Optional["LeapQuantConfig"] = None,
             tokenizer: Optional[PreTrainedTokenizerBase] = None,
             *,
+            engram: Optional[EngramConfig] = None,
             kv: Optional[TurboQuantConfig | SealKVConfig] = None,
             **kwargs,
     ):
@@ -1395,6 +1397,8 @@ class GPTQModel:
         # if debug:
         #     print_module_tree(m.model)
 
+        if engram is not None:
+            quantize_engrams(m, engram)
         if state_quant is not None:
             m.enable_state_quant(state_quant)
         if kv is not None:
