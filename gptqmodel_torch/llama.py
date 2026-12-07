@@ -709,6 +709,7 @@ _DECODERS = {
     "apertus": (".apertus", "StandaloneApertus"),
     "apertus1p5_text": (".apertus", "StandaloneApertus1p5Text"),
     "arcee": (".decoder_variants", "StandaloneArcee"),
+    "whisper": (".whisper", "StandaloneWhisper"),
     "bart": (".bart", "StandaloneBart"),
     "bert": (".bert", "StandaloneBert"),
     "camembert": (".bert", "StandaloneBert"),

@@ -84,6 +84,9 @@ class EncoderDecoderAdapter:
         decoder_mask = inputs.pop("decoder_attention_mask", None)
         return _EncoderContext(inputs, outputs, inputs.get("attention_mask"), decoder_mask, ready=ready)
 
+    def decoder_step_kwargs(self, input_ids, attention_mask):
+        return {}
+
     @torch.no_grad()
     def forward_step(self, *, input_ids, attention_mask, cache, context, position):
         if input_ids.ndim != 2 or input_ids.size(0) != 1 or position != context.position:
@@ -127,6 +130,7 @@ class EncoderDecoderAdapter:
             cache=_EncoderDecoderCache(cache, context.cross_attention_cache),
             use_cache=True,
             return_dict=True,
+            **self.decoder_step_kwargs(input_ids, attention_mask),
         )
         context.position += input_ids.size(1)
         return output.logits[:, -1, :]
