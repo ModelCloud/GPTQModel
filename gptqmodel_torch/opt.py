@@ -45,11 +45,15 @@ class _OPTLayer(nn.Module):
         self.final_layer_norm = nn.LayerNorm(width, elementwise_affine=affine)
 
     def forward(self, x, rotations, mask, cache):
+        return self.feed_forward(self.attend(x, mask, cache))
+
+    def attend(self, x, mask, cache):
         residual = x
         x = self.self_attn_layer_norm(x) if self.before else x
         x = residual + self.self_attn(x, mask, cache)
-        if not self.before:
-            x = self.self_attn_layer_norm(x)
+        return x if self.before else self.self_attn_layer_norm(x)
+
+    def feed_forward(self, x):
         residual = x
         x = self.final_layer_norm(x) if self.before else x
         x = residual + self.fc2(self.activation(self.fc1(x)))

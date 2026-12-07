@@ -11,8 +11,8 @@ from torch.nn import functional as F
 
 from .dispatch import ContinuousDispatch
 from .encoder_decoder import EncoderDecoderAdapter, _CrossAttentionCache, _EncoderDecoderCache
-from .llama import _AppendCache, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
-from .opt import _OPTAttention
+from .llama import _AppendCache, _positive_int, _StandaloneDecoder, packed_group_size
+from .opt import _OPTLayer
 from .outputs import DecoderOutput
 
 
@@ -53,26 +53,25 @@ class _CrossAttention(nn.Module):
         return self.out_proj(mixed.transpose(1, 2).reshape_as(x))
 
 
-class _Layer(nn.Module):
+class _SourceLayer(_OPTLayer):
+    """OPT-style self-attention and FFN with an optional encoder-attention sublayer."""
+
     def __init__(self, config, index, group, activation):
-        super().__init__()
-        width, inner = config["d_model"], config["decoder_ffn_dim"]
-        self.self_attn = _OPTAttention(config, index, group)
-        self.encoder_attn = _CrossAttention(width, config["decoder_attention_heads"], index)
-        self.self_attn_layer_norm = nn.LayerNorm(width)
-        self.encoder_attn_layer_norm = nn.LayerNorm(width)
-        self.final_layer_norm = nn.LayerNorm(width)
-        self.fc1 = packed_linear(config, width, inner, group, True)
-        self.fc2 = packed_linear(config, inner, width, group, True)
-        self.activation = activation
+        super().__init__(config, index, group, activation)
+        if config["add_cross_attention"]:
+            width = config["hidden_size"]
+            self.encoder_attn = _CrossAttention(width, config["num_attention_heads"], index)
+            self.encoder_attn_layer_norm = nn.LayerNorm(width)
 
     def forward(self, x, mask, source, source_mask, cache):
-        self_cache = getattr(cache, "self_attention_cache", cache)
-        x = self.self_attn_layer_norm(x + self.self_attn(x, mask, self_cache))
+        x = self.attend(x, mask, getattr(cache, "self_attention_cache", cache))
         if source is not None:
+            normalized = self.encoder_attn_layer_norm(x) if self.before else x
             cross_cache = getattr(cache, "cross_attention_cache", None)
-            x = self.encoder_attn_layer_norm(x + self.encoder_attn(x, source, source_mask, cross_cache))
-        return self.final_layer_norm(x + self.fc2(self.activation(self.fc1(x))))
+            x = x + self.encoder_attn(normalized, source, source_mask, cross_cache)
+            if not self.before:
+                x = self.encoder_attn_layer_norm(x)
+        return self.feed_forward(x)
 
 
 class _SourceAdapter(EncoderDecoderAdapter):
@@ -87,7 +86,7 @@ class _SourceAdapter(EncoderDecoderAdapter):
 
     def new_context(self, processor_inputs):
         if not isinstance(processor_inputs, Mapping):
-            raise ValueError("BART expects a source mapping with encoder_hidden_states")
+            raise ValueError(f"{self.decoder.family} expects a source mapping with encoder_hidden_states")
         values = dict(processor_inputs)
         states = values.pop("encoder_hidden_states", None)
         if not torch.is_tensor(states) or states.ndim != 3 or states.shape[0] != 1:
@@ -98,7 +97,7 @@ class _SourceAdapter(EncoderDecoderAdapter):
         if "attention_mask" in values:
             inputs["decoder_attention_mask"] = values.pop("attention_mask")
         if values:
-            raise ValueError(f"Unsupported BART source input names: {sorted(values)}")
+            raise ValueError(f"Unsupported {self.decoder.family} source input names: {sorted(values)}")
         return super().new_context(inputs)
 
     def decode(self, *, encoder_outputs, attention_mask, decoder_input_ids, decoder_attention_mask, cache, **kwargs):
@@ -111,7 +110,95 @@ class _SourceAdapter(EncoderDecoderAdapter):
         )
 
 
-class StandaloneBart(_StandaloneDecoder):
+class _SourceDecoder(_StandaloneDecoder):
+    """Decoder-only generation with optional request-private encoder states."""
+
+    supports_source = True
+    head_name = "lm_head"
+
+    def get_output_embeddings(self):
+        return getattr(self, self.head_name)
+
+    def tie_weights(self):
+        if self.tied_weights:
+            self.get_output_embeddings().weight = self.decoder.embed_tokens.weight
+
+    @property
+    def device(self):
+        return self.get_output_embeddings().weight.device
+
+    @property
+    def dtype(self):
+        return self.get_output_embeddings().weight.dtype
+
+    def forward(
+        self,
+        input_ids=None,
+        position_ids=None,
+        attention_mask=None,
+        cache=None,
+        use_cache=False,
+        *,
+        inputs_embeds=None,
+        encoder_hidden_states=None,
+        encoder_attention_mask=None,
+    ):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("Supply input_ids or inputs_embeds")
+        decoder = self.decoder
+        x = inputs_embeds if inputs_embeds is not None else decoder.embed_tokens(input_ids) * self.embedding_scale
+        if x.ndim != 3 or x.size(-1) != self.config["hidden_size"] or not x.size(1):
+            raise ValueError("Expected a nonempty sequence of decoder embeddings")
+        if not self.supports_source and encoder_hidden_states is not None:
+            raise ValueError(f"{self.family} checkpoint does not have encoder attention")
+        if cache is None and use_cache:
+            cache = _SelfCache(self.layer_windows)
+        if cache is not None and encoder_hidden_states is not None and not hasattr(cache, "cross_attention_cache"):
+            cache = _EncoderDecoderCache(cache, _CrossAttentionCache())
+        offset = cache.get_seq_length() if cache is not None else 0
+        timeline = torch.arange(x.size(1), device=x.device) + offset
+        if position_ids is None:
+            position_ids = timeline[None]
+        x = self.position_embeddings(x, position_ids)
+        mask = attention_mask
+        if mask is None or mask.ndim == 2:
+            causal = torch.arange(offset + x.size(1), device=x.device) <= timeline[:, None]
+            if mask is not None and mask.shape != (x.size(0), offset + x.size(1)):
+                raise ValueError("attention_mask must cover all cached and current decoder tokens")
+            mask = causal if mask is None else causal & mask[:, None, None, :].bool()
+        source_mask = None
+        if encoder_hidden_states is not None:
+            if (
+                encoder_hidden_states.ndim != 3
+                or encoder_hidden_states.size(0) != x.size(0)
+                or encoder_hidden_states.size(-1) != x.size(-1)
+            ):
+                raise ValueError("encoder_hidden_states must have shape [batch, source_length, d_model]")
+            if encoder_attention_mask is not None:
+                if encoder_attention_mask.shape != encoder_hidden_states.shape[:2]:
+                    raise ValueError("encoder_attention_mask must cover the source")
+                source_mask = encoder_attention_mask[:, None, None, :].bool()
+        for layer in decoder.layers:
+            x = layer(x, mask, encoder_hidden_states, source_mask, cache)
+        return DecoderOutput(self.project_logits(x), cache)
+
+    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
+        if self.training or self.device.type not in {"cpu", "cuda"}:
+            raise ValueError("Continuous dispatch requires an evaluation-mode CPU or CUDA model")
+        return ContinuousDispatch(
+            self,
+            device=self.device,
+            dtype=self.dtype,
+            page_size=page_size,
+            max_batch_size=max_batch_size,
+            max_prefix_pages=max_prefix_pages,
+            layer_count=len(self.layer_windows),
+            vocab_size=self.config["vocab_size"],
+            conditional=_SourceAdapter(self) if self.supports_source else None,
+        )
+
+
+class StandaloneBart(_SourceDecoder):
     family = "bart"
     tied_embedding_key = "model.decoder.embed_tokens.weight"
 
@@ -150,7 +237,10 @@ class StandaloneBart(_StandaloneDecoder):
         if activation not in activations:
             raise ValueError(f"Unsupported BART activation_function {activation!r}")
         group = packed_group_size(config)
-        config.update(hidden_size=width, num_attention_heads=heads, enable_bias=True)
+        config.update(
+            hidden_size=width, num_attention_heads=heads, ffn_dim=config["decoder_ffn_dim"], enable_bias=True,
+            layer_norm_elementwise_affine=True, add_cross_attention=True, do_layer_norm_before=False,
+        )
         self.config = config
         self.tied_weights = config.get("tie_word_embeddings", True)
         self.embedding_scale = math.sqrt(width) if config.get("scale_embedding") else 1.0
@@ -160,85 +250,17 @@ class StandaloneBart(_StandaloneDecoder):
         decoder.embed_positions = nn.Embedding(config["max_position_embeddings"] + 2, width)
         decoder.layernorm_embedding = nn.LayerNorm(width)
         decoder.layers = nn.ModuleList(
-            _Layer(config, index, group, activations[activation]) for index in range(config["decoder_layers"])
+            _SourceLayer(config, index, group, activations[activation]) for index in range(config["decoder_layers"])
         )
         self.layer_windows = (None,) * len(decoder.layers)
         self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
         self.tie_weights()
         self.eval()
 
-    def tie_weights(self):
-        if self.tied_weights:
-            self.lm_head.weight = self.model.decoder.embed_tokens.weight
-
     @property
-    def device(self):
-        return self.lm_head.weight.device
+    def decoder(self):
+        return self.model.decoder
 
-    @property
-    def dtype(self):
-        return self.lm_head.weight.dtype
-
-    def forward(
-        self,
-        input_ids=None,
-        position_ids=None,
-        attention_mask=None,
-        cache=None,
-        use_cache=False,
-        *,
-        inputs_embeds=None,
-        encoder_hidden_states=None,
-        encoder_attention_mask=None,
-    ):
-        if (input_ids is None) == (inputs_embeds is None):
-            raise ValueError("Supply input_ids or inputs_embeds")
-        decoder = self.model.decoder
-        x = inputs_embeds if inputs_embeds is not None else decoder.embed_tokens(input_ids) * self.embedding_scale
-        if x.ndim != 3 or x.size(-1) != self.config["d_model"] or not x.size(1):
-            raise ValueError("Expected a nonempty sequence of decoder embeddings")
-        if cache is None and use_cache:
-            cache = _SelfCache(self.layer_windows)
-        if cache is not None and encoder_hidden_states is not None and not hasattr(cache, "cross_attention_cache"):
-            cache = _EncoderDecoderCache(cache, _CrossAttentionCache())
-        offset = cache.get_seq_length() if cache is not None else 0
-        timeline = torch.arange(x.size(1), device=x.device) + offset
-        if position_ids is None:
-            position_ids = timeline[None]
-        x = decoder.layernorm_embedding(x + decoder.embed_positions(position_ids + 2))
-        mask = attention_mask
-        if mask is None or mask.ndim == 2:
-            causal = torch.arange(offset + x.size(1), device=x.device) <= timeline[:, None]
-            if mask is not None and mask.shape != (x.size(0), offset + x.size(1)):
-                raise ValueError("attention_mask must cover all cached and current decoder tokens")
-            mask = causal if mask is None else causal & mask[:, None, None, :].bool()
-        source_mask = None
-        if encoder_hidden_states is not None:
-            if (
-                encoder_hidden_states.ndim != 3
-                or encoder_hidden_states.size(0) != x.size(0)
-                or encoder_hidden_states.size(-1) != x.size(-1)
-            ):
-                raise ValueError("encoder_hidden_states must have shape [batch, source_length, d_model]")
-            if encoder_attention_mask is not None:
-                if encoder_attention_mask.shape != encoder_hidden_states.shape[:2]:
-                    raise ValueError("encoder_attention_mask must cover the source")
-                source_mask = encoder_attention_mask[:, None, None, :].bool()
-        for layer in decoder.layers:
-            x = layer(x, mask, encoder_hidden_states, source_mask, cache)
-        return DecoderOutput(self.lm_head(x), cache)
-
-    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
-        if self.training or self.device.type not in {"cpu", "cuda"}:
-            raise ValueError("Continuous dispatch requires an evaluation-mode CPU or CUDA model")
-        return ContinuousDispatch(
-            self,
-            device=self.device,
-            dtype=self.dtype,
-            page_size=page_size,
-            max_batch_size=max_batch_size,
-            max_prefix_pages=max_prefix_pages,
-            layer_count=len(self.layer_windows),
-            vocab_size=self.config["vocab_size"],
-            conditional=_SourceAdapter(self),
-        )
+    def position_embeddings(self, hidden, position_ids):
+        decoder = self.decoder
+        return decoder.layernorm_embedding(hidden + decoder.embed_positions(position_ids + 2))
