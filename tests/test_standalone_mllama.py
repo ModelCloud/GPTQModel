@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -11,7 +12,11 @@ from tests.test_standalone_llama import _worker, compare_decoding
 from tests.test_standalone_rwkv import write_tokenizer
 
 
-@pytest.fixture(scope="module", params=["text", "image"])
+@pytest.fixture(
+    scope="module",
+    params=[("text", "convert"), ("image", "convert"), ("text", "convert_gptq_v2"), ("image", "convert_gptq_v2")],
+    ids=["text-awq", "image-awq", "text-gptqv2", "image-gptqv2"],
+)
 def checkpoint(request, tmp_path_factory):
     from gptqmodel.models.ports.native.mllama.configuration_mllama import (
         MllamaConfig,
@@ -20,7 +25,8 @@ def checkpoint(request, tmp_path_factory):
     )
     from gptqmodel.models.ports.native.mllama.modeling_mllama import MllamaForCausalLM, MllamaForConditionalGeneration
 
-    root = tmp_path_factory.mktemp(request.param)
+    family, conversion = request.param
+    root = tmp_path_factory.mktemp(family)
     source = root / "source"
     torch.manual_seed(985)
     text = MllamaTextConfig(
@@ -35,7 +41,7 @@ def checkpoint(request, tmp_path_factory):
         bos_token_id=1,
         eos_token_id=2,
     )
-    if request.param == "text":
+    if family == "text":
         model = MllamaForCausalLM(text)
     else:
         vision = MllamaVisionConfig(
@@ -62,7 +68,13 @@ def checkpoint(request, tmp_path_factory):
                 value.normal_(std=0.2)
     model.half().eval().save_pretrained(source, max_shard_size="24KB")
     write_tokenizer(source)
-    if request.param == "image":
+    if family == "image":
+        serialized = json.loads((source / "model.safetensors.index.json").read_text())["weight_map"]
+        assert {
+            "language_model.lm_head.weight",
+            "language_model.model.embed_tokens.weight",
+            "vision_model.patch_embedding.weight",
+        } <= serialized.keys()
         from transformers import MllamaImageProcessor, MllamaProcessor, PreTrainedTokenizerFast
 
         tok = PreTrainedTokenizerFast.from_pretrained(source)
@@ -76,8 +88,8 @@ def checkpoint(request, tmp_path_factory):
         image = torch.arange(3 * 8 * 16).remainder(256).reshape(3, 8, 16).byte()
         prompt = proc(images=[[image]], text=["A<|image|>BC"], return_tensors="pt", max_image_tiles=2)
         save_file(dict(prompt), root / "prompt.safetensors")
-    _worker("convert", source, "cpu", root / "packed")
-    return request.param, root / "packed"
+    _worker(conversion, source, "cpu", root / "packed")
+    return family, root / "packed"
 
 
 @pytest.mark.parametrize(
