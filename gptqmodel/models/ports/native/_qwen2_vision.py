@@ -68,9 +68,12 @@ class VisionAttention(nn.Module):
         self.qkv = nn.Linear(width, width * 3)
         self.proj = nn.Linear(width, width)
 
+    def project(self, hidden_states):
+        return self.qkv(hidden_states).reshape(hidden_states.size(0), 3, self.num_heads, -1).unbind(1)
+
     def forward(self, hidden_states, cu_seqlens, position_embeddings, max_seqlen=None, **kwargs):
         n = hidden_states.shape[0]
-        q, k, v = self.qkv(hidden_states).reshape(n, 3, self.num_heads, -1).unbind(1)
+        q, k, v = self.project(hidden_states)
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         q, k, v = [x.transpose(0, 1).unsqueeze(0) for x in (q, k, v)]
