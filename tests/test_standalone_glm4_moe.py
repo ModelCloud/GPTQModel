@@ -11,18 +11,25 @@ from tests.test_standalone_llama import compare_decoding, convert_sharded
 from tests.test_standalone_rwkv import write_tokenizer
 
 
-@pytest.fixture(scope="module", params=["convert", "convert_gptq_v2"])
+@pytest.fixture(scope="module", params=[pytest.param((f, m), id=f"{f}-{m}") for f in ("glm4_moe", "sarvam_moe") for m in ("convert", "convert_gptq_v2")])
 def packed(request, tmp_path_factory):
-    root = tmp_path_factory.mktemp("glm4_moe")
-    norm = request.param == "convert"
-    cfg = Glm4MoeConfig(
+    family, mode = request.param
+    root = tmp_path_factory.mktemp(family)
+    norm = mode == "convert"
+    if family == "sarvam_moe":
+        from gptqmodel.models.ports.language_variants import SarvamMoEConfig
+
+        config_class = SarvamMoEConfig
+    else:
+        config_class = Glm4MoeConfig
+    cfg = config_class(
         vocab_size=96, hidden_size=64, intermediate_size=128, num_hidden_layers=2,
         num_attention_heads=4, num_key_value_heads=2, head_dim=24,
         attention_bias=True, use_qk_norm=norm, rms_norm_eps=1e-5,
         n_routed_experts=4, n_group=2, topk_group=1, num_experts_per_tok=2,
         first_k_dense_replace=1, n_shared_experts=1, moe_intermediate_size=32,
         routed_scaling_factor=2.5, norm_topk_prob=norm, num_nextn_predict_layers=1,
-        rope_parameters={"rope_type": "default", "rope_theta": 1e6, "partial_rotary_factor": 0.5},
+        rope_parameters={"rope_type": "default", "rope_theta": 1e6, "partial_rotary_factor": 1.0 if family == "sarvam_moe" else 0.5},
         bos_token_id=1, eos_token_id=2, pad_token_id=0,
     )
     torch.manual_seed(113)
@@ -35,15 +42,45 @@ def packed(request, tmp_path_factory):
         gate.e_score_correction_bias.copy_(torch.tensor([0.1, -0.17, 0.31, -0.23]))
     source = root / "source"
     model.save_pretrained(source, max_shard_size="48KB")
-    # GLM-4.5 publishes its optional MTP predictor after the causal decoder layers.
     file = source / "model.safetensors.index.json"
     index = json.loads(file.read_text())
-    name = "model.layers.2.eh_proj.weight"
-    save_file({name: torch.ones(64, 128)}, source / "mtp.safetensors")
-    index["weight_map"][name] = "mtp.safetensors"
-    file.write_text(json.dumps(index))
+    if family == "sarvam_moe":
+        # Transformers writes the original Sarvam checkpoint layout, including fused GQA rows.
+        assert "model.layers.0.attention.query_key_value.weight" in index["weight_map"]
+        assert "model.layers.1.mlp.gate.expert_bias" in index["weight_map"]
+        file = source / "config.json"
+        payload = json.loads(file.read_text())
+        payload.update(architectures=["SarvamMoEForCausalLM"], num_experts=payload.pop("n_routed_experts"),
+                       num_shared_experts=payload.pop("n_shared_experts"), use_qkv_bias=payload.pop("attention_bias"))
+        file.write_text(json.dumps(payload))
+        from gptqmodel_torch.checkpoint import checkpoint_tensors
+        from gptqmodel_torch.glm4_moe import StandaloneSarvamMoE
+
+        with torch.device("meta"):
+            shell = StandaloneSarvamMoE({**payload, "quantization_config": {
+                "quant_method": "awq", "version": "gemm", "bits": 4, "group_size": 32,
+            }})
+        native = model.state_dict()
+        for name, weight in checkpoint_tensors(source, model=shell):
+            if name in native:
+                expected = native[name]
+            else:
+                bank, part = name.split(".experts.")
+                expert, projection, _ = part.split(".")
+                if projection == "down_proj":
+                    expected = native[bank + ".experts.down_proj"][int(expert)]
+                else:
+                    fused = native[bank + ".experts.gate_up_proj"][int(expert)]
+                    expected = fused.chunk(2)[("gate_proj", "up_proj").index(projection)]
+            torch.testing.assert_close(weight, expected, rtol=0, atol=0)
+    else:
+        # GLM-4.5 publishes its optional MTP predictor after the causal decoder layers.
+        name = "model.layers.2.eh_proj.weight"
+        save_file({name: torch.ones(64, 128)}, source / "mtp.safetensors")
+        index["weight_map"][name] = "mtp.safetensors"
+        file.write_text(json.dumps(index))
     write_tokenizer(source)
-    return convert_sharded(source, root / "packed", request.param)
+    return convert_sharded(source, root / "packed", mode)
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(

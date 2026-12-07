@@ -854,6 +854,7 @@ _DECODERS = {
     "deepseek_v3": (".deepseek", "StandaloneDeepseekV3"),
     "deepseek_v32": (".deepseek_v32", "StandaloneDeepseekV32"),
     "deepseek_v4": (".deepseek_v4", "StandaloneDeepseekV4"),
+    "sarvam_moe": (".glm4_moe", "StandaloneSarvamMoE"),
     "sarvam_mla": (".deepseek", "StandaloneSarvamMLA"),
     "kimi_k2": (".deepseek", "StandaloneKimiK2"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """GLM-4 MoE with partial rotary grouped-query attention and grouped sigmoid routing."""
 
+from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_checkpoint_rows
 from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
 from .deepseek import _DeepseekLayer, _GroupedExpertDecoder, _RoutedMLP, _validate_groups
 from .llama import _positive_int, _rotary
@@ -44,3 +45,58 @@ class StandaloneGlm4Moe(_GroupedExpertDecoder):
 
     def rotary_embeddings(self, position_ids, dtype):
         return _rotary(position_ids, self.rotary_width, self.rope, dtype)
+
+
+class StandaloneSarvamMoE(StandaloneGlm4Moe):
+    """Sarvam-30B dense source names and GLM grouped-MoE packed execution."""
+
+    def __init__(self, config):
+        if config.get("model_type") != "sarvam_moe" or config.get("architectures") not in (
+            None, [], ["Glm4MoeForCausalLM"], ["SarvamMoEForCausalLM"]
+        ):
+            raise ValueError("Expected a SarvamMoEForCausalLM checkpoint")
+        settings = {
+            "vocab_size": 262144, "intermediate_size": 8192, "num_hidden_layers": 19,
+            "num_attention_heads": 64, "num_key_value_heads": 4, "head_dim": 64,
+            "rope_theta": 8000000.0, "partial_rotary_factor": 1.0, "rms_norm_eps": 1e-6,
+            "num_experts_per_tok": 6, "routed_scaling_factor": 2.5, "moe_intermediate_size": 1024,
+            "use_qk_norm": True, "num_mtp_layers": 0, **config,
+            "model_type": "glm4_moe", "architectures": ["Glm4MoeForCausalLM"],
+        }
+        for alias, target in (("num_experts", "n_routed_experts"), ("num_shared_experts", "n_shared_experts"),
+                              ("use_qkv_bias", "attention_bias")):
+            if alias in config:
+                if target in config and config[alias] != config[target]:
+                    raise ValueError(f"Conflicting Sarvam MoE settings {alias} and {target}")
+                settings[target] = config[alias]
+        shared_width = settings.get("n_shared_experts", 1) * settings["moe_intermediate_size"]
+        if (settings.get("moe_shared_expert_intermediate_size", shared_width) != shared_width
+                or settings.get("score_function", "sigmoid") != "sigmoid"
+                or not settings.get("moe_router_enable_expert_bias", True)
+                or not settings.get("use_rmsnorm", True) or settings.get("use_bias", False)):
+            raise ValueError("Unsupported Sarvam MoE expert, normalization or bias configuration")
+        super().__init__(settings)
+        self.config.update(model_type="sarvam_moe", architectures=config.get("architectures"))
+
+    def normalize_checkpoint_index(self, index):
+        def canonical(name):
+            if name == "model.word_embeddings.weight":
+                return "model.embed_tokens.weight"
+            return (name.replace(".attention.", ".self_attn.")
+                    .replace(".self_attn.dense.", ".self_attn.o_proj.")
+                    .replace(".self_attn.query_layernorm.", ".self_attn.q_norm.")
+                    .replace(".self_attn.key_layernorm.", ".self_attn.k_norm.")
+                    .replace(".mlp.gate.expert_bias", ".mlp.gate.e_score_correction_bias"))
+
+        index = rename_checkpoint_keys(index, canonical, "Sarvam MoE")
+        refs = dict(index.refs)
+        kv = self.config["num_key_value_heads"] * self.head_dim
+        rows = (("q_proj", self.config["num_attention_heads"] * self.head_dim), ("k_proj", kv), ("v_proj", kv))
+        for i in range(self.config["num_hidden_layers"]):
+            prefix = f"model.layers.{i}.self_attn."
+            for suffix, tail in ((".weight", (self.config["hidden_size"],)), (".bias", ())):
+                targets = [(prefix + projection + suffix, width) for projection, width in rows]
+                split_checkpoint_rows(refs, prefix + "query_key_value" + suffix, targets, tail)
+        if refs.keys() != index.refs.keys():
+            index = CheckpointIndexView(refs)
+        return super().normalize_checkpoint_index(index)

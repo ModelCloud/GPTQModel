@@ -428,23 +428,33 @@ def _quantize_checkpoint(
     return destination
 
 
+def split_checkpoint_rows(refs, source, targets, tail):
+    """Expose contiguous output-row partitions of a validated fused dense tensor."""
+    ref = refs.pop(source, None)
+    if ref is None:
+        return
+    rows = sum(count for _, count in targets)
+    if ref.shape != (rows, *tail):
+        raise ValueError(f"Invalid fused projection shape for {source}: {ref.shape}")
+    row_bytes = ref.wire.nbytes // rows
+    begin = ref.wire.begin
+    for name, count in targets:
+        if name in refs:
+            raise ValueError(f"Conflicting projection layout for {source}")
+        end = begin + count * row_bytes
+        refs[name] = replace(ref, wire=ref.wire._replace(shape=(count, *tail), begin=begin, end=end))
+        begin = end
+
+
 def split_gate_up_index(index, config, *, fused_layers=()):
     """Expose packed-model gate and up operands as ranges of fused dense weights."""
     refs = dict(index.refs)
     inner, width = config["intermediate_size"], config["hidden_size"]
     for i in range(config["num_hidden_layers"]):
         prefix = f"model.layers.{i}.mlp."
-        ref = refs.pop(prefix + "gate_up_proj.weight", None)
-        if ref is None:
-            continue
-        if ref.shape != (2 * inner, width):
-            raise ValueError(f"Invalid fused gate/up shape {ref.shape}")
-        half = ref.wire.nbytes // 2
-        for part, projection in enumerate(("gate_proj", "up_proj")):
-            name = prefix + projection + ".weight"
-            if name in refs or i in fused_layers:
-                raise ValueError(f"Conflicting projection layout for {prefix}gate_up_proj")
-            begin = ref.wire.begin + part * half
-            wire = ref.wire._replace(shape=(inner, width), begin=begin, end=begin + half)
-            refs[name] = replace(ref, wire=wire)
+        source = prefix + "gate_up_proj.weight"
+        if i in fused_layers and source in refs:
+            raise ValueError(f"Conflicting projection layout for {source}")
+        targets = [(prefix + part + ".weight", inner) for part in ("gate_proj", "up_proj")]
+        split_checkpoint_rows(refs, source, targets, (width,))
     return index if refs.keys() == index.refs.keys() else CheckpointIndexView(refs)
