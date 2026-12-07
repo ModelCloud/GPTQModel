@@ -10,26 +10,25 @@ from torch import nn
 
 from .checkpoint import CheckpointIndexView
 from .llama import _MLP, _Attention, _Layer, _positive_int, _RMSNorm, _StandaloneDecoder
+from .nn import softmax_expert_topk
 
 
 class SparseExpertMLP(nn.Module):
-    def __init__(self, config, group, *, renormalize=True):
+    def __init__(self, config, group, *, renormalize=True, stable_routing=True):
         super().__init__()
         count = config["num_local_experts"]
         self.top_k = config["num_experts_per_tok"]
+        self.stable_routing = stable_routing
         self.renormalize = renormalize
         self.gate = nn.Linear(config["hidden_size"], count, bias=False)
         self.experts = nn.ModuleList(_MLP(config, group) for _ in range(count))
 
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
-        probabilities = self.gate(tokens).softmax(-1, dtype=torch.float32)
-        experts = probabilities.argsort(dim=-1, descending=True, stable=True)[:, : self.top_k]
-        weights = probabilities.gather(-1, experts)
-        if self.renormalize:
-            weights = weights / weights.sum(-1, keepdim=True)
-        weights = weights.to(tokens.dtype)
-        return apply_experts(tokens, self.experts, experts, weights).reshape_as(hidden)
+        weights, experts = softmax_expert_topk(
+            self.gate(tokens), self.top_k, self.renormalize, stable=self.stable_routing
+        )
+        return apply_experts(tokens, self.experts, experts, weights.to(tokens.dtype)).reshape_as(hidden)
 
 
 def apply_experts(tokens, modules, experts, weights):

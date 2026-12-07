@@ -174,3 +174,64 @@ def test_experimental_root_ple_shards_and_hash_types(experimental_packed, tmp_pa
     save_file(root, tmp_path / "model.safetensors")
     with pytest.raises(ValueError, match="nonconsecutive Qwen4 PLE shards"):
         quantize_checkpoint(tmp_path, tmp_path.parent / (tmp_path.name + "_missing"), group_size=32)
+
+
+@pytest.fixture(scope="module", params=["convert_gptq_v2", "native_awq"])
+def released_moe_packed(tmp_path_factory, request):
+    from gptqmodel.models.ports.qwen4_moe import Qwen4MoeForCausalLM, Qwen4MoeTextConfig
+    from tests.test_llama_local_port import save_tokenizer
+
+    release = json.loads((Path(__file__).parent / "fixtures/ports/qwen4/moe_35b_inventory.json").read_text())
+    options = dict(release["config"]["text_config"])
+    options.update(
+        vocab_size=96,
+        hidden_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        linear_key_head_dim=16,
+        linear_value_head_dim=16,
+        linear_num_key_heads=2,
+        linear_num_value_heads=4,
+        layer_types=["linear_attention", "full_attention"],
+        num_experts=4,
+        num_experts_per_tok=2,
+        norm_topk_prob=request.param == "native_awq",
+        moe_intermediate_size=64,
+        shared_expert_intermediate_size=96,
+        indexer_head_dim=16,
+        indexer_n_heads=2,
+        indexer_budget=9,
+        indexer_compress_ratio=3,
+        hc_count=2,
+        hc_lowrank=8,
+        ple_layer_ids=[1],
+        ngram_vocab_size_base=31,
+        ple_embed_dim=16,
+        split_ngram_parts=4,
+        heads_per_ngram=2,
+        make_ngram_vocab_size_divisible_by=8,
+        bos_token_id=1,
+        eos_token_id=2,
+        pad_token_id=0,
+    )
+    torch.manual_seed(77)
+    model = Qwen4MoeForCausalLM(Qwen4MoeTextConfig(**options)).half().eval()
+    with torch.no_grad():
+        # Exact ties exercise the released router's backend top-k ordering.
+        model.model.layers[0].mlp.gate.weight.zero_()
+        model.model.layers[0].ple.conv1d.weight.uniform_(-0.09, 0.09)
+    root = tmp_path_factory.mktemp("qwen4_moe")
+    model.save_pretrained(root / "source")
+    save_tokenizer(root / "source")
+    publish_checkpoint(root, request.param)
+    return root / "packed"
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"))],
+)
+def test_released_moe_checkpoint_cached_and_interleaved(released_moe_packed, tmp_path, device):
+    compare_decoding(released_moe_packed, tmp_path, device)
