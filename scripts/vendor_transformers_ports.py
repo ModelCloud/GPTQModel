@@ -127,6 +127,7 @@ INDEPENDENT_FAMILIES = {
     "siglip2",
     "smollm3",
     "smolvlm",
+    "solar_open",
     "stablelm",
     "starcoder2",
     "timm_wrapper",

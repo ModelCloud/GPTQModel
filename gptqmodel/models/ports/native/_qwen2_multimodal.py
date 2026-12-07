@@ -81,6 +81,7 @@ class MultimodalDecoderLayer(Qwen2DecoderLayer):
 
 
 class MultimodalTextModel(Qwen2PreTrainedModel):
+    output_class = BaseModelOutputWithPast
     layer_class = MultimodalDecoderLayer
     rotary_class = MultimodalRotaryEmbedding
     _can_record_outputs = {"hidden_states": MultimodalDecoderLayer, "attentions": MultimodalAttention}
@@ -141,10 +142,11 @@ class MultimodalTextModel(Qwen2PreTrainedModel):
             if deepstack is not None and index < len(deepstack):
                 x = x.clone()
                 x[visual_positions] = x[visual_positions] + deepstack[index].to(x)
-        return BaseModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
+        return self.output_class(last_hidden_state=self.norm(x), cache=cache)
 
 
 class CompositeModel(Qwen2PreTrainedModel):
+    output_class = MultimodalBaseModelOutputWithPast
     input_modalities = ("image", "video", "text")
     _can_record_outputs = None
 
@@ -338,12 +340,13 @@ class CompositeModel(Qwen2PreTrainedModel):
             return_dict=True,
             **kwargs,
         )
-        return MultimodalBaseModelOutputWithPast(
+        return self.output_class(
             **output, image_outputs=media.get("image"), video_outputs=media.get("video")
         )
 
 
 class ConditionalGeneration(Qwen2PreTrainedModel, GenerationMixin):
+    output_class = MultimodalCausalLMOutputWithPast
     input_modalities = ("image", "video", "text")
     _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
     _can_record_outputs = None
@@ -418,7 +421,19 @@ class ConditionalGeneration(Qwen2PreTrainedModel, GenerationMixin):
             if labels is not None
             else None
         )
-        return MultimodalCausalLMOutputWithPast(
+        extra = {}
+        if getattr(output, "router_logits", None) is not None:
+            from .qwen3_moe.modeling_qwen3_moe import load_balancing_loss_func
+
+            text_config = self.config.text_config
+            auxiliary_loss = load_balancing_loss_func(
+                output.router_logits, text_config.num_experts, text_config.num_experts_per_tok, attention_mask
+            )
+            if loss is not None:
+                loss = loss + text_config.router_aux_loss_coef * auxiliary_loss.to(loss.device)
+            extra.update(aux_loss=auxiliary_loss, router_logits=output.router_logits)
+        return self.output_class(
+            **extra,
             loss=loss,
             logits=logits,
             cache=output.cache,

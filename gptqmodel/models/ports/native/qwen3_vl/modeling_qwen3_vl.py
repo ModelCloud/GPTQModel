@@ -142,6 +142,8 @@ class Qwen3VLVisionPatchMerger(nn.Module):
 
 
 class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
+    vision_output_class = BaseModelOutputWithDeepstackFeatures
+    block_class = Qwen3VLVisionBlock
     config_class = Qwen3VLVisionConfig
     input_modalities = ("image", "video")
     _can_record_outputs = {"hidden_states": Qwen3VLVisionBlock, "attentions": Qwen3VLVisionAttention}
@@ -152,9 +154,9 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
         self.patch_embed = Qwen3VLVisionPatchEmbed(config)
         self.pos_embed = nn.Embedding(config.num_position_embeddings, config.hidden_size)
         self.rotary_emb = Qwen3VLVisionRotaryEmbedding(config)
-        self.blocks = nn.ModuleList(Qwen3VLVisionBlock(config) for _ in range(config.depth))
+        self.blocks = nn.ModuleList(self.block_class(config) for _ in range(config.depth))
         self.merger = Qwen3VLVisionPatchMerger(config)
-        self.deepstack_visual_indexes = config.deepstack_visual_indexes
+        self.deepstack_visual_indexes = getattr(config, "deepstack_visual_indexes", ())
         self.deepstack_merger_list = nn.ModuleList(
             Qwen3VLVisionPatchMerger(config, True) for _ in self.deepstack_visual_indexes
         )
@@ -181,9 +183,8 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
             if index in self.deepstack_visual_indexes:
                 merge = self.deepstack_merger_list[self.deepstack_visual_indexes.index(index)]
                 deepstack.append(merge(x))
-        return BaseModelOutputWithDeepstackFeatures(
-            last_hidden_state=x, pooler_output=self.merger(x), deepstack_features=deepstack
-        )
+        features = {"deepstack_features": deepstack} if self.vision_output_class is BaseModelOutputWithDeepstackFeatures else {}
+        return self.vision_output_class(last_hidden_state=x, pooler_output=self.merger(x), **features)
 
 
 class Qwen3VLModel(CompositeModel, Qwen3VLPreTrainedModel):

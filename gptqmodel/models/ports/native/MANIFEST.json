@@ -1787,10 +1787,6 @@
   "sha256": "5ff29cea20a87203ba87e75d861981a1c37306c829271da07b9231cec332dcec",
   "status": "verbatim"
  },
- "solar_open/modeling_solar_open.py": {
-  "sha256": "67abcb1318e1c9f0485c0c15d743626e648cbf8fe944af17714502f2bc7ced32",
-  "status": "verbatim"
- },
  "stablelm/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
   "status": "verbatim"
