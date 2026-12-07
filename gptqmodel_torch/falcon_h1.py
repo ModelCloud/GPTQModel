@@ -19,6 +19,9 @@ class _HybridCache(_AppendCache, _StateCache):
         _AppendCache.__init__(self, windows)
         _StateCache.__init__(self)
 
+    def get_seq_length(self, layer_idx=None):
+        return _AppendCache.get_seq_length(self, layer_idx)
+
 
 class _FalconAttention(_Attention):
     def position_qk(self, q, k, rotations):
@@ -137,7 +140,7 @@ class StandaloneFalconH1(_StandaloneDecoder):
             padding=attention_mask,
         )
 
-    def run_layers(self, x, input_ids, rotations, masks, cache, padding):
+    def run_layers(self, x, input_ids, rotations, masks, cache, *, padding=None):
         recurrent_mask = None
         if isinstance(padding, torch.Tensor) and padding.ndim == 2 and x.size(1) > 1:
             recurrent_mask = padding[:, -x.size(1) :, None].to(x.dtype)
