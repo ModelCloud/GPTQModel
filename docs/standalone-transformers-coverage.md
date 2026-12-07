@@ -29,6 +29,10 @@ For a completion gate, add `--require-all`. The command writes the entire report
 
 A selected class can still reject a given configuration, quantizer, feature or tensor layout. **End-to-end support** requires a numerical checkpoint test through `gptqmodel_torch.load_checkpoint` in the clean process. Exercise a real single-file or indexed fixture, compare dense or packed logits with the integrated port, then compare cached continuations and the public generation or task output. A tokenizer or media processor, where required, has its own input contract. The framework-free boundary for pretokenized or preprocessed inputs can be tested separately from text or media preprocessing.
 
+## Calibration coverage
+
+The standalone converter supports weight-only round-to-nearest for its registered decoder families. Llama additionally supports sequential, activation-calibrated GPTQ on CPU. The caller supplies representative unpadded token IDs. The converter collects projection input covariance, applies Hessian-based error feedback, and replays packed groups before calibrating later projections. It materializes one decoder layer at a time and keeps calibration hidden states in host memory. A separate tokenizer can produce these token IDs. The quantized checkpoint uses the same standalone loader and paged decoder as an RTN checkpoint.
+
 ## Reusing port implementations
 
 Keep the installed Transformers implementation as the development oracle for the integrated surface. Move shared inference code into ordinary modules under `gptqmodel_torch`. Existing integrated ports can import those modules and keep their Transformers-facing config, pretrained-model, processor and output wrappers. The standalone loader imports the shared modules directly. This direction avoids importing `gptqmodel` during standalone startup and avoids installing a substitute package named `transformers`.

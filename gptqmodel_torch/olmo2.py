@@ -27,9 +27,11 @@ class _Olmo2Attention(_Attention):
 
 
 class _Layer(nn.Module):
+    attention_class = _Olmo2Attention
+
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
-        self.self_attn = _Olmo2Attention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
         eps = config.get("rms_norm_eps", 1e-5)
         self.mlp = _MLP(config, group)
         self.post_attention_layernorm = _Olmo2Norm(config["hidden_size"], eps)

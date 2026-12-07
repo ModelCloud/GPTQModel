@@ -51,11 +51,41 @@ class GPTQLinear(nn.Module):
         self.register_buffer("scales", torch.empty(groups, out_features))
         self.register_buffer("g_idx", torch.arange(in_features, dtype=torch.int32) // group)
         self.bias = nn.Parameter(torch.zeros(out_features)) if bias else None
+        self._scale_range = None
+
+    def _apply(self, fn, recurse=True):
+        self._scale_range = None
+        return super()._apply(fn, recurse=recurse)
+
+    def set_scales(self, scales, *, device=None):
+        # Evaluate the small range summary before moving source weights to CUDA.
+        bound = scales.abs().amax().item() * 15
+        with torch.inference_mode(False):
+            value = scales.to(device=device)
+            if torch.is_inference(value):
+                value = value.clone()
+        self.scales = value
+        self._scale_range = (value, value._version, bound)
+
+    def _weight_bound(self):
+        scales = self.scales
+        if torch.is_inference(scales):
+            return scales.abs().amax().item() * 15
+        cached = self._scale_range
+        if cached is None or cached[0] is not scales or cached[1] != scales._version:
+            self._scale_range = (scales, scales._version, scales.abs().amax().item() * 15)
+        return self._scale_range[2]
 
     def forward(self, x):
         # Tile outputs so peak expanded weight memory stays bounded on wide FFNs.
         tile = max(8, 8 * ((2**20 // self.in_features) // 8))
         groups = self.g_idx.long()
+        bound = self._weight_bound()
+        decode_dtype = (
+            torch.float64 if bound > torch.finfo(torch.float32).max or x.dtype == torch.float64 else torch.float32
+        )
+        # Overflowing individual weights can still have a finite dot product.
+        operand_dtype = decode_dtype if bound > torch.finfo(x.dtype).max else x.dtype
         outputs = []
         for start in range(0, self.out_features, tile):
             end = min(start + tile, self.out_features)
@@ -63,9 +93,12 @@ class GPTQLinear(nn.Module):
             zeros = _unpack_last(self.qzeros[:, start // 8 : end // 8])
             if self.checkpoint_format == "gptq":
                 zeros = (zeros + 1) & 15
-            weight = (codes - zeros[groups].T).to(x.dtype) * self.scales[:, start:end][groups].T
+            weight = (codes - zeros[groups].T).to(decode_dtype) * self.scales[:, start:end][groups].T
+            weight = weight.to(operand_dtype)
             bias = self.bias[start:end] if self.bias is not None else None
-            outputs.append(nn.functional.linear(x, weight, bias))
+            if bias is not None:
+                bias = bias.to(operand_dtype)
+            outputs.append(nn.functional.linear(x.to(operand_dtype), weight, bias).to(x.dtype))
         return outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=-1)
 
 

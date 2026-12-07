@@ -58,7 +58,7 @@ def _quantize_projection(weight, factor, order, dead, group_size, checkpoint_for
             code = (block[:, j] / scale).round().add_(zero).clamp_(0, 15)
             if repair:
                 code = _awq_bound_affine_codes(code.to(weight.dtype), zero, scale, 15).float()
-            decoded = ((code - zero) * scale).to(weight.dtype).float()
+            decoded = (code - zero) * scale
             errors[:, j] = (block[:, j] - decoded) / factor[i, i]
             codes[:, order[i]] = code.to(torch.uint8)
             block[:, j:].addr_(errors[:, j], factor[i, i:end], alpha=-1)
@@ -171,7 +171,10 @@ def calibrated_llama_tensors(model, index, calibration_data, *, group_size, chec
                                         dense.bias is not None, checkpoint_format=checkpoint_format)
                 for name, value in values.items():
                     yield prefix + path + "." + name, value
-                    setattr(packed, name, value.to(replay_dtype) if name == "scales" else value)
+                    if name == "scales":
+                        packed.set_scales(value)
+                    else:
+                        setattr(packed, name, value)
                 packed.bias = dense.bias
                 layer.set_submodule(path, packed)
             del factor, first, dense
