@@ -266,6 +266,24 @@ class Ernie4_5_VLMoeModel(CompositeModel, Ernie4_5_VLMoePreTrainedModel):
     def visual(self):
         return self.vision_tower
 
+    def get_rope_index(
+        self,
+        input_ids,
+        mm_token_type_ids,
+        image_grid_thw=None,
+        video_grid_thw=None,
+        attention_mask=None,
+        second_per_grid_ts=None,
+        **kwargs,
+    ):
+        if video_grid_thw is not None:
+            video_grid_thw = video_grid_thw.clone()
+            merge = self.config.vision_config.temporal_merge_size
+            video_grid_thw[:, 0] = (video_grid_thw[:, 0] + merge - 1) // merge
+        return super().get_rope_index(
+            input_ids, mm_token_type_ids, image_grid_thw, video_grid_thw, attention_mask, second_per_grid_ts
+        )
+
     def _features(self, pixels, grid, **kwargs):
         result = self.vision_tower(pixels, grid, return_dict=True, **kwargs)
         pooled = self.resampler_model(result.last_hidden_state, grid)
