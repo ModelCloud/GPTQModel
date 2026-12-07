@@ -25,10 +25,31 @@ def _worker(mode, checkpoint, device, destination):
     )
 
 
-@pytest.fixture(scope="module", params=["default", "llama3_tied", "mistral_full", "mistral_window_3"])
+@pytest.fixture(
+    scope="module",
+    params=[
+        "default",
+        "llama3_tied",
+        "mistral_full",
+        "mistral_window_3",
+        "qwen2_full",
+        "qwen2_mixed",
+        "qwen2_explicit_mixed",
+        "qwen2_explicit_sliding",
+    ],
+)
 def packed_checkpoint(request, tmp_path_factory):
     from tokenizers import Tokenizer, models
-    from transformers import LlamaConfig, LlamaForCausalLM, MistralConfig, MistralForCausalLM, PreTrainedTokenizerFast
+    from transformers import (
+        LlamaConfig,
+        LlamaForCausalLM,
+        MistralConfig,
+        MistralForCausalLM,
+        PreTrainedTokenizerFast,
+        Qwen2Config,
+        Qwen2ForCausalLM,
+        Qwen2Tokenizer,
+    )
 
     folder = tmp_path_factory.mktemp(request.param)
     tied = request.param == "llama3_tied"
@@ -41,10 +62,21 @@ def packed_checkpoint(request, tmp_path_factory):
             high_freq_factor=4.0,
             original_max_position_embeddings=16,
         )
-    mistral = request.param.startswith("mistral")
-    config_class = MistralConfig if mistral else LlamaConfig
-    model_class = MistralForCausalLM if mistral else LlamaForCausalLM
-    model_options = {"sliding_window": 3 if request.param == "mistral_window_3" else None} if mistral else {}
+    if request.param == "qwen2_explicit_mixed":
+        rope.update(rope_type="yarn", factor=8.0, original_max_position_embeddings=16)
+    model_options = {}
+    if request.param.startswith("qwen2"):
+        config_class, model_class = Qwen2Config, Qwen2ForCausalLM
+        model_options.update(use_sliding_window=request.param != "qwen2_full", sliding_window=3, max_window_layers=1)
+        if request.param == "qwen2_explicit_mixed":
+            model_options["layer_types"] = ["sliding_attention", "full_attention"]
+        if request.param == "qwen2_explicit_sliding":
+            model_options["layer_types"] = ["sliding_attention", "sliding_attention"]
+    elif request.param.startswith("mistral"):
+        config_class, model_class = MistralConfig, MistralForCausalLM
+        model_options["sliding_window"] = 3 if request.param == "mistral_window_3" else None
+    else:
+        config_class, model_class = LlamaConfig, LlamaForCausalLM
     config = config_class(
         vocab_size=96,
         hidden_size=64,
@@ -61,18 +93,42 @@ def packed_checkpoint(request, tmp_path_factory):
         **model_options,
     )
     torch.manual_seed(412)
-    model_class(config).half().save_pretrained(folder / "dense", max_shard_size="40KB")
-    vocab = {str(i): i for i in range(config.vocab_size)}
-    tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(models.WordLevel(vocab, unk_token="0")),
-        unk_token="0",
-        pad_token="0",
-        bos_token="1",
-        eos_token="2",
-    )
+    model = model_class(config)
+    if config.model_type == "qwen2":
+        with torch.no_grad():
+            for layer_index, layer in enumerate(model.model.layers):
+                for projection_index, name in enumerate(("q_proj", "k_proj", "v_proj")):
+                    bias = getattr(layer.self_attn, name).bias
+                    bias.copy_(_qwen2_bias(bias, layer_index, projection_index))
+    model.half().save_pretrained(folder / "dense", max_shard_size="40KB")
+    if request.param in {"qwen2_full", "qwen2_mixed"}:
+        # Legacy checkpoints express the layer split using max_window_layers.
+        path = folder / "dense" / "config.json"
+        source_config = json.loads(path.read_text())
+        del source_config["layer_types"]
+        path.write_text(json.dumps(source_config))
+    if config.model_type == "qwen2":
+        vocab = {"<pad>": 0, "<s>": 1, "</s>": 2, "<unk>": 3}
+        vocab.update({chr(i + 32): i for i in range(4, config.vocab_size)})
+        tokenizer = Qwen2Tokenizer(
+            vocab=vocab, merges=[], pad_token="<pad>", bos_token="<s>", eos_token="</s>", unk_token="<unk>"
+        )
+    else:
+        vocab = {str(i): i for i in range(config.vocab_size)}
+        tokenizer = PreTrainedTokenizerFast(
+            tokenizer_object=Tokenizer(models.WordLevel(vocab, unk_token="0")),
+            unk_token="0",
+            pad_token="0",
+            bos_token="1",
+            eos_token="2",
+        )
     tokenizer.save_pretrained(folder / "dense")
     _worker("convert", folder / "dense", "cpu", folder / "packed")
     return folder / "packed"
+
+
+def _qwen2_bias(bias, layer_index, projection_index):
+    return torch.linspace(-0.125, 0.25, bias.numel()) * (projection_index + 1) + layer_index / 8
 
 
 def _block_model_dependencies():
@@ -95,9 +151,9 @@ def _run(mode, checkpoint, device, destination):
     torch.set_num_threads(1)
     if mode in {"convert", "standalone"}:
         _block_model_dependencies()
-    mistral = json.loads((checkpoint / "config.json").read_text())["model_type"] == "mistral"
+    family = json.loads((checkpoint / "config.json").read_text())["model_type"]
     if mode == "convert":
-        if mistral:
+        if family != "llama":
             from gptqmodel_torch.checkpoint import quantize_checkpoint as convert
         else:
             from gptqmodel_torch.checkpoint import quantize_llama_checkpoint as convert
@@ -113,12 +169,21 @@ def _run(mode, checkpoint, device, destination):
         ).model.eval()
         assert sum(isinstance(module, BaseQuantLinear) for module in model.modules()) == 14
     else:
-        if mistral:
+        if family != "llama":
             from gptqmodel_torch import load_checkpoint as load
         else:
             from gptqmodel_torch import load_llama_checkpoint as load
 
         model = load(checkpoint, device=device, dtype=torch.float16).eval()
+
+    if family == "qwen2":
+        for layer_index, layer in enumerate(model.model.layers):
+            for projection_index, name in enumerate(("q_proj", "k_proj", "v_proj")):
+                projection = getattr(layer.self_attn, name)
+                assert projection.qweight.dtype == torch.int32
+                expected = _qwen2_bias(projection.bias, layer_index, projection_index).half()
+                torch.testing.assert_close(projection.bias.cpu(), expected, atol=0, rtol=0)
+            assert layer.self_attn.o_proj.bias is None
 
     # A longer distinct prompt exercises the scaled frequencies past the original
     # context of the Llama 3 fixture. Retain logits at every position and token.
@@ -126,7 +191,7 @@ def _run(mode, checkpoint, device, destination):
     logits = model(input_ids=direct).logits.float().cpu().contiguous()
     assert torch.isfinite(logits).all()
     outputs = {"logits": logits}
-    if mistral and mode == "standalone":
+    if family != "llama" and mode == "standalone":
         # Decode past multiple windows with chunks both wider and narrower
         # than the short window, then compare every position to a dense prefix.
         streamed = []

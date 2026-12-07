@@ -31,6 +31,7 @@ class _Request:
     pages: list = field(default_factory=list)
     position: int = 0
     first_page: int = 0
+    window_pages: dict = field(default_factory=dict)
 
 
 class _LayerView:
@@ -49,15 +50,16 @@ class _LayerView:
     @property
     def is_initialized(self):
         req = self.cache.requests[0]
-        return req.position > 0 and any((self.index, 0) in page.layers for page in req.pages)
+        return req.position > 0 and any((self.index, 0) in page.layers for _, page in self.cache._layer_pages(req, self.index))
 
     def _history(self, slot):
         rows = []
-        max_history = max(req.position - offset for req, offset in zip(self.cache.requests, self.cache.key_offsets))
-        for req, offset in zip(self.cache.requests, self.cache.key_offsets):
+        offsets = self.cache.key_offsets_for_layer(self.index)
+        max_history = max(req.position - offset for req, offset in zip(self.cache.requests, offsets))
+        for req, offset in zip(self.cache.requests, offsets):
             parts = []
-            first_page = req.first_page if self.cache.sliding_window is not None else 0
-            for i, page in enumerate(req.pages, start=first_page):
+            pages = self.cache._layer_pages(req, self.index)
+            for i, page in pages:
                 start = i * self.cache.page_size
                 lo = max(offset - start, 0)
                 hi = min(self.cache.page_size, req.position - start)
@@ -66,7 +68,7 @@ class _LayerView:
             if parts:
                 history = torch.cat(parts, dim=1)
             else:
-                tensor = next(page.layers[self.index, slot] for page in req.pages if (self.index, slot) in page.layers)
+                tensor = next(page.layers[self.index, slot] for _, page in self.cache._layer_pages(req, self.index) if (self.index, slot) in page.layers)
                 history = tensor[:, :0]
             if history.size(1) < max_history:
                 history = torch.nn.functional.pad(history, (0, 0, 0, max_history - history.size(1)))
@@ -102,7 +104,8 @@ class _Layers:
 class _BatchCache(CompressedCacheMixin):
     """Gather each sequence's pages into a masked attention operand for this step."""
 
-    def __init__(self, requests, page_size, layer_count=0, sliding_window=None):
+    def __init__(self, requests, page_size, layer_count=0, sliding_window=None, layer_windows=None):
+        self.layer_windows = layer_windows
         self.layers = _Layers(self, layer_count)
         self.requests = requests
         self.page_size = page_size
@@ -111,6 +114,22 @@ class _BatchCache(CompressedCacheMixin):
             [max(0, req.position - sliding_window + 1) for req in requests] if sliding_window is not None
             else [0] * len(requests)
         )
+
+    def key_offsets_for_layer(self, layer_idx):
+        window = self.layer_windows[layer_idx] if self.layer_windows is not None else None
+        if window is None:
+            return self.key_offsets
+        return [max(0, req.position - window + 1) for req in self.requests]
+
+    def _layer_pages(self, req, layer_idx, *, allocate_through=None):
+        if self.layer_windows is None or self.layer_windows[layer_idx] is None:
+            return enumerate(req.pages, start=getattr(req, "first_page", 0))
+        pages = req.window_pages.setdefault(layer_idx, {})
+        if allocate_through is not None:
+            for i in range(req.position // self.page_size, (allocate_through + self.page_size - 1) // self.page_size):
+                if i not in pages:
+                    pages[i] = _Page()
+        return pages.items()
 
     is_paged_dispatch_cache = True
     offloading = False
@@ -123,7 +142,7 @@ class _BatchCache(CompressedCacheMixin):
     get_query_offset = get_seq_length
 
     def get_mask_sizes(self, query_length, layer_idx=0):
-        offset = self.key_offsets[0]
+        offset = self.key_offsets_for_layer(layer_idx)[0]
         return self.get_seq_length() + query_length - offset, offset
 
     def for_expanded_prompt(self, extra_prompt_tokens, query_length):
@@ -191,15 +210,16 @@ class _BatchCache(CompressedCacheMixin):
         query_length = key.shape[-2]
         lengths = [req.position + query_length for req in self.requests]
 
+        offsets = self.key_offsets_for_layer(layer_idx)
+
         def gather(tensor, slot):
             batch, heads, _, width = tensor.shape
-            visible = max(end - start for end, start in zip(lengths, self.key_offsets))
+            visible = max(end - start for end, start in zip(lengths, offsets))
             output = tensor.new_zeros(batch, heads, visible, width)
             for row, req in enumerate(self.requests):
                 name = (layer_idx, slot)
-                first_key = self.key_offsets[row]
-                first_page = req.first_page if self.sliding_window is not None else 0
-                for page_index, stored in enumerate(req.pages, start=first_page):
+                first_key = offsets[row]
+                for page_index, stored in self._layer_pages(req, layer_idx, allocate_through=lengths[row]):
                     start = page_index * self.page_size
                     stop = min(lengths[row], start + self.page_size)
                     if stop > req.position:
@@ -243,6 +263,7 @@ class ContinuousDispatch:
         max_batch_size=8,
         max_prefix_pages=256,
         sliding_window=None,
+        layer_windows=None,
     ):
         if page_size < 1 or max_batch_size < 1 or max_prefix_pages < 0:
             raise ValueError("invalid page size, batch size or prefix cache capacity")
@@ -250,6 +271,14 @@ class ContinuousDispatch:
             raise ValueError("sliding_window must be a positive integer")
         if sliding_window is not None and conditional is not None:
             raise ValueError("sliding_window requires a text-only dispatcher")
+        self.layer_windows = tuple(layer_windows) if layer_windows is not None else None
+        if self.layer_windows is not None:
+            if sliding_window is not None or conditional is not None:
+                raise ValueError("layer_windows requires a text-only dispatcher without a global sliding_window")
+            if len(self.layer_windows) != layer_count or any(
+                w is not None and (type(w) is not int or w < 1) for w in self.layer_windows
+            ):
+                raise ValueError("layer_windows requires one positive window or None per layer")
         self.sliding_window = sliding_window
         self.conditional = conditional
         self.requires_source = requires_source
@@ -331,6 +360,9 @@ class ContinuousDispatch:
                     break
                 self._prefix.move_to_end((parent, chunk))
                 req.pages.append(page)
+                if self.layer_windows is not None:
+                    for layer, payload in page.window_payloads.items():
+                        req.window_pages.setdefault(layer, {})[req.position // self.page_size] = payload
                 req.position += self.page_size
                 self._release_old_pages(req)
                 parent = page
@@ -366,7 +398,7 @@ class ContinuousDispatch:
             total = req.position + length
             pages = (total + self.page_size - 1) // self.page_size - req.first_page
             req.pages.extend(_Page() for _ in range(pages - len(req.pages)))
-        cache = _BatchCache(requests, self.page_size, self.layer_count, self.sliding_window)
+        cache = _BatchCache(requests, self.page_size, self.layer_count, self.sliding_window, self.layer_windows)
         if self.model_masks or requests[0].context is not None:
             mask = ids.new_ones(len(requests), positions[0] + length)
             if requests[0].context is not None:
@@ -377,7 +409,7 @@ class ContinuousDispatch:
             logits = self.forward(input_ids=ids, attention_mask=mask, cache=cache, use_cache=True).logits
         else:
             pos = torch.tensor(positions, device=device)[:, None]
-            if self.sliding_window is None:
+            if self.sliding_window is None and (self.layer_windows is None or length == 1):
                 valid = torch.arange(max(positions) + 1, device=device) <= pos
                 mask = torch.zeros(valid.shape, device=device, dtype=self.dtype)
                 mask.masked_fill_(~valid, torch.finfo(mask.dtype).min)
@@ -387,7 +419,9 @@ class ContinuousDispatch:
                 visible = max(p + length - k for p, k in zip(positions, cache.key_offsets))
                 keys = torch.tensor(cache.key_offsets, device=device)[:, None] + torch.arange(visible, device=device)
                 distance = pos[:, :, None] - keys[:, None, :]
-                valid = (distance >= 0) & (distance < self.sliding_window)
+                valid = distance >= 0
+                if self.sliding_window is not None:
+                    valid &= distance < self.sliding_window
                 mask = torch.zeros_like(valid, dtype=self.dtype).masked_fill_(~valid, torch.finfo(self.dtype).min)
                 mask = mask[:, None]
             logits = self.forward(
@@ -455,6 +489,10 @@ class ContinuousDispatch:
         return output
 
     def _release_old_pages(self, req):
+        for layer, pages in req.window_pages.items():
+            first = max(0, req.position - self.layer_windows[layer] + 1) // self.page_size
+            while pages and (oldest := next(iter(pages))) < first:
+                del pages[oldest]
         if self.sliding_window is None:
             return
         # Drop full pages before the next query's earliest visible key.
@@ -485,10 +523,18 @@ class ContinuousDispatch:
             )
             if victim is None:
                 return
-            self._prefix.pop(victim).indexed = False
+            evicted = self._prefix.pop(victim)
+            evicted.indexed = False
+            if self.layer_windows is not None:
+                # Active rows reference their own live window pages. Dropping the
+                # prefix snapshot here also frees stale KV on full-attention rows.
+                evicted.window_payloads.clear()
             if victim[0] is not None:
                 victim[0].children -= 1
         page = req.pages[-1]
+        if self.layer_windows is not None:
+            index = req.position // self.page_size - 1
+            page.window_payloads = {layer: pages[index] for layer, pages in req.window_pages.items()}
         self._prefix[key] = page
         page.indexed = True
         if parent is not None:
