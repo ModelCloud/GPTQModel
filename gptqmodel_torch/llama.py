@@ -10,6 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .attention import repeat_kv, split_heads
 from .awq import awq_linear
 from .dispatch import ContinuousBatcher, ContinuousDispatch
 from .llama_layers import GatedMLP, LlamaRMSNorm
@@ -351,17 +352,15 @@ class _Attention(nn.Module):
         return _rotate(q, *rotations), _rotate(k, *rotations)
 
     def forward(self, x, rotations, mask, cache):
-        shape = (*x.shape[:2], -1, self.head_dim)
-        q, k, v = (projection.reshape(shape) for projection in self.project_qkv(x))
+        q, k, v = (split_heads(projection, self.head_dim) for projection in self.project_qkv(x))
         if self.per_head_qk_norm:
             q, k = self.q_norm(q), self.k_norm(k)
         q, k = self.position_qk(q.transpose(1, 2), k.transpose(1, 2), rotations)
         v = v.transpose(1, 2)
         if cache is not None:
             k, v = cache.update(k, v, self.index)
-        if self.repeats != 1:
-            k = k.repeat_interleave(self.repeats, dim=1)
-            v = v.repeat_interleave(self.repeats, dim=1)
+        k = repeat_kv(k, self.repeats)
+        v = repeat_kv(v, self.repeats)
         y = F.scaled_dot_product_attention(
             q, k, v, attn_mask=mask, is_causal=mask is None and q.shape[2] > 1, scale=self.scale
         )
