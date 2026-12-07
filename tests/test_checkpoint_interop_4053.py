@@ -24,7 +24,7 @@ import types
 import pytest
 import torch
 from safetensors.torch import load_file, save_file
-from transformers import LlamaConfig, LlamaForCausalLM
+from transformers import GraniteConfig, GraniteForCausalLM, LlamaConfig, LlamaForCausalLM, MistralConfig, MistralForCausalLM
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
@@ -221,11 +221,11 @@ def _build_awq_gemv_fast_checkpoint(path):
     return oracle
 
 
-def _build_gptq_v1_checkpoint(path):
+def _build_gptq_v1_checkpoint(path, tiny_model=None):
     """Write a v1 GPTQ checkpoint and return its qzeros for byte assertions."""
 
     os.makedirs(path, exist_ok=True)
-    config, model = _tiny_llama()
+    config, model = tiny_model or _tiny_llama()
     qcfg = QuantizeConfig(bits=BITS, group_size=GROUP, desc_act=False, sym=True, format=FORMAT.GPTQ)
     for name, linear in list(model.named_modules()):
         if not isinstance(linear, torch.nn.Linear) or name == "lm_head":
@@ -253,7 +253,7 @@ def _build_gptq_v1_checkpoint(path):
 
     state = {name: value.clone() for name, value in model.state_dict().items()}
     save_file(state, os.path.join(path, "model.safetensors"), metadata={"format": "pt"})
-    config.architectures = ["LlamaForCausalLM"]
+    config.architectures = [type(model).__name__]
     config.save_pretrained(path)
     qcfg.save_pretrained(path)
     _save_tokenizer(path)
@@ -1106,9 +1106,17 @@ def test_marlin_state_dict_is_readable_for_peft():
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
     not torch.cuda.is_available(), reason="CUDA unavailable"))])
-def test_native_paged_dispatch_interleaved_quantized_llama(tmp_path, device):
+@pytest.mark.parametrize("family", ["llama", "mistral", "granite"])
+def test_native_paged_dispatch_interleaved_quantized_model(tmp_path, device, family):
     path = str(tmp_path / "paged")
-    _build_gptq_v1_checkpoint(path)
+    config, tiny = _tiny_llama()
+    if family == "mistral":
+        config = MistralConfig.from_dict({**config.to_dict(), "model_type": "mistral", "sliding_window": 3})
+        tiny = MistralForCausalLM(config).half()
+    elif family == "granite":
+        config = GraniteConfig.from_dict({**config.to_dict(), "model_type": "granite"})
+        tiny = GraniteForCausalLM(config).half()
+    _build_gptq_v1_checkpoint(path, (config, tiny))
     wrapper = _load(path, device=device)
     dispatch = wrapper.continuous_dispatch(page_size=2, max_batch_size=2)
     prompts = {"a": [1, 7, 8, 3, 4], "b": [1, 7, 9], "c": [1, 7, 8, 3, 5]}

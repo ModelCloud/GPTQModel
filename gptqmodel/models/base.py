@@ -5323,32 +5323,54 @@ class BaseQModel(nn.Module):
         return merged
 
     def continuous_batcher(self, **kwargs):
-        """Start continuous inference. Submit token IDs and close the worker after use."""
+        """Start a continuous generation worker for this model."""
         from gptqmodel_torch.dispatch import ContinuousBatcher
 
-        return ContinuousBatcher(self.continuous_dispatch(**kwargs))
+        dispatcher = self.continuous_dispatch(**kwargs)
+        return ContinuousBatcher(dispatcher)
 
-    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
-        """Create a native paged, greedy dispatcher for a loaded Llama causal LM."""
+    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, generation_kwargs=None):
+        """Schedule native decoding with model-specific cache and generation semantics."""
+        from gptqmodel_torch.conditional_dispatch import ConditionalDispatchAdapter
+        from gptqmodel_torch.diffusion_dispatch import DiffusionDispatch, supports_diffusion_dispatch
         from gptqmodel_torch.dispatch import ContinuousDispatch
 
-        from .ports.native.llama.modeling_llama import LlamaForCausalLM
+        from .dispatch import resolve_dispatch_model
 
         model = self.model
-        if type(model) is not LlamaForCausalLM:
-            raise ValueError("Native continuous dispatch currently supports LlamaForCausalLM")
-        if model.training or getattr(self, "kv_quant", None) is not None:
-            raise ValueError("Native continuous dispatch requires evaluation mode and unquantized KV")
-        if model.config._attn_implementation not in {"eager", "sdpa"}:
-            raise ValueError("Native continuous dispatch requires eager or SDPA attention")
-        if model.config.rope_parameters["rope_type"] != "default":
-            raise ValueError("Native continuous dispatch currently supports default RoPE")
+        if model.training:
+            raise ValueError("Continuous inference requires evaluation mode")
+        diffusion = supports_diffusion_dispatch(model)
+        if generation_kwargs and not diffusion:
+            raise ValueError("generation_kwargs is supported by the native diffusion sampler")
+        if diffusion:
+            return DiffusionDispatch(model, page_size=page_size, max_batch_size=max_batch_size,
+                                     generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
+
+        adapter = resolve_dispatch_model(model, forward=self.forward)
+        encoder_decoder = (
+            getattr(model.config, "is_encoder_decoder", False)
+            and callable(getattr(model, "get_encoder", None))
+            and type(model).__name__.endswith(("ForConditionalGeneration", "ForCausalLM"))
+        )
+        if adapter is None and not encoder_decoder:
+            raise ValueError(f"{type(model).__name__} has no supported generative decoding head")
+        if getattr(self, "kv_quant", None) is not None:
+            raise ValueError("Native continuous dispatch currently requires unquantized KV")
         devices = {tensor.device for tensor in (*model.parameters(), *model.buffers())}
         if len(devices) != 1 or next(iter(devices)).type not in {"cpu", "cuda"} or has_cpu_offload_hooks(model):
-            raise ValueError("Native continuous dispatch requires a single resident CPU or GPU model")
-        return ContinuousDispatch(self.forward, device=next(iter(devices)), dtype=model.dtype,
-                                  vocab_size=model.config.vocab_size, page_size=page_size,
-                                  max_batch_size=max_batch_size, max_prefix_pages=max_prefix_pages)
+            raise ValueError("Native token dispatch requires a single resident CPU or GPU model")
+        device = next(iter(devices))
+        config = model.config.get_text_config(decoder=True)
+        conditional = ConditionalDispatchAdapter(model, device=device)
+        return ContinuousDispatch(
+            adapter if adapter is not None else self.forward, device=device, dtype=model.dtype, vocab_size=getattr(config, "vocab_size", None),
+            layer_count=getattr(config, "num_hidden_layers", 0), conditional=conditional,
+            model_masks=encoder_decoder or adapter.model_masks, replay_prefix=bool(adapter and adapter.replay_prefix),
+            requires_source=encoder_decoder, full_prefill=getattr(adapter, "full_prefill", False),
+            page_size=page_size, max_batch_size=max_batch_size, max_prefix_pages=max_prefix_pages,
+            forward_context=model_global_state_lock().reader,
+        )
 
     @_global_state_reader
     @_isolate_from_accelerate
