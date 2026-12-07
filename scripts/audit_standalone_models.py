@@ -234,7 +234,10 @@ def probe():
     result = {}
     for key in json.load(sys.stdin):
         try:
-            cls = decoder_class({"model_type": key})
+            config = {"model_type": key}
+            if key == "whisper":
+                config["architectures"] = ["WhisperForCausalLM"]
+            cls = decoder_class(config)
             result[key] = [key in declared, f"{cls.__module__}.{cls.__name__}", None, calibration_plan(key) is not None]
         except Exception as exc:
             # Report broken registrations alongside missing ones so one bad import
