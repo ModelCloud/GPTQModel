@@ -236,8 +236,14 @@ def _pack_codes(words: torch.Tensor) -> torch.Tensor:
 class Tetra:
     """Torch Tetra quantizer for one ``nn.Linear`` or ``transformers.Conv1D``."""
 
+    search_options = _TETRA_SEARCH
+    config_cls = TetraConfig
+    codec_tables = staticmethod(tetra_tables)
+    encode_blocks = staticmethod(tetra_encode_blocks)
+    decode_words = staticmethod(tetra_decode_words)
+
     def __init__(self, module: nn.Module, qcfg: Optional[TetraConfig] = None):
-        self.qcfg = qcfg if qcfg is not None else TetraConfig()
+        self.qcfg = qcfg if qcfg is not None else self.config_cls()
         if isinstance(module, NamedModule):
             self._named_module = module
             self.layer = module.module
@@ -421,6 +427,11 @@ class Tetra:
         self.quant_result = result
         return result, duration, loss
 
+    def _prepare_rotation(self, weight: torch.Tensor):
+        """Return weights in coding coordinates and the matching activation transform."""
+        rotation = TetraRotation(weight.shape[1], int(self.qcfg.rotation_seed)).to(weight.device)
+        return rotation.apply_rows(weight), rotation
+
     @torch.no_grad()
     def quantize_weight(
         self,
@@ -468,8 +479,7 @@ class Tetra:
             weight = weight.clone().float()
             _neutralize_dead_columns(hessian, weight)
 
-        rotation = TetraRotation(columns, int(qcfg.rotation_seed)).to(device)
-        weight_rot = rotation.apply_rows(weight)
+        weight_rot, rotation = self._prepare_rotation(weight)
         if not fallback_requested:
             hessian_rot = rotation.rotate_hessian(hessian)
 
@@ -517,8 +527,8 @@ class Tetra:
                     "increase `percdamp` or provide more calibration data."
                 )
 
-        tables = tetra_tables(device)
-        search = _TETRA_SEARCH.get(qcfg.search_effort, _TETRA_SEARCH["balanced"])
+        tables = self.codec_tables(device)
+        search = self.search_options.get(qcfg.search_effort, self.search_options["balanced"])
         working = weight_rot.clone()
         words = torch.zeros((rows, nblocks), dtype=torch.int64, device=device)
         row_scales_flat = row_scales.unsqueeze(1).expand(rows, nblocks).reshape(-1)
@@ -527,16 +537,15 @@ class Tetra:
             start = block_index * DIM
             end = start + DIM
             block = working[:, start:end]
-            block_words, _, _ = tetra_encode_blocks(
+            block_words, _, _ = self.encode_blocks(
                 block,
                 row_scales,
                 centroids,
                 tables,
-                scale_ratios=search["scale_ratios"],
-                shrinks=search["shrinks"],
+                **search,
             )
             words[:, block_index] = block_words
-            decoded, _ = tetra_decode_words(
+            decoded, _ = self.decode_words(
                 block_words, row_scales, centroids, tables
             )
             error = block - decoded
@@ -549,7 +558,7 @@ class Tetra:
                 ).t()
                 working[:, end:] -= scaled @ factor[start:end, end:]
 
-        decoded_blocks, _ = tetra_decode_words(
+        decoded_blocks, _ = self.decode_words(
             words.reshape(-1), row_scales_flat, centroids, tables
         )
         weight_rot_recon = torch.cat(
