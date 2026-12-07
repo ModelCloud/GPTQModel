@@ -151,6 +151,10 @@ class GotOcr2VisionNeck(nn.Module):
 
 
 class GotOcr2PreTrainedModel(DeepseekVLPreTrainedModel):
+    @classmethod
+    def _can_set_attn_implementation(cls):
+        return False
+
     config_class=GotOcr2Config
 
 

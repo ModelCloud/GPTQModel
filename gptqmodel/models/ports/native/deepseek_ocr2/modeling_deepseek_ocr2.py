@@ -48,6 +48,10 @@ class DeepseekOcr2SamVisionProj(nn.Module):
 
 
 class DeepseekOcr2SamVisionEncoder(GotOcr2VisionEncoder):
+    @classmethod
+    def _can_set_attn_implementation(cls):
+        return True
+
     config_class=DeepseekOcr2SamVisionConfig
     def __init__(self,config):
         super().__init__(config)
