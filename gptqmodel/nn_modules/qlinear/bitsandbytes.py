@@ -10,9 +10,10 @@ from typing import Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
-import transformers
 from packaging import version
 from torch.nn.modules.conv import _ConvNd
+
+from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
@@ -534,7 +535,7 @@ def _weight_to_matrix(linear: nn.Module) -> torch.Tensor:
     weight = linear.weight.detach()
     if isinstance(linear, _ConvNd):
         weight = weight.flatten(1)
-    if isinstance(linear, transformers.pytorch_utils.Conv1D):
+    if is_transformers_conv1d(linear):
         weight = weight.T
     return weight
 

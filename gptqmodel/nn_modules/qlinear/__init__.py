@@ -13,8 +13,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import torch as t  # conflict with torch.py
 import torch.nn as nn
-import transformers
 from torch.nn.modules.conv import _ConvNd
+
+from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...adapter.adapter import LORA_MERGED_WEIGHT_PATHS, Adapter
 from ...models._const import DEVICE, PLATFORM, normalize_device
@@ -3085,7 +3086,7 @@ class PackableQuantLinear(GPTQQuantLinear):
         W = linear.weight.detach()
         if isinstance(linear, _ConvNd):
             W = W.flatten(1)
-        if isinstance(linear, transformers.pytorch_utils.Conv1D):
+        if is_transformers_conv1d(linear):
             W = W.T
         W = to_cpu(W)
         try:
@@ -3343,7 +3344,7 @@ class PackableQuantLinear(GPTQQuantLinear):
         # weight = linear.weight.detach()
         if isinstance(linear, _ConvNd):
             weight = weight.flatten(1)
-        if isinstance(linear, transformers.pytorch_utils.Conv1D):
+        if is_transformers_conv1d(linear):
             weight = weight.T
         # weight = weight.to(device=target_device, copy=True)
         out_features, in_features = weight.shape
@@ -3615,7 +3616,7 @@ class PackableQuantLinear(GPTQQuantLinear):
             is_embedding = isinstance(linear, nn.Embedding)
             if isinstance(linear, _ConvNd):
                 W = W.flatten(1)
-            if isinstance(linear, transformers.pytorch_utils.Conv1D):
+            if is_transformers_conv1d(linear):
                 W = W.T
 
             # TODO why clone?
