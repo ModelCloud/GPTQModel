@@ -478,9 +478,13 @@ class QQQLinear(GroupedQuantLinear):
 
         groups = self.in_features // self.group_size
         expected = (groups, self.out_features)
-        s_group = self._unpermute_scales(
-            self._checkpoint_scale("s_group"), self._scale_perm_i
-        ).to(torch.float32)
+        channel = self.s_channel
+        if tuple(channel.shape) != (1, self.out_features) or not bool(
+            (torch.isfinite(channel) & (channel > 0)).all()
+        ):
+            raise ValueError("Grouped QQQ requires one finite, positive s_channel per output.")
+
+        s_group = self.s_group
         if tuple(s_group.shape) != expected:
             raise ValueError(
                 f"{type(self).__name__} `{self.name}`: unexpected s_group shape "
@@ -495,28 +499,38 @@ class QQQLinear(GroupedQuantLinear):
                 f"{type(self).__name__} `{self.name}`: s_group contains negative values."
             )
 
-        codes = self._unpack_weight_codes()
-        if self.in_features % self.group_size == 0:
-            active = (codes != 8).reshape(
-                groups, self.group_size, self.out_features
-            ).any(dim=1)
-        else:
-            group_index = torch.arange(
-                self.in_features, device=codes.device, dtype=torch.long
-            ) // self.group_size
-            active = torch.zeros(
-                (groups, self.out_features), dtype=torch.bool, device=codes.device
-            )
-            for group in range(groups):
-                active[group] = (codes[group_index == group] != 8).any(dim=0)
+        if not bool((s_group == 0).any()):
+            return
+        zero_scales = self._unpermute_scales(s_group == 0, self._scale_perm_i)
+        # Decode only the affected groups, one at a time. B stores 16 input
+        # rows per packed row and each group spans a whole number of these tiles.
+        tiles = self.group_size // self.tile
+        for group in zero_scales.any(dim=1).nonzero().flatten().tolist():
+            codes = self._unpack_code_rows(self.B[group * tiles:(group + 1) * tiles])
+            if bool((codes[:, zero_scales[group]] != 8).any()):
+                raise ValueError("QQQ s_group is zero for a group with nonzero weight codes.")
 
-        missing_scale = active & (s_group == 0)
-        if bool(missing_scale.any()):
-            count = int(missing_scale.sum().item())
-            raise ValueError(
-                f"{type(self).__name__} `{self.name}`: s_group is zero for "
-                f"{count} nonzero group(s); the checkpoint would decode them as zero."
+    def _unpack_code_rows(self, packed: torch.Tensor) -> torch.Tensor:
+        unpacked = _unpack_uint4(packed)
+        perm_i = self._perm_i.to(device=unpacked.device)
+        unpacked = unpacked.reshape(-1, self._perm_i.numel())[:, perm_i].reshape(
+            packed.shape[0],
+            self.out_features * self.tile,
+        )
+        return (
+            unpacked.reshape(
+                packed.shape[0],
+                self.out_features // self.tile,
+                self.tile,
+                self.tile,
             )
+            .permute(0, 2, 1, 3)
+            .reshape(-1, self.out_features)
+        )
+
+    def _unpermute_scales(self, scales: torch.Tensor, inverse_perm: torch.Tensor) -> torch.Tensor:
+        inverse_perm = inverse_perm.to(device=scales.device)
+        return scales.reshape(-1, inverse_perm.numel())[:, inverse_perm].reshape(scales.shape)
 
     def list_buffers(self) -> List:
         buf = super().list_buffers()
@@ -546,11 +560,12 @@ class QQQLinear(GroupedQuantLinear):
 
     def pack(self, linear: torch.nn.Module, scales: torch.Tensor, s_extra=None):
         """Pack a fake-quantized linear layer into the Marlin representation."""
-        if self.group_size != self.in_features:
-            assert s_extra is not None, "s_extra is needed"
-
         raw_scales = scales.t()
         if self.group_size != self.in_features:
+            if s_extra is None or s_extra.numel() != self.out_features:
+                raise ValueError("Grouped QQQ pack requires one s_channel scale per output.")
+            if raw_scales.shape != (self.in_features // self.group_size, self.out_features):
+                raise ValueError("Grouped QQQ pack requires one scale per group and output.")
             s_extra = s_extra.reshape(1, -1).to(dtype=torch.float32)
             if not bool(torch.isfinite(s_extra).all()) or not bool((s_extra > 0).all()):
                 raise ValueError(
@@ -564,6 +579,7 @@ class QQQLinear(GroupedQuantLinear):
             # The grouped payload stores raw_scale / s_channel in FP16. A
             # positive ratio that rounds to zero would erase a nonzero group at
             # decode time, so fail closed instead of persisting that checkpoint.
+            has_zero_scale = bool((raw_scales == 0).any())
             ratio = raw_scales.float() / s_extra
             if not bool(torch.isfinite(ratio).all()):
                 raise ValueError("QQQ pack produced a non-finite group scale ratio.")
@@ -640,6 +656,12 @@ class QQQLinear(GroupedQuantLinear):
 
                 weight_chunk = weight[output_start:output_end, input_start:input_end].transpose(0, 1)
                 scale_chunk_view = scale_chunk[:, output_start:output_end]
+                if self.group_size != self.in_features and has_zero_scale:
+                    zero_scale = scale_chunk_view == 0
+                    if bool((zero_scale & (weight_chunk != 0)).any()):
+                        raise ValueError("QQQ pack found a zero group scale for nonzero weights.")
+                    # A zero-weight group has centered code 0 (stored nibble 8).
+                    scale_chunk_view = scale_chunk_view.masked_fill(zero_scale, 1)
                 codes = torch.round(weight_chunk.float() / scale_chunk_view.float())
                 if self.group_size != self.in_features:
                     codes.add_((self.maxq + 1) // 2).clamp_(0, self.maxq)
@@ -995,26 +1017,7 @@ class QQQTorchLinear(QQQLinear):
         return getattr(self, name)
 
     def _unpack_weight_codes(self) -> torch.Tensor:
-        unpacked = _unpack_uint4(self._checkpoint_B())
-        perm_i = self._perm_i.to(device=unpacked.device)
-        unpacked = unpacked.reshape(-1, self._perm_i.numel())[:, perm_i].reshape(
-            self.in_features // self.tile,
-            self.out_features * self.tile,
-        )
-        return (
-            unpacked.reshape(
-                self.in_features // self.tile,
-                self.out_features // self.tile,
-                self.tile,
-                self.tile,
-            )
-            .permute(0, 2, 1, 3)
-            .reshape(self.in_features, self.out_features)
-        )
-
-    def _unpermute_scales(self, scales: torch.Tensor, inverse_perm: torch.Tensor) -> torch.Tensor:
-        inverse_perm = inverse_perm.to(device=scales.device)
-        return scales.reshape(-1, inverse_perm.numel())[:, inverse_perm].reshape(scales.shape)
+        return self._unpack_code_rows(self._checkpoint_B())
 
     def _gpu_weight_state_key(self):
         """Identity of the checkpoint weight and scales the GPU cache mirrors."""

@@ -84,6 +84,17 @@ pass for the target path.
 
 ### Checkpoint layout, dtype, and model ownership
 
+When a base class validates checkpoints in `post_init()`, load the same valid
+state and run that hook on each concrete backend that inherits it. A portable
+subclass can supply helpers absent on the native class. If initialization is
+device-independent, exercise the native class on CPU with only its hardware
+gate isolated, and report kernel execution separately.
+
+For packed weights with coupled scales, vary each stored factor independently
+at load time. Include both a valid zero-weight group and a neighboring active
+group. Verify that every input the writer accepts can pass the reader's checks
+and that the stored codes decode to the intended values.
+
 For changed serialization/load/offload paths, exercise the applicable sequence:
 `pack -> forward -> save -> load -> forward -> re-save -> reload -> forward`.
 Also test direct `state_dict()` copies into **fresh and already initialized**

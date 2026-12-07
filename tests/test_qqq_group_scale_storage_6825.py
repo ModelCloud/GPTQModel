@@ -5,7 +5,7 @@
 
 The grouped payload stores ``raw_group_scale / s_channel`` in FP16. A ratio
 below the smallest positive FP16 subnormal used to round to zero, and the
-loader accepted it. These tests pin the pack-time clamp/re-derive contract and
+loader accepted it. These tests cover pack-time scale representability and
 the load-time validation.
 """
 
@@ -15,7 +15,7 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
+from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
 from gptqmodel.quantization import qqq as qqq_quant
 from gptqmodel.quantization.config import (
     Fallback,
@@ -66,6 +66,47 @@ def _packed_module() -> QQQTorchLinear:
         s_extra=torch.ones((OUT_FEATURES,), dtype=torch.float32),
     )
     return module
+
+
+def test_native_grouped_post_init_accepts_checkpoint(monkeypatch):
+    # Only the checkpoint lifecycle runs here. The kernel itself requires CUDA.
+    monkeypatch.setattr(QQQLinear, "validate", classmethod(lambda cls, **kwargs: (True, None)))
+    native = QQQLinear(bits=4, group_size=GROUP_SIZE, desc_act=False, sym=True,
+                       in_features=IN_FEATURES, out_features=OUT_FEATURES)
+    native.load_state_dict(_packed_module().state_dict())
+    native.post_init()
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0, float("inf"), float("nan")])
+def test_grouped_post_init_checks_channel_scale(bad):
+    module = _packed_module()
+    module.s_channel[0, 1] = bad
+    with pytest.raises(ValueError, match="s_channel"):
+        module.post_init()
+
+
+def test_zero_raw_scale_round_trips_only_with_zero_weights():
+    module = _packed_module()
+    scales = _scales()
+    scales[5, 1] = 0
+    linear = _linear()
+    extra = torch.ones(OUT_FEATURES)
+    with pytest.raises(ValueError, match="zero group scale"):
+        module.pack(linear, scales, extra)
+    linear.weight.data[5, GROUP_SIZE:] = 0
+    module.pack(linear, scales, extra)
+    module.post_init()
+    codes = module._unpack_weight_codes()
+    assert (codes[GROUP_SIZE:, 5] == 8).all()
+    module.s_group.zero_()
+    with pytest.raises(ValueError, match="s_group is zero"):
+        module.post_init()
+
+
+def test_grouped_pack_requires_one_channel_scale_per_output():
+    module = _packed_module()
+    with pytest.raises(ValueError, match="one s_channel"):
+        module.pack(_linear(), _scales(), torch.ones(OUT_FEATURES * 2))
 
 
 def test_qqq_pack_keeps_a_representable_group_scale():
