@@ -293,7 +293,7 @@ def test_native_qqq_gemm_rejects_a_non_contiguous_activation():
     assert torch.equal(quant_a_bad, quant_a)
 
     packed_weight = torch.zeros(
-        (in_features // 16, out_features // 8, 4), device="cuda", dtype=torch.int32
+        (in_features // 16, out_features * 2), device="cuda", dtype=torch.int32
     )
     reduce_scratch = torch.zeros(
         (64 * 16, out_features), device="cuda", dtype=torch.int32

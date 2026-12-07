@@ -1150,41 +1150,120 @@ void qqq_gemm(
   int max_par = 8,
   const std::optional<torch::Tensor>& bias = std::nullopt
 ) {
-  // ``qqq_cuda`` indexes A/B/C/D through their data_ptr with no stride
-  // argument, so every operand must be densely packed. A strided INT8
-  // activation (a transposed prefill view) used to be read row-major and
-  // multiplied as garbage instead of failing here (#4740).
+  // ``qqq_cuda`` indexes A/B/C/D/scales through their data_ptr with no stride
+  // argument, so every operand must be densely packed, live on the same CUDA
+  // device, and match the problem geometry derived from A and B (#4740, #6824).
   if (A.dim() != 2)
     AT_ERROR("A must be 2-D, but got ", A.dim(), " dimensions.");
   if (A.scalar_type() != torch::kChar)
     AT_ERROR("A dtype must be int8, but got ", A.scalar_type(), ".");
   if (!A.is_contiguous())
     AT_ERROR("A must be contiguous; pack the quantized activation before the GEMM.");
+
+  const auto device = A.device();
+  const int prob_m = A.size(0);
+  const int prob_k = A.size(1);
+
+  if (B.dim() != 2)
+    AT_ERROR("B must be 2-D, but got ", B.dim(), " dimensions.");
+  if (B.scalar_type() != torch::kInt32)
+    AT_ERROR("B dtype must be int32, but got ", B.scalar_type(), ".");
+  if (!B.is_contiguous())
+    AT_ERROR("B must be contiguous.");
+  if (B.device() != device)
+    AT_ERROR("B must be on the same device as A.");
+  if (B.size(0) * 16 != prob_k)
+    AT_ERROR("B has ", B.size(0), " packed k-blocks, incompatible with k=", prob_k, ".");
+  if (B.size(1) % 2 != 0)
+    AT_ERROR("B second dimension must be even (2 * n), but got ", B.size(1), ".");
+  const int prob_n = B.size(1) / 2;
+
+  if (max_par <= 0)
+    AT_ERROR("max_par must be positive, but got ", max_par, ".");
+
+  if (C.dim() != 2)
+    AT_ERROR("C must be 2-D, but got ", C.dim(), " dimensions.");
+  if (C.scalar_type() != torch::kInt32)
+    AT_ERROR("C dtype must be int32, but got ", C.scalar_type(), ".");
+  if (!C.is_contiguous())
+    AT_ERROR("C must be contiguous.");
+  if (C.device() != device)
+    AT_ERROR("C must be on the same device as A.");
+  const int64_t min_c_rows = static_cast<int64_t>(max_par) * 64;
+  if (C.size(0) < min_c_rows || C.size(1) != prob_n)
+    AT_ERROR(
+      "C must have shape (>= ", min_c_rows, ", ", prob_n, "), but got (",
+      C.size(0), ", ", C.size(1), ")."
+    );
+
   const auto d_dtype = D.scalar_type();
   if (d_dtype != torch::kFloat16 && d_dtype != torch::kBFloat16)
     AT_ERROR("D dtype must be float16 or bfloat16, but got ", d_dtype, ".");
   if (!D.is_contiguous())
     AT_ERROR("D must be contiguous.");
-  int prob_m = A.size(0);
-  int prob_n = C.size(1);
-  int prob_k = A.size(1);
-  int groupsize = (s3.numel() == 0) ? -1 : prob_k / s3.size(0);
-  if (groupsize != -1 && groupsize * s3.size(0) != prob_k)
-    AT_ERROR("k=", prob_k, " not compatible with ", s3.size(0), " groups.");
+  if (D.dim() != 2)
+    AT_ERROR("D must be 2-D, but got ", D.dim(), " dimensions.");
+  if (D.device() != device)
+    AT_ERROR("D must be on the same device as A.");
+  if (D.size(0) != prob_m || D.size(1) != prob_n)
+    AT_ERROR(
+      "D must have shape (", prob_m, ", ", prob_n, "), but got (",
+      D.size(0), ", ", D.size(1), ")."
+    );
+
+  if (s1.dtype() != torch::kFloat32)
+    AT_ERROR("s1 dtype must be float32, but got ", s1.dtype(), ".");
+  if (!s1.is_contiguous())
+    AT_ERROR("s1 must be contiguous.");
+  if (s1.device() != device)
+    AT_ERROR("s1 must be on the same device as A.");
+  if (s1.numel() != prob_m)
+    AT_ERROR("s1 must have ", prob_m, " elements, but got ", s1.numel(), ".");
+
+  if (s2.dtype() != torch::kFloat32)
+    AT_ERROR("s2 dtype must be float32, but got ", s2.dtype(), ".");
+  if (!s2.is_contiguous())
+    AT_ERROR("s2 must be contiguous.");
+  if (s2.device() != device)
+    AT_ERROR("s2 must be on the same device as A.");
+  if (s2.numel() != prob_n)
+    AT_ERROR("s2 must have ", prob_n, " elements, but got ", s2.numel(), ".");
+
+  if (s3.dtype() != torch::kFloat16)
+    AT_ERROR("s3 dtype must be float16, but got ", s3.dtype(), ".");
+  int groupsize = -1;
+  const void* s3_ptr = nullptr;
+  if (s3.numel() != 0) {
+    if (s3.dim() != 2)
+      AT_ERROR("s3 must be 2-D when non-empty, but got ", s3.dim(), " dimensions.");
+    if (!s3.is_contiguous())
+      AT_ERROR("s3 must be contiguous.");
+    if (s3.device() != device)
+      AT_ERROR("s3 must be on the same device as A.");
+    if (s3.size(1) != prob_n)
+      AT_ERROR("s3 second dimension must be ", prob_n, ", but got ", s3.size(1), ".");
+    groupsize = prob_k / s3.size(0);
+    if (groupsize <= 0 || groupsize * s3.size(0) != prob_k)
+      AT_ERROR("k=", prob_k, " not compatible with ", s3.size(0), " groups.");
+    s3_ptr = s3.data_ptr();
+  }
+
   // `workspace` is the zeroed `locks` array: one int32 per output tile of
   // `min_thread_n` (= 64) columns, for each of the `max_par` parallel problems
   // (see `locks[slice_col]` and the `locks += n_tiles` advance in `qqq_cuda`).
   // A 64-column problem selects the `thread_n = 64` config, so `n / 128` is
   // neither the minimum nor a safe bound.
-  int workspace_required = ceildiv(prob_n, min_thread_n) * max_par;
+  if (workspace.scalar_type() != torch::kInt32)
+    AT_ERROR("workspace dtype must be int32, but got ", workspace.scalar_type(), ".");
+  if (!workspace.is_contiguous())
+    AT_ERROR("workspace must be contiguous.");
+  if (workspace.device() != device)
+    AT_ERROR("workspace must be on the same device as A.");
+  const int64_t workspace_required =
+    static_cast<int64_t>(ceildiv(prob_n, min_thread_n)) * static_cast<int64_t>(max_par);
   if (workspace.numel() < workspace_required)
     AT_ERROR("workspace must be of size at least ", workspace_required, ".");
-  if (s1.dtype() != torch::kFloat32)
-     AT_ERROR("s1 dtype must be float32, but got ", s1.dtype(), ".");
-  if (s2.dtype() != torch::kFloat32)
-     AT_ERROR("s2 dtype must be float32, but got ", s2.dtype(), ".");
-  if (s3.dtype() != torch::kFloat16)
-     AT_ERROR("s3 dtype must be float16, but got ", s3.dtype(), ".");
+
   // The bias is added to the fp32 accumulator before the single output cast,
   // so it is staged in fp32 and in output-column order (#5725).
   const void* bias_ptr = nullptr;
@@ -1196,6 +1275,8 @@ void qqq_gemm(
       AT_ERROR("bias must have ", prob_n, " elements, but got ", bias_tensor.numel(), ".");
     if (!bias_tensor.is_contiguous())
       AT_ERROR("bias must be contiguous.");
+    if (bias_tensor.device() != device)
+      AT_ERROR("bias must be on the same device as A.");
     bias_ptr = bias_tensor.data_ptr();
   }
   int dev = A.get_device();
@@ -1206,7 +1287,7 @@ void qqq_gemm(
     D.data_ptr(),
     s1.data_ptr(),
     s2.data_ptr(),
-    s3.data_ptr(),
+    s3_ptr,
     bias_ptr,
     d_dtype == torch::kBFloat16,
     prob_m, prob_n, prob_k,
