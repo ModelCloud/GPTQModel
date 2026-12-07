@@ -119,7 +119,8 @@ class _MinistralAttention(LlamaAttention):
 
     def __init__(self, config, idx):
         super().__init__(config, idx)
-        self.sliding_window = config.sliding_window if config.layer_types[idx] == "sliding_attention" else None
+        self.layer_type = config.layer_types[idx]
+        self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
 
 
 class _MinistralLayer(GradientCheckpointingLayer):
