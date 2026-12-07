@@ -232,7 +232,7 @@ def _run(mode, checkpoint, device, destination):
     qwen4 = family in {"qwen4_text", "qwen4_dense_text", "qwen4_exp_text", "qwen4_moe_text"}
     # For RoBERTa the physical cache length affects position IDs following padding.
     padding_positions = family in {"roberta", "camembert", "xlm-roberta", "data2vec-text"}
-    stream_reference = qwen4 or padding_positions or family == "mamba2"
+    stream_reference = qwen4 or padding_positions or family in ("mamba2", "falcon_h1", "modernbert-decoder")
     if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
         # than the short window, then compare every position to a dense prefix.
@@ -245,6 +245,18 @@ def _run(mode, checkpoint, device, destination):
             streamed.append(result.logits.float().cpu())
             cache = result.cache
         outputs["streamed"] = torch.cat(streamed, dim=1)
+        if family == "falcon_h1":
+            for i in range(model.config["num_hidden_layers"] if mode == "standalone" else model.config.num_hidden_layers):
+                k, v = cache.layers[i] if mode == "standalone" else (cache.layers[i].keys, cache.layers[i].values)
+                for name, state in (("k", k), ("v", v), ("conv", cache.get_conv_state(i)),
+                                    ("ssm", cache.get_recurrent_state(i))):
+                    outputs[f"{name}{i}"] = state.float().cpu().contiguous()
+    if family == "falcon_h1":
+        from tests.test_standalone_falcon_h1 import compare_request_state, padding_probe
+
+        outputs.update(padding_probe(model, device))
+        if mode == "standalone":
+            compare_request_state(model, device)
     save_file(outputs, str(destination.with_suffix(".safetensors")))
     tokens = {key: [] for key in _PROMPTS}
     if mode == "reference":
