@@ -131,12 +131,13 @@ the kernel reads, not only that the source scale is finite. Converting a stored
 inverse scale to a multiplier can overflow the kernel's FP32 operand: a finite
 `2**-128` inverse scale has no finite FP32 reciprocal, so the kernel returns
 `inf`/`NaN` even when the decoded weight and the final output are representable.
-When the transformed multiplier is not representable, keep the activation
-quantization contract and decode the weight wide by dividing by the stored
-inverse scale, or redistribute an exact factor between the activation and
-weight scales and restore it in a wide epilogue. Cover the representable
-control on the native path, the first unrepresentable value, and a zero row
-that must stay zero.
+When the transformed multiplier overflows, preserve the activation
+quantization contract and bound the decoded weight as well as the final dot
+product. For tensor and row scales, reduce the unscaled codes in FP32 and
+apply scales and bias in FP64 when a decoded weight can exceed FP32. Cover the
+native boundary, a decoded weight outside FP32 with a finite final result,
+and a zero row. Check any cached verdict against the live scale payload before
+using it during capture or tracing.
 
 ## Acceptance limits
 
