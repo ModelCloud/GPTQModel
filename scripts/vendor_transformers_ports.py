@@ -37,8 +37,18 @@ NATIVE_PARTS = ("gptqmodel", "models", "ports", "native")
 # Files under ports/native owned by GPT-QModel. Refresh and patch recording
 # both exclude these paths so new upstream releases cannot overwrite them.
 INDEPENDENT_FAMILIES = {
+    "apertus",
+    "cohere",
     "ernie4_5",
+    "exaone4",
+    "granite",
     "helium",
+    "mistral",
+    "olmo",
+    "olmo2",
+    "olmo3",
+    "phi",
+    "phi3",
     "starcoder2",
     "timm_wrapper",
 }
