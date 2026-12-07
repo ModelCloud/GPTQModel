@@ -906,6 +906,7 @@ _DECODERS = {
     "bert-generation": (".bert", "StandaloneBert"),
     "biogpt": (".xglm", "StandaloneBioGPT"),
     "xglm": (".xglm","StandaloneXGLM"),
+    "xverse": (".xverse", "StandaloneXverse"),
     "baichuan": (".baichuan", "StandaloneBaichuan"),
     "bloom": (".bloom", "StandaloneBloom"),
     "diffllama": (".diffllama", "StandaloneDiffLlama"),

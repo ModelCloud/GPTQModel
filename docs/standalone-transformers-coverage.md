@@ -196,6 +196,8 @@ FlexOlmo combines OLMo 2 full attention and post-branch normalization with OLMoE
 
 GRIN-MoE shares PhiMoE's inference-time SparseMixer and retains the published `block_sparse_moe.experts` names. A checkpoint with `sliding_window` attends to that many preceding tokens plus the query, matching the released eager implementation. The standalone cache bounds its retained pages to the active attention span.
 
+XVERSE supports dense, 256K dense, and top-k MoE text checkpoints. The loader keeps published per-layer rotary frequencies and expert-router weights in FP32. It derives frequencies from the config when the checkpoint omits them. The 256K route calculates new rotary tables from each request's physical KV length and keeps previously cached keys at their original rotations. Dense checkpoints support calibrated GPTQ. MoE supports default and linear rotary scaling with weight-only conversion. For the 1,728-channel expert checkpoints, use a quantization group size of 64 or 32.
+
 The `mistral3` route supports Mistral Small 3.1 with a dense language decoder and Pixtral images. Pass prepared `pixel_values` and `image_sizes` with token IDs. Continuous dispatch supports distinct images and multiple rectangular images per request. The route covers checkpoints that select one vision layer.
 
 LFM2-VL projects SigLIP2 image features into the existing LFM2 text decoder. Pass the checkpoint processor's pixel tensors, spatial shapes, and pixel masks with the prompt IDs. The CPU and CUDA tests cover independent requests and two images in one request.

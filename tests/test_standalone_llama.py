@@ -254,7 +254,7 @@ def _run(mode, checkpoint, device, destination):
     }
     cached_reference = padding_positions or family in (
         "phimoe", "internlm", "internlm2", "baichuan", "deci", "nemotron-nas", "telechat", "mobilellm",
-        "nanbeige",
+        "nanbeige", "xverse",
     )
     lfm2 = family in {"lfm2", "lfm2_moe"}
     conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "jamba", "zamba", "nemotron_h", "granitemoehybrid"}
@@ -275,6 +275,9 @@ def _run(mode, checkpoint, device, destination):
             if family == "internlm":
                 start = torch.arange(offset, offset + chunk.size(1), device=device)
                 positions["position_ids"] = torch.stack((start + 4, 2 * start))
+            if family == "xverse":
+                # The 256K variant scales by cache length, independently of explicit positions.
+                positions["position_ids"] = torch.arange(31 + offset, 31 + offset + chunk.size(1), device=device)[None]
             result = model(input_ids=chunk, cache=cache, use_cache=True, **positions, **native_masks)
             offset += chunk.size(1)
             if mode == "standalone":
@@ -327,7 +330,8 @@ def _run(mode, checkpoint, device, destination):
     if nas_sinks or dynamic_ntk:
         # Exercise long prefills across the shifted-sink or dynamic-NTK boundary.
         prompts = {name: [*row, *range(25)] for name, row in _PROMPTS.items()}
-    elif family == "internlm" and metadata["rotary"]["type"] == "dynamic":
+    elif ((family == "internlm" and metadata["rotary"]["type"] == "dynamic")
+          or (family == "xverse" and metadata.get("xverse_rope_type") == "dynamic_256k")):
         # Interleave rows on opposite sides of the frequency transition.
         prompts = {**_PROMPTS, "second": [*_PROMPTS["second"], *range(25)]}
     tokens = {key: [] for key in prompts}

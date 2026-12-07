@@ -9,6 +9,7 @@ import torch
 from torch import nn
 
 from .awq_quantize import _awq_affine_qparams, _awq_bound_affine_codes
+from .checkpoint import checkpoint_float_dtype
 from .gptq import GPTQLinear, _pack_last
 from .llama import _window_mask
 
@@ -178,7 +179,7 @@ _CALIBRATION_PLANS = dict.fromkeys((
     "exaone4", "exaone4_5_text", "minicpm",
     "hyperclovax", "instella", "internlm", "internlm3", "iquestcoder", "llama",
     "ministral", "ministral3", "mistral", "mobilellm", "olmo",
-    "olmo2", "olmo3", "qwen2", "qwen3", "seed_oss", "smollm3", "stablelm", "stablelm_epoch", "vaultgemma", "yi",
+    "olmo2", "olmo3", "qwen2", "qwen3", "seed_oss", "smollm3", "stablelm", "stablelm_epoch", "vaultgemma", "xverse", "yi",
 ), _GATED)
 _CALIBRATION_PLANS.update(dict.fromkeys(("qwen2_vl_text", "qwen2_5_vl_text"), CalibrationPlan(layers="layers")))
 _CALIBRATION_PLANS.update(dict.fromkeys(("deci", "nemotron-nas"), _DeciPlan()))
@@ -242,11 +243,12 @@ def calibration_plan(model_type):
     return _CALIBRATION_PLANS.get(model_type.lower()) if isinstance(model_type, str) else None
 
 
-def _load_parameters(module, prefix, index, dtype):
+def _load_parameters(module, prefix, index, dtype, keep_in_fp32):
     for name, slot in module.state_dict(keep_vars=True).items():
-        tensor = index.refs[f"{prefix}.{name}"].load()
+        key = f"{prefix}.{name}"
+        tensor = index.refs[key].load()
         if tensor.is_floating_point():
-            tensor = tensor.to(dtype)
+            tensor = tensor.to(checkpoint_float_dtype(key, dtype, keep_in_fp32))
         if not torch.isfinite(tensor).all():
             raise ValueError(f"Non-finite dense checkpoint tensor: {prefix}.{name}")
         path, _, leaf = name.rpartition(".")
@@ -264,11 +266,12 @@ def calibrated_decoder_tensors(
     embed = index.refs.get(embedding_key) or index.refs[getattr(model, "tied_head_key", "lm_head.weight")]
     embedding = embed.load()
     replay_dtype = embedding.dtype
+    keep_in_fp32 = frozenset(getattr(model, "keep_in_fp32", ()))
     embedding_module = model.get_submodule(embedding_key.removesuffix(".weight"))
     shell_weight = embedding_module.weight
     embedding_module.weight = nn.Parameter(embedding, requires_grad=False)
     for path in plan.extra_embeddings:
-        _load_parameters(model.get_submodule(path), path, index, replay_dtype)
+        _load_parameters(model.get_submodule(path), path, index, replay_dtype, keep_in_fp32)
     hidden = _hidden_batches(calibration_data, model, embedding)
     embedding_module.weight = shell_weight
     for path in plan.extra_embeddings:
@@ -287,7 +290,7 @@ def calibrated_decoder_tensors(
                 with torch.device("meta"):
                     dense = nn.Linear(packed.in_features, packed.out_features, bias=packed.bias is not None)
                 layer.set_submodule(path, dense)
-        _load_parameters(layer, prefix, index, replay_dtype)
+        _load_parameters(layer, prefix, index, replay_dtype, keep_in_fp32)
 
         def run(x):
             length = x.size(1)
