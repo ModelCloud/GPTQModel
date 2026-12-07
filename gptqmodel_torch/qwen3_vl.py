@@ -26,6 +26,7 @@ from .qwen3_vl_ops import (
     Qwen3VLVisionPatchEmbed,
     Qwen3VLVisionPatchMerger,
     interleaved_multimodal_rotary,
+    timestamped_video_grids,
 )
 from .qwen4 import StandaloneQwen4
 from .qwen_hybrid import StandaloneQwenHybrid
@@ -92,18 +93,8 @@ class Qwen3VisionTower(nn.Module):
         return self.merger(x), deep
 
 
-class _DeepStackText(_MultimodalPositions):
-    select_axes = staticmethod(interleaved_multimodal_rotary)
-
-    def __init__(self, config):
-        config = dict(config)
-        rope = dict(config["rope_parameters"])
-        self.sections = tuple(rope.pop("mrope_section", [24, 20, 20]))
-        rope.pop("mrope_interleaved", None)
-        if len(self.sections) != 3 or any(type(v) is not int or v < 0 for v in self.sections):
-            raise ValueError("Expected three nonnegative Qwen3-VL rotary sections")
-        config["rope_parameters"] = rope
-        super().__init__(config)
+class DeepStackDecoder:
+    """Add merged patch residuals to their matching initial language layers."""
 
     def forward(self, input_ids=None, position_ids=None, attention_mask=None, cache=None, use_cache=False, **kwargs):
         position_ids, attention_mask = _packed_positions(
@@ -118,6 +109,20 @@ class _DeepStackText(_MultimodalPositions):
                 x = x.clone()
                 x[visual_pos_masks] += deepstack_visual_embeds[index].to(x)
         return x
+
+
+class _DeepStackText(DeepStackDecoder, _MultimodalPositions):
+    select_axes = staticmethod(interleaved_multimodal_rotary)
+
+    def __init__(self, config):
+        config = dict(config)
+        rope = dict(config["rope_parameters"])
+        self.sections = tuple(rope.pop("mrope_section", [24, 20, 20]))
+        rope.pop("mrope_interleaved", None)
+        if len(self.sections) != 3 or any(type(v) is not int or v < 0 for v in self.sections):
+            raise ValueError("Expected three nonnegative Qwen3-VL rotary sections")
+        config["rope_parameters"] = rope
+        super().__init__(config)
 
 
 class _Text(_DeepStackText, StandaloneQwen3):
@@ -189,9 +194,10 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
             tie_word_embeddings=self.tied_weights,
             quantization_config=config.get("quantization_config"),
         )
-        rope = dict(text.get("rope_parameters") or text.get("rope_scaling") or {})
-        rope.setdefault("rope_theta", text.get("rope_theta", self.default_theta))
-        text["rope_parameters"] = rope
+        if self.default_theta is not None:
+            rope = dict(text.get("rope_parameters") or text.get("rope_scaling") or {})
+            rope.setdefault("rope_theta", text.get("rope_theta", self.default_theta))
+            text["rope_parameters"] = rope
         self.image_token_id = config.get("image_token_id", self.media_token_ids[0])
         self.video_token_id = config.get("video_token_id", self.media_token_ids[1])
         self.tokens_per_second = None
@@ -241,9 +247,7 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
         return self.model.visual(pixels, grid)
 
     def _positions(self, ids, types, mask, image_grid, video_grid, seconds):
-        if video_grid is not None:
-            video_grid = video_grid.repeat_interleave(video_grid[:, 0], dim=0)
-            video_grid[:, 0] = 1
+        video_grid = timestamped_video_grids(video_grid)
         return super()._positions(ids, types, mask, image_grid, video_grid, seconds)
 
 

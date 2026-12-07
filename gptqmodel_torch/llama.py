@@ -882,6 +882,7 @@ _DECODERS = {
     "cwm": (".llama_variants", "StandaloneCwm"),
     "cohere2": (".cohere2", "StandaloneCohere2"),
     "cohere2_moe": (".cohere2_moe", "StandaloneCohere2Moe"),
+    "cohere_compass": (".cohere_compass_vl", "StandaloneCohereCompass"),
     "cohere_compass_text": (".cohere_compass", "StandaloneCohereCompassText"),
     "dbrx": (".dbrx", "StandaloneDbrx"),
     "dbrx_converted": (".dbrx", "StandaloneDbrxConverted"),
