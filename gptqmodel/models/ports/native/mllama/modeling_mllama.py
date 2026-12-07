@@ -5,6 +5,17 @@ import torch
 from torch import nn
 from transformers import initialization as init
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.mllama_layers import cross_qkv, gated_cross_residual, image_visibility
+from gptqmodel_torch.mllama_vision import (
+    MllamaPrecomputedAspectRatioEmbedding,
+    MllamaPrecomputedPositionEmbedding,
+    MllamaVisionAttention as SharedVisionAttention,
+    MllamaVisionEncoder as SharedVisionEncoder,
+    MllamaVisionEncoderLayer as SharedVisionEncoderLayer,
+    encode_tiles,
+    init_vision,
+    prepend_class_token,
+)
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -48,100 +59,22 @@ class MllamaPreTrainedModel(NativePreTrainedModel):
     ]
 
 
-class MllamaVisionAttention(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-        d = config.hidden_size
-        self.head_dim = d // config.num_attention_heads
-        self.num_key_value_groups = 1
-        self.is_causal = False
-        self.q_proj = nn.Linear(d, d, bias=False)
-        self.k_proj = nn.Linear(d, d, bias=False)
-        self.v_proj = nn.Linear(d, d, bias=False)
-        self.o_proj = nn.Linear(d, d, bias=False)
-
-    def forward(self, hidden_states, attention_mask=None, **kwargs):
-        def heads(linear):
-            return linear(hidden_states).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
-
+class MllamaVisionAttention(SharedVisionAttention):
+    def attend(self, q, k, v, mask, **kwargs):
         fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        y, w = fn(
-            self,
-            heads(self.q_proj),
-            heads(self.k_proj),
-            heads(self.v_proj),
-            attention_mask,
-            scaling=self.head_dim**-0.5,
-            **kwargs,
-        )
-        return self.o_proj(y.flatten(2)), w
+        return fn(self, q, k, v, mask, scaling=self.head_dim ** -0.5, **kwargs)
 
 
-class MllamaVisionEncoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config, is_gated=False):
-        super().__init__()
-        self.self_attn = MllamaVisionAttention(config)
-        self.mlp = CLIPMLP(config)
-        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)
-        self.gate_attn = nn.Parameter(torch.zeros(1)) if is_gated else None
-        self.gate_ffn = nn.Parameter(torch.zeros(1)) if is_gated else None
+class MllamaVisionEncoderLayer(SharedVisionEncoderLayer, GradientCheckpointingLayer):
+    attention_class = MllamaVisionAttention
 
-    def forward(self, hidden_states, attention_mask=None):
-        y, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask)
-        if self.gate_attn is not None:
-            y = self.gate_attn.tanh() * y
-        x = hidden_states + y
-        y = self.mlp(self.post_attention_layernorm(x))
-        if self.gate_ffn is not None:
-            y = self.gate_ffn.tanh() * y
-        return x + y
+    def make_mlp(self, config):
+        return CLIPMLP(config)
 
 
-class MllamaVisionEncoder(nn.Module):
-    def __init__(self, config, num_layers=32, is_gated=False):
-        super().__init__()
-        self.layers = nn.ModuleList(MllamaVisionEncoderLayer(config, is_gated) for _ in range(num_layers))
-
-    def forward(self, hidden_states, attention_mask=None):
-        # The vision projector selects the outputs of individual local encoder blocks.
-        features = []
-        for layer in self.layers:
-            hidden_states = layer(hidden_states, attention_mask)
-            features.append(hidden_states)
-        return BaseModelOutput(last_hidden_state=hidden_states, hidden_states=tuple(features))
-
-
-class MllamaPrecomputedAspectRatioEmbedding(nn.Module):
-    def __init__(self, config, is_gated=True):
-        super().__init__()
-        self.tiles = config.max_num_tiles
-        self.embedding = nn.Embedding(config.max_aspect_ratio_id + 1, self.tiles * config.hidden_size)
-        self.gate = nn.Parameter(torch.zeros(1)) if is_gated else None
-
-    def forward(self, hidden_states, aspect_ratio_ids):
-        y = self.embedding(aspect_ratio_ids).reshape(-1, self.tiles, 1, hidden_states.shape[-1])
-        if self.gate is not None:
-            y = y * self.gate.tanh()
-        return hidden_states + y
-
-
-class MllamaPrecomputedPositionEmbedding(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.tiles = config.max_num_tiles
-        self.tokens = (config.image_size // config.patch_size) ** 2 + 1
-        self.gate = nn.Parameter(torch.zeros(1))
-        self.embedding = nn.Parameter(torch.randn(self.tokens, config.hidden_size))
-        self.tile_embedding = nn.Embedding(
-            config.max_aspect_ratio_id + 1, self.tiles * self.tokens * config.hidden_size
-        )
-
-    def forward(self, hidden_states, aspect_ratio_ids):
-        gate = self.gate.tanh()
-        tile = self.tile_embedding(aspect_ratio_ids).reshape(-1, self.tiles, self.tokens, hidden_states.shape[-1])
-        return hidden_states + self.embedding * (1 - gate) + tile * gate
+class MllamaVisionEncoder(SharedVisionEncoder):
+    layer_class = MllamaVisionEncoderLayer
+    output_class = BaseModelOutput
 
 
 class MllamaTextSelfAttention(LlamaAttention):
@@ -170,20 +103,7 @@ class MllamaTextCrossAttention(MllamaTextSelfAttention):
         self.k_norm = LlamaRMSNorm(self.head_dim, config.rms_norm_eps)
 
     def forward(self, hidden_states, cross_attention_states=None, cache=None, attention_mask=None, **kwargs):
-        b = hidden_states.size(0)
-
-        def heads(y):
-            return y.reshape(b, -1, y.size(-1) // self.head_dim, self.head_dim).transpose(1, 2)
-
-        q = self.q_norm(heads(self.q_proj(hidden_states)))
-        if cross_attention_states is not None:
-            k = self.k_norm(heads(self.k_proj(cross_attention_states)))
-            v = heads(self.v_proj(cross_attention_states))
-            if cache is not None:
-                k, v = cache.update(k, v, self.layer_idx)
-        else:
-            layer = cache.layers[self.layer_idx]
-            k, v = layer.keys, layer.values
+        q, k, v = cross_qkv(self, hidden_states, cross_attention_states, cache)
         fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         y, w = fn(
             self,
@@ -239,11 +159,7 @@ class MllamaCrossAttentionDecoderLayer(GradientCheckpointingLayer):
         y, _ = self.cross_attn(
             self.input_layernorm(hidden_states), cross_attention_states, cache, cross_attention_mask, **kwargs
         )
-        x = hidden_states + self.cross_attn_attn_gate.tanh() * y
-        y = self.mlp(self.post_attention_layernorm(x))
-        if full_text_row_masked_out_mask is not None:
-            y = y * full_text_row_masked_out_mask.squeeze(1)
-        return x + self.cross_attn_mlp_gate.tanh() * y
+        return gated_cross_residual(self, hidden_states, y, full_text_row_masked_out_mask)
 
 
 class MllamaTextModel(MllamaPreTrainedModel):
@@ -372,18 +288,7 @@ class MllamaVisionModel(MllamaPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        d = config.hidden_size
-        self.class_embedding = nn.Parameter(torch.randn(d))
-        self.patch_embedding = nn.Conv2d(
-            config.num_channels, d, config.patch_size, stride=config.patch_size, bias=False
-        )
-        self.gated_positional_embedding = MllamaPrecomputedPositionEmbedding(config)
-        self.pre_tile_positional_embedding = MllamaPrecomputedAspectRatioEmbedding(config)
-        self.post_tile_positional_embedding = MllamaPrecomputedAspectRatioEmbedding(config)
-        self.layernorm_pre = nn.LayerNorm(d, eps=config.norm_eps)
-        self.layernorm_post = nn.LayerNorm(d, eps=config.norm_eps)
-        self.transformer = MllamaVisionEncoder(config, config.num_hidden_layers)
-        self.global_transformer = MllamaVisionEncoder(config, config.num_global_layers, True)
+        init_vision(self, config, MllamaVisionEncoder)
         self.post_init()
 
     def _init_weights(self, module):
@@ -404,41 +309,12 @@ class MllamaVisionModel(MllamaPreTrainedModel):
         return self.patch_embedding
 
     def apply_class_embedding(self, hidden_state):
-        return torch.cat((self.class_embedding.expand(hidden_state.size(0), 1, -1), hidden_state), 1)
+        return prepend_class_token(self.class_embedding, hidden_state)
 
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, pixel_values, aspect_ratio_ids, aspect_ratio_mask, **kwargs):
-        b, n, t = pixel_values.shape[:3]
-        patches = (
-            self.patch_embedding(pixel_values.flatten(0, 2).to(self.patch_embedding.weight.dtype))
-            .flatten(2)
-            .transpose(1, 2)
-        )
-        ids = aspect_ratio_ids.reshape(-1, 1)
-        patches = self.pre_tile_positional_embedding(patches.unflatten(0, (b * n, t)), ids)
-        patches = self.apply_class_embedding(patches.flatten(0, 1)).unflatten(0, (b * n, t))
-        patches = self.layernorm_pre(self.gated_positional_embedding(patches, ids))
-        seq = patches.size(2)
-        pad = (-seq) % 8
-        padded = nn.functional.pad(patches, (0, 0, 0, pad))
-        valid = aspect_ratio_mask.reshape(b * n, t, 1).bool().expand(-1, -1, seq)
-        blocked = ~nn.functional.pad(valid, (0, pad)).flatten(1)
-        mask = (blocked[:, None, :, None] & blocked[:, None, None, :]).to(patches.dtype) * torch.finfo(
-            patches.dtype
-        ).min
-        local = self.transformer(padded.flatten(1, 2), mask)
-        normalized = self.layernorm_post(local.last_hidden_state).reshape_as(padded)
-        positioned = self.post_tile_positional_embedding(normalized, ids)
-        global_out = self.global_transformer(positioned.flatten(1, 2), mask)
-
-        def restored(x):
-            return x.reshape(b, n, t, seq + pad, -1)[:, :, :, :seq]
-
-        extra = [restored(local.hidden_states[i]) for i in self.config.intermediate_layers_indices]
-        features = restored(global_out.last_hidden_state)
-        if extra:
-            features = torch.cat((features, torch.stack(extra, dim=-1).flatten(-2)), dim=-1)
+        features = encode_tiles(self, pixel_values, aspect_ratio_ids, aspect_ratio_mask)
         return BaseModelOutput(last_hidden_state=features)
 
 
@@ -475,11 +351,8 @@ class MllamaModel(MllamaPreTrainedModel):
         row_mask = None
         if cross_attention_mask is not None:
             patches = self.vision_model.gated_positional_embedding.tokens
-            allowed = cross_attention_mask.bool().flatten(2).repeat_interleave(patches, dim=-1).unsqueeze(1)
             length = input_ids.size(1) if input_ids is not None else inputs_embeds.size(1)
-            allowed = allowed[:, :, -length:]
-            row_mask = allowed.any(dim=-1, keepdim=True)
-            cross_attention_mask = (~allowed & row_mask).to(self.dtype) * torch.finfo(self.dtype).min
+            cross_attention_mask, row_mask = image_visibility(cross_attention_mask, patches, length, self.dtype)
         out = self.language_model(
             input_ids=input_ids,
             inputs_embeds=inputs_embeds,

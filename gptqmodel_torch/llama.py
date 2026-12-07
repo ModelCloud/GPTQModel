@@ -142,6 +142,7 @@ def _validate(config, family):
         "apertus1p5_text": "Apertus1p5Text",
         "minicpm": "MiniCPM",
         "llama4_text": "Llama4",
+        "mllama_text_model": "Mllama",
         "deepseek_v2": "DeepseekV2",
         "deepseek_v3": "DeepseekV3",
         "deepseek_v32": "DeepseekV32",
@@ -418,16 +419,19 @@ class _Layer(nn.Module):
 
 
 class _AppendCache:
-    def __init__(self, windows):
+    def __init__(self, windows, *, first_layer=0):
+        self.first_layer = first_layer
         self.layers = {}
         self.seen = 0
         self.windows = windows
 
-    def get_seq_length(self):
+    def get_seq_length(self, layer_idx=None):
+        if layer_idx is not None and layer_idx not in self.layers:
+            return 0
         return self.seen
 
     def update(self, key, value, index):
-        if index == 0:
+        if index == self.first_layer:
             self.seen += key.size(2)
         if index in self.layers:
             old_key, old_value = self.layers[index]
@@ -504,6 +508,7 @@ class _StandaloneDecoder(nn.Module):
     family: str
     layer_class = _Layer
     chunked_attention = False
+    extra_input_tokens = 0
 
     def __init__(self, config: dict):
         super().__init__()
@@ -513,7 +518,7 @@ class _StandaloneDecoder(nn.Module):
         self.config = config.copy()
         backbone = nn.Module()
         width = config["hidden_size"]
-        backbone.embed_tokens = nn.Embedding(config["vocab_size"], width)
+        backbone.embed_tokens = nn.Embedding(config["vocab_size"] + self.extra_input_tokens, width)
         backbone.layers = nn.ModuleList(
             self.layer_class(config, i, heads, kv_heads, self.head_dim, group)
             for i in range(config["num_hidden_layers"])
@@ -652,7 +657,7 @@ class _StandaloneDecoder(nn.Module):
             self,
             device=self.device,
             dtype=self.dtype,
-            vocab_size=self.config["vocab_size"],
+            vocab_size=self.config["vocab_size"] + self.extra_input_tokens,
             layer_count=len(self.layer_windows),
             page_size=page_size,
             max_batch_size=max_batch_size,
@@ -750,6 +755,8 @@ _DECODERS = {
     "ministral3": (".ministral3", "StandaloneMinistral3"),
     "mistral": StandaloneMistral,
     "mixtral": (".mixtral", "StandaloneMixtral"),
+    "mllama": (".mllama", "StandaloneMllama"),
+    "mllama_text_model": (".mllama", "StandaloneMllamaText"),
     "nemotron": (".decoder_variants", "StandaloneNemotron"),
     "olmo": (".olmo", "StandaloneOlmo"),
     "olmo2": (".olmo2", "StandaloneOlmo2"),
