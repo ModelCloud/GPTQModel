@@ -335,7 +335,7 @@ def _save_prompt_baselines(path, model, prompts):
         with torch.inference_mode():
             baseline = model(**values, use_cache=False).logits
         save_file(values, path / f"prompt{i}.safetensors")
-        save_file({"logits": baseline.float()}, path / f"dense{i}.safetensors")
+        save_file({"logits": baseline[:, values["attention_mask"][0].bool()].float()}, path / f"dense{i}.safetensors")
 
 
 @torch.inference_mode()
@@ -417,9 +417,11 @@ def _worker(mode, root, device):
             results[f"delta{i}"] = delta
         results[f"features{i}"] = features.float()
         output = model(**prompt, use_cache=True)
-        results[f"prefill{i}"] = output.logits.float()
+        mask = prompt["attention_mask"]
+        results[f"prefill{i}"] = output.logits[:, mask[0].bool()].float()
+        continuation_mask = {} if mask.all() else {"attention_mask": torch.nn.functional.pad(mask, (0, 1), value=1)}
         results[f"decode{i}"] = model(
-            input_ids=torch.tensor([[7]], device=device), cache=output.cache, use_cache=True
+            input_ids=torch.tensor([[7]], device=device), cache=output.cache, use_cache=True, **continuation_mask,
         ).logits.float()
     if mode == "standalone":
         if family != "exaone4_5":
@@ -496,6 +498,8 @@ def _compare_packed(tmp_path, device):
     family = json.loads((tmp_path / "source/config.json").read_text())["model_type"]
     if family == "exaone4_5":
         assert not torch.allclose(got["prefill0"], got["prefill1"], atol=1e-3, rtol=1e-3)
+        torch.testing.assert_close(got["tokens"][2], got["tokens"][4], atol=0, rtol=0)
+        torch.testing.assert_close(got["decode2"], got["decode4"], atol=0.0015, rtol=0.004)
     for k in got:
         if family in _QWEN4_ROUTED and device == "cuda" and k.startswith("prefill"):
             # A near-tie at an intermediate sparse routing boundary can select
