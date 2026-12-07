@@ -35,6 +35,10 @@
 
 **7.15.0** · Unreleased
 
+- **LLVQ** adds native 2-bit Leech-lattice shape–gain checkpoints, attention-sink exclusion during calibration, and accelerated CUDA encoding and inference. On NVIDIA GB10, balanced quantization of Llama 3.2 1B fell from 42m07s to 9m30s with identical checkpoint tensors. [LLVQ](docs/llvq.md) · [Benchmark](https://github.com/ModelCloud/GPTQModel/pull/6869)
+- **Standalone PyTorch** supports checkpoint conversion, packed inference, and calibrated GPTQ across supported model families without installing Transformers. Coverage varies by architecture and operation. [Coverage matrix](docs/standalone-transformers-coverage.md)
+- **Generation** adds continuous batching with native paged KV prefix sharing on supported decoders. SealKV adds 2–4-bit KV-cache compression with fused CUDA decode for native Llama and Qwen3. [Continuous decoding](#continuous-decoding-with-a-native-kv-cache) · [SealKV](docs/turboquant.md#sealkv)
+- **Qwen4 MoE** supports separate quantization of tagged n-gram embedding tables through `EngramConfig`. [Implementation and usage](https://github.com/ModelCloud/GPTQModel/pull/6849)
 - **Models** now include Qwen4 dense, Qwen4 MoE (including 35B-A3B), and Molmo3. Transformers 5.26.0 is the new minimum. [Model ports](docs/transformers5-model-ports.md)
 - **FITQ** adds 2–6-bit trellis quantization with CPU encoding and accelerated inference. [FITQ](docs/fitq.md)
 - **Kernels** gain fused FP16/BF16 NVFP4 inference and native EXL3 R4NX encoding on CUDA and ROCm. [NVFP4](docs/nvfp4.md) · [EXL3](docs/exl3-native-decode.md)
