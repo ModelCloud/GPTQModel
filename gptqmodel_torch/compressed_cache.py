@@ -7,6 +7,20 @@ from dataclasses import dataclass
 import torch
 
 
+def update_dense_compressed_states(previous, states, counts, query_length, group_size):
+    """Replace the current group candidates at each row's unpadded offset."""
+    starts = counts[:, -query_length - 1].long() // group_size
+    capacity = (counts.size(1) + group_size - 2) // group_size
+    # The padded slots accept candidates beyond the final capacity without
+    # reading row lengths back from the device.
+    history = states.new_zeros(states.size(0), capacity + states.size(1), states.size(2))
+    if previous is not None:
+        history[:, :previous.size(1)] = previous
+    slots = starts[:, None] + torch.arange(states.size(1), device=states.device)
+    history.scatter_(1, slots[..., None].expand_as(states), states)
+    return history[:, :capacity].contiguous()
+
+
 @dataclass
 class _CompressedPage:
     # Group indices refer to unpadded tokens. A group crossing a page boundary

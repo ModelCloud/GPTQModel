@@ -10,6 +10,7 @@ from torch import nn
 
 from . import deepseek_v4_ops as ops
 from .checkpoint import CheckpointIndexView
+from .compressed_cache import update_dense_compressed_states
 from .dispatch import ContinuousDispatch
 from .llama import (
     _AppendCache,
@@ -41,8 +42,8 @@ class _Rotary(nn.Module):
             )
 
     def forward(self, x, positions, kind):
-        cos, sin = _rotary(positions, self.width, self.recipes[kind], x.dtype)
-        return tuple(t.squeeze(1)[..., : self.width // 2].repeat_interleave(2, dim=-1) for t in (cos, sin))
+        cos, sin = _rotary(positions, self.width, self.recipes[kind], x.dtype, interleaved=True)
+        return cos.squeeze(1), sin.squeeze(1)
 
 
 class _Indexer(ops.DeepseekV4Indexer):
@@ -128,16 +129,9 @@ class _Cache(_AppendCache):
     def update_compressed_states(self, states, layer_idx, counts, length, group_size, name, tail, groups):
         stream = layer_idx, name
         self.tails[stream] = tail
-        starts = counts[:, -length - 1] // group_size
-        capacity = (counts.size(1) - 1 + group_size - 1) // group_size
-        history = states.new_zeros(states.size(0), capacity + states.size(1), states.size(2))
-        if stream in self.compressed:
-            previous = self.compressed[stream]
-            history[:, : previous.size(1)] = previous
-        slots = starts[:, None] + torch.arange(states.size(1), device=states.device)
-        history.scatter_(1, slots[..., None].expand_as(states), states)
-        self.compressed[stream] = history[:, :capacity].contiguous()
-        return self.compressed[stream]
+        history = update_dense_compressed_states(self.compressed.get(stream), states, counts, length, group_size)
+        self.compressed[stream] = history
+        return history
 
 
 class StandaloneDeepseekV4(_StandaloneDecoder):

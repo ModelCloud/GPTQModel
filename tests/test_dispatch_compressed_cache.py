@@ -9,11 +9,27 @@ import pytest
 import torch
 from transformers.cache_utils import DynamicCompressedLayer
 
+from gptqmodel_torch.compressed_cache import update_dense_compressed_states
 from gptqmodel_torch.dispatch import _BatchCache, _Page
 
 
 def request(pages=None):
     return SimpleNamespace(pages=[_Page()] if pages is None else list(pages), position=0)
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"))],
+)
+def test_dense_compression_replaces_ragged_groups_and_handles_empty_updates(device):
+    counts = torch.tensor([[0, 1, 2, 3, 4, 5, 6], [0, 0, 0, 1, 2, 3, 4]], device=device)
+    previous = torch.tensor([[[10.0]], [[11.0]]], device=device)
+    states = torch.tensor([[[20.0], [21.0]], [[30.0], [31.0]]], device=device)
+    history = update_dense_compressed_states(previous, states, counts, 2, 3)
+    torch.testing.assert_close(history, states.new_tensor([[[10.0], [20.0]], [[30.0], [31.0]]]))
+    empty = update_dense_compressed_states(history, states[:, :0], counts, 2, 3)
+    torch.testing.assert_close(empty, history)
+    torch.testing.assert_close(previous, states.new_tensor([[[10.0]], [[11.0]]]))
 
 
 @pytest.mark.parametrize(

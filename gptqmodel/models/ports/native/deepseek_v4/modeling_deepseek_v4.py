@@ -64,6 +64,7 @@ from gptqmodel_torch.deepseek_v4_ops import (
 from gptqmodel_torch.deepseek_v4_ops import (
     eager_attention_forward as eager_attention_forward,
 )
+from gptqmodel_torch.nn import rotary_cos_sin
 
 from ..auto import NativePreTrainedModel
 from ..mixtral.modeling_mixtral import load_balancing_loss_func
@@ -96,9 +97,7 @@ class DeepseekV4RotaryEmbedding(nn.Module):
     def forward(self, x, position_ids, layer_type):
         freq = getattr(self, layer_type + "_inv_freq")
         scale = getattr(self, layer_type + "_attention_scaling")
-        phase = position_ids.float().unsqueeze(-1) * freq.float()
-        phase = phase.repeat_interleave(2, dim=-1)
-        return (phase.cos() * scale).to(x.dtype), (phase.sin() * scale).to(x.dtype)
+        return rotary_cos_sin(position_ids, freq, x.dtype, scale, interleaved=True)
 
 
 @use_experts_implementation

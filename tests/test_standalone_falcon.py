@@ -9,9 +9,8 @@ from pathlib import Path
 
 import pytest
 import torch
-from safetensors.torch import load_file
 
-from tests.test_standalone_llama import _block_model_dependencies, _worker
+from tests.test_standalone_llama import _block_model_dependencies
 
 
 _LAYOUTS = [
@@ -104,13 +103,7 @@ def packed_falcon(request, tmp_path_factory):
     ],
 )
 def test_falcon_packed_matches_production(packed_falcon, device, tmp_path):
-    oracle, output = tmp_path / "oracle.json", tmp_path / "actual.json"
-    _worker("reference", packed_falcon, device, oracle)
-    _worker("standalone", packed_falcon, device, output)
-    expected = load_file(oracle.with_suffix(".safetensors"))["logits"]
-    for tensor in load_file(output.with_suffix(".safetensors")).values():
-        torch.testing.assert_close(tensor, expected, atol=1e-3, rtol=2e-3)
-    assert json.loads(oracle.read_text()) == json.loads(output.read_text())
+    compare_decoding(packed_falcon, tmp_path, device)
 
 
 @pytest.mark.parametrize("family", ["falcon", "RefinedWeb", "RefinedWebModel"])

@@ -4,9 +4,8 @@ import json
 
 import pytest
 import torch
-from safetensors.torch import load_file
 
-from tests.test_standalone_llama import _worker
+from tests.test_standalone_llama import _worker, compare_decoding
 
 
 @pytest.fixture(scope="module", params=["convert", "native_awq"])
@@ -56,13 +55,7 @@ def packed(tmp_path_factory, request):
     ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"))],
 )
 def test_qwen4_compressed_and_recurrent_decoding(packed, tmp_path, device):
-    actual, expected = tmp_path / "standalone", tmp_path / "production"
-    _worker("standalone", packed, device, actual)
-    _worker("reference", packed, device, expected)
-    logits = load_file(expected.with_suffix(".safetensors"))["logits"]
-    for values in load_file(actual.with_suffix(".safetensors")).values():
-        torch.testing.assert_close(values, logits, atol=1e-3, rtol=2e-3)
-    assert json.loads(actual.read_text()) == json.loads(expected.read_text())
+    compare_decoding(packed, tmp_path, device)
 
 
 @torch.inference_mode()

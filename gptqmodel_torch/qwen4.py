@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 
+from .compressed_cache import update_dense_compressed_states
 from .llama import _MLP, _positive_float, _positive_int, packed_group_size, packed_linear
 from .outputs import DecoderOutput
 from .qwen4_ops import Qwen4ExpTextGatedDeltaNet, Qwen4ExpTextGatedResidual, Qwen4Indexer
@@ -24,14 +25,7 @@ class _DenseCache(_HybridCache):
 
     def update_compressed_states(self, states, layer_idx, counts, length, *, group_size, tail, groups):
         self.tails[layer_idx] = tail
-        history = states.new_zeros(states.size(0), (counts.size(1) - 2 + group_size) // group_size, states.size(-1))
-        previous = self.centers.get(layer_idx)
-        if previous is not None:
-            history[:, : previous.size(1)] = previous
-        first = counts[:, -length - 1] // group_size
-        for row, offset, values in zip(history, first.tolist(), states):
-            width = min(values.size(0), row.size(0) - offset)
-            row[offset : offset + width] = values[:width]
+        history = update_dense_compressed_states(self.centers.get(layer_idx), states, counts, length, group_size)
         self.centers[layer_idx] = history
         return history
 

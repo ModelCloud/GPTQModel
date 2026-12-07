@@ -309,7 +309,7 @@ class _RMSNorm(LlamaRMSNorm):
         return super().forward(hidden)
 
 
-def _rotary(position_ids, head_dim, rope, dtype):
+def _rotary(position_ids, head_dim, rope, dtype, *, interleaved=False):
     exponent = torch.arange(0, head_dim, 2, device=position_ids.device, dtype=torch.float32) / head_dim
     inv = 1.0 / rope["theta"] ** exponent
     if rope["type"] == "llama3":
@@ -330,7 +330,7 @@ def _rotary(position_ids, head_dim, rope, dtype):
         band = torch.arange(head_dim // 2, device=position_ids.device)
         ramp = ((band - lower) / (upper - lower if upper != lower else 0.001)).clamp(0, 1)
         inv = inv * (1 - ramp) + (inv / rope["factor"]) * ramp
-    cos, sin = rotary_cos_sin(position_ids, inv, dtype, rope.get("attention_factor", 1.0))
+    cos, sin = rotary_cos_sin(position_ids, inv, dtype, rope.get("attention_factor", 1.0), interleaved=interleaved)
     return cos.unsqueeze(1), sin.unsqueeze(1)
 
 
@@ -550,6 +550,7 @@ class _StandaloneDecoder(nn.Module):
         use_cache=False,
         *,
         inputs_embeds=None,
+        **layer_inputs,
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids or inputs_embeds")
@@ -617,9 +618,13 @@ class _StandaloneDecoder(nn.Module):
             elif mask.ndim != 4:
                 raise ValueError("attention_mask must be a 2-D padding mask or 4-D attention mask")
             masks[window] = mask
+        x = self.run_layers(x, input_ids, rotations, masks, cache, **layer_inputs)
+        return DecoderOutput(self.project_logits(self.model.norm(x)), cache)
+
+    def run_layers(self, x, input_ids, rotations, masks, cache):
         for layer, window in zip(self.model.layers, self.layer_windows):
             x = layer(x, rotations, masks[window], cache)
-        return DecoderOutput(self.project_logits(self.model.norm(x)), cache)
+        return x
 
     def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
         if self.training or self.device.type not in {"cuda", "cpu"}:
@@ -694,6 +699,9 @@ _DECODERS = {
     "gemma2": (".gemma", "StandaloneGemma2"),
     "gemma3": (".gemma3_vision", "StandaloneGemma3"),
     "gemma3_text": (".gemma", "StandaloneGemma3Text"),
+    "gemma4_text": (".gemma4", "StandaloneGemma4Text"),
+    "gemma4_unified": (".gemma4_unified", "StandaloneGemma4Unified"),
+    "gemma4_unified_text": (".gemma4", "StandaloneGemma4UnifiedText"),
     "gpt-sw3": (".gpt2", "StandaloneGPT2"),
     "gpt_bigcode": (".classic_gpt", "StandaloneGPTBigCode"),
     "gpt_neo": (".classic_gpt", "StandaloneGPTNeo"),
