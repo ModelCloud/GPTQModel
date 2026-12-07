@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Materialize a standalone decoder directly from safetensors."""
 
+import os
+import sys
 from pathlib import Path
 
 import torch
@@ -76,7 +78,11 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
                 if dtype not in _FLOAT_TYPES:
                     raise ValueError(f"{key}: expected a floating-point embedding tensor")
                 break
-    for ref, tensor in index.load(granularity="tensor"):
+    # Older Unix Python keeps one descriptor per live mmap. Materialize CPU
+    # weights there so resident models do not consume descriptors per tensor.
+    copy_cpu_weights = device.type == "cpu" and os.name == "posix" and sys.version_info < (3, 13)
+    granularity = (lambda ref: ref.path) if copy_cpu_weights else "tensor"
+    for ref, tensor in index.load(granularity=granularity, zero_copy=not copy_cpu_weights):
         key = ref.name
         owner, _, name = key.rpartition(".")
         if key not in expected and name == "weight":
