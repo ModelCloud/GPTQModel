@@ -91,10 +91,6 @@
   "sha256": "50ace38b4783f94400064bf666dd5b34d9fd2c4e2176f48ca2e36d19b965da46",
   "status": "verbatim"
  },
- "clip/modeling_clip.py": {
-  "sha256": "ea7c2455640e0f18a037590fbd70f5579c904ef506270c9594f053665790dff0",
-  "status": "verbatim"
- },
  "clip/processing_clip.py": {
   "sha256": "49ce3be20ec5cd48ebc1860b35c10eef00302e3274815d93024471853312380d",
   "status": "verbatim"
@@ -137,10 +133,6 @@
  },
  "cohere2/configuration_cohere2.py": {
   "sha256": "56a9dec9751fe6f47fa52391d981db02d449daf262b50519bd8aacdd3b28dc2c",
-  "status": "verbatim"
- },
- "cohere2/modeling_cohere2.py": {
-  "sha256": "071bfcd4ee8880c621fa7189191545042798ab166d56f24d5ec948a3ca34ca9d",
   "status": "verbatim"
  },
  "cohere2_moe/__init__.py": {
@@ -905,10 +897,6 @@
  },
  "granite_swa/configuration_granite_swa.py": {
   "sha256": "947a32c7c260c0ddd8d8dfbd68edf2b03bce5fb1c70550deb7364f6ae0a186b5",
-  "status": "verbatim"
- },
- "granite_swa/modeling_granite_swa.py": {
-  "sha256": "67bd77afaca63b2bf441e6097e7f2ce8e2adfc9b2a9d69945c94449cbba78129",
   "status": "verbatim"
  },
  "granitemoe/__init__.py": {
@@ -1735,10 +1723,6 @@
   "sha256": "632975f41192945b183a8bc9b361f04b2c48d6734eb19599678f7d7244fcf3d3",
   "status": "verbatim"
  },
- "qwen2/modeling_qwen2.py": {
-  "sha256": "537a9b5f8ca1e7b5364edc72ab1697b4aa5bed98e870a9e87a7256c9c3498ee5",
-  "status": "verbatim"
- },
  "qwen2/tokenization_qwen2.py": {
   "sha256": "11bf378021c3d30eb1276fd80b26ec0d17e286dc564a1e63c32a33724d3dc12c",
   "status": "verbatim"
@@ -1799,10 +1783,6 @@
   "sha256": "c7f44f82af973f5411a5d52cf119acbf387f519a6c1e5b891f48d3657f3b9325",
   "status": "verbatim"
  },
- "qwen2_moe/modeling_qwen2_moe.py": {
-  "sha256": "de6aa42dc4bef056f769e491ab580b31346c714ec324fd175db0712b06c08128",
-  "status": "verbatim"
- },
  "qwen2_vl/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
   "status": "verbatim"
@@ -1839,10 +1819,6 @@
   "sha256": "9608b8eb14d52bcd48740e7f6e7f9b245412eec0efe4ee9df13a479ff1a79d23",
   "status": "verbatim"
  },
- "qwen3/modeling_qwen3.py": {
-  "sha256": "13e1fd2203290dd25125194a0a54c421b128621d0498d921aba8671449379976",
-  "status": "verbatim"
- },
  "qwen3_5/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
   "status": "verbatim"
@@ -1877,10 +1853,6 @@
  },
  "qwen3_moe/configuration_qwen3_moe.py": {
   "sha256": "2aef64ffef02593fcda60b95b82d2110cbb5e126b7c5606077ab1944c06de76d",
-  "status": "verbatim"
- },
- "qwen3_moe/modeling_qwen3_moe.py": {
-  "sha256": "190407e4abf65aa8b4b7e74119b1568e2d3361db7cc8c7752d9f282ec748aa89",
   "status": "verbatim"
  },
  "qwen3_next/__init__.py": {
@@ -2011,10 +1983,6 @@
   "sha256": "5a78f3111157877b0b50f61a00a0813c5331d025d49573b18631e077983efe40",
   "status": "verbatim"
  },
- "siglip/modeling_siglip.py": {
-  "sha256": "fa581c804d3f8851a64188a5ae2f706ea6d58ee5c40c614cc63ad07a08cf2dc4",
-  "status": "verbatim"
- },
  "siglip/processing_siglip.py": {
   "sha256": "f29b40bd9a2f481b3b1bcb6c3bef7e4ce882f7fe2aa9cc832135dc7ff1ed6a96",
   "status": "verbatim"
@@ -2037,10 +2005,6 @@
  },
  "siglip2/image_processing_siglip2.py": {
   "sha256": "aede1fd487507cb1668ad0e1892730561f6531e6e9eed4699b495585dae97760",
-  "status": "verbatim"
- },
- "siglip2/modeling_siglip2.py": {
-  "sha256": "6919395d6b9ba97293f9e75817bdc2eaf2cb1ddb3bee5e96d3f73dfd6a27a083",
   "status": "verbatim"
  },
  "siglip2/processing_siglip2.py": {
