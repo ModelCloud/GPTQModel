@@ -17,8 +17,9 @@ from typing import Any, Callable, Dict, Optional, Tuple
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import transformers
 from torch.nn.modules.conv import _ConvNd
+
+from gptqmodel_torch.layout import is_transformers_conv1d
 
 from .._alloc_conf import large_hessian_alloc_hint
 from ..looper.named_module import NamedModule
@@ -528,7 +529,7 @@ def get_number_of_rows_and_cols(layer: nn.Module):
     if isinstance(layer, nn.Embedding):
         return layer.weight.shape[1], layer.weight.shape[0]
 
-    if isinstance(layer, transformers.Conv1D):
+    if is_transformers_conv1d(layer):
         # transformers.Conv1D: weight shape is (n_in, n_out)
         return layer.weight.shape[1], layer.weight.shape[0]
     if getattr(layer, "_packed_source_linear", False):
@@ -1271,8 +1272,8 @@ class GPTQ:
 
     @staticmethod
     def validate_module(module):
-        assert isinstance(module, (nn.Embedding, nn.Linear, nn.Conv1d, nn.Conv2d,
-                                   transformers.Conv1D)), f"We supports only linear and convolutional layers. actual = `{module}`"
+        supported = isinstance(module, (nn.Embedding, nn.Linear, nn.Conv1d, nn.Conv2d)) or is_transformers_conv1d(module)
+        assert supported, f"Unsupported quantization layer: {module}"
         if isinstance(module, (nn.Conv1d, nn.Conv2d)):
             # Resolve the padding contract before calibration: a setting whose
             # im2col geometry cannot be reproduced must not silently capture a
@@ -1447,7 +1448,7 @@ class GPTQ:
         handoff is an error, never an implicit lossless replay (#5960).
         """
 
-        if isinstance(self.module, transformers.Conv1D):
+        if is_transformers_conv1d(self.module):
             Q = Q.t()
 
         if Q.shape != self.module.weight.shape:
@@ -1513,7 +1514,7 @@ class GPTQ:
         if isinstance(self.module, _ConvNd):
             clone = clone.flatten(1)
 
-        if isinstance(self.module, transformers.pytorch_utils.Conv1D):
+        if is_transformers_conv1d(self.module):
             clone = clone.t()
 
         if self._tp_pad_cols:
@@ -2220,7 +2221,7 @@ class GPTQ:
         #inp = inp.to(device=self.module.target_device, dtype=torch.float32)
 
         # input reshaping
-        if isinstance(self.module, (nn.Linear, transformers.Conv1D)):
+        if isinstance(self.module, nn.Linear) or is_transformers_conv1d(self.module):
             reshaped_inp = inp.reshape(-1, inp.shape[-1])
         else:
             reshaped_inp = conv_patch_matrix(self.module, inp)

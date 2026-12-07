@@ -20,8 +20,9 @@ from __future__ import annotations
 import math
 
 import torch
-import transformers
 from torch.nn.modules.conv import _ConvNd
+
+from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD, SINQ_SUPPORTED_GROUP_SIZES
@@ -363,7 +364,7 @@ class SinqLinear(TorchLinear):
         weight = linear.weight.detach()
         if isinstance(linear, _ConvNd):
             weight = weight.flatten(1)
-        if isinstance(linear, transformers.pytorch_utils.Conv1D):
+        if is_transformers_conv1d(linear):
             weight = weight.T
         weight = weight.to(device=scales.device, dtype=torch.float32)
         scales = scales.detach().to(device=scales.device, dtype=torch.float32)

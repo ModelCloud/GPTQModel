@@ -13,7 +13,6 @@ from typing import Optional
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from transformers import PreTrainedModel
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, HAS_CUDA, PLATFORM
@@ -1629,7 +1628,7 @@ class TorchLinear(PackableQuantLinear):
             num_itr=num_itr,
         )
 
-def dequantize_model(model: PreTrainedModel, dtype: Optional[torch.dtype] = None):
+def dequantize_model(model: nn.Module, dtype: Optional[torch.dtype] = None):
     # Use the model's compute dtype, not the checkpoint storage dtype: GPTQ
     # restores fp16 scales even for a bf16 model, so ``scales.dtype`` would
     # turn a bf16 model into fp16 dense layers that fail in forward.
@@ -1671,7 +1670,8 @@ def dequantize_model(model: PreTrainedModel, dtype: Optional[torch.dtype] = None
 
             setattr(parent, module_name, new_module)
 
-    del model.config.quantization_config
+    if hasattr(getattr(model, "config", None), "quantization_config"):
+        del model.config.quantization_config
     return model
 
 

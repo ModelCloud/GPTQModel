@@ -9,7 +9,8 @@ from functools import lru_cache
 from typing import List, Optional, Tuple
 
 import torch
-import transformers
+
+from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import CPU, DEVICE, PLATFORM
@@ -625,7 +626,7 @@ class QQQLinear(GroupedQuantLinear):
             device=CPU,
         )
         weight = linear.weight.data
-        if isinstance(linear, transformers.Conv1D):
+        if is_transformers_conv1d(linear):
             # ``transformers.Conv1D`` stores ``[in_features, out_features]``;
             # the tiling below addresses the logical ``[out, in]`` layout.
             weight = weight.t()
