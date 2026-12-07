@@ -82,32 +82,32 @@ def _cuda_fixture(
     weight_bias = torch.zeros((norm_len,), dtype=dtype, device=device)
     x = torch.ones((2, in_features), dtype=dtype, device=device)
     bias = torch.zeros((out_features,), dtype=dtype, device=device)
-    meta = dict(
-        group_size=group_size,
-        in_features=in_features,
-        out_features=out_features,
-        vector_len=vector_len,
-        outlier_size=outlier_size,
-        outlier_vector_len=outlier_vector_len,
-        num_centroids=num_centroids,
-        num_res_centroids=num_res_centroids,
-        index_bits=index_bits,
-        res_bits=res_bits,
-        norm_dim=norm_dim,
-    )
-    return dict(
-        x=x,
-        indices=indices,
-        centroids=centroids,
-        res_centroids=res_centroids,
-        outlier_indices=outlier_indices,
-        outlier_centroids=outlier_centroids,
-        inverse_perm=inverse_perm,
-        weight_scale=weight_scale,
-        weight_bias=weight_bias,
-        bias=bias,
-        meta=meta,
-    )
+    meta = {
+        "group_size": group_size,
+        "in_features": in_features,
+        "out_features": out_features,
+        "vector_len": vector_len,
+        "outlier_size": outlier_size,
+        "outlier_vector_len": outlier_vector_len,
+        "num_centroids": num_centroids,
+        "num_res_centroids": num_res_centroids,
+        "index_bits": index_bits,
+        "res_bits": res_bits,
+        "norm_dim": norm_dim,
+    }
+    return {
+        "x": x,
+        "indices": indices,
+        "centroids": centroids,
+        "res_centroids": res_centroids,
+        "outlier_indices": outlier_indices,
+        "outlier_centroids": outlier_centroids,
+        "inverse_perm": inverse_perm,
+        "weight_scale": weight_scale,
+        "weight_bias": weight_bias,
+        "bias": bias,
+        "meta": meta,
+    }
 
 
 def _call_both(f):
@@ -321,38 +321,38 @@ def test_validate_loaded_state_checks_codebook_sizes_and_packed_bounds():
     packed_ok = pack_vptq_indices(main_codes, 2, res_indices=res_codes, res_bits=2)
 
     def make_state(**overrides):
-        base = dict(
-            name="proj",
-            in_features=6,
-            out_features=8,
-            group_num=1,
-            group_size=4,
-            num_indices=2,
-            packed_words=packed_ok.shape[-1],
-            vector_len=4,
-            num_centroids=3,
-            index_bits=2,
-            enable_residual=True,
-            num_res_centroids=3,
-            res_index_bits=2,
-            enable_outlier=True,
-            outlier_size=2,
-            outlier_vector_len=4,
-            outlier_num_indices=2,
-            outlier_num_centroids=2,
-            enable_norm=True,
-            norm_dim=0,
-            enable_perm=True,
-            indices=packed_ok.clone(),
-            centroids=SimpleNamespace(weight=torch.zeros((1, 3 * 4))),
-            res_centroids=SimpleNamespace(weight=torch.zeros((1, 3 * 4))),
-            outlier_indices=torch.zeros((1, 2, 2), dtype=torch.int32),
-            outlier_centroids=SimpleNamespace(weight=torch.zeros((1, 2 * 4))),
-            weight_scale=torch.ones((6,)),
-            weight_bias=torch.zeros((6,)),
-            perm=torch.arange(6, dtype=torch.int32),
-            inverse_perm=torch.arange(6, dtype=torch.int32),
-        )
+        base = {
+            "name": "proj",
+            "in_features": 6,
+            "out_features": 8,
+            "group_num": 1,
+            "group_size": 4,
+            "num_indices": 2,
+            "packed_words": packed_ok.shape[-1],
+            "vector_len": 4,
+            "num_centroids": 3,
+            "index_bits": 2,
+            "enable_residual": True,
+            "num_res_centroids": 3,
+            "res_index_bits": 2,
+            "enable_outlier": True,
+            "outlier_size": 2,
+            "outlier_vector_len": 4,
+            "outlier_num_indices": 2,
+            "outlier_num_centroids": 2,
+            "enable_norm": True,
+            "norm_dim": 0,
+            "enable_perm": True,
+            "indices": packed_ok.clone(),
+            "centroids": SimpleNamespace(weight=torch.zeros((1, 3 * 4))),
+            "res_centroids": SimpleNamespace(weight=torch.zeros((1, 3 * 4))),
+            "outlier_indices": torch.zeros((1, 2, 2), dtype=torch.int32),
+            "outlier_centroids": SimpleNamespace(weight=torch.zeros((1, 2 * 4))),
+            "weight_scale": torch.ones((6,)),
+            "weight_bias": torch.zeros((6,)),
+            "perm": torch.arange(6, dtype=torch.int32),
+            "inverse_perm": torch.arange(6, dtype=torch.int32),
+        }
         base.update(overrides)
         return SimpleNamespace(**base)
 
