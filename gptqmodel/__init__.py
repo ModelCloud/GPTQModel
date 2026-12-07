@@ -478,6 +478,7 @@ from .quantization import (
     GPTAQConfig,
     GPTQConfig,
     JointQConfig,
+    LLVQQuantConfig,
     MoEQuantConfig,
     MSEConfig,
     NormConfig,
