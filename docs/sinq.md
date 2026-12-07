@@ -133,9 +133,9 @@ FP32 and walks multiplicative row/column scales toward a common target:
 The stored output-row scale is folded into `scales`; the input-column scale is
 stored separately as `sinq_scale`. The 1D uniform affine forward passes
 `sinq_scale` into the shared GPTQ Torch fast paths instead of reconstructing a
-dense weight: the fused GEMV applies it to the FP32 activation, while the
-small-M GEMM and streaming tile decoder fold it into the FP32 weight before
-the single activation-dtype cast. 2D tiling and the NF4/NF3 codebook path
+dense weight. The fused GEMV keeps the folded weight in FP32. The small-M
+GEMM and streaming tile decoder fold the scale in FP32 and then cast the
+weight once to the activation dtype. 2D tiling and the NF4/NF3 codebook path
 decode bounded output-column tiles and reduce each one in wide precision, so
 no forward materializes the full-layer weight.
 
@@ -224,12 +224,12 @@ flowchart TD
     G -- "yes" --> H["_forward_streaming: fold sinq_scale into each FP32 tile before the cast"]
     G -- "no" --> I["_forward_eager"]
     I --> J{"fused GEMV gate"}
-    J -- "M=1" --> K["gptq_gemv scales the FP32 activation"]
+    J -- "yes" --> K["gptq_gemv folds sinq_scale into the FP32 weight"]
     J -- "no" --> L{"fused small-M GEMM gate"}
     L -- "yes" --> M["gptq_gemm folds sinq_scale into the FP32 weight"]
     L -- "no" --> N{"scaled weight fits the activation dtype?"}
-    N -- "yes" --> N1["dense decode and fold in the activation dtype, shared epilogue"]
-    N -- "no" --> N2["dense FP32/FP64 weight times sinq_scale, linear_wide_bias"]
+    N -- "yes" --> N1["FP32 dense decode and fold, then cast the folded weight"]
+    N -- "no" --> N2["FP32 or FP64 dense decode and fold, linear_wide_bias"]
     K --> O["fused bias epilogue, one output round"]
     M --> O
     H --> P["tile addmm and bias, one output round"]
@@ -237,21 +237,25 @@ flowchart TD
     N2 --> P
 ```
 
-For the 1D path, the fused GEMM and the streaming decoder fold the column
-scale into the weight and round it once to the activation dtype, so their
-gates require the *scaled* weight to fit that dtype. `SinqLinear._scaled_decode_fits`
-checks the upper bound `max|scales| × maxq × max|sinq_scale| <= finfo(dtype).max`
-and the lower bound `min|scales| × min|sinq_scale| >= finfo(dtype).tiny / 2`.
-The lower bound matters because a nonzero value below half the smallest
-subnormal rounds to zero, and one just above it rounds to the smallest
-subnormal with up to a 2x error; a checkpoint that fails either bound keeps the
-wide dense reduction. The non-fused dense fallback uses the same answer: it
-decodes and folds in the activation dtype when the scaled weight fits, and
-otherwise keeps the FP32/FP64 wide decode and reduction.
-The fused GEMV applies the multiplier to the FP32 activation and only rounds
-the unscaled affine weight, so it uses the base range answer. That is also why
-the multiplier can exceed the activation dtype's range while the product that
-cancels it stays finite.
+For the 1D affine path, all kernels fold the column scale into the decoded
+weight. This keeps the activation in range even when multiplying it by the
+column scale would overflow FP32. The fused GEMV uses the folded weight
+directly in FP32. The fused GEMM and the streaming decoder cast the folded
+weight to the activation dtype for their matrix product.
+
+`SinqLinear._scaled_decode_fits` bounds the folded weight by
+`max|scales| × maxq × max|sinq_scale| <= finfo(dtype).max` and
+`min_nonzero|scales| × min|sinq_scale| >= finfo(dtype).tiny / 2`.
+The lower bound is half the smallest normal. It limits the relative
+rounding error to `finfo(dtype).eps` within the admitted subnormal range.
+The round-to-zero boundary is half the smallest subnormal, which is
+`2**-25` in FP16. The FP16 dispatch floor is `2**-15`.
+
+When neither fused nor streaming dispatch applies, the dense path decodes
+and folds in FP32, or FP64 if the affine or folded weight falls outside the
+FP32 bounds. It casts the folded weight once when the activation dtype passes
+the range check. Otherwise it completes the reduction and bias addition in
+the wider dtype before rounding the output.
 
 The gate answers are cached per activation signature (shape, dtype, device,
 contiguity and gradient flags) and invalidated by `clear_weight_cache`; a
@@ -262,9 +266,9 @@ streaming decoder are eval-only paths.
 | Decision | Before | After |
 | --- | --- | --- |
 | 1D uniform affine forward | Dense FP32 weight reconstruction per forward | Shared fused GEMV, small-M GEMM or streaming decoder |
-| Column-scale application | Multiply the dense weight per forward | GEMV scales the FP32 activation; GEMM and streaming fold it into the FP32 weight before the single cast |
-| Range guard | No fused gate; the dense path always reduced wide | Fused GEMM and streaming gates require the scaled weight to fit the activation dtype, including half the smallest subnormal; GEMV uses the unscaled range; a failure keeps the wide dense fallback |
-| Dense fallback | FP32 decode and fold, wide reduction | Activation-dtype decode and fold when the scaled weight fits; FP32/FP64 wide reduction otherwise |
+| Column-scale application | Multiply the dense weight per forward | GEMV, GEMM and streaming fold the factor into the FP32 weight |
+| Range guard | No fused gate and the dense path always reduced wide | GEMV checks the FP32 range. GEMM and streaming also check the activation dtype's range |
+| Dense fallback | FP32 decode and fold, wide reduction | Decode and fold in FP32 or FP64, then cast only if the folded weight fits the activation dtype |
 | Dispatch cost | Full gate list per token | Cached per activation signature; invalidated by `clear_weight_cache` |
 | Codebook forward | Torch gather over the full-layer weight | Bounded output-column tiles: codebook gather, wide reduce, bias once |
 | 2D tiling forward | Dense FP32 weight reconstruction per forward | Bounded output-column tiles with one column scale per output-row block, wide reduce |
@@ -406,11 +410,10 @@ flowchart TD
 
 `sinq_scale` is required. Loading preserves its stored dtype, including FP16
 and BF16 tensors from earlier checkpoints. The uniform affine
-1D `SinqLinear.forward` passes `sinq_scale` into the shared GPTQ decode: the
-fused GEMV applies it to the FP32 activation, the GEMM and streaming paths
-fold it into the FP32 weight before the single cast. The non-fused dense
-fallback decodes and folds in the activation dtype when the scaled weight
-fits, and otherwise multiplies the reconstructed FP32/FP64 weight. 2D tiling
+1D `SinqLinear.forward` passes `sinq_scale` into the shared GPTQ decode.
+GEMV consumes the folded weight in FP32. GEMM and streaming fold in FP32
+before casting the weight. The dense fallback folds in FP32 or FP64 and
+uses the activation dtype for the weight only when the folded range fits. 2D tiling
 and the NF4/NF3 codebook path use `_forward_tiled`: each bounded
 output-column tile is decoded and scaled in FP32, reduced in FP32 or FP64,
 and the stored bias is added once before the single output round. Bias is
@@ -793,14 +796,11 @@ better. Only rows where both modules selected a fused kernel are listed.
 | ROCm fused entry | 1 | 1.00x-1.04x (median 1.02x) |
 | ROCm fused entry | 8 | 1.14x-1.41x (median 1.25x) |
 
-The single-token decode keeps the GPTQ GEMV cost: its epilogue multiplies the
-FP32 activation by `sinq_scale`, which is one extra value per input channel.
-The small-M GEMM folds the same factor into every weight element before the
-single cast. That is one extra FP32 multiply per weight; the measured CUDA
-fused entry absorbs it, while the measured ROCm fused entry pays 1.25x-1.35x
-for the kernel alone at batch 8. Batches above the device's fused small-M gate
-are excluded: both methods then leave the fused kernel for the same portable
-or streaming path.
+The single-token results were measured with a GEMV that applied
+`sinq_scale` to the FP32 activation. The current GEMV folds it into the FP32
+weight. The small-M GEMM also folds the factor into each weight before the
+cast. At batch 8, the measured ROCm fused entry took 1.25x-1.35x the GPTQ
+kernel time. The measurements cover batches eligible for the fused kernels.
 
 Reproduce with `python scripts/benchmark_sinq_fused.py --device cuda:0`
 (`--dtype` and `--batches` are available). The table is FP16 because BF16
@@ -825,7 +825,8 @@ excludes it.
   and streaming tile decoder with `sinq_scale`; 2D tiling and NF4/NF3 keep the
   wide dense reduction and do not use those affine fast paths. Fused dispatch
   is limited to registered ROCm/CUDA fused architectures, eval mode, and
-  checkpoints whose scaled weight fits the activation dtype.
+  checkpoints whose folded weight fits FP32 for GEMV or the activation dtype
+  for GEMM.
 - Per-group gating only refines layers that fail the module-level gate; the
   measured gain is model and bit-width dependent.
 
@@ -847,9 +848,10 @@ NVIDIA CUDA and AMD ROCm for both tiling modes. Fused-path tests assert that
 the dtype and architecture gates admit it, and that the streaming decoder
 applies `sinq_scale`; each visible output equals one rounding of the wide FP32
 result and repeated forwards retain no dense weight. A 2D test pins the dense
-wide path and rejects the fused and streaming gates. Kernel tests pin the
-scaled GEMV and GEMM against FP64 oracles, and a range-gate test rejects a
-column multiplier that would overflow the activation dtype. A-SINQ coverage
+wide path and rejects the fused and streaming gates. Kernel tests compare
+the scaled GEMV and GEMM with FP64 oracles. Boundary tests cover factors that
+overflow or underflow before folding, finite outputs with folded weights
+outside the FP32 range, and the FP16 dispatch floor. A-SINQ coverage
 adds the fold order, the Sinkhorn skip, the plain-SINQ fallback, activation
 capture, config round trips, and a tiny-model calibration run, plus device
 quantize/pack/forward.

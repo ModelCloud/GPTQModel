@@ -1705,18 +1705,19 @@ def test_sinq_scaled_decode_range_gate_rejects_activation_overflow():
     assert not module._decoded_weight_fits(torch.float16)
 
 
-@pytest.mark.parametrize("factor", [0.25, 0.5, 0.5 + 2.0**-24, 1.0])
-def test_sinq_batch_path_keeps_scaled_weight_below_fp16_subnormal(factor):
-    """A batch forward must not round a tiny effective weight away.
-
-    The checkpoint stores an affine scale of ``2**-24`` and one code step, so
-    the effective weight is ``2**-24 * factor``. For every factor here it is
-    below half of FP16's smallest subnormal (``2**-15``): the narrow GEMM and
-    the dense decode both round it to zero or to the smallest subnormal before
-    the reduction. The same input row and checkpoint are used for every ``M``;
-    only the batch size changes. The FP64 reference stays at ``0.015625`` for
-    ``factor=0.25``.
-    """
+@pytest.mark.parametrize(
+    ("factor", "fits"),
+    [
+        (0.25, False),
+        (0.5, False),
+        (0.5 + 2.0**-24, False),
+        (1.0, False),
+        (512 - 2.0**-15, False),
+        (512.0, True),
+    ],
+)
+def test_sinq_batch_path_at_fp16_scaled_weight_floor(factor, fits):
+    """Cover half the smallest subnormal and the conservative dispatch floor."""
 
     in_features = out_features = 2048
     group_size = 128
@@ -1756,11 +1757,10 @@ def test_sinq_batch_path_keeps_scaled_weight_below_fp16_subnormal(factor):
     module.eval()
     module.post_init()
 
-    # The unscaled affine weight is representable, but the folded weight is
-    # below the narrow-path floor. The gate must keep the wide reduction.
+    # 2**-25 is the round-to-zero boundary. The range gate uses 2**-15
+    # to also limit the relative error when rounding a nonzero subnormal.
     assert module._scaled_decode_fits(torch.float32)
-    assert not module._scaled_decode_fits(torch.float16)
-    assert not module._decoded_weight_fits(torch.float16)
+    assert module._decoded_weight_fits(torch.float16) is fits
 
     row = torch.full((1, in_features), 512, dtype=torch.float16)
     expected_value = (source.weight[0, :].double() * factor).sum() * 512
@@ -1774,14 +1774,64 @@ def test_sinq_batch_path_keeps_scaled_weight_below_fp16_subnormal(factor):
         )
 
 
-def test_sinq_dense_fallback_decodes_in_activation_dtype(monkeypatch):
+@pytest.mark.parametrize("streaming", [False, True], ids=["dense", "streaming-tile"])
+@pytest.mark.parametrize(
+    ("affine_weight", "factor"),
+    [
+        pytest.param(2.0**-22, 2.0**16, id="column-overflow"),
+        pytest.param(2.0**13, 2.0**-26, id="column-underflow"),
+    ],
+)
+def test_sinq_folds_column_scale_before_fp16_cast(affine_weight, factor, streaming):
+    weight = torch.zeros(3, 8)
+    weight[:, 0] = affine_weight
+    column_scale = torch.full((8,), factor)
+    module = _pack_known_sinq_weight(weight, None, column_scale)
+    x = torch.eye(8, dtype=torch.float16)
+    expected = F.linear(x.double(), weight.double() * column_scale.double()).half()
+
+    assert module._decoded_weight_fits(x.dtype)
+    if streaming:
+        tile = torch.empty_like(expected)
+        module._stream_dequantize_tile(
+            tile, module._stream_decode_qzeros(), module._stream_g_idx_long(),
+            0, module.out_features, x.dtype, input_scale=module.sinq_scale,
+        )
+        actual = tile
+    else:
+        actual = module(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    ("affine_weight", "factor", "activation"),
+    [
+        pytest.param(16.0, 2.0**126, 2.0**-10, id="folded-overflow"),
+        pytest.param(2.0**-22, 2.0**-128, 2.0**40, id="folded-underflow"),
+    ],
+)
+def test_sinq_dense_fallback_keeps_folded_weight_outside_fp32_range(
+    affine_weight, factor, activation
+):
+    weight = torch.zeros(3, 8)
+    weight[:, 0] = affine_weight
+    column_scale = torch.full((8,), factor)
+    module = _pack_known_sinq_weight(weight, None, column_scale, dtype=torch.bfloat16)
+    x = torch.zeros(2, 8, dtype=torch.bfloat16)
+    x[:, 0] = torch.tensor([activation, -activation])
+    expected = F.linear(x.double(), weight.double() * column_scale.double()).to(x.dtype)
+
+    torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
+    assert not module._decoded_weight_fits(torch.float32)
+    torch.testing.assert_close(module.dequantize_weight(dtype=torch.float32), weight.T)
+
+
+def test_sinq_dense_fallback_casts_folded_weight_to_activation_dtype(monkeypatch):
     _, _, module = _quantize_and_pack(dtype=torch.bfloat16)
     x = torch.randn(2, 64, dtype=torch.bfloat16)
     raw_weight = type(module).dequantize_weight(module, dtype=torch.float64)
-    expected = F.linear(
-        x.double() * module.sinq_scale.double(),
-        raw_weight.double().T,
-    ).to(x.dtype)
+    folded = (raw_weight * module.sinq_scale.double().unsqueeze(1)).to(x.dtype)
+    expected = F.linear(x.double(), folded.double().T).to(x.dtype)
     calls = []
     original = module.dequantize_weight
 
@@ -1792,11 +1842,9 @@ def test_sinq_dense_fallback_decodes_in_activation_dtype(monkeypatch):
     monkeypatch.setattr(module, "dequantize_weight", wrapped)
     actual = module(x)
 
-    # The CPU forward has no fused kernel; the scaled dense fallback still
-    # decodes in the activation dtype when the folded weight fits it.
-    assert calls == [torch.bfloat16]
-    assert actual.dtype == x.dtype
-    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    assert module._decoded_weight_fits(x.dtype)
+    assert calls == [torch.float32]
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 def test_sinq_dense_fallback_keeps_wide_decode_when_scaled_weight_overflows(monkeypatch):

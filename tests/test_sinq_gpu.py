@@ -651,20 +651,24 @@ def test_sinq_device_2d_tiling_keeps_dense_wide_path(dtype):
     assert _dense_weight_candidates(module) == []
 
 
-@pytest.mark.parametrize("factor", [0.25, 0.5, 0.5 + 2.0**-24, 1.0])
-def test_sinq_device_batch_path_keeps_scaled_weight_below_fp16_subnormal(factor):
-    """The same checkpoint and input row must match for every batch size.
-
-    The folded weight is ``2**-24 * factor``, below half of FP16's smallest
-    subnormal. The narrow fused GEMM rounds it away; the wide dense fallback
-    must keep it. The fused GEMV is still allowed because it applies the column
-    scale to the FP32 activation and only rounds the unscaled weight.
-    """
+@pytest.mark.parametrize(
+    ("dtype", "stored_scale", "factor", "activation", "fits_fp32"),
+    [
+        (torch.float16, 2.0**-24, 0.25, 512, True),
+        (torch.float16, 2.0**-24, 0.5, 512, True),
+        (torch.float16, 2.0**-24, 0.5 + 2.0**-24, 512, True),
+        (torch.float16, 2.0**-24, 1.0, 512, True),
+        (torch.bfloat16, 16.0, 2.0**126, 2.0**-20, False),
+    ],
+)
+def test_sinq_device_batch_path_keeps_folded_weight_wide(
+    dtype, stored_scale, factor, activation, fits_fp32
+):
+    """Use the same packed weight and finite reference for each batch size."""
 
     device = _device()
     in_features = out_features = 2048
     group_size = 128
-    stored_scale = 2.0**-24
     source = nn.Linear(in_features, out_features, bias=False, dtype=torch.float32)
     with torch.no_grad():
         source.weight.fill_(stored_scale)
@@ -684,7 +688,7 @@ def test_sinq_device_batch_path_keeps_scaled_weight_below_fp16_subnormal(factor)
         in_features=in_features,
         out_features=out_features,
         register_buffers=False,
-        dtype=torch.float16,
+        dtype=dtype,
         compile=False,
     )
     hf_pack_layer(
@@ -698,18 +702,16 @@ def test_sinq_device_batch_path_keeps_scaled_weight_below_fp16_subnormal(factor)
     module.to(device).eval()
     module.post_init()
 
-    assert not module._scaled_decode_fits(torch.float16)
-    assert module._scaled_decode_fits(torch.float32)
+    assert not module._decoded_weight_fits(dtype)
+    assert module._decoded_weight_fits(torch.float32) is fits_fp32
 
-    row = torch.full((1, in_features), 512, dtype=torch.float16, device=device)
-    expected_value = (source.weight[0, :].double() * factor).sum() * 512
+    row = torch.full((1, in_features), activation, dtype=dtype, device=device)
+    expected_value = (source.weight[0, :].double() * factor).sum() * activation
     expected = torch.full(
-        (1, out_features), expected_value.item(), dtype=torch.float16, device=device
+        (1, out_features), expected_value.item(), dtype=dtype, device=device
     )
     if torch.version.hip is not None and is_rocm_fused_arch(_rocm_arch_name(device)):
-        # GEMV folds the column scale into the FP32 activation, so it stays
-        # correct and eligible even when the scaled GEMM weight underflows.
-        assert module._can_use_rocm_gemv(row)
+        assert module._can_use_rocm_gemv(row) is fits_fp32
 
     for batch in (1, 2, 8, 64):
         x = row.repeat(batch, 1)
@@ -717,7 +719,7 @@ def test_sinq_device_batch_path_keeps_scaled_weight_below_fp16_subnormal(factor)
             actual = module(x)
         _, gemm = module._fused_dispatch(x)
         torch.cuda.synchronize(device)
-        assert not gemm, "fused GEMM admitted a scaled weight below the subnormal floor"
+        assert not gemm, "fused GEMM admitted an out-of-range folded weight"
         torch.testing.assert_close(
             actual, expected.expand(batch, out_features), rtol=0, atol=0
         )
@@ -732,12 +734,13 @@ def _force_dense_fallback(monkeypatch, module):
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
-def test_sinq_device_dense_fallback_decodes_in_activation_dtype(monkeypatch, dtype):
+def test_sinq_device_dense_fallback_casts_folded_weight_to_activation_dtype(monkeypatch, dtype):
     _, _, module = _quantize_and_pack(dtype)
     module.eval()
     _force_dense_fallback(monkeypatch, module)
     x = torch.randn(2, module.in_features, dtype=dtype, device=_device())
-    expected = F.linear(x.double(), _effective_reference(module, dtype).T).to(dtype)
+    folded = _effective_reference(module, dtype).to(dtype)
+    expected = F.linear(x.double(), folded.double().T).to(dtype)
     calls = []
     original = module.dequantize_weight
 
@@ -748,7 +751,8 @@ def test_sinq_device_dense_fallback_decodes_in_activation_dtype(monkeypatch, dty
     monkeypatch.setattr(module, "dequantize_weight", wrapped)
     actual = module(x)
 
-    assert calls == [dtype]
+    assert module._decoded_weight_fits(dtype)
+    assert calls == [torch.float32]
     torch.testing.assert_close(
         actual, expected, rtol=2e-3, atol=_visible_atol(dtype, expected)
     )
