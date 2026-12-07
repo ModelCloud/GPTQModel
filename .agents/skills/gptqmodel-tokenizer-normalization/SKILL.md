@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 name: gptqmodel-tokenizer-normalization
-description: Diagnose and correct GPT-QModel tokenizer initialization, tokenization normalization, special-token handling, prompt rendering, and chat-template problems. Use when inference or evaluation quality suggests wrong token IDs or prompts, when a model needs tokenizer load kwargs or compatibility patches, or when tokenizer behavior is being changed in GPT-QModel; reusable corrective behavior must be implemented, tested, versioned, pushed, and submitted upstream to github.com/ModelCloud/Tokenicer.
+description: Diagnose token IDs, special tokens and chat-template rendering. Route reusable normalization to Tokenicer and verify its released behavior in GPT-QModel.
 ---
 
 # GPT-QModel tokenizer normalization
@@ -26,15 +26,12 @@ Do not suppress a correctness warning or hard-code a GPT-QModel model-name check
 
 ## Implement upstream first
 
-1. Use a task-specific clone of [Tokenicer](https://github.com/ModelCloud/Tokenicer) under the [workspace and draft PR rules](../gptqmodel-agent-workflow/SKILL.md).
-2. Sync Tokenicer's default branch and create a focused branch. Preserve unrelated worktree files.
-3. Implement the smallest general normalization in Tokenicer and make every tokenizer load and fallback path apply it consistently.
-4. Add focused unit tests for the default correction, explicit override behavior, and fallback paths. Add a lightweight end-to-end tokenizer assertion when it materially strengthens the regression.
-5. Increment the Tokenicer version for the release-bound correction and document the change where that repository's conventions require it.
-6. Run the focused tests and the complete Tokenicer test suite. Resolve every failure before publishing; report genuine environment skips separately.
-7. Review and stage only intended files, commit them, push the branch, and open a pull request against `ModelCloud/Tokenicer`. Include the root cause, before/after tokenization evidence, tests, and downstream GPT-QModel impact.
-
-Do not consider a reusable normalization fixed when it exists only as a GPT-QModel workaround. If temporary downstream code is unavoidable while an upstream release is pending, isolate and label it, link the Tokenicer pull request, and remove it as soon as the dependency can be raised.
+Implement reusable normalization across Tokenicer's load and fallback paths.
+Test the corrected default and an explicit caller override. Run the focused
+and full Tokenicer suites, update its version according to its release policy,
+and follow the [upstream contribution workflow](../gptqmodel-agent-workflow/SKILL.md#contribute-fixes-and-features-upstream).
+Record the before/after token IDs or rendered prompt and the release version
+needed by GPT-QModel.
 
 ## Consume the correction in GPT-QModel
 
@@ -42,5 +39,3 @@ Do not consider a reusable normalization fixed when it exists only as a GPT-QMod
 2. After the Tokenicer release is available, raise GPT-QModel's minimum Tokenicer version and remove duplicated compatibility code in the same change.
 3. Add a GPT-QModel regression that proves the public load path receives normalized behavior without reimplementing Tokenicer internals.
 4. Re-run the dense baseline, then quantized save/reload/inference and the affected evaluation tasks. Compare exact prompt rendering and input IDs before comparing scores.
-
-In the final report, link the Tokenicer commit and pull request, state the Tokenicer version, list all Tokenicer and GPT-QModel checks, and distinguish passed tests from skips or unavailable hardware.

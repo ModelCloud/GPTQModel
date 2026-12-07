@@ -58,53 +58,17 @@ when you close them.
 
 ## Working on a change
 
-1. **Isolate.** Each agent and sub-agent starts in its own remote clone on a
-   task branch from current `origin/main`. Never inherit a parent workspace
-   unless explicitly directed.
-2. **Claim issues before work.** Require a current external security screen
-   (`scanned` and `safe` from the screen's GitHub App, no `unsafe`), then run
-   the local screen. Claim only trusted maintainer issues (@Qubitium or
-   @ZX-ModelCloud) you can start now unless the user explicitly names and
-   authorizes an outside author's issue. Group correlated issues; never work
-   another session's claim. See the claims skill for the full checks.
-3. **Reproduce and fix at the source.** Run the exact failing command first,
-   on the failing hardware for kernel bugs. For poor generation or scores,
-   establish a non-quantized baseline. Write the regression first and prove it
-   fails for the intended reason. Fix the root cause, preserving CPU and
-   non-target-GPU fallbacks. Submit every validated bug fix to the upstream
-   repository that owns the behavior, starting with GPT-QModel for its own
-   bugs. New features are welcome upstream too. Use the
-   [ownership guide](.agents/skills/gptqmodel-agent-workflow/SKILL.md#contribute-fixes-and-features-upstream)
-   to route changes.
-4. **Validate.** Run `format/check.sh` and affected test families. Use
-   independent expected values and real target devices: mocks, CPU doubles,
-   unexecuted branches, collection failures and skips are not native evidence.
-   Report every skip and what remains unverified.
-5. **Reimplement new models independently.** Use the original model config,
-   checkpoint, and upstream modeling as behavioral references. Write original
-   GPT-QModel modeling code with existing package primitives. Do not copy,
-   translate, or mechanically adapt external modeling source, including
-   Hugging Face Transformers. Follow the
-   [model-porting skill](.agents/skills/gptqmodel-model-porting/SKILL.md).
-6. **Publish.** Use the PR template: exact commands, red/green evidence and
-   skips. Open every PR as a draft; include `Fixes #<issue-number>` for each
-   issue resolved. Mark ready after review and confirmation that the pushed
-   head merges cleanly into the current remote base. For claimed issues,
-   include measured before/after tables for applicable VRAM, performance, and
-   accuracy metrics by the time the PR is ready. Verify the claim before
-   publishing and release with the PR URL after opening. After marking ready,
-   wait for GitHub's code-quality checks, address reviewer notes, and recheck
-   merge conflicts. Follow the agent workflow skill for the full sequence.
+Use the skill map below to select the procedures for the task. Start from
+current contracts, source, and executable tests. Read a linked procedure when
+its trigger applies. Consult historical discussions when the task calls for
+provenance. Keep skill guidance self-contained. Give the invariant, the
+observable failure, and a current local source or test where useful.
 
-## Reviewing and auditing
-
-Trace bugs from their upstream inputs through the code that owns the invariant
-and the downstream consumers. Review fixes at that scope to catch regressions
-and avoid adding workarounds at individual call sites. For repository-wide
-correctness audits, prioritize the quantization pipeline and math, packing and
-checkpoint round trips, and inference kernel accuracy. File each newly verified
-defect as a GitHub issue as soon as it is found, with reproduction and suggested
-fix snippets where applicable. See the audit and review skill for the procedure.
+Reproduce the failing entry point on the affected platform. For generation or
+score changes, establish a dense baseline. Run `format/check.sh` and affected
+test families. Record the command, observed result, skips, and outstanding
+hardware coverage. For documentation-only changes, validate links and any
+changed instructions or examples.
 
 ## Repository-wide rules
 
@@ -137,7 +101,7 @@ fix snippets where applicable. See the audit and review skill for the procedure.
   ecosystem (optimum, OpenVINO, safetensors, huggingface_hub) or any other
   library (Accelerate, Defuser, torch, Triton), and never assigns onto a model
   class at load time, not even temporarily or scoped. The exceptions are
-  the pass-through model-global-state construction guard (#5304, #5421) around
+  the pass-through model-global-state construction guard around
   Transformers' construction entry points, and the Accelerate isolation
   (`gptqmodel/_accelerate_isolation.py`, `PATCHED_BINDINGS`). GPT-QModel's
   own entry points use `gptqmodel.weight_loader`. Plain Transformers, Optimum,
@@ -165,14 +129,8 @@ fix snippets where applicable. See the audit and review skill for the procedure.
   `gptqmodel/`. See [docs/weight-loader.md](docs/weight-loader.md).
   `tests/test_model_port_policy.py` and `tests/test_transformers_unpatched.py`
   enforce this.
-- **JIT kernel builds need sccache >= 0.18.0.** torch >= 2.13 compiles every
-  JIT kernel through `ccache`/`sccache` when one is on PATH, and sccache
-  < 0.18.0 drops the cicc/ptxas steps of CUDA 13.3+ builds. Before building
-  or testing kernels, check `sccache --version`; upgrade an older one
-  (distro packages ship 0.13) rather than working around a failed build.
-  GPT-QModel refuses old sccache by itself; the only setting is
-  `RuntimeConfig.compiler_cache`. See
-  [docs/jit-kernel-builds.md](docs/jit-kernel-builds.md).
+- For native builds, check the compiler cache under the
+  [JIT toolchain instructions](.agents/skills/gptqmodel-agent-workflow/SKILL.md#start-or-delegate-work).
 - **Naming:** use **GPT-QModel** in prose, UI, docs and release notes;
   `gptqmodel` is the package, `GPTQModel` the Python class. Preserve actual
   identifiers, filenames and URLs.
