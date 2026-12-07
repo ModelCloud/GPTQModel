@@ -220,7 +220,11 @@ def _run(mode, checkpoint, device, destination):
     # A longer distinct prompt exercises the scaled frequencies past the original
     # context of the Llama 3 fixture. Retain logits at every position and token.
     direct = torch.tensor([[1] + [(7 * i + 13) % 95 for i in range(37)]], device=device)
-    result = model(input_ids=direct)
+    # Transformers cannot infer an attention mask size from a cache containing only recurrent layers.
+    # The native Bamba API accepts a per-layer mask dictionary directly.
+    recurrent_only = family == "bamba" and mode == "reference" and not model.config.attn_layer_indices
+    native_masks = {"attention_mask": {"linear_attention": None}} if recurrent_only else {}
+    result = model(input_ids=direct, **native_masks)
     if mode == "standalone":
         assert result["logits"] is result[0] is result.logits
         assert tuple(result) == ("logits",)
@@ -232,19 +236,41 @@ def _run(mode, checkpoint, device, destination):
     qwen4 = family in {"qwen4_text", "qwen4_dense_text", "qwen4_exp_text", "qwen4_moe_text"}
     # For RoBERTa the physical cache length affects position IDs following padding.
     padding_positions = family in {"roberta", "camembert", "xlm-roberta", "data2vec-text"}
-    stream_reference = qwen4 or padding_positions or family in {"mamba2", "roformer"}
+    stream_reference = qwen4 or padding_positions or family in {"mamba2", "falcon_h1", "bamba", "modernbert-decoder", "roformer"}
     if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
         # than the short window, then compare every position to a dense prefix.
         streamed = []
         cache = None
+        offset = 0
         for chunk in direct.split([7, 1, 4, 1, 25], dim=1):
-            result = model(input_ids=chunk, cache=cache, use_cache=True)
+            positions = {}
+            if family == "bamba" and mode == "reference":
+                positions["position_ids"] = torch.arange(offset, offset + chunk.size(1), device=device)[None]
+            result = model(input_ids=chunk, cache=cache, use_cache=True, **positions, **native_masks)
+            offset += chunk.size(1)
             if mode == "standalone":
                 assert result["cache"] is result[1] is result.past_key_values
             streamed.append(result.logits.float().cpu())
             cache = result.cache
         outputs["streamed"] = torch.cat(streamed, dim=1)
+        if family in ("falcon_h1", "bamba"):
+            for i, layer in enumerate(model.model.layers):
+                if hasattr(layer, "self_attn"):
+                    k, v = cache.layers[i] if mode == "standalone" else (cache.layers[i].keys, cache.layers[i].values)
+                    outputs[f"k{i}"] = k.float().cpu().contiguous()
+                    outputs[f"v{i}"] = v.float().cpu().contiguous()
+                if hasattr(layer, "mamba"):
+                    outputs[f"conv{i}"] = cache.get_conv_state(i).float().cpu().contiguous()
+                    outputs[f"ssm{i}"] = cache.get_recurrent_state(i).float().cpu().contiguous()
+    if family in ("falcon_h1", "bamba"):
+        from tests.test_standalone_falcon_h1 import compare_request_state, padding_probe
+
+        outputs.update(padding_probe(
+            model, device, absolute_positions=family == "bamba" and mode == "reference", recurrent_only=recurrent_only
+        ))
+        if mode == "standalone":
+            compare_request_state(model, device)
     save_file(outputs, str(destination.with_suffix(".safetensors")))
     tokens = {key: [] for key in _PROMPTS}
     if mode == "reference":
