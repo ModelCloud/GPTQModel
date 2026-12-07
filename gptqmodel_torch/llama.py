@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""PyTorch Llama and Mistral inference with asymmetric AWQ GEMM projection weights."""
+"""PyTorch Llama, Mistral and Qwen2 inference with asymmetric AWQ GEMM projection weights."""
 
 import math
 from dataclasses import dataclass
@@ -36,11 +36,15 @@ def _rope_config(config):
     kind = scaling.get("rope_type", scaling.get("type", "default"))
     if "type" in scaling and scaling["type"] != kind:
         raise ValueError("Conflicting rotary type declarations")
-    if kind not in ("default", "llama3"):
+    if kind not in ("default", "llama3") and not (config["model_type"] == "qwen2" and kind == "yarn"):
         raise ValueError(f"Unsupported rotary type {kind!r}")
     fields = {"type", "rope_type", "rope_theta", "partial_rotary_factor"}
     if kind == "llama3":
         fields.update(("factor", "low_freq_factor", "high_freq_factor", "original_max_position_embeddings"))
+    if kind == "yarn":
+        fields.update(
+            ("factor", "original_max_position_embeddings", "attention_factor", "beta_fast", "beta_slow", "truncate")
+        )
     if scaling.keys() - fields:
         raise ValueError(f"Unsupported rotary fields {sorted(scaling.keys() - fields)}")
     if scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1:
@@ -54,7 +58,59 @@ def _rope_config(config):
             rope[name] = _positive_float(scaling.get(name), name)
         if rope["factor"] < 1 or rope["high_freq_factor"] <= rope["low_freq_factor"]:
             raise ValueError("Invalid Llama 3 rotary scaling factors")
+    if kind == "yarn":
+        maximum = config.get("max_position_embeddings", 32768)
+        original = _positive_int(
+            scaling.get("original_max_position_embeddings", maximum), "original_max_position_embeddings"
+        )
+        factor = scaling.get("factor")
+        if factor is None:
+            factor = _positive_int(maximum, "max_position_embeddings") / original
+        factor = _positive_float(factor, "factor")
+        amplitude = scaling.get("attention_factor")
+        if amplitude is None:
+            amplitude = 1 + 0.1 * math.log(factor)
+        rope.update(
+            factor=factor,
+            original=original,
+            attention_factor=_positive_float(amplitude, "attention_factor"),
+            beta_fast=_positive_float(scaling.get("beta_fast", 32), "beta_fast"),
+            beta_slow=_positive_float(scaling.get("beta_slow", 1), "beta_slow"),
+            truncate=scaling.get("truncate", True),
+        )
+        if (
+            factor < 1
+            or rope["theta"] <= 1
+            or rope["beta_fast"] <= rope["beta_slow"]
+            or type(rope["truncate"]) is not bool
+        ):
+            raise ValueError("Invalid YaRN scaling parameters")
     return rope
+
+
+def _qwen_windows(config):
+    count = config["num_hidden_layers"]
+    enabled = config.get("use_sliding_window", False)
+    if type(enabled) is not bool:
+        raise ValueError("use_sliding_window must be a boolean")
+    window = config.get("sliding_window", 4096) if enabled else None
+    if window is not None:
+        _positive_int(window, "sliding_window")
+    types = config.get("layer_types")
+    if types is None:
+        start = config.get("max_window_layers", 28)
+        if type(start) is not int or start < 0:
+            raise ValueError("max_window_layers must be a nonnegative integer")
+        return tuple(window if i >= start else None for i in range(count))
+    if (
+        not isinstance(types, list)
+        or len(types) != count
+        or any(t not in ("sliding_attention", "full_attention") for t in types)
+    ):
+        raise ValueError("layer_types must declare full or sliding attention for each Qwen2 layer")
+    if "sliding_attention" in types and window is None:
+        raise ValueError("Qwen2 sliding layers require use_sliding_window and a positive sliding_window")
+    return tuple(window if t == "sliding_attention" else None for t in types)
 
 
 def _validate(config, family):
@@ -68,8 +124,12 @@ def _validate(config, family):
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
     if family == "llama" and window is not None:
         raise ValueError("StandaloneLlama requires full causal attention")
-    if window is not None:
+    if family != "qwen2" and window is not None:
         _positive_int(window, "sliding_window")
+    if family == "qwen2" and any(
+        config.get(key) for key in ("mlp_bias", "num_experts", "num_local_experts", "vision_config")
+    ):
+        raise ValueError("StandaloneQwen2 requires the dense text decoder")
     if family == "mistral" and any(
         config.get(k)
         for k in (
@@ -99,7 +159,7 @@ def _validate(config, family):
         if name in config and type(config[name]) is not bool:
             raise ValueError(f"{name} must be a boolean")
     hidden, heads = config["hidden_size"], config["num_attention_heads"]
-    configured_kv = config.get("num_key_value_heads", 8 if family == "mistral" else heads)
+    configured_kv = config.get("num_key_value_heads", {"mistral": 8, "qwen2": 32}.get(family, heads))
     kv_heads = _positive_int(heads if configured_kv is None else configured_kv, "num_key_value_heads")
     if heads % kv_heads:
         raise ValueError("num_attention_heads must be divisible by num_key_value_heads")
@@ -109,7 +169,8 @@ def _validate(config, family):
     if head_dim % 2:
         raise ValueError("head_dim must be even for rotary embeddings")
     if (
-        config.get("layer_types") is not None
+        family != "qwen2"
+        and config.get("layer_types") is not None
         and config["layer_types"]
         != ["sliding_attention" if window else "full_attention"] * config["num_hidden_layers"]
     ):
@@ -138,7 +199,8 @@ def _validate(config, family):
     group = quant.get("group_size")
     if type(group) is not int or (group <= 0 and group != -1):
         raise ValueError("AWQ group_size must be positive or -1")
-    return heads, kv_heads, head_dim, group, _rope_config(config), window
+    windows = _qwen_windows(config) if family == "qwen2" else (window,) * config["num_hidden_layers"]
+    return heads, kv_heads, head_dim, group, _rope_config(config), windows
 
 
 class _AWQLinear(nn.Module):
@@ -183,9 +245,22 @@ def _rotary(position_ids, head_dim, rope, dtype):
         )
         scaled = inv / rope["factor"]
         inv = scaled * (1 - smooth) + inv * smooth
+    if rope["type"] == "yarn":
+        scale = head_dim / (2 * math.log(rope["theta"]))
+        lower = scale * math.log(rope["original"] / (2 * math.pi * rope["beta_fast"]))
+        upper = scale * math.log(rope["original"] / (2 * math.pi * rope["beta_slow"]))
+        if rope["truncate"]:
+            lower, upper = math.floor(lower), math.ceil(upper)
+        lower, upper = max(0, lower), min(head_dim - 1, upper)
+        band = torch.arange(head_dim // 2, device=position_ids.device)
+        ramp = ((band - lower) / (upper - lower if upper != lower else 0.001)).clamp(0, 1)
+        inv = inv * (1 - ramp) + (inv / rope["factor"]) * ramp
     angles = position_ids.float()[..., None] * inv
     angles = torch.cat((angles, angles), dim=-1).unsqueeze(1)
-    return angles.cos().to(dtype), angles.sin().to(dtype)
+    cos, sin = angles.cos(), angles.sin()
+    if rope["type"] == "yarn":
+        cos, sin = cos * rope["attention_factor"], sin * rope["attention_factor"]
+    return cos.to(dtype), sin.to(dtype)
 
 
 def _rotate(x, cos, sin):
@@ -200,11 +275,12 @@ class _Attention(nn.Module):
         self.head_dim = head_dim
         self.repeats = heads // kv_heads
         width = config["hidden_size"]
-        bias = config.get("attention_bias", False)
+        qwen = config["model_type"] == "qwen2"
+        bias = qwen or config.get("attention_bias", False)
         self.q_proj = _AWQLinear(width, heads * head_dim, group, bias)
         self.k_proj = _AWQLinear(width, kv_heads * head_dim, group, bias)
         self.v_proj = _AWQLinear(width, kv_heads * head_dim, group, bias)
-        self.o_proj = _AWQLinear(heads * head_dim, width, group, bias)
+        self.o_proj = _AWQLinear(heads * head_dim, width, group, bias and not qwen)
 
     def forward(self, x, rotations, mask, cache):
         shape = (*x.shape[:2], -1, self.head_dim)
@@ -248,10 +324,10 @@ class _Layer(nn.Module):
 
 
 class _AppendCache:
-    def __init__(self, window=None):
+    def __init__(self, windows):
         self.layers = {}
         self.seen = 0
-        self.window = window
+        self.windows = windows
 
     def get_seq_length(self):
         return self.seen
@@ -263,17 +339,18 @@ class _AppendCache:
             old_key, old_value = self.layers[index]
             key = torch.cat((old_key, key), dim=2)
             value = torch.cat((old_value, value), dim=2)
-        if self.window is None:
+        window = self.windows[index]
+        if window is None:
             self.layers[index] = key, value
         else:
             # The next query needs at most window - 1 prior tokens. Clone the
             # tail so a long prompt's allocation can be released after prefill.
-            start = max(0, key.size(2) - self.window + 1)
+            start = max(0, key.size(2) - window + 1)
             self.layers[index] = key[:, :, start:].clone(), value[:, :, start:].clone()
         return key, value
 
 
-def _window_mask(attention_mask, cache, offset, length, window, x):
+def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx):
     # Window distances use physical cache slots. RoPE position_ids can be
     # renumbered independently, for example when prompts contain left padding.
     starts = torch.arange(length, device=x.device)
@@ -281,8 +358,9 @@ def _window_mask(attention_mask, cache, offset, length, window, x):
         offsets = [req.position for req in cache.requests]
         queries = torch.tensor(offsets, device=x.device)[:, None] + starts
         end = max(offsets) + length
-        if getattr(cache, "sliding_window", None) is not None:
-            first_keys = cache.key_offsets
+        mixed = getattr(cache, "layer_windows", None) is not None
+        if mixed or getattr(cache, "sliding_window", None) is not None:
+            first_keys = cache.key_offsets_for_layer(layer_idx) if mixed else cache.key_offsets
             key_count = max(pos - start for pos, start in zip(offsets, first_keys)) + length
             first = torch.tensor(first_keys, device=x.device)[:, None]
             keys = first + torch.arange(key_count, device=x.device)
@@ -301,7 +379,13 @@ def _window_mask(attention_mask, cache, offset, length, window, x):
         return allowed
     if attention_mask.ndim not in (2, 4) or attention_mask.size(0) not in (1, x.size(0)):
         raise ValueError("Expected a 2-D padding mask or a 4-D attention mask matching the batch")
-    if first_key is not None and attention_mask.size(-1) == end:
+    if getattr(cache, "layer_windows", None) is not None and attention_mask.size(-1) == end:
+        # The mixed dispatcher supplies an absolute full-attention mask. Align
+        # its columns to the sliding layer's locally gathered KV for each row.
+        shape = (x.size(0), *attention_mask.shape[1:-1], keys.size(-1))
+        indices = keys.view(x.size(0), *([1] * (attention_mask.ndim - 2)), -1).expand(shape)
+        attention_mask = attention_mask.expand(x.size(0), *attention_mask.shape[1:]).gather(-1, indices)
+    elif first_key is not None and attention_mask.size(-1) == end:
         attention_mask = attention_mask[..., first_key:]
     elif attention_mask.size(-1) != keys.size(-1):
         raise ValueError("attention_mask must cover the current and visible cached tokens")
@@ -327,7 +411,9 @@ class _StandaloneDecoder(nn.Module):
 
     def __init__(self, config: dict):
         super().__init__()
-        heads, kv_heads, self.head_dim, group, self.rope, self.window = _validate(config, self.family)
+        heads, kv_heads, self.head_dim, group, self.rope, self.layer_windows = _validate(config, self.family)
+        self.mixed_windows = len(set(self.layer_windows)) > 1
+        self.window = None if self.mixed_windows else self.layer_windows[0]
         self.config = config.copy()
         self.model = nn.Module()
         width = config["hidden_size"]
@@ -357,7 +443,7 @@ class _StandaloneDecoder(nn.Module):
             raise ValueError("input_ids must be a nonempty matrix of token IDs")
         x = self.model.embed_tokens(input_ids)
         if use_cache and cache is None:
-            cache = _AppendCache(self.window)
+            cache = _AppendCache(self.layer_windows)
         offset = cache.get_seq_length() if cache is not None else 0
         length = input_ids.shape[1]
         timeline = torch.arange(length, device=x.device) + offset
@@ -370,19 +456,24 @@ class _StandaloneDecoder(nn.Module):
         if position_ids.ndim != 2 or position_ids.size(-1) != length or position_ids.size(0) not in (1, x.size(0)):
             raise ValueError("position_ids must match the input sequence and batch")
         rotations = _rotary(position_ids, self.head_dim, self.rope, x.dtype)
-        mask = attention_mask
-        if self.window is not None:
-            mask = _window_mask(mask, cache, offset, length, self.window, x)
-        elif mask is None or mask.ndim == 2:
-            if mask is not None and (mask.shape != (x.size(0), offset + length)):
-                raise ValueError("2-D attention_mask must cover the current and all cached tokens")
-            if mask is not None or (offset and length > 1):
-                causal = torch.arange(offset + length, device=x.device) <= timeline[:, None]
-                mask = causal if mask is None else causal & mask[:, None, None, :].bool()
-        elif mask.ndim != 4:
-            raise ValueError("attention_mask must be a 2-D padding mask or 4-D attention mask")
-        for layer in self.model.layers:
-            x = layer(x, rotations, mask, cache)
+        masks = {}
+        for i, window in enumerate(self.layer_windows):
+            if window in masks:
+                continue
+            mask = attention_mask
+            if window is not None:
+                mask = _window_mask(mask, cache, offset, length, window, x, i)
+            elif mask is None or mask.ndim == 2:
+                if mask is not None and mask.shape != (x.size(0), offset + length):
+                    raise ValueError("2-D attention_mask must cover the current and all cached tokens")
+                if mask is not None or (offset and length > 1):
+                    causal = torch.arange(offset + length, device=x.device) <= timeline[:, None]
+                    mask = causal if mask is None else causal & mask[:, None, None, :].bool()
+            elif mask.ndim != 4:
+                raise ValueError("attention_mask must be a 2-D padding mask or 4-D attention mask")
+            masks[window] = mask
+        for layer, window in zip(self.model.layers, self.layer_windows):
+            x = layer(x, rotations, masks[window], cache)
         return _Output(self.lm_head(self.model.norm(x)), cache)
 
     def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
@@ -398,6 +489,7 @@ class _StandaloneDecoder(nn.Module):
             max_batch_size=max_batch_size,
             max_prefix_pages=max_prefix_pages,
             sliding_window=self.window,
+            layer_windows=self.layer_windows if self.mixed_windows else None,
         )
 
     def continuous_batcher(self, **kwargs):
@@ -416,6 +508,12 @@ class StandaloneMistral(_StandaloneDecoder):
     family = "mistral"
 
 
+class StandaloneQwen2(_StandaloneDecoder):
+    """Dense Qwen2 and Qwen2.5 decoder with per-layer full or sliding attention."""
+
+    family = "qwen2"
+
+
 def decoder_class(config, *, required_family=None):
     """Select the standalone causal decoder defined by a checkpoint config."""
     family = config.get("model_type") if isinstance(config, dict) else None
@@ -425,4 +523,6 @@ def decoder_class(config, *, required_family=None):
         return StandaloneLlama
     if family == "mistral":
         return StandaloneMistral
+    if family == "qwen2":
+        return StandaloneQwen2
     raise ValueError(f"Unsupported standalone decoder model_type={family!r}")
