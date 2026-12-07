@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass
 from math import prod
 
 from ._checkpoint_registry import CONFIG_FAMILIES, LEGACY_ARCHITECTURES
-from .checkpoint import _checkpoint_index, checkpoint_config
+from .checkpoint_metadata import checkpoint_config
 
 
 _FAMILIES = {key.casefold(): (key, source) for source, keys in CONFIG_FAMILIES.items() for key in keys}
@@ -104,6 +104,7 @@ def _projection_shape(name, parts, method, group_size, desc_act):
 
 def inspect_checkpoint(directory):
     """Check safetensors index, packed companion tensors, shapes and dtypes for any registered family."""
+    from .checkpoint import _checkpoint_index
     from .llama import packed_group_size
 
     selected = read_config(directory)
