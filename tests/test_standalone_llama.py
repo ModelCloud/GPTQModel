@@ -191,7 +191,7 @@ def _run(mode, checkpoint, device, destination):
         from gptqmodel import BACKEND, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
-        attention = "sdpa" if family in ("youtu", "telechat", "nanbeige") else "eager"
+        attention = "sdpa" if family in ("youtu", "telechat", "nanbeige", "doge") else "eager"
         wrapped = GPTQModel.load(
             str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation=attention
         )
@@ -254,7 +254,7 @@ def _run(mode, checkpoint, device, destination):
     }
     cached_reference = padding_positions or family in (
         "phimoe", "internlm", "internlm2", "baichuan", "deci", "nemotron-nas", "telechat", "mobilellm",
-        "nanbeige", "xverse",
+        "nanbeige", "xverse", "doge",
     )
     lfm2 = family in {"lfm2", "lfm2_moe"}
     conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "jamba", "zamba", "nemotron_h", "granitemoehybrid"}

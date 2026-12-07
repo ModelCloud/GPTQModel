@@ -420,7 +420,7 @@ class _Attention(nn.Module):
             bias and not qwen2 and config["model_type"] not in ("helium", "stablelm", "glm", "glm4", "glm4_moe")
         )
         self.add_module(self.output_projection_name, packed_linear(config, heads * head_dim, width, group, out_bias))
-        self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text")
+        self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text", "doge")
         if config["model_type"] == "glm4_moe":
             self.per_head_qk_norm = config.get("use_qk_norm", False)
         if self.per_head_qk_norm:
@@ -910,6 +910,7 @@ _DECODERS = {
     "baichuan": (".baichuan", "StandaloneBaichuan"),
     "bloom": (".bloom", "StandaloneBloom"),
     "diffllama": (".diffllama", "StandaloneDiffLlama"),
+    "doge": (".doge", "StandaloneDoge"),
     "deepseek_v2": (".deepseek", "StandaloneDeepseekV2"),
     "axk1": (".axk1", "StandaloneAXK1"),
     "deepseek_v3": (".deepseek", "StandaloneDeepseekV3"),

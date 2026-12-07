@@ -17,6 +17,29 @@ def repeat_kv(hidden_states, n_rep):
     return hidden_states.repeat_interleave(n_rep, dim=1)
 
 
+def doge_attention_bias(value, mask, queries, groups, decay, project_decay, keep):
+    """Rank visible keys by Doge's value-dependent bias, breaking ties by position."""
+    keys = value.size(-2)
+    projected = project_decay(value.transpose(1, 2).flatten(2))
+    bias = (F.softplus(projected) * decay).exp().transpose(1, 2).unsqueeze(-2)
+    if mask is None:
+        allowed = torch.ones(queries, keys, device=value.device, dtype=torch.bool).tril(keys - queries)
+    elif mask.dtype == torch.bool:
+        allowed = mask
+    else:
+        allowed = mask == 0
+    if allowed.ndim == 4 and allowed.size(1) == bias.size(1) * groups:
+        bias = repeat_kv(bias, groups)
+    minimum = torch.finfo(value.dtype).min
+    bias = bias.expand(-1, -1, queries, -1).masked_fill(~allowed, minimum)
+    if keys > keep:
+        # Unstable top-k can pick different valid keys after padding to the batch width.
+        order = bias.argsort(dim=-1, descending=True, stable=True)[..., :keep]
+        selected = torch.zeros_like(bias, dtype=torch.bool).scatter_(-1, order, True)
+        bias = bias.masked_fill(~selected, minimum)
+    return repeat_kv(bias, value.size(1) * groups // bias.size(1))
+
+
 def eager_gqa(query, key, value, attention_mask, scaling, groups, dropout, training):
     """Return sequence-major context and the post-dropout attention weights."""
     keys = repeat_kv(key, groups)

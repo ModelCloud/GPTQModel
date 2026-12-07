@@ -11,6 +11,8 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.output_capturing import OutputRecorder
 
+from gptqmodel_torch.attention import doge_attention_bias
+
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaMLP, LlamaRMSNorm, LlamaRotaryEmbedding
 from ..native.qwen3_moe.modeling_qwen3_moe import (
@@ -58,22 +60,8 @@ class DogeAttention(Qwen3MoeAttention):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        length = v.shape[2]
-        delta = self.dt_proj(v.transpose(1, 2).reshape(b, length, -1))
-        bias = (self.A * F.softplus(delta)).exp().transpose(1, 2).unsqueeze(2).expand(-1, -1, t, -1)
-        minimum = torch.finfo(q.dtype).min
-        if attention_mask is None:
-            disallowed = torch.ones(t, length, dtype=torch.bool, device=q.device).triu(length - t + 1)
-        elif attention_mask.dtype == torch.bool:
-            disallowed = ~attention_mask
-        else:
-            disallowed = attention_mask != 0
-        bias = bias.masked_fill(disallowed, minimum)
-        if length > self.keep_window_size:
-            kept = bias.topk(self.keep_window_size, sorted=False).indices
-            selected = torch.zeros_like(bias, dtype=torch.bool).scatter_(-1, kept, True)
-            bias = bias.masked_fill(~selected, minimum)
-        bias = bias.repeat_interleave(self.num_key_value_groups, dim=1)
+        bias = doge_attention_bias(v, attention_mask, t, self.num_key_value_groups, self.A, self.dt_proj,
+                                   self.keep_window_size)
         interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         output, weights = interface(self, q, k, v, bias, scaling=self.scaling,
                                     dropout=self.attention_dropout if self.training else 0.0, **kwargs)
