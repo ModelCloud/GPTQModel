@@ -3,6 +3,33 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Transformers dependencies and standalone model coverage
 
+## Install the standalone runtime
+
+Build the pure-Python wheel from a repository checkout. The build uses the shared `gptqmodel_torch` sources and the GPT-QModel release version.
+
+```sh
+python -m pip install 'setuptools>=84.2.1,<85'
+python scripts/build_standalone_wheel.py --out-dir dist
+python -m venv .venv-standalone
+.venv-standalone/bin/python -m pip install dist/gptqmodel_torch-*.whl
+.venv-standalone/bin/python -I -c 'from gptqmodel_torch import supported_model_types; print(supported_model_types())'
+```
+
+Use a dedicated environment because the full GPT-QModel distribution ships the same Python package. The standalone distribution depends on PyTorch and DataShoal. DataShoal pulls in LogBar. Install a PyTorch build appropriate for the target hardware before installing the wheel if needed.
+
+For a local packed checkpoint from a supported architecture, pass token IDs directly to the loaded model.
+
+```python
+import torch
+from gptqmodel_torch import load_checkpoint
+
+model = load_checkpoint("/path/to/packed", device="cpu")
+with torch.inference_mode():
+    logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
+```
+
+## Audit model coverage
+
 Run the inventory from the repository root in the GPT-QModel development environment. It reads the live `MODEL_MAP`, including aliases and registrations added after its initial dictionary declaration.
 
 ```sh
@@ -31,7 +58,7 @@ A selected class can still reject a given configuration, quantizer, feature or t
 
 ## Calibration coverage
 
-The standalone converter supports weight-only round-to-nearest for its registered decoder families. Llama additionally supports sequential, activation-calibrated GPTQ on CPU. The caller supplies representative unpadded token IDs. The converter collects projection input covariance, applies Hessian-based error feedback, and replays packed groups before calibrating later projections. It materializes one decoder layer at a time and keeps calibration hidden states in host memory. A separate tokenizer can produce these token IDs. The quantized checkpoint uses the same standalone loader and paged decoder as an RTN checkpoint.
+The standalone converter supports weight-only round-to-nearest for its registered decoder families. Llama, Mistral, Ministral 3, Qwen2, Qwen3, Gemma 2, and OLMo 3 also support sequential, activation-calibrated GPTQ on CPU. The caller supplies representative unpadded token IDs. The converter collects projection input covariance, applies Hessian-based error feedback, and replays packed groups before calibrating later projections. It materializes one decoder layer at a time and keeps calibration hidden states in host memory. A separate tokenizer can produce these token IDs. The quantized checkpoint uses the same standalone loader and paged decoder as an RTN checkpoint.
 
 ## Reusing port implementations
 

@@ -83,3 +83,27 @@ class StandaloneMinistral3(_StandaloneDecoder):
             segment = position_ids // self.original_context
             gain = (1 + self.query_beta * segment.float().log1p())[:, None, :, None].to(dtype)
         return cos, sin, gain
+
+
+class StandaloneMinistral(_StandaloneDecoder):
+    """Ministral causal decoder with independent sliding and full attention layers."""
+
+    family = "ministral"
+
+    def __init__(self, config):
+        settings = {"intermediate_size": 14336, "num_key_value_heads": 8, "sliding_window": 4096, **config}
+        if settings.get("architectures") == ["MistralForCausalLM"]:
+            settings["architectures"] = ["MinistralForCausalLM"]
+        schedule = settings.pop("layer_types", None)
+        super().__init__(settings)
+        if schedule is not None:
+            if len(schedule) != len(self.layer_windows) or any(
+                kind not in ("full_attention", "sliding_attention") for kind in schedule
+            ):
+                raise ValueError("Ministral requires one full or sliding attention mode per layer")
+            if "sliding_attention" in schedule and self.window is None:
+                raise ValueError("Sliding attention requires a positive sliding_window")
+            self.layer_windows = tuple(self.window if kind == "sliding_attention" else None for kind in schedule)
+            self.mixed_windows = len(set(self.layer_windows)) > 1
+            self.window = None if self.mixed_windows else self.layer_windows[0]
+        self.config.update(config)

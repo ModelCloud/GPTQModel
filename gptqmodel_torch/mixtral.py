@@ -29,12 +29,16 @@ class SparseExpertMLP(nn.Module):
         if self.renormalize:
             weights = weights / weights.sum(-1, keepdim=True)
         weights = weights.to(tokens.dtype)
-        result = torch.zeros_like(tokens)
-        for index, expert in enumerate(self.experts):
-            rows, slots = torch.where(experts == index)
-            if rows.numel():
-                result.index_add_(0, rows, expert(tokens[rows]) * weights[rows, slots, None])
-        return result.reshape_as(hidden)
+        return apply_experts(tokens, self.experts, experts, weights).reshape_as(hidden)
+
+
+def apply_experts(tokens, modules, experts, weights):
+    result = torch.zeros_like(tokens)
+    for index, expert in enumerate(modules):
+        rows, slots = torch.where(experts == index)
+        if rows.numel():
+            result.index_add_(0, rows, expert(tokens[rows]) * weights[rows, slots, None])
+    return result
 
 
 class _MixtralLayer(_Layer):
@@ -78,7 +82,7 @@ class StandaloneMixtral(_StandaloneDecoder):
         )
 
 
-def normalize_expert_index(index, count, width, inner, family):
+def normalize_expert_index(index, count, width, inner, family, *, module="mlp"):
     """Resolve split and fused expert tensors using bounded safetensors byte ranges."""
     refs = {}
 
@@ -96,7 +100,7 @@ def normalize_expert_index(index, count, width, inner, family):
                 lambda match: match[1] + "." + {"1": "gate_proj", "2": "down_proj", "3": "up_proj"}[match[2]] + ".",
                 name,
             )
-        bank = re.fullmatch(r"(model\.layers\.\d+\.mlp\.experts)\.(gate_up_proj|down_proj)", name)
+        bank = re.fullmatch(rf"(model\.layers\.\d+\.{re.escape(module)}\.experts)\.(gate_up_proj|down_proj)", name)
         if bank is None:
             insert(name, ref)
             continue

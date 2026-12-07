@@ -146,21 +146,21 @@ class _Projector(nn.Module):
 
 
 @dataclass
-class _ImageRequest:
+class _ModalRequest:
     inputs: dict
     attention_mask: torch.Tensor | None = None
     ready: torch.cuda.Event | None = None
 
 
-class _ImagePrefill:
+class _ModalPrefill:
     def __init__(self, model):
         self.model = model
 
     def new_context(self, values):
         inputs = dict(values or {})
-        unknown = inputs.keys() - {"input_ids", "pixel_values", "attention_mask"} - self.model.vision_options
+        unknown = inputs.keys() - {"input_ids", "attention_mask"} - self.model.processor_options
         if unknown:
-            raise ValueError(f"Unsupported image processor inputs {sorted(unknown)}")
+            raise ValueError(f"Unsupported processor inputs {sorted(unknown)}")
         device = self.model.device
         for name, value in inputs.items():
             if torch.is_tensor(value):
@@ -168,7 +168,7 @@ class _ImagePrefill:
             elif isinstance(value, list):
                 inputs[name] = tuple(value)
         ready = torch.cuda.current_stream(device).record_event() if device.type == "cuda" else None
-        return _ImageRequest(inputs, ready=ready)
+        return _ModalRequest(inputs, ready=ready)
 
     def forward_step(self, *, input_ids, attention_mask, cache, context, position):
         if position == 0:
@@ -190,8 +190,6 @@ class _ImagePrefill:
             )
             if context.attention_mask.shape != input_ids.shape:
                 raise ValueError("The processor attention_mask must match the prompt")
-            if values.get("pixel_values") is not None:
-                values["pixel_values"] = values["pixel_values"].to(input_ids.device)
             context.inputs.clear()
         else:
             values = {}
@@ -213,8 +211,12 @@ class _ImageTokenDecoder(nn.Module):
     tied_embedding_key = "model.language_model.embed_tokens.weight"
     tied_head_key = "lm_head.weight"
 
-    def _attach_decoder(self, text):
-        decoder = StandaloneLlama(text)
+    @property
+    def processor_options(self):
+        return {"pixel_values"} | self.vision_options
+
+    def _attach_decoder(self, text, decoder_class=StandaloneLlama):
+        decoder = decoder_class(text)
         # Expose the checkpoint hierarchy while using the existing text model's
         # prefill, decoding and page-mask routines on these very same modules.
         self.model.language_model = decoder.model
@@ -272,11 +274,35 @@ class _ImageTokenDecoder(nn.Module):
         if self.training:
             raise ValueError("Continuous dispatch requires evaluation mode")
         dispatcher = self._text_dispatch(**kwargs)
-        dispatcher.conditional = _ImagePrefill(self)
+        dispatcher.conditional = _ModalPrefill(self)
         return dispatcher
 
     def continuous_batcher(self, **kwargs):
         return ContinuousBatcher(self.continuous_dispatch(**kwargs))
+
+
+def _normalize_image_checkpoint_index(index):
+    # Older HF checkpoints put the head inside language_model and some
+    # CLIP versions wrapped the embedding/encoder modules in vision_model.
+    aliases = (
+        ("language_model.lm_head.", "lm_head."),
+        ("language_model.model.", "model.language_model."),
+        ("vision_tower.vision_model.", "model.vision_tower."),
+        ("model.vision_tower.vision_model.", "model.vision_tower."),
+        ("vision_tower.", "model.vision_tower."),
+        ("multi_modal_projector.", "model.multi_modal_projector."),
+    )
+    refs = {}
+    for key, ref in index.refs.items():
+        target = key
+        for old, new in aliases:
+            if key.startswith(old):
+                target = new + key[len(old) :]
+                break
+        if target in refs:
+            raise ValueError(f"Conflicting image checkpoint keys for {target}")
+        refs[target] = ref
+    return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index
 
 
 class StandaloneLlava(_ImageTokenDecoder):
@@ -355,29 +381,7 @@ class StandaloneLlava(_ImageTokenDecoder):
             raise ValueError("vision_feature_layer must declare one or more encoder layer indices")
         return indices
 
-    @staticmethod
-    def normalize_checkpoint_index(index):
-        # Older HF checkpoints put the head inside language_model and some
-        # CLIP versions wrapped the embedding/encoder modules in vision_model.
-        aliases = (
-            ("language_model.lm_head.", "lm_head."),
-            ("language_model.model.", "model.language_model."),
-            ("vision_tower.vision_model.", "model.vision_tower."),
-            ("model.vision_tower.vision_model.", "model.vision_tower."),
-            ("vision_tower.", "model.vision_tower."),
-            ("multi_modal_projector.", "model.multi_modal_projector."),
-        )
-        refs = {}
-        for key, ref in index.refs.items():
-            target = key
-            for old, new in aliases:
-                if key.startswith(old):
-                    target = new + key[len(old) :]
-                    break
-            if target in refs:
-                raise ValueError(f"Conflicting LLaVA checkpoint keys for {target}")
-            refs[target] = ref
-        return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index
+    normalize_checkpoint_index = staticmethod(_normalize_image_checkpoint_index)
 
     def get_image_features(
         self,

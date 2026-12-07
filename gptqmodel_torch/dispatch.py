@@ -329,6 +329,8 @@ class ContinuousDispatch:
                 if self.conditional is None:
                     raise ValueError("This dispatcher accepts token IDs only")
                 context = self.conditional.new_context(processor_inputs)
+                if hasattr(self.conditional, "prepare_prompt"):
+                    tokens = self.conditional.prepare_prompt(tokens, context)
             elif not self.replay_prefix and getattr(self.conditional, "requires_rotary_context", False):
                 context = self.conditional.new_context()
                 context.text_forward = self.forward

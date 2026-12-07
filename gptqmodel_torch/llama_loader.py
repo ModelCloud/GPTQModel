@@ -7,7 +7,8 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from .checkpoint import _model_index, checkpoint_config, checkpoint_tied_keys
+from .checkpoint import _model_index, checkpoint_tied_keys
+from .checkpoint_inspection import read_config
 from .gptq import GPTQLinear
 from .llama import _AWQLinear, decoder_class
 
@@ -49,13 +50,7 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
     if dtype is not None and dtype not in _FLOAT_TYPES:
         raise ValueError("dtype must be float16, bfloat16, or float32")
 
-    config = checkpoint_config(directory)
-    if "quantization_config" not in config:
-        for filename in ("quantize_config.json", "quant_config.json"):
-            sidecar = checkpoint_config(directory, filename, optional=True)
-            if sidecar is not None:
-                config["quantization_config"] = sidecar
-                break
+    config = read_config(directory).config
     with torch.device("meta"):
         cls = decoder_class(config, required_family=required_family)
         model = cls(config)
@@ -63,6 +58,7 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
     seen = set()
     tied = checkpoint_tied_keys(model)
     shared = None
+    keep_in_fp32 = frozenset(getattr(model, "keep_in_fp32", ()))
     index = _model_index(directory, model)
     if dtype is None:
         embedding = getattr(model, "tied_embedding_key", "model.embed_tokens.weight")
@@ -103,7 +99,10 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
         if keep_scale:
             module.set_scales(tensor, device=device)
             continue
-        value = tensor.to(device=device, dtype=dtype if slot.is_floating_point() else None)
+        tensor_dtype = dtype if slot.is_floating_point() else None
+        if slot.is_floating_point() and (name in keep_in_fp32 or key in keep_in_fp32):
+            tensor_dtype = torch.float32
+        value = tensor.to(device=device, dtype=tensor_dtype)
         if isinstance(slot, nn.Parameter):
             value = nn.Parameter(value, requires_grad=False)
         setattr(module, name, value)

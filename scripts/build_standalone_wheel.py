@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Build the standalone Torch distribution from the shared runtime sources."""
+
+import argparse
+import runpy
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+_ROOT = Path(__file__).resolve().parents[1]
+
+
+def build_wheel(destination):
+    destination = Path(destination).resolve()
+    destination.mkdir(parents=True, exist_ok=True)
+    version = runpy.run_path(str(_ROOT / "gptqmodel" / "version.py"))["__version__"]
+    with TemporaryDirectory() as temp:
+        stage = Path(temp)
+        package = _ROOT / "gptqmodel_torch"
+        for module in package.rglob("*.py"):
+            target = stage / module.relative_to(_ROOT)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(module, target)
+        shutil.copyfile(_ROOT / "LICENSE", stage / "LICENSE")
+        shutil.copyfile(_ROOT / "scripts" / "standalone-wheel.toml", stage / "pyproject.toml")
+        (stage / "VERSION").write_text(version + "\n", encoding="utf-8")
+        subprocess.run(
+            [sys.executable, "-c", "import sys; from setuptools.build_meta import build_wheel; build_wheel(sys.argv[1])",
+             str(destination)],
+            cwd=stage, check=True,
+        )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out-dir", type=Path, default=Path("dist"))
+    build_wheel(parser.parse_args().out_dir)

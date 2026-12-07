@@ -18,7 +18,13 @@ from .llama import (
     _StandaloneDecoder,
     packed_group_size,
 )
-from .nn import apply_rotary
+from .nn import apply_rotary, rotary_cos_sin
+
+
+class _GemmaEmbedding(nn.Embedding):
+    def forward(self, ids):
+        values = super().forward(ids)
+        return values * values.new_tensor(math.sqrt(self.embedding_dim))
 
 
 class _GemmaNorm(nn.Module):
@@ -38,11 +44,20 @@ class _GemmaAttention(_Attention):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.scale = config.get("query_pre_attn_scalar", head_dim) ** -0.5
         self.softcap = config.get("attn_logit_softcapping")
+        if config["model_type"] == "gemma3_text":
+            self.q_norm = _GemmaNorm(head_dim, config.get("rms_norm_eps", 1e-6))
+            self.k_norm = _GemmaNorm(head_dim, config.get("rms_norm_eps", 1e-6))
+            self.layer_type = config["layer_types"][index]
 
     def forward(self, x, rotations, mask, cache):
         shape = (*x.shape[:2], -1, self.head_dim)
-        q = apply_rotary(self.q_proj(x).reshape(shape).transpose(1, 2), *rotations)
-        k = apply_rotary(self.k_proj(x).reshape(shape).transpose(1, 2), *rotations)
+        q = self.q_proj(x).reshape(shape).transpose(1, 2)
+        k = self.k_proj(x).reshape(shape).transpose(1, 2)
+        if hasattr(self, "q_norm"):
+            q, k = self.q_norm(q), self.k_norm(k)
+            rotations = rotations[self.layer_type]
+        q = apply_rotary(q, *rotations)
+        k = apply_rotary(k, *rotations)
         v = self.v_proj(x).reshape(shape).transpose(1, 2)
         if cache is not None:
             k, v = cache.update(k, v, self.index)
@@ -67,7 +82,7 @@ class _GemmaAttention(_Attention):
 class _GemmaMLP(_MLP):
     def __init__(self, config, group):
         super().__init__(config, group)
-        if config["model_type"] == "gemma2":
+        if config["model_type"] != "gemma":
             self.activation = config.get("hidden_activation", "gelu_pytorch_tanh")
         else:
             self.activation = config.get("hidden_act", "gelu_pytorch_tanh")
@@ -116,7 +131,7 @@ class StandaloneGemma(_StandaloneDecoder):
     def __init__(self, config):
         nn.Module.__init__(self)
         config = config.copy()
-        title = self.family.capitalize()
+        title = "Gemma3" if self.family == "gemma3_text" else self.family.capitalize()
         if config.get("model_type") != self.family or config.get("architectures") not in (
             None,
             [],
@@ -132,7 +147,7 @@ class StandaloneGemma(_StandaloneDecoder):
         layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
         heads = _positive_int(config.get("num_attention_heads"), "num_attention_heads")
         kv = _positive_int(
-            config.get("num_key_value_heads", 4 if self.family == "gemma2" else 16), "num_key_value_heads"
+            config.get("num_key_value_heads", 16 if self.family == "gemma" else 4), "num_key_value_heads"
         )
         self.head_dim = _positive_int(config.get("head_dim", 256), "head_dim")
         _positive_int(config.get("vocab_size"), "vocab_size")
@@ -140,11 +155,8 @@ class StandaloneGemma(_StandaloneDecoder):
         eps = _positive_float(config.get("rms_norm_eps", 1e-6), "rms_norm_eps")
         if heads % kv or self.head_dim % 2:
             raise ValueError("Invalid Gemma query/KV head configuration")
-        self.rope = _rope_config(config)
-        if self.rope["type"] != "default":
-            raise ValueError("Standalone Gemma supports fixed default rotary frequencies")
         config.setdefault("tie_word_embeddings", True)
-        if self.family == "gemma2":
+        if self.family != "gemma":
             config.setdefault("query_pre_attn_scalar", 256)
             config.setdefault("attn_logit_softcapping", 50.0)
             config.setdefault("final_logit_softcapping", 30.0)
@@ -167,13 +179,13 @@ class StandaloneGemma(_StandaloneDecoder):
             self.layer_windows = tuple(window if kind == "sliding_attention" else None for kind in schedule)
         else:
             self.layer_windows = (None,) * layers
+        self.rope = self._rotary_config(config)
         self.config = config
         self.mixed_windows = len(set(self.layer_windows)) > 1
         self.window = None if self.mixed_windows else self.layer_windows[0]
         group = packed_group_size(config)
-        self.embed_scale = math.sqrt(width)
         self.model = nn.Module()
-        self.model.embed_tokens = nn.Embedding(config["vocab_size"], width)
+        self.model.embed_tokens = _GemmaEmbedding(config["vocab_size"], width)
         self.model.layers = nn.ModuleList(
             self.layer_class(config, i, heads, kv, self.head_dim, group) for i in range(layers)
         )
@@ -182,9 +194,12 @@ class StandaloneGemma(_StandaloneDecoder):
         self.tie_weights()
         self.eval()
 
-    def embed(self, input_ids):
-        values = self.model.embed_tokens(input_ids)
-        return values * values.new_tensor(self.embed_scale)
+    @staticmethod
+    def _rotary_config(config):
+        rope = _rope_config(config)
+        if rope["type"] != "default":
+            raise ValueError("Standalone Gemma supports fixed default rotary frequencies")
+        return rope
 
     def project_logits(self, hidden):
         logits = self.lm_head(hidden)
@@ -195,3 +210,49 @@ class StandaloneGemma(_StandaloneDecoder):
 class StandaloneGemma2(StandaloneGemma):
     family = "gemma2"
     layer_class = _Gemma2Layer
+
+
+class StandaloneGemma3Text(StandaloneGemma2):
+    family = "gemma3_text"
+
+    def __init__(self, config):
+        config = config.copy()
+        config.setdefault("attn_logit_softcapping", None)
+        config.setdefault("final_logit_softcapping", None)
+        if config.get("layer_types") is None:
+            pattern = _positive_int(config.get("sliding_window_pattern", 6), "sliding_window_pattern")
+            layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+            config["layer_types"] = [
+                "full_attention" if (i + 1) % pattern == 0 else "sliding_attention" for i in range(layers)
+            ]
+        super().__init__(config)
+
+    @staticmethod
+    def _rotary_config(config):
+        nested = config.get("rope_parameters") or {}
+        if not isinstance(nested, dict) or nested.keys() - {"full_attention", "sliding_attention"}:
+            raise ValueError("Expected Gemma 3 per-layer-type rope_parameters")
+        tables = {}
+        for kind in set(config["layer_types"]):
+            full = kind == "full_attention"
+            settings = dict(nested.get(kind) or {})
+            if full and config.get("rope_scaling"):
+                settings.update(config["rope_scaling"])
+            scaling = settings.get("rope_type", settings.get("type", "default"))
+            if scaling not in ("default", "linear") or settings.get("partial_rotary_factor", 1) != 1:
+                raise ValueError("Gemma 3 requires full-head default or linear rotary scaling")
+            if settings.keys() - {"type", "rope_type", "rope_theta", "factor", "partial_rotary_factor"}:
+                raise ValueError("Unrecognized Gemma 3 rotary parameters")
+            fallback = config.get("rope_theta", 1e6) if full else config.get("rope_local_base_freq", 1e4)
+            theta = _positive_float(settings.get("rope_theta", fallback), "rope_theta")
+            factor = _positive_float(settings.get("factor"), "factor") if scaling == "linear" else 1.0
+            tables[kind] = (theta, factor)
+        return tables
+
+    def rotary_embeddings(self, position_ids, dtype):
+        powers = torch.arange(0, self.head_dim, 2, device=position_ids.device, dtype=torch.float32) / self.head_dim
+        tables = {}
+        for kind, (theta, factor) in self.rope.items():
+            cos, sin = rotary_cos_sin(position_ids, 1 / (theta**powers) / factor, dtype)
+            tables[kind] = (cos.unsqueeze(1), sin.unsqueeze(1))
+        return tables
