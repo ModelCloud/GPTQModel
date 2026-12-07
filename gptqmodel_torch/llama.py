@@ -175,6 +175,7 @@ def _validate(config, family):
         "seed_oss": "SeedOss",
         "cohere_compass_text": "CohereCompass",
         "granitemoe": "GraniteMoe",
+        "granitemoehybrid": "GraniteMoeHybrid",
         "granitemoeshared": "GraniteMoeShared",
     }.get(family, family.capitalize())
     mixed_schedule = family in ("cohere2", "cohere2_moe", "cohere_compass_text", "cwm")
@@ -843,6 +844,7 @@ _DECODERS = {
     "gpt_neox": (".gpt_neox", "StandaloneGPTNeoX"),
     "gpt_neox_japanese": (".gpt_neox", "StandaloneGPTNeoXJapanese"),
     "granite": (".granite", "StandaloneGranite"),
+    "granitemoehybrid": (".granitemoehybrid", "StandaloneGraniteMoeHybrid"),
     "granitemoe": (".granitemoe", "StandaloneGraniteMoe"),
     "granitemoeshared": (".granitemoe", "StandaloneGraniteMoeShared"),
     "helium": (".native_dense", "StandaloneHelium"),

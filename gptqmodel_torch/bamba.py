@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Bamba decoder with alternating grouped state-space and partial-rotary attention layers."""
 
-import math
-
 from torch import nn
 
 from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
@@ -21,24 +19,7 @@ class _BambaLayer(nn.Module):
         if index in config["attn_layer_indices"]:
             self.self_attn = _PartialRotaryAttention(config, index, heads, kv_heads, head_dim, group)
         else:
-            self.mamba = _Mixer(
-                {
-                    **config,
-                    "intermediate_size": config["hidden_size"] * config.get("mamba_expand", 2),
-                    "num_heads": config.get("mamba_n_heads", 128),
-                    "head_dim": config.get("mamba_d_head", 64),
-                    "n_groups": config.get("mamba_n_groups", 1),
-                    "state_size": config.get("mamba_d_state", 256),
-                    "conv_kernel": config.get("mamba_d_conv", 4),
-                    "chunk_size": config.get("mamba_chunk_size", 256),
-                    "time_step_limit": config.get("time_step_limit") or (0.0, math.inf),
-                    "layer_norm_epsilon": config["rms_norm_eps"],
-                    "use_bias": config.get("mamba_proj_bias", False),
-                    "use_conv_bias": config.get("mamba_conv_bias", True),
-                },
-                index,
-                group,
-            )
+            self.mamba = _Mixer.from_hybrid_config(config, index, group, default_head_dim=64)
 
     def forward(self, x, rotations, mask, recurrent_mask, cache):
         h = self.input_layernorm(x)

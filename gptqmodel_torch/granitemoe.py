@@ -13,18 +13,23 @@ from .mixtral import apply_experts, normalize_expert_index
 
 
 class _GraniteExperts(nn.Module):
-    def __init__(self, config, group):
+    def __init__(self, config, group, *, stable_routing=True):
         super().__init__()
         count = config["num_local_experts"]
         self.router = nn.Linear(config["hidden_size"], count, bias=False)
         self.experts = nn.ModuleList(_MLP(config, group) for _ in range(count))
         self.top_k = config["num_experts_per_tok"]
+        self.stable_routing = stable_routing
 
     def forward(self, x):
         tokens = x.flatten(0, 1)
         scores = self.router(tokens)
-        selected = scores.argsort(dim=-1, descending=True, stable=True)[:, : self.top_k]
-        weights = scores.gather(-1, selected).softmax(-1, dtype=torch.float32).to(x.dtype)
+        if self.stable_routing:
+            selected = scores.argsort(dim=-1, descending=True, stable=True)[:, : self.top_k]
+            chosen = scores.gather(-1, selected)
+        else:
+            chosen, selected = scores.topk(self.top_k, dim=-1)
+        weights = chosen.softmax(-1, dtype=torch.float32).to(x.dtype)
         return apply_experts(tokens, self.experts, selected, weights).reshape_as(x)
 
 
@@ -77,30 +82,34 @@ class StandaloneGraniteMoe(StandaloneGranite):
         super().__init__(config)
 
     def normalize_checkpoint_index(self, index):
-        aliases = {
-            ".block_sparse_moe.input_linear.weight": ".block_sparse_moe.experts.gate_up_proj",
-            ".block_sparse_moe.output_linear.weight": ".block_sparse_moe.experts.down_proj",
-            ".block_sparse_moe.router.layer.weight": ".block_sparse_moe.router.weight",
-        }
-        refs = {}
-        for name, ref in index.refs.items():
-            for old, new in aliases.items():
-                if name.endswith(old):
-                    name = name[: -len(old)] + new
-                    break
-            if name in refs:
-                raise ValueError(f"Conflicting Granite MoE checkpoint aliases for {name}")
-            refs[name] = ref
-        if refs.keys() != index.refs.keys():
-            index = CheckpointIndexView(refs)
-        return normalize_expert_index(
-            index,
-            self.config["num_local_experts"],
-            self.config["hidden_size"],
-            self.config["intermediate_size"],
-            self.family,
-            module="block_sparse_moe",
-        )
+        return normalize_granite_expert_index(index, self.config)
+
+
+def normalize_granite_expert_index(index, config):
+    aliases = {
+        ".block_sparse_moe.input_linear.weight": ".block_sparse_moe.experts.gate_up_proj",
+        ".block_sparse_moe.output_linear.weight": ".block_sparse_moe.experts.down_proj",
+        ".block_sparse_moe.router.layer.weight": ".block_sparse_moe.router.weight",
+    }
+    refs = {}
+    for name, ref in index.refs.items():
+        for old, new in aliases.items():
+            if name.endswith(old):
+                name = name[: -len(old)] + new
+                break
+        if name in refs:
+            raise ValueError(f"Conflicting Granite MoE checkpoint aliases for {name}")
+        refs[name] = ref
+    if refs.keys() != index.refs.keys():
+        index = CheckpointIndexView(refs)
+    return normalize_expert_index(
+        index,
+        config["num_local_experts"],
+        config["hidden_size"],
+        config["intermediate_size"],
+        config["model_type"],
+        module="block_sparse_moe",
+    )
 
 
 class StandaloneGraniteMoeShared(StandaloneGraniteMoe):

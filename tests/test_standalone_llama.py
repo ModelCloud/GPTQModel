@@ -244,7 +244,7 @@ def _run(mode, checkpoint, device, destination):
     padding_positions = family in {"roberta-prelayernorm", "roberta", "camembert", "xlm-roberta", "data2vec-text"}
     cached_reference = padding_positions or family in ("phimoe", "internlm2", "baichuan")
     lfm2 = family in {"lfm2", "lfm2_moe"}
-    conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "nemotron_h"}
+    conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "nemotron_h", "granitemoehybrid"}
     stream_reference = qwen4 or cached_reference or conv_hybrid or family in {
         "mamba2", "modernbert-decoder", "roformer", "electra", "megatron-bert", "rembert",
     }
