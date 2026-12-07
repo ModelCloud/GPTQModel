@@ -168,6 +168,12 @@ RoBERTa-PreLayerNorm keeps its pre-attention, pre-MLP, and final norms in the ch
 
 Fuyu uses the standalone Persimmon text decoder with a linear projection of flattened image patches. Pass the prepared patch tensor as `pixel_values` or `image_patches` alongside token IDs containing one placeholder per patch. Continuous dispatch projects each request's patches at prefill. The `Emu3` and `emu3_text_model` routes accept discrete token IDs and generate text or image token IDs. The image codec and composite Emu3 checkpoints have a separate runtime contract.
 
+The `llava_qwen2` route supports FastVLM and CLIP-based visual towers with a Qwen2 decoder. Install the `fastvlm` extra for the FastViTHD tower. It supplies timm for the image backbone. Pass the processor's image tensors and image sizes with the token IDs. The prefill adapter expands image placeholders and supplies only the resulting request-local text states and position metadata to paged decoding.
+
+Nemotron-H text uses separate recurrent, attention, dense MLP, and expert blocks in the order specified by the checkpoint. Requests retain Mamba2 state and KV pages only for the layers that use them. The 8B dense-text and sparse Nano checkpoint schemas were checked. The standalone route serves the causal language model without auxiliary MTP blocks.
+
+CWM uses Llama decoder blocks with full or sliding attention according to each layer's schedule. Sarvam-105B reuses DeepSeek's compressed latent cache and normalizes released expert tensor names during load. JAIS 2 uses affine LayerNorm and squared ReLU with the shared dense projection layer. Megatron-BERT and RemBERT use the same causal checkpoint and request-cache path as the other BERT variants, with their own checkpoint names and embedding widths.
+
 | Standalone entry point | Configuration selected by this expansion | Retained request state |
 | --- | --- | --- |
 | `load_checkpoint` for MPT, InternLM2, and Emu3 text | Fused QKV, grouped QKV, and Llama-style attention respectively | Paged KV |
