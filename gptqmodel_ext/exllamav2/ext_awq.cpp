@@ -1,4 +1,5 @@
 #include "ext_common.h"
+#include <limits>
 #include <optional>
 #include <torch/library.h>
 
@@ -74,6 +75,8 @@ int64_t make_q_matrix(
         TORCH_CHECK_SHAPES(q_weight, 1, gptq_scales, 1, 1);
         groups = gptq_qzeros.size(0);
         height = q_weight.size(0) * 8;
+        TORCH_CHECK(gptq_scales.size(0) == groups,
+                    "ExLlamaV2 AWQ scales and zeros must have the same number of groups");
     }
 
     TORCH_CHECK(groups > 0, "ExLlamaV2 AWQ requires at least one scale group, got ", groups);
@@ -88,6 +91,9 @@ int64_t make_q_matrix(
     // index. Already-shuffled matrices do not consume g_idx.
     if (gptq_g_idx.defined() && !gptq_g_idx.device().is_meta() && !already_shuffled)
     {
+        constexpr int64_t max_rows = int64_t{std::numeric_limits<uint16_t>::max()} + 1;
+        TORCH_CHECK(height <= max_rows,
+                    "ExLlamaV2 AWQ act-order supports at most ", max_rows, " rows, got ", height);
         TORCH_CHECK(gptq_g_idx.is_cpu(), "gptq_g_idx must be a CPU tensor");
         TORCH_CHECK(gptq_g_idx.numel() == height,
                     "gptq_g_idx has ", gptq_g_idx.numel(), " entries but the weight has ", height, " rows");

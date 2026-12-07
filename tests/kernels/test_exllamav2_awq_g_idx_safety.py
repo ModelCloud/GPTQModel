@@ -59,6 +59,14 @@ def test_make_q_matrix_awq_rejects_cuda_g_idx():
         )
 
 
+def test_make_q_matrix_awq_rejects_mismatched_scale_groups():
+    qweight, qzeros, scales, _, _ = _awq_tensors()
+    with pytest.raises(RuntimeError, match="scales and zeros must have the same number of groups"):
+        exllamav2_awq_make_q_matrix(
+            qweight, None, None, None, None, None, qzeros, scales[:-1], None
+        )
+
+
 @pytest.mark.parametrize("bad_len", [64, 256])
 def test_make_q_matrix_awq_rejects_mismatched_g_idx_length(bad_len):
     qweight, qzeros, scales, q_perm, q_invperm = _awq_tensors()
@@ -92,27 +100,41 @@ def test_make_q_matrix_awq_rejects_missing_perm_buffers_with_g_idx():
 def test_make_q_matrix_awq_valid_act_order_and_large_group_prefix_sum():
     # Group 0 holds 36864 rows (>= 32768), which previously overflowed the
     # signed `short` prefix-sum accumulator in make_sequential().
-    in_features, out_features, groups = 40960, 64, 2
+    in_features, out_features, groups = 65536, 64, 2
     qweight, qzeros, scales, q_perm, q_invperm = _awq_tensors(
         in_features=in_features, out_features=out_features, groups=groups
     )
     g_idx = torch.cat(
         [
+            torch.ones((in_features - 36864,), dtype=torch.int32),
             torch.zeros((36864,), dtype=torch.int32),
-            torch.ones((4096,), dtype=torch.int32),
         ]
     )
 
-    handle = exllamav2_awq_make_q_matrix(
-        qweight, q_perm, q_invperm, None, None, None, qzeros, scales, g_idx
-    )
+    stream = torch.cuda.Stream(device=qweight.device)
+    stream.wait_stream(torch.cuda.current_stream(qweight.device))
+    with torch.cuda.stream(stream):
+        handle = exllamav2_awq_make_q_matrix(
+            qweight, q_perm, q_invperm, None, None, None, qzeros, scales, g_idx
+        )
+    torch.cuda.current_stream(qweight.device).wait_stream(stream)
     try:
         assert handle != 0
-        expected = torch.arange(in_features, dtype=torch.int64)
+        expected = torch.argsort(g_idx, stable=True)
         assert torch.equal(q_perm.cpu().to(torch.int64) & 0xFFFF, expected)
-        assert torch.equal(q_invperm.cpu().to(torch.int64) & 0xFFFF, expected)
+        assert torch.equal(q_invperm.cpu().to(torch.int64) & 0xFFFF, expected.argsort())
     finally:
         exllamav2_free_q_matrix(handle, awq=True)
+
+
+def test_make_q_matrix_awq_rejects_rows_beyond_the_permutation_width():
+    in_features = 65536 + 8
+    qweight, qzeros, scales, q_perm, q_invperm = _awq_tensors(in_features=in_features)
+    g_idx = torch.zeros(in_features, dtype=torch.int32, device="cpu")
+    with pytest.raises(RuntimeError, match="act-order supports at most 65536 rows"):
+        exllamav2_awq_make_q_matrix(
+            qweight, q_perm, q_invperm, None, None, None, qzeros, scales, g_idx
+        )
 
 
 def test_make_q_matrix_awq_already_shuffled_skips_g_idx():

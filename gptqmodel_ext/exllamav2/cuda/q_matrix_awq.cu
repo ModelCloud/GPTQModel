@@ -643,8 +643,11 @@ bool QMatrix::make_sequential(const uint32_t* cpu_g_idx)
 
     // Move to CUDA
 
-    cudaMemcpyAsync(cuda_q_perm, cpu_x_map16, height * sizeof(uint16_t), cudaMemcpyHostToDevice);
-    cudaMemcpyAsync(cuda_q_invperm, cpu_x_map_inv16, height * sizeof(uint16_t), cudaMemcpyHostToDevice);
+    const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    const size_t perm_bytes = static_cast<size_t>(height) * sizeof(uint16_t);
+    err = cudaMemcpyAsync(cuda_q_perm, cpu_x_map16, perm_bytes, cudaMemcpyHostToDevice, stream);
+    if (err == cudaSuccess)
+        err = cudaMemcpyAsync(cuda_q_invperm, cpu_x_map_inv16, perm_bytes, cudaMemcpyHostToDevice, stream);
 
     // Rearrange rows in w
 
@@ -654,27 +657,27 @@ bool QMatrix::make_sequential(const uint32_t* cpu_g_idx)
     gridDim.x = DIVIDE(width, THREADS_X);
     gridDim.y = height / 8;
 
-    make_sequential_kernel<<<gridDim, blockDim, 0, at::cuda::getCurrentCUDAStream()>>>
-    (
-        cuda_q_weight,
-        cuda_new_qweight,
-        cuda_q_perm,
-        height / 8,
-        width
-    );
+    if (err == cudaSuccess)
+    {
+        make_sequential_kernel<<<gridDim, blockDim, 0, stream>>>(
+            cuda_q_weight, cuda_new_qweight, cuda_q_perm, height / 8, width);
+        err = cudaGetLastError();
+    }
 
     // Replace qweights
 
-    cudaMemcpyAsync(cuda_q_weight, cuda_new_qweight, qweight_bytes, cudaMemcpyDeviceToDevice);
+    if (err == cudaSuccess)
+        err = cudaMemcpyAsync(cuda_q_weight, cuda_new_qweight, qweight_bytes, cudaMemcpyDeviceToDevice, stream);
 
     // Cleanup
 
-    cudaDeviceSynchronize();
+    // Wait for any queued copies before releasing their host staging buffers.
+    const cudaError_t sync_err = cudaStreamSynchronize(stream);
 
     cudaFree(cuda_new_qweight);
     free(cpu_g_idx_map);
     free(cpu_x_map);
     free(cpu_x_map_inv);
 
-    return true;
+    return err == cudaSuccess && sync_err == cudaSuccess;
 }
