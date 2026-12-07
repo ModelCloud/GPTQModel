@@ -25,13 +25,13 @@ class GatedMLP(nn.Module):
     up_name = "up_proj"
     down_name = "down_proj"
 
-    def __init__(self, hidden_size, intermediate_size, *, bias, linear):
+    def __init__(self, hidden_size, intermediate_size, *, bias, linear, down_bias=None):
         super().__init__()
         self.hidden_size = hidden_size
         self.intermediate_size = intermediate_size
         self.add_module(self.gate_name, linear(hidden_size, intermediate_size, bias=bias))
         self.add_module(self.up_name, linear(hidden_size, intermediate_size, bias=bias))
-        self.add_module(self.down_name, linear(intermediate_size, hidden_size, bias=bias))
+        self.add_module(self.down_name, linear(intermediate_size, hidden_size, bias=bias if down_bias is None else down_bias))
 
     def forward(self, x, activation):
         gate = activation(getattr(self, self.gate_name)(x))

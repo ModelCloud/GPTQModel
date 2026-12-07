@@ -997,6 +997,7 @@ _DECODERS = {
     "stablelm": (".native_dense", "StandaloneStableLm"),
     "stablelm_epoch": (".native_dense", "StandaloneStableLmEpoch"),
     "starcoder2": (".starcoder2", "StandaloneStarcoder2"),
+    "telechat": (".telechat", "StandaloneTelechat"),
     "vaultgemma": (".decoder_variants", "StandaloneVaultGemma"),
     "xlstm": (".xlstm", "StandaloneXLSTM"),
     "youtu": (".deepseek", "StandaloneYoutu"),

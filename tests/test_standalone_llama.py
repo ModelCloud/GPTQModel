@@ -191,8 +191,8 @@ def _run(mode, checkpoint, device, destination):
         from gptqmodel import BACKEND, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
-        # Youtu's tied head amplifies FP16 eager-attention rounding differences.
-        attention = "sdpa" if family == "youtu" else "eager"
+        # Use the same attention kernel as the standalone paths for Youtu and TeleChat.
+        attention = "sdpa" if family in ("youtu", "telechat") else "eager"
         wrapped = GPTQModel.load(
             str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation=attention
         )
@@ -247,7 +247,7 @@ def _run(mode, checkpoint, device, destination):
     padding_positions = family in {
         "roberta-prelayernorm", "roberta", "camembert", "xlm-roberta", "xlm-roberta-xl", "data2vec-text",
     }
-    cached_reference = padding_positions or family in ("phimoe", "internlm2", "baichuan", "deci", "nemotron-nas")
+    cached_reference = padding_positions or family in ("phimoe", "internlm2", "baichuan", "deci", "nemotron-nas", "telechat")
     lfm2 = family in {"lfm2", "lfm2_moe"}
     conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "jamba", "zamba", "nemotron_h", "granitemoehybrid"}
     stream_reference = qwen4 or cached_reference or conv_hybrid or family in {

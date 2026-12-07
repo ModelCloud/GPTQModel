@@ -225,6 +225,10 @@ _CALIBRATION_PLANS.update({
         ("self_attn.kv_b_proj",),
         *_GROUPS[1:],
     )),
+    "telechat": CalibrationPlan(
+        (("self_attention.query", "self_attention.key_value"), ("self_attention.dense",), *_GROUPS[2:]),
+        "transformer.h", ("transformer.word_embeddings_layernorm",),
+    ),
 })
 
 

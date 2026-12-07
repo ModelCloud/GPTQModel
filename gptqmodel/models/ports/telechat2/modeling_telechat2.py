@@ -20,6 +20,9 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from gptqmodel_torch.nn import apply_rotary as _rotate
+from gptqmodel_torch.telechat import telechat_rotary
+
 from ...dispatch import is_dispatch_cache
 from .configuration_telechat2 import Telechat2Config
 
@@ -43,24 +46,11 @@ class RotaryEmbedding(nn.Module):
         self.config = config
 
     def forward(self, x, offset):
-        length = max(offset + x.shape[-2], self.config.training_seqlen)
-        alpha = max(2 ** math.ceil(math.log2(length / self.config.base_seqlen) + 1) - 1, 1)
-        base = self.config.rope_theta * alpha ** (self.dim / (self.dim - 2))
-        inv = 1.0 / (base ** (torch.arange(0, self.dim, 2, device=x.device, dtype=torch.float32) / self.dim))
-        positions = torch.arange(offset, offset + x.shape[-2], device=x.device, dtype=torch.float32)
-        angles = torch.outer(positions, inv)
-        angles = torch.cat((angles, angles), dim=-1)
-        scale = max(1.0, 1 + 0.1 * math.log(length / self.config.training_seqlen))
-        # Source rounds the trigonometric table to half BEFORE amplitude scaling.
-        cos, sin = scale * angles.cos().half(), scale * angles.sin().half()
-        if self.config.telechat_rope_precision == "bfloat16":
-            cos, sin = cos.bfloat16(), sin.bfloat16()
-        return cos, sin
-
-
-def _rotate(x, cos, sin):
-    first, second = x.chunk(2, dim=-1)
-    return x * cos + torch.cat((-second, first), dim=-1) * sin
+        positions = torch.arange(offset, offset + x.shape[-2], device=x.device)
+        return telechat_rotary(
+            positions, self.dim, self.config.rope_theta, self.config.base_seqlen, self.config.training_seqlen,
+            self.config.telechat_rope_precision == "bfloat16",
+        )
 
 
 class TelechatAttention(nn.Module):
