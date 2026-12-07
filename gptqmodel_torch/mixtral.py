@@ -81,7 +81,7 @@ class StandaloneMixtral(_StandaloneDecoder):
         )
 
 
-def normalize_expert_index(index, count, width, inner, family, *, module="mlp"):
+def normalize_expert_index(index, count, width, inner, family, *, module="mlp", layers="model.layers"):
     """Resolve split and fused expert tensors using bounded safetensors byte ranges."""
     refs = {}
 
@@ -99,7 +99,7 @@ def normalize_expert_index(index, count, width, inner, family, *, module="mlp"):
                 lambda match: match[1] + "." + {"1": "gate_proj", "2": "down_proj", "3": "up_proj"}[match[2]] + ".",
                 name,
             )
-        bank = re.fullmatch(rf"(model\.layers\.\d+\.{re.escape(module)}\.experts)\.(gate_up_proj|down_proj)", name)
+        bank = re.fullmatch(rf"({re.escape(layers)}\.\d+\.{re.escape(module)}\.experts)\.(gate_up_proj|down_proj)", name)
         if bank is None:
             insert(name, ref)
             continue

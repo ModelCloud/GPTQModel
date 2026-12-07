@@ -394,10 +394,10 @@ class _Attention(nn.Module):
 
 class _MLP(GatedMLP):
     activation = staticmethod(F.silu)
-    def __init__(self, config, group):
+    def __init__(self, config, group, *, linear=None):
         super().__init__(
             config["hidden_size"], config["intermediate_size"], bias=config.get("mlp_bias", False),
-            linear=partial(packed_linear, config, group_size=group),
+            linear=linear or partial(packed_linear, config, group_size=group),
         )
 
     def forward(self, x):
@@ -795,6 +795,7 @@ _DECODERS = {
     "qwen2_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),
     "qwen2_5_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),
     "qwen2_vl": (".qwen2_vl", "StandaloneQwen2VL"),
+    "qwen3_vl_moe": (".qwen3_vl", "StandaloneQwen3VLMoe"),
     "qwen3_vl": (".qwen3_vl", "StandaloneQwen3VL"),
     "qwen3": StandaloneQwen3,
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
