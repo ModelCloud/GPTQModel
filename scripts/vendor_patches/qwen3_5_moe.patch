@@ -1,6 +1,6 @@
 --- a/qwen3_5_moe/modeling_qwen3_5_moe.py
 +++ b/qwen3_5_moe/modeling_qwen3_5_moe.py
-@@ -30,8 +30,7 @@
+@@ -24,8 +24,7 @@
  
  from transformers import initialization as init
  from transformers.activations import ACT2FN
@@ -10,7 +10,7 @@
  from transformers.integrations import (
      use_experts_implementation,
      use_kernel_forward_from_hub,
-@@ -70,6 +69,12 @@
+@@ -64,6 +63,12 @@
  )
  from ..auto import AutoModel
  from .configuration_qwen3_5_moe import Qwen3_5MoeConfig, Qwen3_5MoeTextConfig, Qwen3_5MoeVisionConfig
@@ -23,7 +23,7 @@
  
  
  logger = logging.get_logger(__name__)
-@@ -626,8 +631,13 @@
+@@ -620,8 +625,13 @@
  
          # Set up dimensions for reshapes later
          batch_size, seq_len, _ = hidden_states.shape
@@ -38,7 +38,7 @@
              recurrent_state = cache.get_recurrent_state(self.layer_idx, state_idx=0)
          else:
              recurrent_state = None
-@@ -669,7 +679,42 @@
+@@ -663,7 +673,42 @@
          # If the model is loaded in fp16, without the .float() here, A might be -inf
          g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
  
@@ -82,7 +82,7 @@
              core_attn_out, last_recurrent_state = torch_recurrent_gated_delta_rule(
                  query,
                  key,
-@@ -744,7 +789,7 @@
+@@ -738,7 +783,7 @@
              )
  
          # Update cache
@@ -91,7 +91,7 @@
              cache.update_recurrent_state(last_recurrent_state, self.layer_idx)
  
          # reshape input data into 2D tensor
-@@ -1396,6 +1441,10 @@
+@@ -1390,6 +1435,10 @@
  class Qwen3_5MoeTextModel(Qwen3_5MoePreTrainedModel):
      config: Qwen3_5MoeTextConfig
  
@@ -102,7 +102,7 @@
      def __init__(self, config: Qwen3_5MoeTextConfig):
          super().__init__(config)
          self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-@@ -1429,7 +1478,12 @@
+@@ -1423,7 +1472,12 @@
              inputs_embeds = self.embed_tokens(input_ids)
  
          if use_cache and cache is None:
@@ -116,7 +116,7 @@
  
          # the hard coded `4` is for text, temporal, height and width.
          if position_ids is None:
-@@ -1917,7 +1971,7 @@
+@@ -1911,7 +1965,7 @@
  
  
  @auto_docstring
@@ -125,7 +125,7 @@
      _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
      _tp_plan = {"lm_head": "colwise_gather_output"}
      _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
-@@ -2029,7 +2083,7 @@
+@@ -2023,7 +2077,7 @@
          return self.image_outputs.pooler_output
  
  

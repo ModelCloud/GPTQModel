@@ -107,7 +107,15 @@ NATIVE_BASE_IMPORT = (
 )
 
 
+MODULAR_BANNER = re.compile(
+    r"^#[ \t]*🚨+\n#[ \t]+This file was automatically generated from "
+    r"src/transformers/[^\n]+\n(?:#[^\n]*\n){3}#[ \t]*🚨+\n",
+    re.M,
+)
+
+
 def rewrite(text):
+    text = MODULAR_BANNER.sub("", text, count=1)
     text = ABSOLUTE_MODELS.sub(lambda m: "gptqmodel.models.ports.native." + m.group(1) + ".", text)
     if NATIVE_BASE.search(text):
         # Transformers skips conversion mappings/native init for "custom code" (any class outside

@@ -46,9 +46,9 @@
  # Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
 +# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
  # Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
- #                🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨
- #           This file was automatically generated from src/transformers/models/falcon_h1/modular_falcon_h1.py.
-@@ -1316,7 +1317,7 @@
+ # Copyright 2025 Technology Innovation Institute and the HuggingFace Inc. team. All rights reserved.
+ #
+@@ -1310,7 +1311,7 @@
          }
  
      def prepare_inputs_for_generation(self, input_ids, **kwargs):

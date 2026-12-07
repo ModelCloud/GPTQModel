@@ -1,6 +1,6 @@
 --- a/hunyuan_v1_moe/modeling_hunyuan_v1_moe.py
 +++ b/hunyuan_v1_moe/modeling_hunyuan_v1_moe.py
-@@ -352,6 +352,9 @@
+@@ -346,6 +346,9 @@
      config: HunYuanMoEV1Config
      base_model_prefix = "model"
      supports_gradient_checkpointing = True

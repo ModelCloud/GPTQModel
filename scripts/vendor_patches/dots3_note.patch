@@ -1,6 +1,6 @@
 --- a/dots3_note/modeling_dots3_note.py
 +++ b/dots3_note/modeling_dots3_note.py
-@@ -381,7 +381,10 @@
+@@ -375,7 +375,10 @@
          scores = torch.matmul(q.float(), k.transpose(-1, -2).float().unsqueeze(1))
          scores = F.relu(scores * self.softmax_scale)
  

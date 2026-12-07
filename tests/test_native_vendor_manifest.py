@@ -116,3 +116,8 @@ def test_patches_apply_strictly():
         generator.apply_patch(drifted, patch, "fam")
     with pytest.raises(SystemExit, match="not add or remove"):
         generator.make_patch("fam", before, {"m.py": before["m.py"], "new.py": "x\n"})
+
+
+def test_vendored_modules_omit_upstream_modular_editing_instructions():
+    for path in NATIVE.rglob("*.py"):
+        assert "This file was automatically generated from src/transformers/" not in path.read_text(), path

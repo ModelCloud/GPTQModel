@@ -1,6 +1,6 @@
 --- a/cohere_compass/configuration_cohere_compass.py
 +++ b/cohere_compass/configuration_cohere_compass.py
-@@ -133,7 +133,13 @@
+@@ -127,7 +127,13 @@
  
      def convert_rope_params_to_dict(self, **kwargs):
          # allow per layer rope with optional NoPE layers

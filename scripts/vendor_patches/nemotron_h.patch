@@ -40,9 +40,9 @@
  # Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
 +# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
  # Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
- #                🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨
- #           This file was automatically generated from src/transformers/models/nemotron_h/modular_nemotron_h.py.
-@@ -1102,7 +1103,6 @@
+ # Copyright 2024 The HuggingFace Inc. team. All rights reserved.
+ # Copyright (c) 2025, NVIDIA CORPORATION. All rights reserved.
+@@ -1096,7 +1097,6 @@
      supports_gradient_checkpointing = True
      _no_split_modules = ["NemotronHBlock"]
      _supports_flash_attn = True
@@ -50,7 +50,7 @@
      _supports_sdpa = True
      _supports_flex_attn = True
      _can_compile_fullgraph = True
-@@ -1179,6 +1179,7 @@
+@@ -1173,6 +1173,7 @@
      def __init__(self, config: NemotronHConfig):
          super().__init__(config)
  
@@ -58,7 +58,7 @@
          self.embeddings = nn.Embedding(config.vocab_size, config.hidden_size)
          self.layers = nn.ModuleList([NemotronHBlock(config, layer_idx=idx) for idx in range(config.num_hidden_layers)])
  
-@@ -1211,6 +1212,8 @@
+@@ -1205,6 +1206,8 @@
          if inputs_embeds is None:
              inputs_embeds = self.embeddings(input_ids)
  
@@ -67,7 +67,7 @@
          if use_cache and cache is None:
              cache = DynamicCache(config=self.config)
  
-@@ -1331,7 +1334,7 @@
+@@ -1325,7 +1328,7 @@
          )
  
      def prepare_inputs_for_generation(self, input_ids, **kwargs):

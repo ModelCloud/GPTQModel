@@ -4,9 +4,9 @@
  # Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
 +# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
  # Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
- #                🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨
- #           This file was automatically generated from src/transformers/models/hunyuan_vl/modular_hunyuan_vl.py.
-@@ -1184,7 +1185,7 @@
+ # Copyright (C) 2026 THL A29 Limited, a Tencent company and the HuggingFace Inc. team. All rights reserved.
+ #
+@@ -1178,7 +1179,7 @@
          >>> model_id = "tencent/HunyuanOCR"
          >>> processor = AutoProcessor.from_pretrained(model_id, backend="pil")
          >>> model = HunYuanVLForConditionalGeneration.from_pretrained(

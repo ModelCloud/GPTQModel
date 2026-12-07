@@ -669,6 +669,8 @@ derive from; see the [model port inventory](docs/transformers5-model-ports.md).
 
 ## Attributions and citations 📚
 
+Many of GPT-QModel’s model implementations adapt code from Hugging Face Transformers. We credit the Transformers authors and contributors. See the [upstream model implementations](https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models) and Wolf et al. (2020), [*Transformers: State-of-the-Art Natural Language Processing*](https://aclanthology.org/2020.emnlp-demos.6/).
+
 GPT-QModel builds on the research and open-source projects below. Please cite
 GPT-QModel and the methods you use; full author lists, BibTeX, and attribution
 details are available in the [citation reference](https://github.com/ModelCloud/GPTQModel/blob/main/docs/citations.md).

@@ -4,9 +4,9 @@
  # Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
 +# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
  # Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
- #                🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨🚨
- #           This file was automatically generated from src/transformers/models/ovis2/modular_ovis2.py.
-@@ -354,7 +355,7 @@
+ # Copyright 2025 The HuggingFace Inc. team. All rights reserved.
+ #
+@@ -348,7 +349,7 @@
      input_modalities = ("image", "text")
      supports_gradient_checkpointing = True
      _no_split_modules = ["Ovis2VisionAttention"]
