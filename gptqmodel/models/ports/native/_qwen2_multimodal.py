@@ -18,6 +18,8 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from gptqmodel_torch.nn import select_multimodal_rotary
+
 from .qwen2.modeling_qwen2 import (
     Qwen2Attention,
     Qwen2DecoderLayer,
@@ -35,12 +37,8 @@ class MultimodalRotaryEmbedding(Qwen2RotaryEmbedding):
         if position_ids.ndim == 2:
             position_ids = position_ids.unsqueeze(0).expand(3, -1, -1)
         cos, sin = super().forward(x, position_ids)
-        sections = self.config.rope_parameters["mrope_section"] * 2
-
-        def select(tensor):
-            return torch.cat([chunk[index % 3] for index, chunk in enumerate(tensor.split(sections, dim=-1))], dim=-1)
-
-        return select(cos), select(sin)
+        sections = self.config.rope_parameters["mrope_section"]
+        return select_multimodal_rotary(cos, sections), select_multimodal_rotary(sin, sections)
 
 
 class MultimodalAttention(Qwen2Attention):

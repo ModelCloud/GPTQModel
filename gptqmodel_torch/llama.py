@@ -54,7 +54,10 @@ def _rope_config(config):
         fields.update(("mscale", "mscale_all_dim"))
     if scaling.keys() - fields:
         raise ValueError(f"Unsupported rotary fields {sorted(scaling.keys() - fields)}")
-    if scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1:
+    if (
+        config["model_type"] not in ("nemotron", "stablelm")
+        and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
+    ):
         raise ValueError("Llama requires full-head rotary embeddings")
     rope = {
         "type": kind,
@@ -129,23 +132,30 @@ def _qwen_windows(config):
 
 def _validate(config, family):
     title = {
+        "qwen2_moe": "Qwen2Moe",
         "qwen3_moe": "Qwen3Moe",
+        "hyperclovax": "HyperCLOVAX",
+        "stablelm": "StableLm",
+        "seed_oss": "SeedOss",
+        "cohere_compass_text": "CohereCompass",
         "granitemoe": "GraniteMoe",
         "granitemoeshared": "GraniteMoeShared",
     }.get(family, family.capitalize())
-    is_qwen = family in ("qwen2", "qwen3")
+    is_qwen = family in ("qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
     if config.get("architectures") and config["architectures"] != [title + "ForCausalLM"]:
         raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
-    if family not in ("starcoder2", "ministral3") and config.get("hidden_act", "silu") != "silu":
+    if family not in ("starcoder2", "ministral3", "arcee", "nemotron") and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
-    if family == "llama" and window is not None:
-        raise ValueError("StandaloneLlama requires full causal attention")
+    if family in ("llama", "helium", "seed_oss", "stablelm") and window is not None:
+        raise ValueError(f"Standalone{title} requires full causal attention")
     if not is_qwen and window is not None:
         _positive_int(window, "sliding_window")
-    if is_qwen and any(config.get(key) for key in ("mlp_bias", "num_experts", "num_local_experts", "vision_config")):
+    if family in ("qwen2", "qwen3") and any(
+        config.get(key) for key in ("mlp_bias", "num_experts", "num_local_experts", "vision_config")
+    ):
         raise ValueError(f"Standalone{title} requires the dense text decoder")
     if family in ("mistral", "ministral3") and any(
         config.get(k)
@@ -163,7 +173,7 @@ def _validate(config, family):
         config.get("is_encoder_decoder")
         or config.get("rope_interleaved")
         or config.get("add_cross_attention")
-        or (config.get("use_qk_norm") and family not in ("qwen3", "qwen3_moe", "cohere"))
+        or (config.get("use_qk_norm") and family not in ("qwen3", "qwen3_moe", "cohere", "cohere2", "cohere_compass_text"))
         or config.get("attention_logit_softcapping")
         or config.get("final_logit_softcapping")
     ):
@@ -188,6 +198,7 @@ def _validate(config, family):
         raise ValueError("head_dim must be even for rotary embeddings")
     if (
         not is_qwen
+        and family not in ("cohere2", "cohere_compass_text")
         and config.get("layer_types") is not None
         and config["layer_types"]
         != ["sliding_attention" if window else "full_attention"] * config["num_hidden_layers"]
@@ -196,6 +207,8 @@ def _validate(config, family):
     _positive_float(config.get("rms_norm_eps", 1e-6), "rms_norm_eps")
     group = packed_group_size(config)
     windows = _qwen_windows(config) if is_qwen else (window,) * config["num_hidden_layers"]
+    if family in ("cohere2", "cohere_compass_text"):
+        windows = tuple(window if kind == "sliding_attention" else None for kind in config["layer_types"])
     return heads, kv_heads, head_dim, group, _rope_config(config), windows
 
 
@@ -307,12 +320,15 @@ class _Attention(nn.Module):
         self.scale = None
         self.repeats = heads // kv_heads
         width = config["hidden_size"]
-        qwen2 = config["model_type"] == "qwen2"
+        qwen2 = config["model_type"] in ("qwen2", "qwen2_moe")
         bias = qwen2 or config.get("attention_bias", False)
         self.q_proj = packed_linear(config, width, heads * head_dim, group, bias)
         self.k_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
         self.v_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
-        self.o_proj = packed_linear(config, heads * head_dim, width, group, bias and not qwen2)
+        out_bias = config.get("attention_out_bias", False) if config["model_type"] == "seed_oss" else (
+            bias and not qwen2 and config["model_type"] not in ("helium", "stablelm")
+        )
+        self.o_proj = packed_linear(config, heads * head_dim, width, group, out_bias)
         self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe")
         if self.per_head_qk_norm:
             self.q_norm = _RMSNorm(head_dim, config.get("rms_norm_eps", 1e-6))
@@ -498,6 +514,10 @@ class _StandaloneDecoder(nn.Module):
     def project_logits(self, hidden):
         return self.lm_head(hidden)
 
+    def validate_position_ids(self, position_ids, batch, length):
+        if position_ids.ndim != 2 or position_ids.size(-1) != length or position_ids.size(0) not in (1, batch):
+            raise ValueError("position_ids must match the input sequence and batch")
+
     def rotary_embeddings(self, position_ids, dtype):
         return _rotary(position_ids, self.head_dim, self.rope, dtype)
 
@@ -537,8 +557,7 @@ class _StandaloneDecoder(nn.Module):
                 position_ids = torch.arange(length, device=x.device) + offsets[:, None]
             else:
                 position_ids = timeline[None, :]
-        if position_ids.ndim != 2 or position_ids.size(-1) != length or position_ids.size(0) not in (1, x.size(0)):
-            raise ValueError("position_ids must match the input sequence and batch")
+        self.validate_position_ids(position_ids, x.size(0), length)
         x = self.add_position_embeddings(x, position_ids)
         rotations = self.rotary_embeddings(position_ids, x.dtype)
         masks = {}
@@ -627,14 +646,26 @@ class StandaloneQwen3(_StandaloneDecoder):
 
 
 _DECODERS = {
+    "arcee": (".decoder_variants", "StandaloneArcee"),
     "bart": (".bart", "StandaloneBart"),
+    "bert": (".bert", "StandaloneBert"),
+    "bert-generation": (".bert", "StandaloneBert"),
     "bloom": (".bloom", "StandaloneBloom"),
+    "codegen": (".classic_gpt", "StandaloneCodeGen"),
     "cohere": (".cohere", "StandaloneCohere"),
+    "cohere2": (".cohere2", "StandaloneCohere2"),
+    "cohere_compass_text": (".cohere_compass", "StandaloneCohereCompassText"),
+    "dbrx": (".dbrx", "StandaloneDbrx"),
+    "dbrx_converted": (".dbrx", "StandaloneDbrxConverted"),
     "deepseek_vl": (".deepseek_vl", "StandaloneDeepseekVL"),
+    "ernie": (".bert", "StandaloneBert"),
     "gemma": (".gemma", "StandaloneGemma"),
     "gemma2": (".gemma", "StandaloneGemma2"),
     "gemma3": (".gemma3_vision", "StandaloneGemma3"),
     "gemma3_text": (".gemma", "StandaloneGemma3Text"),
+    "gpt-sw3": (".gpt2", "StandaloneGPT2"),
+    "gpt_bigcode": (".classic_gpt", "StandaloneGPTBigCode"),
+    "gpt_neo": (".classic_gpt", "StandaloneGPTNeo"),
     "gpt2": (".gpt2", "StandaloneGPT2"),
     "gptj": (".gptj", "StandaloneGPTJ"),
     "falcon_mamba": (".mamba", "StandaloneFalconMamba"),
@@ -642,6 +673,8 @@ _DECODERS = {
     "granite": (".granite", "StandaloneGranite"),
     "granitemoe": (".granitemoe", "StandaloneGraniteMoe"),
     "granitemoeshared": (".granitemoe", "StandaloneGraniteMoeShared"),
+    "helium": (".native_dense", "StandaloneHelium"),
+    "hyperclovax": (".decoder_variants", "StandaloneHyperCLOVAX"),
     "internlm3": (".llama_variants", "StandaloneInternLM3"),
     "iquestcoder": (".llama_variants", "StandaloneIQuestCoder"),
     "llama": StandaloneLlama,
@@ -651,19 +684,29 @@ _DECODERS = {
     "ministral3": (".ministral3", "StandaloneMinistral3"),
     "mistral": StandaloneMistral,
     "mixtral": (".mixtral", "StandaloneMixtral"),
+    "nemotron": (".decoder_variants", "StandaloneNemotron"),
     "olmo": (".olmo", "StandaloneOlmo"),
     "olmo2": (".olmo2", "StandaloneOlmo2"),
     "olmo3": (".olmo", "StandaloneOlmo3"),
     "olmoe": (".olmoe", "StandaloneOlmoe"),
+    "openai-gpt": (".classic_gpt", "StandaloneOpenAIGPT"),
     "opt": (".opt", "StandaloneOPT"),
     "phi3": (".phi3", "StandalonePhi3"),
+    "qwen": (".qwen", "StandaloneQwen"),
     "qwen2": StandaloneQwen2,
+    "qwen2_5_vl": (".qwen2_vl", "StandaloneQwen25VL"),
     "qwen2_audio": (".qwen2_audio", "StandaloneQwen2Audio"),
+    "qwen2_moe": (".qwen2_moe", "StandaloneQwen2Moe"),
+    "qwen2_vl": (".qwen2_vl", "StandaloneQwen2VL"),
     "qwen3": StandaloneQwen3,
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
     "rwkv": (".rwkv", "StandaloneRWKV"),
+    "seed_oss": (".native_dense", "StandaloneSeedOss"),
     "smollm3": (".smollm3", "StandaloneSmolLM3"),
+    "stablelm": (".native_dense", "StandaloneStableLm"),
+    "stablelm_epoch": (".native_dense", "StandaloneStableLmEpoch"),
     "starcoder2": (".starcoder2", "StandaloneStarcoder2"),
+    "vaultgemma": (".decoder_variants", "StandaloneVaultGemma"),
     "xlstm": (".xlstm", "StandaloneXLSTM"),
     "yi": (".yi", "StandaloneYi"),
 }

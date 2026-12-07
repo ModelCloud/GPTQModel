@@ -1,0 +1,381 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""OpenAI GPT, GPT-Neo, GPTBigCode and CodeGen checkpoint layouts on the standalone GPT backbone."""
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from .activations import ACT2FN
+from .checkpoint import CheckpointIndexView
+from .gpt2 import _MLP, StandaloneGPT2, _Attention, _Transformer
+from .gptj import _MLP as _ParallelMLP
+from .gptj import StandaloneGPTJ, _rotate_prefix
+from .llama import _positive_float, _positive_int, packed_group_size, packed_linear
+
+
+def _attend(query, key, value, index, mask, cache, scale=None):
+    if cache is not None:
+        key, value = cache.update(key, value, index)
+    mixed = F.scaled_dot_product_attention(
+        query,
+        key,
+        value,
+        attn_mask=mask,
+        is_causal=mask is None and query.size(2) > 1,
+        scale=scale,
+        enable_gqa=query.size(1) != key.size(1),
+    )
+    return mixed.transpose(1, 2).flatten(2)
+
+
+class _NeoProjections(nn.Module):
+    def __init__(self, config, index, group):
+        super().__init__()
+        self.index = index
+        width = config["hidden_size"]
+        self.head_dim = width // config["n_head"]
+        self.q_proj = packed_linear(config, width, width, group, False)
+        self.k_proj = packed_linear(config, width, width, group, False)
+        self.v_proj = packed_linear(config, width, width, group, False)
+        self.out_proj = packed_linear(config, width, width, group, True)
+
+    def forward(self, x, mask, cache):
+        q, k, v = (
+            proj(x).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
+            for proj in (self.q_proj, self.k_proj, self.v_proj)
+        )
+        return self.out_proj(_attend(q, k, v, self.index, mask, cache, scale=1.0))
+
+
+class _NeoAttention(nn.Module):
+    def __init__(self, config, index, group):
+        super().__init__()
+        self.attention = _NeoProjections(config, index, group)
+
+    def forward(self, x, mask, cache):
+        return self.attention(x, mask, cache)
+
+
+class _BigCodeAttention(nn.Module):
+    def __init__(self, config, index, group):
+        super().__init__()
+        self.index = index
+        width = config["hidden_size"]
+        self.head_dim = width // config["n_head"]
+        self.multi_query = config.get("multi_query", True)
+        kv_width = self.head_dim if self.multi_query else width
+        self.scale = self.head_dim**-0.5 if config.get("scale_attn_weights", True) else 1.0
+        self.c_attn = packed_linear(config, width, width + 2 * kv_width, group, True)
+        self.c_proj = packed_linear(config, width, width, group, True)
+
+    def forward(self, x, mask, cache):
+        packed = self.c_attn(x)
+        if self.multi_query:
+            parts = packed.split((x.size(-1), self.head_dim, self.head_dim), dim=-1)
+            q, k, v = (p.unflatten(-1, (-1, self.head_dim)).transpose(1, 2) for p in parts)
+        else:
+            q, k, v = packed.unflatten(-1, (-1, 3 * self.head_dim)).transpose(1, 2).chunk(3, dim=-1)
+        return self.c_proj(_attend(q, k, v, self.index, mask, cache, self.scale))
+
+
+class _CodeGenAttention(nn.Module):
+    def __init__(self, config, index, group):
+        super().__init__()
+        width = config["hidden_size"]
+        self.index = index
+        self.partitions = config["partitions"]
+        self.head_dim = width // config["n_head"]
+        self.qkv_proj = packed_linear(config, width, 3 * width, group, False)
+        self.out_proj = packed_linear(config, width, width, group, False)
+
+    def forward(self, x, rotations, mask, cache):
+        shards = self.qkv_proj(x).unflatten(-1, (self.partitions, -1))
+        parts = shards.chunk(3, dim=-1)
+        q, v, k = (p.reshape(*x.shape[:2], -1, self.head_dim).transpose(1, 2) for p in parts)
+        q, k = (_rotate_prefix(p, *rotations).to(v.dtype) for p in (q, k))
+        return self.out_proj(_attend(q, k, v, self.index, mask, cache))
+
+
+def _activation(config):
+    name = config["activation_function"]
+    if name not in ("gelu_pytorch_tanh", "gelu_new", "gelu", "relu", "silu"):
+        raise ValueError(f"Unsupported activation {name!r}")
+    return ACT2FN[name]
+
+
+class _SerialBlock(nn.Module):
+    def __init__(self, config, index, group):
+        super().__init__()
+        width, eps = config["hidden_size"], config["layer_norm_epsilon"]
+        attention = _NeoAttention if config["model_type"] == "gpt_neo" else _BigCodeAttention
+        self.attn = attention(config, index, group)
+        self.ln_1 = nn.LayerNorm(width, eps)
+        self.ln_2 = nn.LayerNorm(width, eps)
+        self.mlp = _MLP(config, group, _activation(config))
+
+    def forward(self, x, rotations, mask, cache):
+        x = x + self.attn(self.ln_1(x), mask, cache)
+        return x + self.mlp(self.ln_2(x))
+
+
+class _ParallelBlock(nn.Module):
+    def __init__(self, config, index, group):
+        super().__init__()
+        self.attn = _CodeGenAttention(config, index, group)
+        self.ln_1 = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
+        self.mlp = _ParallelMLP(config, group)
+
+    def forward(self, x, rotations, mask, cache):
+        normalized = self.ln_1(x)
+        return self.attn(normalized, rotations, mask, cache) + self.mlp(normalized) + x
+
+
+class _PostNormBlock(nn.Module):
+    def __init__(self, config, index, group):
+        super().__init__()
+        self.attn = _Attention(config, index, group)
+        self.mlp = _MLP(config, group, _activation(config))
+        self.ln_1 = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
+        self.ln_2 = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
+
+    def forward(self, x, rotations, mask, cache):
+        x = self.ln_1(x + self.attn(x, mask, cache))
+        return self.ln_2(x + self.mlp(x))
+
+
+class _OpenAIBackbone(_Transformer):
+    @property
+    def embed_tokens(self):
+        return self.tokens_embed
+
+    @property
+    def norm(self):
+        return self.layernorm
+
+
+class _ClassicGPT(StandaloneGPTJ):
+    block_class = _SerialBlock
+    learned_positions = True
+    backbone_class = _Transformer
+    embedding_name = "wte"
+    position_name = "wpe"
+    post_norm = False
+
+    def __init__(self, config):
+        nn.Module.__init__(self)
+        if config.get("model_type") != self.family or config.get("architectures") not in (
+            None,
+            [],
+            [self.architecture],
+        ):
+            raise ValueError(f"Expected a {self.architecture} checkpoint")
+        if config.get("is_encoder_decoder") or config.get("add_cross_attention"):
+            raise ValueError(f"{self.family} requires decoder-only attention")
+        config = {**self.defaults, **config}
+        self.configure(config)
+        width = _positive_int(config["n_embd"], "n_embd")
+        heads = _positive_int(config["n_head"], "n_head")
+        count = _positive_int(config["n_layer"], "n_layer")
+        if width % heads:
+            raise ValueError("hidden width must be divisible by the attention head count")
+        for name in ("tie_word_embeddings", "multi_query", "scale_attn_weights"):
+            if name in config and type(config[name]) is not bool:
+                raise ValueError(f"{name} must be boolean")
+        config["hidden_size"] = width
+        if config.get("n_inner") is not None:
+            _positive_int(config["n_inner"], "n_inner")
+        vocab = _positive_int(config["vocab_size"], "vocab_size")
+        context = _positive_int(config["n_positions"], "n_positions")
+        eps = _positive_float(config["layer_norm_epsilon"], "layer_norm_epsilon")
+        self.layer_windows = self.windows(config, count)
+        self.mixed_windows = len(set(self.layer_windows)) > 1
+        self.window = None if self.mixed_windows else self.layer_windows[0]
+        group = packed_group_size(config)
+        self.transformer = self.backbone_class()
+        setattr(self.transformer, self.embedding_name, nn.Embedding(vocab, width))
+        if self.learned_positions:
+            setattr(self.transformer, self.position_name, nn.Embedding(context, width))
+        self.transformer.h = nn.ModuleList(self.block_class(config, i, group) for i in range(count))
+        if self.post_norm:
+            self.transformer.layernorm = nn.Identity()
+        else:
+            self.transformer.ln_f = nn.LayerNorm(width, eps)
+        self.lm_head = nn.Linear(width, vocab, bias=not self.learned_positions)
+        self.config = config
+        self.tie_weights()
+        self.eval()
+
+    def configure(self, config):
+        pass
+
+    def windows(self, config, count):
+        return (None,) * count
+
+    def rotary_embeddings(self, position_ids, dtype):
+        if self.learned_positions:
+            return None
+        return super().rotary_embeddings(position_ids, torch.float32)
+
+    def add_position_embeddings(self, hidden, position_ids):
+        return (
+            hidden + getattr(self.transformer, self.position_name)(position_ids) if self.learned_positions else hidden
+        )
+
+    def project_logits(self, hidden):
+        logits = self.lm_head(hidden)
+        return logits if self.learned_positions else logits.float()
+
+
+class StandaloneGPTBigCode(_ClassicGPT):
+    family = "gpt_bigcode"
+    architecture = "GPTBigCodeForCausalLM"
+    defaults = {
+        "n_embd": 768,
+        "n_head": 12,
+        "n_layer": 12,
+        "n_positions": 1024,
+        "vocab_size": 50257,
+        "activation_function": "gelu_pytorch_tanh",
+        "tie_word_embeddings": True,
+        "layer_norm_epsilon": 1e-5,
+    }
+
+
+class StandaloneGPTNeo(_ClassicGPT):
+    family = "gpt_neo"
+    architecture = "GPTNeoForCausalLM"
+    defaults = {
+        "hidden_size": 2048,
+        "num_heads": 16,
+        "num_layers": 24,
+        "max_position_embeddings": 2048,
+        "vocab_size": 50257,
+        "activation_function": "gelu_new",
+        "tie_word_embeddings": True,
+        "layer_norm_epsilon": 1e-5,
+    }
+
+    def configure(self, config):
+        config.update(
+            n_embd=config["hidden_size"],
+            n_head=config["num_heads"],
+            n_layer=config["num_layers"],
+            n_positions=config["max_position_embeddings"],
+            n_inner=config.get("intermediate_size"),
+        )
+
+    def windows(self, config, count):
+        schedule = config.get("attention_types")
+        if schedule is None:
+            schedule = [[["global", "local"], 12]]
+        kinds = []
+        for names, repetitions in schedule:
+            if not isinstance(names, (list, tuple)) or any(name not in ("global", "local") for name in names):
+                raise ValueError("Invalid GPT-Neo attention_types")
+            repeats = _positive_int(repetitions, "attention repetitions")
+            if len(names) * repeats + len(kinds) > count:
+                raise ValueError("GPT-Neo attention schedule exceeds num_layers")
+            kinds.extend(list(names) * repeats)
+        if len(kinds) != count or ("attention_layers" in config and config["attention_layers"] != kinds):
+            raise ValueError("GPT-Neo attention schedule must match its decoder layers")
+        window = _positive_int(config.get("window_size", 256), "window_size")
+        return tuple(window if name == "local" else None for name in kinds)
+
+
+    def normalize_checkpoint_index(self, index):
+        # GPT-Neo 4.x sometimes persisted the otherwise derived causal masks.
+        refs = index.refs.copy()
+        size = self.config["n_positions"]
+        for i, window in enumerate(self.layer_windows):
+            prefix = f"transformer.h.{i}.attn.attention."
+            scalar = refs.pop(prefix + "masked_bias", None)
+            if scalar is not None and (
+                scalar.shape != () or scalar.dtype != torch.float32 or scalar.load().item() != -1e9
+            ):
+                raise ValueError(f"Invalid historical GPT-Neo masked_bias at {scalar.name}")
+            mask = refs.pop(prefix + "bias", None)
+            if mask is None:
+                continue
+            if mask.shape != (1, 1, size, size) or mask.dtype not in (torch.uint8, torch.bool):
+                raise ValueError(f"Invalid historical GPT-Neo mask at {mask.name}")
+            values = mask.load()[0, 0]
+            positions = torch.arange(size, device="cpu")
+            # Bound the validation scratch even when the context is long.
+            rows = max(1, 262144 // size)
+            for start in range(0, size, rows):
+                queries = positions[start : start + rows, None]
+                expected = positions <= queries
+                if window is not None:
+                    expected &= positions > queries - window
+                if not torch.equal(values[start : start + rows], expected):
+                    raise ValueError(f"Invalid historical GPT-Neo mask values at {mask.name}")
+        return CheckpointIndexView(refs) if len(refs) != len(index.refs) else index
+
+
+class StandaloneCodeGen(_ClassicGPT):
+    family = "codegen"
+    architecture = "CodeGenForCausalLM"
+    block_class = _ParallelBlock
+    learned_positions = False
+    defaults = {
+        "n_embd": 4096,
+        "n_head": 16,
+        "n_layer": 28,
+        "n_positions": 2048,
+        "vocab_size": 50400,
+        "activation_function": "gelu_new",
+        "tie_word_embeddings": False,
+        "layer_norm_epsilon": 1e-5,
+    }
+
+    def configure(self, config):
+        heads = _positive_int(config["n_head"], "n_head")
+        width = _positive_int(config["n_embd"], "n_embd")
+        dim = width // heads
+        head_dim = config.get("head_dim", dim)
+        layout = config.get("qkv_layout")
+        if head_dim is None:
+            if layout is None:
+                raise ValueError("A null CodeGen head_dim requires an explicit qkv_layout")
+        elif type(head_dim) is not int or head_dim != dim:
+            raise ValueError("Invalid CodeGen head_dim")
+        if layout is None:
+            layout = "qvk_8" if "head_dim" in config else "qvk_4"
+        partitions = {"qvk_4": 4, "qvk_8": 8}.get(layout)
+        if partitions is None or heads % partitions:
+            raise ValueError("CodeGen attention heads must match the QVK partition layout")
+        config["partitions"] = partitions
+        self.head_dim = config.get("rotary_dim", 64)
+        if self.head_dim is None:
+            self.head_dim = dim
+        _positive_int(self.head_dim, "rotary_dim")
+        if self.head_dim % 2 or self.head_dim > dim:
+            raise ValueError("CodeGen rotary_dim must be even and fit the attention head")
+        self.rope = {"type": "default", "theta": 10000.0}
+
+
+class StandaloneOpenAIGPT(_ClassicGPT):
+    family = "openai-gpt"
+    architecture = "OpenAIGPTLMHeadModel"
+    block_class = _PostNormBlock
+    backbone_class = _OpenAIBackbone
+    embedding_name = "tokens_embed"
+    position_name = "positions_embed"
+    tied_embedding_key = "transformer.tokens_embed.weight"
+    post_norm = True
+    defaults = {
+        "n_embd": 768,
+        "n_head": 12,
+        "n_layer": 12,
+        "n_positions": 512,
+        "vocab_size": 40478,
+        "afn": "gelu",
+        "tie_word_embeddings": True,
+        "layer_norm_epsilon": 1e-5,
+    }
+    normalize_checkpoint_index = StandaloneGPT2.normalize_checkpoint_index
+
+    def configure(self, config):
+        config["activation_function"] = "gelu_new" if config["afn"] == "gelu" else config["afn"]
+        config["n_inner"] = 4 * config["n_embd"]

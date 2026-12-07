@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """NanoChat with nonparametric RMS normalization and soft-capped logits."""
 from torch import nn
-from transformers.activations import ACT2FN
 from transformers.modeling_layers import GradientCheckpointingLayer
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..native.gemma2.modeling_gemma2 import Gemma2ForCausalLM
 from ..native.llama.configuration_llama import LlamaConfig

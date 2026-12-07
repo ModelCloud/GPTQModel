@@ -293,6 +293,8 @@ def rewrite(text):
         text = text[: m.end()] + NATIVE_BASE_IMPORT + text[m.end():] if m else NATIVE_BASE_IMPORT + text
     text = FRAMEWORK_BARE.sub(r"\1\2from transformers import", text)
     text = FRAMEWORK.sub(r"\1\2from transformers.", text)
+    # Model ports and the standalone runtime share the same activation registry.
+    text = re.sub(r"^([ \t]*)from transformers\.activations import ", r"\1from gptqmodel_torch.activations import ", text, flags=re.M)
     text = AUTO.sub("from ..auto import", text)
     if "SubConfigSpec" in text and "from ..auto import" in text:
         # SubConfigSpec resolves model types through a registry; use the package-local one.

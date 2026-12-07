@@ -18,9 +18,10 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.modeling_outputs import BaseModelOutputWithPooling
 from transformers.modeling_utils import PreTrainedModel
+
+from gptqmodel_torch.activations import ACT2FN
 
 from .configuration import Inkling2LoopVisionConfig
 

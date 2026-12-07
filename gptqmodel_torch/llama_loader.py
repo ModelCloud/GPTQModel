@@ -7,7 +7,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from .checkpoint import _model_index, checkpoint_tied_keys
+from .checkpoint import _checkpoint_index, checkpoint_tied_keys
 from .checkpoint_inspection import read_config
 from .gptq import GPTQLinear
 from .llama import _AWQLinear, decoder_class
@@ -51,15 +51,19 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
         raise ValueError("dtype must be float16, bfloat16, or float32")
 
     config = read_config(directory).config
+    cls = decoder_class(config, required_family=required_family)
+    index = _checkpoint_index(directory)
+    construct = getattr(cls, "from_packed_index", None)
     with torch.device("meta"):
-        cls = decoder_class(config, required_family=required_family)
-        model = cls(config)
+        model = cls(config) if construct is None else construct(config, index)
     expected = model.state_dict(keep_vars=True)
     seen = set()
     tied = checkpoint_tied_keys(model)
     shared = None
     keep_in_fp32 = frozenset(getattr(model, "keep_in_fp32", ()))
-    index = _model_index(directory, model)
+    normalize = getattr(model, "normalize_checkpoint_index", None)
+    if normalize is not None:
+        index = normalize(index)
     if dtype is None:
         embedding = getattr(model, "tied_embedding_key", "model.embed_tokens.weight")
         for key in tied or (embedding,):

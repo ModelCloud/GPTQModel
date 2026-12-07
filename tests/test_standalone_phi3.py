@@ -44,12 +44,18 @@ def test_phi3_packed_projection_logits_and_generation(tmp_path, fmt, window, dev
     names = set()
     for name, projection in model.named_modules():
         if hasattr(projection, "qweight"):
-            reference.get_submodule(name).weight.copy_(projection(torch.eye(projection.in_features, device=device)).T)
+            owner, leaf = name.rsplit(".", 1)
+            if leaf in ("gate_proj", "up_proj"):
+                fused = reference.get_submodule(owner + ".gate_up_proj").weight
+                weight = fused.chunk(2, dim=0)[int(leaf == "up_proj")]
+            else:
+                weight = reference.get_submodule(name).weight
+            weight.copy_(projection(torch.eye(projection.in_features, device=device)).T)
             names.add(name)
     assert names == {
         f"model.layers.{i}.{name}"
         for i in range(2)
-        for name in ("self_attn.qkv_proj", "self_attn.o_proj", "mlp.gate_up_proj", "mlp.down_proj")
+        for name in ("self_attn.qkv_proj", "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")
     }
     ids = torch.tensor([[0, 0, 1, 2, 3, 4, 5, 6], [2, 3, 4, 5, 6, 7, 8, 9]], device=device)
     padding = ids.ne(0)
@@ -90,3 +96,128 @@ def test_phi3_packed_projection_logits_and_generation(tmp_path, fmt, window, dev
     config_json.write_text(json.dumps(invalid))
     with pytest.raises(ValueError, match="fixed default rotary"):
         quantize_checkpoint(source, tmp_path / "unsupported", group_size=16)
+
+
+@pytest.mark.parametrize("fmt", ["gemm", "gptq", "gptq_v2"])
+@torch.inference_mode()
+def test_phi3_legacy_packed_gate_up_reloads_per_layer(tmp_path, fmt):
+    from safetensors.torch import save_file
+
+    from gptqmodel_torch.checkpoint import checkpoint_tensors
+
+    source = tmp_path / "source"
+    torch.manual_seed(682)
+    config = Phi3Config(
+        vocab_size=48,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        pad_token_id=0,
+        eos_token_id=2,
+    )
+    Phi3ForCausalLM(config).save_pretrained(source)
+    packed = quantize_checkpoint(source, tmp_path / "split", group_size=16, checkpoint_format=fmt)
+    original = load_checkpoint(packed)
+    state = dict(checkpoint_tensors(packed))
+    prefix = "model.layers.0.mlp."
+    # A real descriptor for each packed layout, including legacy exports
+    # containing an explicit shared activation-order map.
+    for part in ("qweight", "qzeros", "scales", "g_idx"):
+        gate = state.pop(prefix + "gate_proj." + part, None)
+        if gate is None:
+            continue
+        up = state.pop(prefix + "up_proj." + part)
+        if part == "g_idx":
+            assert torch.equal(gate, up)
+            merged = gate
+        else:
+            merged = torch.cat((gate, up), dim=1)
+        state[prefix + "gate_up_proj." + part] = merged
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    metadata = json.loads((packed / "config.json").read_text())
+    metadata["quantization_config"]["true_sequential"] = True
+    (legacy / "config.json").write_text(json.dumps(metadata))
+    save_file(state, legacy / "model.safetensors")
+    restored = load_checkpoint(legacy)
+    ids = torch.tensor([[1, 8, 9, 5]])
+    assert hasattr(restored.model.layers[0].mlp, "gate_up_proj")
+    assert hasattr(restored.model.layers[1].mlp, "gate_proj")
+    torch.testing.assert_close(restored(ids).logits, original(ids).logits)
+
+    state[prefix + "gate_proj.qweight"] = state[prefix + "gate_up_proj.qweight"].clone()
+    save_file(state, legacy / "model.safetensors")
+    with pytest.raises(ValueError, match="Unexpected|Conflicting"):
+        load_checkpoint(legacy)
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"))],
+)
+def test_phi3_converted_split_checkpoint_loads_in_production(tmp_path, device):
+    from safetensors.torch import load_file
+
+    from tests.test_llama_local_port import save_tokenizer
+    from tests.test_standalone_llama import _worker
+
+    source, packed = tmp_path / "source", tmp_path / "packed"
+    torch.manual_seed(762)
+    config = Phi3Config(
+        vocab_size=96,
+        hidden_size=64,
+        intermediate_size=96,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        pad_token_id=0,
+        eos_token_id=2,
+    )
+    Phi3ForCausalLM(config).half().save_pretrained(source, max_shard_size="48KB")
+    save_tokenizer(source)
+    _worker("convert_gptq_v2", source, "cpu", packed)
+    standalone, production = tmp_path / "standalone", tmp_path / "production"
+    _worker("standalone", packed, device, standalone)
+    _worker("reference", packed, device, production)
+    expected = load_file(production.with_suffix(".safetensors"))["logits"]
+    for value in load_file(standalone.with_suffix(".safetensors")).values():
+        torch.testing.assert_close(value, expected, atol=1e-3, rtol=2e-3)
+    assert json.loads(standalone.read_text()) == json.loads(production.read_text())
+
+
+@torch.inference_mode()
+def test_phi3_legacy_awq_word_crosses_gate_up_boundary(tmp_path):
+    from safetensors.torch import save_file
+
+    from gptqmodel_torch.awq import dequantize_gemm
+    from gptqmodel_torch.awq_quantize import quantize_awq_weight
+
+    config = Phi3Config(
+        vocab_size=48,
+        hidden_size=32,
+        intermediate_size=20,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        pad_token_id=0,
+        eos_token_id=2,
+    )
+    torch.manual_seed(346)
+    reference = Phi3ForCausalLM(config).eval()
+    metadata = config.to_dict()
+    metadata["quantization_config"] = {"quant_method": "awq", "version": "gemm", "bits": 4, "group_size": -1}
+    (tmp_path / "config.json").write_text(json.dumps(metadata))
+    state = dict(reference.state_dict())
+    for name, module in reference.named_modules():
+        if not name.startswith("model.layers.") or not isinstance(module, torch.nn.Linear):
+            continue
+        values = quantize_awq_weight(state.pop(name + ".weight"), group_size=-1)
+        state.update({name + "." + key: value for key, value in values.items()})
+        dense = dequantize_gemm(values["qweight"], values["qzeros"], values["scales"], 4, -1)
+        module.weight.copy_(dense.T)
+    save_file(state, tmp_path / "model.safetensors")
+    ids = torch.tensor([[1, 4, 6, 8]])
+    restored = load_checkpoint(tmp_path)
+    torch.testing.assert_close(restored(ids).logits, reference(ids).logits, atol=2e-5, rtol=1e-4)

@@ -13,10 +13,11 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import GenerationMixin, PreTrainedModel
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ...dispatch import is_dispatch_cache
 from .configuration_pangu import GPTPanguConfig

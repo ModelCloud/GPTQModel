@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """GPT-J inference with parallel attention/MLP residuals and pairwise rotary embeddings."""
 
-import math
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .activations import ACT2FN
 from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
 
 
@@ -45,10 +45,6 @@ class _Attention(nn.Module):
         return self.out_proj(mixed.transpose(1, 2).reshape_as(x))
 
 
-def _gelu_new(x):
-    return 0.5 * x * (1.0 + torch.tanh(math.sqrt(2.0 / math.pi) * (x + 0.044715 * x.pow(3))))
-
-
 class _MLP(nn.Module):
     def __init__(self, config, group):
         super().__init__()
@@ -57,11 +53,10 @@ class _MLP(nn.Module):
         inner = 4 * width if inner is None else _positive_int(inner, "n_inner")
         self.fc_in = packed_linear(config, width, inner, group, True)
         self.fc_out = packed_linear(config, inner, width, group, True)
-        activations = {"gelu_new": _gelu_new, "gelu": F.gelu, "relu": F.relu, "silu": F.silu}
         name = config.get("activation_function", "gelu_new")
-        if name not in activations:
+        if name not in ("gelu_new", "gelu", "relu", "silu"):
             raise ValueError(f"Unsupported GPT-J activation_function {name!r}")
-        self.act = activations[name]
+        self.act = ACT2FN[name]
 
     def forward(self, x):
         return self.fc_out(self.act(self.fc_in(x)))
