@@ -19,6 +19,7 @@ from gptqmodel.quantization.cptc import (
     _resolve_storage_device,
     decode_e2m5,
     decode_weight,
+    fit_gaussian_table,
     gaussian_table,
     pack_states,
     quantize_weight,
@@ -100,64 +101,88 @@ def cptc_two_accelerators():
     return torch.device("cuda", 0), torch.device("cuda", 1)
 
 
-def test_e2m5_bytes_and_rounding_boundaries():
-    codes = torch.arange(256, dtype=torch.uint8)
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16, torch.float32, torch.float64))
+def test_e2m5_bytes_and_rounding_boundaries(device, dtype):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("E2M5 accelerator rounding needs a CUDA or ROCm device")
+    codes = torch.arange(256, dtype=torch.uint8, device=device)
     values = decode_e2m5(codes)
-    expected = torch.tensor([_e2m5_oracle(code) for code in range(256)])
+    expected = torch.tensor([_e2m5_oracle(code) for code in range(256)], dtype=torch.float32, device=device)
     torch.testing.assert_close(values, expected, atol=0, rtol=0, equal_nan=True)
     assert values[128].signbit() and not values[0].signbit()
 
-    lower = torch.arange(126, dtype=torch.uint8)
+    lower = torch.arange(126, dtype=torch.uint8, device=device)
     upper = lower + 1
-    middle = (expected[lower.long()] + expected[upper.long()]) / 2
+    middle = ((expected[lower.long()] + expected[upper.long()]) / 2).to(dtype)
     before = torch.nextafter(middle, torch.full_like(middle, -math.inf))
     after = torch.nextafter(middle, torch.full_like(middle, math.inf))
     tie = torch.where(lower % 2 == 0, lower, upper)
     for points, magnitudes in ((before, lower), (middle, tie), (after, upper)):
         assert torch.equal(snap_e2m5(points), magnitudes)
         assert torch.equal(snap_e2m5(-points), magnitudes | 128)
-    extremes = torch.tensor([-100000, -7.75, -0.0, 0.0, 7.75, 100000])
+    extremes = torch.tensor([-math.inf, -7.75, -0.0, 0.0, 7.75, math.inf], device=device, dtype=dtype)
     assert snap_e2m5(extremes).tolist() == [254, 254, 128, 0, 126, 126]
 
 
-def test_snap_e2m5_reuses_cached_grid(monkeypatch):
-    """Repeated rounding builds the constant E2M5 grid once per dtype.
+def test_snap_e2m5_fake_tensor_does_not_affect_eager():
+    from torch._subclasses.fake_tensor import FakeTensorMode
 
-    ``snap_e2m5`` used to allocate and decode a fresh 127-entry grid on every
-    call, which table fitting repeated for each candidate. Count the decodes
-    while checking the rounded codes against the expected E2M5 codes.
-    """
+    points = torch.tensor([1.0, -7.0])
+    expected = torch.tensor([32, 248], dtype=torch.uint8)
+    for _ in range(2):
+        with FakeTensorMode():
+            fake_codes = snap_e2m5(torch.empty(2))
+            assert fake_codes.shape == points.shape
+            assert fake_codes.dtype == torch.uint8
+        assert torch.equal(snap_e2m5(points), expected)
+
+
+def test_snap_e2m5_cold_graph_capture_does_not_affect_eager(monkeypatch):
     from gptqmodel.quantization import cptc as cptc_module
 
-    # Clear the cache when the fix is present; the unfixed code has no cache.
-    grid_builder = getattr(cptc_module, "_e2m5_grid", None)
-    if grid_builder is not None:
-        grid_builder.cache_clear()
-
-    decoded_codes = []
+    if not torch.cuda.is_available():
+        pytest.skip("CPTC graph capture requires a CUDA or ROCm device")
+    points = torch.tensor([1.0, -7.0], device="cuda")
+    expected = torch.tensor([32, 248], dtype=torch.uint8)
     original_decode = cptc_module.decode_e2m5
+    builds = []
 
-    def counting_decode(codes):
-        decoded_codes.append(codes.detach().clone())
+    def decode(codes):
+        builds.append(codes.device)
         return original_decode(codes)
 
-    monkeypatch.setattr(cptc_module, "decode_e2m5", counting_decode)
+    monkeypatch.setattr(cptc_module, "decode_e2m5", decode)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        captured = snap_e2m5(points)
+    assert torch.equal(snap_e2m5(points).cpu(), expected)
+    assert builds == [points.device, points.device]
 
-    points = torch.tensor(
-        [-7.75, -1.0, -0.03125, -0.0, 0.0, 0.03125, 0.5, 1.0, 7.75, 100000.0],
-        dtype=torch.float32,
-    )
-    expected = torch.tensor([254, 160, 129, 128, 0, 1, 16, 32, 126, 126], dtype=torch.uint8)
-    for _ in range(3):
-        assert torch.equal(snap_e2m5(points), expected)
-    assert len(decoded_codes) == 1
-    assert torch.equal(decoded_codes[0].cpu(), torch.arange(127, dtype=torch.uint8))
+    points.copy_(torch.tensor([-0.0, 0.5], device=points.device))
+    graph.replay()
+    assert captured.tolist() == [128, 16]
 
-    half_points = points.half()
-    assert torch.equal(snap_e2m5(half_points), expected)
-    assert torch.equal(snap_e2m5(half_points), expected)
-    # A different dtype owns its own grid, so exactly one more build happens.
-    assert len(decoded_codes) == 2
+
+def test_fit_gaussian_table_reuses_grid_within_each_fit(monkeypatch):
+    from gptqmodel.quantization import cptc as cptc_module
+
+    original_grid = cptc_module._e2m5_grid
+    builds = []
+
+    def build_grid(*args):
+        builds.append(args[0])
+        return original_grid(*args)
+
+    monkeypatch.setattr(cptc_module, "_e2m5_grid", build_grid)
+    spec = CPTCSpec(bits=2, trellis_depth=2, table_q=2)
+    first = fit_gaussian_table(spec, device="cpu", sample_blocks=4, rounds=6, seed=0)
+    assert first.tolist() == [213, 161, 32, 84]
+    assert builds == [first.device]
+
+    second = fit_gaussian_table(spec, device="cpu", sample_blocks=4, rounds=6, seed=1)
+    assert second.tolist() == [213, 159, 35, 86]
+    assert builds == [first.device, second.device]
 
 
 @pytest.mark.parametrize("bits", range(1, 7))
