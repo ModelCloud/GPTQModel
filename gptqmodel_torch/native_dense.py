@@ -10,18 +10,18 @@ from .gptj import _rotate_prefix
 from .llama import _MLP, _Attention, _Layer, _positive_float, _rotary, _StandaloneDecoder
 
 
-class _HeliumAttention(_Attention):
+class _InterleavedRotaryAttention(_Attention):
     def position_qk(self, q, k, rotations):
         return _rotate_prefix(q, *rotations), _rotate_prefix(k, *rotations)
 
 
-class _HeliumLayer(_Layer):
-    attention_class = _HeliumAttention
+class _InterleavedRotaryLayer(_Layer):
+    attention_class = _InterleavedRotaryAttention
 
 
 class StandaloneHelium(_StandaloneDecoder):
     family = "helium"
-    layer_class = _HeliumLayer
+    layer_class = _InterleavedRotaryLayer
 
     def __init__(self, config):
         super().__init__(

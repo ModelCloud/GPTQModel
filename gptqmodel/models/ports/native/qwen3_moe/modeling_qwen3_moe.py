@@ -4,20 +4,26 @@
 
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.integrations.moe import use_experts_implementation
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
-from transformers.modeling_layers import (GenericForQuestionAnswering, GenericForSequenceClassification,
-                                         GenericForTokenClassification, GradientCheckpointingLayer)
-from transformers.modeling_outputs import MoeModelOutputWithPast, MoeCausalLMOutputWithPast
+from transformers.modeling_layers import (
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+    GradientCheckpointingLayer,
+)
+from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.nn import softmax_expert_topk
 
 from ..auto import NativePreTrainedModel
 from .configuration_qwen3_moe import Qwen3MoeConfig
@@ -181,11 +187,8 @@ class Qwen3MoeTopKRouter(nn.Module):
 
     def forward(self, hidden_states):
         logits = nn.functional.linear(hidden_states.reshape(-1, self.hidden_dim), self.weight)
-        scores = logits.softmax(dim=-1, dtype=torch.float32)
-        weights, indices = scores.topk(self.top_k, dim=-1)
-        if self.norm_topk_prob:
-            weights = weights / weights.sum(dim=-1, keepdim=True)
-        return logits, weights.to(logits.dtype), indices
+        weights, indices = softmax_expert_topk(logits, self.top_k, self.norm_topk_prob)
+        return logits, weights, indices
 
 
 class Qwen3MoeSparseMoeBlock(nn.Module):

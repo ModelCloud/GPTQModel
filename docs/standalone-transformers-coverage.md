@@ -102,6 +102,8 @@ A selected class can still reject a given configuration, quantizer, feature or t
 
 The standalone converter supports weight-only round-to-nearest for its registered decoder families. The audit lists the models that also support sequential, activation-calibrated GPTQ on CPU. The caller supplies representative unpadded token IDs. The converter initializes the model's embedding and position modules, collects projection input covariance, applies Hessian-based error feedback, and replays packed groups before calibrating later projections. It materializes one decoder layer at a time and keeps calibration hidden states in host memory. A separate tokenizer can produce these token IDs. The quantized checkpoint uses the same standalone loader and paged decoder as an RTN checkpoint.
 
+Falcon and legacy RefinedWeb, Apertus and Apertus 1.5 text, the classic GPT families, and EXAONE 3 and 4 use this replay path with their own projection layouts. The MiniCPM plan covers dense MLP checkpoints. MiniCPM expert checkpoints use weight-only conversion.
+
 ```mermaid
 flowchart LR
     A[Source embeddings and positions] --> B[Calibration activations]
@@ -131,3 +133,11 @@ The production AWQ processor shares channel statistics, scale grid selection, an
 | Nonstandard tasks and generation | Preserve the native output contract for headless representations, diffusion refinement, trajectories, scores, action predictions, waveforms and parallel audio codebooks. Some checkpoints expose only a decoder tower of a larger architecture. | Compare the appropriate native output and stopping rule for each task, including codes, scores or waveform samples where applicable. |
 
 Use the evidence for a specific family before deciding which pieces can be shared. Establish checkpoint and numerical equivalence with weight-loading and execution tests for the particular architecture.
+
+The released `qwen4_moe_text` route uses the same decoder as `qwen4_exp_text`. The integrated and standalone decoders share the Qwen4 hyperconnection, indexed-attention mask, compressed-state updates, gated delta rule, n-gram embeddings, and rotary operations. The standalone decoder uses the existing packed shared and routed experts. Both runtimes call the same FP32 softmax and top-k selection for Qwen4, including its ordering of tied router scores. The integrated decoder keeps its original expert weight layout.
+
+The `test_released_moe_checkpoint_cached_and_interleaved` regression in `tests/test_standalone_qwen4.py` uses reduced dimensions from the pinned 35B text config and a tied router. It checks production-calibrated AWQ and converted GPTQ v2 checkpoint logits on CPU and CUDA, including cached chunks and interleaved greedy generation in a process that blocks Transformers and GPT-QModel imports.
+
+The `qwen2_vl_text` and `qwen2_5_vl_text` checkpoint types are headless feature extractors. Their embeddings, decoder layers, and output norm live at the checkpoint root. `load_checkpoint(...)(input_ids=ids).last_hidden_state` returns one vector per token. Pass the result's `cache` to the next call to continue that sequence. Token generation uses the corresponding conditional-generation checkpoint with its trained LM head.
+
+Both headless routes reuse the Qwen2-VL text configuration, packed Qwen2 attention and MLP, multimodal rotary operations, and decoder KV cache. The regression in `tests/test_standalone_qwen_vl_text.py` compares features from packed production models on CPU and CUDA, including three spatial axes, a fourth packed-document axis, and interleaved independent caches.

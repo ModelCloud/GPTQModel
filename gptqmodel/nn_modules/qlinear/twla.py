@@ -1,16 +1,22 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Portable TWLA ternary kernel.
+"""TWLA ternary kernel.
 
 The checkpoint stores sixteen two-bit ternary lanes per INT32 word, one FP16
 shift and scale per input group, and the two small Kronecker rotation factors.
-The forward rotates the activation with those factors, applies the optional
-per-token activation quantizer, and decodes one input group at a time so no
-dense weight copy survives the call.
+The forward rotates the activation with those factors and applies the optional
+per-token activation quantizer.
+
+On a measured GPU family the contraction runs through the fused ternary GEMM
+in ``twla_gemm_triton``, which decodes the packed words inside the kernel. The
+portable Torch loop decodes one input group at a time and is the fallback for
+CPU, unmeasured GPU families, missing Triton and compiled traces. Neither path
+keeps a dense weight copy.
 """
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Optional
 
 import torch
@@ -25,7 +31,9 @@ from ...quantization.twla import (
     quantize_activation,
     unpack_trits,
 )
+from ...utils.arch import tuning_family
 from ...utils.backend import BACKEND
+from ...utils.torch import dynamo_is_compiling
 from ..forward_dtype_lock import require_no_forward
 from ..qlinear._numerics import fp32_epilogue_context
 from . import WeightOnlyQuantLinear
@@ -33,8 +41,23 @@ from ._checkpoint_layout import twla_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 
 
+# Only these tuning families use the fused launch.
+TWLA_FUSED_FAMILIES = ("ada", "blackwell", "rdna4")
+
+
+@lru_cache(maxsize=1)
+def _twla_gpu_gemm():
+    """Return the fused ternary GEMM launcher, or ``None`` without Triton."""
+
+    try:
+        from .twla_gemm_triton import twla_gemm
+    except ImportError:
+        return None
+    return twla_gemm
+
+
 class TwlaTorchLinear(WeightOnlyQuantLinear):
-    """Ternary-weight TWLA linear with a portable Torch forward."""
+    """Ternary-weight TWLA linear with a fused GPU forward and a Torch fallback."""
 
     CHECKPOINT_REQUIRED_BUFFERS = (
         "qweight",
@@ -69,7 +92,8 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
     # activation path (act_bits<16) has Tensor.item() graph breaks, but that is
     # an opt-in state, not the default.  CUDA-graph capture is CUDA-only and
     # not measured here; the forward also allocates its output in Python, so the
-    # class does not claim capture.
+    # class does not claim capture.  The fused GPU kernel is skipped while
+    # Dynamo traces, so compiled calls keep this portable path.
     SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.INDUCTOR
     SUPPORTS_GRAPH_CAPTURE = False
     SUPPORTS_COMPILE = False
@@ -386,6 +410,44 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
     def effective_weight(self, *args, **kwargs) -> torch.Tensor:
         return self.dequantize_weight(*args, **kwargs)
 
+    def _can_use_fused(self, x: torch.Tensor) -> bool:
+        """Whether the fused ternary GEMM serves this call.
+
+        The kernel is enabled on the measured tuning families (Ada/Blackwell
+        CUDA and RDNA4 ROCm).  Other families keep the portable Torch path
+        until their launch is measured, and Dynamo keeps it because a Triton
+        launch is not a traced op.
+        """
+
+        if x.device.type != "cuda":
+            return False
+        if x.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+            return False
+        if dynamo_is_compiling():
+            return False
+        if _twla_gpu_gemm() is None:
+            return False
+        if tuning_family(x.device) not in TWLA_FUSED_FAMILIES:
+            return False
+        if self.in_features % TRITS_PER_WORD:
+            return False
+        if self.group_size != -1 and self.group_size % TRITS_PER_WORD:
+            return False
+        if self.qweight.device != x.device:
+            return False
+        return self.bias is None or self.bias.device == x.device
+
+    def _fused_forward(self, x_flat: torch.Tensor) -> torch.Tensor:
+        gemm = _twla_gpu_gemm()
+        return gemm(
+            x_flat,
+            self.qweight,
+            self.scales,
+            self.shifts,
+            self.group_size,
+            self.bias,
+        )
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         out_shape = x.shape[:-1] + (self.out_features,)
         rows = x.numel() // self.in_features
@@ -407,6 +469,9 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
                     self._act_clip_float,
                     group_size=self.group_size,
                 )
+
+            if self._can_use_fused(x_flat):
+                return self._fused_forward(x_flat).reshape(out_shape)
 
             output = torch.zeros(
                 (rows, self.out_features), dtype=torch.float32, device=x.device

@@ -59,7 +59,7 @@ def _rope_config(config):
     if scaling.keys() - fields:
         raise ValueError(f"Unsupported rotary fields {sorted(scaling.keys() - fields)}")
     if (
-        config["model_type"] not in ("nemotron", "stablelm")
+        config["model_type"] not in ("nemotron", "stablelm", "glm", "glm4")
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
         raise ValueError("Llama requires full-head rotary embeddings")
@@ -70,7 +70,9 @@ def _rope_config(config):
     if kind == "llama3":
         for name in ("factor", "low_freq_factor", "high_freq_factor", "original_max_position_embeddings"):
             rope[name] = _positive_float(scaling.get(name), name)
-        if rope["factor"] < 1 or rope["high_freq_factor"] <= rope["low_freq_factor"]:
+        low = rope["low_freq_factor"]
+        high = rope["high_freq_factor"]
+        if rope["factor"] < 1 or high < low or (high == low and config.get("model_type") != "llama4_text"):
             raise ValueError("Invalid Llama 3 rotary scaling factors")
     if kind == "yarn":
         maximum = config.get("max_position_embeddings", 32768)
@@ -139,6 +141,7 @@ def _validate(config, family):
     title = {
         "apertus1p5_text": "Apertus1p5Text",
         "minicpm": "MiniCPM",
+        "llama4_text": "Llama4",
         "deepseek_v2": "DeepseekV2",
         "deepseek_v3": "DeepseekV3",
         "deepseek_v32": "DeepseekV32",
@@ -161,7 +164,7 @@ def _validate(config, family):
     if family not in ("starcoder2", "ministral3", "arcee", "nemotron", "apertus", "apertus1p5_text", "minicpm") and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
-    if family in ("llama", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text", "minicpm") and window is not None:
+    if family in ("llama", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text", "minicpm") and window is not None:
         raise ValueError(f"Standalone{title} requires full causal attention")
     if not is_qwen and window is not None:
         _positive_int(window, "sliding_window")
@@ -185,7 +188,10 @@ def _validate(config, family):
         config.get("is_encoder_decoder")
         or config.get("rope_interleaved")
         or config.get("add_cross_attention")
-        or (config.get("use_qk_norm") and family not in ("qwen3", "qwen3_moe", "cohere", "cohere2", "cohere2_moe", "cohere_compass_text"))
+        or (
+            config.get("use_qk_norm")
+            and family not in ("llama4_text", "qwen3", "qwen3_moe", "cohere", "cohere2", "cohere2_moe", "cohere_compass_text")
+        )
         or config.get("attention_logit_softcapping")
         or config.get("final_logit_softcapping")
     ):
@@ -315,9 +321,12 @@ def _rotary(position_ids, head_dim, rope, dtype, *, interleaved=False):
     if rope["type"] == "llama3":
         # Interpolate original and scaled frequencies across the medium wavelength band.
         cycles = rope["original_max_position_embeddings"] * inv / (2 * math.pi)
-        smooth = ((cycles - rope["low_freq_factor"]) / (rope["high_freq_factor"] - rope["low_freq_factor"])).clamp(
-            0, 1
-        )
+        bandwidth = rope["high_freq_factor"] - rope["low_freq_factor"]
+        if bandwidth == 0:
+            # Scout Instruct's two cutoffs coincide, giving a step instead of an interpolation band.
+            smooth = (cycles >= rope["low_freq_factor"]).to(inv.dtype)
+        else:
+            smooth = ((cycles - rope["low_freq_factor"]) / bandwidth).clamp(0, 1)
         scaled = inv / rope["factor"]
         inv = scaled * (1 - smooth) + inv * smooth
     if rope["type"] == "yarn":
@@ -348,7 +357,7 @@ class _Attention(nn.Module):
         self.k_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
         self.v_proj = packed_linear(config, width, kv_heads * head_dim, group, bias)
         out_bias = config.get("attention_out_bias", False) if config["model_type"] == "seed_oss" else (
-            bias and not qwen2 and config["model_type"] not in ("helium", "stablelm")
+            bias and not qwen2 and config["model_type"] not in ("helium", "stablelm", "glm", "glm4")
         )
         self.o_proj = packed_linear(config, heads * head_dim, width, group, out_bias)
         self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe", "apertus", "apertus1p5_text")
@@ -435,7 +444,7 @@ class _AppendCache:
         return key, value
 
 
-def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx):
+def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx, *, chunked=False):
     # Window distances use physical cache slots. RoPE position_ids can be
     # renumbered independently, for example when prompts contain left padding.
     starts = torch.arange(length, device=x.device)
@@ -460,6 +469,12 @@ def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx):
         keys = torch.arange(first_key, end, device=x.device)[None, :]
     distance = queries[:, :, None] - keys[:, None, :]
     allowed = ((distance >= 0) & (distance < window))[:, None, :, :]
+    if chunked:
+        padding = 0
+        if attention_mask is not None and attention_mask.ndim == 2:
+            padding = (attention_mask.cumsum(-1) == 0).sum(-1, keepdim=True)
+        blocks = (queries - padding) // window
+        allowed = allowed & (blocks[:, :, None] == ((keys - padding) // window)[:, None, :])[:, None]
     if attention_mask is None:
         return allowed
     if attention_mask.ndim not in (2, 4) or attention_mask.size(0) not in (1, x.size(0)):
@@ -488,6 +503,8 @@ def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx):
 class _StandaloneDecoder(nn.Module):
     family: str
     layer_class = _Layer
+    chunked_attention = False
+    backbone_only = False
 
     def __init__(self, config: dict):
         super().__init__()
@@ -495,7 +512,7 @@ class _StandaloneDecoder(nn.Module):
         self.mixed_windows = len(set(self.layer_windows)) > 1
         self.window = None if self.mixed_windows else self.layer_windows[0]
         self.config = config.copy()
-        backbone = nn.Module()
+        backbone = self if self.backbone_only else nn.Module()
         width = config["hidden_size"]
         backbone.embed_tokens = nn.Embedding(config["vocab_size"], width)
         backbone.layers = nn.ModuleList(
@@ -503,25 +520,30 @@ class _StandaloneDecoder(nn.Module):
             for i in range(config["num_hidden_layers"])
         )
         backbone.norm = _RMSNorm(width, config.get("rms_norm_eps", 1e-6))
-        self.add_module("model", backbone)
-        self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
-        self.tie_weights()
+        if not self.backbone_only:
+            self.add_module("model", backbone)
+            self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
+            self.tie_weights()
         self.eval()
 
+    @property
+    def text_backbone(self):
+        return self if self.backbone_only else self.model
+
     def tie_weights(self):
-        if self.config.get("tie_word_embeddings", False):
-            self.lm_head.weight = self.model.embed_tokens.weight
+        if not self.backbone_only and self.config.get("tie_word_embeddings", False):
+            self.lm_head.weight = self.text_backbone.embed_tokens.weight
 
     @property
     def device(self):
-        return self.model.embed_tokens.weight.device
+        return self.text_backbone.embed_tokens.weight.device
 
     @property
     def dtype(self):
-        return self.model.embed_tokens.weight.dtype
+        return self.text_backbone.embed_tokens.weight.dtype
 
     def embed(self, input_ids):
-        return self.model.embed_tokens(input_ids)
+        return self.text_backbone.embed_tokens(input_ids)
 
     def prepare_embeddings(self, hidden):
         return hidden
@@ -590,7 +612,9 @@ class _StandaloneDecoder(nn.Module):
             if isinstance(mask, dict):
                 # Vision-prefill masks already encode both causality and any
                 # bidirectional image segments for each layer type.
-                kind = "full_attention" if window is None else "sliding_attention"
+                kind = "full_attention"
+                if window is not None:
+                    kind = "chunked_attention" if self.chunked_attention else "sliding_attention"
                 mask = mask.get(kind)
                 if getattr(cache, "is_paged_dispatch_cache", False):
                     starts = cache.key_offsets_for_layer(i)
@@ -609,7 +633,7 @@ class _StandaloneDecoder(nn.Module):
                 if mask.dtype != torch.bool and not mask.is_floating_point():
                     raise ValueError("A complete attention mask must be boolean or additive floating-point")
             elif window is not None:
-                mask = _window_mask(mask, cache, offset, length, window, x, i)
+                mask = _window_mask(mask, cache, offset, length, window, x, i, chunked=self.chunked_attention)
             elif mask is None or mask.ndim == 2:
                 if mask is not None and mask.shape != (x.size(0), offset + length):
                     raise ValueError("2-D attention_mask must cover the current and all cached tokens")
@@ -620,10 +644,13 @@ class _StandaloneDecoder(nn.Module):
                 raise ValueError("attention_mask must be a 2-D padding mask or 4-D attention mask")
             masks[window] = mask
         x = self.run_layers(x, input_ids, rotations, masks, cache, **layer_inputs)
-        return DecoderOutput(self.project_logits(self.model.norm(x)), cache)
+        return self.decoder_output(self.text_backbone.norm(x), cache)
+
+    def decoder_output(self, hidden, cache):
+        return DecoderOutput(self.project_logits(hidden), cache)
 
     def run_layers(self, x, input_ids, rotations, masks, cache):
-        for layer, window in zip(self.model.layers, self.layer_windows):
+        for layer, window in zip(self.text_backbone.layers, self.layer_windows):
             x = layer(x, rotations, masks[window], cache)
         return x
 
@@ -719,12 +746,17 @@ _DECODERS = {
     "granitemoe": (".granitemoe", "StandaloneGraniteMoe"),
     "granitemoeshared": (".granitemoe", "StandaloneGraniteMoeShared"),
     "helium": (".native_dense", "StandaloneHelium"),
+    "glm": (".glm", "StandaloneGlm"),
+    "glm4": (".glm", "StandaloneGlm4"),
     "hyperclovax": (".decoder_variants", "StandaloneHyperCLOVAX"),
     "internlm3": (".llama_variants", "StandaloneInternLM3"),
     "iquestcoder": (".llama_variants", "StandaloneIQuestCoder"),
     "llama": StandaloneLlama,
+    "llama4": (".llama4", "StandaloneLlama4"),
+    "llama4_text": (".llama4", "StandaloneLlama4Text"),
     "llava": (".llava", "StandaloneLlava"),
     "mamba": (".mamba", "StandaloneMamba"),
+    "mamba2": (".mamba2", "StandaloneMamba2"),
     "minicpm": (".minicpm", "StandaloneMiniCPM"),
     "ministral": (".ministral3", "StandaloneMinistral"),
     "ministral3": (".ministral3", "StandaloneMinistral3"),
@@ -743,11 +775,14 @@ _DECODERS = {
     "qwen2_5_vl": (".qwen2_vl", "StandaloneQwen25VL"),
     "qwen2_audio": (".qwen2_audio", "StandaloneQwen2Audio"),
     "qwen2_moe": (".qwen2_moe", "StandaloneQwen2Moe"),
+    "qwen2_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),
+    "qwen2_5_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),
     "qwen2_vl": (".qwen2_vl", "StandaloneQwen2VL"),
     "qwen3": StandaloneQwen3,
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
     "qwen3_next": (".qwen_hybrid", "StandaloneQwenHybrid"),
     "qwen3_5_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
+    "qwen4_moe_text": (".qwen4", "StandaloneQwen4"),
     "qwen4_exp_text": (".qwen4", "StandaloneQwen4"),
     "qwen4_text": (".qwen4", "StandaloneQwen4"),
     "qwen4_dense_text": (".qwen4", "StandaloneQwen4"),

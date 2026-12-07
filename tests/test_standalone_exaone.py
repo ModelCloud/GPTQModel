@@ -9,9 +9,12 @@ from tests.test_standalone_llama import _worker, compare_decoding
 from tests.test_standalone_rwkv import write_tokenizer
 
 
-@pytest.fixture(scope="module", params=["exaone", "exaone_native", "exaone4", "exaone4_5_text"])
+_VARIANTS = ("exaone", "exaone_native", "exaone4", "exaone4_5_text")
+
+
+@pytest.fixture(scope="module", params=[*_VARIANTS, *(f"calibrated-{variant}" for variant in _VARIANTS)])
 def packed_checkpoint(request, tmp_path_factory):
-    family = request.param
+    family = request.param.removeprefix("calibrated-")
     args = {
         "vocab_size": 96,
         "hidden_size": 64,
@@ -63,7 +66,10 @@ def packed_checkpoint(request, tmp_path_factory):
         payload["model_type"] = family
         path.write_text(json.dumps(payload))
     target = source / "packed"
-    _worker("convert_gptq_v2" if family == "exaone4" else "convert", source, "cpu", target)
+    conversion = "convert_gptq_v2" if family == "exaone4" else "convert"
+    if request.param.startswith("calibrated-"):
+        conversion = "calibrate_gptq_v2"
+    _worker(conversion, source, "cpu", target)
     return target
 
 

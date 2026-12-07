@@ -9,7 +9,7 @@ import os
 import shutil
 import sys
 from collections import defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from importlib.metadata import PackageNotFoundError, version
 from itertools import chain
 from pathlib import Path
@@ -65,6 +65,42 @@ def _checkpoint_index(directory):
     if set(index.keys()) != set(weight_map) or any(ref.name not in members[ref.path] for ref in index.refs.values()):
         raise ValueError("Safetensors shard contents do not match the index weight_map")
     return index
+
+
+@dataclass(frozen=True)
+class TransposedCheckpointWeight:
+    """Read columns of [input, output] safetensors as bounded [output, input] tiles."""
+
+    name: str
+    source: object
+    first_column: int = 0
+    columns: int | None = None
+
+    @property
+    def shape(self):
+        return (self.columns or self.source.shape[1], self.source.shape[0])
+
+    @property
+    def dtype(self):
+        return self.source.dtype
+
+    @property
+    def wire(self):
+        return self.source.wire
+
+    def load(self, *, rows=None):
+        if rows is None:
+            rows = (0, self.shape[0])
+        start, stop = (self.first_column + row for row in rows)
+        inputs, outputs = self.source.shape
+        result = torch.empty((stop - start, inputs), dtype=self.dtype)
+        # datashoal verifies contiguous source rows. Only retain the requested
+        # output tile when traversing columns of the on-disk matrix.
+        stride = max(1, _TILE_BYTES // (outputs * result.element_size()))
+        for lo in range(0, inputs, stride):
+            hi = min(inputs, lo + stride)
+            result[:, lo:hi].copy_(self.source.load(rows=(lo, hi))[:, start:stop].T)
+        return result
 
 
 class CheckpointIndexView:
@@ -378,3 +414,25 @@ def _quantize_checkpoint(
                 shutil.copyfile(path, stage / name)
         _publish(stage, destination)
     return destination
+
+
+def split_gate_up_index(index, config, *, fused_layers=()):
+    """Expose packed-model gate and up operands as ranges of fused dense weights."""
+    refs = dict(index.refs)
+    inner, width = config["intermediate_size"], config["hidden_size"]
+    for i in range(config["num_hidden_layers"]):
+        prefix = f"model.layers.{i}.mlp."
+        ref = refs.pop(prefix + "gate_up_proj.weight", None)
+        if ref is None:
+            continue
+        if ref.shape != (2 * inner, width):
+            raise ValueError(f"Invalid fused gate/up shape {ref.shape}")
+        half = ref.wire.nbytes // 2
+        for part, projection in enumerate(("gate_proj", "up_proj")):
+            name = prefix + projection + ".weight"
+            if name in refs or i in fused_layers:
+                raise ValueError(f"Conflicting projection layout for {prefix}gate_up_proj")
+            begin = ref.wire.begin + part * half
+            wire = ref.wire._replace(shape=(inner, width), begin=begin, end=begin + half)
+            refs[name] = replace(ref, wire=wire)
+    return index if refs.keys() == index.refs.keys() else CheckpointIndexView(refs)
