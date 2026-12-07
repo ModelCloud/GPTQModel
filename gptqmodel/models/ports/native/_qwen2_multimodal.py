@@ -81,6 +81,7 @@ class MultimodalDecoderLayer(Qwen2DecoderLayer):
 
 
 class MultimodalTextModel(Qwen2PreTrainedModel):
+    rotary_axes = 3
     output_class = BaseModelOutputWithPast
     layer_class = MultimodalDecoderLayer
     rotary_class = MultimodalRotaryEmbedding
@@ -117,9 +118,9 @@ class MultimodalTextModel(Qwen2PreTrainedModel):
             offset = 0 if cache is None else cache.get_seq_length()
             position_ids = torch.arange(x.size(1), device=x.device)[None, :] + offset
         if position_ids.ndim == 2:
-            position_ids = position_ids.unsqueeze(0).expand(3, -1, -1)
+            position_ids = position_ids.unsqueeze(0).expand(self.rotary_axes, -1, -1)
         text_positions = position_ids[0] if position_ids.size(0) == 4 else None
-        rotary = self.rotary_emb(x, position_ids[-3:])
+        rotary = self.rotary_emb(x, position_ids[-self.rotary_axes:])
         if isinstance(attention_mask, dict):
             masks = attention_mask
         else:

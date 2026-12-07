@@ -775,10 +775,6 @@
   "sha256": "1bacdf99a80164a383fc017efed1d03eed8b92da05ffa20cd38b8756b5e6f87e",
   "status": "verbatim"
  },
- "hunyuan_vl/modeling_hunyuan_vl.py": {
-  "sha256": "18aba8e91a0b8d00a448b962fd1cd927976dc75b265ad4bacaab6cac7c3a71eb",
-  "status": "patched"
- },
  "hunyuan_vl/processing_hunyuan_vl.py": {
   "sha256": "e87870ffe93cca8a844c76e4ba4871e4c35e6648e53d869d2fdd2f8fdde17990",
   "status": "verbatim"

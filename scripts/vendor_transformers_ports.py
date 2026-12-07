@@ -101,6 +101,7 @@ INDEPENDENT_FAMILIES = {
     "hrm_text",
     "hunyuan_v1_dense",
     "hunyuan_v1_moe",
+    "hunyuan_vl",
     "hy_v3",
     "idefics2",
     "internvl",
