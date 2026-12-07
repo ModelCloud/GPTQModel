@@ -144,6 +144,7 @@ class CalibrationPlan:
 _GATED = CalibrationPlan()
 _FUSED_MLP = (("mlp.dense_h_to_4h",), ("mlp.dense_4h_to_h",))
 _CALIBRATION_PLANS = dict.fromkeys((
+    "glm", "glm4",
     "cohere", "cohere2", "cohere_compass_text", "gemma", "gemma2", "gemma3_text", "granite", "helium",
     "hyperclovax", "internlm3", "iquestcoder", "llama", "ministral", "ministral3", "mistral", "olmo",
     "olmo2", "olmo3", "qwen2", "qwen3", "seed_oss", "smollm3", "stablelm", "stablelm_epoch", "vaultgemma", "yi",
