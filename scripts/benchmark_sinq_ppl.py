@@ -36,7 +36,7 @@ from datashoal.hf_compat import load_dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel import CalibrationConfig, GPTQModel
-from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig, RTNConfig, SINQConfig
+from gptqmodel.quantization.config import FORMAT, GPTQConfig, RTNConfig, SINQConfig
 
 
 def token_chunks(tokenizer, split, seqlen, limit):
@@ -90,7 +90,7 @@ def build_config(name, args):
     if name == "rtn_sym":
         return RTNConfig(**common, sym=True)
     if name == "gptq":
-        return QuantizeConfig(method=METHOD.GPTQ, **common, sym=True)
+        return GPTQConfig(**common, sym=True)
     if name in ("sinq", "sinq_2d", "sinq_nf4", "sinq_nf3", "asinq"):
         codebook = {
             "sinq": "uniform",

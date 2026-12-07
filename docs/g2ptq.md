@@ -15,9 +15,9 @@ clean-room implementation from the paper; the authors' code was not copied.
 
 ```python
 from gptqmodel import GPTQModel
-from gptqmodel.quantization.config import G2PTQConfig, QuantizeConfig
+from gptqmodel.quantization.config import G2PTQConfig, GPTQConfig
 
-config = QuantizeConfig(
+config = GPTQConfig(
     bits=4,
     group_size=128,
     g2ptq=G2PTQConfig(alpha_mse=0.01, alpha_kl=0.05, num_groups=4, seed=0),

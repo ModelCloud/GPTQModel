@@ -553,6 +553,8 @@ the checkpoint stores, whatever model dtype you request; see
 
 ### Quantization 🗜️
 
+Import the config for your method directly from `gptqmodel`, such as `GPTQConfig`, `AWQConfig`, or `LLVQConfig`. [All quantizer configs](docs/config-serialization.md)
+
 This example creates a 4-bit GPTQ checkpoint using 256 streamed C4 samples.
 Use calibration text representative of your workload; the dataset and precision
 settings affect the quality of the resulting model.

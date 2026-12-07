@@ -230,9 +230,9 @@ flowchart LR
 Resolve a module once when inspecting or integrating a processor:
 
 ```python
-from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel.quantization.config import GPTQConfig
 
-config = QuantizeConfig(
+config = GPTQConfig(
     bits=4,
     group_size=128,
     dynamic={

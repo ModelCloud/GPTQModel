@@ -45,8 +45,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import (
     FORMAT,
-    METHOD,
-    QuantizeConfig,
+    GPTQConfig,
     RTNConfig,
     TetraConfig,
 )
@@ -120,7 +119,7 @@ def _build_config(name: str, args: argparse.Namespace):
     if baseline == "rtn":
         return RTNConfig(**common)
     if baseline == "gptq":
-        return QuantizeConfig(method=METHOD.GPTQ, **common)
+        return GPTQConfig(**common)
     raise ValueError(f"Unsupported config: {name}")
 
 

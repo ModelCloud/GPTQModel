@@ -7,6 +7,8 @@
 # importing it first re-enters a partially initialized config module.
 # ruff: noqa: I001
 from .config import (
+                     NVFP4Config,
+                     TTBlockfloatConfig,
                      FORMAT,
                      FORMAT_FIELD_CHECKPOINT,
                      FORMAT_FIELD_CODE,
@@ -71,7 +73,7 @@ from .config import (
                      TWLAConfig,
                      VPTQConfig,
                      TetraConfig,
-                     LLVQQuantConfig,
+                     LLVQConfig,
                      FITQConfig,
                      WeightOnlyConfig,
                      WeightOnlyMethod,

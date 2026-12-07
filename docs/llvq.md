@@ -1,6 +1,6 @@
 # LLVQ
 
-Use `LLVQQuantConfig()` to quantize with the native 2-bit
+Use `LLVQConfig()` to quantize with the native 2-bit
 shape–gain codec. Save and reload with `GPTQModel.save` and `GPTQModel.load`.
 The serialized method and checkpoint format are both `llvq`. On NVIDIA GPUs with Triton installed, quantization uses CUDA kernels for
 deterministic Golay shortlisting and integer ranking. Inference and Hessian
@@ -11,9 +11,9 @@ without Triton.
 To search all eleven shell radii, override the LLVQ codebook search:
 
 ```python
-from gptqmodel import CodeBookSearchConfig, LLVQQuantConfig
+from gptqmodel import CodeBookSearchConfig, LLVQConfig
 
-config = LLVQQuantConfig(codebook_search=CodeBookSearchConfig(preset="all_shells"))
+config = LLVQConfig(codebook_search=CodeBookSearchConfig(preset="all_shells"))
 ```
 
 The presets `fast`, `balanced` (default),

@@ -83,7 +83,7 @@ dequantized path rather than a packed kernel, and activation quantization
 
 ## Shipped path
 
-`QuantizeConfig(method="nvfp4")` uses the current solver per layer, packs its
+`NVFP4Config()` uses the current solver per layer, packs its
 result into `NVFP4Linear`, and writes a GPT-QModel NVFP4 checkpoint. See
 [NVFP4 weight-only quantization](nvfp4.md) for the quantization and load
 flows and the end-to-end scores.

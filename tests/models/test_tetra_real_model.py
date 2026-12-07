@@ -21,7 +21,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import BACKEND, CalibrationConfig, CodeBookSearchConfig, GPTQModel, LLVQQuantConfig
+from gptqmodel import BACKEND, CalibrationConfig, CodeBookSearchConfig, GPTQModel, LLVQConfig
 from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
 from gptqmodel.quantization.config import FORMAT, METHOD, TetraConfig
 from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -119,7 +119,7 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
 
     options = {"percdamp": 0.05, "device": "cpu", "offload_to_disk": False}
     if method == "llvq":
-        qcfg = LLVQQuantConfig(codebook_search=CodeBookSearchConfig(preset="fast"), **options)
+        qcfg = LLVQConfig(codebook_search=CodeBookSearchConfig(preset="fast"), **options)
     else:
         qcfg = TetraConfig(search_effort="fast", **options)
     load_kwargs = {"device": "cpu", "dtype": torch.bfloat16}
@@ -152,7 +152,7 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
     if exclude_sinks:
         assert descriptor["meta"]["calibration_exclude_attention_sinks"] is True
     restored = GPTQModel.load(str(saved), **load_kwargs)
-    assert type(restored.quantize_config) is (LLVQQuantConfig if method == "llvq" else TetraConfig)
+    assert type(restored.quantize_config) is (LLVQConfig if method == "llvq" else TetraConfig)
     assert restored.quantize_config.format.value == method
     assert {m.QUANT_TYPE for _, m in _packed_modules(restored)} == {method}
     torch.testing.assert_close(_packed_state(restored), before, rtol=0, atol=0)
