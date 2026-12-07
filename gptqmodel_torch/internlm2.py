@@ -42,12 +42,11 @@ class _RawKeyAttention(_Attention):
         exponent = torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim
         self.rotary_emb.register_buffer("inv_freq", theta ** -exponent)
 
-    def position_and_cache(self, q, k, v, rotations, cache):
+    def position_and_cache(self, q, k, v, rotations, cache, *, cache_slot=None):
         queries, keys, dynamic, lengths, original_length = rotations
         # Each new sequence length can change the NTK frequencies. Preserve
         # raw keys so every visible position uses this step's rotary base.
-        if cache is not None:
-            k, v = self.update_kv(cache, k, v, rotations)
+        k, v = self.cached_kv(cache, k, v, rotations, cache_slot)
         inverse = self.rotary_emb.inv_freq
         if dynamic is not None:
             inverse = torch.where(lengths > original_length, dynamic, inverse)

@@ -46,7 +46,7 @@ def _rope_config(config):
     if config["model_type"] == "instella" and kind != "default" and not linear:
         raise ValueError(f"Unsupported Instella rotary type {kind!r}")
     mla = config["model_type"] in ("axk1", "deepseek_v2", "deepseek_v3", "deepseek_v32", "kimi_k2")
-    scaled_rotary = config["model_type"] in ("internlm2", "deci", "nemotron-nas") and kind in ("linear", "dynamic")
+    scaled_rotary = config["model_type"] in ("internlm2", "deci", "nemotron-nas", "mobilellm") and kind in ("linear", "dynamic")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
         kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4"))
     ):
@@ -157,6 +157,7 @@ def _validate(config, family):
     title = {
         "apertus1p5_text": "Apertus1p5Text",
         "minicpm": "MiniCPM",
+        "mobilellm": "MobileLLM",
         "bitnet": "BitNet",
         "diffllama": "DiffLlama",
         "nemotron_h": "NemotronH",
@@ -200,7 +201,7 @@ def _validate(config, family):
     ) and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
-    if family in ("llama", "jais2", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text", "minicpm") and window is not None:
+    if family in ("llama", "jais2", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text", "minicpm", "mobilellm") and window is not None:
         raise ValueError(f"Standalone{title} requires full causal attention")
     if not is_qwen and window is not None:
         _positive_int(window, "sliding_window")
@@ -429,21 +430,27 @@ class _Attention(nn.Module):
             return q, k
         return _rotate(q, *rotations), _rotate(k, *rotations)
 
-    def forward(self, x, rotations, mask, cache):
+    def forward(self, x, rotations, mask, cache, *, cache_slot=None):
         q, k, v = (split_heads(projection, self.head_dim) for projection in self.project_qkv(x))
         if self.per_head_qk_norm:
             q, k = self.q_norm(q), self.k_norm(k)
         q, k, v = self.position_and_cache(
-            q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), rotations, cache,
+            q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), rotations, cache, cache_slot=cache_slot,
         )
         y = self.attend(q, k, v, mask)
         return self.project_output(y.transpose(1, 2).reshape(*x.shape[:2], -1))
 
-    def position_and_cache(self, q, k, v, rotations, cache):
+    def position_and_cache(self, q, k, v, rotations, cache, *, cache_slot=None):
         q, k = self.position_qk(q, k, rotations)
-        if cache is not None:
-            k, v = self.update_kv(cache, k, v, rotations)
+        k, v = self.cached_kv(cache, k, v, rotations, cache_slot)
         return q, k, v
+
+    def cached_kv(self, cache, k, v, rotations, cache_slot):
+        if cache is None:
+            return k, v
+        if cache_slot is not None:
+            return cache.update(k, v, cache_slot)
+        return self.update_kv(cache, k, v, rotations)
 
     def project_output(self, context):
         return getattr(self, self.output_projection_name)(context)
@@ -507,8 +514,8 @@ class _Layer(nn.Module):
         self.input_layernorm = self.norm_class(width, epsilon)
         self.post_attention_layernorm = self.norm_class(width, epsilon)
 
-    def forward(self, x, rotations, mask, cache):
-        x = x + self.self_attn(self.input_layernorm(x), rotations, mask, cache)
+    def forward(self, x, rotations, mask, cache, **attention_inputs):
+        x = x + self.self_attn(self.input_layernorm(x), rotations, mask, cache, **attention_inputs)
         return x + getattr(self, self.mlp_name)(self.post_attention_layernorm(x))
 
 
@@ -974,6 +981,7 @@ _DECODERS = {
     "mamba": (".mamba", "StandaloneMamba"),
     "mamba2": (".mamba2", "StandaloneMamba2"),
     "minicpm": (".minicpm", "StandaloneMiniCPM"),
+    "mobilellm": (".mobilellm", "StandaloneMobileLLM"),
     "ministral": (".ministral3", "StandaloneMinistral"),
     "ministral3": (".ministral3", "StandaloneMinistral3"),
     "mistral": StandaloneMistral,

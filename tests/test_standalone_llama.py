@@ -254,7 +254,7 @@ def _run(mode, checkpoint, device, destination):
         "roberta-prelayernorm", "roberta", "camembert", "xlm-roberta", "xlm-roberta-xl", "data2vec-text",
     }
     cached_reference = padding_positions or family in (
-        "phimoe", "internlm", "internlm2", "baichuan", "deci", "nemotron-nas", "telechat",
+        "phimoe", "internlm", "internlm2", "baichuan", "deci", "nemotron-nas", "telechat", "mobilellm",
     )
     lfm2 = family in {"lfm2", "lfm2_moe"}
     conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "jamba", "zamba", "nemotron_h", "granitemoehybrid"}
@@ -282,6 +282,15 @@ def _run(mode, checkpoint, device, destination):
             streamed.append(result.logits.float().cpu())
             cache = result.cache
         outputs["streamed"] = torch.cat(streamed, dim=1)
+        if family == "mobilellm":
+            uses = metadata["num_hidden_layers"] * (1 + metadata.get("layer_sharing", False))
+            assert len(cache.layers) == uses
+            for index in range(uses):
+                layer = cache.layers[index]
+                key, value = layer if mode == "standalone" else (layer.keys, layer.values)
+                assert key.size(-2) == value.size(-2) == direct.size(1)
+                outputs[f"k{index}"] = key.float().cpu().contiguous()
+                outputs[f"v{index}"] = value.float().cpu().contiguous()
         if conv_hybrid:
             for i, layer in enumerate(model.model.layers):
                 if hasattr(layer, "self_attn") or hasattr(layer, "mamba_decoder") or getattr(layer, "block_type", None) == "full_attention":

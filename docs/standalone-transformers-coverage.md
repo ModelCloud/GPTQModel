@@ -172,6 +172,8 @@ Zamba keeps one copy of its shared attention block, with separate KV and recurre
 
 Mellum reuses Qwen3MoE projections and expert loading for both dense and sparse layers. The declared full and sliding layers use separate rotary tables, including YaRN on full layers in the released Mellum2 Instruct config. Packed conversion supports weight-only INT4 AWQ and GPTQ, and dispatch retains the configured cache window for each layer. The existing Qwen3 route serves released Marin-32B checkpoints that declare `qwen3`.
 
+MobileLLM reuses the Llama projections, optionally projecting logits through its input embedding. Each pass through a shared layer uses an independent KV slot. Calibrated GPTQ observes both passes and writes one set of packed projections per shared layer. The standalone decoder uses one rotary table per step and calculates dynamic NTK frequencies from each request's positions.
+
 North Micro Vision uses the Cohere Compass text decoder and shared DeepStack feature injection. Pass processor-prepared `pixel_values` and `image_grid_thw` with the expanded prompt IDs. Continuous dispatch keeps the image state request-local through prefill.
 
 MPT preserves fused QKV, ALiBi, and the checkpoint's optional projection clipping. InternLM 1 keeps unrotated keys in the paged cache so every visible key can be rotated using the request's current NTK base. Its original checkpoint owns the per-layer rotary frequency buffers. InternLM2 and InternLM2.5 keep queries grouped with their corresponding key and value heads. All three use request-local rotary positions and calibrated GPTQ plans that follow their respective split or fused projections. LFM2 and InternLM2 share the packed feed-forward implementation for the `w1`, `w3`, and `w2` checkpoint projections.
