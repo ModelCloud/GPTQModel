@@ -8,6 +8,7 @@ Release highlights from 7.8.0 onward.
 
 Unreleased.
 
+  * **SealKV** adds 2-, 3-, and 4-bit KV-cache compression with fused CUDA decode for native Llama and Qwen3. [Usage](../turboquant.md#sealkv) · [Lijie Yang et al., *SealKV: Accurate Low-Bit KV Compression for Faster LLM Inference*](https://arxiv.org/abs/2612.02036)
   * **Models** gain independent Qwen4 dense, Qwen4 MoE, and Molmo3 ports, alongside broader Transformers 5.23–5.25 coverage. Transformers 5.26.0 is the new minimum. [Qwen4](../qwen4.md) · [Model ports](../transformers5-model-ports.md)
   * **FITQ** adds seven trellis formats from 2 to 6 bits, with native CPU encoding and decoding, CUDA and RDNA4 inference, and Apple silicon tuning. [FITQ](../fitq.md)
   * **Kernels** add fused W4A16 NVFP4 inference for FP16/BF16, native CUDA and ROCm EXL3 R4NX encoding, and bounded SINQ and Tetra decode. [NVFP4](../nvfp4.md) · [EXL3](../exl3-native-decode.md)
