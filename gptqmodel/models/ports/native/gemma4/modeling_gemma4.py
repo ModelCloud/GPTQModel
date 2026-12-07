@@ -304,7 +304,7 @@ class Gemma4AudioAttention(nn.Module):
         self.cap = config.attention_logit_cap
         self.invalid = config.attention_invalid_logits_value
         self.per_dim_scale = nn.Parameter(torch.zeros(self.head_dim))
-        self.register_buffer("softcap", torch.tensor(self.cap), persistent=False)
+        self.register_buffer("softcap", torch.tensor(self.cap, device="cpu"), persistent=False)
         for name in ("q_proj", "k_proj", "v_proj", "post"):
             setattr(self, name, Gemma4ClippableLinear(config, size, size))
         self.relative_k_proj = nn.Linear(size, size, bias=False)
