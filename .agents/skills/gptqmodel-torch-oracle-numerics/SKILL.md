@@ -104,6 +104,20 @@ including dispatch and fallbacks. Select regressions from the
   or add the bias to a wide native result. Exercise the supported fallback or
   explicit rejection when the native path cannot honor the contract.
 
+## Deferred scaling
+
+When a kernel applies a weight scale in an epilogue instead of to the weight,
+bound the reduction on the **unscaled** operands. A decoded weight inside the
+activation dtype's finite range does not make the unscaled product safe: a
+large inverse scale (or a small multiplier) multiplies the stored codes, so an
+otherwise finite result can exceed the accumulator's range before the epilogue
+divides it back (for example an FP32 reduction feeding a BF16 output). Test an
+activation at the top of its dtype range with a scale that decodes the stored
+code to an ordinary weight, and require a finite output equal to the
+decoded-weight oracle. When the unscaled bound can overflow, move an exact
+power-of-two part of the scale before the multiply-add, or take the
+scale-before-multiply path, and keep the residual in the wide epilogue.
+
 ## Acceptance limits
 
 - **Quantization:** Packed codes, indices, and other discrete outputs must match

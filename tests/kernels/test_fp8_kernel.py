@@ -337,6 +337,72 @@ def test_fp8_default_forward_is_w8a16(fmt: str, weight_scale_method: str, dtype:
     torch.testing.assert_close(out, oracle.to(dtype), rtol=2e-3, atol=2e-3)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+@pytest.mark.parametrize(
+    "weight_scale_method,weight_scale_semantics,scale",
+    [
+        ("row", "inverse", 512.0),
+        ("tensor", "multiplier", 2.0**-9),
+    ],
+    ids=["row-inverse", "tensor-multiplier"],
+)
+def test_fp8_w8a16_bf16_extreme_activation_does_not_overflow_unscaled_gemm(
+    weight_scale_method: str, weight_scale_semantics: str, scale: float
+):
+    """The unscaled FP8 reduction must not overflow FP32 before the weight scale.
+
+    A row inverse scale of 512 (or a tensor multiplier of 2^-9) decodes the
+    E4M3FN code 256 to the weight 0.5. The lean W8A16 epilogue multiplies the
+    unscaled code first, so a BF16 activation of 2^120 reaches 2^128 in FP32
+    and becomes ``inf`` even though the decoded-weight result 2^119 is finite.
+    """
+    kernel = fp8_module.TorchFP8Linear(
+        bits=8,
+        group_size=-1,
+        desc_act=False,
+        sym=True,
+        in_features=128,
+        out_features=32,
+        bias=False,
+        format="float8_e4m3fn",
+        weight_scale_method=weight_scale_method,
+        weight_scale_semantics=weight_scale_semantics,
+    )
+    kernel.weight.zero_()
+    # One valid E4M3FN code per output feature; every other weight is zero.
+    kernel.weight[:, 0] = 256.0
+    kernel.weight_scale_inv.fill_(scale)
+    kernel = kernel.to("cuda").eval()
+    kernel._invalidate_compiled()
+
+    probe = torch.zeros((1, 128), dtype=torch.bfloat16, device="cuda")
+    if not kernel._lean_epilogue_eligible(probe):
+        pytest.skip("the lean W8A16 epilogue is unavailable on this device")
+
+    x = torch.tensor(
+        [[2.0**119], [2.0**120], [-(2.0**119)], [-(2.0**120)], [0.0]],
+        dtype=torch.bfloat16,
+        device="cuda",
+    ).expand(5, 128).contiguous()
+
+    # The defect is reachable: the unscaled product really leaves FP32.
+    unscaled = torch.mm(x.float(), kernel.weight.float().t())
+    assert not torch.isfinite(unscaled).all()
+
+    # Independent reference: the decoded weight is 0.5 in the first column.
+    decoded = torch.zeros((32, 128), dtype=torch.float64)
+    decoded[:, 0] = 0.5
+    expected = (x.cpu().double() @ decoded.t()).to(torch.bfloat16)
+
+    with torch.inference_mode():
+        out = kernel(x)
+
+    assert out.dtype == torch.bfloat16
+    assert torch.isfinite(out).all()
+    torch.testing.assert_close(out.cpu(), expected, rtol=0, atol=0)
+    assert torch.equal(out[-1], torch.zeros(32, dtype=torch.bfloat16, device="cuda"))
+
+
 def test_hip_dequant_path_selects_the_narrowed_weight_oracle(monkeypatch):
     """#5325 B3: simulate a HIP build that cannot use the lean epilogue.
 

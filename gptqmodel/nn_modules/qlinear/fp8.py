@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Optional, Tuple
 
@@ -40,7 +41,7 @@ from ...utils.rocm import IS_ROCM
 from ...utils.torch import TORCH_HAS_COMPILE, dynamo_is_compiling, torch_compile
 from . import WeightOnlyQuantLinear
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import autocast_active, matmul_fp32_reduce
+from ._numerics import autocast_active, matmul_fp32_reduce, tensor_device_context
 
 
 log = setup_logger()
@@ -55,6 +56,14 @@ _FP8_ACTIVATION_QUANT_METHODS = ("none", "per_token")
 _FUSED_DECODE_MAX_ROWS = 64
 _FUSED_DECODE_MAX_ROWS_WIDE = 192
 _FUSED_DECODE_WIDE_OUT_FEATURES = 2048
+
+#: Fraction of the FP32 maximum a row's unscaled FP8 reduction may reach
+#: before the lean epilogue rescales that row's activations by a power of two.
+#: The unscaled codes carry the inverse weight scale, so a large inverse scale
+#: (or a small multiplier) makes the reduction much larger than the
+#: decoded-weight result; a BF16 activation near its maximum can then overflow
+#: FP32 before the epilogue divides it back into range.
+_LEAN_UNSCALED_HEADROOM = 0.25
 
 
 #: ``(hip?, device index, output dtype) -> bool`` answers for the row-wise
@@ -1395,8 +1404,9 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 blocks.div_(scale[:, None, :, None])
             return matmul_fp32_reduce(x_flat, codes.t(), bias=bias)
 
+        x_unscaled, lean_exponent = self._prescale_lean_activations(x_flat)
         output = torch.mm(
-            x_flat.reshape(-1, x_flat.shape[-1]),
+            x_unscaled.reshape(-1, x_unscaled.shape[-1]),
             codes.t(),
             out_dtype=torch.float32,
         )
@@ -1409,11 +1419,67 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             output = output * scale
         else:
             output = output / scale
+        if lean_exponent is not None:
+            # ``x_unscaled`` divided the reduction by a power of two; restore
+            # the row's original magnitude before the bias and the output cast.
+            output = output * torch.exp2(lean_exponent)
         if bias is not None:
             if bias.device != device:
                 bias = bias.to(device=device)
             output = output + bias.to(dtype=torch.float32)
         return output.to(x_flat.dtype)
+
+    def _prescale_lean_activations(
+        self, x_flat: torch.Tensor
+    ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
+        """Keep the unscaled FP8 reduction inside the FP32 range.
+
+        The lean epilogue multiplies the unscaled FP8 codes and applies the
+        weight scale afterwards, so the stored scale never bounds the
+        reduction. A row of BF16 activations near the top of the dtype's range
+        can therefore overflow FP32 before the epilogue divides the result back
+        into range. Scaling each row by a power of two bounds the reduction
+        without changing the decoded weight: the power of two is exact, and the
+        epilogue multiplies it back.
+
+        Returns the activation to feed the GEMM and the per-row exponent to
+        apply after the weight scale. The exponent is ``None`` when the
+        activation dtype cannot overflow the FP32 reduction.
+        """
+
+        if x_flat.dtype != torch.bfloat16 or x_flat.numel() == 0:
+            return x_flat, None
+        try:
+            code_max = float(torch.finfo(self.fp8_dtype).max)
+        except (TypeError, ValueError):
+            return x_flat, None
+        # The reduction is bounded by ``|x|max * code_max * K``. Pick the
+        # largest exponent whose worst-case sum still leaves headroom in FP32.
+        safe_exponent = math.floor(
+            math.log2(
+                torch.finfo(torch.float32).max
+                * _LEAN_UNSCALED_HEADROOM
+                / (code_max * max(self.in_features, 1))
+            )
+        )
+        row_max = x_flat.detach().abs().amax(dim=1, keepdim=True).to(torch.float32)
+        exponent = torch.ceil(torch.log2(row_max)) - safe_exponent
+        # A zero row needs no rescaling, and a non-finite row must keep its
+        # ``inf``/``NaN`` so the reduction propagates it; the ``where`` also
+        # replaces the ``-inf`` that ``log2(0)`` produces. ``clamp_min`` keeps
+        # ordinary activations on the exact pre-fix expression.
+        exponent = torch.where(
+            torch.isfinite(row_max) & (row_max > 0),
+            exponent,
+            torch.zeros_like(exponent),
+        )
+        exponent = exponent.clamp_min(0)
+        # ``ldexp`` is an exact power-of-two rescale in the activation dtype,
+        # so the common case (exponent zero) is bitwise unchanged and no FP32
+        # activation copy is created.
+        with tensor_device_context(x_flat):
+            scaled = torch.ldexp(x_flat, (-exponent).to(torch.int32))
+        return scaled, exponent
 
     def _forward_dequant_matmul(
         self, x_flat: torch.Tensor, bias: torch.Tensor | None = None
