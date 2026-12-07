@@ -29,29 +29,35 @@ def _attend(query, key, value, index, mask, cache, scale=None):
     return mixed.transpose(1, 2).flatten(2)
 
 
-class _NeoProjections(nn.Module):
+class _SplitAttention(nn.Module):
+    projection_bias = False
+    output_projection_name = "out_proj"
+    scaled_attention = False
+
     def __init__(self, config, index, group):
         super().__init__()
         self.index = index
         width = config["hidden_size"]
         self.head_dim = width // config["n_head"]
-        self.q_proj = packed_linear(config, width, width, group, False)
-        self.k_proj = packed_linear(config, width, width, group, False)
-        self.v_proj = packed_linear(config, width, width, group, False)
-        self.out_proj = packed_linear(config, width, width, group, True)
+        self.scale = self.head_dim**-0.5 if self.scaled_attention and config.get("scale_attn_weights", True) else 1.0
+        for name in ("q_proj", "k_proj", "v_proj"):
+            self.add_module(name, packed_linear(config, width, width, group, self.projection_bias))
+        self.add_module(self.output_projection_name, packed_linear(config, width, width, group, True))
 
-    def forward(self, x, mask, cache):
-        q, k, v = (
-            proj(x).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
-            for proj in (self.q_proj, self.k_proj, self.v_proj)
+    def forward(self, hidden, mask, cache, *, custom_query=None):
+        query_source = hidden if custom_query is None else custom_query
+        query, key, value = (
+            projection(source).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
+            for projection, source in ((self.q_proj, query_source), (self.k_proj, hidden), (self.v_proj, hidden))
         )
-        return self.out_proj(_attend(q, k, v, self.index, mask, cache, scale=1.0))
+        mixed = _attend(query, key, value, self.index, mask, cache, self.scale)
+        return getattr(self, self.output_projection_name)(mixed)
 
 
 class _NeoAttention(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
-        self.attention = _NeoProjections(config, index, group)
+        self.attention = _SplitAttention(config, index, group)
 
     def forward(self, x, mask, cache):
         return self.attention(x, mask, cache)
@@ -135,23 +141,10 @@ class _ParallelBlock(nn.Module):
         return self.attn(normalized, rotations, mask, cache) + self.mlp(normalized) + x
 
 
-class _PanguAttention(nn.Module):
-    def __init__(self, config, index, group):
-        super().__init__()
-        self.index = index
-        width = config["hidden_size"]
-        self.head_dim = width // config["n_head"]
-        self.scale = self.head_dim**-0.5 if config["scale_attn_weights"] else 1.0
-        for name in ("q_proj", "k_proj", "v_proj", "c_proj"):
-            self.add_module(name, packed_linear(config, width, width, group, True))
-
-    def forward(self, hidden, mask, cache, *, custom_query=None):
-        query_source = hidden if custom_query is None else custom_query
-        query, key, value = (
-            projection(source).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
-            for projection, source in ((self.q_proj, query_source), (self.k_proj, hidden), (self.v_proj, hidden))
-        )
-        return self.c_proj(_attend(query, key, value, self.index, mask, cache, self.scale))
+class _PanguAttention(_SplitAttention):
+    projection_bias = True
+    output_projection_name = "c_proj"
+    scaled_attention = True
 
 
 class _PanguBlock(_SerialBlock):
