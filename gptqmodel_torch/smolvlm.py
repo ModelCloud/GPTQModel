@@ -84,6 +84,9 @@ class StandaloneSmolVLM(_ImageTokenDecoder):
         }
         if text["model_type"] != "llama" or vision.get("model_type", "smolvlm_vision") != "smolvlm_vision":
             raise ValueError("SmolVLM requires SmolVLM vision and a Llama text decoder")
+        if text.get("architectures") == ["VLlama3ForCausalLM"] and text.get("is_llama_config") is True:
+            # Released SmolVLM2 checkpoints label the nested Llama decoder this way.
+            text["architectures"] = ["LlamaForCausalLM"]
         self.config = config.copy()
         self.image_token_id = config.get("image_token_id", 128257)
         self.tied_weights = bool(config.get("tie_word_embeddings", False))

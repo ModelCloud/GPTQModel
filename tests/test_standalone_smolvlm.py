@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """SmolVLM processor, packed image logits, and isolated late-join generation."""
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -50,6 +51,10 @@ def _source(path):
     )
     model = SmolVLMForConditionalGeneration(config).half().eval()
     model.save_pretrained(path / "source", max_shard_size="48KB")
+    metadata = path / "source" / "config.json"
+    released = json.loads(metadata.read_text())
+    released["text_config"].update(architectures=["VLlama3ForCausalLM"], is_llama_config=True)
+    metadata.write_text(json.dumps(released))
     vocabulary = [
         "<pad>",
         "<s>",
