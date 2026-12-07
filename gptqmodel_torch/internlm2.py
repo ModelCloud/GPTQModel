@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 
-from .llama import _MLP, _Attention, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
+from .llama import _Attention, _positive_int, _RMSNorm, _StandaloneDecoder, _W1W3W2MLP, packed_linear
 from .nn import rotary_cos_sin
 
 
@@ -31,17 +31,11 @@ class _InternAttention(_Attention):
         return query.flatten(2), key.flatten(2), value.flatten(2)
 
 
-class _FeedForward(_MLP):
-    gate_name = "w1"
-    up_name = "w3"
-    down_name = "w2"
-
-
 class _InternLayer(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.attention = _InternAttention(config, index, heads, kv_heads, head_dim, group)
-        self.feed_forward = _FeedForward(config, group)
+        self.feed_forward = _W1W3W2MLP(config, group)
         width, eps = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         self.attention_norm = _RMSNorm(width, eps)
         self.ffn_norm = _RMSNorm(width, eps)

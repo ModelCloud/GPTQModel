@@ -2,15 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed LFM2 text decoding with per-request causal convolution and KV state."""
 
-from functools import partial
-from types import SimpleNamespace
-
 from torch import nn
 
 from .hybrid_decoder import HybridDecoder
-from .llama import _Attention, _positive_float, _positive_int, _RMSNorm, packed_linear
+from .llama import _Attention, _positive_float, _positive_int, _RMSNorm, _W1W3W2MLP, packed_linear
 from .mamba import causal_depthwise
-from .minicpm_layers import MiniCPMMLP
 
 
 class _Lfm2Attention(_Attention):
@@ -58,13 +54,7 @@ class _Lfm2Block(nn.Module):
             self.self_attn = _Lfm2Attention(config, index, heads, kv_heads, head_dim, group)
         self.operator_norm = _RMSNorm(width, eps)
         self.ffn_norm = _RMSNorm(width, eps)
-        self.feed_forward = MiniCPMMLP(
-            SimpleNamespace(
-                hidden_size=width, intermediate_size=config["intermediate_size"], hidden_act="silu", pretraining_tp=1
-            ),
-            expert=True,
-            linear=partial(packed_linear, config, group_size=group),
-        )
+        self.feed_forward = _W1W3W2MLP(config, group)
 
     def forward(self, hidden, rotations, mask, recurrent_mask, cache):
         normalized = self.operator_norm(hidden)
@@ -99,6 +89,7 @@ class StandaloneLfm2(HybridDecoder):
             or config.get("sliding_window") is not None
             or config.get("use_attention_gate")
             or config.get("use_sandwich_norm")
+            or config.get("mlp_bias")
         ):
             raise ValueError("Invalid or unsupported LFM2 layer configuration")
         width = _positive_int(config.get("block_ff_dim", config.get("intermediate_size")), "intermediate_size")
