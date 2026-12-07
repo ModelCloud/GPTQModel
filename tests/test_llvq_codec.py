@@ -244,14 +244,10 @@ def test_all_shells_config_round_trip():
     from gptqmodel.quantization.config import LLVQConfig, QuantizeConfig
 
     assert QuantizeConfig(method="llvq").codebook_search == CodeBookSearchConfig()
-    with pytest.raises(ValueError, match="Conflicting"):
+    with pytest.raises(TypeError, match="search_effort"):
         LLVQConfig(codebook_search=CodeBookSearchConfig(), search_effort="fast")
     config = QuantizeConfig(method="llvq", codebook_search=CodeBookSearchConfig("all_shells"))
     payload = config.to_dict()
-    assert payload.pop("codebook_search") == {"preset": "all_shells"}
+    assert payload["codebook_search"] == {"preset": "all_shells"}
     assert "search_effort" not in payload
-    for spelling in ("all_shells", "paper"):
-        payload["search_effort"] = spelling
-        restored = QuantizeConfig.from_quant_config(payload)
-        assert restored.codebook_search == config.codebook_search
-        assert QuantizeConfig.from_quant_config(restored.to_dict()).codebook_search == config.codebook_search
+    assert QuantizeConfig.from_quant_config(payload).codebook_search == config.codebook_search
