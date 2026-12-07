@@ -5,9 +5,23 @@
 import torch
 from transformers.generation import GenerationMixin
 from .._qwen_omni_generation import OmniGeneration
-from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoePreTrainedModel
-from .configuration_qwen3_omni_moe import Qwen3OmniMoeConfig
-from .thinker import (
+from .configuration_qwen3_omni_moe import (  # noqa: F401 (configuration exports)
+    Qwen3OmniMoeAudioEncoderConfig,
+    Qwen3OmniMoeVisionEncoderConfig,
+    Qwen3OmniMoeTextConfig,
+    Qwen3OmniMoeThinkerConfig,
+    Qwen3OmniMoeTalkerCodePredictorConfig,
+    Qwen3OmniMoeTalkerTextConfig,
+    Qwen3OmniMoeTalkerConfig,
+    Qwen3OmniMoeCode2WavConfig,
+    Qwen3OmniMoeConfig,
+)
+from .base import (
+    Qwen3OmniMoePreTrainedModel,
+    Qwen3OmniMoePreTrainedModelForConditionalGeneration,
+    Qwen3OmniMoeThinkerTextPreTrainedModel,
+)
+from .thinker import (  # noqa: F401 (encoder exports)
     Qwen3OmniMoeThinkerForConditionalGeneration,
     Qwen3OmniMoeThinkerModel,
     Qwen3OmniMoeThinkerTextModel,
@@ -20,10 +34,10 @@ from .talker import (
     Qwen3OmniMoeTalkerCodePredictorModel,
     Qwen3OmniMoeTalkerCodePredictorModelForConditionalGeneration,
 )
-from .code2wav import Qwen3OmniMoeCode2Wav
+from .code2wav import Qwen3OmniMoeCode2Wav, Qwen3OmniMoeCode2WavTransformerModel, Qwen3OmniMoeCode2WavDecoderBlock
 
 
-class Qwen3OmniMoeForConditionalGeneration(OmniGeneration, Qwen3MoePreTrainedModel, GenerationMixin):
+class Qwen3OmniMoeForConditionalGeneration(OmniGeneration, Qwen3OmniMoePreTrainedModel, GenerationMixin):
     config_class = Qwen3OmniMoeConfig
     thinker_class = Qwen3OmniMoeThinkerForConditionalGeneration
     talker_class = Qwen3OmniMoeTalkerForConditionalGeneration
@@ -112,6 +126,8 @@ class Qwen3OmniMoeForConditionalGeneration(OmniGeneration, Qwen3MoePreTrainedMod
             return self.thinker.generate(input_ids=input_ids, **thinker)
         if input_ids.size(0) != 1:
             raise ValueError("Speech generation currently supports one conversation at a time.")
+        if speaker.lower() not in cfg.speaker_id:
+            raise NotImplementedError(f"Speaker {speaker} not implemented")
         voice = cfg.speaker_id[speaker.lower()]
         result = self.thinker.generate(
             input_ids=input_ids, output_hidden_states=True, return_dict_in_generate=True, **thinker
@@ -159,3 +175,21 @@ class Qwen3OmniMoeForConditionalGeneration(OmniGeneration, Qwen3MoePreTrainedMod
         )
         frames = torch.stack([step[1] for step in codes.hidden_states if step[1] is not None], dim=-1)
         return ids, self.code2wav.chunked_decode(frames, **wave)
+
+
+__all__ = [
+    "Qwen3OmniMoeForConditionalGeneration",
+    "Qwen3OmniMoeThinkerTextModel",
+    "Qwen3OmniMoeThinkerModel",
+    "Qwen3OmniMoeThinkerForConditionalGeneration",
+    "Qwen3OmniMoeTalkerForConditionalGeneration",
+    "Qwen3OmniMoePreTrainedModel",
+    "Qwen3OmniMoePreTrainedModelForConditionalGeneration",
+    "Qwen3OmniMoeTalkerModel",
+    "Qwen3OmniMoeThinkerTextPreTrainedModel",
+    "Qwen3OmniMoeCode2Wav",
+    "Qwen3OmniMoeCode2WavDecoderBlock",
+    "Qwen3OmniMoeCode2WavTransformerModel",
+    "Qwen3OmniMoeTalkerCodePredictorModel",
+    "Qwen3OmniMoeTalkerCodePredictorModelForConditionalGeneration",
+]

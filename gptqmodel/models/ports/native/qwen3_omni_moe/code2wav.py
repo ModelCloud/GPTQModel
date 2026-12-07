@@ -9,6 +9,7 @@ from transformers.utils.output_capturing import OutputRecorder
 
 from ..qwen2.modeling_qwen2 import Qwen2Model, Qwen2PreTrainedModel, Qwen2RotaryEmbedding
 from ..qwen3.modeling_qwen3 import Qwen3Attention, Qwen3DecoderLayer, Qwen3RMSNorm
+from .base import Qwen3OmniMoePreTrainedModel
 from .configuration_qwen3_omni_moe import Qwen3OmniMoeCode2WavConfig
 
 
@@ -88,7 +89,7 @@ class Qwen3OmniMoeCode2WavTransformerLayer(Qwen3DecoderLayer):
         return x + self.mlp_layer_scale(self.mlp(self.post_attention_layernorm(x)))
 
 
-class Qwen3OmniMoeCode2WavTransformerModel(Qwen2Model):
+class Qwen3OmniMoeCode2WavTransformerModel(Qwen2Model, Qwen3OmniMoePreTrainedModel):
     @classmethod
     def _can_set_experts_implementation(cls):
         return True
@@ -123,9 +124,11 @@ class Qwen3OmniMoeCode2WavDecoderResidualUnit(nn.Module):
         return hidden_state + self.conv2(self.act2(self.conv1(self.act1(hidden_state))))
 
 
-class Qwen3OmniMoeCode2WavDecoderBlock(nn.Module):
+class Qwen3OmniMoeCode2WavDecoderBlock(Qwen3OmniMoePreTrainedModel):
+    config_class = Qwen3OmniMoeCode2WavConfig
+
     def __init__(self, config, layer_idx):
-        super().__init__()
+        super().__init__(config)
         width = config.decoder_dim // (2**layer_idx)
         rate = config.upsample_rates[layer_idx]
         self.block = nn.ModuleList(
@@ -142,7 +145,7 @@ class Qwen3OmniMoeCode2WavDecoderBlock(nn.Module):
         return hidden
 
 
-class Qwen3OmniMoeCode2Wav(Qwen2PreTrainedModel):
+class Qwen3OmniMoeCode2Wav(Qwen3OmniMoePreTrainedModel):
     @classmethod
     def _can_set_experts_implementation(cls):
         return True

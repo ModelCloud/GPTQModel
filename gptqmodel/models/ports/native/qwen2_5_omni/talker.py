@@ -11,7 +11,7 @@ from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.utils.generic import can_return_tuple
 
 from .._qwen2_multimodal import MultimodalTextModel
-from ..qwen2.modeling_qwen2 import Qwen2PreTrainedModel
+from .base import Qwen2_5OmniPreTrainedModel, Qwen2_5OmniPreTrainedModelForConditionalGeneration
 from .configuration_qwen2_5_omni import Qwen2_5OmniTalkerConfig
 
 
@@ -20,7 +20,7 @@ class Qwen2_5OmniTalkerCausalLMOutputWithPast(CausalLMOutputWithPast):
     thinker_reply_part: torch.Tensor | None = None
 
 
-class Qwen2_5OmniTalkerModel(MultimodalTextModel):
+class Qwen2_5OmniTalkerModel(MultimodalTextModel, Qwen2_5OmniPreTrainedModel):
     config_class = Qwen2_5OmniTalkerConfig
 
     def __init__(self, config):
@@ -29,7 +29,7 @@ class Qwen2_5OmniTalkerModel(MultimodalTextModel):
         self.post_init()
 
 
-class Qwen2_5OmniTalkerForConditionalGeneration(Qwen2PreTrainedModel, GenerationMixin):
+class Qwen2_5OmniTalkerForConditionalGeneration(Qwen2_5OmniPreTrainedModelForConditionalGeneration, GenerationMixin):
     config_class = Qwen2_5OmniTalkerConfig
 
     def __init__(self, config):
@@ -66,7 +66,8 @@ class Qwen2_5OmniTalkerForConditionalGeneration(Qwen2PreTrainedModel, Generation
     ):
         if inputs_embeds is None:
             inputs_embeds = self.model.embed_tokens(input_ids) + thinker_reply_part[:, :1]
-            thinker_reply_part = thinker_reply_part[:, 1:]
+            if thinker_reply_part.size(1) > 1:
+                thinker_reply_part = thinker_reply_part[:, 1:]
         if position_ids is None and attention_mask is not None:
             position_ids = attention_mask.long().cumsum(-1).sub(1).masked_fill(attention_mask == 0, 1)
             position_ids = position_ids[:, -inputs_embeds.size(1) :]

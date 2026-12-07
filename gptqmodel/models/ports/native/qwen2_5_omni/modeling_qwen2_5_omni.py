@@ -6,9 +6,19 @@ import torch
 from transformers.generation import GenerationMixin
 from transformers.utils import cached_file
 from .._qwen_omni_generation import OmniGeneration
-from ..qwen2.modeling_qwen2 import Qwen2PreTrainedModel
-from .configuration_qwen2_5_omni import Qwen2_5OmniConfig
-from .thinker import (
+from .configuration_qwen2_5_omni import (  # noqa: F401 (configuration exports)
+    Qwen2_5OmniVisionEncoderConfig,
+    Qwen2_5OmniAudioEncoderConfig,
+    Qwen2_5OmniTextConfig,
+    Qwen2_5OmniThinkerConfig,
+    Qwen2_5OmniTalkerConfig,
+    Qwen2_5OmniDiTConfig,
+    Qwen2_5OmniBigVGANConfig,
+    Qwen2_5OmniToken2WavConfig,
+    Qwen2_5OmniConfig,
+)
+from .base import Qwen2_5OmniPreTrainedModel, Qwen2_5OmniPreTrainedModelForConditionalGeneration
+from .thinker import (  # noqa: F401 (encoder exports)
     Qwen2_5OmniThinkerForConditionalGeneration,
     Qwen2_5OmniThinkerModel,
     Qwen2_5OmniThinkerTextModel,
@@ -19,7 +29,7 @@ from .talker import Qwen2_5OmniTalkerForConditionalGeneration, Qwen2_5OmniTalker
 from .token2wav import Qwen2_5OmniToken2WavModel, Qwen2_5OmniToken2WavDiTModel, Qwen2_5OmniToken2WavBigVGANModel
 
 
-class Qwen2_5OmniForConditionalGeneration(OmniGeneration, Qwen2PreTrainedModel, GenerationMixin):
+class Qwen2_5OmniForConditionalGeneration(OmniGeneration, Qwen2_5OmniPreTrainedModel, GenerationMixin):
     config_class = Qwen2_5OmniConfig
     thinker_class = Qwen2_5OmniThinkerForConditionalGeneration
     talker_class = Qwen2_5OmniTalkerForConditionalGeneration
@@ -111,10 +121,29 @@ class Qwen2_5OmniForConditionalGeneration(OmniGeneration, Qwen2PreTrainedModel, 
             pad_token_id=cfg.tts_codec_pad_token_id,
             **talker,
         )
+        codes = codes[:, codec.size(1) :]
+        stop_ids = torch.as_tensor(talker_eos_token_id, device=codes.device)
+        if codes.numel() and torch.isin(codes[:, -1], stop_ids).all():
+            codes = codes[:, :-1]
         wav = self.token2wav(
-            code=codes[:, codec.size(1) :],
-            conditioning=voice["cond"].to(self.token2wav.dtype),
-            reference_mel=voice["ref_mel"].to(self.token2wav.dtype),
+            codes,
+            conditioning=voice["cond"].to(device=codes.device, dtype=self.token2wav.dtype),
+            reference_mel=voice["ref_mel"].to(device=codes.device, dtype=self.token2wav.dtype),
             **wave,
         )
         return out.sequences, wav
+
+
+__all__ = [
+    "Qwen2_5OmniForConditionalGeneration",
+    "Qwen2_5OmniThinkerTextModel",
+    "Qwen2_5OmniThinkerModel",
+    "Qwen2_5OmniThinkerForConditionalGeneration",
+    "Qwen2_5OmniTalkerModel",
+    "Qwen2_5OmniTalkerForConditionalGeneration",
+    "Qwen2_5OmniToken2WavDiTModel",
+    "Qwen2_5OmniToken2WavBigVGANModel",
+    "Qwen2_5OmniToken2WavModel",
+    "Qwen2_5OmniPreTrainedModel",
+    "Qwen2_5OmniPreTrainedModelForConditionalGeneration",
+]

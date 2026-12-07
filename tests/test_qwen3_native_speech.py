@@ -5,6 +5,7 @@
 import json
 from pathlib import Path
 
+import pytest
 import torch
 from transformers import Qwen3OmniMoeConfig as ReferenceConfig
 from transformers import Qwen3OmniMoeForConditionalGeneration as ReferenceModel
@@ -76,8 +77,9 @@ def _config():
     }
 
 
+@pytest.mark.parametrize("sample", [False, True], ids=["greedy", "sampled"])
 @torch.inference_mode()
-def test_qwen3_omni_generates_codec_groups_and_waveform(tmp_path):
+def test_qwen3_omni_generates_codec_groups_and_waveform(tmp_path, sample):
     torch.manual_seed(291)
     reference = ReferenceModel._from_config(ReferenceConfig(**_config()), attn_implementation="eager").eval()
     reference.save_pretrained(tmp_path)
@@ -92,11 +94,13 @@ def test_qwen3_omni_generates_codec_groups_and_waveform(tmp_path):
         "talker_max_new_tokens": 4,
         "thinker_eos_token_id": 98,
         "thinker_do_sample": False,
-        "talker_do_sample": False,
+        "talker_do_sample": sample,
         "talker_suppress_tokens": [*range(32, 1056)],
         "return_audio": True,
     }
+    torch.manual_seed(300)
     expected_text, expected_audio = reference.generate(**options)
+    torch.manual_seed(300)
     text, audio = model.generate(**options)
     assert audio.shape == (1, 1, 10)
     assert torch.equal(text, expected_text)

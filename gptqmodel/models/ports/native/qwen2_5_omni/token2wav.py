@@ -5,7 +5,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..auto import NativePreTrainedModel
+from .base import Qwen2_5OmniPreTrainedModel
 from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb
 from ..lfm2.modeling_lfm2 import Lfm2RotaryEmbedding
 from .configuration_qwen2_5_omni import Qwen2_5OmniDiTConfig, Qwen2_5OmniBigVGANConfig, Qwen2_5OmniToken2WavConfig
@@ -85,7 +85,7 @@ class AMPBlock(nn.Module):
         return x
 
 
-class Qwen2_5OmniToken2WavBigVGANModel(NativePreTrainedModel):
+class Qwen2_5OmniToken2WavBigVGANModel(Qwen2_5OmniPreTrainedModel):
     config_class = Qwen2_5OmniBigVGANConfig
 
     def __init__(self, config):
@@ -389,7 +389,7 @@ class DiTDecoderLayer(nn.Module):
         return x + ff_gate[:, None] * self.ff(self.ff_norm(x) * (1 + scale[:, None]) + shift[:, None])
 
 
-class Qwen2_5OmniToken2WavDiTModel(NativePreTrainedModel):
+class Qwen2_5OmniToken2WavDiTModel(Qwen2_5OmniPreTrainedModel):
     config_class = Qwen2_5OmniDiTConfig
     _supports_sdpa = True
 
@@ -496,7 +496,7 @@ class Qwen2_5OmniToken2WavDiTModel(NativePreTrainedModel):
         return state.transpose(1, 2)
 
 
-class Qwen2_5OmniToken2WavModel(NativePreTrainedModel):
+class Qwen2_5OmniToken2WavModel(Qwen2_5OmniPreTrainedModel):
     config_class = Qwen2_5OmniToken2WavConfig
 
     def __init__(self, config):

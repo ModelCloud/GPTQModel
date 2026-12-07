@@ -12,15 +12,15 @@ from transformers.modeling_outputs import CausalLMOutputWithPast, MoeCausalLMOut
 from transformers.utils.generic import can_return_tuple
 
 from .._qwen_hybrid import HybridMoE
-from ..qwen2.modeling_qwen2 import Qwen2PreTrainedModel
-from ..qwen3.modeling_qwen3 import Qwen3DecoderLayer, Qwen3Model
-from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoePreTrainedModel, load_balancing_loss_func
+from ..qwen3.modeling_qwen3 import Qwen3Model
+from ..qwen3_moe.modeling_qwen3_moe import load_balancing_loss_func
 from ..qwen3_vl_moe.modeling_qwen3_vl_moe import Qwen3VLMoeTextDecoderLayer
 from .configuration_qwen3_omni_moe import (
     Qwen3OmniMoeTalkerCodePredictorConfig,
     Qwen3OmniMoeTalkerConfig,
     Qwen3OmniMoeTalkerTextConfig,
 )
+from .base import Qwen3OmniMoePreTrainedModel, Qwen3OmniMoeThinkerTextPreTrainedModel
 from .thinker import Qwen3OmniMoeThinkerTextModel
 
 
@@ -34,7 +34,7 @@ class Qwen3OmniMoeTalkerOutputWithPast(MoeCausalLMOutputWithPast):
     generation_step: int | None = None
 
 
-class Qwen3OmniMoeTalkerCodePredictorModel(Qwen3Model):
+class Qwen3OmniMoeTalkerCodePredictorModel(Qwen3Model, Qwen3OmniMoePreTrainedModel):
     config_class = Qwen3OmniMoeTalkerCodePredictorConfig
 
     @classmethod
@@ -53,7 +53,7 @@ class Qwen3OmniMoeTalkerCodePredictorModel(Qwen3Model):
         return self.codec_embedding
 
 
-class Qwen3OmniMoeTalkerCodePredictorModelForConditionalGeneration(Qwen3MoePreTrainedModel, GenerationMixin):
+class Qwen3OmniMoeTalkerCodePredictorModelForConditionalGeneration(Qwen3OmniMoePreTrainedModel, GenerationMixin):
     config_class = Qwen3OmniMoeTalkerCodePredictorConfig
     _tied_weights_keys = {}
 
@@ -152,7 +152,7 @@ class Qwen3OmniMoeTalkerModel(Qwen3OmniMoeThinkerTextModel):
         return super().forward(inputs_embeds=inputs_embeds, **kwargs)
 
 
-class Qwen3OmniMoeTalkerForConditionalGeneration(Qwen3MoePreTrainedModel, GenerationMixin):
+class Qwen3OmniMoeTalkerForConditionalGeneration(Qwen3OmniMoeThinkerTextPreTrainedModel, GenerationMixin):
     config_class = Qwen3OmniMoeTalkerConfig
     _tied_weights_keys = {}
 
@@ -230,8 +230,20 @@ class Qwen3OmniMoeTalkerForConditionalGeneration(Qwen3MoePreTrainedModel, Genera
             generation_step=0 if prefill else (generation_step or 0) + 1,
         )
 
+    def _prepare_generation_config(self, generation_config, **kwargs):
+        config, model_kwargs = super()._prepare_generation_config(generation_config, **kwargs)
+        model_kwargs["sample_code_groups"] = config.do_sample
+        return config, model_kwargs
+
     def prepare_inputs_for_generation(
-        self, input_ids, cache=None, attention_mask=None, inputs_embeds=None, is_first_iteration=False, **kwargs
+        self,
+        input_ids,
+        cache=None,
+        attention_mask=None,
+        inputs_embeds=None,
+        is_first_iteration=False,
+        sample_code_groups=False,
+        **kwargs,
     ):
         previous = kwargs.pop("hidden_states", None)
         prepared = super().prepare_inputs_for_generation(
@@ -249,7 +261,8 @@ class Qwen3OmniMoeTalkerForConditionalGeneration(Qwen3MoePreTrainedModel, Genera
             codes = self.code_predictor.generate(
                 inputs_embeds=seed,
                 max_new_tokens=self.config.num_code_groups - 1,
-                do_sample=False,
+                do_sample=sample_code_groups,
+                **({"top_k": 50, "top_p": 0.8} if sample_code_groups else {}),
                 output_hidden_states=True,
                 return_dict_in_generate=True,
             ).sequences

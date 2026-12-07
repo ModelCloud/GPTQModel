@@ -8,7 +8,8 @@ from transformers.modeling_outputs import MultimodalMoeBaseModelOutputWithPast, 
 from .._qwen_omni_audio import OmniAudioEncoder
 from .._qwen_omni_thinker import OmniThinkerHead, OmniThinkerModel
 from ..qwen3_vl.modeling_qwen3_vl import Qwen3VLVisionModel
-from ..qwen3_vl_moe.modeling_qwen3_vl_moe import Qwen3VLMoeTextModel, Qwen3VLMoePreTrainedModel
+from ..qwen3_vl_moe.modeling_qwen3_vl_moe import Qwen3VLMoeTextModel
+from .base import Qwen3OmniMoePreTrainedModel, Qwen3OmniMoePreTrainedModelForConditionalGeneration
 from .configuration_qwen3_omni_moe import (
     Qwen3OmniMoeTextConfig,
     Qwen3OmniMoeThinkerConfig,
@@ -29,7 +30,7 @@ class Qwen3OmniMoeVisionPatchMerger(nn.Module):
         return self.mlp(x.reshape(-1, self.mlp[0].in_features))
 
 
-class Qwen3OmniMoeVisionEncoder(Qwen3VLVisionModel, Qwen3VLMoePreTrainedModel):
+class Qwen3OmniMoeVisionEncoder(Qwen3VLVisionModel, Qwen3OmniMoePreTrainedModel):
     config_class = Qwen3OmniMoeVisionEncoderConfig
 
     merger_class = Qwen3OmniMoeVisionPatchMerger
@@ -40,15 +41,15 @@ class Qwen3OmniMoeVisionEncoder(Qwen3VLVisionModel, Qwen3VLMoePreTrainedModel):
         self._modules = {"merger_list": self.merger_list, **self._modules}
 
 
-class Qwen3OmniMoeAudioEncoder(OmniAudioEncoder):
+class Qwen3OmniMoeAudioEncoder(OmniAudioEncoder, Qwen3OmniMoePreTrainedModel):
     config_class = Qwen3OmniMoeAudioEncoderConfig
 
 
-class Qwen3OmniMoeThinkerTextModel(Qwen3VLMoeTextModel):
+class Qwen3OmniMoeThinkerTextModel(Qwen3VLMoeTextModel, Qwen3OmniMoePreTrainedModel):
     config_class = Qwen3OmniMoeTextConfig
 
 
-class Qwen3OmniMoeThinkerModel(OmniThinkerModel, Qwen3VLMoePreTrainedModel):
+class Qwen3OmniMoeThinkerModel(OmniThinkerModel, Qwen3OmniMoePreTrainedModelForConditionalGeneration):
     config_class = Qwen3OmniMoeThinkerConfig
     text_class = Qwen3OmniMoeThinkerTextModel
     vision_class = Qwen3OmniMoeVisionEncoder
@@ -57,7 +58,9 @@ class Qwen3OmniMoeThinkerModel(OmniThinkerModel, Qwen3VLMoePreTrainedModel):
     output_class = MultimodalMoeBaseModelOutputWithPast
 
 
-class Qwen3OmniMoeThinkerForConditionalGeneration(OmniThinkerHead, Qwen3VLMoePreTrainedModel):
+class Qwen3OmniMoeThinkerForConditionalGeneration(
+    OmniThinkerHead, Qwen3OmniMoePreTrainedModelForConditionalGeneration
+):
     config_class = Qwen3OmniMoeThinkerConfig
     composite_class = Qwen3OmniMoeThinkerModel
     output_class = MultimodalMoeCausalLMOutputWithPast
