@@ -39,6 +39,7 @@ NATIVE_PARTS = ("gptqmodel", "models", "ports", "native")
 INDEPENDENT_FAMILIES = {
     "afmoe",
     "apertus",
+    "axk2",
     "bart",
     "bloom",
     "clip",
@@ -103,6 +104,7 @@ INDEPENDENT_FAMILIES = {
     "llama",
     "llama4",
     "llava",
+    "longcat_flash",
     "mimo_v2_flash",
     "minicpm3",
     "minimax_m2",
