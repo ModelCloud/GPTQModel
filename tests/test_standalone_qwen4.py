@@ -96,6 +96,41 @@ def test_dense_alias_masked_compression(packed, tmp_path):
     torch.testing.assert_close(torch.cat(pieces, dim=1)[valid], expected[valid], atol=1e-3, rtol=2e-3)
 
 
+@torch.inference_mode()
+def _assert_composite_text_heads(source, families, tmp_path):
+    from gptqmodel_torch import load_checkpoint
+
+    text_config = json.loads((source / "config.json").read_text())
+    quant = text_config.pop("quantization_config")
+    config_path = tmp_path / "config.json"
+    for file in source.iterdir():
+        if file.is_file() and file.name != "config.json":
+            (tmp_path / file.name).hardlink_to(file)
+    tokens = torch.tensor([[1, 7, 4, 8, 6]])
+    model = load_checkpoint(source, dtype=torch.float16)
+    expected = model(tokens, use_cache=True)
+    continuation = model(tokens[:, -1:], cache=expected.cache, use_cache=True).logits
+    for i, family in enumerate(families):
+        config = {"model_type": family, "text_config": text_config, "quantization_config": quant}
+        if i % 2 == 0:
+            config["architectures"] = text_config["architectures"]
+        else:
+            config["language_model_only"] = True
+            causal = text_config["architectures"][0]
+            config["architectures"] = [causal.removesuffix("ForCausalLM") + "ForConditionalGeneration"]
+        config_path.write_text(json.dumps(config))
+        model = load_checkpoint(tmp_path, dtype=torch.float16)
+        actual = model(tokens, use_cache=True)
+        torch.testing.assert_close(actual.logits, expected.logits, atol=0, rtol=0)
+        torch.testing.assert_close(
+            model(tokens[:, -1:], cache=actual.cache, use_cache=True).logits, continuation, atol=0, rtol=0,
+        )
+
+
+def test_dense_composite_types_select_text_head(packed, tmp_path):
+    _assert_composite_text_heads(packed, ("qwen4", "qwen4_dense", "qwen4dense"), tmp_path)
+
+
 @pytest.fixture(scope="module", params=["convert_gptq_v2", "native_awq"])
 def experimental_packed(tmp_path_factory, request):
     from safetensors import safe_open
@@ -138,6 +173,10 @@ def experimental_packed(tmp_path_factory, request):
 )
 def test_qwen4_experimental_split_ple_experts_and_cached_decoding(experimental_packed, tmp_path, device):
     compare_decoding(experimental_packed, tmp_path, device)
+
+
+def test_experimental_composite_type_selects_text_head(experimental_packed, tmp_path):
+    _assert_composite_text_heads(experimental_packed, ("qwen4_exp",), tmp_path)
 
 
 def test_experimental_root_ple_shards_and_hash_types(experimental_packed, tmp_path):
@@ -244,6 +283,10 @@ def released_moe_packed(tmp_path_factory, request):
 )
 def test_released_moe_checkpoint_cached_and_interleaved(released_moe_packed, tmp_path, device):
     compare_decoding(released_moe_packed, tmp_path, device)
+
+
+def test_moe_composite_types_select_text_head(released_moe_packed, tmp_path):
+    _assert_composite_text_heads(released_moe_packed, ("qwen4_moe", "qwen4moe"), tmp_path)
 
 
 @pytest.mark.parametrize(

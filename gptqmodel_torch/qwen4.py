@@ -18,6 +18,22 @@ from .qwen_hybrid import _Attention, _HybridCache, _QwenHybridDecoder
 
 
 _MOE_ARCHITECTURES = {"qwen4_exp_text": "Qwen4ExpForCausalLM", "qwen4_moe_text": "Qwen4MoeForCausalLM"}
+QWEN4_TEXT_TYPES = {
+    "qwen4": "qwen4_text",
+    "qwen4_dense": "qwen4_text",
+    "qwen4dense": "qwen4_text",
+    "qwen4_exp": "qwen4_exp_text",
+    "qwen4_moe": "qwen4_moe_text",
+    "qwen4moe": "qwen4_moe_text",
+}
+
+
+def qwen4_text_only(config):
+    family = QWEN4_TEXT_TYPES.get(config.get("model_type"))
+    return family is not None and (
+        config.get("language_model_only") is True
+        or config.get("architectures") == [_MOE_ARCHITECTURES.get(family, "Qwen4ForCausalLM")]
+    )
 
 
 class _DenseCache(_HybridCache):
@@ -83,11 +99,28 @@ class StandaloneQwen4(_QwenHybridDecoder):
         super().__init__()
         config = dict(config)
         family = config.get("model_type")
+        architectures = config.get("architectures")
+        if qwen4_text_only(config):
+            family = QWEN4_TEXT_TYPES[family]
+            causal = _MOE_ARCHITECTURES.get(family, "Qwen4ForCausalLM")
+            if architectures == [causal.removesuffix("ForCausalLM") + "ForConditionalGeneration"]:
+                # An explicit text-only export can retain the composite head name.
+                architectures = [causal]
+            text = config.pop("text_config", None)
+            if text is not None:
+                accepted = (None, family, "qwen4_dense_text") if family == "qwen4_text" else (None, family)
+                if not isinstance(text, dict) or text.get("model_type") not in accepted:
+                    raise ValueError("Unexpected Qwen4 text architecture")
+                config = {
+                    **config,
+                    **text,
+                    "quantization_config": config.get("quantization_config"),
+                }
+            config["model_type"] = family
+            config["architectures"] = architectures
         routed = family in _MOE_ARCHITECTURES
         architecture = _MOE_ARCHITECTURES.get(family, "Qwen4ForCausalLM")
-        if family not in {"qwen4_text", "qwen4_dense_text", *_MOE_ARCHITECTURES} or config.get(
-            "architectures"
-        ) not in (
+        if family not in {"qwen4_text", "qwen4_dense_text", *_MOE_ARCHITECTURES} or architectures not in (
             None,
             [],
             [architecture],

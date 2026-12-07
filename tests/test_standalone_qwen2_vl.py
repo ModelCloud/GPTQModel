@@ -11,6 +11,10 @@ import pytest
 import torch
 
 
+_QWEN4_ALIASES = {"qwen4_dense": "qwen4", "qwen4dense": "qwen4", "qwen4moe": "qwen4_moe"}
+_QWEN4_ROUTED = {"qwen4_moe", "qwen4_exp", "qwen4moe"}
+
+
 def _source(path, family):
     from safetensors.torch import save_file
     from tokenizers import Tokenizer, models, pre_tokenizers
@@ -33,7 +37,8 @@ def _source(path, family):
         if newer
         else (Qwen2VLConfig, Qwen2VLForConditionalGeneration, Qwen2VLProcessor)
     )
-    fourth = family == "qwen4_moe"
+    released_type = _QWEN4_ALIASES.get(family, family)
+    fourth = released_type in {"qwen4", "qwen4_moe", "qwen4_exp"}
     hybrid = fourth or family.startswith("qwen3_5")
     third = hybrid or family in {"qwen3_vl", "qwen3_vl_moe"}
     if third:
@@ -51,9 +56,21 @@ def _source(path, family):
         config_cls, model_cls = Qwen3VLMoeConfig, Qwen3VLMoeForConditionalGeneration
     if fourth:
         from gptqmodel.models.ports.qwen4.processing_qwen4 import Qwen4VLProcessor
-        from gptqmodel.models.ports.qwen4_moe import Qwen4MoeConfig, Qwen4MoeForConditionalGeneration
 
-        config_cls, model_cls, processor_cls = Qwen4MoeConfig, Qwen4MoeForConditionalGeneration, Qwen4VLProcessor
+        processor_cls = Qwen4VLProcessor
+        if released_type == "qwen4":
+            from gptqmodel.models.ports.qwen4 import Qwen4Config, Qwen4ForConditionalGeneration
+
+            config_cls, model_cls = Qwen4Config, Qwen4ForConditionalGeneration
+        elif released_type == "qwen4_exp":
+            from gptqmodel.models.ports.native.qwen4_exp.configuration_qwen4_exp import Qwen4ExpConfig
+            from gptqmodel.models.ports.native.qwen4_exp.modeling_qwen4_exp import Qwen4ExpForConditionalGeneration
+
+            config_cls, model_cls = Qwen4ExpConfig, Qwen4ExpForConditionalGeneration
+        else:
+            from gptqmodel.models.ports.qwen4_moe import Qwen4MoeConfig, Qwen4MoeForConditionalGeneration
+
+            config_cls, model_cls = Qwen4MoeConfig, Qwen4MoeForConditionalGeneration
     elif hybrid:
         import transformers
 
@@ -118,17 +135,24 @@ def _source(path, family):
                     "moe_intermediate_size": 32,
                     "shared_expert_intermediate_size": 32,
                 }
-                if family == "qwen3_5_moe" or fourth
+                if family == "qwen3_5_moe" or family in _QWEN4_ROUTED
                 else {}
             ),
             **(
                 {
                     "indexer_n_heads": 2,
+                    "indexer_kv_heads": 1,
                     "indexer_head_dim": 16,
                     "indexer_compress_ratio": 3,
                     "indexer_budget": 9,
                     "hc_count": 2,
                     "hc_lowrank": 8,
+                }
+                if fourth
+                else {}
+            ),
+            **(
+                {
                     "ple_layer_ids": [1],
                     "split_ngram_parts": 2,
                     "ngram_vocab_size_base": 31,
@@ -136,7 +160,7 @@ def _source(path, family):
                     "heads_per_ngram": 2,
                     "make_ngram_vocab_size_divisible_by": 8,
                 }
-                if fourth
+                if family in _QWEN4_ROUTED
                 else {}
             ),
             "pad_token_id": 0,
@@ -156,11 +180,11 @@ def _source(path, family):
         vision_end_token_id=6,
     )
     model = model_cls(config).half().eval()
-    if family.endswith("_moe"):
+    if family.endswith("_moe") or family in _QWEN4_ROUTED:
         with torch.no_grad():
             model.model.language_model.layers[0].mlp.gate.weight.zero_()
     state = None
-    if fourth:
+    if family in _QWEN4_ROUTED:
         with torch.no_grad():
             model.model.language_model.layers[0].ple.conv1d.weight.uniform_(-0.1, 0.1)
         state = model.state_dict()
@@ -168,8 +192,15 @@ def _source(path, family):
         for i, shard in enumerate(state.pop(key + ".weight").chunk(2)):
             state[f"{key}.shard_{i}.weight"] = shard.contiguous()
     model.save_pretrained(path / "source", max_shard_size="64KB", save_original_format=not newer, state_dict=state)
-    if hybrid and not fourth:
-        # Original Qwen3.5 releases use the outer family for the nested vision fingerprint.
+    if family in _QWEN4_ALIASES:
+        config_path = path / "source/config.json"
+        saved = json.loads(config_path.read_text())
+        saved["model_type"] = family
+        if released_type == "qwen4":
+            saved["text_config"]["model_type"] = "qwen4_dense_text"
+        config_path.write_text(json.dumps(saved))
+    if family == "qwen4_exp" or (hybrid and not fourth):
+        # These releases use the outer model type for the nested vision config.
         config_path = path / "source/config.json"
         saved = json.loads(config_path.read_text())
         saved["vision_config"]["model_type"] = family
@@ -215,7 +246,7 @@ def _source(path, family):
         video_processor=(Qwen3VLVideoProcessor if third else Qwen2VLVideoProcessor)(**kwargs),
     )
     processor.save_pretrained(path / "source")
-    if fourth:
+    if fourth and family != "qwen4_exp":
         source = path / "source"
         compat = source / "tokenizer-compat"
         compat.mkdir()
@@ -282,14 +313,15 @@ def _worker(mode, root, device):
         from gptqmodel_torch.checkpoint import quantize_checkpoint
 
         if not (root / "packed").exists():
-            fmt = "gptq_v2" if family.endswith("_moe") else "gemm"
+            fmt = "gptq_v2" if family.endswith("_moe") or family in _QWEN4_ROUTED else "gemm"
             quantize_checkpoint(root / "source", root / "packed", group_size=16, checkpoint_format=fmt)
-            if family == "qwen4_moe":
+            if family in _QWEN4_ROUTED:
                 from safetensors import safe_open
 
                 with safe_open(root / "packed/model.safetensors", framework="pt") as archive:
                     assert any(key.endswith(".ngram_embedding.weight") for key in archive.keys())
-                assert (root / "packed/tokenizer-compat/tokenizer.json").is_file()
+                if family != "qwen4_exp":
+                    assert (root / "packed/tokenizer-compat/tokenizer.json").is_file()
         model = load_checkpoint(root / "packed", dtype=torch.float16, device=device)
     else:
         from gptqmodel import BACKEND, GPTQModel
@@ -373,7 +405,9 @@ def _worker(mode, root, device):
 
 
 @pytest.mark.parametrize(
-    "family", ["qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen4_moe"]
+    "family",
+    ["qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen4", "qwen4_moe", "qwen4_exp",
+     *_QWEN4_ALIASES],
 )
 @pytest.mark.parametrize(
     "device",
@@ -420,7 +454,7 @@ def _compare_packed(tmp_path, device):
     got, want = (load_file(tmp_path / f"{mode}.safetensors") for mode in ("standalone", "reference"))
     family = json.loads((tmp_path / "source/config.json").read_text())["model_type"]
     for k in got:
-        if family == "qwen4_moe" and device == "cuda" and k.startswith("prefill"):
+        if family in _QWEN4_ROUTED and device == "cuda" and k.startswith("prefill"):
             # A near-tie at an intermediate sparse routing boundary can select
             # another expert or index group with fp16 fused attention.
             assert (got[k] - want[k]).square().mean().sqrt() < 0.0004
@@ -435,7 +469,7 @@ def _compare_packed(tmp_path, device):
         assert (got[f"prefill{i}"] - dense).square().mean().sqrt() < 0.025
 
 
-@pytest.fixture(scope="module", params=["qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen4_moe"])
+@pytest.fixture(scope="module", params=["qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen4", "qwen4_moe", "qwen4_exp"])
 def production_qwen3_vl(tmp_path_factory, request):
     from safetensors import safe_open
 
@@ -464,7 +498,7 @@ def production_qwen3_vl(tmp_path_factory, request):
     assert any("deepstack_merger_list" in k for k in keys) == (request.param in {"qwen3_vl", "qwen3_vl_moe"})
     if request.param.startswith("qwen3_5"):
         assert any(k.endswith(".linear_attn.in_proj_qkv.qweight") for k in keys)
-    if request.param.endswith("_moe"):
+    if request.param.endswith("_moe") or request.param in _QWEN4_ROUTED:
         assert any(".mlp.experts." in k and k.endswith(".qweight") for k in keys)
         assert "model.language_model.layers.0.mlp.gate.weight" in keys
     if request.param == "qwen3_5_moe":

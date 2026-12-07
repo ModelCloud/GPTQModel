@@ -242,4 +242,25 @@ The MoE cases in `tests/test_standalone_qwen2_vl.py` cover a tied router, a dens
 
 The full `qwen3_5` and `qwen3_5_moe` generators reuse the Qwen3-VL patch tower and spatial merger, without DeepStack layers. The same request-local media positions feed the hybrid text decoder’s gated delta and full-attention layers. MoE checkpoints use the shared fused expert index reader under `model.language_model.layers`. Conversion preserves indexed `mtp.*` draft tensors for both families. Ordinary decoding reads only the main model. The Qwen3.5 tests in `tests/test_standalone_qwen2_vl.py` compare image, video and mixed-media features, cached logits, and interleaved generation.
 
-The released `qwen4_moe` conditional generator uses the Qwen3.5 vision tower, image and video positions, and request-local media prefill. The Qwen4 text decoder receives the original placeholder IDs for its n-gram embeddings and retains its compressed attention cache across decoding steps. Conversion reconstructs sharded PLE tables under `model.language_model.layers` and preserves the published `tokenizer-compat` assets. The Qwen4 cases in `tests/test_standalone_qwen2_vl.py` compare mixed-media logits, independent cached continuations and interleaved generation using standalone GPTQ-v2 and production AWQ checkpoints.
+The Qwen4 dense, released MoE and Qwen4-Exp conditional generators use the same Qwen3.5 vision tower, image and video positions, and request-local media prefill. Both routed variants retain the original placeholder IDs for n-gram embeddings and reconstruct sharded PLE tables under `model.language_model.layers`. Conversion preserves the released `tokenizer-compat` assets when present. All three variants use the Qwen4 decoder's compressed attention and recurrent state across decoding steps.
+
+| Checkpoint model type | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `qwen4`, `qwen4_dense`, `qwen4dense` | Unsupported | Dense vision and text |
+| `qwen4_exp` | Unsupported | Experimental MoE vision and text |
+| `qwen4_moe`, `qwen4moe` | Vision via `qwen4_moe` | Released MoE vision and text |
+
+```mermaid
+flowchart TD
+    A[decoder_class] --> B[qwen4_decoder_class]
+    B --> C{Causal head or language_model_only}
+    C -->|Yes| D[StandaloneQwen4]
+    C -->|No| E[Qwen4 conditional generator]
+    E --> F[Qwen3VisionTower]
+    F --> D
+    D --> G[Request-local compressed KV and recurrent state]
+```
+
+A causal architecture or `language_model_only: true` selects the standalone text layout and requires decoder tensors directly under `model`. The conditional generator checks the outer and nested architecture types and expects decoder tensors under `model.language_model`. The packed loader verifies the selected tensor keys and shapes in both cases. Qwen4 cases in `tests/test_standalone_qwen2_vl.py` compare mixed-media logits, independent cached continuations and interleaved generation for reduced INT4 checkpoints.
+
+The original Qwen3.8-Flash-Next config and 131 safetensors headers resolve to 75,132 standalone source tensors after expert and PLE normalization. Their canonical name and shape inventory has SHA-256 `2dab288125205578b53f0ce86d35e4d990e50da9de651cc35264878ccb1ffb62`. [Pinned Qwen3.8-Flash-Next checkpoint](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/tree/21a7c3ca68484a9987d62fd51b78130d9b9a11f8)
