@@ -9,7 +9,12 @@ from transformers.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from transformers.modeling_layers import GenericForSequenceClassification, GenericForQuestionAnswering, GenericForTokenClassification, GradientCheckpointingLayer
+from transformers.modeling_layers import (
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+    GradientCheckpointingLayer,
+)
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
@@ -17,6 +22,9 @@ from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.nn import apply_rotary, rms_norm, rotary_cos_sin
+from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ..auto import NativePreTrainedModel
 from .configuration_llama import LlamaConfig
@@ -29,9 +37,7 @@ class LlamaRMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, hidden_states):
-        fp = hidden_states.float()
-        normalized = fp * torch.rsqrt(fp.square().mean(dim=-1, keepdim=True) + self.variance_epsilon)
-        return self.weight * normalized.to(hidden_states.dtype)
+        return self.weight * rms_norm(hidden_states, self.variance_epsilon)
 
 
 class LlamaMLP(nn.Module):
@@ -70,20 +76,13 @@ class LlamaRotaryEmbedding(nn.Module):
     @torch.no_grad()
     @dynamic_rope_update
     def forward(self, x, position_ids):
-        angles = position_ids.float().unsqueeze(-1) * self.inv_freq.float()
-        angles = torch.cat((angles, angles), dim=-1)
-        return tuple((fn(angles) * self.attention_scaling).to(x.dtype) for fn in (torch.cos, torch.sin))
-
-
-def rotate_half(x):
-    left, right = x.chunk(2, dim=-1)
-    return torch.cat((-right, left), dim=-1)
+        return rotary_cos_sin(position_ids, self.inv_freq, x.dtype, self.attention_scaling)
 
 
 def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     cos = cos.unsqueeze(unsqueeze_dim)
     sin = sin.unsqueeze(unsqueeze_dim)
-    return q * cos + rotate_half(q) * sin, k * cos + rotate_half(k) * sin
+    return apply_rotary(q, cos, sin), apply_rotary(k, cos, sin)
 
 
 def repeat_kv(hidden_states, n_rep):

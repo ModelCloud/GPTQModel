@@ -379,7 +379,9 @@ class TestModelDefinitions:
             assert plan.group_for(f"mlp.experts.{i}.gate_proj").parent == f"mlp.experts.{i}"
         assert not plan.shares_input("mlp.experts.0.gate_proj", "mlp.experts.1.gate_proj")
         assert "mlp.gate" not in plan.modules
-        assert len(groups) == 2 + 2 * 3
+        assert groups["mlp:in=x"] == ("mlp.gate_proj", "mlp.up_proj")
+        assert groups["mlp.down_proj"] == ("mlp.down_proj",)
+        assert len(groups) == 2 + 2 + 2 * 3
 
     def test_unexpanded_template_plan_keeps_placeholder(self):
         # No config -> no verified model_type -> `shared_input_plan` is singleton-only; build the

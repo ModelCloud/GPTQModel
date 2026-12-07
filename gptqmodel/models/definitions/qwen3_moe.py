@@ -48,6 +48,7 @@ class Qwen3MoeQModel(BaseQModel):
                 "experts": {
                     "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
                 },
+                "": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
             },
         }
     ]

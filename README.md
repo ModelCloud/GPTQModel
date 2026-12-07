@@ -757,9 +757,9 @@ Autoregressive decoding currently requires a resident single-device CPU or GPU m
 
 Enable the same worker for OpenAI-compatible chat requests with `model.serve(continuous_batching=True)`. This serving mode accepts single-choice greedy text requests with an EOS token or token limit.
 
-### Standalone 4-bit inference for Llama, Mistral, and Qwen2
+### Standalone 4-bit conversion and inference
 
-The standalone PyTorch API runs local Llama, Mistral, and dense Qwen2 causal decoders from token IDs without importing Transformers. This includes dense Qwen2.5 text checkpoints whose `model_type` is `qwen2`. Start with a dense safetensors directory or load an existing compatible 4-bit AWQ GEMM checkpoint directly.
+The standalone PyTorch API converts and runs local safetensors checkpoints on one CPU or CUDA device with Transformers imports blocked. Call `gptqmodel_torch.supported_model_types()` for the current registry and see the standalone coverage report for model variants and verification. [Standalone coverage](docs/standalone-transformers-coverage.md)
 
 ```python
 from gptqmodel_torch import load_checkpoint
@@ -773,4 +773,4 @@ with model.continuous_batcher(page_size=16) as batcher:
     print(first.result(), second.result())
 ```
 
-The converter applies asymmetric groupwise round-to-nearest to each layer’s attention and MLP projections and writes AWQ GEMM safetensors. Embeddings, norms, and the language head keep their floating-point weights. This path supports single-device CPU or CUDA inference and standard or Llama 3 rotary embeddings. Mistral uses the sliding window declared in its config. Qwen2 uses the attention schedule declared for each layer, supports YaRN rotary scaling, and preserves its query, key, and value projection biases. Continuous decoding releases active KV pages that fall outside the window, with reusable prefix pages bounded separately by `max_prefix_pages`. Use the checkpoint’s tokenizer separately to turn text into IDs and generated IDs into text.
+The converter applies asymmetric groupwise round-to-nearest to supported projections. Pass `checkpoint_format="gemm"` for AWQ or `checkpoint_format="gptq_v2"` for GPTQ v2. For compatible existing checkpoints, `load_checkpoint()` reads the packed weights directly. The standalone API takes token IDs and, for supported vision models, preprocessed pixel tensors. The checkpoint's tokenizer and processor can run separately.
