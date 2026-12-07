@@ -19,6 +19,7 @@ from .configuration_pixtral import PixtralVisionConfig
 class PixtralVisionRotaryEmbedding(nn.Module):
     def __init__(self, config):
         super().__init__()
+        self.config = config
         self.width = config.head_dim
         self.theta = config.rope_parameters["rope_theta"]
         freq = self.frequencies()
