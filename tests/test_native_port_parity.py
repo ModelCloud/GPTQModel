@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Vendored Transformers 5.25 families must equal Transformers 5.25 exactly.
+"""Vendored Transformers 5.26 families must equal Transformers 5.26 exactly.
 
 Each fixture under tests/fixtures/ports/native_parity was dumped from
 Transformers' own model tester by scripts/generate_native_port_parity_fixtures.py.
@@ -143,7 +143,7 @@ def test_vendored_family_matches_transformers(family, tmp_path):
 def test_every_vendored_family_has_parity_coverage():
     native = Path(__file__).resolve().parents[1] / "gptqmodel" / "models" / "ports" / "native"
     families = {p.name for p in native.iterdir() if p.is_dir() and p.name not in {"auto", "__pycache__"}}
-    # No importable Transformers 5.25 model tester for these; hand-written parity tests below.
+    # No importable Transformers 5.26 model tester for these; hand-written parity tests below.
     without_tester = {"bart", "opt"}
     assert families - without_tester <= set(CASES), sorted(families - without_tester - set(CASES))
 
@@ -241,7 +241,7 @@ FORWARD_VARIANTS = {
     "return_dict_false": {"return_dict": False},
     "return_dict_false_all_outputs": {"return_dict": False, "output_hidden_states": True, "output_attentions": True},
 }
-# Variants native Transformers 5.25 itself raises on (the vendored class must raise the same type,
+# Variants native Transformers 5.26 itself raises on (the vendored class must raise the same type,
 # including each unsupported output variant).
 # Absent capabilities (no `labels` argument, no cache returned, not a GenerationMixin) are not
 # listed: those variants do not exist for the class.
@@ -553,7 +553,7 @@ def _text_inputs(batch=2, length=9, eos=None, vocab=90, seed=0):
     return input_ids, attention_mask
 
 
-# BART and OPT: the Transformers 5.25 testers exist but cannot be imported here (they need the
+# BART and OPT: the Transformers 5.26 testers exist but cannot be imported here (they need the
 # `timeout_decorator` test dependency), so these tiny configs are hand-written.
 BART_CONFIG = {
     "vocab_size": 99, "d_model": 16, "encoder_layers": 2, "decoder_layers": 2, "encoder_attention_heads": 4,

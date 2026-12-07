@@ -1,8 +1,8 @@
 --- a/llama4/modeling_llama4.py
 +++ b/llama4/modeling_llama4.py
 @@ -1,5 +1,6 @@
- # Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
- # Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
+ # Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+ # Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
 +# GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
  # Copyright 2025 The LLAMA4 and HuggingFace Inc. team. All rights reserved.
  #
@@ -157,7 +157,7 @@
          num_concurrent_media = 1
 @@ -1111,14 +1056,7 @@
          hidden_state = hidden_state.view(batch_size_times_num_tiles, -1, hidden_dim)
-         freqs_ci = self.rotary_embedding(pixel_values)
+         freqs_ci = self.rotary_emb(pixel_values)
  
 -        output = self.model(
 -            hidden_state,

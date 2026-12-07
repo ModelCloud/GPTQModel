@@ -111,8 +111,7 @@ def patch_deepseek_v4_checkpoint_precision(model) -> dict[str, int]:
 
     from ..ports.native.deepseek_v4.modeling_deepseek_v4 import (
         DeepseekV4Attention,
-        DeepseekV4CSACompressor,
-        DeepseekV4HCACompressor,
+        DeepseekV4Compressor,
         DeepseekV4HyperConnection,
         DeepseekV4HyperHead,
         DeepseekV4Indexer,
@@ -158,7 +157,7 @@ def patch_deepseek_v4_checkpoint_precision(model) -> dict[str, int]:
             counts["attention_sinks"] += 1
         if isinstance(
             module,
-            (DeepseekV4HCACompressor, DeepseekV4CSACompressor, DeepseekV4Indexer),
+            (DeepseekV4Compressor, DeepseekV4Indexer),
         ):
             fp32_parameter(module, "position_bias")
             counts["compressor_position_biases"] += 1

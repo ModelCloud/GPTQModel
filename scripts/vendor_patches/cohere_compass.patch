@@ -1,6 +1,8 @@
 --- a/cohere_compass/configuration_cohere_compass.py
 +++ b/cohere_compass/configuration_cohere_compass.py
-@@ -135,3 +135,9 @@
+@@ -127,7 +127,13 @@
+ 
+     def convert_rope_params_to_dict(self, **kwargs):
          # allow per layer rope with optional NoPE layers
 -        self.rope_parameters = self.rope_parameters if self.rope_parameters is not None else {}
 +        if not self.rope_parameters:
@@ -11,3 +13,5 @@
 +                for kind in self.layer_types
 +            }
          # workaround until the hub config is fixed, dangling entries were saved that fire on validation
+         # ref: https://huggingface.co/CohereLabs/North-Micro-Vision-Instruct/discussions/3
+         if self.layer_types is not None and not set(self.rope_parameters.keys()).isdisjoint(self.layer_types):

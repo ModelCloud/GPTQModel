@@ -2,15 +2,15 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 name: gptqmodel-model-porting
-description: Independently implement a model in gptqmodel/models/ports on the Transformers 5.25 ABI. Use external modeling only as a behavioral reference. Apply when adding a model, alias or definition, or when editing any port.
+description: Independently implement a model in gptqmodel/models/ports on the Transformers 5.26 ABI. Use external modeling only as a behavioral reference. Apply when adding a model, alias or definition, or when editing any port.
 ---
 
-# Model porting on the Transformers 5.25 ABI
+# Model porting on the Transformers 5.26 ABI
 
 ## The contract
 
 GPT-QModel quantizes, runs inference and trains **only** on the Transformers
-5.25 ABI (`transformers>=5.25.1`; the vendored sources are versioned per
+5.26 ABI (`transformers>=5.26.0`; the vendored sources are versioned per
 Transformers minor, so a bump means re-vendoring plus parity, see
 docs/transformers5-model-ports.md). Every supported model is selected by its definition's
 `LocalModelLoader` and runs GPT-QModel's own config and modeling code from
@@ -33,11 +33,11 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
    not a config, block, norm, MLP, attention, rotary, vision tower, processor
    or helper function. Reuse an existing GPT-QModel primitive or implement
    the required behavior in GPT-QModel.
-3. **5.25 conventions only, zero back-compat.** Follow existing GPT-QModel
+3. **5.26 conventions only, zero back-compat.** Follow existing GPT-QModel
    implementations such as `ports/ergo` and `ports/exaone`:
    - positions from `position_ids` / `cache.get_seq_length()`; no
      `cache_position` parameters or bookkeeping;
-   - caches are `Cache` subclasses or 5.25 cache layers; kwarg
+   - caches are `Cache` subclasses or 5.26 cache layers; kwarg
      `cache`; no tuple caches, `from_legacy_cache`,
      `to_legacy_cache`, `get_usable_length`, `seen_tokens`, `_reorder_cache`;
    - masks from `masking_utils` (`create_causal_mask`,

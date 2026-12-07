@@ -1,5 +1,5 @@
-# Vendored from huggingface/transformers v5.25.1 (Apache-2.0) by GPT-QModel.
-# Do not edit by hand except to keep it on the 5.25 ABI; see docs/transformers5-model-ports.md.
+# Vendored from huggingface/transformers v5.26.0 (Apache-2.0) by GPT-QModel.
+# Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
 # GPT-QModel: modernized to Transformers 5.25 conventions (no legacy return paths).
 # Copyright 2025 The LLAMA4 and HuggingFace Inc. team. All rights reserved.
 #
@@ -980,7 +980,7 @@ class Llama4VisionModel(Llama4PreTrainedModel):
 
         self.class_embedding = nn.Parameter(self.scale * torch.randn(self.hidden_size))
         self.positional_embedding_vlm = nn.Parameter(self.scale * torch.randn(self.num_patches, self.hidden_size))
-        self.rotary_embedding = Llama4VisionRotaryEmbedding(config)
+        self.rotary_emb = Llama4VisionRotaryEmbedding(config)
 
         # layer norms
         self.layernorm_pre = nn.LayerNorm(self.hidden_size)
@@ -1054,7 +1054,7 @@ class Llama4VisionModel(Llama4PreTrainedModel):
         hidden_state = self.layernorm_pre(hidden_state)
 
         hidden_state = hidden_state.view(batch_size_times_num_tiles, -1, hidden_dim)
-        freqs_ci = self.rotary_embedding(pixel_values)
+        freqs_ci = self.rotary_emb(pixel_values)
 
         output = self.model(hidden_state, attention_mask=None, freqs_ci=freqs_ci)
 

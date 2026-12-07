@@ -27,7 +27,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
-from ..native.dbrx.modeling_dbrx import (
+from ..dbrx_ops import (
     apply_rotary_pos_emb,
     eager_attention_forward,
     load_balancing_loss_func,

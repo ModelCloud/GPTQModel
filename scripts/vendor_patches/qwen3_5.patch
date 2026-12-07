@@ -1,6 +1,6 @@
 --- a/qwen3_5/modeling_qwen3_5.py
 +++ b/qwen3_5/modeling_qwen3_5.py
-@@ -29,8 +29,7 @@
+@@ -23,8 +23,7 @@
  
  from transformers import initialization as init
  from transformers.activations import ACT2FN
@@ -10,7 +10,7 @@
  from transformers.integrations import use_kernel_forward_from_hub, use_kernel_func_from_hub_with_fallback, use_kernelized_func
  from transformers.integrations.accelerate import force_accelerate_hooks
  from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
-@@ -69,6 +68,12 @@
+@@ -63,6 +62,12 @@
  )
  from ..auto import AutoModel
  from .configuration_qwen3_5 import Qwen3_5Config, Qwen3_5TextConfig, Qwen3_5VisionConfig
@@ -23,7 +23,7 @@
  
  
  class Qwen3_5VisionRotaryEmbedding(nn.Module):
-@@ -613,8 +618,13 @@
+@@ -604,8 +609,13 @@
  
          # Set up dimensions for reshapes later
          batch_size, seq_len, _ = hidden_states.shape
@@ -38,7 +38,7 @@
              recurrent_state = cache.get_recurrent_state(self.layer_idx, state_idx=0)
          else:
              recurrent_state = None
-@@ -656,7 +666,42 @@
+@@ -647,7 +657,42 @@
          # If the model is loaded in fp16, without the .float() here, A might be -inf
          g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
  
@@ -82,7 +82,7 @@
              core_attn_out, last_recurrent_state = torch_recurrent_gated_delta_rule(
                  query,
                  key,
-@@ -728,7 +773,7 @@
+@@ -722,7 +767,7 @@
              )
  
          # Update cache
@@ -91,7 +91,7 @@
              cache.update_recurrent_state(last_recurrent_state, self.layer_idx)
  
          # reshape input data into 2D tensor
-@@ -1286,6 +1331,9 @@
+@@ -1280,6 +1325,9 @@
  
  class Qwen3_5TextModel(Qwen3_5PreTrainedModel):
      config: Qwen3_5TextConfig
@@ -101,7 +101,7 @@
  
      def __init__(self, config: Qwen3_5TextConfig):
          super().__init__(config)
-@@ -1320,7 +1368,12 @@
+@@ -1314,7 +1362,12 @@
              inputs_embeds = self.embed_tokens(input_ids)
  
          if use_cache and cache is None:
@@ -115,7 +115,7 @@
  
          # the hard coded `4` is for text, temporal, height and width.
          if position_ids is None:
-@@ -1736,7 +1789,7 @@
+@@ -1730,7 +1783,7 @@
  
  
  @auto_docstring
@@ -124,7 +124,7 @@
      _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
      _tp_plan = {"lm_head": "colwise_gather_output"}
      _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
-@@ -1816,7 +1869,7 @@
+@@ -1810,7 +1863,7 @@
      config: Qwen3_5Config
  
  

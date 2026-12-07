@@ -122,9 +122,9 @@ fix snippets where applicable. See the audit and review skill for the procedure.
   Python requires both the bypass and explicit `trust_remote_code=True`.
   A definition-owned `LocalModelLoader` takes precedence over both.
   Remove behaviour switches in code you touch; report others in the PR.
-- **Transformers 5.25 ABI only; every model is ported.** GPT-QModel
-  quantizes, infers and trains only on the Transformers 5.25 ABI, with minimum dependency
-  `transformers>=5.25.1`; moving to another minor means re-vendoring the
+- **Transformers 5.26 ABI only; every model is ported.** GPT-QModel
+  quantizes, infers and trains only on the Transformers 5.26 ABI, with minimum dependency
+  `transformers>=5.26.0`; moving to another minor means re-vendoring the
   native ports and passing parity (docs/transformers5-model-ports.md), never
   just changing the requirement. Every
   `MODEL_MAP` definition loads through a `LocalModelLoader` whose config and
@@ -195,7 +195,7 @@ for the procedure.
 | Kernel, dispatch, or pack/load/fusion changes that can affect linear bias. Preserve the canonical checkpoint bias and add it once to the wide reduction before output rounding. | [Linear bias in the Torch oracle skill](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md#linear-bias) |
 | Device selection, placement and kernel support: declare actual families (`DEVICE.CUDA` = NVIDIA, `DEVICE.ROCM` = AMD); preserve ordinals, never infer capability from a fixed index | [gptqmodel-device-families](.agents/skills/gptqmodel-device-families/SKILL.md) |
 | Threaded PyTorch, streams or P2P: multi-GPU runs with `PYTHON_GIL=0`; APIs absent from `pytorch_gil_0_compat.md` are unverified. Never call `torch.cuda.comm.*` on worker threads | [gptqmodel-pytorch-gil0](.agents/skills/gptqmodel-pytorch-gil0/SKILL.md) |
-| Any model, alias, definition or port: independently implement config and modeling in `gptqmodel/models/ports/` on the Transformers 5.25 ABI | [gptqmodel-model-porting](.agents/skills/gptqmodel-model-porting/SKILL.md) |
+| Any model, alias, definition or port: independently implement config and modeling in `gptqmodel/models/ports/` on the Transformers 5.26 ABI | [gptqmodel-model-porting](.agents/skills/gptqmodel-model-porting/SKILL.md) |
 | Model types, aliases, definitions, module plans or fusion eligibility: `module_tree` accounts for every checkpoint-owned weight; new models need module-plan tests | [gptqmodel-model-plan-tests](.agents/skills/gptqmodel-model-plan-tests/SKILL.md) |
 | New models, definitions or AWQ grouping/search/replay/folding: state an explicit AWQ policy | [gptqmodel-awq-model-onboarding](.agents/skills/gptqmodel-awq-model-onboarding/SKILL.md) |
 | Writers, converters, exports or uploads: all published tensor payloads are safetensors unless the user explicitly requests otherwise. Pickle is legacy, read-only | [gptqmodel-checkpoint-serialization](.agents/skills/gptqmodel-checkpoint-serialization/SKILL.md) |

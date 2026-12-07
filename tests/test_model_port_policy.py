@@ -123,9 +123,11 @@ def _model_import_ports():
     return {_port_name(path) for path in _port_files() if any(_model_family_imports(path))}
 
 
-# Exact (file -> idioms) exemptions from STALE_PATTERNS. Only for verbatim Transformers 5.23 code whose
-# observable behavior the 5.23 output-capturing conventions cannot reproduce; each needs a reason.
+# Exact (file -> idioms) exemptions from STALE_PATTERNS. Only for verbatim Transformers code whose
+# observable behavior the framework requires; each needs a reason.
 STALE_PATTERN_EXCEPTIONS = {
+    # Transformers 5.26 sparse attention reads this kernel argument to exclude unwritten static-cache slots.
+    "native/minimax_m3_vl/modeling_minimax_m3_vl.py": frozenset({"cache_position"}),
     # Transformers 5.23's DecisionTransformerModel returns the 3-tuple (state_preds, action_preds,
     # return_preds) for return_dict=False while its dict output has six fields (hidden_states,
     # attentions, last_hidden_state too). `can_return_tuple` would return every non-None field, so
@@ -203,7 +205,7 @@ def test_stale_pattern_exceptions_are_exact_and_used():
         assert path.is_file(), f"exception for a missing file: {relative}"
         found = set(STALE_PATTERNS.findall(path.read_text(encoding="utf-8")))
         assert idioms <= found, f"exception no longer used; remove it: {relative}: {sorted(idioms - found)}"
-        # Only idioms Transformers 5.23 itself still ships in that file may be exempted.
+        # Only idioms Transformers itself still ships in that file may be exempted.
         upstream = Path(transformers.__file__).parent / "models" / Path(relative).relative_to("native")
         assert idioms <= set(STALE_PATTERNS.findall(upstream.read_text(encoding="utf-8"))), relative
 

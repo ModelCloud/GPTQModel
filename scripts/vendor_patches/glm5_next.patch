@@ -1,6 +1,6 @@
 --- a/glm5_next/modeling_glm5_next.py
 +++ b/glm5_next/modeling_glm5_next.py
-@@ -31,8 +31,7 @@
+@@ -25,8 +25,7 @@
  
  from transformers import initialization as init
  from transformers.activations import ACT2FN
@@ -10,7 +10,7 @@
  from transformers.integrations import (
      use_experts_implementation,
      use_kernel_forward_from_hub,
-@@ -64,6 +63,12 @@
+@@ -58,6 +57,12 @@
  from transformers.utils.output_capturing import OutputRecorder, capture_outputs
  from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids
  from .configuration_glm5_next import Glm5NextConfig, Glm5NextTextConfig, Glm5NextVisionConfig
@@ -23,7 +23,7 @@
  
  
  @use_kernel_forward_from_hub("RMSNorm")
-@@ -737,6 +742,10 @@
+@@ -729,6 +734,10 @@
  
          # Set up dimensions for reshapes later
          batch_size, seq_len = hidden_states.shape[:2]
@@ -34,7 +34,7 @@
          hidden_shape = (batch_size, seq_len, -1, self.head_dim)
  
          mixed_qkv = torch.cat(
-@@ -778,7 +787,39 @@
+@@ -770,7 +779,39 @@
          beta = torch.sigmoid(self.b_proj(hidden_states))
  
          # KDA
@@ -75,7 +75,7 @@
              core_attn_out, last_recurrent_state = recurrent_kimi_delta_attention(
                  query,
                  key,
-@@ -850,8 +891,8 @@
+@@ -845,8 +886,8 @@
                  else chunked_last_recurrent_state
              )
  
@@ -86,7 +86,7 @@
  
          # Final gated norm and proj
          gate = self.g_b_proj(self.g_a_proj(hidden_states)).view(hidden_shape)
-@@ -1523,6 +1564,9 @@
+@@ -1433,6 +1474,9 @@
  @auto_docstring
  class Glm5NextTextModel(Glm5NextPreTrainedModel):
      config: Glm5NextTextConfig
@@ -96,7 +96,7 @@
  
      def __init__(self, config: Glm5NextTextConfig):
          super().__init__(config)
-@@ -1558,7 +1602,12 @@
+@@ -1468,7 +1512,12 @@
              raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
  
          if use_cache and cache is None:
@@ -110,7 +110,7 @@
  
          if inputs_embeds is None:
              inputs_embeds = self.embed_tokens(input_ids)
-@@ -2230,7 +2279,7 @@
+@@ -2128,7 +2177,7 @@
  
  
  @auto_docstring

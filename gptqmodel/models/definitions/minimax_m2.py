@@ -70,6 +70,9 @@ class MiniMaxQModel(BaseQModel):
     leaves after Defuser expansion.
     """
 
+    # Lightning attention's 3-D decay buffers look like fused expert weights to Defuser.
+    defuser_module_filter = [r"(?:^|\.)mlp\.experts$"]
+
     awq_groups_from_tree_order = True
 
     fusable = None

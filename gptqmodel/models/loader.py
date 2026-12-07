@@ -1886,7 +1886,10 @@ def _apply_vendored_construction_replacements(model) -> list:
 
 
 def _run_defuser_conversion(cls, model, cleanup_original: bool) -> bool:
-    converted = defuser.convert_model(model, cleanup_original=cleanup_original)
+    options = {}
+    if rules := getattr(cls, "defuser_module_filter", None):
+        options["filter"] = rules
+    converted = defuser.convert_model(model, cleanup_original=cleanup_original, **options)
 
     # Defuser gates `convert_model()` on its own model registry. Model types
     # that GPT-QModel supports through the generic Transformers experts

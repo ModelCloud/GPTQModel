@@ -6,6 +6,7 @@ import pytest
 import torch
 from defuser import convert_model
 from safetensors.torch import save_file
+from transformers.masking_utils import create_compression_mask
 from transformers.models.glm_moe_dsa.configuration_glm_moe_dsa import GlmMoeDsaConfig
 from transformers.models.glm_moe_dsa.modeling_glm_moe_dsa import (
     GlmMoeDsaForCausalLM,
@@ -221,7 +222,7 @@ def test_glm_moe_dsa_replay_propagates_topk_indices_to_shared_indexer_layer():
     position_ids = torch.arange(hidden_states.shape[1], dtype=torch.long).unsqueeze(0)
     position_embeddings = model.model.rotary_emb(hidden_states, position_ids=position_ids)
     # Direct layer calls bypass the model's causal-mask preparation.
-    causal_mask = torch.ones(8, 8, dtype=torch.bool).tril().unsqueeze(0).unsqueeze(0)
+    causal_mask = create_compression_mask(config, hidden_states, attention_mask=None)
     layer_kwargs = {
         "attention_mask": causal_mask,
         "position_ids": position_ids,

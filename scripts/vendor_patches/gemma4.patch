@@ -1,6 +1,6 @@
 --- a/gemma4/modeling_gemma4.py
 +++ b/gemma4/modeling_gemma4.py
-@@ -61,7 +61,6 @@
+@@ -55,7 +55,6 @@
      TransformersKwargs,
      auto_docstring,
      can_return_tuple,
@@ -8,7 +8,7 @@
      logging,
      torch_compilable_check,
  )
-@@ -72,8 +71,7 @@
+@@ -66,8 +65,7 @@
  from .configuration_gemma4 import Gemma4AudioConfig, Gemma4Config, Gemma4TextConfig, Gemma4VisionConfig
  
  

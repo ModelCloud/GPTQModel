@@ -1,5 +1,5 @@
 torch>=2.15.0
-transformers[chat-template]>=5.25.1
+transformers[chat-template]>=5.26.0
 threadpoolctl>=3.8.0
 packaging>=26.3
 device-smi>=0.5.7
