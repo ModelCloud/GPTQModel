@@ -16,10 +16,10 @@ from .qwen2.modeling_qwen2 import Qwen2PreTrainedModel, Qwen2RMSNorm, eager_atte
 
 
 class PatchEmbedding(nn.Module):
-    def __init__(self, config, width):
+    def __init__(self, config, width, bias=False):
         super().__init__()
         kernel = (config.temporal_patch_size, config.patch_size, config.patch_size)
-        self.proj = nn.Conv3d(config.in_channels, width, kernel, stride=kernel, bias=False)
+        self.proj = nn.Conv3d(config.in_channels, width, kernel, stride=kernel, bias=bias)
 
     def forward(self, pixels):
         shape = (-1, self.proj.in_channels, *self.proj.kernel_size)

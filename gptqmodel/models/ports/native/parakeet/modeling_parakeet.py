@@ -86,9 +86,9 @@ class ParakeetEncoderRelPositionalEncoding(nn.Module):
 class ParakeetEncoderFeedForward(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.linear1 = nn.Linear(config.hidden_size, config.intermediate_size)
+        self.linear1 = nn.Linear(config.hidden_size, config.intermediate_size, bias=config.attention_bias)
         self.activation = ACT2FN[config.hidden_act]
-        self.linear2 = nn.Linear(config.intermediate_size, config.hidden_size)
+        self.linear2 = nn.Linear(config.intermediate_size, config.hidden_size, bias=config.attention_bias)
         self.dropout = config.activation_dropout
 
     def forward(self, hidden_states):

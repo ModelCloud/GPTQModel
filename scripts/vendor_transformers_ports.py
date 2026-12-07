@@ -37,6 +37,7 @@ NATIVE_PARTS = ("gptqmodel", "models", "ports", "native")
 # Files under ports/native owned by GPT-QModel. Refresh and patch recording
 # both exclude these paths so new upstream releases cannot overwrite them.
 INDEPENDENT_FAMILIES = {
+    "afmoe",
     "apertus",
     "bart",
     "bloom",
@@ -54,6 +55,7 @@ INDEPENDENT_FAMILIES = {
     "deepseek_v4",
     "deepseek_vl",
     "diffusion_gemma",
+    "dots1",
     "ernie4_5",
     "ernie4_5_moe",
     "exaone4",
@@ -84,8 +86,10 @@ INDEPENDENT_FAMILIES = {
     "granitemoe",
     "granitemoe_swa",
     "helium",
+    "hrm_text",
     "hunyuan_v1_dense",
     "hunyuan_v1_moe",
+    "hy_v3",
     "idefics2",
     "internvl",
     "jamba",
@@ -93,6 +97,8 @@ INDEPENDENT_FAMILIES = {
     "llama",
     "llama4",
     "llava",
+    "mimo_v2_flash",
+    "minimax_m2",
     "ministral3",
     "mistral",
     "mistral3",

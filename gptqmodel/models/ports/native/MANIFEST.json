@@ -7,10 +7,6 @@
   "sha256": "ff498b285557888137483552b2ec09aedfb92c30a8b73cd243b050f3a6146f17",
   "status": "verbatim"
  },
- "afmoe/modeling_afmoe.py": {
-  "sha256": "4c7c5c2150e102d41c46d71e5e098042e9a13101dbc04816bc121932e49e93c6",
-  "status": "verbatim"
- },
  "apertus/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
   "status": "verbatim"
@@ -265,10 +261,6 @@
  },
  "dots1/configuration_dots1.py": {
   "sha256": "4efd374ae7f07f27f3116db1ccd306d8ff2cb14cc4918dcb8086e6914cdc053b",
-  "status": "verbatim"
- },
- "dots1/modeling_dots1.py": {
-  "sha256": "cbb73d00f62dbb864c0d86956fa250e635081758144b4ea6433263ad24398200",
   "status": "verbatim"
  },
  "dots3_note/__init__.py": {
@@ -799,10 +791,6 @@
   "sha256": "d2bb3346d5c553424537098a4220e3ab9d4ddd59117cb9de4c4f797004e30f4a",
   "status": "verbatim"
  },
- "hrm_text/modeling_hrm_text.py": {
-  "sha256": "ae76d5712af85df959d1ed18aa90f5eb232be917aef8a295119e0b0315f3bfee",
-  "status": "verbatim"
- },
  "hunyuan_v1_dense/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
   "status": "verbatim"
@@ -849,10 +837,6 @@
  },
  "hy_v3/configuration_hy_v3.py": {
   "sha256": "8ad65ba2c3c8ec0bc2c861ba42db881425852fa195f717ae5c3962e68154876f",
-  "status": "verbatim"
- },
- "hy_v3/modeling_hy_v3.py": {
-  "sha256": "82731714cfab4f2cac392a2a26d98a276602a70e3aea575930886bad139e9749",
   "status": "verbatim"
  },
  "idefics2/__init__.py": {
@@ -1107,10 +1091,6 @@
   "sha256": "d8cd4f2440812e3b049bdf5469f35f4ea231b63a2ad8825def760cc315ed3cfb",
   "status": "verbatim"
  },
- "mimo_v2_flash/modeling_mimo_v2_flash.py": {
-  "sha256": "a2c6f5e852d1c38bedb349e8b8dada003905668322a227278683d538f7054f61",
-  "status": "verbatim"
- },
  "minicpm3/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
   "status": "verbatim"
@@ -1169,10 +1149,6 @@
  },
  "minimax_m2/configuration_minimax_m2.py": {
   "sha256": "74afae94e7012c2644eef9e46399a889f8232980488da41e5dacf7c8308e6223",
-  "status": "verbatim"
- },
- "minimax_m2/modeling_minimax_m2.py": {
-  "sha256": "a1979ba1ede259ab2d1079a46e255d0f6874218a2b1aaca004f747b9dd80159a",
   "status": "verbatim"
  },
  "minimax_m3_vl/__init__.py": {

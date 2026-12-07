@@ -50,6 +50,11 @@ class Qwen3_5DecoderLayer(HybridDecoderLayer):
 
 
 class Qwen3_5PreTrainedModel(HybridPreTrainedModel):
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        # This dense hybrid has no routed experts.
+        return False
+
     config_class = Qwen3_5Config
     _no_split_modules = ["Qwen3_5DecoderLayer", "Qwen3_5VisionBlock"]
 

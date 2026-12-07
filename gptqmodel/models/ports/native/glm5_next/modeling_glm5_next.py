@@ -7,7 +7,8 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.activations import ACT2FN
-from transformers.cache_utils import DynamicCache
+from gptqmodel.utils.leapquant import LeapQuantGenerationMixin, make_leapquant_cache, validate_leapquant_inputs
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.generation import GenerationMixin
 from transformers.integrations.moe import use_experts_implementation
 from transformers.masking_utils import create_compression_mask
@@ -133,8 +134,7 @@ class Glm5NextVisionModel(Glm5NextPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         width, merge = config.hidden_size, config.spatial_merge_size
-        self.patch_embed = vision.PatchEmbedding(config, width)
-        self.patch_embed.proj.bias = nn.Parameter(torch.zeros(width))
+        self.patch_embed = vision.PatchEmbedding(config, width, bias=True)
         self.rotary_emb = vision.AxialRotaryEmbedding(config)
         self.blocks = nn.ModuleList(Glm5NextVisionBlock(config) for _ in range(config.depth))
         self.merger = Glm5NextVisionPatchMerger(config)
@@ -269,12 +269,19 @@ class Glm5NextTextLinearAttention(nn.Module):
         self.o_proj = nn.Linear(h * d, width, bias=False)
 
     def forward(self, hidden_states, cache=None, attention_mask=None, **kwargs):
+        if cache is None:
+            cache = kwargs.pop("cache_params", None)
+        packed_layer = None if cache is None else cache.layers[self.layer_idx]
+        quantized = getattr(packed_layer, "state_quant", None) is not None
+        if quantized:
+            validate_leapquant_inputs(attention_mask, kwargs)
+        history = cache is not None and cache.has_previous_state(self.layer_idx)
         x = hidden_states
         if attention_mask is not None:
             x = x * attention_mask[:, -x.size(1) :, None].to(x.dtype)
         d = self.head_dim
         raw = torch.cat((self.q_proj(x), self.k_proj(x), self.v_proj(x)), dim=-1).transpose(1, 2)
-        state = cache.get_recurrent_state(self.layer_idx) if cache is not None else None
+        state = cache.get_recurrent_state(self.layer_idx) if history and not quantized else None
         if cache is not None:
             raw = cache.update_conv_state(raw, self.layer_idx, conv_kernel_size=self.conv1d.kernel_size[0])
         conv = F.silu(self.conv1d(raw.to(self.conv1d.weight.dtype))[..., : raw.size(-1)])[..., -x.size(1) :].transpose(
@@ -283,7 +290,13 @@ class Glm5NextTextLinearAttention(nn.Module):
         q, k, v = (part.to(x.dtype).unflatten(-1, (-1, d)) for part in conv.chunk(3, -1))
         beta = self.b_proj(x).sigmoid().float()
         decay = self.forget_gate(x)
-        if state is not None and x.size(1) == 1:
+        if quantized:
+            packed = packed_layer.leapquant_state(x.size(0), q.size(2), d, d, gate_dim=d, device=x.device)
+        if quantized and history:
+            normal_q = q.float() / (q.float().square().sum(-1, keepdim=True) + 1e-6).sqrt() * d**-0.5
+            normal_k = k.float() / (k.float().square().sum(-1, keepdim=True) + 1e-6).sqrt()
+            outputs = packed.prefill(normal_q, normal_k, v, decay.exp(), beta)
+        elif state is not None and x.size(1) == 1:
             q = q.float() / (q.float().square().sum(-1, keepdim=True) + 1e-6).sqrt() * d**-0.5
             k = k.float() / (k.float().square().sum(-1, keepdim=True) + 1e-6).sqrt()
             qt, kt, vt = q[:, 0], k[:, 0], v[:, 0]
@@ -293,7 +306,7 @@ class Glm5NextTextLinearAttention(nn.Module):
             outputs = (qt.unsqueeze(-1) * state).sum(-2).unsqueeze(1)
         else:
             outputs, state = chunked_delta(q, k, v, decay, beta, state)
-        if cache is not None:
+        if cache is not None and not (quantized and history):
             cache.update_recurrent_state(state, self.layer_idx)
         gate = self.g_b_proj(self.g_a_proj(x)).unflatten(-1, (-1, d))
         return self.o_proj(self.o_norm(outputs.to(x.dtype), gate).flatten(-2))
@@ -500,12 +513,14 @@ class Glm5NextTextModel(Glm5NextPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
+        self.supports_state_quant = "linear_attention" in config.layer_types
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(Glm5NextTextDecoderLayer(config, i) for i in range(config.num_hidden_layers))
         self.norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.hc_head = Glm5NextTextHyperHead()
         self.post_init()
 
+    @deprecate_kwarg("past_key_values", "5.40", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(
@@ -521,8 +536,11 @@ class Glm5NextTextModel(Glm5NextPreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide one input representation.")
         x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        state_quant = getattr(self, "_gptqmodel_state_quant", None)
         if use_cache and cache is None:
-            cache = DynamicCache(config=self.config)
+            cache = make_leapquant_cache(self.config, state_quant)
+        if state_quant is not None or getattr(cache, "state_quant", None) is not None:
+            validate_leapquant_inputs(attention_mask, kwargs)
         mask = create_compression_mask(self.config, x, attention_mask, cache)
         linear_mask = attention_mask
         if attention_mask is None or attention_mask.all() or x.size(1) == 1:
@@ -550,7 +568,7 @@ class Glm5NextModel(Glm5NextPreTrainedModel, CompositeModel):
         return None
 
 
-class Glm5NextForConditionalGeneration(Glm5NextPreTrainedModel, ConditionalGeneration):
+class Glm5NextForConditionalGeneration(LeapQuantGenerationMixin, Glm5NextPreTrainedModel, ConditionalGeneration):
     composite_class = Glm5NextModel
     output_class = MultimodalMoeCausalLMOutputWithPast
     _can_record_outputs = None

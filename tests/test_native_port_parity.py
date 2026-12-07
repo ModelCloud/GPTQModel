@@ -744,3 +744,13 @@ def test_interleaved_dense_and_moe_cached_decode(families):
                         _next_steps(inputs, local_output, local.config, "past_key_values")))
     for reference, local, ref_step, local_step in pending:
         torch.testing.assert_close(local(**local_step).logits, reference(**ref_step).logits, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(("family", "backend"), [("qwen3_5", "experts"), ("qwen3_5_moe", "experts"),
+                                                 ("gpt_neo", "attn")])
+def test_native_backend_switching_capability(family, backend):
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    for module, name in spec["model_classes"]:
+        reference, local = _classes(family, module, name)
+        method = f"_can_set_{backend}_implementation"
+        assert getattr(local, method)() == getattr(reference, method)()

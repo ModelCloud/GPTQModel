@@ -128,6 +128,11 @@ class GPTNeoBlock(GradientCheckpointingLayer):
 
 
 class GPTNeoPreTrainedModel(NativePreTrainedModel):
+    @classmethod
+    def _can_set_attn_implementation(cls):
+        # GPT-Neo chooses the attention module when constructing each layer.
+        return False
+
     config_class = GPTNeoConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
