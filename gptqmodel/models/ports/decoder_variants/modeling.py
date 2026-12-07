@@ -11,6 +11,7 @@ from transformers.utils import can_return_tuple
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.llama_layers import TwoProjectionMLP
 
 from ..kolibri1_1.modeling import Kolibri1_1ForCausalLM, Kolibri1_1Model
 from ..native.deepseek_v3.modeling_deepseek_v3 import (
@@ -61,15 +62,13 @@ from .configuration import (
 )
 
 
-class _TwoProjectionMLP(nn.Module):
+class _TwoProjectionMLP(TwoProjectionMLP):
     def __init__(self, config):
-        super().__init__()
-        self.up_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=config.mlp_bias)
-        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=config.mlp_bias)
+        super().__init__(config.hidden_size, config.intermediate_size, bias=config.mlp_bias, linear=nn.Linear)
         self.activation = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        return self.down_proj(self.activation(self.up_proj(x)))
+        return super().forward(x, self.activation)
 
 
 class _LayerNorm1P(nn.LayerNorm):

@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .attention import eager_gqa
 from .checkpoint import CheckpointIndexView
 from .llama import _MLP, _Layer, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
 from .mixtral import apply_experts, normalize_expert_index
@@ -60,27 +61,33 @@ class _LatentAttention(nn.Module):
         if hasattr(self, "q_proj"):
             query = self.q_proj(x)
         else:
-            query = self.q_b_proj(self.q_a_layernorm(self.q_a_proj(x)))
+            query_residual = self.q_a_layernorm(self.q_a_proj(x))
+            query = self.q_b_proj(query_residual)
         query = query.unflatten(-1, (self.heads, -1)).transpose(1, 2)
         q, qr = query.split((self.key_width, self.rope_width), dim=-1)
         latent, kr = self.kv_a_proj_with_mqa(x).unsqueeze(1).split((self.latent_width, self.rope_width), dim=-1)
         qr, kr = self.rotate(qr, rotations), self.rotate(kr, rotations)
         latent = self.kv_a_layernorm(latent)
+        indexer = getattr(self, "indexer", None)
+        if indexer is not None:
+            kr = torch.cat((kr, indexer.key(x, rotations)), dim=-1)
         if cache is not None:
             latent, kr = cache.update(latent, kr, self.index)
+        if indexer is not None:
+            kr, index_keys = kr.split((self.rope_width, indexer.head_dim), dim=-1)
+            mask = indexer.select(x, query_residual, rotations, index_keys, mask)
         # Cache one latent vector and one position key per token; only expand for attention.
         key, value = expand_mla_key_value(
             self.kv_b_proj(latent.squeeze(1)), kr, self.heads, self.key_width, self.value_width
         )
-        context = F.scaled_dot_product_attention(
-            torch.cat((q, qr), dim=-1),
-            key,
-            value,
-            attn_mask=mask,
-            scale=self.scale,
-            is_causal=mask is None and q.size(2) > 1,
-        )
-        return self.o_proj(context.transpose(1, 2).flatten(2))
+        query = torch.cat((q, qr), dim=-1)
+        if indexer is not None:
+            context, _ = eager_gqa(query, key, value, mask, self.scale, 1, 0.0, False)
+        else:
+            context = F.scaled_dot_product_attention(
+                query, key, value, attn_mask=mask, scale=self.scale, is_causal=mask is None and q.size(2) > 1
+            ).transpose(1, 2)
+        return self.o_proj(context.flatten(2))
 
 
 class _RoutedMLP(nn.Module):
@@ -119,9 +126,11 @@ class _RoutedMLP(nn.Module):
 
 
 class _DeepseekLayer(_Layer):
+    attention_class = _LatentAttention
+
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
-        self.self_attn = _LatentAttention(config, index, heads, group)
+        self.self_attn = self.attention_class(config, index, heads, group)
         schedule = config.get("mlp_layer_types")
         sparse = schedule[index] != "dense" if schedule else index >= config["first_k_dense_replace"]
         if config["model_type"] == "deepseek_v2":

@@ -42,7 +42,7 @@ def _rope_config(config):
     kind = scaling.get("rope_type", scaling.get("type", "default"))
     if "type" in scaling and scaling["type"] != kind:
         raise ValueError("Conflicting rotary type declarations")
-    mla = config["model_type"] in ("deepseek_v2", "deepseek_v3", "kimi_k2")
+    mla = config["model_type"] in ("deepseek_v2", "deepseek_v3", "deepseek_v32", "kimi_k2")
     if kind not in ("default", "llama3") and not (
         kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3", "olmo3", "exaone", "exaone4"))
     ):
@@ -137,8 +137,11 @@ def _qwen_windows(config):
 
 def _validate(config, family):
     title = {
+        "apertus1p5_text": "Apertus1p5Text",
+        "minicpm": "MiniCPM",
         "deepseek_v2": "DeepseekV2",
         "deepseek_v3": "DeepseekV3",
+        "deepseek_v32": "DeepseekV32",
         "kimi_k2": "DeepseekV3",
         "qwen2_moe": "Qwen2Moe",
         "qwen3_moe": "Qwen3Moe",
@@ -155,10 +158,10 @@ def _validate(config, family):
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
     if config.get("architectures") and config["architectures"] != [title + "ForCausalLM"]:
         raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
-    if family not in ("starcoder2", "ministral3", "arcee", "nemotron") and config.get("hidden_act", "silu") != "silu":
+    if family not in ("starcoder2", "ministral3", "arcee", "nemotron", "apertus", "apertus1p5_text", "minicpm") and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
-    if family in ("llama", "helium", "seed_oss", "stablelm") and window is not None:
+    if family in ("llama", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text", "minicpm") and window is not None:
         raise ValueError(f"Standalone{title} requires full causal attention")
     if not is_qwen and window is not None:
         _positive_int(window, "sliding_window")
@@ -205,12 +208,15 @@ def _validate(config, family):
     head_dim = _positive_int(hidden // heads if head_dim is None else head_dim, "head_dim")
     if head_dim % 2:
         raise ValueError("head_dim must be even for rotary embeddings")
+    uniform_attention = "sliding_attention" if window else "full_attention"
+    if family == "deepseek_v32":
+        uniform_attention = "indexed_attention"
     if (
         not is_qwen
         and family not in ("cohere2", "cohere2_moe", "cohere_compass_text")
         and config.get("layer_types") is not None
         and config["layer_types"]
-        != ["sliding_attention" if window else "full_attention"] * config["num_hidden_layers"]
+        != [uniform_attention] * config["num_hidden_layers"]
     ):
         raise ValueError(f"Standalone{title} requires a uniform attention schedule matching sliding_window")
     if family != "cohere2_moe" or config.get("rms_norm_eps") is not None:
@@ -345,7 +351,7 @@ class _Attention(nn.Module):
             bias and not qwen2 and config["model_type"] not in ("helium", "stablelm")
         )
         self.o_proj = packed_linear(config, heads * head_dim, width, group, out_bias)
-        self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe")
+        self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe", "apertus", "apertus1p5_text")
         if self.per_head_qk_norm:
             self.q_norm = _RMSNorm(head_dim, config.get("rms_norm_eps", 1e-6))
             self.k_norm = _RMSNorm(head_dim, config.get("rms_norm_eps", 1e-6))
@@ -532,6 +538,9 @@ class _StandaloneDecoder(nn.Module):
     def rotary_embeddings(self, position_ids, dtype):
         return _rotary(position_ids, self.head_dim, self.rope, dtype)
 
+    def rotary_embeddings_for_step(self, position_ids, dtype, cache):
+        return self.rotary_embeddings(position_ids, dtype)
+
     def forward(
         self,
         input_ids=None,
@@ -570,7 +579,7 @@ class _StandaloneDecoder(nn.Module):
                 position_ids = timeline[None, :]
         self.validate_position_ids(position_ids, x.size(0), length)
         x = self.add_position_embeddings(x, position_ids)
-        rotations = self.rotary_embeddings(position_ids, x.dtype)
+        rotations = self.rotary_embeddings_for_step(position_ids, x.dtype, cache)
         masks = {}
         for i, window in enumerate(self.layer_windows):
             if window in masks:
@@ -657,6 +666,8 @@ class StandaloneQwen3(_StandaloneDecoder):
 
 
 _DECODERS = {
+    "apertus": (".apertus", "StandaloneApertus"),
+    "apertus1p5_text": (".apertus", "StandaloneApertus1p5Text"),
     "arcee": (".decoder_variants", "StandaloneArcee"),
     "bart": (".bart", "StandaloneBart"),
     "bert": (".bert", "StandaloneBert"),
@@ -664,6 +675,8 @@ _DECODERS = {
     "bloom": (".bloom", "StandaloneBloom"),
     "deepseek_v2": (".deepseek", "StandaloneDeepseekV2"),
     "deepseek_v3": (".deepseek", "StandaloneDeepseekV3"),
+    "deepseek_v32": (".deepseek_v32", "StandaloneDeepseekV32"),
+    "deepseek_v4": (".deepseek_v4", "StandaloneDeepseekV4"),
     "kimi_k2": (".deepseek", "StandaloneKimiK2"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),
     "cohere": (".cohere", "StandaloneCohere"),
@@ -686,6 +699,9 @@ _DECODERS = {
     "gpt_neo": (".classic_gpt", "StandaloneGPTNeo"),
     "gpt2": (".gpt2", "StandaloneGPT2"),
     "gptj": (".gptj", "StandaloneGPTJ"),
+    "falcon": (".falcon", "StandaloneFalcon"),
+    "refinedWeb": (".falcon", "StandaloneFalcon"),
+    "refinedWebModel": (".falcon", "StandaloneFalcon"),
     "falcon_mamba": (".mamba", "StandaloneFalconMamba"),
     "gpt_neox": (".gpt_neox", "StandaloneGPTNeoX"),
     "granite": (".granite", "StandaloneGranite"),
@@ -698,6 +714,7 @@ _DECODERS = {
     "llama": StandaloneLlama,
     "llava": (".llava", "StandaloneLlava"),
     "mamba": (".mamba", "StandaloneMamba"),
+    "minicpm": (".minicpm", "StandaloneMiniCPM"),
     "ministral": (".ministral3", "StandaloneMinistral"),
     "ministral3": (".ministral3", "StandaloneMinistral3"),
     "mistral": StandaloneMistral,
@@ -734,6 +751,9 @@ _DECODERS = {
 }
 
 
+_RW_MODEL_TYPES = {"refinedweb": "refinedWeb", "refinedwebmodel": "refinedWebModel"}
+
+
 def supported_model_types():
     """Return registered checkpoint model types without importing their implementations."""
     return tuple(_DECODERS)
@@ -742,6 +762,10 @@ def supported_model_types():
 def decoder_class(config, *, required_family=None):
     """Resolve a trusted local implementation for the checkpoint model type."""
     family = config.get("model_type") if isinstance(config, dict) else None
+    if isinstance(family, str):
+        family = _RW_MODEL_TYPES.get(family.casefold(), family)
+    if isinstance(required_family, str):
+        required_family = _RW_MODEL_TYPES.get(required_family.casefold(), required_family)
     if family == "Yi":
         family = "yi"
     if required_family is not None and family != required_family:

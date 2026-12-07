@@ -373,8 +373,10 @@ def _quantize_checkpoint(
         raise ValueError(
             f"Invalid dense state: missing {sorted(expected - keys)}, unexpected {sorted(keys - expected)}"
         )
+    integer_dtypes = {name: tensor.dtype for name, tensor in model.state_dict().items() if not tensor.is_floating_point()}
     for name, ref in index.refs.items():
-        if ref.shape != shapes[name] or ref.dtype not in _FLOAT_TYPES:
+        permitted = (integer_dtypes[name],) if name in integer_dtypes else _FLOAT_TYPES
+        if ref.shape != shapes[name] or ref.dtype not in permitted:
             raise ValueError(f"Invalid dense checkpoint tensor {name}: shape {ref.shape}, dtype {ref.dtype}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent) as temp:
