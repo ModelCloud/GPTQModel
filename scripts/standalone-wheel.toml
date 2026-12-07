@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+[build-system]
+requires = ["setuptools>=84.2.1,<85"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gptqmodel-torch"
+dynamic = ["version"]
+description = "Standalone PyTorch quantization and inference for supported GPT-QModel checkpoints"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = ["torch>=2.15.0", "datashoal==0.1.2"]
+
+[project.urls]
+Homepage = "https://github.com/ModelCloud/GPTQModel"
+
+[tool.setuptools.dynamic]
+version = {file = "VERSION"}
+
+[tool.setuptools.packages.find]
+include = ["gptqmodel_torch", "gptqmodel_torch.*"]

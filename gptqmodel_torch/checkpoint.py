@@ -264,7 +264,7 @@ def quantize_checkpoint(
     """Convert local safetensors to 4-bit AWQ GEMM or GPTQ.
 
     Supplying unpadded token ID sequences as calibration_data enables sequential
-    GPTQ for supported Llama checkpoints. Otherwise conversion uses RTN.
+    GPTQ for supported dense decoders. Otherwise conversion uses RTN.
     """
     if type(desc_act) is not bool:
         raise ValueError("desc_act must be a boolean")
@@ -293,7 +293,9 @@ def _quantize_checkpoint(
         raise ValueError("checkpoint_format must be gemm, gptq or gptq_v2")
     if type(group_size) is not int or group_size not in (-1, 16, 32, 64, 128):
         raise ValueError("group_size must be one of -1, 16, 32, 64 or 128 for the standalone quantizer")
-    config = checkpoint_config(source)
+    from .checkpoint_inspection import read_config
+
+    config = read_config(source).config
     if config.get("quantization_config") is not None or any(
         _source_file(source, name).exists() for name in ("quantize_config.json", "quant_config.json")
     ):
@@ -321,8 +323,10 @@ def _quantize_checkpoint(
         quant["meta"] = {"quantizer": [f"gptqmodel:{producer_version}"]}
     calibrated = calibration_data is not None
     if calibrated:
-        if config.get("model_type") != "llama":
-            raise ValueError("Standalone GPTQ calibration currently supports Llama checkpoints")
+        from .calibration import calibration_supported
+
+        if not calibration_supported(config.get("model_type")):
+            raise ValueError(f"Standalone GPTQ calibration is unsupported for {config.get('model_type')!r}")
         quant.update(desc_act=desc_act, damp_percent=damp_percent, true_sequential=True)
     config["quantization_config"] = quant
     from .llama import decoder_class
@@ -350,9 +354,9 @@ def _quantize_checkpoint(
         stage.mkdir()
         tensors = _converted_tensors(index, projections, tied_keys, group_size, checkpoint_format, calibrated=calibrated)
         if calibrated:
-            from .calibration import calibrated_llama_tensors
+            from .calibration import calibrated_decoder_tensors
 
-            packed = calibrated_llama_tensors(
+            packed = calibrated_decoder_tensors(
                 model, index, calibration_data, group_size=group_size, checkpoint_format=checkpoint_format,
                 damp_percent=damp_percent, desc_act=desc_act,
             )

@@ -128,7 +128,11 @@ def _qwen_windows(config):
 
 
 def _validate(config, family):
-    title = "Qwen3Moe" if family == "qwen3_moe" else family.capitalize()
+    title = {
+        "qwen3_moe": "Qwen3Moe",
+        "granitemoe": "GraniteMoe",
+        "granitemoeshared": "GraniteMoeShared",
+    }.get(family, family.capitalize())
     is_qwen = family in ("qwen2", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
@@ -488,6 +492,9 @@ class _StandaloneDecoder(nn.Module):
     def prepare_embeddings(self, hidden):
         return hidden
 
+    def add_position_embeddings(self, hidden, position_ids):
+        return hidden
+
     def project_logits(self, hidden):
         return self.lm_head(hidden)
 
@@ -532,13 +539,35 @@ class _StandaloneDecoder(nn.Module):
                 position_ids = timeline[None, :]
         if position_ids.ndim != 2 or position_ids.size(-1) != length or position_ids.size(0) not in (1, x.size(0)):
             raise ValueError("position_ids must match the input sequence and batch")
+        x = self.add_position_embeddings(x, position_ids)
         rotations = self.rotary_embeddings(position_ids, x.dtype)
         masks = {}
         for i, window in enumerate(self.layer_windows):
             if window in masks:
                 continue
             mask = attention_mask
-            if window is not None:
+            if isinstance(mask, dict):
+                # Vision-prefill masks already encode both causality and any
+                # bidirectional image segments for each layer type.
+                kind = "full_attention" if window is None else "sliding_attention"
+                mask = mask.get(kind)
+                if getattr(cache, "is_paged_dispatch_cache", False):
+                    starts = cache.key_offsets_for_layer(i)
+                    keys = max(req.position - start for req, start in zip(cache.requests, starts)) + length
+                else:
+                    past = min(offset, window - 1) if window is not None and isinstance(cache, _AppendCache) else offset
+                    keys = past + length
+                if (
+                    not isinstance(mask, torch.Tensor)
+                    or mask.ndim != 4
+                    or mask.size(0) not in (1, x.size(0))
+                    or mask.size(1) not in (1, self.config["num_attention_heads"])
+                    or mask.shape[-2:] != (length, keys)
+                ):
+                    raise ValueError(f"Expected a complete 4-D {kind} mask for the supplied queries")
+                if mask.dtype != torch.bool and not mask.is_floating_point():
+                    raise ValueError("A complete attention mask must be boolean or additive floating-point")
+            elif window is not None:
                 mask = _window_mask(mask, cache, offset, length, window, x, i)
             elif mask is None or mask.ndim == 2:
                 if mask is not None and mask.shape != (x.size(0), offset + length):
@@ -598,17 +627,27 @@ class StandaloneQwen3(_StandaloneDecoder):
 
 
 _DECODERS = {
+    "bart": (".bart", "StandaloneBart"),
+    "bloom": (".bloom", "StandaloneBloom"),
     "cohere": (".cohere", "StandaloneCohere"),
     "deepseek_vl": (".deepseek_vl", "StandaloneDeepseekVL"),
     "gemma": (".gemma", "StandaloneGemma"),
     "gemma2": (".gemma", "StandaloneGemma2"),
+    "gemma3": (".gemma3_vision", "StandaloneGemma3"),
+    "gemma3_text": (".gemma", "StandaloneGemma3Text"),
+    "gpt2": (".gpt2", "StandaloneGPT2"),
     "gptj": (".gptj", "StandaloneGPTJ"),
+    "falcon_mamba": (".mamba", "StandaloneFalconMamba"),
     "gpt_neox": (".gpt_neox", "StandaloneGPTNeoX"),
     "granite": (".granite", "StandaloneGranite"),
+    "granitemoe": (".granitemoe", "StandaloneGraniteMoe"),
+    "granitemoeshared": (".granitemoe", "StandaloneGraniteMoeShared"),
     "internlm3": (".llama_variants", "StandaloneInternLM3"),
     "iquestcoder": (".llama_variants", "StandaloneIQuestCoder"),
     "llama": StandaloneLlama,
     "llava": (".llava", "StandaloneLlava"),
+    "mamba": (".mamba", "StandaloneMamba"),
+    "ministral": (".ministral3", "StandaloneMinistral"),
     "ministral3": (".ministral3", "StandaloneMinistral3"),
     "mistral": StandaloneMistral,
     "mixtral": (".mixtral", "StandaloneMixtral"),
@@ -619,10 +658,13 @@ _DECODERS = {
     "opt": (".opt", "StandaloneOPT"),
     "phi3": (".phi3", "StandalonePhi3"),
     "qwen2": StandaloneQwen2,
+    "qwen2_audio": (".qwen2_audio", "StandaloneQwen2Audio"),
     "qwen3": StandaloneQwen3,
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
+    "rwkv": (".rwkv", "StandaloneRWKV"),
     "smollm3": (".smollm3", "StandaloneSmolLM3"),
     "starcoder2": (".starcoder2", "StandaloneStarcoder2"),
+    "xlstm": (".xlstm", "StandaloneXLSTM"),
     "yi": (".yi", "StandaloneYi"),
 }
 

@@ -3,6 +3,48 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Transformers dependencies and standalone model coverage
 
+## Install the standalone runtime
+
+Build the pure-Python wheel from a repository checkout. The build uses the shared `gptqmodel_torch` sources and the GPT-QModel release version.
+
+```sh
+python -m pip install 'setuptools>=84.2.1,<85'
+python scripts/build_standalone_wheel.py --out-dir dist
+python -m venv .venv-standalone
+.venv-standalone/bin/python -m pip install dist/gptqmodel_torch-*.whl
+.venv-standalone/bin/python -I -c 'from gptqmodel_torch import supported_model_types; print(supported_model_types())'
+```
+
+Use a dedicated environment because the full GPT-QModel distribution ships the same Python package. The standalone distribution depends on PyTorch and DataShoal. DataShoal pulls in LogBar. Install a PyTorch build appropriate for the target hardware before installing the wheel if needed.
+
+For a local packed checkpoint from a supported architecture, pass token IDs directly to the loaded model.
+
+```python
+import torch
+from gptqmodel_torch import load_checkpoint
+
+model = load_checkpoint("/path/to/packed", device="cpu")
+with torch.inference_mode():
+    logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
+```
+
+## Inspect checkpoint configs and packed tensors
+
+The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.
+
+```sh
+python -m gptqmodel_torch.checkpoint_inspection --config-only /path/to/model-a /path/to/model-b
+python -m gptqmodel_torch.checkpoint_inspection /path/to/model-a /path/to/model-b
+```
+
+Config inspection preserves nested architecture metadata and uses the same trusted family selection as standalone loading and conversion. An explicit model type takes precedence over legacy architecture hints. The original alternating-attention Ministral checkpoint is identified by its declared Mistral layer schedule. The legacy MiniCPM architecture name is accepted when the model type is absent. Checkpoint-supplied Python paths are treated as data.
+
+Full inspection reads safetensors headers and checks shard membership, packed projection companions, dtype, group count, and dimensions for INT4 AWQ GEMM or GPTQ. It reports the stored tensor bytes and number of logical weights in packed projections. These checks apply even before a family has a standalone forward implementation. They verify the physical checkpoint layout. Numerical support requires executing the particular model and quantizer. For ordinary floating-point checkpoints the report describes the stored tensors.
+
+After changing model definitions, regenerate the trusted registry in a development environment with `python scripts/generate_checkpoint_registry.py`. Its `--check` option verifies the committed export. The runtime wheel consumes only declarative metadata. The integrated and standalone RWKV and xLSTM decoders also reuse the same tensor blocks, including their stabilized recurrent updates. Their constructors select ordinary or packed projections according to the checkpoint format, while xLSTM keeps the exponential memory gates dense.
+
+## Audit model coverage
+
 Run the inventory from the repository root in the GPT-QModel development environment. It reads the live `MODEL_MAP`, including aliases and registrations added after its initial dictionary declaration.
 
 ```sh
@@ -31,7 +73,7 @@ A selected class can still reject a given configuration, quantizer, feature or t
 
 ## Calibration coverage
 
-The standalone converter supports weight-only round-to-nearest for its registered decoder families. Llama additionally supports sequential, activation-calibrated GPTQ on CPU. The caller supplies representative unpadded token IDs. The converter collects projection input covariance, applies Hessian-based error feedback, and replays packed groups before calibrating later projections. It materializes one decoder layer at a time and keeps calibration hidden states in host memory. A separate tokenizer can produce these token IDs. The quantized checkpoint uses the same standalone loader and paged decoder as an RTN checkpoint.
+The standalone converter supports weight-only round-to-nearest for its registered decoder families. Llama, Mistral, Ministral 3, Qwen2, Qwen3, Gemma 2, and OLMo 3 also support sequential, activation-calibrated GPTQ on CPU. The caller supplies representative unpadded token IDs. The converter collects projection input covariance, applies Hessian-based error feedback, and replays packed groups before calibrating later projections. It materializes one decoder layer at a time and keeps calibration hidden states in host memory. A separate tokenizer can produce these token IDs. The quantized checkpoint uses the same standalone loader and paged decoder as an RTN checkpoint.
 
 ## Reusing port implementations
 

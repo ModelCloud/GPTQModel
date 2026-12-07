@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Layerwise GPTQ calibration of dense standalone Llama checkpoints on CPU."""
+"""Layerwise GPTQ calibration of dense standalone text decoders on CPU."""
 
 import math
 
@@ -9,7 +9,7 @@ from torch import nn
 
 from .awq_quantize import _awq_affine_qparams, _awq_bound_affine_codes
 from .gptq import GPTQLinear, _pack_last
-from .llama import _rotary
+from .llama import _window_mask
 
 
 def _inverse_factor(hessian, damp_percent, desc_act):
@@ -78,7 +78,7 @@ def _quantize_projection(weight, factor, order, dead, group_size, checkpoint_for
     }
 
 
-def _hidden_batches(data, embedding):
+def _hidden_batches(data, model, embedding):
     batches = []
     for sample in data:
         ids = torch.as_tensor(sample, device="cpu")
@@ -88,7 +88,9 @@ def _hidden_batches(data, embedding):
             raise ValueError("Calibration samples must be nonempty unpadded token-ID sequences or matrices")
         if ids.min() < 0 or ids.max() >= embedding.size(0):
             raise ValueError("Calibration token ID is outside model vocabulary")
-        batches.append(nn.functional.embedding(ids.long(), embedding))
+        pos = torch.arange(ids.size(1), device=ids.device)[None]
+        hidden = model.prepare_embeddings(model.embed(ids.long()))
+        batches.append(model.add_position_embeddings(hidden, pos))
     if not batches:
         raise ValueError("At least one calibration sample is required")
     return batches
@@ -121,17 +123,29 @@ _GROUPS = (
 )
 
 
+# These decoders share the four linear groups and use the same in-process
+# prefill entry points for embeddings, rotary state, and decoder blocks.
+_CALIBRATION_MODELS = frozenset(("llama", "mistral", "qwen2", "qwen3", "gemma2", "olmo3", "ministral3"))
+
+
+def calibration_supported(model_type):
+    return model_type in _CALIBRATION_MODELS
+
+
 @torch.no_grad()
-def calibrated_llama_tensors(model, index, calibration_data, *, group_size, checkpoint_format, damp_percent, desc_act):
-    """Yield packed weights after sequential GPTQ calibration on unpadded token batches."""
-    if model.config["model_type"] != "llama" or checkpoint_format not in ("gptq", "gptq_v2"):
-        raise ValueError("Calibration requires Llama and a GPTQ checkpoint format")
-    embed = index.refs.get("model.embed_tokens.weight") or index.refs["lm_head.weight"]
+def calibrated_decoder_tensors(model, index, calibration_data, *, group_size, checkpoint_format, damp_percent, desc_act):
+    """Yield packed decoder weights after sequential GPTQ calibration on unpadded token batches."""
+    embedding_key = "model.embed_tokens.weight"
+    embed = index.refs.get(embedding_key)
+    if embed is None:
+        embed = index.refs["lm_head.weight"]
     embedding = embed.load()
     replay_dtype = embedding.dtype
-    hidden = _hidden_batches(calibration_data, embedding)
+    model.model.embed_tokens.weight = nn.Parameter(embedding, requires_grad=False)
+    hidden = _hidden_batches(calibration_data, model, embedding)
+    model.model.embed_tokens.weight = nn.Parameter(torch.empty_like(embedding, device="meta"), requires_grad=False)
     del embedding
-    for layer_idx, layer in enumerate(model.model.layers):
+    for layer_idx, (layer, window) in enumerate(zip(model.model.layers, model.layer_windows, strict=True)):
         prefix = f"model.layers.{layer_idx}."
         # All unprocessed projections are original dense weights. Processed
         # projections replay through the same packed kernel used on reload.
@@ -151,9 +165,11 @@ def calibrated_llama_tensors(model, index, calibration_data, *, group_size, chec
         del tensor
 
         def run(x):
-            pos = torch.arange(x.size(1))[None]
-            rotations = _rotary(pos, model.head_dim, model.rope, x.dtype)
-            return layer(x, rotations, None, None)
+            length = x.size(1)
+            pos = torch.arange(length, device=x.device)[None]
+            rotations = model.rotary_embeddings(pos, x.dtype)
+            mask = None if window is None else _window_mask(None, None, 0, length, window, x, layer_idx)
+            return layer(x, rotations, mask, None)
 
         for group in _GROUPS:
             first = layer.get_submodule(group[0])
