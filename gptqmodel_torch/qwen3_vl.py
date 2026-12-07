@@ -1,0 +1,193 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Qwen3-VL with learned spatial embeddings, DeepStack and interleaved M-RoPE."""
+
+from math import isqrt
+from types import SimpleNamespace
+
+import torch
+from torch import nn
+
+from .llama import StandaloneQwen3
+from .qwen2_vl import (
+    StandaloneQwen2VL,
+    _Attention,
+    _MultimodalPositions,
+    _packed_positions,
+    _vision_grid,
+    _vision_rotary,
+)
+from .qwen2_vl import _Block as _VisionBlock
+from .qwen3_vl_ops import (
+    Qwen3VLVisionMLP,
+    Qwen3VLVisionPatchEmbed,
+    Qwen3VLVisionPatchMerger,
+    interleaved_multimodal_rotary,
+)
+
+
+class _Block(_VisionBlock):
+    def __init__(self, config):
+        nn.Module.__init__(self)
+        self.norm1 = nn.LayerNorm(config.hidden_size, eps=1e-6)
+        self.norm2 = nn.LayerNorm(config.hidden_size, eps=1e-6)
+        self.attn = _Attention(config.hidden_size, config.num_heads)
+        self.mlp = Qwen3VLVisionMLP(config)
+
+
+class Qwen3VisionTower(nn.Module):
+    """Encode processor-ordered patches and return pooled and per-depth language features."""
+
+    def __init__(self, options):
+        super().__init__()
+        config = SimpleNamespace(**options)
+        self.merge = config.spatial_merge_size
+        self.head_dim = config.hidden_size // config.num_heads
+        if config.hidden_size % config.num_heads or self.head_dim % 4:
+            raise ValueError("Qwen3-VL needs whole heads with two rotary axes")
+        self.theta = (options.get("rope_parameters") or {}).get("rope_theta", 10000.0)
+        self.patch_embed = Qwen3VLVisionPatchEmbed(config)
+        self.pos_embed = nn.Embedding(config.num_position_embeddings, config.hidden_size)
+        self.side = isqrt(config.num_position_embeddings)
+        if self.side**2 != config.num_position_embeddings:
+            raise ValueError("Expected a square Qwen3-VL position table")
+        self.blocks = nn.ModuleList(_Block(config) for _ in range(config.depth))
+        self.merger = Qwen3VLVisionPatchMerger(config)
+        self.deepstack_visual_indexes = tuple(getattr(config, "deepstack_visual_indexes", ()))
+        self.deepstack_merger_list = nn.ModuleList(
+            Qwen3VLVisionPatchMerger(config, True) for _ in self.deepstack_visual_indexes
+        )
+
+    def forward(self, pixels, grid):
+        if pixels.ndim != 2 or pixels.size(-1) != self.patch_embed.proj.weight[0].numel():
+            raise ValueError("Expected flattened Qwen3-VL patches")
+        x = self.patch_embed(pixels)
+        coords, positions, lengths = [], [], []
+        for frames, height, width, ij in _vision_grid(grid, self.merge, x.device):
+            coords.append(ij.repeat(frames, 1))
+            # Interpolate the learned square table in unmerged patch coordinates.
+            rows = torch.linspace(0, self.side - 1, height, device=x.device, dtype=torch.float32)[ij[:, 0]]
+            cols = torch.linspace(0, self.side - 1, width, device=x.device, dtype=torch.float32)[ij[:, 1]]
+            r, c = rows.long(), cols.long()
+            r1, c1 = (r + 1).clamp_max(self.side - 1), (c + 1).clamp_max(self.side - 1)
+            dr, dc = rows - r, cols - c
+            ids = torch.stack((r * self.side + c, r * self.side + c1, r1 * self.side + c, r1 * self.side + c1), -1)
+            weights = torch.stack(((1 - dr) * (1 - dc), (1 - dr) * dc, dr * (1 - dc), dr * dc), -1)
+            positions.append((self.pos_embed(ids) * weights[..., None]).sum(1).to(x.dtype).repeat(frames, 1))
+            lengths.extend([height * width] * frames)
+        if sum(lengths) != x.size(0):
+            raise ValueError("Qwen3-VL grid volume must match the patch count")
+        x = x + torch.cat(positions)
+        tables = _vision_rotary(torch.cat(coords), self.head_dim, self.theta)
+        deep = []
+        for i, block in enumerate(self.blocks):
+            x = block(x, tables, lengths)
+            if i in self.deepstack_visual_indexes:
+                deep.append(self.deepstack_merger_list[self.deepstack_visual_indexes.index(i)](x))
+        return self.merger(x), deep
+
+
+class _Text(_MultimodalPositions, StandaloneQwen3):
+    select_axes = staticmethod(interleaved_multimodal_rotary)
+
+    def __init__(self, config):
+        config = dict(config)
+        rope = dict(config["rope_parameters"])
+        self.sections = tuple(rope.pop("mrope_section", [24, 20, 20]))
+        rope.pop("mrope_interleaved", None)
+        if len(self.sections) != 3 or any(type(v) is not int or v < 0 for v in self.sections):
+            raise ValueError("Expected three nonnegative Qwen3-VL rotary sections")
+        config["rope_parameters"] = rope
+        super().__init__(config)
+
+    def forward(self, input_ids=None, position_ids=None, attention_mask=None, cache=None, use_cache=False, **kwargs):
+        position_ids, attention_mask = _packed_positions(
+            position_ids, attention_mask, cache, use_cache, self.layer_windows
+        )
+        return super().forward(input_ids, position_ids, attention_mask, cache, use_cache, **kwargs)
+
+    def run_layers(self, x, input_ids, rotations, masks, cache, *, visual_pos_masks=None, deepstack_visual_embeds=()):
+        for index, (layer, window) in enumerate(zip(self.text_backbone.layers, self.layer_windows)):
+            x = layer(x, rotations, masks[window], cache)
+            if index < len(deepstack_visual_embeds):
+                x = x.clone()
+                x[visual_pos_masks] += deepstack_visual_embeds[index].to(x)
+        return x
+
+
+class StandaloneQwen3VL(StandaloneQwen2VL):
+    family = "qwen3_vl"
+    architecture = "Qwen3VLForConditionalGeneration"
+
+    def __init__(self, config):
+        nn.Module.__init__(self)
+        if config.get("model_type") != self.family or config.get("architectures") not in (
+            None,
+            [],
+            [self.architecture],
+        ):
+            raise ValueError("Expected Qwen3VLForConditionalGeneration")
+        self.config = dict(config)
+        text = {
+            "hidden_size": 4096,
+            "intermediate_size": 22016,
+            "num_hidden_layers": 32,
+            "num_attention_heads": 32,
+            "num_key_value_heads": 32,
+            "head_dim": 128,
+            "vocab_size": 151936,
+            "rms_norm_eps": 1e-6,
+            **(config.get("text_config") or {}),
+        }
+        vision = dict(config.get("vision_config") or {})
+        if text.get("model_type") not in (None, "qwen3_vl_text") or vision.get("model_type") not in (
+            None,
+            "qwen3_vl_vision",
+        ):
+            raise ValueError("Unexpected Qwen3-VL text or vision architecture")
+        text.pop("architectures", None)
+        if text["num_key_value_heads"] is None:
+            text["num_key_value_heads"] = text["num_attention_heads"]
+        self.tied_weights = bool(config.get("tie_word_embeddings") or text.get("tie_word_embeddings"))
+        text.update(
+            model_type="qwen3",
+            tie_word_embeddings=self.tied_weights,
+            quantization_config=config.get("quantization_config"),
+        )
+        rope = dict(text.get("rope_parameters") or text.get("rope_scaling") or {})
+        rope.setdefault("rope_theta", text.get("rope_theta", 500000.0))
+        text["rope_parameters"] = rope
+        self.image_token_id = config.get("image_token_id", 151655)
+        self.video_token_id = config.get("video_token_id", 151656)
+        self.tokens_per_second = None
+        vision = dict(
+            {
+                "depth": 27,
+                "hidden_size": 1152,
+                "hidden_act": "gelu_pytorch_tanh",
+                "intermediate_size": 4304,
+                "num_heads": 16,
+                "in_channels": 3,
+                "patch_size": 16,
+                "spatial_merge_size": 2,
+                "temporal_patch_size": 2,
+                "out_hidden_size": 3584,
+                "num_position_embeddings": 2304,
+                "deepstack_visual_indexes": [8, 16, 24],
+            },
+            **vision,
+        )
+        if vision["out_hidden_size"] != text["hidden_size"]:
+            raise ValueError("Qwen3-VL merged patch width must match the decoder width")
+        self.model = nn.Module()
+        self.model.visual = Qwen3VisionTower(vision)
+        self._attach_decoder(text, _Text)
+
+    def _visual_features(self, pixels, grid):
+        return self.model.visual(pixels, grid)
+
+    def _positions(self, ids, types, mask, image_grid, video_grid, seconds):
+        if video_grid is not None:
+            video_grid = video_grid.repeat_interleave(video_grid[:, 0], dim=0)
+            video_grid[:, 0] = 1
+        return super()._positions(ids, types, mask, image_grid, video_grid, seconds)
