@@ -15,7 +15,16 @@ from gptqmodel_torch.dispatch import _BatchCache, _Page, _Request
 
 
 VARIANT_OPTIONS = {name: {"head_dim": 8, "num_key_value_heads": 2, **options} for name, _, options in VARIANTS}
-ADDITIONAL = {"recurrent_gemma", "glm4v_moe_text", "glm4v_moe", "ctrl", "modernbert-decoder", "openai-gpt", "moshi"}
+ADDITIONAL = {
+    "recurrent_gemma",
+    "glm4v_moe_text",
+    "glm4v_moe",
+    "ctrl",
+    "modernbert-decoder",
+    "openai-gpt",
+    "moshi",
+    "lara_mini",
+}
 
 
 @pytest.mark.parametrize("family", sorted(set(DECODERS) | set(VARIANT_OPTIONS) | ADDITIONAL))
@@ -40,10 +49,14 @@ def test_registered_decoder_preserves_logits_across_page_boundaries(family):
         }
         options.update(DECODERS.get(family, {}))
         options.update(VARIANT_OPTIONS.get(family, {}))
+        if family == "lara_mini":
+            from test_lara_minicpm5_ports import dimensions
+
+            options.update(dimensions(family))
         if family == "recurrent_gemma":
             options.update(block_types=["recurrent", "attention"], attention_window_size=4)
         config = _local_class(loader.config_class)(**options)
-    if family in {"doge", "jetmoe"}:
+    if family in {"doge", "jetmoe", "lara_mini"}:
         # A previously loaded Qwen MoE caches its grouped-expert capability on its LM class.
         from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
 

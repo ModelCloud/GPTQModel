@@ -120,6 +120,9 @@ class DispatchModel:
             cache = _LearnedPrefixCache(cache, self.model.config.pre_seq_len, separate_prefix=True)
         if self.family == "qwen":
             cache.ntk_alpha = cache.get_recurrent_state(0) if cache.get_seq_length() else None
+        if self.family in {"mamba", "falcon_mamba"} and kwargs.get("attention_mask") is not None:
+            # The recurrent mixer masks the current query, while the scheduler tracks the full history.
+            kwargs["attention_mask"] = kwargs["attention_mask"][:, -input_ids.size(1):]
         kwargs["input_ids"] = input_ids
         if self.replay_prefix:
             kwargs["use_cache"] = False
