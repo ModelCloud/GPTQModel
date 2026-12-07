@@ -176,7 +176,7 @@ _CALIBRATION_PLANS = dict.fromkeys((
     "diffllama", "emu3", "emu3_text_model", "glm", "glm4",
     "cohere", "cohere2", "cohere_compass_text", "cwm", "gemma", "gemma2", "gemma3_text", "granite", "helium",
     "exaone4", "exaone4_5_text", "minicpm",
-    "hyperclovax", "instella", "internlm3", "iquestcoder", "llama", "ministral", "ministral3", "mistral", "olmo",
+    "hyperclovax", "instella", "internlm", "internlm3", "iquestcoder", "llama", "ministral", "ministral3", "mistral", "olmo",
     "olmo2", "olmo3", "qwen2", "qwen3", "seed_oss", "smollm3", "stablelm", "stablelm_epoch", "vaultgemma", "yi",
 ), _GATED)
 _CALIBRATION_PLANS.update(dict.fromkeys(("qwen2_vl_text", "qwen2_5_vl_text"), CalibrationPlan(layers="layers")))

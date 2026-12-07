@@ -162,6 +162,7 @@ def _validate(config, family):
         "nemotron_h": "NemotronH",
         "falcon_h1": "FalconH1",
         "nanochat": "NanoChat",
+        "internlm": "InternLM",
         "internlm2": "InternLM2",
         "lfm2_moe": "Lfm2Moe",
         "deci": "DeciLM",
@@ -430,12 +431,17 @@ class _Attention(nn.Module):
         q, k, v = (split_heads(projection, self.head_dim) for projection in self.project_qkv(x))
         if self.per_head_qk_norm:
             q, k = self.q_norm(q), self.k_norm(k)
-        q, k = self.position_qk(q.transpose(1, 2), k.transpose(1, 2), rotations)
-        v = v.transpose(1, 2)
-        if cache is not None:
-            k, v = self.update_kv(cache, k, v, rotations)
+        q, k, v = self.position_and_cache(
+            q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), rotations, cache,
+        )
         y = self.attend(q, k, v, mask)
         return self.project_output(y.transpose(1, 2).reshape(*x.shape[:2], -1))
+
+    def position_and_cache(self, q, k, v, rotations, cache):
+        q, k = self.position_qk(q, k, rotations)
+        if cache is not None:
+            k, v = self.update_kv(cache, k, v, rotations)
+        return q, k, v
 
     def project_output(self, context):
         return getattr(self, self.output_projection_name)(context)
@@ -598,6 +604,8 @@ class _StandaloneDecoder(nn.Module):
     lm_projection_name = "lm_head"
     layer_class = _Layer
     norm_class = _RMSNorm
+    cache_class = _AppendCache
+    dispatch_full_prefill = False
     chunked_attention = False
     backbone_only = False
 
@@ -690,7 +698,7 @@ class _StandaloneDecoder(nn.Module):
             x = inputs_embeds
         x = self.prepare_embeddings(x)
         if use_cache and cache is None:
-            cache = _AppendCache(self.layer_windows)
+            cache = self.cache_class(self.layer_windows)
         offset = cache.get_seq_length() if cache is not None else 0
         length = x.shape[1]
         timeline = torch.arange(length, device=x.device) + offset
@@ -768,6 +776,7 @@ class _StandaloneDecoder(nn.Module):
             page_size=page_size,
             max_batch_size=max_batch_size,
             max_prefix_pages=max_prefix_pages,
+            full_prefill=self.dispatch_full_prefill,
             model_masks=self.dispatch_model_masks,
             sliding_window=self.window,
             layer_windows=self.layer_windows if self.mixed_windows else None,
@@ -775,6 +784,13 @@ class _StandaloneDecoder(nn.Module):
 
     def continuous_batcher(self, **kwargs):
         return ContinuousBatcher(self.continuous_dispatch(**kwargs))
+
+
+def _dynamic_ntk_frequencies(positions, head_dim, theta, factor, original_length, length):
+    stretch = factor * length.float().clamp_min(original_length) / original_length - (factor - 1)
+    base = theta * stretch.pow(head_dim / (head_dim - 2))
+    exponent = torch.arange(0, head_dim, 2, device=positions.device, dtype=torch.float32) / head_dim
+    return base.pow(exponent).reciprocal()
 
 
 class _ScaledRotaryDecoder(_StandaloneDecoder):
@@ -787,13 +803,8 @@ class _ScaledRotaryDecoder(_StandaloneDecoder):
         self.max_positions = _positive_int(config.get("max_position_embeddings", 2048), "max_position_embeddings")
         if self.rope["type"] == "dynamic" and self.head_dim <= 2:
             raise ValueError("Dynamic NTK requires a head dimension greater than two")
-
-    def continuous_dispatch(self, **kwargs):
-        dispatch = super().continuous_dispatch(**kwargs)
-        if self.rope["type"] == "dynamic":
-            # Dynamic NTK derives all prompt key rotations from the complete prefill length.
-            dispatch.full_prefill = True
-        return dispatch
+        # Dynamic NTK derives all prompt key rotations from the complete prefill length.
+        self.dispatch_full_prefill = self.rope["type"] == "dynamic"
 
     def rotary_embeddings(self, position_ids, dtype):
         return self.rotary_embeddings_for_step(position_ids, dtype, None)
@@ -811,11 +822,9 @@ class _ScaledRotaryDecoder(_StandaloneDecoder):
             else:
                 past = cache.get_seq_length() if cache is not None else 0
             length = torch.maximum(length, torch.as_tensor(past + position_ids.size(-1), device=length.device))
-        factor = self.rope["factor"]
-        stretch = factor * length.float().clamp_min(self.max_positions) / self.max_positions - (factor - 1)
-        base = self.rope["theta"] * stretch.pow(self.head_dim / (self.head_dim - 2))
-        exponent = torch.arange(0, self.head_dim, 2, device=position_ids.device).float() / self.head_dim
-        inv_freq = base.pow(exponent).reciprocal()
+        inv_freq = _dynamic_ntk_frequencies(
+            position_ids, self.head_dim, self.rope["theta"], self.rope["factor"], self.max_positions, length,
+        )
         cos, sin = rotary_cos_sin(position_ids, inv_freq, dtype)
         return cos.unsqueeze(1), sin.unsqueeze(1)
 
@@ -944,6 +953,7 @@ _DECODERS = {
     "glm4": (".glm", "StandaloneGlm4"),
     "hyperclovax": (".decoder_variants", "StandaloneHyperCLOVAX"),
     "internlm3": (".llama_variants", "StandaloneInternLM3"),
+    "internlm": (".internlm2", "StandaloneInternLM"),
     "internlm2": (".internlm2", "StandaloneInternLM2"),
     "deci": (".decilm", "deci_decoder"),
     "nemotron-nas": (".decilm_nas", "StandaloneNemotronNAS"),

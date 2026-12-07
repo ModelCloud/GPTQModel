@@ -229,6 +229,8 @@ def _run(mode, checkpoint, device, destination):
     # A longer distinct prompt exercises the scaled frequencies past the original
     # context of the Llama 3 fixture. Retain logits at every position and token.
     direct = torch.tensor([[1] + [(7 * i + 13) % 95 for i in range(37)]], device=device)
+    if family == "internlm":
+        direct = torch.cat((direct, direct.roll(2, dims=-1)), dim=0)
     # Transformers cannot infer an attention mask size from a cache containing only recurrent layers.
     # The native Bamba API accepts a per-layer mask dictionary directly.
     recurrent_only = family == "bamba" and mode == "reference" and not model.config.attn_layer_indices
@@ -251,7 +253,9 @@ def _run(mode, checkpoint, device, destination):
     padding_positions = family in {
         "roberta-prelayernorm", "roberta", "camembert", "xlm-roberta", "xlm-roberta-xl", "data2vec-text",
     }
-    cached_reference = padding_positions or family in ("phimoe", "internlm2", "baichuan", "deci", "nemotron-nas", "telechat")
+    cached_reference = padding_positions or family in (
+        "phimoe", "internlm", "internlm2", "baichuan", "deci", "nemotron-nas", "telechat",
+    )
     lfm2 = family in {"lfm2", "lfm2_moe"}
     conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "jamba", "zamba", "nemotron_h", "granitemoehybrid"}
     stream_reference = qwen4 or cached_reference or conv_hybrid or family in {
@@ -268,6 +272,9 @@ def _run(mode, checkpoint, device, destination):
             positions = {}
             if family == "bamba" and mode == "reference":
                 positions["position_ids"] = torch.arange(offset, offset + chunk.size(1), device=device)[None]
+            if family == "internlm":
+                start = torch.arange(offset, offset + chunk.size(1), device=device)
+                positions["position_ids"] = torch.stack((start + 4, 2 * start))
             result = model(input_ids=chunk, cache=cache, use_cache=True, **positions, **native_masks)
             offset += chunk.size(1)
             if mode == "standalone":
@@ -309,6 +316,9 @@ def _run(mode, checkpoint, device, destination):
     if nas_sinks or dynamic_ntk:
         # Exercise long prefills across the shifted-sink or dynamic-NTK boundary.
         prompts = {name: [*row, *range(25)] for name, row in _PROMPTS.items()}
+    elif family == "internlm" and metadata["rotary"]["type"] == "dynamic":
+        # Interleave rows on opposite sides of the frequency transition.
+        prompts = {**_PROMPTS, "second": [*_PROMPTS["second"], *range(25)]}
     tokens = {key: [] for key in prompts}
     if mode == "reference":
         for key, prompt in prompts.items():

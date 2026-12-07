@@ -1,10 +1,116 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Packed dense InternLM2 and InternLM2.5 decoder."""
+"""Packed dense InternLM, InternLM2 and InternLM2.5 decoders."""
 
+import torch
 from torch import nn
 
-from .llama import _W1W3W2MLP, _Attention, _RMSNorm, _ScaledRotaryDecoder, packed_linear
+from .llama import (
+    _W1W3W2MLP,
+    _AppendCache,
+    _Attention,
+    _dynamic_ntk_frequencies,
+    _Layer,
+    _positive_float,
+    _positive_int,
+    _RMSNorm,
+    _ScaledRotaryDecoder,
+    _StandaloneDecoder,
+    packed_linear,
+)
+from .nn import apply_rotary, rotary_cos_sin
+
+
+class _InternLMCache(_AppendCache):
+    def __init__(self, windows):
+        super().__init__(windows)
+        self.positions = None
+
+    def append_positions(self, current):
+        if self.positions is not None:
+            batch = max(self.positions.size(0), current.size(0))
+            current = torch.cat((self.positions.expand(batch, -1), current.expand(batch, -1)), dim=-1)
+        self.positions = current
+        return current
+
+
+class _RawKeyAttention(_Attention):
+    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+        super().__init__(config, index, heads, kv_heads, head_dim, group)
+        self.rotary_emb = nn.Module()
+        theta = config["rotary"]["base"]
+        exponent = torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim
+        self.rotary_emb.register_buffer("inv_freq", theta ** -exponent)
+
+    def position_and_cache(self, q, k, v, rotations, cache):
+        queries, keys, dynamic, lengths, original_length = rotations
+        # Each new sequence length can change the NTK frequencies. Preserve
+        # raw keys so every visible position uses this step's rotary base.
+        if cache is not None:
+            k, v = self.update_kv(cache, k, v, rotations)
+        inverse = self.rotary_emb.inv_freq
+        if dynamic is not None:
+            inverse = torch.where(lengths > original_length, dynamic, inverse)
+        q_cos, q_sin = rotary_cos_sin(queries, inverse, q.dtype)
+        k_cos, k_sin = rotary_cos_sin(keys, inverse, k.dtype)
+        return (
+            apply_rotary(q, q_cos.unsqueeze(1), q_sin.unsqueeze(1)),
+            apply_rotary(k, k_cos.unsqueeze(1), k_sin.unsqueeze(1)),
+            v,
+        )
+
+
+class _InternLMLayer(_Layer):
+    attention_class = _RawKeyAttention
+
+
+class StandaloneInternLM(_StandaloneDecoder):
+    family = "internlm"
+    layer_class = _InternLMLayer
+    cache_class = _InternLMCache
+
+    def __init__(self, config):
+        bias = config.get("bias", True)
+        rotary = config.get("rotary", {"type": "dynamic", "base": 10000})
+        if type(bias) is not bool or config.get("attention_bias", bias) != bias:
+            raise ValueError("InternLM requires a consistent boolean attention bias")
+        if config.get("sliding_window") is not None or config.get("mlp_bias"):
+            raise ValueError("InternLM requires full attention and bias-free MLP projections")
+        if not isinstance(rotary, dict) or rotary.get("type") not in ("origin", "dynamic"):
+            raise ValueError("InternLM rotary type must be origin or dynamic")
+        self.rotary_base = _positive_float(rotary.get("base"), "InternLM rotary base")
+        self.rotary_factor = _positive_float(rotary.get("scaling_factor", 1.0), "InternLM rotary factor")
+        # Prefill must see the full prompt length to select its rotary base.
+        self.dispatch_full_prefill = self.dynamic_rotary = rotary["type"] == "dynamic"
+        self.original_length = _positive_int(config.get("max_position_embeddings", 2048), "max_position_embeddings")
+        super().__init__({**config, "attention_bias": bias, "rotary": {**rotary, "base": self.rotary_base}})
+        heads = config["num_attention_heads"]
+        if self.head_dim < 4 or self.head_dim * heads != config["hidden_size"]:
+            raise ValueError("InternLM requires an even head dimension of at least four that divides hidden_size")
+        if config.get("num_key_value_heads") not in (None, heads):
+            raise ValueError("InternLM requires one key/value head per attention head")
+
+    def rotary_embeddings(self, position_ids, dtype):
+        return self.rotary_embeddings_for_step(position_ids, dtype, None)
+
+    def rotary_embeddings_for_step(self, position_ids, dtype, cache):
+        if getattr(cache, "is_paged_dispatch_cache", False):
+            past = [request.position for request in cache.requests]
+            key_ids = torch.arange(max(past) + position_ids.size(-1), device=position_ids.device)[None]
+            lengths = torch.tensor(past, device=position_ids.device) + position_ids.size(-1)
+            lengths = lengths[:, None, None]
+        else:
+            key_ids = position_ids if cache is None else cache.append_positions(position_ids)
+            lengths = torch.as_tensor(key_ids.size(-1), device=position_ids.device)
+        frequencies = None
+        if self.dynamic_rotary:
+            frequencies = _dynamic_ntk_frequencies(
+                position_ids, self.head_dim, self.rotary_base, self.rotary_factor, self.original_length, lengths,
+            )
+        return position_ids, key_ids, frequencies, lengths, self.original_length
+
+    def project_logits(self, hidden):
+        return super().project_logits(hidden).float()
 
 
 class _InternAttention(_Attention):
