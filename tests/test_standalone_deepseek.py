@@ -15,7 +15,7 @@ from tests.test_standalone_llama import _block_model_dependencies
 from tests.test_standalone_mixtral import check_packed_moe
 
 
-@pytest.fixture(scope="module", params=["deepseek_v2", "deepseek_v3", "kimi_k2", "sarvam_mla"])
+@pytest.fixture(scope="module", params=["deepseek_v2", "deepseek_v3", "kimi_k2", "sarvam_mla", "axk1"])
 def packed(request, tmp_path_factory):
     from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
     from gptqmodel.models.ports.deepseek_v2.modeling_deepseek_v2 import DeepseekV2ForCausalLM
@@ -27,7 +27,14 @@ def packed(request, tmp_path_factory):
     kimi = family == "kimi_k2"
     sarvam = family == "sarvam_mla"
     path = tmp_path_factory.mktemp(family)
-    cfg = (DeepseekV2Config if v2 else DeepseekV3Config)(
+    config_class = DeepseekV2Config if v2 else DeepseekV3Config
+    model_class = DeepseekV2ForCausalLM if v2 else DeepseekV3ForCausalLM
+    if family == "axk1":
+        from gptqmodel.models.ports.decoder_variants.configuration import AXK1Config
+        from gptqmodel.models.ports.decoder_variants.modeling import AXK1ForCausalLM
+
+        config_class, model_class = AXK1Config, AXK1ForCausalLM
+    cfg = config_class(
         vocab_size=512 if kimi else 96,
         hidden_size=64,
         intermediate_size=96,
@@ -75,11 +82,22 @@ def packed(request, tmp_path_factory):
         },
     )
     torch.manual_seed(321)
-    model = (DeepseekV2ForCausalLM if v2 else DeepseekV3ForCausalLM)(cfg)
+    model = model_class(cfg)
     if not v2:
         model.model.layers[1].mlp.gate.e_score_correction_bias.copy_(torch.tensor([0.1, -0.2, 0.3, -0.4]))
     source = path / "source"
-    model.save_pretrained(source, max_shard_size="32KB")
+    if family == "axk1":
+        # Reproduce the published stacked banks, per-block norm and absent router offset.
+        weights = {
+            key.replace(".mlp.post_mlp_layernorm.", ".post_mlp_layernorm."): tensor
+            for key, tensor in model.state_dict().items()
+            if not key.endswith("e_score_correction_bias")
+        }
+        weights["model.layers.1.post_mlp_layernorm.weight"] = torch.linspace(0.7, 1.4, cfg.hidden_size)
+        weights["model.layers.0.post_mlp_layernorm.weight"] = torch.zeros(cfg.hidden_size)
+        model.save_pretrained(source, state_dict=weights, max_shard_size="32KB", save_original_format=False)
+    else:
+        model.save_pretrained(source, max_shard_size="32KB")
     assert (source / "model.safetensors.index.json").exists()
     if kimi:
         file = source / "config.json"

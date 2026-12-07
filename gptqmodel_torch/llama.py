@@ -45,7 +45,7 @@ def _rope_config(config):
     linear = kind == "linear" and config["model_type"] == "instella"
     if config["model_type"] == "instella" and kind != "default" and not linear:
         raise ValueError(f"Unsupported Instella rotary type {kind!r}")
-    mla = config["model_type"] in ("deepseek_v2", "deepseek_v3", "deepseek_v32", "kimi_k2")
+    mla = config["model_type"] in ("axk1", "deepseek_v2", "deepseek_v3", "deepseek_v32", "kimi_k2")
     scaled_rotary = config["model_type"] in ("internlm2", "deci", "nemotron-nas") and kind in ("linear", "dynamic")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
         kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3", "olmo3", "exaone", "exaone4"))
@@ -167,6 +167,7 @@ def _validate(config, family):
         "nemotron-nas": "DeciLM",
         "llama4_text": "Llama4",
         "mllama_text_model": "Mllama",
+        "axk1": "AXK1",
         "deepseek_v2": "DeepseekV2",
         "glm4_moe": "Glm4Moe",
         "deepseek_v3": "DeepseekV3",
@@ -871,6 +872,7 @@ _DECODERS = {
     "bloom": (".bloom", "StandaloneBloom"),
     "diffllama": (".diffllama", "StandaloneDiffLlama"),
     "deepseek_v2": (".deepseek", "StandaloneDeepseekV2"),
+    "axk1": (".axk1", "StandaloneAXK1"),
     "deepseek_v3": (".deepseek", "StandaloneDeepseekV3"),
     "deepseek_v32": (".deepseek_v32", "StandaloneDeepseekV32"),
     "deepseek_v4": (".deepseek_v4", "StandaloneDeepseekV4"),
