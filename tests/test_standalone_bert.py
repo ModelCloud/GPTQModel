@@ -60,7 +60,8 @@ def packed_bert(request, tmp_path_factory):
         tokenizer_object=backend, unk_token="[UNK]", pad_token="[PAD]", bos_token="[CLS]", eos_token="[SEP]"
     )
     tokenizer.save_pretrained(root / "src")
-    return convert_sharded(root / "src", root / "packed", "convert")
+    mode = "convert_gptq_v2" if request.param == "roformer-value" else "convert"
+    return convert_sharded(root / "src", root / "packed", mode)
 
 
 @pytest.mark.parametrize(
