@@ -82,3 +82,28 @@ def test_external_awq_checkpoint_with_dense_down_projection(tmp_path):
     assert isinstance(model.model.layers[0].mlp.down_proj, torch.nn.Linear)
     ids = torch.tensor([[1, 11, 13, 9], [5, 8, 7, 12]])
     torch.testing.assert_close(model(ids).logits, oracle(ids).logits, atol=6e-4, rtol=3e-3)
+
+
+@pytest.mark.parametrize("method", ["load", "convert"])
+def test_llama_specific_api_rejects_other_model_families(tmp_path, method):
+    from gptqmodel_torch.checkpoint import quantize_llama_checkpoint
+
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "mistral"}))
+    with pytest.raises(ValueError, match="Expected model_type='llama'"):
+        if method == "load":
+            load_llama_checkpoint(tmp_path)
+        else:
+            quantize_llama_checkpoint(tmp_path, tmp_path / "unpublished")
+    assert not (tmp_path / "unpublished").exists()
+
+
+def test_generic_api_rejects_unregistered_model_family(tmp_path):
+    from gptqmodel_torch import load_checkpoint
+    from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "mixtral"}))
+    with pytest.raises(ValueError, match="Unsupported standalone decoder"):
+        load_checkpoint(tmp_path)
+    with pytest.raises(ValueError, match="Unsupported standalone decoder"):
+        quantize_checkpoint(tmp_path, tmp_path / "unpublished")
+    assert not (tmp_path / "unpublished").exists()

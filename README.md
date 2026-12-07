@@ -772,4 +772,4 @@ with model.continuous_batcher(page_size=16) as batcher:
     print(first.result(), second.result())
 ```
 
-The converter applies asymmetric groupwise round-to-nearest to each layer’s attention and MLP projections and writes AWQ GEMM safetensors. Embeddings, norms, and the language head keep their floating-point weights. This path supports single-device CPU or CUDA inference and standard or Llama 3 rotary embeddings. Use the checkpoint’s tokenizer separately to turn text into IDs and generated IDs into text.
+The converter applies asymmetric groupwise round-to-nearest to each layer’s attention and MLP projections and writes AWQ GEMM safetensors. Embeddings, norms, and the language head keep their floating-point weights. This path supports single-device CPU or CUDA inference and standard or Llama 3 rotary embeddings. Mistral uses the sliding window declared in its config. Continuous decoding releases active KV pages that fall outside the window, with reusable prefix pages bounded separately by `max_prefix_pages`. Use the checkpoint’s tokenizer separately to turn text into IDs and generated IDs into text.

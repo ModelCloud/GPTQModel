@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""PyTorch Llama inference with asymmetric AWQ GEMM projection weights."""
+"""PyTorch Llama and Mistral inference with asymmetric AWQ GEMM projection weights."""
 
 import math
 from dataclasses import dataclass
@@ -57,13 +57,31 @@ def _rope_config(config):
     return rope
 
 
-def _validate(config):
-    if not isinstance(config, dict) or config.get("model_type") != "llama":
-        raise ValueError("StandaloneLlama requires model_type='llama'")
-    if config.get("architectures") and config["architectures"] != ["LlamaForCausalLM"]:
-        raise ValueError("StandaloneLlama requires a LlamaForCausalLM checkpoint")
-    if config.get("hidden_act", "silu") != "silu" or config.get("sliding_window") is not None:
-        raise ValueError("StandaloneLlama requires SiLU and full causal attention")
+def _validate(config, family):
+    title = family.capitalize()
+    if not isinstance(config, dict) or config.get("model_type") != family:
+        raise ValueError(f"Standalone{title} requires model_type='{family}'")
+    if config.get("architectures") and config["architectures"] != [title + "ForCausalLM"]:
+        raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
+    if config.get("hidden_act", "silu") != "silu":
+        raise ValueError(f"Standalone{title} requires SiLU")
+    window = config.get("sliding_window", 4096 if family == "mistral" else None)
+    if family == "llama" and window is not None:
+        raise ValueError("StandaloneLlama requires full causal attention")
+    if window is not None:
+        _positive_int(window, "sliding_window")
+    if family == "mistral" and any(
+        config.get(k)
+        for k in (
+            "attention_bias",
+            "mlp_bias",
+            "use_qkv_bias",
+            "num_local_experts",
+            "num_experts",
+            "interleaved_sliding_window",
+        )
+    ):
+        raise ValueError("StandaloneMistral requires the standard bias-free dense decoder")
     if (
         config.get("is_encoder_decoder")
         or config.get("rope_interleaved")
@@ -72,16 +90,16 @@ def _validate(config):
         or config.get("attention_logit_softcapping")
         or config.get("final_logit_softcapping")
     ):
-        raise ValueError("Unsupported Llama decoder configuration")
+        raise ValueError(f"Unsupported {title} decoder configuration")
     if config.get("pretraining_tp", 1) != 1:
-        raise ValueError("StandaloneLlama requires pretraining_tp=1")
+        raise ValueError(f"Standalone{title} requires pretraining_tp=1")
     for name in ("hidden_size", "intermediate_size", "num_hidden_layers", "num_attention_heads", "vocab_size"):
         _positive_int(config.get(name), name)
     for name in ("attention_bias", "mlp_bias", "tie_word_embeddings"):
         if name in config and type(config[name]) is not bool:
             raise ValueError(f"{name} must be a boolean")
     hidden, heads = config["hidden_size"], config["num_attention_heads"]
-    configured_kv = config.get("num_key_value_heads")
+    configured_kv = config.get("num_key_value_heads", 8 if family == "mistral" else heads)
     kv_heads = _positive_int(heads if configured_kv is None else configured_kv, "num_key_value_heads")
     if heads % kv_heads:
         raise ValueError("num_attention_heads must be divisible by num_key_value_heads")
@@ -92,9 +110,10 @@ def _validate(config):
         raise ValueError("head_dim must be even for rotary embeddings")
     if (
         config.get("layer_types") is not None
-        and config["layer_types"] != ["full_attention"] * config["num_hidden_layers"]
+        and config["layer_types"]
+        != ["sliding_attention" if window else "full_attention"] * config["num_hidden_layers"]
     ):
-        raise ValueError("StandaloneLlama supports full attention on every layer")
+        raise ValueError(f"Standalone{title} requires a uniform attention schedule matching sliding_window")
     _positive_float(config.get("rms_norm_eps", 1e-6), "rms_norm_eps")
     quant = config.get("quantization_config")
     if (
@@ -104,19 +123,22 @@ def _validate(config):
         or quant.get("sym", False)
         or quant.get("zero_point", True) is not True
     ):
-        raise ValueError("StandaloneLlama requires asymmetric 4-bit AWQ with zero points")
+        raise ValueError(f"Standalone{title} requires asymmetric 4-bit AWQ with zero points")
     if not (quant.get("quant_method") or quant.get("method")):
         raise ValueError("The checkpoint must declare the AWQ quantization method")
     for name, expected in (
-        ("quant_method", "awq"), ("method", "awq"), ("version", "gemm"),
-        ("format", "gemm"), ("checkpoint_format", "gemm"),
+        ("quant_method", "awq"),
+        ("method", "awq"),
+        ("version", "gemm"),
+        ("format", "gemm"),
+        ("checkpoint_format", "gemm"),
     ):
         if name in quant and str(quant[name]).lower() != expected:
             raise ValueError(f"Unsupported AWQ {name}={quant[name]!r}")
     group = quant.get("group_size")
     if type(group) is not int or (group <= 0 and group != -1):
         raise ValueError("AWQ group_size must be positive or -1")
-    return heads, kv_heads, head_dim, group, _rope_config(config)
+    return heads, kv_heads, head_dim, group, _rope_config(config), window
 
 
 class _AWQLinear(nn.Module):
@@ -226,19 +248,72 @@ class _Layer(nn.Module):
 
 
 class _AppendCache:
-    def __init__(self):
+    def __init__(self, window=None):
         self.layers = {}
+        self.seen = 0
+        self.window = window
 
     def get_seq_length(self):
-        return self.layers[0][0].size(2) if self.layers else 0
+        return self.seen
 
     def update(self, key, value, index):
+        if index == 0:
+            self.seen += key.size(2)
         if index in self.layers:
             old_key, old_value = self.layers[index]
             key = torch.cat((old_key, key), dim=2)
             value = torch.cat((old_value, value), dim=2)
-        self.layers[index] = key, value
+        if self.window is None:
+            self.layers[index] = key, value
+        else:
+            # The next query needs at most window - 1 prior tokens. Clone the
+            # tail so a long prompt's allocation can be released after prefill.
+            start = max(0, key.size(2) - self.window + 1)
+            self.layers[index] = key[:, :, start:].clone(), value[:, :, start:].clone()
         return key, value
+
+
+def _window_mask(attention_mask, cache, offset, length, window, x):
+    # Window distances use physical cache slots. RoPE position_ids can be
+    # renumbered independently, for example when prompts contain left padding.
+    starts = torch.arange(length, device=x.device)
+    if getattr(cache, "is_paged_dispatch_cache", False):
+        offsets = [req.position for req in cache.requests]
+        queries = torch.tensor(offsets, device=x.device)[:, None] + starts
+        end = max(offsets) + length
+        if getattr(cache, "sliding_window", None) is not None:
+            first_keys = cache.key_offsets
+            key_count = max(pos - start for pos, start in zip(offsets, first_keys)) + length
+            first = torch.tensor(first_keys, device=x.device)[:, None]
+            keys = first + torch.arange(key_count, device=x.device)
+            first_key = None  # Each row has its own physical start.
+        else:
+            first_key = 0
+            keys = torch.arange(end, device=x.device)[None, :]
+    else:
+        queries = (starts + offset)[None, :]
+        end = offset + length
+        first_key = max(0, offset - window + 1) if isinstance(cache, _AppendCache) else 0
+        keys = torch.arange(first_key, end, device=x.device)[None, :]
+    distance = queries[:, :, None] - keys[:, None, :]
+    allowed = ((distance >= 0) & (distance < window))[:, None, :, :]
+    if attention_mask is None:
+        return allowed
+    if attention_mask.ndim not in (2, 4) or attention_mask.size(0) not in (1, x.size(0)):
+        raise ValueError("Expected a 2-D padding mask or a 4-D attention mask matching the batch")
+    if first_key is not None and attention_mask.size(-1) == end:
+        attention_mask = attention_mask[..., first_key:]
+    elif attention_mask.size(-1) != keys.size(-1):
+        raise ValueError("attention_mask must cover the current and visible cached tokens")
+    if attention_mask.ndim == 2:
+        return allowed & attention_mask[:, None, None, :].bool()
+    if attention_mask.size(-2) not in (1, length):
+        raise ValueError("The 4-D attention mask must cover the current queries")
+    if attention_mask.dtype == torch.bool:
+        return allowed & attention_mask
+    if not attention_mask.is_floating_point():
+        raise ValueError("4-D attention masks must be boolean or additive floating-point masks")
+    return attention_mask.masked_fill(~allowed, float("-inf"))
 
 
 @dataclass
@@ -247,12 +322,12 @@ class _Output:
     cache: object
 
 
-class StandaloneLlama(nn.Module):
-    """Llama causal decoder accepting ordinary AWQ GEMM checkpoint tensor names."""
+class _StandaloneDecoder(nn.Module):
+    family: str
 
     def __init__(self, config: dict):
         super().__init__()
-        heads, kv_heads, self.head_dim, group, self.rope = _validate(config)
+        heads, kv_heads, self.head_dim, group, self.rope, self.window = _validate(config, self.family)
         self.config = config.copy()
         self.model = nn.Module()
         width = config["hidden_size"]
@@ -282,17 +357,23 @@ class StandaloneLlama(nn.Module):
             raise ValueError("input_ids must be a nonempty matrix of token IDs")
         x = self.model.embed_tokens(input_ids)
         if use_cache and cache is None:
-            cache = _AppendCache()
+            cache = _AppendCache(self.window)
         offset = cache.get_seq_length() if cache is not None else 0
         length = input_ids.shape[1]
         timeline = torch.arange(length, device=x.device) + offset
         if position_ids is None:
-            position_ids = timeline[None, :]
+            if getattr(cache, "is_paged_dispatch_cache", False):
+                offsets = torch.tensor([req.position for req in cache.requests], device=x.device)
+                position_ids = torch.arange(length, device=x.device) + offsets[:, None]
+            else:
+                position_ids = timeline[None, :]
         if position_ids.ndim != 2 or position_ids.size(-1) != length or position_ids.size(0) not in (1, x.size(0)):
             raise ValueError("position_ids must match the input sequence and batch")
         rotations = _rotary(position_ids, self.head_dim, self.rope, x.dtype)
         mask = attention_mask
-        if mask is None or mask.ndim == 2:
+        if self.window is not None:
+            mask = _window_mask(mask, cache, offset, length, self.window, x)
+        elif mask is None or mask.ndim == 2:
             if mask is not None and (mask.shape != (x.size(0), offset + length)):
                 raise ValueError("2-D attention_mask must cover the current and all cached tokens")
             if mask is not None or (offset and length > 1):
@@ -316,7 +397,32 @@ class StandaloneLlama(nn.Module):
             page_size=page_size,
             max_batch_size=max_batch_size,
             max_prefix_pages=max_prefix_pages,
+            sliding_window=self.window,
         )
 
     def continuous_batcher(self, **kwargs):
         return ContinuousBatcher(self.continuous_dispatch(**kwargs))
+
+
+class StandaloneLlama(_StandaloneDecoder):
+    """Llama causal decoder accepting ordinary AWQ GEMM checkpoint tensor names."""
+
+    family = "llama"
+
+
+class StandaloneMistral(_StandaloneDecoder):
+    """Mistral causal decoder with sliding-window or full attention."""
+
+    family = "mistral"
+
+
+def decoder_class(config, *, required_family=None):
+    """Select the standalone causal decoder defined by a checkpoint config."""
+    family = config.get("model_type") if isinstance(config, dict) else None
+    if required_family is not None and family != required_family:
+        raise ValueError(f"Expected model_type={required_family!r}, found {family!r}")
+    if family == "llama":
+        return StandaloneLlama
+    if family == "mistral":
+        return StandaloneMistral
+    raise ValueError(f"Unsupported standalone decoder model_type={family!r}")

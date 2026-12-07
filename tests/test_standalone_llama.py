@@ -25,10 +25,10 @@ def _worker(mode, checkpoint, device, destination):
     )
 
 
-@pytest.fixture(scope="module", params=["default", "llama3_tied"])
+@pytest.fixture(scope="module", params=["default", "llama3_tied", "mistral_full", "mistral_window_3"])
 def packed_checkpoint(request, tmp_path_factory):
     from tokenizers import Tokenizer, models
-    from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+    from transformers import LlamaConfig, LlamaForCausalLM, MistralConfig, MistralForCausalLM, PreTrainedTokenizerFast
 
     folder = tmp_path_factory.mktemp(request.param)
     tied = request.param == "llama3_tied"
@@ -41,7 +41,11 @@ def packed_checkpoint(request, tmp_path_factory):
             high_freq_factor=4.0,
             original_max_position_embeddings=16,
         )
-    config = LlamaConfig(
+    mistral = request.param.startswith("mistral")
+    config_class = MistralConfig if mistral else LlamaConfig
+    model_class = MistralForCausalLM if mistral else LlamaForCausalLM
+    model_options = {"sliding_window": 3 if request.param == "mistral_window_3" else None} if mistral else {}
+    config = config_class(
         vocab_size=96,
         hidden_size=64,
         intermediate_size=128,
@@ -54,9 +58,10 @@ def packed_checkpoint(request, tmp_path_factory):
         bos_token_id=1,
         eos_token_id=2,
         pad_token_id=0,
+        **model_options,
     )
     torch.manual_seed(412)
-    LlamaForCausalLM(config).half().save_pretrained(folder / "dense", max_shard_size="40KB")
+    model_class(config).half().save_pretrained(folder / "dense", max_shard_size="40KB")
     vocab = {str(i): i for i in range(config.vocab_size)}
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(models.WordLevel(vocab, unk_token="0")),
@@ -90,10 +95,14 @@ def _run(mode, checkpoint, device, destination):
     torch.set_num_threads(1)
     if mode in {"convert", "standalone"}:
         _block_model_dependencies()
+    mistral = json.loads((checkpoint / "config.json").read_text())["model_type"] == "mistral"
     if mode == "convert":
-        from gptqmodel_torch.checkpoint import quantize_llama_checkpoint
+        if mistral:
+            from gptqmodel_torch.checkpoint import quantize_checkpoint as convert
+        else:
+            from gptqmodel_torch.checkpoint import quantize_llama_checkpoint as convert
 
-        quantize_llama_checkpoint(checkpoint, destination, group_size=32)
+        convert(checkpoint, destination, group_size=32)
         return
     if mode == "reference":
         from gptqmodel import BACKEND, GPTQModel
@@ -104,16 +113,30 @@ def _run(mode, checkpoint, device, destination):
         ).model.eval()
         assert sum(isinstance(module, BaseQuantLinear) for module in model.modules()) == 14
     else:
-        from gptqmodel_torch import load_llama_checkpoint
+        if mistral:
+            from gptqmodel_torch import load_checkpoint as load
+        else:
+            from gptqmodel_torch import load_llama_checkpoint as load
 
-        model = load_llama_checkpoint(checkpoint, device=device, dtype=torch.float16).eval()
+        model = load(checkpoint, device=device, dtype=torch.float16).eval()
 
     # A longer distinct prompt exercises the scaled frequencies past the original
     # context of the Llama 3 fixture. Retain logits at every position and token.
     direct = torch.tensor([[1] + [(7 * i + 13) % 95 for i in range(37)]], device=device)
     logits = model(input_ids=direct).logits.float().cpu().contiguous()
     assert torch.isfinite(logits).all()
-    save_file({"logits": logits}, str(destination.with_suffix(".safetensors")))
+    outputs = {"logits": logits}
+    if mistral and mode == "standalone":
+        # Decode past multiple windows with chunks both wider and narrower
+        # than the short window, then compare every position to a dense prefix.
+        streamed = []
+        cache = None
+        for chunk in direct.split([7, 1, 4, 1, 25], dim=1):
+            result = model(input_ids=chunk, cache=cache, use_cache=True)
+            streamed.append(result.logits.float().cpu())
+            cache = result.cache
+        outputs["streamed"] = torch.cat(streamed, dim=1)
+    save_file(outputs, str(destination.with_suffix(".safetensors")))
     tokens = {key: [] for key in _PROMPTS}
     if mode == "reference":
         for key, prompt in _PROMPTS.items():
@@ -159,8 +182,8 @@ def test_standalone_logits_and_interleaved_greedy(packed_checkpoint, device, tmp
     _worker("reference", packed_checkpoint, device, reference)
     _worker("standalone", packed_checkpoint, device, actual)
     expected_logits = load_file(reference.with_suffix(".safetensors"))["logits"]
-    actual_logits = load_file(actual.with_suffix(".safetensors"))["logits"]
-    torch.testing.assert_close(actual_logits, expected_logits, atol=1e-3, rtol=2e-3)
+    for actual_logits in load_file(actual.with_suffix(".safetensors")).values():
+        torch.testing.assert_close(actual_logits, expected_logits, atol=1e-3, rtol=2e-3)
     assert json.loads(actual.read_text()) == json.loads(reference.read_text())
 
 
