@@ -51,7 +51,7 @@ offset. The cache removes a frozen key mean before packing and adds the same
 mean back at readout:
 
 1. The first non-empty prefill chunk computes `mu_k` as the mean over its
-   tokens, with one vector per batch item and KV head, and stores it as FP16.
+   tokens, with one vector per batch item and KV head, and stores it as FP32.
 2. The estimate is frozen. Every later chunk subtracts the same `mu_k`, and
    only the residual is packed.
 3. `materialize()` adds `mu_k` back before the dtype clamp.
@@ -66,7 +66,7 @@ from a very short prefill cannot be frozen in.
 ```mermaid
 flowchart LR
     A["first key chunk"] --> B{"length >= center_min_tokens"}
-    B -->|yes| C["mu_k = token mean<br/>FP16, frozen"]
+    B -->|yes| C["mu_k = token mean<br/>FP32, frozen"]
     B -->|no| D["centering disabled"]
     C --> E["keys - mu_k"]
     D --> E
@@ -187,7 +187,7 @@ flowchart LR
 | Area | Before | After (`kv` set) |
 | --- | --- | --- |
 | Generation cache | Transformers builds a dense `DynamicCache`. | `GPTQModel.generate()` builds or reuses a `TurboQuantDynamicCache` and consumes an explicit `dynamic` selector. |
-| Persistent cache | Dense FP16/BF16 keys and values. | Packed code indices, FP32 vector RMS values, and optional QJL residuals. |
+| Persistent cache | Dense FP16/BF16 keys and values. | Packed code indices, FP32 vector RMS values, an FP32 frozen key mean, and optional QJL residuals. |
 | Attention read | Reads the dense cache directly. | Materializes the current dense K/V from the packed chunks, then runs the same attention kernel. |
 | Key distribution | Raw keys, including any attention bias. | Keys minus a frozen per-channel mean; the mean is restored at readout. |
 | Prefill and decode | One dense path. | Both paths quantize every appended token, including generated tokens. |
@@ -216,8 +216,8 @@ rounding to the cache dtype. QJL stores an FP16 residual norm and one packed
 bit per component. Setting `use_qjl=False` assigns the full key bit budget
 to MSE and omits both residual fields.
 
-Centering adds one FP16 vector per batch item and KV head:
-`kv_heads * head_dim * 2` bytes per layer, about 2 KiB for 8 KV heads and
+Centering adds one FP32 vector per batch item and KV head:
+`kv_heads * head_dim * 4` bytes per layer, about 4 KiB for 8 KV heads and
 `head_dim=128`. `storage_bytes()` includes it.
 
 For Llama-3.1-8B at 2K/4K/8K context the packed payload is 69/138/276 MiB
@@ -265,8 +265,8 @@ nearest-centroid decision and the QJL inner-product bias, and exercises cache
 prefill/decode/batch/reorder/reset transitions and every rejection path. It
 also checks that centering reduces the reconstruction error of keys with a
 large per-channel offset, that the mean is frozen after the first chunk, that
-a short first chunk falls back to no centering, and that rollback restores the
-previous mean.
+a short first chunk falls back to no centering, that finite keys stay finite
+near the dtype range, and that rollback restores the previous mean.
 `test_turboquant_gpu.py` requires a CUDA or ROCm device and compares the packed
 codes and reconstruction with the CPU cache. The model test loads a tiny
 Llama port through `GPTQModel.load` and checks dense/quantized logits and

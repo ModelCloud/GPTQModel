@@ -49,6 +49,7 @@ _SUPPORTED_CODEBOOKS = ("beta", "gaussian")
 _SUPPORTED_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 _QJL_REPLAY = math.sqrt(math.pi / 2.0)
 _FLOAT_TINY = torch.finfo(torch.float32).tiny
+_FLOAT32_MAX = torch.finfo(torch.float32).max
 
 
 def _check_head_dim(dim: int) -> None:
@@ -286,6 +287,21 @@ def _unpack_codes(packed: torch.Tensor, bits: int, width: int) -> torch.Tensor:
     return codes.reshape(*packed.shape[:-1], num_groups * 8)[..., :width]
 
 
+def _channel_mean(x: torch.Tensor) -> torch.Tensor:
+    """Mean over tokens for every ``(batch, head, channel)``, without overflow.
+
+    A direct FP32 sum over tokens overflows when finite inputs sit near the
+    FP32 maximum. Normalizing each channel by its maximum keeps the reduction
+    inside ``[-1, 1]``; multiplying the result back cannot overflow because a
+    mean is bounded by the channel maximum.
+    """
+
+    values = x.to(dtype=torch.float32, copy=True)
+    scale = values.abs().amax(dim=-2, keepdim=True)
+    values.div_(scale.masked_fill(scale == 0.0, 1.0))
+    return values.mean(dim=-2) * scale.squeeze(-2)
+
+
 def _quantize_mse(
     x: torch.Tensor,
     bounds: torch.Tensor,
@@ -483,12 +499,19 @@ class TurboQuantLayer(CacheLayerMixin):
             # Freeze the key mean from the first non-empty chunk.  A chunk below
             # the minimum length disables centering for the lifetime of the cache.
             if self._center_keys and length >= self._center_min_tokens:
-                self._mu_k = key_states.float().mean(dim=-2).to(torch.float16)
+                # Keep the mean in FP32: the input range can exceed FP16, and a
+                # mean is bounded by the input maximum.
+                self._mu_k = _channel_mean(key_states)
                 self._center_applied = True
             else:
                 self._center_applied = False
         if self._center_applied:
-            key_states = key_states.float() - self._mu_k.float().unsqueeze(-2)
+            # Centering can exceed the FP32 range when a key and the frozen mean
+            # have opposite signs near the dtype maximum. Saturate to the finite
+            # FP32 range; the readout already saturates to the public dtype.
+            key_states = (
+                key_states.float() - self._mu_k.unsqueeze(-2)
+            ).clamp_(-_FLOAT32_MAX, _FLOAT32_MAX)
         if self._use_qjl:
             key_indices, key_rms, key_residual_norm, key_qjl = _quantize_prod(
                 key_states,
