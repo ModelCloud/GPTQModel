@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from tests.test_standalone_llama import _block_model_dependencies
+from tests.test_standalone_llama import _block_model_dependencies, compare_decoding
 
 
 _LAYOUTS = [
