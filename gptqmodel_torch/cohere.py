@@ -33,19 +33,22 @@ class _CohereAttention(_Attention):
             self.k_norm = _LayerNorm((kv_heads, head_dim), eps)
 
     def position_qk(self, q, k, rotations):
-        cos, sin = rotations
+        cos, sin = (table.float() for table in rotations)
 
         def rotate(x):
-            skew = torch.stack((-x[..., 1::2], x[..., ::2]), dim=-1).flatten(-2)
-            return x * cos + skew * sin
+            values = x.float()
+            skew = torch.stack((-values[..., 1::2], values[..., ::2]), dim=-1).flatten(-2)
+            return (values * cos + skew * sin).to(x.dtype)
 
         return rotate(q), rotate(k)
 
 
 class _Layer(nn.Module):
+    attention_class = _CohereAttention
+
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
-        self.self_attn = _CohereAttention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
         self.mlp = _MLP(config, group)
         self.input_layernorm = _LayerNorm(config["hidden_size"], config.get("layer_norm_eps", 1e-5))
 
@@ -56,16 +59,20 @@ class _Layer(nn.Module):
 
 class StandaloneCohere(_StandaloneDecoder):
     family = "cohere"
+    default_theta = 500000.0
+    supports_sliding = False
     layer_class = _Layer
 
     def __init__(self, config):
-        if config.get("sliding_window") is not None or config.get("mlp_bias"):
-            raise ValueError("Cohere requires full attention and bias-free feedforward projections")
+        if not self.supports_sliding and config.get("sliding_window") is not None:
+            raise ValueError("Cohere requires full attention")
+        if config.get("mlp_bias"):
+            raise ValueError("Cohere requires bias-free feedforward projections")
         if type(config.get("use_qk_norm", False)) is not bool:
             raise ValueError("use_qk_norm must be a boolean")
         config = dict(config)
         config.setdefault("tie_word_embeddings", True)
-        config.setdefault("rope_theta", 500000.0)
+        config.setdefault("rope_theta", self.default_theta)
         eps = _positive_float(config.get("layer_norm_eps", 1e-5), "layer_norm_eps")
         scale = config.get("logit_scale", 0.0625)
         if type(scale) not in (int, float) or not math.isfinite(scale):

@@ -34,6 +34,7 @@ _AUXILIARY = (
     "processor_config.json",
     "tokenizer.json",
     "tokenizer.model",
+    "qwen.tiktoken",
     "tokenizer_config.json",
     "special_tokens_map.json",
     "added_tokens.json",
@@ -323,9 +324,10 @@ def _quantize_checkpoint(
         quant["meta"] = {"quantizer": [f"gptqmodel:{producer_version}"]}
     calibrated = calibration_data is not None
     if calibrated:
-        from .calibration import calibration_supported
+        from .calibration import calibration_plan
 
-        if not calibration_supported(config.get("model_type")):
+        plan = calibration_plan(config.get("model_type"))
+        if plan is None:
             raise ValueError(f"Standalone GPTQ calibration is unsupported for {config.get('model_type')!r}")
         quant.update(desc_act=desc_act, damp_percent=damp_percent, true_sequential=True)
     config["quantization_config"] = quant
@@ -335,6 +337,8 @@ def _quantize_checkpoint(
         cls = decoder_class(config, required_family=required_family)
         model = cls(config)
     shapes, projections = _source_shapes(model)
+    if calibrated and plan.projection_keys(model) != projections:
+        raise ValueError("Calibration groups do not cover the checkpoint's packed projections")
     index = _model_index(source, model)
     keys = set(index.keys())
     tied_keys = checkpoint_tied_keys(model)
@@ -357,12 +361,12 @@ def _quantize_checkpoint(
             from .calibration import calibrated_decoder_tensors
 
             packed = calibrated_decoder_tensors(
-                model, index, calibration_data, group_size=group_size, checkpoint_format=checkpoint_format,
+                model, index, calibration_data, plan, group_size=group_size, checkpoint_format=checkpoint_format,
                 damp_percent=damp_percent, desc_act=desc_act,
             )
             tensors = chain(tensors, packed)
         _write_shards(stage, tensors)
-        (stage / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        (stage / "config.json").write_text(json.dumps(getattr(model, "packed_config", config), indent=2) + "\n", encoding="utf-8")
         (stage / "quantize_config.json").write_text(json.dumps(quant, indent=2) + "\n", encoding="utf-8")
         for name in _AUXILIARY:
             path = _source_file(source, name)

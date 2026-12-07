@@ -131,7 +131,7 @@ class StandaloneGemma(_StandaloneDecoder):
     def __init__(self, config):
         nn.Module.__init__(self)
         config = config.copy()
-        title = "Gemma3" if self.family == "gemma3_text" else self.family.capitalize()
+        title = {"gemma3_text": "Gemma3", "vaultgemma": "VaultGemma"}.get(self.family, self.family.capitalize())
         if config.get("model_type") != self.family or config.get("architectures") not in (
             None,
             [],

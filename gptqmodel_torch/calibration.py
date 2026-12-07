@@ -3,6 +3,7 @@
 """Layerwise GPTQ calibration of dense standalone text decoders on CPU."""
 
 import math
+from dataclasses import dataclass
 
 import torch
 from torch import nn
@@ -112,6 +113,8 @@ def _collect_factor(first, hidden, run, damp_percent, desc_act):
             run(x)
     finally:
         hook.remove()
+    if tokens == 0:
+        raise ValueError("Calibration did not observe a projection input")
     return _inverse_factor(gram.div_(tokens), damp_percent, desc_act)
 
 
@@ -123,46 +126,97 @@ _GROUPS = (
 )
 
 
-# These decoders share the four linear groups and use the same in-process
-# prefill entry points for embeddings, rotary state, and decoder blocks.
-_CALIBRATION_MODELS = frozenset(("llama", "mistral", "qwen2", "qwen3", "gemma2", "olmo3", "ministral3"))
+@dataclass(frozen=True)
+class CalibrationPlan:
+    groups: tuple[tuple[str, ...], ...] = _GROUPS
+    layers: str = "model.layers"
+    extra_embeddings: tuple[str, ...] = ()
+
+    def projection_keys(self, model):
+        return {
+            f"{self.layers}.{i}.{path}.weight"
+            for i in range(len(model.get_submodule(self.layers)))
+            for group in self.groups
+            for path in group
+        }
 
 
-def calibration_supported(model_type):
-    return model_type in _CALIBRATION_MODELS
+_GATED = CalibrationPlan()
+_FUSED_MLP = (("mlp.dense_h_to_4h",), ("mlp.dense_4h_to_h",))
+_CALIBRATION_PLANS = dict.fromkeys((
+    "cohere", "gemma", "gemma2", "gemma3_text", "granite", "internlm3", "iquestcoder", "llama",
+    "ministral", "ministral3", "mistral", "olmo", "olmo2", "olmo3", "qwen2", "qwen3", "smollm3", "yi",
+), _GATED)
+_CALIBRATION_PLANS.update({
+    "bloom": CalibrationPlan(
+        (("self_attention.query_key_value",), ("self_attention.dense",), *_FUSED_MLP),
+        "transformer.h", ("transformer.word_embeddings_layernorm",),
+    ),
+    "gpt2": CalibrationPlan(
+        (("attn.c_attn",), ("attn.c_proj",), ("mlp.c_fc",), ("mlp.c_proj",)),
+        "transformer.h", ("transformer.wpe",),
+    ),
+    "gpt_neox": CalibrationPlan(
+        (("attention.query_key_value",), ("attention.dense",), *_FUSED_MLP), "gpt_neox.layers",
+    ),
+    "gptj": CalibrationPlan(
+        (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.out_proj",), ("mlp.fc_in",), ("mlp.fc_out",)),
+        "transformer.h",
+    ),
+    "phi3": CalibrationPlan((("self_attn.qkv_proj",), *_GROUPS[1:])),
+    "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),
+})
+_CALIBRATION_PLANS["gpt-sw3"] = _CALIBRATION_PLANS["gpt2"]
+
+
+def calibration_plan(model_type):
+    return _CALIBRATION_PLANS.get(model_type.lower()) if isinstance(model_type, str) else None
+
+
+def _load_parameters(module, prefix, index, dtype):
+    for name, slot in module.state_dict(keep_vars=True).items():
+        tensor = index.refs[f"{prefix}.{name}"].load()
+        if tensor.is_floating_point():
+            tensor = tensor.to(dtype)
+        if not torch.isfinite(tensor).all():
+            raise ValueError(f"Non-finite dense checkpoint tensor: {prefix}.{name}")
+        path, _, leaf = name.rpartition(".")
+        target = module.get_submodule(path)
+        value = nn.Parameter(tensor, requires_grad=False) if isinstance(slot, nn.Parameter) else tensor
+        setattr(target, leaf, value)
 
 
 @torch.no_grad()
-def calibrated_decoder_tensors(model, index, calibration_data, *, group_size, checkpoint_format, damp_percent, desc_act):
+def calibrated_decoder_tensors(
+    model, index, calibration_data, plan, *, group_size, checkpoint_format, damp_percent, desc_act,
+):
     """Yield packed decoder weights after sequential GPTQ calibration on unpadded token batches."""
-    embedding_key = "model.embed_tokens.weight"
-    embed = index.refs.get(embedding_key)
-    if embed is None:
-        embed = index.refs["lm_head.weight"]
+    embedding_key = getattr(model, "tied_embedding_key", "model.embed_tokens.weight")
+    embed = index.refs.get(embedding_key) or index.refs[getattr(model, "tied_head_key", "lm_head.weight")]
     embedding = embed.load()
     replay_dtype = embedding.dtype
-    model.model.embed_tokens.weight = nn.Parameter(embedding, requires_grad=False)
+    embedding_module = model.get_submodule(embedding_key.removesuffix(".weight"))
+    shell_weight = embedding_module.weight
+    embedding_module.weight = nn.Parameter(embedding, requires_grad=False)
+    for path in plan.extra_embeddings:
+        _load_parameters(model.get_submodule(path), path, index, replay_dtype)
     hidden = _hidden_batches(calibration_data, model, embedding)
-    model.model.embed_tokens.weight = nn.Parameter(torch.empty_like(embedding, device="meta"), requires_grad=False)
+    embedding_module.weight = shell_weight
+    for path in plan.extra_embeddings:
+        model.get_submodule(path).to_empty(device="meta")
     del embedding
-    for layer_idx, (layer, window) in enumerate(zip(model.model.layers, model.layer_windows, strict=True)):
-        prefix = f"model.layers.{layer_idx}."
+    layers = model.get_submodule(plan.layers)
+    for layer_idx, (layer, window) in enumerate(zip(layers, model.layer_windows, strict=True)):
+        prefix = f"{plan.layers}.{layer_idx}"
         # All unprocessed projections are original dense weights. Processed
         # projections replay through the same packed kernel used on reload.
-        for group in _GROUPS:
+        for group in plan.groups:
             for path in group:
                 packed = layer.get_submodule(path)
                 with torch.device("meta"):
                     dense = nn.Linear(packed.in_features, packed.out_features, bias=packed.bias is not None)
                 layer.set_submodule(path, dense)
-        for name, _ in layer.named_parameters():
-            tensor = index.refs[prefix + name].load().to(replay_dtype)
-            if not torch.isfinite(tensor).all():
-                raise ValueError(f"Non-finite dense checkpoint tensor: {prefix}{name}")
-            owner, _, leaf = name.rpartition(".")
-            setattr(layer.get_submodule(owner), leaf, nn.Parameter(tensor, requires_grad=False))
-
-        del tensor
+        _load_parameters(layer, prefix, index, replay_dtype)
 
         def run(x):
             length = x.size(1)
@@ -171,12 +225,12 @@ def calibrated_decoder_tensors(model, index, calibration_data, *, group_size, ch
             mask = None if window is None else _window_mask(None, None, 0, length, window, x, layer_idx)
             return layer(x, rotations, mask, None)
 
-        for group in _GROUPS:
+        for group in plan.groups:
             first = layer.get_submodule(group[0])
             factor, order, dead = _collect_factor(first, hidden, run, damp_percent, desc_act)
             for path in group:
                 dense = layer.get_submodule(path)
-                ref = index.refs[prefix + path + ".weight"]
+                ref = index.refs[f"{prefix}.{path}.weight"]
                 # Match the loader's default embedding dtype during replay while
                 # selecting and serializing scales in the source weight dtype.
                 source_weight = dense.weight if ref.dtype == replay_dtype else ref.load()
@@ -186,7 +240,7 @@ def calibrated_decoder_tensors(model, index, calibration_data, *, group_size, ch
                     packed = GPTQLinear(dense.in_features, dense.out_features, group_size,
                                         dense.bias is not None, checkpoint_format=checkpoint_format)
                 for name, value in values.items():
-                    yield prefix + path + "." + name, value
+                    yield f"{prefix}.{path}.{name}", value
                     if name == "scales":
                         packed.set_scales(value)
                     else:
@@ -197,5 +251,5 @@ def calibrated_decoder_tensors(model, index, calibration_data, *, group_size, ch
         for i, x in enumerate(hidden):
             hidden[i] = run(x)
         # Release this block before materializing the next one.
-        model.model.layers[layer_idx] = nn.Identity()
+        layers[layer_idx] = nn.Identity()
         del packed, values

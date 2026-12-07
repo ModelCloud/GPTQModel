@@ -30,3 +30,18 @@ def rotate_half(x):
 def apply_rotary(x, cos, sin):
     """Rotate split-half channels using broadcast-compatible cosine and sine tables."""
     return x * cos + rotate_half(x) * sin
+
+
+def select_multimodal_rotary(table, sections):
+    """Select temporal, height and width channels for both halves of split-half RoPE."""
+    return torch.cat([chunk[i % 3] for i, chunk in enumerate(table.split(tuple(sections) * 2, dim=-1))], dim=-1)
+
+
+def dbrx_topk(probabilities, top_k, norm_order, uniform=False):
+    """Select DBRX expert weights and apply the configured p-norm."""
+    weights, indices = probabilities.topk(top_k, dim=-1)
+    if norm_order:
+        weights = weights / weights.norm(p=norm_order, dim=-1, keepdim=True)
+    if uniform:
+        indices = (torch.arange(indices.numel(), device=indices.device) % probabilities.shape[-1]).reshape_as(indices)
+    return weights, indices

@@ -9,6 +9,8 @@ from .mixtral import SparseExpertMLP, normalize_expert_index
 
 
 class _Qwen3MoeLayer(_Layer):
+    sparse_mlp_class = SparseExpertMLP
+
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
         self.self_attn = _Attention(config, index, heads, kv_heads, head_dim, group)
@@ -18,7 +20,7 @@ class _Qwen3MoeLayer(_Layer):
             and (index + 1) % config["decoder_sparse_step"] == 0
         ):
             expert_config = dict(config, intermediate_size=config["moe_intermediate_size"])
-            self.mlp = SparseExpertMLP(expert_config, group, renormalize=config["norm_topk_prob"])
+            self.mlp = self.sparse_mlp_class(expert_config, group, renormalize=config["norm_topk_prob"])
         else:
             self.mlp = _MLP(config, group)
         width, eps = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
@@ -64,5 +66,5 @@ class StandaloneQwen3Moe(_StandaloneDecoder):
             self.config["num_local_experts"],
             self.config["hidden_size"],
             self.config["moe_intermediate_size"],
-            "Qwen3MoE",
+            self.__class__.__name__.removeprefix("Standalone"),
         )

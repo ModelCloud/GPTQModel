@@ -16,6 +16,8 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.nn import dbrx_topk
+
 from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward, load_balancing_loss_func, repeat_kv, rotate_half
 from ..auto import NativePreTrainedModel
 from ..mistral.modeling_mistral import MistralRotaryEmbedding
@@ -132,9 +134,8 @@ class DbrxFFN(nn.Module):
 
     def forward(self, hidden_states):
         logits = self.router(hidden_states)
-        weights, ids = logits.float().softmax(dim=-1).topk(self.top_k, dim=-1)
-        if self.norm_order:
-            weights = weights / weights.norm(p=self.norm_order, dim=-1, keepdim=True)
+        probabilities = logits.softmax(dim=-1, dtype=torch.float32)
+        weights, ids = dbrx_topk(probabilities, self.top_k, self.norm_order)
         return self.experts(hidden_states, ids, weights.to(hidden_states.dtype))
 
 

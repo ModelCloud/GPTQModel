@@ -195,15 +195,18 @@ class _ModalPrefill:
             values = {}
             context.attention_mask = torch.cat((context.attention_mask, torch.ones_like(input_ids)), dim=1)
         mask = context.attention_mask
-        positions = (mask.long().cumsum(-1) - 1).masked_fill(mask == 0, 1)
+        positions = self.position_ids(mask, input_ids.size(1))
         return self.model(
             input_ids,
             attention_mask=mask,
-            position_ids=positions[:, -input_ids.size(1) :],
+            position_ids=positions,
             cache=cache,
             use_cache=True,
             **values,
         ).logits[:, -1]
+
+    def position_ids(self, mask, length):
+        return (mask.long().cumsum(-1) - 1).masked_fill(mask == 0, 1)[:, -length:]
 
 
 class _ImageTokenDecoder(nn.Module):

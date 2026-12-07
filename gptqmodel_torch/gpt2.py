@@ -123,7 +123,9 @@ class StandaloneGPT2(_StandaloneDecoder):
 
     def __init__(self, config):
         nn.Module.__init__(self)
-        if config.get("model_type") != "gpt2" or config.get("architectures") not in (None, [], ["GPT2LMHeadModel"]):
+        if config.get("model_type") not in ("gpt2", "gpt-sw3") or config.get("architectures") not in (
+            None, [], ["GPT2LMHeadModel"],
+        ):
             raise ValueError("Expected a GPT2LMHeadModel checkpoint")
         if config.get("add_cross_attention") or config.get("is_encoder_decoder"):
             raise ValueError("Standalone GPT-2 requires a decoder-only checkpoint without cross-attention")

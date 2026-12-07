@@ -51,7 +51,7 @@ Run the inventory from the repository root in the GPT-QModel development environ
 python scripts/audit_standalone_models.py --json /tmp/gptqmodel-standalone.json
 ```
 
-The summary gives the registry total, declared standalone entries, importable standalone classes, model tasks and overlapping dependency groups. The JSON indexes evidence by exact, case-sensitive registry key. The following command shows the integrated and standalone paths for Mixtral.
+The summary gives the registry total, declared standalone entries, importable standalone classes, calibrated GPTQ plans, model tasks and overlapping dependency groups. The JSON indexes evidence by exact, case-sensitive registry key. The following command shows the integrated and standalone paths for Mixtral.
 
 ```sh
 python -c 'import json; r=json.load(open("/tmp/gptqmodel-standalone.json"))["mixtral"]; print(r["model_source"], r["standalone_decoder"], r["architecture_features_in_model_source"])'
@@ -68,16 +68,29 @@ For a completion gate, add `--require-all`. The command writes the entire report
 | Direct Transformers symbols and groups | Syntactic imports in the selected model source and config or config-loader source, including imports under conditions and inside functions. |
 | Transitive Transformers symbols and groups | Imports reachable by following explicit Python import statements into other local port modules. These include optional training, processor and generation imports. Dynamic imports and non-port third-party dependencies are outside this scan. Group totals count registry keys and can overlap. |
 | Declared standalone entry, importable standalone class, import error | A separate Python process queries the standalone registry and resolves each model type while refusing imports of `transformers` and `gptqmodel`. A missing module and a missing registry key remain distinguishable. |
+| Standalone calibrated GPTQ | The selected standalone class has a layerwise calibration plan associated with its model type. Conversion validates the plan against the checkpoint's full packed projection set before publishing. |
 
 A selected class can still reject a given configuration, quantizer, feature or tensor layout. **End-to-end support** requires a numerical checkpoint test through `gptqmodel_torch.load_checkpoint` in the clean process. Exercise a real single-file or indexed fixture, compare dense or packed logits with the integrated port, then compare cached continuations and the public generation or task output. A tokenizer or media processor, where required, has its own input contract. The framework-free boundary for pretokenized or preprocessed inputs can be tested separately from text or media preprocessing.
 
 ## Calibration coverage
 
-The standalone converter supports weight-only round-to-nearest for its registered decoder families. Llama, Mistral, Ministral 3, Qwen2, Qwen3, Gemma 2, and OLMo 3 also support sequential, activation-calibrated GPTQ on CPU. The caller supplies representative unpadded token IDs. The converter collects projection input covariance, applies Hessian-based error feedback, and replays packed groups before calibrating later projections. It materializes one decoder layer at a time and keeps calibration hidden states in host memory. A separate tokenizer can produce these token IDs. The quantized checkpoint uses the same standalone loader and paged decoder as an RTN checkpoint.
+The standalone converter supports weight-only round-to-nearest for its registered decoder families. The audit lists the models that also support sequential, activation-calibrated GPTQ on CPU. The caller supplies representative unpadded token IDs. The converter initializes the model's embedding and position modules, collects projection input covariance, applies Hessian-based error feedback, and replays packed groups before calibrating later projections. It materializes one decoder layer at a time and keeps calibration hidden states in host memory. A separate tokenizer can produce these token IDs. The quantized checkpoint uses the same standalone loader and paged decoder as an RTN checkpoint.
+
+```mermaid
+flowchart LR
+    A[Source embeddings and positions] --> B[Calibration activations]
+    B --> C[Source layer]
+    C --> D[Capture the next projection group]
+    D --> E[Pack the group and replay the layer]
+    E -->|Unprocessed projections| D
+    E -->|Layer complete| F[Activations for the next layer]
+```
 
 ## Reusing port implementations
 
 Keep the installed Transformers implementation as the development oracle for the integrated surface. Move shared inference code into ordinary modules under `gptqmodel_torch`. Existing integrated ports can import those modules and keep their Transformers-facing config, pretrained-model, processor and output wrappers. The standalone loader imports the shared modules directly. This direction avoids importing `gptqmodel` during standalone startup and avoids installing a substitute package named `transformers`.
+
+The native ports and standalone GPT decoders share a package-owned PyTorch activation registry. The DBRX ports share rotary and router operations, and Qwen2-VL and Qwen2.5-VL share multimodal rotary channel selection. The standalone Qwen vision paths accept processor-produced image patches or video frames and grids. Each paged request retains its own rotary offset for subsequent text tokens.
 
 | Integration step | Framework dependencies to replace or isolate | Evidence required |
 | --- | --- | --- |

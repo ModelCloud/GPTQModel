@@ -227,6 +227,7 @@ class _RefuseFramework(MetaPathFinder):
 def probe():
     """Evaluate the selector independently of the integration package and its import cache."""
     sys.meta_path.insert(0, _RefuseFramework())
+    from gptqmodel_torch.calibration import calibration_plan
     from gptqmodel_torch.llama import decoder_class, supported_model_types
 
     declared = set(supported_model_types())
@@ -234,13 +235,13 @@ def probe():
     for key in json.load(sys.stdin):
         try:
             cls = decoder_class({"model_type": key})
-            result[key] = [key in declared, f"{cls.__module__}.{cls.__name__}", None]
+            result[key] = [key in declared, f"{cls.__module__}.{cls.__name__}", None, calibration_plan(key) is not None]
         except Exception as exc:
             # Report broken registrations alongside missing ones so one bad import
             # cannot hide the rest of the inventory.
             missing = isinstance(exc, ValueError) and key not in declared
             error = None if missing else f"{type(exc).__name__}: {exc}"
-            result[key] = [key in declared, None, error]
+            result[key] = [key in declared, None, error, False]
     print(json.dumps(result))
 
 
@@ -294,7 +295,7 @@ def inventory():
                 config_module = entry[0]
         dependencies = import_closure([selected_module, config_module])
         direct = imports(selected_module)[0] | imports(config_module)[0]
-        declared, standalone, standalone_error = standalone_models[key]
+        declared, standalone, standalone_error, calibrated = standalone_models[key]
         plan = repr(getattr(definition, "module_tree", "")).lower()
         groups = {category(ref) for ref in dependencies}
         rows[key] = {
@@ -322,6 +323,7 @@ def inventory():
             "standalone_registered": declared,
             "standalone_decoder": standalone,
             "standalone_import_error": standalone_error,
+            "standalone_calibrated_gptq": calibrated,
             "processor_loader": loader.processor_class,
             "tokenizer_loader": loader.tokenizer_class,
             "framework_groups": sorted(groups),
@@ -349,6 +351,8 @@ def main():
     print(f"Registry entries: {len(rows)}")
     print(f"Declared standalone registry entries: {sum(row['standalone_registered'] for row in rows.values())}")
     print(f"Importable standalone decoders: {len(standalone)} ({', '.join(standalone)})")
+    calibrated = [key for key, row in rows.items() if row["standalone_calibrated_gptq"]]
+    print(f"Standalone calibrated GPTQ plans: {len(calibrated)} ({', '.join(calibrated)})")
     missing = [k for k, v in rows.items() if not v["standalone_registered"] or not v["standalone_decoder"]]
     print(f"Registry entries without an importable registration: {len(missing)}")
     for key, row in rows.items():

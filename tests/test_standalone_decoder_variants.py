@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+import pytest
+import torch
+
+from tests.test_standalone_llama import _worker
+from tests.test_standalone_rwkv import compare_decoding, write_tokenizer
+
+
+@pytest.fixture(scope="module", params=["Arcee", "Nemotron", "HyperCLOVAX", "VaultGemma"])
+def packed_decoder(request, tmp_path_factory):
+    from gptqmodel.models.ports.decoder_variants import configuration, modeling
+
+    name = request.param
+    source = tmp_path_factory.mktemp(name)
+    options = {
+        "VaultGemma": {
+            "sliding_window": 4,
+            "head_dim": 16,
+            "query_pre_attn_scalar": 7,
+            "attn_logit_softcapping": 2.0,
+            "final_logit_softcapping": 3.0,
+        },
+        "Arcee": {"attention_bias": True, "mlp_bias": True},
+        "Nemotron": {"partial_rotary_factor": 0.5, "norm_eps": 1e-4},
+        "HyperCLOVAX": {
+            "embedding_multiplier": 1.7,
+            "attention_multiplier": 0.625,
+            "residual_multiplier": 0.8,
+            "logits_scaling": 1.25,
+        },
+    }[name]
+    config = getattr(configuration, name + "Config")(
+        vocab_size=96,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        bos_token_id=1,
+        eos_token_id=2,
+        **options,
+    )
+    torch.manual_seed(1887)
+    model = getattr(modeling, name + "ForCausalLM")(config).half().eval()
+    # Exercise checkpoint-specific scaling in norms and biases rather than initializer constants.
+    with torch.no_grad():
+        for key, weight in model.named_parameters():
+            if "norm" in key or key.endswith(".bias"):
+                weight.add_(torch.randn_like(weight) * 0.05)
+    model.save_pretrained(source, max_shard_size="64KB")
+    write_tokenizer(source)
+    target = source / "packed"
+    _worker("convert_gptq_v2" if name == "Nemotron" else "convert", source, "cpu", target)
+    return target
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")),
+    ],
+)
+def test_decoding_matches_production(packed_decoder, device, tmp_path):
+    compare_decoding(packed_decoder, tmp_path, device)
