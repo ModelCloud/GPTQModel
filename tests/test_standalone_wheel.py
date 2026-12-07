@@ -20,7 +20,7 @@ def test_standalone_wheel_contains_shared_runtime_and_minimal_dependencies(tmp_p
         assert metadata["Name"] == "gptqmodel-torch"
         assert metadata["Version"] == runpy.run_path(str(repo / "gptqmodel/version.py"))["__version__"]
         assert set(metadata.get_all("Requires-Dist")) == {
-            "torch>=2.15.0", "datashoal==0.1.3", 'tokenizers>=0.20; extra == "engram"',
+            "torch>=2.15.0", "datashoal==0.1.4", 'tokenizers>=0.20; extra == "engram"',
             'timm>=1.0.22; extra == "gemma3n"',
         }
         assert metadata.get_all("Provides-Extra") == ["engram", "gemma3n"]
