@@ -466,6 +466,10 @@ class TestModelDefinitions:
             from gptqmodel.models.ports.internvl_chat.configuration_internvl_chat import InternVLChatConfig
 
             cfg = InternVLChatConfig()
+        elif model_type == "jev":
+            from gptqmodel.models.ports.jev import JevConfig
+
+            cfg = JevConfig()
         if isinstance(model_cls.dynamic_expert_index, str):
             setattr(cfg, model_cls.dynamic_expert_index, 2)
         plan = model_cls.shared_input_plan(cfg, QC)

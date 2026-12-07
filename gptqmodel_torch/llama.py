@@ -40,7 +40,7 @@ def _rope_config(config):
     if "type" in scaling and scaling["type"] != kind:
         raise ValueError("Conflicting rotary type declarations")
     if kind not in ("default", "llama3") and not (
-        config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3") and kind == "yarn"
+        config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3", "olmo3") and kind == "yarn"
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
     fields = {"type", "rope_type", "rope_theta", "partial_rotary_factor"}
@@ -159,7 +159,7 @@ def _validate(config, family):
         config.get("is_encoder_decoder")
         or config.get("rope_interleaved")
         or config.get("add_cross_attention")
-        or (config.get("use_qk_norm") and family not in ("qwen3", "qwen3_moe"))
+        or (config.get("use_qk_norm") and family not in ("qwen3", "qwen3_moe", "cohere"))
         or config.get("attention_logit_softcapping")
         or config.get("final_logit_softcapping")
     ):
@@ -598,6 +598,7 @@ class StandaloneQwen3(_StandaloneDecoder):
 
 
 _DECODERS = {
+    "cohere": (".cohere", "StandaloneCohere"),
     "deepseek_vl": (".deepseek_vl", "StandaloneDeepseekVL"),
     "gemma": (".gemma", "StandaloneGemma"),
     "gemma2": (".gemma", "StandaloneGemma2"),
