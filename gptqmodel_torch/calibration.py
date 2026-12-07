@@ -168,6 +168,7 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", 
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
 _CALIBRATION_PLANS.update(dict.fromkeys(("gpt2", "gpt-sw3", "gpt_bigcode"), _GPT2))
 _CALIBRATION_PLANS.update({
+    "baichuan": CalibrationPlan((("self_attn.W_pack",), *_GROUPS[1:])),
     "bloom": CalibrationPlan(
         _FALCON.groups, _FALCON.layers, ("transformer.word_embeddings_layernorm",),
     ),

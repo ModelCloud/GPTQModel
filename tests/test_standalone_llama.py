@@ -242,7 +242,7 @@ def _run(mode, checkpoint, device, destination):
     qwen4 = family in {"qwen4_text", "qwen4_dense_text", "qwen4_exp_text", "qwen4_moe_text"}
     # For RoBERTa the physical cache length affects position IDs following padding.
     padding_positions = family in {"roberta-prelayernorm", "roberta", "camembert", "xlm-roberta", "data2vec-text"}
-    cached_reference = padding_positions or family in ("phimoe", "internlm2")
+    cached_reference = padding_positions or family in ("phimoe", "internlm2", "baichuan")
     lfm2 = family in {"lfm2", "lfm2_moe"}
     conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "nemotron_h"}
     stream_reference = qwen4 or cached_reference or conv_hybrid or family in {

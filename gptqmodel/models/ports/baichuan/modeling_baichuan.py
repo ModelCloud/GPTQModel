@@ -10,8 +10,6 @@ No checkpoint Python, optional CUDA imports, global registration,
 mutable position caches, or first-forward weight normalization are used.
 """
 
-import math
-
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -21,69 +19,17 @@ from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutpu
 from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.baichuan_layers import (
+    Attention,
+    NormHead,
+    RMSNorm,
+    RotaryEmbedding,
+    attention_bias,
+    document_mask,
+)
 
 from ...dispatch import is_dispatch_cache
 from .configuration_baichuan import BaichuanConfig
-
-
-def _get_interleave(n):
-    """Upstream ALiBi slope order, including non-power-of-two head counts."""
-    if math.log2(n).is_integer():
-        start = 2 ** (-(2 ** -(math.log2(n) - 3)))
-        return [start * start**i for i in range(n)]
-    closest = 2 ** math.floor(math.log2(n))
-    return _get_interleave(closest) + _get_interleave(2 * closest)[0::2][:n - closest]
-
-
-class RMSNorm(nn.Module):
-    def __init__(self, hidden_size, eps):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
-
-    def forward(self, hidden_states):
-        variance = hidden_states.float().pow(2).mean(-1, keepdim=True)
-        hidden_states = hidden_states * torch.rsqrt(variance + self.variance_epsilon)
-        if self.weight.dtype in (torch.float16, torch.bfloat16):
-            hidden_states = hidden_states.to(self.weight.dtype)
-        return self.weight * hidden_states
-
-
-class RotaryEmbedding(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.dim = config.hidden_size // config.num_attention_heads
-        self.fp32_rope = config.normalize_lm_head
-        self.max_position_embeddings = config.max_position_embeddings
-        # Only Baichuan 1 owns this checkpoint tensor. Baichuan 2's frequencies
-        # were unregistered runtime state; derive them on the input device.
-        if not self.fp32_rope:
-            self.register_buffer("inv_freq", self.frequencies())
-
-    def frequencies(self, device=None):
-        return 1.0 / (10000 ** (torch.arange(0, self.dim, 2, device=device).float() / self.dim))
-
-    def forward(self, query, key, position_ids, seq_len):
-        # Baichuan 1 builds its initial table in FP32 before a model.half()
-        # cast. Its extension path instead uses inv_freq's current dtype.
-        # Reproduce both without publishing a growing, shared tensor cache.
-        initial_table = self.fp32_rope or seq_len <= self.max_position_embeddings
-        inv_freq = self.frequencies(query.device) if initial_table else self.inv_freq.to(query.device)
-        angles = position_ids.to(inv_freq.dtype).unsqueeze(-1) * inv_freq
-        angles = torch.cat((angles, angles), dim=-1).unsqueeze(1)
-        cos, sin = angles.cos(), angles.sin()
-        dtype = query.dtype
-        if self.fp32_rope:
-            query, key = query.float(), key.float()
-        else:
-            cos, sin = cos.to(dtype), sin.to(dtype)
-
-        def rotate(x):
-            left, right = x.chunk(2, dim=-1)
-            return torch.cat((-right, left), dim=-1)
-
-        return ((query * cos + rotate(query) * sin).to(dtype),
-                (key * cos + rotate(key) * sin).to(dtype))
 
 
 class MLP(nn.Module):
@@ -96,39 +42,6 @@ class MLP(nn.Module):
 
     def forward(self, x):
         return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
-
-
-class Attention(nn.Module):
-    def __init__(self, config, layer_idx):
-        super().__init__()
-        self.config = config
-        self.layer_idx = layer_idx
-        self.num_heads = config.num_attention_heads
-        self.head_dim = config.hidden_size // self.num_heads
-        self.W_pack = nn.Linear(config.hidden_size, 3 * config.hidden_size, bias=False)
-        self.o_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
-        if config.position_embedding_type == "rope":
-            self.rotary_emb = RotaryEmbedding(config)
-
-    def forward(self, hidden_states, attention_mask=None, position_ids=None,
-                past_key_values=None, output_attentions=False, use_cache=False, **kwargs):
-        batch, length, width = hidden_states.shape
-        # Checkpoint rows are contiguous Q, K, V, each head-major (not QKV
-        # interleaved per head, and not a Llama split-projection checkpoint).
-        q, k, v = [x.view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
-                   for x in self.W_pack(hidden_states).chunk(3, dim=-1)]
-        if hasattr(self, "rotary_emb"):
-            past_length = past_key_values.get_seq_length(self.layer_idx) if past_key_values is not None else 0
-            q, k = self.rotary_emb(q, k, position_ids, seq_len=past_length + length)
-        if past_key_values is not None:
-            k, v = past_key_values.update(k, v, self.layer_idx)
-        scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(self.head_dim)
-        if attention_mask is not None:
-            scores = (scores + attention_mask).clamp_min(torch.finfo(scores.dtype).min)
-        # Original 7B computes softmax in FP32; 13B retains activation dtype.
-        probs = F.softmax(scores, dim=-1, dtype=(torch.float32 if hasattr(self, "rotary_emb") else None)).to(q.dtype)
-        output = torch.matmul(probs, v).transpose(1, 2).reshape(batch, length, width)
-        return self.o_proj(output), probs if output_attentions else None
 
 
 class DecoderLayer(nn.Module):
@@ -201,31 +114,10 @@ class BaichuanModel(BaichuanPreTrainedModel):
             raise ValueError("position_ids must describe the current query tokens")
         # Validate context before publishing any cache entries: malformed
         # attention input can be corrected and retried with the same Cache.
-        allowed = torch.arange(total, device=hidden_states.device)[None, :] <= positions[:, None]
-        allowed = allowed[None, None, :, :].expand(batch, 1, length, total)
-        if attention_mask is not None:
-            if attention_mask.ndim == 2 and attention_mask.shape == (batch, total):
-                allowed = allowed & attention_mask[:, None, None, :].bool()
-                if self.config.position_embedding_type == "alibi":
-                    # 13B supports packed document IDs as well as 0/1 masks.
-                    query_mask = attention_mask[:, past:]
-                    allowed = allowed & (query_mask[:, None, :, None] > 0)
-                    allowed = allowed & (query_mask[:, None, :, None] == attention_mask[:, None, None, :])
-            elif attention_mask.ndim == 3 and attention_mask.shape == (batch, length, total):
-                allowed = allowed & attention_mask[:, None, :, :].bool()
-            else:
-                raise ValueError("Baichuan attention_mask must be a 2D padding or 3D keep mask covering all keys")
-        mask = torch.zeros((batch, 1, length, total), device=hidden_states.device, dtype=hidden_states.dtype)
-        if self.config.position_embedding_type == "alibi":
-            slopes = hidden_states.new_tensor(_get_interleave(self.config.num_attention_heads))
-            # Preserve upstream inference's positive absolute key offsets and
-            # training's relative offsets (also their low-precision rounding).
-            offsets = torch.arange(total, device=hidden_states.device)[None, :]
-            if self.training:
-                offsets = offsets - positions[:, None]
-            bias = slopes[:, None, None] * offsets
-            mask = mask + bias.to(hidden_states.dtype)
-        mask = mask.masked_fill(~allowed, torch.finfo(hidden_states.dtype).min)
+        alibi = self.config.position_embedding_type == "alibi"
+        allowed = document_mask(hidden_states, length, past, attention_mask, alibi)
+        mask = attention_bias(hidden_states, allowed, self.config.num_attention_heads if alibi else None,
+                              relative_positions=positions if self.training else None)
         active_cache = (cache if cache is not None else DynamicCache(config=self.config)) if use_cache else None
         all_hidden, all_attn = (() if output_hidden_states else None), (() if output_attentions else None)
         for layer in self.layers:
@@ -242,13 +134,6 @@ class BaichuanModel(BaichuanPreTrainedModel):
         output = BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=active_cache,
                                         hidden_states=all_hidden, attentions=all_attn)
         return output if return_dict else output.to_tuple()
-
-
-class NormHead(nn.Linear):
-    """Baichuan 2 normalized head without mutating checkpoint weights on use."""
-
-    def forward(self, hidden_states):
-        return F.linear(hidden_states, F.normalize(self.weight, dim=1))
 
 
 class BaichuanForCausalLM(BaichuanPreTrainedModel, GenerationMixin):
