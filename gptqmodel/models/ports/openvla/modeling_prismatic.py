@@ -18,6 +18,7 @@ from transformers.cache_utils import DynamicCache
 from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
 
+from ...dispatch import is_dispatch_cache
 from .configuration_prismatic import OpenVLAConfig, PrismaticConfig
 
 
@@ -207,7 +208,7 @@ class PrismaticForConditionalGeneration(PreTrainedModel, GenerationMixin):
                 position_ids=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("OpenVLA requires exactly one of input_ids and inputs_embeds")
-        if cache is not None and not isinstance(cache, DynamicCache):
+        if cache is not None and not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache):
             raise ValueError("OpenVLA currently supports native DynamicCache only")
         cached = cache is not None and cache.get_seq_length() > 0
         features = None
@@ -221,7 +222,7 @@ class PrismaticForConditionalGeneration(PreTrainedModel, GenerationMixin):
             input_ids = None
         result = self.language_model(
             input_ids=input_ids, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-            labels=labels, past_key_values=cache, position_ids=position_ids,
+            labels=labels, cache=cache, position_ids=position_ids,
             use_cache=(self.config.text_config.use_cache if use_cache is None else use_cache) and not self.training,
             output_attentions=output_attentions, output_hidden_states=output_hidden_states, return_dict=True,
             **kwargs,

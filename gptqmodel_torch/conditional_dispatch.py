@@ -12,6 +12,23 @@ from weakref import WeakKeyDictionary
 import torch
 from torch.utils._pytree import tree_leaves, tree_map
 
+from .encoder_decoder import _CrossAttentionCache as _SourceAttentionCache
+from .encoder_decoder import _EncoderDecoderCache
+from .visual_prompt import VisualPrompt
+
+
+# Processor fields consumed when the prompt is embedded. Decode retains
+# positional/mask state and the encoded attention cache, not input feature arrays.
+_PREFILL_FEATURES = frozenset(
+    """
+    mm_encoder_outputs pixel_values pixel_mask input_features input_features_mask input_values padding_mask
+    input_values_mask pixel_values_videos num_local_patches high_res_pixel_values image_patches_indices
+    image_patches image_sizes image_sizes_videos pixel_attention_mask pixel_values_images pixel_values_local
+    patches_grid image_token_pooling image_grids video_token_pooling video_grids inputs_embeds
+    image_hidden_states image_pixel_values audio_input_features
+""".split()
+)
+
 
 _model_locks = WeakKeyDictionary()
 _lock_registry = Lock()
@@ -24,7 +41,10 @@ class ConditionalContext:
     module_state: list
     ready: object = None
     position: int = 0
+    text_forward: object = None
+    extra_prompt_tokens: int = 0
     cross_attention: dict = field(default_factory=dict)
+    source_cache: _SourceAttentionCache | None = None
 
 
 class _CrossLayers:
@@ -102,6 +122,7 @@ class ConditionalDispatchAdapter:
 
     def __init__(self, model, device=None):
         self.encoder_decoder = None
+        self.requires_rotary_context = False
         self.input_vocab_size = 0
         self.media_tokens = set()
         if model.config.is_encoder_decoder:
@@ -111,6 +132,12 @@ class ConditionalDispatchAdapter:
             return
         if model.config.model_type in {"qwen2_5_omni", "qwen3_omni_moe"}:
             model = getattr(model, "thinker", model)
+        if model.config.model_type == "qwen_drive" and hasattr(model, "vlm"):
+            model = model.vlm
+        self.visual_prompt = VisualPrompt.from_model(model)
+        if self.visual_prompt is not None:
+            self.media_tokens.update(self.visual_prompt.media_tokens)
+            model = self.visual_prompt.decoder
         self.model = model
         self.device = torch.device(device) if device is not None else next(model.parameters()).device
         try:
@@ -135,6 +162,7 @@ class ConditionalDispatchAdapter:
                 if isinstance(value, int):
                     self.media_tokens.add(value)
         self.fields = _model_state(model)
+        self.requires_rotary_context = any(key.endswith("inv_freq") for _, key, _ in self.fields)
         self.cross_layers = set()
         if model.config.model_type == "mllama":
             self.cross_layers.update(model.config.text_config.cross_attention_layers)
@@ -206,35 +234,48 @@ class ConditionalDispatchAdapter:
                 supplied = supplied.unsqueeze(0)
             if not torch.equal(supplied, input_ids):
                 raise ValueError("Processor input_ids differ from the submitted text prompt")
+        if values.get("encoder_hidden_states") is not None:
+            if context.source_cache is None:
+                context.source_cache = _SourceAttentionCache()
+            cache = _EncoderDecoderCache(cache, context.source_cache)
         if self.cross_layers:
             cache = _CrossAttentionCache(cache, self.cross_layers, context.cross_attention)
         with self._restore_request(context):
+            if context.text_forward is not None:
+                output = context.text_forward(input_ids=input_ids, attention_mask=attention_mask, cache=cache,
+                                              use_cache=True)
+                context.position += input_ids.size(1)
+                return output.logits[:, -1]
+            query_length = input_ids.size(1)
+            if self.visual_prompt is not None:
+                if prefill:
+                    query_length = self.visual_prompt.prepare(input_ids, values, attention_mask)
+                    context.extra_prompt_tokens = query_length - input_ids.size(1)
+                if context.extra_prompt_tokens:
+                    cache = cache.for_expanded_prompt(context.extra_prompt_tokens, query_length)
             if values.get("attention_mask") is None:
                 values["attention_mask"] = attention_mask
-            if values["attention_mask"].shape != (1, position + input_ids.size(1)):
+            if values["attention_mask"].shape != (1, position + input_ids.size(1) + context.extra_prompt_tokens):
                 raise ValueError("Processor attention_mask must cover the submitted text sequence")
             values["use_cache"] = True
             if prefill and values.get("position_ids") is None:
                 values["position_ids"] = self.model._prepare_position_ids_for_generation(input_ids, values)
             prepared = self.model.prepare_inputs_for_generation(
-                input_ids, cache=cache, next_sequence_length=input_ids.size(1), is_first_iteration=prefill, **values
+                input_ids, cache=cache, next_sequence_length=query_length, is_first_iteration=prefill, **values
             )
             output = self.model(**prepared, return_dict=True)
             context.inputs = self.model._update_model_kwargs_for_generation(output, values)
             context.inputs.pop("cache", None)
             if prefill:
                 # These processor tensors have already been encoded into the request's K/V.
-                from transformers.generation.utils import MULTIMODAL_INPUTS_TO_DROP_OUTSIDE_PREFILL
-
-                for name in (
-                    *MULTIMODAL_INPUTS_TO_DROP_OUTSIDE_PREFILL,
-                    "inputs_embeds",
-                    "image_hidden_states",
-                    "image_pixel_values",
-                    "audio_input_features",
-                ):
+                for name in _PREFILL_FEATURES:
                     context.inputs.pop(name, None)
             if self.cross_layers:
                 context.inputs.pop("cross_attention_states", None)
             context.position += input_ids.size(1)
-            return output.logits[:, -1]
+            logits = output.logits[:, -1]
+            if self.model.config.model_type == "lfm3_omni":
+                from .audio_text import suppress_lfm3_speech_tokens
+
+                return suppress_lfm3_speech_tokens(logits, self.model.config)
+            return logits

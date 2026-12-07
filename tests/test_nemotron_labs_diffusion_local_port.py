@@ -529,3 +529,27 @@ def test_cached_causal_decode_with_llama4_scale_matches_full_forward():
     cached = torch.cat(steps, 1)
     torch.testing.assert_close(cached, full, rtol=2e-5, atol=2e-6)
     assert torch.equal(cached.argmax(-1), full.argmax(-1))
+
+
+def test_continuous_block_generation_uses_owned_prefix():
+    from gptqmodel_torch.diffusion_dispatch import DiffusionDispatch
+
+    model = tiny_model()
+    ids = torch.tensor([[3, 4, 6]])
+    options = {"block_length": 4, "eos_token_id": 0}
+    oracle, _ = model.generate(ids, max_new_tokens=8, **options)
+    dispatch = DiffusionDispatch(model, generation_kwargs=options, max_batch_size=2)
+    dispatch.submit("first", ids[0].tolist(), max_new_tokens=8, eos_token_ids=[0])
+    assert dispatch.step() == []
+    dispatch.submit("second", ids[0].tolist(), max_new_tokens=8, eos_token_ids=[0])
+    seen = {"first": [], "second": []}
+    done = set()
+    for _ in range(32):
+        for ident, token, final in dispatch.step():
+            seen[ident].append(token)
+            if final:
+                done.add(ident)
+        if len(done) == 2:
+            break
+    assert done == set(seen)
+    assert seen["first"] == seen["second"] == oracle[0, ids.size(1):].tolist()

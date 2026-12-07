@@ -19,6 +19,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from ...dispatch import is_dispatch_cache
 from ..native.qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeAttention,
     Qwen3MoeMLP,
@@ -97,7 +98,7 @@ class KlearDecoderLayer(GradientCheckpointingLayer):
         residual = hidden_states
         output, _ = self.self_attn(
             self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
-            attention_mask=attention_mask, past_key_values=past_key_values, **kwargs,
+            attention_mask=attention_mask, cache=past_key_values, **kwargs,
         )
         hidden_states = residual + output
         residual = hidden_states
@@ -147,7 +148,7 @@ class KlearModel(KlearPreTrainedModel):
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
-        if cache is not None and not isinstance(cache, Cache):
+        if cache is not None and not isinstance(cache, Cache) and not is_dispatch_cache(cache):
             raise TypeError("Klear past_key_values must be a Transformers Cache")
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)

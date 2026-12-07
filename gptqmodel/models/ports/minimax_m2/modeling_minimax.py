@@ -13,6 +13,7 @@ from transformers.activations import ACT2FN
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 
+from ...dispatch import is_dispatch_cache
 from ..native.minimax.modeling_minimax import (
     MiniMaxAttention,
     MiniMaxCache,
@@ -219,7 +220,7 @@ class MiniMaxText01Model(MiniMaxModel):
         **kwargs: Any,
     ):
         use_cache = self.config.use_cache if use_cache is None else use_cache
-        if cache is not None and not isinstance(cache, MiniMaxText01Cache):
+        if cache is not None and not isinstance(cache, MiniMaxText01Cache) and not is_dispatch_cache(cache):
             raise ValueError("Original MiniMax requires MiniMaxText01Cache, not a foreign or M2 cache")
         if use_cache and cache is None:
             cache = MiniMaxText01Cache()

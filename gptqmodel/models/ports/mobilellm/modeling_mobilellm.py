@@ -31,6 +31,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from ...dispatch import is_dispatch_cache
 from ..native.llama.modeling_llama import (
     LlamaAttention,
     LlamaMLP,
@@ -282,7 +283,7 @@ class MobileLLMModel(MobileLLMPreTrainedModel):
         self.post_init()
 
     def _validate_cache(self, past_key_values):
-        if past_key_values is None:
+        if past_key_values is None or is_dispatch_cache(past_key_values):
             return
         if not isinstance(past_key_values, DynamicCache):
             raise ValueError(

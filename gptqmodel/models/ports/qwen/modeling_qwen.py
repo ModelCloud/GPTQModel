@@ -18,6 +18,7 @@ from transformers.generation import LogitsProcessor, LogitsProcessorList
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
 
+from ...dispatch import is_dispatch_cache
 from .configuration_qwen import QWenConfig
 
 
@@ -246,7 +247,7 @@ class QWenModel(QWenPreTrainedModel):
                 cache.update(key.transpose(1, 2), value.transpose(1, 2), idx)
             if c.use_dynamic_ntk and cache.ntk_alpha is None:
                 raise ValueError("Dynamic NTK continuation requires Qwen cache-owned ntk_alpha metadata")
-        if cache is not None and not isinstance(cache, QWenCache):
+        if cache is not None and not isinstance(cache, QWenCache) and not is_dispatch_cache(cache):
             raise ValueError("Original Qwen requires QWenCache, not a foreign/static/offloaded cache")
         active_cache = cache if cache is not None else (QWenCache() if use_cache else None)
         past_length = active_cache.get_seq_length() if active_cache is not None else 0

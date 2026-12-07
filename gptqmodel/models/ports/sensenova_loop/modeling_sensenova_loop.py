@@ -30,6 +30,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from ...dispatch import is_dispatch_cache
 from ..native.qwen3_5.modeling_qwen3_5 import (
     Qwen3_5DecoderLayer,
     Qwen3_5ForConditionalGeneration,
@@ -288,6 +289,8 @@ class SenseNovaLoopTextModel(Qwen3_5TextModel):
     def _visit_cache(self, cache):
         if cache is None:
             return self.new_cache()
+        if is_dispatch_cache(cache):
+            return cache
         if not isinstance(cache, DynamicCache):
             raise TypeError("SenseNova-Loop generation supports DynamicCache only")
         if getattr(cache, "_sensenova_loop_plan", None) == self.loop_plan:

@@ -15,6 +15,8 @@ def supports_diffusion_dispatch(model):
     family = getattr(getattr(model, "config", None), "model_type", "").lower()
     if family == "diffusion_gemma":
         return callable(getattr(model, "_denoising_step", None))
+    if family == "nemotron_labs_diffusion":
+        return callable(getattr(model, "_generate_blocks", None))
     if family == "dream":
         return callable(getattr(model, "diffusion_generate", None))
     return family == "llada2_moe" and callable(getattr(model, "generate", None))
@@ -85,10 +87,12 @@ class BlockDiffusionCache:
 
     is_compileable = False
 
-    def __init__(self, config, max_length, page_size):
+    def __init__(self, config, max_length, page_size, *, full_cache=False):
+        self.is_full_block_cache = full_cache
+        kinds = ["full_attention"] * config.num_hidden_layers if full_cache else config.layer_types
         self.layers = [
             _EncoderLayerKV(config.sliding_window if kind == "sliding_attention" else None, max_length, page_size)
-            for kind in config.layer_types
+            for kind in kinds
         ]
 
     def get_seq_length(self, layer_idx=0):
@@ -106,7 +110,6 @@ class BlockDiffusionCache:
 
 def _gemma_canvases(model, ids, budget, eos, options, page_size):
     """Yield between encoder and denoiser passes, and expose only accepted complete canvases."""
-    from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 
     batch, prompt_length = ids.shape
     width = model.config.canvas_length
@@ -129,12 +132,18 @@ def _gemma_canvases(model, ids, budget, eos, options, page_size):
     length = prompt_length
     for start in range(0, budget, width):
         tokens = ids if start == 0 else ids[:, -width:]
-        dummy = torch.empty((batch, tokens.size(1), 0), dtype=model.dtype, device=device)
         enc_mask = {}
         for layer, kind in enumerate(text_config.layer_types):
-            if kind not in enc_mask:
-                build = create_sliding_window_causal_mask if kind == "sliding_attention" else create_causal_mask
-                enc_mask[kind] = build(text_config, dummy, mask, cache, position, layer_idx=layer)
+            if kind in enc_mask:
+                continue
+            length_kv, offset = cache.get_mask_sizes(tokens.size(1), layer)
+            keys = torch.arange(offset, offset + length_kv, device=device)
+            query = position[..., None]
+            valid = keys <= query
+            if kind == "sliding_attention":
+                valid = valid & (keys > query - text_config.sliding_window)
+            bias = torch.zeros(valid.shape, dtype=model.dtype, device=device)
+            enc_mask[kind] = bias.masked_fill_(~valid, torch.finfo(model.dtype).min)[:, None]
 
         cache = model.model.encoder(
             input_ids=tokens, attention_mask=enc_mask, cache=cache, position_ids=position, **kwargs
@@ -169,6 +178,19 @@ def _gemma_canvases(model, ids, budget, eos, options, page_size):
         length, query_mask, mask, position, next_position = model._prepare_kwargs_for_next_canvas(
             mask, query_mask, next_position, width, length
         )
+
+
+def _nemotron_blocks(model, ids, budget, eos, options, page_size):
+    opts = dict(options)
+    if "block_length" not in opts:
+        # The native sampler requires a whole number of blocks. Choose a divisor
+        # of the requested budget when the caller did not specify a width.
+        from math import gcd
+        opts["block_length"] = gcd(budget, model.config.block_size)
+    if len(eos) == 1:
+        opts["eos_token_id"] = next(iter(eos))
+    cache = BlockDiffusionCache(model.config, ids.size(1) + budget, page_size, full_cache=True)
+    yield from model._generate_blocks(ids, max_new_tokens=budget, initial_cache=cache, **opts)
 
 
 def _native_refinement(model, ids, budget, eos, options, page_size):
@@ -226,6 +248,10 @@ class DiffusionDispatch:
         tokens = tuple(map(index, input_ids))
         budget = index(max_new_tokens)
         eos = frozenset(map(index, eos_token_ids))
+        if self.family == "nemotron_labs_diffusion" and not eos:
+            configured = self.options.get("eos_token_id", getattr(self.model.config, "eos_token_id", None))
+            if configured is not None:
+                eos = frozenset([configured] if isinstance(configured, int) else configured)
         if not tokens or budget < 1:
             raise ValueError("a nonempty prompt and positive max_new_tokens are required")
         if any(not 0 <= token < self.vocab_size for token in (*tokens, *eos)):
@@ -268,7 +294,9 @@ class DiffusionDispatch:
                         rows.append(other)
                         self._waiting.remove(other)
             ids = torch.tensor([r.tokens for r in rows], device=self.device)
-            sampler = _gemma_canvases if self.family == "diffusion_gemma" else _native_refinement
+            sampler = {"diffusion_gemma": _gemma_canvases, "nemotron_labs_diffusion": _nemotron_blocks}.get(
+                self.family, _native_refinement
+            )
             self._cohorts.append(
                 (rows, sampler(self.model, ids, first.budget, first.eos, self.options, self.page_size))
             )
@@ -290,7 +318,7 @@ class DiffusionDispatch:
                             continue
                         for i, token in enumerate(values):
                             row.produced += 1
-                            final_native_token = self.family != "diffusion_gemma" and i == len(values) - 1
+                            final_native_token = self.family not in {"diffusion_gemma", "nemotron_labs_diffusion"} and i == len(values) - 1
                             done = row.produced == row.budget or token in row.eos or final_native_token
                             events.append((row.ident, token, done))
                             if done:

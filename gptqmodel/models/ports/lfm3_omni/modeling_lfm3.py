@@ -369,7 +369,12 @@ class Lfm3ShortConv(nn.Module):
         use_precomputed_states = past_key_values is not None and past_key_values.has_previous_state(self.layer_idx)
         use_kernels = 2 <= self.conv_kernel_size <= 4
 
-        if use_precomputed_states and seq_len == 1 and not past_key_values.layers[self.layer_idx].record_past:
+        # Request-owned pages gather a temporary batch of convolution states.
+        # Update those states through the cache API so each row is written back.
+        inplace_decode = use_precomputed_states and seq_len == 1 and not getattr(
+            past_key_values, "is_paged_dispatch_cache", False
+        )
+        if inplace_decode and not past_key_values.layers[self.layer_idx].record_past:
             past_key_values.increase_count(self.layer_idx, state_idx=0)
             conv_state = past_key_values.layers[self.layer_idx].conv_states[0]
             if use_kernels:

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 import torch
-from torch.utils._pytree import tree_map
+from torch.utils._pytree import tree_leaves, tree_map
 
 
 class _CrossLayer(NamedTuple):
@@ -35,6 +35,9 @@ class _EncoderDecoderCache:
         self.cross_attention_cache = cross_attention_cache
         self.is_updated = cross_attention_cache.is_updated
 
+    def __getattr__(self, name):
+        return getattr(self.self_attention_cache, name)
+
     def get_seq_length(self, layer_idx=0):
         return self.self_attention_cache.get_seq_length(layer_idx)
 
@@ -51,6 +54,7 @@ class _EncoderContext:
     encoder_outputs: object = None
     source_attention_mask: torch.Tensor | None = None
     decoder_prompt_mask: torch.Tensor | None = None
+    ready: tuple = ()
     position: int = 0
     cross_attention_cache: _CrossAttentionCache = field(default_factory=_CrossAttentionCache)
 
@@ -73,16 +77,26 @@ class EncoderDecoderAdapter:
             lambda value: value.detach().to(self.device, copy=True) if torch.is_tensor(value) else value,
             dict(processor_inputs),
         )
+        devices = {v.device for v in tree_leaves(inputs) if torch.is_tensor(v) and v.is_cuda}
+        ready = tuple(torch.cuda.current_stream(device).record_event() for device in devices)
         outputs = inputs.pop("encoder_outputs", None)
         inputs.pop("decoder_input_ids", None)  # The scheduler owns the decoder prompt.
         decoder_mask = inputs.pop("decoder_attention_mask", None)
-        return _EncoderContext(inputs, outputs, inputs.get("attention_mask"), decoder_mask)
+        return _EncoderContext(inputs, outputs, inputs.get("attention_mask"), decoder_mask, ready=ready)
 
     @torch.no_grad()
     def forward_step(self, *, input_ids, attention_mask, cache, context, position):
         if input_ids.ndim != 2 or input_ids.size(0) != 1 or position != context.position:
             raise ValueError("An encoder-decoder step must continue one request at its current token position")
         device = self.device if self.device is not None else input_ids.device
+        if context.ready:
+            for event in context.ready:
+                torch.cuda.current_stream(event.device).wait_event(event)
+            owned = (context.encoder_inputs, context.encoder_outputs, context.decoder_prompt_mask)
+            for value in tree_leaves(owned):
+                if torch.is_tensor(value) and value.is_cuda:
+                    value.record_stream(torch.cuda.current_stream(value.device))
+            context.ready = ()
         if context.encoder_inputs:
             encoder_inputs = {
                 name: value.to(device) if torch.is_tensor(value) else value

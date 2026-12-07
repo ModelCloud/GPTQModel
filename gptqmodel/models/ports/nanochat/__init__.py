@@ -31,6 +31,10 @@ class NanoChatConfig(LlamaConfig):
     pad_token_id: int = 1
     base_model_tp_plan = {}
 
+    @property
+    def layer_types(self):
+        return ["full_attention"] * self.num_hidden_layers
+
 
 class NanoChatMLP(nn.Module):
     def __init__(self, config):

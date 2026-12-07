@@ -240,7 +240,7 @@ class ProphetNetForCausalLM(NativePreTrainedModel, GenerationMixin):
             cache = DynamicCache(config=self.config)
             if encoder_hidden_states is not None:
                 cache = EncoderDecoderCache(cache, DynamicCache(config=self.config))
-        self_cache = cache.self_attention_cache if isinstance(cache, EncoderDecoderCache) else cache
+        self_cache = cache.self_attention_cache if hasattr(cache, "cross_attention_cache") else cache
         past = self_cache.get_seq_length() if self_cache is not None else 0
         decoder = self.prophetnet.decoder
         hidden = decoder.embed(inputs_embeds, past)

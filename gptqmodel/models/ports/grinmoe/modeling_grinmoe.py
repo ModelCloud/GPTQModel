@@ -31,6 +31,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from ...dispatch import is_dispatch_cache
 from .configuration_grinmoe import GRINMoEConfig
 
 
@@ -488,7 +489,7 @@ class GRINMoEModel(GRINMoEPreTrainedModel):
                 inputs_embeds=None, use_cache=None, **kwargs) -> MoeModelOutputWithPast:
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids or inputs_embeds")
-        if cache is not None and not isinstance(cache, DynamicCache):
+        if cache is not None and not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache):
             raise ValueError("GRIN-MoE supports Transformers DynamicCache, not legacy tuples or static caches")
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)

@@ -5,6 +5,7 @@ from torch import nn
 from transformers import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 
+from ...dispatch import is_dispatch_cache
 from ..native.granitemoehybrid.modeling_granitemoehybrid import (
     GraniteMoeHybridMambaLayer,
     GraniteMoeHybridModel,
@@ -96,6 +97,8 @@ class BambaModel(GraniteMoeHybridPreTrainedModel):
         if position_ids is None:
             inputs = input_ids if inputs_embeds is None else inputs_embeds
             position_ids = torch.arange(inputs.shape[1], device=inputs.device)[None, :]
+            if is_dispatch_cache(cache):
+                position_ids = position_ids + cache.get_seq_length()
         return GraniteMoeHybridModel.forward(self, input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
                                cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
 

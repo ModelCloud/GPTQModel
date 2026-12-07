@@ -6,9 +6,9 @@ import math
 from dataclasses import dataclass
 
 import torch
-from transformers import initialization as init
 from torch import nn
 from torch.nn import functional as F
+from transformers import initialization as init
 from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
@@ -57,7 +57,7 @@ class FalconMambaWeightlessRMSNorm(nn.Module):
 def apply_mask_to_padding_states(hidden_states, attention_mask):
     if attention_mask is None or attention_mask.shape[-1] == 1 or attention_mask.shape[0] == 1:
         return hidden_states
-    return hidden_states * attention_mask[:, :, None].to(hidden_states.dtype)
+    return hidden_states * attention_mask[:, -hidden_states.shape[1]:, None].to(hidden_states.dtype)
 
 
 def causal_conv1d_forward(conv1d, hidden_states, cache=None, layer_idx=0, activation="silu", **kwargs):

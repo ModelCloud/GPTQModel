@@ -4,11 +4,12 @@
 
 from collections import OrderedDict, defaultdict, deque
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from operator import index
 from threading import Lock
 
 import torch
+
 from .compressed_cache import CompressedCacheMixin
 
 
@@ -107,6 +108,23 @@ class _BatchCache(CompressedCacheMixin):
 
     def get_mask_sizes(self, query_length, layer_idx=0):
         return self.get_seq_length() + query_length, 0
+
+    def for_expanded_prompt(self, extra_prompt_tokens, query_length):
+        """Address visual patch KV in physical token space for a private prompt."""
+        rows = []
+        for req in self.requests:
+            position = req.position + extra_prompt_tokens if req.position else 0
+            count = (position + query_length + self.page_size - 1) // self.page_size
+            req.pages.extend(_Page() for _ in range(count - len(req.pages)))
+            rows.append(
+                replace(
+                    req,
+                    pages=req.pages[:count],
+                    position=position,
+                    prompt_length=req.prompt_length + extra_prompt_tokens,
+                )
+            )
+        return type(self)(rows, self.page_size, len(self.layers))
 
     def _read_state(self, key):
         parts = []
@@ -223,6 +241,7 @@ class ContinuousDispatch:
         self._prefix = OrderedDict()
         self._waiting = deque()
         self._active = {}
+        self._pending_events = []
         self._ids = set()
         self._lock = Lock()
 
@@ -237,7 +256,12 @@ class ContinuousDispatch:
             for token in tokens:
                 if 0 <= token < self.vocab_size:
                     continue
-                if processor_inputs is not None and self.conditional is not None and self.conditional.valid_prompt_token(token, self.vocab_size):
+                if (
+                    processor_inputs is not None
+                    and not self.requires_source
+                    and hasattr(self.conditional, "valid_prompt_token")
+                    and self.conditional.valid_prompt_token(token, self.vocab_size)
+                ):
                     continue
                 raise ValueError("prompt token ID outside model vocabulary")
         with self._lock:
@@ -248,6 +272,9 @@ class ContinuousDispatch:
                 if self.conditional is None:
                     raise ValueError("This dispatcher accepts token IDs only")
                 context = self.conditional.new_context(processor_inputs)
+            elif not self.replay_prefix and getattr(self.conditional, "requires_rotary_context", False):
+                context = self.conditional.new_context()
+                context.text_forward = self.forward
             req = _Request(tokens, max_new_tokens, frozenset(eos_token_ids), context, len(tokens))
             self._waiting.append((request_id, req))
             self._ids.add(request_id)
@@ -280,21 +307,23 @@ class ContinuousDispatch:
                 parent = page
 
     @torch.no_grad()
-    def step(self):
+    def step(self, *, return_exceptions=False):
+        """Advance admitted requests; optional error events identify a failed cohort."""
         with self._lock:
-            self._admit()
-            if not self._active:
-                return []
-            try:
+            events, self._pending_events = self._pending_events, []
+            if not events:
+                self._admit()
+                if not self._active:
+                    return []
                 stream = torch.cuda.stream(self.stream) if self.stream is not None else nullcontext()
                 with stream, self.forward_context():
-                    return self._advance()
-            except BaseException:
-                # A layer may already have appended KV. Drop affected requests
-                # while retaining completed immutable pages and queued requests.
-                self._ids.difference_update(self._active)
-                self._active.clear()
-                raise
+                    events = self._advance()
+            if not return_exceptions:
+                for i, (_, value, _) in enumerate(events):
+                    if isinstance(value, Exception):
+                        self._pending_events.extend(events[:i] + events[i + 1 :])
+                        raise value
+            return events
 
     def _forward_tokens(self, requests, length):
         device = self.device
@@ -345,13 +374,27 @@ class ContinuousDispatch:
         for rows in groups.values():
             first = rows[0][1]
             length = (
-                first.prompt_length if (first.context is not None or self.replay_prefix or self.full_prefill) and first.position == 0 else 1
+                first.prompt_length
+                if (first.context is not None or self.replay_prefix or self.full_prefill) and first.position == 0
+                else 1
             )
-            tokens = self._forward_tokens([req for _, req in rows], length)
+            try:
+                tokens = self._forward_tokens([req for _, req in rows], length)
+            except Exception as error:
+                # A partially written page belongs only to these rows. Leave
+                # other cohorts and reusable, previously committed pages intact.
+                for ident, _ in rows:
+                    choices[ident] = (error, 0)
+                continue
             choices.update((ident, (token, length)) for (ident, _), token in zip(rows, tokens))
         output = []
         for ident, req in list(self._active.items()):
             token, length = choices[ident]
+            if isinstance(token, Exception):
+                output.append((ident, token, True))
+                del self._active[ident]
+                self._ids.remove(ident)
+                continue
             req.position += length
             if (
                 req.context is None
@@ -415,7 +458,16 @@ class ContinuousBatcher:
         from concurrent.futures import Future
 
         future = Future()
-        request = (future, tuple(input_ids), max_new_tokens, tuple(eos_token_ids), processor_inputs)
+        # The worker can run on a different CUDA stream from the caller
+        # that produced the processor tensors. Keep inputs alive until the
+        # worker has enqueued its request-private snapshot.
+        ready = ()
+        if processor_inputs is not None:
+            from torch.utils._pytree import tree_leaves
+
+            devices = {t.device for t in tree_leaves(processor_inputs) if torch.is_tensor(t) and t.is_cuda}
+            ready = tuple(torch.cuda.current_stream(d).record_event() for d in devices)
+        request = (future, tuple(map(index, input_ids)), max_new_tokens, tuple(eos_token_ids), processor_inputs, ready)
         with self._condition:
             if self._closed:
                 raise RuntimeError("continuous batcher is closed")
@@ -440,10 +492,18 @@ class ContinuousBatcher:
                     future.cancel()
                 self.dispatcher = None
                 return
-            for future, tokens, budget, eos, processor_inputs in pending:
+            for future, tokens, budget, eos, processor_inputs, ready in pending:
                 if future.cancelled():
                     continue
                 try:
+                    if ready:
+                        from torch.utils._pytree import tree_leaves
+
+                        for event in ready:
+                            torch.cuda.current_stream(event.device).wait_event(event)
+                        for tensor in tree_leaves(processor_inputs):
+                            if torch.is_tensor(tensor) and tensor.is_cuda:
+                                tensor.record_stream(torch.cuda.current_stream(tensor.device))
                     extra = {} if processor_inputs is None else {"processor_inputs": processor_inputs}
                     self.dispatcher.submit(future, tokens, max_new_tokens=budget, eos_token_ids=eos, **extra)
                     active[future] = []
@@ -457,7 +517,11 @@ class ContinuousBatcher:
                     self.dispatcher.cancel(future)
                     del active[future]
             try:
-                results = self.dispatcher.step()
+                results = (
+                    self.dispatcher.step(return_exceptions=True)
+                    if isinstance(self.dispatcher, ContinuousDispatch)
+                    else self.dispatcher.step()
+                )
             except Exception as error:
                 for future in active:
                     self.dispatcher.cancel(future)
@@ -468,6 +532,13 @@ class ContinuousBatcher:
                 active.clear()
                 continue
             for future, token, finished in results:
+                if isinstance(token, Exception):
+                    del active[future]
+                    try:
+                        future.set_exception(token)
+                    except InvalidStateError:
+                        pass  # Cancellation raced the failed forward.
+                    continue
                 active[future].append(token)
                 if finished:
                     tokens = active.pop(future)

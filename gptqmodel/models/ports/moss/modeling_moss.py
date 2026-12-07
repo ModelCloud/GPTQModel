@@ -19,6 +19,7 @@ from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
 
+from ...dispatch import is_dispatch_cache
 from .configuration_moss import MossConfig
 
 
@@ -173,7 +174,7 @@ class MossModel(MossPreTrainedModel):
             if cache.offloading:
                 raise ValueError("MOSS offloaded caches have not been qualified")
             cache = MossCache(self.config)
-        elif not isinstance(cache, MossCache):
+        elif not isinstance(cache, MossCache) and not is_dispatch_cache(cache):
             raise ValueError("MOSS requires MossCache to preserve FP32 K and compute-dtype V")
         past_length = cache.get_seq_length() if cache is not None else 0
         key_length = past_length + length

@@ -728,7 +728,7 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 
 ### Continuous decoding with a native KV cache
 
-A loaded, single-device Llama causal LM can admit tokenized requests between decode steps. Use the batcher as a context manager to release its worker and cached pages.
+A loaded generation model can admit requests between decode steps. Use the batcher as a context manager to release its worker and cached pages.
 
 ```python
 with model.continuous_batcher(max_batch_size=8, page_size=16, max_prefix_pages=256) as batcher:
@@ -738,6 +738,18 @@ with model.continuous_batcher(max_batch_size=8, page_size=16, max_prefix_pages=2
     second_tokens = second.result()
 ```
 
-Each future returns generated token IDs and can be cancelled. For manual scheduling, use `model.continuous_dispatch()` and call `step()` to receive individual tokens. The engine shares completed KV pages for matching token prefixes. Each request owns its partial page. The prefix budget counts reusable pages in addition to the active requests' KV storage. This implementation supports greedy Llama decoding with default RoPE, unquantized KV, and eager or SDPA attention. It gathers the active pages for each attention call.
+For a decoder-only multimodal model, pass the processor output along with its text token IDs. For an encoder-decoder model, pass the decoder start token as the prompt and the encoder inputs in `processor_inputs`.
+
+```python
+inputs = processor(text=prompt, images=image, return_tensors="pt")
+with model.continuous_batcher() as batcher:
+    tokens = batcher.submit(
+        inputs["input_ids"][0], processor_inputs=inputs, max_new_tokens=32
+    ).result()
+```
+
+Text generation futures return new token IDs. For manual scheduling use `model.continuous_dispatch()`, submit a request ID, and call `step()` for token events. Eligible text decoders share completed KV pages by token prefix. Multimodal requests retain private pages, positional state, and encoder outputs. Models whose prompt must be processed as a unit also retain private state. `max_prefix_pages` bounds reusable pages in addition to active KV storage.
+
+Autoregressive decoding currently requires a resident single-device CPU or GPU model with unquantized KV. The attention backend can gather pages into temporary tensors. State-space and hybrid models preserve their recurrent state across steps. Diffusion models emit committed tokens using their native refinement rules. BLT recomputes its prefix because new bytes can change earlier patch boundaries. Parakeet returns transcription tokens and durations. MusicGen returns aligned codebook frames. LocateAnything dispatch uses its greedy language head. Use the model’s native generation method for its multi-token localization algorithm.
 
 Enable the same worker for OpenAI-compatible chat requests with `model.serve(continuous_batching=True)`. This serving mode accepts single-choice greedy text requests with an EOS token or token limit.

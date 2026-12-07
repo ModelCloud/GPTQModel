@@ -61,3 +61,19 @@ def test_worker_recovers_from_failed_forward_and_closes():
         assert batcher.submit([1, 2], max_new_tokens=2).result(timeout=5) == [3, 6]
     with pytest.raises(RuntimeError, match="closed"):
         batcher.submit([1], max_new_tokens=1)
+
+
+def test_failed_cohort_does_not_cancel_other_requests():
+    model = RecordingDecoder()
+    def forward(*, input_ids, attention_mask, cache, **kwargs):
+        pos = torch.full((input_ids.size(0), 1), cache.get_seq_length())
+        return model(input_ids, pos, torch.zeros_like(attention_mask)[:, None, None, :], cache)
+
+    dispatch = ContinuousDispatch(forward, device="cpu", dtype=torch.float32, model_masks=True)
+    dispatch.submit("healthy", [2, 3], max_new_tokens=2)
+    assert dispatch.step() == []
+    dispatch.submit("invalid", [-1], max_new_tokens=1)
+    with pytest.raises(ValueError, match="negative ID"):
+        dispatch.step()
+    assert dispatch.step() == [("healthy", 5, False)]
+    assert dispatch.step() == [("healthy", 0, True)]

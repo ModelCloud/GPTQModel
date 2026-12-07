@@ -5325,8 +5325,14 @@ class BaseQModel(nn.Module):
     def continuous_batcher(self, **kwargs):
         """Start a continuous generation worker for this model."""
         from gptqmodel_torch.dispatch import ContinuousBatcher
+        from gptqmodel_torch.musicgen_dispatch import MusicgenBatcher, MusicgenDispatch
+        from gptqmodel_torch.speech_dispatch import SpeechBatcher, SpeechDispatch
 
         dispatcher = self.continuous_dispatch(**kwargs)
+        if isinstance(dispatcher, MusicgenDispatch):
+            return MusicgenBatcher(dispatcher)
+        if isinstance(dispatcher, SpeechDispatch):
+            return SpeechBatcher(dispatcher)
         return ContinuousBatcher(dispatcher)
 
     def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, generation_kwargs=None):
@@ -5334,15 +5340,28 @@ class BaseQModel(nn.Module):
         from gptqmodel_torch.conditional_dispatch import ConditionalDispatchAdapter
         from gptqmodel_torch.diffusion_dispatch import DiffusionDispatch, supports_diffusion_dispatch
         from gptqmodel_torch.dispatch import ContinuousDispatch
+        from gptqmodel_torch.musicgen_dispatch import MUSICGEN_MODEL_TYPES, MusicgenDispatch
+        from gptqmodel_torch.speech_dispatch import SPEECH_MODEL_TYPES, SpeechDispatch
 
         from .dispatch import resolve_dispatch_model
 
         model = self.model
         if model.training:
             raise ValueError("Continuous inference requires evaluation mode")
+        if getattr(self, "kv_quant", None) is not None:
+            raise ValueError("Native continuous dispatch currently requires unquantized KV")
+        devices = {tensor.device for tensor in (*model.parameters(), *model.buffers())}
+        if len(devices) != 1 or next(iter(devices)).type not in {"cpu", "cuda"} or has_cpu_offload_hooks(model):
+            raise ValueError("Native token dispatch requires a single resident CPU or GPU model")
+        device = next(iter(devices))
         diffusion = supports_diffusion_dispatch(model)
+        if model.config.model_type in MUSICGEN_MODEL_TYPES:
+            return MusicgenDispatch(model, page_size=page_size, max_batch_size=max_batch_size,
+                                   generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
         if generation_kwargs and not diffusion:
             raise ValueError("generation_kwargs is supported by the native diffusion sampler")
+        if model.config.model_type in SPEECH_MODEL_TYPES:
+            return SpeechDispatch(model, max_batch_size=max_batch_size, forward_context=model_global_state_lock().reader)
         if diffusion:
             return DiffusionDispatch(model, page_size=page_size, max_batch_size=max_batch_size,
                                      generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
@@ -5355,12 +5374,6 @@ class BaseQModel(nn.Module):
         )
         if adapter is None and not encoder_decoder:
             raise ValueError(f"{type(model).__name__} has no supported generative decoding head")
-        if getattr(self, "kv_quant", None) is not None:
-            raise ValueError("Native continuous dispatch currently requires unquantized KV")
-        devices = {tensor.device for tensor in (*model.parameters(), *model.buffers())}
-        if len(devices) != 1 or next(iter(devices)).type not in {"cpu", "cuda"} or has_cpu_offload_hooks(model):
-            raise ValueError("Native token dispatch requires a single resident CPU or GPU model")
-        device = next(iter(devices))
         config = model.config.get_text_config(decoder=True)
         conditional = ConditionalDispatchAdapter(model, device=device)
         return ContinuousDispatch(

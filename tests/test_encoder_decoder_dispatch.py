@@ -119,3 +119,57 @@ def test_precomputed_encoder_outputs_and_cancelled_context():
         max_new_tokens=1,
     )
     assert scheduler.step() == [("request", token, True)]
+
+
+@pytest.mark.parametrize("family", ["bert", "bart_decoder", "gpt2"])
+@torch.no_grad()
+def test_standalone_decoder_reuses_request_private_encoder_projections(family):
+    torch.manual_seed(23)
+    if family == "bert":
+        from gptqmodel.models.ports.bert_decoders.configuration import BertConfig
+        from gptqmodel.models.ports.bert_decoders.modeling import BertLMHeadModel
+
+        model = BertLMHeadModel(BertConfig(vocab_size=32, hidden_size=16, intermediate_size=32,
+                                           num_attention_heads=2, num_hidden_layers=1, is_decoder=True,
+                                           add_cross_attention=True)).eval()
+        key_projection = model.bert.encoder.layer[0].crossattention.self.key
+    elif family == "bart_decoder":
+        from gptqmodel.models.ports.native.bart.modeling_bart import BartForCausalLM
+
+        encoder_model, _ = _case("bart")
+        model = BartForCausalLM(encoder_model.config).eval()
+        key_projection = model.model.decoder.layers[0].encoder_attn.k_proj
+    else:
+        from gptqmodel.models.ports.native.gpt2.modeling_gpt2 import GPT2Config, GPT2LMHeadModel
+
+        model = GPT2LMHeadModel(GPT2Config(vocab_size=32, n_embd=16, n_head=2, n_layer=1,
+                                           add_cross_attention=True)).eval()
+        key_projection = model.transformer.h[0].crossattention.c_attn
+
+    prompt = [3, 4]
+    sources = [dict(encoder_hidden_states=torch.randn(1, n, 16), encoder_attention_mask=torch.arange(n)[None] != 1)
+               for n in (4, 6)]
+    reference = []
+    for source in sources:
+        ids = torch.tensor([prompt])
+        steps = []
+        for _ in range(3):
+            logits = model(input_ids=ids, **source, use_cache=False).logits[:, -1]
+            steps.append(logits)
+            ids = torch.cat((ids, logits.argmax(-1, keepdim=True)), dim=1)
+        reference.append(steps)
+    assert not torch.equal(reference[0][0], reference[1][0])
+    observed = []
+    projections = []
+    key_projection.register_forward_hook(lambda *args: projections.append(1))
+    model.register_forward_hook(lambda m, args, result: observed.append(result.logits[:, -1]))
+    scheduler = ContinuousDispatch(model, device="cpu", dtype=torch.float32,
+                                   conditional=ConditionalDispatchAdapter(model), page_size=2)
+    for ident, source in enumerate(sources):
+        scheduler.submit(ident, prompt, processor_inputs=source, max_new_tokens=3)
+    for i in range(3):
+        for ident, token, _ in scheduler.step():
+            logits = observed.pop(0)
+            torch.testing.assert_close(logits, reference[ident][i], atol=1e-6, rtol=1e-5)
+            assert token == logits.argmax(-1).item()
+    assert len(projections) == 2

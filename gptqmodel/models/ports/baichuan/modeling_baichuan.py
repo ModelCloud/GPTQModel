@@ -21,6 +21,7 @@ from transformers.cache_utils import Cache, DynamicCache
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
 
+from ...dispatch import is_dispatch_cache
 from .configuration_baichuan import BaichuanConfig
 
 
@@ -182,9 +183,9 @@ class BaichuanModel(BaichuanPreTrainedModel):
         output_attentions = self.config.output_attentions if output_attentions is None else output_attentions
         output_hidden_states = self.config.output_hidden_states if output_hidden_states is None else output_hidden_states
         return_dict = self.config.return_dict if return_dict is None else return_dict
-        if cache is not None and not isinstance(cache, Cache):
+        if cache is not None and not isinstance(cache, Cache) and not is_dispatch_cache(cache):
             raise TypeError("Baichuan Transformers 5 expects a Cache, not legacy tuple past_key_values")
-        if cache is not None and not isinstance(cache, DynamicCache):
+        if cache is not None and not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache):
             raise TypeError("Baichuan currently supports DynamicCache only")
         if not use_cache and cache is not None:
             raise ValueError("past_key_values requires use_cache=True")

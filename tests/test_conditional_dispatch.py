@@ -179,3 +179,48 @@ def test_mllama_cached_image_cross_attention_matches_full_forward():
             torch.testing.assert_close(actual, want, rtol=1e-5, atol=1e-6)
     finally:
         handle.remove()
+
+
+def _processor_models():
+    for fixture in sorted(FIXTURES.glob("*.json")):
+        spec = json.loads(fixture.read_text())
+        if not {"pixel_values", "input_features"}.intersection(spec["float_inputs"]):
+            continue
+        for module_name, class_name in spec["model_classes"]:
+            if class_name.endswith("ForConditionalGeneration"):
+                yield pytest.param(fixture.stem, spec, module_name, class_name, id=class_name)
+
+
+@pytest.mark.parametrize(("family", "spec", "module_name", "class_name"), _processor_models())
+@torch.inference_mode()
+def test_processor_prompt_and_decode_matches_native_generation(family, spec, module_name, class_name):
+    from importlib import import_module
+
+    from eager_ssm_kernels import eager_torch_ssm_kernels
+
+    from tests.test_native_port_parity import _inputs
+
+    base = f"gptqmodel.models.ports.native.{family}."
+    config_cls = getattr(import_module(base + spec["config_module"]), spec["config_class"])
+    model_cls = getattr(import_module(base + module_name), class_name)
+    config = config_cls.from_dict(spec["config"])
+    torch.manual_seed(10)
+    model = model_cls._from_config(config, attn_implementation="eager").eval()
+
+    # These fixtures use equal media counts per row. Patch-packed families
+    # concatenate their rows along a patch axis instead of a text batch axis.
+    processor = _inputs(family, spec)
+    batch = processor["input_ids"].size(0)
+    processor = {
+        key: value[: max(1, value.size(0) // batch)] if torch.is_tensor(value) and value.ndim else value
+        for key, value in processor.items()
+        if key != "labels"
+    }
+    if family == "minicpmv4_6":
+        width = int(processor["target_sizes"].prod()) * config.vision_config.patch_size
+        processor["pixel_values"] = processor["pixel_values"][..., :width]
+    with eager_torch_ssm_kernels():
+        expected = model.generate(**processor, max_new_tokens=2, do_sample=False, eos_token_id=None)
+        dispatch = _dispatcher(model)
+        dispatch.submit("media", processor["input_ids"][0], processor_inputs=processor, max_new_tokens=2)
+        assert [dispatch.step()[0][1] for _ in range(2)] == expected[0, -2:].tolist()

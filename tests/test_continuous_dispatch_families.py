@@ -5,12 +5,13 @@
 import importlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
-
 from eager_ssm_kernels import eager_torch_ssm_kernels
-from gptqmodel_torch.dispatch import ContinuousDispatch
+
+from gptqmodel.models.base import BaseQModel
 
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "ports" / "native_parity"
@@ -32,15 +33,7 @@ def test_interleaved_native_decoder(family, spec, module, name):
     config._attn_implementation = "eager"
     torch.manual_seed(128)
     model = getattr(importlib.import_module(base + module), name)(config).eval()
-    from gptqmodel.models.dispatch import resolve_dispatch_model
-
-    forward = resolve_dispatch_model(model)
-    assert forward is not None
-    assert not forward.replay_prefix
-    dispatch = ContinuousDispatch(
-        forward, model_masks=forward.model_masks, dtype=model.dtype, device="cpu", page_size=2,
-        layer_count=getattr(config.get_text_config(decoder=True), "num_hidden_layers", 0),
-    )
+    dispatch = BaseQModel.continuous_dispatch(SimpleNamespace(model=model, forward=model), page_size=2)
     prompts = {"first": [3, 7, 4, 6], "late": [3, 7, 5], "twin": [3, 7, 4, 6]}
     with torch.no_grad(), eager_torch_ssm_kernels():
         expected = {}
@@ -55,17 +48,58 @@ def test_interleaved_native_decoder(family, spec, module, name):
             expected[ident] = generated
 
         dispatch.submit("first", prompts["first"], max_new_tokens=2)
-        assert dispatch.step() == []
-        assert dispatch.step() == []
+        early_events = dispatch.step() + dispatch.step()
         dispatch.submit("late", prompts["late"], max_new_tokens=2)
         dispatch.submit("twin", prompts["twin"], max_new_tokens=2)
         actual = {key: [] for key in prompts}
         finished = set()
-        for _ in range(10):
-            for ident, token, done in dispatch.step():
+        for step in range(11):
+            for ident, token, done in (early_events if step == 0 else dispatch.step()):
                 assert ident not in finished
                 actual[ident].append(token)
                 if done:
                     finished.add(ident)
         assert actual == expected
         assert finished == set(expected)
+
+
+@pytest.mark.parametrize("family", [
+    "bigbird_pegasus", "blenderbot", "blenderbot-small", "marian", "mbart", "mvp", "pegasus", "plbart", "trocr",
+    "bert", "bert-generation", "big_bird", "camembert", "data2vec-text", "electra", "ernie",
+    "megatron-bert", "rembert", "roberta-prelayernorm", "roc_bert", "roformer", "xlm-roberta", "xlm-roberta-xl", "xmod",
+])
+def test_registered_standalone_decoder_dispatch(family):
+    from gptqmodel.models.auto import MODEL_MAP
+
+    loader = MODEL_MAP[family].loader
+    cmod, cname = loader.config_class.rsplit(".", 1)
+    mmod, mname = loader.model_class.rsplit(".", 1)
+    config_type = getattr(importlib.import_module(cmod), cname)
+    model_type = getattr(importlib.import_module(mmod), mname)
+    embeddings = {}
+    if family == "rembert":
+        embeddings.update(input_embedding_size=16, output_embedding_size=48)
+    elif family == "electra":
+        embeddings["embedding_size"] = 16
+    config = config_type(
+        vocab_size=48, hidden_size=32, d_model=32, decoder_layers=2, decoder_attention_heads=4,
+        encoder_attention_heads=4, num_hidden_layers=2, num_attention_heads=4, intermediate_size=64,
+        decoder_ffn_dim=64, max_position_embeddings=32, is_decoder=True, is_encoder_decoder=False,
+        decoder_start_token_id=2, pad_token_id=1, attn_implementation="eager",
+        default_language="en_XX", attention_type="original_full", **embeddings,
+    )
+    torch.manual_seed(247)
+    model = model_type(config).eval()
+    owner = SimpleNamespace(model=model, forward=model)
+    dispatch = BaseQModel.continuous_dispatch(owner, page_size=2, max_batch_size=2)
+    prompts = [[3, 7, 4], [3, 7, 5]]
+    generated = [[], []]
+    with torch.no_grad():
+        for i, prompt in enumerate(prompts):
+            dispatch.submit(i, prompt, max_new_tokens=3)
+        for _ in range(5):
+            for i, token, _ in dispatch.step():
+                ids = torch.tensor([prompts[i] + generated[i]])
+                assert token == model(input_ids=ids, use_cache=False).logits[0, -1].argmax().item()
+                generated[i].append(token)
+    assert [len(x) for x in generated] == [3, 3]

@@ -72,11 +72,12 @@ class InternVLChatModel(PreTrainedModel, GenerationMixin):
             self._tied_weights_keys = {"language_model.output.weight": "language_model.model.tok_embeddings.weight"}
         self.post_init()
 
-    def _image_embeddings(self, input_ids, pixel_values=None, image_flags=None, visual_features=None):
+    def _image_embeddings(self, input_ids, pixel_values=None, image_flags=None, visual_features=None, *, img_context_token_id=None):
         embeddings = self.language_model.get_input_embeddings()(input_ids)
         if pixel_values is None and visual_features is None:
             return embeddings
-        if self.img_context_token_id is None:
+        image_id = self.img_context_token_id if img_context_token_id is None else img_context_token_id
+        if image_id is None:
             raise ValueError("Set img_context_token_id before supplying images")
         if visual_features is not None:
             features = visual_features
@@ -87,7 +88,7 @@ class InternVLChatModel(PreTrainedModel, GenerationMixin):
             if flags.numel() != features.shape[0]:
                 raise ValueError("image_flags must contain one entry per image tile")
             features = features[flags == 1]
-        selected = input_ids == self.img_context_token_id
+        selected = input_ids == image_id
         features = features.reshape(-1, embeddings.shape[-1])
         if int(selected.sum()) != features.shape[0]:
             raise ValueError("Image context token count does not match vision features")

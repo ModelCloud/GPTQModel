@@ -27,7 +27,7 @@ def _drain(dispatcher, count):
         events.extend(dispatcher.step())
         if sum(done for _, _, done in events) == count:
             return events
-    pytest.fail("dispatcher did not finish")
+    raise AssertionError("dispatcher did not finish")
 
 
 @pytest.mark.parametrize(
