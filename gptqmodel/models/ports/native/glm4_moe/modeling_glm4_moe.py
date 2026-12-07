@@ -35,7 +35,7 @@ class Glm4MoeAttention(nn.Module):
         self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.o_proj = nn.Linear(query_width, config.hidden_size, bias=False)
-        if config.use_qk_norm:
+        if getattr(config, "use_qk_norm", False):
             self.q_norm = Glm4MoeRMSNorm(self.head_dim, config.rms_norm_eps)
             self.k_norm = Glm4MoeRMSNorm(self.head_dim, config.rms_norm_eps)
 

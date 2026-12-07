@@ -1,8 +1,6 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
-# SPDX-License-Identifier: Apache-2.0
 """GLM-4V mixture-of-experts vision-language model."""
 
-import copy
+from ..glm4_moe import modeling_glm4_moe as core
 
 from transformers.modeling_outputs import (
     MoeModelOutputWithPast,
@@ -30,12 +28,40 @@ class Glm4vMoeVisionModel(Glm4vVisionModel):
     config_class = Glm4vMoeVisionConfig
 
 
+class Glm4vMoeTextMLP(core.Glm4MoeMLP):
+    pass
+
+
+class Glm4vMoeTextExperts(core.Glm4MoeExperts):
+    pass
+
+
+class Glm4vMoeTextTopkRouter(core.Glm4MoeTopkRouter):
+    pass
+
+
+class Glm4vMoeTextMoE(core.Glm4MoeMoE):
+    mlp_class = Glm4vMoeTextMLP
+    router_class = Glm4vMoeTextTopkRouter
+    experts_class = Glm4vMoeTextExperts
+
+
+class Glm4vMoeTextRMSNorm(core.Glm4MoeRMSNorm):
+    pass
+
+
+class Glm4vMoeTextAttention(core.Glm4MoeAttention):
+    pass
+
+
 class Glm4vMoeTextDecoderLayer(Glm4MoeDecoderLayer):
+    mlp_class = Glm4vMoeTextMLP
+    moe_class = Glm4vMoeTextMoE
+    attention_class = Glm4vMoeTextAttention
+    norm_class = Glm4vMoeTextRMSNorm
+
     def __init__(self, config, layer_idx):
-        settings = copy.copy(config)
-        settings.use_qk_norm = False
-        super().__init__(settings, layer_idx)
-        self.self_attn.config = config
+        super().__init__(config, layer_idx)
         self.self_attn.layer_type = "full_attention"
 
 
