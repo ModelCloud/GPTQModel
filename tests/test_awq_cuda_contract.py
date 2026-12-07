@@ -98,6 +98,20 @@ def test_awq_gemv_fast_prefill_bounds_prologue_loads():
             assert "k_0_0_ld < gemm_iters" in prologue_load
 
 
+def test_awq_gemv_fast_decode_launches_on_current_stream():
+    source = (ROOT / "gptqmodel_ext/awq/quantization_new/gemv/gemv_cuda.cu").read_text()
+    assert "at::cuda::getCurrentCUDAStream()" in source
+    assert "<<<num_blocks, num_threads, smem_size>>>" not in source
+    assert source.count("<<<num_blocks, num_threads, smem_size, stream>>>") == 7
+
+
+def test_awq_gemv_fast_prefill_returns_empty_before_launch():
+    source = (ROOT / "gptqmodel_ext/awq/quantization_new/gemm/gemm_cuda.cu").read_text()
+    body = source[source.index("torch::Tensor gemm_forward_cuda_prefill(") :]
+    early_return = body.index("if (num_in_feats == 0)")
+    assert early_return < body.index("<<<")
+
+
 def test_awq_gemm_pack_backend_stays_portable_off_cuda():
     from gptqmodel.utils.backend import BACKEND, awq_gemm_pack_backend
 

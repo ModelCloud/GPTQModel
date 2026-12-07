@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 name: gptqmodel-audit-and-review
-description: Audit GPT-QModel quantization pipeline and math, packing, and inference kernel accuracy. File verified findings as they emerge and review fixes in the context of upstream owners and downstream consumers.
+description: Audit GPT-QModel quantization pipeline and math, packing, and inference kernel accuracy. File verified findings as they emerge, review fixes in the context of upstream owners and downstream consumers, and update agent skills so a confirmed high-priority bug class does not recur.
 ---
 
 # GPT-QModel audits and reviews
@@ -66,7 +66,44 @@ and link any corresponding repository issues.
   existing checkpoints, model variants, and eager or compiled execution.
   Follow the [regression-test skill](../gptqmodel-regression-test-design/SKILL.md)
   for red/green evidence and a control case that preserves valid behavior.
+- Review the whole function a fix touches, not only the diff lines. For a new
+  validator, guard or launch check, confirm the following:
+  - every launch's stream and graph-capture safety
+  - empty-input behavior before and after the change
+  - `SUPPORTS_*` declarations that match the validator
+  - guards on the value that is actually persisted after transforms
+
+  Check each invariant that a new comment claims. Report gaps in the same
+  review, before merge. See
+  [native entry points](../gptqmodel-regression-test-design/SKILL.md#audit-the-whole-entry-point-not-only-the-validator)
+  and
+  [non-finite guards](../gptqmodel-regression-test-design/SKILL.md#non-finite-and-overflow-guards).
 - Treat an unstable `sort`/`argsort` or a raw `topk` on a quantization path as a
   bug, not a style issue: ties then pick different columns or survivors on CPU
   and CUDA. See the
   [deterministic ordering contract](../../../contracts/quantization/deterministic-ordering.md).
+
+## Prevent the bug class from recurring
+
+A high-priority bug is wrong numerics, corrupt or unloadable checkpoints,
+memory-safety faults, crashes on supported inputs, or a silently wrong kernel
+choice. When an audit or review confirms one in existing code or in a PR, ask
+why the authoring and review guidance missed it. If an existing skill or
+`AGENTS.md` rule would have caught it, the guidance worked and only the code
+needs fixing. Otherwise, update the guidance in the same PR as the fix, or in a
+linked follow-up:
+
+1. Name the class, not the instance. State the invariant that was broken and
+   the check that would have found it, such as "every launch uses the current
+   stream" or "guard the persisted value, not the source".
+2. Add that check to the skill that owns the work: the test-design skill for
+   fix authors, this skill for reviewers, and the domain skill for that area.
+   Add a skill-map row to `AGENTS.md` only when a new trigger needs routing.
+3. Keep it precise. Write one rule with a short rationale and a concrete check
+   or test pattern. Use generic symbols and shapes. Do not cite commits, PRs,
+   issue numbers or dates; those belong in the PR and the issue. Extend an
+   existing section instead of adding a near-duplicate.
+4. Do not update the guidance for a one-off typo, for a defect that an existing
+   rule already covers, or for a dependency-owned bug. Instead, route that bug
+   upstream.
+

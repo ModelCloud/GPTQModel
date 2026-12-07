@@ -64,3 +64,20 @@ def test_macaq_finite_source_still_packs_without_e8m0_nan():
     )
 
     assert (result.W_scales.view(torch.uint8) != 255).all()
+
+
+def test_macaq_quantize_weight_rejects_rotation_overflow():
+    """A finite source that overflows in the Hadamard sums must not pack 0xFF."""
+
+    weight = torch.full((2, macaq.MXFP4_BLOCK), 3.0e38, dtype=torch.float32)
+    assert torch.isfinite(weight).all()
+
+    with pytest.raises(ValueError, match="non-finite"):
+        macaq.macaq_quantize_weight(
+            weight,
+            torch.eye(macaq.MXFP4_BLOCK),
+            1,
+            pre_mode="none",
+            do_flip=False,
+            exp_screen=False,
+        )

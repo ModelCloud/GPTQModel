@@ -1017,6 +1017,11 @@ torch::Tensor gemm_forward_cuda_prefill(
   at::Tensor _out_feats = torch::empty(
       output_shape,
       fp32_output ? _in_feats.options().dtype(torch::kFloat32) : _in_feats.options());
+  // An empty batch (e.g. [1, 0, k]) has nothing to compute; launching with a
+  // zero grid is an invalid configuration that the launch check would raise.
+  if (num_in_feats == 0) {
+    return _out_feats;
+  }
   // Only M <= 32 uses split-K. Larger prefills write the final dtype directly.
   at::Tensor _partials;
   float *partials = nullptr;
