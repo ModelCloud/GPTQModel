@@ -1,12 +1,24 @@
 # LLVQ
 
-Select `QuantizeConfig(method="llvq")` to quantize with the native 2-bit
+Use `LLVQQuantConfig()` to quantize with the native 2-bit
 shape–gain codec. Save and reload with `GPTQModel.save` and `GPTQModel.load`.
 The serialized method and checkpoint format are both `llvq`. On NVIDIA GPUs with Triton installed, quantization uses CUDA kernels for
 deterministic Golay shortlisting and integer ranking. Inference and Hessian
 feedback use a CUDA kernel to reconstruct all 24 coordinates of each packed
 index. The portable Torch implementation handles CPU and installations
 without Triton.
+
+To search all eleven shell radii, override the LLVQ codebook search:
+
+```python
+from gptqmodel import CodeBookSearchConfig, LLVQQuantConfig
+
+config = LLVQQuantConfig(codebook_search=CodeBookSearchConfig(preset="all_shells"))
+```
+
+The presets `fast`, `balanced` (default),
+and `all_shells` control the candidate directions considered for each
+24-weight block. Gain selection follows direction search.
 
 The codec searches directions on the union of Leech lattice shells using
 the extended binary Golay code. Each group of 24 rotated weights occupies
@@ -35,7 +47,7 @@ row-scale fitting and block Hessian compensation in GPT-QModel.
 The one-gain-bit row of Table 8 uses shells 2 through 12. Equation (1)
 gives squared norm `2m` on shell `m`, or `16m` in checkpoint coordinates.
 The balanced encoder probes radii from shells 12, 11, 9 and 6 and keeps four
-Golay candidates per parity at each radius. The paper search setting probes
+Golay candidates per parity at each radius. The `codebook_search=CodeBookSearchConfig(preset="all_shells")` setting probes
 all eleven radii and keeps eight candidates. Both select the highest cosine
 among legal candidates and choose the gain that minimizes squared error for
 that direction. This is a bounded search. The model quantizer fits the two
@@ -46,7 +58,7 @@ norms during error feedback and optionally solve for gains afterward.
 
 On 4,096 seeded standard Gaussian vectors with independently fitted gains,
 the balanced encoder measured 0.07760 per-weight MSE (standard error
-0.00037), or 1.844 bits SQNR using Equation (9). The paper search setting
+0.00037), or 1.844 bits SQNR using Equation (9). The `codebook_search=CodeBookSearchConfig(preset="all_shells")` setting
 measured 0.07756 MSE. Table 8 reports 0.078 MSE and 1.843 bits SQNR.
 The codec tests also check the cardinality of each shell against the Leech
 theta series and the compensated tail against the Hessian normal equations.

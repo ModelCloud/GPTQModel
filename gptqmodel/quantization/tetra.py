@@ -528,7 +528,7 @@ class Tetra:
                 )
 
         tables = self.codec_tables(device)
-        search = self.search_options.get(qcfg.search_effort, self.search_options["balanced"])
+        search = self.search_options.get(qcfg._search_preset, self.search_options["balanced"])
         working = weight_rot.clone()
         words = torch.zeros((rows, nblocks), dtype=torch.int64, device=device)
         row_scales_flat = row_scales.unsqueeze(1).expand(rows, nblocks).reshape(-1)
@@ -592,7 +592,7 @@ class Tetra:
                     "damp": used_damp,
                     "nblocks": nblocks,
                     "tail": tail,
-                    "search_effort": qcfg.search_effort,
+                    "search_effort": qcfg._search_preset,
                 },
             ),
             loss,

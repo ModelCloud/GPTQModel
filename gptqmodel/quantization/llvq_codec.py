@@ -20,7 +20,7 @@ WEIGHTS = (0, 8, 12, 16, 24)
 LLVQ_SEARCH = {
     "fast": {"shells": (12, 6), "candidates": 1},
     "balanced": {"shells": (12, 11, 9, 6), "candidates": 4},
-    "paper": {"shells": tuple(range(12, 1, -1)), "candidates": 8},
+    "all_shells": {"shells": tuple(range(12, 1, -1)), "candidates": 8},
 }
 
 

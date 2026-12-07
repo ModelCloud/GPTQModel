@@ -10293,28 +10293,9 @@ TETRA_SEARCH_EFFORTS: Tuple[str, ...] = ("fast", "balanced", "paper")
 
 
 @dataclass
-class TetraConfig(GPTQConfig):
-    """Configuration for Tetra (arXiv:2609.35465) 2-bit weight quantization.
+class _LatticeConfig(GPTQConfig):
+    """Shared rotation and Hessian settings for fixed two-bit lattice formats."""
 
-    Tetra stores a 24-weight block in one 48-bit word: a 47-bit Golay/trellis
-    label plus one gain bit.  The weights are rotated into an incoherent
-    basis, a per-row scale fixes the block magnitude, and a GPTQ-style pass
-    compensates the block error into the remaining columns.  The tail columns
-    that do not fill a 24-wide block are kept exact.
-
-    The format is fixed at 2 bits per weight; ``group_size``, ``desc_act``
-    and asymmetric quantization do not apply.  ``search_effort`` trades
-    encoder time for quality: ``fast`` searches one trial scale, ``balanced``
-    two trial scales, and ``paper`` two scales with a wider shrink grid.
-
-    The input width must leave an odd rotation factor ``k = width /
-    lowbit(width)`` of at most 255.  The rotation stores that factor as a
-    dense ``k x k`` checkpoint matrix, so wider odd factors are rejected
-    instead of paying O(k^3) construction and O(k^2) memory per layer.
-    """
-
-    method: METHOD = field(default=METHOD.TETRA)
-    format: FORMAT = field(default=FORMAT.TETRA)
     bits: int = field(default=2, metadata={"choices": list(TETRA_VALID_BITS)})
     group_size: int = field(default=-1)
     desc_act: Optional[bool] = field(default=False)
@@ -10322,16 +10303,8 @@ class TetraConfig(GPTQConfig):
     # Deterministic rotation seed.  The sign vector and the small orthogonal
     # factor are stored in the checkpoint, so a reload never needs the seed.
     rotation_seed: int = field(default=1234)
-    search_effort: str = field(default="balanced", metadata={"choices": list(TETRA_SEARCH_EFFORTS)})
     percdamp: float = field(default=0.01)
     damp_auto_increment: float = field(default=0.0)
-
-    _METHOD = METHOD.TETRA
-    _EXPORT_FORMATS = TETRA_EXPORT_FORMATS
-    _FACTORY_FORMATS = TETRA_EXPORT_FORMATS
-    _OUTPUT_FIELDS = (
-        "rotation_seed", "search_effort", "percdamp", "damp_auto_increment",
-    )
 
     def __post_init__(self):
         if int(self.bits) != 2:
@@ -10342,11 +10315,6 @@ class TetraConfig(GPTQConfig):
             raise ValueError("TetraConfig: `desc_act` is not supported.")
         if not bool(self.sym):
             raise ValueError("TetraConfig: Tetra is symmetric; `sym` must be True.")
-        if self.search_effort not in TETRA_SEARCH_EFFORTS:
-            raise ValueError(
-                f"TetraConfig: `search_effort` must be one of {TETRA_SEARCH_EFFORTS}, "
-                f"got {self.search_effort!r}."
-            )
         self.rotation_seed = _validate_smooth_int(
             "TetraConfig", "rotation_seed", self.rotation_seed
         )
@@ -10375,20 +10343,94 @@ class TetraConfig(GPTQConfig):
         return {
             "kernel": resolve_kernel_config(self),
             "rotation_seed": int(self.rotation_seed),
-            "search_effort": self.search_effort,
+            "search_effort": self._search_preset,
             "percdamp": float(self.percdamp),
         }
 
 
 @dataclass
-class LLVQConfig(TetraConfig):
+class TetraConfig(_LatticeConfig):
+    """Configuration for Tetra (arXiv:2609.35465) 2-bit weight quantization.
+
+    Tetra stores a 24-weight block in one 48-bit word: a 47-bit Golay/trellis
+    label plus one gain bit.  The weights are rotated into an incoherent
+    basis, a per-row scale fixes the block magnitude, and a GPTQ-style pass
+    compensates the block error into the remaining columns.  The tail columns
+    that do not fill a 24-wide block are kept exact.
+
+    The format is fixed at 2 bits per weight; ``group_size``, ``desc_act``
+    and asymmetric quantization do not apply.  ``search_effort`` trades
+    encoder time for quality: ``fast`` searches one trial scale, ``balanced``
+    two trial scales, and ``paper`` two scales with a wider shrink grid.
+
+    The input width must leave an odd rotation factor ``k = width /
+    lowbit(width)`` of at most 255.  The rotation stores that factor as a
+    dense ``k x k`` checkpoint matrix, so wider odd factors are rejected
+    instead of paying O(k^3) construction and O(k^2) memory per layer.
+    """
+
+    method: METHOD = field(default=METHOD.TETRA)
+    format: FORMAT = field(default=FORMAT.TETRA)
+    search_effort: str = field(default="balanced", metadata={"choices": list(TETRA_SEARCH_EFFORTS)})
+
+    @property
+    def _search_preset(self):
+        return self.search_effort
+
+    _SEARCH_EFFORTS = TETRA_SEARCH_EFFORTS
+    _METHOD = METHOD.TETRA
+    _EXPORT_FORMATS = TETRA_EXPORT_FORMATS
+    _FACTORY_FORMATS = TETRA_EXPORT_FORMATS
+    _OUTPUT_FIELDS = (
+        "rotation_seed", "search_effort", "percdamp", "damp_auto_increment",
+    )
+
+    def __post_init__(self):
+        if self._search_preset not in self._SEARCH_EFFORTS:
+            raise ValueError(
+                f"{type(self).__name__}: `search_effort` must be one of {self._SEARCH_EFFORTS}, "
+                f"got {self.search_effort!r}."
+            )
+        super().__post_init__()
+
+
+@dataclass(frozen=True)
+class CodeBookSearchConfig:
+    """LLVQ codebook direction search over Leech-lattice shells."""
+
+    preset: str = "balanced"
+
+    def __post_init__(self):
+        if self.preset not in ("fast", "balanced", "all_shells"):
+            raise ValueError(f"Unknown LLVQ search preset {self.preset!r}. Choose fast, balanced, or all_shells.")
+
+
+@dataclass
+class LLVQQuantConfig(_LatticeConfig):
     """Two-bit Leech lattice shell shape-gain quantization."""
 
     method: METHOD = field(default=METHOD.LLVQ)
     format: FORMAT = field(default=FORMAT.LLVQ)
+    codebook_search: CodeBookSearchConfig = field(default_factory=CodeBookSearchConfig)
     _METHOD = METHOD.LLVQ
     _EXPORT_FORMATS = (FORMAT.LLVQ,)
     _FACTORY_FORMATS = (FORMAT.LLVQ,)
+    _OUTPUT_FIELDS = ("rotation_seed", "percdamp", "damp_auto_increment")
+
+    @property
+    def _search_preset(self):
+        return self.codebook_search.preset
+
+    def __post_init__(self):
+        if isinstance(self.codebook_search, dict):
+            self.codebook_search = CodeBookSearchConfig(**self.codebook_search)
+        if not isinstance(self.codebook_search, CodeBookSearchConfig):
+            raise TypeError("LLVQQuantConfig.codebook_search requires a CodeBookSearchConfig or its serialized dictionary.")
+        super().__post_init__()
+
+    def _update_output_payload(self, out: Dict[str, Any]) -> None:
+        super()._update_output_payload(out)
+        out["codebook_search"] = {"preset": self.codebook_search.preset}
 
 
 FITQ_VALID_BITS: Tuple[int | float, ...] = (2, 2.5, 3, 3.5, 4, 5, 6)
@@ -12310,7 +12352,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.PARO, FORMAT.PARO, ParoConfig),
     (METHOD.VPTQ, FORMAT.VPTQ, VPTQConfig),
     (METHOD.TETRA, FORMAT.TETRA, TetraConfig),
-    (METHOD.LLVQ, FORMAT.LLVQ, LLVQConfig),
+    (METHOD.LLVQ, FORMAT.LLVQ, LLVQQuantConfig),
     (METHOD.FITQ, FORMAT.FITQ, FITQConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
     (METHOD.NVFP4, FORMAT.NVFP4, NVFP4Config),
@@ -12415,7 +12457,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, LLVQConfig, FITQConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig,
+    TetraConfig, LLVQQuantConfig, FITQConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )
 
