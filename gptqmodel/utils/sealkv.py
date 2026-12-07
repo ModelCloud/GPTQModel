@@ -87,6 +87,12 @@ class SealKVLayer(TurboQuantLayer):
             table = -2 * density.diff() * len(windows) / counts.clamp_min(1)
             book = table[indices]
         self.book = book.bfloat16().to(device=self.device, dtype=torch.float32)
+        self.cuda_backend = None
+        if self.device.type == "cuda":
+            from . import sealkv_cuda
+
+            if sealkv_cuda.supported(self.signs):
+                self.cuda_backend = sealkv_cuda
 
     def _seal(self, block):
         record = {}
@@ -98,7 +104,8 @@ class SealKVLayer(TurboQuantLayer):
             residual = rotated - levels * step.float()
             rho = residual.std(-1, correction=0, keepdim=True).clamp_min(1e-12)
             scale = (rho / 2).bfloat16()
-            record[name + "_codes"] = _encode(2 * residual / rho, bits, self.book)
+            encoder = self.cuda_backend.encode if self.cuda_backend and residual.numel() else _encode
+            record[name + "_codes"] = encoder(2 * residual / rho, bits, self.book)
             record[name + "_scale"] = scale
             record[name + "_mean"] = _pack_codes(levels + 8, 4)
             record[name + "_step"] = step
@@ -107,6 +114,8 @@ class SealKVLayer(TurboQuantLayer):
     def _read(self, chunk, name, bits):
         if name in chunk:
             return chunk[name]
+        if self.cuda_backend and chunk[name + "_codes"].numel():
+            return self.cuda_backend.replay(chunk, name, bits, self.book, self.signs, self.dtype)
         symbols = _unpack_codes(chunk[name + "_codes"], bits, self.head_dim)
         index = symbols.clone()
         for offset in range(1, (10 + bits - 1) // bits):

@@ -352,10 +352,12 @@ model = GPTQModel.load(model_path, kv_quant=SealKVConfig(key_bits=4, value_bits=
 output = model.generate("Describe the scene.", max_new_tokens=32)
 ```
 
-The PyTorch reference cache protects the first 128 tokens and a recent window
+The cache protects the first 128 tokens and a recent window
 of up to 256 tokens in the input dtype. It seals the middle in 16-token blocks.
 Block means, per-token scales and protected tokens add to the payload size.
-Attention materializes dense K/V for each call, so peak memory and throughput
+On NVIDIA SM80+ GPUs with Triton, head widths of 8 through 256 (powers of two)
+use CUDA kernels for Viterbi encoding and packed row replay. Other supported
+configurations use the PyTorch codec. Attention materializes dense K/V for each call, so peak memory and throughput
 differ from the paper's fused vLLM implementation.
 
 The default CPTC codebook uses the published 10-bit-window coefficients and
