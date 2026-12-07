@@ -930,7 +930,8 @@ def test_continuous_chat_routes_and_releases_worker(model, encoder_decoder):
         kwargs = dict(worker.submit.call_args.kwargs)
         if encoder_decoder:
             assert worker.submit.call_args.args == ([7],)
-            assert kwargs.pop("processor_inputs")["input_ids"].size(1) > 1
+            source = kwargs.pop("processor_inputs")
+            assert source["input_ids"].size(1) > 1
         assert kwargs == {"max_new_tokens": 4, "eos_token_ids": [_GENERATED_EOS_ID]}
         assert client.post("/v1/chat/completions", json={**request, "temperature": 0.5}).status_code == 400
         assert not model.calls
