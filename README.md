@@ -704,6 +704,7 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | [MACaQ](https://github.com/ModelCloud/GPTQModel/blob/main/docs/macaq.md) | Lorenz K. Muller et al., Huawei CSL | [Paper](https://arxiv.org/abs/2611.10649) · [Code](https://github.com/huawei-csl/MACaQ) |
 | [SINQ](docs/sinq.md) | Lorenz K. Muller et al., Huawei CSL | [Paper](https://arxiv.org/abs/2509.22944) · [Code](https://github.com/huawei-csl/SINQ) |
 | [TWLA](docs/twla.md) | Zhixiong Zhao et al., Houmo AI | [Paper](https://arxiv.org/abs/2606.13054) · [Code](https://github.com/Kishon-zzx/TWLA) |
+| [LLVQ](docs/llvq.md) | Tycho F. A. van der Ouderaa, Mart van Baalen, Paul Whatmough, and Markus Nagel | [Leech Lattice Vector Quantization for Efficient LLM Compression](https://arxiv.org/abs/2603.11021) |
 | [QQQ](https://github.com/ModelCloud/GPTQModel/wiki/QQQ) | Ying Zhang et al., Meituan | [Paper](https://arxiv.org/abs/2406.09904) |
 | [VPTQ](https://github.com/ModelCloud/GPTQModel/wiki/VPTQ) | Yifei Liu et al., Microsoft | [Paper](https://arxiv.org/abs/2409.17066) · [Code](https://github.com/microsoft/VPTQ) |
 | [GGUF](https://github.com/ModelCloud/GPTQModel/wiki/GGUF) / llama.cpp | Georgi Gerganov and ggml-org contributors | [Project](https://github.com/ggml-org/llama.cpp) |

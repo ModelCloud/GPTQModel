@@ -234,6 +234,17 @@
   url={https://arxiv.org/abs/2309.02784}
 }
 
+# LLVQ
+@misc{vanderouderaa2026llvq,
+  title         = {Leech Lattice Vector Quantization for Efficient {LLM} Compression},
+  author        = {van der Ouderaa, Tycho F. A. and van Baalen, Mart and Whatmough, Paul and Nagel, Markus},
+  year          = {2026},
+  eprint        = {2603.11021},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2603.11021}
+}
+
 # QTIP
 @misc{tseng2024qtip,
   title = {{QTIP}: Quantization with Trellises and Incoherence Processing},
