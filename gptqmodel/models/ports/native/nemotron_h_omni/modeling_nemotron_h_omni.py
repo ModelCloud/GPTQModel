@@ -22,7 +22,9 @@ def compute_retention_mask(video_embeds, num_tubelets, q):
     change = 1 - F.cosine_similarity(frames[1:], frames[:-1], dim=-1)
     scores = torch.cat((frames.new_full((1, frames.shape[1]), 255), change), dim=0).flatten()
     keep = max(frames.shape[1], int(scores.numel() * (1 - q)))
-    return torch.zeros_like(scores, dtype=torch.bool).scatter_(0, scores.argsort(descending=True, stable=True)[:keep], True)
+    return torch.zeros_like(scores, dtype=torch.bool).scatter_(
+        0, scores.argsort(descending=True, stable=True)[:keep], True
+    )
 
 
 class NemotronH_Omni_RMSNorm(NemotronHRMSNorm):
@@ -61,12 +63,14 @@ class NemotronH_Omni_Reasoning_V3(NativePreTrainedModel, GenerationMixin):
         self.video_token_id = config.video_token_id
         self.video_pruning_rate = config.video_pruning_rate
         self.multi_modal_projector = NemotronH_Omni_Reasoning_V3MultiModalProjector(
-            int(config.vision_hidden_size / config.downsample_ratio ** 2), config)
+            int(config.vision_hidden_size / config.downsample_ratio**2), config
+        )
         self.audio_tower = self.embed_audio = None
         if config.audio_config is not None:
             self.audio_tower = AutoModel.from_config(config.audio_config)
             self.embed_audio = NemotronH_Omni_Reasoning_V3MultiModalProjector(
-                config.audio_config.hidden_size, config, getattr(config.audio_config, "projection_hidden_size", 4096))
+                config.audio_config.hidden_size, config, getattr(config.audio_config, "projection_hidden_size", 4096)
+            )
         self.post_init()
 
     def get_input_embeddings(self):
@@ -82,7 +86,7 @@ class NemotronH_Omni_Reasoning_V3(NativePreTrainedModel, GenerationMixin):
         batch, height, width, channels = vision_features.shape
         block = int(1 / scale_factor)
         rows = vision_features.reshape(batch, height, width // block, channels * block).transpose(1, 2)
-        return rows.reshape(batch, width // block, height // block, channels * block ** 2).transpose(1, 2).contiguous()
+        return rows.reshape(batch, width // block, height // block, channels * block**2).transpose(1, 2).contiguous()
 
     def project_vision_features(self, vision_features, height, width):
         grid = vision_features.reshape(-1, height, width, vision_features.shape[-1])
@@ -93,10 +97,16 @@ class NemotronH_Omni_Reasoning_V3(NativePreTrainedModel, GenerationMixin):
     def get_image_features(self, pixel_values, image_grid_hw, **kwargs):
         result = self.vision_model(pixel_values, image_grid_hw=image_grid_hw, return_dict=True, **kwargs)
         pieces = result.features.reshape(-1, result.features.shape[-1]).split(image_grid_hw.prod(-1).tolist())
-        pooled = tuple(self.project_vision_features(piece, h, w).squeeze(0)
-                       for piece, (h, w) in zip(pieces, image_grid_hw.tolist()))
-        return BaseModelOutputWithPooling(last_hidden_state=result.last_hidden_state, pooler_output=pooled,
-                                          hidden_states=result.hidden_states, attentions=result.attentions)
+        pooled = tuple(
+            self.project_vision_features(piece, h, w).squeeze(0)
+            for piece, (h, w) in zip(pieces, image_grid_hw.tolist())
+        )
+        return BaseModelOutputWithPooling(
+            last_hidden_state=result.last_hidden_state,
+            pooler_output=pooled,
+            hidden_states=result.hidden_states,
+            attentions=result.attentions,
+        )
 
     @can_return_tuple
     def get_video_features(self, pixel_values_videos, **kwargs):
@@ -108,8 +118,12 @@ class NemotronH_Omni_Reasoning_V3(NativePreTrainedModel, GenerationMixin):
         result = self.vision_model(frames.reshape(-1, channels * temporal, height, width), return_dict=True, **kwargs)
         patch = self.vision_model.patch_size
         pooled = self.project_vision_features(result.features, height // patch, width // patch)
-        return BaseModelOutputWithPooling(last_hidden_state=result.last_hidden_state, pooler_output=pooled,
-                                          hidden_states=result.hidden_states, attentions=result.attentions)
+        return BaseModelOutputWithPooling(
+            last_hidden_state=result.last_hidden_state,
+            pooler_output=pooled,
+            hidden_states=result.hidden_states,
+            attentions=result.attentions,
+        )
 
     @can_return_tuple
     def get_audio_features(self, input_features, input_features_mask=None, **kwargs):
@@ -120,8 +134,12 @@ class NemotronH_Omni_Reasoning_V3(NativePreTrainedModel, GenerationMixin):
         else:
             lengths = self.audio_tower._get_subsampling_output_length(input_features_mask.sum(-1) + 1)
             pooled = features[torch.arange(features.size(1), device=features.device) < lengths[:, None]]
-        return BaseModelOutputWithPooling(last_hidden_state=result.last_hidden_state, pooler_output=pooled,
-                                          hidden_states=result.hidden_states, attentions=result.attentions)
+        return BaseModelOutputWithPooling(
+            last_hidden_state=result.last_hidden_state,
+            pooler_output=pooled,
+            hidden_states=result.hidden_states,
+            attentions=result.attentions,
+        )
 
     def get_placeholder_mask(self, input_ids, inputs_embeds, features, token_id):
         if input_ids is None:
@@ -129,15 +147,31 @@ class NemotronH_Omni_Reasoning_V3(NativePreTrainedModel, GenerationMixin):
             mask = (inputs_embeds == marker).all(-1)
         else:
             mask = input_ids == token_id
-        torch_compilable_check(mask.sum() * inputs_embeds.shape[-1] == features.numel(),
-                               "Placeholder count must match the number of projected media features")
+        torch_compilable_check(
+            mask.sum() * inputs_embeds.shape[-1] == features.numel(),
+            "Placeholder count must match the number of projected media features",
+        )
         return mask.unsqueeze(-1)
 
     @can_return_tuple
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(self, input_ids=None, pixel_values=None, image_grid_hw=None, pixel_values_videos=None, input_features=None,
-                input_features_mask=None, attention_mask=None, position_ids=None, cache=None, labels=None,
-                inputs_embeds=None, use_cache=None, mm_encoder_outputs=None, **kwargs):
+    def forward(
+        self,
+        input_ids=None,
+        pixel_values=None,
+        image_grid_hw=None,
+        pixel_values_videos=None,
+        input_features=None,
+        input_features_mask=None,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        labels=None,
+        inputs_embeds=None,
+        use_cache=None,
+        mm_encoder_outputs=None,
+        **kwargs,
+    ):
         if inputs_embeds is None:
             inputs_embeds = self.get_input_embeddings()(input_ids)
         encoded = dict(mm_encoder_outputs or {})
@@ -155,16 +189,34 @@ class NemotronH_Omni_Reasoning_V3(NativePreTrainedModel, GenerationMixin):
                 token_id = self.video_token_id
             mask = self.get_placeholder_mask(input_ids, inputs_embeds, features, token_id)
             inputs_embeds = inputs_embeds.masked_scatter(mask, features.to(inputs_embeds))
-        text = self.language_model(inputs_embeds=inputs_embeds, attention_mask=attention_mask, position_ids=position_ids,
-                                   cache=cache, labels=labels, use_cache=use_cache, **kwargs)
-        return MultimodalCausalLMOutputWithPast(loss=text.loss, logits=text.logits, hidden_states=text.hidden_states,
-                                                attentions=text.attentions, cache=text.cache)
+        text = self.language_model(
+            inputs_embeds=inputs_embeds,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            cache=cache,
+            labels=labels,
+            use_cache=use_cache,
+            **kwargs,
+        )
+        return MultimodalCausalLMOutputWithPast(
+            loss=text.loss,
+            logits=text.logits,
+            hidden_states=text.hidden_states,
+            attentions=text.attentions,
+            cache=text.cache,
+        )
 
     def prepare_inputs_for_generation(self, input_ids, inputs_embeds=None, **kwargs):
         values = super().prepare_inputs_for_generation(input_ids, inputs_embeds=inputs_embeds, **kwargs)
         cache = values.get("cache")
         if cache is not None and cache.get_seq_length():
-            for name in ("pixel_values", "image_grid_hw", "pixel_values_videos", "input_features", "input_features_mask",
-                         "mm_encoder_outputs"):
+            for name in (
+                "pixel_values",
+                "image_grid_hw",
+                "pixel_values_videos",
+                "input_features",
+                "input_features_mask",
+                "mm_encoder_outputs",
+            ):
                 values.pop(name, None)
         return values

@@ -159,7 +159,9 @@ class FalconMambaPreTrainedModel(NativePreTrainedModel):
         if isinstance(module, FalconMambaMixer):
             nn.init.ones_(module.D)
             with torch.no_grad():
-                module.A_log.copy_(torch.arange(1, module.ssm_state_size + 1, device=module.A_log.device).float().log())
+                module.A_log.copy_(
+                    torch.arange(1, module.ssm_state_size + 1, device=module.A_log.device).float().log()
+                )
                 dt = (
                     torch.empty_like(module.dt_proj.bias)
                     .uniform_(math.log(self.config.time_step_min), math.log(self.config.time_step_max))

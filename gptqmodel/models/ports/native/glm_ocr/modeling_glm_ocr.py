@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """GLM-OCR encoder and conditional text decoder."""
+
 import copy
 
 from .._qwen2_multimodal import ConditionalGeneration
@@ -46,4 +47,10 @@ class GlmOcrForConditionalGeneration(ConditionalGeneration, GlmOcrPreTrainedMode
     composite_class = GlmOcrModel
 
 
-__all__ = ["GlmOcrTextModel", "GlmOcrVisionModel", "GlmOcrModel", "GlmOcrPreTrainedModel", "GlmOcrForConditionalGeneration"]
+__all__ = [
+    "GlmOcrTextModel",
+    "GlmOcrVisionModel",
+    "GlmOcrModel",
+    "GlmOcrPreTrainedModel",
+    "GlmOcrForConditionalGeneration",
+]

@@ -29,6 +29,7 @@ def apply_rotary_emb(xq, xk, freqs_cis):
         pairs = torch.view_as_complex(x.float().reshape(*x.shape[:-1], -1, 2))
         rotated = pairs * freqs_cis.unsqueeze(1)
         return torch.view_as_real(rotated).flatten(-2).to(x.dtype)
+
     return rotate(xq), rotate(xk)
 
 
@@ -95,8 +96,11 @@ class DeepseekV2PreTrainedModel(mla.DeepseekV3PreTrainedModel):
         return cls.config_class is DeepseekV2Config
 
     _no_split_modules = ["DeepseekV2DecoderLayer"]
-    _can_record_outputs = {"hidden_states": DeepseekV2DecoderLayer, "attentions": DeepseekV2Attention,
-                           "router_logits": OutputRecorder(DeepseekV2TopkRouter, index=0)}
+    _can_record_outputs = {
+        "hidden_states": DeepseekV2DecoderLayer,
+        "attentions": DeepseekV2Attention,
+        "router_logits": OutputRecorder(DeepseekV2TopkRouter, index=0),
+    }
 
 
 class DeepseekV2Model(DeepseekV2PreTrainedModel, mla.DeepseekV3Model):

@@ -1,9 +1,14 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """GLM-4V mixture-of-experts vision-language model."""
+
 import copy
 
-from transformers.modeling_outputs import MoeModelOutputWithPast, MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast
+from transformers.modeling_outputs import (
+    MoeModelOutputWithPast,
+    MultimodalMoeBaseModelOutputWithPast,
+    MultimodalMoeCausalLMOutputWithPast,
+)
 
 from .._qwen2_multimodal import ConditionalGeneration, MultimodalRotaryEmbedding, MultimodalTextModel
 from ..glm4_moe.modeling_glm4_moe import Glm4MoeDecoderLayer, Glm4MoePreTrainedModel
@@ -58,4 +63,10 @@ class Glm4vMoeForConditionalGeneration(ConditionalGeneration, Glm4vMoePreTrained
     output_class = MultimodalMoeCausalLMOutputWithPast
 
 
-__all__ = ["Glm4vMoeForConditionalGeneration", "Glm4vMoeModel", "Glm4vMoePreTrainedModel", "Glm4vMoeTextModel", "Glm4vMoeVisionModel"]
+__all__ = [
+    "Glm4vMoeForConditionalGeneration",
+    "Glm4vMoeModel",
+    "Glm4vMoePreTrainedModel",
+    "Glm4vMoeTextModel",
+    "Glm4vMoeVisionModel",
+]

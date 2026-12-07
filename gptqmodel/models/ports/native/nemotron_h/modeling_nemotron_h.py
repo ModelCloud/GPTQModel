@@ -30,12 +30,24 @@ class NemotronHRMSNormGated(Zamba2RMSNormGated):
 class NemotronHMamba2Mixer(Zamba2MambaMixer):
     def __init__(self, config, layer_idx):
         width = config.mamba_num_heads * config.mamba_head_dim
-        super().__init__(SimpleNamespace(
-            mamba_inner_size=width, n_mamba_heads=config.mamba_num_heads, hidden_size=config.hidden_size, mamba_d_state=config.ssm_state_size,
-            mamba_expand=width // config.hidden_size, mamba_ngroups=config.n_groups, mamba_d_conv=config.conv_kernel,
-            mamba_headdim=config.mamba_head_dim, chunk_size=config.chunk_size, time_step_min=config.time_step_limit[0],
-            use_conv_bias=config.use_conv_bias, add_bias_linear=config.mamba_proj_bias, hidden_mamba_act=config.mamba_hidden_act,
-        ), layer_idx)
+        super().__init__(
+            SimpleNamespace(
+                mamba_inner_size=width,
+                n_mamba_heads=config.mamba_num_heads,
+                hidden_size=config.hidden_size,
+                mamba_d_state=config.ssm_state_size,
+                mamba_expand=width // config.hidden_size,
+                mamba_ngroups=config.n_groups,
+                mamba_d_conv=config.conv_kernel,
+                mamba_headdim=config.mamba_head_dim,
+                chunk_size=config.chunk_size,
+                time_step_min=config.time_step_limit[0],
+                use_conv_bias=config.use_conv_bias,
+                add_bias_linear=config.mamba_proj_bias,
+                hidden_mamba_act=config.mamba_hidden_act,
+            ),
+            layer_idx,
+        )
         self.config = config
         self.norm = NemotronHRMSNormGated(width, width // config.n_groups, config.layer_norm_epsilon)
         self.time_step_limit = tuple(config.time_step_limit)
@@ -52,7 +64,7 @@ class NemotronHAttention(JambaAttention):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim or config.hidden_size // config.num_attention_heads
-        self.scaling = self.head_dim ** -0.5
+        self.scaling = self.head_dim**-0.5
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.is_causal = True
         q = config.num_attention_heads * self.head_dim
@@ -147,8 +159,11 @@ class NemotronHBlock(GradientCheckpointingLayer):
 class NemotronHPreTrainedModel(deepseek.DeepseekV3PreTrainedModel):
     config_class = NemotronHConfig
     _no_split_modules = ["NemotronHBlock"]
-    _can_record_outputs = {"hidden_states": NemotronHBlock, "attentions": NemotronHAttention,
-                           "router_logits": OutputRecorder(NemotronHTopkRouter, index=0)}
+    _can_record_outputs = {
+        "hidden_states": NemotronHBlock,
+        "attentions": NemotronHAttention,
+        "router_logits": OutputRecorder(NemotronHTopkRouter, index=0),
+    }
 
     @torch.no_grad()
     def _init_weights(self, module):

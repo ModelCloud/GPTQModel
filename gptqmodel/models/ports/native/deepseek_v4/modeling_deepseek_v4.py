@@ -404,9 +404,15 @@ class DeepseekV4Attention(nn.Module):
             mask = torch.cat((mask, bias[:, None]), dim=-1)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         context, weights = attend(
-            self, query, kv, kv, mask, scaling=self.scaling,
+            self,
+            query,
+            kv,
+            kv,
+            mask,
+            scaling=self.scaling,
             dropout=self.config.attention_dropout if self.training else 0.0,
-            s_aux=self.sinks, **kwargs
+            s_aux=self.sinks,
+            **kwargs,
         )
         grouped = _rotate(context, angles, inverse=True).reshape(*hidden_states.shape[:2], self.config.o_groups, -1)
         return self.o_b_proj(self.o_a_proj(grouped).flatten(-2)), weights

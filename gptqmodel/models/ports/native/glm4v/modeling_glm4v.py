@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """GLM-4V packed vision encoder and multimodal decoder."""
+
 import copy
 import torch
 from torch import nn
@@ -25,12 +26,14 @@ class Glm4vVisionEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.side = config.image_size // config.patch_size
-        self.position_embedding = nn.Embedding(self.side ** 2, config.hidden_size)
+        self.position_embedding = nn.Embedding(self.side**2, config.hidden_size)
 
     def forward(self, x, lengths, grid, rows, cols):
         table = self.position_embedding.weight.T.reshape(1, -1, self.side, self.side)
         values = []
-        for (_, height, width), row, col in zip(grid.tolist(), rows.split(lengths.tolist()), cols.split(lengths.tolist())):
+        for (_, height, width), row, col in zip(
+            grid.tolist(), rows.split(lengths.tolist()), cols.split(lengths.tolist())
+        ):
             resized = F.interpolate(table.float(), size=(height, width), mode="bilinear", align_corners=False)
             values.append(resized[0, :, row, col].T)
         return x + torch.cat(values).to(x.dtype)

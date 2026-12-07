@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """MiMo-V2-Flash mixed-window decoder and routed feed-forward layers."""
+
 import torch
 from torch import nn
 from transformers.cache_utils import DynamicCache
@@ -10,7 +11,12 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
-from ..deepseek_v3.modeling_deepseek_v3 import DeepseekV3DecoderLayer, DeepseekV3Experts, DeepseekV3PreTrainedModel, DeepseekV3TopkRouter
+from ..deepseek_v3.modeling_deepseek_v3 import (
+    DeepseekV3DecoderLayer,
+    DeepseekV3Experts,
+    DeepseekV3PreTrainedModel,
+    DeepseekV3TopkRouter,
+)
 from ..llama.modeling_llama import apply_rotary_pos_emb, repeat_kv
 from ..mixtral.modeling_mixtral import MixtralForCausalLM, MixtralModel
 from .configuration_mimo_v2_flash import MiMoV2FlashConfig
@@ -55,7 +61,7 @@ def _eager_attention(module, q, k, v, attention_mask, scaling, dropout, **kwargs
     if module.sinks is not None:
         sink = module.sinks[None, :, None, None].expand(*score.shape[:-1], 1)
         score = torch.cat((score, sink), -1)
-    weights = score.softmax(-1, dtype=torch.float32).to(q.dtype)[..., :k.size(2)]
+    weights = score.softmax(-1, dtype=torch.float32).to(q.dtype)[..., : k.size(2)]
     weights = nn.functional.dropout(weights, dropout, module.training)
     return (weights @ repeat_kv(v, module.num_key_value_groups)).transpose(1, 2), weights
 
@@ -83,6 +89,7 @@ class MiMoV2FlashAttention(nn.Module):
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         def heads(x, dim):
             return x.unflatten(-1, (-1, dim)).transpose(1, 2)
+
         q = heads(self.q_proj(hidden_states), self.head_dim)
         k = heads(self.k_proj(hidden_states), self.head_dim)
         v = heads(self.v_proj(hidden_states), self.v_head_dim)
@@ -95,9 +102,18 @@ class MiMoV2FlashAttention(nn.Module):
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_attention)
-        context, weights = attend(self, q, k, v, attention_mask, scaling=self.head_dim ** -0.5,
-                                  dropout=self.config.attention_dropout if self.training else 0.0,
-                                  sliding_window=self.sliding_window, s_aux=self.sinks, **kwargs)
+        context, weights = attend(
+            self,
+            q,
+            k,
+            v,
+            attention_mask,
+            scaling=self.head_dim**-0.5,
+            dropout=self.config.attention_dropout if self.training else 0.0,
+            sliding_window=self.sliding_window,
+            s_aux=self.sinks,
+            **kwargs,
+        )
         return self.o_proj(context.flatten(2)), weights
 
 
@@ -109,8 +125,11 @@ class MiMoV2FlashDecoderLayer(DeepseekV3DecoderLayer):
 class MiMoV2FlashPreTrainedModel(DeepseekV3PreTrainedModel):
     config_class = MiMoV2FlashConfig
     _supports_sdpa = False
-    _can_record_outputs = {"hidden_states": MiMoV2FlashDecoderLayer, "attentions": MiMoV2FlashAttention,
-                           "router_logits": OutputRecorder(DeepseekV3TopkRouter, index=0)}
+    _can_record_outputs = {
+        "hidden_states": MiMoV2FlashDecoderLayer,
+        "attentions": MiMoV2FlashAttention,
+        "router_logits": OutputRecorder(DeepseekV3TopkRouter, index=0),
+    }
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -127,7 +146,16 @@ class MiMoV2FlashModel(MiMoV2FlashPreTrainedModel, MixtralModel):
 
     @merge_with_config_defaults
     @capture_outputs
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None, use_cache=None, **kwargs):
+    def forward(
+        self,
+        input_ids=None,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        inputs_embeds=None,
+        use_cache=None,
+        **kwargs,
+    ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply token IDs or embeddings")
         states = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
@@ -142,7 +170,14 @@ class MiMoV2FlashModel(MiMoV2FlashPreTrainedModel, MixtralModel):
             masks[kind] = mask_fn(self.config, states, attention_mask, cache, position_ids)
             angles[kind] = self.rotary_emb(states, position_ids, kind)
         for layer, kind in zip(self.layers, self.config.layer_types):
-            states = layer(states, attention_mask=masks[kind], position_ids=position_ids, cache=cache, position_embeddings=angles[kind], **kwargs)
+            states = layer(
+                states,
+                attention_mask=masks[kind],
+                position_ids=position_ids,
+                cache=cache,
+                position_embeddings=angles[kind],
+                **kwargs,
+            )
         return MoeModelOutputWithPast(last_hidden_state=self.norm(states), cache=cache)
 
 

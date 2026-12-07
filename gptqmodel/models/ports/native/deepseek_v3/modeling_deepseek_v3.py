@@ -32,6 +32,7 @@ def yarn_apply_mscale(rope_parameters, scaling):
 def apply_rotary_pos_emb_interleave(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
     def even_odd(tensor):
         return tensor.unflatten(-1, (-1, 2)).transpose(-1, -2).flatten(-2)
+
     return apply_rotary_pos_emb(even_odd(q), even_odd(k), cos, sin, unsqueeze_dim)
 
 
@@ -60,7 +61,7 @@ class DeepseekV3Attention(nn.Module):
         self.q_lora_rank = config.q_lora_rank
         self.v_head_dim = config.v_head_dim
         self.is_causal = True
-        self.scaling = yarn_apply_mscale(config.rope_parameters, self.qk_head_dim ** -0.5)
+        self.scaling = yarn_apply_mscale(config.rope_parameters, self.qk_head_dim**-0.5)
         query_width = self.num_heads * self.qk_head_dim
         if self.q_lora_rank is None:
             self.q_proj = nn.Linear(config.hidden_size, query_width, bias=False)
@@ -68,15 +69,21 @@ class DeepseekV3Attention(nn.Module):
             self.q_a_proj = nn.Linear(config.hidden_size, self.q_lora_rank, bias=config.attention_bias)
             self.q_a_layernorm = self.norm_class(self.q_lora_rank)
             self.q_b_proj = nn.Linear(self.q_lora_rank, query_width, bias=False)
-        self.kv_a_proj_with_mqa = nn.Linear(config.hidden_size, self.kv_lora_rank + self.qk_rope_head_dim,
-                                            bias=config.attention_bias)
+        self.kv_a_proj_with_mqa = nn.Linear(
+            config.hidden_size, self.kv_lora_rank + self.qk_rope_head_dim, bias=config.attention_bias
+        )
         self.kv_a_layernorm = self.norm_class(self.kv_lora_rank)
-        self.kv_b_proj = nn.Linear(self.kv_lora_rank, self.num_heads * (self.qk_nope_head_dim + self.v_head_dim),
-                                   bias=False)
+        self.kv_b_proj = nn.Linear(
+            self.kv_lora_rank, self.num_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
+        )
         self.o_proj = nn.Linear(self.num_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
 
     def rotate_queries_keys(self, query, key, position_embeddings):
-        rotate = apply_rotary_pos_emb_interleave if getattr(self.config, "rope_interleave", self.interleaved) else apply_rotary_pos_emb
+        rotate = (
+            apply_rotary_pos_emb_interleave
+            if getattr(self.config, "rope_interleave", self.interleaved)
+            else apply_rotary_pos_emb
+        )
         return rotate(query, key, *position_embeddings)
 
     def expand_kv(self, kv_nope, k_rot):
@@ -93,8 +100,11 @@ class DeepseekV3Attention(nn.Module):
         else:
             latent_q = self.q_a_layernorm(self.q_a_proj(hidden_states))
             query = self.q_b_proj(latent_q)
-        q, qr = query.reshape(batch, length, self.num_heads, -1).transpose(1, 2).split(
-            [self.qk_nope_head_dim, self.qk_rope_head_dim], -1)
+        q, qr = (
+            query.reshape(batch, length, self.num_heads, -1)
+            .transpose(1, 2)
+            .split([self.qk_nope_head_dim, self.qk_rope_head_dim], -1)
+        )
         kv, kr = self.kv_a_proj_with_mqa(hidden_states).split([self.kv_lora_rank, self.qk_rope_head_dim], -1)
         qr, kr = self.rotate_queries_keys(qr, kr.unsqueeze(1), position_embeddings)
         kv = self.kv_a_layernorm(kv).unsqueeze(1)
@@ -105,8 +115,16 @@ class DeepseekV3Attention(nn.Module):
         if hasattr(self, "indexer"):
             attention_mask = self.indexed_mask(hidden_states, latent_q, position_embeddings, attention_mask, cache)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        result, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
-                                 dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
+        result, weights = attend(
+            self,
+            query,
+            key,
+            value,
+            attention_mask,
+            scaling=self.scaling,
+            dropout=self.config.attention_dropout if self.training else 0.0,
+            **kwargs,
+        )
         if hasattr(self, "g_proj"):
             result = result * self.g_proj(hidden_states).sigmoid().unsqueeze(-1)
         return self.o_proj(result.reshape(batch, length, -1)), weights
@@ -158,7 +176,9 @@ class DeepseekV3TopkRouter(nn.Module):
         tokens = hidden_states.reshape(-1, cfg.hidden_size)
         logits = nn.functional.linear(tokens.float(), self.weight.float())
         probabilities = logits.sigmoid()
-        groups = (probabilities + self.e_score_correction_bias).reshape(-1, cfg.n_group, self.num_experts // cfg.n_group)
+        groups = (probabilities + self.e_score_correction_bias).reshape(
+            -1, cfg.n_group, self.num_experts // cfg.n_group
+        )
         ranking = groups.topk(2, dim=-1).values.sum(-1)
         retained = ranking.topk(cfg.topk_group, sorted=False).indices
         active = torch.zeros_like(ranking, dtype=torch.bool).scatter_(1, retained, True)
@@ -207,8 +227,11 @@ class DeepseekV3PreTrainedModel(mistral.MistralPreTrainedModel):
     config_class = DeepseekV3Config
     _no_split_modules = ["DeepseekV3DecoderLayer"]
     _can_set_experts_implementation_cached_value = True
-    _can_record_outputs = {"hidden_states": DeepseekV3DecoderLayer, "attentions": DeepseekV3Attention,
-                           "router_logits": OutputRecorder(DeepseekV3TopkRouter, index=0)}
+    _can_record_outputs = {
+        "hidden_states": DeepseekV3DecoderLayer,
+        "attentions": DeepseekV3Attention,
+        "router_logits": OutputRecorder(DeepseekV3TopkRouter, index=0),
+    }
 
     @torch.no_grad()
     def _init_weights(self, module):
@@ -228,8 +251,16 @@ class DeepseekV3Model(DeepseekV3PreTrainedModel, mistral.MistralModel):
     @merge_with_config_defaults
     @capture_outputs
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
-                use_cache=None, **kwargs):
+    def forward(
+        self,
+        input_ids=None,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        inputs_embeds=None,
+        use_cache=None,
+        **kwargs,
+    ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
         x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
@@ -242,8 +273,15 @@ class DeepseekV3Model(DeepseekV3PreTrainedModel, mistral.MistralModel):
         mask = make_mask(self.config, x, attention_mask, cache, position_ids)
         rotary = self.rotary_emb(x, position_ids)
         for layer in self.layers:
-            x = layer(x, attention_mask=mask, cache=cache, position_ids=position_ids, position_embeddings=rotary,
-                      use_cache=use_cache, **kwargs)
+            x = layer(
+                x,
+                attention_mask=mask,
+                cache=cache,
+                position_ids=position_ids,
+                position_embeddings=rotary,
+                use_cache=use_cache,
+                **kwargs,
+            )
         return MoeModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
 
 
@@ -252,12 +290,38 @@ class DeepseekV3ForCausalLM(DeepseekV3PreTrainedModel, mistral.MistralForCausalL
 
     @can_return_tuple
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
-                labels=None, use_cache=None, logits_to_keep=0, **kwargs):
-        output = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-                            cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
+    def forward(
+        self,
+        input_ids=None,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        inputs_embeds=None,
+        labels=None,
+        use_cache=None,
+        logits_to_keep=0,
+        **kwargs,
+    ):
+        output = self.model(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            cache=cache,
+            inputs_embeds=inputs_embeds,
+            use_cache=use_cache,
+            **kwargs,
+        )
         logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else self.loss_function(logits=logits, labels=labels,
-                                                             vocab_size=self.config.vocab_size, **kwargs)
-        return MoeCausalLMOutputWithPast(logits=logits, loss=loss, cache=output.cache, router_logits=output.router_logits,
-                                         hidden_states=output.hidden_states, attentions=output.attentions)
+        loss = (
+            None
+            if labels is None
+            else self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+        )
+        return MoeCausalLMOutputWithPast(
+            logits=logits,
+            loss=loss,
+            cache=output.cache,
+            router_logits=output.router_logits,
+            hidden_states=output.hidden_states,
+            attentions=output.attentions,
+        )

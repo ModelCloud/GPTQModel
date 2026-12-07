@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """Conformer acoustic encoder and CTC, RNN-T and TDT speech recognition heads."""
+
 import math
 from dataclasses import dataclass
 
@@ -52,8 +53,13 @@ class ParakeetEncoderSubsamplingConv2D(nn.Module):
         depth = int(math.log2(config.subsampling_factor))
         self.layers = nn.ModuleList([nn.Conv2d(1, channels, kernel, stride, padding=kernel // 2), nn.ReLU()])
         for _ in range(depth - 1):
-            self.layers.extend([nn.Conv2d(channels, channels, kernel, stride, padding=kernel // 2, groups=channels),
-                                nn.Conv2d(channels, channels, 1), nn.ReLU()])
+            self.layers.extend(
+                [
+                    nn.Conv2d(channels, channels, kernel, stride, padding=kernel // 2, groups=channels),
+                    nn.Conv2d(channels, channels, 1),
+                    nn.ReLU(),
+                ]
+            )
         bins = config.num_mel_bins
         for _ in range(depth):
             bins = (bins + 2 * (kernel // 2) - kernel) // stride + 1
@@ -75,13 +81,22 @@ class ParakeetEncoderRelPositionalEncoding(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.register_buffer("inv_freq", 1 / (10000 ** (torch.arange(0, config.hidden_size, 2).float() / config.hidden_size)), persistent=False)
+        self.register_buffer(
+            "inv_freq",
+            1 / (10000 ** (torch.arange(0, config.hidden_size, 2).float() / config.hidden_size)),
+            persistent=False,
+        )
 
     def forward(self, hidden_states):
         length = hidden_states.size(1)
         indices = torch.arange(length - 1, -length, -1, device=hidden_states.device)
         angles = indices[:, None] * self.inv_freq[None]
-        return torch.stack((angles.sin(), angles.cos()), -1).flatten(-2).to(hidden_states.dtype).expand(hidden_states.size(0), -1, -1)
+        return (
+            torch.stack((angles.sin(), angles.cos()), -1)
+            .flatten(-2)
+            .to(hidden_states.dtype)
+            .expand(hidden_states.size(0), -1, -1)
+        )
 
 
 class ParakeetEncoderFeedForward(nn.Module):
@@ -116,6 +131,7 @@ class ParakeetEncoderAttention(nn.Module):
     def forward(self, hidden_states, position_embeddings, attention_mask=None, **kwargs):
         def heads(x):
             return x.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
+
         q = heads(self.q_proj(hidden_states))
         k = heads(self.k_proj(hidden_states))
         v = heads(self.v_proj(hidden_states))
@@ -125,14 +141,22 @@ class ParakeetEncoderAttention(nn.Module):
         shifts = torch.arange(length, device=q.device)
         indices = length - 1 - shifts[:, None] + shifts[None, :]
         rel = rel.gather(-1, indices.expand(*rel.shape[:-2], length, length))
-        scale = self.head_dim ** -0.5
+        scale = self.head_dim**-0.5
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, None)
         if backend is not None:
             bias = rel * scale
             if attention_mask is not None:
                 bias = bias.masked_fill(~attention_mask, torch.finfo(bias.dtype).min)
-            context, weights = backend(self, q + self.bias_u[:, None], k, v, bias, scaling=scale,
-                                       dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
+            context, weights = backend(
+                self,
+                q + self.bias_u[:, None],
+                k,
+                v,
+                bias,
+                scaling=scale,
+                dropout=self.config.attention_dropout if self.training else 0.0,
+                **kwargs,
+            )
             return self.o_proj(context.reshape_as(hidden_states)), weights
         scores = ((q + self.bias_u[:, None]) @ k.transpose(-1, -2)) * scale
         scores = scores + rel * scale
@@ -150,7 +174,9 @@ class ParakeetEncoderConvolutionModule(nn.Module):
         bias = config.convolution_bias
         self.activation = ACT2FN[config.hidden_act]
         self.pointwise_conv1 = nn.Conv1d(width, 2 * width, 1, bias=bias)
-        self.depthwise_conv = nn.Conv1d(width, width, config.conv_kernel_size, padding=config.conv_kernel_size // 2, groups=width, bias=bias)
+        self.depthwise_conv = nn.Conv1d(
+            width, width, config.conv_kernel_size, padding=config.conv_kernel_size // 2, groups=width, bias=bias
+        )
         self.norm = nn.BatchNorm1d(width)
         self.pointwise_conv2 = nn.Conv1d(width, width, 1, bias=bias)
 
@@ -198,7 +224,7 @@ class ParakeetPreTrainedModel(NativePreTrainedModel):
         if isinstance(module, ParakeetEncoderRelPositionalEncoding):
             width = module.inv_freq.numel() * 2
             exponent = torch.arange(0, width, 2, device=module.inv_freq.device).float() / width
-            module.inv_freq.copy_(1 / (10000 ** exponent))
+            module.inv_freq.copy_(1 / (10000**exponent))
         if isinstance(module, ParakeetEncoderAttention):
             std = self.config.initializer_range
             nn.init.normal_(module.bias_u, std=std)
@@ -240,7 +266,10 @@ class ParakeetEncoder(ParakeetPreTrainedModel):
             if self.training and torch.rand(()) < self.config.layerdrop:
                 continue
             state = layer(state, attention_mask=mask, position_embeddings=positions, **kwargs)
-        return ParakeetEncoderModelOutput(last_hidden_state=state, attention_mask=valid.int() if output_attention_mask and valid is not None else None)
+        return ParakeetEncoderModelOutput(
+            last_hidden_state=state,
+            attention_mask=valid.int() if output_attention_mask and valid is not None else None,
+        )
 
 
 class ParakeetEncoderCTCHead(nn.Conv1d):
@@ -263,12 +292,27 @@ class ParakeetForCTC(ParakeetPreTrainedModel, GenerationMixin):
         logits = self.ctc_head(output.last_hidden_state)
         loss = None
         if labels is not None:
-            lengths = output.attention_mask.sum(-1) if output.attention_mask is not None else logits.new_full((logits.size(0),), logits.size(1), dtype=torch.long)
-            loss = self.loss_function(logits, labels, lengths, self.config.pad_token_id, self.config.ctc_loss_reduction, self.config.ctc_zero_infinity)
-        return CausalLMOutput(loss=loss, logits=logits, hidden_states=output.hidden_states, attentions=output.attentions)
+            lengths = (
+                output.attention_mask.sum(-1)
+                if output.attention_mask is not None
+                else logits.new_full((logits.size(0),), logits.size(1), dtype=torch.long)
+            )
+            loss = self.loss_function(
+                logits,
+                labels,
+                lengths,
+                self.config.pad_token_id,
+                self.config.ctc_loss_reduction,
+                self.config.ctc_zero_infinity,
+            )
+        return CausalLMOutput(
+            loss=loss, logits=logits, hidden_states=output.hidden_states, attentions=output.attentions
+        )
 
     @torch.no_grad()
-    def generate(self, input_features, attention_mask=None, return_dict_in_generate=False, compile_config=None, **kwargs):
+    def generate(
+        self, input_features, attention_mask=None, return_dict_in_generate=False, compile_config=None, **kwargs
+    ):
         output = self(input_features, attention_mask=attention_mask, **kwargs)
         tokens = output.logits.argmax(-1)
         if attention_mask is not None:
@@ -329,8 +373,17 @@ class ParakeetForRNNT(ParakeetPreTrainedModel, ParakeetRNNTGenerationMixin):
         return out
 
     @can_return_tuple
-    def forward(self, input_features=None, attention_mask=None, decoder_input_ids=None, decoder_cache=None,
-                use_decoder_cache=None, encoder_outputs=None, labels=None, **kwargs):
+    def forward(
+        self,
+        input_features=None,
+        attention_mask=None,
+        decoder_input_ids=None,
+        decoder_cache=None,
+        use_decoder_cache=None,
+        encoder_outputs=None,
+        labels=None,
+        **kwargs,
+    ):
         if encoder_outputs is None:
             encoder_outputs = self.get_audio_features(input_features, attention_mask, **kwargs)
         if use_decoder_cache and decoder_cache is None:
@@ -339,17 +392,37 @@ class ParakeetForRNNT(ParakeetPreTrainedModel, ParakeetRNNTGenerationMixin):
         logits = self.joint(states, encoder_outputs.pooler_output)
         loss = None
         if labels is not None:
-            lengths = encoder_outputs.attention_mask.sum(-1) if encoder_outputs.attention_mask is not None else logits.new_full((logits.size(0),), logits.size(1), dtype=torch.long)
-            args = dict(labels=labels, logit_lengths=lengths, label_lengths=(labels >= 0).sum(-1), blank_token_id=self.config.blank_token_id)
+            lengths = (
+                encoder_outputs.attention_mask.sum(-1)
+                if encoder_outputs.attention_mask is not None
+                else logits.new_full((logits.size(0),), logits.size(1), dtype=torch.long)
+            )
+            args = dict(
+                labels=labels,
+                logit_lengths=lengths,
+                label_lengths=(labels >= 0).sum(-1),
+                blank_token_id=self.config.blank_token_id,
+            )
             if isinstance(self.config, ParakeetTDTConfig):
-                loss = self.loss_function(logits[..., :self.config.vocab_size], logits[..., self.config.vocab_size:], durations=self.config.durations, **args)
+                loss = self.loss_function(
+                    logits[..., : self.config.vocab_size],
+                    logits[..., self.config.vocab_size :],
+                    durations=self.config.durations,
+                    **args,
+                )
             else:
                 loss = self.loss_function(logits=logits, **args)
         if decoder_cache is not None and logits.size(1) == 1:
             logits = logits.squeeze(1)
-        return ParakeetRNNTOutput(last_hidden_state=encoder_outputs.last_hidden_state, pooler_output=encoder_outputs.pooler_output,
-                                  hidden_states=encoder_outputs.hidden_states, attentions=encoder_outputs.attentions,
-                                  loss=loss, logits=logits, decoder_cache=decoder_cache)
+        return ParakeetRNNTOutput(
+            last_hidden_state=encoder_outputs.last_hidden_state,
+            pooler_output=encoder_outputs.pooler_output,
+            hidden_states=encoder_outputs.hidden_states,
+            attentions=encoder_outputs.attentions,
+            loss=loss,
+            logits=logits,
+            decoder_cache=decoder_cache,
+        )
 
 
 class ParakeetForTDT(ParakeetTDTGenerationMixin, ParakeetForRNNT):

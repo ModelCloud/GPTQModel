@@ -45,11 +45,13 @@ def segment_sum(x):
 def chunk_scan(x, dt, a, b, c, direct, chunk_size, previous=None):
     batch, length, heads, dim = x.shape
     pad = -length % chunk_size
+
     def chunks(value):
         if pad:
             zeros = value.new_zeros(batch, pad, *value.shape[2:])
             value = torch.cat((value, zeros), dim=1)
         return value.unflatten(1, (-1, chunk_size))
+
     scaled = chunks(x * dt.unsqueeze(-1))
     rates = chunks(dt * a).permute(0, 3, 1, 2)
     totals = rates.cumsum(-1)
@@ -87,10 +89,17 @@ class Zamba2MambaMixer(nn.Module):
         self.A_log = nn.Parameter(torch.arange(1, self.num_heads + 1, dtype=torch.get_default_dtype()).log())
         self.D = nn.Parameter(torch.ones(self.num_heads))
         self.act = ACT2FN[self.activation]
-        self.conv1d = nn.Conv1d(self.conv_dim, self.conv_dim, self.conv_kernel_size, groups=self.conv_dim,
-                                padding=self.conv_kernel_size - 1, bias=config.use_conv_bias)
-        self.in_proj = nn.Linear(config.hidden_size, inner + self.conv_dim + self.num_heads,
-                                 bias=config.add_bias_linear)
+        self.conv1d = nn.Conv1d(
+            self.conv_dim,
+            self.conv_dim,
+            self.conv_kernel_size,
+            groups=self.conv_dim,
+            padding=self.conv_kernel_size - 1,
+            bias=config.use_conv_bias,
+        )
+        self.in_proj = nn.Linear(
+            config.hidden_size, inner + self.conv_dim + self.num_heads, bias=config.add_bias_linear
+        )
         self.norm = Zamba2RMSNormGated(inner, inner // self.n_groups, eps=1e-5)
         self.out_proj = nn.Linear(inner, config.hidden_size, bias=config.add_bias_linear)
 
@@ -103,8 +112,10 @@ class Zamba2MambaMixer(nn.Module):
         conv = apply_mask_to_padding_states(conv.transpose(1, 2), attention_mask)
         x, b, c = conv.split([self.intermediate_size] + [self.n_groups * self.ssm_state_size] * 2, -1)
         x = x.reshape(batch, length, self.num_heads, self.head_dim).float()
-        b, c = (v.reshape(batch, length, self.n_groups, -1).repeat_interleave(self.num_heads // self.n_groups, 2).float()
-                for v in (b, c))
+        b, c = (
+            v.reshape(batch, length, self.n_groups, -1).repeat_interleave(self.num_heads // self.n_groups, 2).float()
+            for v in (b, c)
+        )
         dt = F.softplus(dt.float() + self.dt_bias.float()).clamp(*self.time_step_limit)
         a = -self.A_log.float().exp()
         if previous is not None and length == 1:
@@ -124,19 +135,24 @@ class Zamba2RotaryEmbedding(mistral.MistralRotaryEmbedding):
 
 
 def adapters(count, in_size, out_size, rank):
-    return nn.ModuleList(nn.Sequential(nn.Linear(in_size, rank, bias=False), nn.Linear(rank, out_size, bias=False))
-                         for _ in range(count))
+    return nn.ModuleList(
+        nn.Sequential(nn.Linear(in_size, rank, bias=False), nn.Linear(rank, out_size, bias=False))
+        for _ in range(count)
+    )
 
 
 class Zamba2Attention(zamba.ZambaAttention):
     def __init__(self, config, block_id=0):
         super().__init__(config)
-        self.layer_dic = {idx: n for n, idx in enumerate(config.hybrid_layer_ids[block_id::config.num_mem_blocks])}
+        self.layer_dic = {idx: n for n, idx in enumerate(config.hybrid_layer_ids[block_id :: config.num_mem_blocks])}
         if config.use_shared_attention_adapter:
             for name in ("q", "k", "v"):
                 proj = getattr(self, f"{name}_proj")
-                setattr(self, f"linear_{name}_adapter_list", adapters(len(self.layer_dic), proj.in_features,
-                                                                    proj.out_features, config.adapter_rank))
+                setattr(
+                    self,
+                    f"linear_{name}_adapter_list",
+                    adapters(len(self.layer_dic), proj.in_features, proj.out_features, config.adapter_rank),
+                )
 
     def forward(self, hidden_states, layer_idx, attention_mask=None, cache=None, position_embeddings=None, **kwargs):
         if not hasattr(self, "linear_q_adapter_list"):
@@ -153,24 +169,37 @@ class Zamba2Attention(zamba.ZambaAttention):
         if cache is not None:
             k, v = cache.update(k, v, layer_idx)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        y, weights = attend(self, q, k, v, attention_mask, scaling=self.scaling,
-                            dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
+        y, weights = attend(
+            self,
+            q,
+            k,
+            v,
+            attention_mask,
+            scaling=self.scaling,
+            dropout=self.config.attention_dropout if self.training else 0.0,
+            **kwargs,
+        )
         return self.o_proj(y.reshape(batch, length, -1)), weights
 
 
 class Zamba2MLP(nn.Module):
     def __init__(self, config, num_fwd_mem_blocks=None, block_id=0):
         super().__init__()
-        self.layer_dic = {idx: n for n, idx in enumerate(config.hybrid_layer_ids[block_id::config.num_mem_blocks])}
+        self.layer_dic = {idx: n for n, idx in enumerate(config.hybrid_layer_ids[block_id :: config.num_mem_blocks])}
         self.gate_up_proj = nn.Linear(config.hidden_size, 2 * config.intermediate_size, bias=False)
         self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
-        self.gate_up_proj_adapter_list = adapters(num_fwd_mem_blocks or len(self.layer_dic), config.hidden_size,
-                                                 2 * config.intermediate_size, config.adapter_rank)
+        self.gate_up_proj_adapter_list = adapters(
+            num_fwd_mem_blocks or len(self.layer_dic),
+            config.hidden_size,
+            2 * config.intermediate_size,
+            config.adapter_rank,
+        )
 
     def forward(self, hidden_state, layer_idx=None):
-        gate, value = (self.gate_up_proj(hidden_state) +
-                       self.gate_up_proj_adapter_list[self.layer_dic[layer_idx]](hidden_state)).chunk(2, dim=-1)
+        gate, value = (
+            self.gate_up_proj(hidden_state) + self.gate_up_proj_adapter_list[self.layer_dic[layer_idx]](hidden_state)
+        ).chunk(2, dim=-1)
         return self.down_proj(self.act_fn(gate) * value)
 
 
@@ -201,11 +230,20 @@ class Zamba2HybridLayer(GradientCheckpointingLayer):
         block_id = config.hybrid_layer_ids.index(layer_idx) % config.num_mem_blocks
         self.shared_transformer = Zamba2AttentionDecoderLayer(config, block_id)
 
-    def forward(self, hidden_states, original_hidden_states, layer_idx, attention_mask=None, causal_mask=None,
-                cache=None, **kwargs):
+    def forward(
+        self,
+        hidden_states,
+        original_hidden_states,
+        layer_idx,
+        attention_mask=None,
+        causal_mask=None,
+        cache=None,
+        **kwargs,
+    ):
         extra = self.shared_transformer(hidden_states, original_hidden_states, layer_idx, causal_mask, cache, **kwargs)
-        return self.mamba_decoder(hidden_states, attention_mask=attention_mask, cache=cache,
-                                  transformer_hidden_states=self.linear(extra))
+        return self.mamba_decoder(
+            hidden_states, attention_mask=attention_mask, cache=cache, transformer_hidden_states=self.linear(extra)
+        )
 
 
 class Zamba2PreTrainedModel(zamba.ZambaPreTrainedModel):

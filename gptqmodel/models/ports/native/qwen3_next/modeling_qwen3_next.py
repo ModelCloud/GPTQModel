@@ -5,14 +5,39 @@
 from dataclasses import dataclass
 
 from torch import nn
-from transformers.modeling_layers import GenericForQuestionAnswering, GenericForSequenceClassification, GenericForTokenClassification
-from transformers.modeling_outputs import BaseModelOutputWithPooling, MoeModelOutputWithPast, MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast
+from transformers.modeling_layers import (
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+)
+from transformers.modeling_outputs import (
+    BaseModelOutputWithPooling,
+    MoeModelOutputWithPast,
+    MultimodalMoeBaseModelOutputWithPast,
+    MultimodalMoeCausalLMOutputWithPast,
+)
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
 
-from .._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm, l2norm, torch_chunk_gated_delta_rule, torch_recurrent_gated_delta_rule
-from .._qwen_hybrid import HybridAttention, HybridDecoderLayer, HybridMoE, HybridMultimodalRotaryEmbedding, HybridPreTrainedModel, HybridRotaryEmbedding, HybridTextModel, apply_rotary_pos_emb
+from .._qwen_delta import (
+    GatedDeltaNet,
+    GatedRMSNorm,
+    OffsetRMSNorm,
+    l2norm,
+    torch_chunk_gated_delta_rule,
+    torch_recurrent_gated_delta_rule,
+)
+from .._qwen_hybrid import (
+    HybridAttention,
+    HybridDecoderLayer,
+    HybridMoE,
+    HybridMultimodalRotaryEmbedding,
+    HybridPreTrainedModel,
+    HybridRotaryEmbedding,
+    HybridTextModel,
+    apply_rotary_pos_emb,
+)
 from ..qwen2.modeling_qwen2 import Qwen2ForCausalLM, eager_attention_forward
 from ..qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP as Qwen3NextMLP
 from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM, Qwen3MoeTopKRouter, load_balancing_loss_func
@@ -55,7 +80,11 @@ class Qwen3NextModel(HybridTextModel, Qwen3NextPreTrainedModel):
     layer_class = Qwen3NextDecoderLayer
     rotary_class = Qwen3NextRotaryEmbedding
     multimodal = False
-    _can_record_outputs = {"hidden_states": Qwen3NextDecoderLayer, "attentions": Qwen3NextAttention, "router_logits": OutputRecorder(Qwen3MoeTopKRouter, index=0)}
+    _can_record_outputs = {
+        "hidden_states": Qwen3NextDecoderLayer,
+        "attentions": Qwen3NextAttention,
+        "router_logits": OutputRecorder(Qwen3MoeTopKRouter, index=0),
+    }
     output_class = MoeModelOutputWithPast
 
 
@@ -106,4 +135,11 @@ class Qwen3NextForQuestionAnswering(GenericForQuestionAnswering, Qwen3NextPreTra
         self.post_init()
 
 
-__all__ = ['Qwen3NextPreTrainedModel', 'Qwen3NextModel', 'Qwen3NextForCausalLM', 'Qwen3NextForSequenceClassification', 'Qwen3NextForTokenClassification', 'Qwen3NextForQuestionAnswering']
+__all__ = [
+    "Qwen3NextPreTrainedModel",
+    "Qwen3NextModel",
+    "Qwen3NextForCausalLM",
+    "Qwen3NextForSequenceClassification",
+    "Qwen3NextForTokenClassification",
+    "Qwen3NextForQuestionAnswering",
+]

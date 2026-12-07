@@ -5,21 +5,50 @@
 from dataclasses import dataclass
 
 from torch import nn
-from transformers.modeling_layers import GenericForQuestionAnswering, GenericForSequenceClassification, GenericForTokenClassification
-from transformers.modeling_outputs import BaseModelOutputWithPooling, MoeModelOutputWithPast, MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast
+from transformers.modeling_layers import (
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+)
+from transformers.modeling_outputs import (
+    BaseModelOutputWithPooling,
+    MoeModelOutputWithPast,
+    MultimodalMoeBaseModelOutputWithPast,
+    MultimodalMoeCausalLMOutputWithPast,
+)
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
 
-from .._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm, l2norm, torch_chunk_gated_delta_rule, torch_recurrent_gated_delta_rule
-from .._qwen_hybrid import HybridAttention, HybridDecoderLayer, HybridMoE, HybridMultimodalRotaryEmbedding, HybridPreTrainedModel, HybridRotaryEmbedding, HybridTextModel, apply_rotary_pos_emb
+from .._qwen_delta import (
+    GatedDeltaNet,
+    GatedRMSNorm,
+    OffsetRMSNorm,
+    l2norm,
+    torch_chunk_gated_delta_rule,
+    torch_recurrent_gated_delta_rule,
+)
+from .._qwen_hybrid import (
+    HybridAttention,
+    HybridDecoderLayer,
+    HybridMoE,
+    HybridMultimodalRotaryEmbedding,
+    HybridPreTrainedModel,
+    HybridRotaryEmbedding,
+    HybridTextModel,
+    apply_rotary_pos_emb,
+)
 from ..qwen2.modeling_qwen2 import Qwen2ForCausalLM, eager_attention_forward
 from ..qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP as Qwen3_5MLP
 from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM, Qwen3MoeTopKRouter, load_balancing_loss_func
 from ..qwen3_vl.modeling_qwen3_vl import (
-    Qwen3VLForConditionalGeneration, Qwen3VLModel, Qwen3VLVisionModel,
-    Qwen3VLVisionAttention as Qwen3_5VisionAttention, Qwen3VLVisionBlock,
-    Qwen3VLVisionPatchEmbed as Qwen3_5VisionPatchEmbed, Qwen3VLVisionPatchMerger as Qwen3_5VisionPatchMerger,
+    Qwen3VLForConditionalGeneration,
+    Qwen3VLModel,
+    Qwen3VLVisionModel,
+    Qwen3VLVisionAttention as Qwen3_5VisionAttention,
+    Qwen3VLVisionBlock,
+    Qwen3VLVisionPatchEmbed as Qwen3_5VisionPatchEmbed,
+    Qwen3VLVisionPatchMerger as Qwen3_5VisionPatchMerger,
 )
 from .configuration_qwen3_5 import Qwen3_5Config, Qwen3_5TextConfig, Qwen3_5VisionConfig
 
@@ -97,7 +126,9 @@ class Qwen3_5Model(Qwen3VLModel, Qwen3_5PreTrainedModel):
     text_class = Qwen3_5TextModel
 
 
-class Qwen3_5ForConditionalGeneration(LeapQuantGenerationMixin, Qwen3VLForConditionalGeneration, Qwen3_5PreTrainedModel):
+class Qwen3_5ForConditionalGeneration(
+    LeapQuantGenerationMixin, Qwen3VLForConditionalGeneration, Qwen3_5PreTrainedModel
+):
     config_class = Qwen3_5Config
     composite_class = Qwen3_5Model
 
@@ -136,4 +167,14 @@ class Qwen3_5ForTokenClassification(GenericForTokenClassification, Qwen3_5PreTra
         self.post_init()
 
 
-__all__ = ['Qwen3_5PreTrainedModel', 'Qwen3_5TextModel', 'Qwen3_5ForCausalLM', 'Qwen3_5VisionModel', 'Qwen3_5Model', 'Qwen3_5ForConditionalGeneration', 'Qwen3_5TextForSequenceClassification', 'Qwen3_5ForSequenceClassification', 'Qwen3_5ForTokenClassification']
+__all__ = [
+    "Qwen3_5PreTrainedModel",
+    "Qwen3_5TextModel",
+    "Qwen3_5ForCausalLM",
+    "Qwen3_5VisionModel",
+    "Qwen3_5Model",
+    "Qwen3_5ForConditionalGeneration",
+    "Qwen3_5TextForSequenceClassification",
+    "Qwen3_5ForSequenceClassification",
+    "Qwen3_5ForTokenClassification",
+]

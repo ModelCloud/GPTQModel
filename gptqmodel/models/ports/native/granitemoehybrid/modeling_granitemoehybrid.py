@@ -29,15 +29,27 @@ class GraniteMoeHybridRMSNormGated(Zamba2RMSNormGated):
 
 class GraniteMoeHybridMambaLayer(Zamba2MambaMixer):
     def __init__(self, config, layer_idx):
-        super().__init__(SimpleNamespace(
-            hidden_size=config.hidden_size, n_mamba_heads=config.mamba_n_heads, mamba_d_state=config.mamba_d_state,
-            mamba_expand=config.mamba_expand, mamba_d_conv=config.mamba_d_conv, mamba_ngroups=config.mamba_n_groups,
-            mamba_headdim=config.mamba_d_head, chunk_size=config.mamba_chunk_size, time_step_min=0.0,
-            hidden_mamba_act=config.hidden_act, use_conv_bias=config.mamba_conv_bias, add_bias_linear=config.mamba_proj_bias,
-        ), layer_idx)
+        super().__init__(
+            SimpleNamespace(
+                hidden_size=config.hidden_size,
+                n_mamba_heads=config.mamba_n_heads,
+                mamba_d_state=config.mamba_d_state,
+                mamba_expand=config.mamba_expand,
+                mamba_d_conv=config.mamba_d_conv,
+                mamba_ngroups=config.mamba_n_groups,
+                mamba_headdim=config.mamba_d_head,
+                chunk_size=config.mamba_chunk_size,
+                time_step_min=0.0,
+                hidden_mamba_act=config.hidden_act,
+                use_conv_bias=config.mamba_conv_bias,
+                add_bias_linear=config.mamba_proj_bias,
+            ),
+            layer_idx,
+        )
         self.time_step_limit = tuple(config.time_step_limit or (0.0, float("inf")))
-        self.norm = GraniteMoeHybridRMSNormGated(self.intermediate_size, self.intermediate_size // self.n_groups,
-                                                 eps=config.rms_norm_eps)
+        self.norm = GraniteMoeHybridRMSNormGated(
+            self.intermediate_size, self.intermediate_size // self.n_groups, eps=config.rms_norm_eps
+        )
 
 
 class GraniteMoeHybridAttention(granite.GraniteMoeAttention):
@@ -91,8 +103,9 @@ class GraniteMoeHybridDecoderLayer(GradientCheckpointingLayer):
         if hasattr(self, "mamba"):
             delta = self.mamba(x, cache=cache, attention_mask=attention_mask)
         else:
-            delta, _ = self.self_attn(x, position_embeddings=position_embeddings, attention_mask=attention_mask,
-                                      cache=cache, **kwargs)
+            delta, _ = self.self_attn(
+                x, position_embeddings=position_embeddings, attention_mask=attention_mask, cache=cache, **kwargs
+            )
         residual = hidden_states + delta * self.residual_multiplier
         x = self.post_attention_layernorm(residual)
         update = self.block_sparse_moe(x) if self.block_sparse_moe is not None else 0
@@ -104,8 +117,11 @@ class GraniteMoeHybridDecoderLayer(GradientCheckpointingLayer):
 class GraniteMoeHybridPreTrainedModel(granite.GraniteMoePreTrainedModel):
     config_class = GraniteMoeHybridConfig
     _no_split_modules = ["GraniteMoeHybridDecoderLayer"]
-    _can_record_outputs = {"hidden_states": GraniteMoeHybridDecoderLayer, "attentions": GraniteMoeHybridAttention,
-                           "router_logits": OutputRecorder(GraniteMoeHybridTopKRouter, index=0)}
+    _can_record_outputs = {
+        "hidden_states": GraniteMoeHybridDecoderLayer,
+        "attentions": GraniteMoeHybridAttention,
+        "router_logits": OutputRecorder(GraniteMoeHybridTopKRouter, index=0),
+    }
 
 
 class GraniteMoeHybridModel(GraniteMoeHybridPreTrainedModel):
@@ -124,8 +140,16 @@ class GraniteMoeHybridModel(GraniteMoeHybridPreTrainedModel):
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
-                use_cache=None, **kwargs):
+    def forward(
+        self,
+        input_ids=None,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        inputs_embeds=None,
+        use_cache=None,
+        **kwargs,
+    ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
         x = self.get_input_embeddings()(input_ids) if inputs_embeds is None else inputs_embeds
@@ -136,13 +160,24 @@ class GraniteMoeHybridModel(GraniteMoeHybridPreTrainedModel):
             start = cache.get_seq_length() if cache is not None else 0
             position_ids = (torch.arange(x.size(1), device=x.device) + start).unsqueeze(0)
         rotations = self.rotary_emb(x, position_ids) if getattr(self, "rotary_emb", None) is not None else None
-        masks = attention_mask if isinstance(attention_mask, dict) else {
-            "full_attention": create_causal_mask(self.config, x, attention_mask, cache, position_ids),
-            "linear_attention": create_recurrent_attention_mask(self.config, x, attention_mask, cache),
-        }
+        masks = (
+            attention_mask
+            if isinstance(attention_mask, dict)
+            else {
+                "full_attention": create_causal_mask(self.config, x, attention_mask, cache, position_ids),
+                "linear_attention": create_recurrent_attention_mask(self.config, x, attention_mask, cache),
+            }
+        )
         for idx, layer in enumerate(self.layers):
-            x = layer(x, attention_mask=masks.get(self.config.layer_types[idx]), position_ids=position_ids,
-                      cache=cache, position_embeddings=rotations, use_cache=use_cache, **kwargs)
+            x = layer(
+                x,
+                attention_mask=masks.get(self.config.layer_types[idx]),
+                position_ids=position_ids,
+                cache=cache,
+                position_embeddings=rotations,
+                use_cache=use_cache,
+                **kwargs,
+            )
         output_class = getattr(self, "output_class", MoeModelOutputWithPast)
         return output_class(last_hidden_state=self.norm(x), cache=cache)
 

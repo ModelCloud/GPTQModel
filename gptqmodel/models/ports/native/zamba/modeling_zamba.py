@@ -39,8 +39,14 @@ class ZambaMambaMixer(nn.Module):
         self.dt_proj_bias = nn.Parameter(torch.zeros(heads, dim))
         self.A_log = nn.Parameter(torch.arange(1, state + 1).float().log().expand(heads, dim, -1).clone())
         self.D = nn.Parameter(torch.ones(heads, dim))
-        self.conv1d = nn.Conv1d(inner, inner, config.mamba_d_conv, padding=config.mamba_d_conv - 1,
-                                groups=inner, bias=config.mamba_conv_bias)
+        self.conv1d = nn.Conv1d(
+            inner,
+            inner,
+            config.mamba_d_conv,
+            padding=config.mamba_d_conv - 1,
+            groups=inner,
+            bias=config.mamba_conv_bias,
+        )
         self.act = ACT2FN[self.activation]
         self.in_proj = nn.Linear(config.hidden_size, 2 * inner, bias=config.mamba_proj_bias)
         self.out_proj = nn.Linear(inner, config.hidden_size, bias=config.mamba_proj_bias)
@@ -61,9 +67,16 @@ class ZambaMambaMixer(nn.Module):
         dt = F.softplus(torch.einsum("bhtr,hdr->bhdt", dt, self.dt_proj_weight) + self.dt_proj_bias[..., None])
         outputs, states = [], []
         for h in range(self.n_mamba_heads):
-            result, state = selective_scan(signal[:, h].float(), dt[:, h].float(), -self.A_log[h].float().exp(),
-                                           b[:, h].float(), c[:, h].float(), self.D[h].float(), gate[:, h],
-                                           None if previous is None else previous[:, h])
+            result, state = selective_scan(
+                signal[:, h].float(),
+                dt[:, h].float(),
+                -self.A_log[h].float().exp(),
+                b[:, h].float(),
+                c[:, h].float(),
+                self.D[h].float(),
+                gate[:, h],
+                None if previous is None else previous[:, h],
+            )
             outputs.append(result)
             states.append(state)
         if cache is not None:
@@ -88,15 +101,25 @@ class ZambaAttention(nn.Module):
 
     def forward(self, hidden_states, layer_idx, attention_mask=None, cache=None, position_embeddings=None, **kwargs):
         batch, length = hidden_states.shape[:2]
-        q, k, v = (p(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
-                   for p in (self.q_proj, self.k_proj, self.v_proj))
+        q, k, v = (
+            p(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
+            for p in (self.q_proj, self.k_proj, self.v_proj)
+        )
         if position_embeddings is not None:
             q, k = mistral.apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, layer_idx)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        y, weights = attend(self, q, k, v, attention_mask, scaling=self.scaling,
-                            dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
+        y, weights = attend(
+            self,
+            q,
+            k,
+            v,
+            attention_mask,
+            scaling=self.scaling,
+            dropout=self.config.attention_dropout if self.training else 0.0,
+            **kwargs,
+        )
         return self.o_proj(y.reshape(batch, length, -1)), weights
 
 
@@ -139,12 +162,21 @@ class ZambaHybridLayer(GradientCheckpointingLayer):
         self.linear = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
         self.mamba_decoder = ZambaMambaDecoderLayer(config, layer_idx)
 
-    def forward(self, hidden_states, original_hidden_states, layer_idx, attention_mask=None, causal_mask=None,
-                cache=None, **kwargs):
+    def forward(
+        self,
+        hidden_states,
+        original_hidden_states,
+        layer_idx,
+        attention_mask=None,
+        causal_mask=None,
+        cache=None,
+        **kwargs,
+    ):
         joined = torch.cat((hidden_states, original_hidden_states), -1)
         extra = self.shared_transf(joined, layer_idx, attention_mask=causal_mask, cache=cache, **kwargs)
-        return self.mamba_decoder(hidden_states, attention_mask=attention_mask, cache=cache,
-                                  transformer_hidden_states=self.linear(extra))
+        return self.mamba_decoder(
+            hidden_states, attention_mask=attention_mask, cache=cache, transformer_hidden_states=self.linear(extra)
+        )
 
 
 class ZambaPreTrainedModel(mistral.MistralPreTrainedModel):
@@ -174,15 +206,26 @@ class ZambaModel(ZambaPreTrainedModel):
         if getattr(config, "use_mem_rope", False):
             self.rotary_emb = self.rotary_class(config)
         count = getattr(config, "num_mem_blocks", 1)
-        self._tied_weights_keys = {f"layers.{i}.{self.shared_name}": f"layers.{hybrid[n % count]}.{self.shared_name}"
-                                   for n, i in enumerate(hybrid) if n >= count}
+        self._tied_weights_keys = {
+            f"layers.{i}.{self.shared_name}": f"layers.{hybrid[n % count]}.{self.shared_name}"
+            for n, i in enumerate(hybrid)
+            if n >= count
+        }
         self.gradient_checkpointing = False
         self.post_init()
 
     @merge_with_config_defaults
     @capture_outputs
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
-                use_cache=None, **kwargs):
+    def forward(
+        self,
+        input_ids=None,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        inputs_embeds=None,
+        use_cache=None,
+        **kwargs,
+    ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
         x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
@@ -196,8 +239,16 @@ class ZambaModel(ZambaPreTrainedModel):
         rotary = self.rotary_emb(x, position_ids) if hasattr(self, "rotary_emb") else None
         original = x
         for idx, layer in enumerate(self.layers):
-            x = layer(x, original_hidden_states=original, attention_mask=recurrent, causal_mask=causal,
-                      layer_idx=idx, cache=cache, position_embeddings=rotary, **kwargs)
+            x = layer(
+                x,
+                original_hidden_states=original,
+                attention_mask=recurrent,
+                causal_mask=causal,
+                layer_idx=idx,
+                cache=cache,
+                position_embeddings=rotary,
+                **kwargs,
+            )
         return BaseModelOutputWithPast(last_hidden_state=self.final_layernorm(x), cache=cache)
 
 

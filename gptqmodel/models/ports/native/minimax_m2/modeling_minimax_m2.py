@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """MiniMax M2 decoder with normalized queries and keys and sigmoid expert routing."""
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -13,7 +14,14 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from ..llama.modeling_llama import LlamaRMSNorm, LlamaRotaryEmbedding, apply_rotary_pos_emb, eager_attention_forward
-from ..mixtral.modeling_mixtral import MixtralDecoderLayer, MixtralExperts, MixtralForCausalLM, MixtralModel, MixtralPreTrainedModel, MixtralTopKRouter
+from ..mixtral.modeling_mixtral import (
+    MixtralDecoderLayer,
+    MixtralExperts,
+    MixtralForCausalLM,
+    MixtralModel,
+    MixtralPreTrainedModel,
+    MixtralTopKRouter,
+)
 from .configuration_minimax_m2 import MiniMaxM2Config
 
 
@@ -44,7 +52,9 @@ class MiniMaxM2SparseMoeBlock(nn.Module):
 
     def forward(self, hidden_states):
         if self.training and self.jitter_noise:
-            hidden_states = hidden_states * torch.empty_like(hidden_states).uniform_(1 - self.jitter_noise, 1 + self.jitter_noise)
+            hidden_states = hidden_states * torch.empty_like(hidden_states).uniform_(
+                1 - self.jitter_noise, 1 + self.jitter_noise
+            )
         flat = hidden_states.reshape(-1, hidden_states.shape[-1])
         _, weights, experts = self.gate(flat, self.e_score_correction_bias)
         return self.experts(flat, experts, weights).view_as(hidden_states)
@@ -57,7 +67,7 @@ class MiniMaxM2Attention(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
-        self.scaling = self.head_dim ** -0.5
+        self.scaling = self.head_dim**-0.5
         self.is_causal = True
         q_width = config.num_attention_heads * self.head_dim
         kv_width = config.num_key_value_heads * self.head_dim
@@ -71,6 +81,7 @@ class MiniMaxM2Attention(nn.Module):
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         def heads(x):
             return x.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
+
         q = heads(self.q_norm(self.q_proj(hidden_states)))
         k = heads(self.k_norm(self.k_proj(hidden_states)))
         v = heads(self.v_proj(hidden_states))
@@ -81,8 +92,16 @@ class MiniMaxM2Attention(nn.Module):
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        result, weights = attend(self, q, k, v, attention_mask, scaling=self.scaling,
-                                 dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
+        result, weights = attend(
+            self,
+            q,
+            k,
+            v,
+            attention_mask,
+            scaling=self.scaling,
+            dropout=self.config.attention_dropout if self.training else 0.0,
+            **kwargs,
+        )
         return self.o_proj(result.flatten(2)), weights
 
 
@@ -94,8 +113,11 @@ class MiniMaxM2DecoderLayer(MixtralDecoderLayer):
 class MiniMaxM2PreTrainedModel(MixtralPreTrainedModel):
     config_class = MiniMaxM2Config
     _no_split_modules = ["MiniMaxM2DecoderLayer"]
-    _can_record_outputs = {"hidden_states": MiniMaxM2DecoderLayer, "attentions": MiniMaxM2Attention,
-                           "router_logits": OutputRecorder(MiniMaxM2TopKRouter, index=0)}
+    _can_record_outputs = {
+        "hidden_states": MiniMaxM2DecoderLayer,
+        "attentions": MiniMaxM2Attention,
+        "router_logits": OutputRecorder(MiniMaxM2TopKRouter, index=0),
+    }
 
 
 class MiniMaxM2Model(MiniMaxM2PreTrainedModel, MixtralModel):
@@ -105,7 +127,16 @@ class MiniMaxM2Model(MiniMaxM2PreTrainedModel, MixtralModel):
     @deprecate_kwarg("past_key_values", "5.40", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None, use_cache=None, **kwargs):
+    def forward(
+        self,
+        input_ids=None,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        inputs_embeds=None,
+        use_cache=None,
+        **kwargs,
+    ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply token IDs or embeddings")
         states = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
@@ -117,7 +148,14 @@ class MiniMaxM2Model(MiniMaxM2PreTrainedModel, MixtralModel):
         angles = self.rotary_emb(states, position_ids)
         mask = create_causal_mask(self.config, states, attention_mask, cache, position_ids)
         for layer in self.layers:
-            states = layer(states, attention_mask=mask, position_ids=position_ids, cache=cache, position_embeddings=angles, **kwargs)
+            states = layer(
+                states,
+                attention_mask=mask,
+                position_ids=position_ids,
+                cache=cache,
+                position_embeddings=angles,
+                **kwargs,
+            )
         return MoeModelOutputWithPast(last_hidden_state=self.norm(states), cache=cache)
 
 

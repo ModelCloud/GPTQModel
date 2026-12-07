@@ -4,13 +4,21 @@
 
 from dataclasses import dataclass
 
-from transformers.modeling_outputs import MoeModelOutputWithPast, MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast
+from transformers.modeling_outputs import (
+    MoeModelOutputWithPast,
+    MultimodalMoeBaseModelOutputWithPast,
+    MultimodalMoeCausalLMOutputWithPast,
+)
 from transformers.utils.output_capturing import OutputRecorder
 
 from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoePreTrainedModel, Qwen3MoeSparseMoeBlock, Qwen3MoeTopKRouter
 from ..qwen3_vl.modeling_qwen3_vl import (
-    Qwen3VLForConditionalGeneration, Qwen3VLModel, Qwen3VLTextAttention,
-    Qwen3VLTextDecoderLayer, Qwen3VLTextModel, Qwen3VLVisionModel,
+    Qwen3VLForConditionalGeneration,
+    Qwen3VLModel,
+    Qwen3VLTextAttention,
+    Qwen3VLTextDecoderLayer,
+    Qwen3VLTextModel,
+    Qwen3VLVisionModel,
 )
 from .configuration_qwen3_vl_moe import Qwen3VLMoeConfig, Qwen3VLMoeTextConfig, Qwen3VLMoeVisionConfig
 
@@ -36,7 +44,11 @@ class Qwen3VLMoePreTrainedModel(Qwen3MoePreTrainedModel):
 class Qwen3VLMoeTextDecoderLayer(Qwen3VLTextDecoderLayer):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
-        if config.num_experts and layer_idx not in config.mlp_only_layers and (layer_idx + 1) % config.decoder_sparse_step == 0:
+        if (
+            config.num_experts
+            and layer_idx not in config.mlp_only_layers
+            and (layer_idx + 1) % config.decoder_sparse_step == 0
+        ):
             self.mlp = Qwen3MoeSparseMoeBlock(config)
 
 
@@ -68,5 +80,10 @@ class Qwen3VLMoeForConditionalGeneration(Qwen3VLForConditionalGeneration, Qwen3V
     output_class = Qwen3VLMoeCausalLMOutputWithPast
 
 
-__all__ = ["Qwen3VLMoeVisionModel", "Qwen3VLMoeForConditionalGeneration", "Qwen3VLMoeModel",
-           "Qwen3VLMoePreTrainedModel", "Qwen3VLMoeTextModel"]
+__all__ = [
+    "Qwen3VLMoeVisionModel",
+    "Qwen3VLMoeForConditionalGeneration",
+    "Qwen3VLMoeModel",
+    "Qwen3VLMoePreTrainedModel",
+    "Qwen3VLMoeTextModel",
+]

@@ -23,7 +23,7 @@ from .configuration_jamba import JambaConfig
 
 def apply_mask_to_padding_states(hidden_states, attention_mask):
     if attention_mask is not None:
-        hidden_states = hidden_states * attention_mask[:, -hidden_states.shape[1]:, None].to(hidden_states.dtype)
+        hidden_states = hidden_states * attention_mask[:, -hidden_states.shape[1] :, None].to(hidden_states.dtype)
     return hidden_states
 
 
@@ -36,7 +36,7 @@ def causal_conv1d_forward(conv, signal, cache, layer_idx, activation="silu"):
     if previous and length == 1:
         filtered = F.conv1d(signal, conv.weight, conv.bias, groups=conv.groups)[..., -length:]
     else:
-        filtered = conv(signal)[..., :signal.size(-1)][..., -length:]
+        filtered = conv(signal)[..., : signal.size(-1)][..., -length:]
     return ACT2FN[activation](filtered)
 
 
@@ -65,8 +65,14 @@ class JambaMambaMixer(nn.Module):
         self.ssm_state_size = state = config.mamba_d_state
         self.time_step_rank = rank = config.mamba_dt_rank
         self.activation = config.hidden_act
-        self.conv1d = nn.Conv1d(inner, inner, config.mamba_d_conv, groups=inner, padding=config.mamba_d_conv - 1,
-                                bias=config.mamba_conv_bias)
+        self.conv1d = nn.Conv1d(
+            inner,
+            inner,
+            config.mamba_d_conv,
+            groups=inner,
+            padding=config.mamba_d_conv - 1,
+            bias=config.mamba_conv_bias,
+        )
         self.act = ACT2FN[self.activation]
         self.in_proj = nn.Linear(config.hidden_size, 2 * inner, bias=config.mamba_proj_bias)
         self.x_proj = nn.Linear(inner, rank + 2 * state, bias=False)
@@ -86,9 +92,16 @@ class JambaMambaMixer(nn.Module):
         x = apply_mask_to_padding_states(signal.transpose(1, 2), attention_mask)
         dt, b, c = self.x_proj(x).split([self.time_step_rank, self.ssm_state_size, self.ssm_state_size], -1)
         dt = F.softplus(self.dt_proj(self.dt_layernorm(dt)).float()).transpose(1, 2)
-        values, state = selective_scan(x.transpose(1, 2).float(), dt, -self.A_log.float().exp(),
-                                       self.b_layernorm(b).float(), self.c_layernorm(c).float(),
-                                       self.D.float(), gate, previous)
+        values, state = selective_scan(
+            x.transpose(1, 2).float(),
+            dt,
+            -self.A_log.float().exp(),
+            self.b_layernorm(b).float(),
+            self.c_layernorm(c).float(),
+            self.D.float(),
+            gate,
+            previous,
+        )
         if cache is not None:
             cache.update_recurrent_state(state, self.layer_idx)
         return self.out_proj(values.transpose(1, 2).to(hidden_states.dtype))
@@ -132,7 +145,7 @@ class JambaAttention(nn.Module):
         self.layer_idx = layer_idx
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.head_dim = config.hidden_size // config.num_attention_heads
-        self.scaling = self.head_dim ** -0.5
+        self.scaling = self.head_dim**-0.5
         self.is_causal = True
         self.q_proj = nn.Linear(config.hidden_size, config.num_attention_heads * self.head_dim, bias=False)
         self.k_proj = nn.Linear(config.hidden_size, config.num_key_value_heads * self.head_dim, bias=False)
@@ -141,13 +154,23 @@ class JambaAttention(nn.Module):
 
     def forward(self, hidden_states, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
-        q, k, v = (proj(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
-                   for proj in (self.q_proj, self.k_proj, self.v_proj))
+        q, k, v = (
+            proj(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
+            for proj in (self.q_proj, self.k_proj, self.v_proj)
+        )
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        result, weights = attend(self, q, k, v, attention_mask, scaling=self.scaling,
-                                 dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
+        result, weights = attend(
+            self,
+            q,
+            k,
+            v,
+            attention_mask,
+            scaling=self.scaling,
+            dropout=self.config.attention_dropout if self.training else 0.0,
+            **kwargs,
+        )
         return self.o_proj(result.reshape(batch, length, -1)), weights
 
 
@@ -155,12 +178,16 @@ class JambaAttentionDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.self_attn = JambaAttention(config, layer_idx)
-        self.feed_forward = JambaMLP(config) if config.layers_num_experts[layer_idx] == 1 else JambaSparseMoeBlock(config)
+        self.feed_forward = (
+            JambaMLP(config) if config.layers_num_experts[layer_idx] == 1 else JambaSparseMoeBlock(config)
+        )
         self.input_layernorm = JambaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.pre_ff_layernorm = JambaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, attention_mask=None, cache=None, **kwargs):
-        y, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask=attention_mask, cache=cache, **kwargs)
+        y, _ = self.self_attn(
+            self.input_layernorm(hidden_states), attention_mask=attention_mask, cache=cache, **kwargs
+        )
         x = hidden_states + y
         return x + self.feed_forward(self.pre_ff_layernorm(x))
 
@@ -169,7 +196,9 @@ class JambaMambaDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.mamba = JambaMambaMixer(config, layer_idx)
-        self.feed_forward = JambaMLP(config) if config.layers_num_experts[layer_idx] == 1 else JambaSparseMoeBlock(config)
+        self.feed_forward = (
+            JambaMLP(config) if config.layers_num_experts[layer_idx] == 1 else JambaSparseMoeBlock(config)
+        )
         self.input_layernorm = JambaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.pre_ff_layernorm = JambaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
@@ -182,8 +211,11 @@ class JambaPreTrainedModel(mistral.MistralPreTrainedModel):
     config_class = JambaConfig
     _can_set_experts_implementation_cached_value = True
     _no_split_modules = ["JambaAttentionDecoderLayer", "JambaMambaDecoderLayer"]
-    _can_record_outputs = {"hidden_states": [JambaAttentionDecoderLayer, JambaMambaDecoderLayer],
-                           "attentions": JambaAttention, "router_logits": OutputRecorder(JambaTopKRouter, index=0)}
+    _can_record_outputs = {
+        "hidden_states": [JambaAttentionDecoderLayer, JambaMambaDecoderLayer],
+        "attentions": JambaAttention,
+        "router_logits": OutputRecorder(JambaTopKRouter, index=0),
+    }
 
     @torch.no_grad()
     def _init_weights(self, module):
@@ -197,16 +229,26 @@ class JambaModel(JambaPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList((JambaAttentionDecoderLayer if kind == "attention" else JambaMambaDecoderLayer)(
-            config, idx) for idx, kind in enumerate(config.layers_block_type))
+        self.layers = nn.ModuleList(
+            (JambaAttentionDecoderLayer if kind == "attention" else JambaMambaDecoderLayer)(config, idx)
+            for idx, kind in enumerate(config.layers_block_type)
+        )
         self.final_layernorm = JambaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.gradient_checkpointing = False
         self.post_init()
 
     @merge_with_config_defaults
     @capture_outputs
-    def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
-                use_cache=None, **kwargs):
+    def forward(
+        self,
+        input_ids=None,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        inputs_embeds=None,
+        use_cache=None,
+        **kwargs,
+    ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
         x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds

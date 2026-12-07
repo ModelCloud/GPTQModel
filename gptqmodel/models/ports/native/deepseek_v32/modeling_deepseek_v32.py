@@ -45,7 +45,7 @@ class DeepseekV32Indexer(nn.Module):
         qr, kr = self.rotate(qr, kr, *position_embeddings)
         q = torch.cat((qr, q0), -1)
         k = torch.cat((kr, k0), -1).squeeze(1)
-        counts = attention_mask[:, -(length + 1):]
+        counts = attention_mask[:, -(length + 1) :]
         valid = counts.diff(dim=1) > 0
         order = (~valid).long().argsort(dim=1, stable=True)
         k = k.masked_fill(~valid.unsqueeze(-1), 0).gather(1, order.unsqueeze(-1).expand_as(k))
@@ -57,7 +57,7 @@ class DeepseekV32Indexer(nn.Module):
         ranks = attention_mask[:, 1:] - 1
         physical = torch.arange(ranks.shape[1], device=k.device)
         live = attention_mask.diff(dim=1) > 0
-        scores = scores.gather(-1, ranks.clamp(0, k.shape[1]-1)[:, None, :].expand(-1, length, -1))
+        scores = scores.gather(-1, ranks.clamp(0, k.shape[1] - 1)[:, None, :].expand(-1, length, -1))
         allowed = live[:, None, :] & valid.unsqueeze(-1) & (physical <= physical[-length:, None])
         scores = scores.masked_fill(~allowed, float("-inf"))
         values, index = scores.topk(min(self.index_topk, scores.shape[-1]), dim=-1)
@@ -81,7 +81,8 @@ class DeepseekV32Attention(mla.DeepseekV3Attention):
         if self.config._attn_implementation == "sdpa":
             return selected[:, None, :, :capacity]
         return states.new_zeros((batch, 1, length, capacity)).masked_fill(
-            ~selected[:, None, :, :capacity], torch.finfo(states.dtype).min)
+            ~selected[:, None, :, :capacity], torch.finfo(states.dtype).min
+        )
 
 
 class DeepseekV32TopkRouter(mla.DeepseekV3TopkRouter):
@@ -112,8 +113,11 @@ class DeepseekV32DecoderLayer(mla.DeepseekV3DecoderLayer):
 class DeepseekV32PreTrainedModel(mla.DeepseekV3PreTrainedModel):
     config_class = DeepseekV32Config
     _no_split_modules = ["DeepseekV32DecoderLayer"]
-    _can_record_outputs = {"hidden_states": DeepseekV32DecoderLayer, "attentions": DeepseekV32Attention,
-                           "router_logits": OutputRecorder(DeepseekV32TopkRouter, index=0)}
+    _can_record_outputs = {
+        "hidden_states": DeepseekV32DecoderLayer,
+        "attentions": DeepseekV32Attention,
+        "router_logits": OutputRecorder(DeepseekV32TopkRouter, index=0),
+    }
 
 
 class DeepseekV32Model(DeepseekV32PreTrainedModel, mla.DeepseekV3Model):

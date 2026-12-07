@@ -5,21 +5,50 @@
 from dataclasses import dataclass
 
 from torch import nn
-from transformers.modeling_layers import GenericForQuestionAnswering, GenericForSequenceClassification, GenericForTokenClassification
-from transformers.modeling_outputs import BaseModelOutputWithPooling, MoeModelOutputWithPast, MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast
+from transformers.modeling_layers import (
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+)
+from transformers.modeling_outputs import (
+    BaseModelOutputWithPooling,
+    MoeModelOutputWithPast,
+    MultimodalMoeBaseModelOutputWithPast,
+    MultimodalMoeCausalLMOutputWithPast,
+)
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
 
-from .._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm, l2norm, torch_chunk_gated_delta_rule, torch_recurrent_gated_delta_rule
-from .._qwen_hybrid import HybridAttention, HybridDecoderLayer, HybridMoE, HybridMultimodalRotaryEmbedding, HybridPreTrainedModel, HybridRotaryEmbedding, HybridTextModel, apply_rotary_pos_emb
+from .._qwen_delta import (
+    GatedDeltaNet,
+    GatedRMSNorm,
+    OffsetRMSNorm,
+    l2norm,
+    torch_chunk_gated_delta_rule,
+    torch_recurrent_gated_delta_rule,
+)
+from .._qwen_hybrid import (
+    HybridAttention,
+    HybridDecoderLayer,
+    HybridMoE,
+    HybridMultimodalRotaryEmbedding,
+    HybridPreTrainedModel,
+    HybridRotaryEmbedding,
+    HybridTextModel,
+    apply_rotary_pos_emb,
+)
 from ..qwen2.modeling_qwen2 import Qwen2ForCausalLM, eager_attention_forward
 from ..qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP as Qwen3_5MoeMLP
 from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM, Qwen3MoeTopKRouter, load_balancing_loss_func
 from ..qwen3_vl.modeling_qwen3_vl import (
-    Qwen3VLForConditionalGeneration, Qwen3VLModel, Qwen3VLVisionModel,
-    Qwen3VLVisionAttention as Qwen3_5MoeVisionAttention, Qwen3VLVisionBlock,
-    Qwen3VLVisionPatchEmbed as Qwen3_5MoeVisionPatchEmbed, Qwen3VLVisionPatchMerger as Qwen3_5MoeVisionPatchMerger,
+    Qwen3VLForConditionalGeneration,
+    Qwen3VLModel,
+    Qwen3VLVisionModel,
+    Qwen3VLVisionAttention as Qwen3_5MoeVisionAttention,
+    Qwen3VLVisionBlock,
+    Qwen3VLVisionPatchEmbed as Qwen3_5MoeVisionPatchEmbed,
+    Qwen3VLVisionPatchMerger as Qwen3_5MoeVisionPatchMerger,
 )
 from .configuration_qwen3_5_moe import Qwen3_5MoeConfig, Qwen3_5MoeTextConfig, Qwen3_5MoeVisionConfig
 
@@ -60,7 +89,11 @@ class Qwen3_5MoeTextModel(HybridTextModel, Qwen3_5MoePreTrainedModel):
     layer_class = Qwen3_5MoeDecoderLayer
     rotary_class = Qwen3_5MoeTextRotaryEmbedding
     multimodal = True
-    _can_record_outputs = {"hidden_states": Qwen3_5MoeDecoderLayer, "attentions": Qwen3_5MoeAttention, "router_logits": OutputRecorder(Qwen3MoeTopKRouter, index=0)}
+    _can_record_outputs = {
+        "hidden_states": Qwen3_5MoeDecoderLayer,
+        "attentions": Qwen3_5MoeAttention,
+        "router_logits": OutputRecorder(Qwen3MoeTopKRouter, index=0),
+    }
     output_class = MoeModelOutputWithPast
 
 
@@ -107,10 +140,19 @@ class Qwen3_5MoeModel(Qwen3VLModel, Qwen3_5MoePreTrainedModel):
     output_class = Qwen3_5MoeBaseModelOutputWithPast
 
 
-class Qwen3_5MoeForConditionalGeneration(LeapQuantGenerationMixin, Qwen3VLForConditionalGeneration, Qwen3_5MoePreTrainedModel):
+class Qwen3_5MoeForConditionalGeneration(
+    LeapQuantGenerationMixin, Qwen3VLForConditionalGeneration, Qwen3_5MoePreTrainedModel
+):
     config_class = Qwen3_5MoeConfig
     composite_class = Qwen3_5MoeModel
     output_class = Qwen3_5MoeCausalLMOutputWithPast
 
 
-__all__ = ['Qwen3_5MoePreTrainedModel', 'Qwen3_5MoeTextModel', 'Qwen3_5MoeForCausalLM', 'Qwen3_5MoeVisionModel', 'Qwen3_5MoeModel', 'Qwen3_5MoeForConditionalGeneration']
+__all__ = [
+    "Qwen3_5MoePreTrainedModel",
+    "Qwen3_5MoeTextModel",
+    "Qwen3_5MoeForCausalLM",
+    "Qwen3_5MoeVisionModel",
+    "Qwen3_5MoeModel",
+    "Qwen3_5MoeForConditionalGeneration",
+]

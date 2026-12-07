@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 """Hybrid latent attention decoder with a per-key gated delta recurrence."""
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -57,8 +58,10 @@ def chunk_kda(q, k, v, log_decay, beta, state):
     outputs = []
     for start in range(0, length, size):
         end = min(start + size, length)
+
         def block(t):
             return F.pad(t[:, start:end].transpose(1, 2).contiguous(), (0, 0, 0, size - end + start))
+
         qb, kb, vb, g, rate = map(block, (q, k, v, log_decay, beta.unsqueeze(-1)))
         g = g.cumsum(-2)
         decay = (g.unsqueeze(-2) - g.unsqueeze(-3)).masked_fill(future.unsqueeze(-1), -torch.inf).exp()
@@ -71,9 +74,9 @@ def chunk_kda(q, k, v, log_decay, beta, state):
         inverse = inverse + torch.eye(size, device=q.device)
         corrected = inverse @ (vb * rate) - (inverse @ (scaled * g.exp())) @ state
         weights = (qb.unsqueeze(-2) * kb.unsqueeze(-3) * decay).sum(-1).masked_fill(future, 0)
-        outputs.append(((qb * g.exp()) @ state + weights @ corrected)[:, :, :end-start])
+        outputs.append(((qb * g.exp()) @ state + weights @ corrected)[:, :, : end - start])
         tail = (g[..., -1:, :] - g).exp()
-        state = state * g[..., -1, :].exp().unsqueeze(-1) + (kb * tail).transpose(-1,-2) @ corrected
+        state = state * g[..., -1, :].exp().unsqueeze(-1) + (kb * tail).transpose(-1, -2) @ corrected
     return torch.cat(outputs, 2).transpose(1, 2).contiguous(), state
 
 
@@ -88,8 +91,14 @@ class BailingHybridDeltaAttention(nn.Module):
         self.q_proj = nn.Linear(config.hidden_size, width, bias=False)
         self.k_proj = nn.Linear(config.hidden_size, width, bias=False)
         self.v_proj = nn.Linear(config.hidden_size, width, bias=False)
-        self.conv1d = nn.Conv1d(3 * width, 3 * width, self.conv_kernel_size, groups=3 * width,
-                                padding=self.conv_kernel_size - 1, bias=False)
+        self.conv1d = nn.Conv1d(
+            3 * width,
+            3 * width,
+            self.conv_kernel_size,
+            groups=3 * width,
+            padding=self.conv_kernel_size - 1,
+            bias=False,
+        )
         self.forget_gate = BailingHybridForgetGate(config)
         self.b_proj = nn.Linear(config.hidden_size, self.num_heads, bias=False)
         self.o_norm = BailingHybridRMSNormGated(self.head_dim, config.rms_norm_eps)
@@ -105,10 +114,10 @@ class BailingHybridDeltaAttention(nn.Module):
             if cache.has_previous_state(self.layer_idx):
                 state = cache.get_recurrent_state(self.layer_idx)
             qkv = cache.update_conv_state(qkv, self.layer_idx, conv_kernel_size=self.conv_kernel_size)
-        mixed = F.silu(self.conv1d(qkv)[..., :qkv.size(-1)])[..., -length:].transpose(1, 2)
+        mixed = F.silu(self.conv1d(qkv)[..., : qkv.size(-1)])[..., -length:].transpose(1, 2)
         q, k, v = [t.unflatten(-1, (self.num_heads, self.head_dim)).float() for t in mixed.chunk(3, -1)]
         q, k = [t.contiguous() / (t.contiguous().square().sum(-1, keepdim=True) + 1e-6).sqrt() for t in (q, k)]
-        q = q * self.head_dim ** -0.5
+        q = q * self.head_dim**-0.5
         log_decay = self.forget_gate(x)
         beta = self.b_proj(x).sigmoid()
         if state is None:
@@ -169,7 +178,9 @@ class BailingHybridDecoderLayer(mla.DeepseekV3DecoderLayer):
         nn.Module.__init__(self)
         self.linear = config.layer_types[layer_idx] == "linear_attention"
         self.self_attn = (BailingHybridDeltaAttention if self.linear else BailingHybridAttention)(config, layer_idx)
-        self.mlp = BailingHybridMLP(config) if config.mlp_layer_types[layer_idx] == "dense" else BailingHybridMoE(config)
+        self.mlp = (
+            BailingHybridMLP(config) if config.mlp_layer_types[layer_idx] == "dense" else BailingHybridMoE(config)
+        )
         if isinstance(self.mlp, BailingHybridMoE):
             self.mlp.experts.limit = config.swiglu_limits[layer_idx]
             self.mlp.shared_experts.limit = config.swiglu_limits_shared[layer_idx]
@@ -189,8 +200,11 @@ class BailingHybridPreTrainedModel(mla.DeepseekV3PreTrainedModel):
     def _can_set_attn_implementation(cls):
         return True
 
-    _can_record_outputs = {"hidden_states": BailingHybridDecoderLayer, "attentions": BailingHybridAttention,
-                           "router_logits": OutputRecorder(BailingHybridTopkRouter, index=0)}
+    _can_record_outputs = {
+        "hidden_states": BailingHybridDecoderLayer,
+        "attentions": BailingHybridAttention,
+        "router_logits": OutputRecorder(BailingHybridTopkRouter, index=0),
+    }
 
 
 class BailingHybridModel(BailingHybridPreTrainedModel, mla.DeepseekV3Model):
