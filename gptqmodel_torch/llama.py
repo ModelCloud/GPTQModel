@@ -46,13 +46,13 @@ def _rope_config(config):
     if config["model_type"] == "instella" and kind != "default" and not linear:
         raise ValueError(f"Unsupported Instella rotary type {kind!r}")
     mla = config["model_type"] in ("deepseek_v2", "deepseek_v3", "deepseek_v32", "kimi_k2")
-    internlm_scaled = config["model_type"] == "internlm2" and kind in ("linear", "dynamic")
-    if kind not in ("default", "llama3") and not (internlm_scaled or linear) and not (
+    scaled_rotary = config["model_type"] in ("internlm2", "deci") and kind in ("linear", "dynamic")
+    if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
         kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3", "olmo3", "exaone", "exaone4"))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
     fields = {"type", "rope_type", "rope_theta", "partial_rotary_factor"}
-    if internlm_scaled or linear:
+    if scaled_rotary or linear:
         fields.add("factor")
     if kind == "llama3":
         fields.update(("factor", "low_freq_factor", "high_freq_factor", "original_max_position_embeddings"))
@@ -73,10 +73,10 @@ def _rope_config(config):
         "type": kind,
         "theta": _positive_float(scaling.get("rope_theta", config.get("rope_theta", 10000)), "rope_theta"),
     }
-    if internlm_scaled:
+    if scaled_rotary:
         rope["factor"] = _positive_float(scaling.get("factor", 1.0), "factor")
         if rope["factor"] < 1:
-            raise ValueError("InternLM2 rotary factor must be at least one")
+            raise ValueError("Rotary scaling factor must be at least one")
     if linear:
         rope["factor"] = _positive_float(scaling.get("factor"), "factor")
         if rope["factor"] <= 1:
@@ -161,6 +161,7 @@ def _validate(config, family):
         "falcon_h1": "FalconH1",
         "internlm2": "InternLM2",
         "lfm2_moe": "Lfm2Moe",
+        "deci": "DeciLM",
         "llama4_text": "Llama4",
         "mllama_text_model": "Mllama",
         "deepseek_v2": "DeepseekV2",
@@ -749,6 +750,42 @@ class _StandaloneDecoder(nn.Module):
         return ContinuousBatcher(self.continuous_dispatch(**kwargs))
 
 
+class _ScaledRotaryDecoder(_StandaloneDecoder):
+    """Decoder with request-local linear or dynamic NTK rotary scaling."""
+
+    include_cache_length = False
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.max_positions = _positive_int(config.get("max_position_embeddings", 2048), "max_position_embeddings")
+        if self.rope["type"] == "dynamic" and self.head_dim <= 2:
+            raise ValueError("Dynamic NTK requires a head dimension greater than two")
+
+    def rotary_embeddings(self, position_ids, dtype):
+        return self.rotary_embeddings_for_step(position_ids, dtype, None)
+
+    def rotary_embeddings_for_step(self, position_ids, dtype, cache):
+        if self.rope["type"] != "dynamic":
+            return super().rotary_embeddings(position_ids, dtype)
+        if getattr(cache, "is_paged_dispatch_cache", False):
+            length = position_ids.amax(dim=-1, keepdim=True).unsqueeze(-1) + 1
+        else:
+            length = position_ids.max() + 1
+        if self.include_cache_length:
+            if getattr(cache, "is_paged_dispatch_cache", False):
+                past = torch.tensor([req.position for req in cache.requests], device=position_ids.device)[:, None, None]
+            else:
+                past = cache.get_seq_length() if cache is not None else 0
+            length = torch.maximum(length, torch.as_tensor(past + position_ids.size(-1), device=length.device))
+        factor = self.rope["factor"]
+        stretch = factor * length.float().clamp_min(self.max_positions) / self.max_positions - (factor - 1)
+        base = self.rope["theta"] * stretch.pow(self.head_dim / (self.head_dim - 2))
+        exponent = torch.arange(0, self.head_dim, 2, device=position_ids.device).float() / self.head_dim
+        inv_freq = base.pow(exponent).reciprocal()
+        cos, sin = rotary_cos_sin(position_ids, inv_freq, dtype)
+        return cos.unsqueeze(1), sin.unsqueeze(1)
+
+
 class StandaloneLlama(_StandaloneDecoder):
     """Llama causal decoder accepting ordinary AWQ GEMM checkpoint tensor names."""
 
@@ -862,6 +899,7 @@ _DECODERS = {
     "hyperclovax": (".decoder_variants", "StandaloneHyperCLOVAX"),
     "internlm3": (".llama_variants", "StandaloneInternLM3"),
     "internlm2": (".internlm2", "StandaloneInternLM2"),
+    "deci": (".decilm", "StandaloneDeciLM"),
     "Emu3": (".llama_variants", "StandaloneEmu3"),
     "emu3_text_model": (".llama_variants", "StandaloneEmu3"),
     "instella": (".instella", "StandaloneInstella"),
