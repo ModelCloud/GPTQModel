@@ -963,20 +963,12 @@
   "sha256": "96dfdc03fbd0fc49711a9b3d1c0521da35cd78fb2b20309f750961ecacab9293",
   "status": "verbatim"
  },
- "lfm2/modeling_lfm2.py": {
-  "sha256": "ad820ed63ef000e3cfafac0ad67570191b6e5d368237c3c6c2d4cb663c51c1e7",
-  "status": "verbatim"
- },
  "lfm2_moe/__init__.py": {
   "sha256": "2e1437e95f4ca0fc437c2d1f77664e91d8b02a4edbbe71457c4f7b12f727dede",
   "status": "verbatim"
  },
  "lfm2_moe/configuration_lfm2_moe.py": {
   "sha256": "b2468837047464a784c97071692db1fa1c0360cbffecce7c5f244f67733e9ce9",
-  "status": "verbatim"
- },
- "lfm2_moe/modeling_lfm2_moe.py": {
-  "sha256": "8498b65693a2180a066d7402aaaeb62321d448216697c1a77a6cd42a2a8f1e28",
   "status": "verbatim"
  },
  "lfm2_vl/__init__.py": {
@@ -1001,10 +993,6 @@
  },
  "lfm3/configuration_lfm3.py": {
   "sha256": "c72ca27bf2457e987dd2f20a4003d33e92be2ec1bb29f401fd964291aa52929c",
-  "status": "verbatim"
- },
- "lfm3/modeling_lfm3.py": {
-  "sha256": "faa3c833c02e46d0548cf45a3dbe682184778e9ff2064bfd3f660ddc179c1242",
   "status": "verbatim"
  },
  "lfm3_vl/__init__.py": {
@@ -1097,10 +1085,6 @@
  },
  "minicpm3/configuration_minicpm3.py": {
   "sha256": "10f681425d3cfaf1089a5d2fc322dfe07bb18cb20eda4447d5b45228887bcd70",
-  "status": "verbatim"
- },
- "minicpm3/modeling_minicpm3.py": {
-  "sha256": "eaf9af20b48887c2401ccc0c08f122f0b61cb9146872496fa52fd99aac1f3dd5",
   "status": "verbatim"
  },
  "minicpmv4_6/__init__.py": {
