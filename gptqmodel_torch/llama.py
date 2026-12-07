@@ -857,6 +857,7 @@ _DECODERS = {
     "emu3_text_model": (".llama_variants", "StandaloneEmu3"),
     "instella": (".instella", "StandaloneInstella"),
     "iquestcoder": (".llama_variants", "StandaloneIQuestCoder"),
+    "lfm2_vl": (".lfm2_vl", "StandaloneLfm2Vl"),
     "lfm2": (".lfm2", "StandaloneLfm2"),
     "lfm2_moe": (".lfm2_moe", "StandaloneLfm2Moe"),
     "llama": StandaloneLlama,
