@@ -342,7 +342,7 @@ class _CPUWideMatmul(TorchDispatchMode):
     """Use the CPU FP32 GEMM for the accelerator-only wide-output overload."""
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
-        if func is torch.ops.aten.mm.dtype:
+        if func is torch.ops.aten.mm.dtype and len(args) == 3:
             left, right, out_dtype = args
             return torch.mm(left.to(out_dtype), right.to(out_dtype))
         return func(*args, **(kwargs or {}))
