@@ -461,7 +461,7 @@ class InklingVisionModel(InklingPreTrainedModel):
         x = pixel_values.to(self.encoder_layers[0].projection.weight)
         for layer in self.encoder_layers:
             x = layer(x)
-        x = self.final_norm(x).reshape(x.size(0), -1, x.size(-1))
+        x = self.final_norm(x).flatten(2)
         return BaseModelOutputWithPooling(last_hidden_state=x, pooler_output=x)
 
 
