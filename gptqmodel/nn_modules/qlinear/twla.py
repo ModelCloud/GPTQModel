@@ -41,6 +41,10 @@ from ._checkpoint_layout import twla_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 
 
+# Only these tuning families use the fused launch.
+TWLA_FUSED_FAMILIES = ("ada", "blackwell", "rdna4")
+
+
 @lru_cache(maxsize=1)
 def _twla_gpu_gemm():
     """Return the fused ternary GEMM launcher, or ``None`` without Triton."""
@@ -423,7 +427,7 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
             return False
         if _twla_gpu_gemm() is None:
             return False
-        if tuning_family(x.device) not in ("ada", "blackwell", "rdna4"):
+        if tuning_family(x.device) not in TWLA_FUSED_FAMILIES:
             return False
         if self.in_features % TRITS_PER_WORD:
             return False
@@ -434,11 +438,6 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
         return self.bias is None or self.bias.device == x.device
 
     def _fused_forward(self, x_flat: torch.Tensor) -> torch.Tensor:
-        out = torch.empty(
-            (x_flat.shape[0], self.out_features),
-            dtype=x_flat.dtype,
-            device=x_flat.device,
-        )
         gemm = _twla_gpu_gemm()
         return gemm(
             x_flat,
@@ -447,7 +446,6 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
             self.shifts,
             self.group_size,
             self.bias,
-            out,
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:

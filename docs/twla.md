@@ -221,7 +221,7 @@ flowchart TD
     H --> I
     I -- yes --> J[fused ternary GEMM<br/>decode + scale/shift + GEMM]
     I -- no --> K[portable per-group loop]
-    J --> L[bias once in FP32<br/>single output cast]
+    J --> L[bias once in the accumulator dtype<br/>single output cast]
     K --> L
 ```
 
@@ -232,9 +232,15 @@ remains the control and the CPU path.
 | Stage | Portable loop | Fused path |
 | --- | --- | --- |
 | Decode | one `unpack_trits` per group (32 for `group_size=128`, `in_features=4096`) | inside the GEMM, one bounded K tile at a time |
-| Product | one matmul per group | one launch; `BLOCK_K` never spans two groups |
-| Output | one `add_` per group | one FP32 accumulator |
+| Product | one matmul per group | one launch with scale and shift applied to each decoded weight tile before multiplication |
+| Output | one FP32 `add_` per group | FP32 accumulation for FP16 activations, FP64 accumulation for BF16 and FP32 activations |
 | Weight storage | packed INT32 words + FP16 scales/shifts | unchanged; no dense weight |
+
+The fused kernel uses narrow weight components for the FP16 and BF16
+tensor-core products. Before a BF16 or FP32 tile could overflow an FP32
+reduction, it computes that tile in FP64 directly from the packed words.
+Each K tile stays within one group, and the bias is added once before casting
+the output to the activation dtype.
 
 ## Measured results
 

@@ -8,28 +8,18 @@ that is 32 kernel launches, 32 unpack passes and 32 output read-modify-writes
 per linear, and the decode itself expanded every word through INT64 before it
 reached the matmul.
 
-This kernel decodes the packed ternary words inside the GEMM, applies the
-per-group scale and shift in the FP32 epilogue, and accumulates the whole
-contraction in one launch. It reads the packed checkpoint layout directly, so
-no decoded weight plane is written or retained.
+The fused kernel reads the packed checkpoint layout directly and decodes one
+K tile in registers. It applies the per-group scale and shift before the dot
+product so a decoded zero cannot hide a smaller activation via cancellation.
 
 Layout (same as the checkpoint): ``qweight[k // 16, n]`` holds sixteen 2-bit
 codes for input channels ``k = 16 * (k // 16) + lane``; code ``trit + 1`` is
 stored in bits ``2 * lane .. 2 * lane + 1``. ``scales`` and ``shifts`` are
 ``[num_groups, out_features]``.
 
-For one K tile that lies inside a single group ``g`` the kernel computes::
-
-    s = 2 ** ceil(log2(max|x[:, g]|))    # exact power of two
-    product = (x[:, g] / s) @ trit(g)    # tensor-core product of exact +-1
-    y += (scales[g] * product + shifts[g] * sum(x[:, g] / s)) * s
-
-which is algebraically ``x @ (trit * scale + shift)``. Dividing the activation
-by an exact power of two keeps the FP32 product bounded when an activation is
-near the dtype maximum; applying the scale to ``x @ trit`` afterwards could
-otherwise overflow before the scale is applied. The scale and shift stay in
-FP32, and the bias is added once in the same epilogue before the single cast
-to the output dtype.
+FP16 activations use two FP16 weight terms and a wide tensor-core reduction.
+BF16 likewise splits the decoded weights into BF16 terms. BF16 and FP32 use
+an FP64 tile product when an FP32 tile product could overflow. The full reduction and bias addition precede the output cast.
 """
 
 from __future__ import annotations
@@ -45,10 +35,6 @@ from gptqmodel.utils.arch import tuning_family
 from gptqmodel.utils.triton_jit import jit as triton_jit
 
 
-#: Hardware families with a measured launch. Other targets keep the portable
-#: Torch path until their tile is measured.
-TWLA_FUSED_FAMILIES = ("ada", "blackwell", "rdna4")
-
 #: ``(max_small_rows, small_tile, large_tile)``; a tile is
 #: ``(block_m, block_n, num_warps, num_stages)``. Measured on an Ada class
 #: NVIDIA device and on RDNA4; ``blackwell`` shares the Ada tile.
@@ -63,14 +49,20 @@ def twla_gemm_tile(
 ) -> tuple[int, int, int, int]:
     """Return the launch tile for one row count, tuning family and dtype.
 
-    FP32 operands need twice the shared memory of the half dtypes. The large
-    tile does not fit the 64 KiB limit there, so FP32 keeps a bounded tile.
+    The FP32 operands and the three BF16 weight components require smaller
+    tiles where their shared-memory use would exceed the launch budget.
     """
 
     if dtype is torch.float32:
         return (16, 64, 4, 1) if rows <= 32 else (32, 64, 4, 1)
     max_small_rows, small, large = _TILES.get(family, _TILES["ada"])
-    return small if rows <= max_small_rows else large
+    if rows <= max_small_rows:
+        return small
+    if dtype is torch.bfloat16 and family in ("ada", "blackwell"):
+        # The three BF16 weight operands fit the NVIDIA shared-memory budget
+        # with half the column tile.
+        return 64, 64, 4, 1
+    return large
 
 
 def twla_gemm_block_k(group_size: int, in_features: int) -> int:
@@ -86,6 +78,46 @@ def twla_gemm_block_k(group_size: int, in_features: int) -> int:
     else:
         block_k = math.gcd(int(group_size), 128)
     return max(16, min(block_k, triton.next_power_of_2(max(int(in_features), 16))))
+
+
+@triton_jit
+def _wide_tile_product(
+    x_ptr,
+    qweight_ptr,
+    offs_m,
+    offs_n,
+    k0,
+    M,
+    N,
+    K,
+    stride_xm,
+    stride_xk,
+    stride_qwk,
+    stride_qwn,
+    scale,
+    shift,
+    BLOCK_M: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+):
+    # Only entered when an FP32 product could overflow. Reuse the packed
+    # inputs lane by lane so the wider arithmetic needs no extra workspace.
+    product = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float64)
+    for k in range(k0, tl.minimum(k0 + BLOCK_K, K)):
+        x = tl.load(
+            x_ptr + offs_m * stride_xm + k * stride_xk,
+            mask=offs_m < M,
+            other=0.0,
+        ).to(tl.float64)
+        words = tl.load(
+            qweight_ptr + (k // 16) * stride_qwk + offs_n * stride_qwn,
+            mask=offs_n < N,
+            other=0,
+        )
+        trit = ((words >> (2 * (k % 16))) & 3) - 1
+        weight = trit.to(tl.float32) * scale + shift
+        product += x[:, None] * weight[None, :].to(tl.float64)
+    return product
 
 
 @triton_jit(do_not_specialize=["M"])
@@ -108,10 +140,10 @@ def _twla_ternary_gemm_kernel(
     stride_sn,
     stride_shg,
     stride_shn,
+    stride_bias,
     stride_om,
     stride_on,
     HAS_BIAS: tl.constexpr,
-    OUT_FP32: tl.constexpr,
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
@@ -124,7 +156,9 @@ def _twla_ternary_gemm_kernel(
     offs_w = tl.arange(0, BLOCK_K // 16)
     lane_bits = tl.arange(0, 16) * 2
 
-    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+    IS_FP16: tl.constexpr = x_ptr.dtype.element_ty == tl.float16
+    ACC_DTYPE: tl.constexpr = tl.float32 if IS_FP16 else tl.float64
+    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=ACC_DTYPE)
     for k0 in range(0, tl.cdiv(K, BLOCK_K) * BLOCK_K, BLOCK_K):
         group = k0 // group_size
         x = tl.load(
@@ -149,30 +183,45 @@ def _twla_ternary_gemm_kernel(
             mask=offs_n < N,
             other=0.0,
         ).to(tl.float32)
-        # Bound the product with an exact power-of-two row scale. The
-        # activation is already FP16/BF16/FP32, and a power-of-two scale
-        # preserves its significand, so this adds no rounding.
-        x_abs_max = tl.max(tl.abs(x.to(tl.float32)), axis=1)
-        safe = tl.maximum(x_abs_max, 1e-30)
-        # Keep the power-of-two factors normal in FP32; capping the exponent
-        # leaves at most a factor of four in the scaled activation.
-        exponent = tl.minimum(tl.maximum(tl.ceil(tl.log2(safe)), -126.0), 126.0)
-        x_inv = tl.where(x_abs_max > 0.0, tl.exp2(-exponent), 1.0)
-        x_out = tl.where(x_abs_max > 0.0, tl.exp2(exponent), 1.0)
-        x_scaled = (x * x_inv[:, None]).to(x.dtype)
-        codes = (words[:, None, :] >> lane_bits[None, :, None]) & 3
-        trits = tl.reshape(codes - 1, (BLOCK_K, BLOCK_N)).to(x.dtype)
-        product = tl.dot(x_scaled, trits, input_precision="ieee")
-        x_sum = tl.sum(x_scaled.to(tl.float32), axis=1)
-        acc += (
-            product * scale[None, :] + x_sum[:, None] * shift[None, :]
-        ) * x_out[:, None]
+        # Finite FP16 scales and shifts give |weight| < 2**18, so this
+        # bound leaves every term and the whole FP32 tile sum finite.
+        if not IS_FP16 and tl.max(tl.abs(x.to(tl.float32))) >= 2.0**110 / BLOCK_K:
+            acc += _wide_tile_product(
+                x_ptr, qweight_ptr, offs_m, offs_n, k0, M, N, K,
+                stride_xm, stride_xk, stride_qwk, stride_qwn, scale, shift,
+                BLOCK_M, BLOCK_N, BLOCK_K,
+            )
+        else:
+            codes = (words[:, None, :] >> lane_bits[None, :, None]) & 3
+            trits = tl.reshape(codes - 1, (BLOCK_K, BLOCK_N)).to(tl.float32)
+            weight = trits * scale[None, :] + shift[None, :]
+            if IS_FP16:
+                # A sum of two FP16 checkpoint factors can round or overflow
+                # in FP16. Split it into a representable leading value and
+                # its residual so both tensor-core operands remain FP16.
+                hi = tl.clamp(weight, -65504.0, 65504.0).to(tl.float16)
+                lo = (weight - hi.to(tl.float32)).to(tl.float16)
+                product = tl.dot(x, hi)
+                acc += tl.dot(x, lo, product)
+            elif x.dtype == tl.bfloat16:
+                # Three BF16 terms retain the bits of the FP32 decoded weight.
+                hi = weight.to(tl.bfloat16)
+                residual = weight - hi.to(tl.float32)
+                mid = residual.to(tl.bfloat16)
+                lo = (residual - mid.to(tl.float32)).to(tl.bfloat16)
+                product = tl.dot(x, hi)
+                product = tl.dot(x, mid, product)
+                acc += tl.dot(x, lo, product).to(tl.float64)
+            else:
+                acc += tl.dot(x, weight, input_precision="ieee").to(tl.float64)
 
     if HAS_BIAS:
-        bias = tl.load(bias_ptr + offs_n, mask=offs_n < N, other=0.0).to(tl.float32)
+        bias = tl.load(
+            bias_ptr + offs_n * stride_bias, mask=offs_n < N, other=0.0,
+        ).to(ACC_DTYPE)
         acc += bias[None, :]
 
-    out = acc if OUT_FP32 else acc.to(out_ptr.dtype.element_ty)
+    out = acc.to(out_ptr.dtype.element_ty)
     tl.store(
         out_ptr + offs_m[:, None] * stride_om + offs_n[None, :] * stride_on,
         out,
@@ -187,8 +236,8 @@ def _validate(
     shifts: torch.Tensor,
     group_size: int,
     bias: Optional[torch.Tensor],
-    out: torch.Tensor,
-) -> tuple[int, int, int, int]:
+    out: Optional[torch.Tensor],
+) -> tuple[int, int, int]:
     if x.ndim != 2:
         raise ValueError("TWLA GEMM expects a two-dimensional activation.")
     if x.dtype not in (torch.float16, torch.bfloat16, torch.float32):
@@ -209,6 +258,8 @@ def _validate(
         raise ValueError("TWLA GEMM group_size must be -1 or a positive multiple of 16.")
     groups = 1 if group_size == -1 else (in_features + group_size - 1) // group_size
     for name, tensor in (("scales", scales), ("shifts", shifts)):
+        if tensor.dtype != torch.float16:
+            raise ValueError(f"TWLA GEMM `{name}` must use the checkpoint FP16 dtype.")
         if tensor.ndim != 2 or tuple(tensor.shape) != (groups, out_features):
             raise ValueError(
                 f"TWLA GEMM `{name}` has shape {tuple(tensor.shape)}, "
@@ -218,13 +269,14 @@ def _validate(
             raise ValueError(f"TWLA GEMM `{name}` must share the activation device.")
     if qweight.device != x.device:
         raise ValueError("TWLA GEMM packed weight must share the activation device.")
-    if out.dtype is not x.dtype or tuple(out.shape) != (rows, out_features):
-        raise ValueError(
-            f"TWLA GEMM output has dtype/shape {out.dtype}/{tuple(out.shape)}, "
-            f"expected {x.dtype}/{(rows, out_features)}."
-        )
-    if out.device != x.device:
-        raise ValueError("TWLA GEMM output must share the activation device.")
+    if out is not None:
+        if out.dtype is not x.dtype or tuple(out.shape) != (rows, out_features):
+            raise ValueError(
+                f"TWLA GEMM output has dtype/shape {out.dtype}/{tuple(out.shape)}, "
+                f"expected {x.dtype}/{(rows, out_features)}."
+            )
+        if out.device != x.device:
+            raise ValueError("TWLA GEMM output must share the activation device.")
     if bias is not None:
         if bias.ndim != 1 or bias.numel() != out_features:
             raise ValueError(
@@ -232,7 +284,7 @@ def _validate(
             )
         if bias.device != x.device:
             raise ValueError("TWLA GEMM bias must share the activation device.")
-    return rows, in_features, out_features, groups
+    return rows, in_features, out_features
 
 
 def twla_gemm(
@@ -246,15 +298,10 @@ def twla_gemm(
 ) -> torch.Tensor:
     """Launch the fused TWLA ternary GEMM and return the output tensor."""
 
+    rows, in_features, out_features = _validate(x, qweight, scales, shifts, group_size, bias, out)
     if out is None:
-        out_features = qweight.shape[1]
-        out = torch.empty(
-            (x.shape[0], out_features), dtype=x.dtype, device=x.device
-        )
-    rows, in_features, out_features, _ = _validate(
-        x, qweight, scales, shifts, group_size, bias, out
-    )
-    if rows == 0:
+        out = torch.empty((rows, out_features), dtype=x.dtype, device=x.device)
+    if rows == 0 or out_features == 0:
         return out
 
     block_m, block_n, num_warps, num_stages = twla_gemm_tile(
@@ -286,10 +333,10 @@ def twla_gemm(
             scales.stride(1),
             shifts.stride(0),
             shifts.stride(1),
+            bias.stride(0) if bias is not None else 0,
             out.stride(0),
             out.stride(1),
             HAS_BIAS=bias is not None,
-            OUT_FP32=out.dtype is torch.float32,
             BLOCK_M=block_m,
             BLOCK_N=block_n,
             BLOCK_K=block_k,
@@ -301,7 +348,6 @@ def twla_gemm(
 
 
 __all__ = [
-    "TWLA_FUSED_FAMILIES",
     "twla_gemm",
     "twla_gemm_block_k",
     "twla_gemm_tile",
