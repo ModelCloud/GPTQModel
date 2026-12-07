@@ -4,7 +4,7 @@
 import pytest
 import torch
 
-from gptqmodel import SearchConfig
+from gptqmodel import CodeBookSearchConfig
 from gptqmodel.nn_modules.qlinear.llvq_torch import LLVQLinear
 from gptqmodel.quantization.llvq_codec import (
     GAIN_BIT,
@@ -117,7 +117,7 @@ def test_block_hessian_feedback_solves_tail_normal_equations():
     weight[:, 7] *= 0.04
     samples = torch.randn(width * 2, width, generator=rng)
     hessian = samples.T @ samples / len(samples) + torch.eye(width)
-    config = LLVQConfig(search=SearchConfig("fast"), percdamp=0.0)
+    config = LLVQConfig(codebook_search=CodeBookSearchConfig("fast"), percdamp=0.0)
     task = LLVQ(layer, config)
     task.nsamples = len(samples)
     result, _ = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
@@ -173,7 +173,7 @@ def test_sparse_input_column_survives_rotation_pack_and_reload():
     weight[:, 37] *= 0.015
     weight[:4, 37] = torch.tensor([0.2, -0.17, 0.19, -0.14])
     layer = torch.nn.Linear(256, 128, bias=False)
-    config = LLVQConfig(search=SearchConfig())
+    config = LLVQConfig(codebook_search=CodeBookSearchConfig())
     hessian = torch.eye(256)
 
     class UnequalizedLLVQ(LLVQ):
@@ -243,15 +243,15 @@ def test_cuda_indexing_and_shortlist_match_reference(monkeypatch):
 def test_all_shells_config_round_trip():
     from gptqmodel.quantization.config import LLVQConfig, QuantizeConfig
 
-    assert QuantizeConfig(method="llvq").search == SearchConfig()
+    assert QuantizeConfig(method="llvq").codebook_search == CodeBookSearchConfig()
     with pytest.raises(ValueError, match="Conflicting"):
-        LLVQConfig(search=SearchConfig(), search_effort="fast")
-    config = QuantizeConfig(method="llvq", search=SearchConfig("all_shells"))
+        LLVQConfig(codebook_search=CodeBookSearchConfig(), search_effort="fast")
+    config = QuantizeConfig(method="llvq", codebook_search=CodeBookSearchConfig("all_shells"))
     payload = config.to_dict()
-    assert payload.pop("search") == {"preset": "all_shells"}
+    assert payload.pop("codebook_search") == {"preset": "all_shells"}
     assert "search_effort" not in payload
     for spelling in ("all_shells", "paper"):
         payload["search_effort"] = spelling
         restored = QuantizeConfig.from_quant_config(payload)
-        assert restored.search == config.search
-        assert QuantizeConfig.from_quant_config(restored.to_dict()).search == config.search
+        assert restored.codebook_search == config.codebook_search
+        assert QuantizeConfig.from_quant_config(restored.to_dict()).codebook_search == config.codebook_search

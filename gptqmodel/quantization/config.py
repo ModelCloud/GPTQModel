@@ -10386,7 +10386,7 @@ class TetraConfig(GPTQConfig):
 
 
 @dataclass(frozen=True)
-class SearchConfig:
+class CodeBookSearchConfig:
     """LLVQ codebook direction search over Leech-lattice shells."""
 
     preset: str = "balanced"
@@ -10402,7 +10402,7 @@ class LLVQConfig(TetraConfig):
 
     method: METHOD = field(default=METHOD.LLVQ)
     format: FORMAT = field(default=FORMAT.LLVQ)
-    search: Optional[SearchConfig] = field(default=None)
+    codebook_search: Optional[CodeBookSearchConfig] = field(default=None)
     search_effort: Optional[str] = field(default=None, repr=False)
     _METHOD = METHOD.LLVQ
     _EXPORT_FORMATS = (FORMAT.LLVQ,)
@@ -10412,26 +10412,26 @@ class LLVQConfig(TetraConfig):
 
     @property
     def _search_preset(self):
-        return self.search.preset
+        return self.codebook_search.preset
 
     def __post_init__(self):
-        if isinstance(self.search, dict):
-            self.search = SearchConfig(**self.search)
+        if isinstance(self.codebook_search, dict):
+            self.codebook_search = CodeBookSearchConfig(**self.codebook_search)
         if self.search_effort is not None:
-            legacy = SearchConfig("all_shells" if self.search_effort == "paper" else self.search_effort)
-            if self.search is not None and self.search != legacy:
-                raise ValueError("Conflicting LLVQ search and legacy search_effort settings.")
-            self.search = legacy
+            legacy = CodeBookSearchConfig("all_shells" if self.search_effort == "paper" else self.search_effort)
+            if self.codebook_search is not None and self.codebook_search != legacy:
+                raise ValueError("Conflicting LLVQ codebook_search and legacy search_effort settings.")
+            self.codebook_search = legacy
             self.search_effort = None
-        if self.search is None:
-            self.search = SearchConfig()
-        if not isinstance(self.search, SearchConfig):
-            raise TypeError("LLVQConfig.search requires a SearchConfig or its serialized dictionary.")
+        if self.codebook_search is None:
+            self.codebook_search = CodeBookSearchConfig()
+        if not isinstance(self.codebook_search, CodeBookSearchConfig):
+            raise TypeError("LLVQConfig.codebook_search requires a CodeBookSearchConfig or its serialized dictionary.")
         super().__post_init__()
 
     def _update_output_payload(self, out: Dict[str, Any]) -> None:
         super()._update_output_payload(out)
-        out["search"] = {"preset": self.search.preset}
+        out["codebook_search"] = {"preset": self.codebook_search.preset}
 
 
 FITQ_VALID_BITS: Tuple[int | float, ...] = (2, 2.5, 3, 3.5, 4, 5, 6)
