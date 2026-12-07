@@ -49,6 +49,7 @@ _SUPPORTED_CODEBOOKS = ("beta", "gaussian")
 _SUPPORTED_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 _QJL_REPLAY = math.sqrt(math.pi / 2.0)
 _FLOAT_TINY = torch.finfo(torch.float32).tiny
+_FLOAT32_MAX = torch.finfo(torch.float32).max
 
 
 def _check_head_dim(dim: int) -> None:
@@ -286,6 +287,25 @@ def _unpack_codes(packed: torch.Tensor, bits: int, width: int) -> torch.Tensor:
     return codes.reshape(*packed.shape[:-1], num_groups * 8)[..., :width]
 
 
+def _channel_mean(x: torch.Tensor) -> torch.Tensor:
+    """Mean over tokens for every ``(batch, head, channel)``, without overflow.
+
+    Scale channels that could overflow the FP32 sum by a power of two based
+    on the token count. This keeps small contributions representable when
+    much larger values cancel.
+    """
+
+    values = x.float()
+    length = values.shape[-2]
+    maximum = values.abs().amax(dim=-2, keepdim=True)
+    scale = torch.ones_like(maximum).masked_fill_(
+        maximum > _FLOAT32_MAX / (2 * length),
+        math.ldexp(0.5, -length.bit_length()),
+    )
+    mean = (values * scale).mean(dim=-2).div_(scale.squeeze(-2))
+    return mean.clamp_(-_FLOAT32_MAX, _FLOAT32_MAX)
+
+
 def _quantize_mse(
     x: torch.Tensor,
     bounds: torch.Tensor,
@@ -483,12 +503,24 @@ class TurboQuantLayer(CacheLayerMixin):
             # Freeze the key mean from the first non-empty chunk.  A chunk below
             # the minimum length disables centering for the lifetime of the cache.
             if self._center_keys and length >= self._center_min_tokens:
-                self._mu_k = key_states.float().mean(dim=-2).to(torch.float16)
+                # Keep the mean in FP32: the input range can exceed FP16, and a
+                # mean is bounded by the input maximum.
+                self._mu_k = _channel_mean(key_states)
                 self._center_applied = True
             else:
                 self._center_applied = False
+        half_scale = None
         if self._center_applied:
-            key_states = key_states.float() - self._mu_k.float().unsqueeze(-2)
+            mean = self._mu_k.unsqueeze(-2)
+            if self.dtype == torch.float16:
+                key_states = key_states.float() - mean
+            else:
+                # Centroids bounded by 3 and the QJL correction bound the
+                # reconstruction gain by 8 * head_dim.
+                maximum = (key_states - mean).abs_().amax(dim=-1, keepdim=True)
+                half_scale = maximum > _FLOAT32_MAX / (8 * self.head_dim)
+                scale = torch.ones_like(maximum).masked_fill_(half_scale, 0.5)
+                key_states = (key_states * scale).addcmul_(mean, scale, value=-1.0)
         if self._use_qjl:
             key_indices, key_rms, key_residual_norm, key_qjl = _quantize_prod(
                 key_states,
@@ -506,6 +538,9 @@ class TurboQuantLayer(CacheLayerMixin):
                 key_states, self._key_bounds, self._mse_signs
             )
             chunk = {}
+        if half_scale is not None:
+            # The RMS sign carries the scale in the same FP32 field.
+            key_rms = torch.where(half_scale.squeeze(-1), -key_rms, key_rms)
         value_indices, value_rms, _ = _quantize_mse(
             value_states, self._value_bounds, self._mse_signs
         )
@@ -538,6 +573,10 @@ class TurboQuantLayer(CacheLayerMixin):
             self.head_dim,
         )
         key_rms = torch.cat([chunk["k_rms"] for chunk in self._chunks], dim=-1)
+        scale = None
+        if self._mu_k is not None and self.dtype != torch.float16:
+            scale = torch.ones_like(key_rms).masked_fill_(key_rms < 0, 0.5).unsqueeze(-1)
+            key_rms.abs_()
         value_indices = _unpack_codes(
             torch.cat([chunk["v_indices"] for chunk in self._chunks], dim=-2),
             self._value_bits,
@@ -576,7 +615,12 @@ class TurboQuantLayer(CacheLayerMixin):
             self._mse_signs,
         )
         if self._mu_k is not None:
-            keys = keys + self._mu_k.float().unsqueeze(-2)
+            mean = self._mu_k.unsqueeze(-2)
+            if scale is None:
+                keys.add_(mean)
+            else:
+                # Restore the mean in the residual's units before scaling up.
+                keys.addcmul_(mean, scale).mul_(scale.reciprocal())
         limit = torch.finfo(self.dtype).max
         return keys.clamp_(-limit, limit).to(self.dtype), values.clamp_(-limit, limit).to(self.dtype)
 

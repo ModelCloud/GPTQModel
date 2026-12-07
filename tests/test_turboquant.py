@@ -485,6 +485,116 @@ def test_cache_preserves_scale_for_large_and_small_vectors(dtype, large, small):
         )
 
 
+@pytest.mark.parametrize(
+    ("dtype", "level"),
+    [
+        (torch.bfloat16, 65280.0),
+        (torch.bfloat16, 65536.0),
+        (torch.float32, 65519.0),
+        (torch.float32, 65520.0),
+        (torch.float32, -65520.0),
+        (torch.float32, 1e38),
+        (torch.float16, 65504.0),
+    ],
+)
+def test_cache_centered_keys_stay_finite_at_large_finite_values(dtype, level):
+    # A finite key mean can exceed FP16's 65504 limit, and a constant FP32 value
+    # near 1e38 overflows a direct FP32 sum over 16 tokens.
+    key, value = _states(batch=1, heads=1, length=16, dim=64, dtype=dtype, seed=23)
+    key = torch.full_like(key, level)
+    expected_mu = key.double().mean(dim=-2)
+    cache = make_turboquant_cache(
+        _config(), TurboQuantConfig(key_bits=4, value_bits=4)
+    )
+    keys, values = _materialize(cache, key, value)
+
+    mu_k = cache.layers[0]._mu_k
+    assert mu_k is not None
+    assert mu_k.dtype == torch.float32
+    assert torch.isfinite(mu_k).all()
+    torch.testing.assert_close(mu_k.double(), expected_mu, rtol=1e-6, atol=0)
+    assert torch.isfinite(keys).all() and torch.isfinite(values).all()
+
+    # A finite query must produce finite attention logits that match the dense
+    # keys. Centering is a shift, so constant keys reconstruct exactly.
+    query = torch.full((1, 1, 1, 64), 2.0**-8, dtype=torch.float64)
+    reference = query @ key.double().transpose(-1, -2) / math.sqrt(64)
+    actual = query @ keys.double().transpose(-1, -2) / math.sqrt(64)
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, reference, rtol=1e-6, atol=0)
+
+
+def test_cache_key_mean_preserves_signal_after_large_values_cancel():
+    tokens = torch.tensor([1e38, -1e38, 2.0**-30, 0.0], dtype=torch.float32).repeat(4)
+    key = tokens.view(1, 1, 16, 1).expand(1, 1, 16, 8)
+    cache = _make_cache()
+    _materialize(cache, key, torch.zeros_like(key))
+
+    mean = cache.layers[0]._mu_k
+    expected = math.fsum(tokens.tolist()) / tokens.numel()
+    torch.testing.assert_close(mean, torch.full_like(mean, expected), rtol=1e-6, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("use_qjl", [False, True])
+def test_cache_centered_decode_preserves_the_range_of_the_residual(dtype, use_qjl):
+    dim = 8
+    limit = torch.finfo(dtype).max
+    prefill = torch.full((1, 1, 16, dim), -limit, dtype=dtype)
+    decode = torch.full((1, 1, 3, dim), limit, dtype=dtype)
+    decode[..., 1, :] *= 0.75
+    decode[..., 2, :] = -limit * (1.0 - 2.0**-7)
+    policy = TurboQuantConfig(use_qjl=use_qjl)
+
+    cache = make_turboquant_cache(_config(), policy)
+    _materialize(cache, prefill, torch.zeros_like(prefill))
+    keys, _ = _materialize(cache, decode, torch.zeros_like(decode))
+
+    # A binary rescaling preserves the rotation and code selection. At this
+    # amplitude the reference can reconstruct and restore the mean in FP32
+    # with the ordinary RMS. Widen before rescaling back.
+    factor = 2.0**-10
+    reference_cache = make_turboquant_cache(_config(), policy)
+    _materialize(
+        reference_cache, prefill.float() * factor, torch.zeros_like(prefill, dtype=torch.float32)
+    )
+    reference, _ = _materialize(
+        reference_cache, decode.float() * factor, torch.zeros_like(decode, dtype=torch.float32)
+    )
+    expected = (reference.double() / factor).clamp(-limit, limit).to(dtype)
+
+    # The first two vectors exceed FP32's range with distinct magnitudes.
+    # The third uses the ordinary RMS in the same chunk.
+    centered = decode.double() - prefill.double().mean(dim=-2, keepdim=True)
+    assert centered[..., :2, :].min() > torch.finfo(torch.float32).max
+    assert centered[..., 2, :].abs().max() < torch.finfo(torch.float32).max / (8 * dim)
+    torch.testing.assert_close(keys, expected, rtol=1e-6, atol=0)
+    query = torch.full((1, 1, 1, dim), 0.125, dtype=torch.float64)
+    actual_logits = query @ keys[..., -3:, :].double().transpose(-1, -2)
+    expected_logits = query @ expected[..., -3:, :].double().transpose(-1, -2)
+    assert expected_logits[..., 0] > expected_logits[..., 1]
+    torch.testing.assert_close(actual_logits, expected_logits, rtol=1e-6, atol=0)
+
+
+def test_cache_centered_keys_stay_finite_when_centering_exceeds_fp32_range():
+    # The frozen mean of 15 negative and one positive BF16 maximum is negative;
+    # subtracting it from the positive maximum exceeds the FP32 finite range.
+    dtype = torch.bfloat16
+    limit = torch.finfo(dtype).max
+    key = torch.empty((1, 1, 16, 64), dtype=dtype)
+    key[:, :, :1, :] = limit
+    key[:, :, 1:, :] = -limit
+    value = torch.zeros_like(key)
+    cache = make_turboquant_cache(
+        _config(), TurboQuantConfig(key_bits=4, value_bits=4)
+    )
+    keys, values = _materialize(cache, key, value)
+
+    assert cache.layers[0]._mu_k is not None
+    assert torch.isfinite(cache.layers[0]._mu_k).all()
+    assert torch.isfinite(keys).all() and torch.isfinite(values).all()
+
+
 def test_cache_can_retry_after_materialization_fails(monkeypatch):
     from gptqmodel.utils import turboquant
 
@@ -547,8 +657,11 @@ def test_cache_centered_keys_remove_a_constant_channel_offset():
     centered_error = (centered_keys.float() - key).abs()
     assert float(centered_error.mean()) < 0.5 * float(plain_error.mean())
     assert float(centered_error.max()) < float(plain_error.max())
-    expected_mu = key.float().mean(dim=-2).to(torch.float16)
-    torch.testing.assert_close(centered.layers[0]._mu_k, expected_mu, rtol=0, atol=0)
+    expected_mu = key.double().mean(dim=-2)
+    assert centered.layers[0]._mu_k.dtype == torch.float32
+    torch.testing.assert_close(
+        centered.layers[0]._mu_k.double(), expected_mu, rtol=1e-6, atol=1e-6
+    )
 
 
 def test_cache_key_mean_is_frozen_after_the_first_chunk():
@@ -559,7 +672,7 @@ def test_cache_key_mean_is_frozen_after_the_first_chunk():
     _materialize(cache, key[:, :, :8], value[:, :, :8])
     mu_k = cache.layers[0]._mu_k.clone()
     torch.testing.assert_close(
-        mu_k, key[:, :, :8].float().mean(dim=-2).to(torch.float16), rtol=0, atol=0
+        mu_k.double(), key[:, :, :8].double().mean(dim=-2), rtol=1e-6, atol=1e-6
     )
 
     _materialize(cache, key[:, :, 8:] + 50.0, value[:, :, 8:])
@@ -602,7 +715,7 @@ def test_cache_centered_storage_includes_the_frozen_mean():
     key, value = _states(batch=2, heads=2, length=20, dim=64, seed=13)
     _materialize(cache, key, value)
     per_vector = 24 + 4 + 2 + 8 + 24 + 4
-    mu_bytes = 2 * 2 * 64 * 2
+    mu_bytes = 2 * 2 * 64 * 4
     assert cache.storage_bytes() == 2 * 2 * 20 * per_vector + mu_bytes
 
 
