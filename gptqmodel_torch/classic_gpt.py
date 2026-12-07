@@ -105,17 +105,21 @@ def _activation(config):
 
 
 class _SerialBlock(nn.Module):
+    attention_class = None
+
     def __init__(self, config, index, group):
         super().__init__()
         width, eps = config["hidden_size"], config["layer_norm_epsilon"]
-        attention = _NeoAttention if config["model_type"] == "gpt_neo" else _BigCodeAttention
+        attention = self.attention_class
+        if attention is None:
+            attention = _NeoAttention if config["model_type"] == "gpt_neo" else _BigCodeAttention
         self.attn = attention(config, index, group)
         self.ln_1 = nn.LayerNorm(width, eps)
         self.ln_2 = nn.LayerNorm(width, eps)
         self.mlp = _MLP(config, group, _activation(config))
 
-    def forward(self, x, rotations, mask, cache):
-        x = x + self.attn(self.ln_1(x), mask, cache)
+    def forward(self, x, rotations, mask, cache, **attention_inputs):
+        x = x + self.attn(self.ln_1(x), mask, cache, **attention_inputs)
         return x + self.mlp(self.ln_2(x))
 
 
@@ -129,6 +133,33 @@ class _ParallelBlock(nn.Module):
     def forward(self, x, rotations, mask, cache):
         normalized = self.ln_1(x)
         return self.attn(normalized, rotations, mask, cache) + self.mlp(normalized) + x
+
+
+class _PanguAttention(nn.Module):
+    def __init__(self, config, index, group):
+        super().__init__()
+        self.index = index
+        width = config["hidden_size"]
+        self.head_dim = width // config["n_head"]
+        self.scale = self.head_dim**-0.5 if config["scale_attn_weights"] else 1.0
+        for name in ("q_proj", "k_proj", "v_proj", "c_proj"):
+            self.add_module(name, packed_linear(config, width, width, group, True))
+
+    def forward(self, hidden, mask, cache, *, custom_query=None):
+        query_source = hidden if custom_query is None else custom_query
+        query, key, value = (
+            projection(source).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
+            for projection, source in ((self.q_proj, query_source), (self.k_proj, hidden), (self.v_proj, hidden))
+        )
+        return self.c_proj(_attend(query, key, value, self.index, mask, cache, self.scale))
+
+
+class _PanguBlock(_SerialBlock):
+    attention_class = _PanguAttention
+
+    def __init__(self, config, index, group):
+        super().__init__(config, index, group)
+        self.top_query = index == config["n_layer"] - 1
 
 
 class _PostNormBlock(nn.Module):
@@ -337,27 +368,103 @@ class StandaloneGPTNeo(_ClassicGPT):
         for i, window in enumerate(self.layer_windows):
             prefix = f"transformer.h.{i}.attn.attention."
             scalar = refs.pop(prefix + "masked_bias", None)
-            if scalar is not None and (
-                scalar.shape != () or scalar.dtype != torch.float32 or scalar.load().item() != -1e9
-            ):
-                raise ValueError(f"Invalid historical GPT-Neo masked_bias at {scalar.name}")
             mask = refs.pop(prefix + "bias", None)
-            if mask is None:
-                continue
-            if mask.shape != (1, 1, size, size) or mask.dtype not in (torch.uint8, torch.bool):
-                raise ValueError(f"Invalid historical GPT-Neo mask at {mask.name}")
-            values = mask.load()[0, 0]
-            positions = torch.arange(size, device="cpu")
-            # Bound the validation scratch even when the context is long.
-            rows = max(1, 262144 // size)
-            for start in range(0, size, rows):
-                queries = positions[start : start + rows, None]
-                expected = positions <= queries
-                if window is not None:
-                    expected &= positions > queries - window
-                if not torch.equal(values[start : start + rows], expected):
-                    raise ValueError(f"Invalid historical GPT-Neo mask values at {mask.name}")
+            _validate_attention_metadata(mask, scalar, size, window, "GPT-Neo")
         return CheckpointIndexView(refs) if len(refs) != len(index.refs) else index
+
+
+def _validate_attention_metadata(mask, scalar, size, window, family, *, sentinel=-1e9, dtypes=(torch.float32,)):
+    if scalar is not None and (
+        scalar.shape != () or scalar.dtype not in dtypes
+        or scalar.load().item() != torch.tensor(sentinel, dtype=scalar.dtype, device="cpu").item()
+    ):
+        raise ValueError(f"Invalid historical {family} masked_bias at {scalar.name}")
+    if mask is None:
+        return
+    if mask.shape != (1, 1, size, size) or mask.dtype not in (torch.uint8, torch.bool):
+        raise ValueError(f"Invalid historical {family} mask at {mask.name}")
+    values = mask.load()[0, 0]
+    positions = torch.arange(size, device="cpu")
+    # Bound the validation scratch even when the context is long.
+    rows = max(1, 262144 // size)
+    for start in range(0, size, rows):
+        queries = positions[start : start + rows, None]
+        expected = positions <= queries
+        if window is not None:
+            expected &= positions > queries - window
+        if not torch.equal(values[start : start + rows], expected):
+            raise ValueError(f"Invalid historical {family} mask values at {mask.name}")
+
+
+class StandalonePangu(_ClassicGPT):
+    family = "gpt_pangu"
+    architecture = "GPTPanguForCausalLM"
+    block_class = _PanguBlock
+    final_norm_name = "output_norm"
+    auxiliary_files = ("vocab.model",)
+    defaults = {
+        "vocab_size": 40000, "max_position_embeddings": 1024, "hidden_size": 2560, "num_heads": 32,
+        "num_layers": 32, "activation_function": "gelu", "layer_norm_epsilon": 1e-5,
+        "tie_word_embeddings": True, "scale_attn_weights": True,
+    }
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.transformer.wqe = nn.Embedding(self.config["n_positions"], self.config["hidden_size"])
+        self.transformer.output_norm = nn.Identity()
+        self.auxiliary_tensor_keys = tuple(
+            f"transformer.h.{i}.attn.{name}"
+            for i in range(len(self.layer_windows))
+            for name in ("bias", "masked_bias")
+        )
+
+    def configure(self, config):
+        config.update(
+            n_embd=config["hidden_size"],
+            n_head=config.get("num_attention_heads", config["num_heads"]),
+            n_layer=config.get("num_hidden_layers", config["num_layers"]),
+            n_positions=config["max_position_embeddings"],
+            n_inner=config.get("intermediate_size"),
+        )
+
+    def normalize_checkpoint_index(self, index):
+        # Validate the release buffers. Conversion keeps them for the integrated
+        # loader, while the standalone cache builds the active mask per request.
+        for i in range(len(self.layer_windows)):
+            prefix = f"transformer.h.{i}.attn."
+            _validate_attention_metadata(
+                index.refs.get(prefix + "bias"), index.refs.get(prefix + "masked_bias"),
+                self.config["n_positions"], None, "PanGu", sentinel=-10000.0,
+                dtypes=(torch.float32, torch.float16, torch.bfloat16),
+            )
+        return index
+
+    forward = _StandaloneDecoder.forward
+
+    def rotary_embeddings(self, position_ids, dtype):
+        return position_ids
+
+    def rotary_embeddings_for_step(self, position_ids, dtype, cache):
+        if getattr(cache, "is_paged_dispatch_cache", False):
+            past = max(request.position for request in cache.requests)
+        else:
+            past = 0 if cache is None else cache.get_seq_length()
+        if past + position_ids.size(-1) > self.config["n_positions"]:
+            raise ValueError("PanGu context exceeds max_position_embeddings")
+        return position_ids
+
+    def run_block(self, layer, hidden, position_ids, mask, cache):
+        if layer.top_query:
+            query = self.transformer.wqe(position_ids).expand(hidden.size(0), -1, -1)
+            return layer(self.transformer.ln_f(hidden), None, mask, cache, custom_query=query)
+        return layer(hidden, None, mask, cache)
+
+    def run_layers(self, hidden, input_ids, rotations, masks, cache, *, token_type_ids=None):
+        if token_type_ids is not None:
+            hidden = hidden + self.embed(token_type_ids)
+        for layer in self.transformer.h:
+            hidden = self.run_block(layer, hidden, rotations, masks[None], cache)
+        return hidden
 
 
 class StandaloneCodeGen(_ClassicGPT):

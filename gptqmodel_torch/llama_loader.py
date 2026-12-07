@@ -13,6 +13,7 @@ from .checkpoint import (
     CheckpointIndexView,
     _checkpoint_index,
     _model_index,
+    auxiliary_checkpoint_keys,
     checkpoint_float_dtype,
     checkpoint_tied_keys,
 )
@@ -74,9 +75,9 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
     shared = None
     keep_in_fp32 = frozenset(getattr(model, "keep_in_fp32", ()))
     index = _model_index(index, model)
-    prefixes = getattr(model, "auxiliary_tensor_prefixes", ())
-    if prefixes and any(k.startswith(prefixes) for k in index.refs):
-        index = CheckpointIndexView({k: ref for k, ref in index.refs.items() if not k.startswith(prefixes)})
+    auxiliary = auxiliary_checkpoint_keys(index, model)
+    if auxiliary:
+        index = CheckpointIndexView({k: ref for k, ref in index.refs.items() if k not in auxiliary})
     if dtype is None:
         embedding = getattr(model, "tied_embedding_key", "model.embed_tokens.weight")
         for key in tied or (embedding,):

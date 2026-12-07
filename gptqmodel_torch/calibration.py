@@ -136,6 +136,12 @@ class CalibrationPlan:
     def layer_groups(self, layer):
         return self.groups
 
+    def layer_inputs(self, layer):
+        return ()
+
+    def replay(self, model, layer, hidden, positions, mask):
+        return layer(hidden, positions, mask, None)
+
     def projection_keys(self, model):
         return {
             f"{self.layers}.{i}.{path}.weight"
@@ -156,6 +162,20 @@ class _DeciPlan(CalibrationPlan):
             if module is not None:
                 groups.extend(((f"{name}.{replacement}",),) if hasattr(module, replacement) else full)
         return groups
+
+
+class _PanguPlan(CalibrationPlan):
+    def layer_groups(self, layer):
+        if layer.top_query:
+            q, k, v = self.groups[0]
+            return ((q,), (k, v), *self.groups[1:])
+        return self.groups
+
+    def layer_inputs(self, layer):
+        return ("transformer.wqe", "transformer.ln_f") if layer.top_query else ()
+
+    def replay(self, model, layer, hidden, positions, mask):
+        return model.run_block(layer, hidden, positions, mask, None)
 
 
 _GATED = CalibrationPlan()
@@ -204,6 +224,9 @@ _CALIBRATION_PLANS.update({
         "transformer.h",
     ),
     "gpt_neo": CalibrationPlan((*_NESTED_ATTENTION, *_GPT2.groups[2:]), _GPT2.layers, _GPT2.extra_embeddings),
+    "gpt_pangu": _PanguPlan(
+        (("attn.q_proj", "attn.k_proj", "attn.v_proj"), *_GPT2.groups[1:]), _GPT2.layers, _GPT2.extra_embeddings,
+    ),
     "gpt_neox": _NEOX,
     "gpt_neox_japanese": CalibrationPlan(_NEOX.groups, "gpt_neox_japanese.layers"),
     "gptj": CalibrationPlan(
@@ -291,13 +314,16 @@ def calibrated_decoder_tensors(
                     dense = nn.Linear(packed.in_features, packed.out_features, bias=packed.bias is not None)
                 layer.set_submodule(path, dense)
         _load_parameters(layer, prefix, index, replay_dtype, keep_in_fp32)
+        inputs = tuple((path, model.get_submodule(path)) for path in plan.layer_inputs(layer))
+        for path, module in inputs:
+            _load_parameters(module, path, index, replay_dtype, keep_in_fp32)
 
         def run(x):
             length = x.size(1)
             pos = torch.arange(length, device=x.device)[None]
             rotations = model.rotary_embeddings(pos, x.dtype)
             mask = None if window is None else _window_mask(None, None, 0, length, window, x, layer_idx)
-            return layer(x, rotations, mask, None)
+            return plan.replay(model, layer, x, rotations, mask)
 
         for group in groups:
             first = layer.get_submodule(group[0])
@@ -326,5 +352,7 @@ def calibrated_decoder_tensors(
             hidden[i] = run(x)
         # Release this block before materializing the next one.
         layers[layer_idx] = nn.Identity()
+        for _, module in inputs:
+            module.to_empty(device="meta")
         if groups:
             del packed, values

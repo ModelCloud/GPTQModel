@@ -948,6 +948,7 @@ _DECODERS = {
     "gpt-sw3": (".gpt2", "StandaloneGPT2"),
     "gpt_bigcode": (".classic_gpt", "StandaloneGPTBigCode"),
     "gpt_neo": (".classic_gpt", "StandaloneGPTNeo"),
+    "gpt_pangu": (".classic_gpt", "StandalonePangu"),
     "gpt2": (".gpt2", "StandaloneGPT2"),
     "gptj": (".gptj", "StandaloneGPTJ"),
     "falcon": (".falcon", "StandaloneFalcon"),

@@ -155,6 +155,14 @@ def _model_index(index, model):
     return normalize(index) if normalize is not None else index
 
 
+def auxiliary_checkpoint_keys(index, model):
+    keys = set(getattr(model, "auxiliary_tensor_keys", ())).intersection(index.keys())
+    prefixes = getattr(model, "auxiliary_tensor_prefixes", ())
+    if prefixes:
+        keys.update(key for key in index.keys() if key.startswith(prefixes))
+    return keys
+
+
 def checkpoint_tensors(directory, *, model=None):
     """Yield (name, CPU tensor) from a local single-file or indexed checkpoint."""
     index = _model_index(_checkpoint_index(directory), model)
@@ -398,7 +406,7 @@ def _quantize_checkpoint(
     index = _model_index(index, model)
     keys = set(index.keys())
     tied_keys = checkpoint_tied_keys(model)
-    auxiliary = {key for key in keys if key.startswith(getattr(model, "auxiliary_tensor_prefixes", ()))}
+    auxiliary = auxiliary_checkpoint_keys(index, model)
     expected = set(shapes) | auxiliary
     if tied_keys and keys.intersection(tied_keys):
         expected -= set(tied_keys) - keys
