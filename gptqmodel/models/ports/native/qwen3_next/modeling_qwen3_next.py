@@ -5,42 +5,17 @@
 from dataclasses import dataclass
 
 from torch import nn
-from transformers.modeling_layers import (
-    GenericForQuestionAnswering,
-    GenericForSequenceClassification,
-    GenericForTokenClassification,
-)
-from transformers.modeling_outputs import (
-    BaseModelOutputWithPooling,
-    MoeModelOutputWithPast,
-    MultimodalMoeBaseModelOutputWithPast,
-    MultimodalMoeCausalLMOutputWithPast,
-)
+from transformers.modeling_layers import GenericForQuestionAnswering, GenericForSequenceClassification, GenericForTokenClassification
+from transformers.modeling_outputs import BaseModelOutputWithPooling, MoeModelOutputWithPast, MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
 
-from .._qwen_delta import (
-    GatedDeltaNet,
-    GatedRMSNorm,
-    OffsetRMSNorm,
-    l2norm,
-    torch_chunk_gated_delta_rule,
-    torch_recurrent_gated_delta_rule,
-)
-from .._qwen_hybrid import (
-    HybridAttention,
-    HybridDecoderLayer,
-    HybridMoE,
-    HybridMultimodalRotaryEmbedding,
-    HybridPreTrainedModel,
-    HybridRotaryEmbedding,
-    HybridTextModel,
-    apply_rotary_pos_emb,
-)
+from .._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm, l2norm, torch_chunk_gated_delta_rule, torch_recurrent_gated_delta_rule
+from .._qwen_hybrid import HybridAttention, HybridDecoderLayer, HybridMoE, HybridMultimodalRotaryEmbedding, HybridPreTrainedModel, HybridRotaryEmbedding, HybridTextModel, apply_rotary_pos_emb
 from ..qwen2.modeling_qwen2 import Qwen2ForCausalLM, eager_attention_forward
-from ..qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP as Qwen3NextMLP
-from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM, Qwen3MoeTopKRouter, load_balancing_loss_func
+from ..qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
+from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts, Qwen3MoeForCausalLM, Qwen3MoeTopKRouter, load_balancing_loss_func
 from .configuration_qwen3_next import Qwen3NextConfig
 
 
@@ -48,7 +23,12 @@ class Qwen3NextRMSNorm(OffsetRMSNorm):
     pass
 
 
-Qwen3NextRMSNormGated = GatedRMSNorm
+class Qwen3NextRMSNormGated(GatedRMSNorm):
+    pass
+
+
+class Qwen3NextMLP(Qwen2MoeMLP):
+    pass
 
 
 class Qwen3NextAttention(HybridAttention):
@@ -60,10 +40,27 @@ class Qwen3NextRotaryEmbedding(HybridRotaryEmbedding):
 
 
 class Qwen3NextGatedDeltaNet(GatedDeltaNet):
+    gated_norm_class = Qwen3NextRMSNormGated
     combined_projections = True
 
 
+class Qwen3NextTopKRouter(Qwen3MoeTopKRouter):
+    pass
+
+
+class Qwen3NextExperts(Qwen3MoeExperts):
+    pass
+
+
+class Qwen3NextSparseMoeBlock(HybridMoE):
+    router_class = Qwen3NextTopKRouter
+    experts_class = Qwen3NextExperts
+    mlp_class = Qwen3NextMLP
+
+
 class Qwen3NextDecoderLayer(HybridDecoderLayer):
+    mlp_class = Qwen3NextMLP
+    moe_class = Qwen3NextSparseMoeBlock
     delta_class = Qwen3NextGatedDeltaNet
     attn_class = Qwen3NextAttention
     norm_class = Qwen3NextRMSNorm
@@ -80,11 +77,7 @@ class Qwen3NextModel(HybridTextModel, Qwen3NextPreTrainedModel):
     layer_class = Qwen3NextDecoderLayer
     rotary_class = Qwen3NextRotaryEmbedding
     multimodal = False
-    _can_record_outputs = {
-        "hidden_states": Qwen3NextDecoderLayer,
-        "attentions": Qwen3NextAttention,
-        "router_logits": OutputRecorder(Qwen3MoeTopKRouter, index=0),
-    }
+    _can_record_outputs = {"hidden_states": Qwen3NextDecoderLayer, "attentions": Qwen3NextAttention, "router_logits": OutputRecorder(Qwen3MoeTopKRouter, index=0)}
     output_class = MoeModelOutputWithPast
 
 
@@ -135,11 +128,4 @@ class Qwen3NextForQuestionAnswering(GenericForQuestionAnswering, Qwen3NextPreTra
         self.post_init()
 
 
-__all__ = [
-    "Qwen3NextPreTrainedModel",
-    "Qwen3NextModel",
-    "Qwen3NextForCausalLM",
-    "Qwen3NextForSequenceClassification",
-    "Qwen3NextForTokenClassification",
-    "Qwen3NextForQuestionAnswering",
-]
+__all__ = ['Qwen3NextPreTrainedModel', 'Qwen3NextModel', 'Qwen3NextForCausalLM', 'Qwen3NextForSequenceClassification', 'Qwen3NextForTokenClassification', 'Qwen3NextForQuestionAnswering']

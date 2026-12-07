@@ -14,8 +14,8 @@ from ...qwen4.modeling_qwen4 import (
     Qwen4MultimodalOutput,
     Qwen4TextModel,
 )
-from ...qwen4.modeling_qwen4 import Qwen4IndexedAttention as Qwen4ExpTextAttention
-from ...qwen4.modeling_qwen4 import Qwen4Indexer as Qwen4ExpTextQSAIndexer
+from ...qwen4.modeling_qwen4 import Qwen4IndexedAttention
+from ...qwen4.modeling_qwen4 import Qwen4Indexer
 from .._qwen4_components import (
     Qwen4ExpPreTrainedModel,
     Qwen4ExpTextExperts,
@@ -38,7 +38,17 @@ from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
 from .configuration_qwen4_exp import Qwen4ExpConfig, Qwen4ExpTextConfig
 
 
+class Qwen4ExpTextQSAIndexer(Qwen4Indexer):
+    pass
+
+
+class Qwen4ExpTextAttention(Qwen4IndexedAttention):
+    indexer_class = Qwen4ExpTextQSAIndexer
+
+
 class Qwen4ExpTextDecoderLayer(Qwen4DecoderLayer):
+    attention_class = Qwen4ExpTextAttention
+
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         # Allocate the checkpoint blocks in attention, feed-forward, PLE, residual order.

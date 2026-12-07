@@ -83,12 +83,14 @@ class Idefics2VisionTransformer(Idefics2PreTrainedModel):
     input_modalities = ("image",)
     _input_embed_layer = "patch_embedding"
     _can_record_outputs = {"hidden_states": Idefics2EncoderLayer, "attentions": CLIPAttention}
+    embeddings_type = Idefics2VisionEmbeddings
+    encoder_type = Idefics2Encoder
     _no_split_modules = ["Idefics2EncoderLayer"]
 
     def __init__(self, config):
         super().__init__(config)
-        self.embeddings = Idefics2VisionEmbeddings(config)
-        self.encoder = Idefics2Encoder(config)
+        self.embeddings = self.embeddings_type(config)
+        self.encoder = self.encoder_type(config)
         self.post_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_init()
 

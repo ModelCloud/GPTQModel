@@ -11,9 +11,10 @@ def l2norm(x, dim=-1, eps=1e-6):
 
 
 def _head_major(q, k, v, g, beta, normalize):
+    q, k, v, g, beta = [x.transpose(1, 2).float() for x in (q, k, v, g, beta)]
     if normalize:
         q, k = l2norm(q), l2norm(k)
-    return [x.transpose(1, 2).contiguous().float() for x in (q, k, v, g, beta)]
+    return q, k, v, g, beta
 
 
 def torch_chunk_gated_delta_rule(query, key, value, g, beta, chunk_size=64, initial_state=None,
@@ -100,6 +101,7 @@ def apply_mask_to_padding_states(hidden_states, attention_mask):
 
 
 class GatedDeltaNet(nn.Module):
+    gated_norm_class = GatedRMSNorm
     combined_projections = False
 
     def __init__(self, config, layer_idx):
@@ -121,7 +123,7 @@ class GatedDeltaNet(nn.Module):
         if self.combined_projections:
             self.in_proj_qkvz = nn.Linear(self.hidden_size, self.conv_dim + self.value_dim, bias=False)
             self.in_proj_ba = nn.Linear(self.hidden_size, self.num_v_heads * 2, bias=False)
-        self.norm = GatedRMSNorm(self.head_v_dim, config.rms_norm_eps)
+        self.norm = self.gated_norm_class(self.head_v_dim, config.rms_norm_eps)
         self.out_proj = nn.Linear(self.value_dim, self.hidden_size, bias=False)
         if not self.combined_projections:
             self.in_proj_qkv = nn.Linear(self.hidden_size, self.conv_dim, bias=False)

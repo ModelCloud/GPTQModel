@@ -53,7 +53,7 @@ class Qwen3VLTextAttention(Qwen3Attention):
         nn.Module.__init__(self)
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = config.head_dim
+        self.head_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
         self.scaling = self.head_dim**-0.5
         self.layer_type = "full_attention"
         self.sliding_window = None
@@ -119,12 +119,15 @@ class Qwen3VLVisionMLP(nn.Module):
 
 
 class Qwen3VLVisionBlock(VisionBlock):
+    attention_class = Qwen3VLVisionAttention
+    mlp_class = Qwen3VLVisionMLP
+
     def __init__(self, config, attn_implementation="sdpa"):
         nn.Module.__init__(self)
         self.norm1 = nn.LayerNorm(config.hidden_size, eps=1e-6)
         self.norm2 = nn.LayerNorm(config.hidden_size, eps=1e-6)
-        self.attn = Qwen3VLVisionAttention(config)
-        self.mlp = Qwen3VLVisionMLP(config)
+        self.attn = self.attention_class(config)
+        self.mlp = self.mlp_class(config)
 
 
 class Qwen3VLVisionPatchMerger(nn.Module):
@@ -143,6 +146,10 @@ class Qwen3VLVisionPatchMerger(nn.Module):
 
 class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
     vision_output_class = BaseModelOutputWithDeepstackFeatures
+    patch_class = Qwen3VLVisionPatchEmbed
+    rotary_class = Qwen3VLVisionRotaryEmbedding
+    merger_class = Qwen3VLVisionPatchMerger
+    has_deepstack = True
     block_class = Qwen3VLVisionBlock
     config_class = Qwen3VLVisionConfig
     input_modalities = ("image", "video")
@@ -151,15 +158,16 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.spatial_merge_size = config.spatial_merge_size
-        self.patch_embed = Qwen3VLVisionPatchEmbed(config)
+        self.patch_embed = self.patch_class(config)
         self.pos_embed = nn.Embedding(config.num_position_embeddings, config.hidden_size)
-        self.rotary_emb = Qwen3VLVisionRotaryEmbedding(config)
+        self.rotary_emb = self.rotary_class(config)
         self.blocks = nn.ModuleList(self.block_class(config) for _ in range(config.depth))
-        self.merger = Qwen3VLVisionPatchMerger(config)
+        self.merger = self.merger_class(config)
         self.deepstack_visual_indexes = getattr(config, "deepstack_visual_indexes", ())
-        self.deepstack_merger_list = nn.ModuleList(
-            Qwen3VLVisionPatchMerger(config, True) for _ in self.deepstack_visual_indexes
-        )
+        if self.has_deepstack:
+            self.deepstack_merger_list = nn.ModuleList(
+                self.merger_class(config, True) for _ in self.deepstack_visual_indexes
+            )
         self.post_init()
 
     @merge_with_config_defaults

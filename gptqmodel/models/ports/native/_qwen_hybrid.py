@@ -84,11 +84,15 @@ class HybridAttention(nn.Module):
 
 
 class HybridMoE(nn.Module):
+    router_class = Qwen3MoeTopKRouter
+    experts_class = Qwen3MoeExperts
+    mlp_class = Qwen2MoeMLP
+
     def __init__(self, config):
         super().__init__()
-        self.gate = Qwen3MoeTopKRouter(config)
-        self.experts = Qwen3MoeExperts(config)
-        self.shared_expert = Qwen2MoeMLP(config, config.shared_expert_intermediate_size)
+        self.gate = self.router_class(config)
+        self.experts = self.experts_class(config)
+        self.shared_expert = self.mlp_class(config, config.shared_expert_intermediate_size)
         self.shared_expert_gate = nn.Linear(config.hidden_size, 1, bias=False)
 
     def forward(self, x):
@@ -100,6 +104,8 @@ class HybridMoE(nn.Module):
 
 
 class HybridDecoderLayer(GradientCheckpointingLayer):
+    mlp_class = Qwen2MoeMLP
+    moe_class = HybridMoE
     delta_class = GatedDeltaNet
     attn_class = HybridAttention
     norm_class = OffsetRMSNorm
@@ -114,7 +120,7 @@ class HybridDecoderLayer(GradientCheckpointingLayer):
             self.self_attn = self.attn_class(config, layer_idx)
         sparse = (getattr(config, "num_experts", 0) > 0 and layer_idx not in getattr(config, "mlp_only_layers", ())
                   and (layer_idx + 1) % getattr(config, "decoder_sparse_step", 1) == 0)
-        self.mlp = HybridMoE(config) if sparse else Qwen2MoeMLP(config)
+        self.mlp = self.moe_class(config) if sparse else self.mlp_class(config)
         self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
 

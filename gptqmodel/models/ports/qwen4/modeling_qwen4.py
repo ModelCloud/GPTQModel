@@ -130,6 +130,8 @@ class Qwen4Indexer(nn.Module):
 
 
 class Qwen4IndexedAttention(nn.Module):
+    indexer_class = Qwen4Indexer
+
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
@@ -144,7 +146,7 @@ class Qwen4IndexedAttention(nn.Module):
         self.o_proj = nn.Linear(q_width, config.hidden_size, bias=config.attention_bias)
         self.q_norm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
         self.k_norm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
-        self.indexer = Qwen4Indexer(config, layer_idx)
+        self.indexer = self.indexer_class(config, layer_idx)
 
     def forward(self, hidden_states, position_embeddings, compression_mask, cache=None, packed_bounds=None, **kwargs):
         query, gate = self.q_proj(hidden_states).unflatten(-1, (-1, 2 * self.head_dim)).chunk(2, dim=-1)
@@ -169,13 +171,15 @@ class Qwen4IndexedAttention(nn.Module):
 
 
 class Qwen4DecoderLayer(GradientCheckpointingLayer):
+    attention_class = Qwen4IndexedAttention
+
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_type = config.layer_types[layer_idx]
         self.attn_hyper_connection = Qwen4ExpTextGatedResidual(config)
         self.mlp_hyper_connection = Qwen4ExpTextGatedResidual(config)
         if self.layer_type == "indexed_attention":
-            self.self_attn = Qwen4IndexedAttention(config, layer_idx)
+            self.self_attn = self.attention_class(config, layer_idx)
         else:
             self.linear_attn = Qwen4ExpTextGatedDeltaNet(config, layer_idx)
         if hasattr(config, "num_experts"):
