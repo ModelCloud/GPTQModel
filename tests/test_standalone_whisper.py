@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compare standalone paged Whisper decoding with the packed conditional model."""
 
+import json
 import subprocess
 import sys
 from collections import Counter
@@ -11,13 +12,13 @@ import pytest
 import torch
 
 
-@pytest.fixture(scope="module")
-def whisper_checkpoint(tmp_path_factory):
+def _make_checkpoint(tmp_path_factory, causal):
     import numpy as np
     from safetensors.torch import save_file
     from transformers import (
         WhisperConfig,
         WhisperFeatureExtractor,
+        WhisperForCausalLM,
         WhisperForConditionalGeneration,
         WhisperProcessor,
         WhisperTokenizer,
@@ -25,7 +26,7 @@ def whisper_checkpoint(tmp_path_factory):
 
     from tests.test_standalone_llama import _worker
 
-    root = tmp_path_factory.mktemp("whisper")
+    root = tmp_path_factory.mktemp("whisper-causal" if causal else "whisper")
     source = root / "source"
     cfg = WhisperConfig(
         d_model=64,
@@ -43,11 +44,15 @@ def whisper_checkpoint(tmp_path_factory):
         bos_token_id=1,
         decoder_start_token_id=1,
         eos_token_id=2,
+        tie_word_embeddings=not causal,
         suppress_tokens=[],
         begin_suppress_tokens=[],
     )
     torch.manual_seed(320)
     model = WhisperForConditionalGeneration(cfg).half().eval()
+    acoustic_encoder = model.model.encoder
+    if causal:
+        model = WhisperForCausalLM(cfg).half().eval()
     model.save_pretrained(source, max_shard_size="100KB")
     vocab = {"<|pad|>": 0, "<|startoftranscript|>": 1, "<|endoftext|>": 2, **{chr(i + 62): i for i in range(3, 64)}}
     tokenizer = WhisperTokenizer(
@@ -60,15 +65,31 @@ def whisper_checkpoint(tmp_path_factory):
     for i, frequency in enumerate((370, 1230)):
         samples = np.sin(np.arange(9000 + i * 1300, dtype=np.float32) * 2 * np.pi * frequency / 16000)
         features = processor(audio=samples, sampling_rate=16000, return_attention_mask=True, return_tensors="pt")
+        if causal:
+            with torch.inference_mode():
+                states = acoustic_encoder(features.input_features.half()).last_hidden_state
+            features = {"encoder_outputs": states}
         save_file({key: value.contiguous() for key, value in features.items()}, root / f"source{i}.safetensors")
     _worker("convert", source, "cpu", root / "packed")
     return root
+
+
+@pytest.fixture(scope="module")
+def whisper_checkpoint(tmp_path_factory):
+    return _make_checkpoint(tmp_path_factory, causal=False)
+
+
+@pytest.fixture(scope="module")
+def whisper_causal_checkpoint(tmp_path_factory):
+    return _make_checkpoint(tmp_path_factory, causal=True)
 
 
 @torch.inference_mode()
 def _run(mode, root, device):
     from safetensors.torch import load_file, save_file
 
+    architecture = json.loads((root / "packed" / "config.json").read_text())["architectures"][0]
+    causal = architecture == "WhisperForCausalLM"
     if mode == "standalone":
         from tests.test_standalone_llama import _block_model_dependencies
 
@@ -87,31 +108,42 @@ def _run(mode, root, device):
             dtype=torch.float16,
             attn_implementation="eager",
         ).model.eval()
-        assert type(model).__name__ == "WhisperForConditionalGeneration"
+        assert type(model).__name__ == architecture
         assert sum(isinstance(layer, BaseQuantLinear) for layer in model.modules()) == 12
     torch.set_num_threads(1)
     sources = [load_file(root / f"source{i}.safetensors", device=device) for i in range(2)]
-    prefix = [1, 8, 9]
+    if causal:
+        sources = [None, *({"encoder_outputs": (p["encoder_outputs"],)} for p in sources), None]
+    prompts = [[1, 8, 9] for _ in sources]
+    if causal:
+        prompts[-1] = [1, 11]
+    tokens_field = "input_ids" if causal else "decoder_input_ids"
     result = {}
     for i, source in enumerate(sources):
-        source["input_features"] = source["input_features"].half()
-        ids = torch.tensor([prefix], device=device)
-        encoded = model.model.encoder(**source)
-        result[f"encoder{i}"] = encoded.last_hidden_state.float()
-        out = model(decoder_input_ids=ids, encoder_outputs=encoded, use_cache=True)
+        ids = torch.tensor([prompts[i]], device=device)
+        if causal:
+            encoder = source or {}
+        else:
+            source["input_features"] = source["input_features"].half()
+            encoded = model.model.encoder(**source)
+            result[f"encoder{i}"] = encoded.last_hidden_state.float()
+            encoder = {"encoder_outputs": encoded}
+        out = model(**{tokens_field: ids}, **encoder, use_cache=True)
         result[f"prompt{i}"] = out.logits.float()
         tokens = []
         for step in range(4):
             token = out.logits[:, -1].argmax(-1, keepdim=True)
             tokens.append(token.item())
             if mode == "standalone":
-                out = model(decoder_input_ids=token, cache=out.cache, use_cache=True)
+                out = model(**{tokens_field: token}, **(encoder if causal else {}), cache=out.cache, use_cache=True)
             else:
                 ids = torch.cat((ids, token), dim=-1)
-                out = model(decoder_input_ids=ids, encoder_outputs=encoded, use_cache=False)
+                out = model(**{tokens_field: ids}, **encoder, use_cache=False)
             result[f"next{i}_{step}"] = out.logits[:, -1].float()
         result[f"greedy{i}"] = torch.tensor(tokens)
     assert not torch.equal(result["prompt0"], result["prompt1"])
+    if causal:
+        assert not torch.equal(result["prompt1"], result["prompt2"])
     if mode == "standalone":
         calls = Counter()
 
@@ -121,19 +153,26 @@ def _run(mode, root, device):
 
             return record
 
-        model.get_encoder().register_forward_hook(counter("encoder"))
+        if not causal:
+            model.get_encoder().register_forward_hook(counter("encoder"))
         for index, layer in enumerate(model.decoder.layers):
             layer.encoder_attn.k_proj.register_forward_hook(counter(index))
-        engine = model.continuous_dispatch(page_size=2, max_batch_size=2)
-        tokens = {0: [], 1: []}
-        engine.submit(0, prefix, processor_inputs=sources[0], max_new_tokens=4)
+        engine = model.continuous_dispatch(page_size=2, max_batch_size=len(sources))
+        tokens = {i: [] for i in range(len(sources))}
+        engine.submit(0, prompts[0], processor_inputs=sources[0], max_new_tokens=4)
         for _ in range(10):
             for i, token, done in engine.step():
                 tokens[i].append(token)
                 if i == 0 and len(tokens[0]) == 1:
-                    engine.submit(1, prefix, processor_inputs=sources[1], max_new_tokens=4)
-                    sources[1]["input_features"].zero_()
-        assert calls == {"encoder": 2, 0: 2, 1: 2}
+                    for j in range(1, len(sources)):
+                        engine.submit(j, prompts[j], processor_inputs=sources[j], max_new_tokens=4)
+                        if sources[j]:
+                            tensor = sources[j]["encoder_outputs"][0] if causal else sources[j]["input_features"]
+                            tensor.zero_()
+        expected_calls = {0: 2, 1: 2}
+        if not causal:
+            expected_calls["encoder"] = 2
+        assert calls == expected_calls
         for i, values in tokens.items():
             assert values == result[f"greedy{i}"].tolist()
     save_file({k: v.cpu().contiguous() for k, v in result.items()}, root / f"{mode}_{device}.safetensors")
@@ -143,8 +182,11 @@ def _run(mode, root, device):
     "device",
     ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
 )
-def test_whisper_conditioned_decode(whisper_checkpoint, device):
+@pytest.mark.parametrize("fixture", ["whisper_checkpoint", "whisper_causal_checkpoint"])
+def test_whisper_conditioned_decode(request, fixture, device):
     from safetensors.torch import load_file
+
+    whisper_checkpoint = request.getfixturevalue(fixture)
 
     for mode in ("standalone", "reference"):
         subprocess.run(
@@ -163,16 +205,21 @@ def test_whisper_conditioned_decode(whisper_checkpoint, device):
 
 
 @torch.inference_mode()
-def test_whisper_independent_dense_oracle(whisper_checkpoint):
+@pytest.mark.parametrize("fixture", ["whisper_checkpoint", "whisper_causal_checkpoint"])
+def test_whisper_independent_dense_oracle(request, fixture):
     from safetensors.torch import load_file
-    from transformers import WhisperForConditionalGeneration
+    from transformers import WhisperForCausalLM, WhisperForConditionalGeneration
 
     from gptqmodel_torch import load_checkpoint
 
-    root = whisper_checkpoint
+    causal = fixture == "whisper_causal_checkpoint"
+    root = request.getfixturevalue(fixture)
     standalone = load_checkpoint(root / "packed", dtype=torch.float32)
-    reference = WhisperForConditionalGeneration.from_pretrained(
-        root / "source", dtype=torch.float32, attn_implementation="eager"
+    cls = WhisperForCausalLM if causal else WhisperForConditionalGeneration
+    # Use the same attention backend for fully masked padding queries: eager
+    # and SDPA assign different weights when a row has no visible key.
+    reference = cls.from_pretrained(
+        root / "source", dtype=torch.float32, attn_implementation="sdpa" if causal else "eager"
     ).eval()
     for name, layer in standalone.named_modules():
         if hasattr(layer, "qweight"):
@@ -182,6 +229,16 @@ def test_whisper_independent_dense_oracle(whisper_checkpoint):
             reference.get_submodule(name).weight.copy_(weight)
     features = load_file(root / "source0.safetensors")
     ids = torch.tensor([[1, 8, 9]])
+    if causal:
+        embeddings = standalone.decoder.embed_tokens(ids)
+        positions = torch.tensor([[0, 0, 1]])
+        mask = torch.tensor([[0, 1, 1]])
+        for source in ({}, {"encoder_outputs": (features["encoder_outputs"].float(),)}):
+            for tokens in ({"input_ids": ids}, {"inputs_embeds": embeddings}):
+                kwargs = {**tokens, **source, "position_ids": positions, "attention_mask": mask}
+                expected = reference(**kwargs, use_cache=False).logits
+                torch.testing.assert_close(standalone(**kwargs).logits, expected, atol=3e-6, rtol=2e-5)
+        return
     expected = reference(**features, decoder_input_ids=ids).logits
     torch.testing.assert_close(standalone(**features, decoder_input_ids=ids).logits, expected, atol=3e-6, rtol=2e-5)
     encoded = standalone.get_encoder()(**features)
@@ -201,6 +258,18 @@ def test_whisper_independent_dense_oracle(whisper_checkpoint):
     )
     encoded.last_hidden_state.fill_(torch.nan)
     assert dispatch.step() == [(1, expected_token, True)]
+
+
+def test_whisper_checkpoint_heads():
+    from gptqmodel_torch.llama import decoder_class
+    from gptqmodel_torch.whisper import StandaloneWhisperCausal
+
+    assert (
+        decoder_class({"model_type": "whisper", "is_decoder": True, "is_encoder_decoder": False})
+        is StandaloneWhisperCausal
+    )
+    with pytest.raises(ValueError, match="WhisperForCausalLM"):
+        decoder_class({"model_type": "whisper", "architectures": ["WhisperForAudioClassification"]})
 
 
 if __name__ == "__main__":

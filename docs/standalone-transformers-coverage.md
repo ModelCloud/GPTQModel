@@ -78,6 +78,8 @@ while not finished:
 
 Input features have shape `[1, num_mel_bins, 2 * max_source_positions]`. The encoder runs once per submitted segment. Each request retains its own encoder-attention keys and values while the decoder reuses its self-attention pages. Raw waveform processing, long-form segmentation, token suppression and timestamp postprocessing remain caller responsibilities.
 
+For a decoder-only `WhisperForCausalLM` checkpoint, supply `input_ids` directly. To condition on already encoded audio, pass `encoder_outputs=(hidden_states,)` to each forward call or `processor_inputs={"encoder_outputs": (hidden_states,)}` once at dispatch submission. Each source has shape `[1, source_length, d_model]`. Omit the source for text-only generation. A dispatcher can interleave both kinds of request.
+
 ## Inspect checkpoint configs and packed tensors
 
 The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.

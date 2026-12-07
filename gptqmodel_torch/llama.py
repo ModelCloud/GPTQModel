@@ -709,7 +709,7 @@ _DECODERS = {
     "apertus": (".apertus", "StandaloneApertus"),
     "apertus1p5_text": (".apertus", "StandaloneApertus1p5Text"),
     "arcee": (".decoder_variants", "StandaloneArcee"),
-    "whisper": (".whisper", "StandaloneWhisper"),
+    "whisper": (".whisper", "whisper_decoder_class"),
     "bart": (".bart", "StandaloneBart"),
     "bert": (".bert", "StandaloneBert"),
     "camembert": (".bert", "StandaloneBert"),
@@ -843,5 +843,6 @@ def decoder_class(config, *, required_family=None):
         raise ValueError(f"Unsupported standalone decoder model_type={family!r}")
     if isinstance(entry, tuple):
         module, name = entry
-        return getattr(import_module(module, package=__package__), name)
-    return entry
+        entry = getattr(import_module(module, package=__package__), name)
+    # Some checkpoint families publish multiple generation heads under one model type.
+    return entry if isinstance(entry, type) else entry(config)

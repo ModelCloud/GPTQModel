@@ -8,7 +8,7 @@ import torch
 from torch import nn
 
 from .activations import ACT2FN
-from .bart import _SourceDecoder, _SourceLayer
+from .bart import _SourceAdapter, _SourceDecoder, _SourceLayer
 from .encoder_decoder import EncoderDecoderAdapter
 from .llama import _positive_int, packed_group_size
 from .log_mel_encoder import LogMelEncoder
@@ -48,19 +48,26 @@ class _WhisperAdapter(EncoderDecoderAdapter):
         return super().new_context(values)
 
 
-class StandaloneWhisper(_SourceDecoder):
+def whisper_decoder_class(config):
+    architectures = config.get("architectures")
+    if architectures == ["WhisperForConditionalGeneration"]:
+        return StandaloneWhisper
+    decoder_only = config.get("is_decoder", False) and not config.get("is_encoder_decoder", True)
+    if architectures == ["WhisperForCausalLM"] or (not architectures and decoder_only):
+        return StandaloneWhisperCausal
+    raise ValueError("Expected a WhisperForCausalLM or WhisperForConditionalGeneration checkpoint")
+
+
+class _WhisperDecoder(_SourceDecoder):
     family = "whisper"
     head_name = "proj_out"
-    requires_source = True
     tied_embedding_key = "model.decoder.embed_tokens.weight"
     tied_head_key = "proj_out.weight"
 
     def __init__(self, config):
         nn.Module.__init__(self)
-        if config.get("model_type") != self.family or config.get("architectures") != [
-            "WhisperForConditionalGeneration"
-        ]:
-            raise ValueError("Whisper standalone decoding requires a WhisperForConditionalGeneration checkpoint")
+        if config.get("model_type") != self.family or whisper_decoder_class(config) is not type(self):
+            raise ValueError(f"Invalid Whisper checkpoint for {type(self).__name__}")
         cfg = {
             "vocab_size": 51865,
             "num_mel_bins": 80,
@@ -76,23 +83,27 @@ class StandaloneWhisper(_SourceDecoder):
             "activation_function": "gelu",
             **config,
         }
-        for name in (
+        dimensions = (
             "vocab_size",
-            "num_mel_bins",
             "d_model",
-            "encoder_layers",
             "decoder_layers",
-            "encoder_attention_heads",
             "decoder_attention_heads",
-            "encoder_ffn_dim",
             "decoder_ffn_dim",
-            "max_source_positions",
             "max_target_positions",
-        ):
+        )
+        if self.requires_source:
+            dimensions += (
+                "num_mel_bins",
+                "encoder_layers",
+                "encoder_attention_heads",
+                "encoder_ffn_dim",
+                "max_source_positions",
+            )
+        for name in dimensions:
             _positive_int(cfg[name], name)
         width = cfg["d_model"]
-        if any(width % cfg[key] for key in ("encoder_attention_heads", "decoder_attention_heads")):
-            raise ValueError("Whisper encoder and decoder attention heads must divide d_model")
+        if width % cfg["decoder_attention_heads"] or self.requires_source and width % cfg["encoder_attention_heads"]:
+            raise ValueError("Whisper attention heads must divide d_model")
         cfg.update(
             hidden_size=width,
             num_attention_heads=cfg["decoder_attention_heads"],
@@ -104,7 +115,8 @@ class StandaloneWhisper(_SourceDecoder):
         self.embedding_scale = 1.0
         self.tied_weights = cfg.get("tie_word_embeddings", True)
         self.model = nn.Module()
-        self.model.encoder = _WhisperEncoder(cfg)
+        if self.requires_source:
+            self.model.encoder = _WhisperEncoder(cfg)
         decoder = self.model.decoder = nn.Module()
         decoder.embed_tokens = nn.Embedding(cfg["vocab_size"], width)
         decoder.embed_positions = nn.Embedding(cfg["max_target_positions"], width)
@@ -123,17 +135,21 @@ class StandaloneWhisper(_SourceDecoder):
     def decoder(self):
         return self.model.decoder
 
-    def source_adapter(self):
-        return _WhisperAdapter(self, self.device)
-
-    def get_encoder(self):
-        return self.model.encoder
-
     def position_embeddings(self, hidden, position_ids):
         return hidden + self.decoder.embed_positions(position_ids)
 
     def project_logits(self, hidden):
         return self.proj_out(self.decoder.layer_norm(hidden))
+
+
+class StandaloneWhisper(_WhisperDecoder):
+    requires_source = True
+
+    def source_adapter(self):
+        return _WhisperAdapter(self, self.device)
+
+    def get_encoder(self):
+        return self.model.encoder
 
     def forward(
         self,
@@ -163,6 +179,41 @@ class StandaloneWhisper(_SourceDecoder):
             position_ids=decoder_position_ids,
             attention_mask=decoder_attention_mask,
             encoder_hidden_states=source,
+            cache=cache,
+            use_cache=use_cache,
+        )
+        return output if return_dict else output.to_tuple()
+
+
+class _WhisperCausalAdapter(_SourceAdapter):
+    source_field = "encoder_outputs"
+    source_states = staticmethod(_source_states)
+    accepts_source_mask = False
+
+
+class StandaloneWhisperCausal(_WhisperDecoder):
+    """Whisper text decoding, optionally attending to caller-supplied encoder states."""
+
+    def source_adapter(self):
+        return _WhisperCausalAdapter(self)
+
+    def forward(
+        self,
+        input_ids=None,
+        attention_mask=None,
+        encoder_outputs=None,
+        cache=None,
+        inputs_embeds=None,
+        position_ids=None,
+        use_cache=False,
+        return_dict=True,
+    ):
+        output = super().forward(
+            input_ids=input_ids,
+            inputs_embeds=inputs_embeds,
+            attention_mask=attention_mask,
+            encoder_hidden_states=_source_states(encoder_outputs),
+            position_ids=position_ids,
             cache=cache,
             use_cache=use_cache,
         )

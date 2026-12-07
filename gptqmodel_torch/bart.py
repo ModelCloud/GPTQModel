@@ -77,6 +77,13 @@ class _SourceLayer(_OPTLayer):
 class _SourceAdapter(EncoderDecoderAdapter):
     """Use the encoder-decoder scheduler's source snapshot and per-request KV bank."""
 
+    source_field = "encoder_hidden_states"
+    accepts_source_mask = True
+
+    @staticmethod
+    def source_states(value):
+        return value
+
     def __init__(self, decoder):
         self.decoder = decoder
         super().__init__(self.decode, decoder.device)
@@ -86,13 +93,13 @@ class _SourceAdapter(EncoderDecoderAdapter):
 
     def new_context(self, processor_inputs):
         if not isinstance(processor_inputs, Mapping):
-            raise ValueError(f"{self.decoder.family} expects a source mapping with encoder_hidden_states")
+            raise ValueError(f"{self.decoder.family} expects a source mapping with {self.source_field}")
         values = dict(processor_inputs)
-        states = values.pop("encoder_hidden_states", None)
+        states = self.source_states(values.pop(self.source_field, None))
         if not torch.is_tensor(states) or states.ndim != 3 or states.shape[0] != 1:
-            raise ValueError("encoder_hidden_states must represent one encoded source")
+            raise ValueError(f"{self.source_field} must represent one encoded source")
         inputs = {"encoder_outputs": states}
-        if "encoder_attention_mask" in values:
+        if self.accepts_source_mask and "encoder_attention_mask" in values:
             inputs["attention_mask"] = values.pop("encoder_attention_mask")
         if "attention_mask" in values:
             inputs["decoder_attention_mask"] = values.pop("attention_mask")
@@ -104,9 +111,9 @@ class _SourceAdapter(EncoderDecoderAdapter):
         return self.decoder(
             input_ids=decoder_input_ids,
             attention_mask=decoder_attention_mask,
-            encoder_hidden_states=encoder_outputs,
-            encoder_attention_mask=attention_mask,
             cache=cache,
+            **{self.source_field: encoder_outputs},
+            **({"encoder_attention_mask": attention_mask} if self.accepts_source_mask else {}),
         )
 
 
