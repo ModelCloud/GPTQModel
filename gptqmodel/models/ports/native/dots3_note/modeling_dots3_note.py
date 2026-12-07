@@ -6,10 +6,14 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers.activations import ACT2FN
-from transformers.integrations.moe import use_experts_implementation
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask, create_compression_mask
+from transformers.integrations.moe import use_experts_implementation
+from transformers.masking_utils import (
+    create_causal_mask,
+    create_compression_mask,
+    create_sliding_window_causal_mask,
+)
 from transformers.modeling_outputs import (
     BaseModelOutputWithPooling,
     MoeModelOutputWithPast,
@@ -18,14 +22,20 @@ from transformers.modeling_outputs import (
 )
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
-from transformers.utils.output_capturing import OutputRecorder, capture_outputs
-from transformers.utils.generic import merge_with_config_defaults, can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
+from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
+from transformers.utils.output_capturing import OutputRecorder, capture_outputs
+
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
-from ..deepseek_v32 import modeling_deepseek_v32 as indexed
 from ..deepseek_v4.modeling_deepseek_v4 import DeepseekV4RotaryEmbedding
+from ..deepseek_v32 import modeling_deepseek_v32 as indexed
 from ..mistral import modeling_mistral as mistral
-from .configuration_dots3_note import Dots3NoteTextConfig, Dots3NoteAudioConfig, Dots3NoteVisionConfig, Dots3NoteConfig
+from .configuration_dots3_note import (
+    Dots3NoteAudioConfig,
+    Dots3NoteConfig,
+    Dots3NoteTextConfig,
+    Dots3NoteVisionConfig,
+)
 
 
 class Dots3NoteRMSNorm(mistral.MistralRMSNorm):
@@ -72,7 +82,7 @@ class Dots3NoteTextAttention(mla.DeepseekV3Attention):
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         b, s, _ = hidden_states.shape
-        rotary = position_embeddings[self.layer_type]
+        rotary = position_embeddings[self.layer_type] if isinstance(position_embeddings, dict) else position_embeddings
         latent = self.q_a_layernorm(self.q_a_proj(hidden_states)) * (self.config.hidden_size / self.q_lora_rank) ** 0.5
         q = self.q_b_proj(latent)
         q0, qr = (
@@ -87,7 +97,7 @@ class Dots3NoteTextAttention(mla.DeepseekV3Attention):
             kv, kr = cache.update(kv, kr, self.layer_idx)
         query = torch.cat((q0, qr), -1)
         key, value = self.expand_kv(kv, kr)
-        mask = attention_mask[self.layer_type]
+        mask = attention_mask[self.layer_type] if isinstance(attention_mask, dict) else attention_mask
         if hasattr(self, "indexer"):
             mask = self.indexed_mask(hidden_states, latent, rotary, mask, cache)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attention_forward)
@@ -123,7 +133,11 @@ class Dots3NoteExperts(mla.DeepseekV3Experts):
 
 
 class Dots3NoteTextTopkRouter(mla.DeepseekV3TopkRouter):
-    pass
+    def __init__(self, config):
+        super().__init__(config)
+        self.num_group = config.n_group
+        self.topk_group = config.topk_group
+        self.top_k = config.num_experts_per_tok
 
 
 class Dots3NoteTextMoE(mla.DeepseekV3MoE):
@@ -144,6 +158,9 @@ class Dots3NoteTextDecoderLayer(mla.DeepseekV3DecoderLayer):
 
 
 class Dots3NotePreTrainedModel(mla.DeepseekV3PreTrainedModel):
+    _supports_flash_attn = False
+    _supports_flex_attn = False
+
     @torch.no_grad()
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -164,6 +181,7 @@ class Dots3NotePreTrainedModel(mla.DeepseekV3PreTrainedModel):
 
 
 class Dots3NoteTextModel(Dots3NotePreTrainedModel, mla.DeepseekV3Model):
+    input_modalities = "text"
     layer_class = Dots3NoteTextDecoderLayer
     norm_class = Dots3NoteRMSNorm
     rotary_class = Dots3NoteTextRotaryEmbedding
@@ -324,6 +342,9 @@ class Dots3NoteAudioAdapter(nn.Module):
 
 
 class Dots3NoteAudioPreTrainedModel(Dots3NotePreTrainedModel):
+    input_modalities = "text"
+    _supports_flash_attn = True
+    _supports_flex_attn = True
     config_class = Dots3NoteAudioConfig
     _can_record_outputs = {"hidden_states": Dots3NoteAudioLayer, "attentions": Dots3NoteAudioAttention}
 
@@ -477,6 +498,8 @@ class Dots3NoteVisionMerger(nn.Module):
 
 
 class Dots3NoteVisionPreTrainedModel(Dots3NotePreTrainedModel):
+    input_modalities = ("image", "video")
+    _supports_flash_attn = True
     config_class = Dots3NoteVisionConfig
     _can_record_outputs = None
 
@@ -515,6 +538,8 @@ class Dots3NoteVisionModel(Dots3NoteVisionPreTrainedModel):
 
 
 class Dots3NoteModel(Dots3NotePreTrainedModel):
+    input_modalities = ("image", "video", "audio", "text")
+
     def __init__(self, config):
         super().__init__(config)
         self.language_model = Dots3NoteTextModel(config.text_config)
@@ -529,10 +554,15 @@ class Dots3NoteModel(Dots3NotePreTrainedModel):
         self.language_model.set_input_embeddings(embeddings)
 
     def get_image_features(self, pixel_values, image_grid_thw, **kwargs):
-        return self.vision_tower(pixel_values, image_grid_thw, **kwargs)
+        output = self.vision_tower(
+            pixel_values, image_grid_thw, return_dict=True, **{k: v for k, v in kwargs.items() if k != "return_dict"}
+        )
+        lengths = image_grid_thw.prod(-1) // (self.config.vision_config.spatial_merge_size**2)
+        output.pooler_output = output.pooler_output.split(lengths.tolist())
+        return output
 
     def get_video_features(self, pixel_values_videos, video_grid_thw, **kwargs):
-        return self.vision_tower(pixel_values_videos, video_grid_thw, **kwargs)
+        return self.get_image_features(pixel_values_videos, video_grid_thw, **kwargs)
 
     def get_audio_features(self, input_features, chunk_sample_lengths, **kwargs):
         return self.audio_tower(input_features, chunk_sample_lengths, **kwargs)
@@ -585,10 +615,13 @@ class Dots3NoteModel(Dots3NotePreTrainedModel):
         out = self.language_model(
             inputs_embeds=x, attention_mask=attention_mask, position_ids=position_ids, cache=cache, **kwargs
         )
-        return MultimodalMoeBaseModelOutputWithPast(**out)
+        return MultimodalMoeBaseModelOutputWithPast(
+            **out, image_outputs=encoded.get("image"), video_outputs=encoded.get("video")
+        )
 
 
 class Dots3NoteForConditionalGeneration(Dots3NotePreTrainedModel, GenerationMixin):
+    input_modalities = ("image", "video", "audio", "text")
     _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
 
     def __init__(self, config):
@@ -652,4 +685,5 @@ class Dots3NoteForConditionalGeneration(Dots3NotePreTrainedModel, GenerationMixi
             hidden_states=out.hidden_states,
             attentions=out.attentions,
             router_logits=out.router_logits,
+            image_outputs=out.image_outputs,
         )

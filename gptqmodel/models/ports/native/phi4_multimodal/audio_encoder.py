@@ -154,7 +154,8 @@ class Phi4MultimodalAudioNemoConvSubsampling(nn.Module):
         x = self.conv(hidden_states.unsqueeze(1))
         x = self.out(x.transpose(1, 2).flatten(2))
         if mask is not None:
-            mask = mask[:, :: self.subsampling_factor].unsqueeze(1)
+            lengths = (mask.long().sum(-1) + self.subsampling_factor - 1) // self.subsampling_factor
+            mask = (torch.arange(x.size(1), device=x.device)[None, :] < lengths[:, None]).unsqueeze(1)
         return x, mask
 
 
@@ -187,6 +188,8 @@ class Phi4MultimodalAudioPreTrainedModel(NativePreTrainedModel):
     config_class = Phi4MultimodalAudioConfig
     _supports_sdpa = True
     _supports_flash_attn = True
+    _supports_flex_attn = True
+    _no_split_modules = ["Phi4MultimodalAudioConformerEncoderLayer"]
     supports_gradient_checkpointing = True
 
 
@@ -202,19 +205,39 @@ class Phi4MultimodalAudioModel(Phi4MultimodalAudioPreTrainedModel):
         self.gradient_checkpointing = False
         self.post_init()
 
+    def _streaming_mask(self, seq_len, batch_size, chunk_size, left_chunk):
+        starts = torch.arange(0, seq_len, chunk_size if chunk_size > 0 else max(seq_len, 1))
+        mask = adaptive_enc_mask(seq_len, starts, left_window=left_chunk)
+        return mask.unsqueeze(0).expand(batch_size, -1, -1)
+
+    def calculate_hs_mask(self, hidden_states, device, mask):
+        batch, length = hidden_states.shape[:2]
+        allowed = self._streaming_mask(length, batch, self.config.chunk_size, self.config.left_chunk).to(device)
+        if mask is not None:
+            lengths = mask.long().sum(-1)
+            allowed = allowed & (torch.arange(length, device=device)[None, None, :] < lengths[:, None, None])
+        return allowed
+
+    def forward_embeddings(self, hidden_states, masks):
+        x, valid = self.embed(self.encoder_embedding(hidden_states), masks)
+        allowed = self.calculate_hs_mask(x, x.device, valid.squeeze(1) if valid is not None else None)
+        return x, allowed, valid
+
     def forward(self, hidden_states, mask, **kwargs):
-        x, valid = self.embed(self.encoder_embedding(hidden_states), mask)
-        length = x.shape[1]
-        positions = torch.arange(length, device=x.device)
-        chunks = positions // self.config.chunk_size if self.config.chunk_size > 0 else torch.zeros_like(positions)
-        allowed = chunks[:, None] >= chunks[None, :]
-        if self.config.left_chunk >= 0:
-            allowed = allowed & (chunks[None, :] >= chunks[:, None] - self.config.left_chunk)
-        if valid is not None:
-            allowed = allowed & valid
-        bias = self.relative_attention_bias_layer(x) + allowed.unsqueeze(-3)
+        x, allowed, valid = self.forward_embeddings(hidden_states, mask)
+        batch, length, width = x.shape
+        block_size = 500
+        if length > block_size:
+            pad = (-length) % block_size
+            x = unfold_tensor(F.pad(x, (0, 0, 0, pad)), block_size)
+            if valid is not None:
+                valid = F.pad(valid, (0, pad)).reshape(-1, block_size)
+            allowed = self.calculate_hs_mask(x, x.device, valid)
+        bias = self.relative_attention_bias_layer(x) + allowed.unsqueeze(1)
         for layer in self.encoders:
             x = layer(x, bias)
+        if length > block_size:
+            x = x.reshape(batch, -1, width)[:, :length]
         return x
 
 

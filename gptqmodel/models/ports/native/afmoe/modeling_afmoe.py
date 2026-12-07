@@ -4,6 +4,7 @@
 
 import torch
 from torch import nn
+from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import (
     create_masks_for_generate,
@@ -92,6 +93,7 @@ class AfmoeAttention(nn.Module):
 class AfmoeTokenChoiceRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
+        self.num_experts = config.num_experts
         self.top_k = config.num_experts_per_tok
         self.route_scale = config.route_scale
         self.gate = nn.Linear(config.hidden_size, config.num_experts, bias=False)
@@ -139,6 +141,13 @@ class AfmoeDecoderLayer(mistral.GradientCheckpointingLayer):
 
 
 class AfmoePreTrainedModel(mla.DeepseekV3PreTrainedModel):
+    def _init_weights(self, module):
+        super()._init_weights(module)
+        if isinstance(module, AfmoeTokenChoiceRouter):
+            init.zeros_(module.gate.weight)
+        if isinstance(module, AfmoeSparseMoeBlock):
+            init.zeros_(module.expert_bias)
+
     config_class = AfmoeConfig
     _no_split_modules = ["AfmoeDecoderLayer"]
     _can_record_outputs = {
