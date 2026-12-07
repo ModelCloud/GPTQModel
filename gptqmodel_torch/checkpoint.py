@@ -382,7 +382,8 @@ def _quantize_checkpoint(
     index = _model_index(source, model)
     keys = set(index.keys())
     tied_keys = checkpoint_tied_keys(model)
-    expected = set(shapes)
+    auxiliary = {key for key in keys if key.startswith(getattr(model, "auxiliary_tensor_prefixes", ()))}
+    expected = set(shapes) | auxiliary
     if tied_keys and keys.intersection(tied_keys):
         expected -= set(tied_keys) - keys
     if keys != expected:
@@ -392,6 +393,8 @@ def _quantize_checkpoint(
     # Hashing constants and expert lookup tables are stored in their declared dtype.
     integer_dtypes = {name: tensor.dtype for name, tensor in model.state_dict().items() if not tensor.is_floating_point()}
     for name, ref in index.refs.items():
+        if name in auxiliary:
+            continue
         permitted = (integer_dtypes[name],) if name in integer_dtypes else _FLOAT_TYPES
         if ref.shape != shapes[name] or ref.dtype not in permitted:
             raise ValueError(f"Invalid dense checkpoint tensor {name}: shape {ref.shape}, dtype {ref.dtype}")

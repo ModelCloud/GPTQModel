@@ -70,6 +70,11 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
     normalize = getattr(model, "normalize_checkpoint_index", None)
     if normalize is not None:
         index = normalize(index)
+    prefixes = getattr(model, "auxiliary_tensor_prefixes", ())
+    if prefixes and any(k.startswith(prefixes) for k in index.refs):
+        from .checkpoint import CheckpointIndexView
+
+        index = CheckpointIndexView({k: ref for k, ref in index.refs.items() if not k.startswith(prefixes)})
     if dtype is None:
         embedding = getattr(model, "tied_embedding_key", "model.embed_tokens.weight")
         for key in tied or (embedding,):
