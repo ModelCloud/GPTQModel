@@ -274,6 +274,8 @@ class GPT2LMHeadModel(GPT2PreTrainedModel, GenerationMixin):
 
 
 class GPT2ForSequenceClassification(GenericForSequenceClassification, GPT2PreTrainedModel):
+    base_model_prefix = "transformer"
+
     def __init__(self, config):
         GPT2PreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
@@ -283,6 +285,8 @@ class GPT2ForSequenceClassification(GenericForSequenceClassification, GPT2PreTra
 
 
 class GPT2ForQuestionAnswering(GenericForQuestionAnswering, GPT2PreTrainedModel):
+    base_model_prefix = "transformer"
+
     def __init__(self, config):
         GPT2PreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
@@ -298,6 +302,8 @@ class GPT2ForQuestionAnswering(GenericForQuestionAnswering, GPT2PreTrainedModel)
 
 
 class GPT2ForTokenClassification(GenericForTokenClassification, GPT2PreTrainedModel):
+    base_model_prefix = "transformer"
+
     def __init__(self, config):
         GPT2PreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels

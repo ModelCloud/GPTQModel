@@ -258,6 +258,8 @@ class GPTNeoForCausalLM(GPTNeoPreTrainedModel, GenerationMixin):
 
 
 class GPTNeoForSequenceClassification(GenericForSequenceClassification, GPTNeoPreTrainedModel):
+    base_model_prefix = "transformer"
+
     def __init__(self, config):
         GPTNeoPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
@@ -267,6 +269,8 @@ class GPTNeoForSequenceClassification(GenericForSequenceClassification, GPTNeoPr
 
 
 class GPTNeoForQuestionAnswering(GenericForQuestionAnswering, GPTNeoPreTrainedModel):
+    base_model_prefix = "transformer"
+
     def __init__(self, config):
         GPTNeoPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
@@ -282,6 +286,8 @@ class GPTNeoForQuestionAnswering(GenericForQuestionAnswering, GPTNeoPreTrainedMo
 
 
 class GPTNeoForTokenClassification(GenericForTokenClassification, GPTNeoPreTrainedModel):
+    base_model_prefix = "transformer"
+
     def __init__(self, config):
         GPTNeoPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels

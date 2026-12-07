@@ -634,12 +634,12 @@ def test_qwen_single_kv_head_with_sliding_attention(family):
 def test_gpt2_multiple_choice_token_types():
     reference_config, local_config = _classes("gpt2", "configuration_gpt2", "GPT2Config")
     reference_class, local_class = _classes("gpt2", "modeling_gpt2", "GPT2DoubleHeadsModel")
-    options = dict(vocab_size=32, n_positions=16, n_embd=16, n_layer=1, n_head=2, bos_token_id=1, eos_token_id=2)
+    options = {"vocab_size": 32, "n_positions": 16, "n_embd": 16, "n_layer": 1, "n_head": 2, "bos_token_id": 1, "eos_token_id": 2}
     reference = reference_class(reference_config(**options)).eval()
     local = local_class(local_config(**options)).eval()
     local.load_state_dict(reference.state_dict())
     tokens = torch.arange(24).reshape(2, 3, 4)
-    inputs = dict(input_ids=tokens, token_type_ids=tokens % 2, mc_token_ids=tokens[..., -1] % 4)
+    inputs = {"input_ids": tokens, "token_type_ids": tokens % 2, "mc_token_ids": tokens[..., -1] % 4}
     with torch.no_grad():
         expected = reference(**inputs)
         actual = local(**inputs)
@@ -650,7 +650,7 @@ def test_gpt2_multiple_choice_token_types():
 def test_gpt2_upcast_eager_attention():
     reference_config, local_config = _classes("gpt2", "configuration_gpt2", "GPT2Config")
     reference_class, local_class = _classes("gpt2", "modeling_gpt2", "GPT2Attention")
-    options = dict(n_embd=24, n_head=2, reorder_and_upcast_attn=True, attn_implementation="eager")
+    options = {"n_embd": 24, "n_head": 2, "reorder_and_upcast_attn": True, "attn_implementation": "eager"}
     reference = reference_class(reference_config(**options), layer_idx=0).eval().bfloat16()
     local = local_class(local_config(**options), layer_idx=0).eval().bfloat16()
     rng = torch.Generator().manual_seed(42)
@@ -661,3 +661,23 @@ def test_gpt2_upcast_eager_attention():
         expected = reference(hidden)
         actual = local(hidden)
     torch.testing.assert_close(actual[1], expected[1], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("family", ["gpt2", "gpt_bigcode", "gptj", "gpt_neo", "gpt_neox"])
+def test_decoder_classification_and_qa_heads(family):
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    reference_config, local_config = _classes(family, spec["config_module"], spec["config_class"])
+    name = spec["config_class"].removesuffix("Config")
+    module = "modeling_" + family
+    reference_module = importlib.import_module(f"transformers.models.{family}.{module}")
+    tokens = torch.tensor([[1, 2, 3, 4]])
+    for suffix in ("ForSequenceClassification", "ForTokenClassification", "ForQuestionAnswering"):
+        if not hasattr(reference_module, name + suffix):
+            continue
+        reference_class, local_class = _classes(family, module, name + suffix)
+        expected, actual = _build_pair(reference_class, local_class, reference_config.from_dict(dict(spec["config"])),
+                                       local_config.from_dict(dict(spec["config"])))
+        with torch.no_grad():
+            reference = expected(tokens)
+            local = actual(tokens)
+        _assert_same(reference, local, name + suffix)

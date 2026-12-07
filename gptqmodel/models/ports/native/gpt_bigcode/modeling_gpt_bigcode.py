@@ -274,6 +274,8 @@ class GPTBigCodeForCausalLM(GPTBigCodePreTrainedModel, GenerationMixin):
 
 
 class GPTBigCodeForSequenceClassification(GenericForSequenceClassification, GPTBigCodePreTrainedModel):
+    base_model_prefix = "transformer"
+
     def __init__(self, config):
         GPTBigCodePreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
@@ -283,6 +285,8 @@ class GPTBigCodeForSequenceClassification(GenericForSequenceClassification, GPTB
 
 
 class GPTBigCodeForTokenClassification(GenericForTokenClassification, GPTBigCodePreTrainedModel):
+    base_model_prefix = "transformer"
+
     def __init__(self, config):
         GPTBigCodePreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels

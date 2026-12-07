@@ -275,6 +275,8 @@ class GPTJForCausalLM(GPTJPreTrainedModel, GenerationMixin):
 
 
 class GPTJForSequenceClassification(GenericForSequenceClassification, GPTJPreTrainedModel):
+    base_model_prefix = "transformer"
+
     def __init__(self, config):
         GPTJPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
@@ -284,6 +286,8 @@ class GPTJForSequenceClassification(GenericForSequenceClassification, GPTJPreTra
 
 
 class GPTJForQuestionAnswering(GenericForQuestionAnswering, GPTJPreTrainedModel):
+    base_model_prefix = "transformer"
+
     def __init__(self, config):
         GPTJPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels

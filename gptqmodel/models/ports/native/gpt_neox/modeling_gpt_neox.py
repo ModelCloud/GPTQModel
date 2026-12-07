@@ -275,6 +275,8 @@ class GPTNeoXForCausalLM(GPTNeoXPreTrainedModel, GenerationMixin):
 
 
 class GPTNeoXForSequenceClassification(GenericForSequenceClassification, GPTNeoXPreTrainedModel):
+    base_model_prefix = "gpt_neox"
+
     def __init__(self, config):
         GPTNeoXPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
@@ -284,6 +286,8 @@ class GPTNeoXForSequenceClassification(GenericForSequenceClassification, GPTNeoX
 
 
 class GPTNeoXForTokenClassification(GenericForTokenClassification, GPTNeoXPreTrainedModel):
+    base_model_prefix = "gpt_neox"
+
     def __init__(self, config):
         GPTNeoXPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
@@ -302,12 +306,20 @@ class GPTNeoXForTokenClassification(GenericForTokenClassification, GPTNeoXPreTra
 
 
 class GPTNeoXForQuestionAnswering(GenericForQuestionAnswering, GPTNeoXPreTrainedModel):
+    base_model_prefix = "gpt_neox"
+
     def __init__(self, config):
         GPTNeoXPreTrainedModel.__init__(self, config)
         self.num_labels = config.num_labels
         self.gpt_neox = GPTNeoXModel(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()
+
+    def get_input_embeddings(self):
+        return self.gpt_neox.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.gpt_neox.set_input_embeddings(value)
 
 
 __all__ = [
