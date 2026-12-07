@@ -26,11 +26,16 @@ class _OlmoeAttention(_Attention):
         return self.q_norm(q), self.k_norm(k), v
 
 
+class _OlmoeExperts(SparseExpertMLP):
+    def __init__(self, config, group):
+        super().__init__(config, group, renormalize=config["norm_topk_prob"])
+
+
 class _OlmoeLayer(_Layer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
         self.self_attn = _OlmoeAttention(config, index, heads, kv_heads, head_dim, group)
-        self.mlp = SparseExpertMLP(config, group, renormalize=config["norm_topk_prob"])
+        self.mlp = _OlmoeExperts(config, group)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.input_layernorm = _RMSNorm(width, eps)
         self.post_attention_layernorm = _RMSNorm(width, eps)
@@ -39,13 +44,17 @@ class _OlmoeLayer(_Layer):
 class StandaloneOlmoe(_StandaloneDecoder):
     family = "olmoe"
     layer_class = _OlmoeLayer
+    default_experts = 64
+    default_top_k = 8
 
     def __init__(self, config):
         config = dict(config)
-        count = _positive_int(config.setdefault("num_local_experts", config.get("num_experts", 64)), "num_experts")
+        count = _positive_int(
+            config.setdefault("num_local_experts", config.get("num_experts", self.default_experts)), "num_experts"
+        )
         if count != config.get("num_experts", count):
-            raise ValueError("Conflicting OLMoE expert counts")
-        if _positive_int(config.setdefault("num_experts_per_tok", 8), "num_experts_per_tok") > count:
+            raise ValueError(f"Conflicting {self.family} expert counts")
+        if _positive_int(config.setdefault("num_experts_per_tok", self.default_top_k), "num_experts_per_tok") > count:
             raise ValueError("num_experts_per_tok exceeds num_experts")
         if type(config.setdefault("norm_topk_prob", False)) is not bool:
             raise ValueError("norm_topk_prob must be a boolean")
@@ -53,7 +62,7 @@ class StandaloneOlmoe(_StandaloneDecoder):
         if clip is not None and (type(clip) not in (float, int) or not math.isfinite(clip) or clip < 0):
             raise ValueError("clip_qkv must be a finite nonnegative number")
         if config.get("sliding_window") is not None or config.get("mlp_bias"):
-            raise ValueError("OLMoE requires full attention and bias-free expert projections")
+            raise ValueError(f"{self.family} requires full attention and bias-free expert projections")
         config.setdefault("rms_norm_eps", 1e-5)
         super().__init__(config)
 
@@ -63,5 +72,5 @@ class StandaloneOlmoe(_StandaloneDecoder):
             self.config["num_local_experts"],
             self.config["hidden_size"],
             self.config["intermediate_size"],
-            "OLMoE",
+            self.family,
         )

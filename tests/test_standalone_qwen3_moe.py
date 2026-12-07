@@ -1,12 +1,57 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Qwen3MoE blocked conversion and reload parity for both routing modes."""
+"""Qwen3MoE and Mellum packed conversion, paged dispatch and reload parity."""
 
 import pytest
 import torch
 
 from tests.test_standalone_llama import _worker
 from tests.test_standalone_mixtral import check_packed_moe
+
+
+@pytest.fixture(scope="module")
+def mellum_source(tmp_path_factory):
+    from transformers import MellumConfig, MellumForCausalLM
+
+    from tests.test_llama_local_port import save_tokenizer
+
+    config = MellumConfig(
+        vocab_size=96, hidden_size=64, intermediate_size=96, moe_intermediate_size=64,
+        num_hidden_layers=3, num_attention_heads=4, num_key_value_heads=2, head_dim=16,
+        num_experts=4, num_experts_per_tok=2, sliding_window=3,
+        layer_types=["sliding_attention", "full_attention", "sliding_attention"],
+        mlp_layer_types=["sparse", "dense", "sparse"],
+        max_position_embeddings=64,
+        rope_parameters={
+            "full_attention": {
+                "rope_type": "yarn", "rope_theta": 500000.0,
+                "original_max_position_embeddings": 8, "factor": 8.0,
+                "attention_factor": 1.2,
+            },
+            "sliding_attention": {"rope_type": "default", "rope_theta": 10000.0},
+        },
+    )
+    root = tmp_path_factory.mktemp("mellum")
+    source = root / "source"
+    torch.manual_seed(72)
+    MellumForCausalLM(config).eval().save_pretrained(source, save_original_format=False)
+    save_tokenizer(source)
+    return source
+
+
+@pytest.fixture(scope="module", params=["convert", "convert_gptq_v2"])
+def mellum_packed(request, mellum_source):
+    packed = mellum_source.parent / request.param
+    _worker(f"sharded_{request.param}", mellum_source, "cpu", packed)
+    return packed
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))],
+)
+def test_mellum_matches_production(mellum_packed, tmp_path, device):
+    check_packed_moe(mellum_packed, tmp_path, device, 3 * 4 + 2 * 4 * 3 + 3)
 
 
 @pytest.fixture(scope="module", params=["full_raw", "sliding_normalized"])

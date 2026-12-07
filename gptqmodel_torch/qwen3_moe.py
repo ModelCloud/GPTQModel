@@ -4,7 +4,7 @@
 
 from torch import nn
 
-from .llama import _MLP, _Attention, _Layer, _positive_int, _RMSNorm, _StandaloneDecoder
+from .llama import _MLP, _Attention, _Layer, _positive_int, _RMSNorm, _rotary, _StandaloneDecoder
 from .mixtral import SparseExpertMLP, normalize_expert_index
 
 
@@ -69,3 +69,43 @@ class StandaloneQwen3Moe(_StandaloneDecoder):
             self.config["moe_intermediate_size"],
             self.__class__.__name__.removeprefix("Standalone"),
         )
+
+
+class StandaloneMellum(StandaloneQwen3Moe):
+    """Packed Mellum with separate rotary tables for full and sliding layers."""
+
+    family = "mellum"
+
+    def __init__(self, config):
+        config = dict(config)
+        layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+        if config.get("layer_types") is None:
+            config["layer_types"] = ["full_attention"] * layers
+        mlp_types = config.get("mlp_layer_types")
+        if mlp_types is None:
+            mlp_types = ["sparse"] * layers
+        if not isinstance(mlp_types, list) or len(mlp_types) != layers or any(
+            kind not in ("dense", "sparse") for kind in mlp_types
+        ):
+            raise ValueError("Mellum mlp_layer_types must declare dense or sparse for each layer")
+        config["mlp_only_layers"] = [index for index, kind in enumerate(mlp_types) if kind == "dense"]
+        config.setdefault("num_experts", config.get("num_local_experts", 64))
+        config.setdefault("moe_intermediate_size", 896)
+        config.setdefault("head_dim", 128)
+        config.setdefault("norm_topk_prob", True)
+        config.setdefault("use_sliding_window", True)
+        config.setdefault("sliding_window", 1024)
+        if config.get("rope_parameters") is None:
+            config["rope_parameters"] = {
+                "full_attention": {"rope_theta": 500000.0},
+                "sliding_attention": {"rope_theta": 10000.0},
+            }
+        super().__init__(config)
+
+    def rotary_embeddings(self, position_ids, dtype):
+        return {window: _rotary(position_ids, self.head_dim, rope, dtype) for window, rope in self.rope.items()}
+
+    def run_layers(self, x, input_ids, rotations, masks, cache):
+        for layer, window in zip(self.model.layers, self.layer_windows, strict=True):
+            x = layer(x, rotations[window], masks[window], cache)
+        return x

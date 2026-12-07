@@ -46,9 +46,9 @@ def _rope_config(config):
     if config["model_type"] == "instella" and kind != "default" and not linear:
         raise ValueError(f"Unsupported Instella rotary type {kind!r}")
     mla = config["model_type"] in ("axk1", "deepseek_v2", "deepseek_v3", "deepseek_v32", "kimi_k2")
-    scaled_rotary = config["model_type"] in ("internlm2", "deci", "nemotron-nas") and kind in ("linear", "dynamic")
+    scaled_rotary = config["model_type"] in ("internlm2", "deci", "nemotron-nas", "mobilellm") and kind in ("linear", "dynamic")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
-        kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3", "olmo3", "exaone", "exaone4"))
+        kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4"))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
     fields = {"type", "rope_type", "rope_theta", "partial_rotary_factor"}
@@ -157,11 +157,15 @@ def _validate(config, family):
     title = {
         "apertus1p5_text": "Apertus1p5Text",
         "minicpm": "MiniCPM",
+        "mobilellm": "MobileLLM",
         "bitnet": "BitNet",
         "diffllama": "DiffLlama",
         "nemotron_h": "NemotronH",
         "falcon_h1": "FalconH1",
+        "flex_olmo": "FlexOlmo",
+        "grinmoe": "GRINMoE",
         "nanochat": "NanoChat",
+        "internlm": "InternLM",
         "internlm2": "InternLM2",
         "lfm2_moe": "Lfm2Moe",
         "deci": "DeciLM",
@@ -185,7 +189,7 @@ def _validate(config, family):
         "granitemoehybrid": "GraniteMoeHybrid",
         "granitemoeshared": "GraniteMoeShared",
     }.get(family, family.capitalize())
-    mixed_schedule = family in ("cohere2", "cohere2_moe", "cohere_compass_text", "cwm")
+    mixed_schedule = family in ("cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "mellum")
     is_qwen = family in ("qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
@@ -197,7 +201,7 @@ def _validate(config, family):
     ) and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
-    if family in ("llama", "jais2", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text", "minicpm") and window is not None:
+    if family in ("llama", "jais2", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text", "minicpm", "mobilellm") and window is not None:
         raise ValueError(f"Standalone{title} requires full causal attention")
     if not is_qwen and window is not None:
         _positive_int(window, "sliding_window")
@@ -223,7 +227,7 @@ def _validate(config, family):
         or config.get("add_cross_attention")
         or (
             config.get("use_qk_norm")
-            and family not in ("glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "cohere", "cohere2", "cohere2_moe", "cohere_compass_text")
+            and family not in ("glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "mellum", "cohere", "cohere2", "cohere2_moe", "cohere_compass_text")
         )
         or config.get("attention_logit_softcapping")
         or (family != "nanochat" and config.get("final_logit_softcapping"))
@@ -268,7 +272,17 @@ def _validate(config, family):
         windows = _explicit_layer_windows(config["layer_types"], config["num_hidden_layers"], window, title)
     else:
         windows = (window,) * config["num_hidden_layers"]
-    return heads, kv_heads, head_dim, group, _rope_config(config), windows
+    if family == "mellum":
+        parameters = config["rope_parameters"]
+        if not isinstance(parameters, dict) or not set(config["layer_types"]).issubset(parameters):
+            raise ValueError("Mellum requires rotary parameters for each attention type")
+        rope = {
+            window: _rope_config(dict(config, rope_parameters=parameters[kind]))
+            for window, kind in dict(zip(windows, config["layer_types"], strict=True)).items()
+        }
+    else:
+        rope = _rope_config(config)
+    return heads, kv_heads, head_dim, group, rope, windows
 
 
 def packed_group_size(config):
@@ -401,7 +415,7 @@ class _Attention(nn.Module):
             bias and not qwen2 and config["model_type"] not in ("helium", "stablelm", "glm", "glm4", "glm4_moe")
         )
         self.add_module(self.output_projection_name, packed_linear(config, heads * head_dim, width, group, out_bias))
-        self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe", "apertus", "apertus1p5_text")
+        self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text")
         if config["model_type"] == "glm4_moe":
             self.per_head_qk_norm = config.get("use_qk_norm", False)
         if self.per_head_qk_norm:
@@ -416,16 +430,27 @@ class _Attention(nn.Module):
             return q, k
         return _rotate(q, *rotations), _rotate(k, *rotations)
 
-    def forward(self, x, rotations, mask, cache):
+    def forward(self, x, rotations, mask, cache, *, cache_slot=None):
         q, k, v = (split_heads(projection, self.head_dim) for projection in self.project_qkv(x))
         if self.per_head_qk_norm:
             q, k = self.q_norm(q), self.k_norm(k)
-        q, k = self.position_qk(q.transpose(1, 2), k.transpose(1, 2), rotations)
-        v = v.transpose(1, 2)
-        if cache is not None:
-            k, v = self.update_kv(cache, k, v, rotations)
+        q, k, v = self.position_and_cache(
+            q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), rotations, cache, cache_slot=cache_slot,
+        )
         y = self.attend(q, k, v, mask)
         return self.project_output(y.transpose(1, 2).reshape(*x.shape[:2], -1))
+
+    def position_and_cache(self, q, k, v, rotations, cache, *, cache_slot=None):
+        q, k = self.position_qk(q, k, rotations)
+        k, v = self.cached_kv(cache, k, v, rotations, cache_slot)
+        return q, k, v
+
+    def cached_kv(self, cache, k, v, rotations, cache_slot):
+        if cache is None:
+            return k, v
+        if cache_slot is not None:
+            return cache.update(k, v, cache_slot)
+        return self.update_kv(cache, k, v, rotations)
 
     def project_output(self, context):
         return getattr(self, self.output_projection_name)(context)
@@ -478,19 +503,20 @@ class _W1W3W2MLP(_MLP):
 class _Layer(nn.Module):
     attention_class = _Attention
     mlp_class = _MLP
+    mlp_name = "mlp"
     norm_class = _RMSNorm
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
-        self.mlp = self.mlp_class(config, group)
+        self.add_module(self.mlp_name, self.mlp_class(config, group))
         width, epsilon = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         self.input_layernorm = self.norm_class(width, epsilon)
         self.post_attention_layernorm = self.norm_class(width, epsilon)
 
-    def forward(self, x, rotations, mask, cache):
-        x = x + self.self_attn(self.input_layernorm(x), rotations, mask, cache)
-        return x + self.mlp(self.post_attention_layernorm(x))
+    def forward(self, x, rotations, mask, cache, **attention_inputs):
+        x = x + self.self_attn(self.input_layernorm(x), rotations, mask, cache, **attention_inputs)
+        return x + getattr(self, self.mlp_name)(self.post_attention_layernorm(x))
 
 
 class _AppendCache:
@@ -588,6 +614,8 @@ class _StandaloneDecoder(nn.Module):
     lm_projection_name = "lm_head"
     layer_class = _Layer
     norm_class = _RMSNorm
+    cache_class = _AppendCache
+    dispatch_full_prefill = False
     chunked_attention = False
     backbone_only = False
 
@@ -680,7 +708,7 @@ class _StandaloneDecoder(nn.Module):
             x = inputs_embeds
         x = self.prepare_embeddings(x)
         if use_cache and cache is None:
-            cache = _AppendCache(self.layer_windows)
+            cache = self.cache_class(self.layer_windows)
         offset = cache.get_seq_length() if cache is not None else 0
         length = x.shape[1]
         timeline = torch.arange(length, device=x.device) + offset
@@ -758,6 +786,7 @@ class _StandaloneDecoder(nn.Module):
             page_size=page_size,
             max_batch_size=max_batch_size,
             max_prefix_pages=max_prefix_pages,
+            full_prefill=self.dispatch_full_prefill,
             model_masks=self.dispatch_model_masks,
             sliding_window=self.window,
             layer_windows=self.layer_windows if self.mixed_windows else None,
@@ -765,6 +794,13 @@ class _StandaloneDecoder(nn.Module):
 
     def continuous_batcher(self, **kwargs):
         return ContinuousBatcher(self.continuous_dispatch(**kwargs))
+
+
+def _dynamic_ntk_frequencies(positions, head_dim, theta, factor, original_length, length):
+    stretch = factor * length.float().clamp_min(original_length) / original_length - (factor - 1)
+    base = theta * stretch.pow(head_dim / (head_dim - 2))
+    exponent = torch.arange(0, head_dim, 2, device=positions.device, dtype=torch.float32) / head_dim
+    return base.pow(exponent).reciprocal()
 
 
 class _ScaledRotaryDecoder(_StandaloneDecoder):
@@ -777,13 +813,8 @@ class _ScaledRotaryDecoder(_StandaloneDecoder):
         self.max_positions = _positive_int(config.get("max_position_embeddings", 2048), "max_position_embeddings")
         if self.rope["type"] == "dynamic" and self.head_dim <= 2:
             raise ValueError("Dynamic NTK requires a head dimension greater than two")
-
-    def continuous_dispatch(self, **kwargs):
-        dispatch = super().continuous_dispatch(**kwargs)
-        if self.rope["type"] == "dynamic":
-            # Dynamic NTK derives all prompt key rotations from the complete prefill length.
-            dispatch.full_prefill = True
-        return dispatch
+        # Dynamic NTK derives all prompt key rotations from the complete prefill length.
+        self.dispatch_full_prefill = self.rope["type"] == "dynamic"
 
     def rotary_embeddings(self, position_ids, dtype):
         return self.rotary_embeddings_for_step(position_ids, dtype, None)
@@ -801,11 +832,9 @@ class _ScaledRotaryDecoder(_StandaloneDecoder):
             else:
                 past = cache.get_seq_length() if cache is not None else 0
             length = torch.maximum(length, torch.as_tensor(past + position_ids.size(-1), device=length.device))
-        factor = self.rope["factor"]
-        stretch = factor * length.float().clamp_min(self.max_positions) / self.max_positions - (factor - 1)
-        base = self.rope["theta"] * stretch.pow(self.head_dim / (self.head_dim - 2))
-        exponent = torch.arange(0, self.head_dim, 2, device=position_ids.device).float() / self.head_dim
-        inv_freq = base.pow(exponent).reciprocal()
+        inv_freq = _dynamic_ntk_frequencies(
+            position_ids, self.head_dim, self.rope["theta"], self.rope["factor"], self.max_positions, length,
+        )
         cos, sin = rotary_cos_sin(position_ids, inv_freq, dtype)
         return cos.unsqueeze(1), sin.unsqueeze(1)
 
@@ -934,6 +963,7 @@ _DECODERS = {
     "glm4": (".glm", "StandaloneGlm4"),
     "hyperclovax": (".decoder_variants", "StandaloneHyperCLOVAX"),
     "internlm3": (".llama_variants", "StandaloneInternLM3"),
+    "internlm": (".internlm2", "StandaloneInternLM"),
     "internlm2": (".internlm2", "StandaloneInternLM2"),
     "deci": (".decilm", "deci_decoder"),
     "nemotron-nas": (".decilm_nas", "StandaloneNemotronNAS"),
@@ -951,6 +981,7 @@ _DECODERS = {
     "mamba": (".mamba", "StandaloneMamba"),
     "mamba2": (".mamba2", "StandaloneMamba2"),
     "minicpm": (".minicpm", "StandaloneMiniCPM"),
+    "mobilellm": (".mobilellm", "StandaloneMobileLLM"),
     "ministral": (".ministral3", "StandaloneMinistral"),
     "ministral3": (".ministral3", "StandaloneMinistral3"),
     "mistral": StandaloneMistral,
@@ -965,12 +996,14 @@ _DECODERS = {
     "olmo2": (".olmo2", "StandaloneOlmo2"),
     "olmo3": (".olmo", "StandaloneOlmo3"),
     "olmoe": (".olmoe", "StandaloneOlmoe"),
+    "flex_olmo": (".olmo2", "StandaloneFlexOlmo"),
     "openai-gpt": (".classic_gpt", "StandaloneOpenAIGPT"),
     "opt": (".opt", "StandaloneOPT"),
     "persimmon": (".phi", "StandalonePersimmon"),
     "phi": (".phi", "StandalonePhi"),
     "phi3": (".phi3", "StandalonePhi3"),
     "phimoe": (".phimoe", "StandalonePhimoe"),
+    "grinmoe": (".phimoe", "StandaloneGrinMoe"),
     "qwen": (".qwen", "StandaloneQwen"),
     "qwen2": StandaloneQwen2,
     "qwen2_5_vl": (".qwen2_vl", "StandaloneQwen25VL"),
@@ -985,9 +1018,15 @@ _DECODERS = {
     "qwen3_vl": (".qwen3_vl", "StandaloneQwen3VL"),
     "qwen3": StandaloneQwen3,
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
+    "mellum": (".qwen3_moe", "StandaloneMellum"),
     "qwen3_next": (".qwen_hybrid", "StandaloneQwenHybrid"),
     "qwen3_5_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
-    "qwen4_moe": (".qwen3_vl", "StandaloneQwen4VLMoe"),
+    "qwen4": (".qwen3_vl", "qwen4_decoder_class"),
+    "qwen4_dense": (".qwen3_vl", "qwen4_decoder_class"),
+    "qwen4_exp": (".qwen3_vl", "qwen4_decoder_class"),
+    "qwen4_moe": (".qwen3_vl", "qwen4_decoder_class"),
+    "qwen4dense": (".qwen3_vl", "qwen4_decoder_class"),
+    "qwen4moe": (".qwen3_vl", "qwen4_decoder_class"),
     "qwen4_moe_text": (".qwen4", "StandaloneQwen4"),
     "qwen4_exp_text": (".qwen4", "StandaloneQwen4"),
     "qwen4_text": (".qwen4", "StandaloneQwen4"),

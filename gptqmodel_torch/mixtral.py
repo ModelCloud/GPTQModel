@@ -15,6 +15,7 @@ from .nn import softmax_expert_topk
 
 class SparseExpertMLP(nn.Module):
     router_name = "gate"
+    expert_class = _MLP
 
     def __init__(self, config, group, *, renormalize=True, stable_routing=True):
         super().__init__()
@@ -23,7 +24,7 @@ class SparseExpertMLP(nn.Module):
         self.stable_routing = stable_routing
         self.renormalize = renormalize
         self.add_module(self.router_name, nn.Linear(config["hidden_size"], count, bias=False))
-        self.experts = nn.ModuleList(_MLP(config, group) for _ in range(count))
+        self.experts = nn.ModuleList(self.expert_class(config, group) for _ in range(count))
 
     def route(self, logits):
         return softmax_expert_topk(logits, self.top_k, self.renormalize, stable=self.stable_routing)

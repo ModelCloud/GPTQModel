@@ -170,9 +170,13 @@ NanoChat uses the shared paged attention path with reversed rotary sine, unweigh
 
 Zamba keeps one copy of its shared attention block, with separate KV and recurrent state for every layer that calls it. TeleChat retains per-head fused key and value weights and uses the same length-dependent rotary tables as the integrated model. A.X-K1 and GLM-4.7-Flash use the shared compressed MLA cache with their own expert routing and checkpoint layouts. BitNet keeps online activation quantization and accepts the floating-point latent-weight conversion route. BigBird causal checkpoints use the BERT runtime with `original_full` attention.
 
+Mellum reuses Qwen3MoE projections and expert loading for both dense and sparse layers. The declared full and sliding layers use separate rotary tables, including YaRN on full layers in the released Mellum2 Instruct config. Packed conversion supports weight-only INT4 AWQ and GPTQ, and dispatch retains the configured cache window for each layer. The existing Qwen3 route serves released Marin-32B checkpoints that declare `qwen3`.
+
+MobileLLM reuses the Llama projections, optionally projecting logits through its input embedding. Each pass through a shared layer uses an independent KV slot. Calibrated GPTQ observes both passes and writes one set of packed projections per shared layer. The standalone decoder uses one rotary table per step and calculates dynamic NTK frequencies from each request's positions.
+
 North Micro Vision uses the Cohere Compass text decoder and shared DeepStack feature injection. Pass processor-prepared `pixel_values` and `image_grid_thw` with the expanded prompt IDs. Continuous dispatch keeps the image state request-local through prefill.
 
-MPT preserves fused QKV, ALiBi, and the checkpoint's optional projection clipping. InternLM2 and InternLM2.5 keep queries grouped with their corresponding key and value heads. Their calibrated GPTQ plans follow the checkpoint's fused projections. Dynamic rotary positions are calculated per request during continuous dispatch. LFM2 and InternLM2 share the packed feed-forward implementation for the `w1`, `w3`, and `w2` checkpoint projections.
+MPT preserves fused QKV, ALiBi, and the checkpoint's optional projection clipping. InternLM 1 keeps unrotated keys in the paged cache so every visible key can be rotated using the request's current NTK base. Its original checkpoint owns the per-layer rotary frequency buffers. InternLM2 and InternLM2.5 keep queries grouped with their corresponding key and value heads. All three use request-local rotary positions and calibrated GPTQ plans that follow their respective split or fused projections. LFM2 and InternLM2 share the packed feed-forward implementation for the `w1`, `w3`, and `w2` checkpoint projections.
 
 RoBERTa-PreLayerNorm keeps its pre-attention, pre-MLP, and final norms in the checkpoint's original locations. The ELECTRA causal generator keeps its factored embeddings and uses GELU in the prediction head even when the decoder blocks select another activation. Both reuse the standalone BERT decoder and cache.
 
@@ -185,6 +189,10 @@ Nemotron-H text uses separate recurrent, attention, dense MLP, and expert blocks
 CWM uses Llama decoder blocks with full or sliding attention according to each layer's schedule. Sarvam-105B reuses DeepSeek's compressed latent cache and normalizes released expert tensor names during load. JAIS 2 uses affine LayerNorm and squared ReLU with the shared dense projection layer. Megatron-BERT and RemBERT use the same causal checkpoint and request-cache path as the other BERT variants, with their own checkpoint names and embedding widths.
 
 The LFM2-MoE route retains released `w1`, `w3`, and `w2` expert names. It reads fused source weights through checked shard ranges and keeps convolution state through the dense LFM2 cache. Granite 4.0 H-Tiny uses shared Mamba2 and attention layers with routed and shared experts in the released schedule. Baichuan 1 and 2 select rotary or ALiBi by checkpoint layout. Instella uses the shared OLMo2 query and key projection path with full-width RMS normalization before splitting into heads.
+
+FlexOlmo combines OLMo 2 full attention and post-branch normalization with OLMoE expert routing. The standalone converter accepts released split expert tensors and fused OLMoE expert banks, and emits independently packed expert projections for AWQ GEMM or GPTQ. Continuous dispatch uses the shared paged KV cache from prefill onward.
+
+GRIN-MoE shares PhiMoE's inference-time SparseMixer and retains the published `block_sparse_moe.experts` names. A checkpoint with `sliding_window` attends to that many preceding tokens plus the query, matching the released eager implementation. The standalone cache bounds its retained pages to the active attention span.
 
 The `mistral3` route supports Mistral Small 3.1 with a dense language decoder and Pixtral images. Pass prepared `pixel_values` and `image_sizes` with token IDs. Continuous dispatch supports distinct images and multiple rectangular images per request. The route covers checkpoints that select one vision layer.
 
@@ -234,4 +242,25 @@ The MoE cases in `tests/test_standalone_qwen2_vl.py` cover a tied router, a dens
 
 The full `qwen3_5` and `qwen3_5_moe` generators reuse the Qwen3-VL patch tower and spatial merger, without DeepStack layers. The same request-local media positions feed the hybrid text decoder’s gated delta and full-attention layers. MoE checkpoints use the shared fused expert index reader under `model.language_model.layers`. Conversion preserves indexed `mtp.*` draft tensors for both families. Ordinary decoding reads only the main model. The Qwen3.5 tests in `tests/test_standalone_qwen2_vl.py` compare image, video and mixed-media features, cached logits, and interleaved generation.
 
-The released `qwen4_moe` conditional generator uses the Qwen3.5 vision tower, image and video positions, and request-local media prefill. The Qwen4 text decoder receives the original placeholder IDs for its n-gram embeddings and retains its compressed attention cache across decoding steps. Conversion reconstructs sharded PLE tables under `model.language_model.layers` and preserves the published `tokenizer-compat` assets. The Qwen4 cases in `tests/test_standalone_qwen2_vl.py` compare mixed-media logits, independent cached continuations and interleaved generation using standalone GPTQ-v2 and production AWQ checkpoints.
+The Qwen4 dense, released MoE and Qwen4-Exp conditional generators use the same Qwen3.5 vision tower, image and video positions, and request-local media prefill. Both routed variants retain the original placeholder IDs for n-gram embeddings and reconstruct sharded PLE tables under `model.language_model.layers`. Conversion preserves the released `tokenizer-compat` assets when present. All three variants use the Qwen4 decoder's compressed attention and recurrent state across decoding steps.
+
+| Checkpoint model type | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `qwen4`, `qwen4_dense`, `qwen4dense` | Unsupported | Dense vision and text |
+| `qwen4_exp` | Unsupported | Experimental MoE vision and text |
+| `qwen4_moe`, `qwen4moe` | Vision via `qwen4_moe` | Released MoE vision and text |
+
+```mermaid
+flowchart TD
+    A[decoder_class] --> B[qwen4_decoder_class]
+    B --> C{Text-only checkpoint metadata}
+    C -->|Yes| D[StandaloneQwen4]
+    C -->|No| E[Qwen4 conditional generator]
+    E --> F[Qwen3VisionTower]
+    F --> D
+    D --> G[Request-local compressed KV and recurrent state]
+```
+
+A causal architecture, `language_model_only: true`, or the exact legacy Qwen4-Exp 35B text geometry selects the standalone text layout and requires decoder tensors directly under `model`. The conditional generator checks the outer and nested architecture types and expects decoder tensors under `model.language_model`. The packed loader verifies the selected tensor keys and shapes in both cases. Qwen4 cases in `tests/test_standalone_qwen2_vl.py` compare mixed-media logits, independent cached continuations and interleaved generation for reduced INT4 checkpoints.
+
+The original Qwen3.8-Flash-Next config and 131 safetensors headers resolve to 75,132 standalone source tensors after expert and PLE normalization. Their canonical name and shape inventory has SHA-256 `2dab288125205578b53f0ce86d35e4d990e50da9de651cc35264878ccb1ffb62`. [Pinned Qwen3.8-Flash-Next checkpoint](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/tree/21a7c3ca68484a9987d62fd51b78130d9b9a11f8)

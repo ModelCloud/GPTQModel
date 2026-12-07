@@ -28,7 +28,8 @@ from .qwen3_vl_ops import (
     interleaved_multimodal_rotary,
     timestamped_video_grids,
 )
-from .qwen4 import StandaloneQwen4
+from .qwen4 import QWEN4_TEXT_TYPES, StandaloneQwen4, qwen4_text_only
+from .qwen4_ple import normalize_ple_index
 from .qwen_hybrid import StandaloneQwenHybrid
 
 
@@ -147,10 +148,13 @@ class _MoeText(_DeepStackText, StandaloneQwen3Moe):
 
 class StandaloneQwen3VL(StandaloneQwen2VL):
     family = "qwen3_vl"
+    family_aliases = ()
+    text_type_aliases = ()
     architecture = "Qwen3VLForConditionalGeneration"
     text_class = _Text
     text_type = "qwen3"
     text_defaults = {}
+    vision_defaults = {}
     default_theta = 500000.0
     media_token_ids = (151655, 151656)
     vision_uses_family_type = False
@@ -159,7 +163,7 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
 
     def __init__(self, config):
         nn.Module.__init__(self)
-        if config.get("model_type") != self.family or config.get("architectures") not in (
+        if config.get("model_type") not in (self.family, *self.family_aliases) or config.get("architectures") not in (
             None,
             [],
             [self.architecture],
@@ -179,11 +183,9 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
             **(config.get("text_config") or {}),
         }
         vision = dict(config.get("vision_config") or {})
-        if text.get("model_type") not in (None, self.family + "_text") or vision.get("model_type") not in (
-            None,
-            self.family + "_vision",
-            self.family if self.vision_uses_family_type else None,
-        ):
+        text_types = (None, self.family + "_text", *self.text_type_aliases)
+        vision_types = (None, self.family + "_vision", self.family if self.vision_uses_family_type else None)
+        if text.get("model_type") not in text_types or vision.get("model_type") not in vision_types:
             raise ValueError("Unexpected Qwen3-VL text or vision architecture")
         text.pop("architectures", None)
         if text["num_key_value_heads"] is None:
@@ -215,6 +217,7 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
                 "out_hidden_size": 3584,
                 "num_position_embeddings": 2304,
                 "deepstack_visual_indexes": [8, 16, 24],
+                **self.vision_defaults,
             },
             **vision,
         )
@@ -305,28 +308,42 @@ class StandaloneQwen35VLMoe(StandaloneQwen35VL):
     )
 
 
-class StandaloneQwen4VLMoe(StandaloneQwen35VLMoe):
-    family = "qwen4_moe"
-    architecture = "Qwen4MoeForConditionalGeneration"
-    text_type = "qwen4_moe_text"
+class StandaloneQwen4VL(StandaloneQwen35VL):
+    family = "qwen4"
+    family_aliases = ("qwen4_dense", "qwen4dense")
+    architecture = "Qwen4ForConditionalGeneration"
+    text_type = "qwen4_text"
+    text_type_aliases = ("qwen4_dense_text",)
     vision_uses_family_type = False
     text_class = StandaloneQwen4
+    text_defaults = dict(StandaloneQwen35VL.text_defaults, hidden_size=2048, num_hidden_layers=40, num_key_value_heads=2)
+    vision_defaults = {"out_hidden_size": 2048}
     auxiliary_files = tuple(
         "tokenizer-compat/" + name
         for name in ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja", "merges.txt", "vocab.json")
     )
 
-    def __init__(self, config):
-        if config.get("language_model_only"):
-            raise ValueError("Expected a multimodal Qwen4 checkpoint")
-        super().__init__(config)
+
+class StandaloneQwen4VLMoe(StandaloneQwen4VL):
+    family = "qwen4_moe"
+    family_aliases = ("qwen4moe",)
+    architecture = "Qwen4MoeForConditionalGeneration"
+    text_type = "qwen4_moe_text"
+    text_type_aliases = ()
+    expert_count_key = "num_experts"
+    text_defaults = dict(
+        StandaloneQwen4VL.text_defaults,
+        num_experts=256,
+        num_experts_per_tok=8,
+        indexer_n_heads=4,
+        moe_intermediate_size=512,
+        shared_expert_intermediate_size=512,
+    )
 
     def _token_inputs(self, input_ids):
         return {"ple_input_ids": input_ids}
 
     def normalize_checkpoint_index(self, index):
-        from .qwen4_ple import normalize_ple_index
-
         return normalize_ple_index(
             super().normalize_checkpoint_index(index),
             self.text_config.get("ple_layer_ids") or [],
@@ -334,3 +351,25 @@ class StandaloneQwen4VLMoe(StandaloneQwen35VLMoe):
             backbone="model.language_model",
             split_parts=self.text_config.get("split_ngram_parts"),
         )
+
+
+class StandaloneQwen4VLExp(StandaloneQwen4VLMoe):
+    family = "qwen4_exp"
+    family_aliases = ()
+    architecture = "Qwen4ExpForConditionalGeneration"
+    text_type = "qwen4_exp_text"
+    vision_uses_family_type = True
+    vision_defaults = {}
+    text_defaults = dict(StandaloneQwen4VLMoe.text_defaults, num_experts=512, num_experts_per_tok=10, indexer_n_heads=None)
+
+
+_QWEN4_MULTIMODAL = {
+    cls.text_type: cls for cls in (StandaloneQwen4VL, StandaloneQwen4VLMoe, StandaloneQwen4VLExp)
+}
+
+
+def qwen4_decoder_class(config):
+    """Select a Qwen4 head from trusted model types and explicit checkpoint metadata."""
+    if qwen4_text_only(config):
+        return StandaloneQwen4
+    return _QWEN4_MULTIMODAL[QWEN4_TEXT_TYPES[config["model_type"]]]
