@@ -485,6 +485,30 @@ those architecture gates with tree-generated fake models.
   and require exact zero divergence. These probes distinguish rounding away
   a real change from introducing one during capture.
 
+### Native kernel input bounds
+
+When fixing a native entry-point validator, derive each accepted alignment from
+the loads and stores in every kernel it dispatches. Record the tile width, the
+last lane accessed, and the predicate or documented padding that covers it.
+PR #6826 illustrates why this matters. Its source test required the same
+64-column divisor as the proposed guard, so both passed together even though
+prefill loaded whole 128-column tiles.
+
+Check pipeline startup separately from the steady-state loop. For each split
+and kernel variant, compare the number of tiles it owns with the number of
+stages it preloads. Trace the predicates for activations, packed weights and
+metadata separately. In #6826 the scale preload was guarded while the activation
+and weight preloads were unconditional. An aligned input could still have too
+few tiles for startup.
+
+Choose regressions from those two independent bounds. Check that the public
+entry point rejects an unsupported partial tile before launch, and that a
+supported short partition produces the expected result. For CUDA memory bounds,
+run the supported case under Compute Sanitizer memcheck on the target hardware.
+A read from an unused stage can leave the numerical result unchanged. If the
+device is unavailable, record the static reasoning and identify the pending
+native test separately.
+
 ### Arithmetic and tensor geometry
 
 Follow the [numerical oracle skill](../gptqmodel-torch-oracle-numerics/SKILL.md);
