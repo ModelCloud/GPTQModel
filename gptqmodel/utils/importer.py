@@ -2388,16 +2388,19 @@ def _dynamic_bits_supported(kernel: Type[BaseQuantLinear], bits: int, dynamic) -
 
 
 def _default_pack_dtype(quant_method: METHOD, format: FORMAT) -> torch.dtype:
-    """Return the packed-word dtype a method/format pair stores on disk.
+    """Return the default pack dtype for kernel selection.
 
-    AutoAWQ's GEMV_FAST layout and llm-awq checkpoints pack int16 words; every
-    other layout packs int32. The public selector and the HF bridge share this
-    so an omitted ``pack_dtype`` is resolved to the layout default instead of
-    reaching kernel validation as ``None``.
+    GEMV_FAST and llm-awq use int16 words. Tenstorrent block-float and
+    plain MXFP4 use uint8 payloads. Keep int32 as the default elsewhere.
     """
 
     if quant_method == METHOD.AWQ and format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ):
         return torch.int16
+    if (quant_method, format) in (
+        (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT),
+        (METHOD.MACAQ, FORMAT.MXFP4),
+    ):
+        return torch.uint8
     return torch.int32
 
 

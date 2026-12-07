@@ -33,6 +33,7 @@ from gptqmodel.nn_modules.qlinear.torch_cpu_avx512_awq import TorchCpuAvx512AwqL
 from gptqmodel.nn_modules.qlinear.torch_fused import TorchFusedLinear
 from gptqmodel.nn_modules.qlinear.torch_fused_awq import TorchFusedAwqLinear
 from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
+from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils import importer
 from gptqmodel.utils.backend import BACKEND, normalize_backend
@@ -490,6 +491,22 @@ def test_select_quant_linear_defaults_pack_dtype_for_cpu():
         assert selected is TorchAtenLinear
 
 
+def test_select_quant_linear_defaults_tt_blockfloat_pack_dtype():
+    selected = select_quant_linear(
+        bits=4,
+        group_size=16,
+        desc_act=False,
+        sym=True,
+        device=DEVICE.CPU,
+        format=FORMAT.TT_BLOCKFLOAT,
+        quant_method=METHOD.TT_BLOCKFLOAT,
+        in_features=128,
+        out_features=128,
+    )
+
+    assert selected is TTBlockfloatLinear
+
+
 @pytest.mark.parametrize(
     ("method", "fmt", "expected"),
     [
@@ -497,6 +514,8 @@ def test_select_quant_linear_defaults_pack_dtype_for_cpu():
         (METHOD.AWQ, FORMAT.GEMM, torch.int32),
         (METHOD.AWQ, FORMAT.GEMV_FAST, torch.int16),
         (METHOD.AWQ, FORMAT.LLM_AWQ, torch.int16),
+        (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT, torch.uint8),
+        (METHOD.MACAQ, FORMAT.MXFP4, torch.uint8),
         (METHOD.SINQ, FORMAT.SINQ, torch.int32),
     ],
 )
