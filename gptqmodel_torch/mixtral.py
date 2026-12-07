@@ -9,25 +9,28 @@ import torch
 from torch import nn
 
 from .checkpoint import CheckpointIndexView
-from .llama import _MLP, _Attention, _Layer, _positive_int, _RMSNorm, _StandaloneDecoder
+from .llama import _MLP, _Layer, _positive_int, _StandaloneDecoder
 from .nn import softmax_expert_topk
 
 
 class SparseExpertMLP(nn.Module):
+    router_name = "gate"
+
     def __init__(self, config, group, *, renormalize=True, stable_routing=True):
         super().__init__()
         count = config["num_local_experts"]
         self.top_k = config["num_experts_per_tok"]
         self.stable_routing = stable_routing
         self.renormalize = renormalize
-        self.gate = nn.Linear(config["hidden_size"], count, bias=False)
+        self.add_module(self.router_name, nn.Linear(config["hidden_size"], count, bias=False))
         self.experts = nn.ModuleList(_MLP(config, group) for _ in range(count))
+
+    def route(self, logits):
+        return softmax_expert_topk(logits, self.top_k, self.renormalize, stable=self.stable_routing)
 
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
-        weights, experts = softmax_expert_topk(
-            self.gate(tokens), self.top_k, self.renormalize, stable=self.stable_routing
-        )
+        weights, experts = self.route(getattr(self, self.router_name)(tokens))
         return apply_experts(tokens, self.experts, experts, weights.to(tokens.dtype)).reshape_as(hidden)
 
 
@@ -41,13 +44,7 @@ def apply_experts(tokens, modules, experts, weights):
 
 
 class _MixtralLayer(_Layer):
-    def __init__(self, config, index, heads, kv_heads, head_dim, group):
-        nn.Module.__init__(self)
-        self.self_attn = _Attention(config, index, heads, kv_heads, head_dim, group)
-        self.mlp = SparseExpertMLP(config, group)
-        width, eps = config["hidden_size"], config["rms_norm_eps"]
-        self.input_layernorm = _RMSNorm(width, eps)
-        self.post_attention_layernorm = _RMSNorm(width, eps)
+    mlp_class = SparseExpertMLP
 
 
 class StandaloneMixtral(_StandaloneDecoder):
@@ -92,8 +89,10 @@ def normalize_expert_index(index, count, width, inner, family, *, module="mlp", 
 
     for source, ref in index.refs.items():
         name = source
-        if family == "Mixtral":
+        if family in ("Mixtral", "Phimoe"):
             name = source.replace(".block_sparse_moe.", ".mlp.")
+            if family == "Phimoe":
+                name = name.replace(".mlp.gate.", ".mlp.router.")
             name = re.sub(
                 r"(\.mlp\.experts\.\d+)\.w([123])\.",
                 lambda match: match[1] + "." + {"1": "gate_proj", "2": "down_proj", "3": "up_proj"}[match[2]] + ".",
