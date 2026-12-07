@@ -49,18 +49,28 @@ class _LayerView:
     @property
     def is_initialized(self):
         req = self.cache.requests[0]
-        return req.position > 0 and (self.index, 0) in req.pages[0].layers
+        return req.position > 0 and any((self.index, 0) in page.layers for page in req.pages)
 
     def _history(self, slot):
         rows = []
-        for req in self.cache.requests:
+        max_history = max(req.position - offset for req, offset in zip(self.cache.requests, self.cache.key_offsets))
+        for req, offset in zip(self.cache.requests, self.cache.key_offsets):
             parts = []
-            for i, page in enumerate(req.pages):
-                count = min(self.cache.page_size, req.position - i * self.cache.page_size)
-                if count <= 0:
-                    break
-                parts.append(page.layers[self.index, slot][:, :count])
-            rows.append(torch.cat(parts, dim=1))
+            first_page = req.first_page if self.cache.sliding_window is not None else 0
+            for i, page in enumerate(req.pages, start=first_page):
+                start = i * self.cache.page_size
+                lo = max(offset - start, 0)
+                hi = min(self.cache.page_size, req.position - start)
+                if lo < hi:
+                    parts.append(page.layers[self.index, slot][:, lo:hi])
+            if parts:
+                history = torch.cat(parts, dim=1)
+            else:
+                tensor = next(page.layers[self.index, slot] for page in req.pages if (self.index, slot) in page.layers)
+                history = tensor[:, :0]
+            if history.size(1) < max_history:
+                history = torch.nn.functional.pad(history, (0, 0, 0, max_history - history.size(1)))
+            rows.append(history)
         return torch.stack(rows)
 
     @property
@@ -201,7 +211,7 @@ class _BatchCache(CompressedCacheMixin):
                         )
                     lo = max(first_key, start)
                     if lo < stop:
-                        output[row, :, lo-first_key:stop-first_key].copy_(stored.layers[name][:, lo-start:stop-start])
+                        output[row, :, lo - first_key : stop - first_key].copy_(stored.layers[name][:, lo - start : stop - start])
             return output
 
         return gather(key, 0), gather(value, 1)
@@ -238,6 +248,8 @@ class ContinuousDispatch:
             raise ValueError("invalid page size, batch size or prefix cache capacity")
         if sliding_window is not None and (type(sliding_window) is not int or sliding_window < 1):
             raise ValueError("sliding_window must be a positive integer")
+        if sliding_window is not None and conditional is not None:
+            raise ValueError("sliding_window requires a text-only dispatcher")
         self.sliding_window = sliding_window
         self.conditional = conditional
         self.requires_source = requires_source
