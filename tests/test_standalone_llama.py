@@ -190,15 +190,20 @@ def _run(mode, checkpoint, device, destination):
         from gptqmodel import BACKEND, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
-        model = GPTQModel.load(
+        wrapped = GPTQModel.load(
             str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="eager"
-        ).model.eval()
+        )
+        model = wrapped.model.eval()
         from safetensors import safe_open
 
         packed_names = set()
         for shard in checkpoint.glob("*.safetensors"):
             with safe_open(shard, framework="pt") as tensors:
-                packed_names.update(name.removesuffix(".qweight") for name in tensors.keys() if name.endswith(".qweight"))
+                for name in tensors.keys():
+                    if name.endswith(".qweight"):
+                        if family == "lfm2_moe":
+                            name = wrapped.checkpoint_key_for_load(name)
+                        packed_names.add(name.removesuffix(".qweight"))
         assert packed_names
         assert {name for name, module in model.named_modules() if isinstance(module, BaseQuantLinear)} == packed_names
     else:
@@ -237,8 +242,9 @@ def _run(mode, checkpoint, device, destination):
     qwen4 = family in {"qwen4_text", "qwen4_dense_text", "qwen4_exp_text", "qwen4_moe_text"}
     # For RoBERTa the physical cache length affects position IDs following padding.
     padding_positions = family in {"roberta-prelayernorm", "roberta", "camembert", "xlm-roberta", "data2vec-text"}
-    cached_reference = padding_positions or family in ("phimoe", "internlm2")
-    conv_hybrid = family in {"falcon_h1", "bamba", "lfm2", "nemotron_h"}
+    cached_reference = padding_positions or family in ("phimoe", "internlm2", "baichuan")
+    lfm2 = family in {"lfm2", "lfm2_moe"}
+    conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "nemotron_h", "granitemoehybrid"}
     stream_reference = qwen4 or cached_reference or conv_hybrid or family in {
         "mamba2", "modernbert-decoder", "roformer", "electra", "megatron-bert", "rembert",
     }
@@ -268,14 +274,14 @@ def _run(mode, checkpoint, device, destination):
                 if hasattr(layer, "mamba") or getattr(layer, "block_type", None) == "linear_attention":
                     outputs[f"conv{i}"] = cache.get_conv_state(i).float().cpu().contiguous()
                     outputs[f"ssm{i}"] = cache.get_recurrent_state(i).float().cpu().contiguous()
-                if family == "lfm2" and hasattr(layer, "conv"):
+                if lfm2 and hasattr(layer, "conv"):
                     outputs[f"conv{i}"] = cache.get_conv_state(i).float().cpu().contiguous()
     if conv_hybrid:
         from tests.test_standalone_falcon_h1 import compare_request_state, padding_probe
 
         outputs.update(padding_probe(
             model, device, absolute_positions=family == "bamba" and mode == "reference", recurrent_only=recurrent_only,
-            prefix=1 if family == "lfm2" else 3,
+            prefix=1 if lfm2 else 3,
         ))
         if mode == "standalone":
             compare_request_state(model, device)

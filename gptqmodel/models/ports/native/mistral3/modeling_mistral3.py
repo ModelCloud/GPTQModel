@@ -6,12 +6,13 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast
 from transformers.modeling_utils import slice_logits_to_keep
 from transformers.utils import torch_compilable_check
 from transformers.utils.generic import can_return_tuple
+
+from gptqmodel_torch.pixtral_layers import Mistral3MultiModalProjector, Mistral3PatchMerger  # noqa: F401
 
 from ..auto import AutoModel, NativePreTrainedModel
 from ..mistral.modeling_mistral import MistralRMSNorm
@@ -20,45 +21,6 @@ from .configuration_mistral3 import Mistral3Config
 
 class Mistral3RMSNorm(MistralRMSNorm):
     pass
-
-
-class Mistral3PatchMerger(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.spatial_merge_size = config.spatial_merge_size
-        self.patch_size = config.vision_config.patch_size
-        width = config.vision_config.hidden_size
-        self.merging_layer = nn.Linear(width * self.spatial_merge_size ** 2, width, bias=False)
-
-    def forward(self, image_features, image_sizes):
-        grids = (torch.as_tensor(image_sizes) // self.patch_size).tolist()
-        blocks = []
-        offset = 0
-        for height, width in grids:
-            end = offset + height * width
-            image = image_features[offset:end].T.reshape(1, -1, height, width)
-            tiles = nn.functional.unfold(image, self.spatial_merge_size, stride=self.spatial_merge_size)
-            blocks.append(tiles.squeeze(0).T)
-            offset = end
-        return self.merging_layer(torch.cat(blocks))
-
-
-class Mistral3MultiModalProjector(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        vision_width = config.vision_config.hidden_size
-        text_width = config.text_config.hidden_size
-        layers = config.vision_feature_layer
-        count = len(layers) if isinstance(layers, list) else 1
-        self.norm = Mistral3RMSNorm(vision_width, config.text_config.rms_norm_eps)
-        self.patch_merger = Mistral3PatchMerger(config)
-        self.linear_1 = nn.Linear(count * vision_width, text_width, bias=config.multimodal_projector_bias)
-        self.act = ACT2FN[config.projector_hidden_act]
-        self.linear_2 = nn.Linear(text_width, text_width, bias=config.multimodal_projector_bias)
-
-    def forward(self, image_features, image_sizes):
-        merged = self.patch_merger(self.norm(image_features), image_sizes)
-        return self.linear_2(self.act(self.linear_1(merged)))
 
 
 class _ImageFeatures:

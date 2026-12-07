@@ -160,7 +160,7 @@ _CALIBRATION_PLANS = dict.fromkeys((
     "emu3", "emu3_text_model", "glm", "glm4",
     "cohere", "cohere2", "cohere_compass_text", "cwm", "gemma", "gemma2", "gemma3_text", "granite", "helium",
     "exaone4", "exaone4_5_text", "minicpm",
-    "hyperclovax", "internlm3", "iquestcoder", "llama", "ministral", "ministral3", "mistral", "olmo",
+    "hyperclovax", "instella", "internlm3", "iquestcoder", "llama", "ministral", "ministral3", "mistral", "olmo",
     "olmo2", "olmo3", "qwen2", "qwen3", "seed_oss", "smollm3", "stablelm", "stablelm_epoch", "vaultgemma", "yi",
 ), _GATED)
 _CALIBRATION_PLANS.update(dict.fromkeys(("qwen2_vl_text", "qwen2_5_vl_text"), CalibrationPlan(layers="layers")))
@@ -168,6 +168,7 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("apertus", "apertus1p5_text", "arcee", 
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
 _CALIBRATION_PLANS.update(dict.fromkeys(("gpt2", "gpt-sw3", "gpt_bigcode"), _GPT2))
 _CALIBRATION_PLANS.update({
+    "baichuan": CalibrationPlan((("self_attn.W_pack",), *_GROUPS[1:])),
     "bloom": CalibrationPlan(
         _FALCON.groups, _FALCON.layers, ("transformer.word_embeddings_layernorm",),
     ),

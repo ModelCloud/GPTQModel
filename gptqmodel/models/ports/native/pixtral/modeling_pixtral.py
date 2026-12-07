@@ -3,7 +3,6 @@
 
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
 from transformers.masking_utils import create_bidirectional_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPooling
@@ -11,44 +10,11 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from gptqmodel_torch.pixtral_layers import PixtralMLP, PixtralVisionRotaryEmbedding
+
 from ..auto import NativePreTrainedModel
 from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
 from .configuration_pixtral import PixtralVisionConfig
-
-
-class PixtralVisionRotaryEmbedding(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.width = config.head_dim
-        self.theta = config.rope_parameters["rope_theta"]
-        freq = self.frequencies()
-        self.register_buffer("inv_freq", freq, persistent=False)
-        self.register_buffer("original_inv_freq", freq.clone(), persistent=False)
-
-    def frequencies(self):
-        bins = torch.arange(0, self.width, 2, dtype=torch.float32)
-        frequencies = 1 / (self.theta ** (bins / self.width))
-        return torch.cat((frequencies[::2], frequencies[1::2]))
-
-    def forward(self, x, position_ids):
-        row_freq, col_freq = self.inv_freq.chunk(2)
-        rows, cols = position_ids.unbind(-1)
-        phase = torch.cat((rows[:, None] * row_freq, cols[:, None] * col_freq), dim=-1).repeat(1, 2)
-        return phase.cos().to(x.dtype), phase.sin().to(x.dtype)
-
-
-class PixtralMLP(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        dim = config.hidden_size
-        self.gate_proj = nn.Linear(dim, config.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(dim, config.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(config.intermediate_size, dim, bias=False)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
 
 
 class PixtralAttention(nn.Module):

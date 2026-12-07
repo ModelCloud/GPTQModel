@@ -75,10 +75,7 @@ class StandaloneInternLM2(_StandaloneDecoder):
         return self.rotary_embeddings_for_step(position_ids, dtype, None)
 
     def rotary_embeddings_for_step(self, position_ids, dtype, cache):
-        kind = self.rope["type"]
-        if kind != "dynamic":
-            if kind == "linear":
-                position_ids = position_ids.float() / self.rope["factor"]
+        if self.rope["type"] != "dynamic":
             return super().rotary_embeddings(position_ids, dtype)
         if getattr(cache, "is_paged_dispatch_cache", False):
             length = position_ids.amax(dim=-1, keepdim=True).unsqueeze(-1) + 1

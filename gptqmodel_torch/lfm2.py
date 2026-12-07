@@ -54,7 +54,10 @@ class _Lfm2Block(nn.Module):
             self.self_attn = _Lfm2Attention(config, index, heads, kv_heads, head_dim, group)
         self.operator_norm = _RMSNorm(width, eps)
         self.ffn_norm = _RMSNorm(width, eps)
-        self.feed_forward = _W1W3W2MLP(config, group)
+        self.feed_forward = self.make_feed_forward(config, index, group)
+
+    def make_feed_forward(self, config, index, group):
+        return _W1W3W2MLP(config, group)
 
     def forward(self, hidden, rotations, mask, recurrent_mask, cache):
         normalized = self.operator_norm(hidden)

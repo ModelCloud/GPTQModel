@@ -42,14 +42,17 @@ def _rope_config(config):
     kind = scaling.get("rope_type", scaling.get("type", "default"))
     if "type" in scaling and scaling["type"] != kind:
         raise ValueError("Conflicting rotary type declarations")
+    linear = kind == "linear" and config["model_type"] == "instella"
+    if config["model_type"] == "instella" and kind != "default" and not linear:
+        raise ValueError(f"Unsupported Instella rotary type {kind!r}")
     mla = config["model_type"] in ("deepseek_v2", "deepseek_v3", "deepseek_v32", "kimi_k2")
     internlm_scaled = config["model_type"] == "internlm2" and kind in ("linear", "dynamic")
-    if kind not in ("default", "llama3") and not internlm_scaled and not (
+    if kind not in ("default", "llama3") and not (internlm_scaled or linear) and not (
         kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3", "olmo3", "exaone", "exaone4"))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
     fields = {"type", "rope_type", "rope_theta", "partial_rotary_factor"}
-    if internlm_scaled:
+    if internlm_scaled or linear:
         fields.add("factor")
     if kind == "llama3":
         fields.update(("factor", "low_freq_factor", "high_freq_factor", "original_max_position_embeddings"))
@@ -74,6 +77,10 @@ def _rope_config(config):
         rope["factor"] = _positive_float(scaling.get("factor", 1.0), "factor")
         if rope["factor"] < 1:
             raise ValueError("InternLM2 rotary factor must be at least one")
+    if linear:
+        rope["factor"] = _positive_float(scaling.get("factor"), "factor")
+        if rope["factor"] <= 1:
+            raise ValueError("Instella linear RoPE requires factor > 1")
     if kind == "llama3":
         for name in ("factor", "low_freq_factor", "high_freq_factor", "original_max_position_embeddings"):
             rope[name] = _positive_float(scaling.get(name), name)
@@ -153,6 +160,7 @@ def _validate(config, family):
         "nemotron_h": "NemotronH",
         "falcon_h1": "FalconH1",
         "internlm2": "InternLM2",
+        "lfm2_moe": "Lfm2Moe",
         "llama4_text": "Llama4",
         "mllama_text_model": "Mllama",
         "deepseek_v2": "DeepseekV2",
@@ -167,6 +175,7 @@ def _validate(config, family):
         "seed_oss": "SeedOss",
         "cohere_compass_text": "CohereCompass",
         "granitemoe": "GraniteMoe",
+        "granitemoehybrid": "GraniteMoeHybrid",
         "granitemoeshared": "GraniteMoeShared",
     }.get(family, family.capitalize())
     mixed_schedule = family in ("cohere2", "cohere2_moe", "cohere_compass_text", "cwm")
@@ -234,7 +243,7 @@ def _validate(config, family):
     if (
         not is_qwen
         and not mixed_schedule
-        and family != "lfm2"
+        and family not in ("lfm2", "lfm2_moe")
         and config.get("layer_types") is not None
         and config["layer_types"]
         != [uniform_attention] * config["num_hidden_layers"]
@@ -336,6 +345,8 @@ class _RMSNorm(LlamaRMSNorm):
 def _rotary(position_ids, head_dim, rope, dtype, *, interleaved=False):
     exponent = torch.arange(0, head_dim, 2, device=position_ids.device, dtype=torch.float32) / head_dim
     inv = 1.0 / rope["theta"] ** exponent
+    if rope["type"] == "linear":
+        position_ids = position_ids.float() / rope["factor"]
     if rope["type"] == "llama3":
         # Interpolate original and scaled frequencies across the medium wavelength band.
         cycles = rope["original_max_position_embeddings"] * inv / (2 * math.pi)
@@ -410,6 +421,22 @@ class _Attention(nn.Module):
         return F.scaled_dot_product_attention(
             q, k, v, attn_mask=mask, is_causal=mask is None and q.shape[2] > 1, scale=self.scale
         )
+
+
+class _ProjectedNormAttention(_Attention):
+    """Apply RMSNorm across the projected Q/K channels before splitting into heads."""
+
+    norm_class = _RMSNorm
+
+    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+        super().__init__(config, index, heads, kv_heads, head_dim, group)
+        eps = config.get("rms_norm_eps", 1e-5)
+        self.q_norm = self.norm_class(heads * head_dim, eps)
+        self.k_norm = self.norm_class(kv_heads * head_dim, eps)
+
+    def project_qkv(self, x):
+        q, k, v = super().project_qkv(x)
+        return self.q_norm(q), self.k_norm(k), v
 
 
 class _MLP(GatedMLP):
@@ -771,6 +798,7 @@ _DECODERS = {
     "bert-generation": (".bert", "StandaloneBert"),
     "biogpt": (".xglm", "StandaloneBioGPT"),
     "xglm": (".xglm","StandaloneXGLM"),
+    "baichuan": (".baichuan", "StandaloneBaichuan"),
     "bloom": (".bloom", "StandaloneBloom"),
     "deepseek_v2": (".deepseek", "StandaloneDeepseekV2"),
     "deepseek_v3": (".deepseek", "StandaloneDeepseekV3"),
@@ -816,6 +844,7 @@ _DECODERS = {
     "gpt_neox": (".gpt_neox", "StandaloneGPTNeoX"),
     "gpt_neox_japanese": (".gpt_neox", "StandaloneGPTNeoXJapanese"),
     "granite": (".granite", "StandaloneGranite"),
+    "granitemoehybrid": (".granitemoehybrid", "StandaloneGraniteMoeHybrid"),
     "granitemoe": (".granitemoe", "StandaloneGraniteMoe"),
     "granitemoeshared": (".granitemoe", "StandaloneGraniteMoeShared"),
     "helium": (".native_dense", "StandaloneHelium"),
@@ -826,8 +855,10 @@ _DECODERS = {
     "internlm2": (".internlm2", "StandaloneInternLM2"),
     "Emu3": (".llama_variants", "StandaloneEmu3"),
     "emu3_text_model": (".llama_variants", "StandaloneEmu3"),
+    "instella": (".instella", "StandaloneInstella"),
     "iquestcoder": (".llama_variants", "StandaloneIQuestCoder"),
     "lfm2": (".lfm2", "StandaloneLfm2"),
+    "lfm2_moe": (".lfm2_moe", "StandaloneLfm2Moe"),
     "llama": StandaloneLlama,
     "llama4": (".llama4", "StandaloneLlama4"),
     "llama4_text": (".llama4", "StandaloneLlama4Text"),
@@ -838,6 +869,7 @@ _DECODERS = {
     "ministral": (".ministral3", "StandaloneMinistral"),
     "ministral3": (".ministral3", "StandaloneMinistral3"),
     "mistral": StandaloneMistral,
+    "mistral3": (".mistral3", "StandaloneMistral3"),
     "mpt": (".mpt", "StandaloneMpt"),
     "mixtral": (".mixtral", "StandaloneMixtral"),
     "mllama": (".mllama", "StandaloneMllama"),
