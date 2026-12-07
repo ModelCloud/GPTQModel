@@ -28,6 +28,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from ...dispatch import is_dispatch_cache
 from ..native.llama.modeling_llama import LlamaRMSNorm, apply_rotary_pos_emb, repeat_kv
 from ..native.qwen2.modeling_qwen2 import Qwen2MLP
 from .configuration_instella import InstellaConfig
@@ -250,7 +251,7 @@ class InstellaModel(InstellaPreTrainedModel):
     ) -> BaseModelOutputWithPast:
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
-        if cache is not None and not isinstance(cache, Cache):
+        if cache is not None and not isinstance(cache, Cache) and not is_dispatch_cache(cache):
             raise TypeError("Instella past_key_values must be a Transformers Cache instance")
 
         if inputs_embeds is None:

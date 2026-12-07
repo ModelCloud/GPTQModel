@@ -25,6 +25,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from ...dispatch import is_dispatch_cache
 from ..native.qwen3.modeling_qwen3 import Qwen3MLP as BrumbyMLP
 from ..native.qwen3.modeling_qwen3 import Qwen3RMSNorm as BrumbyRMSNorm
 from ..native.qwen3.modeling_qwen3 import Qwen3RotaryEmbedding as BrumbyRotaryEmbedding
@@ -224,7 +225,28 @@ class BrumbyAttention(nn.Module):
         gate = nn.functional.logsigmoid(self.g_proj(hidden_states).float()).transpose(1, 2)
         gate = gate * attention_mask[:, None, :]
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
-        layer = past_key_values.layers[self.layer_idx] if past_key_values is not None else _PowerCacheLayer()
+        paged = is_dispatch_cache(past_key_values)
+        if paged:
+            layer = _PowerCacheLayer()
+            seen = past_key_values.get_seq_length()
+            layer.cumulative_length = seen
+            bounded_tail = not self.config.use_exp and self.config.chunk_size is not None
+            if bounded_tail:
+                if seen % self.config.chunk_size:
+                    for name in ("keys", "values", "gates", "valid"):
+                        setattr(layer, name, past_key_values.get_recurrent_state(("brumby", self.layer_idx, name)))
+                for name in ("state", "normalizer"):
+                    setattr(layer, name, past_key_values.get_recurrent_state(("brumby", self.layer_idx, name)))
+            else:
+                history_k, history_v = past_key_values.update(key, value, self.layer_idx)
+                history_g, history_mask = past_key_values.update(
+                    gate.unsqueeze(-1), attention_mask[:, None, :, None], ("brumby_gates", self.layer_idx)
+                )
+                if seen:
+                    layer.keys, layer.values = history_k[:, :, :seen], history_v[:, :, :seen]
+                    layer.gates, layer.valid = history_g[:, :, :seen, 0], history_mask[:, 0, :seen, 0]
+        else:
+            layer = past_key_values.layers[self.layer_idx] if past_key_values is not None else _PowerCacheLayer()
         if self.config.use_exp:
             pending = layer.cumulative_length
             key = torch.cat((layer.keys, key), 2) if layer.keys is not None else key
@@ -247,6 +269,11 @@ class BrumbyAttention(nn.Module):
             output = power_retention(
                 query, key, value, gate, attention_mask, layer, self.config.chunk_size, self.scaling
             )
+        if paged and bounded_tail:
+            for name in ("keys", "values", "gates", "valid", "state", "normalizer"):
+                state = getattr(layer, name)
+                if state is not None:
+                    past_key_values.update_recurrent_state(state, ("brumby", self.layer_idx, name))
         return self.o_proj(output.transpose(1, 2).reshape(*hidden_states.shape[:-1], -1).contiguous()), None
 
 
@@ -302,7 +329,7 @@ class BrumbyModel(BrumbyPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids or inputs_embeds")
-        if cache is not None and not isinstance(cache, PowerAttentionDynamicCache):
+        if cache is not None and not isinstance(cache, PowerAttentionDynamicCache) and not is_dispatch_cache(cache):
             raise TypeError("Brumby requires PowerAttentionDynamicCache, not a KV-only or legacy cache")
         if cache is not None and not use_cache:
             raise ValueError("A Brumby cache requires use_cache=True; omit it for an independent forward")
@@ -324,7 +351,7 @@ class BrumbyModel(BrumbyPreTrainedModel):
         active_cache = cache
         if use_cache and active_cache is None:
             active_cache = PowerAttentionDynamicCache(self.config)
-        snapshots = [vars(layer).copy() for layer in active_cache.layers] if active_cache is not None else None
+        snapshots = [vars(layer).copy() for layer in active_cache.layers] if isinstance(active_cache, PowerAttentionDynamicCache) else None
         try:
             for decoder_layer in self.layers:
                 hidden_states = decoder_layer(

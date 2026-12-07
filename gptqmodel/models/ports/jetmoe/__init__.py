@@ -149,6 +149,7 @@ class JetMoeDecoderLayer(GradientCheckpointingLayer):
 
 
 class JetMoeModel(Qwen3MoePreTrainedModel):
+    _can_set_experts_implementation_cached_value = False
     config_class = JetMoeConfig
     _no_split_modules = ["JetMoeDecoderLayer"]
     _can_record_outputs = {
@@ -174,6 +175,7 @@ class JetMoeModel(Qwen3MoePreTrainedModel):
 
 
 class JetMoeForCausalLM(Qwen3MoeForCausalLM):
+    _can_set_experts_implementation_cached_value = False
     config_class = JetMoeConfig
     _no_split_modules = JetMoeModel._no_split_modules
     _can_record_outputs = JetMoeModel._can_record_outputs

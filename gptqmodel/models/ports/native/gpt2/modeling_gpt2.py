@@ -80,7 +80,7 @@ class GPT2Attention(nn.Module):
         if cross:
             query = heads(self.q_attn(hidden_states))
             attention_mask = encoder_attention_mask
-            store = cache.cross_attention_cache if isinstance(cache, EncoderDecoderCache) else None
+            store = cache.cross_attention_cache if hasattr(cache, "cross_attention_cache") else None
             if store is not None and cache.is_updated.get(self.layer_idx, False):
                 key, value = store.layers[self.layer_idx].keys, store.layers[self.layer_idx].values
             else:
@@ -91,7 +91,7 @@ class GPT2Attention(nn.Module):
         else:
             packed = self.c_attn(hidden_states)
             query, key, value = map(heads, packed.chunk(3, dim=-1))
-            store = cache.self_attention_cache if isinstance(cache, EncoderDecoderCache) else cache
+            store = cache.self_attention_cache if hasattr(cache, "cross_attention_cache") else cache
             if store is not None:
                 key, value = store.update(key, value, self.layer_idx)
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)

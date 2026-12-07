@@ -35,6 +35,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from ...dispatch import is_dispatch_cache
 from .configuration_spark import Spark2_5Config
 
 
@@ -368,7 +369,7 @@ class Spark2_5Model(Spark2_5PreTrainedModel):
         token_type_ids: torch.LongTensor | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> BaseModelOutputWithPast:
-        if cache is not None and not isinstance(cache, DynamicCache):
+        if cache is not None and not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache):
             raise TypeError("Spark2.5 supports native DynamicCache only")
         if cache is not None and not use_cache:
             raise ValueError("past_key_values requires use_cache=True")

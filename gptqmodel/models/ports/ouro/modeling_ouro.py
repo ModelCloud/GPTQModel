@@ -19,6 +19,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from ...dispatch import is_dispatch_cache
 from ..native.qwen2.modeling_qwen2 import (
     Qwen2MLP,
     Qwen2RMSNorm,
@@ -183,7 +184,7 @@ class OuroModel(OuroPreTrainedModel):
             raise ValueError("Specify exactly one of input_ids or inputs_embeds")
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
-        if cache is not None and (
+        if cache is not None and not is_dispatch_cache(cache) and (
             not isinstance(cache, DynamicCache)
             or cache.offloading
             or any(type(layer) is not DynamicLayer for layer in cache.layers)
@@ -191,7 +192,7 @@ class OuroModel(OuroPreTrainedModel):
             raise ValueError("Ouro requires a full-history dynamic recurrent cache")
         if cache is not None and not use_cache:
             raise ValueError("past_key_values requires use_cache=True")
-        if use_cache:
+        if use_cache and not is_dispatch_cache(cache):
             depth = len(self.layers) * self.total_ut_steps
             if cache is None:
                 cache = UniversalTransformerCache(depth)

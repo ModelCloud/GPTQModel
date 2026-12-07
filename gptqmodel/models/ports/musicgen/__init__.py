@@ -124,7 +124,7 @@ class MusicgenModel(NativePreTrainedModel):
             inputs_embeds = sum(embedding(codes[:, i]) for i, embedding in enumerate(self.decoder.embed_tokens))
         if use_cache and cache is None:
             cache = EncoderDecoderCache(DynamicCache(config=self.config), DynamicCache(config=self.config))
-        if cache is not None and not isinstance(cache, EncoderDecoderCache) and encoder_hidden_states is not None:
+        if cache is not None and not hasattr(cache, "cross_attention_cache") and encoder_hidden_states is not None:
             cache = EncoderDecoderCache(cache, DynamicCache(config=self.config))
         past = cache.get_seq_length() if cache is not None else 0
         x = inputs_embeds

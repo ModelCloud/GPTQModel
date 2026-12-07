@@ -34,6 +34,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from ...dispatch import is_dispatch_cache
 from .configuration_bailing import BailingConfig, is_native_hybrid
 
 
@@ -335,7 +336,10 @@ class LinearAttention(DenseAttention):
         out = torch.stack(outputs, dim=1).to(hidden_states.dtype).reshape(*hidden_states.shape[:-1], -1)
         out = self.g_norm(out) * self.g_proj(hidden_states).sigmoid()
         if past_key_values is not None:
-            past_key_values.update_recurrent_state(state, self.layer_idx, num_new_tokens=q.shape[2])
+            if is_dispatch_cache(past_key_values):
+                past_key_values.update_recurrent_state(state, self.layer_idx)
+            else:
+                past_key_values.update_recurrent_state(state, self.layer_idx, num_new_tokens=q.shape[2])
         return self.dense(out), None
 
 
@@ -523,9 +527,9 @@ class BailingModel(BailingPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        if cache is not None and not isinstance(cache, BailingCache):
+        if cache is not None and not isinstance(cache, BailingCache) and not is_dispatch_cache(cache):
             raise TypeError("Ling requires BailingCache, not a KV-only or static cache")
-        if cache is not None and cache.incomplete:
+        if cache is not None and getattr(cache, "incomplete", False):
             raise ValueError("Ling cache contains a failed partial forward; reset it and replay the prefix")
         hidden = self.word_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
         batch, length = hidden.shape[:2]

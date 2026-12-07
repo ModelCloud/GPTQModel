@@ -88,17 +88,17 @@ class _ProjectedAttention(nn.Module):
         cross = encoder_hidden_states is not None
         source = encoder_hidden_states if cross else hidden_states
         store = cache
-        if isinstance(cache, EncoderDecoderCache):
+        if hasattr(cache, "cross_attention_cache"):
             store = cache.cross_attention_cache if cross else cache.self_attention_cache
         q = heads(self.query(hidden_states))
-        if cross and isinstance(cache, EncoderDecoderCache) and cache.is_updated.get(self.layer_idx):
+        if cross and hasattr(cache, "cross_attention_cache") and cache.is_updated.get(self.layer_idx):
             layer = store.layers[self.layer_idx]
             k, v = layer.keys, layer.values
         else:
             k, v = heads(self.key(source)), heads(self.value(source))
             if store is not None:
                 k, v = store.update(k, v, self.layer_idx)
-                if cross and isinstance(cache, EncoderDecoderCache):
+                if cross and hasattr(cache, "cross_attention_cache"):
                     cache.is_updated[self.layer_idx] = True
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         result, weights = attention(

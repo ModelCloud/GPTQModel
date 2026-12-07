@@ -92,16 +92,17 @@ class BartAttention(nn.Module):
         source = key_value_states if cross else hidden_states
         query = split_heads(self.q_proj(hidden_states))
         bank = cache
-        if isinstance(cache, EncoderDecoderCache):
+        has_cross_cache = hasattr(cache, "cross_attention_cache")
+        if has_cross_cache:
             bank = cache.cross_attention_cache if cross else cache.self_attention_cache
-        if cross and isinstance(cache, EncoderDecoderCache) and cache.is_updated.get(self.layer_idx, False):
+        if cross and has_cross_cache and cache.is_updated.get(self.layer_idx, False):
             entry = bank.layers[self.layer_idx]
             key, value = entry.keys, entry.values
         else:
             key, value = split_heads(self.k_proj(source)), split_heads(self.v_proj(source))
             if bank is not None:
                 key, value = bank.update(key, value, self.layer_idx)
-                if cross and isinstance(cache, EncoderDecoderCache):
+                if cross and has_cross_cache:
                     cache.is_updated[self.layer_idx] = True
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_attention)
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,

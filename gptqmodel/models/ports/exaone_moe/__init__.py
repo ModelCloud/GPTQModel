@@ -59,6 +59,7 @@ class ExaoneMoeDecoderLayer(GradientCheckpointingLayer):
 
 class ExaoneMoeModel(DeepseekV3PreTrainedModel):
     config_class = ExaoneMoeConfig
+    output_class = Cohere2MoeModel.output_class
     forward = Cohere2MoeModel.forward
     _no_split_modules = ["ExaoneMoeDecoderLayer"]
     _can_record_outputs = {

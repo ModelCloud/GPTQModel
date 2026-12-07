@@ -621,7 +621,22 @@ class OpenAiServer:
                     mask = generate_inputs.get("attention_mask")
                     if mask is not None:
                         prompt = prompt[mask[0].bool()]
-                    tokens = batcher.submit(prompt.tolist(), max_new_tokens=max_tokens, eos_token_ids=eos_ids).result()
+                    extra = {}
+                    if getattr(getattr(batcher, "dispatcher", None), "requires_source", False) is True:
+                        config = model.model.config
+                        start = getattr(model.model.generation_config, "decoder_start_token_id", None)
+                        if start is None:
+                            start = getattr(config, "decoder_start_token_id", None)
+                        if start is None:
+                            raise HTTPException(status_code=400, detail="The decoder needs a start token.")
+                        source = {"input_ids": ids}
+                        if mask is not None:
+                            source["attention_mask"] = mask
+                        extra["processor_inputs"] = source
+                        prompt = ids.new_tensor([start])
+                    tokens = batcher.submit(
+                        prompt.tolist(), max_new_tokens=max_tokens, eos_token_ids=eos_ids, **extra,
+                    ).result()
                     outputs = torch.cat((ids, ids.new_tensor([tokens])), dim=1)
                 else:
                     with state.generation_lock:

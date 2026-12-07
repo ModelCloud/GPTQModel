@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import torch
 from torch import nn
-from transformers.cache_utils import EncoderDecoderCache
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from ..native.roberta.modeling_roberta import RobertaSelfAttention, eager_attention_forward
@@ -41,7 +40,7 @@ class RotaryAttention(RobertaSelfAttention):
         if self.rotary_value:
             value = _rotate(value, sine, cosine)
         if cache is not None:
-            kv = cache.self_attention_cache if isinstance(cache, EncoderDecoderCache) else cache
+            kv = cache.self_attention_cache if hasattr(cache, "cross_attention_cache") else cache
             key, value = kv.update(key, value, self.layer_idx)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         attended, weights = attention(

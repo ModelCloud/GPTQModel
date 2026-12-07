@@ -15,6 +15,9 @@ from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple
 
+from gptqmodel.models.dispatch import is_dispatch_cache
+from gptqmodel_torch.paged_stream import append_stream, read_stream
+
 from .attention import DeepSeekV41FlashCache, V41Attention, V41AttentionState, V41DraftAttention
 from .configuration import DeepSeekV41FlashConfig, attention_schedule
 from .engram import V41Engram, V41EngramHash, engram_layers
@@ -201,6 +204,22 @@ class DeepSeekV41FlashForCausalLM(PreTrainedModel, GenerationMixin):
         if attention_mask is not None and (attention_mask.ndim != 2 or not attention_mask.bool().all()):
             raise ValueError("DeepSeek V4.1 Flash currently requires unpadded sequences")
         use_cache = self.config.text_config.use_cache if use_cache is None else use_cache
+        pages = cache if is_dispatch_cache(cache) else None
+        bank_lengths = {}
+        if pages is not None:
+            cache = DeepSeekV41FlashCache(len(self.layers))
+            cache.length = pages.get_seq_length()
+            cache.engram_tail = pages._read_state(("engram_tail",))
+            for index, layer in enumerate(cache.layers):
+                for name in ("window", "pool_tail", "gate_tail"):
+                    state = pages._read_state((index, name))
+                    if state is not None and state.shape[1]:
+                        setattr(layer, name, state)
+                for name in ("compressed", "index_keys"):
+                    bank = getattr(layer, name)
+                    bank.storage = read_stream(pages, (index, name))
+                    bank.length = 0 if bank.storage is None else bank.storage.shape[1]
+                    bank_lengths[index, name] = bank.length
         if cache is not None and (not use_cache or not isinstance(cache, DeepSeekV41FlashCache)):
             raise ValueError("DeepSeek V4.1 requires its own cache and use_cache=True")
         active_cache = cache or DeepSeekV41FlashCache(len(self.layers))
@@ -265,6 +284,24 @@ class DeepSeekV41FlashForCausalLM(PreTrainedModel, GenerationMixin):
         active_cache.engram_tail = engram_tail
         active_cache.length = start + length
         active_cache.batch_size = batch
+        if pages is not None:
+            if engram_tail is not None:
+                pages._write_state(("engram_tail",), engram_tail)
+            for index, layer in enumerate(histories):
+                for name in ("window", "pool_tail", "gate_tail"):
+                    state = getattr(layer, name)
+                    if state is None:
+                        previous = pages._read_state((index, name))
+                        if previous is None:
+                            continue
+                        state = previous[:, :0]
+                    pages._write_state((index, name), state)
+                for name in ("compressed", "index_keys"):
+                    bank = getattr(layer, name)
+                    first = bank_lengths[index, name]
+                    if bank.length > first:
+                        append_stream(pages, (index, name), bank.storage[:, first:bank.length])
+            active_cache = pages
         return V41CausalLMOutput(logits=logits, past_key_values=active_cache if use_cache else None, mtp_features=features)
 
     @torch.no_grad()

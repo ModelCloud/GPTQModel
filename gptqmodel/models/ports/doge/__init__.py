@@ -129,6 +129,7 @@ class DogeDecoderLayer(GradientCheckpointingLayer):
 
 
 class DogeModel(Qwen3MoePreTrainedModel):
+    _can_set_experts_implementation_cached_value = False
     config_class = DogeConfig
     _no_split_modules = ["DogeDecoderLayer"]
     _can_record_outputs = {
@@ -150,6 +151,7 @@ class DogeModel(Qwen3MoePreTrainedModel):
 
 
 class DogeForCausalLM(Qwen3MoeForCausalLM):
+    _can_set_experts_implementation_cached_value = False
     config_class = DogeConfig
     _no_split_modules = DogeModel._no_split_modules
     _can_record_outputs = DogeModel._can_record_outputs

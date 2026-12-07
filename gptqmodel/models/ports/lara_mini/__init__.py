@@ -149,6 +149,7 @@ class LaraMiniLayer(GradientCheckpointingLayer):
 
 
 class LaraMiniModel(Qwen3MoePreTrainedModel):
+    _can_set_experts_implementation = Qwen3MoeForCausalLM._can_set_experts_implementation
     config_class = LaraMiniConfig
     _no_split_modules = ["LaraMiniLayer"]
     _can_record_outputs = {
@@ -217,6 +218,7 @@ class LaraMiniModel(Qwen3MoePreTrainedModel):
 
 
 class LaraMiniForCausalLM(Qwen3MoeForCausalLM):
+    _can_set_experts_implementation = Qwen3MoeForCausalLM._can_set_experts_implementation
     config_class = LaraMiniConfig
     _no_split_modules = LaraMiniModel._no_split_modules
     _can_record_outputs = LaraMiniModel._can_record_outputs

@@ -220,7 +220,7 @@ class Ministral3Model(Ministral3PreTrainedModel):
                 use_causal_mask=False, is_training=False, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids or inputs_embeds")
-        if cache is not None and type(cache) is not DynamicCache:
+        if cache is not None and type(cache) is not DynamicCache and not getattr(cache, "is_full_block_cache", False):
             raise ValueError("Only a full DynamicCache is qualified for diffusion prefix reads")
         if use_cache and cache is None:
             cache = DynamicCache()

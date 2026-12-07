@@ -37,6 +37,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from ...dispatch import is_dispatch_cache
 from .configuration_longllama import LongLlamaConfig
 from .longllama_utils import LongLlamaMemCache, LongLlamaMemConfig, mem_apply_update
 
@@ -471,6 +472,48 @@ class LongLlamaCache(Cache):
         raise ValueError("LongLLaMA memory eviction cannot be rolled back by cropping a local cache")
 
 
+def _dispatch_fot_cache(requests):
+    """Gather private local windows and FoT memories for an aligned cohort."""
+    states = [request.model_state.get("longllama") for request in requests]
+    if states[0] is None or len(states) == 1:
+        return states[0]
+    layers = []
+    for group in zip(*(state.layers for state in states)):
+        local = None
+        memory = None
+        if group[0].local is not None:
+            local = tuple(torch.cat(parts) for parts in zip(*(layer.local for layer in group)))
+        if group[0].memory is not None:
+            memory = LongLlamaMemCache(
+                *(torch.cat([getattr(layer.memory, field) for layer in group]) for field in ("keys", "values", "masks"))
+            )
+        layers.append(LongLlamaCacheLayer(local, memory))
+    return LongLlamaCache(layers)
+
+
+def _save_dispatch_fot_cache(requests, cache):
+    if len(requests) == 1:
+        requests[0].model_state["longllama"] = cache
+        return
+    for idx, request in enumerate(requests):
+        previous = request.model_state.get("longllama")
+        layers = []
+        for layer_idx, layer in enumerate(cache.layers):
+            local = tuple(t[idx : idx + 1].clone() for t in layer.local) if layer.local is not None else None
+            memory = layer.memory
+            if memory is not None:
+                old = previous.layers[layer_idx].memory if previous is not None else None
+                if old is not None and old.keys.shape[-2] == memory.keys.shape[-2]:
+                    # Attention only appends to FoT memory on local-window eviction.
+                    memory = old
+                else:
+                    memory = LongLlamaMemCache(
+                        *(t[idx : idx + 1].clone() for t in (memory.keys, memory.values, memory.masks))
+                    )
+            layers.append(LongLlamaCacheLayer(local, memory))
+        request.model_state["longllama"] = LongLlamaCache(layers)
+
+
 class LongLlamaPreTrainedModel(PreTrainedModel):
     config_class = LongLlamaConfig
     _keep_in_fp32_modules_strict = ["rotary_emb.inv_freq"]
@@ -773,6 +816,9 @@ class LongLlamaForCausalLM(LongLlamaPreTrainedModel, GenerationMixin):
         )
         if not 0 < last_context_length <= self.context_window_length:
             raise ValueError("last_context_length must be positive and no larger than the context window")
+        dispatch_cache = cache if is_dispatch_cache(cache) else None
+        if dispatch_cache is not None:
+            cache = _dispatch_fot_cache(dispatch_cache.requests)
         outputs = _handle_long_input(
             model=self.model,
             input_ids=input_ids,
@@ -791,10 +837,14 @@ class LongLlamaForCausalLM(LongLlamaPreTrainedModel, GenerationMixin):
             shift_logits = logits[..., :-1, :].contiguous().view(-1, self.config.vocab_size)
             shift_labels = labels[..., 1:].contiguous().view(-1).to(shift_logits.device)
             loss = CrossEntropyLoss()(shift_logits, shift_labels)
+        result_cache = outputs.past_key_values
+        if dispatch_cache is not None and use_cache:
+            _save_dispatch_fot_cache(dispatch_cache.requests, result_cache)
+            result_cache = dispatch_cache
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            past_key_values=result_cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )

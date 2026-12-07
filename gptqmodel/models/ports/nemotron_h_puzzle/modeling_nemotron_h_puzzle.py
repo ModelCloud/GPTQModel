@@ -23,6 +23,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from ...dispatch import is_dispatch_cache
 from ..native.nemotron_h.modeling_nemotron_h import (
     NemotronHMamba2Mixer,
     NemotronHPreTrainedModel,
@@ -271,7 +272,7 @@ class NemotronHPuzzleModel(NemotronHPuzzlePreTrainedModel):
             raise ValueError("Puzzle attention weights are not exposed by this port")
         if inputs_embeds is None:
             inputs_embeds = self.embeddings(input_ids)
-        if cache is not None and not isinstance(cache, NemotronHPuzzleCache):
+        if cache is not None and not isinstance(cache, NemotronHPuzzleCache) and not is_dispatch_cache(cache):
             raise ValueError("Puzzle requires its own dynamic hybrid cache")
         if not use_cache and cache is not None:
             raise ValueError("Puzzle past_key_values requires use_cache=True")
@@ -287,7 +288,7 @@ class NemotronHPuzzleModel(NemotronHPuzzlePreTrainedModel):
             layer_mask = causal if layer.block_type == "attention" else recurrent_mask
             hidden_states = layer(hidden_states, past_key_values=cache, attention_mask=layer_mask)
         hidden_states = self.norm_f(hidden_states)
-        if cache is not None:
+        if cache is not None and not is_dispatch_cache(cache):
             cache.advance(inputs_embeds.shape[1])
         return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=cache)
 

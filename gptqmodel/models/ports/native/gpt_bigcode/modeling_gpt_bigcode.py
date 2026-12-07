@@ -7,7 +7,7 @@ from transformers.utils.output_capturing import capture_outputs, OutputRecorder
 import torch
 from torch import nn
 from transformers.activations import ACT2FN
-from transformers.cache_utils import DynamicCache, EncoderDecoderCache
+from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_bidirectional_mask
 from transformers.modeling_layers import (
@@ -75,7 +75,7 @@ class GPTBigCodeAttention(nn.Module):
         if cross:
             query = heads(self.q_attn(hidden_states))
             attention_mask = encoder_attention_mask
-            store = cache.cross_attention_cache if isinstance(cache, EncoderDecoderCache) else None
+            store = cache.cross_attention_cache if hasattr(cache, "cross_attention_cache") else None
             if store is not None and cache.is_updated.get(self.layer_idx, False):
                 key, value = store.layers[self.layer_idx].keys, store.layers[self.layer_idx].values
             else:
@@ -89,7 +89,7 @@ class GPTBigCodeAttention(nn.Module):
                 query, key, value = map(heads, packed.split([self.embed_dim, self.kv_dim, self.kv_dim], dim=-1))
             else:
                 query, key, value = packed.unflatten(-1, (self.num_heads, 3 * self.head_dim)).transpose(1, 2).chunk(3, dim=-1)
-            store = cache.self_attention_cache if isinstance(cache, EncoderDecoderCache) else cache
+            store = cache.self_attention_cache if hasattr(cache, "cross_attention_cache") else cache
             if store is not None:
                 key, value = store.update(key, value, self.layer_idx)
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)

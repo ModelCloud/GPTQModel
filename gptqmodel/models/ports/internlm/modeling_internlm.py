@@ -18,6 +18,7 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 
+from ...dispatch import is_dispatch_cache
 from ..native.qwen2.modeling_qwen2 import Qwen2MLP as InternLMMLP
 from .configuration_internlm import InternLMConfig
 
@@ -107,6 +108,30 @@ class InternLMCache(DynamicCache):
     def reset(self):
         super().reset()
         self.positions.clear()
+
+
+class _PagedInternLMCache:
+    """Page raw keys alongside absolute positions so NTK can re-rotate all keys."""
+
+    def __init__(self, cache):
+        self.cache = cache
+        self.positions = None
+
+    def _join(self, key, value, layer_idx, update):
+        if update:
+            return self.cache.update(key, value, layer_idx)
+        if self.cache.get_seq_length():
+            history = self.cache.layers[layer_idx]
+            return torch.cat((history.keys, key), dim=-2), torch.cat((history.values, value), dim=-2)
+        return key, value
+
+    def append(self, keys, values, positions, layer_idx, update):
+        if self.positions is None:
+            table = positions.expand(keys.shape[0], -1)[:, None, :, None]
+            table, _ = self._join(table, table[..., :0], "internlm_positions", update)
+            self.positions = table[:, 0, :, 0]
+        keys, values = self._join(keys, values, layer_idx, update)
+        return keys, values, self.positions
 
 
 class InternLMAttention(nn.Module):
@@ -217,7 +242,8 @@ class InternLMModel(InternLMPreTrainedModel):
         output_hidden_states = self.config.output_hidden_states if output_hidden_states is None else output_hidden_states
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
-        if cache is not None and not isinstance(cache, InternLMCache):
+        paged = is_dispatch_cache(cache)
+        if cache is not None and not paged and not isinstance(cache, InternLMCache):
             if type(cache) is DynamicCache and cache.get_seq_length() == 0:
                 # generate() allocates an empty standard cache; no keys are lost.
                 cache = None
@@ -245,6 +271,7 @@ class InternLMModel(InternLMPreTrainedModel):
                 mask = (mask + attention_mask.to(mask)).clamp_min(torch.finfo(mask.dtype).min)
             else:
                 raise ValueError("InternLM attention_mask must cover the complete key sequence")
+        layer_cache = _PagedInternLMCache(cache) if paged else cache
         hidden_states = inputs_embeds
         all_hidden = () if output_hidden_states else None
         all_attn = () if output_attentions else None
@@ -252,7 +279,7 @@ class InternLMModel(InternLMPreTrainedModel):
             if output_hidden_states:
                 all_hidden += (hidden_states,)
             hidden_states, weights = layer(hidden_states, attention_mask=mask, position_ids=position_ids,
-                                           past_key_values=cache,
+                                           past_key_values=layer_cache,
                                            use_cache=use_cache, output_attentions=output_attentions)
             if output_attentions:
                 all_attn += (weights,)

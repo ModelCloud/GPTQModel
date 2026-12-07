@@ -41,6 +41,8 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel.models.dispatch import is_dispatch_cache
+
 from .configuration_raon1_mini import Raon1MiniConfig
 
 
@@ -286,7 +288,11 @@ class Raon1MiniRDA(nn.Module):
         k, k_hist = self.k_conv1d(k, k_hist)
         v, v_hist = self.v_conv1d(v, v_hist)
         if cache is not None:
-            cache.update_conv_state(torch.cat([q_hist, k_hist, v_hist], dim=1), layer_idx, num_new_tokens=seq)
+            history = torch.cat([q_hist, k_hist, v_hist], dim=1)
+            if is_dispatch_cache(cache):
+                cache._write_state(("conv", layer_idx, 0), history)
+            else:
+                cache.update_conv_state(history, layer_idx, num_new_tokens=seq)
 
         q = q.reshape(batch, seq, self.num_heads, self.head_dim)
         k = k.reshape(batch, seq, self.num_heads, self.head_dim)
@@ -796,7 +802,7 @@ class Raon1MiniModel(Raon1MiniPreTrainedModel):
             raise ValueError("Pass exactly one of input_ids or inputs_embeds.")
         if inputs_embeds is None:
             inputs_embeds = self.embed_tokens(input_ids)
-        if cache is not None and not isinstance(cache, Raon1MiniDynamicCache):
+        if cache is not None and not isinstance(cache, Raon1MiniDynamicCache) and not is_dispatch_cache(cache):
             raise TypeError("Raon requires its own hybrid RDA/MLA cache.")
         length = inputs_embeds.shape[1]
         past_length = cache.get_seq_length() if cache is not None else 0
