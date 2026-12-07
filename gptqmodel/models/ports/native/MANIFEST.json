@@ -299,10 +299,6 @@
   "sha256": "e707abf0d81206d594425c7804c143c08954d17c3829619ac1ee4a3a5511d539",
   "status": "verbatim"
  },
- "ernie4_5_vl_moe/modeling_ernie4_5_vl_moe.py": {
-  "sha256": "1783665a5ad1b183a3434eb5441c4cf89429ea14639657ffaca31cad9e114e2c",
-  "status": "verbatim"
- },
  "ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py": {
   "sha256": "2b4f12527669b234ec8fea1e9c00fe59b1e766f2bff659a1ccf6d6d04d376f44",
   "status": "patched"
@@ -877,10 +873,6 @@
  },
  "kimi_linear/configuration_kimi_linear.py": {
   "sha256": "e685c0319b983242c3843ccc66ca0bc5b18196465dbb164244be75c9eebda00e",
-  "status": "verbatim"
- },
- "kimi_linear/modeling_kimi_linear.py": {
-  "sha256": "5cd967fa3fbeb0c8d1418716f8451e9550d2857c4efdc15767e7e79fd385dbee",
   "status": "verbatim"
  },
  "laguna/__init__.py": {
