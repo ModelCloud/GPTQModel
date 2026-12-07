@@ -7,12 +7,12 @@ from tests.test_standalone_llama import _worker
 from tests.test_standalone_rwkv import compare_decoding, write_tokenizer
 
 
-@pytest.fixture(scope="module", params=["dense", "moe"])
+@pytest.fixture(scope="module", params=["dense", "moe", "calibrated-dense"])
 def packed_checkpoint(request, tmp_path_factory):
     from gptqmodel.models.ports.minicpm.configuration_minicpm import MiniCPMConfig
     from gptqmodel.models.ports.minicpm.modeling_minicpm import MiniCPMForCausalLM
 
-    layout = request.param
+    layout = request.param.removeprefix("calibrated-")
     options = (
         {"attention_bias": True, "rope_scaling": {"type": "linear", "factor": 2.0}}
         if layout == "dense"
@@ -47,7 +47,10 @@ def packed_checkpoint(request, tmp_path_factory):
     model.save_pretrained(source, max_shard_size="64KB")
     write_tokenizer(source)
     target = source / "packed"
-    _worker("convert" if layout == "dense" else "convert_gptq_v2", source, "cpu", target)
+    conversion = {
+        "dense": "convert", "moe": "convert_gptq_v2", "calibrated-dense": "calibrate_gptq_v2",
+    }[request.param]
+    _worker(conversion, source, "cpu", target)
     return target
 
 
