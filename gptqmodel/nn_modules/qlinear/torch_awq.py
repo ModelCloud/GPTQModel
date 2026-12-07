@@ -11,7 +11,12 @@ import torch
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
-from ...quantization.awq.utils.packing_utils import dequantize_gemm, pack_awq, source_weight_out_in
+from ...quantization.awq.utils.packing_utils import (
+    awq_affine_codes,
+    dequantize_gemm,
+    pack_awq,
+    source_weight_out_in,
+)
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from . import AWQuantLinear
@@ -179,7 +184,6 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
 
         scales = scales.t().contiguous()
         zeros = zeros.t().contiguous()
-        scale_zeros = zeros.float() * scales.float()
 
         # Torch AWQ converts scales for each forward, so packing need not
         # narrow a source scale before writing the checkpoint.
@@ -195,10 +199,12 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         # of launching one tiny kernel per input column.
         weight = source_weight_out_in(linear)
         group_index = torch.arange(self.in_features, device=weight.device) // self.group_size
-        intweight = torch.round(
-            (weight.t().float() + scale_zeros.index_select(0, group_index))
-            / self.scales.index_select(0, group_index).float()
-        ).clamp_(0, (1 << self.bits) - 1).to(torch.int32).contiguous()
+        intweight = awq_affine_codes(
+            weight.t(),
+            self.scales.index_select(0, group_index),
+            zeros.index_select(0, group_index),
+            (1 << self.bits) - 1,
+        ).contiguous()
 
         qweight, qzeros = pack_awq(intweight, zeros.to(torch.int32), self.bits)
 

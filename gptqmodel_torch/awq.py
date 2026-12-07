@@ -79,6 +79,65 @@ def pack_awq_columns(codes: torch.Tensor, bits: int, order=None) -> torch.Tensor
     return packed
 
 
+def awq_affine_codes(
+    weight: torch.Tensor,
+    scales: torch.Tensor,
+    zeros: torch.Tensor,
+    max_code: int,
+) -> torch.Tensor:
+    """Return AWQ codes from per-element affine operands.
+
+    ``weight``, ``scales`` and ``zeros`` are already gathered/broadcast to the
+    same shape. The historical expression
+    ``round((weight + zero * scale) / scale)`` runs in FP32, so
+    ``zero * scale`` overflows to ``inf`` once it exceeds the FP32 range even
+    when the source tensors and the resulting code are finite. The following
+    ``round().clamp_()`` then silently writes ``max_code`` for every affected
+    element.
+
+    Keep the historical FP32 bytes for ordinary groups. Recompute only the
+    elements whose FP32 quotient is non-finite from finite inputs, using FP64,
+    so a representable code is not replaced by the clamp endpoint.
+    """
+
+    weight32 = weight.float()
+    scale32 = scales.float()
+    zero32 = zeros.float()
+    offset32 = zero32 * scale32
+    quotient32 = (weight32 + offset32) / scale32
+    codes = torch.round(quotient32).clamp_(0, max_code).to(torch.int32)
+
+    non_finite = ~torch.isfinite(quotient32)
+    if not non_finite.any():
+        return codes
+
+    finite_inputs = (
+        torch.isfinite(weight32)
+        & torch.isfinite(scale32)
+        & torch.isfinite(zero32)
+    )
+    recover = non_finite & finite_inputs
+    if not recover.any():
+        return codes
+
+    if weight.device.type in ("cpu", "cuda"):
+        weight64 = weight.to(torch.float64)
+        scale64 = scales.to(torch.float64)
+        zero64 = zeros.to(torch.float64)
+        wide_quotient = (weight64 + zero64 * scale64) / scale64
+    else:
+        # Some accelerators (MPS, NPU, XPU) have no float64. The equivalent
+        # `weight / scale + zero` avoids the overflowing product for the
+        # representable cases recovered here.
+        wide_quotient = weight32 / scale32 + zero32
+
+    recover = recover & torch.isfinite(wide_quotient)
+    if recover.any():
+        wide_codes = torch.round(wide_quotient).clamp_(0, max_code).to(torch.int32)
+        codes = torch.where(recover, wide_codes, codes)
+    return codes
+
+
 def _unpack_columnwise(
     qtensor: torch.Tensor,
     bits: int,

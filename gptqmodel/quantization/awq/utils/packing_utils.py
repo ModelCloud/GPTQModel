@@ -23,6 +23,9 @@ from gptqmodel_torch.awq import (
     _unpack_columnwise as _unpack_columnwise,
 )
 from gptqmodel_torch.awq import (
+    awq_affine_codes as awq_affine_codes,
+)
+from gptqmodel_torch.awq import (
     dequantize_gemm as _decode_awq,
 )
 from gptqmodel_torch.awq import (

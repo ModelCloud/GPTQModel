@@ -13,7 +13,12 @@ from torch import nn
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
-from ...quantization.awq.utils.packing_utils import reverse_awq_order, source_weight_out_in, unpack_awq
+from ...quantization.awq.utils.packing_utils import (
+    awq_affine_codes,
+    reverse_awq_order,
+    source_weight_out_in,
+    unpack_awq,
+)
 from ...utils.backend import BACKEND
 from ._compile_support import COMPILE_LEVEL
 from .bitblas import (
@@ -136,10 +141,14 @@ class AWQBitBlasKernel(BitblasBaseQuantLinear):
         group_idx = torch.arange(self.in_features, device=weight.device, dtype=torch.int64) // self.group_size
         maxq = (1 << self.bits) - 1
 
-        # Broadcast per-group affine parameters across K so we can recover the stored AWQ integer codes.
-        scale_zeros = (zeros.float() * scales.float()).index_select(0, group_idx).t()
-        scales_by_input = scales.index_select(0, group_idx).t().float()
-        intweight = torch.round((weight.float() + scale_zeros) / scales_by_input).clamp_(0, maxq).to(torch.int8)
+        # Broadcast per-group affine parameters across K so we can recover the
+        # stored AWQ integer codes.
+        intweight = awq_affine_codes(
+            weight,
+            scales.index_select(0, group_idx).t(),
+            zeros.index_select(0, group_idx).t(),
+            maxq,
+        ).to(torch.int8)
 
         self._load_bitblas_quant_state(
             intweight_out_in=intweight,
