@@ -338,3 +338,27 @@ at the timer boundaries.
   archivePrefix = {arXiv}
 }
 ```
+
+## SealKV
+
+Select SealKV for native full-attention generation with the same runtime
+`kv_quant` option. Keys and values independently accept 2, 3, or 4 payload
+bits per coordinate. Existing checkpoints require no conversion.
+
+```python
+from gptqmodel import GPTQModel, SealKVConfig
+
+model = GPTQModel.load(model_path, kv_quant=SealKVConfig(key_bits=4, value_bits=2))
+output = model.generate("Describe the scene.", max_new_tokens=32)
+```
+
+The PyTorch reference cache protects the first 128 tokens and a recent window
+of up to 256 tokens in the input dtype. It seals the middle in 16-token blocks.
+Block means, per-token scales and protected tokens add to the payload size.
+Attention materializes dense K/V for each call, so peak memory and throughput
+differ from the paper's fused vLLM implementation.
+
+The default CPTC codebook uses the published 10-bit-window coefficients and
+Gaussian conditional-mean initialization. Select `codebook="1mad"` for the
+QTIP variant. See the [SealKV paper](https://arxiv.org/abs/2612.02036) and
+[CPTC table construction](https://arxiv.org/abs/2611.22019).

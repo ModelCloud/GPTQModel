@@ -12,6 +12,7 @@ from .._accelerate_isolation import isolate as _isolate_from_accelerate
 from .._alloc_conf import apply_default_alloc_conf
 from ..utils.logger import setup_logger
 from ..utils.leapquant import LeapQuantConfig
+from ..utils.sealkv import SealKVConfig
 from ..utils.turboquant import TurboQuantConfig
 from ..utils.quant_metadata import describe_unsupported_metadata, find_unsupported_metadata
 
@@ -1220,14 +1221,14 @@ class GPTQModel:
             state_quant: Optional["LeapQuantConfig"] = None,
             tokenizer: Optional[PreTrainedTokenizerBase] = None,
             *,
-            kv_quant: Optional[TurboQuantConfig] = None,
+            kv_quant: Optional[TurboQuantConfig | SealKVConfig] = None,
             **kwargs,
     ):
         ensure_nofile_limit()
         if state_quant is not None and kv_quant is not None:
             raise ValueError(
                 "GPTQModel.load: `state_quant` (LeapQuant) and `kv_quant` "
-                "(TurboQuant) cannot be combined yet."
+                "cannot be combined yet."
             )
         if type(fuse) is not bool:
             raise TypeError("Fusion enabled must be bool")

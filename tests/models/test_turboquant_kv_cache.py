@@ -127,6 +127,27 @@ def test_load_enables_runtime_policy(loaded_models):
     assert isinstance(quant.kv_quant, TurboQuantConfig)
 
 
+@pytest.mark.parametrize(("key_bits", "value_bits"), [(2, 2), (3, 3), (4, 4), (4, 2)])
+def test_sealkv_generate_across_seal_boundary(source, loaded_models, key_bits, value_bits):
+    from gptqmodel import SealKVConfig
+
+    model = GPTQModel.load(source, device="cpu", dtype=torch.float32, kv_quant=SealKVConfig(key_bits, value_bits))
+    ids = _ids(batch=1, length=384)
+    output = model.generate(ids, min_new_tokens=3, max_new_tokens=3, return_dict_in_generate=True)
+    dense, _ = loaded_models
+    baseline = dense.generate(ids, min_new_tokens=3, max_new_tokens=3)
+    torch.testing.assert_close(output.sequences[:, :385], baseline[:, :385])
+    cache = output.past_key_values
+    assert cache.get_seq_length() == 386
+    assert output.sequences.shape == (1, 387)
+    for layer in cache.layers:
+        sink, block, tail = layer._chunks
+        assert sink["k"].shape[-2] == 128
+        assert tail["k"].shape[-2] == 242
+        for name, bits in (("k", key_bits), ("v", value_bits)):
+            assert block[name + "_codes"].shape == (1, 2, 16, 32 * bits // 8)
+
+
 def test_load_rejects_combined_policy(source):
     with pytest.raises(ValueError, match="cannot be combined"):
         GPTQModel.load(
