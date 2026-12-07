@@ -62,6 +62,10 @@ Standalone `gemma4` accepts regular Gemma 4 processor outputs for image, video a
 
 The `gemma3n_text` decoder uses the base standalone wheel. Install the wheel with the `gemma3n` extra for the `gemma3n` conditional model's timm MobileNetV5 tower. Pass expanded token IDs with `pixel_values` for images or `input_features` and `input_features_mask` for audio. Continuous dispatch accepts the same prepared tensors per request and retains the decoder's shared KV pages during generation.
 
+## Condition a BART-family decoder on prepared encoder states
+
+Standalone `BartForCausalLM`, `MBartForCausalLM`, and `PegasusForCausalLM` accept a decoder prefix as `input_ids`. To condition generation on a source, pass `encoder_hidden_states` with shape `[batch, source_length, d_model]` and an optional `encoder_attention_mask` with shape `[batch, source_length]`. A mask value of zero excludes that source position. Continuous dispatch takes one source per request through `processor_inputs` with the same field names and reuses its cross-attention projections during decoding. These registered checkpoint heads contain the decoder only. Use the matching encoder to prepare source states.
+
 ## Decode a Whisper segment
 
 Load a packed `WhisperForConditionalGeneration` checkpoint and pass one fixed-length log-Mel segment per request. The processor for that checkpoint determines the number of mel bins and frames. Supply the decoder prefix IDs, including the desired language, task and timestamp-control tokens. Continuous dispatch performs greedy decoding and accepts caller-provided EOS IDs.

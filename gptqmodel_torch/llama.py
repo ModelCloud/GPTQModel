@@ -721,6 +721,8 @@ _DECODERS = {
     "arcee": (".decoder_variants", "StandaloneArcee"),
     "whisper": (".whisper", "whisper_decoder_class"),
     "bart": (".bart", "StandaloneBart"),
+    "mbart": (".bart", "StandaloneMBart"),
+    "pegasus": (".bart", "StandalonePegasus"),
     "bert": (".bert", "StandaloneBert"),
     "roformer": (".bert", "StandaloneBert"),
     "camembert": (".bert", "StandaloneBert"),

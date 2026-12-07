@@ -215,15 +215,19 @@ class _SourceDecoder(_StandaloneDecoder):
 
 class StandaloneBart(_SourceDecoder):
     family = "bart"
+    architecture = "BartForCausalLM"
+    pre_norm = False
+    position_offset = 2
+    normalize_embeddings = True
     tied_embedding_key = "model.decoder.embed_tokens.weight"
 
     def __init__(self, config):
         nn.Module.__init__(self)
         architectures = config.get("architectures")
         decoder_only = config.get("is_decoder", False) and not config.get("is_encoder_decoder", True)
-        supported_head = "BartForCausalLM" in architectures if architectures else decoder_only
+        supported_head = self.architecture in architectures if architectures else decoder_only
         if config.get("model_type") != self.family or not supported_head:
-            raise ValueError("Expected a standalone BartForCausalLM checkpoint")
+            raise ValueError(f"Expected a standalone {self.architecture} checkpoint")
         config = config.copy()
         for name, default in (
             ("d_model", 1024),
@@ -254,7 +258,7 @@ class StandaloneBart(_SourceDecoder):
         group = packed_group_size(config)
         config.update(
             hidden_size=width, num_attention_heads=heads, ffn_dim=config["decoder_ffn_dim"], enable_bias=True,
-            layer_norm_elementwise_affine=True, add_cross_attention=True, do_layer_norm_before=False,
+            layer_norm_elementwise_affine=True, add_cross_attention=True, do_layer_norm_before=self.pre_norm,
         )
         self.config = config
         self.tied_weights = config.get("tie_word_embeddings", True)
@@ -262,8 +266,9 @@ class StandaloneBart(_SourceDecoder):
         self.model = nn.Module()
         decoder = self.model.decoder = nn.Module()
         decoder.embed_tokens = nn.Embedding(config["vocab_size"], width)
-        decoder.embed_positions = nn.Embedding(config["max_position_embeddings"] + 2, width)
-        decoder.layernorm_embedding = nn.LayerNorm(width)
+        decoder.embed_positions = nn.Embedding(config["max_position_embeddings"] + self.position_offset, width)
+        decoder.layernorm_embedding = nn.LayerNorm(width) if self.normalize_embeddings else nn.Identity()
+        decoder.layer_norm = nn.LayerNorm(width) if self.pre_norm else nn.Identity()
         decoder.layers = nn.ModuleList(
             _SourceLayer(config, index, group, activations[activation]) for index in range(config["decoder_layers"])
         )
@@ -278,4 +283,22 @@ class StandaloneBart(_SourceDecoder):
 
     def position_embeddings(self, hidden, position_ids):
         decoder = self.decoder
-        return decoder.layernorm_embedding(hidden + decoder.embed_positions(position_ids + 2))
+        return decoder.layernorm_embedding(hidden + decoder.embed_positions(position_ids + self.position_offset))
+
+    def project_logits(self, hidden):
+        return self.lm_head(self.decoder.layer_norm(hidden))
+
+
+class StandaloneMBart(StandaloneBart):
+    family = "mbart"
+    architecture = "MBartForCausalLM"
+    pre_norm = True
+
+
+class StandalonePegasus(StandaloneBart):
+    family = "pegasus"
+    architecture = "PegasusForCausalLM"
+    pre_norm = True
+    # Pegasus serializes its sinusoidal table directly in embed_positions.weight.
+    position_offset = 0
+    normalize_embeddings = False
