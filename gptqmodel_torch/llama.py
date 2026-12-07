@@ -495,14 +495,15 @@ class _StandaloneDecoder(nn.Module):
         self.mixed_windows = len(set(self.layer_windows)) > 1
         self.window = None if self.mixed_windows else self.layer_windows[0]
         self.config = config.copy()
-        self.model = nn.Module()
+        backbone = nn.Module()
         width = config["hidden_size"]
-        self.model.embed_tokens = nn.Embedding(config["vocab_size"], width)
-        self.model.layers = nn.ModuleList(
+        backbone.embed_tokens = nn.Embedding(config["vocab_size"], width)
+        backbone.layers = nn.ModuleList(
             self.layer_class(config, i, heads, kv_heads, self.head_dim, group)
             for i in range(config["num_hidden_layers"])
         )
-        self.model.norm = _RMSNorm(width, config.get("rms_norm_eps", 1e-6))
+        backbone.norm = _RMSNorm(width, config.get("rms_norm_eps", 1e-6))
+        self.add_module("model", backbone)
         self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
         self.tie_weights()
         self.eval()

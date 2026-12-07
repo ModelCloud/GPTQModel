@@ -27,7 +27,6 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.attention import eager_gqa
-from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.minicpm_layers import (
     MiniCPMMLP,

@@ -5,9 +5,9 @@
 import torch
 from torch import nn
 from gptqmodel_torch.apertus_layers import ApertusMLP
-from gptqmodel_torch.attention import eager_gqa, repeat_kv as repeat_kv, split_heads
+from gptqmodel_torch.attention import eager_gqa, split_heads
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
-from gptqmodel_torch.nn import apply_rotary, rotate_half as rotate_half, rotary_cos_sin
+from gptqmodel_torch.nn import apply_rotary, rotary_cos_sin
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask

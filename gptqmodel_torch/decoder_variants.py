@@ -24,10 +24,7 @@ class _TwoProjectionMLP(TwoProjectionMLP):
         name = config.get("hidden_act", "relu2")
         if name not in ("relu2", "relu", "silu", "gelu"):
             raise ValueError(f"Unsupported two-projection MLP activation {name!r}")
-        self.activation = ACT2FN[name]
-
-    def forward(self, x):
-        return super().forward(x, self.activation)
+        self.act_fn = ACT2FN[name]
 
 
 class _LayerNorm1P(nn.LayerNorm):

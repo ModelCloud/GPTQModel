@@ -18,6 +18,3 @@ class ApertusMLP(TwoProjectionMLP):
             self.act_fn = XIELUActivation(dtype=torch.get_default_dtype())
         else:
             self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        return super().forward(x, self.act_fn)

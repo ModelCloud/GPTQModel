@@ -37,6 +37,8 @@ class GatedMLP(nn.Module):
 class TwoProjectionMLP(nn.Module):
     """Bias-configurable up/down projections with a caller-owned activation."""
 
+    act_fn: nn.Module
+
     def __init__(self, hidden_size, intermediate_size, *, bias, linear):
         super().__init__()
         self.hidden_size = hidden_size
@@ -44,5 +46,5 @@ class TwoProjectionMLP(nn.Module):
         self.up_proj = linear(hidden_size, intermediate_size, bias=bias)
         self.down_proj = linear(intermediate_size, hidden_size, bias=bias)
 
-    def forward(self, x, activation):
-        return self.down_proj(activation(self.up_proj(x)))
+    def forward(self, x):
+        return self.down_proj(self.act_fn(self.up_proj(x)))

@@ -38,9 +38,6 @@ from gptqmodel_torch.deepseek_v4_ops import (
     DeepseekV4HyperHead as DeepseekV4HyperHead,
 )
 from gptqmodel_torch.deepseek_v4_ops import (
-    DeepseekV4IndexerScorer as DeepseekV4IndexerScorer,
-)
-from gptqmodel_torch.deepseek_v4_ops import (
     DeepseekV4MLP as DeepseekV4MLP,
 )
 from gptqmodel_torch.deepseek_v4_ops import (
@@ -51,12 +48,6 @@ from gptqmodel_torch.deepseek_v4_ops import (
 )
 from gptqmodel_torch.deepseek_v4_ops import (
     DeepseekV4UnweightedRMSNorm as DeepseekV4UnweightedRMSNorm,
-)
-from gptqmodel_torch.deepseek_v4_ops import (
-    _Compression as _Compression,
-)
-from gptqmodel_torch.deepseek_v4_ops import (
-    _rotate as _rotate,
 )
 from gptqmodel_torch.deepseek_v4_ops import (
     _Router as _Router,
