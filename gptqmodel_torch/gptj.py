@@ -9,14 +9,14 @@ from torch.nn import functional as F
 
 from .activations import ACT2FN
 from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
+from .nn import rotate_pairs
 
 
 def _rotate_prefix(value, cos, sin):
     width = cos.size(-1)
-    even, odd = value[..., :width:2], value[..., 1:width:2]
     # Shared rotary tables store one copy of the frequencies in each half.
     cos, sin = cos[..., : width // 2], sin[..., : width // 2]
-    rotated = torch.stack((even * cos - odd * sin, odd * cos + even * sin), dim=-1).flatten(-2)
+    rotated = rotate_pairs(value[..., :width], sin, cos)
     return torch.cat((rotated, value[..., width:]), dim=-1)
 
 

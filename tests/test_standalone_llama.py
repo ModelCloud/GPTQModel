@@ -238,7 +238,7 @@ def _run(mode, checkpoint, device, destination):
     # For RoBERTa the physical cache length affects position IDs following padding.
     padding_positions = family in {"roberta", "camembert", "xlm-roberta", "data2vec-text"}
     cached_reference = padding_positions or family == "phimoe"
-    stream_reference = qwen4 or cached_reference or family in ("mamba2", "falcon_h1", "bamba", "modernbert-decoder")
+    stream_reference = qwen4 or cached_reference or family in {"mamba2", "falcon_h1", "bamba", "modernbert-decoder", "roformer"}
     if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
         # than the short window, then compare every position to a dense prefix.

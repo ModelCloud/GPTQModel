@@ -9,7 +9,9 @@ from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
 @pytest.fixture(
-    scope="module", params=["bert", "bert-generation", "ernie", "roberta", "camembert", "xlm-roberta", "data2vec-text"]
+    scope="module",
+    params=["bert", "bert-generation", "ernie", "roformer", "roformer-value", "roberta", "camembert",
+            "xlm-roberta", "data2vec-text"],
 )
 def packed_bert(request, tmp_path_factory):
     from tokenizers import Tokenizer, models, pre_tokenizers
@@ -18,8 +20,15 @@ def packed_bert(request, tmp_path_factory):
     root = tmp_path_factory.mktemp(request.param)
     roberta = request.param in {"roberta", "camembert", "xlm-roberta", "data2vec-text"}
     pad_id, bos_id = (1, 0) if roberta else (0, 1)
+    roformer = request.param.startswith("roformer")
+    options = {}
+    if roformer:
+        rotary_value = request.param == "roformer-value"
+        options.update(embedding_size=32 if rotary_value else 64, rotary_value=rotary_value)
+    elif request.param == "ernie":
+        options["use_task_id"] = True
     config = AutoConfig.for_model(
-        request.param,
+        "roformer" if roformer else request.param,
         hidden_size=64,
         intermediate_size=128,
         num_attention_heads=4,
@@ -34,7 +43,7 @@ def packed_bert(request, tmp_path_factory):
         bos_token_id=bos_id,
         eos_token_id=2,
         pad_token_id=pad_id,
-        **({"use_task_id": True} if request.param == "ernie" else {}),
+        **options,
     )
     torch.manual_seed(654)
     model = AutoModelForCausalLM.from_config(config)
@@ -51,7 +60,8 @@ def packed_bert(request, tmp_path_factory):
         tokenizer_object=backend, unk_token="[UNK]", pad_token="[PAD]", bos_token="[CLS]", eos_token="[SEP]"
     )
     tokenizer.save_pretrained(root / "src")
-    return convert_sharded(root / "src", root / "packed", "convert")
+    mode = "convert_gptq_v2" if request.param == "roformer-value" else "convert"
+    return convert_sharded(root / "src", root / "packed", mode)
 
 
 @pytest.mark.parametrize(
@@ -84,6 +94,13 @@ def test_source_cross_attention_and_type_embeddings(packed_bert):
         args["token_type_ids"] = torch.tensor([[0, 1, 1, 0]])
     if packed.family == "ernie":
         args["task_type_ids"] = torch.tensor([[1, 2, 2, 0]])
+    if packed.family == "roformer":
+        # The serialized rotary table uses absolute positions, including
+        # padding slots, and is independent of the token embedding width.
+        position_ids = torch.tensor([[0, 31, 64, 127]])
+        actual = packed(input_ids=ids, position_ids=position_ids, **args)
+        expected = reference(input_ids=ids, position_ids=position_ids, **args)
+        torch.testing.assert_close(actual.logits, expected.logits, atol=1e-3, rtol=2e-3)
     if packed.relative_to_pad:
         from tokenizers import Tokenizer
 
