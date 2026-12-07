@@ -161,6 +161,10 @@ def _run(mode, checkpoint, device, destination):
         else:
             from gptqmodel_torch.checkpoint import quantize_checkpoint
 
+            if family == "mamba2":
+                from gptqmodel_torch import checkpoint as checkpoint_io
+
+                checkpoint_io._SHARD_BYTES = 16 * 1024
             calibration = (
                 {"calibration_data": [[1, 7, 4, 6], [1, 9, 6, 3, 7, 5], [2, 5, 9, 8, 7]], "desc_act": True}
                 if mode == "calibrate_gptq_v2" else {}
@@ -212,7 +216,7 @@ def _run(mode, checkpoint, device, destination):
     # Indexed attention can rank tied groups differently when the query
     # chunk changes. Exercise the production cache with matching chunk widths.
     qwen4 = family in {"qwen4_text", "qwen4_dense_text", "qwen4_exp_text", "qwen4_moe_text"}
-    if (family != "llama" and mode == "standalone") or (qwen4 and mode == "reference"):
+    if (family != "llama" and mode == "standalone") or ((qwen4 or family == "mamba2") and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
         # than the short window, then compare every position to a dense prefix.
         streamed = []
