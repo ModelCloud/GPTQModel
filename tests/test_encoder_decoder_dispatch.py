@@ -121,7 +121,7 @@ def test_precomputed_encoder_outputs_and_cancelled_context():
     assert scheduler.step() == [("request", token, True)]
 
 
-@pytest.mark.parametrize("family", ["bert", "bart_decoder", "gpt2"])
+@pytest.mark.parametrize("family", ["bert", "bart_decoder", "mbart", "prophetnet", "gpt2"])
 @torch.no_grad()
 def test_standalone_decoder_reuses_request_private_encoder_projections(family):
     torch.manual_seed(23)
@@ -129,9 +129,17 @@ def test_standalone_decoder_reuses_request_private_encoder_projections(family):
         from gptqmodel.models.ports.bert_decoders.configuration import BertConfig
         from gptqmodel.models.ports.bert_decoders.modeling import BertLMHeadModel
 
-        model = BertLMHeadModel(BertConfig(vocab_size=32, hidden_size=16, intermediate_size=32,
-                                           num_attention_heads=2, num_hidden_layers=1, is_decoder=True,
-                                           add_cross_attention=True)).eval()
+        model = BertLMHeadModel(
+            BertConfig(
+                vocab_size=32,
+                hidden_size=16,
+                intermediate_size=32,
+                num_attention_heads=2,
+                num_hidden_layers=1,
+                is_decoder=True,
+                add_cross_attention=True,
+            )
+        ).eval()
         key_projection = model.bert.encoder.layer[0].crossattention.self.key
     elif family == "bart_decoder":
         from gptqmodel.models.ports.native.bart.modeling_bart import BartForCausalLM
@@ -139,22 +147,56 @@ def test_standalone_decoder_reuses_request_private_encoder_projections(family):
         encoder_model, _ = _case("bart")
         model = BartForCausalLM(encoder_model.config).eval()
         key_projection = model.model.decoder.layers[0].encoder_attn.k_proj
+    elif family == "mbart":
+        from gptqmodel.models.ports.seq_decoders import MBartConfig, MBartForCausalLM
+
+        model = MBartForCausalLM(
+            MBartConfig(vocab_size=32, d_model=16, decoder_layers=1, decoder_attention_heads=2, decoder_ffn_dim=32)
+        ).eval()
+        key_projection = model.model.decoder.layers[0].encoder_attn.k_proj
+    elif family == "prophetnet":
+        from gptqmodel.models.ports.prophetnet import ProphetNetConfig, ProphetNetForCausalLM
+
+        model = ProphetNetForCausalLM(
+            ProphetNetConfig(
+                vocab_size=32, hidden_size=16, num_decoder_layers=1, num_decoder_attention_heads=2, decoder_ffn_dim=32
+            )
+        ).eval()
+        key_projection = model.prophetnet.decoder.layers[0].cross_attn.key_proj
     else:
         from gptqmodel.models.ports.native.gpt2.modeling_gpt2 import GPT2Config, GPT2LMHeadModel
 
-        model = GPT2LMHeadModel(GPT2Config(vocab_size=32, n_embd=16, n_head=2, n_layer=1,
-                                           add_cross_attention=True)).eval()
+        model = GPT2LMHeadModel(
+            GPT2Config(
+                vocab_size=32, n_embd=16, n_head=2, n_layer=1, bos_token_id=1, eos_token_id=2, add_cross_attention=True
+            )
+        ).eval()
         key_projection = model.transformer.h[0].crossattention.c_attn
 
     prompt = [3, 4]
-    sources = [dict(encoder_hidden_states=torch.randn(1, n, 16), encoder_attention_mask=torch.arange(n)[None] != 1)
-               for n in (4, 6)]
+    sources = [
+        {"encoder_hidden_states": torch.randn(1, n, 16), "encoder_attention_mask": torch.arange(n)[None] != 1}
+        for n in (4, 6)
+    ]
     reference = []
     for source in sources:
         ids = torch.tensor([prompt])
         steps = []
+        native_cache = None
         for _ in range(3):
-            logits = model(input_ids=ids, **source, use_cache=False).logits[:, -1]
+            # ProphetNet's predictive relative-position bias depends on the query
+            # length. Its native generation path uses single-token cached steps.
+            if family == "prophetnet":
+                output = model(
+                    input_ids=ids if native_cache is None else ids[:, -1:],
+                    **source,
+                    cache=native_cache,
+                    use_cache=True,
+                )
+                native_cache = output.cache
+            else:
+                output = model(input_ids=ids, **source, use_cache=False)
+            logits = output.logits[:, -1]
             steps.append(logits)
             ids = torch.cat((ids, logits.argmax(-1, keepdim=True)), dim=1)
         reference.append(steps)
@@ -163,8 +205,9 @@ def test_standalone_decoder_reuses_request_private_encoder_projections(family):
     projections = []
     key_projection.register_forward_hook(lambda *args: projections.append(1))
     model.register_forward_hook(lambda m, args, result: observed.append(result.logits[:, -1]))
-    scheduler = ContinuousDispatch(model, device="cpu", dtype=torch.float32,
-                                   conditional=ConditionalDispatchAdapter(model), page_size=2)
+    scheduler = ContinuousDispatch(
+        model, device="cpu", dtype=torch.float32, conditional=ConditionalDispatchAdapter(model), page_size=2
+    )
     for ident, source in enumerate(sources):
         scheduler.submit(ident, prompt, processor_inputs=source, max_new_tokens=3)
     for i in range(3):

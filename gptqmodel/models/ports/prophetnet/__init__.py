@@ -81,10 +81,18 @@ class _Attention(nn.Module):
         hidden = self.attention_dropout(weights) @ values
         return hidden.transpose(-3, -2).flatten(-2), weights
 
-    def forward(self, hidden, encoder_hidden_states, encoder_attention_mask):
+    def forward(self, hidden, encoder_hidden_states, encoder_attention_mask, cache=None):
         q = self.split(self.query_proj(hidden)) * self.head_dim**-0.5
-        k = self.split(self.key_proj(encoder_hidden_states))
-        v = self.split(self.value_proj(encoder_hidden_states))
+        store = getattr(cache, "cross_attention_cache", None)
+        if store is not None and cache.is_updated.get(self.layer_idx, False):
+            layer = store.layers[self.layer_idx]
+            k, v = layer.keys, layer.values
+        else:
+            k = self.split(self.key_proj(encoder_hidden_states))
+            v = self.split(self.value_proj(encoder_hidden_states))
+            if store is not None:
+                k, v = store.update(k, v, self.layer_idx)
+                cache.is_updated[self.layer_idx] = True
         outputs, weights = self.attend(q @ k.transpose(-2, -1), v, encoder_attention_mask)
         return self.out_proj(outputs), weights
 
@@ -174,11 +182,11 @@ class ProphetNetDecoderLayer(GradientCheckpointingLayer):
 
     def forward(self, hidden, attention_mask=None, encoder_hidden_states=None, encoder_attention_mask=None, cache=None,
                 output_attentions=False, use_cache=None, **kwargs):
-        delta, weights, future_weights = self.self_attn(hidden, attention_mask, cache)
+        delta, weights, future_weights = self.self_attn(hidden, attention_mask, getattr(cache, "self_attention_cache", cache))
         hidden = self.self_attn_layer_norm(hidden + self.dropout(delta))
         cross_weights = None
         if encoder_hidden_states is not None:
-            delta, cross_weights = self.cross_attn(hidden, encoder_hidden_states, encoder_attention_mask)
+            delta, cross_weights = self.cross_attn(hidden, encoder_hidden_states, encoder_attention_mask, cache)
             hidden = self.cross_attn_layer_norm(hidden + self.dropout(delta))
         hidden = self.feed_forward_layer_norm(hidden + self.dropout(self.feed_forward(hidden)))
         return (hidden, weights, future_weights, cross_weights) if output_attentions else hidden
@@ -240,8 +248,7 @@ class ProphetNetForCausalLM(NativePreTrainedModel, GenerationMixin):
             cache = DynamicCache(config=self.config)
             if encoder_hidden_states is not None:
                 cache = EncoderDecoderCache(cache, DynamicCache(config=self.config))
-        self_cache = cache.self_attention_cache if hasattr(cache, "cross_attention_cache") else cache
-        past = self_cache.get_seq_length() if self_cache is not None else 0
+        past = cache.get_seq_length() if cache is not None else 0
         decoder = self.prophetnet.decoder
         hidden = decoder.embed(inputs_embeds, past)
         length = inputs_embeds.size(1)
@@ -257,7 +264,7 @@ class ProphetNetForCausalLM(NativePreTrainedModel, GenerationMixin):
                 states.append(hidden[:, :length])
                 future_states.append(hidden[:, length:])
             hidden = layer(hidden, attention_mask=attention_mask, encoder_hidden_states=encoder_hidden_states,
-                           encoder_attention_mask=encoder_attention_mask, cache=self_cache, output_attentions=attend)
+                           encoder_attention_mask=encoder_attention_mask, cache=cache, output_attentions=attend)
             if attend:
                 hidden, a, f, c = hidden
                 attention.append(a)

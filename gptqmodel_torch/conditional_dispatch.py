@@ -86,6 +86,10 @@ def _model_state(model):
     for module in model.modules():
         if "rope_deltas" in vars(module):
             fields.append((module, "rope_deltas", None))
+        local_state = getattr(module, "dispatch_rotary_state", None)
+        if local_state is not None:
+            fields.extend((module, name, value) for name, value in local_state().items())
+            continue
         rope = getattr(module, "rope_type", None)
         types = rope if isinstance(rope, dict) else {"": rope}
         for layer_type, kind in types.items():

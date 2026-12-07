@@ -90,6 +90,11 @@ class MobileLLMRotaryEmbedding(nn.Module):
     def default_frequencies(self, device=None) -> torch.Tensor:
         return self.frequencies(self.rope_theta, device=device)
 
+    def dispatch_rotary_state(self):
+        if self.rope_type != "dynamic":
+            return {}
+        return {"_base": self.rope_theta, "inv_freq": self.default_frequencies(self.inv_freq.device)}
+
     def _apply(self, fn, recurse=True):
         result = super()._apply(fn, recurse)
         # Moves recompute fp32 frequencies on the new device from the base in effect.

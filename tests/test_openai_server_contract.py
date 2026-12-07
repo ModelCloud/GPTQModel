@@ -907,11 +907,15 @@ def test_ipv6_bracketed_host_allowed(model):
     assert client.get("/health").status_code == 200
 
 
-def test_continuous_chat_routes_and_releases_worker(model):
+@pytest.mark.parametrize("encoder_decoder", [False, True])
+def test_continuous_chat_routes_and_releases_worker(model, encoder_decoder):
     from concurrent.futures import Future
     from unittest.mock import Mock
 
     worker = Mock()
+    worker.dispatcher.requires_source = encoder_decoder
+    model.model = Mock()
+    model.model.generation_config.decoder_start_token_id = 7
     result = Future()
     result.set_result([65, _GENERATED_EOS_ID])
     worker.submit.return_value = result
@@ -923,7 +927,11 @@ def test_continuous_chat_routes_and_releases_worker(model):
         response = client.post("/v1/chat/completions", json=request)
         assert response.status_code == 200, response.text
         assert response.json()["choices"][0]["finish_reason"] == "stop"
-        assert worker.submit.call_args.kwargs == {"max_new_tokens": 4, "eos_token_ids": [_GENERATED_EOS_ID]}
+        kwargs = dict(worker.submit.call_args.kwargs)
+        if encoder_decoder:
+            assert worker.submit.call_args.args == ([7],)
+            assert kwargs.pop("processor_inputs")["input_ids"].size(1) > 1
+        assert kwargs == {"max_new_tokens": 4, "eos_token_ids": [_GENERATED_EOS_ID]}
         assert client.post("/v1/chat/completions", json={**request, "temperature": 0.5}).status_code == 400
         assert not model.calls
     finally:

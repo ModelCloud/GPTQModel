@@ -298,25 +298,34 @@ def test_original_minimax_and_localization_decoder(family):
         torch.testing.assert_close(actual.logits[:, -1], expected.logits[:, -1], atol=8e-6, rtol=5e-5)
 
 
+@pytest.mark.parametrize(("family", "kind"), [("llama", "dynamic"), ("llama", "longrope"), ("mobilellm", "dynamic")])
 @torch.inference_mode()
-def test_dynamic_rotary_full_prefill_and_frequency_state_are_request_local():
+def test_dynamic_rotary_full_prefill_and_frequency_state_are_request_local(family, kind):
     from copy import deepcopy
 
     from gptqmodel.models.base import BaseQModel
+    from gptqmodel.models.ports.mobilellm import MobileLLMConfig, MobileLLMForCausalLM
     from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
     from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 
-    config = LlamaConfig(
+    config_type, model_type = (
+        (LlamaConfig, LlamaForCausalLM) if family == "llama" else (MobileLLMConfig, MobileLLMForCausalLM)
+    )
+    parameters = {"rope_type": kind, "factor": 8.0, "rope_theta": 100.0}
+    if kind == "longrope":
+        parameters.update(original_max_position_embeddings=4, short_factor=[1.0] * 4, long_factor=[6.0] * 4)
+    config = config_type(
         vocab_size=64,
         hidden_size=32,
         intermediate_size=64,
         num_hidden_layers=2,
         num_attention_heads=4,
+        num_key_value_heads=2,
         max_position_embeddings=4,
-        rope_parameters={"rope_type": "dynamic", "factor": 8.0, "rope_theta": 100.0},
+        rope_parameters=parameters,
         attn_implementation="eager",
     )
-    model = LlamaForCausalLM(config).eval()
+    model = model_type(config).eval()
     prompts = [[1, 9, 6, 5, 4, 3, 2, 7, 5], [1, 4, 3, 2, 8]]
     expected = []
     for tokens in prompts:
@@ -338,8 +347,9 @@ def test_dynamic_rotary_full_prefill_and_frequency_state_are_request_local():
         return result
 
     dispatch = BaseQModel.continuous_dispatch(SimpleNamespace(model=model, forward=record), page_size=2)
-    rotary = model.model.rotary_emb
+    rotary = model.model.rotary_emb if family == "llama" else model.model.layers[0].self_attn.rotary_emb
     saved = rotary.inv_freq
+    original = saved.clone()
     dispatch.submit(0, prompts[0], max_new_tokens=3)
     received = dispatch.step()
     dispatch.submit(1, prompts[1], max_new_tokens=3)
@@ -352,7 +362,11 @@ def test_dynamic_rotary_full_prefill_and_frequency_state_are_request_local():
         assert logits.argmax().item() == token
         counts[ident] += 1
     assert counts == [3, 3]
-    assert rotary.inv_freq is saved and rotary.max_seq_len_cached == 4
+    assert rotary.inv_freq is saved
+    torch.testing.assert_close(saved, original, rtol=0, atol=0)
+    if kind == "longrope":
+        assert not hasattr(rotary, "long_inv_freq")
+    assert rotary.max_seq_len_cached == 4 if family == "llama" else rotary._base == rotary.rope_theta
     assert not dispatch._prefix
 
 

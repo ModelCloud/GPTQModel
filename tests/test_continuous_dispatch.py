@@ -77,3 +77,26 @@ def test_failed_cohort_does_not_cancel_other_requests():
         dispatch.step()
     assert dispatch.step() == [("healthy", 5, False)]
     assert dispatch.step() == [("healthy", 0, True)]
+
+
+def test_torch_dispatch_runs_with_transformers_imports_blocked():
+    import subprocess
+    import sys
+    from pathlib import Path
+    from textwrap import dedent
+
+    program = dedent("""
+        import sys
+
+        class BlockTransformers:
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname.split('.')[0] in {'gptqmodel', 'transformers'}:
+                    raise AssertionError(fullname)
+                return None
+
+        sys.meta_path.insert(0, BlockTransformers())
+        from gptqmodel_torch import conditional_dispatch, diffusion_dispatch, musicgen_dispatch, speech_dispatch
+        from tests.test_continuous_dispatch import test_prefix_reuse_and_mixed_length_admission
+        test_prefix_reuse_and_mixed_length_admission()
+    """)
+    subprocess.run([sys.executable, "-c", program], cwd=Path(__file__).resolve().parents[1], check=True)
