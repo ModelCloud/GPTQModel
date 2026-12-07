@@ -903,10 +903,6 @@
   "sha256": "8b784a1adf8ef0f03333fd548481b30f971a4808faeb45d3f18879df2f60e85b",
   "status": "verbatim"
  },
- "kimi_k25/modeling_kimi_k25.py": {
-  "sha256": "2964d900bbd867158a31e3890574adf34599981fcb1223c55394c598f751ee68",
-  "status": "verbatim"
- },
  "kimi_k25/processing_kimi_k25.py": {
   "sha256": "7c4244229d7fa5f1f8fed843716c78b24fb614d50729c60f3eed2c24b74f82a2",
   "status": "verbatim"

@@ -151,7 +151,7 @@ class GatedDeltaNet(nn.Module):
             validate_leapquant_inputs(attention_mask, kwargs)
         x = apply_mask_to_padding_states(hidden_states, attention_mask)
         mixed, z, beta_logits, gate_logits = self._project(x)
-        history = cache is not None and cache.has_previous_state(self.layer_idx)
+        history = cache is not None and cache.has_previous_state(self.layer_idx, state_idx=0)
         state = cache.get_recurrent_state(self.layer_idx) if history and not quant else None
         conv_input = mixed.transpose(1, 2)
         if cache is not None:
@@ -168,6 +168,8 @@ class GatedDeltaNet(nn.Module):
         if repeat != 1:
             q, k = q.repeat_interleave(repeat, dim=2), k.repeat_interleave(repeat, dim=2)
         beta = beta_logits.sigmoid()
+        if getattr(self, "allow_neg_eigval", False):
+            beta = beta * 2
         g = -self.A_log.float().exp() * nn.functional.softplus(gate_logits.float() + self.dt_bias.float())
         packed = None
         if quant:

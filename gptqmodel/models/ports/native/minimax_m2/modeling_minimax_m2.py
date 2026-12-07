@@ -8,12 +8,21 @@ from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_outputs import MoeModelOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from ..llama.modeling_llama import LlamaRMSNorm, LlamaRotaryEmbedding, apply_rotary_pos_emb, eager_attention_forward
 from ..mixtral.modeling_mixtral import MixtralDecoderLayer, MixtralExperts, MixtralForCausalLM, MixtralModel, MixtralPreTrainedModel, MixtralTopKRouter
 from .configuration_minimax_m2 import MiniMaxM2Config
+
+
+class MiniMaxM2RotaryEmbedding(LlamaRotaryEmbedding):
+    @staticmethod
+    def compute_default_rope_parameters(config, **kwargs):
+        width = int(config.head_dim * config.rope_parameters.get("partial_rotary_factor", 1.0))
+        exponent = torch.arange(0, width, 2, device=kwargs.get("device")).float() / width
+        return 1 / (config.rope_parameters["rope_theta"] ** exponent), 1.0
 
 
 class MiniMaxM2TopKRouter(MixtralTopKRouter):
@@ -65,7 +74,10 @@ class MiniMaxM2Attention(nn.Module):
         q = heads(self.q_norm(self.q_proj(hidden_states)))
         k = heads(self.k_norm(self.k_proj(hidden_states)))
         v = heads(self.v_proj(hidden_states))
-        q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
+        width = position_embeddings[0].size(-1)
+        qr, kr = apply_rotary_pos_emb(q[..., :width], k[..., :width], *position_embeddings)
+        q = torch.cat((qr, q[..., width:]), -1)
+        k = torch.cat((kr, k[..., width:]), -1)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
@@ -88,8 +100,9 @@ class MiniMaxM2PreTrainedModel(MixtralPreTrainedModel):
 
 class MiniMaxM2Model(MiniMaxM2PreTrainedModel, MixtralModel):
     layer_class = MiniMaxM2DecoderLayer
-    rotary_class = LlamaRotaryEmbedding
+    rotary_class = MiniMaxM2RotaryEmbedding
 
+    @deprecate_kwarg("past_key_values", "5.40", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None, use_cache=None, **kwargs):
@@ -110,6 +123,7 @@ class MiniMaxM2Model(MiniMaxM2PreTrainedModel, MixtralModel):
 
 class MiniMaxM2ForCausalLM(MiniMaxM2PreTrainedModel, MixtralForCausalLM):
     decoder_class = MiniMaxM2Model
+    forward = deprecate_kwarg("past_key_values", "5.40", new_name="cache")(MixtralForCausalLM.forward)
 
 
 __all__ = ["MiniMaxM2Model", "MiniMaxM2PreTrainedModel", "MiniMaxM2ForCausalLM"]

@@ -97,6 +97,7 @@ INDEPENDENT_FAMILIES = {
     "idefics2",
     "internvl",
     "jamba",
+    "kimi_k25",
     "lfm2",
     "lfm2_moe",
     "lfm2_vl",

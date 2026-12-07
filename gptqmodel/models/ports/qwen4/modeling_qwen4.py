@@ -295,6 +295,7 @@ class Qwen4MultimodalOutput(MoeModelOutputWithPast):
 
 class Qwen4Model(Qwen3_5Model):
     config_class = Qwen4Config
+    multimodal_output_class = Qwen4MultimodalOutput
     text_model_class = Qwen4TextModel
     vision_model_class = Qwen4VisionModel
     _no_split_modules = ["Qwen4DecoderLayer", "Qwen4ExpVisionBlock"]
@@ -338,7 +339,7 @@ class Qwen4Model(Qwen3_5Model):
             inputs_embeds=embeddings, position_ids=position_ids, attention_mask=attention_mask,
             cache=cache, ple_input_ids=ple_input_ids, **kwargs,
         )
-        return Qwen4MultimodalOutput(**decoder, image_outputs=media.get("image"), video_outputs=media.get("video"))
+        return self.multimodal_output_class(**decoder, image_outputs=media.get("image"), video_outputs=media.get("video"))
 
 
 @dataclass
@@ -348,6 +349,7 @@ class Qwen4GenerationOutput(MoeCausalLMOutputWithPast):
 
 
 class Qwen4Head(Qwen4ExpPreTrainedModel):
+    generation_output_class = Qwen4GenerationOutput
     _can_compile_fullgraph = False
     _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
     _no_split_modules = ["Qwen4DecoderLayer", "Qwen4ExpVisionBlock"]
@@ -379,7 +381,7 @@ class Qwen4Head(Qwen4ExpPreTrainedModel):
             aux_loss = load_balancing_loss_func(result.router_logits, text.num_experts, text.num_experts_per_tok, attention_mask)
             if loss is not None:
                 loss = loss + text.router_aux_loss_coef * aux_loss.to(loss.device)
-        return Qwen4GenerationOutput(
+        return self.generation_output_class(
             loss=loss, aux_loss=aux_loss, logits=logits, cache=result.cache, hidden_states=result.hidden_states,
             attentions=result.attentions, router_logits=result.router_logits,
             image_outputs=getattr(result, "image_outputs", None), video_outputs=getattr(result, "video_outputs", None),
