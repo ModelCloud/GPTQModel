@@ -186,6 +186,7 @@ _CALIBRATION_PLANS.update({
         (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.out_proj",), *_GPTJ_MLP),
         "transformer.h",
     ),
+    "mpt": CalibrationPlan((("attn.Wqkv",), ("attn.out_proj",), ("ffn.up_proj",), ("ffn.down_proj",)), "transformer.blocks"),
     "modernbert-decoder": CalibrationPlan(
         (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.Wo",), ("mlp.Wi",), ("mlp.Wo",)),
         extra_embeddings=("model.embeddings.norm",),

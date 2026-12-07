@@ -4,7 +4,6 @@
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -24,75 +23,15 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from gptqmodel_torch.mpt_layers import MptAttention, MptMLP, build_mpt_alibi_tensor
+from gptqmodel_torch.mpt_layers import MptBlock as _MptBlock
+
 from ..auto import NativePreTrainedModel
 from .configuration_mpt import MptConfig
 
 
-def build_mpt_alibi_tensor(num_heads, sequence_length, alibi_bias_max=8, device=None):
-    size = 2 ** ((num_heads - 1).bit_length())
-    slopes = torch.exp2(-torch.arange(1, size + 1, dtype=torch.float32, device=device) * (alibi_bias_max / size))
-    if size != num_heads:
-        slopes = torch.cat((slopes[1::2], slopes[::2]))[:num_heads]
-    positions = torch.arange(1 - sequence_length, 1, device=device)
-    return slopes[:, None, None] * positions
-
-
-class MptAttention(nn.Module):
-    def __init__(self, config, layer_idx=None):
-        super().__init__()
-        self.layer_idx = layer_idx
-        self.n_heads = config.n_heads
-        self.head_dim = config.d_model // self.n_heads
-        self.softmax_scale = config.attn_config.softmax_scale or self.head_dim**-0.5
-        self.clip_qkv = config.attn_config.clip_qkv
-        self.attn_dropout_p = config.attn_config.attn_pdrop
-        self.Wqkv = nn.Linear(config.d_model, config.d_model * 3, bias=False)
-        self.out_proj = nn.Linear(config.d_model, config.d_model, bias=False)
-
-    def forward(self, hidden_states, position_bias, cache=None, attention_mask=None, **kwargs):
-        packed = self.Wqkv(hidden_states)
-        if self.clip_qkv is not None:
-            packed = packed.clamp(-self.clip_qkv, self.clip_qkv)
-        q, k, v = (
-            part.unflatten(-1, (self.n_heads, self.head_dim)).transpose(1, 2) for part in packed.chunk(3, dim=-1)
-        )
-        if cache is not None:
-            k, v = cache.update(k, v, self.layer_idx)
-        scores = (q @ k.transpose(-1, -2)) * self.softmax_scale
-        scores = scores + position_bias[..., -k.size(-2) :]
-        if attention_mask is not None:
-            scores = scores.masked_fill(attention_mask.bool(), torch.finfo(scores.dtype).min)
-        weights = F.dropout(scores.softmax(-1, dtype=torch.float32).to(v.dtype), self.attn_dropout_p, self.training)
-        return self.out_proj((weights @ v).transpose(1, 2).reshape_as(hidden_states)), weights
-
-
-class MptMLP(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.up_proj = nn.Linear(config.d_model, config.d_model * 4, bias=False)
-        self.act = nn.GELU()
-        self.down_proj = nn.Linear(config.d_model * 4, config.d_model, bias=False)
-        self.dropout = config.attn_config.attn_pdrop
-
-    def forward(self, hidden_states, residual):
-        return residual + F.dropout(self.down_proj(self.act(self.up_proj(hidden_states))), self.dropout, self.training)
-
-
-class MptBlock(GradientCheckpointingLayer):
-    def __init__(self, config, layer_idx=None):
-        super().__init__()
-        self.norm_1 = nn.LayerNorm(config.d_model, bias=False, eps=config.layer_norm_epsilon)
-        self.attn = MptAttention(config, layer_idx)
-        self.norm_2 = nn.LayerNorm(config.d_model, bias=False, eps=config.layer_norm_epsilon)
-        self.ffn = MptMLP(config)
-        self.resid_attn_dropout = nn.Dropout(config.attn_config.attn_pdrop)
-
-    def forward(self, hidden_states, position_bias, attention_mask, layer_past=None, **kwargs):
-        attended, _ = self.attn(
-            self.norm_1(hidden_states), position_bias, cache=layer_past, attention_mask=attention_mask
-        )
-        residual = hidden_states + self.resid_attn_dropout(attended)
-        return self.ffn(self.norm_2(residual), residual)
+class MptBlock(_MptBlock, GradientCheckpointingLayer):
+    pass
 
 
 class MptPreTrainedModel(NativePreTrainedModel):
