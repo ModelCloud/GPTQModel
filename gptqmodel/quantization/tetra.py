@@ -41,6 +41,9 @@ from .tetra_codec import (
 log = setup_logger()
 
 _HESSIAN_DTYPE = torch.float64
+# Bound the float64 weight scratch used to accumulate block norms, with room
+# for at least one whole block.
+_BLOCK_GAIN_CHUNK_BYTES = 16 * 1024 * 1024
 _TETRA_SEARCH = {
     "fast": {"scale_ratios": (1.0,), "shrinks": (1.0, 0.7)},
     "balanced": {"scale_ratios": (1.0, RATIO), "shrinks": (1.0, 0.7)},
@@ -141,6 +144,39 @@ class TetraRotation:
         return self.apply_rows(first.t()).t()
 
 
+def _block_gains(
+    weight: torch.Tensor,
+    row_scales: torch.Tensor,
+    block: int,
+) -> torch.Tensor:
+    """Return every block's norm divided by its row scale.
+
+    Tile over rows and whole blocks so the weight scratch fits the budget
+    even when a row is wider than a tile. Each block is reduced in float64.
+    """
+
+    rows, columns = weight.shape
+    nblocks = columns // block
+    blocks = weight[:, : nblocks * block].reshape(rows, nblocks, block)
+    scales = row_scales.to(torch.float64).clamp_min(1e-12).expand(rows)
+    gains = torch.empty((rows, nblocks), dtype=torch.float64, device=weight.device)
+    max_blocks = max(1, _BLOCK_GAIN_CHUNK_BYTES // (block * 8))
+    blocks_per_chunk = min(nblocks, max_blocks)
+    rows_per_chunk = max_blocks // blocks_per_chunk
+    for row_start in range(0, rows, rows_per_chunk):
+        row_stop = row_start + rows_per_chunk
+        chunk_scales = scales[row_start:row_stop].unsqueeze(1)
+        for block_start in range(0, nblocks, blocks_per_chunk):
+            block_stop = block_start + blocks_per_chunk
+            # Own the scratch before squaring, including for float64 inputs.
+            chunk = blocks[row_start:row_stop, block_start:block_stop].to(torch.float64, copy=True)
+            chunk.square_()
+            norms = chunk.sum(dim=-1).sqrt_()
+            del chunk
+            gains[row_start:row_stop, block_start:block_stop] = norms / chunk_scales
+    return gains.flatten()
+
+
 def fit_gain_centroids(
     weight: torch.Tensor,
     row_scales: torch.Tensor,
@@ -151,18 +187,16 @@ def fit_gain_centroids(
 ) -> torch.Tensor:
     """Two-level Lloyd-Max fit of block norms relative to the row scale.
 
+    ``row_scales`` can supply one scale per row or one shared scale.
     The fit is deterministic: when there are more gains than ``sample_limit``,
     it uses a stratified sample of the sorted gains instead of a random
     permutation, so repeated fits on the same weights are bit-identical.
     """
 
-    rows, columns = weight.shape
-    nblocks = columns // block
+    nblocks = weight.shape[1] // block
     if nblocks == 0:
         return torch.ones(2, dtype=torch.float32, device=weight.device)
-    blocks = weight[:, : nblocks * block].reshape(rows, nblocks, block)
-    norms = torch.sqrt((blocks.to(torch.float64) ** 2).sum(dim=-1))
-    gains = (norms / row_scales.to(torch.float64).clamp_min(1e-12).unsqueeze(1)).reshape(-1)
+    gains = _block_gains(weight, row_scales, block)
     gains = gains[torch.isfinite(gains) & (gains > 0)]
     if gains.numel() == 0:
         return torch.ones(2, dtype=torch.float32, device=weight.device)
