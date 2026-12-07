@@ -22,6 +22,7 @@ _ROBERTA_HEADS = {
     "roberta-prelayernorm": "RobertaPreLayerNormForCausalLM",
     "camembert": "CamembertForCausalLM",
     "xlm-roberta": "XLMRobertaForCausalLM",
+    "xlm-roberta-xl": "XLMRobertaXLForCausalLM",
     "data2vec-text": "Data2VecTextForCausalLM",
 }
 _HEADS = {
@@ -54,7 +55,9 @@ class _Attention(nn.Module):
         self.output = nn.Module()
         self.output.dense = projection()
         norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
-        self.input_norm = {"roberta-prelayernorm": "LayerNorm", "megatron-bert": "ln"}.get(config["model_type"])
+        self.input_norm = {
+            "roberta-prelayernorm": "LayerNorm", "megatron-bert": "ln", "xlm-roberta-xl": "self_attn_layer_norm",
+        }.get(config["model_type"])
         if self.input_norm:
             setattr(self, self.input_norm, norm)
             self.output.LayerNorm = nn.Identity()
@@ -99,6 +102,7 @@ class _Layer(nn.Module):
         norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         self.input_norm = {
             "roberta-prelayernorm": "intermediate.LayerNorm",
+            "xlm-roberta-xl": "LayerNorm",
             "megatron-bert": "ln",
         }.get(config["model_type"])
         if self.input_norm:
@@ -168,7 +172,7 @@ class StandaloneBert(_StandaloneDecoder):
         width = config["hidden_size"]
         if width % config["num_attention_heads"]:
             raise ValueError("hidden_size must be divisible by num_attention_heads")
-        eps = _positive_float(config.setdefault("layer_norm_eps", 1e-12), "layer_norm_eps")
+        eps = _positive_float(config.setdefault("layer_norm_eps", 1e-5 if family == "xlm-roberta-xl" else 1e-12), "layer_norm_eps")
         act = config.get("hidden_act", "gelu")
         if act not in ("gelu", "relu", "silu", "gelu_pytorch_tanh"):
             raise ValueError(f"Unsupported BERT activation {act!r}")
@@ -198,10 +202,10 @@ class StandaloneBert(_StandaloneDecoder):
                 config["max_position_embeddings"], embedding_width, padding_idx=self.pad_id if self.relative_to_pad else None
             )
         if family != "bert-generation":
-            emb.token_type_embeddings = nn.Embedding(config.get("type_vocab_size", 2), embedding_width)
+            emb.token_type_embeddings = nn.Embedding(config.get("type_vocab_size", 1 if family == "xlm-roberta-xl" else 2), embedding_width)
         if family == "ernie" and config.get("use_task_id"):
             emb.task_type_embeddings = nn.Embedding(config.get("task_type_vocab_size", 3), width)
-        emb.LayerNorm = nn.Identity() if family == "megatron-bert" else nn.LayerNorm(embedding_width, eps=eps)
+        emb.LayerNorm = nn.Identity() if family in {"megatron-bert", "xlm-roberta-xl"} else nn.LayerNorm(embedding_width, eps=eps)
         backbone.encoder = nn.Module()
         if family == "rembert":
             backbone.encoder.embedding_hidden_mapping_in = nn.Linear(embedding_width, width)
@@ -215,7 +219,9 @@ class StandaloneBert(_StandaloneDecoder):
         backbone.encoder.layer = nn.ModuleList(
             _Layer(config, i, group, activation) for i in range(config["num_hidden_layers"])
         )
-        self.final_norm = {"roberta-prelayernorm": "LayerNorm", "megatron-bert": "encoder.ln"}.get(family)
+        self.final_norm = {
+            "roberta-prelayernorm": "LayerNorm", "megatron-bert": "encoder.ln", "xlm-roberta-xl": "encoder.LayerNorm",
+        }.get(family)
         if self.final_norm:
             backbone.set_submodule(self.final_norm, nn.LayerNorm(width, eps=eps))
         self.layer_windows = (None,) * len(backbone.encoder.layer)

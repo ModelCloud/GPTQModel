@@ -11,14 +11,14 @@ from tests.test_standalone_llama import compare_decoding, convert_sharded
 @pytest.fixture(
     scope="module",
     params=["bert", "bert-generation", "ernie", "roformer", "roformer-value", "roberta", "camembert",
-            "xlm-roberta", "data2vec-text", "roberta-prelayernorm", "electra", "megatron-bert", "rembert"],
+            "xlm-roberta", "xlm-roberta-xl", "data2vec-text", "roberta-prelayernorm", "electra", "megatron-bert", "rembert"],
 )
 def packed_bert(request, tmp_path_factory):
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedTokenizerFast
 
     root = tmp_path_factory.mktemp(request.param)
-    roberta = request.param in {"roberta", "camembert", "xlm-roberta", "data2vec-text", "roberta-prelayernorm"}
+    roberta = request.param in {"roberta", "camembert", "xlm-roberta", "xlm-roberta-xl", "data2vec-text", "roberta-prelayernorm"}
     pad_id, bos_id = (1, 0) if roberta else (0, 1)
     roformer = request.param.startswith("roformer")
     options = {}

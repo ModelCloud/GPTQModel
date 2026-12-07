@@ -795,6 +795,7 @@ _DECODERS = {
     "data2vec-text": (".bert", "StandaloneBert"),
     "roberta": (".bert", "StandaloneBert"),
     "xlm-roberta": (".bert", "StandaloneBert"),
+    "xlm-roberta-xl": (".bert", "StandaloneBert"),
     "bert-generation": (".bert", "StandaloneBert"),
     "biogpt": (".xglm", "StandaloneBioGPT"),
     "xglm": (".xglm","StandaloneXGLM"),
