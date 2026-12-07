@@ -4,36 +4,38 @@
 
 from copy import copy
 from math import isqrt
+
 import torch
 from torch import nn
 from transformers import initialization as init
-from transformers.cache_utils import DynamicCache, DynamicSlidingWindowLayer
-from ..llama.modeling_llama import LlamaAttention
-from ..deepseek_ocr2.modeling_deepseek_ocr2 import DeepseekOcr2TextDecoderLayer
+from transformers.cache_utils import DynamicCache, DynamicSlidingWindowLayer, StaticCache, StaticSlidingWindowLayer
+from transformers.masking_utils import create_causal_mask
 from transformers.modeling_outputs import BaseModelOutput
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from ..auto import NativePreTrainedModel
-from ..clip.modeling_clip import CLIPEncoder, CLIPEncoderLayer, CLIPAttention
+from ..clip.modeling_clip import CLIPAttention, CLIPEncoder, CLIPEncoderLayer
 from ..deepseek_ocr2.modeling_deepseek_ocr2 import (
-    DeepseekOcr2SamVisionEncoder,
-    DeepseekOcr2TextPreTrainedModel,
-    DeepseekOcr2TextModel,
-    DeepseekOcr2Model,
-    DeepseekOcr2ForConditionalGeneration,
-    DeepseekOcr2PreTrainedModel,
-    DeepseekOcr2ModelOutputWithPooling,
-    DeepseekOcr2ModelOutputWithPast,
     DeepseekOcr2CausalLMOutputWithPast,
+    DeepseekOcr2ForConditionalGeneration,
+    DeepseekOcr2Model,
+    DeepseekOcr2ModelOutputWithPast,
+    DeepseekOcr2ModelOutputWithPooling,
+    DeepseekOcr2PreTrainedModel,
+    DeepseekOcr2SamVisionEncoder,
+    DeepseekOcr2TextDecoderLayer,
+    DeepseekOcr2TextModel,
+    DeepseekOcr2TextPreTrainedModel,
 )
+from ..llama.modeling_llama import LlamaAttention, apply_rotary_pos_emb
 from .configuration_unlimited_ocr import (
     UnlimitedOcrConfig,
-    UnlimitedOcrVisionConfig,
-    UnlimitedOcrTextConfig,
-    UnlimitedOcrVisionEncoderConfig,
     UnlimitedOcrSamVisionConfig,
+    UnlimitedOcrTextConfig,
+    UnlimitedOcrVisionConfig,
+    UnlimitedOcrVisionEncoderConfig,
 )
 from .generation_unlimited_ocr import UnlimitedOcrGenerationMixin
 
@@ -198,28 +200,113 @@ class UnlimitedOcrDynamicReferenceSlidingWindowLayer(DynamicSlidingWindowLayer):
 UnlimitedOcrDynamicReferenceSlidingWindowLayer._layer_type = "reference_sliding_attention"
 
 
-def _dynamic_cache(config, offloading=False):
+class UnlimitedOcrStaticReferenceSlidingWindowLayer(StaticSlidingWindowLayer):
+    def __init__(self, max_cache_len, sliding_window):
+        super().__init__(max_cache_len, sliding_window)
+        self.sliding_window = self.max_cache_len
+        self.prefill_max_cache_len = max_cache_len - self.max_cache_len
+        self.prefill_length = None
+        self.prefill_cumulative_length = 0
+        self.prefill_keys = self.prefill_values = None
+        self.all_keys = self.all_values = None
+
+    def set_prefill_length(self, length):
+        self.prefill_length = min(length, self.prefill_max_cache_len)
+
+    def get_max_length(self):
+        return self.max_cache_len + (
+            self.prefill_max_cache_len if self.prefill_length is None else self.prefill_length
+        )
+
+    def get_mask_sizes(self, query_length):
+        prefix = min(query_length, self.prefill_max_cache_len) if self.prefill_length is None else self.prefill_length
+        n = min(prefix - self.prefill_cumulative_length, query_length)
+        width, offset = super().get_mask_sizes(query_length - n)
+        return prefix + width, offset
+
+    def get_seq_length(self):
+        return self.prefill_cumulative_length + self.cumulative_length_int
+
+    def lazy_initialization(self, key_states, value_states):
+        if self.prefill_length is None:
+            self.set_prefill_length(key_states.size(-2))
+        super().lazy_initialization(key_states, value_states)
+
+        def allocate(tensor):
+            shape = (*tensor.shape[:-2], self.get_max_length(), tensor.size(-1))
+            storage = tensor.new_zeros(shape)
+            return storage, storage[..., : self.prefill_length, :], storage[..., self.prefill_length :, :]
+
+        self.all_keys, self.prefill_keys, self.keys = allocate(key_states)
+        self.all_values, self.prefill_values, self.values = allocate(value_states)
+
+    def update(self, key_states, value_states, *args, **kwargs):
+        if not self.is_initialized:
+            self.lazy_initialization(key_states, value_states)
+        start = self.prefill_cumulative_length
+        n = min(self.prefill_length - start, key_states.size(-2))
+        if n:
+            self.prefill_keys[..., start : start + n, :].copy_(key_states[..., :n, :])
+            self.prefill_values[..., start : start + n, :].copy_(value_states[..., :n, :])
+            self.prefill_cumulative_length += n
+        if n < key_states.size(-2):
+            keys, values = super().update(key_states[..., n:, :], value_states[..., n:, :])
+            if keys is not self.keys:
+                return torch.cat((self.prefill_keys, keys), dim=-2), torch.cat((self.prefill_values, values), dim=-2)
+        return self.all_keys, self.all_values
+
+    def reset(self):
+        super().reset()
+        self.prefill_cumulative_length = 0
+        if self.is_initialized:
+            self.prefill_keys.zero_()
+            self.prefill_values.zero_()
+
+
+UnlimitedOcrStaticReferenceSlidingWindowLayer._layer_type = "reference_sliding_attention"
+
+
+def _reference_cache(config, offloading=False, max_cache_len=None):
     layout = config.layer_types
     framework_config = copy(config)
     framework_config.layer_types = [
         "sliding_attention" if kind == "reference_sliding_attention" else kind for kind in layout
     ]
-    cache = DynamicCache(config=framework_config, offloading=offloading)
+    cache = (
+        DynamicCache(config=framework_config, offloading=offloading)
+        if max_cache_len is None
+        else StaticCache(config=framework_config, max_cache_len=max_cache_len, offloading=offloading)
+    )
     for i, kind in enumerate(layout):
         if kind == "reference_sliding_attention":
-            cache.layers[i] = UnlimitedOcrDynamicReferenceSlidingWindowLayer(config.sliding_window)
+            cache.layers[i] = (
+                UnlimitedOcrDynamicReferenceSlidingWindowLayer(config.sliding_window)
+                if max_cache_len is None
+                else UnlimitedOcrStaticReferenceSlidingWindowLayer(max_cache_len, config.sliding_window)
+            )
     return cache
 
 
 class UnlimitedOcrTextAttention(LlamaAttention):
-    def forward(self, *args, **kwargs):
-        # This family's eager kernel broadcasts the KV head axis directly.
-        if self.config._attn_implementation == "eager" and self.config.num_key_value_heads not in (
-            1,
-            self.config.num_attention_heads,
-        ):
-            raise RuntimeError("The size of tensor query and key head axes must agree for eager attention")
-        return super().forward(*args, **kwargs)
+    def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
+        if isinstance(attention_mask, dict):
+            attention_mask = attention_mask[self.config.layer_types[self.layer_idx]]
+        if self.config._attn_implementation != "eager":
+            return super().forward(hidden_states, position_embeddings, attention_mask, cache, **kwargs)
+        shape = (*hidden_states.shape[:2], -1, self.head_dim)
+        query, key, value = [
+            proj(hidden_states).reshape(shape).transpose(1, 2) for proj in (self.q_proj, self.k_proj, self.v_proj)
+        ]
+        query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
+        if cache is not None:
+            key, value = cache.update(key, value, self.layer_idx)
+        scores = (query @ key.transpose(-1, -2)) * self.scaling
+        if attention_mask is not None:
+            scores = scores + attention_mask
+        weights = scores.softmax(-1, dtype=torch.float32).to(query.dtype)
+        weights = nn.functional.dropout(weights, p=self.attention_dropout, training=self.training)
+        result = (weights @ value).transpose(1, 2).reshape(*hidden_states.shape[:2], -1)
+        return self.o_proj(result), weights
 
 
 class UnlimitedOcrTextDecoderLayer(DeepseekOcr2TextDecoderLayer):
@@ -234,6 +321,30 @@ class UnlimitedOcrTextModel(DeepseekOcr2TextModel, UnlimitedOcrTextPreTrainedMod
     config_class = UnlimitedOcrTextConfig
     layer_class = UnlimitedOcrTextDecoderLayer
 
+    @staticmethod
+    def prepare_attention_mask(config, inputs_embeds, attention_mask, cache, position_ids):
+        if isinstance(attention_mask, dict):
+            return attention_mask
+        masks = {}
+        for kind in dict.fromkeys(config.layer_types):
+            idx = config.layer_types.index(kind)
+            extra = {}
+            if kind == "reference_sliding_attention":
+                length = inputs_embeds.shape[1]
+                prefix = None if cache is None else cache.layers[idx].prefill_length
+                if prefix is None:
+                    prefix = length
+                offset = 0 if cache is None else cache.get_mask_sizes(length, idx)[1]
+
+                def reference_window(batch, head, query, key, prefix=prefix, offset=offset):
+                    return (key < prefix + offset) | (key > query - config.sliding_window)
+
+                extra["and_mask_function"] = reference_window
+            masks[kind] = create_causal_mask(
+                config, inputs_embeds, attention_mask, cache, position_ids, layer_idx=idx, **extra
+            )
+        return next(iter(masks.values())) if len(masks) == 1 else masks
+
     def forward(
         self,
         input_ids=None,
@@ -245,7 +356,7 @@ class UnlimitedOcrTextModel(DeepseekOcr2TextModel, UnlimitedOcrTextPreTrainedMod
         **kwargs,
     ):
         if cache is None and (self.config.use_cache if use_cache is None else use_cache):
-            cache = _dynamic_cache(self.config)
+            cache = _reference_cache(self.config)
         return super().forward(
             input_ids=input_ids,
             attention_mask=attention_mask,
@@ -347,10 +458,13 @@ class UnlimitedOcrForConditionalGeneration(
         if (
             model_kwargs.get("cache") is None
             and generation_config.use_cache
-            and generation_config.cache_implementation in (None, "dynamic", "offloaded")
+            and generation_config.cache_implementation in (None, "dynamic", "offloaded", "static", "offloaded_static")
         ):
-            model_kwargs["cache"] = _dynamic_cache(
-                self.config.text_config, generation_config.cache_implementation == "offloaded"
+            implementation = generation_config.cache_implementation or "dynamic"
+            model_kwargs["cache"] = _reference_cache(
+                self.config.text_config,
+                "offloaded" in implementation,
+                max(max_cache_length, generation_config.max_cache_len or 0) if "static" in implementation else None,
             )
             return
         return super()._prepare_cache_for_generation(
