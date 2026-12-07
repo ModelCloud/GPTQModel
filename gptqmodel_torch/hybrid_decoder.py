@@ -17,6 +17,16 @@ class _HybridCache(_AppendCache, _StateCache):
         return _AppendCache.get_seq_length(self, layer_idx)
 
 
+class SequentialHybridLayer(torch.nn.Module):
+    def forward(self, x, rotations, mask, recurrent_mask, cache):
+        h = self.input_layernorm(x)
+        if hasattr(self, "self_attn"):
+            x = x + self.self_attn(h, rotations, mask, cache)
+        else:
+            x = x + self.mamba(h, recurrent_mask, cache)
+        return x + self.feed_forward(self.pre_ff_layernorm(x))
+
+
 class HybridDecoder(_StandaloneDecoder):
     dispatch_model_masks = True
     final_norm_name = "final_layernorm"
