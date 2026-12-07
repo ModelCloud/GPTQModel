@@ -58,6 +58,10 @@ This path supports generic `TokenizersBackend` and `PreTrainedTokenizerFast` che
 
 Standalone `gemma4` accepts regular Gemma 4 processor outputs for image, video and audio conditioning. Image and video inputs use flattened RGB patches with two-axis patch positions. Audio inputs use batched mel spectrograms and their time masks. Pass the expanded `input_ids`, `mm_token_type_ids`, and corresponding media tensors to the model or as `processor_inputs` to continuous dispatch. Use the checkpoint's processor to prepare raw images, videos, and waveforms. The regular and Unified checkpoints have distinct media encoders and preprocessing contracts. The regular route currently supports the dense Gemma 4 text decoder.
 
+## Gemma 3n text, image, and audio
+
+The `gemma3n_text` decoder uses the base standalone wheel. Install the wheel with the `gemma3n` extra for the `gemma3n` conditional model's timm MobileNetV5 tower. Pass expanded token IDs with `pixel_values` for images or `input_features` and `input_features_mask` for audio. Continuous dispatch accepts the same prepared tensors per request and retains the decoder's shared KV pages during generation.
+
 ## Inspect checkpoint configs and packed tensors
 
 The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.
