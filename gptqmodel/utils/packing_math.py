@@ -3,6 +3,8 @@
 
 import torch
 
+from gptqmodel_torch.awq import awq_affine_codes
+
 
 def scale_to_storage_dtype(
     scales: torch.Tensor, dtype: torch.dtype, *, label: str = "AWQ scales"
@@ -114,15 +116,5 @@ def awq_packed_codes(
     bits: int,
     scale_dtype: torch.dtype,
 ) -> torch.Tensor:
-    """Recover the integer codes the AWQ packers store for ``weight``.
-
-    The AWQ GEMM, GEMV and GEMV-fast packers form the affine offset from the
-    checkpoint-stored scale in FP32, divide by that same scale in FP32, round,
-    and saturate to the code range. Use the same operand order, precision and
-    saturation so a predicted code always names the exported code instead of a
-    neighbouring value.
-    """
-    stored = scales.to(scale_dtype)
-    offset = zeros.float() * stored.float()
-    values = (weight.float() + offset[:, g_idx]) / stored.float()[:, g_idx]
-    return values.round().clamp_(0, (1 << bits) - 1)
+    """Recover the codes the AWQ packers store for the target scale dtype."""
+    return awq_affine_codes(weight, scales.to(scale_dtype), zeros, g_idx, (1 << bits) - 1)

@@ -79,6 +79,64 @@ def pack_awq_columns(codes: torch.Tensor, bits: int, order=None) -> torch.Tensor
     return packed
 
 
+def awq_affine_codes(
+    weight: torch.Tensor,
+    scales: torch.Tensor,
+    zeros: torch.Tensor,
+    group_index: torch.Tensor,
+    max_code: int,
+    *,
+    weight_dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    """Round AWQ codes on the checkpoint scale grid.
+
+    Weight is [out_features, in_features]. Scales and zeros are [out_features,
+    groups], with group_index mapping input columns to groups. The returned
+    codes have the arithmetic dtype. Callers cast them to their packed dtype.
+
+    Keep the historical operation order for finite quotients. If a quotient
+    overflows, use a division-first FP64 expression for those codes.
+    """
+    scales32 = scales.float()
+    offsets = zeros.float() * scales32
+    codes = weight.to(weight_dtype) + offsets.index_select(1, group_index)
+    codes.div_(scales32.index_select(1, group_index))
+    non_finite = ~torch.isfinite(codes)
+    codes.round_().clamp_(0, max_code)
+    if not non_finite.any():
+        return codes
+
+    # Round on the CPU when the device cannot do FP64 arithmetic. Casting a
+    # recovered quotient to FP32 before rounding can snap it onto a half-step.
+    wide_device = weight.device if weight.device.type in ("cpu", "cuda") else "cpu"
+    wide_scales = scales.to(device=wide_device, dtype=torch.float64)
+    wide_zeros = zeros.to(device=wide_device, dtype=torch.float64)
+    wide_group_index = group_index.to(wide_device)
+
+    # Bound FP64 scratch even when every group overflows.
+    tile_columns = max(1, (1 << 20) // weight.shape[0])
+    for start in range(0, weight.shape[1], tile_columns):
+        columns = slice(start, start + tile_columns)
+        recover = non_finite[:, columns]
+        if not recover.any():
+            continue
+
+        groups = wide_group_index[columns]
+        weight64 = weight[:, columns].to(device=wide_device, dtype=torch.float64)
+        scales64 = wide_scales.index_select(1, groups)
+        zeros64 = wide_zeros.index_select(1, groups)
+        finite_inputs = (
+            torch.isfinite(weight64)
+            & torch.isfinite(scales64)
+            & (scales64 != 0)
+            & torch.isfinite(zeros64)
+        )
+        recovered = (weight64 / scales64 + zeros64).round_().clamp_(0, max_code)
+        tile = codes[:, columns]
+        tile.copy_(torch.where(recover & finite_inputs.to(recover), recovered.to(tile), tile))
+    return codes
+
+
 def _unpack_columnwise(
     qtensor: torch.Tensor,
     bits: int,
