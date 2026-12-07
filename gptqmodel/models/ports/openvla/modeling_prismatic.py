@@ -18,6 +18,7 @@ from transformers.cache_utils import DynamicCache
 from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
 
+from ....utils.dependency import require_timm_version
 from .configuration_prismatic import OpenVLAConfig, PrismaticConfig
 
 
@@ -34,14 +35,8 @@ class _ScaleFactor(nn.Module):
 class PrismaticVisionBackbone(nn.Module):
     def __init__(self, config):
         super().__init__()
-        try:
-            import timm
-            from timm.layers import LayerScale
-        except ImportError as exc:
-            raise ImportError(
-                "OpenVLA vision requires timm; install with `pip install 'gptqmodel[media]'` "
-                "using a torchvision build compatible with your PyTorch installation."
-            ) from exc
+        timm = require_timm_version()
+        from timm.layers import LayerScale
 
         self.use_fused_vision_backbone = config.use_fused_vision_backbone
         self.embed_dim = 0

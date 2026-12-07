@@ -8,9 +8,12 @@ import sys
 import textwrap
 import tomllib
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from packaging.requirements import Requirement
+
+from gptqmodel.utils.dependency import require_timm_version
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -121,6 +124,61 @@ MiniCPMV(config)
 @pytest.mark.parametrize("name,source", BOUNDARIES, ids=[item[0] for item in BOUNDARIES])
 def test_missing_timm_at_dependent_vision_boundary(name, source):
     _missing_boundary(source, "timm")
+
+
+@pytest.fixture
+def timm_module(monkeypatch):
+    module = ModuleType("timm")
+    monkeypatch.setitem(sys.modules, "timm", module)
+    return module
+
+
+@pytest.mark.parametrize("version", ["1.0.16", "1.0.21", None, "unknown"])
+def test_timm_version_guard_rejects_unsupported_version(timm_module, version):
+    if version is not None:
+        timm_module.__version__ = version
+
+    with pytest.raises(ImportError, match=r"timm>=1\.0\.22") as exc:
+        require_timm_version()
+    assert "gptqmodel[media]" in str(exc.value)
+
+
+def test_timm_version_guard_accepts_declared_floor(timm_module):
+    timm_module.__version__ = "1.0.22"
+
+    assert require_timm_version() is timm_module
+
+
+TIMM_FLOOR_BOUNDARIES = [
+    item for item in BOUNDARIES if item[0] in {"openvla.backbone", "zdtaichu5.cradio", "minicpmv.legacy"}
+]
+
+
+@pytest.mark.parametrize("name,source", TIMM_FLOOR_BOUNDARIES, ids=[item[0] for item in TIMM_FLOOR_BOUNDARIES])
+def test_outdated_timm_reports_the_declared_floor(name, source):
+    # Model the old import surface as well as the version. The port must report
+    # the floor before importing APIs that were missing in this release.
+    _run(
+        """
+from importlib.machinery import ModuleSpec
+from types import ModuleType
+
+timm = ModuleType('timm')
+timm.__spec__ = ModuleSpec('timm', loader=None, is_package=True)
+timm.__path__ = []
+timm.__version__ = '0.6.13'
+sys.modules['timm'] = timm
+
+try:
+""" + textwrap.indent(source, "    ") + """
+except ImportError as exc:
+    assert "timm>=1.0.22" in str(exc), str(exc)
+    assert "gptqmodel[media]" in str(exc), str(exc)
+else:
+    raise AssertionError('outdated timm was accepted')
+""",
+        blocked="",
+    )
 
 
 def _missing_boundary(source, blocked):

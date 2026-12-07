@@ -144,12 +144,22 @@ native tuple semantics stays verbatim, with an exact
 
 | Extra | Packages | Used by |
 | --- | --- | --- |
-| `media` | `requests` (remote media downloads), Pillow (image decoding), `timm`, `einops` (torchvision must match the installed torch) | DeepSeek-VL2, LLaVA-Qwen2, legacy MiniCPM-V, OpenVLA, ZDTaichu5, InternS1 stochastic depth |
+| `media` | `requests` (remote media downloads), Pillow (image decoding), `timm>=1.0.22`, `einops` (torchvision must match the installed torch) | DeepSeek-VL2, LLaVA-Qwen2, legacy MiniCPM-V, OpenVLA, ZDTaichu5, InternS1 stochastic depth |
 | `minicpm-o` | `vector-quantize-pytorch` | MiniCPM-o 2.6 TTS codec |
 | `pangu-alpha` | `jieba` | PanGu-α tokenizer |
 
 Text-only loading never imports these backends. Using a component without its
 backend raises `ImportError` naming the extra.
+
+`timm` 1.0.20 and older compute vision-transformer drop-path rates with
+`Tensor.item()`, which raises `RuntimeError: Tensor.item() cannot be called on
+meta tensors` while the loader builds the checkpoint shell. 1.0.21 introduced
+`calculate_drop_path_rates`. The `media` extra declares 1.0.22 as its floor.
+Legacy MiniCPM-V, OpenVLA and ZDTaichu5 check that floor before using
+version-specific vision APIs and report how to upgrade.
+SGLang 0.5.10.post1 pins `timm==1.0.16`; an environment that also installs
+SGLang cannot satisfy the media floor until SGLang relaxes that pin, so use a
+separate environment for these vision ports.
 
 ## Defuser-converted models in Python
 
