@@ -72,7 +72,7 @@ def _rope_config(config):
             rope[name] = _positive_float(scaling.get(name), name)
         low = rope["low_freq_factor"]
         high = rope["high_freq_factor"]
-        if rope["factor"] < 1 or high < low or (high == low and config["model_type"] != "llama4_text"):
+        if rope["factor"] < 1 or high < low or (high == low and config.get("model_type") != "llama4_text"):
             raise ValueError("Invalid Llama 3 rotary scaling factors")
     if kind == "yarn":
         maximum = config.get("max_position_embeddings", 32768)
