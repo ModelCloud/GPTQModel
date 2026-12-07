@@ -17,6 +17,7 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
 #include <torch/extension.h>
+#include <limits>
 #include <type_traits>
 
 #include "vptq.h"
@@ -72,8 +73,8 @@ __device__ __forceinline__ float reconstructed_weight(
   if (has_outlier && qchannel < outlier_size) {
     const int vector = qrow / outlier_vector_len;
     const int component = qrow % outlier_vector_len;
-    const int code = outlier_indices[vector * outlier_size + qchannel];
-    value = load_float(outlier_centroids, code * outlier_vector_len + component);
+    const int code = outlier_indices[static_cast<int64_t>(vector) * outlier_size + qchannel];
+    value = load_float(outlier_centroids, static_cast<int64_t>(code) * outlier_vector_len + component);
   } else {
     const int main_channel = qchannel - (has_outlier ? outlier_size : 0);
     const int group = main_channel / group_size;
@@ -82,7 +83,7 @@ __device__ __forceinline__ float reconstructed_weight(
     const int component = qrow % vector_len;
     const int64_t packed_row = (static_cast<int64_t>(group) * num_indices + vector) * packed_words;
     const int bits_per_index = index_bits + res_bits;
-    const int bit = within_group * bits_per_index;
+    const int64_t bit = static_cast<int64_t>(within_group) * bits_per_index;
     const int word = bit >> 5;
     const int shift = bit & 31;
     const uint64_t lo = static_cast<uint32_t>(indices[packed_row + word]);
@@ -143,7 +144,7 @@ __global__ void vptq_dequantize_kernel(
     bool has_perm,
     bool has_norm) {
   const int64_t total = static_cast<int64_t>(out_features) * in_features;
-  for (int64_t linear = blockIdx.x * blockDim.x + threadIdx.x;
+  for (int64_t linear = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
        linear < total;
        linear += static_cast<int64_t>(blockDim.x) * gridDim.x) {
     const int row = linear / in_features;
@@ -280,7 +281,7 @@ __global__ void vptq_linear_vec4_kernel(
     const int64_t packed_row =
         (static_cast<int64_t>(group) * num_indices + vector) * packed_words;
     const int bits_per_index = index_bits + res_bits;
-    const int bit = within_group * bits_per_index;
+    const int64_t bit = static_cast<int64_t>(within_group) * bits_per_index;
     const int word = bit >> 5;
     const int shift = bit & 31;
     const uint64_t lo = static_cast<uint32_t>(indices[packed_row + word]);
@@ -451,7 +452,7 @@ __global__ void check_packed_indices_kernel(
   const int within_group = main_channel - group * group_size;
   const int64_t packed_row = (static_cast<int64_t>(group) * num_indices + vector) * packed_words;
   const int bits_per_index = index_bits + res_bits;
-  const int bit = within_group * bits_per_index;
+  const int64_t bit = static_cast<int64_t>(within_group) * bits_per_index;
   const int word = bit >> 5;
   const int shift = bit & 31;
   const uint64_t lo = static_cast<uint32_t>(indices[packed_row + word]);
@@ -586,7 +587,14 @@ static void validate_vptq_inputs(
               "VPTQ CUDA centroids must be contiguous and on the indices device");
   TORCH_CHECK(in_features > 0 && out_features > 0 && group_size > 0 && vector_len > 0,
               "VPTQ CUDA feature and group sizes must be positive");
-  TORCH_CHECK(num_centroids > 0, "VPTQ CUDA num_centroids must be positive");
+  constexpr int64_t max_int = std::numeric_limits<int>::max();
+  TORCH_CHECK(in_features <= max_int && out_features <= max_int &&
+                  group_size <= max_int && vector_len <= max_int &&
+                  outlier_vector_len >= 0 && outlier_vector_len <= max_int &&
+                  indices.size(2) <= max_int,
+              "VPTQ CUDA feature or stride metadata exceeds the kernel's integer range");
+  TORCH_CHECK(num_centroids > 0 && num_centroids <= max_int,
+              "VPTQ CUDA num_centroids is outside the kernel's integer range");
   TORCH_CHECK(index_bits >= 0 && index_bits <= 32 && res_bits >= 0 &&
                   res_bits <= 32 - index_bits && index_bits + res_bits > 0,
               "VPTQ CUDA packed-index metadata is invalid");
@@ -610,10 +618,8 @@ static void validate_vptq_inputs(
               "VPTQ CUDA packed-index rows are too short for the declared bit width");
 
   const int64_t groups = indices.size(0);
-  const int64_t expected_centroids = groups * num_centroids * vector_len;
-  TORCH_CHECK(centroids.numel() >= expected_centroids,
-              "VPTQ CUDA centroids has ", centroids.numel(), " elements, need at least ",
-              expected_centroids);
+  TORCH_CHECK(centroids.numel() / (num_centroids * vector_len) >= groups,
+              "VPTQ CUDA centroids does not cover all ", groups, " groups");
 
   const auto check_optional = [&](const c10::optional<at::Tensor>& tensor,
                                   const char* name,
@@ -642,11 +648,10 @@ static void validate_vptq_inputs(
               "VPTQ CUDA outlier buffers and outlier size must agree");
 
   if (res_centroids.has_value()) {
-    TORCH_CHECK(num_res_centroids > 0, "VPTQ CUDA num_res_centroids must be positive");
-    const int64_t expected_res_centroids = groups * num_res_centroids * vector_len;
-    TORCH_CHECK(res_centroids->numel() >= expected_res_centroids,
-                "VPTQ CUDA residual centroids has ", res_centroids->numel(),
-                " elements, need at least ", expected_res_centroids);
+    TORCH_CHECK(num_res_centroids > 0 && num_res_centroids <= max_int,
+                "VPTQ CUDA num_res_centroids is outside the kernel's integer range");
+    TORCH_CHECK(res_centroids->numel() / (num_res_centroids * vector_len) >= groups,
+                "VPTQ CUDA residual centroids does not cover all ", groups, " groups");
   }
 
   if (weight_scale.has_value()) {
