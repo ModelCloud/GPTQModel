@@ -12,6 +12,7 @@ from ..utils.deterministic_order import deterministic_topk
 from .tetra_codec import _golay_words
 
 
+MAX_COLUMN_SCALE = 32
 RADIUS_SQUARED = 192
 SHAPE_COUNT = 111043117458001
 GAIN_BIT = 1 << 47
@@ -21,6 +22,27 @@ LLVQ_SEARCH = {
     "balanced": {"shells": (12, 11, 9, 6), "candidates": 4},
     "paper": {"shells": tuple(range(12, 1, -1)), "candidates": 8},
 }
+
+
+def llvq_column_scales(weight: torch.Tensor) -> torch.Tensor:
+    """Equalize unusually quiet input columns before mixing them in the rotation.
+
+    Use the typical magnitude across output rows: a few large entries can
+    hide an otherwise near-zero column from an RMS statistic. Normalize each
+    row first so high-gain output rows do not determine the input scales.
+    """
+    magnitude = weight.abs()
+    tiny = torch.finfo(weight.dtype).tiny
+    row_peak = magnitude.amax(dim=1, keepdim=True).clamp_min(tiny)
+    normalized = magnitude / row_peak
+    normalized.div_(normalized.square().mean(dim=1, keepdim=True).sqrt().clamp_min(tiny))
+    typical = normalized.median(dim=0).values
+    reference = typical.median()
+    scale = (reference / typical.clamp_min(tiny)).clamp(1, MAX_COLUMN_SCALE)
+    # Leave ordinary columns alone. Limit amplification to five binary orders
+    # and keep finite source values representable in coding coordinates.
+    safe = magnitude.amax(dim=0) <= torch.finfo(weight.dtype).max / scale
+    return torch.where((scale >= 2) & safe, scale, 1.0)
 
 
 class Tables(NamedTuple):

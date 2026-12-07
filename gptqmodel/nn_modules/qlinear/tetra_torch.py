@@ -44,6 +44,7 @@ def _wht(x: torch.Tensor) -> torch.Tensor:
 class TetraLinear(WeightOnlyQuantLinear):
     """Tetra linear layer with the portable Torch decode and GEMM."""
 
+    MIN_ROTATION_MAGNITUDE = 1.0
     CODE_BUFFER = "codes"
     CHECKPOINT_REQUIRED_BUFFERS = (
         "codes",
@@ -267,10 +268,11 @@ class TetraLinear(WeightOnlyQuantLinear):
                     "finite and positive."
                 )
         signs = self.rotation_signs
-        if not bool((torch.isfinite(signs) & ((signs == 1.0) | (signs == -1.0))).all()):
+        magnitude = signs.abs()
+        if not bool(((magnitude >= self.MIN_ROTATION_MAGNITUDE) & (magnitude <= 1)).all()):
             raise ValueError(
                 f"{type(self).__name__} `{self.name}`: buffer `rotation_signs` must "
-                "contain only finite +1/-1 values."
+                f"have magnitudes in [{self.MIN_ROTATION_MAGNITUDE}, 1]."
             )
         small = self.rotation_small
         if not bool((torch.isfinite(small) & (small.abs() <= 1.0 + 1e-5)).all()):

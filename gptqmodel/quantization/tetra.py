@@ -393,6 +393,11 @@ class Tetra:
         self.quant_result = result
         return result, duration, loss
 
+    def _prepare_rotation(self, weight: torch.Tensor):
+        """Return weights in coding coordinates and the matching activation transform."""
+        rotation = TetraRotation(weight.shape[1], int(self.qcfg.rotation_seed)).to(weight.device)
+        return rotation.apply_rows(weight), rotation
+
     @torch.no_grad()
     def quantize_weight(
         self,
@@ -440,8 +445,7 @@ class Tetra:
             weight = weight.clone().float()
             _neutralize_dead_columns(hessian, weight)
 
-        rotation = TetraRotation(columns, int(qcfg.rotation_seed)).to(device)
-        weight_rot = rotation.apply_rows(weight)
+        weight_rot, rotation = self._prepare_rotation(weight)
         if not fallback_requested:
             hessian_rot = rotation.rotate_hessian(hessian)
 

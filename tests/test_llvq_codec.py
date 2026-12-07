@@ -113,6 +113,7 @@ def test_block_hessian_feedback_solves_tail_normal_equations():
     width = 53
     layer = torch.nn.Linear(width, 8, bias=False)
     weight = torch.randn(8, width, generator=rng)
+    weight[:, 7] *= 0.04
     samples = torch.randn(width * 2, width, generator=rng)
     hessian = samples.T @ samples / len(samples) + torch.eye(width)
     config = LLVQConfig(search_effort="fast", percdamp=0.0)
@@ -124,7 +125,9 @@ def test_block_hessian_feedback_solves_tail_normal_equations():
     # optimum, conditional on the two packed blocks. Evaluate the gradient
     # in the original basis first, independently of the inverse-Cholesky loop.
     gradient = (result.quantized_weight - weight) @ hessian
-    torch.testing.assert_close(rotation.apply_rows(gradient)[:, 48:], torch.zeros(8, 5), atol=3e-6, rtol=0)
+    multipliers = result.rotation_signs.abs()
+    assert 0 < multipliers[7] < 1
+    torch.testing.assert_close(rotation.apply_rows(gradient * multipliers)[:, 48:], torch.zeros(8, 5), atol=3e-5, rtol=0)
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -154,3 +157,52 @@ def test_exact_directions_on_every_supported_shell(device):
     words, _, _ = llvq_encode_blocks(targets, scales, gains, tables, **LLVQ_SEARCH["paper"])
     actual, _ = llvq_decode_words(words, scales, gains, tables)
     torch.testing.assert_close(actual, targets, atol=1e-6, rtol=0)
+
+
+def test_sparse_input_column_survives_rotation_pack_and_reload():
+    from gptqmodel.looper.llvq_processor import LLVQ
+    from gptqmodel.quantization.config import LLVQConfig
+    from gptqmodel.quantization.tetra import Tetra
+
+    # Most output rows barely use column 37, while several carry a strong
+    # signal. A large activation there amplifies noise mixed in from other
+    # columns. The calibration Hessian has no such activation spike.
+    rng = torch.Generator().manual_seed(603)
+    weight = torch.randn(128, 256, generator=rng) * 0.02
+    weight[:, 37] *= 0.015
+    weight[:4, 37] = torch.tensor([0.2, -0.17, 0.19, -0.14])
+    layer = torch.nn.Linear(256, 128, bias=False)
+    config = LLVQConfig(search_effort="balanced")
+    hessian = torch.eye(256)
+
+    class UnequalizedLLVQ(LLVQ):
+        _prepare_rotation = Tetra._prepare_rotation
+
+    def encode(task_type):
+        task = task_type(layer, config)
+        task.nsamples = 256
+        result, loss = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
+        mse = (result.quantized_weight.double() - weight.double()).square().sum() / weight.double().square().sum()
+        assert loss == pytest.approx(mse.item(), rel=1e-6)
+        return result
+
+    old = encode(UnequalizedLLVQ)
+    new = encode(LLVQ)
+    assert new.rotation_signs[37].abs() < 0.1
+    assert (old.rotation_signs.abs() == 1).all()
+
+    def reload(result):
+        packed = LLVQLinear(bits=2, in_features=256, out_features=128)
+        packed.pack(layer, tetra_result=result)
+        loaded = LLVQLinear(bits=2, in_features=256, out_features=128)
+        loaded.load_state_dict(packed.state_dict())
+        loaded.post_init()
+        return loaded
+
+    x = torch.zeros(3, 256)
+    x[:, 37] = torch.tensor([1000., -500., 1500.])
+    reference = x @ weight.T
+    old_output = reload(old)(x)
+    new_output = reload(new)(x)
+    torch.testing.assert_close(new_output, x @ new.quantized_weight.T, atol=1e-4, rtol=1e-5)
+    assert (new_output - reference).square().sum() < 0.5 * (old_output - reference).square().sum()

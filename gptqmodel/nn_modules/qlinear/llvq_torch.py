@@ -3,7 +3,7 @@
 
 from ...models._const import DEVICE
 from ...quantization.config import FORMAT, METHOD
-from ...quantization.llvq_codec import GAIN_BIT, SHAPE_COUNT, llvq_decode_words, llvq_tables
+from ...quantization.llvq_codec import GAIN_BIT, MAX_COLUMN_SCALE, SHAPE_COUNT, llvq_decode_words, llvq_tables
 from ...utils.backend import BACKEND
 from .tetra_torch import TetraLinear
 
@@ -11,6 +11,7 @@ from .tetra_torch import TetraLinear
 class LLVQLinear(TetraLinear):
     """Portable Torch decoder for native shell-indexed LLVQ checkpoints."""
 
+    MIN_ROTATION_MAGNITUDE = 1 / MAX_COLUMN_SCALE
     CODE_BUFFER = "shell_codes"
     CHECKPOINT_REQUIRED_BUFFERS = ("shell_codes", *TetraLinear.CHECKPOINT_REQUIRED_BUFFERS[1:])
     QUANT_TYPE = "llvq"
