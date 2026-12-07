@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import weakref
+from contextlib import nullcontext
+from functools import partial
 
 import pytest
 import torch
@@ -279,6 +281,7 @@ def _packed_gpu_kernel(
     *,
     fmt: str = "float8_e4m3fn",
     weight_scale_method: str = "tensor",
+    weight_scale_semantics: str = "inverse",
     bias: bool = True,
     activation_quant_method: str | None = None,
 ) -> fp8_module.TorchFP8Linear:
@@ -300,6 +303,7 @@ def _packed_gpu_kernel(
         format=fmt,
         weight_scale_method=weight_scale_method,
         weight_block_size=block_size,
+        weight_scale_semantics=weight_scale_semantics,
         register_buffers=False,
         **kwargs,
     )
@@ -417,6 +421,45 @@ def test_fp8_w8a16_bf16_extreme_activation_does_not_overflow_unscaled_gemm(
     assert out.dtype == torch.bfloat16
     assert torch.isfinite(out).all()
     torch.testing.assert_close(out.cpu(), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required"))],
+)
+@pytest.mark.parametrize("scale_method", ["row", "tensor"])
+def test_bf16_deferred_scale_keeps_a_finite_product(monkeypatch, device, scale_method):
+    kernel = _packed_gpu_kernel(
+        weight_scale_method=scale_method, weight_scale_semantics="multiplier", bias=False
+    )
+    kernel.weight.zero_()
+    kernel.weight[:, 0] = 2.0
+    kernel.weight_scale_inv.fill_(2.0**127)
+    kernel = kernel.to(device)
+    kernel.post_init()
+    x = torch.zeros((2, kernel.in_features), dtype=torch.bfloat16, device=device)
+    x[0, 0] = 2.0**-120
+
+    if device == "cpu":
+        eligible = partial(kernel._native_gemm_eligible, device_type="cuda")
+        monkeypatch.setattr(kernel, "_native_gemm_eligible", eligible)
+        monkeypatch.setattr(fp8_module, "_native_fp8_cast_supported", lambda *_: True)
+        context = _CPUWideMatmul()
+    else:
+        if not torch.cuda.is_bf16_supported() or not fp8_module._native_fp8_cast_supported(
+            x.device, kernel.fp8_dtype, x.dtype
+        ):
+            pytest.skip("native BF16 FP8 cast unavailable for this format")
+        context = nullcontext()
+
+    # The decoded weight is 2**128, and its product with the first row is 2**8.
+    expected = torch.zeros((2, kernel.out_features), dtype=x.dtype, device=device)
+    expected[0, :] = 256.0
+    with torch.inference_mode(), context:
+        actual = kernel(x)
+
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 def test_hip_dequant_path_selects_the_narrowed_weight_oracle(monkeypatch):

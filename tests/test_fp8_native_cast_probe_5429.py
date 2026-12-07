@@ -88,7 +88,7 @@ class _Stub:
     weight = torch.zeros(4, 8)
     weight_scale_inv = torch.ones(4, 1)
 
-    def _native_gemm_eligible(self, x_flat):
+    def _native_gemm_eligible(self, x_flat, *, check_weight_range=True):
         return True
 
     def _inverse_scales_are_nonzero(self):
