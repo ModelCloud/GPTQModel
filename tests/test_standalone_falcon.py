@@ -17,11 +17,16 @@ _LAYOUTS = [
     ("RefinedWebModel", False, False, False, 1, True, "convert_gptq_v2"),
     ("refinedWebModel", False, True, True, 1, False, "convert"),
     ("RefinedWeb", True, False, True, 2, False, "convert_gptq_v2"),
+    ("falcon", True, False, True, 2, True, "calibrate_gptq_v2"),
+    ("RefinedWebModel", False, False, False, 1, True, "calibrate_gptq_v2"),
+    ("RefinedWeb", True, False, True, 2, False, "calibrate_gptq_v2"),
 ]
 
 
 @pytest.fixture(
-    scope="module", params=_LAYOUTS, ids=["mqa", "gqa-alibi", "gqa-shared-norm", "rw-mha", "rw-mqa", "rw-gqa"]
+    scope="module", params=_LAYOUTS,
+    ids=["mqa", "gqa-alibi", "gqa-shared-norm", "rw-mha", "rw-mqa", "rw-gqa",
+         "calibrated-falcon", "calibrated-rw-mha", "calibrated-rw-gqa"],
 )
 def packed_falcon(request, tmp_path_factory):
     from tokenizers import Tokenizer, models
@@ -80,7 +85,11 @@ def packed_falcon(request, tmp_path_factory):
         eos_token="2",
         pad_token="0",
     ).save_pretrained(dense)
-    return convert_sharded(dense, folder / "packed", conversion)
+    packed = convert_sharded(dense, folder / "packed", conversion)
+    if conversion == "calibrate_gptq_v2":
+        quant = json.loads((packed / "config.json").read_text())["quantization_config"]
+        assert quant["true_sequential"] and quant["desc_act"]
+    return packed
 
 
 @pytest.mark.parametrize(

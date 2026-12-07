@@ -2,12 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Standalone Phi-3 causal decoder with fixed rotary frequencies."""
 
-from dataclasses import replace
-
 from torch import nn
 from torch.nn import functional as F
 
-from .checkpoint import CheckpointIndexView
+from .checkpoint import split_gate_up_index
 from .llama import _MLP, _Layer, _RMSNorm, _rotate, _StandaloneDecoder, packed_linear
 
 
@@ -84,21 +82,4 @@ class StandalonePhi3(_StandaloneDecoder):
         return cls(config, fused_layers=fused)
 
     def normalize_checkpoint_index(self, index):
-        refs = dict(index.refs)
-        inner, width = self.config["intermediate_size"], self.config["hidden_size"]
-        for i in range(self.config["num_hidden_layers"]):
-            prefix = f"model.layers.{i}.mlp."
-            ref = refs.pop(prefix + "gate_up_proj.weight", None)
-            if ref is None:
-                continue
-            if ref.shape != (2 * inner, width):
-                raise ValueError(f"Invalid Phi-3 fused gate/up shape {ref.shape}")
-            half = ref.wire.nbytes // 2
-            for part, projection in enumerate(("gate_proj", "up_proj")):
-                name = prefix + projection + ".weight"
-                if name in refs or i in self._fused_layers:
-                    raise ValueError(f"Conflicting Phi-3 projection layout for {prefix}gate_up_proj")
-                begin = ref.wire.begin + part * half
-                wire = ref.wire._replace(shape=(inner, width), begin=begin, end=begin + half)
-                refs[name] = replace(ref, wire=wire)
-        return index if refs.keys() == index.refs.keys() else CheckpointIndexView(refs)
+        return split_gate_up_index(index, self.config, fused_layers=self._fused_layers)

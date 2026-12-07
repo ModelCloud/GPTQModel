@@ -225,7 +225,7 @@ def _run(mode, checkpoint, device, destination):
     # Indexed attention can rank tied groups differently when the query
     # chunk changes. Exercise the production cache with matching chunk widths.
     qwen4 = family in {"qwen4_text", "qwen4_dense_text", "qwen4_exp_text", "qwen4_moe_text"}
-    if (family != "llama" and mode == "standalone") or (qwen4 and mode == "reference"):
+    if (family != "llama" and mode == "standalone") or ((qwen4 or family == "mamba2") and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
         # than the short window, then compare every position to a dense prefix.
         streamed = []

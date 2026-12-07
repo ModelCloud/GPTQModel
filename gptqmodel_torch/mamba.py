@@ -39,6 +39,17 @@ class _StateCache:
         self.recurrent[index] = state
 
 
+def _convolve(conv, signal, mask, cache, index):
+    signal = signal.transpose(1, 2)
+    joined = signal if cache is None else cache.update_conv_state(signal, index, conv_kernel_size=conv.kernel_size[0])
+    length = signal.size(-1)
+    filtered = conv(joined)[..., : joined.size(-1)]
+    signal = F.silu(filtered[..., -length:]).transpose(1, 2)
+    if mask is not None:
+        signal = signal * mask
+    return signal
+
+
 class _Mixer(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
@@ -63,13 +74,7 @@ class _Mixer(nn.Module):
         if mask is not None:
             hidden = hidden * mask
         signal, gate = self.in_proj(hidden).chunk(2, dim=-1)
-        signal = signal.transpose(1, 2)
-        joined = signal if cache is None else cache.update_conv_state(signal, self.index, conv_kernel_size=self.kernel)
-        length = signal.size(-1)
-        filtered = self.conv1d(joined)[..., : joined.size(-1)]
-        signal = F.silu(filtered[..., -length:]).transpose(1, 2)
-        if mask is not None:
-            signal = signal * mask
+        signal = _convolve(self.conv1d, signal, mask, cache, self.index)
         step, b, c = self.x_proj(signal.contiguous()).split((self.rank, self.states, self.states), dim=-1)
         if self.rms_eps is not None:
             step, b, c = (rms_norm(value, self.rms_eps) for value in (step, b, c))
@@ -92,10 +97,10 @@ class _Mixer(nn.Module):
 
 
 class _Block(nn.Module):
-    def __init__(self, config, index, group):
+    def __init__(self, config, index, group, mixer):
         super().__init__()
         self.norm = _RMSNorm(config["hidden_size"], config["layer_norm_epsilon"])
-        self.mixer = _Mixer(config, index, group)
+        self.mixer = mixer(config, index, group)
         self.residual_in_fp32 = config["residual_in_fp32"]
 
     def forward(self, hidden, mask, cache):
@@ -105,6 +110,8 @@ class _Block(nn.Module):
 
 
 class StandaloneMamba(nn.Module):
+    mixer = _Mixer
+    defaults = {}
     family = "mamba"
     architecture = "MambaForCausalLM"
     tied_embedding_key = "backbone.embeddings.weight"
@@ -130,6 +137,7 @@ class StandaloneMamba(nn.Module):
             "time_step_rank": "auto",
             "tie_word_embeddings": True,
             "mixer_rms_eps": 1e-6,
+            **self.defaults,
             **config,
         }
         if cfg.get("hidden_act", "silu") not in ("silu", "swish") or cfg.get("is_encoder_decoder"):
@@ -150,7 +158,7 @@ class StandaloneMamba(nn.Module):
         self.config = cfg
         self.backbone = nn.Module()
         self.backbone.embeddings = nn.Embedding(cfg["vocab_size"], width)
-        self.backbone.layers = nn.ModuleList(_Block(cfg, i, group) for i in range(cfg["num_hidden_layers"]))
+        self.backbone.layers = nn.ModuleList(_Block(cfg, i, group, self.mixer) for i in range(cfg["num_hidden_layers"]))
         self.backbone.norm_f = _RMSNorm(width, cfg["layer_norm_epsilon"])
         self.lm_head = nn.Linear(width, cfg["vocab_size"], bias=False)
         if cfg["tie_word_embeddings"]:
