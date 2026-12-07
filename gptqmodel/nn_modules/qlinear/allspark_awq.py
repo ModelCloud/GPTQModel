@@ -230,11 +230,9 @@ class AllSparkAwqLinear(AWQuantLinear):
         along N. Uses the shared ``pack_awq`` helper so a checkpoint written
         here is byte-compatible with the other AWQ backends.
         """
-        from ...quantization.awq.utils.packing_utils import (
-            awq_affine_codes,
-            pack_awq,
-            source_weight_out_in,
-        )
+        from gptqmodel_torch.awq import awq_affine_codes
+
+        from ...quantization.awq.utils.packing_utils import pack_awq, source_weight_out_in
 
         del g_idx
         assert scales is not None and zeros is not None
@@ -244,13 +242,19 @@ class AllSparkAwqLinear(AWQuantLinear):
                 "AWQ AllSpark supports group_size=-1 only, got "
                 f"{self.requested_group_size}"
             )
-        scales = scales.t().contiguous()
-        zeros = zeros.t().contiguous()
-
         scale_dtype = self.scales.dtype if getattr(self, "scales", None) is not None else self.compute_dtype
         # Reject an unrepresentable storage cast before replacing module state.
-        stored_scales = scale_to_storage_dtype(scales, scale_dtype).clone()
-        self.register_buffer("scales", stored_scales)
+        stored_scales = scale_to_storage_dtype(scales, scale_dtype)
+        weight = source_weight_out_in(linear)
+        group_index = torch.arange(self.in_features, device=weight.device) // self.group_size
+        # Use the stored scale grid (#5605) and keep the source weight's
+        # historical promotion with the FP32 affine offset.
+        intweight = awq_affine_codes(
+            weight, stored_scales, zeros, group_index, self.maxq, weight_dtype=weight.dtype,
+        ).t().to(torch.int32).contiguous()
+        qweight, qzeros = pack_awq(intweight, zeros.t().contiguous().to(torch.int32), self.bits)
+
+        self.register_buffer("scales", stored_scales.t().contiguous().clone())
         if linear.bias is not None:
             # Keep the source width; an FP32 bias must stay FP32 through the
             # kernel's FP32 epilogue instead of narrowing to the activation
@@ -259,18 +263,6 @@ class AllSparkAwqLinear(AWQuantLinear):
         else:
             self.bias = None
 
-        weight = source_weight_out_in(linear)
-        group_index = torch.arange(self.in_features, device=weight.device) // self.group_size
-        # The checkpoint decodes with the stored scale, so derive the affine
-        # codes from that same grid (#5605).
-        intweight = awq_affine_codes(
-            weight.t(),
-            stored_scales.index_select(0, group_index),
-            zeros.index_select(0, group_index),
-            self.maxq,
-        ).contiguous()
-
-        qweight, qzeros = pack_awq(intweight, zeros.to(torch.int32), self.bits)
         self.register_buffer("qweight", qweight)
         self.register_buffer("qzeros", qzeros)
         # A re-pack replaces the checkpoint tensors, so any kernel layout built

@@ -10,16 +10,18 @@ from typing import Optional, Union
 import torch
 from torch import nn
 
+from gptqmodel_torch.awq import awq_affine_codes
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization.awq.utils.packing_utils import (
-    awq_affine_codes,
     reverse_awq_order,
     source_weight_out_in,
     unpack_awq,
 )
 from ...utils.backend import BACKEND
+from ...utils.packing_math import scale_to_storage_dtype
 from ._compile_support import COMPILE_LEVEL
 from .bitblas import (
     BITBLAS_OPTIMIZE_FEATURES,
@@ -134,26 +136,17 @@ class AWQBitBlasKernel(BitblasBaseQuantLinear):
         if scales is None or zeros is None:
             raise ValueError("AWQBitBlasKernel.pack requires both scales and zeros.")
 
-        scales = scales.t().contiguous()
-        zeros = zeros.t().contiguous()
-
+        stored_scales = scale_to_storage_dtype(scales, self.compute_dtype, label="AWQ BitBLAS scales")
         weight = source_weight_out_in(linear).contiguous()
         group_idx = torch.arange(self.in_features, device=weight.device, dtype=torch.int64) // self.group_size
         maxq = (1 << self.bits) - 1
 
-        # Broadcast per-group affine parameters across K so we can recover the
-        # stored AWQ integer codes.
-        intweight = awq_affine_codes(
-            weight,
-            scales.index_select(0, group_idx).t(),
-            zeros.index_select(0, group_idx).t(),
-            maxq,
-        ).to(torch.int8)
+        intweight = awq_affine_codes(weight, stored_scales, zeros, group_idx, maxq).to(torch.int8)
 
         self._load_bitblas_quant_state(
             intweight_out_in=intweight,
-            scales_out_group=scales.t().contiguous(),
-            intzeros_group_out=torch.round(zeros).to(torch.int8).contiguous(),
+            scales_out_group=stored_scales,
+            intzeros_group_out=zeros.t().round().to(torch.int8).contiguous(),
             bias=linear.bias.detach() if linear.bias is not None else None,
         )
 
@@ -163,6 +156,9 @@ class AWQBitBlasKernel(BitblasBaseQuantLinear):
         if qzeros is None:
             raise ValueError("AWQBitBlasKernel requires qzeros to repack AWQ checkpoints.")
 
+        stored_scales = scale_to_storage_dtype(
+            awq_module.scales.detach(), self.compute_dtype, label="AWQ BitBLAS scales",
+        )
         intweight, intzeros = unpack_awq(
             awq_module.qweight.detach(),
             qzeros.detach(),
@@ -176,7 +172,7 @@ class AWQBitBlasKernel(BitblasBaseQuantLinear):
 
         self._load_bitblas_quant_state(
             intweight_out_in=intweight,
-            scales_out_group=awq_module.scales.detach().t().contiguous(),
+            scales_out_group=stored_scales.t(),
             intzeros_group_out=intzeros,
             bias=awq_module.bias.detach() if getattr(awq_module, "bias", None) is not None else None,
         )

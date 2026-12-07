@@ -133,8 +133,27 @@ def test_affine_offset_overflow_recovers_codes_and_survives_safetensors(
     assert torch.equal(_packed_codes(restored), codes)
 
 
+def test_gsq_awq_gemm_predicts_the_packed_codes_after_affine_overflow():
+    from gptqmodel.quantization.gsq_scalar import affine_codes
+
+    out_features = 128
+    linear, scales, zeros = _make_case(out_features)
+    group_index = torch.arange(IN_FEATURES) // GROUP_SIZE
+
+    predicted = affine_codes(
+        linear.weight.detach(), scales, zeros, group_index, 4,
+        packing="awq_gemm", scale_dtype=torch.bfloat16,
+    )
+    expected = _expected_codes().repeat(NUM_GROUPS).expand(out_features, -1)
+    assert torch.equal(predicted, expected)
+
+    module = _new_module(AwqGEMMLinear, out_features)
+    hf_pack_layer(module, linear, scales, zeros)
+    assert torch.equal(_packed_codes(module), predicted)
+
+
 def test_affine_helper_preserves_fp32_rounding_for_ordinary_groups():
-    from gptqmodel.quantization.awq.utils.packing_utils import awq_affine_codes
+    from gptqmodel_torch.awq import awq_affine_codes
 
     generator = torch.Generator().manual_seed(0)
     weight = torch.randn(64, IN_FEATURES, generator=generator, dtype=torch.bfloat16) * 4
@@ -147,21 +166,51 @@ def test_affine_helper_preserves_fp32_rounding_for_ordinary_groups():
         (weight.float() + zero.float() * scale.float()) / scale.float()
     ).clamp_(0, 15).to(torch.int32)
 
-    assert torch.equal(awq_affine_codes(weight, scale, zero, 15), expected)
+    groups = torch.zeros(IN_FEATURES, dtype=torch.long)
+    assert torch.equal(awq_affine_codes(weight, scales, zeros, groups, 15), expected)
 
 
 def test_affine_helper_recovers_when_only_the_sum_overflows():
-    from gptqmodel.quantization.awq.utils.packing_utils import awq_affine_codes
+    from gptqmodel_torch.awq import awq_affine_codes
 
     # ``zero * scale`` is finite, but ``weight + zero * scale`` exceeds FP32.
     scale = 2.0**127
     weight = torch.full((1, 8), scale, dtype=torch.bfloat16)
-    scales = torch.full((1, 8), scale, dtype=torch.bfloat16)
-    zeros = torch.ones((1, 8), dtype=torch.int32)
+    scales = torch.full((1, 1), scale, dtype=torch.bfloat16)
+    zeros = torch.ones((1, 1), dtype=torch.int32)
+    groups = torch.zeros(8, dtype=torch.long)
 
     assert torch.equal(
-        awq_affine_codes(weight, scales, zeros, 15),
+        awq_affine_codes(weight, scales, zeros, groups, 15),
         torch.full((1, 8), 2, dtype=torch.int32),
+    )
+
+
+@pytest.mark.parametrize("host_recovery", [False, True], ids=["same-device", "host-fallback"])
+def test_affine_recovery_rounds_before_narrowing(host_recovery):
+    from gptqmodel_torch.awq import awq_affine_codes
+
+    scale = torch.tensor(2.0**125, dtype=torch.float32)
+    above = torch.nextafter(scale, torch.tensor(torch.inf))
+    scales = torch.stack((scale, above)).unsqueeze(0)
+    zeros = torch.full((1, 2), 9, dtype=torch.int32)
+    weight = torch.tensor([[2.0**124, -(2.0**124)] * 2], dtype=torch.bfloat16)
+    groups = torch.tensor([0, 0, 1, 1])
+
+    if host_recovery:
+        # Select the host fallback while keeping the actual arithmetic on CPU.
+        class TensorOnDeviceWithoutFp64(torch.Tensor):
+            @property
+            def device(self):
+                return torch.device("mps")
+
+        weight = weight.as_subclass(TensorOnDeviceWithoutFp64)
+
+    # With the first scale the ratios are half-integers. With its FP32 successor
+    # both ratios move toward 9 and should round to 9.
+    assert torch.equal(
+        awq_affine_codes(weight, scales, zeros, groups, 15),
+        torch.tensor([[10, 8, 9, 9]]),
     )
 
 
