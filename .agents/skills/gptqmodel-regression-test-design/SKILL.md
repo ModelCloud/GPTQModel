@@ -490,16 +490,14 @@ those architecture gates with tree-generated fake models.
 When fixing a native entry-point validator, derive each accepted alignment from
 the loads and stores in every kernel it dispatches. Record the tile width, the
 last lane accessed, and the predicate or documented padding that covers it.
-PR #6826 illustrates why this matters. Its source test required the same
-64-column divisor as the proposed guard, so both passed together even though
-prefill loaded whole 128-column tiles.
+Use the kernel's access width to choose test inputs. Copying the validator's
+divisor into a source assertion can preserve the same alignment error in both.
 
 Check pipeline startup separately from the steady-state loop. For each split
 and kernel variant, compare the number of tiles it owns with the number of
 stages it preloads. Trace the predicates for activations, packed weights and
-metadata separately. In #6826 the scale preload was guarded while the activation
-and weight preloads were unconditional. An aligned input could still have too
-few tiles for startup.
+metadata separately. Even a tile-aligned partition can contain fewer tiles
+than the pipeline preloads.
 
 Choose regressions from those two independent bounds. Check that the public
 entry point rejects an unsupported partial tile before launch, and that a
