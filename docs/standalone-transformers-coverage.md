@@ -267,6 +267,23 @@ flowchart LR
 
 The 33B release's safetensors headers match 1,049 main tensor names and shapes, with 15 auxiliary tensors under `mtp.*`. The canonical main name and shape inventory has SHA-256 `24748407c52b13572552abbe77a88e07ffef90804223109335bfbb74bb25a23e`. [Pinned EXAONE 4.5 checkpoint](https://huggingface.co/LGAI-EXAONE/EXAONE-4.5-33B/tree/04a56cce97bc69861bd8120bad4ebf9f03c1856d)
 
+The `glm_ocr` route uses the packed GLM-4 text layers with three-axis positions, the shared patch attention with per-head query and key normalization, and a convolutional spatial merger. Supply flattened patches, grid tensors and `mm_token_type_ids` from a compatible processor. Prefill keeps the position offset with each request so interleaved generation can continue after either image or video inputs.
+
+| Checkpoint | Previous standalone route | Current standalone route |
+| --- | --- | --- |
+| `glm_ocr` | Unsupported | `StandaloneGlmOcr` image, video, and text generation |
+
+```mermaid
+flowchart LR
+    A[Prepared patches and grids] --> B[Spatial vision attention and merger]
+    B --> C[Media placeholder embeddings]
+    D[Prompt and modality IDs] --> C
+    C --> E[Packed GLM-4 with multimodal positions]
+    E --> F[Request-local paged decode]
+```
+
+The released checkpoint normalizes to 526 main tensors with 112 packable text projections. The standalone converter reads the two feed-forward operands from their fused source tensor and keeps the 16 draft-layer tensors for serialization. Ordinary generation uses the main layers. The canonical main name and shape inventory has SHA-256 `cc8b6e12e9a4dd960d487dd08d45f8fea3c78fe23cc0abe62b3f7d84bdc95f87`. [Pinned GLM-OCR checkpoint](https://huggingface.co/zai-org/GLM-OCR/tree/2e85a62840ccac27daa451df36c736c4636b8628)
+
 The Qwen4 dense, released MoE and Qwen4-Exp conditional generators use the same Qwen3.5 vision tower, image and video positions, and request-local media prefill. Both routed variants retain the original placeholder IDs for n-gram embeddings and reconstruct sharded PLE tables under `model.language_model.layers`. Conversion preserves the released `tokenizer-compat` assets when present. All three variants use the Qwen4 decoder's compressed attention and recurrent state across decoding steps.
 
 | Checkpoint model type | Previous standalone route | Current standalone route |

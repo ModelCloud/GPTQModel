@@ -470,12 +470,12 @@ def split_checkpoint_rows(refs, source, targets, tail):
         begin = end
 
 
-def split_gate_up_index(index, config, *, fused_layers=()):
+def split_gate_up_index(index, config, *, fused_layers=(), layers="model.layers"):
     """Expose packed-model gate and up operands as ranges of fused dense weights."""
     refs = dict(index.refs)
     inner, width = config["intermediate_size"], config["hidden_size"]
     for i in range(config["num_hidden_layers"]):
-        prefix = f"model.layers.{i}.mlp."
+        prefix = f"{layers}.{i}.mlp."
         source = prefix + "gate_up_proj.weight"
         if i in fused_layers and source in refs:
             raise ValueError(f"Conflicting projection layout for {source}")
