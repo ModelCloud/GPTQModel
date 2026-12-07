@@ -14,6 +14,7 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -92,6 +93,8 @@ def eager_attention_forward(module, query, key, value, attention_mask, scaling, 
 
 
 class CohereAttention(nn.Module):
+    apply_rotary = staticmethod(apply_rotary_pos_emb)
+
     def __init__(self, config, layer_idx=None):
         super().__init__()
         self.config = config
@@ -107,7 +110,7 @@ class CohereAttention(nn.Module):
         self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
-        self.use_qk_norm = config.use_qk_norm
+        self.use_qk_norm = getattr(config, "use_qk_norm", False)
         if self.use_qk_norm:
             self.q_norm = CohereLayerNorm((config.num_attention_heads, self.head_dim), config.layer_norm_eps)
             self.k_norm = CohereLayerNorm((config.num_key_value_heads, self.head_dim), config.layer_norm_eps)
@@ -120,7 +123,9 @@ class CohereAttention(nn.Module):
         if self.use_qk_norm:
             query = self.q_norm(query)
             key = self.k_norm(key)
-        query, key = apply_rotary_pos_emb(query.transpose(1, 2), key.transpose(1, 2), *position_embeddings)
+        query, key = query.transpose(1, 2), key.transpose(1, 2)
+        if position_embeddings is not None:
+            query, key = self.apply_rotary(query, key, *position_embeddings)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
@@ -192,19 +197,27 @@ class CoherePreTrainedModel(NativePreTrainedModel):
 
 
 class CohereModel(CoherePreTrainedModel):
+    decoder_class = CohereDecoderLayer
+    norm_class = CohereLayerNorm
+    rotary_class = CohereRotaryEmbedding
+
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab_size
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
-        self.layers = nn.ModuleList(CohereDecoderLayer(config, index) for index in range(config.num_hidden_layers))
-        self.norm = CohereLayerNorm(config.hidden_size, config.layer_norm_eps)
-        self.rotary_emb = CohereRotaryEmbedding(config)
+        self.layers = nn.ModuleList(self.decoder_class(config, index) for index in range(config.num_hidden_layers))
+        self.norm = self.make_norm(config)
+        self.rotary_emb = self.rotary_class(config)
         self.gradient_checkpointing = False
         self.post_init()
 
+    def make_norm(self, config):
+        return self.norm_class(config.hidden_size, config.layer_norm_eps)
+
     @merge_with_config_defaults
     @capture_outputs
+    @deprecate_kwarg("past_key_values", version="5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -239,6 +252,8 @@ class CohereModel(CoherePreTrainedModel):
 
 
 class CohereForCausalLM(CoherePreTrainedModel, GenerationMixin):
+    decoder_model_class = CohereModel
+    lm_output_class = CausalLMOutputWithPast
     _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -246,13 +261,14 @@ class CohereForCausalLM(CoherePreTrainedModel, GenerationMixin):
 
     def __init__(self, config):
         super().__init__(config)
-        self.model = CohereModel(config)
+        self.model = self.decoder_model_class(config)
         self.vocab_size = config.vocab_size
         self.logit_scale = config.logit_scale
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.post_init()
 
     @can_return_tuple
+    @deprecate_kwarg("past_key_values", version="5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -280,7 +296,9 @@ class CohereForCausalLM(CoherePreTrainedModel, GenerationMixin):
         loss = None
         if labels is not None:
             loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
-        return CausalLMOutputWithPast(
+        extra = {"router_logits": output.router_logits} if hasattr(output, "router_logits") else {}
+        return self.lm_output_class(
+            **extra,
             loss=loss,
             logits=logits,
             cache=output.cache,

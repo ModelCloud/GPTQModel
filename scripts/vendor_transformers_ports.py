@@ -38,10 +38,13 @@ NATIVE_PARTS = ("gptqmodel", "models", "ports", "native")
 # both exclude these paths so new upstream releases cannot overwrite them.
 INDEPENDENT_FAMILIES = {
     "apertus",
+    "clip",
     "cohere",
+    "cohere2",
     "ernie4_5",
     "exaone4",
     "granite",
+    "granite_swa",
     "helium",
     "mistral",
     "olmo",
@@ -49,6 +52,12 @@ INDEPENDENT_FAMILIES = {
     "olmo3",
     "phi",
     "phi3",
+    "qwen2",
+    "qwen2_moe",
+    "qwen3",
+    "qwen3_moe",
+    "siglip",
+    "siglip2",
     "starcoder2",
     "timm_wrapper",
 }

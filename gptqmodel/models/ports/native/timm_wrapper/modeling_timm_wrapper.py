@@ -8,6 +8,7 @@ import torch
 from transformers.modeling_outputs import ImageClassifierOutput
 
 from transformers.utils import ModelOutput, requires_backends
+from transformers.utils.generic import can_return_tuple
 
 from ..auto import NativePreTrainedModel
 from .configuration_timm_wrapper import TimmWrapperConfig
@@ -50,8 +51,14 @@ class TimmWrapperPreTrainedModel(NativePreTrainedModel):
     def _timm_model_supports_gradient_checkpointing(self):
         return callable(getattr(self.timm_model, "set_grad_checkpointing", None))
 
-    def _set_gradient_checkpointing(self, enable=True, *args, **kwargs):
-        self.timm_model.set_grad_checkpointing(enable)
+    def activation_checkpointing_enable(self, *args, **kwargs):
+        if not self.supports_gradient_checkpointing:
+            raise ValueError("This timm model does not implement gradient checkpointing.")
+        self.timm_model.set_grad_checkpointing(True)
+
+    def activation_checkpointing_disable(self):
+        if self.supports_gradient_checkpointing:
+            self.timm_model.set_grad_checkpointing(False)
 
     def get_input_embeddings(self):
         return None
@@ -84,6 +91,7 @@ class TimmWrapperModel(TimmWrapperPreTrainedModel):
         self.features_only = (config.model_args or {}).get("features_only", False)
         self._build_backbone(0)
 
+    @can_return_tuple
     def forward(
         self, pixel_values, output_attentions=None, output_hidden_states=None,
         return_dict=None, do_pooling=None, use_cache=None, **kwargs,
@@ -101,8 +109,7 @@ class TimmWrapperModel(TimmWrapperPreTrainedModel):
         pool = self.config.do_pooling if do_pooling is None else do_pooling
         pooled = self.timm_model.forward_head(features) if pool and not self.features_only else None
         result = TimmWrapperModelOutput(features, pooled, hidden_states)
-        as_dict = self.config.return_dict if return_dict is None else return_dict
-        return result if as_dict else result.to_tuple()
+        return result
 
 
 class TimmWrapperForImageClassification(TimmWrapperPreTrainedModel):
@@ -111,6 +118,7 @@ class TimmWrapperForImageClassification(TimmWrapperPreTrainedModel):
         self.num_labels = config.num_labels
         self._build_backbone(self.num_labels)
 
+    @can_return_tuple
     def forward(
         self, pixel_values, labels=None, output_attentions=None, output_hidden_states=None,
         return_dict=None, **kwargs,
@@ -127,8 +135,7 @@ class TimmWrapperForImageClassification(TimmWrapperPreTrainedModel):
         if labels is not None:
             loss = self.loss_function(labels=labels, pooled_logits=logits, config=self.config)
         result = ImageClassifierOutput(loss=loss, logits=logits, hidden_states=hidden_states)
-        as_dict = self.config.return_dict if return_dict is None else return_dict
-        return result if as_dict else result.to_tuple()
+        return result
 
 
 __all__ = ["TimmWrapperPreTrainedModel", "TimmWrapperModel", "TimmWrapperForImageClassification"]
