@@ -13,7 +13,7 @@ def gated_rms_norm(hidden_states, gate, weight, group_size, epsilon, *, norm_bef
     grouped = x.unflatten(-1, (-1, group_size))
     normalized = grouped * torch.rsqrt(grouped.square().mean(-1, keepdim=True) + epsilon)
     result = weight * normalized.flatten(-2)
-    if norm_before_gate:
+    if gate is not None and norm_before_gate:
         result = result * F.silu(gate.float())
     return result.to(hidden_states.dtype)
 
