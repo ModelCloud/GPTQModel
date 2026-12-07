@@ -62,6 +62,30 @@ Standalone `gemma4` accepts regular Gemma 4 processor outputs for image, video a
 
 The `gemma3n_text` decoder uses the base standalone wheel. Install the wheel with the `gemma3n` extra for the `gemma3n` conditional model's timm MobileNetV5 tower. Pass expanded token IDs with `pixel_values` for images or `input_features` and `input_features_mask` for audio. Continuous dispatch accepts the same prepared tensors per request and retains the decoder's shared KV pages during generation.
 
+## Decode a Whisper segment
+
+Load a packed `WhisperForConditionalGeneration` checkpoint and pass one fixed-length log-Mel segment per request. The processor for that checkpoint determines the number of mel bins and frames. Supply the decoder prefix IDs, including the desired language, task and timestamp-control tokens. Continuous dispatch performs greedy decoding and accepts caller-provided EOS IDs.
+
+```python
+from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch.whisper_audio import WhisperWaveformProcessor
+
+model = load_checkpoint("/path/to/packed", device="cuda")
+processor = WhisperWaveformProcessor.from_checkpoint("/path/to/packed")
+source = processor(mono_pcm, sampling_rate=16000)
+engine = model.continuous_dispatch()
+engine.submit(0, decoder_prefix_ids, processor_inputs=source, max_new_tokens=32, eos_token_ids=[eos_id])
+generated = []
+finished = False
+while not finished:
+    for _, token, finished in engine.step():
+        generated.append(token)
+```
+
+Input features have shape `[1, num_mel_bins, 2 * max_source_positions]`. The encoder runs once per submitted segment. Each request retains its own encoder-attention keys and values while the decoder reuses its self-attention pages. The waveform processor accepts unit-amplitude floating point or signed int16 PCM at the configured sampling rate. It right-pads or truncates each recording to one segment and returns float32 features and a frame attention mask on the input device. A two-dimensional tensor represents a batch of mono recordings. A list can contain recordings of different lengths. Callers handle resampling, long-form segmentation, token suppression and timestamp postprocessing.
+
+For a decoder-only `WhisperForCausalLM` checkpoint, supply `input_ids` directly. To condition on already encoded audio, pass `encoder_outputs=(hidden_states,)` to each forward call or `processor_inputs={"encoder_outputs": (hidden_states,)}` once at dispatch submission. Each source has shape `[1, source_length, d_model]`. Omit the source for text-only generation. A dispatcher can interleave both kinds of request.
+
 ## Inspect checkpoint configs and packed tensors
 
 The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.
@@ -153,3 +177,7 @@ Both headless routes reuse the Qwen2-VL text configuration, packed Qwen2 attenti
 The dense `qwen3_vl` conditional generator uses the packed Qwen3 text decoder and the Qwen2-VL request-local rotary offsets, modal prefill adapter, and paged KV cache. Its vision tower shares patch projection, feed-forward layers, and spatial mergers with the native Qwen3-VL port. The standalone Qwen2-VL and Qwen3-VL towers also share patch ordering, axial rotary tables, and per-frame attention. Native and standalone Qwen3-VL combine DeepStack features in placeholder order and use the same interleaved text rotary operation as the standalone Qwen hybrid decoders.
 
 The Qwen3-VL cases in `tests/test_standalone_qwen2_vl.py` use processor-produced image, timestamped video, and combined media inputs from a sharded checkpoint. They compare both DeepStack levels, final media features, positions, cache offsets, packed logits, and interleaved generation on CPU and CUDA, including distinct images with identical prompt IDs.
+
+The `qwen3_vl_moe` conditional generator shares the dense Qwen3-VL vision tower, DeepStack injection, multimodal rotary positions, and paged request handling. Its language model uses the Qwen3-MoE layer selection, packed expert projections, and native top-k tie ordering. The loader splits fused expert banks under `model.language_model.layers` using the same checked safetensors byte ranges as the text-only MoE routes. Dense-only MLP layers retain their floating-point production layout.
+
+The MoE cases in `tests/test_standalone_qwen2_vl.py` cover a tied router, a dense-only layer, and sharded fused source experts. They compare processor-produced images, timestamped video, mixed media, independent cached continuations and interleaved generation across CPU and CUDA for both converted and production-calibrated packed checkpoints.

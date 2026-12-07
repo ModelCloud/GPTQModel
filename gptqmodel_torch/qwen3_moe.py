@@ -10,6 +10,7 @@ from .mixtral import SparseExpertMLP, normalize_expert_index
 
 class _Qwen3MoeLayer(_Layer):
     sparse_mlp_class = SparseExpertMLP
+    dense_mlp_class = _MLP
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
@@ -22,7 +23,7 @@ class _Qwen3MoeLayer(_Layer):
             expert_config = dict(config, intermediate_size=config["moe_intermediate_size"])
             self.mlp = self.sparse_mlp_class(expert_config, group, renormalize=config["norm_topk_prob"])
         else:
-            self.mlp = _MLP(config, group)
+            self.mlp = self.dense_mlp_class(config, group)
         width, eps = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         self.input_layernorm = _RMSNorm(width, eps)
         self.post_attention_layernorm = _RMSNorm(width, eps)

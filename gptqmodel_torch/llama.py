@@ -59,7 +59,7 @@ def _rope_config(config):
     if scaling.keys() - fields:
         raise ValueError(f"Unsupported rotary fields {sorted(scaling.keys() - fields)}")
     if (
-        config["model_type"] not in ("nemotron", "stablelm", "glm", "glm4")
+        config["model_type"] not in ("nemotron", "stablelm", "glm", "glm4", "bamba")
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
         raise ValueError("Llama requires full-head rotary embeddings")
@@ -141,6 +141,7 @@ def _validate(config, family):
     title = {
         "apertus1p5_text": "Apertus1p5Text",
         "minicpm": "MiniCPM",
+        "falcon_h1": "FalconH1",
         "llama4_text": "Llama4",
         "mllama_text_model": "Mllama",
         "deepseek_v2": "DeepseekV2",
@@ -162,7 +163,7 @@ def _validate(config, family):
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
     if config.get("architectures") and config["architectures"] != [title + "ForCausalLM"]:
         raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
-    if family not in ("starcoder2", "ministral3", "arcee", "nemotron", "apertus", "apertus1p5_text", "minicpm") and config.get("hidden_act", "silu") != "silu":
+    if family not in ("starcoder2", "ministral3", "phimoe", "arcee", "nemotron", "apertus", "apertus1p5_text", "minicpm") and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
     if family in ("llama", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text", "minicpm") and window is not None:
@@ -384,20 +385,23 @@ class _Attention(nn.Module):
         v = v.transpose(1, 2)
         if cache is not None:
             k, v = cache.update(k, v, self.index)
+        y = self.attend(q, k, v, mask)
+        return getattr(self, self.output_projection_name)(y.transpose(1, 2).reshape(*x.shape[:2], -1))
+
+    def attend(self, q, k, v, mask):
         k = repeat_kv(k, self.repeats)
         v = repeat_kv(v, self.repeats)
-        y = F.scaled_dot_product_attention(
+        return F.scaled_dot_product_attention(
             q, k, v, attn_mask=mask, is_causal=mask is None and q.shape[2] > 1, scale=self.scale
         )
-        return getattr(self, self.output_projection_name)(y.transpose(1, 2).reshape(*x.shape[:2], -1))
 
 
 class _MLP(GatedMLP):
     activation = staticmethod(F.silu)
-    def __init__(self, config, group):
+    def __init__(self, config, group, *, linear=None):
         super().__init__(
             config["hidden_size"], config["intermediate_size"], bias=config.get("mlp_bias", False),
-            linear=partial(packed_linear, config, group_size=group),
+            linear=linear or partial(packed_linear, config, group_size=group),
         )
 
     def forward(self, x):
@@ -406,14 +410,16 @@ class _MLP(GatedMLP):
 
 class _Layer(nn.Module):
     attention_class = _Attention
+    mlp_class = _MLP
+    norm_class = _RMSNorm
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
-        self.mlp = _MLP(config, group)
+        self.mlp = self.mlp_class(config, group)
         width, epsilon = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
-        self.input_layernorm = _RMSNorm(width, epsilon)
-        self.post_attention_layernorm = _RMSNorm(width, epsilon)
+        self.input_layernorm = self.norm_class(width, epsilon)
+        self.post_attention_layernorm = self.norm_class(width, epsilon)
 
     def forward(self, x, rotations, mask, cache):
         x = x + self.self_attn(self.input_layernorm(x), rotations, mask, cache)
@@ -509,7 +515,10 @@ def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx, *,
 class _StandaloneDecoder(nn.Module):
     extra_input_tokens = 0
     family: str
+    dispatch_model_masks = False
+    final_norm_name = "norm"
     layer_class = _Layer
+    norm_class = _RMSNorm
     chunked_attention = False
     backbone_only = False
 
@@ -526,7 +535,7 @@ class _StandaloneDecoder(nn.Module):
             self.layer_class(config, i, heads, kv_heads, self.head_dim, group)
             for i in range(config["num_hidden_layers"])
         )
-        backbone.norm = _RMSNorm(width, config.get("rms_norm_eps", 1e-6))
+        backbone.add_module(self.final_norm_name, self.norm_class(width, config.get("rms_norm_eps", 1e-6)))
         if not self.backbone_only:
             self.add_module("model", backbone)
             self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
@@ -651,7 +660,7 @@ class _StandaloneDecoder(nn.Module):
                 raise ValueError("attention_mask must be a 2-D padding mask or 4-D attention mask")
             masks[window] = mask
         x = self.run_layers(x, input_ids, rotations, masks, cache, **layer_inputs)
-        return self.decoder_output(self.text_backbone.norm(x), cache)
+        return self.decoder_output(getattr(self.text_backbone, self.final_norm_name)(x), cache)
 
     def decoder_output(self, hidden, cache):
         return DecoderOutput(self.project_logits(hidden), cache)
@@ -673,6 +682,7 @@ class _StandaloneDecoder(nn.Module):
             page_size=page_size,
             max_batch_size=max_batch_size,
             max_prefix_pages=max_prefix_pages,
+            model_masks=self.dispatch_model_masks,
             sliding_window=self.window,
             layer_windows=self.layer_windows if self.mixed_windows else None,
         )
@@ -709,6 +719,7 @@ _DECODERS = {
     "apertus": (".apertus", "StandaloneApertus"),
     "apertus1p5_text": (".apertus", "StandaloneApertus1p5Text"),
     "arcee": (".decoder_variants", "StandaloneArcee"),
+    "whisper": (".whisper", "whisper_decoder_class"),
     "bart": (".bart", "StandaloneBart"),
     "bert": (".bert", "StandaloneBert"),
     "camembert": (".bert", "StandaloneBert"),
@@ -754,6 +765,8 @@ _DECODERS = {
     "falcon": (".falcon", "StandaloneFalcon"),
     "refinedWeb": (".falcon", "StandaloneFalcon"),
     "refinedWebModel": (".falcon", "StandaloneFalcon"),
+    "bamba": (".bamba", "StandaloneBamba"),
+    "falcon_h1": (".falcon_h1", "StandaloneFalconH1"),
     "falcon_mamba": (".mamba", "StandaloneFalconMamba"),
     "gpt_neox": (".gpt_neox", "StandaloneGPTNeoX"),
     "gpt_neox_japanese": (".gpt_neox", "StandaloneGPTNeoXJapanese"),
@@ -779,6 +792,7 @@ _DECODERS = {
     "mixtral": (".mixtral", "StandaloneMixtral"),
     "mllama": (".mllama", "StandaloneMllama"),
     "mllama_text_model": (".mllama", "StandaloneMllamaText"),
+    "modernbert-decoder": (".modernbert_decoder", "StandaloneModernBertDecoder"),
     "nemotron": (".decoder_variants", "StandaloneNemotron"),
     "olmo": (".olmo", "StandaloneOlmo"),
     "olmo2": (".olmo2", "StandaloneOlmo2"),
@@ -789,6 +803,7 @@ _DECODERS = {
     "persimmon": (".phi", "StandalonePersimmon"),
     "phi": (".phi", "StandalonePhi"),
     "phi3": (".phi3", "StandalonePhi3"),
+    "phimoe": (".phimoe", "StandalonePhimoe"),
     "qwen": (".qwen", "StandaloneQwen"),
     "qwen2": StandaloneQwen2,
     "qwen2_5_vl": (".qwen2_vl", "StandaloneQwen25VL"),
@@ -797,6 +812,7 @@ _DECODERS = {
     "qwen2_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),
     "qwen2_5_vl_text": (".qwen2_vl", "StandaloneQwenVLText"),
     "qwen2_vl": (".qwen2_vl", "StandaloneQwen2VL"),
+    "qwen3_vl_moe": (".qwen3_vl", "StandaloneQwen3VLMoe"),
     "qwen3_vl": (".qwen3_vl", "StandaloneQwen3VL"),
     "qwen3": StandaloneQwen3,
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
@@ -845,5 +861,6 @@ def decoder_class(config, *, required_family=None):
         raise ValueError(f"Unsupported standalone decoder model_type={family!r}")
     if isinstance(entry, tuple):
         module, name = entry
-        return getattr(import_module(module, package=__package__), name)
-    return entry
+        entry = getattr(import_module(module, package=__package__), name)
+    # Some checkpoint families publish multiple generation heads under one model type.
+    return entry if isinstance(entry, type) else entry(config)

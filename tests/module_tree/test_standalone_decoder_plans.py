@@ -7,19 +7,26 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel.models.auto import MODEL_MAP
+from gptqmodel.models.auto import MODEL_MAP, select_model_definition
+from gptqmodel.models.definitions.seq_decoders import WhisperConditionalQModel
+from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 
 
 CAUSAL = json.loads((Path(__file__).parent / "fixtures/standalone_decoder_architectures.json").read_text())
 
 
-@pytest.mark.parametrize("family", [*CAUSAL, "xglm"])
+@pytest.mark.parametrize("family", [*CAUSAL, "xglm", "whisper_conditional"])
 def test_standalone_decoder_plan_exercises_every_content_projection(family, tmp_path):
-    payload = {"model_type": family, "architectures": [CAUSAL.get(family, "XGLMForCausalLM")]}
+    architecture = CAUSAL.get(family, "XGLMForCausalLM")
+    if family == "whisper_conditional":
+        family, architecture = "whisper", "WhisperForConditionalGeneration"
+    payload = {"model_type": family, "architectures": [architecture]}
     (tmp_path / "config.json").write_text(json.dumps(payload))
-    owner = MODEL_MAP[family]
+    owner = WhisperConditionalQModel if architecture == "WhisperForConditionalGeneration" else MODEL_MAP[family]
+    assert local_model_loader_for_config(payload) is owner.loader
     config = owner.loader.load_config(tmp_path)
+    assert select_model_definition(family, config) is owner
     with torch.device("meta"):
         model = owner.loader.from_config(config)
     plan = ModulePlan.from_tree(owner.module_tree)
@@ -37,3 +44,11 @@ def test_standalone_decoder_plan_exercises_every_content_projection(family, tmp_
     declared = {name for block in owner.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block}
     assert declared == expected
     assert owner.awq_fold_declarations(None, layer) == []
+    if owner is WhisperConditionalQModel:
+        assert type(model).__name__ == architecture
+        assert isinstance(model.model.encoder.conv1, torch.nn.Conv1d)
+        for name in layer.state_dict():
+            path = name.rsplit(".", 1)[0]
+            spec = plan.find(path)
+            assert spec is not None
+            assert spec.quantize if path in expected else "!" in spec.flags

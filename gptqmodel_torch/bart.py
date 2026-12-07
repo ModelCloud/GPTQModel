@@ -27,13 +27,13 @@ class _SelfCache(_AppendCache):
 
 
 class _CrossAttention(nn.Module):
-    def __init__(self, width, heads, index):
+    def __init__(self, width, heads, index, *, key_bias=True):
         super().__init__()
         self.heads = heads
         self.index = index
         # Production BART retains encoder_attn in checkpoint precision.
         self.q_proj = nn.Linear(width, width)
-        self.k_proj = nn.Linear(width, width)
+        self.k_proj = nn.Linear(width, width, bias=key_bias)
         self.v_proj = nn.Linear(width, width)
         self.out_proj = nn.Linear(width, width)
 
@@ -56,16 +56,16 @@ class _CrossAttention(nn.Module):
 class _SourceLayer(_OPTLayer):
     """OPT-style self-attention and FFN with an optional encoder-attention sublayer."""
 
-    def __init__(self, config, index, group, activation):
-        super().__init__(config, index, group, activation)
+    def __init__(self, config, index, group, activation, *, key_bias=None):
+        super().__init__(config, index, group, activation, key_bias=key_bias)
         if config["add_cross_attention"]:
             width = config["hidden_size"]
-            self.encoder_attn = _CrossAttention(width, config["num_attention_heads"], index)
+            self.encoder_attn = _CrossAttention(width, config["num_attention_heads"], index, key_bias=key_bias is not False)
             self.encoder_attn_layer_norm = nn.LayerNorm(width)
 
-    def forward(self, x, mask, source, source_mask, cache):
+    def forward(self, x, rotations, mask, cache, *, source=None, source_mask=None, reuse_cross=False):
         x = self.attend(x, mask, getattr(cache, "self_attention_cache", cache))
-        if source is not None:
+        if source is not None or reuse_cross:
             normalized = self.encoder_attn_layer_norm(x) if self.before else x
             cross_cache = getattr(cache, "cross_attention_cache", None)
             x = x + self.encoder_attn(normalized, source, source_mask, cross_cache)
@@ -77,6 +77,13 @@ class _SourceLayer(_OPTLayer):
 class _SourceAdapter(EncoderDecoderAdapter):
     """Use the encoder-decoder scheduler's source snapshot and per-request KV bank."""
 
+    source_field = "encoder_hidden_states"
+    accepts_source_mask = True
+
+    @staticmethod
+    def source_states(value):
+        return value
+
     def __init__(self, decoder):
         self.decoder = decoder
         super().__init__(self.decode, decoder.device)
@@ -86,13 +93,13 @@ class _SourceAdapter(EncoderDecoderAdapter):
 
     def new_context(self, processor_inputs):
         if not isinstance(processor_inputs, Mapping):
-            raise ValueError(f"{self.decoder.family} expects a source mapping with encoder_hidden_states")
+            raise ValueError(f"{self.decoder.family} expects a source mapping with {self.source_field}")
         values = dict(processor_inputs)
-        states = values.pop("encoder_hidden_states", None)
+        states = self.source_states(values.pop(self.source_field, None))
         if not torch.is_tensor(states) or states.ndim != 3 or states.shape[0] != 1:
-            raise ValueError("encoder_hidden_states must represent one encoded source")
+            raise ValueError(f"{self.source_field} must represent one encoded source")
         inputs = {"encoder_outputs": states}
-        if "encoder_attention_mask" in values:
+        if self.accepts_source_mask and "encoder_attention_mask" in values:
             inputs["attention_mask"] = values.pop("encoder_attention_mask")
         if "attention_mask" in values:
             inputs["decoder_attention_mask"] = values.pop("attention_mask")
@@ -104,9 +111,9 @@ class _SourceAdapter(EncoderDecoderAdapter):
         return self.decoder(
             input_ids=decoder_input_ids,
             attention_mask=decoder_attention_mask,
-            encoder_hidden_states=encoder_outputs,
-            encoder_attention_mask=attention_mask,
             cache=cache,
+            **{self.source_field: encoder_outputs},
+            **({"encoder_attention_mask": attention_mask} if self.accepts_source_mask else {}),
         )
 
 
@@ -115,6 +122,10 @@ class _SourceDecoder(_StandaloneDecoder):
 
     supports_source = True
     head_name = "lm_head"
+    requires_source = False
+
+    def source_adapter(self):
+        return _SourceAdapter(self)
 
     def get_output_embeddings(self):
         return getattr(self, self.head_name)
@@ -179,7 +190,10 @@ class _SourceDecoder(_StandaloneDecoder):
                     raise ValueError("encoder_attention_mask must cover the source")
                 source_mask = encoder_attention_mask[:, None, None, :].bool()
         for layer in decoder.layers:
-            x = layer(x, mask, encoder_hidden_states, source_mask, cache)
+            x = layer(
+                x, None, mask, cache, source=encoder_hidden_states, source_mask=source_mask,
+                reuse_cross=self.requires_source and encoder_hidden_states is None,
+            )
         return DecoderOutput(self.project_logits(x), cache)
 
     def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
@@ -194,7 +208,8 @@ class _SourceDecoder(_StandaloneDecoder):
             max_prefix_pages=max_prefix_pages,
             layer_count=len(self.layer_windows),
             vocab_size=self.config["vocab_size"],
-            conditional=_SourceAdapter(self) if self.supports_source else None,
+            conditional=self.source_adapter() if self.supports_source else None,
+            requires_source=self.requires_source,
         )
 
 

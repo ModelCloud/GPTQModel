@@ -368,6 +368,7 @@ from .definitions.seq_decoders import (  # noqa: E402
     PegasusQModel,
     TrOCRQModel,
     WhisperDecoderQModel,
+    whisper_definition,
 )
 from .definitions.text_backbones import (  # noqa: E402
     CohereCompassTextQModel,
@@ -950,6 +951,9 @@ def select_model_definition(model_type: str, config) -> type:
     # Unsupported model types use BaseQModel and fail closed unless the caller
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
+
+    if model_type == "whisper":
+        return whisper_definition(getattr(config, "architectures", None))
 
     # `kimi_linear` covers two incompatible layouts: the legacy AttnRes/K3
     # checkpoint, which the ordinary looper cannot quantize, and native Transformers
