@@ -270,3 +270,29 @@ def test_engram_row_lookup_and_checkpoint_roundtrip(bits, tmp_path):
     model.save_pretrained(tmp_path)
     restored = Qwen4MoeForCausalLM.from_pretrained(tmp_path, dtype=torch.bfloat16)
     torch.testing.assert_close(restored.get_submodule(name)(ids), actual, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("bits", [2, 3, 4])
+@torch.inference_mode()
+def test_public_engram_cached_generation(bits, tmp_path):
+    from gptqmodel import EngramConfig
+
+    torch.manual_seed(941)
+    model = Qwen4MoeForCausalLM(text_config(True, ple_embed_dim=128)).bfloat16().eval()
+    model.save_pretrained(tmp_path)
+    backend = Tokenizer(WordLevel({str(i): i for i in range(40)}, unk_token="0"))
+    TokenizersBackend(tokenizer_object=backend, unk_token="0", pad_token="0").save_pretrained(tmp_path)
+    prompt = torch.tensor([[5, 11, 19, 22, 7, 8]])
+    attention = torch.ones_like(prompt)
+    dense_logits = model(input_ids=prompt, attention_mask=attention).logits.float()
+
+    loaded = GPTQModel.load(str(tmp_path), dtype=torch.bfloat16, device="cpu", engram=EngramConfig(bits=bits))
+    generated = loaded.model.generate(
+        prompt, attention_mask=attention, min_new_tokens=4, max_new_tokens=4, do_sample=False, use_cache=True,
+    )
+    assert generated.shape == (1, 10)
+    logits = loaded.model(input_ids=generated, attention_mask=torch.ones_like(generated), use_cache=False).logits.float()
+    assert torch.isfinite(logits).all()
+    assert torch.nn.functional.cosine_similarity(logits[:, :6], dense_logits, dim=-1).min() > 0.95
+    # Full-sequence predictions must reproduce greedy decisions from the generation cache.
+    assert torch.equal(logits[:, 5:-1].argmax(-1), generated[:, 6:])
