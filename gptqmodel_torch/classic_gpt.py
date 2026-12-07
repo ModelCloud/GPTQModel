@@ -11,7 +11,7 @@ from .checkpoint import CheckpointIndexView
 from .gpt2 import _MLP, StandaloneGPT2, _Attention, _Transformer
 from .gptj import _MLP as _ParallelMLP
 from .gptj import StandaloneGPTJ, _rotate_prefix
-from .llama import _positive_float, _positive_int, packed_group_size, packed_linear
+from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
 
 
 def _attend(query, key, value, index, mask, cache, scale=None):
@@ -154,11 +154,58 @@ class _OpenAIBackbone(_Transformer):
         return self.layernorm
 
 
+class _CTRLBackbone(_Transformer):
+    @property
+    def embed_tokens(self):
+        return self.w
+
+    @property
+    def norm(self):
+        return self.layernorm
+
+
+class _CTRLAttention(nn.Module):
+    def __init__(self, config, index, group):
+        super().__init__()
+        self.index = index
+        width = config["hidden_size"]
+        self.head_dim = width // config["n_head"]
+        for name in ("Wq", "Wk", "Wv", "dense"):
+            self.add_module(name, packed_linear(config, width, width, group, True))
+
+    def forward(self, hidden, mask, cache):
+        query, key, value = (
+            projection(hidden).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
+            for projection in (self.Wq, self.Wk, self.Wv)
+        )
+        return self.dense(_attend(query, key, value, self.index, mask, cache))
+
+
+class _CTRLBlock(nn.Module):
+    def __init__(self, config, index, group):
+        super().__init__()
+        width, inner = config["hidden_size"], config["dff"]
+        eps = config["layer_norm_epsilon"]
+        self.multi_head_attention = _CTRLAttention(config, index, group)
+        self.layernorm1 = nn.LayerNorm(width, eps)
+        self.layernorm2 = nn.LayerNorm(width, eps)
+        self.ffn = nn.Sequential(
+            packed_linear(config, width, inner, group, True),
+            nn.ReLU(),
+            packed_linear(config, inner, width, group, True),
+        )
+
+    def forward(self, hidden, rotations, mask, cache):
+        hidden = hidden + self.multi_head_attention(self.layernorm1(hidden), mask, cache)
+        return hidden + self.ffn(self.layernorm2(hidden))
+
+
 class _ClassicGPT(StandaloneGPTJ):
     block_class = _SerialBlock
     learned_positions = True
     backbone_class = _Transformer
     embedding_name = "wte"
+    backbone_norm_name = "ln_f"
     position_name = "wpe"
     post_norm = False
 
@@ -200,7 +247,7 @@ class _ClassicGPT(StandaloneGPTJ):
         if self.post_norm:
             self.transformer.layernorm = nn.Identity()
         else:
-            self.transformer.ln_f = nn.LayerNorm(width, eps)
+            self.transformer.add_module(self.backbone_norm_name, nn.LayerNorm(width, eps))
         self.lm_head = nn.Linear(width, vocab, bias=not self.learned_positions)
         self.config = config
         self.tie_weights()
@@ -379,3 +426,41 @@ class StandaloneOpenAIGPT(_ClassicGPT):
     def configure(self, config):
         config["activation_function"] = "gelu_new" if config["afn"] == "gelu" else config["afn"]
         config["n_inner"] = 4 * config["n_embd"]
+
+
+class StandaloneCTRL(_ClassicGPT):
+    family = "ctrl"
+    architecture = "CTRLLMHeadModel"
+    block_class = _CTRLBlock
+    backbone_class = _CTRLBackbone
+    backbone_norm_name = "layernorm"
+    embedding_name = "w"
+    tied_embedding_key = "transformer.w.weight"
+    learned_positions = False
+    defaults = {
+        "vocab_size": 246534, "n_positions": 256, "n_embd": 1280, "n_head": 16,
+        "n_layer": 48, "dff": 8192, "layer_norm_epsilon": 1e-6, "tie_word_embeddings": True,
+    }
+
+    def configure(self, config):
+        _positive_int(config["dff"], "dff")
+
+    def rotary_embeddings(self, position_ids, dtype):
+        return None
+
+    def add_position_embeddings(self, hidden, position_ids):
+        width = hidden.size(-1)
+        exponent = torch.arange(0, width, 2, device=hidden.device, dtype=torch.float32) / width
+        phase = position_ids.unsqueeze(-1) * 10000.0**(-exponent)
+        position = torch.cat((phase.sin(), phase[..., :width // 2].cos()), dim=-1)
+        return hidden * width**0.5 + position.to(hidden.dtype)
+
+    def project_logits(self, hidden):
+        return self.lm_head(hidden)
+
+    forward = _StandaloneDecoder.forward
+
+    def run_layers(self, hidden, input_ids, rotations, masks, cache, *, token_type_ids=None):
+        if token_type_ids is not None:
+            hidden = hidden + self.embed(token_type_ids) * hidden.size(-1)**0.5
+        return super().run_layers(hidden, input_ids, rotations, masks, cache)

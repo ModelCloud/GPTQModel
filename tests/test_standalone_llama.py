@@ -191,8 +191,8 @@ def _run(mode, checkpoint, device, destination):
         from gptqmodel import BACKEND, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
-        # Youtu's tied head amplifies FP16 eager-attention rounding differences.
-        attention = "sdpa" if family == "youtu" else "eager"
+        # Use the same attention kernel as the standalone paths for Youtu and TeleChat.
+        attention = "sdpa" if family in ("youtu", "telechat") else "eager"
         wrapped = GPTQModel.load(
             str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation=attention
         )
@@ -240,6 +240,10 @@ def _run(mode, checkpoint, device, destination):
     logits = result.logits.float().cpu().contiguous()
     assert torch.isfinite(logits).all()
     outputs = {"logits": logits}
+    if family == "ctrl":
+        typed = model(input_ids=direct, token_type_ids=direct.roll(2, dims=1), use_cache=False).logits
+        assert not torch.equal(typed, result.logits)
+        outputs["typed"] = typed.float().cpu().contiguous()
     # Indexed attention can rank tied groups differently when the query
     # chunk changes. Exercise the production cache with matching chunk widths.
     qwen4 = family in {"qwen4_text", "qwen4_dense_text", "qwen4_exp_text", "qwen4_moe_text"}
@@ -247,11 +251,12 @@ def _run(mode, checkpoint, device, destination):
     padding_positions = family in {
         "roberta-prelayernorm", "roberta", "camembert", "xlm-roberta", "xlm-roberta-xl", "data2vec-text",
     }
-    cached_reference = padding_positions or family in ("phimoe", "internlm2", "baichuan", "deci", "nemotron-nas")
+    cached_reference = padding_positions or family in ("phimoe", "internlm2", "baichuan", "deci", "nemotron-nas", "telechat")
     lfm2 = family in {"lfm2", "lfm2_moe"}
-    conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "jamba", "nemotron_h", "granitemoehybrid"}
+    conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "jamba", "zamba", "nemotron_h", "granitemoehybrid"}
     stream_reference = qwen4 or cached_reference or conv_hybrid or family in {
         "mamba2", "modernbert-decoder", "roformer", "electra", "megatron-bert", "rembert", "roc_bert", "youtu",
+        "big_bird", "nanochat", "ctrl",
     }
     if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
@@ -272,11 +277,11 @@ def _run(mode, checkpoint, device, destination):
         outputs["streamed"] = torch.cat(streamed, dim=1)
         if conv_hybrid:
             for i, layer in enumerate(model.model.layers):
-                if hasattr(layer, "self_attn") or getattr(layer, "block_type", None) == "full_attention":
+                if hasattr(layer, "self_attn") or hasattr(layer, "mamba_decoder") or getattr(layer, "block_type", None) == "full_attention":
                     k, v = cache.layers[i] if mode == "standalone" else (cache.layers[i].keys, cache.layers[i].values)
                     outputs[f"k{i}"] = k.float().cpu().contiguous()
                     outputs[f"v{i}"] = v.float().cpu().contiguous()
-                if hasattr(layer, "mamba") or getattr(layer, "block_type", None) == "linear_attention":
+                if hasattr(layer, "mamba") or hasattr(layer, "mamba_decoder") or getattr(layer, "block_type", None) == "linear_attention":
                     outputs[f"conv{i}"] = cache.get_conv_state(i).float().cpu().contiguous()
                     outputs[f"ssm{i}"] = cache.get_recurrent_state(i).float().cpu().contiguous()
                 if lfm2 and hasattr(layer, "conv"):

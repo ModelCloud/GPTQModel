@@ -114,10 +114,10 @@ def compare_request_state(model, device):
             paged = _BatchCache([request], 2, len(model.model.layers))
             for layer, block in enumerate(model.model.layers):
                 pairs = []
-                if hasattr(block, "self_attn") or getattr(block, "block_type", None) == "full_attention":
+                if hasattr(block, "self_attn") or hasattr(block, "mamba_decoder") or getattr(block, "block_type", None) == "full_attention":
                     pairs.extend(((paged.layers[layer].keys, ref.layers[layer][0]),
                                   (paged.layers[layer].values, ref.layers[layer][1])))
-                if hasattr(block, "mamba") or getattr(block, "block_type", None) == "linear_attention":
+                if hasattr(block, "mamba") or hasattr(block, "mamba_decoder") or getattr(block, "block_type", None) == "linear_attention":
                     pairs.extend(((paged.get_conv_state(layer), ref.get_conv_state(layer)),
                                   (paged.get_recurrent_state(layer), ref.get_recurrent_state(layer))))
                 if hasattr(block, "conv"):

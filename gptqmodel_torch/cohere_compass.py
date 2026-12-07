@@ -47,6 +47,7 @@ class StandaloneCohereCompassText(StandaloneCohere2):
             if entry is None:
                 continue
             entry = dict(entry)
+            entry.pop("mrope_interleaved", None)
             sections = entry.pop("mrope_section", None)
             if sections and (
                 not isinstance(sections, (list, tuple))

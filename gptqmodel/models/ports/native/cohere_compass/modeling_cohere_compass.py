@@ -8,10 +8,7 @@ from math import isqrt
 
 import torch
 from torch import nn
-from torch.nn import functional as F
-
 from transformers import initialization as init
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
@@ -30,19 +27,25 @@ from transformers.utils.generic import can_return_tuple, merge_with_config_defau
 from transformers.utils.output_capturing import capture_outputs
 from transformers.vision_utils import (
     get_vision_attention_seqlens,
-    get_vision_position_ids,
     get_vision_interpolation_indices_and_weights,
+    get_vision_position_ids,
+)
+
+from gptqmodel_torch.qwen3_vl_ops import (
+    Qwen3VLVisionMLP,
+    Qwen3VLVisionPatchEmbed,
+    Qwen3VLVisionPatchMerger,
+    timestamped_video_grids,
 )
 
 from ..cohere.modeling_cohere import (
     CohereAttention,
+    CohereForCausalLM,
     CohereLayerNorm,
     CohereMLP,
     CohereModel,
-    CohereForCausalLM,
     CoherePreTrainedModel,
     eager_attention_forward,
-    repeat_kv,
 )
 from ..cohere2.modeling_cohere2 import Cohere2DecoderLayer
 from .configuration_cohere_compass import CohereCompassConfig, CohereCompassTextConfig, CohereCompassVisionConfig
@@ -226,27 +229,14 @@ class BaseModelOutputWithDeepstackFeatures(BaseModelOutputWithPooling):
     deepstack_features: list[torch.Tensor] | None = None
 
 
-class CohereCompassVisionMLP(nn.Module):
+class CohereCompassVisionMLP(Qwen3VLVisionMLP):
+    pass
+
+
+class CohereCompassVisionPatchEmbed(Qwen3VLVisionPatchEmbed):
     def __init__(self, config):
-        super().__init__()
-        self.linear_fc1 = nn.Linear(config.hidden_size, config.intermediate_size)
-        self.linear_fc2 = nn.Linear(config.intermediate_size, config.hidden_size)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, hidden_state):
-        return self.linear_fc2(self.act_fn(self.linear_fc1(hidden_state)))
-
-
-class CohereCompassVisionPatchEmbed(nn.Module):
-    def __init__(self, config):
-        super().__init__()
+        super().__init__(config)
         self.in_channels = config.in_channels
-        size = (config.temporal_patch_size, config.patch_size, config.patch_size)
-        self.proj = nn.Conv3d(config.in_channels, config.hidden_size, size, stride=size)
-
-    def forward(self, hidden_states):
-        patches = hidden_states.reshape(-1, self.in_channels, *self.proj.kernel_size)
-        return self.proj(patches.to(self.proj.weight.dtype)).flatten(1)
 
 
 class CohereCompassVisionRotaryEmbedding(nn.Module):
@@ -271,21 +261,11 @@ class CohereCompassVisionRotaryEmbedding(nn.Module):
         return phase.cos().to(x.dtype), phase.sin().to(x.dtype)
 
 
-class CohereCompassVisionPatchMerger(nn.Module):
+class CohereCompassVisionPatchMerger(Qwen3VLVisionPatchMerger):
     def __init__(self, config, use_postshuffle_norm=False):
-        super().__init__()
-        self.hidden_size = config.hidden_size * config.spatial_merge_size**2
+        super().__init__(config, use_postshuffle_norm)
+        self.hidden_size = self.linear_fc1.in_features
         self.use_postshuffle_norm = use_postshuffle_norm
-        self.norm = nn.LayerNorm(self.hidden_size if use_postshuffle_norm else config.hidden_size, eps=1e-6)
-        self.linear_fc1 = nn.Linear(self.hidden_size, self.hidden_size)
-        self.act_fn = nn.GELU()
-        self.linear_fc2 = nn.Linear(self.hidden_size, config.out_hidden_size)
-
-    def forward(self, x):
-        if self.use_postshuffle_norm:
-            x = x.reshape(-1, self.hidden_size)
-        x = self.norm(x).reshape(-1, self.hidden_size)
-        return self.linear_fc2(self.act_fn(self.linear_fc1(x)))
 
 
 def apply_rotary_pos_emb_vision(q, k, cos, sin):
@@ -430,6 +410,7 @@ class CohereCompassModel(CohereCompassPreTrainedModel):
     ):
         positions = torch.zeros_like(input_ids).unsqueeze(0).repeat(3, 1, 1)
         deltas = []
+        video_grid_thw = timestamped_video_grids(video_grid_thw)
         grids = {
             1: iter(image_grid_thw) if image_grid_thw is not None else iter(()),
             2: iter(video_grid_thw) if video_grid_thw is not None else iter(()),

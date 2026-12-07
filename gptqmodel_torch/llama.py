@@ -45,7 +45,7 @@ def _rope_config(config):
     linear = kind == "linear" and config["model_type"] == "instella"
     if config["model_type"] == "instella" and kind != "default" and not linear:
         raise ValueError(f"Unsupported Instella rotary type {kind!r}")
-    mla = config["model_type"] in ("deepseek_v2", "deepseek_v3", "deepseek_v32", "kimi_k2")
+    mla = config["model_type"] in ("axk1", "deepseek_v2", "deepseek_v3", "deepseek_v32", "kimi_k2")
     scaled_rotary = config["model_type"] in ("internlm2", "deci", "nemotron-nas") and kind in ("linear", "dynamic")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
         kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "ministral3", "olmo3", "exaone", "exaone4"))
@@ -157,15 +157,18 @@ def _validate(config, family):
     title = {
         "apertus1p5_text": "Apertus1p5Text",
         "minicpm": "MiniCPM",
+        "bitnet": "BitNet",
         "diffllama": "DiffLlama",
         "nemotron_h": "NemotronH",
         "falcon_h1": "FalconH1",
+        "nanochat": "NanoChat",
         "internlm2": "InternLM2",
         "lfm2_moe": "Lfm2Moe",
         "deci": "DeciLM",
         "nemotron-nas": "DeciLM",
         "llama4_text": "Llama4",
         "mllama_text_model": "Mllama",
+        "axk1": "AXK1",
         "deepseek_v2": "DeepseekV2",
         "glm4_moe": "Glm4Moe",
         "deepseek_v3": "DeepseekV3",
@@ -188,7 +191,10 @@ def _validate(config, family):
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
     if config.get("architectures") and config["architectures"] != [title + "ForCausalLM"]:
         raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
-    if family not in ("starcoder2", "ministral3", "phimoe", "jais2", "arcee", "nemotron", "apertus", "apertus1p5_text", "minicpm") and config.get("hidden_act", "silu") != "silu":
+    if family not in (
+        "bitnet", "zamba", "starcoder2", "ministral3", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
+        "apertus", "apertus1p5_text", "minicpm",
+    ) and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
     if family in ("llama", "jais2", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text", "minicpm") and window is not None:
@@ -220,7 +226,7 @@ def _validate(config, family):
             and family not in ("glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "cohere", "cohere2", "cohere2_moe", "cohere_compass_text")
         )
         or config.get("attention_logit_softcapping")
-        or config.get("final_logit_softcapping")
+        or (family != "nanochat" and config.get("final_logit_softcapping"))
     ):
         raise ValueError(f"Unsupported {title} decoder configuration")
     if config.get("pretraining_tp", 1) != 1:
@@ -419,7 +425,10 @@ class _Attention(nn.Module):
         if cache is not None:
             k, v = self.update_kv(cache, k, v, rotations)
         y = self.attend(q, k, v, mask)
-        return getattr(self, self.output_projection_name)(y.transpose(1, 2).reshape(*x.shape[:2], -1))
+        return self.project_output(y.transpose(1, 2).reshape(*x.shape[:2], -1))
+
+    def project_output(self, context):
+        return getattr(self, self.output_projection_name)(context)
 
     def update_kv(self, cache, k, v, rotations):
         return cache.update(k, v, self.index)
@@ -831,12 +840,15 @@ _DECODERS = {
     "apertus": (".apertus", "StandaloneApertus"),
     "apertus1p5_text": (".apertus", "StandaloneApertus1p5Text"),
     "jais2": (".decoder_variants", "StandaloneJais2"),
+    "bitnet": (".bitnet", "StandaloneBitNet"),
+    "nanochat": (".decoder_variants", "StandaloneNanoChat"),
     "arcee": (".decoder_variants", "StandaloneArcee"),
     "whisper": (".whisper", "whisper_decoder_class"),
     "bart": (".bart", "StandaloneBart"),
     "mvp": (".bart", "StandaloneMvp"),
     "trocr": (".bart", "StandaloneTrOCR"),
     "bigbird_pegasus": (".bart", "StandaloneBigBirdPegasus"),
+    "prophetnet": (".prophetnet", "StandaloneProphetNet"),
     "blenderbot": (".bart", "StandaloneBlenderbot"),
     "blenderbot-small": (".bart", "StandaloneBlenderbotSmall"),
     "marian": (".bart", "StandaloneMarian"),
@@ -844,6 +856,7 @@ _DECODERS = {
     "mbart": (".bart", "StandaloneMBart"),
     "pegasus": (".bart", "StandalonePegasus"),
     "bert": (".bert", "StandaloneBert"),
+    "big_bird": (".bert", "StandaloneBert"),
     "megatron-bert": (".bert", "StandaloneBert"),
     "rembert": (".bert", "StandaloneBert"),
     "roberta-prelayernorm": (".bert", "StandaloneBert"),
@@ -862,6 +875,7 @@ _DECODERS = {
     "bloom": (".bloom", "StandaloneBloom"),
     "diffllama": (".diffllama", "StandaloneDiffLlama"),
     "deepseek_v2": (".deepseek", "StandaloneDeepseekV2"),
+    "axk1": (".axk1", "StandaloneAXK1"),
     "deepseek_v3": (".deepseek", "StandaloneDeepseekV3"),
     "deepseek_v32": (".deepseek_v32", "StandaloneDeepseekV32"),
     "deepseek_v4": (".deepseek_v4", "StandaloneDeepseekV4"),
@@ -869,10 +883,12 @@ _DECODERS = {
     "sarvam_mla": (".deepseek", "StandaloneSarvamMLA"),
     "kimi_k2": (".deepseek", "StandaloneKimiK2"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),
+    "ctrl": (".classic_gpt", "StandaloneCTRL"),
     "cohere": (".cohere", "StandaloneCohere"),
     "cwm": (".llama_variants", "StandaloneCwm"),
     "cohere2": (".cohere2", "StandaloneCohere2"),
     "cohere2_moe": (".cohere2_moe", "StandaloneCohere2Moe"),
+    "cohere_compass": (".cohere_compass_vl", "StandaloneCohereCompass"),
     "cohere_compass_text": (".cohere_compass", "StandaloneCohereCompassText"),
     "dbrx": (".dbrx", "StandaloneDbrx"),
     "dbrx_converted": (".dbrx", "StandaloneDbrxConverted"),
@@ -901,6 +917,7 @@ _DECODERS = {
     "refinedWebModel": (".falcon", "StandaloneFalcon"),
     "nemotron_h": (".nemotron_h", "StandaloneNemotronH"),
     "jamba": (".jamba", "StandaloneJamba"),
+    "zamba": (".zamba", "StandaloneZamba"),
     "bamba": (".bamba", "StandaloneBamba"),
     "falcon_h1": (".falcon_h1", "StandaloneFalconH1"),
     "falcon_mamba": (".mamba", "StandaloneFalconMamba"),
@@ -912,6 +929,7 @@ _DECODERS = {
     "granitemoeshared": (".granitemoe", "StandaloneGraniteMoeShared"),
     "helium": (".native_dense", "StandaloneHelium"),
     "glm": (".glm", "StandaloneGlm"),
+    "glm4_moe_lite": (".glm_mla", "StandaloneGlm4MoeLite"),
     "glm4_moe": (".glm4_moe", "StandaloneGlm4Moe"),
     "glm4": (".glm", "StandaloneGlm4"),
     "hyperclovax": (".decoder_variants", "StandaloneHyperCLOVAX"),
@@ -982,6 +1000,7 @@ _DECODERS = {
     "stablelm": (".native_dense", "StandaloneStableLm"),
     "stablelm_epoch": (".native_dense", "StandaloneStableLmEpoch"),
     "starcoder2": (".starcoder2", "StandaloneStarcoder2"),
+    "telechat": (".telechat", "StandaloneTelechat"),
     "vaultgemma": (".decoder_variants", "StandaloneVaultGemma"),
     "xlstm": (".xlstm", "StandaloneXLSTM"),
     "youtu": (".deepseek", "StandaloneYoutu"),

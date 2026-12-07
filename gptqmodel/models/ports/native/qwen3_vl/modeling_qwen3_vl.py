@@ -21,6 +21,7 @@ from gptqmodel_torch.qwen3_vl_ops import (
     Qwen3VLVisionPatchEmbed,
     Qwen3VLVisionPatchMerger,
     interleaved_multimodal_rotary,
+    timestamped_video_grids,
 )
 
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel
@@ -179,9 +180,7 @@ class Qwen3VLModel(CompositeModel, Qwen3VLPreTrainedModel):
         **kwargs,
     ):
         # Each video frame follows its own timestamp in the text sequence.
-        if video_grid_thw is not None:
-            video_grid_thw = video_grid_thw.repeat_interleave(video_grid_thw[:, 0], dim=0)
-            video_grid_thw[:, 0] = 1
+        video_grid_thw = timestamped_video_grids(video_grid_thw)
         return super().get_rope_index(input_ids, mm_token_type_ids, image_grid_thw, video_grid_thw, attention_mask)
 
 

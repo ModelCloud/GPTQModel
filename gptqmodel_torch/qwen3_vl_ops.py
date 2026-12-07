@@ -8,6 +8,15 @@ from torch import nn
 from .activations import ACT2FN
 
 
+def timestamped_video_grids(grid):
+    """Map each timestamp-delimited patch run in the prompt to its spatial grid."""
+    if grid is None:
+        return None
+    frames = grid.repeat_interleave(grid[:, 0], dim=0)
+    frames[:, 0] = 1
+    return frames
+
+
 def interleaved_multimodal_rotary(table, sections):
     width = table.size(-1) // 2
     axis = torch.zeros(width, dtype=torch.long, device=table.device)

@@ -193,6 +193,10 @@ _CALIBRATION_PLANS.update({
         (("attn.qkv_proj",), ("attn.out_proj",), *_GPTJ_MLP),
         "transformer.h",
     ),
+    "ctrl": CalibrationPlan((
+        ("multi_head_attention.Wq", "multi_head_attention.Wk", "multi_head_attention.Wv"),
+        ("multi_head_attention.dense",), ("ffn.0",), ("ffn.2",),
+    ), "transformer.h"),
     "exaone": CalibrationPlan(
         (*_NESTED_ATTENTION, ("mlp.c_fc_0", "mlp.c_fc_1"), ("mlp.c_proj",)),
         "transformer.h",
@@ -205,6 +209,7 @@ _CALIBRATION_PLANS.update({
         "transformer.h",
     ),
     "mpt": CalibrationPlan((("attn.Wqkv",), ("attn.out_proj",), ("ffn.up_proj",), ("ffn.down_proj",)), "transformer.blocks"),
+    "nanochat": CalibrationPlan((*_GROUPS[:2], ("mlp.fc1",), ("mlp.fc2",))),
     "modernbert-decoder": CalibrationPlan(
         (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.Wo",), ("mlp.Wi",), ("mlp.Wo",)),
         extra_embeddings=("model.embeddings.norm",),
@@ -225,6 +230,10 @@ _CALIBRATION_PLANS.update({
         ("self_attn.kv_b_proj",),
         *_GROUPS[1:],
     )),
+    "telechat": CalibrationPlan(
+        (("self_attention.query", "self_attention.key_value"), ("self_attention.dense",), *_GROUPS[2:]),
+        "transformer.h", ("transformer.word_embeddings_layernorm",),
+    ),
 })
 
 

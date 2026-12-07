@@ -52,6 +52,19 @@ def _convolve(conv, signal, mask, cache, index):
     return signal
 
 
+def selective_scan(signal, dt, b, c, a_log, direct, previous):
+    """Scan per-channel states with optional head dimensions between time and channels."""
+    spectrum = -a_log.float().exp()
+    state = previous if previous is not None else dt.new_zeros(dt.size(0), *spectrum.shape)
+    outputs = []
+    for i in range(signal.size(1)):
+        delta = dt[:, i, ..., None]
+        drive = delta * b[:, i].unsqueeze(-2).float() * signal[:, i, ..., None].float()
+        state = (delta * spectrum).exp() * state + drive
+        outputs.append((state @ c[:, i, ..., None].float()).squeeze(-1))
+    return torch.stack(outputs, dim=1) + direct.float() * signal, state
+
+
 class _Mixer(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
@@ -85,20 +98,10 @@ class _Mixer(nn.Module):
         signal = _convolve(self.conv1d, signal, mask, cache, self.index)
         step, b, c = self.x_proj(signal.contiguous()).split((self.rank, self.states, self.states), dim=-1)
         dt, b, c = self.discretize(step, b, c)
-        spectrum = -self.A_log.float().exp()
-        state = cache.get_recurrent_state(self.index) if cache is not None else None
-        if state is None:
-            state = dt.new_zeros(dt.size(0), *spectrum.shape)
-        outputs = []
-        for i in range(hidden.size(1)):
-            delta = dt[:, i, :, None]
-            transition = (delta * spectrum).exp()
-            incoming = delta * b[:, i, None].float() * signal[:, i, :, None].float()
-            state = transition * state + incoming
-            outputs.append((state @ c[:, i, :, None].float()).squeeze(-1))
+        previous = cache.get_recurrent_state(self.index) if cache is not None else None
+        scanned, state = selective_scan(signal, dt, b, c, self.A_log, self.D, previous)
         if cache is not None:
             cache.update_recurrent_state(state, self.index)
-        scanned = torch.stack(outputs, dim=1) + self.D.float() * signal
         return self.out_proj((scanned * F.silu(gate)).to(hidden.dtype))
 
 

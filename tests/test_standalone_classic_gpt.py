@@ -9,7 +9,7 @@ from safetensors.torch import save_file
 from tests.test_standalone_llama import _worker, compare_decoding
 
 
-_VARIANTS = ("openai", "neo", "bigcode_mqa", "bigcode_mha", "codegen_4", "codegen_8")
+_VARIANTS = ("openai", "neo", "bigcode_mqa", "bigcode_mha", "codegen_4", "codegen_8", "ctrl")
 
 
 @pytest.fixture(scope="module", params=[*_VARIANTS, *(f"calibrated-{variant}" for variant in _VARIANTS)])
@@ -24,6 +24,9 @@ def packed_classic(request, tmp_path_factory):
     if variant == "openai":
         family = "openai-gpt"
         kwargs.update(n_embd=64, n_head=4, n_layer=2, n_positions=128, afn="gelu")
+    elif variant == "ctrl":
+        family = "ctrl"
+        kwargs.update(n_embd=64, n_head=4, n_layer=2, n_positions=128, dff=96)
     elif variant == "neo":
         family = "gpt_neo"
         kwargs.update(
@@ -42,9 +45,13 @@ def packed_classic(request, tmp_path_factory):
             kwargs.update(rotary_dim=4)
         else:
             kwargs.update(multi_query=variant.endswith("mqa"), scale_attn_weights=variant.endswith("mqa"))
-    cfg = AutoConfig.for_model(family, **kwargs)
     torch.manual_seed(4839)
-    model = AutoModelForCausalLM.from_config(cfg)
+    if family == "ctrl":
+        from gptqmodel.models.ports.ctrl import CTRLConfig, CTRLLMHeadModel
+
+        model = CTRLLMHeadModel(CTRLConfig(**kwargs))
+    else:
+        model = AutoModelForCausalLM.from_config(AutoConfig.for_model(family, **kwargs))
     with torch.no_grad():
         for name, param in model.named_parameters():
             if name.endswith(".bias"):

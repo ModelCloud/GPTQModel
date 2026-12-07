@@ -36,7 +36,6 @@ class ZambaQModel(BaseQModel):
     )
 
     layer_modules_strict = False
-    require_pkgs = ["mamba_ssm>=2.3.1", "causal_conv1d>=1.2.0"]
 
     pre_lm_head_norm_module = "model.final_layernorm"
 

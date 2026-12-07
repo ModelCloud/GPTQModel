@@ -11,7 +11,8 @@ from tests.test_standalone_llama import compare_decoding, convert_sharded
 @pytest.fixture(
     scope="module",
     params=["bert", "bert-generation", "ernie", "roformer", "roformer-value", "roberta", "camembert",
-            "xlm-roberta", "xlm-roberta-xl", "data2vec-text", "roberta-prelayernorm", "electra", "megatron-bert", "rembert", "roc_bert", "roc_bert-average"],
+            "xlm-roberta", "xlm-roberta-xl", "data2vec-text", "roberta-prelayernorm", "electra", "megatron-bert",
+            "rembert", "roc_bert", "roc_bert-average", "big_bird", "big_bird-scaled"],
 )
 def packed_bert(request, tmp_path_factory):
     from tokenizers import Tokenizer, models, pre_tokenizers
@@ -22,6 +23,7 @@ def packed_bert(request, tmp_path_factory):
     pad_id, bos_id = (1, 0) if roberta else (0, 1)
     roformer = request.param.startswith("roformer")
     options = {}
+    activation = "relu" if request.param in {"data2vec-text", "electra"} else "gelu"
     if roformer:
         rotary_value = request.param == "roformer-value"
         options.update(embedding_size=32 if rotary_value else 64, rotary_value=rotary_value)
@@ -30,6 +32,10 @@ def packed_bert(request, tmp_path_factory):
         options.update(concat_input=concat, shape_embed_dim=24 if concat else 64,
                        pronunciation_embed_dim=16 if concat else 64,
                        shape_vocab_size=73, pronunciation_vocab_size=65)
+    elif request.param.startswith("big_bird"):
+        scaled = request.param == "big_bird-scaled"
+        options.update(attention_type="original_full", use_bias=not scaled, rescale_embeddings=scaled, sep_token_id=2)
+        activation = "gelu_new"
     elif request.param == "rembert":
         options.update(input_embedding_size=32, output_embedding_size=48)
     elif request.param == "electra":
@@ -37,7 +43,7 @@ def packed_bert(request, tmp_path_factory):
     elif request.param == "ernie":
         options["use_task_id"] = True
     config = AutoConfig.for_model(
-        "roformer" if roformer else request.param.removesuffix("-average"),
+        "roformer" if roformer else request.param.removesuffix("-average").removesuffix("-scaled"),
         hidden_size=64,
         intermediate_size=128,
         num_attention_heads=4,
@@ -47,7 +53,7 @@ def packed_bert(request, tmp_path_factory):
         is_decoder=True,
         add_cross_attention=True,
         type_vocab_size=2,
-        hidden_act="relu" if request.param in {"data2vec-text", "electra"} else "gelu",
+        hidden_act=activation,
         tie_word_embeddings=request.param not in {"data2vec-text", "rembert"},
         bos_token_id=bos_id,
         eos_token_id=2,
@@ -69,7 +75,9 @@ def packed_bert(request, tmp_path_factory):
         tokenizer_object=backend, unk_token="[UNK]", pad_token="[PAD]", bos_token="[CLS]", eos_token="[SEP]"
     )
     tokenizer.save_pretrained(root / "src")
-    mode = "convert_gptq_v2" if request.param in {"roformer-value", "electra", "rembert", "roc_bert-average"} else "convert"
+    mode = "convert_gptq_v2" if request.param in {
+        "roformer-value", "electra", "rembert", "roc_bert-average", "big_bird-scaled",
+    } else "convert"
     return convert_sharded(root / "src", root / "packed", mode)
 
 
@@ -158,6 +166,14 @@ def test_source_cross_attention_and_type_embeddings(packed_bert):
             for key, token, done in events:
                 actual[key].append(token)
         assert actual == expected
+    if packed.family == "big_bird":
+        torch.testing.assert_close(packed.bert.pooler.weight, reference.bert.pooler.weight, atol=0, rtol=0)
+        torch.testing.assert_close(packed.bert.pooler.bias, reference.bert.pooler.bias, atol=0, rtol=0)
+        embeds = packed.bert.embeddings.word_embeddings(ids)
+        torch.testing.assert_close(
+            packed(inputs_embeds=embeds, **args).logits, reference(inputs_embeds=embeds, **args).logits,
+            atol=1e-3, rtol=2e-3,
+        )
     if packed.family == "roformer":
         # The serialized rotary table uses absolute positions, including
         # padding slots, and is independent of the token embedding width.
@@ -209,6 +225,7 @@ def test_source_cross_attention_and_type_embeddings(packed_bert):
 
 @pytest.mark.parametrize(("family", "architecture"), [
     ("bert", "BertForMaskedLM"),
+    ("big_bird", "BigBirdForMaskedLM"),
     ("electra", "ElectraForPreTraining"),
     ("rembert", "RemBertForMaskedLM"),
     ("megatron-bert", "MegatronBertForPreTraining"),
@@ -219,3 +236,10 @@ def test_reject_masked_lm(family, architecture):
 
     with pytest.raises(ValueError, match="is_decoder"):
         StandaloneBert({"model_type": family, "architectures": [architecture], "is_decoder": True})
+
+@pytest.mark.parametrize("options", [{}, {"attention_type": "block_sparse"}])
+def test_big_bird_rejects_sparse_attention(options):
+    from gptqmodel_torch.bert import StandaloneBert
+
+    with pytest.raises(ValueError, match="original_full"):
+        StandaloneBert({"model_type": "big_bird", "is_decoder": True, **options})

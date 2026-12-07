@@ -128,6 +128,7 @@ class _RoutedMLP(nn.Module):
 
 class _DeepseekLayer(_Layer):
     attention_class = _LatentAttention
+    routed_mlp_class = _RoutedMLP
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
@@ -136,7 +137,7 @@ class _DeepseekLayer(_Layer):
         sparse = schedule[index] != "dense" if schedule else index >= config["first_k_dense_replace"]
         if config["model_type"] == "deepseek_v2":
             sparse = index >= config["first_k_dense_replace"] and index % config.get("moe_layer_freq", 1) == 0
-        self.mlp = _RoutedMLP(config, group) if sparse and config["n_routed_experts"] else _MLP(config, group)
+        self.mlp = self.routed_mlp_class(config, group) if sparse and config["n_routed_experts"] else _MLP(config, group)
         self.input_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
         self.post_attention_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
 
