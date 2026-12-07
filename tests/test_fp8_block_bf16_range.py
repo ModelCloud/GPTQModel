@@ -16,7 +16,6 @@ import pytest
 import torch
 
 import gptqmodel.nn_modules.qlinear.fp8 as fp8_impl
-from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
 from tests.fp8_test_utils import install_fp8_payload
 
 
@@ -31,8 +30,8 @@ _GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm ru
 _DEVICES = ("cpu", pytest.param("cuda", marks=_GPU))
 
 
-def _block_module(scale: float) -> TorchFP8Linear:
-    module = TorchFP8Linear(
+def _block_module(scale: float) -> fp8_impl.TorchFP8Linear:
+    module = fp8_impl.TorchFP8Linear(
         bits=8,
         group_size=-1,
         sym=True,
