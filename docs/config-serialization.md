@@ -1,8 +1,20 @@
 # Quantization config serialization
 
-GPT-QModel has two config entry points that must not be confused:
+For a known method, import its configuration class directly from `gptqmodel`.
+For example, use `GPTQConfig(bits=4)`, `AWQConfig(bits=4)`, or `LLVQConfig()`.
+Each constructor supplies its method and default checkpoint format.
 
-- `QuantizeConfig(...)` is the user-facing factory. A misspelled or
+| Quantization family | Public configuration classes |
+| --- | --- |
+| GPTQ and related solvers | `GPTQConfig`, `ADMMQConfig`, `OstQuantConfig`, `QQQConfig`, `TWLAConfig` |
+| AWQ and rotation-based methods | `AWQConfig`, `ParoConfig` |
+| Vector and trellis formats | `VPTQConfig`, `TetraConfig`, `LLVQConfig`, `FITQConfig`, `CPTCConfig`, `EXL3Config` |
+| Floating-point and block formats | `MacaqConfig`, `NVFP4Config`, `NF12Config`, `TTBlockfloatConfig`, `FP8Config` |
+| Other weight formats and encoders | `RTNConfig`, `SINQConfig`, `GGUFConfig`, `BitsAndBytesConfig` |
+
+For runtime method selection or serialized checkpoint data, use the corresponding entry point.
+
+- `QuantizeConfig(...)` selects the concrete config from the supplied fields. A misspelled or
   method-incompatible keyword is a user error, so it fails closed.
 - `from_quant_config(...)` reads `quantize_config.json` from an existing
   checkpoint. It stays lenient so old checkpoints keep loading.

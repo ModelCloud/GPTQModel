@@ -4,7 +4,6 @@
 import torch
 from torch import nn
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_bidirectional_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
@@ -16,6 +15,9 @@ from transformers.modeling_outputs import (
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.vision_patches import patch_position_ids
 
 from ..auto import AutoModel, NativePreTrainedModel
 from ..clip.modeling_clip import CLIPAttention, CLIPEncoder, CLIPEncoderLayer
@@ -44,15 +46,7 @@ class Idefics2VisionEmbeddings(nn.Module):
 
     def forward(self, pixel_values, patch_attention_mask):
         patches = self.patch_embedding(pixel_values).flatten(2).transpose(1, 2)
-        heights = patch_attention_mask[:, :, 0].sum(-1).clamp_min(1)
-        widths = patch_attention_mask[:, 0, :].sum(-1).clamp_min(1)
-        rows = torch.arange(patch_attention_mask.size(1), device=patches.device)
-        cols = torch.arange(patch_attention_mask.size(2), device=patches.device)
-        buckets = torch.arange(1, self.side, device=patches.device).float() / self.side
-        y = torch.bucketize(rows[None] / heights[:, None], buckets, right=True)
-        x = torch.bucketize(cols[None] / widths[:, None], buckets, right=True)
-        positions = (y[:, :, None] * self.side + x[:, None]).masked_fill(~patch_attention_mask.bool(), 0)
-        return patches + self.position_embedding(positions.flatten(1))
+        return patches + self.position_embedding(patch_position_ids(patch_attention_mask, self.side))
 
 
 class Idefics2EncoderLayer(CLIPEncoderLayer):

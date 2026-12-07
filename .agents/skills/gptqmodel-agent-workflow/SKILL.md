@@ -86,6 +86,12 @@ compatibility change is needed, record the release condition for removing it.
 
 ## After marking ready
 
+For each PR that reduces the Transformers dependency, review the final diff
+for duplicated model math, checkpoint handling, cache and dispatch logic, and
+test setup before merging. Reuse equivalent implementations and keep the
+model-specific behavior explicit. Rerun the affected paths after consolidation
+and record the deduplication and verification in the PR description.
+
 For claimed-issue PRs, follow the same PR through these checks:
 
 1. Wait for GitHub Actions to finish the `Ruff Check` workflow's

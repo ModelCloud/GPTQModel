@@ -9,9 +9,10 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ...dispatch import is_dispatch_cache
 from ..native.minimax.modeling_minimax import (

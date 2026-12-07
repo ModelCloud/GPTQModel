@@ -255,3 +255,46 @@ def test_scale_search_survives_a_dead_layer_in_fp16():
     assert bool(torch.isfinite(best).all())
     assert bool((best > 0).all())
     assert all(bool(torch.isfinite(loss)) for loss in history)
+
+
+def test_shared_search_and_packed_replay_with_frameworks_blocked():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    program = """
+import sys
+class Guard:
+    def find_spec(self, name, *args):
+        if name.split('.')[0] in ('transformers', 'gptqmodel'):
+            raise AssertionError(name)
+sys.meta_path.insert(0, Guard())
+
+import torch
+from gptqmodel_torch.awq import awq_linear
+from gptqmodel_torch.awq_quantize import quantize_awq_weight
+from gptqmodel_torch.awq_search import activation_mean, candidate_scales, replay_mse, search, weight_mean
+
+for device in ['cpu'] + (['cuda'] if torch.cuda.is_available() else []):
+    torch.manual_seed(43)
+    w = torch.randn(24, 32, device=device, dtype=torch.float16)
+    x = torch.randn(12, 32, device=device, dtype=torch.float16)
+    ref = x @ w.T
+    scales = list(candidate_scales(activation_mean(x, 3), weight_mean([w], 16)))
+    independent = []
+    def objective(s):
+        packed = quantize_awq_weight(w * s, group_size=16)
+        replay = awq_linear(x / s, **packed, group_size=16, bits=4)
+        chunks = list(zip(ref.split(5), replay.split(5)))
+        expected = sum((a-b).float().square().sum().item() for a,b in chunks) / ref.numel()
+        independent.append((expected, s.clone()))
+        loss = replay_mse(iter(chunks), device=device, denominator_floor=1)
+        assert loss.dtype == torch.float64 and loss.item() == expected
+        return loss
+    actual, loss, history = search(objective, scales)
+    best, expected = min(independent, key=lambda item: item[0])
+    assert loss == best and torch.equal(actual, expected.cpu()) and len(history) == 20
+    assert replay_mse([], device=device, denominator_floor=1).item() == 0
+    assert replay_mse([], device=device, denominator_floor=0).isnan()
+"""
+    subprocess.run([sys.executable, "-c", program], cwd=Path(__file__).resolve().parents[1], check=True)

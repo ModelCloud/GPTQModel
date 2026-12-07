@@ -4,7 +4,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.activations import ACT2FN
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.generation import ClassifierFreeGuidanceLogitsProcessor, GenerationMixin, LogitsProcessorList
@@ -14,6 +13,8 @@ from transformers.modeling_outputs import BaseModelOutputWithPastAndCrossAttenti
 from transformers.utils import can_return_tuple
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..native.auto import NativePreTrainedModel
 from ..native.bart.modeling_bart import BartAttention

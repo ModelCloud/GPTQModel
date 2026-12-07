@@ -101,7 +101,7 @@ def test_generic_api_rejects_unregistered_model_family(tmp_path):
     from gptqmodel_torch import load_checkpoint
     from gptqmodel_torch.checkpoint import quantize_checkpoint
 
-    (tmp_path / "config.json").write_text(json.dumps({"model_type": "mixtral"}))
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "unregistered_decoder"}))
     with pytest.raises(ValueError, match="Unsupported standalone decoder"):
         load_checkpoint(tmp_path)
     with pytest.raises(ValueError, match="Unsupported standalone decoder"):

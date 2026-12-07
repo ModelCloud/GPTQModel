@@ -24,12 +24,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
-from gptqmodel.utils.dataset_loader import load_dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel import CalibrationConfig, GPTQModel
-from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig, VPTQConfig
+from gptqmodel.quantization.config import FORMAT, GPTQConfig, VPTQConfig
 from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.dataset_loader import load_dataset
 
 
 WIKITEXT_DATASET = "Salesforce/wikitext"
@@ -91,8 +91,7 @@ def _build_quant_config(name: str):
     if name.startswith("gptq"):
         bits = int(name.removeprefix("gptq"))
         return (
-            QuantizeConfig(
-                method=METHOD.GPTQ,
+            GPTQConfig(
                 format=FORMAT.GPTQ,
                 bits=bits,
                 group_size=128,

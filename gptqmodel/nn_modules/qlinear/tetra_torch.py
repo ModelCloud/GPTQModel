@@ -44,6 +44,8 @@ def _wht(x: torch.Tensor) -> torch.Tensor:
 class TetraLinear(WeightOnlyQuantLinear):
     """Tetra linear layer with the portable Torch decode and GEMM."""
 
+    MIN_ROTATION_MAGNITUDE = 1.0
+    CODE_BUFFER = "codes"
     CHECKPOINT_REQUIRED_BUFFERS = (
         "codes",
         "row_scales",
@@ -109,7 +111,7 @@ class TetraLinear(WeightOnlyQuantLinear):
 
     @classmethod
     def checkpoint_tensor_rules(cls, module_config):
-        return tetra_tensor_rules(module_config)
+        return tetra_tensor_rules(module_config, code_buffer=cls.CODE_BUFFER)
 
     @classmethod
     def validate(
@@ -165,7 +167,7 @@ class TetraLinear(WeightOnlyQuantLinear):
         percdamp: float = 0.01,
         dtype: Optional[torch.dtype] = None,
         bias_dtype: Optional[torch.dtype] = None,
-        backend: BACKEND = BACKEND.TETRA_TORCH,
+        backend: Optional[BACKEND] = None,
         name: Optional[str] = None,
         **kwargs,
     ):
@@ -174,7 +176,7 @@ class TetraLinear(WeightOnlyQuantLinear):
             in_features=int(in_features),
             out_features=int(out_features),
             bias=bias,
-            backend=backend,
+            backend=backend or self.SUPPORTS_BACKENDS[0],
             adapter=adapter,
             name=name,
             register_buffers=False,
@@ -202,7 +204,7 @@ class TetraLinear(WeightOnlyQuantLinear):
         device = torch.device("cpu")
         with torch.inference_mode(False):
             self.register_buffer(
-                "codes",
+                self.CODE_BUFFER,
                 torch.zeros((self.out_features, self.nblocks, 6), dtype=torch.uint8, device=device),
             )
             self.register_buffer(
@@ -235,7 +237,7 @@ class TetraLinear(WeightOnlyQuantLinear):
 
     def _validate_loaded_state(self) -> None:
         expected = {
-            "codes": (self.out_features, self.nblocks, 6),
+            self.CODE_BUFFER: (self.out_features, self.nblocks, 6),
             "row_scales": (self.out_features,),
             "gain_centroids": (2,),
             "rotation_signs": (self.in_features,),
@@ -266,10 +268,11 @@ class TetraLinear(WeightOnlyQuantLinear):
                     "finite and positive."
                 )
         signs = self.rotation_signs
-        if not bool((torch.isfinite(signs) & ((signs == 1.0) | (signs == -1.0))).all()):
+        magnitude = signs.abs()
+        if not bool(((magnitude >= self.MIN_ROTATION_MAGNITUDE) & (magnitude <= 1)).all()):
             raise ValueError(
                 f"{type(self).__name__} `{self.name}`: buffer `rotation_signs` must "
-                "contain only finite +1/-1 values."
+                f"have magnitudes in [{self.MIN_ROTATION_MAGNITUDE}, 1]."
             )
         small = self.rotation_small
         if not bool((torch.isfinite(small) & (small.abs() <= 1.0 + 1e-5)).all()):
@@ -286,10 +289,14 @@ class TetraLinear(WeightOnlyQuantLinear):
         self._validate_loaded_state()
         super().post_init(**kwargs)
 
+    codec_tables = staticmethod(tetra_tables)
+    decode_words = staticmethod(tetra_decode_words)
+    decode_weights = staticmethod(tetra_decode_weights)
+
     def _get_tables(self):
         device = self.codes.device
         if self._tables is None or self._tables_device != device:
-            self._tables = tetra_tables(device)
+            self._tables = self.codec_tables(device)
             self._tables_device = device
         return self._tables
 
@@ -397,7 +404,7 @@ class TetraLinear(WeightOnlyQuantLinear):
             .expand(end - start, self.nblocks)
             .reshape(-1)
         )
-        weights = tetra_decode_weights(
+        weights = self.decode_weights(
             words,
             row_scales,
             self.gain_centroids.float(),
@@ -418,7 +425,7 @@ class TetraLinear(WeightOnlyQuantLinear):
             .expand(self.out_features, self.nblocks)
             .reshape(-1)
         )
-        weights, _ = tetra_decode_words(
+        weights, _ = self.decode_words(
             words,
             row_scales,
             self.gain_centroids.float(),

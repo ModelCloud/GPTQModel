@@ -1,0 +1,323 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Post-norm BERT-family causal decoders with absolute or rotary positions."""
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from .activations import ACT2FN
+from .bart import _SelfCache, _SourceAdapter
+from .checkpoint import CheckpointIndexView
+from .dispatch import ContinuousDispatch
+from .encoder_decoder import _CrossAttentionCache, _EncoderDecoderCache
+from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
+from .nn import positions_from_nonpadding_ids, rotate_pairs
+from .outputs import DecoderOutput
+
+
+_ROBERTA_HEADS = {
+    "roberta": "RobertaForCausalLM",
+    "camembert": "CamembertForCausalLM",
+    "xlm-roberta": "XLMRobertaForCausalLM",
+    "data2vec-text": "Data2VecTextForCausalLM",
+}
+_HEADS = {
+    "bert": "BertLMHeadModel",
+    "bert-generation": "BertGenerationDecoder",
+    "ernie": "ErnieForCausalLM",
+    "roformer": "RoFormerForCausalLM",
+    **_ROBERTA_HEADS,
+}
+
+
+class _Attention(nn.Module):
+    def __init__(self, config, group, index, cross):
+        super().__init__()
+        width = config["hidden_size"]
+        self.heads = config["num_attention_heads"]
+        self.index = index
+        self.cross = cross
+        self.rotary_value = config.get("rotary_value", False)
+
+        def projection():
+            return nn.Linear(width, width) if cross else packed_linear(config, width, width, group, True)
+
+        self.self = nn.Module()
+        for name in ("query", "key", "value"):
+            setattr(self.self, name, projection())
+        self.output = nn.Module()
+        self.output.dense = projection()
+        self.output.LayerNorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
+
+    def split(self, tensor):
+        return tensor.unflatten(-1, (self.heads, -1)).transpose(1, 2)
+
+    def forward(self, hidden, source, mask, cache, rotations=None):
+        q = self.split(self.self.query(hidden))
+        if self.cross and cache is not None and cache.is_updated.get(self.index):
+            k, v = cache.layers[self.index]
+        else:
+            k, v = self.split(self.self.key(source)), self.split(self.self.value(source))
+            if rotations is not None:
+                q, k = rotate_pairs(q, *rotations), rotate_pairs(k, *rotations)
+                if self.rotary_value:
+                    v = rotate_pairs(v, *rotations)
+            if cache is not None:
+                k, v = cache.update(k, v, self.index)
+                if self.cross:
+                    cache.is_updated[self.index] = True
+        mixed = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+        return self.output.LayerNorm(hidden + self.output.dense(mixed.transpose(1, 2).reshape_as(hidden)))
+
+
+class _Layer(nn.Module):
+    def __init__(self, config, index, group, activation):
+        super().__init__()
+        width, inner = config["hidden_size"], config["intermediate_size"]
+        self.attention = _Attention(config, group, index, False)
+        if config.get("add_cross_attention"):
+            self.crossattention = _Attention(config, group, index, True)
+        self.intermediate = nn.Module()
+        self.intermediate.dense = packed_linear(config, width, inner, group, True)
+        self.output = nn.Module()
+        self.output.dense = packed_linear(config, inner, width, group, True)
+        self.output.LayerNorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
+        self.activate = activation
+
+    def forward(self, x, mask, source, source_mask, cache, rotations):
+        x = self.attention(x, x, mask, getattr(cache, "self_attention_cache", cache), rotations)
+        if source is not None:
+            x = self.crossattention(x, source, source_mask, getattr(cache, "cross_attention_cache", None))
+        return self.output.LayerNorm(x + self.output.dense(self.activate(self.intermediate.dense(x))))
+
+
+class _LMHead(nn.Module):
+    def __init__(self, config, transform, activation, embedding_width):
+        super().__init__()
+        width, vocab = config["hidden_size"], config["vocab_size"]
+        if config["model_type"] in _ROBERTA_HEADS:
+            self.dense = nn.Linear(width, width)
+            self.layer_norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
+        elif transform:
+            self.transform = nn.Module()
+            self.transform.dense = nn.Linear(width, embedding_width)
+            self.transform.LayerNorm = nn.LayerNorm(embedding_width, eps=config["layer_norm_eps"])
+        self.activation = activation
+        separate_bias = config["model_type"] in _ROBERTA_HEADS and not config.get("tie_word_embeddings", True)
+        self.decoder = nn.Linear(embedding_width, vocab, bias=separate_bias)
+        self.bias = nn.Parameter(torch.zeros(vocab))
+
+    def forward(self, x):
+        if hasattr(self, "dense"):
+            x = self.layer_norm(F.gelu(self.dense(x)))
+        elif hasattr(self, "transform"):
+            x = self.transform.LayerNorm(self.activation(self.transform.dense(x)))
+        # Production restores the canonical prediction bias even when an older
+        # writer also serialized a separate decoder.bias tensor.
+        return F.linear(x, self.decoder.weight, self.bias)
+
+
+class StandaloneBert(_StandaloneDecoder):
+    """Post-norm BERT-family decoder."""
+
+    def __init__(self, config):
+        nn.Module.__init__(self)
+        family = config.get("model_type")
+        architectures = config.get("architectures")
+        if (
+            family not in _HEADS
+            or config.get("is_decoder") is not True
+            or (architectures and _HEADS[family] not in architectures)
+        ):
+            raise ValueError("Expected a registered BERT-family causal LM with is_decoder=true")
+        if config.get("position_embedding_type", "absolute") != "absolute":
+            raise ValueError("BERT-family decoder requires absolute position embeddings")
+        config = config.copy()
+        self.family = family
+        for name in (
+            "vocab_size",
+            "hidden_size",
+            "intermediate_size",
+            "num_hidden_layers",
+            "num_attention_heads",
+            "max_position_embeddings",
+        ):
+            _positive_int(config.get(name), name)
+        width = config["hidden_size"]
+        if width % config["num_attention_heads"]:
+            raise ValueError("hidden_size must be divisible by num_attention_heads")
+        eps = _positive_float(config.setdefault("layer_norm_eps", 1e-12), "layer_norm_eps")
+        act = config.get("hidden_act", "gelu")
+        if act not in ("gelu", "relu", "silu", "gelu_pytorch_tanh"):
+            raise ValueError(f"Unsupported BERT activation {act!r}")
+        activation = ACT2FN[act]
+        self.config = config
+        group = packed_group_size(config)
+        roformer = family == "roformer"
+        embedding_width = (config.get("embedding_size") or width) if roformer else width
+        self.relative_to_pad = family in _ROBERTA_HEADS
+        if self.relative_to_pad:
+            self.prefix = "data2vec_text" if family == "data2vec-text" else "roberta"
+        else:
+            self.prefix = family if family in {"ernie", "roformer"} else "bert"
+        backbone = nn.Module()
+        setattr(self, self.prefix, backbone)
+        emb = backbone.embeddings = nn.Module()
+        self.pad_id = config.get("pad_token_id", 1 if self.relative_to_pad else 0)
+        emb.word_embeddings = nn.Embedding(config["vocab_size"], embedding_width, padding_idx=self.pad_id)
+        if not roformer:
+            emb.position_embeddings = nn.Embedding(
+                config["max_position_embeddings"], width, padding_idx=self.pad_id if self.relative_to_pad else None
+            )
+        if family != "bert-generation":
+            emb.token_type_embeddings = nn.Embedding(config.get("type_vocab_size", 2), embedding_width)
+        if family == "ernie" and config.get("use_task_id"):
+            emb.task_type_embeddings = nn.Embedding(config.get("task_type_vocab_size", 3), width)
+        emb.LayerNorm = nn.LayerNorm(embedding_width, eps=eps)
+        if embedding_width != width:
+            backbone.embeddings_project = nn.Linear(embedding_width, width)
+        backbone.encoder = nn.Module()
+        if roformer:
+            head_dim = width // config["num_attention_heads"]
+            if head_dim % 2:
+                raise ValueError("RoFormer requires even attention head dimensions")
+            backbone.encoder.embed_positions = nn.Embedding(config["max_position_embeddings"], head_dim, _freeze=True)
+        backbone.encoder.layer = nn.ModuleList(
+            _Layer(config, i, group, activation) for i in range(config["num_hidden_layers"])
+        )
+        self.layer_windows = (None,) * len(backbone.encoder.layer)
+        self.window, self.mixed_windows = None, False
+        generation = family == "bert-generation"
+        self.head_path = "lm_head" if generation or self.relative_to_pad else "cls.predictions"
+        head = _LMHead(config, not generation, activation, embedding_width)
+        if self.head_path == "lm_head":
+            self.lm_head = head
+        else:
+            self.cls = nn.Module()
+            self.cls.predictions = head
+        self.tied_weights = config.get("tie_word_embeddings", True)
+        self.tied_embedding_key = self.prefix + ".embeddings.word_embeddings.weight"
+        self.tied_head_key = self.head_path + ".decoder.weight"
+        self.tie_weights()
+        self.eval()
+
+    def normalize_checkpoint_index(self, index):
+        canonical = self.head_path + ".bias"
+        alias = self.head_path + ".decoder.bias"
+        refs = dict(index.refs)
+        if self.relative_to_pad and not self.tied_weights:
+            # Untied checkpoints may store distinct outer and projection biases.
+            # Older writers save just one when both names refer to the same tensor.
+            if canonical in refs:
+                refs.setdefault(alias, refs[canonical])
+            elif alias in refs:
+                refs[canonical] = refs[alias]
+            return CheckpointIndexView(refs)
+        if alias in refs:
+            alternate = refs.pop(alias)
+            if canonical in refs and not torch.equal(refs[canonical].load(), alternate.load()):
+                raise ValueError("Tied prediction biases contain different values")
+            refs.setdefault(canonical, alternate)
+        return CheckpointIndexView(refs)
+
+    def tie_weights(self):
+        if self.tied_weights:
+            self.get_submodule(self.head_path).decoder.weight = self.backbone.embeddings.word_embeddings.weight
+
+    @property
+    def backbone(self):
+        return getattr(self, self.prefix)
+
+    @property
+    def dtype(self):
+        return self.backbone.embeddings.word_embeddings.weight.dtype
+
+    @property
+    def device(self):
+        return self.backbone.embeddings.word_embeddings.weight.device
+
+    def forward(
+        self,
+        input_ids=None,
+        position_ids=None,
+        attention_mask=None,
+        cache=None,
+        use_cache=False,
+        *,
+        inputs_embeds=None,
+        token_type_ids=None,
+        task_type_ids=None,
+        encoder_hidden_states=None,
+        encoder_attention_mask=None,
+    ):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("Supply exactly one of input_ids and inputs_embeds")
+        emb = self.backbone.embeddings
+        x = emb.word_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
+        if x.ndim != 3 or x.size(-1) != emb.word_embeddings.embedding_dim or not x.size(1):
+            raise ValueError("Expected a nonempty sequence of decoder embeddings")
+        if use_cache and cache is None:
+            cache = _SelfCache(self.layer_windows)
+        if encoder_hidden_states is not None:
+            if not self.config.get("add_cross_attention"):
+                raise ValueError("Encoder states require add_cross_attention=True")
+            if encoder_hidden_states.ndim != 3 or (encoder_hidden_states.size(0), encoder_hidden_states.size(2)) != (
+                x.size(0),
+                self.config["hidden_size"],
+            ):
+                raise ValueError("Source must have shape [batch, source length, hidden size]")
+            if cache is not None and not hasattr(cache, "cross_attention_cache"):
+                cache = _EncoderDecoderCache(cache, _CrossAttentionCache())
+        offset = cache.get_seq_length() if cache is not None else 0
+        timeline = torch.arange(x.size(1), device=x.device) + offset
+        if position_ids is None:
+            if self.relative_to_pad and input_ids is not None:
+                position_ids = positions_from_nonpadding_ids(input_ids, self.pad_id, offset)
+            elif self.relative_to_pad:
+                position_ids = torch.arange(x.size(1), device=x.device)[None] + self.pad_id + 1
+            else:
+                position_ids = timeline[None]
+        for name, ids in (("token_type_embeddings", token_type_ids), ("task_type_embeddings", task_type_ids)):
+            bank = getattr(emb, name, None)
+            if bank is not None:
+                x = x + (bank.weight[0] if ids is None else bank(ids))
+        rotations = None
+        if self.family == "roformer":
+            rotations = self.backbone.encoder.embed_positions(position_ids).unsqueeze(1).chunk(2, dim=-1)
+        else:
+            x = x + emb.position_embeddings(position_ids)
+        x = emb.LayerNorm(x)
+        if hasattr(self.backbone, "embeddings_project"):
+            x = self.backbone.embeddings_project(x)
+        mask = attention_mask
+        if mask is None or mask.ndim == 2:
+            causal = torch.arange(offset + x.size(1), device=x.device) <= timeline[:, None]
+            if mask is not None and mask.shape != (x.size(0), offset + x.size(1)):
+                raise ValueError("attention_mask must cover the decoder sequence")
+            mask = causal if mask is None else causal & mask[:, None, None, :].bool()
+        source_mask = None
+        if encoder_attention_mask is not None:
+            if encoder_hidden_states is None or encoder_attention_mask.shape != encoder_hidden_states.shape[:2]:
+                raise ValueError("encoder_attention_mask must cover the encoder states")
+            source_mask = encoder_attention_mask[:, None, None, :].bool()
+        for layer in self.backbone.encoder.layer:
+            x = layer(x, mask, encoder_hidden_states, source_mask, cache, rotations)
+        return DecoderOutput(self.get_submodule(self.head_path)(x), cache)
+
+    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
+        if self.training or self.device.type not in {"cpu", "cuda"}:
+            raise ValueError("Continuous dispatch requires an evaluation-mode CPU or CUDA model")
+        return ContinuousDispatch(
+            self,
+            device=self.device,
+            dtype=self.dtype,
+            page_size=page_size,
+            max_batch_size=max_batch_size,
+            max_prefix_pages=max_prefix_pages,
+            layer_count=len(self.layer_windows),
+            vocab_size=self.config["vocab_size"],
+            conditional=_SourceAdapter(self),
+            model_masks=self.relative_to_pad,
+            full_prefill=self.relative_to_pad,
+        )

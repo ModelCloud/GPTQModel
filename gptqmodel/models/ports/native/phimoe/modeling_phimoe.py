@@ -4,10 +4,12 @@
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 from transformers.modeling_rope_utils import dynamic_rope_update
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.output_capturing import OutputRecorder
+
+from gptqmodel_torch.nn import rotary_cos_sin
+from gptqmodel_torch.phimoe_ops import PhimoeMultiplier, longrope_tables, sparsemixer
 
 from ..llama.modeling_llama import (
     LlamaAttention,
@@ -28,62 +30,14 @@ class PhimoeRotaryEmbedding(LlamaRotaryEmbedding):
     @dynamic_rope_update
     def forward(self, x, position_ids):
         params = self.config.rope_parameters
-        scale = self.attention_scaling
-        frequencies = self.inv_freq
         if self.rope_type == "longrope":
-            long_context = position_ids.max() + 1 > params["original_max_position_embeddings"]
-            scale = params["long_mscale"] if long_context else params["short_mscale"]
-            frequencies = self.original_inv_freq
-        phase = position_ids.float().unsqueeze(-1) * frequencies.float()
-        phase = torch.cat((phase, phase), dim=-1)
-        return (phase.cos() * scale).to(x.dtype), (phase.sin() * scale).to(x.dtype)
+            return longrope_tables(position_ids, self.original_inv_freq, x.dtype,
+                                   params["original_max_position_embeddings"], params["short_mscale"], params["long_mscale"])
+        return rotary_cos_sin(position_ids, self.inv_freq, x.dtype, self.attention_scaling)
 
 
 class PhimoeAttention(LlamaAttention):
     pass
-
-
-class PhimoeMultiplier(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, scores, multiplier, selected_experts, masked_gates, mask_for_one):
-        ctx.save_for_backward(multiplier, selected_experts, masked_gates)
-        return multiplier * mask_for_one
-
-    @staticmethod
-    def backward(ctx, grad_at_output):
-        weights, selected, probabilities = ctx.saved_tensors
-        scale = weights * grad_at_output
-        grad = -probabilities * scale
-        grad.scatter_add_(1, selected, scale)
-        return grad, None, None, None, None
-
-
-def sparsemixer(scores, jitter_eps, training, top_k=2):
-    remaining = scores
-    weights, selections = [], []
-    for slot in range(top_k):
-        maximum, best = remaining.max(dim=-1, keepdim=True)
-        difference = (maximum - remaining) / torch.maximum(remaining.abs(), maximum)
-        allowed = remaining.masked_fill(difference > 2 * jitter_eps, -torch.inf)
-        probabilities = F.softmax(allowed, dim=-1)
-        if training:
-            selected = (allowed - torch.empty_like(allowed).exponential_().log()).argmax(-1, keepdim=True)
-            weight = probabilities.gather(1, selected)
-            sample = torch.rand_like(weight)
-            if slot:
-                # SparseMixer redraws its midpoint sample after selecting the next expert.
-                sample.uniform_()
-            full = (selected == best) | (sample > 0.75)
-            weight = PhimoeMultiplier.apply(
-                scores, weight, selected, probabilities, torch.where(full, 1.0, 0.3333).to(weight.dtype)
-            )
-        else:
-            selected = best
-            weight = probabilities.gather(1, selected)
-        remaining = remaining.scatter(1, selected, -torch.inf)
-        weights.append(weight)
-        selections.append(selected)
-    return torch.cat(weights, dim=-1), torch.cat(selections, dim=-1)
 
 
 class PhimoeExperts(mixtral.MixtralExperts):

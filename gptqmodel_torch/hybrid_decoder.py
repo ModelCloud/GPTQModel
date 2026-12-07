@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Shared direct cache and padding conventions for hybrid attention/SSM decoders."""
+
+import torch
+
+from .llama import _AppendCache, _StandaloneDecoder
+from .mamba import _StateCache
+
+
+class _HybridCache(_AppendCache, _StateCache):
+    def __init__(self, windows):
+        _AppendCache.__init__(self, windows)
+        _StateCache.__init__(self)
+
+    def get_seq_length(self, layer_idx=None):
+        return _AppendCache.get_seq_length(self, layer_idx)
+
+
+class HybridDecoder(_StandaloneDecoder):
+    dispatch_model_masks = True
+    final_norm_name = "final_layernorm"
+
+    def forward(
+        self,
+        input_ids=None,
+        position_ids=None,
+        attention_mask=None,
+        cache=None,
+        use_cache=False,
+        *,
+        inputs_embeds=None,
+    ):
+        if use_cache and cache is None:
+            cache = _HybridCache(self.layer_windows)
+        return super().forward(
+            input_ids,
+            position_ids,
+            attention_mask,
+            cache,
+            use_cache,
+            inputs_embeds=inputs_embeds,
+            padding=attention_mask,
+        )
+
+    def run_layers(self, x, input_ids, rotations, masks, cache, *, padding=None):
+        recurrent_mask = None
+        if isinstance(padding, dict):
+            padding = padding.get("linear_attention")
+        if isinstance(padding, torch.Tensor) and padding.ndim == 2 and x.size(1) > 1:
+            recurrent_mask = padding[:, -x.size(1) :, None].to(x.dtype)
+        start = cache.get_seq_length() if isinstance(cache, _HybridCache) else None
+        for layer in self.model.layers:
+            x = layer(x, rotations, masks[None], recurrent_mask, cache)
+        if start is not None:
+            # Sequential hybrids may have a recurrent layer at index zero, or no attention layers.
+            cache.seen = start + x.size(1)
+        return x

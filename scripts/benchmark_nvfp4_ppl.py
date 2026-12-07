@@ -39,9 +39,8 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import (
     FORMAT,
-    METHOD,
+    GPTQConfig,
     NVFP4Config,
-    QuantizeConfig,
 )
 from gptqmodel.utils.backend import BACKEND
 
@@ -87,7 +86,7 @@ def _build_config(name: str, args: argparse.Namespace):
         "offload_to_disk": False,
     }
     if name == "gptq":
-        return QuantizeConfig(method=METHOD.GPTQ, group_size=args.group_size, format=FORMAT.GPTQ, **common)
+        return GPTQConfig(group_size=args.group_size, format=FORMAT.GPTQ, **common)
     if name == "nvfp4-max":
         return NVFP4Config(group_size=NVFP4_BLOCK, scale_selector="max", **common)
     if name == "nvfp4-schur":

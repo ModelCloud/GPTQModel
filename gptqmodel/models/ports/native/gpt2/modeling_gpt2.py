@@ -9,7 +9,7 @@ import torch
 from dataclasses import dataclass
 from transformers.utils import ModelOutput
 from torch import nn
-from transformers.activations import ACT2FN
+from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_bidirectional_mask

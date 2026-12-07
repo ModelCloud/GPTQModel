@@ -4,7 +4,7 @@
 
 import torch
 from torch import nn
-from transformers.activations import ACT2FN
+from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask, create_masks_for_generate
@@ -377,7 +377,8 @@ class Gemma3Model(Gemma3PreTrainedModel):
             if self.config.image_token_id >= self.vocab_size:
                 ids = ids.masked_fill(ids == self.config.image_token_id, 0)
             inputs_embeds = self.language_model.embed_tokens(ids)
-        image_output = (mm_encoder_outputs or {}).get("image_outputs")
+        encoded = mm_encoder_outputs or {}
+        image_output = encoded.get("image", encoded.get("image_outputs"))
         if image_output is None and pixel_values is not None:
             image_output = self.get_image_features(pixel_values, return_dict=True)
         if image_output is not None:

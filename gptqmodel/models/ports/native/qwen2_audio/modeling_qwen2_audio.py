@@ -13,6 +13,8 @@ from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPa
 from transformers.utils import can_return_tuple
 from transformers.utils.output_capturing import capture_outputs
 
+from gptqmodel_torch.log_mel_encoder import log_mel_embeddings
+
 from ..auto import AutoModel, NativePreTrainedModel
 from ..voxtral.modeling_voxtral import VoxtralEncoder
 from .configuration_qwen2_audio import Qwen2AudioConfig, Qwen2AudioEncoderConfig
@@ -23,10 +25,8 @@ class Qwen2AudioEncoder(VoxtralEncoder):
 
     @capture_outputs
     def forward(self, input_features, attention_mask=None, **kwargs):
-        if input_features.size(-1) != 2 * self.max_source_positions:
-            raise ValueError("Audio features must fill the encoder context")
-        state = F.gelu(self.conv2(F.gelu(self.conv1(input_features)))).transpose(1, 2)
-        state = F.dropout(state + self.embed_positions.weight, self.dropout, self.training)
+        state = log_mel_embeddings(input_features, self.conv1, self.conv2, self.embed_positions)
+        state = F.dropout(state, self.dropout, self.training)
         for layer in self.layers:
             if self.training and torch.rand(()) < self.layerdrop:
                 continue

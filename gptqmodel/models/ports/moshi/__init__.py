@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """The temporal causal decoder used by Moshi, accepting text or fused embeddings."""
 from torch import nn
-from transformers.activations import ACT2FN
 from transformers.modeling_layers import GradientCheckpointingLayer
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import (

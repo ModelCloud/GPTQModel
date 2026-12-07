@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 from transformers import initialization as init
-from transformers.activations import ACT2FN
+from gptqmodel_torch.activations import ACT2FN
 from transformers.integrations.moe import use_experts_implementation
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import MoeModelOutputWithPast

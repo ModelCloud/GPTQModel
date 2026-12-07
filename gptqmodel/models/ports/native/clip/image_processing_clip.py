@@ -20,6 +20,8 @@ from transformers.image_utils import OPENAI_CLIP_MEAN, OPENAI_CLIP_STD, PILImage
 from transformers.processing_utils import ImagesKwargs, Unpack
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.clip_image import center_crop
+
 
 @auto_docstring
 class CLIPImageProcessor(TorchvisionBackend):
@@ -34,6 +36,9 @@ class CLIPImageProcessor(TorchvisionBackend):
     do_rescale = True
     do_normalize = True
     do_convert_rgb = True
+
+    def center_crop(self, image, size, **kwargs):
+        return center_crop(image, size.height, size.width)
 
     def __init__(self, **kwargs: Unpack[ImagesKwargs]):
         # for backwards compatibility of KOSMOS-2

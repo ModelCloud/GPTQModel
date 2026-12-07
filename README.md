@@ -35,6 +35,10 @@
 
 **7.15.0** · Unreleased
 
+- **LLVQ** adds native 2-bit Leech-lattice shape–gain checkpoints, attention-sink exclusion during calibration, and accelerated CUDA encoding and inference. On NVIDIA GB10, balanced quantization of Llama 3.2 1B fell from 42m07s to 9m30s with identical checkpoint tensors. [LLVQ](docs/llvq.md) · [Benchmark](https://github.com/ModelCloud/GPTQModel/pull/6869)
+- **Standalone PyTorch** supports checkpoint conversion, packed inference, and calibrated GPTQ across supported model families without installing Transformers. Coverage varies by architecture and operation. [Coverage matrix](docs/standalone-transformers-coverage.md)
+- **Generation** adds continuous batching with native paged KV prefix sharing on supported decoders. SealKV adds 2–4-bit KV-cache compression with fused CUDA decode for native Llama and Qwen3. [Continuous decoding](#continuous-decoding-with-a-native-kv-cache) · [SealKV](docs/turboquant.md#sealkv)
+- **Qwen4 MoE** supports separate quantization of tagged n-gram embedding tables through `EngramConfig`. [Implementation and usage](https://github.com/ModelCloud/GPTQModel/pull/6849)
 - **Models** now include Qwen4 dense, Qwen4 MoE (including 35B-A3B), and Molmo3. Transformers 5.26.0 is the new minimum. [Model ports](docs/transformers5-model-ports.md)
 - **FITQ** adds 2–6-bit trellis quantization with CPU encoding and accelerated inference. [FITQ](docs/fitq.md)
 - **Kernels** gain fused FP16/BF16 NVFP4 inference and native EXL3 R4NX encoding on CUDA and ROCm. [NVFP4](docs/nvfp4.md) · [EXL3](docs/exl3-native-decode.md)
@@ -132,10 +136,11 @@ compatible deployment engine.
 | **[EXL3](https://github.com/ModelCloud/GPTQModel/wiki/EXL3)** | Variable-rate compression with target average bits per weight and mixed-tier allocation. [BF16 activation dispatch, the fused pre-scale, and the folded input-range guard](docs/exl3-wide-activation-dispatch.md). |
 | **[LeapQuant](docs/leapquant.md)** | Runtime quantization of the linear-attention recurrent state for Gated DeltaNet and Kimi Delta Attention, with per-window quantization and Compensator Tokens. It is not a checkpoint format. |
 | **[SealKV](docs/turboquant.md#sealkv)** | Runtime KV-cache compression with independently selectable 2-, 3-, or 4-bit keys and values and CUDA trellis encoding and fused decode. [Measured quality](docs/turboquant.md#sealkv-quality-versus-bf16) · [KV-cache sizes](docs/turboquant.md#kv-cache-size-reductions-versus-bf16) |
-| **Qwen4 MoE engram compression** | Pass `engram=EngramConfig(bits=3)` to `GPTQModel.load` to pack the tagged PLE n-gram embedding tables at 2, 3, or 4 bits per coordinate. Import `EngramConfig` from `gptqmodel`. Lookup decodes the requested rows. A 128-coordinate BF16 row takes 34, 50, or 66 bytes respectively including its scale, versus 256 bytes dense, plus a small shared codebook and rotation per table. |
+| **Qwen4 MoE engram compression** | `EngramConfig` provides quantization settings for model-tagged hashed n-gram embedding tables. Pass `engram=EngramConfig(bits=3)` to `GPTQModel.load` to pack the tagged PLE n-gram embedding tables at 2, 3, or 4 bits per coordinate. Import `EngramConfig` from `gptqmodel`. Lookup decodes the requested rows. A 128-coordinate BF16 row takes 34, 50, or 66 bytes respectively including its scale, versus 256 bytes dense, plus a small shared codebook and rotation per table. |
 | **[TurboQuant](docs/turboquant.md)** | Runtime quantization of the softmax-attention KV cache with rotated Lloyd-Max codebooks and a one-bit QJL key residual. It is not a checkpoint format. |
 | **[CPTC](docs/cptc.md)** | 1–6-bit trellis quantization with direct packing or two-sided YAQA calibration, fused NVIDIA CUDA and AMD RDNA4 kernels, and a native CPU encoder. |
 | **[VPTQ](https://github.com/ModelCloud/GPTQModel/wiki/VPTQ)** | Vector-codebook quantization for low-bit model compression. [Runtime kernel selection](docs/vptq.md#inference-and-checkpoint-compatibility). |
+| **[LLVQ](docs/llvq.md)** | 2-bit Leech lattice shape–gain quantization with shell indexing and a portable Torch decoder. |
 | **[Tetra](docs/tetra.md)** | Fixed 2-bit, 24-weight block quantization over the Leech lattice: one 48-bit Golay/trellis word per block with a shared rank table, rotation, two gain levels and a GPTQ-style block pass. |
 | **[FITQ](docs/fitq.md)** | Trellis-coded 16x16 tiles at 2, 2.5, 3, 3.5, 4, 5 or 6 bits per weight in a Hadamard-rotated basis ([format](https://github.com/Morrowmake/fitq)); integer-only decode with no lookup table. GPT-QModel's encoder is a tail-biting beam search inside block LDLQ. Native CUDA/RDNA4 kernels with `backend="fitq_cuda"` and a native CPU decoder with `backend="fitq_cpu"`. |
 | **[BitsAndBytes](https://github.com/ModelCloud/GPTQModel/wiki/BitsAndBytes)** | NF4/FP4 and INT8 quantization options. |
@@ -548,6 +553,8 @@ the checkpoint stores, whatever model dtype you request; see
 
 ### Quantization 🗜️
 
+Import the config for your method directly from `gptqmodel`, such as `GPTQConfig`, `AWQConfig`, or `LLVQConfig`. [All quantizer configs](docs/config-serialization.md)
+
 This example creates a 4-bit GPTQ checkpoint using 256 streamed C4 samples.
 Use calibration text representative of your workload; the dataset and precision
 settings affect the quality of the resulting model.
@@ -703,6 +710,7 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | [MACaQ](https://github.com/ModelCloud/GPTQModel/blob/main/docs/macaq.md) | Lorenz K. Muller et al., Huawei CSL | [Paper](https://arxiv.org/abs/2611.10649) · [Code](https://github.com/huawei-csl/MACaQ) |
 | [SINQ](docs/sinq.md) | Lorenz K. Muller et al., Huawei CSL | [Paper](https://arxiv.org/abs/2509.22944) · [Code](https://github.com/huawei-csl/SINQ) |
 | [TWLA](docs/twla.md) | Zhixiong Zhao et al., Houmo AI | [Paper](https://arxiv.org/abs/2606.13054) · [Code](https://github.com/Kishon-zzx/TWLA) |
+| [LLVQ](docs/llvq.md) | Tycho F. A. van der Ouderaa, Mart van Baalen, Paul Whatmough, and Markus Nagel | [Leech Lattice Vector Quantization for Efficient LLM Compression](https://arxiv.org/abs/2603.11021) |
 | [QQQ](https://github.com/ModelCloud/GPTQModel/wiki/QQQ) | Ying Zhang et al., Meituan | [Paper](https://arxiv.org/abs/2406.09904) |
 | [VPTQ](https://github.com/ModelCloud/GPTQModel/wiki/VPTQ) | Yifei Liu et al., Microsoft | [Paper](https://arxiv.org/abs/2409.17066) · [Code](https://github.com/microsoft/VPTQ) |
 | [GGUF](https://github.com/ModelCloud/GPTQModel/wiki/GGUF) / llama.cpp | Georgi Gerganov and ggml-org contributors | [Project](https://github.com/ggml-org/llama.cpp) |
@@ -757,9 +765,9 @@ Autoregressive decoding currently requires a resident single-device CPU or GPU m
 
 Enable the same worker for OpenAI-compatible chat requests with `model.serve(continuous_batching=True)`. This serving mode accepts single-choice greedy text requests with an EOS token or token limit.
 
-### Standalone 4-bit inference for Llama, Mistral, and Qwen2
+### Standalone 4-bit conversion and inference
 
-The standalone PyTorch API runs local Llama, Mistral, and dense Qwen2 causal decoders from token IDs without importing Transformers. This includes dense Qwen2.5 text checkpoints whose `model_type` is `qwen2`. Start with a dense safetensors directory or load an existing compatible 4-bit AWQ GEMM checkpoint directly.
+The standalone PyTorch API converts and runs local safetensors checkpoints on one CPU or CUDA device. The standalone wheel installs PyTorch and DataShoal, with no Transformers requirement. Call `gptqmodel_torch.supported_model_types()` for the current registry and see the standalone coverage report for model variants and verification. [Standalone coverage](docs/standalone-transformers-coverage.md)
 
 ```python
 from gptqmodel_torch import load_checkpoint
@@ -773,4 +781,17 @@ with model.continuous_batcher(page_size=16) as batcher:
     print(first.result(), second.result())
 ```
 
-The converter applies asymmetric groupwise round-to-nearest to each layer’s attention and MLP projections and writes AWQ GEMM safetensors. Embeddings, norms, and the language head keep their floating-point weights. This path supports single-device CPU or CUDA inference and standard or Llama 3 rotary embeddings. Mistral uses the sliding window declared in its config. Qwen2 uses the attention schedule declared for each layer, supports YaRN rotary scaling, and preserves its query, key, and value projection biases. Continuous decoding releases active KV pages that fall outside the window, with reusable prefix pages bounded separately by `max_prefix_pages`. Use the checkpoint’s tokenizer separately to turn text into IDs and generated IDs into text.
+By default, the converter applies asymmetric groupwise round-to-nearest to supported projections. Pass `checkpoint_format="gemm"` for AWQ or `checkpoint_format="gptq_v2"` for GPTQ v2. For compatible existing checkpoints, `load_checkpoint()` reads the packed weights directly. The standalone API takes token IDs and, for supported vision models, preprocessed pixel tensors. The checkpoint's tokenizer and processor can run separately.
+
+For calibrated 4-bit GPTQ on a supported dense checkpoint, pass representative unpadded token ID sequences. Supported calibration families include Llama, Mistral, Ministral 3, Qwen2, Qwen3, Gemma 2, and OLMo 3. Calibration runs on CPU, collects each projection group's activations, and replays the quantized groups in order. It accepts an iterable of token sequences or rectangular batches of token IDs.
+
+```python
+quantize_checkpoint(
+    "dense-llama",
+    "llama-gptq",
+    checkpoint_format="gptq_v2",
+    calibration_data=representative_token_sequences,
+    group_size=128,
+    desc_act=True,
+)
+```

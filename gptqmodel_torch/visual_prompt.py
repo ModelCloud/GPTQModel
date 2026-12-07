@@ -2,6 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Visual prompt preparation for wrappers that delegate generation to a text decoder."""
 
+from .visual_tokens import (
+    LLAVA_IMAGE_TOKEN_INDEX,
+    OVIS2_INDICATOR_IDS,
+    OVIS2_VISUAL_ATOM_ID,
+    OVIS_IMAGE_ATOM_ID,
+    OVIS_IMAGE_INDICATOR_IDS,
+    OVIS_IMAGE_TOKEN_ID,
+)
+
 
 class VisualPrompt:
     def __init__(self, model, decoder, media_tokens=()):
@@ -13,9 +22,7 @@ class VisualPrompt:
     def from_model(cls, model):
         kind = model.config.model_type
         if kind == "llava_qwen2" and hasattr(model, "prepare_inputs_labels_for_multimodal"):
-            from gptqmodel.models.ports.llava_qwen2.multimodal import IMAGE_TOKEN_INDEX
-
-            return _LlavaQwenPrompt(model, model, (IMAGE_TOKEN_INDEX,))
+            return _LlavaQwenPrompt(model, model, (LLAVA_IMAGE_TOKEN_INDEX,))
         if kind == "internvl_chat" and hasattr(model, "_image_embeddings"):
             return _InternVLChatPrompt(model, model.language_model)
         if kind == "minicpmv" and hasattr(model, "get_vllm_embedding"):
@@ -23,20 +30,10 @@ class VisualPrompt:
         if kind in {"openvla", "prismatic"} and hasattr(model, "_multimodal_inputs"):
             return cls(model, model.language_model)
         if kind == "ovis" and hasattr(model, "llm"):
-            from gptqmodel.models.ports.ovis.configuration_ovis import (
-                IMAGE_ATOM_ID,
-                IMAGE_INDICATOR_IDS,
-                IMAGE_TOKEN_ID,
-            )
-
-            tokens = (IMAGE_ATOM_ID, *IMAGE_INDICATOR_IDS) if model.config.ovis_version == "1.6" else (IMAGE_TOKEN_ID,)
+            tokens = (OVIS_IMAGE_ATOM_ID, *OVIS_IMAGE_INDICATOR_IDS) if model.config.ovis_version == "1.6" else (OVIS_IMAGE_TOKEN_ID,)
             return cls(model, model.llm, tokens)
         if kind in {"ovis2_5", "ovis2_6_moe", "ovis2_6_next"} and hasattr(model, "llm"):
-            if kind == "ovis2_5":
-                from gptqmodel.models.ports.ovis2_5.vision_ovis2_5 import INDICATOR_IDS, VISUAL_ATOM_ID
-            else:
-                from gptqmodel.models.ports.ovis2_6_moe.vision import INDICATOR_IDS, VISUAL_ATOM_ID
-            return cls(model, model.llm, (VISUAL_ATOM_ID, *INDICATOR_IDS))
+            return cls(model, model.llm, (OVIS2_VISUAL_ATOM_ID, *OVIS2_INDICATOR_IDS))
         return None
 
     def prepare(self, input_ids, values, default_mask):

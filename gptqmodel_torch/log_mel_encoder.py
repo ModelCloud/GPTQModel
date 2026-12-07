@@ -1,0 +1,81 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Fixed-length acoustic encoder shared by Whisper and Qwen2-Audio."""
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from .activations import ACT2FN
+
+
+def log_mel_embeddings(input_features, conv1, conv2, positions):
+    expected = positions.num_embeddings * conv1.stride[0] * conv2.stride[0]
+    if input_features.ndim != 3 or input_features.shape[1:] != (conv1.in_channels, expected):
+        raise ValueError(f"input_features must have shape [audio, {conv1.in_channels}, {expected}]")
+    features = F.gelu(conv2(F.gelu(conv1(input_features)))).transpose(1, 2)
+    return features + positions.weight
+
+
+class _AudioAttention(nn.Module):
+    def __init__(self, width, heads):
+        super().__init__()
+        if width % heads:
+            raise ValueError("Audio encoder attention heads must divide its width")
+        self.heads = heads
+        self.q_proj = nn.Linear(width, width)
+        self.k_proj = nn.Linear(width, width, bias=False)
+        self.v_proj = nn.Linear(width, width)
+        self.out_proj = nn.Linear(width, width)
+
+    def forward(self, x, mask):
+        q, k, v = (
+            proj(x).unflatten(-1, (self.heads, -1)).transpose(1, 2) for proj in (self.q_proj, self.k_proj, self.v_proj)
+        )
+        return self.out_proj(F.scaled_dot_product_attention(q, k, v, attn_mask=mask).transpose(1, 2).reshape_as(x))
+
+
+class _AudioLayer(nn.Module):
+    def __init__(self, config, activation):
+        super().__init__()
+        width = config["d_model"]
+        inner = config["encoder_ffn_dim"]
+        self.self_attn = _AudioAttention(width, config["encoder_attention_heads"])
+        self.self_attn_layer_norm = nn.LayerNorm(width)
+        self.final_layer_norm = nn.LayerNorm(width)
+        self.fc1 = nn.Linear(width, inner)
+        self.fc2 = nn.Linear(inner, width)
+        self.activation = activation
+
+    def forward(self, x, mask):
+        x = x + self.self_attn(self.self_attn_layer_norm(x), mask)
+        x = x + self.fc2(self.activation(self.fc1(self.final_layer_norm(x))))
+        if x.dtype == torch.float16 and not torch.isfinite(x).all():
+            limit = torch.finfo(x.dtype).max - 1000
+            x = x.clamp(-limit, limit)
+        return x
+
+
+class LogMelEncoder(nn.Module):
+    activation_factory = staticmethod(ACT2FN.__getitem__)
+
+    def __init__(self, config):
+        super().__init__()
+        width = config["d_model"]
+        self.conv1 = nn.Conv1d(config["num_mel_bins"], width, 3, padding=1)
+        self.conv2 = nn.Conv1d(width, width, 3, stride=2, padding=1)
+        self.embed_positions = nn.Embedding(config["max_source_positions"], width)
+        self.layers = nn.ModuleList(
+            _AudioLayer(config, self.activation_factory(config["activation_function"]))
+            for _ in range(config["encoder_layers"])
+        )
+        self.layer_norm = nn.LayerNorm(width)
+
+    def encode_frames(self, features, valid_frames=None):
+        x = log_mel_embeddings(features.to(self.conv1.weight), self.conv1, self.conv2, self.embed_positions)
+        mask = None
+        if valid_frames is not None:
+            mask = (torch.arange(x.size(1), device=x.device)[None, :] < valid_frames[:, None])[:, None, None, :]
+        for layer in self.layers:
+            x = layer(x, mask)
+        return x
