@@ -185,9 +185,9 @@ The after column is an exact packed transfer: the converted affine words are the
 source layer's own codes, with the source scales cast to float16 as MLX
 requires.
 
-## MACaQ, NF12, FITQ and LLVQ Metal kernels
+## MACaQ, NF12, FITQ, LLVQ, Tetra and CPTC Metal kernels
 
-Four additional formats transfer their packed checkpoint state unchanged and
+These additional formats transfer their packed checkpoint state unchanged and
 run on dedicated Metal kernels.
 
 MACaQ's MXFP4 storage is already OCP MXFP4: one E2M1 nibble per value with the
@@ -230,6 +230,56 @@ partial dot products in SIMD. Wider batches decode output-row tiles into FP32
 and call MLX's matrix multiply. The signed Walsh-Hadamard input rotation is a
 separate Metal kernel; the small odd rotation factor is contracted explicitly
 in FP32 so it stays bit-comparable to the Torch path.
+
+### Tetra and CPTC linear dispatch
+
+`MlxTetraQuantLinear` and `MlxCPTCLinear` follow the same split as LLVQ:
+short calls fuse block decode into a four-lane GEMV, and wider batches decode
+output-row tiles into FP32 before MLX's matrix multiply. Tetra keeps its
+three-plane shell/trellis words and gain centroids. CPTC keeps the packed
+tail-biting trellis bytes, the 64-entry E2M5 table, the two 16-bit permutation
+coefficients and the per-block scales, and reconstructs each 128- or 256-value
+window inside the kernel. CPTC's YAQA transforms are not part of this path;
+YAQA checkpoints keep the Torch backend.
+
+Measured on the same M5 Ultra host with a synthetic `K=N=4096` CPTC layer
+(4 bits, block 128, FP32 activations, median of 20 warm forwards):
+
+| Method | Tokens | Torch CPU | Torch MPS* | MLX Metal | MLX vs fastest Torch |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPTC | 1 | 75.2 ms | 21.1 ms | **0.39 ms** | **54x** |
+| CPTC | 8 | 76.1 ms | 22.2 ms | **0.53 ms** | **42x** |
+| CPTC | 128 | 79.9 ms | 22.8 ms | **2.18 ms** | **10.5x** |
+
+`*` Torch MPS runs the portable decode and matmul fallback; CPTC's declared
+Torch devices do not include MPS. Against the Torch CPU reference the fused
+GEMV matches at FP32 rounding scale (relative L2 `2.5e-7` at one token,
+`1.1e-6` at eight tokens); the 128-token prefill path uses the matrix units and
+stays at relative L2 `7.6e-4`.
+
+### SealKV codec on Metal
+
+The Torch `SealKVLayer` uses the MLX codec when its device is MPS. Encoding is
+a pure-MLX 10-bit circular-window Viterbi pass. Replay is a single Metal kernel
+that unpacks the circular codes, adds the packed block mean and per-token
+scale, and applies the signed Walsh-Hadamard rotation in one threadgroup pass.
+Both directions exchange tensors with Torch through DLPack, synchronizing MPS
+before the copy.
+
+| Codec step | Rows | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Encode, 4-bit, width 128 | 128 | 44.8 ms | 15.1 ms | **11.3 ms** | **1.3x** |
+| Encode, 4-bit, width 128 | 1,024 | 341.8 ms | 107.9 ms | **35.0 ms** | **3.1x** |
+| Replay, 4-bit, width 128 | 128 | 0.27 ms | 0.46 ms | **0.18 ms** | **1.5x** |
+| Replay, 4-bit, width 128 | 1,024 | 1.87 ms | 0.50 ms | **0.18 ms** | **2.8x** |
+
+Encode reproduces the Torch Viterbi codes bit-for-bit for 2-, 3- and 4-bit
+payloads at widths 8, 32 and 64 (the codec accepts any power-of-two width from
+8 through 256). Replay matches the Torch decode within `2.4e-7` absolute
+error. The MPS `SealKVLayer` materializes keys and values
+identical to the portable Torch path. This wires the codec into the Torch MPS
+cache; the `GPTQModel.load(backend="mlx", kv=...)` `mlx_lm` generation path
+does not yet install the SealKV cache.
 
 ### NF12 linear dispatch
 

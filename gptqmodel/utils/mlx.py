@@ -19,6 +19,7 @@ from transformers import PreTrainedModel
 from ..models import BaseQModel
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from ..nn_modules.qlinear.bitsandbytes import BitsAndBytesLinear
+from ..nn_modules.qlinear.cptc import CPTCLinear
 from ..nn_modules.qlinear.fitq import FITQLinear
 from ..nn_modules.qlinear.gemv_awq import AwqGEMVLinear
 from ..nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear, LLMAwqLinear
@@ -32,6 +33,7 @@ from ..nn_modules.qlinear.mlx import (
     AWQMarlinMlxQuantLinear,
     AwqMlxQuantLinear,
     BitsAndBytesMlxQuantLinear,
+    CPTCMlxQuantLinear,
     FITQMlxQuantLinear,
     GGUFMlxQuantLinear,
     GPTQBitBLASMlxQuantLinear,
@@ -69,6 +71,7 @@ try:
 
     from ..nn_modules.qlinear.mlx_awq import MlxAWQGroup16Linear, MlxAWQLinear
     from ..nn_modules.qlinear.mlx_bitsandbytes import MlxBitsAndBytesLinear
+    from ..nn_modules.qlinear.mlx_cptc import MlxCPTCLinear
     from ..nn_modules.qlinear.mlx_exl3 import MlxEXL3Linear
     from ..nn_modules.qlinear.mlx_fitq import MlxFITQLinear
     from ..nn_modules.qlinear.mlx_gguf import MlxGGUFLinear, MlxGGUFQ6KLinear
@@ -137,6 +140,8 @@ def _mlx_holder_class(module):
         return LLVQMlxQuantLinear
     if isinstance(module, TetraLinear):
         return TetraMlxQuantLinear
+    if isinstance(module, CPTCLinear):
+        return CPTCMlxQuantLinear
     if isinstance(module, ParoLinear):
         return ParoMlxQuantLinear
     if isinstance(module, QQQTorchLinear):
@@ -193,7 +198,8 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
                                         GGUFTorchLinear, BitsAndBytesLinear,
                                         ExllamaV3TorchLinear, AwqGEMVLinear,
                                         AwqGEMVFastLinear, MacaqLinear, NF12Linear,
-                                        FITQLinear, LLVQLinear, TetraLinear))]
+                                        FITQLinear, LLVQLinear, TetraLinear,
+                                        CPTCLinear))]
     if not quantized:
         return None
 
@@ -214,6 +220,7 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
     fitq_native = {}
     llvq_native = {}
     tetra_native = {}
+    cptc_native = {}
     for name, module in quantized:
         if isinstance(module, ExllamaV3TorchLinear):
             if module.in_features <= 0 or module.out_features <= 0 or getattr(module, "trellis", None) is None:
@@ -229,12 +236,15 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
         if isinstance(module, TetraLinear):
             tetra_native[name] = TetraMlxQuantLinear.native_payload(module)
             continue
+        if isinstance(module, CPTCLinear):
+            cptc_native[name] = CPTCMlxQuantLinear.native_payload(module)
+            continue
         mlx_linear = _mlx_holder_class(module)
         if not mlx_linear.source_compatible(module):
             if isinstance(module, (ParoLinear, QQQTorchLinear, GGUFTorchLinear,
                                    BitsAndBytesLinear, AwqGEMVLinear,
                                    AwqGEMVFastLinear, MacaqLinear, NF12Linear,
-                                   LLVQLinear, TetraLinear)):
+                                   LLVQLinear, TetraLinear, CPTCLinear)):
                 raise ValueError(f"{type(module).__name__} layer {name} cannot be transferred to MLX")
             return None
         elif isinstance(module, BitsAndBytesLinear):
@@ -278,6 +288,7 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
             | set(bitsandbytes_native) | set(exl3_native)
             | set(gguf_dtype) | set(macaq_native) | set(nf12_native)
             | set(fitq_native) | set(llvq_native) | set(tetra_native)
+            | set(cptc_native)
         )
         if custom_layers:
             log.info(
@@ -368,6 +379,16 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
                 mx.zeros((module.out_features,), dtype=mx.float32)
                 if payload["bias"] is None else mx.array(payload["bias"]).astype(mx.float32)
             )
+        elif name in cptc_native:
+            payload = cptc_native[name]
+            weights[f"{name}.packed"] = mx.array(payload["packed"]).astype(mx.uint8)
+            weights[f"{name}.table"] = mx.array(payload["table"]).astype(mx.uint8)
+            weights[f"{name}.coefficients"] = mx.array(payload["coefficients"]).astype(mx.int32)
+            weights[f"{name}.scales"] = mx.array(payload["scales"]).astype(mx.float32)
+            weights[f"{name}.bias"] = (
+                mx.zeros((module.out_features,), dtype=mx.float32)
+                if payload["bias"] is None else mx.array(payload["bias"]).astype(mx.float32)
+            )
         elif name in layer_params:
             mlx_linear = _mlx_holder_class(module)
             weight, scale, biases, _ = mlx_linear.pack_source(module)
@@ -402,7 +423,7 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
                 and name not in bitsandbytes_native
                 and name not in macaq_native and name not in nf12_native
                 and name not in fitq_native and name not in llvq_native
-                and name not in tetra_native):
+                and name not in tetra_native and name not in cptc_native):
             prefix = f"{name}.linear" if name in paro or name in gptq_dtype or name in awq_dtype or name in gguf_dtype else name
             weights[f"{prefix}.bias"] = mx.array(
                 module.bias.detach().to("cpu", torch.float16).numpy()
@@ -466,7 +487,7 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
         ))
     if (paro or qqq or gptq_dtype or awq_dtype or gguf_dtype
             or bitsandbytes_native or exl3_native or macaq_native or nf12_native
-            or fitq_native or llvq_native or tetra_native):
+            or fitq_native or llvq_native or tetra_native or cptc_native):
         def replace_custom(path, module):
             if path in paro:
                 source = paro[path]
@@ -532,6 +553,21 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
                     tail=payload["tail"],
                     bias=payload["bias"],
                 )
+            if path in cptc_native:
+                payload = cptc_native[path]
+                return MlxCPTCLinear(
+                    in_features=payload["in_features"],
+                    out_features=payload["out_features"],
+                    packed=payload["packed"],
+                    table=payload["table"],
+                    coefficients=payload["coefficients"],
+                    scales=payload["scales"],
+                    bits=payload["bits"],
+                    trellis_depth=payload["trellis_depth"],
+                    table_q=payload["table_q"],
+                    block_size=payload["block_size"],
+                    bias=payload["bias"],
+                )
             if path in gptq_dtype:
                 return MlxGPTQLinear(module)
             if path in awq_dtype:
@@ -563,7 +599,7 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
     mlx_model.load_weights(list(weights.items()))
     if (group16 or paro or qqq or gptq_dtype or awq_dtype
             or gguf_dtype or bitsandbytes_native or exl3_native or macaq_native or nf12_native
-            or fitq_native or llvq_native or tetra_native):
+            or fitq_native or llvq_native or tetra_native or cptc_native):
         # MLX-LM's standard loader reconstructs only native QuantizedLinear.
         # Keep this runtime model instead of round-tripping through that loader.
         mlx_config["_gptqmodel_group16_runtime" if group16 and not paro and not qqq

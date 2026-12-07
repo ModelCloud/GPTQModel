@@ -300,6 +300,23 @@ Prefill holds a decoded tile only for its matmul. Every path retains the
 four packed checkpoint tensors and optional bias between forwards. The
 projection-fusion inventory classifies CPTC as a separate format.
 
+### Apple Silicon MLX/Metal
+
+`MlxCPTCLinear` transfers the four packed checkpoint tensors unchanged and
+decodes them with `mx.fast.metal_kernel`. One to eight tokens use a fused
+GEMV: four lanes cooperate on each output row, decode a 128- or 256-value
+window per lane and reduce the partial dot products in SIMD. Wider batches
+decode output-row tiles into FP32 and call MLX's matrix multiply. Both paths
+guard columns past `in_features` when the block width does not divide it.
+
+Only the non-YAQA CPTC layout is transferable. A YAQA checkpoint fails source
+compatibility and stays on the Torch backend. On an M5 Ultra with a synthetic
+`K=N=4096`, 4-bit, block-128 layer, MLX measured 0.39 ms, 0.53 ms and 2.18 ms
+at 1, 8 and 128 tokens; the portable Torch MPS fallback measured 21.1 ms,
+22.2 ms and 22.8 ms. The fused GEMV matches the Torch CPU reference at FP32
+rounding scale, and the 128-token prefill path stays at relative L2 `7.6e-4`.
+See [MLX runtime](mlx-runtime.md#tetra-and-cptc-linear-dispatch).
+
 ## Measurements
 
 The fitted 4-bit, depth-16, 256-value codebook reached 3.934 effective bits

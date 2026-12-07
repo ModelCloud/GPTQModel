@@ -93,17 +93,23 @@ class SealKVLayer(TurboQuantLayer):
         super().__init__(state)
         self._arena = None
         self._arena_used = 0
+        self.mlx_backend = None
 
     def _prepare(self):
         signs, book = _codec_tables(self.head_dim, self.state.config.seed, self.state.config.codebook)
         self.signs = signs.to(self.device)
         self.book = book.to(self.device)
         self.cuda_backend = None
+        self.mlx_backend = None
         if self.device.type == "cuda":
             from . import sealkv_cuda
 
             if sealkv_cuda.supported(self.signs):
                 self.cuda_backend = sealkv_cuda
+        elif self.device.type == "mps":
+            from . import sealkv_mlx
+
+            self.mlx_backend = sealkv_mlx
 
     def _seal(self, block):
         record = {}
@@ -115,7 +121,12 @@ class SealKVLayer(TurboQuantLayer):
             residual = rotated - levels * step.float()
             rho = residual.std(-1, correction=0, keepdim=True).clamp_min(1e-12)
             scale = (rho / 2).bfloat16()
-            encoder = self.cuda_backend.encode if self.cuda_backend and residual.numel() else _encode
+            if self.cuda_backend and residual.numel():
+                encoder = self.cuda_backend.encode
+            elif self.mlx_backend and residual.numel():
+                encoder = self.mlx_backend.encode_torch
+            else:
+                encoder = _encode
             record[name + "_codes"] = encoder(2 * residual / rho, bits, self.book)
             record[name + "_scale"] = scale
             record[name + "_mean"] = _pack_codes(levels + 8, 4)
@@ -127,6 +138,10 @@ class SealKVLayer(TurboQuantLayer):
             return chunk[name]
         if self.cuda_backend and chunk[name + "_codes"].numel():
             return self.cuda_backend.replay(chunk, name, bits, self.book, self.signs, self.dtype)
+        if self.mlx_backend and chunk[name + "_codes"].numel():
+            return self.mlx_backend.replay_torch(
+                chunk, name, bits, self.book, self.signs, self.dtype,
+            )
         symbols = _unpack_codes(chunk[name + "_codes"], bits, self.head_dim)
         index = symbols.clone()
         for offset in range(1, (10 + bits - 1) // bits):

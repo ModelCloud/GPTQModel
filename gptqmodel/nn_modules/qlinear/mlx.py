@@ -32,6 +32,7 @@ from ...utils.mlx_packing import (
 from . import AWQuantLinear, BaseQuantLinear, GPTQQuantLinear
 from ._compile_support import COMPILE_LEVEL
 from .bitsandbytes import BitsAndBytesLinear
+from .cptc import CPTCLinear
 from .fitq import FITQLinear
 from .gemv_awq import AwqGEMVLinear
 from .gemv_fast_awq import AwqGEMVFastLinear, LLMAwqLinear
@@ -1410,6 +1411,67 @@ class TetraMlxQuantLinear(_MlxDenseContract, TetraLinear):
                 module.tail.detach().to("cpu", torch.float32).numpy()
                 if module.tail_len else None
             ),
+            "bias": (
+                None if module.bias is None
+                else module.bias.detach().to("cpu", torch.float32).numpy()
+            ),
+            "in_features": module.in_features,
+            "out_features": module.out_features,
+        }
+
+
+class CPTCMlxQuantLinear(_MlxDenseContract, CPTCLinear):
+    """CPTC E2M5 trellis holder decoded by the MLX Metal kernels."""
+
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.NOT_APPLICABLE
+    SUPPORTS_GRAPH_CAPTURE = False
+
+    SUPPORTS_BACKENDS = [BACKEND.MLX]
+    SUPPORTS_METHODS = [METHOD.CPTC]
+    SUPPORTS_FORMATS = {FORMAT.CPTC: 0}
+    SUPPORTS_BITS = [1, 2, 3, 4, 5, 6]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.MPS]
+    SUPPORTS_PLATFORM = [PLATFORM.DARWIN]
+    SUPPORTS_PACK_DTYPES = [torch.int8, torch.int16, torch.int32, torch.int64]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    REQUIRES_FORMAT_V2 = False
+
+    SOURCE_LINEAR = CPTCLinear
+
+    @classmethod
+    def source_compatible(cls, module):
+        if not super().source_compatible(module):
+            return False
+        return (
+            not module.yaqa
+            and module.cptc_packed.ndim == 3
+            and module.cptc_packed.dtype == torch.uint8
+            and tuple(module.cptc_table.shape) == (module.spec.table_size,)
+            and module.cptc_table.dtype == torch.uint8
+            and tuple(module.cptc_coeffs.shape) == (2,)
+            and tuple(module.cptc_scale_bits.shape) == module.cptc_packed.shape[:2]
+        )
+
+    @classmethod
+    def native_payload(cls, module):
+        """Return packed trellis bytes, E2M5 table, coefficients and scales."""
+        if not cls.source_compatible(module):
+            raise ValueError(f"CPTC layer {module.name} cannot be transferred to MLX")
+        return {
+            "packed": module.cptc_packed.detach().to("cpu").numpy(),
+            "table": module.cptc_table.detach().to("cpu").numpy(),
+            "coefficients": module.cptc_coeffs.detach().to("cpu").numpy(),
+            "scales": module.cptc_scale_bits.view(torch.float32).detach().to("cpu").numpy(),
+            "bits": module.bits,
+            "trellis_depth": module.spec.trellis_depth,
+            "table_q": module.spec.table_q,
+            "block_size": module.spec.block_size,
             "bias": (
                 None if module.bias is None
                 else module.bias.detach().to("cpu", torch.float32).numpy()
