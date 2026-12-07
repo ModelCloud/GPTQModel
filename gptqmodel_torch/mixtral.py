@@ -29,9 +29,12 @@ class SparseExpertMLP(nn.Module):
     def route(self, logits):
         return softmax_expert_topk(logits, self.top_k, self.renormalize, stable=self.stable_routing)
 
+    def router_logits(self, tokens):
+        return getattr(self, self.router_name)(tokens)
+
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
-        weights, experts = self.route(getattr(self, self.router_name)(tokens))
+        weights, experts = self.route(self.router_logits(tokens))
         return apply_experts(tokens, self.experts, experts, weights.to(tokens.dtype)).reshape_as(hidden)
 
 

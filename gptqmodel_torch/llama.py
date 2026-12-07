@@ -46,7 +46,9 @@ def _rope_config(config):
     if config["model_type"] == "instella" and kind != "default" and not linear:
         raise ValueError(f"Unsupported Instella rotary type {kind!r}")
     mla = config["model_type"] in ("axk1", "deepseek_v2", "deepseek_v3", "deepseek_v32", "kimi_k2")
-    scaled_rotary = config["model_type"] in ("internlm2", "deci", "nemotron-nas", "mobilellm") and kind in ("linear", "dynamic")
+    scaled_rotary = config["model_type"] in (
+        "internlm2", "deci", "nemotron-nas", "mobilellm", "nanbeige",
+    ) and kind in ("linear", "dynamic")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear) and not (
         kind == "yarn" and (mla or config["model_type"] in ("qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4"))
     ):
@@ -201,7 +203,10 @@ def _validate(config, family):
     ) and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
     window = config.get("sliding_window", 4096 if family == "mistral" else None)
-    if family in ("llama", "jais2", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text", "minicpm", "mobilellm") and window is not None:
+    if family in (
+        "llama", "jais2", "glm", "glm4", "helium", "seed_oss", "stablelm", "apertus", "apertus1p5_text",
+        "minicpm", "mobilellm", "nanbeige",
+    ) and window is not None:
         raise ValueError(f"Standalone{title} requires full causal attention")
     if not is_qwen and window is not None:
         _positive_int(window, "sliding_window")
@@ -415,7 +420,7 @@ class _Attention(nn.Module):
             bias and not qwen2 and config["model_type"] not in ("helium", "stablelm", "glm", "glm4", "glm4_moe")
         )
         self.add_module(self.output_projection_name, packed_linear(config, heads * head_dim, width, group, out_bias))
-        self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text")
+        self.per_head_qk_norm = config["model_type"] in ("qwen3", "qwen3_moe", "mellum", "apertus", "apertus1p5_text", "doge")
         if config["model_type"] == "glm4_moe":
             self.per_head_qk_norm = config.get("use_qk_norm", False)
         if self.per_head_qk_norm:
@@ -871,6 +876,7 @@ _DECODERS = {
     "jais2": (".decoder_variants", "StandaloneJais2"),
     "bitnet": (".bitnet", "StandaloneBitNet"),
     "nanochat": (".decoder_variants", "StandaloneNanoChat"),
+    "nanbeige": (".nanbeige", "StandaloneNanbeige"),
     "arcee": (".decoder_variants", "StandaloneArcee"),
     "whisper": (".whisper", "whisper_decoder_class"),
     "bart": (".bart", "StandaloneBart"),
@@ -900,9 +906,11 @@ _DECODERS = {
     "bert-generation": (".bert", "StandaloneBert"),
     "biogpt": (".xglm", "StandaloneBioGPT"),
     "xglm": (".xglm","StandaloneXGLM"),
+    "xverse": (".xverse", "StandaloneXverse"),
     "baichuan": (".baichuan", "StandaloneBaichuan"),
     "bloom": (".bloom", "StandaloneBloom"),
     "diffllama": (".diffllama", "StandaloneDiffLlama"),
+    "doge": (".doge", "StandaloneDoge"),
     "deepseek_v2": (".deepseek", "StandaloneDeepseekV2"),
     "axk1": (".axk1", "StandaloneAXK1"),
     "deepseek_v3": (".deepseek", "StandaloneDeepseekV3"),
@@ -925,6 +933,7 @@ _DECODERS = {
     "ernie": (".bert", "StandaloneBert"),
     "exaone": (".exaone", "StandaloneExaone"),
     "exaone4": (".exaone", "StandaloneExaone4"),
+    "exaone4_5": (".exaone_vision", "StandaloneExaone45"),
     "exaone4_5_text": (".exaone", "StandaloneExaone4"),
     "gemma": (".gemma", "StandaloneGemma"),
     "gemma2": (".gemma", "StandaloneGemma2"),

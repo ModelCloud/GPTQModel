@@ -9,7 +9,13 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from .checkpoint import CheckpointIndexView, _checkpoint_index, checkpoint_tied_keys
+from .checkpoint import (
+    CheckpointIndexView,
+    _checkpoint_index,
+    _model_index,
+    checkpoint_float_dtype,
+    checkpoint_tied_keys,
+)
 from .checkpoint_inspection import read_config
 from .gptq import GPTQLinear
 from .llama import _AWQLinear, decoder_class
@@ -67,9 +73,7 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
     tied = checkpoint_tied_keys(model)
     shared = None
     keep_in_fp32 = frozenset(getattr(model, "keep_in_fp32", ()))
-    normalize = getattr(model, "normalize_checkpoint_index", None)
-    if normalize is not None:
-        index = normalize(index)
+    index = _model_index(index, model)
     prefixes = getattr(model, "auxiliary_tensor_prefixes", ())
     if prefixes and any(k.startswith(prefixes) for k in index.refs):
         index = CheckpointIndexView({k: ref for k, ref in index.refs.items() if not k.startswith(prefixes)})
@@ -117,9 +121,7 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
         if keep_scale:
             module.set_scales(tensor, device=device)
             continue
-        tensor_dtype = dtype if slot.is_floating_point() else None
-        if slot.is_floating_point() and (name in keep_in_fp32 or key in keep_in_fp32):
-            tensor_dtype = torch.float32
+        tensor_dtype = checkpoint_float_dtype(key, dtype, keep_in_fp32) if slot.is_floating_point() else None
         value = tensor.to(device=device, dtype=tensor_dtype)
         if isinstance(slot, nn.Parameter):
             value = nn.Parameter(value, requires_grad=False)

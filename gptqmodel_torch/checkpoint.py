@@ -150,15 +150,14 @@ def rename_checkpoint_prefixes(index, aliases, family):
     return rename_checkpoint_keys(index, rename, family)
 
 
-def _model_index(directory, model):
-    index = _checkpoint_index(directory)
+def _model_index(index, model):
     normalize = getattr(model, "normalize_checkpoint_index", None)
     return normalize(index) if normalize is not None else index
 
 
 def checkpoint_tensors(directory, *, model=None):
     """Yield (name, CPU tensor) from a local single-file or indexed checkpoint."""
-    index = _model_index(directory, model)
+    index = _model_index(_checkpoint_index(directory), model)
     for ref, tensor in index.load(granularity="tensor"):
         yield ref.name, tensor
 
@@ -169,6 +168,12 @@ def checkpoint_tied_keys(model):
     if tied:
         return getattr(model, "tied_embedding_key", _EMBEDDING), getattr(model, "tied_head_key", _HEAD)
     return None
+
+
+def checkpoint_float_dtype(key, dtype, keep_in_fp32):
+    if key in keep_in_fp32 or key.rsplit(".", 1)[-1] in keep_in_fp32:
+        return torch.float32
+    return dtype
 
 
 def _source_shapes(model):
@@ -382,13 +387,15 @@ def _quantize_checkpoint(
     config["quantization_config"] = quant
     from .llama import decoder_class
 
+    cls = decoder_class(config, required_family=required_family)
+    index = _checkpoint_index(source)
+    construct = getattr(cls, "from_dense_index", None)
     with torch.device("meta"):
-        cls = decoder_class(config, required_family=required_family)
-        model = cls(config)
+        model = cls(config) if construct is None else construct(config, index)
     shapes, projections = _source_shapes(model)
     if calibrated and plan.projection_keys(model) != projections:
         raise ValueError("Calibration groups do not cover the checkpoint's packed projections")
-    index = _model_index(source, model)
+    index = _model_index(index, model)
     keys = set(index.keys())
     tied_keys = checkpoint_tied_keys(model)
     auxiliary = {key for key in keys if key.startswith(getattr(model, "auxiliary_tensor_prefixes", ()))}

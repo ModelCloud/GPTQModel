@@ -16,7 +16,9 @@ _QWEN4_ROUTED = {"qwen4_moe", "qwen4_exp", "qwen4moe"}
 
 
 def _source(path, family):
-    from safetensors.torch import save_file
+    if family == "exaone4_5":
+        return _exaone_source(path)
+
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import (
         PreTrainedTokenizerFast,
@@ -291,12 +293,49 @@ def _source(path, family):
                 return_tensors="pt",
             )
         )
+    _save_prompt_baselines(path, model, prompts)
+
+
+def _exaone_source(path):
+    from tests.test_exaone4_local_port import tiny_model, tiny_processor
+
+    torch.manual_seed(438)
+    model = tiny_model("exaone4_5").half().eval()
+    model.save_pretrained(path / "source", max_shard_size="64KB")
+    processor = tiny_processor()
+    processor.save_pretrained(path / "source")
+    prompts = [
+        processor(
+            text=["t5 <|image_pad|> t9"],
+            images=[torch.randint(0, 256, (3, h, w), dtype=torch.uint8)],
+            return_tensors="pt",
+        )
+        for h, w in ((4, 16), (4, 16), (8, 8))
+    ]
+    assert torch.equal(prompts[0]["input_ids"], prompts[1]["input_ids"])
+    prompts.append(processor(
+        text=["t5 <|image_pad|> t9 <|video_pad|> t11"],
+        images=[torch.randint(0, 256, (3, 4, 16), dtype=torch.uint8)],
+        videos=[torch.randint(0, 256, (4, 3, 4, 8), dtype=torch.uint8)],
+        return_tensors="pt",
+    ))
+    padded = dict(prompts[2])
+    for key in ("input_ids", "attention_mask", "mm_token_type_ids"):
+        if key in padded:
+            padded[key] = torch.nn.functional.pad(padded[key], (2, 0))
+    prompts.append(padded)
+    _save_prompt_baselines(path, model, prompts)
+
+
+def _save_prompt_baselines(path, model, prompts):
+    from safetensors.torch import save_file
+
     for i, prompt in enumerate(prompts):
         values = {k: v.contiguous() for k, v in prompt.items() if torch.is_tensor(v)}
         with torch.inference_mode():
             baseline = model(**values, use_cache=False).logits
         save_file(values, path / f"prompt{i}.safetensors")
-        save_file({"logits": baseline.float()}, path / f"dense{i}.safetensors")
+        save_file({"logits": baseline[:, values["attention_mask"][0].bool()].float()}, path / f"dense{i}.safetensors")
 
 
 @torch.inference_mode()
@@ -355,34 +394,38 @@ def _worker(mode, root, device):
         else:
             method = model.model.get_video_features if video else model.model.get_image_features
             features = torch.cat(method(pixels, grid).pooler_output)
-        if mode == "standalone":
-            positions, delta = model._positions(
-                prompt["input_ids"],
-                prompt["mm_token_type_ids"],
-                prompt["attention_mask"],
-                prompt.get("image_grid_thw"),
-                prompt.get("video_grid_thw"),
-                prompt.get("second_per_grid_ts"),
-            )
-        else:
-            positions, delta = model.model.get_rope_index(
-                input_ids=prompt["input_ids"],
-                mm_token_type_ids=prompt["mm_token_type_ids"],
-                attention_mask=prompt["attention_mask"],
-                image_grid_thw=prompt.get("image_grid_thw"),
-                video_grid_thw=prompt.get("video_grid_thw"),
-                second_per_grid_ts=prompt.get("second_per_grid_ts"),
-            )
-        results[f"positions{i}"] = positions
-        results[f"delta{i}"] = delta
+        if family != "exaone4_5":
+            if mode == "standalone":
+                positions, delta = model._positions(
+                    prompt["input_ids"],
+                    prompt["mm_token_type_ids"],
+                    prompt["attention_mask"],
+                    prompt.get("image_grid_thw"),
+                    prompt.get("video_grid_thw"),
+                    prompt.get("second_per_grid_ts"),
+                )
+            else:
+                positions, delta = model.model.get_rope_index(
+                    input_ids=prompt["input_ids"],
+                    mm_token_type_ids=prompt["mm_token_type_ids"],
+                    attention_mask=prompt["attention_mask"],
+                    image_grid_thw=prompt.get("image_grid_thw"),
+                    video_grid_thw=prompt.get("video_grid_thw"),
+                    second_per_grid_ts=prompt.get("second_per_grid_ts"),
+                )
+            results[f"positions{i}"] = positions
+            results[f"delta{i}"] = delta
         results[f"features{i}"] = features.float()
         output = model(**prompt, use_cache=True)
-        results[f"prefill{i}"] = output.logits.float()
+        mask = prompt["attention_mask"]
+        results[f"prefill{i}"] = output.logits[:, mask[0].bool()].float()
+        continuation_mask = {} if mask.all() else {"attention_mask": torch.nn.functional.pad(mask, (0, 1), value=1)}
         results[f"decode{i}"] = model(
-            input_ids=torch.tensor([[7]], device=device), cache=output.cache, use_cache=True
+            input_ids=torch.tensor([[7]], device=device), cache=output.cache, use_cache=True, **continuation_mask,
         ).logits.float()
     if mode == "standalone":
-        assert results["delta0"].item() != results["delta1"].item()
+        if family != "exaone4_5":
+            assert results["delta0"].item() != results["delta1"].item()
         first = model(**prompts[0], use_cache=True)
         model(**prompts[1], use_cache=True)
         continued = model(input_ids=torch.tensor([[7]], device=device), cache=first.cache, use_cache=True)
@@ -406,7 +449,7 @@ def _worker(mode, root, device):
 
 @pytest.mark.parametrize(
     "family",
-    ["qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen4", "qwen4_moe", "qwen4_exp",
+    ["exaone4_5", "qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen4", "qwen4_moe", "qwen4_exp",
      *_QWEN4_ALIASES],
 )
 @pytest.mark.parametrize(
@@ -453,6 +496,10 @@ def _compare_packed(tmp_path, device):
         )
     got, want = (load_file(tmp_path / f"{mode}.safetensors") for mode in ("standalone", "reference"))
     family = json.loads((tmp_path / "source/config.json").read_text())["model_type"]
+    if family == "exaone4_5":
+        assert not torch.allclose(got["prefill0"], got["prefill1"], atol=1e-3, rtol=1e-3)
+        torch.testing.assert_close(got["tokens"][2], got["tokens"][4], atol=0, rtol=0)
+        torch.testing.assert_close(got["decode2"], got["decode4"], atol=0.0015, rtol=0.004)
     for k in got:
         if family in _QWEN4_ROUTED and device == "cuda" and k.startswith("prefill"):
             # A near-tie at an intermediate sparse routing boundary can select
@@ -469,7 +516,7 @@ def _compare_packed(tmp_path, device):
         assert (got[f"prefill{i}"] - dense).square().mean().sqrt() < 0.025
 
 
-@pytest.fixture(scope="module", params=["qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen4", "qwen4_moe", "qwen4_exp"])
+@pytest.fixture(scope="module", params=["exaone4_5", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen4", "qwen4_moe", "qwen4_exp"])
 def production_qwen3_vl(tmp_path_factory, request):
     from safetensors import safe_open
 

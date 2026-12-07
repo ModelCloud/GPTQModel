@@ -191,8 +191,7 @@ def _run(mode, checkpoint, device, destination):
         from gptqmodel import BACKEND, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
-        # Use the same attention kernel as the standalone paths for Youtu and TeleChat.
-        attention = "sdpa" if family in ("youtu", "telechat") else "eager"
+        attention = "sdpa" if family in ("youtu", "telechat", "nanbeige", "doge") else "eager"
         wrapped = GPTQModel.load(
             str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation=attention
         )
@@ -255,6 +254,7 @@ def _run(mode, checkpoint, device, destination):
     }
     cached_reference = padding_positions or family in (
         "phimoe", "internlm", "internlm2", "baichuan", "deci", "nemotron-nas", "telechat", "mobilellm",
+        "nanbeige", "xverse", "doge",
     )
     lfm2 = family in {"lfm2", "lfm2_moe"}
     conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "jamba", "zamba", "nemotron_h", "granitemoehybrid"}
@@ -275,6 +275,9 @@ def _run(mode, checkpoint, device, destination):
             if family == "internlm":
                 start = torch.arange(offset, offset + chunk.size(1), device=device)
                 positions["position_ids"] = torch.stack((start + 4, 2 * start))
+            if family == "xverse":
+                # The 256K variant scales by cache length, independently of explicit positions.
+                positions["position_ids"] = torch.arange(31 + offset, 31 + offset + chunk.size(1), device=device)[None]
             result = model(input_ids=chunk, cache=cache, use_cache=True, **positions, **native_masks)
             offset += chunk.size(1)
             if mode == "standalone":
@@ -282,8 +285,10 @@ def _run(mode, checkpoint, device, destination):
             streamed.append(result.logits.float().cpu())
             cache = result.cache
         outputs["streamed"] = torch.cat(streamed, dim=1)
-        if family == "mobilellm":
-            uses = metadata["num_hidden_layers"] * (1 + metadata.get("layer_sharing", False))
+        if family in ("mobilellm", "nanbeige"):
+            layers = metadata.get("num_physical_layers", metadata["num_hidden_layers"])
+            repeats = metadata.get("num_loops", 1) if family == "nanbeige" else (1 + metadata.get("layer_sharing", False))
+            uses = layers * repeats
             assert len(cache.layers) == uses
             for index in range(uses):
                 layer = cache.layers[index]
@@ -325,7 +330,8 @@ def _run(mode, checkpoint, device, destination):
     if nas_sinks or dynamic_ntk:
         # Exercise long prefills across the shifted-sink or dynamic-NTK boundary.
         prompts = {name: [*row, *range(25)] for name, row in _PROMPTS.items()}
-    elif family == "internlm" and metadata["rotary"]["type"] == "dynamic":
+    elif ((family == "internlm" and metadata["rotary"]["type"] == "dynamic")
+          or (family == "xverse" and metadata.get("xverse_rope_type") == "dynamic_256k")):
         # Interleave rows on opposite sides of the frequency transition.
         prompts = {**_PROMPTS, "second": [*_PROMPTS["second"], *range(25)]}
     tokens = {key: [] for key in prompts}
@@ -346,19 +352,29 @@ def _run(mode, checkpoint, device, destination):
         dispatch = model.continuous_dispatch(page_size=2, max_batch_size=2)
         dispatch.submit("first", prompts["first"], max_new_tokens=_NEW_TOKENS)
         events = []
+        shared_pages = ()
+        reused_pages = False
         for _ in range(64):
             step = dispatch.step()
+            if shared_pages and "second" in dispatch._active:
+                reused_pages = tuple(dispatch._active["second"].pages[:2]) == shared_pages
             for key, token, done in step:
                 tokens[key].append(token)
                 assert done == (len(tokens[key]) == _NEW_TOKENS)
                 events.append(key)
                 if key == "first" and len(tokens[key]) == 1:
                     # A live continuation and a new prefill share two prefix pages.
+                    if family in ("mobilellm", "nanbeige"):
+                        shared_pages = tuple(dispatch._active["first"].pages[:2])
+                        assert len(shared_pages) == 2
+                        slots = {(index, value) for index in range(uses) for value in (0, 1)}
+                        assert all(page.layers.keys() == slots for page in shared_pages)
                     dispatch.submit("second", prompts["second"], max_new_tokens=_NEW_TOKENS)
             if all(len(row) == _NEW_TOKENS for row in tokens.values()):
                 break
         assert set(events) == set(prompts) and len(events) == 2 * _NEW_TOKENS
         assert events.index("second") < max(i for i, key in enumerate(events) if key == "first")
+        assert not shared_pages or reused_pages
         assert dispatch.step() == []
     destination.write_text(json.dumps(tokens))
 
