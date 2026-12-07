@@ -1227,10 +1227,6 @@
   "sha256": "309378ff22acd9db9e8801ad8bad851990733c0d0ce885e0b7e0682827c88062",
   "status": "verbatim"
  },
- "nemotron_h_omni/modeling_nemotron_h_omni.py": {
-  "sha256": "a170cf9eedaa2437b08c810b9d481fec987225e367da57806748526c84bed7ba",
-  "status": "patched"
- },
  "nemotron_h_omni/processing_nemotron_h_omni.py": {
   "sha256": "d640e55a5a22c6dcfa385c4695cf8596c4b50bf259e1d6b89ed9b42ddc47d4dc",
   "status": "verbatim"
@@ -1269,10 +1265,6 @@
  },
  "olmo_hybrid/configuration_olmo_hybrid.py": {
   "sha256": "e1b63cac51a317fe569355304e5f2f10c49128d2595742a5550d8e85361660d5",
-  "status": "verbatim"
- },
- "olmo_hybrid/modeling_olmo_hybrid.py": {
-  "sha256": "5afc034ea92703e5acf3b6c1c1e425e054a864d5cb04f4246acba2ddb13d7d6f",
   "status": "verbatim"
  },
  "olmoe/__init__.py": {

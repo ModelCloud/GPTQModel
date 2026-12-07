@@ -9,7 +9,8 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.output_capturing import OutputRecorder
 
 from ..deepseek_v3 import modeling_deepseek_v3 as core
-from ..llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
+from ..gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb
+from ..llama.modeling_llama import eager_attention_forward
 from ..phi.modeling_phi import PhiRotaryEmbedding as Glm4MoeRotaryEmbedding
 from .configuration_glm4_moe import Glm4MoeConfig
 
@@ -45,10 +46,7 @@ class Glm4MoeAttention(nn.Module):
         query, key = project(self.q_proj), project(self.k_proj)
         if self.config.use_qk_norm:
             query, key = self.q_norm(query), self.k_norm(key)
-        width = position_embeddings[0].size(-1)
-        rotated_q, rotated_k = apply_rotary_pos_emb(query[..., :width], key[..., :width], *position_embeddings)
-        query = torch.cat((rotated_q, query[..., width:]), dim=-1)
-        key = torch.cat((rotated_k, key[..., width:]), dim=-1)
+        query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         value = project(self.v_proj)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)

@@ -31,11 +31,12 @@ class NemotronHMamba2Mixer(Zamba2MambaMixer):
     def __init__(self, config, layer_idx):
         width = config.mamba_num_heads * config.mamba_head_dim
         super().__init__(SimpleNamespace(
-            n_mamba_heads=config.mamba_num_heads, hidden_size=config.hidden_size, mamba_d_state=config.ssm_state_size,
+            mamba_inner_size=width, n_mamba_heads=config.mamba_num_heads, hidden_size=config.hidden_size, mamba_d_state=config.ssm_state_size,
             mamba_expand=width // config.hidden_size, mamba_ngroups=config.n_groups, mamba_d_conv=config.conv_kernel,
             mamba_headdim=config.mamba_head_dim, chunk_size=config.chunk_size, time_step_min=config.time_step_limit[0],
             use_conv_bias=config.use_conv_bias, add_bias_linear=config.mamba_proj_bias, hidden_mamba_act=config.mamba_hidden_act,
         ), layer_idx)
+        self.config = config
         self.norm = NemotronHRMSNormGated(width, width // config.n_groups, config.layer_norm_epsilon)
         self.time_step_limit = tuple(config.time_step_limit)
 
@@ -56,10 +57,10 @@ class NemotronHAttention(JambaAttention):
         self.is_causal = True
         q = config.num_attention_heads * self.head_dim
         kv = config.num_key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, q, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv, bias=config.attention_bias)
-        self.o_proj = nn.Linear(q, config.hidden_size, bias=config.attention_bias)
+        self.q_proj = nn.Linear(config.hidden_size, q, bias=config.use_bias)
+        self.k_proj = nn.Linear(config.hidden_size, kv, bias=config.use_bias)
+        self.v_proj = nn.Linear(config.hidden_size, kv, bias=config.use_bias)
+        self.o_proj = nn.Linear(q, config.hidden_size, bias=config.use_bias)
 
 
 class NemotronHMLP(nn.Module):
