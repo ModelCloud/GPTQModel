@@ -85,3 +85,14 @@ def test_selected_probability_mass(renormalize):
         if renormalize:
             expected /= probabilities[1] + probabilities[3]
         torch.testing.assert_close(moe(x), x * expected)
+
+
+@pytest.mark.parametrize("checkpoint_format", ["gptq", "gptq_v2"])
+def test_qwen3_moe_gptq_formats(packed_qwen3_moe, tmp_path, checkpoint_format):
+    from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+    awq_path, count = packed_qwen3_moe
+    path = quantize_checkpoint(
+        awq_path.parent / "source", tmp_path / checkpoint_format, checkpoint_format=checkpoint_format, group_size=32
+    )
+    check_packed_moe(path, tmp_path, "cpu", count)

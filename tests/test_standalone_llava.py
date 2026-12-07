@@ -10,9 +10,9 @@ import pytest
 import torch
 
 
-def _check_in_worker(mode, root):
+def _check_in_worker(mode, root, device):
     subprocess.run(
-        [sys.executable, "-m", "tests.test_standalone_llava", mode, str(root)],
+        [sys.executable, "-m", "tests.test_standalone_llava", mode, str(root), device],
         cwd=Path(__file__).resolve().parents[1],
         check=True,
         timeout=180,
@@ -89,7 +89,7 @@ def _source(root, strategy):
 
 
 @torch.inference_mode()
-def _worker(mode, root):
+def _worker(mode, root, device):
     from safetensors.torch import load_file, save_file
 
     from tests.test_standalone_llama import _block_model_dependencies
@@ -101,18 +101,22 @@ def _worker(mode, root):
         from gptqmodel_torch.checkpoint import quantize_checkpoint
 
         quantize_checkpoint(root / "source", root / "packed", group_size=16)
-        model = load_checkpoint(root / "packed", dtype=torch.float16)
+        model = load_checkpoint(root / "packed", device=device, dtype=torch.float16)
         assert (model.lm_head.weight is model.get_input_embeddings().weight) == model.tied_weights
     else:
         from gptqmodel import BACKEND, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
         model = GPTQModel.load(
-            str(root / "packed"), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn_implementation="eager"
+            str(root / "packed"),
+            backend=BACKEND.TORCH,
+            device=device,
+            dtype=torch.float16,
+            attn_implementation="eager",
         ).model.eval()
         assert any(isinstance(m, BaseQuantLinear) for m in model.model.language_model.modules())
     values = load_file(root / "prompt.safetensors")
-    ids, pixels = values["input_ids"], values["pixel_values"]
+    ids, pixels = values["input_ids"].to(device), values["pixel_values"].to(device)
     results = {}
     features = model.get_image_features(pixels)
     if mode == "reference":
@@ -120,11 +124,14 @@ def _worker(mode, root):
     results["features"] = features.float()
     logits = model(input_ids=ids, pixel_values=pixels, use_cache=False).logits
     results["prompt"] = logits.float()
+    results["batched"] = model(
+        input_ids=ids.repeat(2, 1), pixel_values=torch.cat((pixels, pixels.flip(-1)))
+    ).logits.float()
     results["alternate"] = model(input_ids=ids, pixel_values=pixels.flip(-1)).logits.float()
     assert not torch.allclose(results["prompt"], results["alternate"], atol=1e-4, rtol=1e-4)
-    results["text"] = model(input_ids=torch.tensor([[1, 4, 5]])).logits.float()
+    results["text"] = model(input_ids=torch.tensor([[1, 4, 5]], device=device)).logits.float()
     prefix = model(input_ids=ids, pixel_values=pixels, use_cache=True)
-    token = torch.tensor([[4]])
+    token = torch.tensor([[4]], device=device)
     results["decode"] = model(input_ids=token, cache=prefix.cache, use_cache=True).logits.float()
     if mode == "standalone":
         engine = model.continuous_dispatch(page_size=2, max_batch_size=2)
@@ -153,13 +160,22 @@ def _worker(mode, root):
     save_file({key: value.cpu().contiguous() for key, value in results.items()}, root / (mode + ".safetensors"))
 
 
-@pytest.mark.parametrize("strategy", ["default", "full"])
-def test_import_blocked_llava_against_packed_production(tmp_path, strategy):
+@pytest.mark.parametrize(
+    ("strategy", "device"),
+    [
+        ("default", "cpu"),
+        ("full", "cpu"),
+        pytest.param(
+            "default", "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+        ),
+    ],
+)
+def test_import_blocked_llava_against_packed_production(tmp_path, strategy, device):
     from safetensors.torch import load_file
 
     _source(tmp_path, strategy)
-    _check_in_worker("standalone", tmp_path)
-    _check_in_worker("reference", tmp_path)
+    _check_in_worker("standalone", tmp_path, device)
+    _check_in_worker("reference", tmp_path, device)
     got = load_file(tmp_path / "standalone.safetensors")
     want = load_file(tmp_path / "reference.safetensors")
     for key in got:
@@ -169,4 +185,4 @@ def test_import_blocked_llava_against_packed_production(tmp_path, strategy):
 
 
 if __name__ == "__main__":
-    _worker(sys.argv[1], Path(sys.argv[2]))
+    _worker(sys.argv[1], Path(sys.argv[2]), sys.argv[3])

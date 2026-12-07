@@ -5,7 +5,7 @@
 from torch import nn
 
 from .llama import _MLP, _Attention, _Layer, _positive_int, _RMSNorm, _StandaloneDecoder
-from .mixtral import _MixtralMoE, normalize_expert_index
+from .mixtral import SparseExpertMLP, normalize_expert_index
 
 
 class _Qwen3MoeLayer(_Layer):
@@ -18,7 +18,7 @@ class _Qwen3MoeLayer(_Layer):
             and (index + 1) % config["decoder_sparse_step"] == 0
         ):
             expert_config = dict(config, intermediate_size=config["moe_intermediate_size"])
-            self.mlp = _MixtralMoE(expert_config, group, renormalize=config["norm_topk_prob"])
+            self.mlp = SparseExpertMLP(expert_config, group, renormalize=config["norm_topk_prob"])
         else:
             self.mlp = _MLP(config, group)
         width, eps = config["hidden_size"], config.get("rms_norm_eps", 1e-6)

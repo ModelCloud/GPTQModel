@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Standalone LLaVA inference with a CLIP vision tower and packed Llama decoder."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .checkpoint import CheckpointIndexView
 from .dispatch import ContinuousBatcher
 from .llama import StandaloneLlama
 
@@ -148,6 +149,7 @@ class _Projector(nn.Module):
 class _ImageRequest:
     inputs: dict
     attention_mask: torch.Tensor | None = None
+    ready: torch.cuda.Event | None = None
 
 
 class _ImagePrefill:
@@ -166,10 +168,24 @@ class _ImagePrefill:
         }
         if unknown:
             raise ValueError(f"Unsupported LLaVA processor inputs {sorted(unknown)}")
-        return _ImageRequest(inputs)
+        device = self.model.device
+        for name, value in inputs.items():
+            if torch.is_tensor(value):
+                inputs[name] = value.detach().to(device, copy=True)
+            elif isinstance(value, list):
+                inputs[name] = tuple(value)
+        ready = torch.cuda.current_stream(device).record_event() if device.type == "cuda" else None
+        return _ImageRequest(inputs, ready=ready)
 
     def forward_step(self, *, input_ids, attention_mask, cache, context, position):
         if position == 0:
+            if context.ready is not None:
+                stream = torch.cuda.current_stream(input_ids.device)
+                stream.wait_event(context.ready)
+                for value in context.inputs.values():
+                    if torch.is_tensor(value):
+                        value.record_stream(stream)
+                context.ready = None
             values = dict(context.inputs)
             supplied = values.pop("input_ids", None)
             if supplied is not None and not torch.equal(
@@ -304,9 +320,8 @@ class StandaloneLlava(nn.Module):
                     break
             if target in refs:
                 raise ValueError(f"Conflicting LLaVA checkpoint keys for {target}")
-            refs[target] = ref if target == key else replace(ref, name=target)
-        index.refs = refs
-        return index
+            refs[target] = ref
+        return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index
 
     def get_input_embeddings(self):
         return self.model.language_model.embed_tokens

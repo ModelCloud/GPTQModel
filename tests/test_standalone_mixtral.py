@@ -133,7 +133,7 @@ def test_mixtral_gptq_projection_formats(mixtral_sources, tmp_path, checkpoint_f
 def test_mixtral_equal_router_scores_resolve_by_expert_index(device):
     from torch import nn
 
-    from gptqmodel_torch.mixtral import _MixtralMoE
+    from gptqmodel_torch.mixtral import SparseExpertMLP
 
     config = {
         "hidden_size": 16,
@@ -142,7 +142,7 @@ def test_mixtral_equal_router_scores_resolve_by_expert_index(device):
         "num_experts_per_tok": 2,
         "quantization_config": {"quant_method": "awq"},
     }
-    moe = _MixtralMoE(config, 16).eval().to(device)
+    moe = SparseExpertMLP(config, 16).eval().to(device)
     # Vary the expert outputs while all router logits are exactly equal.
     with torch.no_grad():
         moe.gate.weight.zero_()

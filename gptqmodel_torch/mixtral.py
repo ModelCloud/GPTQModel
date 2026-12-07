@@ -7,31 +7,19 @@ from dataclasses import replace
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
-from .llama import _Attention, _Layer, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
-
-
-class _Expert(nn.Module):
-    def __init__(self, config, group):
-        super().__init__()
-        width, inner = config["hidden_size"], config["intermediate_size"]
-        self.gate_proj = packed_linear(config, width, inner, group, False)
-        self.up_proj = packed_linear(config, width, inner, group, False)
-        self.down_proj = packed_linear(config, inner, width, group, False)
-
-    def forward(self, x):
-        return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
+from .checkpoint import CheckpointIndexView
+from .llama import _MLP, _Attention, _Layer, _positive_int, _RMSNorm, _StandaloneDecoder
 
 
-class _MixtralMoE(nn.Module):
+class SparseExpertMLP(nn.Module):
     def __init__(self, config, group, *, renormalize=True):
         super().__init__()
         count = config["num_local_experts"]
         self.top_k = config["num_experts_per_tok"]
         self.renormalize = renormalize
         self.gate = nn.Linear(config["hidden_size"], count, bias=False)
-        self.experts = nn.ModuleList(_Expert(config, group) for _ in range(count))
+        self.experts = nn.ModuleList(_MLP(config, group) for _ in range(count))
 
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
@@ -53,24 +41,10 @@ class _MixtralLayer(_Layer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
         self.self_attn = _Attention(config, index, heads, kv_heads, head_dim, group)
-        self.mlp = _MixtralMoE(config, group)
+        self.mlp = SparseExpertMLP(config, group)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.input_layernorm = _RMSNorm(width, eps)
         self.post_attention_layernorm = _RMSNorm(width, eps)
-
-
-class _ExpertIndex:
-    def __init__(self, refs):
-        self.refs = refs
-
-    def keys(self):
-        return self.refs.keys()
-
-    def load(self, *, granularity):
-        for name, ref in self.refs.items():
-            # Load under the original header name so datashoal can verify the
-            # byte interval against that tensor even when this is an alias.
-            yield replace(ref, name=name), ref.load()
 
 
 class StandaloneMixtral(_StandaloneDecoder):
@@ -143,4 +117,4 @@ def normalize_expert_index(index, count, width, inner, family):
                 wire = ref.wire._replace(shape=(rows, columns), begin=begin, end=begin + size)
                 insert(key, replace(ref, wire=wire))
                 begin += size
-    return _ExpertIndex(refs) if refs.keys() != index.refs.keys() else index
+    return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index

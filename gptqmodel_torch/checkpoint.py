@@ -8,6 +8,7 @@ import os
 import shutil
 import sys
 from collections import defaultdict
+from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -88,6 +89,22 @@ def _checkpoint_index(directory):
     if set(index.keys()) != set(weight_map) or any(ref.name not in members[ref.path] for ref in index.refs.values()):
         raise ValueError("Safetensors shard contents do not match the index weight_map")
     return index
+
+
+class CheckpointIndexView:
+    """Expose canonical keys while validating reads against original safetensors headers."""
+
+    def __init__(self, refs):
+        self.refs = refs
+
+    def keys(self):
+        return self.refs.keys()
+
+    def load(self, *, granularity):
+        for name, ref in self.refs.items():
+            # Load under the original header name so datashoal can verify the
+            # byte interval against that tensor even when this is an alias.
+            yield replace(ref, name=name), ref.load()
 
 
 def _model_index(directory, model):
@@ -231,7 +248,9 @@ def _publish(stage, destination):
 
 def quantize_llama_checkpoint(source, destination, *, group_size=128):
     """Convert a dense LlamaForCausalLM directory to a new asymmetric INT4 AWQ GEMM checkpoint."""
-    return _quantize_checkpoint(source, destination, group_size=group_size, checkpoint_format="gemm", required_family="llama")
+    return _quantize_checkpoint(
+        source, destination, group_size=group_size, checkpoint_format="gemm", required_family="llama"
+    )
 
 
 def quantize_checkpoint(source, destination, *, group_size=128, checkpoint_format="gemm"):

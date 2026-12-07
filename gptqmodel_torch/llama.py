@@ -11,6 +11,8 @@ from torch.nn import functional as F
 
 from .awq import awq_linear
 from .dispatch import ContinuousBatcher, ContinuousDispatch
+from .nn import apply_rotary as _rotate
+from .nn import rms_norm, rotary_cos_sin
 from .outputs import DecoderOutput
 
 
@@ -256,8 +258,7 @@ class _RMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, hidden):
-        x = hidden.float()
-        return self.weight * (x * torch.rsqrt(x.square().mean(-1, keepdim=True) + self.eps)).to(hidden.dtype)
+        return self.weight * rms_norm(hidden, self.eps)
 
 
 def _rotary(position_ids, head_dim, rope, dtype):
@@ -281,17 +282,8 @@ def _rotary(position_ids, head_dim, rope, dtype):
         band = torch.arange(head_dim // 2, device=position_ids.device)
         ramp = ((band - lower) / (upper - lower if upper != lower else 0.001)).clamp(0, 1)
         inv = inv * (1 - ramp) + (inv / rope["factor"]) * ramp
-    angles = position_ids.float()[..., None] * inv
-    angles = torch.cat((angles, angles), dim=-1).unsqueeze(1)
-    cos, sin = angles.cos(), angles.sin()
-    if rope["type"] == "yarn":
-        cos, sin = cos * rope["attention_factor"], sin * rope["attention_factor"]
-    return cos.to(dtype), sin.to(dtype)
-
-
-def _rotate(x, cos, sin):
-    left, right = x.chunk(2, dim=-1)
-    return x * cos + torch.cat((-right, left), dim=-1) * sin
+    cos, sin = rotary_cos_sin(position_ids, inv, dtype, rope.get("attention_factor", 1.0))
+    return cos.unsqueeze(1), sin.unsqueeze(1)
 
 
 class _Attention(nn.Module):
@@ -585,6 +577,8 @@ class StandaloneQwen3(_StandaloneDecoder):
 _DECODERS = {
     "gpt_neox": (".gpt_neox", "StandaloneGPTNeoX"),
     "granite": (".granite", "StandaloneGranite"),
+    "internlm3": (".llama_variants", "StandaloneInternLM3"),
+    "iquestcoder": (".llama_variants", "StandaloneIQuestCoder"),
     "llama": StandaloneLlama,
     "llava": (".llava", "StandaloneLlava"),
     "mistral": StandaloneMistral,
