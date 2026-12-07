@@ -27,6 +27,20 @@ class _GemmaEmbedding(nn.Embedding):
         return values * values.new_tensor(math.sqrt(self.embedding_dim))
 
 
+class GemmaScaledRMSNorm(nn.Module):
+    def __init__(self, width, eps, scaled=True):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(width)) if scaled else None
+        self.eps = eps
+
+    def forward(self, x):
+        y = x.float()
+        y = y * (y.square().mean(-1, keepdim=True) + self.eps).rsqrt()
+        if self.weight is not None:
+            y = y * self.weight.float()
+        return y.to(x.dtype)
+
+
 class _GemmaNorm(nn.Module):
     def __init__(self, width, eps):
         super().__init__()
