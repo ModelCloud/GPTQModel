@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Tensor operations shared by native and packed DeepSeek decoders."""
+
+import torch
+
+
+def expand_mla_key_value(projected, position_key, heads, key_width, value_width):
+    batch, _, length, _ = position_key.shape
+    expanded = projected.reshape(batch, length, heads, -1).transpose(1, 2)
+    key, value = expanded.split((key_width, value_width), dim=-1)
+    return torch.cat((key, position_key.expand(-1, heads, -1, -1)), dim=-1), value
+
+
+def rotate_complex_pairs(x, frequencies):
+    pairs = torch.view_as_complex(x.float().reshape(*x.shape[:-1], -1, 2))
+    return torch.view_as_real(pairs * frequencies).flatten(-2).to(x.dtype)
+
+
+def deepseek_v3_topk(logits, correction_bias, groups, keep, top_k, normalize, scale):
+    probabilities = logits.sigmoid()
+    grouped = (probabilities + correction_bias).reshape(-1, groups, logits.size(-1) // groups)
+    ranking = grouped.topk(2, dim=-1).values.sum(-1)
+    retained = ranking.topk(keep, sorted=False).indices
+    active = torch.zeros_like(ranking, dtype=torch.bool).scatter_(1, retained, True)
+    candidates = grouped.masked_fill(~active.unsqueeze(-1), 0).reshape_as(logits)
+    indices = candidates.topk(top_k, sorted=False).indices
+    weights = probabilities.gather(1, indices)
+    if normalize:
+        weights = weights / (weights.sum(-1, keepdim=True) + 1e-20)
+    return weights * scale, indices
+
+
+def deepseek_v2_topk(logits, method, groups, keep, top_k, normalize, scale):
+    scores = logits.softmax(-1)
+    if method == "group_limited_greedy":
+        grouped = scores.reshape(-1, groups, scores.size(-1) // groups)
+        ranking = grouped.amax(-1)
+        retained = ranking.topk(keep, sorted=False).indices
+        active = torch.zeros_like(ranking, dtype=torch.bool).scatter_(1, retained, True)
+        scores = grouped.masked_fill(~active.unsqueeze(-1), 0).reshape_as(scores)
+    weights, indices = scores.topk(top_k, sorted=False)
+    if normalize and top_k > 1:
+        weights = weights / (weights.sum(-1, keepdim=True) + 1e-20)
+    return weights * scale, indices

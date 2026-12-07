@@ -1,0 +1,105 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+import pytest
+import torch
+
+from tests.test_standalone_llama import _worker
+from tests.test_standalone_rwkv import compare_decoding, write_tokenizer
+
+
+@pytest.fixture(scope="module", params=["dense", "moe", "calibrated-dense"])
+def packed_checkpoint(request, tmp_path_factory):
+    from gptqmodel.models.ports.minicpm.configuration_minicpm import MiniCPMConfig
+    from gptqmodel.models.ports.minicpm.modeling_minicpm import MiniCPMForCausalLM
+
+    layout = request.param.removeprefix("calibrated-")
+    options = (
+        {"attention_bias": True, "rope_scaling": {"type": "linear", "factor": 2.0}}
+        if layout == "dense"
+        else {
+            "num_experts": 3,
+            "num_experts_per_tok": 2,
+            "tie_word_embeddings": False,
+            "rope_parameters": {
+                "rope_type": "longrope",
+                "original_max_position_embeddings": 64,
+                "short_factor": [1.2] * 8,
+                "long_factor": [3.0] * 8,
+            },
+            "max_position_embeddings": 128,
+        }
+    )
+    torch.manual_seed(1133)
+    config = MiniCPMConfig(
+        vocab_size=96,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        scale_emb=2.1,
+        scale_depth=1.2,
+        dim_model_base=32,
+        **options,
+    )
+    model = MiniCPMForCausalLM(config).half().eval()
+    source = tmp_path_factory.mktemp(layout)
+    model.save_pretrained(source, max_shard_size="64KB")
+    write_tokenizer(source)
+    target = source / "packed"
+    conversion = {
+        "dense": "convert", "moe": "convert_gptq_v2", "calibrated-dense": "calibrate_gptq_v2",
+    }[request.param]
+    _worker(conversion, source, "cpu", target)
+    return target
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")),
+    ],
+)
+def test_minicpm_packed_decode(packed_checkpoint, device, tmp_path):
+    compare_decoding(packed_checkpoint, tmp_path, device)
+
+
+@pytest.mark.parametrize("kind", ["longrope", "dynamic"])
+def test_rotary_basis_uses_cached_length_with_explicit_positions(kind):
+    from types import SimpleNamespace
+
+    from gptqmodel.models.ports.minicpm.configuration_minicpm import MiniCPMConfig
+    from gptqmodel.models.ports.minicpm.modeling_minicpm import MiniCPMRotaryEmbedding
+    from gptqmodel_torch.minicpm import StandaloneMiniCPM
+
+    rope = {"rope_type": kind, "factor": 2.0}
+    if kind == "longrope":
+        rope.update(original_max_position_embeddings=8, short_factor=[1.0] * 8, long_factor=[3.0] * 8)
+    cfg = MiniCPMConfig(
+        vocab_size=96,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        max_position_embeddings=8,
+        rope_parameters=rope,
+    )
+    with torch.device("meta"):
+        model = StandaloneMiniCPM(
+            {
+                **cfg.to_dict(),
+                "quantization_config": {"bits": 4, "group_size": 32, "quant_method": "awq", "zero_point": True},
+            }
+        )
+    native = MiniCPMRotaryEmbedding(cfg)
+    # Both queries use the same position IDs but straddle the original context length in their own cache.
+    pos = torch.tensor([[5, 6], [5, 6]])
+    ends = [7, 13]
+    cache = SimpleNamespace(is_paged_dispatch_cache=True, requests=[SimpleNamespace(position=end - 2) for end in ends])
+    actual = model.rotary_embeddings_for_step(pos, torch.float16, cache)
+    for row, end in enumerate(ends):
+        expected = native(torch.empty(1), pos[row : row + 1], seq_len=end)
+        for table, want in zip(actual, expected):
+            torch.testing.assert_close(table[row : row + 1], want)
+    assert not torch.equal(actual[0][0], actual[0][1])

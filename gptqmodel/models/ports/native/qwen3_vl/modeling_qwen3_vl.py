@@ -7,7 +7,6 @@ from math import isqrt
 
 import torch
 from torch import nn
-from transformers.activations import ACT2FN
 from transformers.modeling_outputs import BaseModelOutputWithPooling
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
@@ -17,8 +16,15 @@ from transformers.vision_utils import (
     get_vision_position_ids,
 )
 
+from gptqmodel_torch.qwen3_vl_ops import (
+    Qwen3VLVisionMLP,
+    Qwen3VLVisionPatchEmbed,
+    Qwen3VLVisionPatchMerger,
+    interleaved_multimodal_rotary,
+)
+
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel
-from .._qwen2_vision import AxialRotaryEmbedding, VisionAttention, VisionBlock, apply_rotary_pos_emb_vision
+from .._qwen2_vision import AxialRotaryEmbedding, VisionAttention, VisionBlock
 from ..qwen2.modeling_qwen2 import Qwen2PreTrainedModel, Qwen2RotaryEmbedding
 from ..qwen3.modeling_qwen3 import Qwen3Attention, Qwen3DecoderLayer, Qwen3MLP, Qwen3RMSNorm
 from .configuration_qwen3_vl import Qwen3VLConfig, Qwen3VLTextConfig, Qwen3VLVisionConfig
@@ -39,13 +45,7 @@ class Qwen3VLTextRotaryEmbedding(Qwen2RotaryEmbedding):
             position_ids = position_ids.unsqueeze(0).expand(3, -1, -1)
         cos, sin = super().forward(x, position_ids)
         sections = self.config.rope_parameters.get("mrope_section", [24, 20, 20])
-        width = self.inv_freq.numel()
-        freq = torch.arange(width, device=position_ids.device)
-        axis = torch.zeros_like(freq)
-        for i in (1, 2):
-            axis[i : 3 * sections[i] : 3] = i
-        channel = torch.arange(width * 2, device=position_ids.device)
-        return tuple(tensor.permute(1, 2, 0, 3)[..., axis.repeat(2), channel] for tensor in (cos, sin))
+        return tuple(interleaved_multimodal_rotary(table, sections) for table in (cos, sin))
 
 
 class Qwen3VLTextAttention(Qwen3Attention):
@@ -96,28 +96,6 @@ class Qwen3VLVisionRotaryEmbedding(AxialRotaryEmbedding):
     pass
 
 
-class Qwen3VLVisionPatchEmbed(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        kernel = (config.temporal_patch_size, config.patch_size, config.patch_size)
-        self.proj = nn.Conv3d(config.in_channels, config.hidden_size, kernel_size=kernel, stride=kernel)
-
-    def forward(self, hidden_states):
-        shape = (-1, self.proj.in_channels, *self.proj.kernel_size)
-        return self.proj(hidden_states.reshape(shape).to(self.proj.weight.dtype)).flatten(1)
-
-
-class Qwen3VLVisionMLP(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.linear_fc1 = nn.Linear(config.hidden_size, config.intermediate_size)
-        self.linear_fc2 = nn.Linear(config.intermediate_size, config.hidden_size)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        return self.linear_fc2(self.act_fn(self.linear_fc1(x)))
-
-
 class Qwen3VLVisionBlock(VisionBlock):
     attention_class = Qwen3VLVisionAttention
     mlp_class = Qwen3VLVisionMLP
@@ -128,20 +106,6 @@ class Qwen3VLVisionBlock(VisionBlock):
         self.norm2 = nn.LayerNorm(config.hidden_size, eps=1e-6)
         self.attn = self.attention_class(config)
         self.mlp = self.mlp_class(config)
-
-
-class Qwen3VLVisionPatchMerger(nn.Module):
-    def __init__(self, config, use_postshuffle_norm=False):
-        super().__init__()
-        merged = config.hidden_size * config.spatial_merge_size**2
-        self.norm = nn.LayerNorm(merged if use_postshuffle_norm else config.hidden_size, eps=1e-6)
-        self.linear_fc1 = nn.Linear(merged, merged)
-        self.act_fn = nn.GELU()
-        self.linear_fc2 = nn.Linear(merged, config.out_hidden_size)
-
-    def forward(self, x):
-        x = self.norm(x.reshape(-1, self.norm.normalized_shape[0]))
-        return self.linear_fc2(self.act_fn(self.linear_fc1(x.reshape(-1, self.linear_fc1.in_features))))
 
 
 class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):

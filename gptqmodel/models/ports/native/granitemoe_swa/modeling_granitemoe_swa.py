@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 
-from transformers.activations import ACT2FN
+from gptqmodel_torch.activations import ACT2FN
 from transformers.modeling_flash_attention_utils import FlashAttentionKwargs
 from transformers.modeling_outputs import MoeModelOutputWithPast
 from transformers.utils.output_capturing import OutputRecorder

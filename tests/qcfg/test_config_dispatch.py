@@ -402,6 +402,7 @@ _FACTORY_CONTRACT = {
     "QQQConfig": (METHOD.QQQ, FORMAT.QQQ, (), None),
     "VPTQConfig": (METHOD.VPTQ, FORMAT.VPTQ, (), None),
     "TetraConfig": (METHOD.TETRA, FORMAT.TETRA, (), None),
+    "LLVQConfig": (METHOD.LLVQ, FORMAT.LLVQ, (), None),
     "FITQConfig": (METHOD.FITQ, FORMAT.FITQ, (), None),
     "NF12Config": (METHOD.NF12, FORMAT.NF12, (), None),
     "TTBlockfloatConfig": (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT, (), None),
@@ -471,6 +472,7 @@ _DECLARED_CONTRACT = {
     "TWLAConfig": (METHOD.TWLA, (FORMAT.TWLA,), False, False, False),
     "VPTQConfig": (METHOD.VPTQ, (FORMAT.VPTQ,), False, False, False),
     "TetraConfig": (METHOD.TETRA, (FORMAT.TETRA,), False, False, False),
+    "LLVQConfig": (METHOD.LLVQ, (FORMAT.LLVQ,), False, False, False),
     "FITQConfig": (METHOD.FITQ, (FORMAT.FITQ,), False, False, False),
     "MacaqConfig": (METHOD.MACAQ, (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4), False, False, False),
     "NVFP4Config": (METHOD.NVFP4, (FORMAT.NVFP4,), False, False, False),
@@ -548,6 +550,7 @@ _RESOLUTION_ORDER = (
     ("paro", "paro", "ParoConfig"),
     ("vptq", "vptq", "VPTQConfig"),
     ("tetra", "tetra", "TetraConfig"),
+    ("llvq", "llvq", "LLVQConfig"),
     ("fitq", "fitq", "FITQConfig"),
     (None, "mxfp4_macaq", "MacaqConfig"),
     ("nf12", "nf12", "NF12Config"),
@@ -659,3 +662,11 @@ def test_third_party_subclass_loads_legacy_payload_like_its_parent(class_name, m
     assert type(expected) is parent and type(cfg) is sub
     assert cfg.to_dict() == expected.to_dict()
     assert sub_warnings == parent_warnings
+
+
+def test_every_concrete_quantizer_config_is_public():
+    import gptqmodel
+    from gptqmodel.quantization.config import _CONCRETE_QUANTIZE_CONFIG_CLASSES
+
+    for config_cls in _CONCRETE_QUANTIZE_CONFIG_CLASSES:
+        assert getattr(gptqmodel, config_cls.__name__) is config_cls

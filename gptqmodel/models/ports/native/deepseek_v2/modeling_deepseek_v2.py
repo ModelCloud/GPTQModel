@@ -7,6 +7,8 @@ from torch import nn
 from transformers.modeling_rope_utils import dynamic_rope_update
 from transformers.utils.output_capturing import OutputRecorder
 
+from gptqmodel_torch.mla import deepseek_v2_topk, rotate_complex_pairs
+
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..deepseek_v3.modeling_deepseek_v3 import apply_rotary_pos_emb_interleave, yarn_apply_mscale
 from .configuration_deepseek_v2 import DeepseekV2Config
@@ -25,12 +27,8 @@ class DeepseekV2RotaryEmbedding(mla.DeepseekV3RotaryEmbedding):
 
 
 def apply_rotary_emb(xq, xk, freqs_cis):
-    def rotate(x):
-        pairs = torch.view_as_complex(x.float().reshape(*x.shape[:-1], -1, 2))
-        rotated = pairs * freqs_cis.unsqueeze(1)
-        return torch.view_as_real(rotated).flatten(-2).to(x.dtype)
-
-    return rotate(xq), rotate(xk)
+    frequencies = freqs_cis.unsqueeze(1)
+    return rotate_complex_pairs(xq, frequencies), rotate_complex_pairs(xk, frequencies)
 
 
 class DeepseekV2Attention(mla.DeepseekV3Attention):
@@ -56,15 +54,11 @@ class DeepseekV2TopkRouter(mla.DeepseekV3TopkRouter):
     def forward(self, hidden_states):
         tokens = hidden_states.reshape(-1, self.hidden_dim)
         logits = nn.functional.linear(tokens.float(), self.weight.float())
-        scores = logits.softmax(-1)
-        if self.topk_method == "group_limited_greedy":
-            groups = scores.reshape(-1, self.num_group, self.num_experts // self.num_group)
-            rankings = groups.amax(-1)
-            ids = rankings.topk(self.topk_group, sorted=False).indices
-            included = torch.zeros_like(rankings, dtype=torch.bool).scatter_(1, ids, True)
-            scores = groups.masked_fill(~included.unsqueeze(-1), 0).reshape_as(scores)
-        weights, indices = scores.topk(self.top_k, sorted=False)
-        return logits, weights * self.routed_scaling_factor, indices
+        weights, indices = deepseek_v2_topk(
+            logits, self.topk_method, self.num_group, self.topk_group,
+            self.top_k, getattr(self, "norm_topk_prob", False), self.routed_scaling_factor,
+        )
+        return logits, weights, indices
 
 
 class DeepseekV2MLP(mla.DeepseekV3MLP):

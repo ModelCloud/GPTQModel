@@ -80,6 +80,28 @@ flowchart TD
     F --> G
 ```
 
+## E2M5 rounding grid
+
+Each call to `fit_gaussian_table` builds one FP32 grid on the calling device
+and reuses it to round every candidate. A standalone `snap_e2m5` call builds
+a grid in its own execution context. CPU calls materialize the grid from
+immutable scalar levels. Accelerator calls build it on the current stream.
+
+| Entry point | Before grid reuse | With grid reuse |
+| --- | --- | --- |
+| `fit_gaussian_table` | Decode the grid per candidate. | Build one grid per fit and use it for all candidates. |
+| `snap_e2m5` | Decode the grid on the input device. | Use a scalar table on CPU and decode on the input device elsewhere. |
+
+```mermaid
+flowchart TD
+    A["fit_gaussian_table"] -->|Once per fit| C["_e2m5_grid"]
+    B["snap_e2m5"] -->|Once per call| C
+    C -->|CPU| D["Materialize FP32 grid from scalar levels"]
+    C -->|Accelerator| E["Decode FP32 grid on the current stream"]
+    D --> F["_snap_e2m5 rounds using the local grid"]
+    E --> F
+```
+
 ## Quantization and checkpoint flow
 
 ```mermaid

@@ -10,6 +10,8 @@ from contextlib import nullcontext
 
 import torch
 
+from gptqmodel_torch.mx import nearest_e2m1 as _e2m1_nearest_values
+
 
 FP8_E4M3_MAX = 448.0
 FP4_E2M1_MAX = 6.0
@@ -285,19 +287,6 @@ def nvfp4_global_scale(amax: torch.Tensor | float, *, grid_dtype: torch.dtype | 
         rounded = scale.to(grid_dtype).float()
         scale = torch.where(rounded > 0, rounded, scale)
     return scale
-
-
-def _e2m1_nearest_values(x: torch.Tensor) -> torch.Tensor:
-    """E2M1 rounding to nearest, ties to even, with finite saturation."""
-    magnitude = x.abs().clamp(max=FP4_E2M1_MAX)
-    code = torch.zeros_like(magnitude, dtype=torch.uint8)
-    for boundary, code_value, ties_up in (
-        (0.25, 1, False), (0.75, 2, True), (1.25, 3, False),
-        (1.75, 4, True), (2.5, 5, False), (3.5, 6, True), (5.0, 7, False),
-    ):
-        code = torch.where(magnitude >= boundary if ties_up else magnitude > boundary, code_value, code)
-    values = torch.tensor((0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0), device=x.device)
-    return values[code.long()].copysign(x)
 
 
 def _nvfp4_mse_quantize_blocks(

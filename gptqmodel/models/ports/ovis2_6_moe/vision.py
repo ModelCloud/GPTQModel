@@ -17,6 +17,9 @@ from transformers.modeling_outputs import BaseModelOutputWithNoAttention
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
 from transformers.utils import can_return_tuple
 
+from gptqmodel_torch.visual_tokens import OVIS2_INDICATOR_IDS as INDICATOR_IDS
+from gptqmodel_torch.visual_tokens import OVIS2_VISUAL_ATOM_ID as VISUAL_ATOM_ID  # noqa: F401
+
 from ..native.qwen2_5_vl.modeling_qwen2_5_vl import apply_rotary_pos_emb_vision
 from ..native.siglip.image_processing_siglip import SiglipImageProcessor
 from ..native.siglip2.modeling_siglip2 import Siglip2MLP, eager_attention_forward
@@ -27,8 +30,6 @@ IMAGE_PLACEHOLDER = "<image>"
 IMAGE_PLACEHOLDER_ID = -200
 VIDEO_PLACEHOLDER = "<video>"
 VIDEO_PLACEHOLDER_ID = -201
-VISUAL_ATOM_ID = -300
-INDICATOR_IDS = [-301, -302, -303, -304]
 
 
 class VisionRotaryEmbedding(nn.Module):

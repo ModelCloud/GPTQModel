@@ -49,7 +49,7 @@ provide a complete continuation and are not migrated or replayed.
 `"subset:<positive integer>"`; for example, `"layer:2"` publishes after every
 two completed layers. See [subset steps and module results](#subset-steps-and-module-results)
 for the subset form. Checkpointing requires
-`QuantizeConfig(offload_to_disk=True)`. Each attempt receives a private
+`GPTQConfig(offload_to_disk=True)`. Each attempt receives a private
 offload directory under the checkpoint path, and those durable offload bundles
 are the artifacts used by resume and final model saving.
 The default `path="auto"` uses `QuantizeConfig.offload_to_disk_path`; provide an
@@ -120,7 +120,7 @@ key names a nested entry.
 
 ```mermaid
 flowchart LR
-    A["QuantizeConfig(meta=...)<br/>or from_quant_config"] --> B["_normalize_meta"]
+    A["GPTQConfig(meta=...)<br/>or from_quant_config"] --> B["_normalize_meta"]
     B -->|"not a dict or non-str key"| X["ValueError"]
     B --> C{"_retired_meta_keys"}
     C -->|"present, first time"| W["log.warn once<br/>is retired and has no effect"]
@@ -278,7 +278,7 @@ state. Mismatch raises before the layer loop resumes, even if telemetry is off.
 GPU tensor verification copies the restored tensor back to CPU for bytewise
 comparison; this deliberately adds resume-time transfer cost for safety.
 
-Enable lifecycle telemetry with `QuantizeConfig(telemetry=TelemetryConfig(device=True))`
+Enable lifecycle telemetry with `GPTQConfig(telemetry=TelemetryConfig(device=True))`
 (`TelemetryConfig` is exported from `gptqmodel`). The default is disabled.
 The old environment switch is no longer read. This nested configuration is
 serialized in quantization metadata, but excluded from checkpoint algorithm

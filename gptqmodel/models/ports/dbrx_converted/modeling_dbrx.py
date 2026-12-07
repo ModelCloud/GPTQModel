@@ -27,6 +27,8 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.nn import dbrx_topk
+
 from ..dbrx_ops import (
     apply_rotary_pos_emb,
     eager_attention_forward,
@@ -129,17 +131,12 @@ class DbrxRouter(nn.Module):
         if self.training and self.moe_jitter_eps is not None:
             low, high = 1.0 - self.moe_jitter_eps, 1.0 + self.moe_jitter_eps
             x = x * (low + torch.rand_like(x) * (high - low))
-        weights = self.layer(x.reshape(-1, x.shape[-1])).softmax(dim=-1, dtype=torch.float32)
-        top_weights, top_experts = weights.topk(self.moe_top_k, dim=-1)
-        if self.moe_normalize_expert_weights:
-            top_weights = top_weights / torch.norm(
-                top_weights, p=self.moe_normalize_expert_weights, dim=-1, keepdim=True,
-            )
-        if self.uniform_expert_assignment:
-            top_experts = (
-                torch.arange(top_experts.numel(), device=x.device) % self.moe_num_experts
-            ).reshape(top_experts.shape)
-        return weights.to(x.dtype), top_weights.to(x.dtype), top_experts
+        logits = self.layer(x.reshape(-1, x.shape[-1]))
+        probabilities = logits.softmax(dim=-1, dtype=torch.float32)
+        weights, ids = dbrx_topk(
+            probabilities, self.moe_top_k, self.moe_normalize_expert_weights, self.uniform_expert_assignment,
+        )
+        return probabilities.to(x.dtype), weights.to(x.dtype), ids
 
 
 class DbrxMLP(nn.Module):

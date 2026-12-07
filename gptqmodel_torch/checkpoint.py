@@ -4,10 +4,14 @@
 
 import ctypes
 import json
+import math
 import os
 import shutil
 import sys
 from collections import defaultdict
+from dataclasses import dataclass, replace
+from importlib.metadata import PackageNotFoundError, version
+from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -16,7 +20,9 @@ from datashoal import SafeTensors
 from datashoal.torch_ranges import CheckpointIndex
 
 from .awq_quantize import quantize_awq_weight
-from .checkpoint_paths import assert_source_read_allowed, resolve_checkpoint_path
+from .checkpoint_metadata import checkpoint_config as checkpoint_config
+from .checkpoint_metadata import source_file as _source_file
+from .checkpoint_metadata import unique_object as _unique_object
 
 
 _SHARD_BYTES = 256 * 1024**2
@@ -26,8 +32,12 @@ _EMBEDDING = "model.embed_tokens.weight"
 _HEAD = "lm_head.weight"
 _AUXILIARY = (
     "generation_config.json",
+    "preprocessor_config.json",
+    "processor_config.json",
     "tokenizer.json",
     "tokenizer.model",
+    "qwen.tiktoken",
+    "tiktoken.model",
     "tokenizer_config.json",
     "special_tokens_map.json",
     "added_tokens.json",
@@ -35,36 +45,6 @@ _AUXILIARY = (
     "vocab.json",
     "merges.txt",
 )
-
-
-def _source_file(directory, name):
-    path = resolve_checkpoint_path(directory, name, follow_symlinks=False)
-    assert_source_read_allowed(os.fspath(directory), path)
-    return Path(path)
-
-
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"Duplicate checkpoint metadata key: {key}")
-        result[key] = value
-    return result
-
-
-def checkpoint_config(directory, filename="config.json", *, optional=False):
-    """Read a local config using the same symlink policy as checkpoint tensors."""
-    path = _source_file(directory, filename)
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        if optional and not path.is_symlink():
-            return None
-        raise
-    config = json.loads(text, object_pairs_hook=_unique_object)
-    if not isinstance(config, dict):
-        raise ValueError(f"Expected {filename} to contain an object")
-    return config
 
 
 def _checkpoint_index(directory):
@@ -87,51 +67,147 @@ def _checkpoint_index(directory):
     return index
 
 
-def checkpoint_tensors(directory):
-    """Yield (name, CPU tensor) from a local single-file or indexed checkpoint."""
+@dataclass(frozen=True)
+class TransposedCheckpointWeight:
+    """Read columns of [input, output] safetensors as bounded [output, input] tiles."""
+
+    name: str
+    source: object
+    first_column: int = 0
+    columns: int | None = None
+
+    @property
+    def shape(self):
+        return (self.columns or self.source.shape[1], self.source.shape[0])
+
+    @property
+    def dtype(self):
+        return self.source.dtype
+
+    @property
+    def wire(self):
+        return self.source.wire
+
+    def load(self, *, rows=None):
+        if rows is None:
+            rows = (0, self.shape[0])
+        start, stop = (self.first_column + row for row in rows)
+        inputs, outputs = self.source.shape
+        result = torch.empty((stop - start, inputs), dtype=self.dtype)
+        # datashoal verifies contiguous source rows. Only retain the requested
+        # output tile when traversing columns of the on-disk matrix.
+        stride = max(1, _TILE_BYTES // (outputs * result.element_size()))
+        for lo in range(0, inputs, stride):
+            hi = min(inputs, lo + stride)
+            result[:, lo:hi].copy_(self.source.load(rows=(lo, hi))[:, start:stop].T)
+        return result
+
+
+class CheckpointIndexView:
+    """Expose canonical keys while validating reads against original safetensors headers."""
+
+    def __init__(self, refs):
+        self.refs = refs
+
+    def keys(self):
+        return self.refs.keys()
+
+    def load(self, *, granularity, zero_copy=True):
+        for name, ref in self.refs.items():
+            # Load under the original header name so datashoal can verify the
+            # byte interval against that tensor even when this is an alias.
+            tensor = ref.load()
+            yield replace(ref, name=name), tensor if zero_copy else tensor.clone()
+
+
+def rename_checkpoint_keys(index, rename, family):
+    """Apply a one-to-one name mapping while retaining the original tensor ranges."""
+    refs = {}
+    changed = False
+    for name, ref in index.refs.items():
+        key = rename(name)
+        if key in refs:
+            raise ValueError(f"Conflicting {family} checkpoint keys for {key}")
+        refs[key] = ref
+        changed |= key != name
+    return CheckpointIndexView(refs) if changed else index
+
+
+def rename_checkpoint_prefixes(index, aliases, family):
+    def rename(name):
+        for old, new in aliases:
+            if name.startswith(old):
+                return new + name[len(old):]
+        return name
+
+    return rename_checkpoint_keys(index, rename, family)
+
+
+def _model_index(directory, model):
     index = _checkpoint_index(directory)
+    normalize = getattr(model, "normalize_checkpoint_index", None)
+    return normalize(index) if normalize is not None else index
+
+
+def checkpoint_tensors(directory, *, model=None):
+    """Yield (name, CPU tensor) from a local single-file or indexed checkpoint."""
+    index = _model_index(directory, model)
     for ref, tensor in index.load(granularity="tensor"):
         yield ref.name, tensor
 
 
-def _source_shapes(config, required_family):
-    from .llama import decoder_class
+def checkpoint_tied_keys(model):
+    """Return the checkpoint names of a shared embedding and LM head."""
+    tied = getattr(model, "tied_weights", model.config.get("tie_word_embeddings", False))
+    if tied:
+        return getattr(model, "tied_embedding_key", _EMBEDDING), getattr(model, "tied_head_key", _HEAD)
+    return None
 
-    with torch.device("meta"):
-        cls = decoder_class(config, required_family=required_family)
-        packed = cls(config).state_dict()
+
+def _source_shapes(model):
     shapes = {}
     projections = set()
-    for name, value in packed.items():
+    for name, value in model.state_dict().items():
         prefix, _, suffix = name.rpartition(".")
         if suffix == "qweight":
+            module = model.get_submodule(prefix)
             key = prefix + ".weight"
-            shapes[key] = (packed[prefix + ".scales"].shape[1], value.shape[0])
+            shapes[key] = (module.out_features, module.in_features)
             projections.add(key)
-        elif suffix not in {"qzeros", "scales"}:
+        elif suffix not in {"qzeros", "scales", "g_idx"}:
             shapes[name] = tuple(value.shape)
     return shapes, projections
 
 
-def _pack_projection(ref, group_size):
-    # Eight consecutive output channels share a packed int32. Tiling this axis
-    # preserves intact groups and does not split any packed word.
-    outputs, inputs = ref.shape
-    step = max(8, (_TILE_BYTES // (ref.wire.nbytes // outputs) // 8) * 8)
+def _pack_projection(ref, group_size, checkpoint_format, *, row_bytes=None):
+    # Eight output channels share a packed zero-point word. Keeping whole words
+    # in every tile works for both AWQ GEMM and GPTQ.
+    outputs = ref.shape[0]
+    row_bytes = row_bytes or ref.wire.nbytes // outputs
+    step = max(8, (_TILE_BYTES // row_bytes // 8) * 8)
+    if checkpoint_format == "gemm":
+        pack = quantize_awq_weight
+        options = {}
+    else:
+        from .gptq import quantize_gptq_weight
+
+        pack = quantize_gptq_weight
+        options = {"checkpoint_format": checkpoint_format}
     if outputs <= step:
-        return quantize_awq_weight(ref.load(), group_size=group_size)
-    groups = 1 if group_size == -1 else inputs // group_size
-    packed = {
-        "qweight": torch.empty(inputs, outputs // 8, dtype=torch.int32),
-        "qzeros": torch.empty(groups, outputs // 8, dtype=torch.int32),
-        "scales": torch.empty(groups, outputs, dtype=ref.dtype),
-    }
+        return pack(ref.load(), group_size=group_size, **options)
+    packed = {}
     for lo in range(0, outputs, step):
         hi = min(lo + step, outputs)
-        tile = quantize_awq_weight(ref.load(rows=(lo, hi)), group_size=group_size)
-        for key, values in tile.items():
-            stride = 1 if key == "scales" else 8
-            packed[key][:, lo // stride : hi // stride].copy_(values)
+        tile = pack(ref.load(rows=(lo, hi)), group_size=group_size, **options)
+        for name, values in tile.items():
+            if name == "g_idx":
+                if lo == 0:
+                    packed[name] = values
+                continue
+            stride = 8 if name == "qzeros" or (name == "qweight" and checkpoint_format == "gemm") else 1
+            if lo == 0:
+                packed[name] = values.new_empty(values.size(0), outputs // stride)
+            packed[name][:, lo // stride : hi // stride].copy_(values)
     return packed
 
 
@@ -163,29 +239,31 @@ def _write_shards(directory, tensors):
         (directory / "model.safetensors.index.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
 
 
-def _converted_tensors(index, projections, tied, group_size):
+def _converted_tensors(index, projections, tied_keys, group_size, checkpoint_format, *, calibrated=False, allow_nonfinite=None):
     names = set(index.keys())
-    if tied and {_HEAD, _EMBEDDING} <= names:
-        embed, head = index.refs[_EMBEDDING], index.refs[_HEAD]
+    if tied_keys and set(tied_keys) <= names:
+        embed, head = (index.refs[name] for name in tied_keys)
         step = max(1, _TILE_BYTES // (embed.wire.nbytes // embed.shape[0]))
         for lo in range(0, embed.shape[0], step):
             rows = lo, min(lo + step, embed.shape[0])
             if embed.dtype != head.dtype or not torch.equal(embed.load(rows=rows), head.load(rows=rows)):
                 raise ValueError("Tied embedding and language head contain different weights")
-        names.remove(_HEAD)
+        names.remove(tied_keys[1])
     for name in sorted(names):
         ref = index.refs[name]
         if name in projections:
-            values = _pack_projection(ref, group_size)
+            if calibrated:
+                continue
+            values = _pack_projection(ref, group_size, checkpoint_format)
             for suffix, value in values.items():
                 yield name.removesuffix("weight") + suffix, value
         else:
             tensor = ref.load()
             # The head may be the sole source name for tied weights.
             for tile in tensor.reshape(-1).split(max(1, _TILE_BYTES // tensor.element_size())):
-                if not torch.isfinite(tile).all():
+                if not torch.isfinite(tile).all() and not (allow_nonfinite and allow_nonfinite(name, tile)):
                     raise ValueError(f"Non-finite dense checkpoint tensor: {ref.name}")
-            yield (_EMBEDDING if tied and ref.name == _HEAD else ref.name), tensor
+            yield (tied_keys[0] if tied_keys and name == tied_keys[1] else name), tensor
 
 
 def _publish(stage, destination):
@@ -209,62 +287,130 @@ def _publish(stage, destination):
 
 def quantize_llama_checkpoint(source, destination, *, group_size=128):
     """Convert a dense LlamaForCausalLM directory to a new asymmetric INT4 AWQ GEMM checkpoint."""
-    return _quantize_checkpoint(source, destination, group_size=group_size, required_family="llama")
+    return _quantize_checkpoint(
+        source, destination, group_size=group_size, checkpoint_format="gemm", required_family="llama"
+    )
 
 
-def quantize_checkpoint(source, destination, *, group_size=128):
-    """Convert a local Llama, Mistral, or Qwen2 causal decoder to 4-bit AWQ GEMM."""
-    return _quantize_checkpoint(source, destination, group_size=group_size, required_family=None)
+def quantize_checkpoint(
+    source, destination, *, group_size=128, checkpoint_format="gemm",
+    calibration_data=None, damp_percent=0.01, desc_act=False,
+):
+    """Convert local safetensors to 4-bit AWQ GEMM or GPTQ.
+
+    Supplying unpadded token ID sequences as calibration_data enables sequential
+    GPTQ for supported dense decoders. Otherwise conversion uses RTN.
+    """
+    if type(desc_act) is not bool:
+        raise ValueError("desc_act must be a boolean")
+    if type(damp_percent) not in (int, float) or not math.isfinite(damp_percent) or not 0 < damp_percent <= 1:
+        raise ValueError("damp_percent must be finite and in (0, 1]")
+    if calibration_data is None and (desc_act or damp_percent != 0.01):
+        raise ValueError("desc_act and damp_percent require calibration_data")
+    if calibration_data is not None and checkpoint_format not in ("gptq", "gptq_v2"):
+        raise ValueError("Calibration requires a GPTQ checkpoint format")
+    return _quantize_checkpoint(
+        source, destination, group_size=group_size, checkpoint_format=checkpoint_format, required_family=None,
+        calibration_data=calibration_data, damp_percent=damp_percent, desc_act=desc_act,
+    )
 
 
 @torch.no_grad()
-def _quantize_checkpoint(source, destination, *, group_size, required_family):
+def _quantize_checkpoint(
+    source, destination, *, group_size, checkpoint_format, required_family,
+    calibration_data=None, damp_percent=0.01, desc_act=False,
+):
     source = Path(source)
     destination = Path(destination)
     if os.path.lexists(destination):
         raise FileExistsError(destination)
+    if checkpoint_format not in ("gemm", "gptq", "gptq_v2"):
+        raise ValueError("checkpoint_format must be gemm, gptq or gptq_v2")
     if type(group_size) is not int or group_size not in (-1, 16, 32, 64, 128):
-        raise ValueError("group_size must be one of -1, 16, 32, 64 or 128 for the AWQ Torch backend")
-    config = checkpoint_config(source)
+        raise ValueError("group_size must be one of -1, 16, 32, 64 or 128 for the standalone quantizer")
+    from .checkpoint_inspection import read_config
+
+    config = read_config(source).config
+    if config.get("model_type") == "deepseek_v41" and required_family is None:
+        from .deepseek_v41.checkpoint import convert
+
+        return convert(config, source, destination, group_size, checkpoint_format, calibration_data)
     if config.get("quantization_config") is not None or any(
         _source_file(source, name).exists() for name in ("quantize_config.json", "quant_config.json")
     ):
         raise ValueError("Expected a dense source checkpoint")
+    method = "awq" if checkpoint_format == "gemm" else "gptq"
     quant = {
         "bits": 4,
         "group_size": group_size,
-        "quant_method": "awq",
-        "method": "awq",
-        "version": "gemm",
-        "format": "gemm",
-        "checkpoint_format": "gemm",
-        "zero_point": True,
+        "quant_method": method,
+        "method": method,
+        "format": checkpoint_format,
+        "checkpoint_format": checkpoint_format,
         "sym": False,
         "desc_act": False,
         "pack_dtype": "int32",
         "lm_head": False,
     }
+    if method == "awq":
+        quant.update(version="gemm", zero_point=True)
+    elif checkpoint_format == "gptq":
+        try:
+            producer_version = version("GPTQModel")
+        except PackageNotFoundError:
+            producer_version = "7.15.0"  # First source release of the standalone GPTQ writer.
+        quant["meta"] = {"quantizer": [f"gptqmodel:{producer_version}"]}
+    calibrated = calibration_data is not None
+    if calibrated:
+        from .calibration import calibration_plan
+
+        plan = calibration_plan(config.get("model_type"))
+        if plan is None:
+            raise ValueError(f"Standalone GPTQ calibration is unsupported for {config.get('model_type')!r}")
+        quant.update(desc_act=desc_act, damp_percent=damp_percent, true_sequential=True)
     config["quantization_config"] = quant
-    shapes, projections = _source_shapes(config, required_family)
-    index = _checkpoint_index(source)
+    from .llama import decoder_class
+
+    with torch.device("meta"):
+        cls = decoder_class(config, required_family=required_family)
+        model = cls(config)
+    shapes, projections = _source_shapes(model)
+    if calibrated and plan.projection_keys(model) != projections:
+        raise ValueError("Calibration groups do not cover the checkpoint's packed projections")
+    index = _model_index(source, model)
     keys = set(index.keys())
-    tied = config.get("tie_word_embeddings", False)
+    tied_keys = checkpoint_tied_keys(model)
     expected = set(shapes)
-    if tied and keys.intersection({_EMBEDDING, _HEAD}):
-        expected -= {_EMBEDDING, _HEAD} - keys
+    if tied_keys and keys.intersection(tied_keys):
+        expected -= set(tied_keys) - keys
     if keys != expected:
         raise ValueError(
             f"Invalid dense state: missing {sorted(expected - keys)}, unexpected {sorted(keys - expected)}"
         )
+    # Hashing constants and expert lookup tables are stored in their declared dtype.
+    integer_dtypes = {name: tensor.dtype for name, tensor in model.state_dict().items() if not tensor.is_floating_point()}
     for name, ref in index.refs.items():
-        if ref.shape != shapes[name] or ref.dtype not in _FLOAT_TYPES:
+        permitted = (integer_dtypes[name],) if name in integer_dtypes else _FLOAT_TYPES
+        if ref.shape != shapes[name] or ref.dtype not in permitted:
             raise ValueError(f"Invalid dense checkpoint tensor {name}: shape {ref.shape}, dtype {ref.dtype}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent) as temp:
         stage = Path(temp) / "checkpoint"
         stage.mkdir()
-        _write_shards(stage, _converted_tensors(index, projections, tied, group_size))
-        (stage / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        tensors = _converted_tensors(
+            index, projections, tied_keys, group_size, checkpoint_format, calibrated=calibrated,
+            allow_nonfinite=getattr(model, "allows_nonfinite_dense", None),
+        )
+        if calibrated:
+            from .calibration import calibrated_decoder_tensors
+
+            packed = calibrated_decoder_tensors(
+                model, index, calibration_data, plan, group_size=group_size, checkpoint_format=checkpoint_format,
+                damp_percent=damp_percent, desc_act=desc_act,
+            )
+            tensors = chain(tensors, packed)
+        _write_shards(stage, tensors)
+        (stage / "config.json").write_text(json.dumps(getattr(model, "packed_config", config), indent=2) + "\n", encoding="utf-8")
         (stage / "quantize_config.json").write_text(json.dumps(quant, indent=2) + "\n", encoding="utf-8")
         for name in _AUXILIARY:
             path = _source_file(source, name)
@@ -272,3 +418,25 @@ def _quantize_checkpoint(source, destination, *, group_size, required_family):
                 shutil.copyfile(path, stage / name)
         _publish(stage, destination)
     return destination
+
+
+def split_gate_up_index(index, config, *, fused_layers=()):
+    """Expose packed-model gate and up operands as ranges of fused dense weights."""
+    refs = dict(index.refs)
+    inner, width = config["intermediate_size"], config["hidden_size"]
+    for i in range(config["num_hidden_layers"]):
+        prefix = f"model.layers.{i}.mlp."
+        ref = refs.pop(prefix + "gate_up_proj.weight", None)
+        if ref is None:
+            continue
+        if ref.shape != (2 * inner, width):
+            raise ValueError(f"Invalid fused gate/up shape {ref.shape}")
+        half = ref.wire.nbytes // 2
+        for part, projection in enumerate(("gate_proj", "up_proj")):
+            name = prefix + projection + ".weight"
+            if name in refs or i in fused_layers:
+                raise ValueError(f"Conflicting projection layout for {prefix}gate_up_proj")
+            begin = ref.wire.begin + part * half
+            wire = ref.wire._replace(shape=(inner, width), begin=begin, end=begin + half)
+            refs[name] = replace(ref, wire=wire)
+    return index if refs.keys() == index.refs.keys() else CheckpointIndexView(refs)

@@ -28,7 +28,6 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from transformers import initialization as init
-from transformers.activations import ACT2FN
 from transformers.cache_utils import Cache, DynamicLayer
 from transformers.generation import GenerationMixin
 from transformers.modeling_flash_attention_utils import FlashAttentionKwargs
@@ -39,6 +38,7 @@ from transformers.utils import TransformersKwargs, can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel.models.dispatch import is_dispatch_cache
+from gptqmodel_torch.activations import ACT2FN
 
 from ....utils.leapquant import (
     LeapQuantCacheMixin,

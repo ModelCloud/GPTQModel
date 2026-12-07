@@ -1,0 +1,167 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Production registry BART causal decoder with caller-supplied encoder states."""
+
+import json
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+
+import pytest
+import torch
+
+from tests.test_standalone_llama import _block_model_dependencies, _worker
+
+
+@pytest.fixture(scope="module")
+def packed_bart(tmp_path_factory):
+    from tokenizers import Tokenizer, models
+    from transformers import BartConfig, BartForCausalLM, PreTrainedTokenizerFast
+
+    root = tmp_path_factory.mktemp("bart")
+    source = root / "dense"
+    config = BartConfig(
+        vocab_size=96,
+        d_model=64,
+        decoder_layers=2,
+        decoder_attention_heads=4,
+        decoder_ffn_dim=128,
+        max_position_embeddings=128,
+        scale_embedding=True,
+        tie_word_embeddings=False,
+        bos_token_id=1,
+        eos_token_id=2,
+        pad_token_id=0,
+    )
+    torch.manual_seed(918)
+    BartForCausalLM(config).half().save_pretrained(source, max_shard_size="40KB")
+    vocab = {"<pad>": 0, "<s>": 1, "</s>": 2, "<unk>": 3}
+    vocab.update({chr(i + 32): i for i in range(4, config.vocab_size)})
+    PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(models.BPE(vocab, [], unk_token="<unk>")),
+        pad_token="<pad>",
+        bos_token="<s>",
+        eos_token="</s>",
+        unk_token="<unk>",
+    ).save_pretrained(source)
+    _worker("convert", source, "cpu", root / "packed")
+    return root / "packed"
+
+
+@torch.inference_mode()
+def _conditioned(mode, path, device, output):
+    from safetensors.torch import save_file
+
+    torch.set_num_threads(1)
+    if mode == "standalone":
+        _block_model_dependencies()
+        from gptqmodel_torch import load_checkpoint
+
+        model = load_checkpoint(path, device=device, dtype=torch.float16)
+    else:
+        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+
+        model = GPTQModel.load(
+            str(path), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="eager"
+        ).model.eval()
+        expected_head = json.loads((path / "config.json").read_text())["architectures"][0]
+        assert type(model).__name__ == expected_head
+        assert sum(isinstance(module, BaseQuantLinear) for module in model.modules()) == 12
+    torch.manual_seed(33)
+    sources = [
+        {
+            "encoder_hidden_states": torch.randn(1, length, 64).to(device, torch.float16),
+            "encoder_attention_mask": (torch.arange(length, device=device)[None] != 1),
+        }
+        for length in (5, 7)
+    ]
+    prefix = [1, 4, 5, 6]
+    scores, tokens = {}, {0: [], 1: []}
+    for i, source in enumerate(sources):
+        ids = torch.tensor([prefix], device=device)
+        scores[f"prompt{i}"] = model(input_ids=ids, **source).logits.float().cpu()
+        for step in range(4):
+            logits = model(input_ids=ids, **source).logits[:, -1]
+            if mode == "reference":
+                scores[f"{i}_{step}"] = logits.float().cpu()
+                tokens[i].append(logits.argmax().item())
+            ids = torch.cat((ids, logits.argmax(-1, keepdim=True)), dim=1)
+    assert not torch.equal(scores["prompt0"], scores["prompt1"])
+    if mode == "standalone":
+        ids = torch.tensor([prefix], device=device)
+        cache = None
+        streamed = []
+        for piece in ids.split([1, 2, 1], dim=1):
+            out = model(input_ids=piece, **sources[0], cache=cache, use_cache=True)
+            cache = out.cache
+            streamed.append(out.logits.float().cpu())
+        assert cache.get_seq_length() == len(prefix)
+        torch.testing.assert_close(torch.cat(streamed, dim=1), scores["prompt0"], atol=1e-3, rtol=2e-3)
+    if mode == "standalone":
+        calls = Counter()
+        for i, layer in enumerate(model.decoder.layers):
+
+            def count(_module, _inputs, _output, index=i):
+                calls[index] += 1
+
+            layer.encoder_attn.k_proj.register_forward_hook(count)
+        observed = []
+        model.register_forward_hook(lambda module, inputs, result: observed.append(result.logits[:, -1].float().cpu()))
+        scheduler = model.continuous_dispatch(page_size=2)
+        scheduler.submit(0, prefix, processor_inputs=sources[0], max_new_tokens=4)
+        for _ in range(16):
+            for i, token, done in scheduler.step():
+                scores[f"{i}_{len(tokens[i])}"] = observed.pop(0)
+                tokens[i].append(token)
+                assert done == (len(tokens[i]) == 4)
+                if i == 0 and len(tokens[0]) == 1:
+                    scheduler.submit(1, prefix, processor_inputs=sources[1], max_new_tokens=4)
+        assert not observed and all(len(row) == 4 for row in tokens.values())
+        assert calls == {0: 2, 1: 2}
+    save_file({key: value.contiguous() for key, value in scores.items()}, str(output))
+    output.with_suffix(".json").write_text(json.dumps(tokens))
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")),
+    ],
+)
+def test_bart_masked_source_decoding(packed_bart, device, tmp_path):
+    check_masked_source_decoding(packed_bart, device, tmp_path)
+
+
+def check_masked_source_decoding(checkpoint, device, tmp_path):
+    from safetensors.torch import load_file
+
+    outputs = []
+    for mode in ("reference", "standalone"):
+        output = tmp_path / (mode + ".safetensors")
+        subprocess.run(
+            [sys.executable, "-m", "tests.test_standalone_bart", mode, str(checkpoint), device, str(output)],
+            cwd=Path(__file__).resolve().parents[1],
+            check=True,
+            timeout=180,
+        )
+        outputs.append(load_file(output))
+    reference, actual = outputs
+    assert actual.keys() == reference.keys()
+    for key in reference:
+        torch.testing.assert_close(actual[key], reference[key], atol=1e-3, rtol=2e-3)
+    assert (tmp_path / "standalone.json").read_text() == (tmp_path / "reference.json").read_text()
+
+
+def test_full_encoder_decoder_checkpoint_rejected():
+    from gptqmodel_torch.bart import StandaloneBart
+
+    with pytest.raises(ValueError, match="BartForCausalLM"):
+        StandaloneBart({"model_type": "bart", "architectures": ["BartForConditionalGeneration"]})
+
+
+if __name__ == "__main__":
+    mode, checkpoint, device, output = sys.argv[1:]
+    _conditioned(mode, Path(checkpoint), device, Path(output))

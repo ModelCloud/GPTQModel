@@ -151,7 +151,14 @@ def test_tiny_llama_admmq_roundtrip(tmp_path, desc_act, dynamic, capfd):
     assert "admmq_diagnostics" not in meta
 
     captured = capfd.readouterr()
-    alert_count = (captured.out + captured.err).count("ADMM-Q diagnostics:")
+    log_output = captured.out + captured.err
+    assert log_output.count("ADMM-Q: float64 eigh") == 1
+    assert summary["eigh_seconds_total"] == pytest.approx(sum(
+        entry["eigh_seconds"]
+        for entry in diagnostics["layers"].values()
+        if entry["status"] == "solved"
+    ))
+    alert_count = log_output.count("ADMM-Q diagnostics:")
     degraded = bool(
         summary["skipped"]
         or len(summary["rtn_fallback_layers"])

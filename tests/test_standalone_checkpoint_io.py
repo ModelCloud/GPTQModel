@@ -1,6 +1,10 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 import torch
@@ -61,6 +65,48 @@ def test_sharded_checkpoint_must_match_index_names_and_paths(tmp_path):
     index.write_text('{"weight_map":{"first":"a.safetensors","first":"b.safetensors"}}')
     with pytest.raises(ValueError, match="Duplicate"):
         list(checkpoint.checkpoint_tensors(source))
+
+
+def test_checkpoint_aliases_keep_original_tensor_ranges(tmp_path):
+    save_file({"a": torch.tensor([1.0]), "b": torch.tensor([2.0])}, tmp_path / "model.safetensors")
+    index = checkpoint._checkpoint_index(tmp_path)
+    assert checkpoint.rename_checkpoint_keys(index, lambda key: key, "test") is index
+
+    swapped = checkpoint.rename_checkpoint_keys(index, {"a": "b", "b": "a"}.__getitem__, "test")
+    loaded = {ref.name: value.item() for ref, value in swapped.load(granularity="tensor")}
+    assert loaded == {"a": 2.0, "b": 1.0}
+    with pytest.raises(ValueError, match="Conflicting test checkpoint keys for a"):
+        checkpoint.rename_checkpoint_keys(index, lambda key: "a", "test")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX descriptor limits")
+def test_resident_cpu_models_fit_under_a_small_descriptor_limit(tmp_path):
+    source, weights = _dense(tmp_path, tied=False)
+    save_file(weights, source / "model.safetensors")
+    packed = checkpoint.quantize_llama_checkpoint(source, tmp_path / "packed", group_size=16)
+    subprocess.run(
+        [sys.executable, "-c", """
+import resource
+import sys
+
+import torch
+
+from gptqmodel_torch import load_checkpoint
+
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+limit = 64 if soft == resource.RLIM_INFINITY else min(soft, 64)
+resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
+models = [load_checkpoint(sys.argv[1], device='cpu', dtype=torch.float32) for _ in range(12)]
+ids = torch.tensor([[1, 4, 6]])
+with torch.inference_mode():
+    expected = models[0](ids).logits
+    for model in models[1:]:
+        torch.testing.assert_close(model(ids).logits, expected, atol=0, rtol=0)
+""", str(packed)],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+        timeout=60,
+    )
 
 
 @pytest.mark.parametrize("fault", ["missing", "extra", "nan", "shape", "integer", "already_quantized", "tied"])

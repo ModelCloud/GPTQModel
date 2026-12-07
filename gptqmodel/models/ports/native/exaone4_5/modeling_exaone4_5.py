@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.activations import ACT2FN
+from gptqmodel_torch.activations import ACT2FN
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import is_flash_attention_requested
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration

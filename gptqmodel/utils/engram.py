@@ -16,6 +16,8 @@ from .turboquant import _rotate, _unpack_codes, _unrotate
 
 @dataclass(frozen=True)
 class EngramConfig:
+    """Quantization settings for model-tagged hashed n-gram embedding tables."""
+
     bits: int = 3
     chunk_rows: int = 1024
 

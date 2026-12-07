@@ -255,6 +255,94 @@ def test_local_search_never_increases_the_row_objective():
     assert torch.allclose(phi, after, atol=1e-10)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64], ids=["float32", "float64"])
+@pytest.mark.parametrize(("max_passes", "expected_last_code"), [(1, 8), (2, 9)])
+def test_local_search_uses_refit_reconstruction_in_next_pass(dtype, max_passes, expected_last_code):
+    g_idx = torch.tensor([1, 0, 1], dtype=torch.int32)
+    plan = _build_group_plan(g_idx, 2)
+    unit = 2.0 ** -17
+    weight = unit * torch.tensor([[1.0, 2.0, 1.0]], dtype=dtype)
+    hessian = (2.0 ** 20) * torch.tensor(
+        [[1.0, 0.5, 0.0], [0.5, 1.0, 0.0], [0.0, 0.0, 1.0]], dtype=dtype
+    )
+    codes = torch.tensor([[9, 9, 8]], dtype=torch.int64)
+    scales = torch.tensor([[4096.0, unit]], dtype=dtype)
+
+    # The first pass refits the scale for group 0 to 2 * unit. Adding
+    # its scale delta to 4096 loses the whole new value in FP32. Group 1
+    # needs the correct reconstruction through the off-diagonal Hessian.
+    codes, scales, phi, passes = _local_search(
+        weight,
+        hessian,
+        codes,
+        scales,
+        plan,
+        8.0,
+        15,
+        tolerance=1e-12,
+        stall_fraction=0.1,
+        active_fraction=0.1,
+        re_solve_low=0.2,
+        re_solve_high=0.6,
+        iteration_cap=4,
+        max_passes=max_passes,
+        nsamples=16,
+        scale_bound=8190.0,
+    )
+
+    assert passes == max_passes
+    torch.testing.assert_close(scales, weight[:, [1, 0]], rtol=0, atol=0)
+    assert codes.tolist() == [[9, 9, expected_last_code]]
+    decoded = (codes.double() - 8.0) * scales.double().index_select(1, g_idx.long())
+    error = weight.double() - decoded
+    expected_phi = ((error @ hessian.double()) * error).sum(dim=1)
+    torch.testing.assert_close(phi.double(), expected_phi, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("group_size", [4, 8, 16])
+def test_local_search_rebuilds_the_layer_once_regardless_of_group_count(monkeypatch, group_size):
+    rows, columns = 8, 32
+    num_groups = columns // group_size
+    torch.manual_seed(20261207)
+    g_idx = torch.arange(columns, dtype=torch.int32) // group_size
+    plan = _build_group_plan(g_idx, num_groups)
+    weight = torch.randn(rows, columns, dtype=torch.float64)
+    hessian = torch.randn(columns, columns, dtype=torch.float64)
+    hessian = hessian @ hessian.T + 0.5 * torch.eye(columns, dtype=torch.float64)
+    codes = torch.randint(0, 16, (rows, columns), dtype=torch.int64)
+    scales = torch.rand(rows, num_groups, dtype=torch.float64) + 0.05
+
+    calls = []
+
+    def probe(codes_arg, scales_arg, zero_arg, plan_arg):
+        out = _dequantize(codes_arg, scales_arg, zero_arg, plan_arg)
+        calls.append(out.numel())
+        return out
+
+    monkeypatch.setattr("gptqmodel.quantization.jointq._dequantize", probe)
+    _local_search(
+        weight,
+        hessian,
+        codes.clone(),
+        scales.clone(),
+        plan,
+        8.0,
+        15,
+        tolerance=1e-12,
+        stall_fraction=0.1,
+        active_fraction=0.1,
+        # Disable the per-pass joint refit so the probe isolates the group
+        # loop, which is where the layer reconstruction used to be rebuilt.
+        re_solve_low=-1.0,
+        re_solve_high=2.0,
+        iteration_cap=8,
+        max_passes=1,
+        nsamples=16,
+        scale_bound=8190.0,
+    )
+    assert calls == [rows * columns]
+
+
 def test_finalize_storage_pins_zero_scale_groups_and_keeps_fp16_representable():
     plan = _build_group_plan(torch.tensor([0, 0, 1, 1], dtype=torch.int32), 2)
     codes = torch.tensor([[8, 9, 3, 4]], dtype=torch.int64)

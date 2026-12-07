@@ -125,16 +125,7 @@ def _model_import_ports():
 
 # Exact (file -> idioms) exemptions from STALE_PATTERNS. Only for verbatim Transformers code whose
 # observable behavior the framework requires; each needs a reason.
-STALE_PATTERN_EXCEPTIONS = {
-    # Transformers 5.26 sparse attention reads this kernel argument to exclude unwritten static-cache slots.
-    "native/minimax_m3_vl/modeling_minimax_m3_vl.py": frozenset({"cache_position"}),
-    # Transformers 5.23's DecisionTransformerModel returns the 3-tuple (state_preds, action_preds,
-    # return_preds) for return_dict=False while its dict output has six fields (hidden_states,
-    # attentions, last_hidden_state too). `can_return_tuple` would return every non-None field, so
-    # the verbatim `if not return_dict:` branch is the only way to keep native tuple semantics
-    # (enforced by tests/test_native_port_parity.py).
-    "native/decision_transformer/modeling_decision_transformer.py": frozenset({"if not return_dict"}),
-}
+STALE_PATTERN_EXCEPTIONS = {}
 
 
 # A released config.json may still spell a field the old way; configuration

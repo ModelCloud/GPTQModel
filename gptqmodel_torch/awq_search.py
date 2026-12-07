@@ -1,0 +1,180 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""Channel statistics, scale candidates, and replay scoring for AWQ.
+
+The caller owns the original weights, quantization of scaled weights, and model replay.
+"""
+
+from __future__ import annotations
+
+from typing import Callable, Iterable, Iterator, Sequence
+
+import torch
+
+
+#: AWQ's activation-aware scale search scores this many ratios in ``[0, 1)``.
+AWQ_SCALE_GRID = 20
+
+
+class ScaleSearchError(ValueError):
+    """Every candidate in the AWQ scale grid produced a non-finite loss."""
+
+    def __init__(self, history: Sequence[torch.Tensor]):
+        super().__init__(
+            f"AWQ: scale search produced no finite reconstruction loss across "
+            f"{len(history)} candidates; every replay output was NaN or infinite."
+        )
+        self.history = history
+
+
+def activation_mean(x: torch.Tensor, chunk_rows: int) -> torch.Tensor:
+    """Per-channel mean magnitude, reduced in FP32 one bounded chunk of rows at a time."""
+
+    num_channels = x.shape[-1]
+    x_flat = x.reshape(-1, num_channels)
+    num_rows = x_flat.size(0)
+    chunk_rows = max(min(chunk_rows, num_rows), 1)
+
+    x_sum = torch.zeros(num_channels, dtype=torch.float32, device=x.device)
+    for start in range(0, num_rows, chunk_rows):
+        end = min(start + chunk_rows, num_rows)
+        x_sum += x_flat[start:end].abs().to(torch.float32).sum(dim=0)
+
+    return (x_sum / num_rows).to(x.dtype)
+
+
+def weight_mean(
+    weights: Sequence[torch.Tensor],
+    group_sizes: int | Sequence[int],
+) -> torch.Tensor:
+    """Average normalized per-channel weight magnitude; members may live on different devices."""
+
+    if not weights:
+        raise ValueError("Expected at least one linear layer to compute the AWQ weight mean.")
+
+    first_weight = weights[0].detach()
+    num_channels = first_weight.shape[1]
+    group_sizes = [group_sizes] * len(weights) if isinstance(group_sizes, int) else list(group_sizes)
+    if len(group_sizes) != len(weights):
+        raise ValueError("Expected one AWQ group size per linear layer.")
+
+    w_sum = torch.zeros(num_channels, dtype=torch.float32, device=first_weight.device)
+    row_count = 0
+    for index, (weight, configured_group_size) in enumerate(zip(weights, group_sizes)):
+        weight = weight.detach()
+        if weight.shape[1] != num_channels:
+            raise ValueError(
+                f"Expected consistent in_features across layers ({num_channels}), "
+                f"got {weight.shape[1]} for weight {index}."
+            )
+        effective_group_size = configured_group_size if configured_group_size > 0 else num_channels
+        if num_channels % effective_group_size != 0:
+            raise ValueError(
+                f"Expected in_features ({num_channels}) to be divisible by "
+                f"group_size ({effective_group_size})."
+            )
+
+        rows = weight.shape[0]
+        weight_abs = weight.abs().to(dtype=torch.float32)
+        weight_view = weight_abs.reshape(rows, -1, effective_group_size)
+        weight_view.div_(weight_view.amax(dim=2, keepdim=True).add_(1e-6))
+        # `to()` is a no-op on the accumulator's own device.
+        w_sum += weight_abs.sum(dim=0, dtype=torch.float32).to(w_sum.device)
+        row_count += rows
+
+    if row_count == 0:
+        return torch.zeros(num_channels, dtype=first_weight.dtype, device=first_weight.device)
+    return (w_sum / row_count).to(first_weight.dtype)
+
+
+def candidate_scales(
+    x_mean: torch.Tensor,
+    w_mean: torch.Tensor,
+    *,
+    n_grid: int = AWQ_SCALE_GRID,
+    duo_scaling: bool = True,
+) -> Iterator[torch.Tensor]:
+    """Yield the AWQ grid: duo-scale ratios, ``1e-4`` guards, geometric mean, non-finite repair."""
+
+    for ratio in range(n_grid):
+        ratio = ratio / n_grid
+        # Build the grid in float64. In the activation dtype, `max * min`
+        # overflows for ordinary AWQ grids (FP16 saturates at 65504) and the
+        # quotient then collapses every channel to zero. The wide temporary
+        # also keeps an extreme BF16 channel from saturating before the
+        # normalization, and a per-channel vector is tiny next to the replay.
+        wide_x = x_mean.to(torch.float64)
+        if duo_scaling:
+            dtype = torch.result_type(x_mean, w_mean)
+            scales = (
+                wide_x.pow(ratio) / (w_mean.to(torch.float64).pow(1 - ratio) + 1e-4)
+            ).clamp(min=1e-4)
+        else:
+            dtype = x_mean.dtype
+            scales = wide_x.pow(ratio).clamp(min=1e-4).view(-1)
+        scales = scales / (scales.max() * scales.min()).sqrt()
+        scales = scales.to(dtype)
+        # Underflow or a non-finite value from the cast must still leave a
+        # usable positive scale; `nan_to_num_` alone leaves zero alone.
+        scales = torch.where(
+            torch.isfinite(scales) & (scales > 0),
+            scales,
+            torch.ones_like(scales),
+        )
+        yield scales
+
+
+def search(
+    objective: Callable[[torch.Tensor], torch.Tensor],
+    candidates: Iterable[torch.Tensor],
+) -> tuple[torch.Tensor, float, list[torch.Tensor]]:
+    """Select the lowest finite loss; the running minimum stays on the device and
+    uses strict ``<``, so the first candidate wins a tie and the scalar is read once."""
+
+    history: list[torch.Tensor] = []
+    best_scales = None
+    best_error = None
+    for scales in candidates:
+        loss = objective(scales)
+        history.append(loss)
+        if best_error is None:
+            best_error = torch.full((), float("inf"), dtype=loss.dtype, device=loss.device)
+            # Later replacements write through `where` into this candidate tensor.
+            best_scales = scales
+            improved = loss < best_error
+            torch.where(improved, loss, best_error, out=best_error)
+        else:
+            improved = loss < best_error
+            torch.where(improved, loss, best_error, out=best_error)
+            torch.where(improved, scales, best_scales, out=best_scales)
+
+    best_error_value = best_error.item()
+    if best_error_value == float("inf"):
+        raise ScaleSearchError(history)
+
+    return best_scales.detach().cpu(), best_error_value, history
+
+
+def replay_mse(pairs: Iterable[tuple[torch.Tensor, torch.Tensor]], *, device, denominator_floor: int) -> torch.Tensor:
+    """Reduce reference and quantized replay chunks in production scoring order."""
+    # W * X: the running sum stays on the device in float64 and is read
+    # once per ratio; accumulating in float64 keeps the reduction
+    # bit-identical to the previous host-side sum.
+    sq_sum = None
+    total_elements = 0
+    for ref_chunk, int_w_output in pairs:
+        diff = (ref_chunk - int_w_output).float()
+        chunk_sq = diff.pow(2).sum().double()
+        sq_sum = chunk_sq if sq_sum is None else sq_sum + chunk_sq
+        total_elements += diff.numel()
+    if sq_sum is None:
+        sq_sum = torch.zeros((), dtype=torch.float64, device=device)
+    # A Python scalar denominator selects a CUDA division path that rounds
+    # one ULP away from host IEEE division. A float64 device denominator
+    # keeps the legacy loss exact.
+    return sq_sum / torch.tensor(
+        max(total_elements, denominator_floor),
+        dtype=torch.float64,
+        device=sq_sum.device,
+    )

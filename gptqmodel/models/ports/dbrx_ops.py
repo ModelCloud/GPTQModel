@@ -5,16 +5,14 @@
 import torch
 from torch.nn import functional as F
 
-
-def rotate_half(x):
-    real, imaginary = x.chunk(2, dim=-1)
-    return torch.cat((-imaginary, real), dim=-1)
+from gptqmodel_torch.nn import apply_rotary
+from gptqmodel_torch.nn import rotate_half as rotate_half
 
 
 def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     cosine = cos.unsqueeze(unsqueeze_dim)
     sine = sin.unsqueeze(unsqueeze_dim)
-    return q * cosine + rotate_half(q) * sine, k * cosine + rotate_half(k) * sine
+    return apply_rotary(q, cosine, sine), apply_rotary(k, cosine, sine)
 
 
 def repeat_kv(hidden_states, n_rep):

@@ -6,10 +6,11 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import PretrainedConfig
-from transformers.activations import ACT2FN
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPast, BaseModelOutputWithPooling, CausalLMOutputWithPast
 from transformers.utils import can_return_tuple
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..native.auto import NativePreTrainedModel
 from ..native.qwen3.configuration_qwen3 import Qwen3Config

@@ -14,6 +14,7 @@ import torch
 _ROOT = Path(__file__).resolve().parents[1]
 _PROMPTS = {"first": [1, 11, 9, 22, 7], "second": [1, 11, 9, 22, 18, 6, 17]}
 _NEW_TOKENS = 5
+_CALIBRATION_IDS = [[1, 7, 4, 6], [1, 9, 6, 3, 7, 5], [2, 5, 9, 8, 7]]
 
 
 def _worker(mode, checkpoint, device, destination):
@@ -23,6 +24,13 @@ def _worker(mode, checkpoint, device, destination):
         check=True,
         timeout=180,
     )
+
+
+def convert_sharded(dense, packed, mode):
+    _worker(f"sharded_{mode}", dense, "cpu", packed)
+    assert (dense / "model.safetensors.index.json").is_file()
+    assert (packed / "model.safetensors.index.json").is_file()
+    return packed
 
 
 @pytest.fixture(
@@ -149,16 +157,34 @@ def _run(mode, checkpoint, device, destination):
     from safetensors.torch import save_file
 
     torch.set_num_threads(1)
-    if mode in {"convert", "standalone"}:
+    conversions = {
+        "convert": "gemm",
+        "convert_gptq": "gptq",
+        "convert_gptq_v2": "gptq_v2",
+        "calibrate_gptq_v2": "gptq_v2",
+    }
+    sharded = mode.startswith("sharded_")
+    mode = mode.removeprefix("sharded_")
+    if mode in conversions or mode == "standalone":
         _block_model_dependencies()
     family = json.loads((checkpoint / "config.json").read_text())["model_type"]
-    if mode == "convert":
-        if family != "llama":
-            from gptqmodel_torch.checkpoint import quantize_checkpoint as convert
-        else:
-            from gptqmodel_torch.checkpoint import quantize_llama_checkpoint as convert
+    if mode in conversions:
+        if sharded:
+            from gptqmodel_torch import checkpoint as checkpoint_io
 
-        convert(checkpoint, destination, group_size=32)
+            checkpoint_io._SHARD_BYTES = 16 * 1024
+        if family == "llama" and mode == "convert":
+            from gptqmodel_torch.checkpoint import quantize_llama_checkpoint
+
+            quantize_llama_checkpoint(checkpoint, destination, group_size=32)
+        else:
+            from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+            calibration = (
+                {"calibration_data": _CALIBRATION_IDS, "desc_act": True}
+                if mode == "calibrate_gptq_v2" else {}
+            )
+            quantize_checkpoint(checkpoint, destination, group_size=32, checkpoint_format=conversions[mode], **calibration)
         return
     if mode == "reference":
         from gptqmodel import BACKEND, GPTQModel
@@ -167,7 +193,14 @@ def _run(mode, checkpoint, device, destination):
         model = GPTQModel.load(
             str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="eager"
         ).model.eval()
-        assert sum(isinstance(module, BaseQuantLinear) for module in model.modules()) == 14
+        from safetensors import safe_open
+
+        packed_names = set()
+        for shard in checkpoint.glob("*.safetensors"):
+            with safe_open(shard, framework="pt") as tensors:
+                packed_names.update(name.removesuffix(".qweight") for name in tensors.keys() if name.endswith(".qweight"))
+        assert packed_names
+        assert {name for name, module in model.named_modules() if isinstance(module, BaseQuantLinear)} == packed_names
     else:
         if family != "llama":
             from gptqmodel_torch import load_checkpoint as load
@@ -188,26 +221,71 @@ def _run(mode, checkpoint, device, destination):
     # A longer distinct prompt exercises the scaled frequencies past the original
     # context of the Llama 3 fixture. Retain logits at every position and token.
     direct = torch.tensor([[1] + [(7 * i + 13) % 95 for i in range(37)]], device=device)
-    logits = model(input_ids=direct).logits.float().cpu().contiguous()
+    # Transformers cannot infer an attention mask size from a cache containing only recurrent layers.
+    # The native Bamba API accepts a per-layer mask dictionary directly.
+    recurrent_only = family == "bamba" and mode == "reference" and not model.config.attn_layer_indices
+    native_masks = {"attention_mask": {"linear_attention": None}} if recurrent_only else {}
+    result = model(input_ids=direct, **native_masks)
+    if mode == "standalone":
+        assert result["logits"] is result[0] is result.logits
+        assert tuple(result) == ("logits",)
+    logits = result.logits.float().cpu().contiguous()
     assert torch.isfinite(logits).all()
     outputs = {"logits": logits}
-    if family != "llama" and mode == "standalone":
+    # Indexed attention can rank tied groups differently when the query
+    # chunk changes. Exercise the production cache with matching chunk widths.
+    qwen4 = family in {"qwen4_text", "qwen4_dense_text", "qwen4_exp_text", "qwen4_moe_text"}
+    # For RoBERTa the physical cache length affects position IDs following padding.
+    padding_positions = family in {"roberta", "camembert", "xlm-roberta", "data2vec-text"}
+    cached_reference = padding_positions or family == "phimoe"
+    stream_reference = qwen4 or cached_reference or family in {"mamba2", "falcon_h1", "bamba", "modernbert-decoder", "roformer"}
+    if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
         # than the short window, then compare every position to a dense prefix.
         streamed = []
         cache = None
+        offset = 0
         for chunk in direct.split([7, 1, 4, 1, 25], dim=1):
-            result = model(input_ids=chunk, cache=cache, use_cache=True)
+            positions = {}
+            if family == "bamba" and mode == "reference":
+                positions["position_ids"] = torch.arange(offset, offset + chunk.size(1), device=device)[None]
+            result = model(input_ids=chunk, cache=cache, use_cache=True, **positions, **native_masks)
+            offset += chunk.size(1)
+            if mode == "standalone":
+                assert result["cache"] is result[1] is result.past_key_values
             streamed.append(result.logits.float().cpu())
             cache = result.cache
         outputs["streamed"] = torch.cat(streamed, dim=1)
+        if family in ("falcon_h1", "bamba"):
+            for i, layer in enumerate(model.model.layers):
+                if hasattr(layer, "self_attn"):
+                    k, v = cache.layers[i] if mode == "standalone" else (cache.layers[i].keys, cache.layers[i].values)
+                    outputs[f"k{i}"] = k.float().cpu().contiguous()
+                    outputs[f"v{i}"] = v.float().cpu().contiguous()
+                if hasattr(layer, "mamba"):
+                    outputs[f"conv{i}"] = cache.get_conv_state(i).float().cpu().contiguous()
+                    outputs[f"ssm{i}"] = cache.get_recurrent_state(i).float().cpu().contiguous()
+    if family in ("falcon_h1", "bamba"):
+        from tests.test_standalone_falcon_h1 import compare_request_state, padding_probe
+
+        outputs.update(padding_probe(
+            model, device, absolute_positions=family == "bamba" and mode == "reference", recurrent_only=recurrent_only
+        ))
+        if mode == "standalone":
+            compare_request_state(model, device)
     save_file(outputs, str(destination.with_suffix(".safetensors")))
     tokens = {key: [] for key in _PROMPTS}
     if mode == "reference":
         for key, prompt in _PROMPTS.items():
             ids = torch.tensor([prompt], device=device)
+            cache = None
             for _ in range(_NEW_TOKENS):
-                new = model(input_ids=ids, use_cache=False).logits[:, -1].argmax(-1, keepdim=True)
+                if cached_reference:
+                    result = model(input_ids=ids if cache is None else ids[:, -1:], cache=cache, use_cache=True)
+                    cache = result.cache
+                else:
+                    result = model(input_ids=ids, use_cache=False)
+                new = result.logits[:, -1].argmax(-1, keepdim=True)
                 tokens[key].append(new.item())
                 ids = torch.cat((ids, new), dim=-1)
     else:
@@ -241,14 +319,18 @@ def _run(mode, checkpoint, device, destination):
     ],
 )
 def test_standalone_logits_and_interleaved_greedy(packed_checkpoint, device, tmp_path):
+    compare_decoding(packed_checkpoint, tmp_path, device)
+
+
+def compare_decoding(checkpoint, tmp_path, device, *, atol=1e-3, rtol=2e-3):
     from safetensors.torch import load_file
 
     reference, actual = tmp_path / "reference.json", tmp_path / "actual.json"
-    _worker("reference", packed_checkpoint, device, reference)
-    _worker("standalone", packed_checkpoint, device, actual)
-    expected_logits = load_file(reference.with_suffix(".safetensors"))["logits"]
-    for actual_logits in load_file(actual.with_suffix(".safetensors")).values():
-        torch.testing.assert_close(actual_logits, expected_logits, atol=1e-3, rtol=2e-3)
+    _worker("reference", checkpoint, device, reference)
+    _worker("standalone", checkpoint, device, actual)
+    expected = load_file(reference.with_suffix(".safetensors"))
+    for name, actual_logits in load_file(actual.with_suffix(".safetensors")).items():
+        torch.testing.assert_close(actual_logits, expected.get(name, expected["logits"]), atol=atol, rtol=rtol)
     assert json.loads(actual.read_text()) == json.loads(reference.read_text())
 
 

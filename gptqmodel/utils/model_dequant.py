@@ -67,6 +67,7 @@ _UNDECODABLE_METHODS = frozenset(
         "nf12",
         "vptq",
         "tetra",
+        "llvq",
         "fitq",
         "exl3",
         "tt_blockfloat",
@@ -98,24 +99,6 @@ _MXFP8_DTYPES = tuple(
 )
 _NVFP4_STORAGE_DTYPES = (torch.uint8, *available_float4_packed_dtypes())
 _DEEPSEEK_V4_FP4_BLOCK_SIZE = 32
-_DEEPSEEK_V4_FP4_TABLE = (
-    0.0,
-    0.5,
-    1.0,
-    1.5,
-    2.0,
-    3.0,
-    4.0,
-    6.0,
-    0.0,
-    -0.5,
-    -1.0,
-    -1.5,
-    -2.0,
-    -3.0,
-    -4.0,
-    -6.0,
-)
 
 if TYPE_CHECKING:
     from compressed_tensors.compressors.base import BaseCompressor
@@ -332,25 +315,13 @@ def dequantize_deepseek_v4_fp4_expert(
             f"{expected_scale_shape} for weight shape {tuple(tensor.shape)}"
         )
 
-    table = torch.tensor(_DEEPSEEK_V4_FP4_TABLE, dtype=torch.float32, device=tensor.device)
+    from gptqmodel_torch.mx import decode_e2m1_rows
+
     result = torch.empty((out_dim, logical_in_dim), dtype=target_dtype, device=tensor.device)
     row_chunk_size = max(1, int(row_chunk_size))
-
     for start in range(0, out_dim, row_chunk_size):
         end = min(start + row_chunk_size, out_dim)
-        packed = tensor[start:end].view(torch.uint8)
-        low = packed & 0x0F
-        high = (packed >> 4) & 0x0F
-        codes = torch.stack((low, high), dim=-1).reshape(
-            end - start,
-            logical_in_dim,
-        ).long()
-        scale_expanded = scale[start:end].to(torch.float32).repeat_interleave(
-            _DEEPSEEK_V4_FP4_BLOCK_SIZE,
-            dim=1,
-        )
-        result[start:end] = (table[codes] * scale_expanded).to(target_dtype)
-
+        result[start:end] = decode_e2m1_rows(tensor[start:end], scale[start:end], target_dtype)
     return result
 
 
