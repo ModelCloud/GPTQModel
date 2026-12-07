@@ -3,6 +3,7 @@
 """Liquid hybrid convolutional and attention decoder."""
 
 import math
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -110,7 +111,8 @@ class Lfm2Attention(nn.Module):
                 Lfm2RMSNorm(self.head_dim, eps=getattr(c, "norm_eps", getattr(c, "rms_norm_eps", None))),
             )
         if getattr(c, "use_attention_gate", getattr(c, "gating", False)):
-            self.g_proj = nn.Linear(h, heads, bias=False)
+            self.element_gate = getattr(c, "gating", None) == "per-element"
+            self.g_proj = nn.Linear(h, q if self.element_gate else heads, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         x = hidden_states
@@ -131,6 +133,7 @@ class Lfm2Attention(nn.Module):
         q = torch.cat((qr, q[..., rotary_width:]), dim=-1) if rotary_width < q.size(-1) else qr
         k = torch.cat((kr, k[..., rotary_width:]), dim=-1) if rotary_width < k.size(-1) else kr
         v = project(self.v_proj)
+        q, k = q.to(v.dtype), k.to(v.dtype)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
@@ -147,7 +150,8 @@ class Lfm2Attention(nn.Module):
         )
         if hasattr(self, "g_proj"):
             gate = self.g_proj(x)
-            y = y * (F.softplus(gate) if self.config.model_type == "laguna" else gate.sigmoid()).unsqueeze(-1)
+            gate = F.softplus(gate) if self.config.model_type == "laguna" else gate.sigmoid()
+            y = y * (gate.view_as(y) if self.element_gate else gate.unsqueeze(-1))
         return getattr(self, "o_proj" if self.modern else "out_proj")(y.reshape(*x.shape[:2], -1)), attn
 
 
@@ -181,6 +185,8 @@ class Lfm2DecoderLayer(GradientCheckpointingLayer):
 
 
 class Lfm2RotaryEmbedding(nn.Module):
+    output_dtype = None
+
     def __init__(self, c):
         super().__init__()
         self.config = c
@@ -223,7 +229,8 @@ class Lfm2RotaryEmbedding(nn.Module):
         scale = getattr(self, prefix + "scale")
         angles = position_ids.float().unsqueeze(-1) * frequencies
         angles = torch.cat((angles, angles), dim=-1)
-        return (angles.cos() * scale).to(x.dtype), (angles.sin() * scale).to(x.dtype)
+        dtype = self.output_dtype or x.dtype
+        return (angles.cos() * scale).to(dtype), (angles.sin() * scale).to(dtype)
 
 
 class Lfm2PreTrainedModel(NativePreTrainedModel):
@@ -248,6 +255,7 @@ class Lfm2PreTrainedModel(NativePreTrainedModel):
 
 
 class Lfm2Model(Lfm2PreTrainedModel):
+    rotary_class = Lfm2RotaryEmbedding
     layer_class = Lfm2DecoderLayer
     output_class = BaseModelOutputWithPast
     norm_name = "embedding_norm"
@@ -256,7 +264,7 @@ class Lfm2Model(Lfm2PreTrainedModel):
         super().__init__(config)
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(self.layer_class(config, i) for i in range(config.num_hidden_layers))
-        self.rotary_emb = Lfm2RotaryEmbedding(config)
+        self.rotary_emb = self.rotary_class(config)
         setattr(
             self,
             self.norm_name,

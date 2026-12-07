@@ -7,15 +7,16 @@ from torch import nn
 from torch.nn import functional as F
 from transformers.activations import ACT2FN
 from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import MoeCausalLMOutputWithPast
+from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
 from transformers.utils.output_capturing import OutputRecorder
-from ..lfm2.modeling_lfm2 import Lfm2Attention, Lfm2RMSNorm
+
+from ..lfm2.modeling_lfm2 import Lfm2Attention, Lfm2RMSNorm, Lfm2RotaryEmbedding
 from ..lfm2_moe.modeling_lfm2_moe import (
-    Lfm2MoeModel,
     Lfm2MoeExperts,
-    Lfm2MoeTopKRouter,
     Lfm2MoeForCausalLM,
+    Lfm2MoeModel,
     Lfm2MoePreTrainedModel,
+    Lfm2MoeTopKRouter,
 )
 from .configuration_laguna import LagunaConfig
 
@@ -79,7 +80,13 @@ class LagunaDecoderLayer(GradientCheckpointingLayer):
         return x + self.mlp(self.post_attention_layernorm(x))
 
 
+class LagunaRotaryEmbedding(Lfm2RotaryEmbedding):
+    pass
+
+
 class LagunaPreTrainedModel(Lfm2MoePreTrainedModel):
+    output_class = MoeModelOutputWithPast
+    norm_name = "norm"
     config_class = LagunaConfig
     _can_record_outputs = {
         "hidden_states": LagunaDecoderLayer,
@@ -95,6 +102,7 @@ class LagunaPreTrainedModel(Lfm2MoePreTrainedModel):
 
 class LagunaModel(Lfm2MoeModel, LagunaPreTrainedModel):
     config_class = LagunaConfig
+    rotary_class = LagunaRotaryEmbedding
     layer_class = LagunaDecoderLayer
     norm_name = "norm"
 
