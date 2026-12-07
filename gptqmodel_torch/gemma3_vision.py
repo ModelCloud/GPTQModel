@@ -36,6 +36,31 @@ class _Projector(nn.Module):
         return self.mm_soft_emb_norm(patches) @ self.mm_input_projection_weight
 
 
+def vision_block_masks(image, padding, length, cache, window):
+    past = cache.get_seq_length() if cache is not None else 0
+    end = past + length
+    if image.ndim != 2 or image.size(1) not in (length, end):
+        raise ValueError("Vision token groups must cover the input tokens or the complete attention prefix")
+    if image.size(1) < end:
+        image = F.pad(image, (past, 0))
+    starts = image & ~F.pad(image[:, :-1], (1, 0))
+    groups = starts.long().cumsum(-1)
+    same = image[:, -length:, None] & image[:, None, :] & (groups[:, -length:, None] == groups[:, None, :])
+    keys = torch.arange(end, device=image.device)
+    distance = keys[-length:, None] - keys[None, :]
+    if padding is None:
+        padding = torch.ones_like(image)
+    if padding.shape != image.shape:
+        raise ValueError("The padding mask must cover the attention prefix")
+    full = (same | (distance >= 0)) & padding[:, None, :].bool()
+    masks = {"full_attention": full[:, None]}
+    if window is not None:
+        local = same | ((distance >= 0) & (distance < window))
+        first = max(0, past - window + 1)
+        masks["sliding_attention"] = (local & padding[:, None, :].bool())[:, None, :, first:]
+    return masks
+
+
 class StandaloneGemma3(_ImageTokenDecoder):
     normalize_checkpoint_index = staticmethod(_normalize_image_checkpoint_index)
     vision_options = frozenset({"token_type_ids"})
@@ -93,31 +118,6 @@ class StandaloneGemma3(_ImageTokenDecoder):
     def get_image_features(self, pixel_values):
         return self.model.multi_modal_projector(self.model.vision_tower(pixel_values))
 
-    def _image_masks(self, types, padding, length, cache):
-        past = cache.get_seq_length() if cache is not None else 0
-        end = past + length
-        if types.ndim != 2 or types.size(1) not in (length, end):
-            raise ValueError("Gemma 3 token_type_ids must cover the input tokens or the complete attention prefix")
-        image = types == 1
-        if image.size(1) < end:
-            image = F.pad(image, (past, 0))
-        starts = image & ~F.pad(image[:, :-1], (1, 0))
-        groups = starts.long().cumsum(-1)
-        same = image[:, -length:, None] & image[:, None, :] & (groups[:, -length:, None] == groups[:, None, :])
-        keys = torch.arange(end, device=types.device)
-        distance = keys[-length:, None] - keys[None, :]
-        if padding is None:
-            padding = torch.ones_like(image)
-        if padding.shape != image.shape:
-            raise ValueError("Gemma 3 padding mask must cover the attention prefix")
-        full = (same | (distance >= 0)) & padding[:, None, :].bool()
-        masks = {"full_attention": full[:, None]}
-        if self.window is not None:
-            local = same | ((distance >= 0) & (distance < self.window))
-            first = max(0, past - self.window + 1)
-            masks["sliding_attention"] = (local & padding[:, None, :].bool())[:, None, :, first:]
-        return masks
-
     def forward(
         self,
         input_ids,
@@ -132,7 +132,9 @@ class StandaloneGemma3(_ImageTokenDecoder):
         if token_type_ids is not None and not isinstance(attention_mask, dict):
             if token_type_ids.size(0) != input_ids.size(0):
                 raise ValueError("Gemma 3 token_type_ids must match the input batch")
-            attention_mask = self._image_masks(token_type_ids, attention_mask, input_ids.size(1), cache)
+            attention_mask = vision_block_masks(
+                token_type_ids == 1, attention_mask, input_ids.size(1), cache, self.window
+            )
         safe_ids = (
             input_ids.masked_fill(input_ids == self.image_token_id, 0)
             if self.image_token_id >= self.get_input_embeddings().num_embeddings

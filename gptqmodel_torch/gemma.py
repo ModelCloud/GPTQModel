@@ -39,6 +39,21 @@ class _GemmaNorm(nn.Module):
         return (normalized * (1 + self.weight.float())).to(hidden.dtype)
 
 
+def _gemma_attention(q, k, v, mask, scale, softcap=None):
+    scores = (q @ k.transpose(-1, -2)) * scale
+    if softcap is not None:
+        scores = (scores / softcap).tanh() * softcap
+    if mask is None and q.size(-2) > 1:
+        mask = torch.ones(scores.shape[-2:], device=q.device, dtype=torch.bool).tril()
+    if mask is not None:
+        if mask.dtype == torch.bool:
+            scores = scores.masked_fill(~mask, torch.finfo(scores.dtype).min)
+        else:
+            scores = scores + mask
+    weights = scores.softmax(-1, dtype=torch.float32).to(v.dtype)
+    return weights @ v
+
+
 class _GemmaAttention(_Attention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
@@ -64,18 +79,7 @@ class _GemmaAttention(_Attention):
         if self.repeats != 1:
             k = k.repeat_interleave(self.repeats, dim=1)
             v = v.repeat_interleave(self.repeats, dim=1)
-        scores = (q @ k.transpose(-1, -2)) * self.scale
-        if self.softcap is not None:
-            scores = (scores / self.softcap).tanh() * self.softcap
-        if mask is None and x.size(1) > 1:
-            mask = torch.ones(scores.shape[-2:], device=x.device, dtype=torch.bool).tril()
-        if mask is not None:
-            if mask.dtype == torch.bool:
-                scores = scores.masked_fill(~mask, torch.finfo(scores.dtype).min)
-            else:
-                scores = scores + mask
-        weights = scores.softmax(-1, dtype=torch.float32).to(v.dtype)
-        out = weights @ v
+        out = _gemma_attention(q, k, v, mask, self.scale, self.softcap)
         return self.o_proj(out.transpose(1, 2).reshape(*x.shape[:2], -1))
 
 

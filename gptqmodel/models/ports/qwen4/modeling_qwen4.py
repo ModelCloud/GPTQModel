@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared decoder and multimodal composition for released Qwen4 models."""
 
-import math
 from dataclasses import dataclass
 
 import torch
@@ -15,6 +14,9 @@ from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOut
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
+
+from gptqmodel_torch.qwen4_ops import Qwen4Indexer
+from gptqmodel_torch.qwen4_ple import recover_embedding_ids
 
 from ..native._qwen4_components import (
     Qwen4ExpPreTrainedModel,
@@ -33,100 +35,6 @@ from ..native._qwen4_components import (
 )
 from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForConditionalGeneration, Qwen3_5Model
 from .configuration_qwen4 import Qwen4Config, Qwen4TextConfig, Qwen4VisionConfig
-
-
-class Qwen4Indexer(nn.Module):
-    """Score complete groups of valid tokens and admit each query's partial group."""
-
-    def __init__(self, config, layer_idx):
-        super().__init__()
-        self.layer_idx = layer_idx
-        self.head_dim = config.indexer_head_dim
-        self.group_size = config.indexer_compress_ratio
-        self.group_budget = config.indexer_budget // self.group_size
-        self.index_qk_proj = nn.Linear(config.hidden_size, (config.indexer_n_heads + 1) * self.head_dim, bias=False)
-        self.q_layernorm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
-        self.k_layernorm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
-
-    def _row_mask(self, queries, history, valid, packed_bounds, centers=None):
-        query_length = queries.shape[0]
-        mask = torch.zeros((query_length, valid.numel()), dtype=torch.bool, device=valid.device)
-        if packed_bounds is not None:
-            for start, end in zip(packed_bounds, packed_bounds[1:]):
-                mask[start:end, start:end] = self._row_mask(
-                    queries[start:end], history[start:end], valid[start:end], None,
-                )
-            return mask
-        physical_positions = valid.nonzero(as_tuple=True)[0]
-        query_has_token = valid[-query_length:]
-        query_ranks = valid.long().cumsum(0)[-query_length:]
-        completed = query_ranks // self.group_size
-        group_count = physical_positions.numel() // self.group_size
-        offsets = torch.arange(self.group_size, device=valid.device)
-        if group_count and self.group_budget:
-            # Pool before normalization and apply the rotary phase of each group's first token.
-            members = physical_positions[:group_count * self.group_size].view(group_count, self.group_size)
-            if centers is None:
-                keys = history[members, :self.head_dim].float().mean(dim=1).to(history.dtype)
-                phase = history[members[:, 0], self.head_dim:]
-                cos, sin = phase.chunk(2, dim=-1)
-                centers = apply_rotary_pos_emb(self.k_layernorm(keys).unsqueeze(1), cos=cos, sin=sin).squeeze(1)
-            else:
-                centers = centers[:group_count]
-            scores = (queries.float() @ centers.float().T).relu().sum(dim=1) / math.sqrt(self.head_dim)
-            # The reference ranks a uniform number of candidate slots. Retain
-            # those masked slots so tied scores use the same top-k ordering.
-            capacity = (valid.numel() + self.group_size - 1) // self.group_size
-            scores = nn.functional.pad(scores, (0, capacity - group_count), value=-torch.inf)
-            group_ids = torch.arange(capacity, device=valid.device)
-            scores = scores.masked_fill(group_ids >= completed[:, None], -torch.inf)
-            chosen = scores.topk(min(capacity, self.group_budget), dim=-1).indices
-            selected_positions = members[chosen.clamp_max(group_count - 1)].flatten(1)
-            present = (chosen < completed[:, None]).repeat_interleave(self.group_size, dim=1)
-            rows, columns = (present & query_has_token[:, None]).nonzero(as_tuple=True)
-            mask[rows, selected_positions[rows, columns]] = True
-        tail_ranks = completed[:, None] * self.group_size + offsets[:-1]
-        rows, columns = ((tail_ranks < query_ranks[:, None]) & query_has_token[:, None]).nonzero(as_tuple=True)
-        mask[rows, physical_positions[tail_ranks[rows, columns]]] = True
-        return mask
-
-    def forward(self, hidden_states, phases, compression_mask, cache=None, packed_bounds=None):
-        projected = self.index_qk_proj(hidden_states).unflatten(-1, (-1, self.head_dim))
-        query, key = projected[..., :-1, :], projected[..., -1, :]
-        cos, sin = (phase.expand(hidden_states.shape[0], -1, -1) for phase in phases)
-        queries = apply_rotary_pos_emb(self.q_layernorm(query), cos=cos, sin=sin, unsqueeze_dim=2)
-        history = torch.cat((key, cos, sin), dim=-1)
-        if cache is not None:
-            length = history.size(1)
-            size = self.group_size
-            counts = nn.functional.pad(compression_mask.long().cumsum(1), (1, 0))
-            tail = cache.get_compression_tail(self.layer_idx)
-            capacity = (length + size - 1) // size
-            groups = history.new_zeros(history.size(0), capacity, size, history.size(-1))
-            next_tail = history.new_zeros(history.size(0), size, history.size(-1))
-            for row in range(history.size(0)):
-                tokens = history[row, compression_mask[row, -length:]]
-                if tail is not None:
-                    prefix = counts[row, -length-1].item() % size
-                    tokens = torch.cat((tail[row, :prefix], tokens))
-                complete, leftover = divmod(tokens.size(0), size)
-                if complete:
-                    groups[row, :complete] = tokens[:complete*size].reshape(complete, size, -1)
-                if leftover:
-                    next_tail[row, :leftover] = tokens[-leftover:]
-                    if complete < capacity:
-                        groups[row, complete] = next_tail[row]
-            means = groups[..., :self.head_dim].float().mean(2).to(history.dtype)
-            pooled_cos, pooled_sin = groups[:, :, 0, self.head_dim:].chunk(2, -1)
-            centers = apply_rotary_pos_emb(self.k_layernorm(means)[:, None], cos=pooled_cos, sin=pooled_sin).squeeze(1)
-            centers = cache.update_compressed_states(centers, self.layer_idx, counts, length, group_size=size,
-                                                     tail=next_tail, groups=groups)
-            return torch.stack([self._row_mask(q, None, valid, None, k)
-                                for q, k, valid in zip(queries, centers, compression_mask)])[:, None]
-        return torch.stack([
-            self._row_mask(query_row, key_row, valid, packed_bounds)
-            for query_row, key_row, valid in zip(queries, history, compression_mask)
-        ])[:, None]
 
 
 class Qwen4IndexedAttention(nn.Module):
@@ -234,16 +142,7 @@ class Qwen4TextModel(Qwen4ExpPreTrainedModel):
         self.post_init()
 
     def embedding_ids(self, embeddings):
-        # Bound the temporary comparison for checkpoints with a large vocabulary.
-        ids = torch.full(embeddings.shape[:-1], -1, device=embeddings.device, dtype=torch.long)
-        with torch.no_grad():
-            for start in range(0, self.config.vocab_size, 1024):
-                matches = (embeddings.unsqueeze(-2) == self.embed_tokens.weight[start:start + 1024]).all(dim=-1)
-                batch, token, candidate = matches.nonzero(as_tuple=True)
-                ids[batch, token] = candidate + start
-        if (ids < 0).any():
-            raise ValueError("Qwen4 MoE needs ple_input_ids for modified input embeddings")
-        return ids
+        return recover_embedding_ids(self.embed_tokens, embeddings)
 
     @merge_with_config_defaults
     @capture_outputs
