@@ -724,6 +724,8 @@ _DECODERS = {
     "mbart": (".bart", "StandaloneMBart"),
     "pegasus": (".bart", "StandalonePegasus"),
     "bert": (".bert", "StandaloneBert"),
+    "roberta-prelayernorm": (".bert", "StandaloneBert"),
+    "electra": (".bert", "StandaloneBert"),
     "roformer": (".bert", "StandaloneBert"),
     "camembert": (".bert", "StandaloneBert"),
     "data2vec-text": (".bert", "StandaloneBert"),

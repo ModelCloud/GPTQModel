@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Post-norm BERT-family causal decoders with absolute or rotary positions."""
+"""BERT-family causal decoders with absolute or rotary positions."""
 
 import torch
 from torch import nn
@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from .activations import ACT2FN
 from .bart import _SelfCache, _SourceAdapter
+from .bert_layers import BertPredictionTransform
 from .checkpoint import CheckpointIndexView
 from .dispatch import ContinuousDispatch
 from .encoder_decoder import _CrossAttentionCache, _EncoderDecoderCache
@@ -18,6 +19,7 @@ from .outputs import DecoderOutput
 
 _ROBERTA_HEADS = {
     "roberta": "RobertaForCausalLM",
+    "roberta-prelayernorm": "RobertaPreLayerNormForCausalLM",
     "camembert": "CamembertForCausalLM",
     "xlm-roberta": "XLMRobertaForCausalLM",
     "data2vec-text": "Data2VecTextForCausalLM",
@@ -26,6 +28,7 @@ _HEADS = {
     "bert": "BertLMHeadModel",
     "bert-generation": "BertGenerationDecoder",
     "ernie": "ErnieForCausalLM",
+    "electra": "ElectraForCausalLM",
     "roformer": "RoFormerForCausalLM",
     **_ROBERTA_HEADS,
 }
@@ -48,13 +51,21 @@ class _Attention(nn.Module):
             setattr(self.self, name, projection())
         self.output = nn.Module()
         self.output.dense = projection()
-        self.output.LayerNorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
+        norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
+        if config["model_type"] == "roberta-prelayernorm":
+            self.LayerNorm = norm
+            self.output.LayerNorm = nn.Identity()
+        else:
+            self.output.LayerNorm = norm
 
     def split(self, tensor):
         return tensor.unflatten(-1, (self.heads, -1)).transpose(1, 2)
 
     def forward(self, hidden, source, mask, cache, rotations=None):
-        q = self.split(self.self.query(hidden))
+        query_input = self.LayerNorm(hidden) if hasattr(self, "LayerNorm") else hidden
+        if not self.cross:
+            source = query_input
+        q = self.split(self.self.query(query_input))
         if self.cross and cache is not None and cache.is_updated.get(self.index):
             k, v = cache.layers[self.index]
         else:
@@ -82,14 +93,20 @@ class _Layer(nn.Module):
         self.intermediate.dense = packed_linear(config, width, inner, group, True)
         self.output = nn.Module()
         self.output.dense = packed_linear(config, inner, width, group, True)
-        self.output.LayerNorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
+        norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
+        if config["model_type"] == "roberta-prelayernorm":
+            self.intermediate.LayerNorm = norm
+            self.output.LayerNorm = nn.Identity()
+        else:
+            self.output.LayerNorm = norm
         self.activate = activation
 
     def forward(self, x, mask, source, source_mask, cache, rotations):
         x = self.attention(x, x, mask, getattr(cache, "self_attention_cache", cache), rotations)
         if source is not None:
             x = self.crossattention(x, source, source_mask, getattr(cache, "cross_attention_cache", None))
-        return self.output.LayerNorm(x + self.output.dense(self.activate(self.intermediate.dense(x))))
+        mlp_input = self.intermediate.LayerNorm(x) if hasattr(self.intermediate, "LayerNorm") else x
+        return self.output.LayerNorm(x + self.output.dense(self.activate(self.intermediate.dense(mlp_input))))
 
 
 class _LMHead(nn.Module):
@@ -100,10 +117,7 @@ class _LMHead(nn.Module):
             self.dense = nn.Linear(width, width)
             self.layer_norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         elif transform:
-            self.transform = nn.Module()
-            self.transform.dense = nn.Linear(width, embedding_width)
-            self.transform.LayerNorm = nn.LayerNorm(embedding_width, eps=config["layer_norm_eps"])
-        self.activation = activation
+            self.transform = BertPredictionTransform(width, embedding_width, config["layer_norm_eps"], activation)
         separate_bias = config["model_type"] in _ROBERTA_HEADS and not config.get("tie_word_embeddings", True)
         self.decoder = nn.Linear(embedding_width, vocab, bias=separate_bias)
         self.bias = nn.Parameter(torch.zeros(vocab))
@@ -112,14 +126,14 @@ class _LMHead(nn.Module):
         if hasattr(self, "dense"):
             x = self.layer_norm(F.gelu(self.dense(x)))
         elif hasattr(self, "transform"):
-            x = self.transform.LayerNorm(self.activation(self.transform.dense(x)))
+            x = self.transform(x)
         # Production restores the canonical prediction bias even when an older
         # writer also serialized a separate decoder.bias tensor.
         return F.linear(x, self.decoder.weight, self.bias)
 
 
 class StandaloneBert(_StandaloneDecoder):
-    """Post-norm BERT-family decoder."""
+    """BERT-family decoder with checkpoint-specific heads and norm placement."""
 
     def __init__(self, config):
         nn.Module.__init__(self)
@@ -156,11 +170,15 @@ class StandaloneBert(_StandaloneDecoder):
         group = packed_group_size(config)
         roformer = family == "roformer"
         embedding_width = (config.get("embedding_size") or width) if roformer else width
+        if family == "electra":
+            embedding_width = _positive_int(config.get("embedding_size", 128), "embedding_size")
         self.relative_to_pad = family in _ROBERTA_HEADS
         if self.relative_to_pad:
-            self.prefix = "data2vec_text" if family == "data2vec-text" else "roberta"
+            self.prefix = {
+                "data2vec-text": "data2vec_text", "roberta-prelayernorm": "roberta_prelayernorm",
+            }.get(family, "roberta")
         else:
-            self.prefix = family if family in {"ernie", "roformer"} else "bert"
+            self.prefix = family if family in {"ernie", "roformer", "electra"} else "bert"
         backbone = nn.Module()
         setattr(self, self.prefix, backbone)
         emb = backbone.embeddings = nn.Module()
@@ -168,7 +186,7 @@ class StandaloneBert(_StandaloneDecoder):
         emb.word_embeddings = nn.Embedding(config["vocab_size"], embedding_width, padding_idx=self.pad_id)
         if not roformer:
             emb.position_embeddings = nn.Embedding(
-                config["max_position_embeddings"], width, padding_idx=self.pad_id if self.relative_to_pad else None
+                config["max_position_embeddings"], embedding_width, padding_idx=self.pad_id if self.relative_to_pad else None
             )
         if family != "bert-generation":
             emb.token_type_embeddings = nn.Embedding(config.get("type_vocab_size", 2), embedding_width)
@@ -186,23 +204,33 @@ class StandaloneBert(_StandaloneDecoder):
         backbone.encoder.layer = nn.ModuleList(
             _Layer(config, i, group, activation) for i in range(config["num_hidden_layers"])
         )
+        if family == "roberta-prelayernorm":
+            backbone.LayerNorm = nn.LayerNorm(width, eps=eps)
         self.layer_windows = (None,) * len(backbone.encoder.layer)
         self.window, self.mixed_windows = None, False
         generation = family == "bert-generation"
-        self.head_path = "lm_head" if generation or self.relative_to_pad else "cls.predictions"
-        head = _LMHead(config, not generation, activation, embedding_width)
-        if self.head_path == "lm_head":
-            self.lm_head = head
+        if family == "electra":
+            self.head_path = "generator_lm_head"
+            self.generator_predictions = BertPredictionTransform(width, embedding_width, eps, ACT2FN["gelu"])
+            self.generator_lm_head = nn.Linear(embedding_width, config["vocab_size"])
+            self.tied_head_key = "generator_lm_head.weight"
         else:
-            self.cls = nn.Module()
-            self.cls.predictions = head
+            self.head_path = "lm_head" if generation or self.relative_to_pad else "cls.predictions"
+            head = _LMHead(config, not generation, activation, embedding_width)
+            if self.head_path == "lm_head":
+                self.lm_head = head
+            else:
+                self.cls = nn.Module()
+                self.cls.predictions = head
+            self.tied_head_key = self.head_path + ".decoder.weight"
         self.tied_weights = config.get("tie_word_embeddings", True)
         self.tied_embedding_key = self.prefix + ".embeddings.word_embeddings.weight"
-        self.tied_head_key = self.head_path + ".decoder.weight"
         self.tie_weights()
         self.eval()
 
     def normalize_checkpoint_index(self, index):
+        if self.family == "electra":
+            return index
         canonical = self.head_path + ".bias"
         alias = self.head_path + ".decoder.bias"
         refs = dict(index.refs)
@@ -223,7 +251,7 @@ class StandaloneBert(_StandaloneDecoder):
 
     def tie_weights(self):
         if self.tied_weights:
-            self.get_submodule(self.head_path).decoder.weight = self.backbone.embeddings.word_embeddings.weight
+            self.get_submodule(self.tied_head_key.removesuffix(".weight")).weight = self.backbone.embeddings.word_embeddings.weight
 
     @property
     def backbone(self):
@@ -303,6 +331,10 @@ class StandaloneBert(_StandaloneDecoder):
             source_mask = encoder_attention_mask[:, None, None, :].bool()
         for layer in self.backbone.encoder.layer:
             x = layer(x, mask, encoder_hidden_states, source_mask, cache, rotations)
+        if hasattr(self.backbone, "LayerNorm"):
+            x = self.backbone.LayerNorm(x)
+        if self.family == "electra":
+            x = self.generator_predictions(x)
         return DecoderOutput(self.get_submodule(self.head_path)(x), cache)
 
     def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):

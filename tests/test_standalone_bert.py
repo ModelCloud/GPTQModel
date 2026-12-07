@@ -11,20 +11,22 @@ from tests.test_standalone_llama import compare_decoding, convert_sharded
 @pytest.fixture(
     scope="module",
     params=["bert", "bert-generation", "ernie", "roformer", "roformer-value", "roberta", "camembert",
-            "xlm-roberta", "data2vec-text"],
+            "xlm-roberta", "data2vec-text", "roberta-prelayernorm", "electra"],
 )
 def packed_bert(request, tmp_path_factory):
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import AutoConfig, AutoModelForCausalLM, PreTrainedTokenizerFast
 
     root = tmp_path_factory.mktemp(request.param)
-    roberta = request.param in {"roberta", "camembert", "xlm-roberta", "data2vec-text"}
+    roberta = request.param in {"roberta", "camembert", "xlm-roberta", "data2vec-text", "roberta-prelayernorm"}
     pad_id, bos_id = (1, 0) if roberta else (0, 1)
     roformer = request.param.startswith("roformer")
     options = {}
     if roformer:
         rotary_value = request.param == "roformer-value"
         options.update(embedding_size=32 if rotary_value else 64, rotary_value=rotary_value)
+    elif request.param == "electra":
+        options["embedding_size"] = 32
     elif request.param == "ernie":
         options["use_task_id"] = True
     config = AutoConfig.for_model(
@@ -38,7 +40,7 @@ def packed_bert(request, tmp_path_factory):
         is_decoder=True,
         add_cross_attention=True,
         type_vocab_size=2,
-        hidden_act="relu" if request.param == "data2vec-text" else "gelu",
+        hidden_act="relu" if request.param in {"data2vec-text", "electra"} else "gelu",
         tie_word_embeddings=request.param != "data2vec-text",
         bos_token_id=bos_id,
         eos_token_id=2,
@@ -60,7 +62,7 @@ def packed_bert(request, tmp_path_factory):
         tokenizer_object=backend, unk_token="[UNK]", pad_token="[PAD]", bos_token="[CLS]", eos_token="[SEP]"
     )
     tokenizer.save_pretrained(root / "src")
-    mode = "convert_gptq_v2" if request.param == "roformer-value" else "convert"
+    mode = "convert_gptq_v2" if request.param in {"roformer-value", "electra"} else "convert"
     return convert_sharded(root / "src", root / "packed", mode)
 
 
@@ -143,8 +145,13 @@ def test_source_cross_attention_and_type_embeddings(packed_bert):
     assert len(calls) == 2
 
 
-def test_reject_masked_lm():
+@pytest.mark.parametrize(("family", "architecture"), [
+    ("bert", "BertForMaskedLM"),
+    ("electra", "ElectraForPreTraining"),
+    ("roberta-prelayernorm", "RobertaPreLayerNormForMaskedLM"),
+])
+def test_reject_masked_lm(family, architecture):
     from gptqmodel_torch.bert import StandaloneBert
 
     with pytest.raises(ValueError, match="is_decoder"):
-        StandaloneBert({"model_type": "bert", "architectures": ["BertForMaskedLM"]})
+        StandaloneBert({"model_type": family, "architectures": [architecture], "is_decoder": True})

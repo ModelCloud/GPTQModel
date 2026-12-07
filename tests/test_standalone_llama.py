@@ -236,10 +236,12 @@ def _run(mode, checkpoint, device, destination):
     # chunk changes. Exercise the production cache with matching chunk widths.
     qwen4 = family in {"qwen4_text", "qwen4_dense_text", "qwen4_exp_text", "qwen4_moe_text"}
     # For RoBERTa the physical cache length affects position IDs following padding.
-    padding_positions = family in {"roberta", "camembert", "xlm-roberta", "data2vec-text"}
+    padding_positions = family in {"roberta-prelayernorm", "roberta", "camembert", "xlm-roberta", "data2vec-text"}
     cached_reference = padding_positions or family == "phimoe"
     conv_hybrid = family in {"falcon_h1", "bamba", "lfm2"}
-    stream_reference = qwen4 or cached_reference or conv_hybrid or family in {"mamba2", "modernbert-decoder", "roformer"}
+    stream_reference = qwen4 or cached_reference or conv_hybrid or family in {
+        "mamba2", "modernbert-decoder", "roformer", "electra",
+    }
     if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
         # than the short window, then compare every position to a dense prefix.

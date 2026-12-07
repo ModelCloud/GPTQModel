@@ -10,6 +10,7 @@ from transformers.utils.generic import can_return_tuple, merge_with_config_defau
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.bert_layers import BertPredictionTransform
 
 from ..native.roberta.configuration_roberta import RobertaConfig
 from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaEncoder, RobertaLMHead, RobertaPreTrainedModel
@@ -238,20 +239,9 @@ class _Backbone(RobertaPreTrainedModel):
         )
 
 
-class _PredictionTransform(nn.Module):
-    def __init__(self, config, output_width):
-        super().__init__()
-        self.dense = nn.Linear(config.hidden_size, output_width)
-        self.LayerNorm = nn.LayerNorm(output_width, eps=config.layer_norm_eps)
-        self.activation = ACT2FN[config.hidden_act]
-
-    def forward(self, hidden):
-        return self.LayerNorm(self.activation(self.dense(hidden)))
-
-
-class _RemBertHead(_PredictionTransform):
+class _RemBertHead(BertPredictionTransform):
     def __init__(self, config):
-        super().__init__(config, config.output_embedding_size)
+        super().__init__(config.hidden_size, config.output_embedding_size, config.layer_norm_eps, ACT2FN[config.hidden_act])
         self.decoder = nn.Linear(config.output_embedding_size, config.vocab_size)
 
     def forward(self, hidden):
@@ -262,7 +252,10 @@ class _PredictionHead(nn.Module):
     def __init__(self, config, with_transform):
         super().__init__()
         width = getattr(config, "embedding_size", config.hidden_size)
-        self.transform = _PredictionTransform(config, width) if with_transform else nn.Identity()
+        self.transform = (
+            BertPredictionTransform(config.hidden_size, width, config.layer_norm_eps, ACT2FN[config.hidden_act])
+            if with_transform else nn.Identity()
+        )
         self.decoder = nn.Linear(width, config.vocab_size)
         self.bias = self.decoder.bias
 
@@ -295,7 +288,9 @@ class _Decoder(RobertaPreTrainedModel, GenerationMixin):
                 else _PredictionHead(config, with_transform=True)
             )
         elif self.head_path == "generator_lm_head":
-            self.generator_predictions = _PredictionTransform(config, config.embedding_size)
+            self.generator_predictions = BertPredictionTransform(
+                config.hidden_size, config.embedding_size, config.layer_norm_eps, ACT2FN["gelu"]
+            )
             self.generator_lm_head = nn.Linear(config.embedding_size, config.vocab_size)
         elif config.model_type == "bert-generation":
             self.lm_head = _PredictionHead(config, with_transform=False)
