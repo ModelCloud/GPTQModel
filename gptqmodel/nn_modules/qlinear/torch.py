@@ -644,7 +644,7 @@ class TorchLinear(PackableQuantLinear):
         if not self.training and self.bits in (2, 4, 8):
             return self._dequantize_weight_cached_248(num_itr=num_itr, dtype=dtype)
 
-        return super().dequantize_weight(num_itr=num_itr, dtype=dtype)
+        return super().dequantize_weight(num_itr=num_itr, dtype=self._resolve_decode_dtype(dtype))
 
     def optimize(self, backend: str = None, mode: str = None, fullgraph: bool = False):
         if self.optimized:
