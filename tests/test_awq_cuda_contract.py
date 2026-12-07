@@ -66,7 +66,7 @@ def test_awq_gemv_native_contract_checks_tensor_layout_and_device():
                 "scales.scalar_type() == at::kHalf",
                 "in_feats.is_contiguous()",
                 "same CUDA device",
-                "k > 0 && k % 64 == 0",
+                "k > 0 && k % 128 == 0",
                 "n > 0 && n % 128 == 0",
                 "kernel.size(1) == k",
                 "scales.size(0) >= groups",
@@ -87,6 +87,15 @@ def test_awq_gemv_fast_entrypoints_validate_before_raw_pointers(
     assert validation < first_raw_access
     for contract in contracts:
         assert contract in source
+
+
+def test_awq_gemv_fast_prefill_bounds_prologue_loads():
+    source = (ROOT / "gptqmodel_ext/awq/quantization_new/gemm/gemm_cuda.cu").read_text()
+    for variant in ("", "_T2"):
+        for operand in ("A", "B"):
+            loader = f"global_to_share_one_stage_{operand}{variant}<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>"
+            prologue_load, = (line for line in source.splitlines() if loader in line)
+            assert "k_0_0_ld < gemm_iters" in prologue_load
 
 
 def test_awq_gemm_pack_backend_stays_portable_off_cuda():

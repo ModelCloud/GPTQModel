@@ -381,8 +381,8 @@ __global__ void gemm_w4a16_T1(half *__restrict__ A, half *__restrict__ B, half *
 #pragma unroll
   for (k_0_0_ld = 0; k_0_0_ld < prologue_stages; ++k_0_0_ld)
   {
-    global_to_share_one_stage_A<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>(A, A_shared + k_0_0_ld * kSmemSizeAPerStage, M, K, cta_offset_m, cta_offset_n, cta_offset_k, k_0_0_ld, 0, true);
-    global_to_share_one_stage_B<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>(B, B_shared + k_0_0_ld * kSmemSizeBPerStage, K, cta_offset_m, cta_offset_n, cta_offset_k, k_0_0_ld, 0, true);
+    global_to_share_one_stage_A<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>(A, A_shared + k_0_0_ld * kSmemSizeAPerStage, M, K, cta_offset_m, cta_offset_n, cta_offset_k, k_0_0_ld, 0, k_0_0_ld < gemm_iters);
+    global_to_share_one_stage_B<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>(B, B_shared + k_0_0_ld * kSmemSizeBPerStage, K, cta_offset_m, cta_offset_n, cta_offset_k, k_0_0_ld, 0, k_0_0_ld < gemm_iters);
     global_to_share_one_stage_scales<CTA_M, CTA_N, CTA_K, CTA_SIZE, STAGES, G>(
         scales, scales_shared + (k_0_0_ld / scales_load_interval * scales_per_load) * CTA_N,
         zeros, zeros_shared + (k_0_0_ld / scales_load_interval * scales_per_load) * CTA_N,
@@ -814,8 +814,8 @@ __global__ void gemm_w4a16_T2(half *__restrict__ A, half *__restrict__ B, half *
 #pragma unroll
   for (k_0_0_ld = 0; k_0_0_ld < prologue_stages; ++k_0_0_ld)
   {
-    global_to_share_one_stage_A_T2<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>(A, A_shared + k_0_0_ld * kSmemSizeAPerStage, M, K, cta_offset_m, cta_offset_n, k_0_0_ld, 0, true);
-    global_to_share_one_stage_B_T2<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>(B, B_shared + k_0_0_ld * kSmemSizeBPerStage, K, cta_offset_m, cta_offset_n, k_0_0_ld, 0, true);
+    global_to_share_one_stage_A_T2<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>(A, A_shared + k_0_0_ld * kSmemSizeAPerStage, M, K, cta_offset_m, cta_offset_n, k_0_0_ld, 0, k_0_0_ld < gemm_iters);
+    global_to_share_one_stage_B_T2<CTA_M, CTA_N, CTA_K, CTA_SIZE, 1, STAGES>(B, B_shared + k_0_0_ld * kSmemSizeBPerStage, K, cta_offset_m, cta_offset_n, k_0_0_ld, 0, k_0_0_ld < gemm_iters);
     global_to_share_one_stage_scales_T2<CTA_M, CTA_N, CTA_K, CTA_SIZE, STAGES, G>(
         scales, scales_shared + (k_0_0_ld / scales_load_interval) * CTA_N,
         zeros, zeros_shared + (k_0_0_ld / scales_load_interval) * CTA_N,
@@ -974,8 +974,8 @@ static void validate_gemv_fast_prefill_args(
 
   const int64_t k = in_feats.size(-1);
   const int64_t n = kernel.size(0) * kInterleave;
-  TORCH_CHECK(k > 0 && k % 64 == 0,
-              "AWQ GEMV_FAST prefill input channels must be a positive multiple of 64.");
+  TORCH_CHECK(k > 0 && k % 128 == 0,
+              "AWQ GEMV_FAST prefill input channels must be a positive multiple of 128.");
   TORCH_CHECK(n > 0 && n % 128 == 0,
               "AWQ GEMV_FAST prefill output channels must be a positive multiple of 128.");
   // GEMV_FAST packs four output rows into each int16 word, so the packed
