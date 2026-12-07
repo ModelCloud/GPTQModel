@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compare real CLIP pixels, quantized Llama logits and image-conditioned decode."""
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -95,6 +96,7 @@ def _worker(mode, root, device):
     from tests.test_standalone_llama import _block_model_dependencies
 
     torch.set_num_threads(1)
+    is_llama4 = json.loads((root / "source" / "config.json").read_text())["model_type"] == "llama4"
     if mode == "standalone":
         _block_model_dependencies()
         from gptqmodel_torch import load_checkpoint
@@ -102,7 +104,8 @@ def _worker(mode, root, device):
 
         quantize_checkpoint(root / "source", root / "packed", group_size=16)
         model = load_checkpoint(root / "packed", device=device, dtype=torch.float16)
-        assert (model.lm_head.weight is model.get_input_embeddings().weight) == model.tied_weights
+        head = model.language_model.lm_head if is_llama4 else model.lm_head
+        assert (head.weight is model.get_input_embeddings().weight) == model.tied_weights
     else:
         from gptqmodel import BACKEND, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -114,11 +117,14 @@ def _worker(mode, root, device):
             dtype=torch.float16,
             attn_implementation="eager",
         ).model.eval()
-        assert any(isinstance(m, BaseQuantLinear) for m in model.model.language_model.modules())
+        language = model.language_model if is_llama4 else model.model.language_model
+        assert any(isinstance(m, BaseQuantLinear) for m in language.modules())
     values = load_file(root / "prompt.safetensors")
     ids, pixels = values["input_ids"].to(device), values["pixel_values"].to(device)
+    if is_llama4:
+        pixels = pixels.half()
     results = {}
-    vision_wrapper = model if mode == "standalone" else model.model
+    vision_wrapper = model if mode == "standalone" or is_llama4 else model.model
     features = vision_wrapper.get_image_features(pixels)
     if mode == "reference":
         features = torch.stack(tuple(features.pooler_output))

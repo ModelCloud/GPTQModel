@@ -9,7 +9,7 @@ import os
 import shutil
 import sys
 from collections import defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from importlib.metadata import PackageNotFoundError, version
 from itertools import chain
 from pathlib import Path
@@ -65,6 +65,42 @@ def _checkpoint_index(directory):
     if set(index.keys()) != set(weight_map) or any(ref.name not in members[ref.path] for ref in index.refs.values()):
         raise ValueError("Safetensors shard contents do not match the index weight_map")
     return index
+
+
+@dataclass(frozen=True)
+class TransposedCheckpointWeight:
+    """Read columns of [input, output] safetensors as bounded [output, input] tiles."""
+
+    name: str
+    source: object
+    first_column: int = 0
+    columns: int | None = None
+
+    @property
+    def shape(self):
+        return (self.columns or self.source.shape[1], self.source.shape[0])
+
+    @property
+    def dtype(self):
+        return self.source.dtype
+
+    @property
+    def wire(self):
+        return self.source.wire
+
+    def load(self, *, rows=None):
+        if rows is None:
+            rows = (0, self.shape[0])
+        start, stop = (self.first_column + row for row in rows)
+        inputs, outputs = self.source.shape
+        result = torch.empty((stop - start, inputs), dtype=self.dtype)
+        # datashoal verifies contiguous source rows. Only retain the requested
+        # output tile when traversing columns of the on-disk matrix.
+        stride = max(1, _TILE_BYTES // (outputs * result.element_size()))
+        for lo in range(0, inputs, stride):
+            hi = min(inputs, lo + stride)
+            result[:, lo:hi].copy_(self.source.load(rows=(lo, hi))[:, start:stop].T)
+        return result
 
 
 class CheckpointIndexView:

@@ -70,7 +70,9 @@ def _rope_config(config):
     if kind == "llama3":
         for name in ("factor", "low_freq_factor", "high_freq_factor", "original_max_position_embeddings"):
             rope[name] = _positive_float(scaling.get(name), name)
-        if rope["factor"] < 1 or rope["high_freq_factor"] <= rope["low_freq_factor"]:
+        low = rope["low_freq_factor"]
+        high = rope["high_freq_factor"]
+        if rope["factor"] < 1 or high < low or (high == low and config.get("model_type") != "llama4_text"):
             raise ValueError("Invalid Llama 3 rotary scaling factors")
     if kind == "yarn":
         maximum = config.get("max_position_embeddings", 32768)
@@ -139,6 +141,7 @@ def _validate(config, family):
     title = {
         "apertus1p5_text": "Apertus1p5Text",
         "minicpm": "MiniCPM",
+        "llama4_text": "Llama4",
         "deepseek_v2": "DeepseekV2",
         "deepseek_v3": "DeepseekV3",
         "deepseek_v32": "DeepseekV32",
@@ -185,7 +188,10 @@ def _validate(config, family):
         config.get("is_encoder_decoder")
         or config.get("rope_interleaved")
         or config.get("add_cross_attention")
-        or (config.get("use_qk_norm") and family not in ("qwen3", "qwen3_moe", "cohere", "cohere2", "cohere2_moe", "cohere_compass_text"))
+        or (
+            config.get("use_qk_norm")
+            and family not in ("llama4_text", "qwen3", "qwen3_moe", "cohere", "cohere2", "cohere2_moe", "cohere_compass_text")
+        )
         or config.get("attention_logit_softcapping")
         or config.get("final_logit_softcapping")
     ):
@@ -315,9 +321,12 @@ def _rotary(position_ids, head_dim, rope, dtype, *, interleaved=False):
     if rope["type"] == "llama3":
         # Interpolate original and scaled frequencies across the medium wavelength band.
         cycles = rope["original_max_position_embeddings"] * inv / (2 * math.pi)
-        smooth = ((cycles - rope["low_freq_factor"]) / (rope["high_freq_factor"] - rope["low_freq_factor"])).clamp(
-            0, 1
-        )
+        bandwidth = rope["high_freq_factor"] - rope["low_freq_factor"]
+        if bandwidth == 0:
+            # Scout Instruct's two cutoffs coincide, giving a step instead of an interpolation band.
+            smooth = (cycles >= rope["low_freq_factor"]).to(inv.dtype)
+        else:
+            smooth = ((cycles - rope["low_freq_factor"]) / bandwidth).clamp(0, 1)
         scaled = inv / rope["factor"]
         inv = scaled * (1 - smooth) + inv * smooth
     if rope["type"] == "yarn":
@@ -435,7 +444,7 @@ class _AppendCache:
         return key, value
 
 
-def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx):
+def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx, *, chunked=False):
     # Window distances use physical cache slots. RoPE position_ids can be
     # renumbered independently, for example when prompts contain left padding.
     starts = torch.arange(length, device=x.device)
@@ -460,6 +469,12 @@ def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx):
         keys = torch.arange(first_key, end, device=x.device)[None, :]
     distance = queries[:, :, None] - keys[:, None, :]
     allowed = ((distance >= 0) & (distance < window))[:, None, :, :]
+    if chunked:
+        padding = 0
+        if attention_mask is not None and attention_mask.ndim == 2:
+            padding = (attention_mask.cumsum(-1) == 0).sum(-1, keepdim=True)
+        blocks = (queries - padding) // window
+        allowed = allowed & (blocks[:, :, None] == ((keys - padding) // window)[:, None, :])[:, None]
     if attention_mask is None:
         return allowed
     if attention_mask.ndim not in (2, 4) or attention_mask.size(0) not in (1, x.size(0)):
@@ -488,6 +503,7 @@ def _window_mask(attention_mask, cache, offset, length, window, x, layer_idx):
 class _StandaloneDecoder(nn.Module):
     family: str
     layer_class = _Layer
+    chunked_attention = False
 
     def __init__(self, config: dict):
         super().__init__()
@@ -590,7 +606,9 @@ class _StandaloneDecoder(nn.Module):
             if isinstance(mask, dict):
                 # Vision-prefill masks already encode both causality and any
                 # bidirectional image segments for each layer type.
-                kind = "full_attention" if window is None else "sliding_attention"
+                kind = "full_attention"
+                if window is not None:
+                    kind = "chunked_attention" if self.chunked_attention else "sliding_attention"
                 mask = mask.get(kind)
                 if getattr(cache, "is_paged_dispatch_cache", False):
                     starts = cache.key_offsets_for_layer(i)
@@ -609,7 +627,7 @@ class _StandaloneDecoder(nn.Module):
                 if mask.dtype != torch.bool and not mask.is_floating_point():
                     raise ValueError("A complete attention mask must be boolean or additive floating-point")
             elif window is not None:
-                mask = _window_mask(mask, cache, offset, length, window, x, i)
+                mask = _window_mask(mask, cache, offset, length, window, x, i, chunked=self.chunked_attention)
             elif mask is None or mask.ndim == 2:
                 if mask is not None and mask.shape != (x.size(0), offset + length):
                     raise ValueError("2-D attention_mask must cover the current and all cached tokens")
@@ -723,6 +741,8 @@ _DECODERS = {
     "internlm3": (".llama_variants", "StandaloneInternLM3"),
     "iquestcoder": (".llama_variants", "StandaloneIQuestCoder"),
     "llama": StandaloneLlama,
+    "llama4": (".llama4", "StandaloneLlama4"),
+    "llama4_text": (".llama4", "StandaloneLlama4Text"),
     "llava": (".llava", "StandaloneLlava"),
     "mamba": (".mamba", "StandaloneMamba"),
     "minicpm": (".minicpm", "StandaloneMiniCPM"),
