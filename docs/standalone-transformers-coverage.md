@@ -174,6 +174,10 @@ Nemotron-H text uses separate recurrent, attention, dense MLP, and expert blocks
 
 CWM uses Llama decoder blocks with full or sliding attention according to each layer's schedule. Sarvam-105B reuses DeepSeek's compressed latent cache and normalizes released expert tensor names during load. JAIS 2 uses affine LayerNorm and squared ReLU with the shared dense projection layer. Megatron-BERT and RemBERT use the same causal checkpoint and request-cache path as the other BERT variants, with their own checkpoint names and embedding widths.
 
+The LFM2-MoE route retains released `w1`, `w3`, and `w2` expert names. It reads fused source weights through checked shard ranges and keeps convolution state through the dense LFM2 cache. Granite 4.0 H-Tiny uses shared Mamba2 and attention layers with routed and shared experts in the released schedule. Baichuan 1 and 2 select rotary or ALiBi by checkpoint layout. Instella uses the shared OLMo2 query and key projection path with full-width RMS normalization before splitting into heads.
+
+The `mistral3` route supports Mistral Small 3.1 with a dense language decoder and Pixtral images. Pass prepared `pixel_values` and `image_sizes` with token IDs. Continuous dispatch supports distinct images and multiple rectangular images per request. The route covers checkpoints that select one vision layer.
+
 | Standalone entry point | Configuration selected by this expansion | Retained request state |
 | --- | --- | --- |
 | `load_checkpoint` for MPT, InternLM2, and Emu3 text | Fused QKV, grouped QKV, and Llama-style attention respectively | Paged KV |
