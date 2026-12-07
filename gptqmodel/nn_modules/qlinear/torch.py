@@ -635,14 +635,16 @@ class TorchLinear(PackableQuantLinear):
             and self._triton_dequant_enabled
             and self._can_use_triton_dequant()
         ):
-            return self._dequantize_weight_triton(dtype=dtype)
+            decode_dtype = self._resolve_decode_dtype(dtype)
+            if decode_dtype != torch.float64:
+                return self._dequantize_weight_triton(decode_dtype)
 
         # Eval-time fast path for 2/4/8-bit torch dequant.
         # This is also the fallback when Triton is enabled but not eligible.
         if not self.training and self.bits in (2, 4, 8):
             return self._dequantize_weight_cached_248(num_itr=num_itr, dtype=dtype)
 
-        return super().dequantize_weight(num_itr=num_itr, dtype=dtype)
+        return super().dequantize_weight(num_itr=num_itr, dtype=self._resolve_decode_dtype(dtype))
 
     def optimize(self, backend: str = None, mode: str = None, fullgraph: bool = False):
         if self.optimized:
@@ -809,25 +811,21 @@ class TorchLinear(PackableQuantLinear):
 
         num_itr = self.g_idx.shape[0] // x.shape[-1]
         if input_scale is not None:
-            # Fold the input-column scale in a dtype that holds the *scaled*
-            # weight. The activation dtype is safe when the scaled range answer
-            # admits it; otherwise keep the wide decode. The stored scale dtype
-            # alone is not enough because SINQ's Sinkhorn multiplier sits
-            # outside the affine bound. Keep the fold on the weight: scaling the
-            # activation in a half dtype could overflow before the product that
-            # cancels it.
-            if self._decoded_weight_fits(x.dtype):
-                decode_dtype = x.dtype
-            elif self._decoded_weight_fits(torch.float32):
-                decode_dtype = torch.float32
-            else:
-                decode_dtype = torch.float64
+            # Fold the column factor before narrowing. Either factor can be
+            # outside the activation dtype's range while their product fits.
+            decode_dtype = (
+                torch.float64
+                if x.dtype == torch.float64 or not self._decoded_weight_fits(torch.float32)
+                else torch.float32
+            )
             weights = self.dequantize_weight(num_itr=num_itr, dtype=decode_dtype)
             if weights.device != x.device:
                 weights = weights.to(device=x.device)
             weights.mul_(
                 input_scale.to(device=x.device, dtype=weights.dtype).unsqueeze(-1)
             )
+            if self._decoded_weight_fits(x.dtype):
+                weights = weights.to(x.dtype)
         else:
             # Decode into the forward's activation dtype when every weight fits it:
             # the fallback narrows the weight to that dtype anyway, and decoding in
@@ -959,10 +957,12 @@ class TorchLinear(PackableQuantLinear):
             and in_features_supported
             and self._rocm_gemm_out_features_supported(x)
             and self._rocm_gemm_dtype_supported(x)
-            and self._can_use_rocm_fused(x)
+            and self._can_use_rocm_fused(x, for_gemm=True)
         )
 
-    def _can_use_rocm_fused(self, x: torch.Tensor) -> bool:
+    def _can_use_rocm_fused(
+        self, x: torch.Tensor, *, for_gemm: bool = False
+    ) -> bool:
         """Preconditions shared by the fused GPTQ GEMV / small-M GEMM kernels.
 
         Enabled on ROCm for the registered ``gfx*`` families and on Ada
@@ -992,13 +992,15 @@ class TorchLinear(PackableQuantLinear):
             and x.is_contiguous()
             and not x.requires_grad
             and fused_scale_pair_supported(self.scales.dtype, x.dtype)
-            # The fused kernels stage the decoded weight in the activation
-            # dtype, so they are only range-safe when every decoded weight fits
-            # it; otherwise the dense path keeps the reduction wide (#5606).
-            and self._decoded_weight_fits(x.dtype)
+            and self._fused_weight_fits(x.dtype, for_gemm=for_gemm)
             and self.qweight.device == x.device
             and self._rocm_arch_is_fused(x)
         )
+
+    def _fused_weight_fits(self, activation_dtype: torch.dtype, *, for_gemm: bool) -> bool:
+        """Whether the decoded weight fits the fused kernel's operand dtype."""
+
+        return self._decoded_weight_fits(activation_dtype)
 
     def _rocm_arch_is_fused(self, x: torch.Tensor) -> bool:
         """Architecture gate for the fused kernels, with a one-shot debug reason.
@@ -1154,7 +1156,7 @@ class TorchLinear(PackableQuantLinear):
 
         # Keep the multiply in a dtype that holds every decoded weight; the
         # stored half-precision scale would otherwise overflow here (#5606).
-        decode_dtype = self._decode_dtype()
+        decode_dtype = torch.float32 if input_scale is not None else self._decode_dtype()
         if decode_dtype != self.scales.dtype:
             scales_tile = scales_tile.to(decode_dtype)
             zeros_tile = zeros_tile.to(decode_dtype)
@@ -1163,9 +1165,8 @@ class TorchLinear(PackableQuantLinear):
             # Fold the per-input-channel scale into the tile before the single
             # cast to the activation dtype. The multiplier can be far outside
             # that dtype's range, so the product stays wide until this copy.
-            dequant = dequant * input_scale.to(
-                device=dequant.device, dtype=dequant.dtype
-            ).unsqueeze(1)
+            column_scale = input_scale.to(device=dequant.device, dtype=dequant.dtype)
+            dequant.mul_(column_scale.unsqueeze(1))
         buffer.narrow(1, 0, width).copy_(dequant.to(dtype))
         return width
 
@@ -1433,11 +1434,8 @@ class TorchLinear(PackableQuantLinear):
             return False
         return True
 
-    def _dequantize_weight_triton(self, dtype: torch.dtype | None = None) -> torch.Tensor:
-        # Use the Triton helper to decode weights directly on device. The
-        # kernel accumulates in FP32 but stores the requested dtype, so a half
-        # scale that overflows must ask for the range-safe decode (#5606).
-        dtype = self._resolve_decode_dtype(dtype)
+    def _dequantize_weight_triton(self, dtype: torch.dtype) -> torch.Tensor:
+        # The Triton helper computes in FP32 and stores in the resolved dtype.
         weights = triton_dequant(
             dtype,
             self.qweight,
@@ -1552,7 +1550,9 @@ class TorchLinear(PackableQuantLinear):
         safe = self._decode_dtype()
         if dtype is None or dtype == safe:
             return safe
-        if not self._decoded_weight_fits(dtype):
+        # This decode reconstructs affine weights before a format can fold
+        # its input-channel scale. Only the affine range constrains it.
+        if not TorchLinear._decoded_weight_fits(self, dtype):
             return safe
         return dtype
 

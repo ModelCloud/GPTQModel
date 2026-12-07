@@ -30,7 +30,7 @@ from ...quantization.sinq import codebook_tensor, normalize_sinq_codebook
 from ...utils.backend import BACKEND
 from ._checkpoint_layout import TensorRule, _effective_group_size, gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
-from ._decode_dtype import decode_dtype_for_scales
+from ._decode_dtype import decode_dtype_for_scales, scale_magnitude_extremes
 from ._g_idx import canonical_g_idx
 from .torch import TorchLinear
 
@@ -478,7 +478,7 @@ class SinqLinear(TorchLinear):
     def clear_weight_cache(self):
         # The scaled-range answer depends on both the stored affine scales and
         # the input-column scale, so refresh it with the other decode caches.
-        self._sinq_scaled_fit_cache = {}
+        self._sinq_scaled_fit_cache = None
         self._sinq_dispatch_cache = None
         super().clear_weight_cache()
 
@@ -492,13 +492,7 @@ class SinqLinear(TorchLinear):
         return self.sinq_scale
 
     def _decoded_weight_fits(self, activation_dtype: torch.dtype) -> bool:
-        """Whether the *scaled* weight fits the activation dtype.
-
-        The fused GEMV/GEMM kernels and the streaming decoder round the
-        decoded weight once to the activation dtype. SINQ's column multiplier
-        is not part of the stored affine scale, so the base range answer alone
-        would admit a scaled weight that overflows that dtype.
-        """
+        """Whether both affine and folded weights fit the requested dtype."""
 
         if not super()._decoded_weight_fits(activation_dtype):
             return False
@@ -509,37 +503,44 @@ class SinqLinear(TorchLinear):
         return self._scaled_decode_fits(activation_dtype)
 
     def _scaled_decode_fits(self, activation_dtype: torch.dtype) -> bool:
-        if activation_dtype not in (torch.float16, torch.bfloat16):
+        if activation_dtype not in self._DECODE_FIT_ACTIVATIONS:
             return True
+
         cache = getattr(self, "_sinq_scaled_fit_cache", None)
         if cache is None:
-            cache = self._sinq_scaled_fit_cache = {}
-        if activation_dtype in cache:
-            return cache[activation_dtype]
+            scale = getattr(self, "sinq_scale", None)
+            scales = getattr(self, "scales", None)
+            if (
+                scale is None
+                or scales is None
+                or scale.ndim not in (1, 2)
+                or scale.shape[-1] != self.in_features
+                or scale.device.type == "meta"
+                or scales.device.type == "meta"
+            ):
+                return False
 
-        scale = getattr(self, "sinq_scale", None)
-        scales = getattr(self, "scales", None)
-        if (
-            scale is None
-            or scales is None
-            or scale.ndim not in (1, 2)
-            or scale.shape[-1] != self.in_features
-            or scale.device.type == "meta"
-            or scales.device.type == "meta"
-        ):
-            fits = False
-        else:
-            limit = torch.finfo(activation_dtype).max
-            scale_max = float(scale.detach().to(torch.float32).abs().amax())
-            weight_max = float(scales.detach().to(torch.float32).abs().amax())
-            # Uniform SINQ stores unsigned GPTQ codes, so |code - zero| is at
-            # most maxq. This bounds every weight the fused/streaming paths
-            # would round into the activation dtype. A 2D scale's maximum is a
-            # conservative bound over all output-row blocks.
-            bound = scale_max * weight_max * float(self.maxq)
-            fits = math.isfinite(bound) and bound <= limit
-        cache[activation_dtype] = fits
-        return fits
+            column_max, column_min = scale_magnitude_extremes(scale).tolist()
+            affine_max, affine_min = scale_magnitude_extremes(scales).tolist()
+            # Unsigned codes and zero points differ by at most maxq. Every
+            # nonzero decoded weight is at least one code step times the
+            # smallest nonzero factors.
+            largest = column_max * affine_max * self.maxq
+            smallest = column_min * affine_min
+            cache = {}
+            for dtype in self._DECODE_FIT_ACTIVATIONS:
+                info = torch.finfo(dtype)
+                # Half the smallest normal limits relative rounding error to
+                # eps even for subnormals. Checking only for rounding to zero
+                # would admit much larger errors near the smallest subnormal.
+                cache[dtype] = largest <= info.max and smallest >= info.tiny * 0.5
+            self._sinq_scaled_fit_cache = cache
+        return cache[activation_dtype]
+
+    def _fused_weight_fits(self, activation_dtype: torch.dtype, *, for_gemm: bool) -> bool:
+        # GEMV consumes the folded weight in FP32. GEMM casts it to the
+        # activation dtype for the dot product.
+        return self._decoded_weight_fits(activation_dtype if for_gemm else torch.float32)
 
     def _fused_dispatch(self, x: torch.Tensor) -> tuple[bool, bool]:
         """Return the fused GEMV/GEMM decisions for this activation signature.
