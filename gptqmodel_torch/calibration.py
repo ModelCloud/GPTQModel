@@ -193,6 +193,10 @@ _CALIBRATION_PLANS.update({
         (("attn.qkv_proj",), ("attn.out_proj",), *_GPTJ_MLP),
         "transformer.h",
     ),
+    "ctrl": CalibrationPlan((
+        ("multi_head_attention.Wq", "multi_head_attention.Wk", "multi_head_attention.Wv"),
+        ("multi_head_attention.dense",), ("ffn.0",), ("ffn.2",),
+    ), "transformer.h"),
     "exaone": CalibrationPlan(
         (*_NESTED_ATTENTION, ("mlp.c_fc_0", "mlp.c_fc_1"), ("mlp.c_proj",)),
         "transformer.h",

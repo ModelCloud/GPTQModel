@@ -883,6 +883,7 @@ _DECODERS = {
     "sarvam_mla": (".deepseek", "StandaloneSarvamMLA"),
     "kimi_k2": (".deepseek", "StandaloneKimiK2"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),
+    "ctrl": (".classic_gpt", "StandaloneCTRL"),
     "cohere": (".cohere", "StandaloneCohere"),
     "cwm": (".llama_variants", "StandaloneCwm"),
     "cohere2": (".cohere2", "StandaloneCohere2"),

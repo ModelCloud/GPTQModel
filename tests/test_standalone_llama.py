@@ -240,6 +240,10 @@ def _run(mode, checkpoint, device, destination):
     logits = result.logits.float().cpu().contiguous()
     assert torch.isfinite(logits).all()
     outputs = {"logits": logits}
+    if family == "ctrl":
+        typed = model(input_ids=direct, token_type_ids=direct.roll(2, dims=1), use_cache=False).logits
+        assert not torch.equal(typed, result.logits)
+        outputs["typed"] = typed.float().cpu().contiguous()
     # Indexed attention can rank tied groups differently when the query
     # chunk changes. Exercise the production cache with matching chunk widths.
     qwen4 = family in {"qwen4_text", "qwen4_dense_text", "qwen4_exp_text", "qwen4_moe_text"}
@@ -252,7 +256,7 @@ def _run(mode, checkpoint, device, destination):
     conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "jamba", "zamba", "nemotron_h", "granitemoehybrid"}
     stream_reference = qwen4 or cached_reference or conv_hybrid or family in {
         "mamba2", "modernbert-decoder", "roformer", "electra", "megatron-bert", "rembert", "roc_bert", "youtu",
-        "big_bird", "nanochat",
+        "big_bird", "nanochat", "ctrl",
     }
     if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower
