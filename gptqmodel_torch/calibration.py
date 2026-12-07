@@ -205,6 +205,7 @@ _CALIBRATION_PLANS.update({
         "transformer.h",
     ),
     "mpt": CalibrationPlan((("attn.Wqkv",), ("attn.out_proj",), ("ffn.up_proj",), ("ffn.down_proj",)), "transformer.blocks"),
+    "nanochat": CalibrationPlan((*_GROUPS[:2], ("mlp.fc1",), ("mlp.fc2",))),
     "modernbert-decoder": CalibrationPlan(
         (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.Wo",), ("mlp.Wi",), ("mlp.Wo",)),
         extra_embeddings=("model.embeddings.norm",),

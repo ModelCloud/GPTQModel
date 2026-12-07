@@ -5,6 +5,10 @@
 import torch
 
 
+def softcap_logits(logits, cap):
+    return logits if cap is None else (logits / cap).tanh() * cap
+
+
 def rms_norm(x, eps):
     """Normalize the last dimension in float32 and restore the input dtype."""
     values = x.float()

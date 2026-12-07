@@ -9,7 +9,7 @@ from tests.test_standalone_rwkv import write_tokenizer
 
 @pytest.fixture(scope="module", params=[
     pytest.param((name, mode), id=f"{name}-{mode}")
-    for name in ("Arcee", "Nemotron", "HyperCLOVAX", "VaultGemma", "Jais2")
+    for name in ("Arcee", "Nemotron", "HyperCLOVAX", "VaultGemma", "Jais2", "NanoChat")
     for mode in ("calibrate_gptq_v2", "convert_gptq_v2" if name == "Nemotron" else "convert")
 ])
 def packed_decoder(request, tmp_path_factory):
@@ -26,6 +26,7 @@ def packed_decoder(request, tmp_path_factory):
             "final_logit_softcapping": 3.0,
         },
         "Jais2": {"layer_norm_eps": 0.00075},
+        "NanoChat": {"head_dim": 16, "final_logit_softcapping": 0.125},
         "Arcee": {"attention_bias": True, "mlp_bias": True},
         "Nemotron": {"partial_rotary_factor": 0.5, "norm_eps": 1e-4},
         "HyperCLOVAX": {
@@ -39,6 +40,10 @@ def packed_decoder(request, tmp_path_factory):
         from transformers import Jais2Config, Jais2ForCausalLM
 
         config_class, model_class = Jais2Config, Jais2ForCausalLM
+    elif name == "NanoChat":
+        from gptqmodel.models.ports.nanochat import NanoChatConfig, NanoChatForCausalLM
+
+        config_class, model_class = NanoChatConfig, NanoChatForCausalLM
     else:
         config_class = getattr(configuration, name + "Config")
         model_class = getattr(modeling, name + "ForCausalLM")

@@ -252,7 +252,7 @@ def _run(mode, checkpoint, device, destination):
     conv_hybrid = lfm2 or family in {"falcon_h1", "bamba", "jamba", "zamba", "nemotron_h", "granitemoehybrid"}
     stream_reference = qwen4 or cached_reference or conv_hybrid or family in {
         "mamba2", "modernbert-decoder", "roformer", "electra", "megatron-bert", "rembert", "roc_bert", "youtu",
-        "big_bird",
+        "big_bird", "nanochat",
     }
     if (family != "llama" and mode == "standalone") or (stream_reference and mode == "reference"):
         # Decode past multiple windows with chunks both wider and narrower

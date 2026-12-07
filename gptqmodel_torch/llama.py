@@ -161,6 +161,7 @@ def _validate(config, family):
         "diffllama": "DiffLlama",
         "nemotron_h": "NemotronH",
         "falcon_h1": "FalconH1",
+        "nanochat": "NanoChat",
         "internlm2": "InternLM2",
         "lfm2_moe": "Lfm2Moe",
         "deci": "DeciLM",
@@ -191,7 +192,7 @@ def _validate(config, family):
     if config.get("architectures") and config["architectures"] != [title + "ForCausalLM"]:
         raise ValueError(f"Standalone{title} requires a {title}ForCausalLM checkpoint")
     if family not in (
-        "bitnet", "zamba", "starcoder2", "ministral3", "phimoe", "jais2", "arcee", "nemotron",
+        "bitnet", "zamba", "starcoder2", "ministral3", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
         "apertus", "apertus1p5_text", "minicpm",
     ) and config.get("hidden_act", "silu") != "silu":
         raise ValueError(f"Standalone{title} requires SiLU")
@@ -225,7 +226,7 @@ def _validate(config, family):
             and family not in ("glm4_moe", "llama4_text", "qwen3", "qwen3_moe", "cohere", "cohere2", "cohere2_moe", "cohere_compass_text")
         )
         or config.get("attention_logit_softcapping")
-        or config.get("final_logit_softcapping")
+        or (family != "nanochat" and config.get("final_logit_softcapping"))
     ):
         raise ValueError(f"Unsupported {title} decoder configuration")
     if config.get("pretraining_tp", 1) != 1:
@@ -840,6 +841,7 @@ _DECODERS = {
     "apertus1p5_text": (".apertus", "StandaloneApertus1p5Text"),
     "jais2": (".decoder_variants", "StandaloneJais2"),
     "bitnet": (".bitnet", "StandaloneBitNet"),
+    "nanochat": (".decoder_variants", "StandaloneNanoChat"),
     "arcee": (".decoder_variants", "StandaloneArcee"),
     "whisper": (".whisper", "whisper_decoder_class"),
     "bart": (".bart", "StandaloneBart"),

@@ -12,7 +12,7 @@ from .activations import ACT2FN
 from .gemma import StandaloneGemma2, _Gemma2Layer, _GemmaLayer
 from .llama import _Attention, _Layer, _positive_float, _RMSNorm, _rotary, _StandaloneDecoder, packed_linear
 from .llama_layers import TwoProjectionMLP
-from .nn import apply_rotary_prefix
+from .nn import apply_rotary_prefix, softcap_logits
 
 
 class _TwoProjectionMLP(TwoProjectionMLP):
@@ -30,6 +30,59 @@ class _TwoProjectionMLP(TwoProjectionMLP):
 class _Jais2Layer(_Layer):
     mlp_class = _TwoProjectionMLP
     norm_class = nn.LayerNorm
+
+
+def _unweighted_rms_norm(width, eps):
+    return nn.RMSNorm(width, eps=eps, elementwise_affine=False)
+
+
+class _NanoChatAttention(_Attention):
+    def __init__(self, config, index, heads, kv_heads, head_dim, group):
+        super().__init__(config, index, heads, kv_heads, head_dim, group)
+        self.per_head_qk_norm = True
+        self.q_norm = _unweighted_rms_norm(head_dim, config["rms_norm_eps"])
+        self.k_norm = _unweighted_rms_norm(head_dim, config["rms_norm_eps"])
+
+
+class _NanoChatMLP(_TwoProjectionMLP):
+    up_name = "fc1"
+    down_name = "fc2"
+
+
+class _NanoChatLayer(_Layer):
+    attention_class = _NanoChatAttention
+    mlp_class = _NanoChatMLP
+    norm_class = staticmethod(_unweighted_rms_norm)
+
+
+class StandaloneNanoChat(_StandaloneDecoder):
+    family = "nanochat"
+    layer_class = _NanoChatLayer
+    norm_class = staticmethod(_unweighted_rms_norm)
+
+    def __init__(self, config):
+        settings = {
+            "vocab_size": 50304, "hidden_size": 768, "intermediate_size": 8192,
+            "num_hidden_layers": 12, "num_attention_heads": 6,
+            "rms_norm_eps": 1e-6, "hidden_act": "relu2", "final_logit_softcapping": 15.0,
+            **config,
+        }
+        cap = settings["final_logit_softcapping"]
+        if cap is not None:
+            _positive_float(cap, "final_logit_softcapping")
+        if settings.get("mlp_bias"):
+            raise ValueError("NanoChat requires bias-free MLP projections")
+        super().__init__(settings)
+
+    def prepare_embeddings(self, hidden):
+        return self.text_backbone.norm(hidden)
+
+    def rotary_embeddings(self, position_ids, dtype):
+        cos, sin = super().rotary_embeddings(position_ids, dtype)
+        return cos, -sin
+
+    def project_logits(self, hidden):
+        return softcap_logits(super().project_logits(hidden), self.config["final_logit_softcapping"])
 
 
 class StandaloneJais2(_StandaloneDecoder):

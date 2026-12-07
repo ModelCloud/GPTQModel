@@ -18,7 +18,7 @@ from .llama import (
     _StandaloneDecoder,
     packed_group_size,
 )
-from .nn import apply_rotary, rotary_cos_sin
+from .nn import apply_rotary, rotary_cos_sin, softcap_logits
 
 
 class _GemmaEmbedding(nn.Embedding):
@@ -220,9 +220,7 @@ class StandaloneGemma(_StandaloneDecoder):
         return rope
 
     def project_logits(self, hidden):
-        logits = self.lm_head(hidden)
-        cap = self.config.get("final_logit_softcapping")
-        return logits if cap is None else (logits / cap).tanh() * cap
+        return softcap_logits(self.lm_head(hidden), self.config.get("final_logit_softcapping"))
 
 
 class StandaloneGemma2(StandaloneGemma):
