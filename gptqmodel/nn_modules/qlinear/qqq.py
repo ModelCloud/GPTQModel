@@ -463,6 +463,60 @@ class QQQLinear(GroupedQuantLinear):
 
         self.s_channel = self.s_channel.to(dtype=torch.float32)
         self.s_group = self.s_group.to(dtype=torch.float16)
+        self._validate_loaded_state()
+
+    def _validate_loaded_state(self) -> None:
+        """Reject a grouped checkpoint whose stored scale cannot decode.
+
+        The grouped payload stores ``raw_group_scale / s_channel`` in FP16.
+        A zero or non-finite ratio silently erases a nonzero group, so fail
+        closed at load time instead of producing an all-zero weight plane.
+        """
+
+        if self.group_size == self.in_features:
+            return
+
+        groups = self.in_features // self.group_size
+        expected = (groups, self.out_features)
+        s_group = self._unpermute_scales(
+            self._checkpoint_scale("s_group"), self._scale_perm_i
+        ).to(torch.float32)
+        if tuple(s_group.shape) != expected:
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: unexpected s_group shape "
+                f"{tuple(s_group.shape)}; expected {expected}."
+            )
+        if not bool(torch.isfinite(s_group).all()):
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: s_group contains non-finite values."
+            )
+        if bool((s_group < 0).any()):
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: s_group contains negative values."
+            )
+
+        codes = self._unpack_weight_codes()
+        if self.in_features % self.group_size == 0:
+            active = (codes != 8).reshape(
+                groups, self.group_size, self.out_features
+            ).any(dim=1)
+        else:
+            group_index = torch.arange(
+                self.in_features, device=codes.device, dtype=torch.long
+            ) // self.group_size
+            active = torch.zeros(
+                (groups, self.out_features), dtype=torch.bool, device=codes.device
+            )
+            for group in range(groups):
+                active[group] = (codes[group_index == group] != 8).any(dim=0)
+
+        missing_scale = active & (s_group == 0)
+        if bool(missing_scale.any()):
+            count = int(missing_scale.sum().item())
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: s_group is zero for "
+                f"{count} nonzero group(s); the checkpoint would decode them as zero."
+            )
 
     def list_buffers(self) -> List:
         buf = super().list_buffers()
@@ -498,7 +552,29 @@ class QQQLinear(GroupedQuantLinear):
         raw_scales = scales.t()
         if self.group_size != self.in_features:
             s_extra = s_extra.reshape(1, -1).to(dtype=torch.float32)
-            packed_s_group = (raw_scales / s_extra).to(dtype=torch.float16)
+            if not bool(torch.isfinite(s_extra).all()) or not bool((s_extra > 0).all()):
+                raise ValueError(
+                    "QQQ pack requires a finite, positive s_channel scale."
+                )
+            if not bool(torch.isfinite(raw_scales).all()):
+                raise ValueError("QQQ pack requires finite group scales.")
+            if bool((raw_scales < 0).any()):
+                raise ValueError("QQQ pack requires non-negative group scales.")
+
+            # The grouped payload stores raw_scale / s_channel in FP16. A
+            # positive ratio that rounds to zero would erase a nonzero group at
+            # decode time, so fail closed instead of persisting that checkpoint.
+            ratio = raw_scales.float() / s_extra
+            if not bool(torch.isfinite(ratio).all()):
+                raise ValueError("QQQ pack produced a non-finite group scale ratio.")
+            packed_s_group = ratio.to(dtype=torch.float16)
+            if not bool(torch.isfinite(packed_s_group).all()):
+                raise ValueError("QQQ pack produced a non-finite FP16 group scale.")
+            lost = (raw_scales != 0) & (packed_s_group == 0)
+            if bool(lost.any()):
+                raise ValueError(
+                    "QQQ pack lost a nonzero group: its FP16 scale rounded to zero."
+                )
             packed_s_group = packed_s_group.reshape(
                 (-1, len(self._scale_perm))
             )[:, self._scale_perm].reshape((-1, self.out_features)).contiguous()

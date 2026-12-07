@@ -21,6 +21,7 @@ from ..looper.named_module import NamedModule
 from ..quantization.config import FallbackStrategy, MSEConfig, SmoothMSE
 from ..quantization.quantizer import (
     HF_OPTIMUM,
+    SCALE_STORAGE_FLOOR,
     FitLimits,
     WeightGrid,
     _affine_scale,
@@ -586,7 +587,7 @@ class QQQ:
                 lo, hi = affine_range_with_zero(lo, hi)
             # The strategy endpoints are finite too, so the same span overflow
             # can hit this fallback grid; reuse the shared affine fit.
-            scale = torch.clamp(_affine_scale(lo, hi, maxq), min=1e-8)
+            scale = torch.clamp(_affine_scale(lo, hi, maxq), min=SCALE_STORAGE_FLOOR)
             if self.qcfg.sym:
                 zero = torch.full_like(scale, (maxq + 1) // 2)
             else:
@@ -613,6 +614,7 @@ class QQQ:
                     maxq,
                     steps=mse_steps,
                     maxshrink=mse_maxshrink,
+                    eps=SCALE_STORAGE_FLOOR,
                     weights=weights,
                     value_limit=limits.max_abs_value,
                 )
