@@ -55,9 +55,9 @@ the sampling limit, it uses a stratified sample of the sorted gains instead of
 the global RNG, so re-quantizing the same weights and configuration produces
 bit-identical centroids.
 
-Block norms are accumulated in bounded row chunks, so the fit never stages a
-whole layer in float64; its largest temporary depends on the chunk budget, not
-the layer width.
+Block norms are computed in tiles of whole blocks using up to 16 MiB of
+float64 weight scratch, including for rows wider than that budget. The fit
+keeps one gain per block for filtering and sorting.
 
 The rank repair is a two-stage batched local search: single-coordinate moves
 of up to two ranks and pairs of unit moves, then the same singles with pairs

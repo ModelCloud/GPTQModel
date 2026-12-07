@@ -189,6 +189,30 @@ def test_gain_centroids_match_the_whole_layer_fp64_fit(shape):
     assert torch.equal(actual, expected)
 
 
+def test_gain_centroid_fit_preserves_fp64_weights():
+    weight = torch.linspace(-2.0, 3.0, 147, dtype=torch.float64).reshape(49, 3).t()
+    original = weight.clone()
+    row_scales = torch.tensor([0.25, 1.0, 2.0], dtype=torch.float64)
+    expected = _fit_gain_centroids_reference(original, row_scales)
+
+    actual = fit_gain_centroids(weight, row_scales)
+
+    assert torch.equal(weight, original)
+    assert torch.equal(actual, expected)
+    assert torch.equal(fit_gain_centroids(weight, row_scales), expected)
+
+
+def test_gain_centroid_fit_broadcasts_shared_scale_across_chunks(monkeypatch):
+    monkeypatch.setattr("gptqmodel.quantization.tetra._BLOCK_GAIN_CHUNK_BYTES", 2 * 24 * 8)
+    weight = torch.linspace(-2.0, 3.0, 147).reshape(3, 49)
+    row_scales = torch.tensor([2.0])
+
+    expected = _fit_gain_centroids_reference(weight, row_scales)
+    actual = fit_gain_centroids(weight, row_scales)
+
+    assert torch.equal(actual, expected)
+
+
 def _iter_tensors(value):
     if torch.is_tensor(value):
         yield value
@@ -223,6 +247,21 @@ def test_gain_centroid_fit_does_not_stage_the_whole_layer_in_float64():
     # The pre-fix fit allocated a float64 copy of every packed element (and its
     # square).  The chunked reduction must stay below one whole-layer cast.
     assert counter.largest < packed_elements
+
+
+def test_gain_centroid_fit_bounds_float64_scratch_for_wide_rows(monkeypatch):
+    chunk_elements = 4 * 24
+    monkeypatch.setattr("gptqmodel.quantization.tetra._BLOCK_GAIN_CHUNK_BYTES", chunk_elements * 8)
+    weight = torch.linspace(-2.0, 3.0, 363).reshape(3, 121)
+    row_scales = torch.tensor([0.25, 1.0, 2.0])
+    expected = _fit_gain_centroids_reference(weight, row_scales, sample_limit=7)
+
+    counter = _LargestFloat64Allocation()
+    with counter:
+        actual = fit_gain_centroids(weight, row_scales, sample_limit=7)
+
+    assert counter.largest <= chunk_elements
+    assert torch.equal(actual, expected)
 
 
 def test_quantize_weight_shapes_and_tail():
