@@ -56,7 +56,25 @@ def test_packed_mamba_state_matches_production(packed_mamba, device, tmp_path):
     _worker("standalone", packed_mamba, device, actual)
     logits = load_file(oracle.with_suffix(".safetensors"))["logits"]
     outputs = load_file(actual.with_suffix(".safetensors"))
-    torch.testing.assert_close(outputs["logits"], logits, atol=1e-3, rtol=2e-3)
-    # Chunk boundaries change FP16 GEMM and depthwise convolution kernel selection on CUDA.
-    torch.testing.assert_close(outputs["streamed"], logits, atol=2e-3, rtol=2e-3)
+    # The CUDA AWQ reference accumulates with its own FP32 reduction.
+    # Chunked inference also changes the GEMM and convolution shapes.
+    atol = 2e-3 if device.startswith("cuda") else 1e-3
+    for result in outputs.values():
+        torch.testing.assert_close(result, logits, atol=atol, rtol=2e-3)
     assert json.loads(oracle.read_text()) == json.loads(actual.read_text())
+
+
+def test_mamba_rejects_unaligned_packed_state_projection():
+    from gptqmodel_torch.mamba import StandaloneMamba
+
+    config = {
+        "model_type": "mamba",
+        "vocab_size": 96,
+        "hidden_size": 64,
+        "state_size": 8,
+        "num_hidden_layers": 1,
+        "time_step_rank": "auto",
+        "quantization_config": {"quant_method": "awq", "bits": 4, "group_size": 32},
+    }
+    with torch.device("meta"), pytest.raises(ValueError, match="128 x 20"):
+        StandaloneMamba(config)

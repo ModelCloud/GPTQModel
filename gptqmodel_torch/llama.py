@@ -551,11 +551,18 @@ class _StandaloneDecoder(nn.Module):
                 # bidirectional image segments for each layer type.
                 kind = "full_attention" if window is None else "sliding_attention"
                 mask = mask.get(kind)
+                if getattr(cache, "is_paged_dispatch_cache", False):
+                    starts = cache.key_offsets_for_layer(i)
+                    keys = max(req.position - start for req, start in zip(cache.requests, starts)) + length
+                else:
+                    past = min(offset, window - 1) if window is not None and isinstance(cache, _AppendCache) else offset
+                    keys = past + length
                 if (
                     not isinstance(mask, torch.Tensor)
                     or mask.ndim != 4
                     or mask.size(0) not in (1, x.size(0))
-                    or mask.size(-2) != length
+                    or mask.size(1) not in (1, self.config["num_attention_heads"])
+                    or mask.shape[-2:] != (length, keys)
                 ):
                     raise ValueError(f"Expected a complete 4-D {kind} mask for the supplied queries")
                 if mask.dtype != torch.bool and not mask.is_floating_point():
@@ -657,6 +664,7 @@ _DECODERS = {
     "rwkv": (".rwkv", "StandaloneRWKV"),
     "smollm3": (".smollm3", "StandaloneSmolLM3"),
     "starcoder2": (".starcoder2", "StandaloneStarcoder2"),
+    "xlstm": (".xlstm", "StandaloneXLSTM"),
     "yi": (".yi", "StandaloneYi"),
 }
 

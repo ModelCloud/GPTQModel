@@ -6,28 +6,13 @@ from types import SimpleNamespace
 
 from torch import nn
 
-from .dispatch import ContinuousBatcher, ContinuousDispatch
 from .llama import _positive_float, _positive_int, packed_group_size, packed_linear
-from .outputs import DecoderOutput
+from .recurrent import RecurrentDecoder
 from .rwkv_blocks import RwkvBlock
 
 
-class _RecurrentCache:
-    def __init__(self):
-        self.layers = {}
-        self.length = 0
-
-    def get_seq_length(self, layer_idx=0):
-        return self.length
-
-    def get_recurrent_state(self, layer_idx, state_idx=0):
-        return self.layers.get((layer_idx, state_idx))
-
-    def update_recurrent_state(self, value, layer_idx, state_idx=0):
-        self.layers[layer_idx, state_idx] = value
-
-
-class StandaloneRWKV(nn.Module):
+class StandaloneRWKV(RecurrentDecoder):
+    states_per_layer = 5
     family = "rwkv"
     tied_embedding_key = "rwkv.embeddings.weight"
     tied_head_key = "head.weight"
@@ -72,58 +57,11 @@ class StandaloneRWKV(nn.Module):
             self.head.weight = self.rwkv.embeddings.weight
         self.eval()
 
-    @property
-    def device(self):
-        return self.rwkv.embeddings.weight.device
+    def get_input_embeddings(self):
+        return self.rwkv.embeddings
 
-    @property
-    def dtype(self):
-        return self.rwkv.embeddings.weight.dtype
+    def get_blocks(self):
+        return self.rwkv.blocks
 
-    def forward(
-        self,
-        input_ids=None,
-        attention_mask=None,
-        position_ids=None,
-        cache=None,
-        use_cache=False,
-        *,
-        inputs_embeds=None,
-    ):
-        # RWKV's recurrence advances once per supplied token, including padding, matching the published decoder.
-        if (input_ids is None) == (inputs_embeds is None):
-            raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        hidden = self.rwkv.embeddings(input_ids) if inputs_embeds is None else inputs_embeds
-        if hidden.ndim != 3 or not hidden.size(1) or hidden.size(2) != self.rwkv.embeddings.embedding_dim:
-            raise ValueError("Expected nonempty [batch, sequence, hidden] embeddings")
-        if use_cache and cache is None:
-            cache = _RecurrentCache()
-        for i, block in enumerate(self.rwkv.blocks):
-            state = None
-            if cache is not None and cache.get_seq_length():
-                state = tuple(cache.get_recurrent_state(i, j) for j in range(5))
-            hidden, next_state, _ = block(hidden, state=state)
-            if cache is not None:
-                for j, value in enumerate(next_state):
-                    cache.update_recurrent_state(value, i, j)
-        if isinstance(cache, _RecurrentCache):
-            cache.length += hidden.size(1)
-        return DecoderOutput(self.head(self.rwkv.ln_out(hidden)), cache)
-
-    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
-        if self.training or self.device.type not in {"cpu", "cuda"}:
-            raise ValueError("Continuous dispatch requires an evaluation-mode CPU or CUDA model")
-        return ContinuousDispatch(
-            self,
-            device=self.device,
-            dtype=self.dtype,
-            vocab_size=self.head.out_features,
-            layer_count=len(self.rwkv.blocks),
-            model_masks=True,
-            page_size=page_size,
-            max_batch_size=max_batch_size,
-            max_prefix_pages=max_prefix_pages,
-        )
-
-    def continuous_batcher(self, **kwargs):
-        return ContinuousBatcher(self.continuous_dispatch(**kwargs))
+    def project_logits(self, hidden):
+        return self.head(self.rwkv.ln_out(hidden))
